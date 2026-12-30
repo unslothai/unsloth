@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MPS fp16-headroom compute for Z-Image: engages only on MPS + bf16 + the env opt-in, the headroom identities are exact
-(fp32 compute reproduces the stock forward bit for bit), fp16 compute stays finite where plain fp16 overflows, and
-CUDA / CPU targets are never touched. Real diffusers Z-Image modules on CPU."""
-
 from __future__ import annotations
 
 import types
@@ -134,7 +130,7 @@ def test_engages_on_mps_bf16_and_keeps_the_stream_bf16():
     n_blocks = CFG["n_layers"] + 2 * CFG["n_refiner_layers"]
     assert mf.unsupported_reason(model, MPS_BF16) is None
     assert mf.install_mps_fp16(model, MPS_BF16) == n_blocks
-    assert mf.install_mps_fp16(model, MPS_BF16) == n_blocks  # idempotent
+    assert mf.install_mps_fp16(model, MPS_BF16) == n_blocks
     assert mf.is_installed(model)
     assert model.dtype is torch.bfloat16
     fp16 = (
@@ -180,7 +176,7 @@ def test_attention_backend_survives_the_processor_swap():
 
 
 def test_quantized_storage_keeps_the_whole_model_bf16():
-    """GGUF / torchao / bnb leaves would get fp16 activations against bf16 dequant: refuse the model, all or nothing."""
+    """GGUF, torchao or bnb leaves would mix fp16 activations with bf16 dequant: refuse the whole model."""
     model = _model()
 
     class _Gguf(nn.Linear):
@@ -210,7 +206,6 @@ def test_changed_diffusers_attention_keeps_bf16(monkeypatch):
 
 
 def test_headroom_identities_are_exact_in_fp32(monkeypatch):
-    """Power-of-two headroom is exact: fp32 compute reproduces the stock model bit for bit."""
     monkeypatch.setattr(mf, "COMPUTE_DTYPE", "float32")
     model = _model(torch.float32)
     ref = _run(model, torch.float32)
@@ -247,14 +242,12 @@ def _overflowing(model):
 @needs_fp16
 def test_fp16_compute_finite_where_plain_fp16_overflows():
     ref = _run(_overflowing(_model(torch.float32)), torch.float32)
-    # The branch outputs exceed fp16's range (plain fp16 is not finite) ...
     blk = _overflowing(_model(torch.float32)).layers[0]
     with torch.no_grad():
         branch = blk.feed_forward(torch.randn(1, 64, CFG["dim"]))
     assert branch.abs().max() > 65504
     plain = _run(_overflowing(_model(torch.float32)).half(), torch.float16)
     assert not torch.isfinite(plain).all()
-    # ... and the headroom keeps them in range, as close to fp32 as the bf16 model is.
     bf16 = _run(_overflowing(_model(torch.float32)).to(torch.bfloat16), torch.bfloat16)
     model = _overflowing(_model(torch.float32)).to(torch.bfloat16)
     assert mf.install_mps_fp16(model, MPS_BF16) > 0
@@ -289,7 +282,6 @@ def test_attention_processor_matches_stock_in_fp32_and_fp16(monkeypatch):
 
 
 def test_ffn_output_saturates_instead_of_inf(monkeypatch):
-    """A value past the headroom saturates at 65504 x headroom in the bf16 stream instead of injecting inf."""
     ffn = zmod.FeedForward(8, 16).to(torch.float16)
     with torch.no_grad():
         ffn.w1.weight.fill_(1.0)
@@ -327,7 +319,6 @@ class NativeWeightOnlyLinear(nn.Module):
 
 
 def _studio_fp8(lin):
-    """Studio's own fp8 weight-only Linear, recording its activation dtypes like the int8 stand-in above."""
     from core.inference.diffusion_native_quant import native_linear_class
 
     cls = native_linear_class()
@@ -377,8 +368,6 @@ class _LoRALinear(nn.Module):
 
 @needs_fp16
 def test_lora_injected_after_install_rides_the_headroom():
-    """Projections replaced after install (LoRA) are still called at run time and scaled as a whole."""
-
     def adapt(model):
         torch.manual_seed(1)
         for name, m in list(model.named_modules()):

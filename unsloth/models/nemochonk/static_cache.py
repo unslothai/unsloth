@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """NemoChonk over a transformers StaticCache: fixed addresses and shapes, so a decode step can be a CUDA graph."""
 
@@ -28,6 +18,9 @@ def static_supported():
         return (
             layer is cache_utils.LinearAttentionLayer
             and "conv_kernel_size" in inspect.signature(layer.update_conv_state).parameters
+            and hasattr(
+                layer, "increase_count"
+            )  # not in 5.18: its layers do not count their tokens
         )
     except (ImportError, AttributeError, KeyError):
         return False

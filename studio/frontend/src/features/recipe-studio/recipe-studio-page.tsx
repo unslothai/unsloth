@@ -43,6 +43,8 @@ import {
 } from "./components/recipe-graph-aux-node";
 import { RecipeNode } from "./components/recipe-graph-node";
 import { RecipeGraphSemanticEdge } from "./components/recipe-graph-semantic-edge";
+import { RecipeCommandDialog } from "./components/recipe-command-dialog";
+import { RecipePackagesDialog } from "./components/recipe-packages-dialog";
 import { RecipeStudioHeader } from "./components/recipe-studio-header";
 import { DataEdge } from "./components/rf-ui/data-edge";
 import { ExecutionProgressIsland } from "./components/runtime/execution-progress-island";
@@ -61,6 +63,7 @@ import { useRecipeRuntimeVisuals } from "./hooks/use-recipe-runtime-visuals";
 import { useRecipeStudioActions } from "./hooks/use-recipe-studio-actions";
 import { useRecipeStudioStore } from "./stores/recipe-studio";
 import type { RecipeNodeData } from "./types";
+import { withDraftNames } from "./utils/draft-names";
 import { getGraphWarnings } from "./utils/graph-warnings";
 import {
   FIT_VIEW_DURATION_MS,
@@ -68,7 +71,7 @@ import {
   FIT_VIEW_PADDING,
   getFitViewTargetNodes,
 } from "./utils/graph/fit-view";
-import { buildRecipePayload } from "./utils/payload";
+import { buildStudioPayload } from "./utils/payload";
 import type { RecipePayload } from "./utils/payload/types";
 import { buildDefaultSchemaTransform } from "./utils/processors";
 import { buildDialogOptions } from "./utils/recipe-studio-view";
@@ -78,6 +81,7 @@ const EDGE_TYPES: EdgeTypes = {
   canvas: DataEdge,
   semantic: RecipeGraphSemanticEdge,
 };
+const DEFAULT_EDGE_OPTIONS = { type: "canvas", data: { path: "smoothstep" } };
 const COMPLETE_ISLAND_VISIBLE_MS = 7_000;
 const TAB_SWITCH_FIT_DELAY_MS = 110;
 /** Max RAF frames (~333 ms) to wait for ResizeObserver to fill `node.measured` before fitView. */
@@ -117,6 +121,7 @@ export function RecipeStudioPage({
     auxNodePositions,
     llmAuxVisibility,
     configs,
+    nameDrafts,
     processors,
     sheetOpen,
     sheetView,
@@ -158,6 +163,7 @@ export function RecipeStudioPage({
       auxNodePositions: state.auxNodePositions,
       llmAuxVisibility: state.llmAuxVisibility,
       configs: state.configs,
+      nameDrafts: state.nameDrafts,
       processors: state.processors,
       sheetOpen: state.sheetOpen,
       sheetView: state.sheetView,
@@ -289,7 +295,9 @@ export function RecipeStudioPage({
   });
 
   const configList = useMemo(() => Object.values(configs), [configs]);
-  const config = activeConfigId ? configs[activeConfigId] : null;
+  const config = activeConfigId
+    ? withDraftNames(configs, nameDrafts)[activeConfigId]
+    : null;
   const dialogOptions = useMemo(
     () => buildDialogOptions(configList),
     [configList],
@@ -301,27 +309,29 @@ export function RecipeStudioPage({
 
   const payloadResult = useMemo(
     () =>
-      buildRecipePayload(
+      buildStudioPayload({
         configs,
+        nameDrafts,
         nodes,
         edges,
         processors,
         layoutDirection,
         auxNodePositions,
-      ),
-    [auxNodePositions, configs, edges, layoutDirection, nodes, processors],
+      }),
+    [
+      auxNodePositions,
+      configs,
+      edges,
+      layoutDirection,
+      nameDrafts,
+      nodes,
+      processors,
+    ],
   );
-  const getCurrentPayloadFromStore = useCallback((): RecipePayload => {
-    const state = useRecipeStudioStore.getState();
-    return buildRecipePayload(
-      state.configs,
-      state.nodes,
-      state.edges,
-      state.processors,
-      state.layoutDirection,
-      state.auxNodePositions,
-    ).payload;
-  }, []);
+  const getCurrentPayloadFromStore = useCallback(
+    (): RecipePayload => buildStudioPayload(useRecipeStudioStore.getState()).payload,
+    [],
+  );
   const {
     initialRecipeReady,
     workflowName,
@@ -471,6 +481,9 @@ export function RecipeStudioPage({
     setRecentCompletedExecution(latestCompleted);
     const hideTimer = window.setTimeout(() => {
       setRecentCompletedExecution(null);
+      if (previousActiveViewRef.current === "editor") {
+        setSelectedExecutionId(latestCompleted.id);
+      }
       setActiveView((currentView) =>
         currentView === "editor" ? "executions" : currentView,
       );
@@ -478,7 +491,7 @@ export function RecipeStudioPage({
     return () => {
       window.clearTimeout(hideTimer);
     };
-  }, [activeExecution, executions]);
+  }, [activeExecution, executions, setSelectedExecutionId]);
 
   const openProcessorsFromSheet = useCallback(() => {
     if (
@@ -654,10 +667,7 @@ export function RecipeStudioPage({
         proOptions={{ hideAttribution: true }}
         nodeTypes={NODE_TYPES}
         edgeTypes={EDGE_TYPES}
-        defaultEdgeOptions={{
-          type: "canvas",
-          data: { path: "smoothstep" },
-        }}
+        defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
         onNodesChange={handleNodesChange}
         onEdgesChange={handleEdgesChange}
         onConnect={onConnect}
@@ -773,7 +783,10 @@ export function RecipeStudioPage({
                 currentColumnIcon={currentColumnIcon}
                 minimized={runtimeIslandMinimized}
                 onMinimizedChange={setRuntimeIslandMinimized}
-                onViewExecutions={() => setActiveView("executions")}
+                onViewExecutions={() => {
+                  setSelectedExecutionId(islandExecution.id);
+                  setActiveView("executions");
+                }}
               />
             </Panel>
           )}
@@ -932,6 +945,8 @@ export function RecipeStudioPage({
         }}
         container={sheetContainer}
       />
+      <RecipePackagesDialog />
+      <RecipeCommandDialog />
     </div>
   );
 }

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""DDP full finetune of a VLM with reentrant checkpointing (Gemma 4 / Gemma 3N): a text-only batch leaves the
-vision tower without gradients, and find_unused_parameters cannot run under reentrant checkpointing. Unsloth keeps
-the towers out of DDP and averages their gradients itself; two gloo ranks match one process."""
-
 import os
 import re
 import subprocess
@@ -49,7 +45,7 @@ def test_vlm_full_finetune_with_text_only_batches_matches_one_process(tmp_path):
     ranks = re.findall(
         r"RANK_OK rank=\d ga=\d syncs=(\d+) diff=([-+.e0-9]+) moved=([-+.e0-9]+)", out
     )
-    assert len(ranks) == 4, out[-4000:]
+    assert len(ranks) == 12, out[-4000:]
     for syncs, diff, moved in ranks:
         assert int(syncs) == 3, out[
             -2000:

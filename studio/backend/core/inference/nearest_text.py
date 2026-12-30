@@ -31,7 +31,6 @@ def _likeness(shared: float, wanted: float, held: float) -> float:
 
 
 def _place(lines: list[Counter], want: Counter, size: int) -> int:
-    """The first of the ``size`` lines most like ``want``, rare tokens counting most."""
     lines_with: Counter = Counter()
     for line in lines:
         lines_with.update(line.keys())
@@ -40,7 +39,7 @@ def _place(lines: list[Counter], want: Counter, size: int) -> int:
         for token, count in lines_with.items()
     }
     wanted = sum(rare.get(token, 0) * count for token, count in want.items())
-    # One window slides over the file, and only the line that enters and the one that leaves count.
+    # One window slides: only the entering and the leaving line count.
     have: dict[str, int] = defaultdict(int)
     shared = held = best = 0.0
     at = 0
@@ -63,8 +62,7 @@ def nearest_text(
     wanted: str,
     limit: int = 2000,
 ) -> Optional[Nearest]:
-    """The lines of ``text`` most like ``wanted`` and one more on each side, counted from 1; those too
-    long for ``limit`` begin where they differ from it."""
+    """Lines of ``text`` most like ``wanted`` plus one each side, from 1; long ones start where they differ."""
     want = Counter(_TOKEN.findall(wanted))
     if not want or limit <= 0 or len(text) > _SEARCHED_CHARS:
         return None

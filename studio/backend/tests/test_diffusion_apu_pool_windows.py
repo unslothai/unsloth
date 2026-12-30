@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows Ryzen AI PCs with 32 GB of RAM: Windows shares 15.5 GB with the GPU, HIP names 12.1 GB, 10.2 GB of them are
-safe to use. An image model too large for that keeps its weights in ordinary RAM."""
-
 from __future__ import annotations
 
 import types
@@ -15,7 +12,7 @@ from core.inference.diffusion_memory import DeviceMemory, UnifiedMemoryShortfall
 from utils import rocm_pal_env
 from utils.hardware import hardware as hw
 
-from .test_diffusion_apu_pool_offload import GIB, _backend, _pc, fake_runtime  # noqa: F401 - fixture
+from .test_diffusion_apu_pool_offload import GIB, _backend, _gguf_plan, _pc, fake_runtime  # noqa: F401 - fixture
 from .test_diffusion_backend import _load_into
 
 ROCM = lambda: "2.11.0+rocm7.14.0"  # noqa: E731
@@ -56,6 +53,56 @@ def test_a_refused_model_loads_from_ordinary_ram(fake_runtime, monkeypatch, tmp_
     )
 
 
+KLEIN = (7393 / GIB, 7820 / GIB)  # FLUX.2 klein 4B in 16-bit: transformer, the rest
+
+
+@pytest.mark.parametrize("sizes, policy", [(KLEIN, "group"), ((2607 / GIB, 7820 / GIB), "model")])
+def test_a_transformer_that_fills_the_share_streams(
+    fake_runtime, monkeypatch, tmp_path, sizes, policy
+):
+    # With the whole transformer on the GPU, large images ran out of memory.
+    _windows_pc(monkeypatch)
+    _status, plans = _load(monkeypatch, tmp_path, *sizes)
+    plan = plans[-1]
+    assert plan.offload_policy == policy
+    assert plan.stream_transformer and plan.stream_text_encoders is (policy == "group")
+
+
+def test_a_streamed_transformer_is_not_put_back_in_one_piece(monkeypatch):
+    # 26.5 GB of RAM free: enough to pin both parts, which would pick whole-module offload again
+    _windows_pc(monkeypatch, ram_free_gib = 26563 / GIB)
+    monkeypatch.setattr(dm, "_denoiser_is_dense_bf16", lambda pipe: True)
+    monkeypatch.setattr(dm, "_offload_cost_measurements", lambda: None)
+    pipe = types.SimpleNamespace(transformer = object())
+
+    def plan():
+        return dm.plan_diffusion_memory(
+            target = types.SimpleNamespace(supports_model_cpu_offload = True),
+            device_memory = DeviceMemory("rocm", "cuda", "discrete_vram", 10371, 10560),
+            model_dense_mib = 15258,
+            companion_dense_mib = 7820,
+            text_encoder_dense_mib = 7629,
+            runtime_headroom_mib = 8192,
+        )
+
+    token = dm._APU_POOL_CARD.set(True)
+    try:
+        streamed = plan()
+        assert streamed.offload_policy == "group"
+        assert dm.prefer_whole_module_offload(pipe, streamed, steps = 4) is streamed
+    finally:
+        dm._APU_POOL_CARD.reset(token)
+    assert plan().offload_policy == "model"  # a graphics card of that size keeps its way
+
+    def load():
+        if not dm.apu_pool_is_card():
+            raise dm.ApuPoolReplan
+        return plan().offload_policy
+
+    assert dm.replans_on_apu_pool(load)() == "group"
+    assert dm.replans_on_apu_pool(load, "video")() == "model"
+
+
 STILL_REFUSED = {
     "too little RAM": dict(ram_free_gib = 18),
     "limit not readable": dict(share = None),
@@ -85,7 +132,6 @@ def test_a_load_that_main_lets_through_is_unchanged(fake_runtime, monkeypatch, t
 def test_128_gb_with_96_set_aside_for_the_gpu_decides_as_before(
     fake_runtime, monkeypatch, tmp_path, weights_gib, loads
 ):
-    # Windows shows 31.8 GB of RAM there, 19 of them free; HIP names 107.9 GB
     total, usable = 110505, 98304 + int(16268 * 0.64)
     _windows_pc(monkeypatch, share = (usable - 1000, usable), ram_free_gib = 19, total = total)
     monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: int(31.8 * GIB))
@@ -99,6 +145,30 @@ def test_128_gb_with_96_set_aside_for_the_gpu_decides_as_before(
             _load(monkeypatch, tmp_path, weights_gib - 9, 9)
 
 
+@pytest.mark.parametrize(
+    "commit, pagefile, room",
+    [
+        (18, ("custom", 0), False),
+        (18, ("none", 0), False),
+        (40, ("custom", 0), True),
+        (18, ("custom", 0, True), True),  # a page file on a drive that was not read
+        (18, None, True),
+        (None, ("custom", 0), True),
+    ],
+)
+def test_a_small_page_file_counts_however_much_ram_is_free(monkeypatch, commit, pagefile, room):
+    from core.inference import diffusion_fast_load as fast_load
+    from core.inference import llama_cpp, safetensors_pread
+
+    state = pagefile and llama_cpp._WindowsPagefile(*pagefile)
+    monkeypatch.setattr(llama_cpp, "_windows_pagefile_state", lambda: state)
+    monkeypatch.setattr(hw, "rocm_windows_apu_own_free_bytes", lambda *_a: 47 << 30)
+    monkeypatch.setattr("utils.hardware.rocm_windows_apu_own_free_bytes", lambda *_a: 47 << 30)
+    monkeypatch.setattr(fast_load, "_commit_room_mib", lambda: commit and commit * GIB)
+    monkeypatch.setattr(safetensors_pread, "pressure_decision", lambda _n: (False, "RAM is free"))
+    assert fast_load._host_room_for(13 << 30)[0] is room
+
+
 def test_a_video_load_is_not_touched(monkeypatch):
     _windows_pc(monkeypatch)
     plan = types.SimpleNamespace(
@@ -110,7 +180,6 @@ def test_a_video_load_is_not_touched(monkeypatch):
 
 
 def test_the_servers_own_ram_counts_once(monkeypatch):
-    # Qwen-Image-2.1 INT8, measured: 24.0 GB free when the files are known, the server holds 2.4 GB of the rest
     plan = types.SimpleNamespace(
         device_memory = DeviceMemory("rocm", "cuda", "unified_memory", 15521, SHARE),
         estimates = dict(model_dense_mib = 18128, base_overhead_mib = 2048),
@@ -126,7 +195,7 @@ def test_the_servers_own_ram_counts_once(monkeypatch):
     [
         (14410, "qwen-image-2.1", True),
         (15224, "flux.2-klein", True),
-        (19571, "z-image", False),  # 16-bit, measured: refused after the download with 27.3 GB free
+        (19571, "z-image", False),
         (23131, "qwen-image-2.1", False),
     ],
 )
@@ -145,6 +214,26 @@ def test_the_check_before_the_download_agrees_with_the_load(
         estimates = dict(model_dense_mib = weights_mib, base_overhead_mib = 2048),
     )
     assert dm.apu_pool_offload_fits(plan, family) is fits
+
+
+@pytest.mark.parametrize("on_disk", [True, False])
+@pytest.mark.parametrize("ram_free_gib, loads", [(34, True), (31, False)])
+def test_files_on_the_disk_need_no_room_for_a_download(monkeypatch, on_disk, ram_free_gib, loads):
+    import psutil
+
+    from core.inference.diffusion import DiffusionBackend
+
+    _windows_pc(monkeypatch, ram_free_gib = ram_free_gib, server_mib = 1600, commit_gib = 60)
+    process = types.SimpleNamespace(memory_info = lambda: types.SimpleNamespace(rss = 1600 << 20))
+    monkeypatch.setattr(psutil, "Process", lambda *a: process)
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_files_already_cached",
+        staticmethod(lambda _repo, files, *_a: set(files) if on_disk else set()),
+    )
+    plan = _gguf_plan(monkeypatch, 4)
+    assert bool(plan["entries"]) is not on_disk
+    assert (plan["incompatible_reason"] is None) is (on_disk and loads)
 
 
 def test_a_request_is_checked_against_the_share(monkeypatch):
@@ -208,7 +297,7 @@ def test_a_picture_stays_inside_the_share(monkeypatch, share, limit):
             5 / 16,
             "model",
         ),  # a part of 4 goes to the GPU whole: it gets 1 of the 4 for the system
-        (9 * GIB, 5.5, 4.5 / 16, "model"),  # and never more
+        (9 * GIB, 5.5, 4.5 / 16, "model"),
     ],
 )
 def test_the_ram_of_weights_not_read_yet_is_not_free(
@@ -282,7 +371,7 @@ def test_the_share_is_read_from_windows(monkeypatch):
     assert _reader(monkeypatch, used = None) is None
     assert _reader(monkeypatch, used = 0, commit = None) is None
     assert _reader(monkeypatch, used = 0, ram = None) is None
-    assert _reader(monkeypatch, used = 0, unified = False) is None  # a card
+    assert _reader(monkeypatch, used = 0, unified = False) is None
     assert _reader(monkeypatch, used = 0, records = {9: {}}) is None
 
 

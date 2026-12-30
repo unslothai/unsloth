@@ -50,3 +50,12 @@ export function reasoningChoice(
     },
   };
 }
+
+/** The Preserve thinking switch to set, if any. A request sends null when an untouched "on" is left to the server. */
+export function preserveToRestore(
+  sent: boolean | null,
+  current: boolean,
+): boolean | undefined {
+  const wanted = sent ?? true;
+  return wanted === current ? undefined : wanted;
+}

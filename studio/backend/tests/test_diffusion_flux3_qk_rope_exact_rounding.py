@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 Q / K kernel RoPE: inline ``mul.rn`` / ``add.rn`` on NVIDIA (ptxas contracts the plain ops into FFMA on
-sm_120 with Triton 3.6 despite ``enable_fp_fusion=False``), plain ops on ROCm and the interpreter. CPU only."""
-
 from __future__ import annotations
 
 import ast
@@ -70,7 +67,6 @@ def test_rope_branch_rounds_each_product_and_sum():
     branch = found[0]
     assert {t.id for s in branch.body for t in s.targets} == {"y"}
     assert {t.id for s in branch.orelse for t in s.targets} == {"y"}
-    # NVIDIA: two rounded products and one rounded sum, no bare float add / mul left to contract
     body_ops = [
         n
         for s in branch.body
@@ -130,7 +126,7 @@ def _compile_sass(arch, x_dtype, w_dtype, dim):
             options = {"num_warps": qr._WARPS, "enable_fp_fusion": False},
         )
     except Exception as exc:  # noqa: BLE001
-        # skip only when this Triton's ptxas cannot target the arch; a kernel / inline asm error must fail
+        # Skip only when ptxas cannot target the arch; kernel or inline asm errors must fail.
         if arch == 80 or f"'sm_{arch}" not in str(exc) or "is not defined" not in str(exc):
             raise
         pytest.skip(f"cannot compile for sm_{arch}: {type(exc).__name__}")
@@ -158,10 +154,7 @@ def _ffma(sass: str) -> int:
     ],
 )
 def test_no_rope_contraction_on_hopper_or_blackwell(arch, x_dtype, w_dtype, dim, cuda_torch):
-    """As launched on NVIDIA: no FFMA beyond sm_80's except the sum of squares (3 adds per lane slot per warp of
-    data; a 16-bit float squared is exact in float32, so fusing those cannot change the sum).
-
-    Fails before the change on Triton 3.6 / sm_120: one extra FFMA per RoPE output (D=128: 28 > 12)."""
+    """Only extra FFMA allowed: the sum of squares, exact in float32 for 16-bit float inputs."""
     base = _ffma(_compile_sass(80, x_dtype, w_dtype, dim))
     sass = _compile_sass(arch, x_dtype, w_dtype, dim)
     assert re.search(r"\bFMUL2?\b", sass), "SASS not parsed"

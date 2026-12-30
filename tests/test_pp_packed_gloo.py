@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed and padding-free SFTTrainer batches over two pipeline stages (UNSLOTH_PARALLEL=pp=2): the documents of
-each batch are laid out as micro-batches of equal length, and losses, every gradient and the weights equal one
-process. CPU gloo, fp32, tiny random checkpoints."""
-
 from types import SimpleNamespace as NS
 
 import pytest
@@ -40,7 +36,7 @@ def test_pp2_packed_sft_matches_one_process(family, mode, tmp_path):
             ]
         for rank, res in enumerate(two):
             assert f"stage {rank}" in res["stage"], res["stage"]
-            assert res["fold"]["packed"] >= 1, res["fold"]  # documents ran back to back, not padded
+            assert res["fold"]["packed"] >= 1, res["fold"]
         same_training(two, one)
 
 
@@ -93,7 +89,6 @@ def test_documents_of_a_packed_batch():
     assert env._packed_documents(ids, {"position_ids": positions}) == want
     ones = torch.ones_like(ids)
     assert env._packed_documents(ids, {"position_ids": positions, "attention_mask": ones}) == want
-    # Ordinary rows, left padding and positions that never restart are not packed.
     assert env._packed_documents(ids, {"position_ids": torch.arange(12)[None]}) is None
     assert env._packed_documents(ids, {}) is None
     left = torch.tensor([[1, 1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]])
@@ -106,8 +101,7 @@ def test_documents_of_a_packed_batch():
     rows = env._document_rows(ids, labels, want)
     assert [r[0] for r in rows] == [5, 4, 3] and all(int(r[2][0, 0]) == -100 for r in rows)
     assert torch.equal(torch.cat([r[1] for r in rows], dim = 1), ids)
-    # The padding a collator appended as a document of its own, and a document without a target, are left out
-    # (the router auxiliary loss still counts the latter).
+    # Appended padding and documents without a target are dropped; router aux loss still counts the latter.
     real = torch.tensor([[1] * 9 + [0] * 3])
     assert [r[0] for r in env._document_rows(ids, labels, want, real = real)] == [5, 4]
     labels[0, 5:9] = -100
@@ -172,7 +166,6 @@ def test_accumulation_divides_the_router_loss_once(n, divisor, packed, monkeypat
 
 @pytest.mark.parametrize("pack", [True, False])
 def test_pp2_padded_batch_packs_its_rows_when_cheaper(pack, tmp_path):
-    # One padded batch per optimizer step: rows of very different lengths run back to back.
     pytest.importorskip("torch.distributed.pipelining")
     pytest.importorskip("trl")
     checkpoint("qwen3", str(tmp_path / "model"))
@@ -193,7 +186,7 @@ def test_pp2_padded_batch_packs_its_rows_when_cheaper(pack, tmp_path):
 
 
 def test_pp2_moe_documents_as_padded_rows_match_one_process(tmp_path):
-    # Five documents in micro-batches of two: the filler row reaches neither the loss nor the router loss.
+    # The filler row must reach neither the loss nor the router loss.
     pytest.importorskip("torch.distributed.pipelining")
     pytest.importorskip("trl")
     checkpoint("qwen3_moe", str(tmp_path / "model"))

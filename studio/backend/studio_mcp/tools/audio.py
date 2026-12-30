@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Audio tools: ``generate_audio`` runs any Audio page workflow, ``transcribe`` turns speech into text and ``analyze_audio`` measures a clip."""
+"""Audio tools: ``generate_audio``, ``transcribe`` and ``analyze_audio``."""
 
 from __future__ import annotations
 
@@ -22,7 +22,14 @@ from studio_mcp.audio_runs import _CANCELLED, _RUNS, _Run, _forget_old_cancels
 from studio_mcp.caller import Caller, current_caller
 from studio_mcp.errors import raise_for_audio, raise_for_route
 from studio_mcp.forward import forward, ndjson_last
-from studio_mcp.inputs import AudioInput, audio_bytes, audio_ref, upload_audio
+from studio_mcp.inputs import (
+    SKIP_BLANK,
+    AudioInput,
+    OptionalAudioInput,
+    audio_bytes,
+    audio_ref,
+    upload_audio,
+)
 from studio_mcp.media import (
     INLINE_CAP,
     ReturnMedia,
@@ -43,7 +50,6 @@ from studio_mcp.outputs import (
 from studio_mcp.progress import with_heartbeat
 from studio_mcp.tools import WRITES, opt_text, present, route_json, strings, try_json
 
-# 16-bit samples; channels are not reported, so mono is assumed and a stereo clip may still be fetched and then linked.
 _WAV_BYTES_PER_SAMPLE = 2
 
 
@@ -52,7 +58,7 @@ async def _clip_contents(
     clip: AudioClip,
     return_media: ReturnMedia = "link",
 ) -> list[Any]:
-    """A link, or with "inline" the clip itself when its WAV fits the cap; one that cannot fit is never fetched. Audio has no preview, so "preview" is a link."""
+    """A link, or for "inline" the clip when its WAV fits the cap; audio has no preview."""
     estimate = (clip.duration_s or 0) * (clip.sample_rate or 0) * _WAV_BYTES_PER_SAMPLE
     fits = clip.duration_s and clip.sample_rate and estimate <= INLINE_CAP
     if return_media == "inline" and fits:
@@ -63,7 +69,6 @@ async def _clip_contents(
     return [resource_link(clip.download_url or clip.url, f"{clip.id}.wav", "audio/wav")]
 
 
-# Workflows a model must list to serve; any other speech model can try the rest, as the route routes them.
 _DEDICATED = frozenset({"music", "separate", "transcribe"})
 
 
@@ -86,9 +91,7 @@ def _names(status: dict, model: str) -> bool:
 
 
 async def _audio_status(caller: Caller, workflow: str, model: Optional[str]) -> Optional[dict]:
-    """Status of the loaded model that will run ``workflow``: the named one, else the one the route
-    picks (the primary, or the one model for it kept beside the chat model). None when unknown,
-    such as a named model that is not loaded yet."""
+    """The loaded model that will run ``workflow``; None when unknown."""
     if model:
         status = await try_json(caller, "/api/inference/status", params = {"model": model})
         return status if isinstance(status, dict) and _names(status, model) else None
@@ -115,10 +118,9 @@ async def _checked_options(
     options: dict[str, Any],
     model: Optional[str] = None,
 ) -> dict[str, Any]:
-    """``options`` with each enum value spelled as the running model lists it; the route drops a value it does not list, so that is refused here instead."""
+    """Enum values as the model spells them; the route would drop any other silently."""
     status = await _audio_status(caller, workflow, model)
     if status is None:
-        # Not loaded yet, or not ours to guess: its choices are unknown here.
         return options
     by_workflow = status.get("audio_options_by_workflow")
     schema = (by_workflow.get(workflow) if isinstance(by_workflow, dict) else None) or status.get(
@@ -149,7 +151,7 @@ async def _post_run(caller: Caller, body: dict[str, Any]) -> Any:
 
 
 async def _takes_how(caller: Caller, body: dict[str, Any]) -> Optional[str]:
-    """How the running music model makes variations of this mode: "batch", "sequential" or None."""
+    """How the music model makes variations: "batch", "sequential" or None."""
     status = await _audio_status(caller, "music", body.get("model"))
     if status is None:
         return None
@@ -176,7 +178,7 @@ def _merge_take(merged: dict[str, Any], payload: dict[str, Any]) -> None:
 async def _run_takes(
     caller: Caller, body: dict[str, Any], *, variations: int, cancel_id: str
 ) -> Any:
-    """Run ``body`` under ``cancel_id``. Music whose model makes variations one at a time goes take by take under one group_id, as the Audio page sends it, so a cancel keeps the finished takes."""
+    """One take at a time under one group_id where the model needs it, so a cancel keeps the finished ones."""
     key = (caller.account_id, cancel_id)
     _forget_old_cancels()
     if key in _RUNS or key in _CANCELLED:
@@ -184,7 +186,6 @@ async def _run_takes(
             f"cancel_id {cancel_id!r} is running or was just cancelled; pass a new cancel_id."
         )
     if not 1 <= variations <= 4:
-        # The route refuses more, but take by take only after the first four ran.
         raise ToolError("variations must be 1 to 4.")
     run = _RUNS[key] = _Run()
     try:
@@ -230,14 +231,12 @@ async def _run_takes(
             if not isinstance(payload, dict):
                 break
             if take == 1:
-                # Later takes reuse take 1's seed, as the Audio page does.
                 first = next(iter(payload.get("clips") or []), None)
                 drawn = first.get("seed") if isinstance(first, dict) else None
                 seed = drawn if isinstance(drawn, int) and not isinstance(drawn, bool) else seed
             _merge_take(merged, payload)
             finished = take
             if isinstance(payload.get("audio"), dict):
-                # History could not save this take, so it came back inline; stop here.
                 merged["audio"] = payload["audio"]
                 break
         if run.cancelled and finished < takes:
@@ -256,13 +255,13 @@ async def generate_audio(
     text: Optional[str] = None,
     language: Optional[str] = None,
     instructions: Optional[str] = None,
-    reference: Optional[AudioInput] = None,
-    source: Optional[AudioInput] = None,
-    emotion: Optional[AudioInput] = None,
-    target: Optional[AudioInput] = None,
+    reference: OptionalAudioInput = None,
+    source: OptionalAudioInput = None,
+    emotion: OptionalAudioInput = None,
+    target: OptionalAudioInput = None,
     reference_text: Optional[str] = None,
     source_text: Optional[str] = None,
-    mode: Optional[Literal["song", "sfx", "edit"]] = None,
+    mode: Annotated[Optional[Literal["song", "sfx", "edit"]], SKIP_BLANK] = None,
     lyrics: Optional[str] = None,
     instrumental: bool = False,
     duration_s: Optional[float] = None,
@@ -276,6 +275,7 @@ async def generate_audio(
             description = "Your id for this run<<cancel: , so cancel(kind='audio', id=...) can stop it from "
             "another call>>; made when omitted and returned as cancel_id.",
         ),
+        SKIP_BLANK,
     ] = None,
     edit: Optional[dict[str, Any]] = None,
     convert: Optional[dict[str, Any]] = None,
@@ -295,7 +295,12 @@ async def generate_audio(
     options: Optional[dict[str, Any]] = None,
     ctx: Optional[Context] = None,
 ) -> ToolResult:
-    """Run an Audio page workflow with the audio model loaded in Unsloth Studio, or with ``model`` (an id from list_models(workflow=...)), which Unsloth Studio loads first when "Switch model by request" is on in Settings > API; a model that cannot run the workflow is refused before anything is unloaded, and the refusal names the pages it runs on. Clips are saved to Audio history and returned as links, or inline with return_media="inline" when the WAV fits 1.5 MiB. clone: speak ``text`` in the voice of ``reference`` (a clip, or a saved voice as voice_id; ``reference_text`` is its transcript). speak: ``text`` in the loaded model's default voice, or a saved voice via ``reference``. edit: change the words or delivery of ``source`` per ``edit``. convert: make ``source`` sound like ``target``. music: ``mode`` song or sfx from ``text`` (the style) and ``lyrics``; ``variations`` up to 4 share a group_id. separate: split ``source`` into stems or speakers, or clean, isolate the voice of, or restore it into one file, per the loaded model. ``options`` are the loaded model's ``audio_options`` that studio_status lists, such as a built-in ``voice``. Audio inputs are an Unsloth Studio id, inline base64 with a filename, or a path on the Unsloth Studio computer. Failures start with a [code] tag, such as [runtime_stopped] (retry once, then reload) or [out_of_memory] (CPU or a smaller variant)."""
+    """Run an Audio page workflow with the loaded audio model or with ``model`` (an id from list_models(workflow=...)), which is loaded first when "Switch model by request" is on in Settings > API. Clips go to Audio history and return as links, or inline up to 1.5 MiB with return_media="inline".
+    clone: speak ``text`` in the voice of ``reference`` (a clip, or a saved voice as voice_id; ``reference_text`` is its transcript). speak: ``text`` in the default voice, or a saved one via ``reference``. edit: change the words or delivery of ``source`` per ``edit``. convert: make ``source`` sound like ``target``. music: ``mode`` song or sfx from ``text`` (the style) and ``lyrics``, up to 4 ``variations``. separate: split ``source`` into stems or speakers, or clean or restore it.
+    ``options``: the model's ``audio_options`` from studio_status, such as {"voice": a built-in one}.
+    Failures start with a [code]: [runtime_stopped] (retry once, then reload), [out_of_memory] (CPU or a smaller variant)."""
+    if workflow == "clone" and reference is None:
+        raise ToolError("clone needs reference: the voice to speak in, as a clip or a voice_id.")
     caller = current_caller()
     inputs: dict[str, Any] = {}
     for key, audio in (
@@ -340,7 +345,6 @@ async def generate_audio(
     for row in payload.get("clips") or []:
         if not isinstance(row, dict) or not opt_text(row.get("id")):
             continue
-        # workflow, voice_id, source_clip_id and seed are copied when the route sends them.
         clip = AudioClip.from_route(
             row,
             url = public_url(caller, audio_gallery_path(row["id"])),
@@ -351,7 +355,6 @@ async def generate_audio(
     saved = True
     fallback = payload.get("audio")
     if isinstance(fallback, dict) and isinstance(fallback.get("data"), str):
-        # History could not save the clip, so the route sent it inline instead.
         saved = False
         try:
             data = base64.b64decode(fallback["data"], validate = True)
@@ -366,7 +369,6 @@ async def generate_audio(
                 audio_content(data, f"audio/{opt_text(fallback.get('format')) or 'wav'}")
             )
         elif clips:
-            # Earlier takes were saved: report them, with the lost take as a warning.
             payload["warnings"] = [*(payload.get("warnings") or []), too_large]
         else:
             raise ToolError(too_large)
@@ -375,7 +377,6 @@ async def generate_audio(
     return media_result(contents, AudioResult.from_route(payload, clips = clips, saved = saved))
 
 
-# OpenAI's own upload limit for /audio/transcriptions; past it the tool uploads first.
 MULTIPART_LIMIT = 25 * 1024 * 1024
 NOT_DOWNLOADED = "is not downloaded"
 TIMESTAMPS_HINT = (
@@ -385,7 +386,6 @@ TIMESTAMPS_HINT = (
 
 
 def _segments(payload: dict) -> list[TranscriptSegment]:
-    # The routes leave segments out when there are none, which is not the same as not asking.
     rows = payload.get("segments")
     if not isinstance(rows, list):
         return []
@@ -405,7 +405,7 @@ def _speaker(raw: Any, labels: dict[str, Any]) -> Optional[str]:
 
 
 async def _scored(result: TranscriptResult, expected: Optional[str]) -> TranscriptResult:
-    """Result with match_score vs expected; scored off the event loop the server shares."""
+    """Adds match_score, computed off the event loop."""
     if expected is None:
         return result
     from core.inference.audio_metrics import match_score
@@ -422,7 +422,7 @@ def _default_stt(status: dict) -> Optional[str]:
 async def _download_then_retry(
     caller: Caller, ctx: Optional[Context], model: Optional[str]
 ) -> None:
-    """Fetch the STT model a transcription refused as missing, the way load_model does."""
+    """Fetch the missing STT model, then transcribe again."""
     status = await loading.stt_status(caller, model)
     if model is None:
         model = _default_stt(status)
@@ -444,7 +444,6 @@ async def _multipart(
 ):
     fields: dict[str, Any] = {"response_format": "verbose_json" if timestamps else "json"}
     if timestamps and not translate:
-        # The route times segments only when asked, and refuses loudly on an engine that cannot.
         fields["timestamp_granularities[]"] = "segment"
     if model:
         fields["model"] = model
@@ -457,7 +456,7 @@ async def _multipart(
 
 
 async def _stt_model(caller: Caller, model: Optional[str]) -> tuple[str, str]:
-    """The model and engine to transcribe with: the one asked for, else the loaded one, else Unsloth Studio's default."""
+    """(model, engine): the one asked for, else the loaded one, else the default."""
     status = await loading.stt_status(caller, model)
     if model is None:
         for engine in loading.STT_ENGINES:
@@ -480,7 +479,7 @@ async def _transcribe_source(
     speakers: bool = False,
     model: Optional[str],
 ) -> TranscriptResult:
-    """Audio Unsloth Studio already holds, transcribed by id; this route saves the transcript to history and streams NDJSON."""
+    """Audio by id; this route saves the transcript to history and streams NDJSON."""
     model, engine = await _stt_model(caller, model)
     body: dict[str, Any] = {
         "source": source,
@@ -492,7 +491,6 @@ async def _transcribe_source(
         body["language"] = language
     if speakers:
         body["speakers"] = True
-    # A diarized transcript comes back with its segments.
     timestamps = timestamps or speakers
 
     async def send():
@@ -507,11 +505,9 @@ async def _transcribe_source(
             raise ToolError("Unsloth Studio returned no transcript") from None
 
     response, payload = await send()
-    # A missing model is refused as a 409 before the stream starts, or as an error line within it.
     if payload is None:
         missing = response.status_code == 409 and NOT_DOWNLOADED in response.text
     else:
-        # Only an error line: a transcript can say anything.
         missing = (
             isinstance(payload, dict)
             and payload.get("type") == "error"
@@ -560,21 +556,19 @@ async def transcribe(
     model: Optional[str] = None,
     ctx: Optional[Context] = None,
 ) -> TranscriptResult:
-    """Transcribe speech with Unsloth Studio's speech-to-text, or translate it to English with ``translate``.
-    ``audio`` is inline base64 with a filename, a path on the Unsloth Studio computer, or an Unsloth Studio id.
-    Audio over 25 MB, given by id, or sent with ``speakers`` is stored with Unsloth Studio first and its transcript is saved to Audio history (``saved_to_history``); translation needs a smaller file.
-    ``timestamps`` adds segments and needs a model that times them, such as Qwen3-ASR (audio.cpp) or Parakeet-TDT; others refuse it, and translation has none.
-    ``speakers`` labels who speaks each segment and needs a model that tells speakers apart.
-    ``expected_text`` adds match_score: 1 minus the word error rate against it, so 1.0 when every word matches; it is null when the texts are too long to align (over 50 million word pairs; in Chinese, Japanese and Thai each character counts as a word).
-    A missing model is downloaded first.
-    Without ``model`` the loaded speech-to-text model or Unsloth Studio's default is used."""
+    """Transcribe speech, or ``translate`` it to English, with the loaded or default speech-to-text model, or ``model`` (downloaded if missing).
+    Audio over 25 MB, given by id or with ``speakers`` is saved to Audio history (``saved_to_history``); translation needs a smaller file.
+    ``timestamps`` adds segments: only models that time them (Qwen3-ASR in audio.cpp, Parakeet-TDT), not with translation. ``speakers`` labels who speaks, on models that can.
+    ``expected_text`` adds match_score: 1 minus the word error rate, null when the texts are too long."""
     if translate and (timestamps or speakers):
         raise ToolError(
             "Translation returns text only; leave out timestamps and speakers, or transcribe "
             "without translate."
         )
     caller = current_caller()
-    data, name = audio_bytes(caller, audio) if audio.is_upload else (None, None)
+    data, name = (
+        await asyncio.to_thread(audio_bytes, caller, audio) if audio.is_upload else (None, None)
+    )
     if speakers or data is None or len(data) > MULTIPART_LIMIT:
         if translate:
             raise ToolError("Translation needs a file under 25 MB sent as data or a path.")
@@ -595,9 +589,7 @@ async def transcribe(
             ),
             expected_text,
         )
-    # Without a model the multipart route runs its default, not the loaded one.
     model, engine = await _resident_stt(caller, model)
-    # A whisper.cpp id is shared with Transformers, so only the stored-audio route keeps that engine.
     if engine == "gguf" and not translate:
         source = {"input_id": await upload_audio(caller, data, name)}
         return await _scored(
@@ -622,7 +614,6 @@ async def transcribe(
     if response.status_code == 409 and NOT_DOWNLOADED in response.text:
         await _download_then_retry(caller, ctx, model)
         response = await send()
-    # Off audio.cpp the route refuses timestamps up front: 501 without language, 400 with it.
     untimed = timestamps and engine != "audiocpp"
     hints = {400: TIMESTAMPS_HINT, 501: TIMESTAMPS_HINT} if untimed else None
     payload = raise_for_route(response, hints = hints)
@@ -630,8 +621,6 @@ async def transcribe(
         raise ToolError("Unsloth Studio returned no transcript")
     result = TranscriptResult(
         text = payload.get("text") if isinstance(payload.get("text"), str) else "",
-        # This route answers with the text alone, so report what was asked for and what ran.
-        # A translation is always English; its verbose form spells it "english".
         language = "en" if translate else (opt_text(payload.get("language")) or language),
         model = model or (await _resident_stt(caller))[0],
         segments = _segments(payload) if timestamps else None,
@@ -643,7 +632,7 @@ async def transcribe(
 async def _resident_stt(
     caller: Caller, model: Optional[str] = None
 ) -> tuple[Optional[str], Optional[str]]:
-    """The model and the engine serving it: the named one where it is held, else the loaded one."""
+    """(model, engine) that is loaded, the named one first."""
     payload = await try_json(caller, loading.STT_STATUS, params = {"model": model} if model else None)
     status = payload if isinstance(payload, dict) else {}
     if model:
@@ -672,10 +661,7 @@ async def analyze_audio(
         ),
     ] = None,
 ) -> AnalysisResult:
-    """Measure a clip: its duration, integrated loudness (LUFS), true peak (dBTP), clipped samples and where the sound starts and ends.
-    ``audio`` is an Unsloth Studio id (such as a clip_id from generate_audio), inline base64 with a filename, or a path on the Unsloth Studio computer.
-    With ``expected_text`` the clip is also transcribed by the loaded or default speech-to-text model, and match_score is 1 minus the word error rate, or null when the texts are too long to align.
-    Nothing is added to Audio history."""
+    """Measure a clip: duration, loudness (LUFS), true peak (dBTP), clipped samples, where the sound starts and ends. ``expected_text`` also transcribes it for match_score: 1 minus the word error rate, null when too long. Nothing is saved to Audio history."""
     caller = current_caller()
     body = {**await audio_ref(caller, audio), **present(expected_text = expected_text)}
     payload = await route_json(
@@ -691,6 +677,5 @@ async def analyze_audio(
 TOOLS = (
     (generate_audio, WRITES, AudioResult.model_json_schema()),
     (transcribe, WRITES),
-    # Not read-only: inline audio or a path is uploaded to Unsloth Studio first.
     (analyze_audio, WRITES),
 )

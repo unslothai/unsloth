@@ -1,4 +1,4 @@
-"""Responsive overflow contracts for the settings dialog."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import re
 from pathlib import Path
@@ -17,7 +17,7 @@ SETTINGS = REPO / "studio/frontend/src/features/settings"
 def test_dialog_content_can_shrink_inside_the_dialog_grid():
     source = SETTINGS_DIALOG.read_text(encoding = "utf-8")
     assert "flex h-full min-h-0 min-w-0 w-full" in source
-    # Stacks on dialog width, not viewport breakpoints: UI scale does not change the viewport.
+    # Stacks on dialog width, since UI scale does not change the viewport.
     at = source.index("min-w-0 w-full data-stacked:flex-col")
     tag = source[source.rindex("<div", 0, at) : source.index(">", at)]
     assert (
@@ -29,7 +29,6 @@ def test_dialog_content_can_shrink_inside_the_dialog_grid():
 
 def test_api_monitor_entries_and_expanded_text_can_shrink():
     source = API_MONITOR_PAGE.read_text(encoding = "utf-8")
-    # Flex parents need min-w-0 or long model ids widen layout; rows are cards since #14455.
     entry_cards = [
         set(literal.split())
         for literal in re.findall(r'"([^"\n]*)"', source)
@@ -37,13 +36,10 @@ def test_api_monitor_entries_and_expanded_text_can_shrink():
         and any(token.startswith("gap-") for token in literal.split())
         and not any(token.startswith("max-w-") for token in literal.split())
     ]
-    # The lifecycle and request row cards; the width-capped <main> is not one.
     assert len(entry_cards) >= 2, "the API monitor entry card containers moved; re-derive this"
     for tokens in entry_cards:
         assert "min-w-0" in tokens, sorted(tokens)
     assert '<section className="flex min-w-0 flex-col gap-1.5">' in source
-    # Prompt and reply are unbounded user text: height-capped, scrollable, wrapped; read as tokens.
-    # The rounding is now conditional (pill for one line), so whitespace-pre-wrap marks the box.
     text_boxes = [
         set(literal.split())
         for literal in re.findall(r'"([^"\n]*)"', source)
@@ -63,7 +59,7 @@ def test_settings_monitor_link_can_shrink():
     assert re.search(
         r'<SettingsSection\s+title=\{t\("settings\.resources\.liveMonitor\.apiTitle"\)\}', source
     ), "MonitorLink no longer renders its own titled SettingsSection"
-    # Where a page hides that heading (the API tab, #15467), the link must sit inside a titled section there.
+    # Where a page hides the heading (#15467), the link must sit in a titled section.
     for tsx in SETTINGS.rglob("*.tsx"):
         page = tsx.read_text(encoding = "utf-8")
         for use in re.finditer(r"<MonitorLink\b[^>]*\bhideHeading\b", page):
@@ -75,7 +71,6 @@ def test_settings_monitor_link_can_shrink():
 
 
 def _divs_around(source, marker):
-    """className of every <div> still open where `marker` appears, outermost first."""
     stack = []
     for tag in re.finditer(r"<div\b[^>]*>|</div>", source[: source.index(marker)]):
         text = tag.group(0)
@@ -94,8 +89,7 @@ def test_remote_access_card_can_shrink():
     panel = panel[: panel.index("\n}\n")]
     pill_use = re.search(r"<UrlPill\b[^>]*\burl=\{status\.url\}", panel)
     assert pill_use, "the remote URL is no longer shown through UrlPill"
-    # A long URL wraps only if every flex row around the pill may shrink below its content (min-w-0);
-    # a column stretches its children to its own width (#21951 stacks the card as one column).
+    # A long URL wraps only if every flex row around the pill has min-w-0.
     for classes in _divs_around(panel, pill_use.group()):
         words = classes.split()
         if "flex" in words and "flex-col" not in words:
@@ -106,7 +100,6 @@ def test_remote_access_card_can_shrink():
 
 
 def test_embedding_model_controls_stack_on_the_narrowest_viewports():
-    # Follow the component, not a filename: the picker has moved tabs before.
     owners = [
         path
         for path in sorted(SETTINGS.rglob("*.tsx"))
@@ -118,7 +111,6 @@ def test_embedding_model_controls_stack_on_the_narrowest_viewports():
         str(path.relative_to(REPO))
         for path in owners
         if not (
-            # Quoted class string: whole className, or a cn(...) argument as #12875 writes it.
             '"max-[360px]:flex-col max-[360px]:items-stretch max-[360px]:gap-3"'
             in (source := path.read_text(encoding = "utf-8"))
             and ("max-[360px]:w-full" in source or "max-[360px]:flex-1" in source)

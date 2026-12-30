@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Linux on Ryzen AI and other AMD chips whose GPU shares the RAM: copies must not pin ordinary memory in place.
-
-To copy a tensor between RAM and GPU memory, AMD's HIP runtime pins the tensor's own pages when it is larger than
-1 MiB (ROCm 7.x) or 64 KiB (10.0, 10.1). On a Ryzen AI Max (HIP 7.13) that was short of memory, a model moved to RAM
-and back then held whole 4 KiB pages of other data, without any error: in 42 of 65 runs, and in 0 of 51 with this
-setting. Only gfx1151 was tested. With ``GPU_PINNED_MIN_XFER_SIZE`` (in MiB) copies go through HIP's own buffer. HIP does
-that by itself on gfx1151 from ROCm 10.2 on (ROCm/rocm-systems#10962), on the other chips in 10.2 alone (#13126).
-
-HIP reads it once, at its first call, so this runs before torch loads. Child processes inherit it. A value set by the
-user wins; ``UNSLOTH_ROCM_PIN_COPIES=1`` keeps HIP's default. Machines that also have a Radeon card are left alone,
-since the setting covers every GPU of the process. Standard library only: Studio loads this file by its path."""
+"""HIP's in-place pinning can corrupt copies on shared-RAM AMD chips. Stdlib only: Studio loads this by path."""
 
 import logging
 import os
@@ -33,7 +23,6 @@ SHARED_RAM_CHIPS = frozenset({110003, 110500, 110501, 110502, 110503})
 
 
 def _gpu_chips(nodes):
-    """The chips of every GPU the kernel lists."""
     chips = set()
     for entry in os.listdir(nodes):
         with open(os.path.join(nodes, entry, "properties"), encoding = "utf-8") as f:
@@ -55,7 +44,7 @@ def install(
     nodes = KFD_NODES,
     torch_version = _torch_version,
 ):
-    """Sets the variable where it is needed; returns whether it did. Never raises."""
+    """Returns whether it set the variable. Never raises."""
     environ = os.environ if environ is None else environ
     try:
         if not (platform or sys.platform).startswith("linux") or ENV in environ:

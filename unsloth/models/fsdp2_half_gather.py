@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""All-gather float32 decoder Linear shards as float16 under float16 autocast, widened to float32 on arrival.
-
-Bitwise equal to a float32 gather under that autocast; otherwise it falls back to float32.
-Ranks and backward re-gathers repeat the forward choice so collective sizes match. Needs param_dtype None:
-a float16 gather would make float16 gradients overflow under the loss scale."""
+"""All-gathers float32 decoder Linear shards as float16 under float16 autocast; needs param_dtype None."""
 
 from __future__ import annotations
 
@@ -301,8 +297,7 @@ def _direct_ok(result, fsdp_params):
 
 
 def _widen_into_params(result, fsdp_params, group, half):
-    """FSDP2's copy-out with the float16 slices widened as they land in the float32 parameter buffers: no
-    group-sized float32 temporary and no second copy. Version counters are kept, as FSDP2 does."""
+    """Widens float16 slices as they land in the float32 params, avoiding a group-sized float32 temporary."""
     _wait_gather(result)
     output = result.all_gather_output
     world, device = group.size(), output.device

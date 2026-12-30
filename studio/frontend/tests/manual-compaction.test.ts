@@ -623,8 +623,7 @@ test("a queued compaction reads as queued, can be cancelled, and is announced", 
   assert.match(thread, /onCancel=\{\(\) => useCompactRequestStore\.getState\(\)\.clear\(threadId\)\}/);
   // Brought into view only when a request arrives, not on every mount or thread switch.
   assert.match(thread, /<span role="status" className="sr-only">/);
-  // Anchored on whatever message ends the shown branch, a prompt whose reply failed included,
-  // and hidden while a run is live so it never claims a request the run already took.
+  // A live run may already have taken the request, so hide it.
   assert.match(thread, /\(\{ thread, message \}\) => message\.isLast && !thread\.isRunning,/);
   assert.doesNotMatch(thread, /message\.isLast && message\.role === "assistant",\s*\);\s*const cloud/);
   assert.match(thread, /\{requested && idle\n/);

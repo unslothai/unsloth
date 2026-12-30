@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""External distillation teacher tokenizer identity (unsloth/models/_on_policy_distillation.py check_teacher_tokenizer).
-
-vocab_size alone passes Qwen2.5 vs Qwen3 (both 151936 embedding rows); Qwen3 adds <tool_response> and <think> tokens at
-ids 151665-151668, so the teacher would score other tokens than the student sampled. CPU, tokenizer files only."""
+"""vocab_size passes Qwen2.5 vs Qwen3 (151936 rows each), yet their added tokens differ."""
 
 import importlib.util
 import os
@@ -88,18 +85,15 @@ def test_qwen25_student_qwen3_teacher_is_refused(monkeypatch):
     monkeypatch.setattr(opd, "_require_zoo", lambda flag, option: None)
     qwen25, qwen3 = _tokenizer_dir("Qwen/Qwen2.5-0.5B"), _tokenizer_dir("Qwen/Qwen3-0.6B")
     student = AutoTokenizer.from_pretrained(qwen25)
-    # Same embedding rows: the vocab_size check passes, the tokenizer check must not.
     with pytest.raises(ValueError, match = "<think>"):
         opd.grpo_setup_distillation(_grpo_trainer(student), _Teacher(qwen3))
     with pytest.raises(ValueError, match = "UNSLOTH_DISTILLATION_SKIP_TOKENIZER_CHECK"):
         opd.check_teacher_tokenizer(qwen3, student, "GKDTrainer")
-    # The identical tokenizer (another folder holding the same files) passes.
     trainer = _grpo_trainer(student)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         opd.grpo_setup_distillation(trainer, _Teacher(qwen25 + os.sep))
     assert trainer._unsloth_distillation_teacher is not None
-    # The escape hatch skips it.
     monkeypatch.setenv("UNSLOTH_DISTILLATION_SKIP_TOKENIZER_CHECK", "1")
     opd.grpo_setup_distillation(_grpo_trainer(student), _Teacher(qwen3))
 
@@ -114,13 +108,12 @@ def test_token_maps_added_tokens_and_specials():
         _fast_tokenizer(["<unk>", "a", "c", "b"]), _fast_tokenizer(base)
     )
     assert errors and "2 token ids" in errors[0]
-    # Same token map, other eos (a Base student of an Instruct teacher): warned, not refused.
     errors, notes = opd.tokenizer_mismatches(
         _fast_tokenizer(base, added = ["<e1>", "<e2>"], eos = "<e1>"),
         _fast_tokenizer(base, added = ["<e1>", "<e2>"], eos = "<e2>"),
     )
     assert errors == [] and notes and "eos_token_id" in notes[0]
-    # Registering an existing token as special on one side only keeps the token -> id map: warned, not refused.
+    # Registering an existing token as special keeps token ids: warned, not refused.
     registered = _fast_tokenizer(base)
     registered.add_special_tokens({"additional_special_tokens": ["c"]})
     errors, notes = opd.tokenizer_mismatches(registered, _fast_tokenizer(base))
@@ -158,14 +151,13 @@ def test_gkd_and_distillation_trainers_run_the_check(monkeypatch):
     hook = namespace["distillation_trainer_teacher_tokenizer"]
     assert hook("model, args", "") == ""
     code = hook("model, teacher_model, args, processing_class", "")
-    # The generated __init__ lines run the check on the trainer's own teacher_model / processing_class.
     monkeypatch.setitem(sys.modules, "unsloth.models._on_policy_distillation", opd)
     seen = []
     monkeypatch.setattr(opd, "check_teacher_tokenizer", lambda *a: seen.append(a))
     self = type("GKDTrainer", (), {})()
     exec(code, {}, {"teacher_model": "teacher", "processing_class": "tok", "self": self})
     assert seen == [("teacher", "tok", "GKDTrainer")]
-    # The `tokenizer =` alias is what the superclass receives, so it is the one checked.
+    # The `tokenizer =` alias is what the superclass receives, so it is checked.
     seen.clear()
     exec(
         code,

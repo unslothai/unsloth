@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Batches and passes that need no graph of their own reuse the one a decoder layer has already compiled."""
-
 import importlib.util
 import os
 
@@ -25,8 +23,6 @@ def _block_env(monkeypatch):
 
 
 class _PaddingDecoderLayer(torch.nn.Module):
-    """A Qwen4 linear attention layer in small: the padding mask comes as `conv_mask`, None when no row is padded."""
-
     def __init__(self):
         super().__init__()
         self.proj = torch.nn.Linear(8, 8)
@@ -69,7 +65,6 @@ def _padding(lengths, length):
 
 
 def _batch_mask(lengths, length):
-    """As transformers hands it to linear attention layers: a view of the batch's int64 mask, None without padding."""
     if all(n == length for n in lengths):
         return None
     return _padding(lengths, length).long()[:, -length:]
@@ -195,7 +190,7 @@ def test_both_masks_of_a_layer_are_kept():
 
 
 def test_a_pass_without_autograd_builds_one_graph(frames):
-    """DPO / KTO reference pass: the embedding hook marks only the first layer's input as requiring a gradient."""
+    """DPO / KTO reference pass: the embedding hook marks only the first layer's input as requiring grad."""
     first, second = _PaddingDecoderLayer().train(), _PaddingDecoderLayer().train()
     x = torch.randn(2, 16, 8)
     second(first(x.clone().requires_grad_())).sum().backward()
@@ -212,7 +207,6 @@ def test_a_pass_without_autograd_builds_one_graph(frames):
 
 
 def test_a_recompute_sees_the_padding_its_forward_saw(frames):
-    """Two forwards before the first backward (pipeline stages): only the second one has a padding mask."""
     from torch.utils.checkpoint import checkpoint
 
     layer, reference = _PaddingDecoderLayer().train(), _PaddingDecoderLayer().train()

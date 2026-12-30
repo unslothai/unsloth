@@ -76,5 +76,5 @@ test("the + menu card is not drawn under the open onboarding dialog", () => {
     "utf8",
   );
   assert.match(card, /useOnboardingStore\(\(s\) => s\.pages !== null\)/);
-  assert.match(card, /\{!dismissed && !onboarding && \(/);
+  assert.match(card, /\{!onboarding && \(/);
 });

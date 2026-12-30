@@ -25,6 +25,7 @@ export type DeviceSummary =
       appleSilicon: boolean;
       ramGb: number | null;
       train: boolean;
+      trainLater: boolean;
       image: boolean;
       video: boolean;
     };
@@ -44,7 +45,7 @@ async function readRamGb(): Promise<number | null> {
 const DETECT_POLL_MS = 1500;
 const DETECT_TIMEOUT_MS = 60_000;
 
-// Reactive, not a snapshot: on a first run the verdict is still a guess when the dialog mounts.
+// Reactive: on first run the verdict is still a guess at mount.
 export function useDeviceSummary(): DeviceSummary {
   const hardware = useHardwareInfo();
   const inference = useInferenceGpuInfo();
@@ -52,6 +53,9 @@ export function useDeviceSummary(): DeviceSummary {
   const appleSilicon = usePlatformStore((s) => s.appleSilicon);
   const chatOnly = usePlatformStore((s) => s.isChatOnly());
   const trainUnavailable = usePlatformStore((s) => s.isTrainUnavailable());
+  const trainLater = usePlatformStore(
+    (s) => s.chatOnlyReason === "no_torch" && s.chatOnlyHint === null,
+  );
   const [ramGb, setRamGb] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -91,7 +95,8 @@ export function useDeviceSummary(): DeviceSummary {
     appleSilicon,
     ramGb,
     train: !trainUnavailable,
-    image: !chatOnly,
+    trainLater: trainUnavailable && trainLater,
+    image: !chatOnly || trainLater,
     video: videoAvailable(chatOnly, hardware.videoSupported),
   };
 }

@@ -3,6 +3,7 @@
 
 import { useCallback, useRef, useState } from "react";
 import {
+  cancelSttDownload,
   fetchSttStatusLight,
   loadSttModel,
   startSttDownload,
@@ -25,20 +26,25 @@ import {
   sttEjectSucceeded,
   sttSelectionReady,
 } from "../audio-page-policy";
-import { audioModelLabel } from "../audio-workspace-utils";
 import {
   type AudioSttEngine,
-  sttEngineForRepoId,
   sttRepoIdForSidecarKey,
   sttSidecarKeyFor,
 } from "../catalog";
 import { isAudioSttEngine } from "../stt-artifacts";
 import type { AudioHostState } from "./audio-host-state";
+import { sttEngineOf } from "./use-audio-catalog";
+import { useSimpleMode } from "../stores/simple-mode";
+
+const MISSED_READS = 5;
 
 export function useSttSidecar({
   setBusy,
   activeRef,
-}: Pick<AudioHostState, "setBusy" | "activeRef">) {
+  onFetchStopped,
+}: Pick<AudioHostState, "setBusy" | "activeRef"> & {
+  onFetchStopped: React.RefObject<() => void>;
+}) {
   const [lastSttRepo, setLastSttRepoChoice] = usePersistedChoice("unsloth:audio:last-stt-model", "");
   const [lastSttVariant, setLastSttVariant] = usePersistedChoice("unsloth:audio:last-stt-variant", "");
   const [lastSttEngine, setLastSttEngine] = usePersistedChoice("unsloth:audio:last-stt-engine", "");
@@ -50,6 +56,14 @@ export function useSttSidecar({
   const [downloadedSttArtifacts, setDownloadedSttArtifacts] = useState<
     SttDownloadedArtifact[]
   >([]);
+  const [sttFetch, setSttFetch] = useState<{
+    repoId: string;
+    since: number;
+  } | null>(null);
+  const sttFetching = useRef(false);
+  const stopFetch = useRef<(() => void) | null>(null);
+  const stopSttFetch = useCallback(() => stopFetch.current?.(), []);
+  sttFetching.current = sttFetch !== null;
   const selectedSttRepoRef = useRef<string | null>(selectedSttRepo);
   selectedSttRepoRef.current = selectedSttRepo;
   const sttStatusRefreshGeneration = useRef(0);
@@ -60,8 +74,7 @@ export function useSttSidecar({
       lastSttRepo && lastSttVariant ? [[lastSttRepo.toLowerCase(), lastSttVariant]] : [],
     ),
   );
-  // The engine resolved at pick time (a GGUF repo without a -GGUF suffix runs on audio.cpp);
-  // re-deriving it from the id alone sends later status reads and loads to Transformers.
+  // Keep the picked engine; the repo id alone can resolve to Transformers.
   const sttEngines = useRef(
     new Map<string, AudioSttEngine>(
       lastSttRepo && isAudioSttEngine(lastSttEngine)
@@ -71,7 +84,7 @@ export function useSttSidecar({
   );
   const sttEngineFor = useCallback(
     (repo: string): AudioSttEngine =>
-      sttEngines.current.get(repo.toLowerCase()) ?? sttEngineForRepoId(repo),
+      sttEngines.current.get(repo.toLowerCase()) ?? sttEngineOf(repo),
     [],
   );
   const setLastSttRepo = useCallback(
@@ -79,11 +92,12 @@ export function useSttSidecar({
       setLastSttRepoChoice(repo);
       setLastSttVariant(sttGgufVariants.current.get(repo.toLowerCase()) ?? "");
       setLastSttEngine(sttEngines.current.get(repo.toLowerCase()) ?? "");
+      useSimpleMode.getState().setPick("transcribe", null);
     },
     [setLastSttRepoChoice, setLastSttVariant, setLastSttEngine],
   );
   const sttLoadingGeneration = useRef<number | null>(null);
-  // Residency is not ownership: track the owned model identity, since other surfaces can swap the sidecar.
+  // Residency is not ownership: other surfaces can swap the sidecar.
   const sttLoadedByThisPage = useRef<string | null>(null);
   const sttLoadAbort = useRef<AbortController | null>(null);
   const deferredSttLoad = useRef<{
@@ -146,10 +160,12 @@ export function useSttSidecar({
         repoIdForSidecarKey: sttRepoIdForSidecarKey,
         engineForRepo: sttEngineFor,
       });
-      // A pick made while this read was in flight owns the selection now.
-      if (selectedSttRepoRef.current !== selectedRepo) return;
-      // The resident engine wins even for the same repo id: another tab can swap a
-      // suffix-less repo onto audio.cpp under the same name.
+      if (
+        selectedSttRepoRef.current !== selectedRepo ||
+        (selectedRepo !== null &&
+          useSimpleMode.getState().picks.transcribe?.id === selectedRepo)
+      )
+        return;
       if (reconciled && residency) {
         sttEngines.current.set(reconciled.toLowerCase(), residency.engine);
       }
@@ -173,11 +189,12 @@ export function useSttSidecar({
   );
 
   const forgetSttSelection = useCallback(() => {
+    const picked = useSimpleMode.getState().picks.transcribe?.id ?? null;
     deferredSttLoad.current = null;
-    selectedSttRepoRef.current = null;
+    selectedSttRepoRef.current = picked;
     sttLoadGeneration.current += 1;
     sttLoadedByThisPage.current = null;
-    setSelectedSttRepo(null);
+    setSelectedSttRepo(picked);
   }, []);
 
   const releaseTranscribeSelection = useCallback(async () => {
@@ -192,14 +209,13 @@ export function useSttSidecar({
       forgetSttSelection();
       return;
     }
-    // Forget only once released, else a failed unload leaves the model in VRAM with no Eject.
+    // Forget only after release, else a failed unload leaves the model in VRAM with no Eject.
     await unloadSttModel(sttEngineFor(selected), claim);
     forgetSttSelection();
     await refreshSttStatus();
   }, [forgetSttSelection, refreshSttStatus, sttEngineFor, sttReady, sttLoadedModel]);
 
-  /** An explicit Eject releases whatever is resident, whoever loaded it (a reload, Settings > Voice
-   *  or dictation leave no page claim); the backend's expected-model guard keeps a newer model. */
+  /** Explicit Eject releases the resident model, whoever loaded it; the backend guard keeps a newer one. */
   const ejectTranscribeModel = useCallback(async (): Promise<
     "unloaded" | "kept" | "none"
   > => {
@@ -217,12 +233,14 @@ export function useSttSidecar({
     return sttEjectSucceeded(released) ? "unloaded" : "kept";
   }, [forgetSttSelection, refreshSttStatus, sttLoadedEngine, sttLoadedModel]);
 
-  /** Read residency fresh: the sidecar unloads itself after its idle keep-alive. */
   const readSttResidency = useCallback(async (engine: AudioSttEngine) => {
     const stt = await fetchSttStatusLight();
     return resolveSttResidency(stt, engine, false);
   }, []);
 
+  const ensureRef = useRef<
+    (repoId: string, sidecarKey: string, engine: AudioSttEngine) => Promise<unknown>
+  >(async () => undefined);
   const ensureSttLoaded = useCallback(
     async (
       repoId: string,
@@ -239,12 +257,19 @@ export function useSttSidecar({
         selectedSttRepoRef.current === repoId;
 
       setBusy("loading");
-      // Claim ownership only once resident: a cancelled download would otherwise unload another surface's model.
-      const toastId = toast.loading(`Preparing ${audioModelLabel(sidecarKey)}…`);
+      // Claim ownership only once resident, or a cancelled download could unload another surface's model.
+      useSimpleMode.setState({ failed: null });
       const ggufVariant =
         engine === "audiocpp"
           ? (sttGgufVariants.current.get(repoId.toLowerCase()) ?? null)
           : null;
+      const { setPick } = useSimpleMode.getState();
+      setPick("transcribe", { id: repoId, file: ggufVariant });
+      let fetching = false;
+      const stillPicked = () =>
+        useSimpleMode.getState().picks.transcribe?.id === repoId;
+      selectedSttRepoRef.current = repoId;
+      setSelectedSttRepo(repoId);
       try {
         try {
           await loadSttModel(
@@ -271,26 +296,49 @@ export function useSttSidecar({
             ggufVariant,
             downloadId: download.download_id,
           });
-          toast.dismiss(toastId);
-          // Re-check ownership around every await: an old pick could replace a newer sidecar.
+          stopFetch.current = () =>
+            void cancelSttDownload(
+              sidecarKey,
+              engine,
+              ggufVariant,
+              download.download_id,
+            ).catch(() => toast.error("Could not stop the download."));
+          fetching = true;
+          setSttFetch({ repoId, since: Date.now() });
+          setBusy(null);
+          let missed = 0;
+          // Re-check ownership around every await: an old pick could replace a newer one.
           for (;;) {
             await new Promise((resolve) => setTimeout(resolve, 1000));
-            if (!isCurrent()) return;
             const stt = await fetchSttStatusLight(
               engine === "transformers" ? sidecarKey : undefined,
-            );
-            if (!isCurrent()) return;
+            ).catch((error) => {
+              if (++missed > MISSED_READS) throw error;
+              return null;
+            });
+            if (!stt) continue;
+            missed = 0;
             const block = sttEngineStatusFor(stt, sidecarKey, engine);
             const download = block?.download;
-            // Cancel is terminal: never load a partial checkpoint.
-            if (download?.cancelled) return;
+            // Never load a partial checkpoint.
+            if (download?.cancelled) {
+              if (download.downloading) continue;
+              if (stillPicked()) {
+                setPick("transcribe", null);
+                onFetchStopped.current();
+              }
+              return;
+            }
             if (download?.error) throw new Error(download.error);
             if (!download?.downloading) break;
           }
-          if (!isCurrent()) return;
-          toast.loading(`Loading ${audioModelLabel(sidecarKey)}…`, {
-            id: toastId,
-          });
+          fetching = false;
+          if (!isCurrent()) {
+            await refreshSttStatus();
+            return;
+          }
+          setSttFetch(null);
+          setBusy("loading");
           await loadSttModel(
             sidecarKey,
             engine,
@@ -302,21 +350,26 @@ export function useSttSidecar({
         }
         if (isCurrent()) {
           setLastSttRepo(repoId);
-          toast.success("Transcription model ready", { id: toastId });
           return true;
         }
         return false;
       } catch (error) {
-        if (isCurrent()) {
-          toast.error(
-            error instanceof Error
-              ? error.message
-              : "Transcription model failed.",
-            { id: toastId },
-          );
+        const message = error instanceof Error ? error.message : "Transcription model failed.";
+        if (stillPicked() && (fetching || !controller.signal.aborted)) {
+          setPick("transcribe", null);
+          useSimpleMode.setState({
+            failed: {
+              tool: "transcribe",
+              id: repoId,
+              reason: message,
+              retry: () => ensureRef.current(repoId, sidecarKey, engine),
+              action: null,
+            },
+          });
         }
       } finally {
-        if (!isCurrent()) toast.dismiss(toastId);
+        if (generation === sttLoadGeneration.current || !isCurrent())
+          setSttFetch((now) => (now?.repoId === repoId ? null : now));
         if (sttLoadingGeneration.current === generation) {
           sttLoadingGeneration.current = null;
           await refreshSttStatus();
@@ -326,14 +379,13 @@ export function useSttSidecar({
           ) {
             setBusy(null);
           }
-        } else {
-          toast.dismiss(toastId);
-        }
+        } else if (!stillPicked()) void refreshSttStatus();
         if (sttLoadAbort.current === controller) sttLoadAbort.current = null;
       }
     },
     [refreshSttStatus, setLastSttRepo],
   );
+  ensureRef.current = ensureSttLoaded;
 
   return {
     lastSttRepo,
@@ -361,6 +413,9 @@ export function useSttSidecar({
     ejectTranscribeModel,
     readSttResidency,
     ensureSttLoaded,
+    sttFetch,
+    sttFetching,
+    stopSttFetch,
   };
 }
 

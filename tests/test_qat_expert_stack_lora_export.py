@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA on QAT-rounded MoE expert stacks: every training forward computes Q(W) + delta, and the LoRA export merges
-the adapter onto Q(W) (not onto the downloaded W), so the exported stacks are the trained ones (CPU)."""
-
 import importlib.util
 
 import pytest
@@ -71,7 +68,6 @@ def _stats(wrapper):
 
 
 def _trained(wrapper):
-    """Q(W) + delta: the rounded stack plus the adapter's delta in the stack's own layout."""
     rounded = getattr(_owner(wrapper), wrapper.parameter_name).detach()
     delta = wrapper.get_delta_weight("default").detach()
     if delta.shape != rounded.shape:
@@ -80,12 +76,10 @@ def _trained(wrapper):
 
 
 def test_the_export_merges_onto_the_rounded_stacks():
-    """The zoo merge reads the checkpoint (the downloaded W). With the hook it writes Q(W) + delta; merging onto
-    W, as before, leaves the export a whole quantization step off what was trained."""
     from unsloth_zoo import saving_utils as SU
 
     model, wrappers, downloaded = _lora_qat_model()
-    # The statistics the export builds: the outer wrapper (down_proj here) wraps another wrapper and has no `.module`.
+    # The outer down_proj wrapper wraps another wrapper and has no `.module`.
     lora_weights, _ = SU.create_lora_statistics(model, return_state_dict = False)
     stats = {
         s.parameter_name: s for s in lora_weights.values() if getattr(s, "parameter_name", None)
@@ -100,15 +94,12 @@ def test_the_export_merges_onto_the_rounded_stacks():
         exported = merge[name](
             downloaded[name].clone(), stats[name], torch.float32, is_transposed = True
         )
-        assert (
-            downloaded[name] - getattr(_owner(wrapper), name)
-        ).abs().max() > 1e-3  # the stack was rounded
+        assert (downloaded[name] - getattr(_owner(wrapper), name)).abs().max() > 1e-3
         torch.testing.assert_close(exported.cpu(), trained, atol = 1e-5, rtol = 1e-5)
 
 
 def test_per_expert_checkpoint_tensors_map_onto_the_rounded_stack():
-    """Checkpoints that store experts as per-expert Linears (Qwen3-MoE, DeepSeek): gate / up / down slices of the
-    rounded stack, in (out, in) layout, for both stack layouts."""
+    """Some checkpoints (Qwen3-MoE, DeepSeek) store per-expert Linears in (out, in) layout."""
     from unsloth.models.qat_expert_stacks import (
         _MERGE_BASE_HOOK,
         _round_stack,
@@ -161,16 +152,14 @@ def test_an_old_unsloth_zoo_refuses_the_export(monkeypatch):
     from unsloth.models.qat_expert_stacks import raise_if_export_cannot_use_trained_stacks
 
     model, _, _ = _lora_qat_model()
-    raise_if_export_cannot_use_trained_stacks(model)  # the zoo with the hook: allowed
+    raise_if_export_cannot_use_trained_stacks(model)
     monkeypatch.delattr(SU, "MERGE_BASE_HOOK", raising = False)
     with pytest.raises(RuntimeError, match = "unsloth_zoo"):
         raise_if_export_cannot_use_trained_stacks(model)
-    raise_if_export_cannot_use_trained_stacks(_gpt_oss())  # no rounded stacks: nothing to check
+    raise_if_export_cannot_use_trained_stacks(_gpt_oss())
 
 
 def test_every_training_forward_path_computes_the_rounded_base_plus_delta(monkeypatch):
-    """Unsloth's separate base / LoRA path (the default here), PEFT's own fold through a parametrization, and the
-    compiled fold all read the rounded stack, so each equals the experts forward on Q(W) + delta."""
     from unsloth_zoo.temporary_patches import moe_utils
 
     model, wrappers, _ = _lora_qat_model()
@@ -205,8 +194,6 @@ def test_every_training_forward_path_computes_the_rounded_base_plus_delta(monkey
 
 
 def test_rounded_stacks_without_an_adapter_warn_and_do_not_need_the_new_zoo(monkeypatch):
-    """LoRA on gate_up_proj only: down_proj trained rounded but no merge touches it, so the export copies the
-    checkpoint W; that is warned. LoRA on attention only: nothing merges onto a stack, so an old unsloth_zoo is fine."""
     from unsloth_zoo import saving_utils as SU
     from unsloth.models.qat_expert_stacks import raise_if_export_cannot_use_trained_stacks
 
@@ -222,21 +209,19 @@ def test_rounded_stacks_without_an_adapter_warn_and_do_not_need_the_new_zoo(monk
 
 
 def test_the_layout_check_runs_in_bounded_chunks(monkeypatch):
-    """The norm comparison walks the stack in chunks (no full-stack float32 temporaries) and decides as before."""
     from unsloth.models import qat_expert_stacks as qes
 
     torch.manual_seed(5)
     W = torch.randn(4, 64, 32)
     close, far = W + 0.01 * torch.randn_like(W), W[:, :, torch.randperm(32)]
-    for chunk in (1 << 22, 100):  # one chunk, and many (100 does not divide the stack)
+    for chunk in (1 << 22, 100):
         monkeypatch.setattr(qes, "_GUARD_CHUNK", chunk)
         assert not qes._far_apart(close.to(torch.bfloat16), W)
         assert qes._far_apart(far, W)
 
 
 def test_a_merged_adapter_is_not_added_twice():
-    """After merge_adapter() the stack holds Q(W) + delta, and the export still adds the adapter's delta from its
-    factors: the hook hands back Q(W) (to 16-bit rounding of the merge), so the export is Q(W) + delta, not + 2 delta."""
+    """After merge_adapter() the stack already holds Q(W) + delta."""
     from unsloth_zoo import saving_utils as SU
     from unsloth.models.qat_expert_stacks import raise_if_export_cannot_use_trained_stacks
 
@@ -263,7 +248,6 @@ def test_a_merged_adapter_is_not_added_twice():
             downloaded[name].clone(), stats[name], torch.float32, is_transposed = True
         )
         torch.testing.assert_close(exported.cpu(), trained[name], atol = 1e-5, rtol = 1e-5)
-        # the model itself is left merged: the export never writes into the live stack
         torch.testing.assert_close(
             getattr(_owner(wrapper), name).detach(), trained[name], atol = 1e-6, rtol = 1e-6
         )

@@ -63,9 +63,12 @@ import { confirmExternalLink } from "../stores/external-link-confirm";
 import { useHfTokenStore } from "../stores/hf-token-store";
 import {
   DeleteImpactSummary,
+  LocalDeletePlanSummary,
   deleteConfirmGate,
   listedDependents,
+  localKeptLine,
   useDeleteImpact,
+  useLocalDeletePlan,
 } from "./delete-impact";
 import { DotTag } from "./dot-tag";
 import { CHIP_BASE, CHIP_DEFAULT, QuantBadge } from "./gguf-download-card";
@@ -88,6 +91,7 @@ import {
 
 interface LocalOnDeviceCardProps {
   modelId: string;
+  inventoryId?: string;
   displayName: string;
   repoId: string | null;
   sourceLabel: string;
@@ -242,6 +246,7 @@ function CardRevealButton({ onReveal }: { onReveal: () => Promise<unknown> }) {
 
 export function LocalOnDeviceCard({
   modelId,
+  inventoryId,
   displayName,
   repoId,
   sourceLabel,
@@ -307,11 +312,15 @@ export function LocalOnDeviceCard({
     deleteOpen && isCacheRow && Boolean(repoId),
     repoId ?? "",
   );
+  const localPlan = useLocalDeletePlan(
+    deleteOpen && !isCacheRow,
+    path,
+    inventoryId ?? modelId,
+  );
   const { deleting, runDelete } = useCardDelete({
     action: async () => {
       if (!isCacheRow) {
-        await deleteLocalModel(path, modelId);
-        return;
+        return localKeptLine(await deleteLocalModel(path, inventoryId ?? modelId));
       }
       if (!repoId) return;
       // Pass the cache snapshot path so delete targets this card's cache, not the active one.
@@ -523,6 +532,7 @@ export function LocalOnDeviceCard({
       ? {
           ggufVariant: selectedVariant.quant,
           ggufFilename: selectedVariant.filename,
+          audioTools: selectedVariant.audio_tools,
           expectedBytes:
             selectedVariant.download_size_bytes &&
             selectedVariant.download_size_bytes > 0
@@ -829,10 +839,7 @@ export function LocalOnDeviceCard({
             />
           )}
         </div>
-        {/* Render the full-width memory bar below the horizontal card row so it
-            does not compete with row controls for width. */}
-        {/* A direct .gguf path skips variant selection, so selectedQuant is null.
-            The path itself still supplies the local artifact identity. */}
+        {/* A direct .gguf path has no selectedQuant; the path identifies the artifact. */}
         {showMemoryBar &&
         (repoId || localGgufPath) &&
         (selectedQuant || localGgufPath.toLowerCase().endsWith(".gguf")) ? (
@@ -869,6 +876,7 @@ export function LocalOnDeviceCard({
         deleting={deleting}
         // Same gate as the row menu: blocked deletes would otherwise just return a 400.
         {...deleteConfirmGate(deleteImpact)}
+        {...(localPlan.blocked ? { blocked: true } : {})}
         onConfirm={() => void runDelete()}
         description={
           isCacheRow ? (
@@ -884,6 +892,7 @@ export function LocalOnDeviceCard({
               <span className="font-medium text-foreground">{displayName}</span>{" "}
               from{" "}
               <span className="break-all font-mono text-xs">{path}</span>.
+              <LocalDeletePlanSummary {...localPlan} />
             </>
           )
         }

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Prefix KV clone is copied out after prefill: Inductor makes it a view that pins the K/V buffer."""
+"""Inductor makes the prefix KV clone a view that pins the whole K/V buffer, so copy it out."""
 
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ def _takes_prefix_kv(module: Any) -> bool:
 
 
 def compact_prefix_kv_cache(cache: Any) -> int:
-    """Copy out cached tensors that view a larger buffer; returns bytes released."""
     import torch
 
     from .diffusion_q21_host_prefix import on_host
@@ -48,7 +47,6 @@ def compact_prefix_kv_cache(cache: Any) -> int:
 
 
 def _returned_cache(output: Any) -> Any:
-    # FLUX.2 builds the cache in the extract forward and returns it.
     cache = getattr(output, "kv_cache", None)
     if cache is None and isinstance(output, tuple):
         cache = next((o for o in output[1:] if o is not None and not hasattr(o, "shape")), None)
@@ -60,8 +58,7 @@ _TRACK_HOOK_ATTR = "_unsloth_prefix_kv_track"
 
 
 def track_prefix_kv(transformer: Any) -> bool:
-    """Weakly record the denoiser's prefix KV caches: Qwen-Image-2.1 keeps them as ``__call__`` locals through
-    VAE decode (~2 GiB per guidance branch at 1 MP)."""
+    """Qwen-Image-2.1 keeps its prefix KV caches as __call__ locals through VAE decode."""
     if transformer is None or getattr(transformer, _TRACK_HOOK_ATTR, None) is not None:
         return False
     if not _takes_prefix_kv(transformer):
@@ -92,11 +89,11 @@ def track_prefix_kv(transformer: Any) -> bool:
 
 
 def release_prefix_kv(transformer: Any) -> int:
-    """Set tracked caches' per-layer tensors to None; returns bytes freed. Only safe after the last denoiser call."""
+    """Only safe after the last denoiser call."""
     import torch
 
     seen = getattr(transformer, _SEEN_ATTR, None) if transformer is not None else None
-    # a tensor-parallel denoiser keeps the K/V per card in its own stack; the pipeline's cache objects stay empty
+    # A tensor-parallel denoiser keeps the K/V per card in its own stack.
     from .diffusion_tp2 import release_kv as _release_tp_kv
 
     released = _release_tp_kv(transformer) if transformer is not None else 0

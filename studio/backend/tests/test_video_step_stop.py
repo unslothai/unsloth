@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stop inside one denoiser step: it ends before the next block, in every video family, and the next clip is unchanged."""
-
 from __future__ import annotations
 
 import sys
@@ -33,7 +31,6 @@ saved = ltx.saved
 
 
 def _family(name, monkeypatch):
-    """(backend, render(video id)) of a tiny real pipeline."""
     if name == "wan":
         wan._wan_classes()
         backend = wan._backend(monkeypatch)
@@ -151,6 +148,50 @@ def test_quick_blocks_queue_up_and_long_ones_do_not():
     assert _unfinished(0, short_call_s = 10.0) == 1
 
 
+class _Card:
+    def __init__(
+        self,
+        monkeypatch,
+        prepare = 0.06,
+    ):
+        self.now = self.free = self.idle = self.longest_stop = 0.0
+        self.prepare = prepare
+        clock = types.SimpleNamespace(monotonic = lambda: self.now, sleep = self._sleep)
+        monkeypatch.setattr(stop_pacing, "time", clock)
+
+    def _sleep(self, seconds):
+        self.now += seconds
+
+    def record(self):
+        done = self.free
+        return types.SimpleNamespace(query = lambda: self.now >= done)
+
+    def run(self, blocks):
+        check = stop_pacing.paced_check(
+            lambda: None, self.record, long_call_s = 0.5, short_call_s = 0.05
+        )
+        for seconds in blocks:
+            check()
+            self.longest_stop = max(self.longest_stop, self.free - self.now)
+            self.now += self.prepare
+            self.idle += max(0.0, self.now - self.free)
+            self.free = max(self.free, self.now) + seconds
+        return self
+
+
+def test_one_slow_block_does_not_hold_back_the_rest_of_the_clip(monkeypatch):
+    even = _Card(monkeypatch).run([0.25] * 100)
+    slow = _Card(monkeypatch).run([0.25] * 10 + [1.0] + [0.25] * 89)
+    assert slow.idle - even.idle < 4 * 0.06
+
+
+def test_blocks_that_are_all_slow_are_not_queued(monkeypatch):
+    card = _Card(monkeypatch).run([0.8] * 40)
+    late = _Card(monkeypatch).run([0.8] * 4)
+    assert card.longest_stop == late.longest_stop <= 0.8
+    assert card.idle > 30 * 0.06
+
+
 def test_a_device_that_is_never_behind_is_looked_at_less_often_until_it_is():
     polls, events, stop = [0], [], [False]
 
@@ -168,7 +209,7 @@ def test_a_device_that_is_never_behind_is_looked_at_less_often_until_it_is():
     assert len(events) < 45
     stop[0] = True
     with pytest.raises(stop_pacing.StopRequested):
-        before()  # a Stop is seen at every call, looked at or not
+        before()
     stop[0], polls[0] = False, 2
     for _ in range(20):
         before()
@@ -204,7 +245,7 @@ def test_other_threads_and_whole_compiled_denoisers_are_left_alone():
 
 @pytest.mark.parametrize("error", [stop_pacing.StopRequested, torch.OutOfMemoryError])
 def test_a_cut_step_leaves_no_block_on_the_card(monkeypatch, error):
-    """A MiniMax-H3 denoiser streamed by diffusers: what stays on the card counts as used when the next clip is checked."""
+    """Blocks left on the card count as used when the next clip is checked."""
     pytest.importorskip("diffusers", minversion = "0.42")
     import contextlib
 
@@ -248,12 +289,12 @@ def test_a_cut_step_leaves_no_block_on_the_card(monkeypatch, error):
             if tensor in group.cpu_param_dict
         )
 
-    monkeypatch.setattr(stop_pacing, "_on_card", copied)  # the "card" of this test is the CPU
+    monkeypatch.setattr(stop_pacing, "_on_card", copied)  # This test's "card" is the CPU.
 
     def on_card():
         return [group for group in groups if copied(group)]
 
-    # Outside the loop's own check, so both errors come from inside a block.
+    # Hooks outside the loop's check make errors come from inside a block.
     def fail(*_):
         assert on_card()
         raise error("no room")
@@ -271,8 +312,7 @@ def test_a_cut_step_leaves_no_block_on_the_card(monkeypatch, error):
 
 @pytest.mark.parametrize("prefetched", [False, True])
 def test_a_failed_render_only_touches_what_is_on_the_card(monkeypatch, prefetched):
-    """An error before the denoiser ran leaves its weights alone; one inside it returns the top-level group, which
-    Studio's prefetcher does not drive."""
+    """Studio's prefetcher does not drive the top-level group."""
     from core.inference import diffusion_memory as dm
 
     class _Group:

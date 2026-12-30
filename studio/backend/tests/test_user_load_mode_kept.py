@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#25647: a --load-mode none the user chose was replaced by mmap on every load larger than the free
-RAM. It now stays, with a warning. The automatic mode and page-locks are still memory-mapped.
-Also #25596: Qwen4 with a quantized KV cache on Vulkan launches with LLAMA_QSA_VIEW=0."""
+"""#25647: a user's --load-mode none is kept. #25596: Qwen4 on Vulkan and QSA view."""
 
 from __future__ import annotations
 
@@ -45,8 +43,6 @@ def _host(
     commit_gb = 64,
     platform = "win32",
 ):
-    """The reporter's PC: Qwen4-35B-A3B UD-Q4_K_M (22 GiB and a 10.7 GiB lookup table) on an
-    integrated GPU that shares 32 GB of RAM. ``igpu`` off: the same model beside an 8 GB card."""
     memory = [(0, 28 * 1024, 0)] if igpu else [(0, 8 * 1024, 8 * 1024)]
     backend, gguf = _backend(tmp_path, vulkan = igpu, memory = memory)
     backend._launch_host_shortfall_message = LlamaCppBackend._launch_host_shortfall_message.__get__(
@@ -108,7 +104,7 @@ def test_a_chosen_none_stays_with_a_warning(tmp_path, monkeypatch, asked, igpu, 
     cmd = _launch(backend, gguf, **MANUAL, **asked)["cmd"]
 
     assert _modes(cmd, "--load-mode") == ["none"] or "--no-mmap" in cmd, cmd
-    # The lookup table was left on auto, which keeps it in RAM on an integrated GPU.
+    # The lookup table on auto stays in RAM on an integrated GPU.
     assert _modes(cmd, "--lazy-mode") == (["on"] if igpu else []), cmd
     warning = backend.last_load_warning or ""
     assert warning.count(KEPT) == 1, warning
@@ -146,9 +142,20 @@ def test_auto_and_a_page_lock_are_mapped_as_before(tmp_path, monkeypatch, asked)
     assert KEPT not in (backend.last_load_warning or "")
 
 
-def test_windows_without_the_commit_for_it_still_maps(tmp_path, monkeypatch):
-    """Kept there, the pre-check would refuse the load outright instead of loading it."""
+_PAGEFILES = pytest.mark.parametrize("growth_gb", [None, 0, 64])
+
+
+def _pagefile(monkeypatch, growth_gb):
+    state = (
+        None if growth_gb is None else llama_cpp_module._WindowsPagefile("system", growth_gb * 1024)
+    )
+    monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_state", lambda: state)
+
+
+@_PAGEFILES
+def test_windows_without_the_commit_for_it_still_maps(tmp_path, monkeypatch, growth_gb):
     backend, gguf = _host(tmp_path, monkeypatch, igpu = False, avail_gb = 12, commit_gb = 13)
+    _pagefile(monkeypatch, growth_gb)
 
     cmd = _launch(backend, gguf, **MANUAL, load_mode = "none")["cmd"]
 
@@ -169,9 +176,11 @@ def test_the_cpu_replay_keeps_it_too(tmp_path, monkeypatch, free_gb):
     assert warning.count(KEPT) == 1 and "memory-mapped, so" not in warning, warning
 
 
+@_PAGEFILES
 @pytest.mark.parametrize("commit_gb, kept", [(64, True), (14, False)], ids = ["room", "short"])
-def test_the_cpu_replay_on_windows_needs_the_commit_for_it(tmp_path, monkeypatch, commit_gb, kept):
-    """The card held the model, so only the CPU replay can run out of commit; mapped it still loads."""
+def test_the_cpu_replay_on_windows_needs_the_commit_for_it(
+    tmp_path, monkeypatch, commit_gb, kept, growth_gb
+):
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 12 * 1024
     )
@@ -181,7 +190,7 @@ def test_the_cpu_replay_on_windows_needs_the_commit_for_it(tmp_path, monkeypatch
     monkeypatch.setattr(
         llama_cpp_module, "_windows_host_commit_headroom_mib", lambda: commit_gb * 1024
     )
-    monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_state", lambda: None)
+    _pagefile(monkeypatch, growth_gb)
 
     env: dict = {}
     replay, _cwd, note = backend._prepare_cpu_fallback_launch(
@@ -251,6 +260,8 @@ def test_amd_cards_keep_the_faster_path(tmp_path, names, argv, env, off):
     assert llama_cpp_module._vulkan_qsa_view_off(cmd, env, "qwen4exp", devices) is off
 
 
+# Counts the hand-overs of one plan.
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_the_launch_hands_over_the_devices_it_already_read(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(

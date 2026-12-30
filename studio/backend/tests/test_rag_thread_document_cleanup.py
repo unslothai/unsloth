@@ -76,6 +76,19 @@ def _chunk_count(thread_id):
         conn.close()
 
 
+def test_the_file_list_tells_same_sized_files_apart(client):
+    for thread_id, rent in (("first", "950"), ("copy", "950"), ("edited", "850")):
+        _create_thread(client, thread_id)
+        _upload(client, thread_id, "lease.txt", f"The rent is {rent} pounds.")
+
+    documents = client.get("/api/rag/documents").json()["documents"]
+    listed = {doc["threadId"]: doc for doc in documents}
+
+    assert len({doc["sizeBytes"] for doc in documents}) == 1
+    assert listed["first"]["sha256"] == listed["copy"]["sha256"]
+    assert listed["first"]["sha256"] != listed["edited"]["sha256"]
+
+
 def test_deleting_a_thread_removes_its_uploaded_documents(client):
     _create_thread(client, "doomed")
     _create_thread(client, "kept")
@@ -207,8 +220,7 @@ def _add_message(client, thread_id, message_id):
     assert response.status_code == 200, response.text
 
 
-# The fork's clock correction carries the request's own latency, so events need to sit well apart
-# from it; 10 ms was inside a CI runner's latency and the Windows clock tick.
+# Events must sit well apart to exceed CI request latency.
 _EVENT_GAP_S = 0.5
 
 

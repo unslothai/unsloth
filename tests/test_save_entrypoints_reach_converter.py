@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""A save entry point must reach its converter; a splice once left the call after an early return."""
 
 import ast
 from pathlib import Path
@@ -47,18 +34,16 @@ def _calls(node):
 
 
 def test_save_pretrained_gguf_calls_the_converter(tree):
-    """Without the save_to_gguf call the function is an expensive no-op that reports success."""
     assert "save_to_gguf" in _calls(_func(tree, "unsloth_save_pretrained_gguf"))
 
 
 def test_push_to_hub_gguf_reaches_a_converter(tree):
-    """Same hazard, same shape, different entry point."""
     calls = _calls(_func(tree, "unsloth_push_to_hub_gguf"))
     assert calls & {"save_to_gguf", "unsloth_save_pretrained_gguf"}, sorted(calls)
 
 
 def test_the_gguf_conversion_is_not_dead_code(tree):
-    """The call must be reachable, not just present: a grep passes dead code after a return."""
+    """Reachable, not just present: a grep passes dead code after a return."""
     fn = _func(tree, "unsloth_save_pretrained_gguf")
     assert "save_to_gguf" in _calls(fn)
     for owner in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n is not fn):
@@ -71,7 +56,6 @@ def test_the_gguf_conversion_is_not_dead_code(tree):
 
 
 def _unreachable(body):
-    """Statements following an unconditional terminator in one block."""
     for i, stmt in enumerate(body):
         if isinstance(stmt, (ast.Return, ast.Raise, ast.Continue, ast.Break)):
             return body[i + 1 :]
@@ -87,7 +71,6 @@ def _unreachable_calls(fn, name):
 
 
 def test_no_function_in_save_py_has_a_stranded_body(tree):
-    """A statement after an unconditional top-level return is dead code or a splice, so fail on it."""
     offenders = []
     for fn in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)):
         stranded = _unreachable(fn.body)
@@ -101,14 +84,12 @@ def test_no_function_in_save_py_has_a_stranded_body(tree):
 
 
 def test_the_disk_helper_is_a_module_level_function(tree):
-    """The helper was nested by accident once; nesting it again would re-break its caller."""
     names = [n.name for n in tree.body if isinstance(n, ast.FunctionDef)]
     assert "_gguf_failure_looks_like_disk" in names
     assert "unsloth_save_pretrained_gguf" in names
 
 
 def test_the_disk_helper_is_actually_used(tree):
-    """It narrows the Kaggle disk claim; if unused, the claim silently becomes unconditional."""
     assert "_gguf_failure_looks_like_disk" in _calls(_func(tree, "unsloth_save_pretrained_gguf"))
 
 

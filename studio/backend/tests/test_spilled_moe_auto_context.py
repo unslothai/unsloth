@@ -116,10 +116,8 @@ def test_the_share_is_one_constant(tmp_path, _moe_cache_host, monkeypatch):
 def test_any_spill_takes_the_expert_cache_at_every_spilled_share(share, admitted):
     admits = lc._moe_cache_share_admits
     assert admits(share, drafter = False, any_spill = True) is admitted
-    # Without it the measured band holds.
     assert admits(0.05, drafter = False) is False
     assert admits(0.9, drafter = False) is False
-    # The switch still wins both ways.
     assert admits(share, drafter = False, switch = "off", any_spill = True) is False
 
 
@@ -159,7 +157,6 @@ def test_only_qwen4_by_name_takes_the_cache_at_any_spill(
 def test_a_low_share_qwen4exp_plan_takes_the_cache_only_for_qwen4(
     tmp_path, _moe_cache_host, identifier, cached
 ):
-    # Most of 15 GiB of experts spill off an 8 GB card: under the band's floor.
     _backend, cmd = placement._cache_launch(
         tmp_path,
         memory = [(0, 8_000, 8_192)],
@@ -170,8 +167,7 @@ def test_a_low_share_qwen4exp_plan_takes_the_cache_only_for_qwen4(
 
 
 def test_every_launch_gpu_holds_its_compute_reserve():
-    """The spilling launch keeps every GPU, so a context the pooled budget admits still stops where the smallest
-    card can no longer hold its replicated compute scratch."""
+    """The smallest card must still hold its replicated compute scratch."""
     gib = 1024**3
     b = LlamaCppBackend(manages_processes = False)
     b._n_experts = 256
@@ -230,7 +226,7 @@ def test_a_spilled_qwen4_keeps_embedded_mtp_at_the_spilled_depth(tmp_path):
     backend, cmd = _spilled_hybrid_launch(tmp_path / "q", "unsloth/Qwen4-GGUF")
     assert cmd[cmd.index("--fit") + 1] == "on", cmd
     assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
-    # Routed experts spilled draft deeper than a dense hybrid's stepped KV (this fake target has no MoE layers).
+    # This fake target has no MoE layers.
     expected = (
         lc._spilled_moe_mtp_draft_n_max(("unsloth/Qwen4-GGUF",))
         if backend.n_moe_layers > 0
@@ -238,20 +234,20 @@ def test_a_spilled_qwen4_keeps_embedded_mtp_at_the_spilled_depth(tmp_path):
     )
     assert _flag(cmd, "--spec-draft-n-max") == str(expected)
     assert backend.spec_fallback_reason is None
-    # The depth is Studio's pick, not a requested one, so an unchanged reload still matches.
+    # The depth is Studio's pick, so an unchanged reload still matches.
     assert backend._spec_draft_n_max is None
 
     flash, flash_cmd = _spilled_hybrid_launch(tmp_path / "f", "unsloth/Qwen3.8-Flash-Next-GGUF")
     assert _flag(flash_cmd, "--spec-type") == "none", flash_cmd
     assert flash.spec_fallback_reason == "mtp_partial_offload"
-    # The kept head's draft context grows past what the fitter measures: that much more stays free.
+    # The kept head's draft context outgrows the fitter's measure, so more stays free.
     assert int(_flag(cmd, "--fit-target")) == int(_flag(flash_cmd, "--fit-target")) + (
         lc._SPILLED_MOE_MTP_SCRATCH_MIB
     )
 
 
 def test_a_spilled_qwen4_drops_mtp_after_the_no_vram_recovery(tmp_path, monkeypatch):
-    # OOM recovery sets drafter_no_vram and drops the MTP overhead from the fit: MTP must stay off.
+    # OOM recovery sets drafter_no_vram, dropping MTP overhead from the fit: MTP must stay off.
     orig = lc.LlamaCppBackend._build_speculative_flags
 
     def forced(self, *args, **kwargs):
@@ -312,14 +308,13 @@ def _last_value(cmd, name):
     [
         ("unsloth/Qwen4-GGUF", 0, True),
         ("unsloth/Qwen3.8-Flash-Next-GGUF", 0, False),
-        # An explicit context wins over the head.
         ("unsloth/Qwen4-GGUF", 8192, False),
     ],
 )
 def test_auto_context_shrinks_to_keep_the_qwen4_mtp_head(
     tmp_path, monkeypatch, identifier, n_ctx, kept
 ):
-    # The head misses at the Auto context and fits at half of it, below the MLA heads' floor.
+    # The head misses at Auto context but fits at half, below the MLA heads' floor.
     backend, gguf = placement._tight_embedded_mtp_backend(
         tmp_path, monkeypatch, architecture = "qwen4exp", floor = 8192
     )
@@ -386,10 +381,8 @@ def test_every_qwen4_rule_reads_the_model_name_not_its_folders(case, expected):
     b._gguf_general_names = (case["header"],) if case["header"] else ()
     b._nextn_predict_layers = 1
     headers = b._gguf_general_names
-    # Expert cache at any spill, spilled MTP and the Auto context that keeps the head.
     assert b._moe_cache_on_any_spill(case["path"]) is expected
     assert bool(b._spilled_mtp_scratch_mib(case["path"], "auto", None, None)) is expected
-    # Draft depth.
     depth = lc._mtp_default_draft_n_max(True, (case["identifier"], case["path"]), headers)
     assert (
         depth == lc._QWEN4_MTP_DRAFT_N_MAX
@@ -410,7 +403,7 @@ def _qwen4_named(backend):
 
 
 def test_qwen4_keeps_its_head_on_fewer_slots_before_less_context(tmp_path):
-    # Four slots fit the head only at half context; two fit at full context, so slots drop first.
+    # Four slots fit the head only at half context; two fit at full context.
     gb = 1024**3
     backend, gguf = placement._per_slot_mtp_backend(tmp_path, gb_per_slot = 2.0)
     backend._estimate_mtp_overhead_bytes = lambda n_ctx, *a, _np = None, n_parallel = None, **k: int(
@@ -515,7 +508,6 @@ def test_an_explicit_depth_keeps_mtp_below_the_residency_floor(tmp_path, monkeyp
 def test_the_spilled_context_never_costs_the_ubatch_raise(
     tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib, kept
 ):
-    # Without the expert cache, evicted experts run from host RAM: the residency limit decides.
     # No smaller raise fits here either, so only the context can give way.
     monkeypatch.setenv("UNSLOTH_MOE_CACHE", "off")
     monkeypatch.setattr(lc, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
@@ -528,11 +520,9 @@ def test_the_spilled_context_never_costs_the_ubatch_raise(
     monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "auto")
     _backend, cmd = _spilled_moe(tmp_path / "auto")
     if kept:
-        # The raise passes at the floor context: the context stops where it still passes.
         assert placement._ubatch_values(cmd) == ["2048"], cmd
         assert lc._AUTO_OFFLOAD_CTX < _ctx(cmd) < searched, cmd
     else:
-        # Not even the floor keeps it: the context is not traded for nothing.
         assert placement._ubatch_values(cmd) == [], cmd
         assert _ctx(cmd) == searched, cmd
 
@@ -602,7 +592,7 @@ def test_the_cache_keeps_the_auto_context_when_no_raise_keeps_its_room(
 
 
 def test_a_smaller_raise_keeps_the_whole_spilled_context(tmp_path, _moe_cache_host, monkeypatch):
-    # Only the full micro-batch grows the compute buffer here: 1536 keeps the experts and the context.
+    # Only the full micro-batch grows the compute buffer here.
     monkeypatch.setenv("UNSLOTH_MOE_CACHE", "off")
     placement._ubatch_sized_compute_buffer(monkeypatch, 2.0)
     for sub in ("off", "auto"):
@@ -623,8 +613,7 @@ def test_the_raise_is_priced_at_the_loads_own_context(
     tmp_path, _moe_cache_host, monkeypatch, n_ctx, ubatch
 ):
     monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
-    # Qwen4's context scratch grows with micro-batch x context (about 6 bytes per pair): at a 1M
-    # context the 2048 buffer leaves no room for the dense weights, at the Auto context it fits.
+    # Qwen4 context scratch grows with micro-batch x context, about 6 bytes per pair.
     monkeypatch.setattr(
         LlamaCppBackend,
         "_compute_buffer_ctx_bytes",
@@ -635,7 +624,6 @@ def test_the_raise_is_priced_at_the_loads_own_context(
 
 
 def _spilled_qwen4(tmp_path, **load_kwargs):
-    """_spilled_moe named Qwen4, so the any-spill cache and the spilled MTP floor apply."""
     return _spilled_arch(tmp_path, "qwen4exp", "unsloth/Qwen4-GGUF", **load_kwargs)
 
 
@@ -668,7 +656,6 @@ def _spilled_arch(
 
 
 def _mapped_load_ram_short(monkeypatch):
-    """RAM cannot hold the whole mapped load plus the server's growth either: no cache on mmap."""
     real_fit = LlamaCppBackend._fit_derived_load_mode
 
     def fit(self, **kw):
@@ -684,7 +671,7 @@ def test_the_mmap_cache_drop_truth_table():
     assert dropped(None, None, [], {})
     # Studio's own pinned load keeps the cache.
     assert not dropped("none", None, [], {})
-    # A load mode named anywhere else decides at launch, as before.
+    # A load mode named elsewhere decides at launch.
     assert not dropped(None, "none", [], {})
     assert not dropped(None, None, ["--load-mode", "none"], {})
     assert not dropped(None, None, [], {"LLAMA_ARG_LOAD_MODE": "none"})
@@ -695,9 +682,7 @@ def test_a_cache_the_mmap_load_drops_is_never_priced(
     tmp_path, _moe_cache_host, monkeypatch, pinned
 ):
     monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
-    # Host RAM could pin the experts, but when the load stays memory-mapped (pinning would hold too
-    # much of the RAM) the cache is never launched: the micro-batch raise it would serve and the
-    # spilled MTP floor are priced without it, at the micro-batch that really launches.
+    # A memory-mapped load drops the cache, so the raise and MTP floor must be priced without it.
     placement._ubatch_sized_compute_buffer(monkeypatch, 2.0)
     monkeypatch.setattr(lc, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
     shares = []
@@ -717,7 +702,7 @@ def test_a_cache_the_mmap_load_drops_is_never_priced(
     monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "auto")
     if not pinned:
         monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: False)
-        # RAM still holds the experts pinned; only the mapped cache is off, so the drop decides.
+        # RAM still holds pinned experts; only the mapped cache is off, so the drop decides.
         monkeypatch.setenv(lc._MOE_CACHE_MMAP_ENV, "off")
     shares.clear()
     _backend, cmd = _spilled_qwen4(tmp_path / "run")
@@ -754,9 +739,7 @@ def test_the_spilled_qwen4_mtp_floor_follows_the_expert_cache(
 def test_qwen4_pins_only_together_with_the_expert_cache(
     tmp_path, _moe_cache_host, monkeypatch, small_growth_fits
 ):
-    # The default prompt cache makes pinning hold too much RAM; with the cache's own retry (table read
-    # lazily, smallest prompt cache) it fits, so the load is pinned for the cache and the prompt cache
-    # is capped to what keeps the pin within the safe share. Never pinned without the cache.
+    # Pinning for the cache caps the prompt cache to stay in the safe share; never pin without the cache.
     limit = 2 * GIB
 
     def keeps(
@@ -785,7 +768,6 @@ def test_qwen4_pins_only_together_with_the_expert_cache(
 def test_the_expert_cache_pins_only_the_experts_the_fit_leaves_on_the_cpu():
     host = lc._moe_cache_host_expert_bytes
     assert host(20 * GIB, 8 * GIB) == 8 * GIB
-    # Capped at every expert, never negative, and every expert when the fit is unpriced.
     assert host(20 * GIB, 30 * GIB) == 20 * GIB
     assert host(20 * GIB, -1.0) == 0
     assert host(20 * GIB, None) == 20 * GIB
@@ -804,9 +786,7 @@ def test_the_expert_cache_pins_only_the_experts_the_fit_leaves_on_the_cpu():
 def test_moe_families_pin_for_the_expert_cache(
     tmp_path, _moe_cache_host, monkeypatch, arch, ident, pins
 ):
-    # A spilled gemma-4 left memory-mapped thrashes the page cache on a 12 GB card (4.4 to 6.9 tok/s
-    # against 56.5 pinned with the cache): like Qwen4 it is pinned for the expert cache when only the
-    # default prompt cache keeps the plain pin out. Every other MoE takes the same path.
+    # A spilled gemma-4 left memory-mapped thrashes the page cache, so it is pinned like Qwen4.
     limit = 2 * GIB
     monkeypatch.setattr(
         LlamaCppBackend,
@@ -831,9 +811,7 @@ def test_moe_families_pin_for_the_expert_cache(
 def test_a_refused_pin_keeps_the_expert_cache_on_a_mapped_load_ram_holds(
     tmp_path, _moe_cache_host, monkeypatch, page_cache_holds
 ):
-    # Pinning is refused at any growth (safe share of RAM). When RAM still holds the whole mapped
-    # load plus the server's baseline, the cache rides the memory-mapped load (no --load-mode none)
-    # with a prompt cache that keeps that true; when it does not, there is no cache, as before.
+    # Pinning refused: the cache rides the mmap load only if RAM holds it all plus server growth.
     monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: False)
     if not page_cache_holds:
         _mapped_load_ram_short(monkeypatch)
@@ -849,8 +827,7 @@ def test_a_refused_pin_keeps_the_expert_cache_on_a_mapped_load_ram_holds(
 def test_the_mapped_expert_cache_stays_off_where_it_was_not_measured(
     tmp_path, _moe_cache_host, monkeypatch, gate
 ):
-    # UNSLOTH_MOE_CACHE_MMAP=off, and a ROCm build whose libllama re-uploads pageable experts for
-    # every prompt batch (no reuse change here), keep the refused pin without the cache.
+    # ROCm without the reuse change re-uploads pageable experts every batch, so no mmap cache.
     monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: False)
     if gate == "kill_switch":
         monkeypatch.setenv(lc._MOE_CACHE_MMAP_ENV, "off")
@@ -863,7 +840,7 @@ def test_the_mapped_expert_cache_stays_off_where_it_was_not_measured(
 
 @pytest.mark.parametrize("spec_type", ["mtp", "mtp+ngram"])
 def test_an_explicit_mtp_on_a_spilled_qwen4_keeps_its_depth_and_reserve(tmp_path, spec_type):
-    # Depth 1 vs 2 under a spill is a coin flip across consumer cards, so an explicit pick keeps the default.
+    # Spilled depth 1 vs 2 is a coin flip across consumer cards, so explicit MTP keeps the default.
     backend, cmd = _spilled_hybrid_launch(
         tmp_path / "q", "unsloth/Qwen4-GGUF", speculative_type = spec_type
     )
@@ -886,8 +863,7 @@ def test_an_explicit_mtp_on_a_spilled_qwen4_keeps_its_depth_and_reserve(tmp_path
 def test_a_named_prompt_cache_is_priced_in_the_pin_for_the_expert_cache(
     tmp_path, _moe_cache_host, monkeypatch, load_kwargs
 ):
-    # Studio caps only a prompt cache it sizes itself: a named 8 GB one rides the pin in full, so the
-    # pin for the cache is refused and the cache rides the mapped load RAM still holds.
+    # Studio caps only a prompt cache it sizes itself, not a named one.
     monkeypatch.setattr(
         LlamaCppBackend,
         "_pinned_load_mode_keeps",
@@ -914,7 +890,6 @@ def test_an_explicit_mtp_on_a_spilled_qwen4_keeps_a_named_depth(tmp_path, load_k
 
 @pytest.mark.parametrize("spec_type", ["auto", "mtp"])
 def test_moe_layers_on_cpu_keep_the_qwen4_default_depth(tmp_path, spec_type):
-    # Manual MoE Layers on CPU: Auto and an explicit MTP agree on the default depth.
     backend, gguf = placement._hybrid_mtp_backend(tmp_path, partial_offload = False)
     read = backend._read_gguf_metadata
 
@@ -939,7 +914,7 @@ def test_moe_layers_on_cpu_keep_the_qwen4_default_depth(tmp_path, spec_type):
 
 
 def _rocm_without_torch(monkeypatch, signal):
-    """A chat-only AMD install: no torch, so only llama-server's backend or the host says ROCm."""
+    """No torch (chat-only AMD): only llama-server's backend or the host says ROCm."""
     import utils.llama_cpp_freshness as freshness
     import utils.llama_cpp_path_settings as path_settings
 
@@ -1004,7 +979,6 @@ def test_a_torchless_cuda_install_keeps_the_pin_for_cache(
 
 
 def _qwen4_on_24gb(tmp_path, free_mib):
-    """A 16 GB Qwen4 (14 GB routed experts) on a 24 GB card, Auto context, q8_0 KV."""
     backend, gguf = placement._backend(tmp_path, vulkan = False, memory = [(0, free_mib, 24_576)])
     backend._get_gguf_size_bytes = lambda _path: int(16 * GIB)
     backend._n_layers = 40

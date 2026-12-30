@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A max_tokens equal to the whole window is not a real cap and must not be priced as one."""
-
 from routes.inference import (
     _OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS,
     _openai_llama_admission_output_allowance,
@@ -33,7 +31,7 @@ class TestWhatCountsAsUnstated:
         )
 
     def test_a_cap_of_the_whole_window_is_unstated(self):
-        """This is the "Max" setting, and it is the default."""
+        """The "Max" setting, which is the default."""
         assert (
             _openai_llama_admission_output_allowance(32768, budget = 32768, prompt_tokens = 100)
             == _OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS
@@ -46,14 +44,12 @@ class TestWhatCountsAsUnstated:
         )
 
     def test_a_cap_just_under_the_window_is_still_a_cap(self):
-        """Only the whole window is unstated; nearly all of it is a statement and is charged."""
         assert (
             _openai_llama_admission_output_allowance(32767, budget = 32768, prompt_tokens = 100)
             == 32767
         )
 
     def test_it_never_exceeds_what_is_left(self):
-        """On a cache smaller than the allowance, stay inside the budget."""
         assert (
             _openai_llama_admission_output_allowance(None, budget = 2048, prompt_tokens = 1800) == 248
         )
@@ -73,7 +69,6 @@ class TestTheDefaultChatNoLongerTakesTheWholeCache:
         assert cost <= _OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS + 100
 
     def test_four_default_chats_fit_at_once(self):
-        """The change, as the user sees it: four chats on Max have to fit together."""
         cost = self._cost(_chat(max_tokens = self.BUDGET))
         assert cost * 4 <= self.BUDGET, (
             f"four default chats cost {cost * 4} against a {self.BUDGET} cache, so they "
@@ -85,12 +80,10 @@ class TestTheDefaultChatNoLongerTakesTheWholeCache:
         assert cost * 4 <= self.BUDGET
 
     def test_a_named_cap_is_unaffected(self):
-        """Backwards compatible: a stated cap is still priced prompt plus cap."""
         small = self._cost(_chat(max_tokens = 512))
         assert small < self._cost(_chat(max_tokens = 8192))
 
     def test_max_completion_tokens_spelling_counts_too(self):
-        """The supported spelling reaches the same resolver, so "Max" through it counts."""
         assert self._cost(_chat(max_completion_tokens = self.BUDGET)) < self.BUDGET
 
 
@@ -102,7 +95,7 @@ class TestNothingChangesWhereThereIsNoBudget:
 
 
 class TestMaxIsPerRequestNotPerCache:
-    """Under ``--no-kv-unified`` Max is one slot's window, not the aggregate budget of N caches."""
+    """Under --no-kv-unified, Max is one slot's window, not the aggregate budget."""
 
     # per slot, and what "Max" sends
     WINDOW = 4096
@@ -139,7 +132,6 @@ class TestMaxIsPerRequestNotPerCache:
         )
 
     def test_an_unknown_window_falls_back_to_the_budget(self):
-        """Which is the unified case, where the two are the same number anyway."""
         assert (
             _openai_llama_admission_output_allowance(
                 self.BUDGET, budget = self.BUDGET, prompt_tokens = 100, context_window = None
@@ -167,7 +159,7 @@ class TestMaxIsPerRequestNotPerCache:
 
 
 class TestTheAllowanceFitsTheAdvertisedSlots:
-    """A flat allowance larger than a share on a small cache lets fewer than capacity chats fit."""
+    """A flat allowance above a share lets fewer than capacity chats fit a small cache."""
 
     def _cost(self, budget, capacity):
         return _openai_llama_admission_tokens(
@@ -183,7 +175,6 @@ class TestTheAllowanceFitsTheAdvertisedSlots:
             assert cost * 4 <= budget, f"{budget} cache admits only {budget // cost} of 4"
 
     def test_a_large_cache_is_unchanged(self):
-        """The clamp must bite only where the share is the tighter of the two."""
         assert self._cost(32768, 4) == self._cost(262144, 4)
 
     def test_the_share_only_ever_lowers_the_allowance(self):
@@ -216,7 +207,7 @@ class TestTheAllowanceFitsTheAdvertisedSlots:
 
 
 class TestTheAllowanceCannotExceedOneSlot:
-    """Clamp the allowance to one slot's WINDOW, not the aggregate budget, which a slot cannot exceed."""
+    """Clamp to one slot's window, not the aggregate budget, which a slot cannot exceed."""
 
     WINDOW = 4096
     BUDGET = WINDOW * 4
@@ -253,7 +244,6 @@ class TestTheAllowanceCannotExceedOneSlot:
         )
 
     def test_unified_is_unchanged(self):
-        """window == budget there, so this clamp is the same arithmetic it always was."""
         assert (
             _openai_llama_admission_output_allowance(
                 2048, budget = 2048, prompt_tokens = 1800, context_window = 2048

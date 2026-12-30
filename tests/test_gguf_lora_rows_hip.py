@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A packed GGUF or FP8 weight (+ LoRA) in one launch on Radeon (unsloth/kernels/gguf_lora_rows_hip.py): which calls it takes
-(anywhere), its products against the reference decoder in float64 and whole layers and models (on a Radeon it supports)."""
-
 import types
 
 import pytest
@@ -74,8 +71,6 @@ def taken(monkeypatch):
 
 
 class _Card(torch.Tensor):
-    """Says it is on card 0."""
-
     device = property(lambda self: torch.device("cuda", 0))
 
 
@@ -133,7 +128,6 @@ def test_a_failure_turns_it_off(monkeypatch, taken, capsys):
 
 
 def test_the_decode_route_calls_it(monkeypatch):
-    """fast_linear_forward hands over a GGUF layer with and without LoRA, not under grad and not an int8 one."""
     from unsloth.kernels import utils as U
     from unsloth.models import gguf_packed as P
 
@@ -159,6 +153,43 @@ def test_the_decode_route_calls_it(monkeypatch):
     U.fast_linear_forward(layer, X)
     assert len(seen) == 2
     assert P.GgufPackedState._unsloth_gguf_blocks and not P.GgufInt8PackedState._unsloth_gguf_blocks
+
+
+@pytest.mark.parametrize("head", [False, True])
+def test_a_layer_without_lora_and_the_output_head_take_it(monkeypatch, head):
+    from unsloth.kernels import utils as U
+    from unsloth.models import gguf_packed as P, gguf_packed_head as H_
+
+    kind = H_.UnslothGGUFOutputHead if head else P.UnslothGGUFLinear
+    layer = kind.from_packed(_packed(8, 64, 256), 8, 256, 64).eval()
+    seen = []
+
+    def kernel(X, state, A, B, scale, bias):
+        seen.append((tuple(X.shape), state.packed is layer.weight_packed, A, B, bias))
+        return torch.zeros(X.shape[0], 1, 64, dtype = X.dtype)
+
+    monkeypatch.setattr(P, "_ON_ROCM", True)
+    monkeypatch.setattr(U, "_gguf_lora_linear", kernel)
+    monkeypatch.setattr(H_, "_chunked_logits", lambda head, x: None)
+    monkeypatch.setattr(P, "_cached_matmul", lambda *args: None)
+    X = _on_card(torch.randn(3, 1, 256, dtype = torch.bfloat16))
+    with torch.no_grad():
+        assert (layer(X) == 0).all()
+        assert seen == [((3, 1, 256), True, None, None, None)]
+        assert layer(_on_card(X.view(1, 3, 256))) is None  # a prompt
+        assert layer(_on_card(X[:1].expand(129, 1, 256))) is None
+        layer.train()
+        assert layer(X) is None
+        layer.eval()
+    assert layer(X.requires_grad_()) is None if not head else True  # a gradient is asked for
+    X.requires_grad_(False)
+    with torch.no_grad():
+        monkeypatch.setattr(P, "_ON_ROCM", False)  # NVIDIA: not even asked
+        assert layer(X) is None
+        monkeypatch.setattr(P, "_ON_ROCM", True)
+        monkeypatch.setattr(U, "_gguf_lora_linear", None)  # the kernel does not build
+        assert layer(X) is None
+    assert len(seen) == 1
 
 
 def test_a_short_prompt_takes_it_too(monkeypatch, taken):
@@ -272,7 +303,7 @@ def test_graphs_are_the_default_without_packed_experts(monkeypatch):
 
 @pytest.mark.parametrize("rows", [1, 4, 16])
 def test_every_layer_of_a_chain_takes_it(monkeypatch, taken, rows):
-    """As in a decode step: each result lies in a wider buffer and is the next layer's input."""
+    """As in a decode step: each result lies in a wider buffer and is the next input."""
     from unsloth.kernels import utils as U
     from unsloth.models import gguf_packed as P
 
@@ -313,7 +344,6 @@ def _fp8(
     kind,
     dtype = torch.bfloat16,
 ):
-    """FP8 weights with every code but NaN in them, and their scales."""
     g = torch.Generator().manual_seed(N + K)
     codes = torch.randint(0, 254, (N, K), dtype = torch.uint8, generator = g)
     codes += (codes >= 127).to(torch.uint8)  # 0x7f and 0xff are NaN
@@ -394,7 +424,7 @@ def test_products_match_float64(monkeypatch, ggml_type, N, K, R, dtype):
     monkeypatch.setattr(L, "_ENV", "all")
     packed = _packed(ggml_type, N, K)
     W = dequantize_reference(packed, ggml_type, (N, K)).double().cuda()
-    # Random blocks have scales of any size: bring the products to about 1.
+    # Random block scales vary widely: bring the products to about 1.
     size = 1 / (W.norm(dim = 1).median() + 1e-30)
     packed, g = packed.cuda(), torch.Generator().manual_seed(N + K)
     for rows in (1, 4, 8, 9, 16, 37, 128):
@@ -451,8 +481,6 @@ def test_fp8_products_match_float64(monkeypatch, N, K, kind, R, scale_dtype, dty
 @pytest.mark.parametrize("rows", [1, 4])
 @pytest.mark.parametrize("ggml_type", [12, 14], ids = ["Q4_K", "Q6_K"])
 def test_a_small_lora_keeps_its_effect(monkeypatch, ggml_type, rows):
-    """A LoRA of 0.02% of the weight, half a rounding step or less: as much of it arrives as after rounding the exact
-    product once, which is about all of it."""
     from unsloth_zoo.gguf_kernels.reference import dequantize_reference
 
     monkeypatch.setattr(L, "_ENV", "all")
@@ -500,6 +528,24 @@ def test_a_layer_is_closer_to_float32_than_the_old_route(monkeypatch, lora):
             assert L.STATS["calls"] - before == (kernel is not None)
             errors.append(((out.double() - want).norm() / want.norm()).item())
     assert errors[0] <= 1.1 * errors[1], errors
+
+
+@gpu
+def test_the_output_head_rounds_once(monkeypatch):
+    from unsloth.models.gguf_packed_head import UnslothGGUFOutputHead, _chunked_logits
+
+    monkeypatch.setattr(L, "_ENV", "all")
+    head = UnslothGGUFOutputHead.from_packed(_packed(8, 4096, 512), 8, 512, 4096).cuda().eval()
+    W, X = head.dequantize_weight(torch.float32).double(), _tensors(8, 512, 1, 4, device = "cuda")[0]
+    want, calls = X.double() @ W.t(), L.STATS["calls"]
+    with torch.no_grad():
+        got, old = head(X), _chunked_logits(head, X)
+    assert L.STATS["calls"] == calls + 1
+    error, before = ((t.double() - want).norm() / want.norm() for t in (got, old))
+    assert (
+        error <= 1.01 * (want.bfloat16().double() - want).norm() / want.norm()
+        and error <= 1.01 * before
+    )
 
 
 @gpu

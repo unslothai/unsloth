@@ -5,8 +5,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type GgufVariantDetail,
   listGgufVariants,
+  rereadPendingExtras,
   useGgufVariantsCacheVersion,
 } from "../inventory";
+import { describeVariantListingError } from "@/features/model-picker";
 import { fingerprintToken } from "../lib/token-fingerprint";
 
 interface GgufVariantFetchState {
@@ -93,14 +95,14 @@ export function useGgufVariantFetchState({
         refreshError: null,
       };
     });
-    try {
-      const response = await listGgufVariants(repoId, hfToken || undefined, {
+    const read = () =>
+      listGgufVariants(repoId, hfToken || undefined, {
         preferLocalCache,
         includeCacheLocations,
         localPath: localVariantPath,
         signal: controller.signal,
       });
-      if (controller.signal.aborted) return;
+    const show = (response: Awaited<ReturnType<typeof read>>) =>
       setState({
         key: variantKey,
         scopeKey: variantScopeKey,
@@ -110,13 +112,21 @@ export function useGgufVariantFetchState({
         error: null,
         refreshError: null,
       });
+    try {
+      const response = await read();
+      if (controller.signal.aborted) return;
+      show(response);
+      void rereadPendingExtras(response, read, show, controller.signal);
     } catch (error) {
       if (controller.signal.aborted || isAbortError(error)) return;
       setState((prev) => {
         const sameScope = prev.scopeKey === variantScopeKey;
         const variants = sameScope ? prev.variants : null;
         const hasUsableVariants = !!variants && variants.length > 0;
-        const message = error instanceof Error ? error.message : errorFallback;
+        const message = describeVariantListingError(error, {
+          timedOut: "Timed out loading quantizations.",
+          failed: errorFallback,
+        });
         return {
           key: variantKey,
           scopeKey: variantScopeKey,
@@ -127,10 +137,6 @@ export function useGgufVariantFetchState({
           refreshError: hasUsableVariants ? message : null,
         };
       });
-    } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-      }
     }
   }, [
     enabled,

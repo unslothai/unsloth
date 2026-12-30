@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CLI override (--enable-tools/--disable-tools) beats the request, except True on /v1/messages
-where the request decides; default applies only when enable_tools is omitted, set only by unsloth
-studio run; other launchers leave it unset, so no tools"""
+"""CLI --enable-tools/--disable-tools beats the request, except True on /v1/messages, where request decides."""
 
 import contextvars
 from contextlib import contextmanager
@@ -89,7 +87,7 @@ SANDBOX_LEVELS = ("high", "low")
 
 
 def normalize_sandbox_level(value: Optional[str]) -> str:
-    """Absent reads as "high"; anything else is a caller bug, so it never silently loosens to "low"."""
+    """An unknown value raises, so it never silently loosens to "low"."""
     if value is None:
         return "high"
     level = str(value).strip().lower()
@@ -99,7 +97,6 @@ def normalize_sandbox_level(value: Optional[str]) -> str:
 
 
 def runs_without_os_sandbox(name: str, sandbox_level: Optional[str]) -> bool:
-    """Low: Python and Terminal run on software safeguards only, so they never claim OS isolation."""
     return name in OS_SANDBOXED_TOOLS and sandbox_level == "low"
 
 
@@ -108,7 +105,7 @@ def off_mode_still_gates(
     sandbox_level: Optional[str] = None,
     session_id: Optional[str] = None,
 ) -> bool:
-    """Whether "off" must still ask for this tool. Cached only; unknown counts as not isolated."""
+    """Whether "off" must still ask for this tool. Cached check only; unknown counts as not isolated."""
     # The desktop is outside every sandbox, so "off" keeps asking about what is risky there.
     if _is_computer_tool(name):
         return True
@@ -131,7 +128,6 @@ def tool_call_may_prompt(
     sandbox_level: Optional[str] = None,
     session_id: Optional[str] = None,
 ) -> bool:
-    """Before the arguments are known: whether a call to ``name`` could stop and ask."""
     if not confirm_tool_calls or bypass_permissions:
         return False
     if permission_mode == "off":
@@ -140,6 +136,18 @@ def tool_call_may_prompt(
         from core.inference.tools import is_always_safe_tool
         return not is_always_safe_tool(name)
     return True
+
+
+def can_ask_the_user(
+    *, confirm_tool_calls: bool, bypass_permissions: bool, permission_mode: Optional[str]
+) -> bool:
+    from core.inference.llama_keepwarm import is_unattended
+    return (
+        bool(confirm_tool_calls)
+        and not bypass_permissions
+        and permission_mode != "off"
+        and not is_unattended()
+    )
 
 
 def needs_tool_confirmation(
@@ -177,10 +185,10 @@ def needs_tool_confirmation(
         )
     if permission_mode == "off":
         return off_mode_still_gates(name, sandbox_level, session_id) and _classify(
-            is_high_risk, name, arguments, sandbox_level, python_analyses
+            is_high_risk, name, arguments, sandbox_level, python_analyses, session_id
         )
     if permission_mode == "auto":
-        return _classify(is_high_risk, name, arguments, sandbox_level, python_analyses)
+        return _classify(is_high_risk, name, arguments, sandbox_level, python_analyses, session_id)
     return True
 
 
@@ -190,14 +198,14 @@ def _classify(
     arguments,
     sandbox_level: Optional[str],
     python_analyses = None,
+    session_id: Optional[str] = None,
 ) -> bool:
     """The risk check, told the level: under Low the Terminal's shell is the host's."""
     from core.inference.tools import classifying_under, using_python_call_analyses
-    with classifying_under(sandbox_level), using_python_call_analyses(python_analyses):
+    with classifying_under(sandbox_level, session_id), using_python_call_analyses(python_analyses):
         try:
             return bool(is_high_risk(name, arguments))
         except RecursionError:
-            # Too deep to analyse counts as high risk.
             return True
 
 
@@ -211,16 +219,21 @@ def requires_os_isolation(
     prompted: bool,
     is_high_risk = None,
     sandbox_level: Optional[str] = None,
+    session_id: Optional[str] = None,
     python_analyses = None,
 ) -> bool:
-    """Whether the call must launch with tool_execution_mode required (no software fallback); prompted is passed in to avoid a cache race."""
+    """True means tool_execution_mode must be required; prompted is passed in to avoid a cache race."""
     if prompted or not confirm_tool_calls or bypass_permissions or permission_mode != "off":
         return False
     if name not in OS_SANDBOXED_TOOLS or runs_without_os_sandbox(name, sandbox_level):
         return False
     if is_high_risk is None:
         from core.inference.tools import is_high_risk_tool_call as is_high_risk
-    return _classify(is_high_risk, name, arguments, sandbox_level, python_analyses)
+    # Without isolation the call was gated by the session-aware answer; "required" would refuse it.
+    gated = off_mode_still_gates(name, sandbox_level, session_id)
+    return _classify(
+        is_high_risk, name, arguments, sandbox_level, python_analyses, session_id if gated else None
+    )
 
 
 def account_tool_stream(stream):
@@ -231,7 +244,7 @@ def account_tool_stream(stream):
         via_api_key_context,
     )
 
-    # An owner API-key request is rebound too: the tool thread must still know it came from an API key.
+    # Owner API-key requests are rebound too: the tool thread must know it came from an API key.
     if is_owner_context() and not via_api_key_context():
         return stream
     account = current_account()
@@ -254,7 +267,7 @@ def _tunnel_blocks_tools() -> bool:
 
 
 def get_cli_tool_policy() -> Optional[bool]:
-    """The operator's --enable-tools / --disable-tools alone, without the tunnel's tool-call block."""
+    """Ignores the tunnel's tool-call block."""
     if _force_disabled.get():
         return False
     return _tool_policy
@@ -281,32 +294,30 @@ def tools_off_message() -> str:
 
 
 def get_tool_policy_default() -> Optional[bool]:
-    """Fallback for an omitted `enable_tools`: None unless `unsloth studio run` installed one, else off."""
+    """Default for omitted `enable_tools`: None unless `unsloth studio run` installed one."""
     if _force_disabled.get():
         return False
     return _tool_policy_default
 
 
 def conversation_recall_allowed() -> bool:
-    """Recall reads only this thread's archive: `--disable-tools` keeps it, `tools_force_disabled` does not."""
+    """`--disable-tools` keeps conversation recall; `tools_force_disabled` does not."""
     return not (_force_disabled.get() or _web_search_kept.get())
 
 
 def force_disable_tools_for_request(*, keep_web_search: bool = False) -> None:
-    """Hard-disable server-side tools for the rest of this request's context, as the account binding lasts."""
     _force_disabled.set(True)
     _web_search_kept.set(keep_web_search)
 
 
 def allow_web_search_for_request() -> None:
-    """For a request that only searches the web. --disable-tools and the tunnel's pause still apply."""
+    """--disable-tools and the tunnel's pause still apply."""
     if _web_search_kept.get():
         _force_disabled.set(False)
 
 
 @contextmanager
 def tools_force_disabled() -> Iterator[None]:
-    """Hard-disable server-side tools for the current async context."""
     token = _force_disabled.set(True)
     try:
         yield

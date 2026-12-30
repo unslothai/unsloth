@@ -593,8 +593,7 @@ test("unterminated HTML delimiters do not rescan the remaining reply", () => {
   );
 });
 
-// Scope decides what is committed, so it cannot follow the reply's line ending.
-// This label is 999 normalised, 1000 raw under CRLF.
+// Scope must not follow the line ending.
 test("the render scope does not depend on the reply's line ending", () => {
   const label = `foo${" ".repeat(995)}`;
   const usage = `Before [reference][foo].\n\n${paragraphs(20)}`;
@@ -696,8 +695,7 @@ test("single-dollar parity affects the retained tail repair", () => {
 });
 
 test("a character class in code is not a footnote", () => {
-  // Streamdown's own splitter tests the raw text, so `/[^a-z]/` in a fence made the whole reply one
-  // block: no Copy / Download bar, and every streamed render redrew all of it.
+  // Streamdown's splitter tests raw text, code included.
   const later = paragraphs(100);
   for (const code of [
     "```js\nconst re = /[^a-z]/;\n```",

@@ -20,7 +20,7 @@ export function snapToStep(
   const lo = min ?? Number.NEGATIVE_INFINITY;
   const hi = max ?? Number.POSITIVE_INFINITY;
   const clamped = Math.min(Math.max(value, lo), hi);
-  // An endpoint is a valid value even off the step grid (a served window of 50,000).
+  // Endpoints are valid off the step grid.
   if (clamped === hi) return hi;
   const stepStr = String(step);
   const decimals = stepStr.includes(".") ? stepStr.split(".")[1].length : 0;
@@ -30,8 +30,7 @@ export function snapToStep(
   return Number(reclamped.toFixed(decimals));
 }
 
-// Radix snaps to min + k*step, so an off-grid max is otherwise unreachable by drag or End.
-// The tolerance keeps max - step itself: 1.4 - 0.05 evaluates just under 1.35.
+// Radix can't reach an off-grid max; the tolerance absorbs float error.
 export function snapSliderToStep(value: number, step: number, min: number, max: number): number {
   return value > min && value > max - step + step * 1e-9
     ? max
@@ -56,7 +55,6 @@ export const NumericValueInput = forwardRef<
     step: number;
     onChange: (v: number) => void;
     displayValue?: string;
-    // Formats the value itself for display; unlike displayValue it is no placeholder, so isEdit ignores it.
     formatValue?: (v: number) => string;
     derived?: boolean;
     className?: string;
@@ -64,7 +62,6 @@ export const NumericValueInput = forwardRef<
     size?: number;
     disabled?: boolean;
     fixedWidth?: boolean;
-    // Focus opens an empty editor (showing placeholder) instead of String(value): value is only a stand-in.
     emptyOnFocus?: boolean;
     placeholder?: string;
   }
@@ -93,11 +90,10 @@ export const NumericValueInput = forwardRef<
   const cancelBlurCommitRef = useRef(false);
   const draftRef = useRef("");
   const dirtyRef = useRef(false);
-  // Same-click Load: blur commits and clears dirtyRef before onClick while parent `value` is stale,
-  // so keep the blur result for one imperative commit().
+  // A same-click Load sees a stale value after blur.
   const lastBlurCommittedRef = useRef<number | null>(null);
 
-  // Valid only within the gesture that set it; clear on every render, since a Reset may not change value.
+  // Every render: Reset may keep value.
   useEffect(() => {
     lastBlurCommittedRef.current = null;
   });
@@ -111,7 +107,6 @@ export const NumericValueInput = forwardRef<
     if (!Number.isFinite(parsed)) {
       return null;
     }
-    // Committing the shown number means that number, even off the control's grid.
     const shown = parsed === value;
     if (shown && ((max != null && parsed > max) || (min != null && parsed < min))) {
       return null;
@@ -138,7 +133,6 @@ export const NumericValueInput = forwardRef<
           if (focused) {
             setFocused(false);
           }
-          // Same gate as the blur bridge: an unchanged number is no pin.
           return final != null && isEdit(final) ? final : null;
         }
         const blurCommitted = lastBlurCommittedRef.current;
@@ -187,8 +181,7 @@ export const NumericValueInput = forwardRef<
         setFocused(true);
         const target = e.currentTarget;
         requestAnimationFrame(() => {
-          // Only while focused: select() focuses a blurred input in Chrome, so two inputs would steal focus
-          // from each other every frame.
+          // select() on a blurred input steals focus in Chrome.
           if (document.activeElement === target) target.select();
         });
       }}
@@ -204,7 +197,7 @@ export const NumericValueInput = forwardRef<
             lastBlurCommittedRef.current = null;
           } else {
             draftRef.current = String(final);
-            // Only bridge when the blur dispatched onChange, else a stale pin survives Reset and recreates the override.
+            // Bridge only if blur called onChange, or a stale pin survives Reset.
             lastBlurCommittedRef.current = isEdit(final) ? final : null;
           }
         }

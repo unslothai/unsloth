@@ -10,6 +10,7 @@ import {
 } from "@/lib/account-transition";
 import { isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { keepUnchanged } from "@/lib/keep-unchanged";
 import type { ImageOverlaySource } from "./image-overlay-dialog";
 import {
   DEFAULT_TARGET_LANGUAGE,
@@ -121,7 +122,6 @@ type TranslateState = {
   historyUnsaved: boolean;
   clipped: boolean;
   sourceFile: string | null;
-  /** An image Tesseract read, while the box still holds its text. */
   imageSource: (ImageOverlaySource & { text: string }) | null;
   /** Models that served a translation this session: translating as you type never starts a download. */
   readyModels: string[];
@@ -136,7 +136,6 @@ type TranslateState = {
   setPrefs: (patch: Partial<TranslatePrefs>) => void;
   setFrom: (from: string) => void;
   setTarget: (target: string) => void;
-  /** `detected` stands in for an automatic source. */
   swap: (detected?: string | null) => void;
   outputToSource: () => void;
   /** `auto` runs come from typing: each replaces the draft's previous auto entry in the history. */
@@ -198,7 +197,7 @@ const suggestedTarget = () =>
     ? DEFAULT_TARGET_LANGUAGE
     : suggestedTargetLanguage(navigator.languages ?? []);
 
-/** Switching to Hy-MT drops a chat-only pick; the recent tabs keep it for the next chat model. */
+/** Hy-MT drops a chat-only pick; recent tabs keep it for the next chat model. */
 function fitLanguages(prefs: TranslatePrefs): TranslatePrefs {
   if (!translatesWithDedicated(prefs)) return prefs;
   const fits = (code: string) => translatesLanguage(code, true);
@@ -477,7 +476,8 @@ export function samplingOverrides(
 }
 
 let controller: AbortController | null = null;
-let autoEntryId: string | null = null;
+// Queued history writes can finish after the next draft has started.
+let draft: { autoEntryId: string | null } = { autoEntryId: null };
 let flushStreamed: (() => void) | null = null;
 
 // One render per frame: a render per streamed token overruns React's nested update limit.
@@ -515,7 +515,6 @@ function changedRange(before: string, after: string) {
   return { start, end };
 }
 
-// A browser undo may group several input events. Keep only each edit's changed text.
 type DraftEdit = {
   start: number;
   removed: string;
@@ -554,6 +553,8 @@ function restoreEdit(
   resetEdits();
   return undefined;
 }
+
+let shownQuarter = 0;
 
 export const useTranslateStore = create<TranslateState>((set, get) => ({
   prefs: loadPrefs(),
@@ -598,6 +599,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       });
     }
     if (next.trim() === "") {
+      draft = { autoEntryId: null };
       get().stop();
       set({
         source: next,
@@ -658,7 +660,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     const { prefs, output, phase, result } = state;
     const from = prefs.from === AUTO_SOURCE ? detected : prefs.from;
     if (!from || !findTranslateLanguage(from) || phase) return;
-    // Text already in the target: swapping would leave automatic detection with nothing to do.
+    // Text already in the target: a swap would leave auto-detection nothing to do.
     if (prefs.from === AUTO_SOURCE && from === prefs.target) return;
     // Only a finished translation of the current draft replaces it; an edit is never lost.
     const current = output && result !== null && !translationIsStale(state);
@@ -706,6 +708,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
 
   translate: async (options) => {
     const auto = options?.auto === true;
+    const runDraft = draft;
     const { source, prefs, clipped } = get();
     const prompt = translatePromptOptions(prefs);
     if (!prompt || source.trim() === "") return;
@@ -787,6 +790,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       await queueHistory(async () => {
         if (!get().prefs.saveHistory) return;
         const stored = get().history;
+        const { autoEntryId } = runDraft;
         const previous =
           auto && autoEntryId
             ? stored.find((entry) => entry.id === autoEntryId)
@@ -821,7 +825,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           if (!historyAllowed()) return;
           const history = parseHistory(saved);
           const stays = history.some((entry) => entry.id === added[0].id);
-          if (stays) autoEntryId = auto ? added[0].id : null;
+          if (stays) runDraft.autoEntryId = auto ? added[0].id : null;
           set({
             history,
             ...(!stays && get().result === request && { historyUnsaved: true }),
@@ -866,6 +870,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   },
 
   clear: () => {
+    draft = { autoEntryId: null };
     resetEdits();
     get().stop();
     set({
@@ -889,8 +894,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         translateModelKey(CUSTOM_TRANSLATE_MODEL, prefs.customModel)
           ? CUSTOM_TRANSLATE_MODEL
           : usableModelId(saved.modelKey, null);
-      // Local only, like the languages: opening an entry must not switch the model on other devices.
-      // A model read already in flight must not undo it either.
+      // The restored model pick stays on this device, and a model read already in flight must not undo it.
       if (modelId && modelId !== prefs.modelId) modelPicks += 1;
       picked ??= sharedModel(prefs);
       const next = fitLanguages({
@@ -915,8 +919,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     const clipped =
       entry.clipped ?? entry.source.length >= TRANSLATE_SOURCE_MAX_CHARS - 1;
     const attempt = resultOf(entry.source, get().prefs, clipped);
-    // Hy-MT2 may refuse the saved languages: the output keeps them and reads as stale, while
-    // `attempt` matches the settings so translating as you type does not replace it.
+    // Hy-MT2 may refuse saved languages: output reads stale, and `attempt` blocks an as-you-type rerun.
     set({
       source: entry.source,
       output: entry.output,
@@ -950,7 +953,16 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         saved = await loadTranslateHistory();
         if (!historyAllowed()) return;
       }
-      set({ history: parseHistory(saved) });
+      const history = parseHistory(saved);
+      // A new list now and then: the rows of an unchanged one would still say "Today" after midnight.
+      const quarter = Math.floor(Date.now() / 900_000);
+      set({
+        history:
+          quarter === shownQuarter
+            ? keepUnchanged(history, get().history)
+            : history,
+      });
+      shownQuarter = quarter;
     }).catch(() => undefined),
 
   syncModel: () => {

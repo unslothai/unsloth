@@ -933,6 +933,7 @@ class TestCachedQuantLoads:
             expected_files = [ExpectedFile(n, 1) for n in (*recorded, _table_name("Q5_1"))],
             metadata_derived = False,
             commit_hash = None,
+            older_copies = {},
         )
         monkeypatch.setattr(w, "_gguf_variant_target_plan", unavailable)
         monkeypatch.setattr(dm, "read_manifest", lambda *a, **k: manifest)

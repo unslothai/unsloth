@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Update reuses the install's cache, but shared-mode installs keep wheels in uv's default cache."""
-
 from __future__ import annotations
 
 import os
@@ -36,7 +34,6 @@ def _fill(
     bucket: str = "archive-v0",
     name: str = "payload.so",
 ) -> Path:
-    """Give a cache the shape uv gives it: a bucket directory holding package bytes."""
     leaf = cache_dir / bucket / "pkg"
     leaf.mkdir(parents = True, exist_ok = True)
     (leaf / name).write_bytes(b"\0" * 16)
@@ -45,7 +42,6 @@ def _fill(
 
 @pytest.fixture
 def caches(monkeypatch, tmp_path):
-    """Both caches start cold and uv's default is stubbed, so results never depend on the real machine."""
     studio = _studio()
     monkeypatch.delenv("UV_CACHE_DIR", raising = False)
     studio_home = tmp_path / "StudioHome"
@@ -89,7 +85,6 @@ def test_the_update_uses_the_studio_cache_when_the_caller_set_none(monkeypatch, 
 
 @pytest.mark.parametrize("blank", ["", "   ", "\t"])
 def test_a_blank_uv_cache_dir_counts_as_unset(monkeypatch, tmp_path, caches, blank):
-    """A blank UV_CACHE_DIR must count as unset, or uv's cache is pinned to the empty string."""
     studio_cache, _default = caches
     _fill(studio_cache)
     monkeypatch.setenv("UV_CACHE_DIR", blank)
@@ -99,7 +94,6 @@ def test_a_blank_uv_cache_dir_counts_as_unset(monkeypatch, tmp_path, caches, bla
 
 
 def test_an_explicit_uv_cache_dir_still_wins(monkeypatch, tmp_path, caches):
-    """As install.sh:626 and install.ps1:1232 do, a nonblank caller UV_CACHE_DIR is kept."""
     studio_cache, _default = caches
     _fill(studio_cache)
     monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "caller cache"))
@@ -111,7 +105,6 @@ def test_an_explicit_uv_cache_dir_still_wins(monkeypatch, tmp_path, caches):
 
 
 def test_verbose_keeps_its_own_flag_alongside_the_cache(monkeypatch, tmp_path, caches):
-    """The verbose branch builds env first; cache seeding must extend that env, not replace it."""
     studio = _studio()
     studio_cache, _default = caches
     _fill(studio_cache)
@@ -134,7 +127,6 @@ def test_verbose_keeps_its_own_flag_alongside_the_cache(monkeypatch, tmp_path, c
 
 
 def test_the_windows_branch_gets_the_same_cache(monkeypatch, tmp_path, caches):
-    """setup.ps1 runs the same uv pip installs, so the PowerShell spawn needs it too."""
     studio = _studio()
     studio_cache, _default = caches
     _fill(studio_cache)
@@ -164,7 +156,7 @@ def test_the_windows_branch_gets_the_same_cache(monkeypatch, tmp_path, caches):
 
 
 def test_a_unicode_digit_version_is_not_a_bucket(monkeypatch, tmp_path, caches):
-    """str.isdigit() accepts Unicode digits, but uv writes ASCII, so Python must reject them."""
+    """str.isdigit() accepts Unicode digits, but uv writes ASCII."""
     studio = _studio()
     assert studio._uv_is_bucket_name("archive-v0")
     assert not studio._uv_is_bucket_name("archive-v\u0661")
@@ -172,9 +164,6 @@ def test_a_unicode_digit_version_is_not_a_bucket(monkeypatch, tmp_path, caches):
 
 
 def test_a_bucket_lookalike_is_not_warmth_for_the_update_either(monkeypatch, tmp_path, caches):
-    """`archive-v0.backup` holds bytes uv cannot reuse, so a prefix match read a cache that is
-    cold in practice as warm. The installers check the whole `-v` suffix; this did not, and an
-    update could prefer the lookalike cache and redownload."""
     studio_cache, default_cache = caches
     _fill(studio_cache)
     default_cache.mkdir(parents = True, exist_ok = True)
@@ -186,7 +175,6 @@ def test_a_bucket_lookalike_is_not_warmth_for_the_update_either(monkeypatch, tmp
 
 
 def test_windows_keeps_uv_s_default_when_both_are_warm_and_unmarked(monkeypatch, tmp_path, caches):
-    """The same rule, asserted through the PowerShell spawn rather than the POSIX one."""
     studio = _studio()
     studio_cache, default_cache = caches
     _fill(studio_cache)
@@ -217,9 +205,7 @@ def test_windows_keeps_uv_s_default_when_both_are_warm_and_unmarked(monkeypatch,
 
 
 def test_the_seeding_does_not_leak_into_this_process(monkeypatch, tmp_path, caches):
-    """_ensure_studio_env_exported mutates os.environ on purpose; this must not, or a
-    later `unsloth studio` in the same process would look like a caller override to
-    storage_roots._setup_cache_env."""
+    """A leaked UV_CACHE_DIR looks like a caller override to a later in-process `unsloth studio`."""
     studio_cache, _default = caches
     _fill(studio_cache)
     _run_posix(monkeypatch, tmp_path)
@@ -230,7 +216,6 @@ def test_the_seeding_does_not_leak_into_this_process(monkeypatch, tmp_path, cach
 def test_a_shared_mode_install_keeps_the_cache_that_actually_has_the_wheels(
     monkeypatch, tmp_path, caches
 ):
-    """An empty Studio cache would force a re-download, or fail offline; uv reads only what is cached."""
     _studio_cache, default_cache = caches
     _fill(default_cache)
     seen = _run_posix(monkeypatch, tmp_path)
@@ -242,9 +227,7 @@ def test_a_shared_mode_install_keeps_the_cache_that_actually_has_the_wheels(
 def test_a_blank_value_is_replaced_even_when_the_default_cache_wins(
     monkeypatch, tmp_path, caches, blank
 ):
-    """Leaving the environment alone here would hand uv the blank value it inherited.
-    uv reads UV_CACHE_DIR as --cache-dir, and `UV_CACHE_DIR= uv cache dir` exits 2 with
-    "a value is required for '--cache-dir'", so every uv call in setup.sh would die."""
+    """A blank UV_CACHE_DIR makes uv exit 2."""
     _studio_cache, default_cache = caches
     _fill(default_cache)
     monkeypatch.setenv("UV_CACHE_DIR", blank)
@@ -254,11 +237,10 @@ def test_a_blank_value_is_replaced_even_when_the_default_cache_wins(
 
 
 def test_the_chosen_cache_is_named_rather_than_left_to_the_child(monkeypatch, tmp_path, caches):
-    """setup.sh changes directory before uv runs, so a cache uv resolved from a uv.toml beside the
-    caller is not found by the child; pass the chosen cache explicitly."""
+    """setup.sh changes directory, so a uv.toml cache must be passed explicitly."""
     studio_cache, default_cache = caches
     for warm, expected in ((default_cache, default_cache), (studio_cache, studio_cache)):
-        # Reset both caches and the backfilled marker each iteration, or the previous run decides.
+        # Reset caches and marker each iteration, or the previous run decides.
         for cache in (studio_cache, default_cache):
             shutil.rmtree(cache, ignore_errors = True)
         _fill(warm)
@@ -268,7 +250,6 @@ def test_the_chosen_cache_is_named_rather_than_left_to_the_child(monkeypatch, tm
 
 
 def test_a_studio_mode_install_wins_over_a_cold_default(monkeypatch, tmp_path, caches):
-    """Installer filled the Studio cache; the update must not re-download into a cold one."""
     studio_cache, _default = caches
     _fill(studio_cache)
     seen = _run_posix(monkeypatch, tmp_path)
@@ -277,7 +258,7 @@ def test_a_studio_mode_install_wins_over_a_cold_default(monkeypatch, tmp_path, c
 
 
 def test_two_warm_caches_and_no_marker_keep_uv_s_default(monkeypatch, tmp_path, caches):
-    """With no marker and both caches warm, uv's default wins: a shared install may have split wheels."""
+    """A shared install may have split wheels, so uv's default wins."""
     studio_cache, default_cache = caches
     _fill(studio_cache)
     _fill(default_cache)
@@ -287,7 +268,6 @@ def test_two_warm_caches_and_no_marker_keep_uv_s_default(monkeypatch, tmp_path, 
 
 
 def test_a_warm_studio_cache_still_wins_when_the_default_is_cold(monkeypatch, tmp_path, caches):
-    """Pre-marker installs never filled uv's cache, so keeping the Studio one loses nothing."""
     studio_cache, _default_cache = caches
     _fill(studio_cache)
     seen = _run_posix(monkeypatch, tmp_path)
@@ -296,7 +276,6 @@ def test_a_warm_studio_cache_still_wins_when_the_default_is_cold(monkeypatch, tm
 
 
 def test_a_stale_marker_is_no_more_evidence_than_no_marker(monkeypatch, tmp_path, caches):
-    """A marker naming a gone directory is stale, so it ranks like no marker at all."""
     studio_cache, default_cache = caches
     _fill(studio_cache)
     _fill(default_cache)
@@ -307,7 +286,6 @@ def test_a_stale_marker_is_no_more_evidence_than_no_marker(monkeypatch, tmp_path
 
 
 def test_a_cold_recorded_cache_that_still_exists_keeps_losing(monkeypatch, tmp_path, caches):
-    """An existing but cold recorded cache is still a decision, so uv's default cache wins."""
     studio_cache, default_cache = caches
     _fill(studio_cache)
     _fill(default_cache)
@@ -320,7 +298,6 @@ def test_a_cold_recorded_cache_that_still_exists_keeps_losing(monkeypatch, tmp_p
 
 
 def test_a_marker_still_settles_two_warm_caches(monkeypatch, tmp_path, caches):
-    """With two warm caches, the marker decides: a recorded Studio cache is kept."""
     studio_cache, default_cache = caches
     _fill(studio_cache)
     _fill(default_cache)
@@ -331,7 +308,7 @@ def test_a_marker_still_settles_two_warm_caches(monkeypatch, tmp_path, caches):
 
 
 def test_two_cold_caches_still_go_to_the_studio_one(monkeypatch, tmp_path, caches):
-    """Nothing to keep: the Studio root holds the bytes, so uninstall reclaims them (#10193)."""
+    """The Studio root holds the bytes, so uninstall reclaims them (#10193)."""
     studio_cache, _default = caches
     seen = _run_posix(monkeypatch, tmp_path)
 
@@ -340,8 +317,7 @@ def test_two_cold_caches_still_go_to_the_studio_one(monkeypatch, tmp_path, cache
 
 @pytest.mark.parametrize("metadata", ["resolve.msgpack", "wheel.http", "pkg.lock", "x.rev"])
 def test_a_metadata_only_default_cache_is_not_warm(monkeypatch, tmp_path, caches, metadata):
-    """wheels-v6 holds only metadata on uv 0.10, so a single `uv pip install --dry-run`
-    would otherwise pin every later update to uv's default cache (#10204)."""
+    """wheels-v6 holds only metadata on uv 0.10, which must not read as warm (#10204)."""
     studio_cache, default_cache = caches
     _fill(default_cache, bucket = "wheels-v6", name = metadata)
     seen = _run_posix(monkeypatch, tmp_path)
@@ -350,7 +326,6 @@ def test_a_metadata_only_default_cache_is_not_warm(monkeypatch, tmp_path, caches
 
 
 def test_a_default_cache_uv_cannot_name_does_not_block_the_redirect(monkeypatch, tmp_path, caches):
-    """No uv on PATH or failing uv cache dir must not strand the update on an unnamed cache."""
     studio = _studio()
     studio_cache, _default = caches
     monkeypatch.setattr(studio, "_uv_default_cache_dir", lambda cwd = None: None)
@@ -361,7 +336,6 @@ def test_a_default_cache_uv_cannot_name_does_not_block_the_redirect(monkeypatch,
 
 @pytest.mark.parametrize("value", ["1", "true", "YES", "on"])
 def test_no_cache_mode_neither_seeds_nor_records(monkeypatch, tmp_path, caches, value):
-    """With --no-cache, uv discards its cache at exit, so seeding or recording one is wasted."""
     studio = _studio()
     studio_cache, default_cache = caches
     _fill(default_cache)
@@ -379,7 +353,7 @@ def test_no_cache_mode_neither_seeds_nor_records(monkeypatch, tmp_path, caches, 
 
 @pytest.mark.parametrize("value", ["0", "false", "", "maybe"])
 def test_a_non_true_no_cache_value_changes_nothing(monkeypatch, tmp_path, caches, value):
-    """0 and false leave caching on, and an unparseable value makes uv refuse to run at all."""
+    """An unparseable UV_NO_CACHE makes uv refuse to run."""
     studio_cache, _default = caches
     _fill(studio_cache)
     monkeypatch.setenv("UV_NO_CACHE", value)
@@ -389,7 +363,6 @@ def test_a_non_true_no_cache_value_changes_nothing(monkeypatch, tmp_path, caches
 
 
 def test_package_bytes_beside_metadata_count_as_warm(tmp_path):
-    """A real cache has both; the metadata filter must not hide the payload."""
     studio = _studio()
     cache = tmp_path / "uv"
     _fill(cache, bucket = "wheels-v6", name = "resolve.msgpack")
@@ -400,7 +373,7 @@ def test_package_bytes_beside_metadata_count_as_warm(tmp_path):
 
 @pytest.mark.parametrize("bucket", ["archive-v0", "builds-v0", "built-wheels-v3", "sdists-v9"])
 def test_every_bucket_uv_has_used_counts(tmp_path, bucket):
-    """uv renames buckets across versions; install.sh must scan the same set or disagree."""
+    """install.sh must scan the same bucket set."""
     studio = _studio()
     cache = tmp_path / bucket.split("-")[0]
     _fill(cache, bucket = bucket)
@@ -421,7 +394,6 @@ def _record(studio_home: Path, value) -> None:
 
 
 def test_the_recorded_install_cache_beats_both_guesses(monkeypatch, tmp_path, caches):
-    """Both caches hold packages (install.sh:705), so only the record can pick one."""
     studio_cache, default_cache = caches
     _fill(studio_cache, name = "some_runtime_wheel.whl")
     _fill(default_cache)
@@ -432,7 +404,6 @@ def test_the_recorded_install_cache_beats_both_guesses(monkeypatch, tmp_path, ca
 
 
 def test_an_emptied_recorded_cache_does_not_outrank_a_warm_one(monkeypatch, tmp_path, caches):
-    """A marker pointing at an emptied cache is stale, not authoritative."""
     studio_cache, default_cache = caches
     _fill(default_cache)
     _record(tmp_path / "StudioHome", studio_cache)
@@ -444,7 +415,6 @@ def test_an_emptied_recorded_cache_does_not_outrank_a_warm_one(monkeypatch, tmp_
 def test_a_reinstall_into_a_custom_cache_is_not_shadowed_by_the_old_marker(
     monkeypatch, tmp_path, caches
 ):
-    """A reinstall into a custom UV_CACHE_DIR must record it, or the old marker goes stale."""
     studio_cache, _default = caches
     custom = tmp_path / "caller cache"
     _fill(studio_cache)
@@ -457,7 +427,6 @@ def test_a_reinstall_into_a_custom_cache_is_not_shadowed_by_the_old_marker(
 
 @pytest.mark.parametrize("spelling", ["trailing ", " leading", "  both  "])
 def test_a_recorded_path_keeps_its_whitespace(monkeypatch, tmp_path, caches, spelling):
-    """Stripping a recorded path's spaces probes another path and reads a warm cache as cold."""
     _studio_cache, _default = caches
     odd = tmp_path / spelling
     _fill(odd)
@@ -468,8 +437,7 @@ def test_a_recorded_path_keeps_its_whitespace(monkeypatch, tmp_path, caches, spe
 
 
 def test_a_marker_written_by_windows_powershell_is_read_back(monkeypatch, tmp_path, caches):
-    """PowerShell 5.1 writes `-Encoding utf8` with a BOM, which utf-8 would decode into
-    the first character of the path."""
+    """PowerShell 5.1 writes `-Encoding utf8` with a BOM."""
     studio_cache, default_cache = caches
     _fill(studio_cache)
     _fill(default_cache)
@@ -482,7 +450,6 @@ def test_a_marker_written_by_windows_powershell_is_read_back(monkeypatch, tmp_pa
 
 
 def test_a_relative_marker_is_resolved_before_it_is_handed_over(monkeypatch, tmp_path, caches):
-    """setup.sh changes directory, so a relative path would name somewhere else there."""
     studio_cache, _default = caches
     _fill(studio_cache)
     monkeypatch.chdir(tmp_path)
@@ -513,7 +480,6 @@ def _marker(tmp_path: Path) -> Path:
 
 
 def test_a_legacy_install_records_what_the_update_worked_out(monkeypatch, tmp_path, caches):
-    """Re-deriving it goes stale once the backend drops a wheel into the Studio cache."""
     _studio_cache, default_cache = caches
     _fill(default_cache)
     _run_posix(monkeypatch, tmp_path)
@@ -522,7 +488,6 @@ def test_a_legacy_install_records_what_the_update_worked_out(monkeypatch, tmp_pa
 
 
 def test_a_failed_update_records_nothing(monkeypatch, tmp_path, caches):
-    """A cache that did not get through setup is not one to aim later updates at."""
     studio = _studio()
     _studio_cache, default_cache = caches
     _fill(default_cache)
@@ -539,7 +504,6 @@ def test_a_failed_update_records_nothing(monkeypatch, tmp_path, caches):
 
 
 def test_a_live_marker_is_not_overwritten_by_the_update(monkeypatch, tmp_path, caches):
-    """The installer's statement outranks the update's inference while it still holds."""
     studio_cache, _default = caches
     _fill(studio_cache)
     _record(tmp_path / "StudioHome", studio_cache)
@@ -549,7 +513,6 @@ def test_a_live_marker_is_not_overwritten_by_the_update(monkeypatch, tmp_path, c
 
 
 def test_a_stale_marker_is_replaced_once_the_fallback_works(monkeypatch, tmp_path, caches):
-    """A marker whose cache was emptied is already ignored; stop re-deriving that."""
     studio_cache, default_cache = caches
     _fill(default_cache)
     _record(tmp_path / "StudioHome", studio_cache)
@@ -559,7 +522,6 @@ def test_a_stale_marker_is_replaced_once_the_fallback_works(monkeypatch, tmp_pat
 
 
 def test_a_caller_supplied_cache_is_never_promoted_to_the_marker(monkeypatch, tmp_path, caches):
-    """One run's environment variable must not become every later update's default."""
     studio_cache, _default = caches
     _fill(studio_cache)
     monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "caller cache"))
@@ -569,8 +531,7 @@ def test_a_caller_supplied_cache_is_never_promoted_to_the_marker(monkeypatch, tm
 
 
 def test_a_staged_update_parks_its_choice_in_the_stage(monkeypatch, tmp_path, caches):
-    """STUDIO_HOME names the live install even in a staged child; a rejectable stage parks the
-    choice for stage() to promote, else desktop-only installs stay on content fallback forever."""
+    """STUDIO_HOME is the live install even in a staged child."""
     studio = _studio()
     _studio_cache, default_cache = caches
     _fill(default_cache)
@@ -584,7 +545,7 @@ def test_a_staged_update_parks_its_choice_in_the_stage(monkeypatch, tmp_path, ca
 
 
 def test_a_marker_holding_a_null_byte_reads_as_a_cold_cache(monkeypatch, tmp_path, caches):
-    """A NUL in the marker makes scandir raise ValueError, not OSError, aborting the update."""
+    """A NUL makes scandir raise ValueError, not OSError."""
     studio = _studio()
     studio_cache, _default = caches
     _fill(studio_cache)
@@ -596,7 +557,6 @@ def test_a_marker_holding_a_null_byte_reads_as_a_cold_cache(monkeypatch, tmp_pat
 
 
 def test_the_backfill_replaces_a_symlink_rather_than_its_target(monkeypatch, tmp_path, caches):
-    """Backfill replaces a symlinked marker; write_text through it would truncate the target."""
     _studio_cache, default_cache = caches
     _fill(default_cache)
     victim = tmp_path / "someone elses file"
@@ -613,7 +573,7 @@ def test_the_backfill_replaces_a_symlink_rather_than_its_target(monkeypatch, tmp
 
 @pytest.mark.skipif(os.name != "posix", reason = "POSIX filesystem byte semantics")
 def test_a_cache_path_that_is_not_utf_8_is_recorded_and_read_back(monkeypatch, tmp_path):
-    """Undecodable POSIX paths raise UnicodeEncodeError, which the OSError handler misses."""
+    """Undecodable POSIX paths raise UnicodeEncodeError, not OSError."""
     studio = _studio()
     weird = (tmp_path / os.fsdecode(b"caf\xe9-cache")).resolve()
     try:
@@ -657,7 +617,6 @@ def _probe_kwargs(
 
 
 def test_the_probe_asks_from_the_directory_setup_will_ask_from(monkeypatch, tmp_path):
-    """The cache probe must run from the directory setup will use, since uv reads uv.toml from its cwd."""
     seen = _probe_kwargs(monkeypatch, stdout = "relcache\n", cwd = tmp_path / "studio")
 
     assert seen["cwd"] == str(tmp_path / "studio")
@@ -665,8 +624,7 @@ def test_the_probe_asks_from_the_directory_setup_will_ask_from(monkeypatch, tmp_
 
 
 def test_the_windows_handoff_probes_from_the_directory_it_hands_the_child(monkeypatch, tmp_path):
-    """setup.ps1 never changes directory and hands install_python_stack.py its inherited cwd
-    (setup.ps1:5191), so the probe must run from that cwd, not the script directory."""
+    """setup.ps1 never changes directory."""
     studio = _studio()
     repo_root = tmp_path / "repo"
     (repo_root / "studio").mkdir(parents = True)
@@ -695,7 +653,6 @@ def test_the_windows_handoff_probes_from_the_directory_it_hands_the_child(monkey
 
 
 def test_the_posix_handoff_probes_from_the_setup_script_directory(monkeypatch, tmp_path):
-    """setup.sh changes into its own dir before the dependency pass, so probe from there."""
     studio = _studio()
     repo_root = tmp_path / "repo"
     (repo_root / "studio").mkdir(parents = True)
@@ -718,15 +675,12 @@ def test_the_posix_handoff_probes_from_the_setup_script_directory(monkeypatch, t
 
 
 def test_the_probe_keeps_whitespace_uv_reported(monkeypatch):
-    """uv reports directory names verbatim, so stripping the line probes a missing path."""
     seen = _probe_kwargs(monkeypatch, stdout = "/spaced cache/uv  \n")
 
     assert seen["result"] == Path("/spaced cache/uv  "), seen["result"]
 
 
 def test_a_relative_uv_working_dir_anchors_to_the_probe_directory(monkeypatch, tmp_path):
-    """uv resolves --directory after starting where it was started, so a relative
-    UV_WORKING_DIR belongs to the probe's cwd, not to wherever the update was launched."""
     monkeypatch.setenv("UV_WORKING_DIR", "uvdir")
     seen = _probe_kwargs(monkeypatch, stdout = "relcache\n", cwd = tmp_path / "studio")
 
@@ -734,7 +688,6 @@ def test_a_relative_uv_working_dir_anchors_to_the_probe_directory(monkeypatch, t
 
 
 def test_the_probe_decodes_utf8_whatever_the_console_codec_is(monkeypatch):
-    """Probe output must decode as UTF-8 with errors=replace, since text=True fails on non-ASCII paths."""
     seen = _probe_kwargs(monkeypatch)
 
     assert seen["encoding"] == "utf-8", seen.get("encoding")
@@ -742,8 +695,6 @@ def test_the_probe_decodes_utf8_whatever_the_console_codec_is(monkeypatch):
 
 
 def test_the_probe_is_hidden_like_every_other_spawn(monkeypatch):
-    """A desktop update runs the CLI with CREATE_NO_WINDOW, and creation flags are not
-    inherited, so each process it starts has to ask for them itself."""
     studio = _studio()
     monkeypatch.setattr(studio, "_should_hide_windows_subprocesses", lambda: True)
     monkeypatch.setattr(studio.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising = False)
@@ -756,8 +707,6 @@ def test_the_probe_is_hidden_like_every_other_spawn(monkeypatch):
 
 
 def test_the_probe_absolutises_a_relative_answer(monkeypatch, tmp_path):
-    """uv answers `cache-dir = "relcache"` with "relcache" verbatim, and setup.sh runs uv
-    from a different directory, so a relative answer names a different, cold cache there."""
     monkeypatch.delenv("UV_WORKING_DIR", raising = False)
     monkeypatch.chdir(tmp_path)
     seen = _probe_kwargs(monkeypatch, stdout = "relcache\n")
@@ -766,9 +715,6 @@ def test_the_probe_absolutises_a_relative_answer(monkeypatch, tmp_path):
 
 
 def test_the_probe_resolves_against_uvs_working_directory(monkeypatch, tmp_path):
-    """--directory, whose env alias is UV_WORKING_DIR, moves uv out from under us before
-    it resolves a relative cache-dir. Measured on uv 0.10.7: with UV_WORKING_DIR set, the
-    cache lands under that directory and not under ours."""
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     monkeypatch.setenv("UV_WORKING_DIR", str(elsewhere))
@@ -779,9 +725,7 @@ def test_the_probe_resolves_against_uvs_working_directory(monkeypatch, tmp_path)
 
 
 def test_the_probe_leaves_uvs_tilde_alone(monkeypatch, tmp_path):
-    """uv prints `cache-dir = "~/.myuv"` verbatim and treats the tilde as an ordinary
-    relative segment: measured on uv 0.10.7 it creates a literal "~" directory in its
-    working directory. Expanding it here would probe a path uv never writes to."""
+    """uv treats a tilde in cache-dir as a literal directory."""
     monkeypatch.delenv("UV_WORKING_DIR", raising = False)
     monkeypatch.chdir(tmp_path)
     seen = _probe_kwargs(monkeypatch, stdout = "~/.myuv\n")
@@ -790,8 +734,6 @@ def test_the_probe_leaves_uvs_tilde_alone(monkeypatch, tmp_path):
 
 
 def test_a_probe_that_blows_up_costs_a_preference_not_the_update(monkeypatch, tmp_path):
-    """subprocess.run goes through Popen, so a faked Popen reaches this probe; it must neither raise
-    nor report no cache, falling back to the platform default install.sh uses."""
     studio = _studio()
     monkeypatch.setattr(studio.shutil, "which", lambda name: "/usr/bin/uv")
     monkeypatch.setattr(studio.platform, "system", lambda: "Linux")
@@ -806,7 +748,6 @@ def test_a_probe_that_blows_up_costs_a_preference_not_the_update(monkeypatch, tm
 
 
 def test_a_malformed_uv_toml_beside_the_caller_does_not_hide_the_cache(monkeypatch, tmp_path):
-    """A broken uv.toml in the caller's cwd must not hide the cache; fall back to the platform default."""
     studio = _studio()
     monkeypatch.setattr(studio.shutil, "which", lambda name: "/usr/bin/uv")
     monkeypatch.setattr(studio.platform, "system", lambda: "Linux")
@@ -831,7 +772,7 @@ def test_a_malformed_uv_toml_beside_the_caller_does_not_hide_the_cache(monkeypat
     ],
 )
 def test_the_platform_default_matches_the_installers(monkeypatch, system, env, expected):
-    """Matches install.sh:646 and install.ps1; macOS uses XDG/HOME, not ~/Library/Caches."""
+    """macOS uses XDG/HOME as the installers do, not ~/Library/Caches."""
     studio = _studio()
     monkeypatch.setattr(studio.platform, "system", lambda: system)
     for key in ("XDG_CACHE_HOME", "HOME", "LOCALAPPDATA"):
@@ -843,7 +784,6 @@ def test_the_platform_default_matches_the_installers(monkeypatch, system, env, e
 
 
 def test_no_platform_default_is_better_than_a_guess(monkeypatch):
-    """No platform default means no probe; keep the Studio cache rather than guess a path."""
     studio = _studio()
     monkeypatch.setattr(studio.platform, "system", lambda: "Linux")
     for key in ("XDG_CACHE_HOME", "HOME"):
@@ -853,14 +793,13 @@ def test_no_platform_default_is_better_than_a_guess(monkeypatch):
 
 
 def test_the_probe_reads_the_last_nonblank_line(monkeypatch):
-    """uv or a wrapper may print notices before the path, so take the last nonblank line."""
     seen = _probe_kwargs(monkeypatch, stdout = "warning: something\n/real/cache/uv\n\n")
 
     assert seen["result"] == Path("/real/cache/uv"), seen["result"]
 
 
 def test_the_probe_hides_uv_cache_dir_from_uv(monkeypatch):
-    """The probe hides UV_CACHE_DIR: set, uv would echo it back; blank, uv exits 2."""
+    """uv would echo a set UV_CACHE_DIR back, and exits 2 on a blank one."""
     monkeypatch.setenv("UV_CACHE_DIR", "")
     seen = _probe_kwargs(monkeypatch)
 
@@ -868,7 +807,6 @@ def test_the_probe_hides_uv_cache_dir_from_uv(monkeypatch):
 
 
 def test_files_outside_a_bucket_are_not_warm(tmp_path):
-    """uv writes CACHEDIR.TAG and .gitignore at the root; those files alone are not warm."""
     studio = _studio()
     cache = tmp_path / "uv"
     cache.mkdir()
@@ -886,7 +824,7 @@ def test_files_outside_a_bucket_are_not_warm(tmp_path):
 def test_a_recorded_cache_that_is_no_longer_writable_loses_to_the_studio_cache(
     monkeypatch, tmp_path, caches
 ):
-    """Setup trusts a recorded cache unprobed, so an unwritable one must lose to Studio."""
+    """Setup trusts a recorded cache unprobed."""
     if getattr(os, "geteuid", lambda: 1)() == 0:
         pytest.skip("root can write anywhere")
     studio = _studio()
@@ -911,8 +849,7 @@ def test_a_recorded_cache_that_is_no_longer_writable_loses_to_the_studio_cache(
     os.name != "posix", reason = "POSIX mode bits; chmod(0o555) denies nothing on Windows"
 )
 def test_an_unwritable_studio_cache_is_not_forced_on_setup(monkeypatch, tmp_path, caches):
-    """Inherited UV_CACHE_DIR skips setup's write probe, so an unwritable Studio cache aborts uv;
-    leave UV_CACHE_DIR unset so setup probes and falls back to uv's default."""
+    """Inherited UV_CACHE_DIR skips setup's write probe."""
     if getattr(os, "geteuid", lambda: 1)() == 0:
         pytest.skip("root can write anywhere")
     studio = _studio()
@@ -934,7 +871,6 @@ def test_an_unwritable_studio_cache_is_not_forced_on_setup(monkeypatch, tmp_path
     os.name != "posix", reason = "POSIX mode bits; chmod(0o555) denies nothing on Windows"
 )
 def test_a_store_with_a_two_digit_version_is_probed(tmp_path):
-    """uv 0.12.1 writes simple-v24, so the *-v[0-9]* probe must match two-digit versions."""
     if getattr(os, "geteuid", lambda: 1)() == 0:
         pytest.skip("root can write anywhere")
     studio = _studio()
@@ -950,7 +886,7 @@ def test_a_store_with_a_two_digit_version_is_probed(tmp_path):
 
 
 def test_a_mistyped_studio_home_is_not_materialised_by_the_probe(monkeypatch, tmp_path):
-    """Probe must not create cache under a missing STUDIO_HOME, or setup.sh's guard would pass."""
+    """Creating the cache under a missing STUDIO_HOME would let setup.sh's guard pass."""
     studio = _studio()
     missing = tmp_path / "typo studio home"
     monkeypatch.setattr(studio, "STUDIO_HOME", missing)
@@ -964,9 +900,6 @@ def test_a_mistyped_studio_home_is_not_materialised_by_the_probe(monkeypatch, tm
 
 
 def test_a_file_where_a_store_belongs_makes_the_cache_unusable(tmp_path):
-    """An existing non-directory is an existing path to mkdir, so uv cannot create the store and
-    aborts: measured on uv 0.10.7, a plain file at archive-v0 exits 1 and at interpreter-v4,
-    sdists-v9, simple-v20 or wheels-v6 exits 2. Skipping it reports the cache writable."""
     studio = _studio()
     cache = tmp_path / "shared-uv"
     _fill(cache)
@@ -978,7 +911,6 @@ def test_a_file_where_a_store_belongs_makes_the_cache_unusable(tmp_path):
 
 
 def test_a_dangling_symlink_where_a_store_belongs_is_rejected(tmp_path):
-    """Same reason, and the shape a moved cache leaves behind: mkdir fails on the link itself."""
     studio = _studio()
     cache = tmp_path / "shared-uv"
     _fill(cache)
@@ -990,7 +922,7 @@ def test_a_dangling_symlink_where_a_store_belongs_is_rejected(tmp_path):
     os.name != "posix", reason = "POSIX mode bits; chmod(0o555) denies nothing on Windows"
 )
 def test_a_case_folded_store_name_is_probed(monkeypatch, tmp_path):
-    """On APFS or NTFS Python-V0 and python-v0 are one path, so the fold is stubbed on ext4."""
+    """APFS and NTFS fold case; the fold is stubbed for ext4."""
     if getattr(os, "geteuid", lambda: 1)() == 0:
         pytest.skip("root can write anywhere")
     studio = _studio()
@@ -1018,8 +950,6 @@ def test_the_fold_probe_leaves_nothing_behind(tmp_path):
 
 
 def test_a_lock_that_is_not_a_regular_file_makes_the_cache_unusable(tmp_path):
-    """uv cannot open it at all. Measured on uv 0.10.7: a `.lock` directory, and a symlink to
-    one, both exit 2 with "Could not acquire lock ... Is a directory". is_file() skipped both."""
     studio = _studio()
     cache = tmp_path / "shared-uv"
     _fill(cache)
@@ -1042,9 +972,6 @@ def test_a_lock_that_is_not_a_regular_file_makes_the_cache_unusable(tmp_path):
     "store", ["binaries-v0", "osv-v0", "environments-v2", "python-v0", "flat-index-v2"]
 )
 def test_a_store_pip_install_never_writes_does_not_condemn_the_cache(tmp_path, store):
-    """setup.sh runs only `uv pip install`. Measured on uv 0.10.7 at 0555: binaries-v0, osv-v0,
-    environments-v2, flat-index-v2, git-v0 and python-v0 all install fine, so probing the ones
-    pip never writes only threw away the warm cache this path exists to find."""
     if getattr(os, "geteuid", lambda: 1)() == 0:
         pytest.skip("root can write anywhere")
     studio = _studio()
@@ -1063,7 +990,7 @@ def test_a_store_pip_install_never_writes_does_not_condemn_the_cache(tmp_path, s
 )
 @pytest.mark.parametrize("store", ["archive-v0", "git-v0", "builds-v0"])
 def test_a_store_pip_install_does_write_still_condemns_it(tmp_path, store):
-    """git-v0 and builds-v0 count: a `git+` requirement writes both."""
+    """A `git+` requirement writes both git-v0 and builds-v0."""
     if getattr(os, "geteuid", lambda: 1)() == 0:
         pytest.skip("root can write anywhere")
     studio = _studio()
@@ -1078,7 +1005,7 @@ def test_a_store_pip_install_does_write_still_condemns_it(tmp_path, store):
 
 
 def _simulate_case_folding(monkeypatch):
-    """Patch samefile to fold case; a symlink would not work, since a folding filesystem has one entry."""
+    """A symlink cannot simulate this: a folding filesystem has one entry."""
     real = Path.samefile
 
     def folding_samefile(self, other):
@@ -1090,13 +1017,11 @@ def _simulate_case_folding(monkeypatch):
 
 
 def test_a_folded_bucket_name_counts_as_warmth(tmp_path, monkeypatch):
-    """APFS or NTFS fold Archive-V0 to archive-v0, so the warmth check must fold case too."""
     studio = _studio()
     cache = tmp_path / "shared-uv"
     (cache / "Archive-V0" / "pkg").mkdir(parents = True)
     (cache / "Archive-V0" / "pkg" / "torch.whl").write_bytes(b"\0" * 8)
 
-    # Ask the filesystem: on APFS / NTFS the folded name already resolves.
     if (cache / "archive-v0").exists():
         assert studio._uv_cache_has_packages(cache) is True
         return
@@ -1106,19 +1031,16 @@ def test_a_folded_bucket_name_counts_as_warmth(tmp_path, monkeypatch):
 
 
 def test_a_folded_lookalike_is_still_not_a_bucket(tmp_path, monkeypatch):
-    """Folding must not smuggle in a name that is not uv's either way."""
     studio = _studio()
     cache = tmp_path / "shared-uv"
     (cache / "Archive-V0.backup" / "pkg").mkdir(parents = True)
     (cache / "Archive-V0.backup" / "pkg" / "torch.whl").write_bytes(b"\0" * 8)
-    # The name is not uv's on any filesystem; the stub just makes the folding case reachable on ext4.
     _simulate_case_folding(monkeypatch)
     assert studio._uv_cache_has_packages(cache) is False
 
 
 @pytest.mark.parametrize("blank", ["", "   ", "\t"])
 def test_no_cache_mode_removes_a_blank_inherited_cache_dir(monkeypatch, tmp_path, caches, blank):
-    """An empty UV_CACHE_DIR makes uv exit 2 even under --no-cache, so no-cache mode must unset it."""
     studio = _studio()
     monkeypatch.setenv("UV_CACHE_DIR", blank)
     monkeypatch.setenv("UV_NO_CACHE", "1")
@@ -1128,7 +1050,6 @@ def test_no_cache_mode_removes_a_blank_inherited_cache_dir(monkeypatch, tmp_path
 
 
 def test_no_cache_mode_still_leaves_a_real_caller_value_alone(monkeypatch, tmp_path, caches):
-    """--no-cache outranks --cache-dir in uv, yet a caller's explicit cache path is left alone."""
     studio = _studio()
     chosen = str(tmp_path / "caller cache")
     monkeypatch.setenv("UV_CACHE_DIR", chosen)

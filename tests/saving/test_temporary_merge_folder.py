@@ -130,7 +130,7 @@ def test_an_interrupted_gguf_upload_leaves_nothing_in_the_current_folder(folders
     temp, here, _ = folders
 
     def convert(save_directory, **kwargs):
-        assert os.path.dirname(save_directory) == here
+        assert os.path.dirname(os.path.dirname(save_directory)) == here
         os.makedirs(save_directory + "_gguf")
         raise KeyboardInterrupt
 
@@ -211,5 +211,9 @@ def test_an_embedding_upload_merges_on_the_disk(folders, monkeypatch):
     monkeypatch.setattr(st, "_save_pretrained_gguf", lambda model, **kwargs: merge(**kwargs))
     with pytest.raises(KeyboardInterrupt):
         st._push_to_hub_gguf(model, "me/model", token = "x")
-    assert [os.path.dirname(folder) for folder in seen] == [here] * 3
+    parents = [os.path.dirname(folder) for folder in seen]
+    parents[2] = os.path.dirname(
+        parents[2]
+    )  # a GGUF is converted from a folder with the repo's name
+    assert parents == [here] * 3
     assert os.listdir(here) == [] and os.listdir(temp) == []

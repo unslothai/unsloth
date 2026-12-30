@@ -1,7 +1,6 @@
 name: Announce Release on Discord
 
-# Release Desktop (release-desktop.yml) announces each release once it is published;
-# this workflow only (re)announces a release by hand.
+# release-desktop.yml announces each release; this workflow only (re)announces one by hand.
 on:
   workflow_dispatch:
     inputs:
@@ -16,6 +15,10 @@ permissions:
 concurrency:
   group: discord-release-${{ inputs.tag }}
   cancel-in-progress: false
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
   announce:

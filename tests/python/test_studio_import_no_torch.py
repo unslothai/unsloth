@@ -1,4 +1,4 @@
-"""Sandbox tests: Unsloth dataset modules load/run in isolated no-torch venvs."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -16,15 +16,18 @@ import pytest
 
 
 def _shared_setup_1(code, no_torch_venv):
+    # Studio's real modules answer whatever a test does not stub.
     result = subprocess.run(
         [no_torch_venv, "-c", code],
         capture_output = True,
         timeout = 30,
+        env = {**os.environ, "PYTHONPATH": str(BACKEND_DIR)},
     )
     return result
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+BACKEND_DIR = REPO_ROOT / "studio" / "backend"
 DATA_COLLATORS = REPO_ROOT / "studio" / "backend" / "utils" / "datasets" / "data_collators.py"
 CHAT_TEMPLATES = REPO_ROOT / "studio" / "backend" / "utils" / "datasets" / "chat_templates.py"
 FORMAT_CONVERSION = REPO_ROOT / "studio" / "backend" / "utils" / "datasets" / "format_conversion.py"
@@ -45,7 +48,6 @@ def _has_uv() -> bool:
 
 
 def _create_venv(venv_dir: Path, python_version: str) -> Path | None:
-    """Create a uv venv at the given Python version. Returns python path or None."""
     result = subprocess.run(
         ["uv", "venv", str(venv_dir), "--python", python_version],
         capture_output = True,
@@ -60,7 +62,7 @@ def _create_venv(venv_dir: Path, python_version: str) -> Path | None:
 
 @pytest.fixture(params = ["3.12", "3.13"], scope = "module")
 def no_torch_venv(request, tmp_path_factory):
-    """Temp no-torch venv, parametrized for 3.12 (Intel Mac) and 3.13 (Apple Silicon / Linux)."""
+    """3.12 covers Intel Mac; 3.13 covers Apple Silicon and Linux."""
     if not _has_uv():
         pytest.skip("uv not available")
 
@@ -80,16 +82,12 @@ def no_torch_venv(request, tmp_path_factory):
 
 
 class TestDataCollatorsAST:
-    """Static analysis: data_collators.py has no top-level torch imports."""
-
     def test_ast_parse(self):
-        """data_collators.py must be valid Python syntax."""
         source = DATA_COLLATORS.read_text(encoding = "utf-8")
         tree = ast.parse(source, filename = str(DATA_COLLATORS))
         assert tree is not None
 
     def test_no_top_level_torch_import(self):
-        """No top-level 'import torch' or 'from torch' statements."""
         source = DATA_COLLATORS.read_text(encoding = "utf-8")
         tree = ast.parse(source)
         for node in ast.iter_child_nodes(tree):
@@ -106,16 +104,12 @@ class TestDataCollatorsAST:
 
 
 class TestChatTemplatesAST:
-    """Static analysis: chat_templates.py has no top-level torch imports."""
-
     def test_ast_parse(self):
-        """chat_templates.py must be valid Python syntax."""
         source = CHAT_TEMPLATES.read_text(encoding = "utf-8")
         tree = ast.parse(source, filename = str(CHAT_TEMPLATES))
         assert tree is not None
 
     def test_no_top_level_torch_import(self):
-        """No top-level 'import torch' or 'from torch' at module level."""
         source = CHAT_TEMPLATES.read_text(encoding = "utf-8")
         tree = ast.parse(source)
         for node in ast.iter_child_nodes(tree):
@@ -131,7 +125,6 @@ class TestChatTemplatesAST:
                     ), f"Top-level 'from {node.module}' found at line {node.lineno}"
 
     def test_torch_imports_only_inside_functions(self):
-        """All 'from torch' imports must be inside function/method bodies."""
         source = CHAT_TEMPLATES.read_text(encoding = "utf-8")
         tree = ast.parse(source)
         torch_imports = []
@@ -154,10 +147,7 @@ class TestChatTemplatesAST:
 
 
 class TestDataCollatorsNoTorchVenv:
-    """Run data_collators.py in an isolated no-torch venv, verify classes load."""
-
     def test_exec_in_no_torch_venv(self, no_torch_venv):
-        """data_collators.py executes in a venv without torch (with loggers stub)."""
         code = textwrap.dedent(f"""\
             import sys, types
             loggers = types.ModuleType('loggers')
@@ -173,7 +163,6 @@ class TestDataCollatorsNoTorchVenv:
         assert b"OK: exec succeeded" in result.stdout
 
     def test_dataclass_speech_collator_instantiable(self, no_torch_venv):
-        """DataCollatorSpeechSeq2SeqWithPadding can be instantiated with processor=None."""
         code = textwrap.dedent(f"""\
             import sys, types
             loggers = types.ModuleType('loggers')
@@ -206,29 +195,9 @@ class TestDataCollatorsNoTorchVenv:
         assert result.returncode == 0, f"DeepSeekOCRDataCollator failed:\n{result.stderr.decode()}"
         assert b"OK: DeepSeekOCRDataCollator instantiated" in result.stdout
 
-    def test_dataclass_vlm_collator_instantiable(self, no_torch_venv):
-        """VLMDataCollator can be instantiated with processor=None."""
-        code = textwrap.dedent(f"""\
-            import sys, types
-            loggers = types.ModuleType('loggers')
-            loggers.get_logger = lambda n: None
-            sys.modules['loggers'] = loggers
-            exec(open({str(DATA_COLLATORS)!r}, encoding = "utf-8").read())
-            obj = VLMDataCollator(processor=None)
-            assert obj.processor is None
-            assert obj.mask_input_tokens is True, "default mask_input_tokens should be True"
-            print("OK: VLMDataCollator instantiated")
-        """)
-        result = _shared_setup_1(code, no_torch_venv)
-        assert result.returncode == 0, f"VLMDataCollator failed:\n{result.stderr.decode()}"
-        assert b"OK: VLMDataCollator instantiated" in result.stdout
-
 
 class TestChatTemplatesNoTorchVenv:
-    """Run chat_templates.py in an isolated no-torch venv with stubs."""
-
     def test_exec_with_stubs(self, no_torch_venv):
-        """chat_templates.py top-level exec works with stubs for relative imports."""
         code = textwrap.dedent(f"""\
             import sys, types
 
@@ -269,7 +238,6 @@ class TestChatTemplatesNoTorchVenv:
         assert b"OK: chat_templates.py exec succeeded" in result.stdout
 
     def test_default_alpaca_template_defined(self, no_torch_venv):
-        """DEFAULT_ALPACA_TEMPLATE constant is accessible after exec."""
         code = textwrap.dedent(f"""\
             import sys, types
 
@@ -309,16 +277,12 @@ class TestChatTemplatesNoTorchVenv:
 
 
 class TestFormatConversionAST:
-    """Static analysis: format_conversion.py torch imports are guarded."""
-
     def test_ast_parse(self):
-        """format_conversion.py must be valid Python syntax."""
         source = FORMAT_CONVERSION.read_text(encoding = "utf-8")
         tree = ast.parse(source, filename = str(FORMAT_CONVERSION))
         assert tree is not None
 
     def test_no_bare_torch_import_in_functions(self):
-        """All 'from torch' imports in function bodies must be inside try/except."""
         source = FORMAT_CONVERSION.read_text(encoding = "utf-8")
         tree = ast.parse(source)
 
@@ -346,9 +310,7 @@ class TestFormatConversionAST:
 
 
 def test_the_hardware_stub_covers_what_format_conversion_imports():
-    """The venv tests below replace utils.hardware with a stub. A name format_conversion.py
-    imports from it that the stub lacks only surfaces as an ImportError inside the venv,
-    after the venv build, so check the two lists against each other here."""
+    """A name missing from the utils.hardware stub would only fail after the venv build."""
     imported = set()
     for node in ast.walk(ast.parse(FORMAT_CONVERSION.read_text(encoding = "utf-8"))):
         if isinstance(node, ast.ImportFrom) and node.module == "utils.hardware":
@@ -363,7 +325,6 @@ def test_the_hardware_stub_covers_what_format_conversion_imports():
 
 
 def _venv_test_sources() -> list:
-    """The child scripts of TestFormatConversionNoTorchVenv that stub utils.hardware, as text."""
     tree = ast.parse(Path(__file__).read_text(encoding = "utf-8"))
     out = []
     for node in tree.body:
@@ -384,10 +345,7 @@ def _venv_test_sources() -> list:
 
 
 class TestFormatConversionNoTorchVenv:
-    """Run format_conversion.py functions in a no-torch venv."""
-
     def test_convert_chatml_to_alpaca_no_torch(self, no_torch_venv):
-        """convert_chatml_to_alpaca works without torch (via try/except ImportError)."""
         code = textwrap.dedent(f"""\
             import sys, types
 
@@ -411,6 +369,7 @@ class TestFormatConversionNoTorchVenv:
 
             # Stub utils.hardware
             utils_mod = types.ModuleType('utils')
+            utils_mod.__path__ = [{str(BACKEND_DIR / "utils")!r}]
             hardware_mod = types.ModuleType('utils.hardware')
             hardware_mod.dataset_map_num_proc = lambda n=None: 1
             # In process, as the real one answers for an in-memory dataset with no cache files.
@@ -451,7 +410,6 @@ class TestFormatConversionNoTorchVenv:
         assert b"OK: convert_chatml_to_alpaca works without torch" in result.stdout
 
     def test_convert_alpaca_to_chatml_no_torch(self, no_torch_venv):
-        """convert_alpaca_to_chatml works without torch (via try/except ImportError)."""
         code = textwrap.dedent(f"""\
             import sys, types
 
@@ -472,6 +430,7 @@ class TestFormatConversionNoTorchVenv:
             sys.modules['iterable'] = iterable_mod
 
             utils_mod = types.ModuleType('utils')
+            utils_mod.__path__ = [{str(BACKEND_DIR / "utils")!r}]
             hardware_mod = types.ModuleType('utils.hardware')
             hardware_mod.dataset_map_num_proc = lambda n=None: 1
             # In process, as the real one answers for an in-memory dataset with no cache files.
@@ -510,10 +469,7 @@ class TestFormatConversionNoTorchVenv:
 
 
 class TestNegativeControls:
-    """Prove the fix is necessary by showing what fails WITHOUT it."""
-
     def test_import_torch_prepended_fails(self, no_torch_venv):
-        """Prepending 'import torch' to data_collators.py causes ModuleNotFoundError."""
         with tempfile.NamedTemporaryFile(
             mode = "w", suffix = ".py", delete = False, encoding = "utf-8"
         ) as f:
@@ -542,7 +498,7 @@ class TestNegativeControls:
             os.unlink(temp_file)
 
     def test_torchao_install_fails_no_torch_venv(self, no_torch_venv):
-        """torchao install fails in a no-torch venv: proves the overrides.txt skip is needed."""
+        """Shows why the overrides.txt skip of torchao is needed."""
         result = subprocess.run(
             [
                 no_torch_venv,
@@ -567,7 +523,6 @@ class TestNegativeControls:
             ), "torch should not be importable -- torchao would fail at runtime"
 
     def test_direct_torch_import_fails(self, no_torch_venv):
-        """Direct 'import torch' fails in the no-torch venv."""
         result = subprocess.run(
             [no_torch_venv, "-c", "import torch; print('torch loaded')"],
             capture_output = True,

@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 __all__ = [
     "INT_TO_FLOAT_MAPPER",
@@ -20,8 +12,7 @@ __all__ = [
 
 
 def bf16_repo_loads_16bit(model_name, load_in_16bit = False):
-    """A '-bf16' Hub repo loads in 16bit whatever 4bit / 8bit / fp8 flag is set; a local directory keeps the
-    requested quantization unless load_in_16bit is set."""
+    """A local '-bf16' folder keeps the requested quantization unless load_in_16bit is set."""
     import os
 
     return str(model_name).lower().endswith("-bf16") and (
@@ -1425,14 +1416,7 @@ def _add_lower_only(mapper, key, value):
 
 
 def build_mappers(__INT_TO_FLOAT_MAPPER):
-    """ Derives the five lookup tables from the one source table.
-
-    A function rather than module-level statements so `loader_utils._get_new_mapper`
-    can run it over a *newer* `__INT_TO_FLOAT_MAPPER` parsed out of the mapper.py on
-    GitHub main. That probe used to `exec` the fetched file; going through here means
-    the fetched text only ever supplies data, and the derivation is this installed
-    version's code.
-    """
+    """loader_utils._get_new_mapper also runs this on a fetched, newer mapper."""
     INT_TO_FLOAT_MAPPER  = {}
     FLOAT_TO_INT_MAPPER  = {}
     MAP_TO_UNSLOTH_16bit = {}
@@ -1497,8 +1481,7 @@ def build_mappers(__INT_TO_FLOAT_MAPPER):
     _add_with_lower(MAP_TO_UNSLOTH_16bit, "google/gemma-4-26B-A4B", "unsloth/gemma-4-26B-A4B")
     _add_with_lower(MAP_TO_UNSLOTH_16bit, "LiquidAI/LFM2.5-1.2B-Instruct", "unsloth/LFM2.5-1.2B-Instruct")
 
-    # Only for load_in_fp8. No "8" entry in the source table: that also sends the FP8 repo's own name to the 16bit repo,
-    # 360 GB instead of 186 GB here.
+    # An "8" entry in the source table would also map the FP8 repo's name to the 16bit repo.
     _add_lower_only(FLOAT_TO_FP8_BLOCK_MAPPER, "unsloth/Qwen3.8-Flash-Next", "unsloth/Qwen3.8-Flash-Next-FP8")
     _add_lower_only(FLOAT_TO_FP8_BLOCK_MAPPER, "Qwen/Qwen3.8-Flash-Next", "unsloth/Qwen3.8-Flash-Next-FP8")
 

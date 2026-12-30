@@ -16,9 +16,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { type ReactElement, useMemo, useRef } from "react";
-import { useRecipeStudioStore } from "../../stores/recipe-studio";
-import type { LlmConfig } from "../../types";
+import { type ReactElement, useRef } from "react";
+import { useConfigNames } from "../../hooks/use-config-names";
+import type { LlmConfig, NodeConfig } from "../../types";
 import { InlineField } from "./inline-field";
 
 type InlineLlmProps = {
@@ -45,23 +45,19 @@ const CODE_LANG_OPTIONS = [
   "sql:ansi",
 ] as const;
 
+const textModelAliases = (configs: Record<string, NodeConfig>) =>
+  Object.values(configs)
+    .filter((c) => c.kind === "model_config" && c.generation !== "image")
+    .map((c) => c.name);
+const toolAliases = (configs: Record<string, NodeConfig>) =>
+  Object.values(configs)
+    .filter((c) => c.kind === "tool_config")
+    .map((c) => c.name);
+
 export function InlineLlm({ config, onUpdate }: InlineLlmProps): ReactElement {
   const isCode = config.llm_type === "code";
-  const configs = useRecipeStudioStore((state) => state.configs);
-  const modelConfigAliases = useMemo(
-    () =>
-      Object.values(configs)
-        .filter((c) => c.kind === "model_config" && c.generation !== "image")
-        .map((c) => c.name),
-    [configs],
-  );
-  const toolProfileAliases = useMemo(
-    () =>
-      Object.values(configs)
-        .filter((c) => c.kind === "tool_config")
-        .map((c) => c.name),
-    [configs],
-  );
+  const modelConfigAliases = useConfigNames(textModelAliases);
+  const toolProfileAliases = useConfigNames(toolAliases);
   const aliasInputRef = useRef(config.model_alias);
   const lastAliasRef = useRef(config.model_alias);
   const anchorRef = useRef<HTMLDivElement>(null);
@@ -82,7 +78,6 @@ export function InlineLlm({ config, onUpdate }: InlineLlmProps): ReactElement {
             value={config.model_alias || null}
             onValueChange={(value) =>
               onUpdate({
-                // biome-ignore lint/style/useNamingConvention: api schema
                 model_alias: value ?? "",
               })
             }
@@ -99,7 +94,6 @@ export function InlineLlm({ config, onUpdate }: InlineLlmProps): ReactElement {
                 const next = aliasInputRef.current;
                 if (next !== config.model_alias) {
                   onUpdate({
-                    // biome-ignore lint/style/useNamingConvention: api schema
                     model_alias: next,
                   });
                 }
@@ -127,7 +121,6 @@ export function InlineLlm({ config, onUpdate }: InlineLlmProps): ReactElement {
             value={config.tool_alias || null}
             onValueChange={(value) =>
               onUpdate({
-                // biome-ignore lint/style/useNamingConvention: api schema
                 tool_alias: value ?? "",
               })
             }
@@ -141,7 +134,6 @@ export function InlineLlm({ config, onUpdate }: InlineLlmProps): ReactElement {
                 const next = event.target.value;
                 if (next !== (config.tool_alias ?? "")) {
                   onUpdate({
-                    // biome-ignore lint/style/useNamingConvention: api schema
                     tool_alias: next,
                   });
                 }
@@ -166,7 +158,6 @@ export function InlineLlm({ config, onUpdate }: InlineLlmProps): ReactElement {
             value={config.code_lang?.trim() || "python"}
             onValueChange={(value) =>
               onUpdate({
-                // biome-ignore lint/style/useNamingConvention: api schema
                 code_lang: value,
               })
             }

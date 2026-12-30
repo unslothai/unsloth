@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Plain torch path in IEEE float32, so the last bit can differ from bitsandbytes. CPU LARS counts the step's weight
-decay in the update norm; only CUDA rounds a decayed float16 gradient (32-bit state)."""
+"""Float32 torch path: the last bit can differ from bitsandbytes."""
 
 import torch
 

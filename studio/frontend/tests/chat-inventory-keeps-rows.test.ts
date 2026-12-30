@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Each model picker open refreshes both lists. A new array for the same answer rebuilds every picker
-// row, but every refresh still reads each local GGUF folder: its files can change while its row does not.
+// A new array for the same answer rebuilds every picker row; GGUF folders are still re-read.
 
 import assert from "node:assert/strict";
 import { register, stripTypeScriptTypes } from "node:module";
@@ -55,7 +54,7 @@ test("an unchanged refresh keeps the fine-tune and model lists", () => {
 test("a changed refresh is shown, and keeps the rows that did not change", () => {
   state().setLoras([lora("a"), lora("b")]);
   const before = state().loras;
-  // Another quant in the folder changes its size, so its quants are read again.
+  // A new quant changes the folder size, so its quants are read again.
   state().setLoras([lora("a"), lora("b", 2)]);
   assert.notEqual(state().loras, before);
   assert.equal(state().loras[0], before[0]);
@@ -101,7 +100,6 @@ test("changes that change nothing keep the map and its equal values", () => {
   assert.equal(prev.size, 2, "the held map is never written to");
 });
 
-/** The picker's own loraList and folder reads, run against the real store as its hooks would. */
 function mountFolderReads(storeHost = true) {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
@@ -182,7 +180,6 @@ function mountFolderReads(storeHost = true) {
     });
     await new Promise((resolve) => setImmediate(resolve));
   };
-  /** What a host does: the picker opens, then the refresh lands. */
   const reopen = async () => {
     await show(false);
     await show(true);
@@ -232,7 +229,7 @@ test("a host with its own fine-tune list is not read again by the chat store's r
 });
 
 test("a row is drawn again when only its interrupted downloads change", () => {
-  // Its on-disk quants keep their array then, and a Favorites row keeps its wrapper, so nothing else redraws it.
+  // On-disk quants and Favorites wrappers are unchanged then, so only these deps redraw the row.
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );

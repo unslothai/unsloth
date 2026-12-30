@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""String images in messages rows go to the vision collator, which opens them itself: a managed account may
-name only files it may read there, as in flat image columns and video parts. The owner is unchanged."""
+"""Managed accounts may only name image files they may read."""
 
 import base64
 import io
@@ -261,6 +260,15 @@ def test_an_audio_url_is_checked_as_ffmpeg_reads_it(tmp_path):
     os.symlink(secret, own / "a%20b.wav")
 
     assert _refused(_format(_rows({"type": "audio", "audio": f"file://{own}/a%20b.wav"}), ALICE))
+
+
+@pytest.mark.parametrize("separator", ["#", "?"])
+def test_an_audio_drive_url_that_can_open_another_file_is_refused(separator):
+    from utils.datasets.format_conversion import _opened_paths
+    for name in ("own.wav", "own..wav", "..own.wav"):
+        assert len(list(_opened_paths(f"file:///C:/{name}", audio = True))) == 1
+    with pytest.raises(PermissionError):
+        list(_opened_paths(f"file:///C:/own.wav{separator}/../../other.wav", audio = True))
 
 
 @pytest.mark.parametrize("kind", ["image", "video", "audio"])

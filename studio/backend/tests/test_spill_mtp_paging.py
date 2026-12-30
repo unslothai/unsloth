@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto stands a spilled Qwen4's embedded MTP head down when its expert cache was refused for disk paging.
-
-Studio keeps Qwen4's MTP head on a spill because the expert cache serves the misses. On a 12-16 GB card whose host
-has 12-20 GiB of RAM available, the cache guard refuses the cache ("system RAM cannot hold the ... GB of routed
-experts left on the CPU without disk paging"), yet the #24543 disk-spill rule (which prices the whole free VRAM as
-weights) let MTP n2 run, and more RAM gave a shallower draft (n1 under the cache) than less RAM (n2 while paging).
-"""
-
 from __future__ import annotations
 
 import json
@@ -90,7 +82,7 @@ def _run(tmp_path: Path, cells, extra_env) -> dict:
 
 
 def _env(row: dict) -> dict:
-    # Library search paths name each run's own directory; compare the planner's variables only.
+    # Library search paths name each run's own directory.
     return {k: v for k, v in (row.get("env_added") or {}).items() if not k.endswith("_PATH")}
 
 
@@ -101,14 +93,12 @@ PAGING = [
     ("cuda-linux", IQ3, 10, 14),
     ("cuda-win", Q4, 12, 18),
 ]
-# Cells with the expert cache on (enough RAM): Auto's MTP choice is untouched.
 CACHED = [
     ("cuda-linux", Q4, 12, 24),
     ("cuda-linux", Q4, 16, 26),
     ("cuda-linux", IQ3, 10, 20),
-    # ROCm 24 GB at 30 GiB: the cache is refused (ROCm pin share) but the experts fit in RAM: MTP stays.
+    # ROCm: cache refused by the pin share, but experts fit in RAM, so MTP stays.
     ("rocm-linux", Q4, 24, 30),
-    # ROCm 24 GB at 13 GiB: the fit leaves ~8 GiB of experts on the CPU, which fit; not every expert.
     ("rocm-linux", Q4, 24, 13),
 ]
 
@@ -128,10 +118,9 @@ def test_paging_spill_stands_mtp_down_and_switch_restores(tmp_path):
         assert H.flag(oargv, "--spec-type") == "draft-mtp", osumm
         assert H.flag(oargv, "--spec-draft-n-max") == "2", osumm
         if c["group"] == "cuda-linux":
-            # No draft context runs, so its post-prompt regrowth margin (480 MiB) is not kept free.
+            # No draft context runs, so its 480 MiB regrowth margin is not kept free.
             assert H.flag(argv, "--fit-target") == "512", summ
             assert H.flag(oargv, "--fit-target") == "992", osumm
-        # Context, KV type and slots are untouched either way.
         for f in ("-c", "--cache-type-k", "--parallel"):
             assert H.flag(argv, f) == H.flag(oargv, f), (f, summ, osumm)
     kargv = keep[cells[0]["id"]][2]
@@ -165,13 +154,11 @@ def test_disk_spill_keep_switch_also_keeps_mtp():
 
 def test_headroom_edge():
     head = lc._HOST_RAM_HEADROOM_MIB
-    # Exactly at available minus headroom fits; one MiB more pages.
     assert not lc._spill_mtp_paging_stands_down(14 * GIB, 14 * 1024 + head, env = {})
     assert lc._spill_mtp_paging_stands_down(14 * GIB + (1 << 20), 14 * 1024 + head, env = {})
 
 
 def test_fits_in_ram_keeps_mtp():
-    # ROCm 24 GB at 30 GiB: the pin guard refuses the cache, but 20.4 GB of experts fit in RAM.
     assert not lc._spill_mtp_paging_stands_down(int(20.4 * GIB), 30 * 1024, env = {})
 
 

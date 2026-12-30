@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The video side of test_replace_load_frees_old_pipe: a replacement video load frees the old pipe at its teardown."""
-
 from __future__ import annotations
 
 import threading
@@ -11,7 +9,7 @@ import weakref
 from .test_replace_load_frees_old_pipe import _Holder, _storage_ref, _teardown_spy, _wait_loaded
 from core.inference.video import VideoBackend
 
-# The module's autouse fixtures too: without them a CPU-only host's RAM check refuses LTX-2 (a 52 GB runner did).
+# These autouse fixtures stop a CPU-only host's RAM check from refusing LTX-2.
 from .test_video_backend import (  # noqa: F401
     _assume_the_restricted_load_is_available,
     _FakePipeline,
@@ -52,7 +50,7 @@ def test_video_replacement_load_frees_the_old_pipe_before_the_new_load(
     refs[:] = [_storage_ref(backend._state.pipe), weakref.ref(backend._state.pipe)]
     seen.clear()
 
-    backend.begin_load(dirs[1], local_files_only = True, **kw)  # no unload first
+    backend.begin_load(dirs[1], local_files_only = True, **kw)
     _wait_loaded(backend, dirs[1])
     assert seen, "the replacement load never ran the teardown"
     assert seen[0]["thread"] != threading.main_thread().name

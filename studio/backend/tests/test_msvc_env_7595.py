@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Triton C-toolchain gate on Windows (#7595). Discovery is stubbed, so these also run on CI Linux."""
-
 import os
 import sys
 import types
@@ -65,7 +63,6 @@ def test_have_crt_headers_false_when_include_unset(monkeypatch):
 
 
 def _sdk_dirs(tmp_path, *, with_toolset):
-    """The real layout: `stdlib.h` in the SDK's ucrt, `vcruntime.h` in the VC toolset include."""
     ucrt = tmp_path / "ucrt"
     ucrt.mkdir()
     (ucrt / "stdlib.h").write_text("/* stub */")
@@ -85,8 +82,7 @@ def test_triton_discovery_true_when_dirs_carry_both_headers(tmp_path, monkeypatc
 
 
 def test_triton_discovery_false_when_sdk_lacks_the_vc_toolset(tmp_path, monkeypatch):
-    """A standalone SDK passes the `stdlib.h` check and the compile still dies on `vcruntime.h`
-    (measured on an R9700 with the toolset dir removed). This must gate."""
+    """A standalone SDK has stdlib.h but compiling still fails on vcruntime.h."""
     _fake_triton(monkeypatch, _sdk_dirs(tmp_path, with_toolset = False))
     assert _msvc_env._triton_finds_crt_headers() is False
 
@@ -121,7 +117,7 @@ def test_triton_discovery_survives_a_raising_search(monkeypatch):
 
 
 def test_triton_discovery_is_unknown_when_the_search_changes_arity(monkeypatch):
-    """`find_msvc_winsdk` is private. A 2- or 4-tuple must read as unknown, never as "no headers"."""
+    """`find_msvc_winsdk` is private; a 2- or 4-tuple must read as unknown, never "no headers"."""
     for shape in ((["c:/inc"], []), ("", ["c:/inc"], [], [])):
         pkg = types.ModuleType("triton")
         utils = types.ModuleType("triton.windows_utils")
@@ -176,8 +172,7 @@ def test_not_reachable_when_neither_source_has_headers(tmp_path, monkeypatch):
 
 
 def test_unreachable_discovery_does_not_gate_a_visual_studio_box(tmp_path, monkeypatch):
-    """The dangerous direction. Discovery that cannot be asked is not evidence of a missing SDK, and
-    clang-cl locates MSVC itself, so gating here would disable torch.compile on a box that compiles."""
+    """Discovery that cannot be asked must not gate, since clang-cl locates MSVC itself."""
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.delenv("INCLUDE", raising = False)
     _fake_triton(monkeypatch, [], cc = "clang-cl.exe")
@@ -186,12 +181,11 @@ def test_unreachable_discovery_does_not_gate_a_visual_studio_box(tmp_path, monke
 
 
 def _no_compile_probe(monkeypatch):
-    # These judge the discovery fallback; a real clang-cl on PATH (GitHub's Windows image) would answer first.
+    # A real clang-cl on PATH would answer before the discovery fallback.
     monkeypatch.setattr(_msvc_env, "_compiles_a_trivial_translation_unit", lambda cc, d: None)
 
 
 def test_a_search_that_ran_and_found_nothing_still_gates(tmp_path, monkeypatch):
-    """The other half: without this, the #7595 crash is no longer prevented at all."""
     monkeypatch.setattr(sys, "platform", "win32")
     _no_compile_probe(monkeypatch)
     monkeypatch.delenv("INCLUDE", raising = False)
@@ -236,8 +230,7 @@ def test_stale_rocm_clang_cl_under_xpu_triton_is_not_gated(tmp_path, monkeypatch
 
 
 def test_tinycc_is_not_gated_on_a_release_without_is_clang_cl(tmp_path, monkeypatch):
-    """3.2.0.post18 to 3.5.1.post22 have `get_cc` but no `is_clang_cl`; importing them together
-    lost `get_cc` and gated a TinyCC box that compiles fine (7 of the 14 real releases)."""
+    """triton-windows 3.2.0.post18 to 3.5.1.post22 have get_cc but no is_clang_cl."""
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.delenv("INCLUDE", raising = False)
     _fake_triton(monkeypatch, [], cc = "tcc.exe", with_is_clang_cl = False)
@@ -248,7 +241,6 @@ def test_tinycc_is_not_gated_on_a_release_without_is_clang_cl(tmp_path, monkeypa
 
 
 def test_clang_cl_is_still_gated_without_is_clang_cl(tmp_path, monkeypatch):
-    """The other half: dropping the predicate must not drop the detection."""
     monkeypatch.setattr(sys, "platform", "win32")
     _no_compile_probe(monkeypatch)
     monkeypatch.delenv("INCLUDE", raising = False)
@@ -258,7 +250,6 @@ def test_clang_cl_is_still_gated_without_is_clang_cl(tmp_path, monkeypatch):
 
 
 def test_a_raising_predicate_does_not_escape(tmp_path, monkeypatch):
-    """`is_msvc(None)` is a TypeError. The call used to sit outside the try, so it escaped."""
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.delenv("INCLUDE", raising = False)
     _fake_triton(monkeypatch, [], cc = "tcc.exe")
@@ -273,7 +264,7 @@ def test_a_raising_predicate_does_not_escape(tmp_path, monkeypatch):
 
 
 def _fake_triton_38(monkeypatch, inc_dirs, cc):
-    """triton-windows 3.8.0.post28: `get_cc` is gone, `_find_compiler(language)` replaces it."""
+    """triton-windows 3.8.0.post28 replaces `get_cc` with `_find_compiler(language)`."""
     _fake_triton(monkeypatch, inc_dirs, cc = cc)
     build = sys.modules["triton.runtime.build"]
     monkeypatch.delattr(build, "get_cc")
@@ -282,8 +273,6 @@ def _fake_triton_38(monkeypatch, inc_dirs, cc):
 
 
 def test_the_get_cc_rename_is_followed(tmp_path, monkeypatch):
-    """3.8.0.post28, what a bare `pip install triton-windows` gives you, has no `get_cc`: the
-    wheel-layout guess answers from what is installed, not from what Triton will run."""
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.delenv("INCLUDE", raising = False)
     _fake_triton_38(monkeypatch, [], cc = "tcc.exe")
@@ -344,8 +333,7 @@ def test_no_private_api_but_rocm_clang_cl_on_disk_is_gated(tmp_path, monkeypatch
 
 
 def test_a_split_toolchain_is_judged_over_the_union(tmp_path, monkeypatch):
-    """clang-cl reads INCLUDE and Triton passes its dirs as /I, so the compile sees both; judging
-    each alone falsely gates a split toolchain, costing torch.compile."""
+    """clang-cl reads INCLUDE and Triton passes its dirs as /I, so judge the union."""
     monkeypatch.setattr(sys, "platform", "win32")
     vc = tmp_path / "vc"
     vc.mkdir()
@@ -361,7 +349,6 @@ def test_a_split_toolchain_is_judged_over_the_union(tmp_path, monkeypatch):
 
 
 def test_the_union_still_gates_when_neither_half_is_there(tmp_path, monkeypatch):
-    """The other direction: a union that is still incomplete must gate, or #7595 is unprevented."""
     monkeypatch.setattr(sys, "platform", "win32")
     _no_compile_probe(monkeypatch)
     ucrt = tmp_path / "ucrt"
@@ -373,7 +360,6 @@ def test_the_union_still_gates_when_neither_half_is_there(tmp_path, monkeypatch)
 
 
 def test_a_compiler_that_actually_works_overrules_the_header_heuristic(tmp_path, monkeypatch):
-    """A compile that succeeds overrules the header heuristic, or a working machine loses torch.compile."""
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.delenv("INCLUDE", raising = False)
     _fake_triton(monkeypatch, [str(tmp_path)])
@@ -390,8 +376,7 @@ def test_a_compiler_that_fails_still_gates(tmp_path, monkeypatch):
 
 
 def test_an_unrunnable_probe_keeps_the_header_verdict(tmp_path, monkeypatch):
-    """A probe that cannot run says nothing, and #7595 is exactly the case where it might not
-    run. Treating unknown as permission would trade a measured protection for an absent one."""
+    """A probe that cannot run is unknown, not permission; #7595 may be exactly that case."""
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.delenv("INCLUDE", raising = False)
     _fake_triton(monkeypatch, [str(tmp_path)])
@@ -400,7 +385,7 @@ def test_an_unrunnable_probe_keeps_the_header_verdict(tmp_path, monkeypatch):
 
 
 def test_marker_positive_dirs_are_still_probed(tmp_path, monkeypatch):
-    """Marker headers do not prove the toolchain: vcruntime.h needs sal.h from the SDK, so still compile."""
+    """Marker headers do not prove the toolchain: vcruntime.h needs sal.h, so still compile."""
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.delenv("INCLUDE", raising = False)
     dirs = _sdk_dirs(tmp_path, with_toolset = True)
@@ -411,8 +396,6 @@ def test_marker_positive_dirs_are_still_probed(tmp_path, monkeypatch):
 
 
 def test_marker_positive_dirs_survive_an_unrunnable_probe(tmp_path, monkeypatch):
-    """The fallback still has to exist: a host where the compiler cannot be run keeps the
-    header verdict, so a complete-looking toolchain is not gated on an absent measurement."""
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.delenv("INCLUDE", raising = False)
     _fake_triton(monkeypatch, _sdk_dirs(tmp_path, with_toolset = True))
@@ -421,7 +404,6 @@ def test_marker_positive_dirs_survive_an_unrunnable_probe(tmp_path, monkeypatch)
 
 
 def test_the_probe_really_compiles_and_really_reports_failure(tmp_path):
-    """Live check: a probe that stopped compiling would say False everywhere and disable torch.compile."""
     import shutil
 
     cc = shutil.which("clang-cl") or shutil.which("clang") or shutil.which("cc")
@@ -468,7 +450,6 @@ def test_toolchain_summary_never_raises(monkeypatch):
 
 
 def test_gate_survives_a_probe_that_raises(monkeypatch):
-    """This gate exists to stop a crash at worker startup; it must not become one."""
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("TORCHDYNAMO_DISABLE", "")
     monkeypatch.delenv("TORCHDYNAMO_DISABLE")
@@ -509,7 +490,7 @@ def _gate(monkeypatch, *, triton_importable, headers_ok):
         monkeypatch.setitem(
             sys.modules, "triton", types.ModuleType("triton") if triton_importable else None
         )
-    # Live, this would read the test host's own torch and answer for the wrong machine.
+    # Left real, this would read the test host's own torch.
     monkeypatch.setattr(_msvc_env, "_torch_is_rocm_build", lambda: False)
     monkeypatch.setattr(
         _msvc_env,
@@ -635,7 +616,6 @@ def test_gate_does_not_call_a_switched_off_compile_enabled(monkeypatch, value, o
 
 
 def test_gate_does_not_disable_where_triton_already_compiles(monkeypatch, tmp_path):
-    """Visual Studio installed, INCLUDE unset: judging on INCLUDE alone would gate a working box."""
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("TORCHDYNAMO_DISABLE", "")
     monkeypatch.delenv("TORCHDYNAMO_DISABLE")
@@ -651,15 +631,14 @@ def _no_headers(monkeypatch, tcc, builds):
     monkeypatch.setattr(_msvc_env, "_crt_headers_reachable", lambda: False)
     monkeypatch.setattr(_msvc_env, "_bundled_tcc", lambda: tcc)
     monkeypatch.setattr(_msvc_env, "_triton_driver_builds", lambda: builds)
-    # The real one reaches the host's triton, which on Apple Silicon is a stub that raises on cache_clear.
+    # The real one reaches the host's triton, a stub on Apple Silicon that raises on cache_clear.
     monkeypatch.setattr(_msvc_env, "_clear_compiler_cache", lambda: None)
-    # setenv first so teardown removes a CC the code under test writes straight into os.environ.
+    # setenv first so teardown removes a CC the code under test writes into os.environ.
     monkeypatch.setenv("CC", "")
     monkeypatch.delenv("CC")
 
 
 def test_clang_cl_without_headers_switches_to_bundled_tinycc(monkeypatch):
-    # #9897: Windows ROCm without Visual Studio. TinyCC built hip_utils.c and every kernel launcher on gfx1151.
     _no_headers(monkeypatch, r"C:\py\triton\runtime\tcc\tcc.exe", builds = True)
     assert _msvc_env.crt_headers_reachable() is True
     assert os.environ["CC"] == r"C:\py\triton\runtime\tcc\tcc.exe"
@@ -697,7 +676,7 @@ def test_torch_is_rocm_build_reads_the_wheel_version(monkeypatch):
 
     monkeypatch.setattr(md, "version", lambda dist: "2.11.0+rocm7.13.0")
     assert _msvc_env._torch_is_rocm_build() is True
-    # Stubbed: left real, the hip field would be read off the test host's own torch.
+    # Left real, the hip field would be read off the test host's own torch.
     monkeypatch.setattr(md, "version", lambda dist: "2.11.0+cu128")
     monkeypatch.setattr(torchao_stub, "_hip_field_is_set", lambda: False)
     assert _msvc_env._torch_is_rocm_build() is False
@@ -732,7 +711,7 @@ def _fake_torch_version_py(tmp_path, monkeypatch, version_text):
     [("2.8.0a0+gitfc14c65", '"6.2.4"', True), ("2.11.0+cu128", "None", False)],
 )
 def test_torch_is_rocm_build_reads_the_hip_field(tmp_path, monkeypatch, version, hip, expected):
-    # AMD's Windows torch 2.8 carries no rocm tag; only version.py's hip field identifies it.
+    # AMD's Windows torch 2.8 has no rocm tag; only version.py's hip field identifies it.
     import importlib.metadata as md
 
     _fake_torch_version_py(
@@ -758,7 +737,7 @@ def _gate_imports(
     imported = []
     real_import = builtins.__import__
 
-    # `import torch` of an already-imported module is silent, so the import call itself is recorded.
+    # `import torch` of an already-imported module is silent, so record the import call.
     def recording(name, *args, **kwargs):
         if name in ("torch", "triton"):
             imported.append(name)
@@ -774,7 +753,7 @@ def _gate_imports(
 
 
 def test_gate_imports_torch_before_triton_on_a_rocm_build(monkeypatch):
-    # Measured on gfx1151 Windows, torch 2.11.0+rocm7.13.0 + triton-windows 3.8: triton first -> WinError 126.
+    # On ROCm Windows, importing triton before torch fails with WinError 126.
     assert _gate_imports(monkeypatch, rocm = True) == ["torch", "triton"]
 
 

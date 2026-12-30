@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 from .llama import *
 from .llama import (
@@ -140,8 +132,12 @@ def CohereAttention_fast_forward(
     cp_manager = get_cp_manager()
     rope_seq_len = kv_seq_len * cp_manager.size if cp_manager is not None else kv_seq_len
 
+    rope_position_ids = position_ids if position_ids is not None else kwargs.get("position_ids")
+    sequence_tables = sequence_rope_tables(position_embeddings, bsz, q_len)
     # Extend RoPE dynamically to fit in VRAM; useful for LongRoPE.
-    if position_embeddings and (
+    if sequence_tables is not None:
+        cos, sin, rope_position_ids = sequence_tables
+    elif position_embeddings and (
         cp_manager is None or rope_seq_len <= position_embeddings[0].shape[0]
     ):
         cos, sin = position_embeddings
@@ -150,7 +146,6 @@ def CohereAttention_fast_forward(
             self.rotary_emb.extend_rope_embedding(V, seq_len = rope_seq_len)
         cos, sin = self.rotary_emb.get_cached(rope_seq_len, Q.device.index)
 
-    rope_position_ids = position_ids if position_ids is not None else kwargs.get("position_ids")
     Q, K = fast_rope_embedding(Q, K, cos, sin, rope_position_ids)
 
     if past_key_value is not None:

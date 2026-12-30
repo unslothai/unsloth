@@ -1064,8 +1064,7 @@ def test_an_npu_load_drains_active_inference_before_unloading(monkeypatch):
 
 @pytest.mark.parametrize("blocker", ["sidecar_swap", "shutdown"])
 def test_an_npu_load_refuses_before_unloading_during_a_swap_or_shutdown(monkeypatch, blocker):
-    # The NPU branch skipped the rechecks the other load paths make, so it unloaded the resident
-    # model under a transformers install or after shutdown had torn everything down.
+    # Without rechecks, a swap or shutdown loses the model.
     import routes.inference as routes
     from core.inference import npu_backend as nb
     from models.inference import LoadRequest

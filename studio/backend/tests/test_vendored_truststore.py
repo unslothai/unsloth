@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Vendored truststore, laya, the diffusers MiniMax-H3-Image models, the diffusers Ideogram 4.6 pipeline and oMLX's Qwen4 runtime stay byte-identical to upstream except manifest-recorded patches."""
-
 from __future__ import annotations
 
 import ast
@@ -35,12 +33,11 @@ _SIDECARS = {
     "README.md",
     *(f"{name}_manifest.json" for name in _PACKAGES),
 }
-# Ours, not upstream's: prose we may reword, and the manifests cannot hash themselves.
+# Ours, not upstream's; manifests cannot hash themselves.
 _UNPINNED = {"README.md", *(f"{name}_manifest.json" for name in _PACKAGES)}
 
 
 def _tracked_files() -> dict[str, Path]:
-    """The real tree, enumerated, so an *added* file is caught and not just an edit."""
     return {
         path.relative_to(_VENDOR).as_posix(): path
         for path in sorted(_VENDOR.rglob("*"))
@@ -86,7 +83,7 @@ def test_local_patches_are_recorded_and_documented():
 
 
 def test_no_symlinks_or_special_files():
-    """A symlink would let the digest check pass while the imported bytes differ."""
+    """A symlink would let the digest check pass while imported bytes differ."""
     offenders = [
         str(path.relative_to(_VENDOR))
         for path in _VENDOR.rglob("*")
@@ -96,7 +93,7 @@ def test_no_symlinks_or_special_files():
 
 
 def test_vendor_holds_nothing_but_the_vendored_packages():
-    """The gate appends this directory to sys.path, so anything else here is importable."""
+    """The gate appends this directory to sys.path, so anything here is importable."""
     top_level = {path.name for path in _VENDOR.iterdir()} - _SIDECARS
     assert top_level == _PACKAGES, (
         f"unexpected entries in the vendor directory: {sorted(top_level - _PACKAGES)}. "
@@ -105,7 +102,7 @@ def test_vendor_holds_nothing_but_the_vendored_packages():
 
 
 def test_vendor_is_not_a_package():
-    """No __init__.py: a dotted import loads the files twice, and each copy wraps ssl."""
+    """A dotted import would load the files twice, and each copy wraps ssl."""
     assert not (_VENDOR / "__init__.py").exists(), (
         "studio/backend/vendor must not be a package; it ships via the "
         "backend/vendor/**/* package-data glob instead"
@@ -113,8 +110,6 @@ def test_vendor_is_not_a_package():
 
 
 def _vendor_path_imports(tree):
-    """Lines importing Studio's vendor directory by a dotted path. A `vendor` path component, not a
-    substring: another package's own vendored modules (`pip._vendor...`) are not Studio's vendor dir."""
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             if "vendor" in (node.module or "").split(".") or (
@@ -189,5 +184,4 @@ def test_vendored_laya_version_is_the_one_recorded():
     "relative", ["LICENSE", "LICENSE.laya", "LICENSE.diffusers", "LICENSE.omlx", "README.md"]
 )
 def test_provenance_files_are_present(relative):
-    """MIT and Apache-2.0 both require the licence to travel with the copy."""
     assert (_VENDOR / relative).read_text(encoding = "utf-8").strip()

@@ -46,12 +46,14 @@ def test_async_delete_handlers_dispatch_sqlite_to_the_threadpool():
         "delete_project",
         "delete_threads",
         "get_memory_context",
+        "search_messages",
     ]
     for handler in (
         chat_history.clear_history,
         chat_history.delete_project,
         chat_history.delete_threads,
         chat_history.get_memory_context,
+        chat_history.search_messages,
     ):
         assert "run_in_threadpool" in inspect.getsource(handler)
 
@@ -406,9 +408,7 @@ def test_chat_settings_payload_accepts_fast_mode_presets():
 
 
 def test_chat_settings_payload_carries_per_model_params():
-    """The payload is extra="forbid", so per-model memory only reaches the DB if the
-    schema names both keys. A patch also has to survive exclude_unset with just the
-    one model it touched, since that is what keeps other models' settings intact."""
+    """The payload is extra="forbid", so the schema must name both keys."""
     payload = chat_history.ChatSettingsPayload.model_validate(
         {
             "rememberParamsPerModel": True,
@@ -1371,8 +1371,6 @@ def test_a_replay_finishes_a_reap_the_original_clear_died_before_running(monkeyp
 
 
 def test_a_plain_replay_with_nothing_outstanding_still_reaps_nothing(monkeypatch, tmp_path):
-    """The ordinary retry. The first attempt completed its reap, so the replay must stay out
-    of the global registry entirely -- that is what the replay branch is for."""
     from core.inference import search_images
     from storage import studio_db
 
@@ -1452,8 +1450,7 @@ def test_the_two_conflicts_are_distinguishable_on_the_wire(monkeypatch, error, k
 
 
 def test_compare_and_set_rejects_a_non_finite_number_renderably(monkeypatch):
-    # json.loads accepts a bare NaN so it reaches validation; echoing it back would hit Starlette's
-    # allow_nan = False and turn a refused request into a 500.
+    # Echoing a NaN back would hit Starlette's allow_nan=False and 500.
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -1770,6 +1767,35 @@ def test_an_older_database_is_not_rewritten_while_work_is_live(tmp_path, monkeyp
     conn.close()
     studio_db.reclaim_free_space()
     assert path.stat().st_size < before // 3
+
+
+def test_project_instructions_follow_file_edits_and_fall_back_to_typed_text(tmp_path, monkeypatch):
+    from pathlib import Path
+    from core.scheduled_tasks import scheduler
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
+    project = chat_history.save_project(
+        chat_history.ChatProjectCreate(
+            id = "weather",
+            name = "Weather",
+            instructions = "Typed {{project_name}}",
+            instructionsFile = "rules.md",
+            createdAt = 1,
+            updatedAt = 1,
+        ),
+        "owner",
+    )
+    path = Path(project.sandboxPath) / "rules.md"
+    task = {"projectId": project.id, "timezone": "UTC"}
+    for content, expected in (
+        (None, "Typed Weather"),
+        ("Forecast for {{$project_name}} on {{$date}}", "Forecast for Weather on 2026-12-06"),
+        ("New rules", "New rules"),
+    ):
+        if content:
+            path.write_text(content, encoding = "utf-8")
+        prompt = scheduler._run_instructions(task, 1_796_558_400_000)
+        assert f"<project_instructions>\n{expected}\n</project_instructions>" in prompt
 
 
 def test_project_memory_mode_is_set_at_create_and_changed_only_by_patch():

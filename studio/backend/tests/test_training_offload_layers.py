@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Offload layers in Unsloth Studio training: the request fields, the VRAM budget, the kwargs each
-load and LoRA path receives, and the live snapshot the training view polls."""
-
 from __future__ import annotations
 
 import sys
@@ -120,7 +117,7 @@ def test_device_budget_falls_back_to_the_single_budget():
 def test_device_budget_reads_each_cards_own_entry():
     per = [10.0, None, 6.0]
     assert [_device_budget_gb(99, per, i) for i in range(4)] == [10.0, None, 6.0, None]
-    # Training narrowed to physical GPUs 2 and 0: ordinal 0 is GPU 2.
+    # gpu_ids [2, 0]: ordinal 0 is physical GPU 2.
     assert _device_budget_gb(None, per, 0, [2, 0]) == 6.0
     assert _device_budget_gb(None, per, 1, [2, 0]) == 10.0
 
@@ -158,7 +155,7 @@ def _fake_torch(totals, current = None):
 
 def test_per_device_budget_sets_each_cards_own_fraction():
     torch_mod = _fake_torch([32 * GIB, 16 * GIB, 24 * GIB])
-    # The list replaces the single budget, and a null entry leaves that card uncapped.
+    # A null entry leaves that card uncapped.
     assert _apply_training_vram_budget(torch_mod, 99, [8, 12, None], None) == pytest.approx(
         {0: 0.25, 1: 0.75}
     )
@@ -179,7 +176,6 @@ def test_single_budget_still_caps_every_card_alike():
 
 def test_per_device_budget_follows_the_narrowed_gpu_ids():
     torch_mod = _fake_torch([32 * GIB, 32 * GIB])
-    # Physical GPUs 3 and 1 are visible as ordinals 0 and 1.
     assert _apply_training_vram_budget(
         torch_mod, None, [None, 16, None, 8], [3, 1]
     ) == pytest.approx({0: 0.25, 1: 0.5})
@@ -242,8 +238,7 @@ def test_a_fixed_count_on_several_gpus_waits_for_peft():
 
 
 def test_a_ddp_rank_loads_a_fixed_count_to_host_like_its_peers(monkeypatch):
-    # Rank 0 keeps the run's gpu_ids (an unsloth_balanced map) while the other ranks get "sequential"; Core pins
-    # either to the rank's own card, so every rank loads the same layers to host RAM.
+    # Core pins balanced and sequential maps to the rank's own card under DDP.
     from core.training import parallel_launch
     monkeypatch.setattr(parallel_launch, "is_multi_process", lambda: True)
     for device_map in ("unsloth_balanced", "balanced", "sequential"):
@@ -257,7 +252,7 @@ def test_every_offload_capable_load_path_passes_the_kwargs():
         from core.training import trainer
 
     src = inspect.getsource(trainer.UnslothTrainer.load_model)
-    # Text, Orpheus (snac), audio VLM and vision; the codec / Whisper paths have no decoder stack to stream.
+    # Text, Orpheus, audio VLM and vision; codec and Whisper have no decoder stack to stream.
     assert src.count("**self._offload_load_kwargs(device_map)") == 4
     peft = inspect.getsource(trainer.UnslothTrainer.prepare_model_for_training)
     assert peft.count("**self._offload_peft_kwargs()") == 3
@@ -266,7 +261,7 @@ def test_every_offload_capable_load_path_passes_the_kwargs():
 def test_snapshot_is_none_without_a_swapper():
     assert _trainer(model = SimpleNamespace())._offload_snapshot() is None
     assert _trainer(model = None)._offload_snapshot() is None
-    # An unsloth_zoo without stats() still trains, just without the panel.
+    # An unsloth_zoo without stats() still trains.
     swapper = SimpleNamespace(indices = [1])
     assert _trainer(model = SimpleNamespace(_unsloth_block_swap = swapper))._offload_snapshot() is None
 
@@ -370,7 +365,6 @@ def test_layer_device_map_survives_a_zoo_without_find_decoder_layers(monkeypatch
 
     monkeypatch.setattr(zoo_block_swap, "find_decoder_layers", boom, raising = False)
     swapper = SimpleNamespace(indices = [5], blocks = [_block("cuda:1")])
-    # Only the offloaded layer's home is known, which is enough to place it.
     assert _trainer(model = SimpleNamespace())._offload_layer_device_map(swapper) == {"5": 1}
 
 
@@ -404,12 +398,10 @@ def test_backend_keeps_the_last_offload_snapshot():
     backend = TrainingBackend()
     snap = {"swapped": [14, 15], "prefetch_depth": 2}
     backend._handle_event({"type": "progress", "step": 1, "loss": 1.0, "offload": snap})
-    # A later step without stats must not blank the panel.
     backend._handle_event({"type": "progress", "step": 2, "loss": 0.9})
     assert backend._progress.offload == snap
 
 
-# The planner's refusal for Qwen3-0.6B at a 1 GiB budget (unsloth_zoo DeviceMapInfeasible).
 _INFEASIBLE = (
     "Even with 27 of 28 decoder layers in host RAM the model does not fit while keeping 0.78 GiB "
     "free for training on cuda:0 (0.96 GiB free). Lower max_seq_length or the batch size, or add a GPU."
@@ -434,7 +426,7 @@ def test_every_worker_failure_path_carries_the_budget_hint():
     src = (Path(__file__).resolve().parents[1] / "core" / "training" / "worker.py").read_text(
         encoding = "utf-8"
     )
-    # Load, LoRA prepare (offload_layers = "auto" plans in get_peft_model) and training OOM.
+    # Load, LoRA prepare (get_peft_model plans "auto") and training OOM.
     assert src.count("_with_vram_budget_hint(") == 4
 
 
@@ -469,15 +461,14 @@ def test_worker_applies_the_budget_only_where_auto_offload_sizes_to_it():
         'config.get("training_type", "LoRA/QLoRA") in ("LoRA/QLoRA", "Continued Pretraining")',
     ):
         assert needle in gate
-    # The budget lands before the decision / embedding branches return, so the gate has to.
+    # The budget precedes the decision / embedding early returns, so the gate must too.
     assert src.index("def _configure_training_vram_budget") < src.index(
         'if config.get("is_decision", False):'
     )
 
 
 def test_multi_gpu_vision_and_audio_runs_skip_the_budget():
-    # Core cannot offload a vision / audio load spread over GPUs, and LoRA setup allocates before it swaps,
-    # so a cap there would OOM; the budget is skipped for those runs, and the OOM hint must not name it.
+    # Core can't offload multi-GPU vision/audio and LoRA allocates before swapping, so a cap would OOM.
     from pathlib import Path
 
     src = (Path(__file__).resolve().parents[1] / "core" / "training" / "worker.py").read_text(

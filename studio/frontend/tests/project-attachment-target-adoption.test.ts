@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Sending also creates a chat, not just attaching, so both paths must adopt the parked choice.
+// Sending also creates a chat, so both paths must adopt the parked choice.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -90,14 +90,12 @@ test("the composer clears its pending choice when it goes away", () => {
   assert.match(THREAD_DOCUMENTS_BAR, /clearPendingProjectAttachmentTarget\(\)/);
 });
 
-// Membership is unknown until the chat's row loads; attaching then would guess.
 test("attaching is held until the chat's project is known", () => {
   assert.match(
     THREAD_DOCUMENTS_BAR,
     /const projectUnresolved = threadProjectId === undefined;/,
     "unresolved has to be distinguishable from no project",
   );
-  // An upload in flight only queues new files; an unknown project still holds them.
   assert.match(
     THREAD_DOCUMENTS_BAR,
     /const busy = projectUnresolved;/,
@@ -124,7 +122,7 @@ test("the run keeps the project it started in", () => {
   );
 });
 
-// An abandoned composer's promise must not consume the next composer's pending entry.
+// An abandoned composer's promise must not consume the next one's pending entry.
 test("an abandoned composer cannot consume the next composer's choice", () => {
   let claim = 0;
   let byThread: Record<string, Target> = {};

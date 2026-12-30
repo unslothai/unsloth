@@ -967,7 +967,7 @@ function RequestDetail({
   );
 }
 
-function QuickStart({
+const QuickStart = memo(function QuickStart({
   baseUrl,
   model,
 }: {
@@ -1061,7 +1061,7 @@ function QuickStart({
       </Button>
     </div>
   );
-}
+});
 
 export function ApiMonitorPage(): ReactElement {
   const signalReady = useAppShellReadySignal();

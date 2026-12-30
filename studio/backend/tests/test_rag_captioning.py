@@ -209,6 +209,27 @@ def test_vision_complete_omits_header_when_unauthenticated(monkeypatch):
     assert captured["trust_env"] is False
 
 
+def test_vision_complete_carries_a_budget_changed_since_launch(monkeypatch):
+    from types import SimpleNamespace
+
+    import httpx
+
+    import routes.inference as inference_route
+
+    backend = SimpleNamespace(
+        _launched_reasoning_budget = (-1, ""),
+        _reasoning_budget = 90,
+        _reasoning_budget_message = "Answer now.",
+    )
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    sent: dict = {}
+    monkeypatch.setattr(
+        httpx, "post", lambda _url, *, json, **_kwargs: sent.update(json) or SimpleNamespace()
+    )
+    captioner._vision_complete("http://x", "local", b"i", prompt = "p", timeout = 5.0, max_tokens = 8)
+    assert (sent["thinking_budget_tokens"], sent["reasoning_budget_message"]) == (90, "Answer now.")
+
+
 @pytest.mark.parametrize(
     ("template", "expected"),
     [
@@ -415,6 +436,13 @@ def test_a_loaded_mlx_vision_model_captions_in_process(monkeypatch, caplog):
 
     endpoint, _ = captioner.vision_endpoint(), caller.set("account")
     assert _describe(caplog, png.getvalue(), endpoint) == "TEXT: Revenue"
+    assert captioner.vision_slots() == 1
+    gguf = SimpleNamespace(
+        is_loaded = True, is_vision = True, base_url = "http://x", effective_parallel_slots = 4
+    )
+    with monkeypatch.context() as loaded:
+        loaded.setattr(inference, "get_llama_cpp_backend", lambda: gguf)
+        assert captioner.vision_slots() == 4
     [call] = calls
     assert call["messages"] == [{"role": "user", "content": captioner._DESCRIBE_PROMPT}]
     assert (call["image"].size, call["temperature"], call["caller"]) == ((4, 4), 0.0, "account")

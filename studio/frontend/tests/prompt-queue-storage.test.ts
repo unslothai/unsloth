@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
@@ -129,6 +130,63 @@ test("reloads keep the queue, attached files included, and share repeat claims",
     assert.deepEqual([restored.name, restored.type, await restored.text()], ["notes.csv", "text/csv", "a,b"]);
     assert.deepEqual(Object.keys(store), []);
   }
+});
+
+test("a photo is saved as soon as it is queued, and again once it is read", async () => {
+  const file = new File(["pixels"], "cat.jpg", { type: "image/jpeg" });
+  Object.assign(globalThis, {
+    FileReader: class {
+      static LOADING = 1;
+      readyState = 2;
+      result = "";
+      onload = () => undefined;
+      readAsDataURL(blob: File) {
+        void blob.text().then((text) => ((this.result = `data:${blob.type};base64,${btoa(text)}`), this.onload()));
+      }
+    },
+  });
+  for (const content of [[], [{ type: "image", mcpToolOnly: true, image: `data:image/jpeg;base64,${btoa("pixels")}` }]]) {
+    const old = await openTab();
+    const item = { id: "photo", prompt: "What is this?", attachmentFiles: [file] };
+    old.savePromptQueues(new Map([["chat", [{ ...item, attachments: [{ id: "a", content: [] }] as never }]]]));
+    await settled();
+    old.savePromptQueues(new Map([["chat", [{ ...item, attachments: [{ id: "a", content }] as never }]]]));
+    await settled();
+    channels.clear();
+    const { files } = rows.get("queued:photo") as unknown as { files: { file: File }[] };
+    assert.doesNotMatch(await files.at(-1)!.file.text(), /base64/, "the photo is stored once");
+    const [restored] = await restore(await openTab(), "chat");
+    assert.deepEqual([restored.prompt, restored.attachments![0].content], ["What is this?", content]);
+    assert.equal(await restored.attachmentFiles![0].text(), "pixels");
+    await settled();
+  }
+});
+
+test("a queued document at the draft limit keeps its metadata and any accompanying file", async () => {
+  const archive = new File(["zip"], "project.zip");
+  Object.defineProperty(archive, "size", { value: 200 * 1024 * 1024 });
+  for (const attachmentFiles of [[archive], [archive, new File(["hello"], "notes.txt")]]) {
+    const attachments = attachmentFiles.map(({ name }) => ({ name, content: [] })) as never;
+    const item = { id: "large", prompt: "Review", attachments, attachmentFiles };
+    (await openTab()).savePromptQueues(new Map([["chat", [item]]]));
+    await settled();
+    channels.clear();
+    const [restored] = await restore(await openTab(), "chat");
+    assert.deepEqual(restored.attachments, attachments);
+    assert.deepEqual(restored.attachmentFiles?.map((file) => file.name), attachmentFiles.map((file) => file.name));
+    await settled();
+  }
+});
+
+test("a paste queued with a photo is still a paste when a reload cuts the read short", async () => {
+  const attachmentFiles = [new File(["pixels"], "cat.jpg", { type: "image/jpeg" }), createPastedTextFile("A long pasted log")];
+  const attachments = attachmentFiles.map(({ name }) => ({ name, content: [] })) as never;
+  (await openTab()).savePromptQueues(new Map([["chat", [{ id: "mixed", prompt: "Compare", attachments, attachmentFiles }]]]));
+  await settled();
+  channels.clear();
+  const [restored] = await restore(await openTab(), "chat");
+  assert.deepEqual(restored.attachmentFiles!.map(isPastedTextFile), [false, true]);
+  assert.equal(await restored.attachmentFiles![1].text(), "A long pasted log");
 });
 
 test("an unsent project file keeps its place after a reload, and in a new worktree", async () => {

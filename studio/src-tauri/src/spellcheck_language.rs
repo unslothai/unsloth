@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! Read at launch: WebView2 only takes the language as a browser argument (`--lang`).
-//! WKWebView has no such switch, so macOS keeps its per-field context menu.
+//! WebView2 takes the language only at launch (--lang).
 
 use serde::Serialize;
 use std::fs;

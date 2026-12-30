@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Memory only: unsaved text must survive its window closing, never reach another account.
+// Memory only: drafts survive window close but never reach another account.
 
 import { type SetStateAction, useState } from "react";
 import { create } from "zustand";
@@ -37,10 +37,10 @@ export function useWindowDraft<T extends object>(key: string): T | null {
   return useWindowDraftsStore((drafts) => (drafts[key] as T | undefined) ?? null);
 }
 
-// What each kept field was typed over, and the form of the window that wrote the draft.
 const OVER = Symbol("over");
 const BY = Symbol("by");
-type Kept<T> = Partial<T> & { [OVER]?: Partial<T>; [BY]?: T };
+type Over<T> = Partial<Record<keyof T, unknown>>;
+type Kept<T> = Partial<T> & { [OVER]?: Over<T>; [BY]?: T };
 
 const isGroup = (value: unknown): value is object =>
   value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype;
@@ -54,7 +54,7 @@ const changedIn = <V>(saved: V, value: V): V =>
 const onto = <V>(saved: V, change: V): V =>
   isGroup(saved) && isGroup(change) ? { ...saved, ...change } : change;
 
-function stillOver<T extends object>(kept: Kept<T> | null, over: Partial<T>): Kept<T> {
+function stillOver<T extends object>(kept: Kept<T> | null, over: Over<T>): Kept<T> {
   const changes = { ...kept } as Kept<T>;
   for (const name of Object.keys(changes) as (keyof T)[]) {
     if (!isGroup(over[name]) && !same(kept?.[OVER]?.[name], over[name])) delete changes[name];
@@ -62,13 +62,14 @@ function stillOver<T extends object>(kept: Kept<T> | null, over: Partial<T>): Ke
   return changes;
 }
 
-// Only what differs from `saved` is kept, so an untouched field follows a change made elsewhere.
+// Keeps only changes, so untouched fields follow outside edits.
 export function useWindowForm<T extends object>(
   key: string | null,
   saved: () => T,
-  // Groups whose settings stand on their own; any other group is kept as it was on screen.
+  // Only these groups keep per-setting changes.
   loose: readonly (keyof T)[] = [],
-  current?: () => Partial<T>,
+  current?: () => Over<T>,
+  baseline: "first-edit" | "last-edit" = "first-edit",
 ) {
   const open = () => ({
     key,
@@ -85,13 +86,11 @@ export function useWindowForm<T extends object>(
   function set<K extends keyof T>(name: K, next: SetStateAction<T[K]>): void {
     if (key === null) return;
     const draft = readWindowDraft<Kept<T>>(key);
-    // Another window's draft may still hold what this one dropped on opening.
     const changes = { ...(draft && draft[BY] !== form.saved ? form.changes : draft) } as Kept<T>;
     const now = name in changes ? onto(form.saved[name], changes[name] as T[K]) : form.saved[name];
     const value = typeof next === "function" ? (next as (now: T[K]) => T[K])(now) : next;
-    // Taken at the first edit: a value shown live may have changed since the window opened.
-    if (!(name in changes)) {
-      changes[OVER] = { ...changes[OVER], [name]: (current?.() ?? form.saved)[name] } as Partial<T>;
+    if (baseline === "last-edit" || !(name in changes)) {
+      changes[OVER] = { ...changes[OVER], [name]: (current?.() ?? form.saved)[name] } as Over<T>;
     }
     if (same(value, form.saved[name])) delete changes[name];
     else changes[name] = loose.includes(name) ? changedIn(form.saved[name], value) : value;
@@ -100,15 +99,29 @@ export function useWindowForm<T extends object>(
     setForm({ ...form, changes });
   }
 
-  const values: T = { ...form.saved };
-  for (const name of Object.keys(form.changes) as (keyof T)[]) {
-    values[name] = onto(form.saved[name], (form.changes as Partial<T>)[name] as T[keyof T]);
+  function getValues(): T {
+    const changes = baseline === "last-edit" && current && Object.keys(form.changes).length
+      ? stillOver(form.changes, current())
+      : form.changes;
+    const values = { ...form.saved };
+    for (const name of Object.keys(changes) as (keyof T)[]) {
+      values[name] = onto(form.saved[name], (changes as Partial<T>)[name] as T[keyof T]);
+    }
+    return values;
   }
+  const values = getValues();
   return {
     field: <K extends keyof T>(name: K) =>
       [values[name], (next: SetStateAction<T[K]>) => set(name, next)] as const,
+    values,
+    getValues,
     forget: () => {
       if (key !== null) setWindowDraft(key, null);
+    },
+    clear: () => {
+      if (key === null) return;
+      setWindowDraft(key, null);
+      setForm({ ...form, changes: {} });
     },
   };
 }

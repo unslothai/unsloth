@@ -4,6 +4,7 @@
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { useT } from "@/i18n";
 import "@/i18n/en/surfaces";
+import { useInFlow } from "@/components/flow-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -22,7 +23,8 @@ import { Alert02Icon, ArrowUpRight01Icon, Cancel01Icon, Copy01Icon, Search01Icon
 import { HugeiconsIcon } from "@hugeicons/react";
 import { toast } from "sonner";
 import { serverHost } from "./connector-model";
-import { type ReactNode, useRef } from "react";
+import { pickForUrl, serverPicks } from "./server-picks";
+import { type ReactNode, useEffect, useRef } from "react";
 
 export function SetupStep({ n, title, children, link }: {
   n: number;
@@ -86,7 +88,7 @@ export function ConnectorSearch({ value, onChange, label }: {
             onChange("");
           }
         }}
-        className="h-9 px-10 text-sm"
+        className="h-9 px-10 text-sm text-ellipsis"
       />
       {value && (
         <Button
@@ -108,11 +110,17 @@ export function ConnectorSearch({ value, onChange, label }: {
 }
 
 export function ConnectorError({ children }: { children: ReactNode }) {
+  const inFlow = useInFlow();
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (inFlow) box.current?.scrollIntoView({ block: "nearest" });
+  }, [inFlow]);
   return (
     <div
+      ref={box}
       role="alert"
       data-connector-error=""
-      className="flex items-start gap-2 rounded-lg bg-destructive/5 px-3 py-2.5 text-sm text-destructive [overflow-wrap:anywhere]"
+      className="flex scroll-mb-4 items-start gap-2 rounded-lg bg-destructive/5 px-3 py-2.5 text-sm text-destructive [overflow-wrap:anywhere]"
     >
       <HugeiconsIcon icon={Alert02Icon} className="mt-0.5 size-4 shrink-0" />
       {children}
@@ -173,10 +181,12 @@ export function FieldRow({ id, label, description, stacked, children }: {
           : "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 py-3 @max-[480px]:grid-cols-1"
       }
     >
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <Label htmlFor={id} className="text-sm font-medium">
-          {label}
-        </Label>
+      <div className="flex min-w-0 flex-col gap-0.5 empty:hidden">
+        {label && (
+          <Label htmlFor={id} className="text-sm font-medium">
+            {label}
+          </Label>
+        )}
         {description && (
           <p className="text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{description}</p>
         )}
@@ -233,15 +243,9 @@ const DARK_VARIANT = new Set(["posthog"]);
 
 export const UNSLOTH_APP_ID = "unsloth-studio";
 
-// MCP menu presets carry no connector id; their address names the logo.
-const PRESET_LOGO_BY_URL: Record<string, string> = {
-  "https://huggingface.co/mcp": "huggingface",
-  "https://unsloth.ai/docs/~gitbook/mcp": "unsloth-docs",
-  "https://mcp.context7.com/mcp": "context7",
-};
-
 export function serverLogoId(url: string, connectorId?: string | null): string | null {
-  return connectorId ?? PRESET_LOGO_BY_URL[url.trim().replace(/\/+$/, "")] ?? null;
+  if (connectorId) return connectorId;
+  return url.trim().replace(/\/+$/, "") === "https://huggingface.co/mcp" ? "huggingface" : (pickForUrl(url)?.id ?? null);
 }
 
 // Bump when replacing a file under connector-logos: Studio serves them with max-age=86400.
@@ -257,21 +261,22 @@ function connectorLogoSrc(connectorId: string | null | undefined): string | unde
   return SVG_LOGO_IDS.has(connectorId) ? `${base}connector-logos/${connectorId}.svg?v=${LOGO_VERSION}` : undefined;
 }
 
-export function AppIcon({ connectorId, name, serverId }: {
+export function AppIcon({ connectorId, name, serverId, large }: {
   connectorId?: string | null;
   name: string;
   serverId?: string | null;
+  large?: boolean;
 }) {
   const custom = useCustomAppIcon(serverId);
   if (custom) {
-    return <img src={custom.src} alt="" title={name} draggable={false} className={cn("size-10 shrink-0", CUSTOM_ICON_SHAPE_CLASS[custom.shape])} />;
+    return <img src={custom.src} alt="" title={name} draggable={false} className={cn("shrink-0", large ? "size-16" : "size-10", CUSTOM_ICON_SHAPE_CLASS[custom.shape])} />;
   }
-  return <AppIconFrame><ConnectorLogo connectorId={connectorId} name={name} className="size-6" /></AppIconFrame>;
+  return <AppIconFrame large={large}><ConnectorLogo connectorId={connectorId} name={name} className={large ? "size-9" : "size-6"} /></AppIconFrame>;
 }
 
-export function AppIconFrame({ children }: { children: ReactNode }) {
+export function AppIconFrame({ children, large }: { children: ReactNode; large?: boolean }) {
   return (
-    <span className="flex size-10 shrink-0 items-center justify-center rounded-[10px] border border-border/70 bg-background dark:border-white/10 dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
+    <span className={cn("flex shrink-0 items-center justify-center border border-border/70 bg-background dark:border-white/10 dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]", large ? "size-16 rounded-2xl" : "size-10 rounded-[10px]")}>
       {children}
     </span>
   );
@@ -303,6 +308,8 @@ export function ConnectorLogo({ connectorId, name, className, serverId }: {
       />
     );
   }
+  const drawn = src ? undefined : serverPicks().find((pick) => pick.id === connectorId)?.icon;
+  if (drawn) return <HugeiconsIcon icon={drawn} aria-hidden={true} strokeWidth={1.75} className={cn("size-5 shrink-0", className)} />;
   if (!src) {
     return (
       <ApiProviderLogo

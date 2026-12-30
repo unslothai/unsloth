@@ -5,7 +5,6 @@ import type { LoraModelOption } from "./types";
 
 export type LocalGgufKind = "direct" | "variants" | null;
 
-/** Repo-name heuristics never override an explicit one-artifact inventory source like Ollama. */
 export function localGgufKindFor(
   option: Pick<LoraModelOption, "source" | "isDirectGguf">,
   looksLikeVariantRepo: boolean,

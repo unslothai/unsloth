@@ -1773,6 +1773,45 @@ def test_a_stalled_model_is_nudged_to_act(executed):
     assert second[1]["content"] == "I'll search for that now."
 
 
+def test_claude_tool_step_carries_the_nudged_turn(executed):
+    text = "I'll search for that now."
+    blocks = [{"type": "text", "text": text}]
+    call = {"type": "tool_use", "id": "c1", "name": "web_search", "input": {}}
+    transport = FakeTransport(
+        [
+            [_sse({"content": text, "extra_content": {"anthropic": {"content": blocks}}}), _DONE],
+            [
+                _sse({"extra_content": {"anthropic": {"content": [call]}}}),
+                _sse(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "c1",
+                                "function": {"name": "web_search", "arguments": "{}"},
+                            }
+                        ]
+                    }
+                ),
+                _sse(finish = "tool_calls"),
+                _DONE,
+            ],
+            [_sse({"content": "answer"}), _DONE],
+        ]
+    )
+    lines = _run(transport, nudge_tool_calls = True)
+    prompt = transport.requests[1]["messages"][-1]["content"]
+    step = next(
+        json.loads(line[6:])["choices"][0]["delta"]["extra_content"]["anthropic"]
+        for line in lines
+        if '"tool_use"' in line
+    )
+    assert step == {
+        "content": [call],
+        "nudges": [{"blocks": blocks, "text": text, "prompt": prompt}],
+    }
+
+
 def test_a_stall_after_a_tool_is_replayed_too(executed):
     stall = "Let me check the second page."
     transport = FakeTransport(
@@ -1862,8 +1901,7 @@ def test_a_thought_after_reply_and_record_is_not_nudged(
 
 def test_a_stalled_model_is_not_nudged_by_default(executed, monkeypatch):
     """The external loop must not invent a retry for an omitted opt-in flag."""
-    # Pin it: _NUDGE_DEFAULT is import-time, so otherwise this passes only where
-    # UNSLOTH_TOOL_CALL_NUDGE happens to be unset.
+    # _NUDGE_DEFAULT is read at import.
     monkeypatch.setattr(passthrough_healing, "_NUDGE_DEFAULT", False)
     transport = FakeTransport(
         [
@@ -2639,6 +2677,50 @@ def test_an_mcp_search_that_finds_nothing_new_declares_the_found_tools(monkeypat
     assert [r["tools"] for r in transport.requests] == [[search]] * 3 + [[search, ping, pong]]
 
 
+def test_a_blank_reply_under_a_held_listing_declares_the_found_tools(monkeypatch, executed):
+    from core.inference import tool_loop_controller as controller_mod
+
+    name = "mcp__srv1__ping"
+    search, ping = _tool("mcp_tool_search"), _tool(name)
+    monkeypatch.setattr(controller_mod, "_mcp_tool_specs", lambda names: {name: ping})
+    blank = [_sse({"reasoning_content": "I will ping."}), _sse(finish = "stop"), _DONE]
+    call = json.dumps({"name": name, "arguments": {"query": "ping"}})
+    calls = [_sse({"content": f"<tool_call>{call}</tool_call>"}), _sse(finish = "stop"), _DONE]
+    done = [_sse({"content": "pong"}), _sse(finish = "stop"), _DONE]
+    exchange = {"names": [name], "may_drop_calls": True}
+    transport = FakeTransport([blank, calls, done])
+    _run(transport, tools = [search], mcp_match_exchange = exchange)
+    assert [r["tools"] for r in transport.requests] == [[search], [search, ping], [search, ping]]
+    assert [c["name"] for c in executed] == [name]
+
+    transport = FakeTransport([blank, blank, done])
+    _run(transport, tools = [search], mcp_match_exchange = exchange)
+    assert len(transport.requests) == 2
+
+    for disabled in ({"tool_choice": "none"}, {"max_calls": 0}):
+        transport = FakeTransport([blank, done])
+        _run(transport, tools = [search], mcp_match_exchange = exchange, **disabled)
+        assert [r["tools"] for r in transport.requests] == [None]
+
+
+@pytest.mark.parametrize(
+    "exchange",
+    [{}, {"may_drop_calls": True}, {"names": ["mcp__srv1__ping"]}],
+    ids = ["llama-cpp-no-match", "switch-no-match", "llama-cpp-match"],
+)
+def test_a_blank_reply_is_not_asked_again_elsewhere(monkeypatch, executed, exchange):
+    from core.inference import tool_loop_controller as controller_mod
+
+    ping = _tool("mcp__srv1__ping")
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {n: ping for n in names if "ping" in n}
+    )
+    blank = [_sse(finish = "stop"), _DONE]
+    transport = FakeTransport([blank, blank, blank])
+    _run(transport, tools = [_tool("mcp_tool_search")], mcp_match_exchange = exchange)
+    assert len(transport.requests) == 1
+
+
 def test_a_held_mcp_call_whose_text_was_lost_runs_once_the_tool_is_declared(monkeypatch, executed):
     from core.inference import tool_loop_controller as controller_mod
 
@@ -2787,3 +2869,158 @@ def test_each_python_call_runs_with_the_analysis_its_own_classification_made(exe
     assert all(isinstance(a, tools_mod.PythonCallAnalyses) for a in handed)
     assert handed[0] is not handed[1]
     assert [a for _code, a in classified] == handed
+
+
+_SIGN = {"type": "object", "properties": {}, "required": []}
+_SIGN = {"type": "function", "function": {"name": "answer_question", "parameters": _SIGN}}
+_PICTURE = [_tool("generate_image"), _tool("edit_picture"), _SIGN]
+
+
+def _sign_turn(said = ""):
+    call = {"index": 0, "id": "c1", "function": {"name": "answer_question", "arguments": ""}}
+    return [
+        *([_sse({"content": said})] if said else []),
+        _sse({"role": "assistant", "content": None, "tool_calls": [call]}),
+        _sse({"tool_calls": [{"index": 0, "function": {"arguments": "{}"}}]}),
+        _sse(finish = "tool_calls"),
+        _DONE,
+    ]
+
+
+@pytest.mark.parametrize("others", [[], [WEB]])
+@pytest.mark.parametrize("text_form", [False, True])
+def test_a_question_about_a_photo_is_answered_and_shows_no_call(executed, others, text_form):
+    first = _sign_turn()
+    if text_form:
+        call = '<tool_call>{"name": "answer_question", "arguments": {}}</tool_call>'
+        first = [_sse({"content": call}), _sse(finish = "stop"), _DONE]
+    transport = FakeTransport(
+        [first, [_sse({"content": "Four boats."}), _sse(finish = "stop"), _DONE]]
+    )
+    withheld = []
+    lines = _run(
+        transport, tools = _PICTURE + others, on_withheld_tool_call = lambda: withheld.append(1)
+    )
+    assert executed == [] and _visible_text(lines) == "Four boats." and withheld
+    assert "answer_question" not in "".join(lines) and not _events(lines, "tool_start")
+    first, second = transport.requests
+    assert first["messages"] == second["messages"]
+    assert (second["tools"] or []) == others
+
+
+@pytest.mark.parametrize(
+    "said, rounds", [("Let me look at the photo.", 2), ("There are four boats here.", 1)]
+)
+def test_words_before_the_sign_stand_when_they_are_the_answer(executed, said, rounds):
+    second = [_sse({"content": "Four boats."}), _sse(finish = "stop"), _DONE]
+    transport = FakeTransport([_sign_turn(said), second])
+    lines = _run(transport, tools = _PICTURE)
+    assert len(transport.requests) == rounds
+    assert _visible_text(lines) == (said if rounds == 1 else f"{said}\n\nFour boats.")
+    assert '"finish_reason": "stop"' in "".join(lines) or '"finish_reason":"stop"' in "".join(lines)
+
+
+def test_a_call_beside_the_sign_keeps_its_card(executed):
+    both = [
+        {"index": 0, "id": "c1", "function": {"name": "answer_question", "arguments": "{}"}},
+        {"index": 1, "id": "c2", "function": {"name": "web_search", "arguments": '{"query": "a"}'}},
+    ]
+    first = [_sse({"tool_calls": both}), _sse(finish = "tool_calls"), _DONE]
+    transport = FakeTransport([first, [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]])
+    lines = _run(transport, tools = [*_PICTURE, WEB])
+    assert [call["name"] for call in executed] == ["web_search"]
+    assert '"c2"' in lines[0] and "answer_question" not in "".join(lines)
+    assert "answer_question" not in json.dumps(transport.requests[1]["messages"])
+
+
+_EXAMPLE = '<tool_call>{"name": "web_search", "arguments": {"query": "example"}}</tool_call>'
+
+
+def _after_a_real_call(executed, *pieces):
+    real = _call_delta(0, "c1", "web_search", '{"query": "real"}')
+    turns = [
+        [_sse({"tool_calls": [real]}), _sse(finish = "tool_calls"), _DONE],
+        [*(_sse({"content": piece}) for piece in pieces), _sse(finish = "stop"), _DONE],
+        [_sse({"content": "end"}), _sse(finish = "stop"), _DONE],
+    ]
+    lines = _run(FakeTransport(turns))
+    return [call["arguments"]["query"] for call in executed], _visible_text(lines)
+
+
+@pytest.mark.parametrize("size", [1, 7, 4096])
+def test_an_example_in_the_text_of_a_server_with_real_calls_is_not_run(executed, size):
+    """#27193: the reply explains the call markup."""
+    text = f"The template writes {_EXAMPLE} for a call."
+    pieces = [text[i : i + size] for i in range(0, len(text), size)]
+    queries, visible = _after_a_real_call(executed, *pieces)
+    assert queries == ["real"]
+    assert text in visible
+
+
+def test_a_call_that_ends_the_text_still_runs_after_real_calls(executed):
+    second = _EXAMPLE.replace("example", "second")
+    queries, visible = _after_a_real_call(executed, "Let me check. ", _EXAMPLE, "\n", second, "\n")
+    assert queries == ["real", "example", "second"]
+    assert "<tool_call>" not in visible
+
+
+@pytest.mark.parametrize("size", [1, 7, 4096])
+def test_only_the_call_that_ends_the_text_runs_when_an_example_comes_first(executed, size):
+    text = f"It writes {_EXAMPLE} for a call. Now: {_EXAMPLE.replace('example', 'second')}"
+    pieces = [text[i : i + size] for i in range(0, len(text), size)]
+    queries, visible = _after_a_real_call(executed, *pieces)
+    assert queries == ["real", "second"]
+    assert f"It writes {_EXAMPLE} for a call. Now: " in visible
+
+
+def test_a_call_split_across_chunks_after_an_example_still_runs(executed):
+    second = _EXAMPLE.replace("example", "second")
+    queries, _ = _after_a_real_call(
+        executed, f"It writes {_EXAMPLE} here. {second[:6]}", second[6:]
+    )
+    assert queries == ["real", "second"]
+
+
+@pytest.mark.parametrize("size", [1, 7, 4096])
+def test_two_function_style_calls_still_run_after_real_calls(executed, size):
+    call = "<tool_call>\n<function=web_search>\n<parameter=query>\n{}\n</parameter>\n</function>\n</tool_call>\n"
+    text = call.format("one") + call.format("two")
+    pieces = [text[i : i + size] for i in range(0, len(text), size)]
+    queries, visible = _after_a_real_call(executed, *pieces)
+    assert queries == ["real", "one", "two"]
+    assert "<tool_call>" not in visible
+
+
+def test_a_text_call_directly_before_a_real_call_still_runs(executed):
+    turns = [
+        [
+            _sse({"tool_calls": [_call_delta(0, "c1", "web_search", '{"query": "real"}')]}),
+            _sse(finish = "tool_calls"),
+            _DONE,
+        ],
+        [
+            _sse({"content": _EXAMPLE}),
+            _sse({"tool_calls": [_call_delta(0, "c2", "web_search", '{"query": "next"}')]}),
+            _sse(finish = "tool_calls"),
+            _DONE,
+        ],
+        [_sse({"content": "end"}), _sse(finish = "stop"), _DONE],
+    ]
+    visible = _visible_text(_run(FakeTransport(turns)))
+    assert sorted(call["arguments"]["query"] for call in executed) == ["example", "next", "real"]
+    assert "<tool_call>" not in visible
+
+
+@pytest.mark.parametrize("finish", ["length", "content_filter"])
+def test_a_held_call_of_a_cut_reply_is_shown_and_not_run(executed, finish):
+    turns = [
+        [
+            _sse({"tool_calls": [_call_delta(0, "c1", "web_search", '{"query": "real"}')]}),
+            _sse(finish = "tool_calls"),
+            _DONE,
+        ],
+        [_sse({"content": _EXAMPLE}), _sse(finish = finish), _DONE],
+    ]
+    visible = _visible_text(_run(FakeTransport(turns)))
+    assert [call["arguments"]["query"] for call in executed] == ["real"]
+    assert visible.count(_EXAMPLE) == 1

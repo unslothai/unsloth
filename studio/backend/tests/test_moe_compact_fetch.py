@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Default-on CUDA pins for the MoE expert cache: the #671 compact miss fetch on Qwen4
-``--moe-cache-mib auto`` launches (the only model it was measured on), and the #658 down-bank
-overlap extended to qwen35moe (Qwen3.5 / Qwen3.6-35B-A3B)."""
-
 from __future__ import annotations
 
 import sys
@@ -72,8 +68,6 @@ def _pin(
 
 
 def _ours(out, env):
-    """The launch env restricted to these two pins (other model pins are covered elsewhere), or None when
-    neither of them was added."""
     if out is None:
         return None
     added = {k: v for k, v in out.items() if k in KEYS and k not in env}
@@ -95,7 +89,7 @@ def test_moe_cache_auto_engages_by_default(name, cmd, flags, expected):
 
 
 def test_compact_fetch_is_qwen4_only():
-    # Measured on Qwen4 only: Qwen3.6, Gemma-4 and Inkling keep the plain fetch until timed.
+    # Compact fetch was measured on Qwen4 only, so other models keep the plain fetch.
     assert _pin(QWEN36_CMD, qwen35moe = True) == DOWN
     assert _pin(GEMMA_CMD, gemma4 = True) is None
     assert _pin(INKLING_CMD, inkling2 = True) is None

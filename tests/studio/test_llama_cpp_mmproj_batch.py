@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regression tests for projector-aware llama.cpp micro-batch sizing."""
-
 import inspect
 
 import pytest
@@ -21,8 +19,6 @@ _GEMMA4 = _MMPROJ_NON_CAUSAL_IMAGE_TOKENS["gemma4uv"]
 
 @pytest.fixture
 def projector(monkeypatch, tmp_path):
-    """A readable mmproj whose family and image capability the test chooses."""
-
     def _make(
         family,
         *,
@@ -48,12 +44,10 @@ def projector(monkeypatch, tmp_path):
 
 
 class TestMmprojEmitsOversizedChunks:
-    """Which projector families can produce a chunk the 512 default cannot hold."""
-
     @pytest.mark.parametrize(
         "family, n_embd, expected",
         [
-            # Non-causal at every text size, and 1120 tokens per image clears 512.
+            # Non-causal, and 1120 tokens per image exceeds 512.
             ("gemma4uv", 3840, _GEMMA4),
             # Non-causal EXCEPT on E2B (n_embd 1536) and E4B (2560).
             ("gemma4v", 3840, _GEMMA4),
@@ -74,12 +68,10 @@ class TestMmprojEmitsOversizedChunks:
         assert _mmproj_required_ubatch(None) == 0
 
     def test_an_audio_only_encoder_makes_no_image_chunk(self, projector):
-        # ModelConfig calls every discovered mmproj vision.
         path = projector("ultravox", accepts_image = False)
         assert _mmproj_required_ubatch(path, 4096) == 0
 
     def test_an_unnamed_family_is_assumed_oversized(self, projector):
-        # It could be a Gemma 4, and guessing wrong costs a crash, not an offload.
         assert _mmproj_required_ubatch(projector(None), 3840) == _MMPROJ_UNKNOWN_UBATCH
 
     def test_an_unreadable_file_is_assumed_oversized(self, monkeypatch):
@@ -93,8 +85,6 @@ class TestMmprojEmitsOversizedChunks:
 
 
 class TestLaunchNeedsBiggerUbatch:
-    """Every projector source that can reach the child, asked as one question."""
-
     def test_the_models_own_projector(self, projector):
         assert _launch_required_ubatch(projector("gemma4uv"), 3840, env = {}) == _GEMMA4
         assert _launch_required_ubatch(projector("qwen3vl_merger"), 2048, env = {}) == 0
@@ -151,7 +141,6 @@ class TestLaunchNeedsBiggerUbatch:
         assert (
             _launch_required_ubatch(None, 3840, ["--mmproj-auto"], env = {}) == _MMPROJ_UNKNOWN_UBATCH
         )
-        # Last-wins, exactly as llama-server parses the trio.
         assert _launch_required_ubatch(None, 3840, ["--mmproj-auto", "--no-mmproj"], env = {}) == 0
         assert (
             _launch_required_ubatch(None, 3840, ["--no-mmproj", "--mmproj-auto"], env = {})
@@ -168,16 +157,13 @@ class TestLaunchNeedsBiggerUbatch:
         assert got == _GEMMA4
 
     def test_the_vision_switch_still_exempts_mmproj_auto(self):
-        # The launch appends --no-mmproj-auto after the extras when it suppresses one.
+        # The launch appends --no-mmproj-auto after extras when suppressing one.
         got = _launch_required_ubatch(None, 3840, ["--mmproj-auto"], vision_off = True, env = {})
         assert got == 0
 
 
 class TestBatchUbatchForMmproj:
-    """Turning the answer into the two flags, without undoing a size the user chose."""
-
     def test_raised_when_nothing_else_sets_one(self):
-        # Only the micro-batch: llama.cpp's 2048 batch default already exceeds it.
         assert _batch_ubatch_for_mmproj(_GEMMA4, None, None, None, {}) == (None, _GEMMA4)
 
     def test_untouched_when_no_projector_needs_it(self):
@@ -203,7 +189,7 @@ class TestBatchUbatchForMmproj:
         [(4096, (4096, _GEMMA4)), (1024, (1024, 1024))],
     )
     def test_a_named_batch_caps_the_raise(self, batch, expected):
-        # mtmd cuts the image into n_batch chunks, so the batch caps the needed micro-batch.
+        # mtmd cuts images into n_batch chunks, so the batch caps the micro-batch.
         assert _batch_ubatch_for_mmproj(_GEMMA4, batch, None, None, {}) == expected
 
     def test_a_small_batch_already_holds_the_chunk(self):
@@ -220,7 +206,6 @@ class TestBatchUbatchForMmproj:
 
 
 def test_the_target_is_the_per_image_ceiling_not_a_round_number():
-    """Use exact image ceilings to avoid unnecessary compute-buffer VRAM."""
     assert _MMPROJ_NON_CAUSAL_IMAGE_TOKENS == {
         "gemma4v": 1120,
         "gemma4uv": 1120,
@@ -237,7 +222,6 @@ def test_the_target_is_the_per_image_ceiling_not_a_round_number():
     [
         ("gemma3", 2560, None, 0),
         ("deepseek4v", 4096, None, 0),
-        # --image-max-tokens replaces the ceiling, so a family under 512 can be lifted past it.
         ("gemma3", 2560, 1024, 1024),
         ("deepseek4v", 4096, 4096, 4096),
         ("gemma3", 2560, 256, 0),
@@ -262,12 +246,10 @@ def test_image_max_tokens_is_honoured_for_every_non_causal_family(
     ],
 )
 def test_image_max_tokens_reaches_the_unclassifiable_projectors_too(extras, env):
-    """Custom limits also raise the fallback for unknown projectors."""
     assert _launch_required_ubatch(None, 3840, extras, env = env) == 4096
 
 
 def test_the_remote_estimate_honours_a_custom_ceiling_too():
-    """Or the pre-download guard prices less than the post-download launch allocates."""
     from types import SimpleNamespace
 
     from studio.backend.routes.inference import _remote_required_ubatch
@@ -286,13 +268,11 @@ def test_the_remote_estimate_honours_a_custom_ceiling_too():
     ],
 )
 def test_the_image_ceiling_env_twin_is_honoured(projector, env, expected):
-    """gemma3 sits at 256 today, and the environment can lift it past the stock 512."""
     got = _mmproj_required_ubatch(projector("gemma3"), 2560, None, env)
     assert got == expected
 
 
 def test_argv_still_wins_over_the_image_ceiling_env_twin(projector):
-    # arg.cpp applies the environment first and argv after it.
     env = {"LLAMA_ARG_IMAGE_MAX_TOKENS": "1024"}
     got = _mmproj_required_ubatch(projector("gemma3"), 2560, ["--image-max-tokens", "2048"], env)
     assert got == 2048
@@ -304,7 +284,7 @@ def test_argv_still_wins_over_the_image_ceiling_env_twin(projector):
         ({"LLAMA_ARG_MMPROJ_AUTO": "1"}, _MMPROJ_UNKNOWN_UBATCH),
         ({"LLAMA_ARG_MMPROJ_AUTO": "on"}, _MMPROJ_UNKNOWN_UBATCH),
         ({"LLAMA_ARG_MMPROJ_AUTO": "0"}, 0),
-        # arg.cpp reads the NO_ form, and its mere presence is falsey whatever it holds.
+        # arg.cpp treats the mere presence of the NO_ form as false.
         ({"LLAMA_ARG_MMPROJ_AUTO": "1", "LLAMA_ARG_NO_MMPROJ_AUTO": "anything"}, 0),
         ({}, 0),
     ],
@@ -318,7 +298,6 @@ def test_the_batch_still_caps_what_is_emitted():
 
 
 def test_the_decision_lands_after_the_download_and_before_the_fit():
-    """Resolve the downloaded projector before pricing its micro-batch."""
     source = inspect.getsource(LlamaCppBackend.load_model)
     download = source.index("self._download_mmproj(")
     decide = source.index("_batch_ubatch_for_mmproj(")
@@ -329,7 +308,6 @@ def test_the_decision_lands_after_the_download_and_before_the_fit():
 
 
 def test_both_sides_read_the_embedding_length_the_same_way():
-    """Use the order-independent embedding reader on both sizing paths."""
     source = inspect.getsource(LlamaCppBackend.load_model)
     decision = source[
         source.index("_batch_ubatch_for_mmproj(") : source.index(
@@ -341,7 +319,6 @@ def test_both_sides_read_the_embedding_length_the_same_way():
 
 
 def test_the_estimators_ask_the_same_question_as_the_launch():
-    """Keep launch, admission, and displayed memory estimates consistent."""
     from studio.backend.routes import inference as routes
 
     assert "_launch_required_ubatch" in inspect.getsource(routes._launch_required_ubatch_for_config)

@@ -15,7 +15,7 @@ import { normalizeReportedOffloadFitTiers } from "../src/lib/offload-fit-tiers.t
 const H3 = "MiniMaxAI/MiniMax-H3";
 const H3_IMAGE = "MiniMaxAI/MiniMax-H3-Image";
 const LTX = "Lightricks/LTX-2.5-Diffusers";
-// What /api/system reports on a Ryzen AI Max (media_fit_rows.py).
+// /api/system on a Ryzen AI Max (media_fit_rows.py).
 const EXTRA = normalizeReportedOffloadFitTiers({
   "minimaxai/minimax-h3": [
     { gpu_gb: 32, system_ram_gb: 48, requires_quantised_streaming: true },
@@ -37,7 +37,6 @@ const budget = (gpuGb: number, more = {}) => ({
   extraOffloadFitTiers: EXTRA,
   ...more,
 });
-/** One verdict for the clip models and the image model, which share their rows. */
 const status = (b: ReturnType<typeof budget>) => {
   const video = curatedPickerFit(H3, VIDEO_CATALOG, b)?.status;
   assert.equal(curatedPickerFit(H3_IMAGE, IMAGE_CATALOG, b)?.status, video);
@@ -47,8 +46,8 @@ const status = (b: ReturnType<typeof budget>) => {
 
 test("a Ryzen AI Max with 128 GB is offered the rows it was run on", () => {
   assert.equal(status(budget(76.8)), null); // Windows
-  assert.equal(status(budget(76.1)), null); // Windows, 1.1 GB more kept by the firmware
-  assert.equal(status(budget(108)), null); // Linux
+  assert.equal(status(budget(76.1)), null); // Windows
+  assert.equal(status(budget(108)), null);
 });
 
 test("the full MiniMax rows are Fast and lead, their GGUF rows are Slow and trail", () => {
@@ -67,7 +66,7 @@ test("the full MiniMax rows are Fast and lead, their GGUF rows are Slow and trai
 });
 
 test("less shared memory, a card of its own or an unmeasured chip still says no", () => {
-  assert.equal(status(budget(71.7)), "exceeds"); // the most Windows gives on a 96 GB PC
+  assert.equal(status(budget(71.7)), "exceeds"); // most Windows gives on a 96 GB PC
   assert.equal(status(budget(62)), "exceeds");
   assert.equal(status(budget(31)), "exceeds");
   assert.equal(status(budget(80, { hostPooledMemory: false })), "exceeds");
@@ -77,4 +76,19 @@ test("less shared memory, a card of its own or an unmeasured chip still says no"
 test("the other rows of that PC stay as they were", () => {
   for (const id of ["Lightricks/LTX-2.5", "Lightricks/LTX-2.3", "Lightricks/LTX-2", "Wan-AI/Wan2.2-T2V-A14B-Diffusers"])
     assert.equal(curatedPickerFit(id, VIDEO_CATALOG, budget(100))?.status, "exceeds");
+});
+
+test("a row offered by its measured memory names the RAM it needs", () => {
+  const turbo = "Qwen/Qwen-Image-2.1-Turbo";
+  const fit = curatedPickerFit(turbo, IMAGE_CATALOG, {
+    gpuGb: 12,
+    systemRamGb: 10,
+    denseQuantSchemes: ["int8", "fp8"],
+    quantisedStreaming: true,
+    extraOffloadFitTiers: normalizeReportedOffloadFitTiers({
+      [turbo.toLowerCase()]: [{ gpu_gb: 11.5, system_ram_gb: 10, requires_quantised_streaming: true }],
+    }),
+  });
+  assert.equal(fit?.status, "offload");
+  assert.equal(fit && "ramGb" in fit ? fit.ramGb : undefined, 10);
 });

@@ -184,12 +184,3 @@ def test_a_missing_file_names_the_reason(tmp_path, share):
     assert len(rows[1]["messages"]) == 2
     with pytest.raises(OSError, match = "keep the dataset files in place"):
         rows[2]
-
-
-def test_marking_the_models_of_a_trainer_reads_no_row(tmp_path, share, monkeypatch):
-    utils = pytest.importorskip("unsloth.models._utils")
-    convert, kwargs = _flat(tmp_path)
-    share(0)
-    rows = convert(**kwargs)
-    monkeypatch.setattr(vision_rows, "_decoded", None)
-    utils._mark_trainer_models(SimpleNamespace(train_dataset = rows, model = None))

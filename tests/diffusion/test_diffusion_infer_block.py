@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Cached block diffusion (SDAR, LLaDA2) matches the recompute sampler, the Dream port matches Dream's own loop,
-and the grouped MoE eval dispatch matches the remote per-expert loop."""
-
 import math
 from types import SimpleNamespace
 
@@ -31,8 +28,7 @@ def _prepare_4d_causal_attention_mask_for_sdpa(mask, shape, hidden, past):
 
 
 class _Layer(torch.nn.Module):
-    """One attention layer over a block-causal mask, with either cache protocol: SDAR's `store_kv` or a
-    LLaDA2-style `past_key_value.update`."""
+    """Block-causal attention with SDAR's `store_kv` or LLaDA2-style `past_key_value.update` cache."""
 
     def __init__(self):
         super().__init__()
@@ -170,7 +166,6 @@ def test_cached_block_sample_frames_and_cancel():
         on_frame = frames.append,
     )
     ends = [f for f in frames if f["step"] == f["total"]]
-    # Exactly one block-end frame per decoded block; in-block frames stay below total.
     assert [f["block"] for f in ends] == [1, 2, 3]
     assert all(0 <= f["step"] < f["total"] for f in frames if f not in ends)
     assert len(ends) == 3 and ends[-1]["tokens"] == out[0].tolist()
@@ -196,7 +191,6 @@ def test_cached_block_sample_frames_and_cancel():
 
 
 def _reference_select(logits, mask_index, count, threshold):
-    """The recompute sampler's per-row selection (greedy)."""
     probs = F.softmax(logits, dim = -1)
     x0 = probs.argmax(dim = -1)
     confidence = torch.where(mask_index, probs.gather(-1, x0[..., None])[..., 0], -math.inf)
@@ -298,7 +292,7 @@ def test_frames_throttle_and_stop():
 
 
 def test_cached_block_sample_frames_through_generate_text_progress():
-    # generate_text hands samplers its Progress (not on_frame): frames must still reach the caller.
+    # generate_text hands samplers its Progress, not on_frame: frames must still reach the caller.
     from unsloth.models.diffusion_infer import make_progress
 
     base = _ToyBlockModel(seed = 0).eval()
@@ -326,7 +320,7 @@ def test_cached_block_sample_frames_through_generate_text_progress():
 
 
 class _ToyDream(torch.nn.Module):
-    """Bidirectional toy with Dream's call shape: model(input_ids, attention_mask) -> (hidden,), lm_head."""
+    """Bidirectional toy with Dream's call shape."""
 
     def __init__(self):
         super().__init__()
@@ -454,7 +448,7 @@ def test_dream_fast_path_rejects_an_empty_prompt():
 
 
 def test_dream_fallback_frames_never_step_back():
-    # The fast pass proposes the mask token and defers to diffusion_generate after streaming its own frames.
+    # The fast pass proposes the mask token and defers to diffusion_generate after streaming frames.
     from unsloth.models.diffusion_infer import make_progress
     from unsloth.models.diffusion_samplers import _dream_sample
 
@@ -546,7 +540,7 @@ def test_grouped_experts_keep_parameters_and_alias_the_stack(monkeypatch):
     params = [p for p in block.parameters()]
     values = [p.detach().clone() for p in params]
     gate, up, down, _ = _stack(monkeypatch, block)
-    # Same Parameter objects (an optimizer made before generate keeps training them), now views of the stack.
+    # Same Parameter objects, now views of the stack, so an existing optimizer still trains them.
     assert [p for p in block.parameters()] == params
     assert all(torch.equal(p, v) for p, v in zip(params, values))
     assert block.experts[2].down_proj.weight.data_ptr() == down[2].data_ptr()
@@ -562,7 +556,7 @@ def test_prepare_drops_stale_grouped_experts(monkeypatch):
     remote_moe_shims.prepare_remote_moe_for_inference(model)
     assert block.__dict__["_unsloth_grouped_experts"] is not None
 
-    # model.to(...) and back: the cached stack no longer backs the weights, so it is not reused or kept alive.
+    # After model.to(...) and back, the cached stack no longer backs the weights.
     with torch.no_grad():
         for expert in block.experts:
             expert.up_proj.weight.data = expert.up_proj.weight.data.clone()
@@ -763,8 +757,7 @@ def test_dream_fast_path_follows_the_generation_config(monkeypatch, config, fast
 
 
 def test_llada2_cached_path_without_the_legacy_mask_helper(monkeypatch):
-    # LLaDA2.1's remote code no longer exports _prepare_4d_causal_attention_mask_for_sdpa; the additive block
-    # mask goes to the layers as built, and the result still matches the recompute sampler.
+    # LLaDA2.1 remote code no longer exports _prepare_4d_causal_attention_mask_for_sdpa.
     import sys
 
     monkeypatch.delattr(sys.modules[__name__], "_prepare_4d_causal_attention_mask_for_sdpa")
@@ -792,7 +785,7 @@ def test_capture_lock_is_one_lock_per_device():
 
 
 def test_grouped_stack_is_dropped_when_the_block_moves(monkeypatch):
-    # model.to(...) moves the experts' parameters but not the cached stack tuple; it must not outlive the move.
+    # model.to(...) moves parameters but not the cached stack tuple.
     block = _RemoteMoE()
     assert _stack(monkeypatch, block) is not None
     block.to(torch.float64)
@@ -878,4 +871,4 @@ def test_graphed_commit_replay_checks_for_a_stop_first():
             confidence_threshold = 0.9,
             frames = frames,
         )
-    assert calls == [0]  # the block's one denoising forward, no commit replay after the stop
+    assert calls == [0]

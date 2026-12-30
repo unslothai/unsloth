@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An image or video load and its first picture run without automatic full garbage collections, and give everything back."""
-
 import ast
 import gc
 import sys
@@ -29,7 +27,7 @@ def _thresholds(monkeypatch):
     monkeypatch.setattr(settle, "_FIRST_RENDER", [False])
     monkeypatch.setattr(settle, "_STATE", [False, False])
     monkeypatch.setattr(settle, "_BUSY", [])
-    monkeypatch.setattr(settle, "schedule_settle", lambda: None)  # each test says when it is idle
+    monkeypatch.setattr(settle, "schedule_settle", lambda: None)
     gc.enable()
     gc.set_threshold(*DEFAULT)
     yield
@@ -54,7 +52,7 @@ def _full_collections_while(build):
 
 
 def _model_objects():
-    # Python skips a full collection while the new objects are under a quarter of the old ones
+    # Python skips a full collection while new objects are under a quarter of the old ones.
     return [[i] for i in range(200_000 + len(gc.get_objects()))]
 
 
@@ -66,12 +64,11 @@ def test_a_load_builds_its_objects_without_a_full_collection():
     assert _full_collections_while(_model_objects) > 0
     young = gc.get_stats()[0]["collections"]
     assert _full_collections_while(settle.quiet_load(_model_objects)) == 0
-    assert gc.get_stats()[0]["collections"] > young + 100  # the other generations go on
+    assert gc.get_stats()[0]["collections"] > young + 100
     _idle()
 
 
 def _idle():
-    """The idle collection takes what the held time left over and gives the threshold back."""
     assert gc.get_threshold() == HELD
     assert _full_collections_while(settle.settle_if_idle) == 1
     assert gc.get_threshold() == DEFAULT
@@ -239,7 +236,7 @@ def test_the_limit_of_an_ended_hold_leaves_the_next_one_alone():
 
 
 class _Pipeline:
-    """Holds its weights and itself, as a pipeline with hooks does: only a collection frees it."""
+    """Holds itself, as a pipeline with hooks does: only a collection frees it."""
 
     def __init__(self):
         self.weights = bytearray(1 << 20)

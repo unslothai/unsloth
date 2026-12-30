@@ -1,21 +1,10 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import json
 import os
+import re
+import subprocess
 import sys
 
 import pytest
@@ -104,6 +93,21 @@ def test_mixed_padding_in_one_batch(checkpoint):
     assert (out[1, :31] - alone).abs().max() < 1e-12
     want = torch.cat([alone, expected, alone])
     assert (rows - want).abs().max() < 1e-12
+
+
+def test_packed_rows_report_the_tokens_their_layers_get(checkpoint):
+    """Gradient checkpointing sizes the layers it keeps from this count."""
+    from unsloth.models._utils import find_decoder_layers
+
+    model, told, seen = load(checkpoint[1]), [], []
+    model.model._unsloth_on_relayout = told.append
+    find_decoder_layers(model)[0].register_forward_pre_hook(
+        lambda module, args: seen.append(args[0].shape[0] * args[0].shape[1])
+    )
+    positions = torch.cat([torch.arange(n) for n in [31] + [2] * 20])[None]
+    with torch.no_grad():
+        model(torch.ones_like(positions), position_ids = positions, use_cache = False)
+    assert len(seen) == 2 and told == [sum(seen)]
 
 
 def test_router_reads_the_streams_from_before_the_attention_write(checkpoint, monkeypatch):
@@ -295,6 +299,33 @@ def test_routed_experts_train_only_when_named(checkpoint, monkeypatch, capsys, r
     assert "stay frozen" not in adapters(target_modules = names[:4])[1]
 
 
+def test_packed_experts_take_a_lora_without_the_patches_of_a_gpu_load(checkpoint):
+    """The CPU loader runs none of them: PEFT refused the packed experts."""
+    code = """
+import sys, torch, unsloth
+from peft import LoraConfig, get_peft_model
+from transformers import AutoModelForCausalLM
+from unsloth._cpu_init import _import_without_triton
+_import_without_triton("models.nemochonk").register_nemochonk()
+assert not hasattr(sys.modules["unsloth.models"], "FastLanguageModel")
+model = AutoModelForCausalLM.from_pretrained(sys.argv[1], dtype = torch.float32)
+names = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+model = get_peft_model(model, LoraConfig(r = 4, target_modules = ["q_proj"], target_parameters = names))
+ids = torch.arange(24)[None]
+model(input_ids = ids, labels = ids).loss.backward()
+grads = [p.grad for n, p in model.named_parameters() if ".experts." in n and "lora_B" in n]
+assert grads and all(g is not None and g.abs().sum() > 0 for g in grads)
+"""
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES = "", UNSLOTH_FORCE_CPU = "1")
+    for name in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK"):
+        env.pop(name, None)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(unsloth.__file__)))
+    env["PYTHONPATH"] = os.pathsep.join([root, env.get("PYTHONPATH", "")])
+    command = [sys.executable, "-c", code, checkpoint[1]]
+    run = subprocess.run(command, env = env, capture_output = True, text = True)
+    assert run.returncode == 0, run.stderr[-2000:]
+
+
 def test_a_merged_expert_stack_reloads_next_to_packed_ones(checkpoint, tmp_path):
     """A merged stack is saved as a plain tensor while the config still says MXFP4: it must be read, not left random."""
     import shutil
@@ -321,7 +352,7 @@ def test_a_merged_expert_stack_reloads_next_to_packed_ones(checkpoint, tmp_path)
     assert (got - want).norm() / want.norm() < 1e-12
 
 
-@pytest.mark.parametrize("method", ["merged_16bit", "gguf"])
+@pytest.mark.parametrize("method", ["merged_4bit_forced", "gguf"])
 def test_merged_saves_are_refused_before_anything_is_written(checkpoint, tmp_path, method):
     import unsloth.save as save
 
@@ -410,6 +441,7 @@ def test_offloading_can_read_the_routed_experts(checkpoint):
 
 def _expert_step(
     experts,
+    wanted = (True, True),
     dtype = torch.float32,
     tokens = 48,
 ):
@@ -418,10 +450,10 @@ def _expert_step(
     x = (
         (3 * torch.randn(tokens, experts.hidden_dim, generator = generator))
         .to(dtype)
-        .requires_grad_()
+        .requires_grad_(wanted[0])
     )
     index = torch.rand(tokens, experts.num_experts, generator = generator).topk(3, dim = -1)[1]
-    weights = torch.rand(tokens, 3, generator = generator).add(0.1).requires_grad_()
+    weights = torch.rand(tokens, 3, generator = generator).add(0.1).requires_grad_(wanted[1])
     out = experts(x, index, weights)
     out.backward(torch.randn(out.shape, generator = generator).to(dtype))
     return out.detach(), x.grad, weights.grad
@@ -450,6 +482,53 @@ def test_frozen_experts_run_as_one_step_with_the_same_gradients(checkpoint, monk
     assert modeling.NEMOCHONK_STATS["experts_whole"] == whole + 1
     for a, b in zip(got, want):
         assert (a - b).norm() <= 1e-6 * b.norm()
+
+
+@pytest.mark.parametrize("wanted", [(True, False), (False, True)])
+def test_frozen_experts_give_one_gradient_alone(checkpoint, wanted):
+    from unsloth.models.nemochonk import modeling
+
+    experts = next(
+        m for m in load(checkpoint[1]).modules() if isinstance(m, modeling.NemoChonkExperts)
+    )
+    want = _expert_step(experts)[1:]
+    got = _expert_step(experts, wanted)[1:]
+    for a, b, on in zip(got, want, wanted):
+        assert torch.equal(a, b) if on else a is None
+
+
+def test_the_backward_kernel_also_gives_each_rows_product(tmp_path):
+    pytest.importorskip("triton")
+    script = tmp_path / "interpret.py"
+    script.write_text(_INTERPRETED)
+    env = {
+        **os.environ,
+        "TRITON_INTERPRET": "1",
+        "UNSLOTH_ALLOW_CPU": "1",
+        "PYTHONPATH": os.pathsep.join(p for p in sys.path if p),
+    }
+    done = subprocess.run(
+        [sys.executable, str(script)], env = env, capture_output = True, text = True, timeout = 600
+    )
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+
+
+_INTERPRETED = """
+import contextlib
+import types
+import torch
+import triton.language as tl
+from unsloth.models.nemochonk import frozen_experts as fe
+torch.cuda.device = lambda *a, **k: contextlib.nullcontext()
+fe.libdevice = types.SimpleNamespace(tanh = lambda x: 1 - 2 / (tl.exp(2 * x) + 1))  # the interpreter has no libdevice
+torch.manual_seed(0)
+for rows, n in ((3, 64), (2, 100), (1, 5000)):
+    x, dy = (torch.randn(rows, n) * 20).half(), torch.randn(rows, n).half()
+    dx, dot = fe._launch_dot(x, dy, 16.0)
+    a = fe._forward_reference(x, 16.0)
+    assert torch.allclose(dx.float(), fe._backward_reference(dy, x, 16.0).float(), rtol = 2e-3, atol = 1e-6), n
+    assert torch.allclose(dot, (a.float() * dy.float()).sum(-1), rtol = 1e-4), n
+"""
 
 
 class _HostRam:
@@ -620,6 +699,24 @@ def test_generate_from_embeddings_and_from_an_earlier_cache(checkpoint):
     assert torch.equal(model.generate(ids, past_key_values = cache, **kwargs), want)
 
 
+def test_generate_on_a_mac_can_return_the_cache(checkpoint, monkeypatch):
+    from transformers.generation import utils
+
+    if not hasattr(utils, "DeferredStopCheck"):
+        pytest.skip("this transformers never defers the stop check")
+    supported, answers = utils.DeferredStopCheck.is_supported, []
+
+    def on_mps(device, *args, **kwargs):
+        answers.append(supported(torch.device("mps"), *args, **kwargs))
+        return answers[-1]
+
+    monkeypatch.setattr(utils.DeferredStopCheck, "is_supported", staticmethod(on_mps))
+    model, ids = load(checkpoint[1]), checkpoint[2][:, :20]
+    kwargs = dict(max_new_tokens = 3, do_sample = False, eos_token_id = None, pad_token_id = 0)
+    out = model.generate(ids, return_dict_in_generate = True, **kwargs)
+    assert out.sequences.shape[1] == 23 and answers == [False]
+
+
 def test_checkpointing_ignores_use_cache(checkpoint):
     _, converted, ids, _ = checkpoint
     model = _lora_model(converted, checkpointing = True)
@@ -701,6 +798,17 @@ def _static(
         from unsloth.models import _kv_cache as KV
         KV.make_growable(cache)
     return cache
+
+
+def test_a_cache_whose_layers_do_not_count_is_not_used(monkeypatch):
+    # transformers 5.18: StaticCache has linear attention layers, but they do not count their tokens.
+    from transformers import cache_utils
+    from unsloth.models.nemochonk.static_cache import static_supported
+
+    if not static_supported():
+        pytest.skip("this transformers has no fixed linear attention cache")
+    monkeypatch.delattr(cache_utils.LinearAttentionCacheLayerMixin, "increase_count")
+    assert not static_supported()
 
 
 @pytest.mark.parametrize("growable", [False, True])
@@ -938,3 +1046,273 @@ def test_lora_gguf_export_needs_no_llama_cpp(checkpoint, tmp_path, monkeypatch):
     assert got.keys() == want.keys() and len(got) > 20
     for name in want:
         assert (got[name] == want[name]).all(), name
+
+
+@pytest.mark.parametrize("lengths", [(23, 5, 1), (10, 3), (31,) + (2,) * 20, (23, 22)])
+def test_compact_document_training(checkpoint, monkeypatch, lengths):
+    _, converted, tokens, _ = checkpoint
+    model = _lora_model(converted, checkpointing = True)
+    ids = torch.cat([tokens[:, :n] for n in lengths], dim = 1)
+    positions = torch.cat([torch.arange(n) for n in lengths])[None]
+    experts = next(m for m in model.modules() if type(m).__name__ == "NemoChonkExperts")
+    layers = [m for m in model.modules() if type(m).__name__ == "NemoChonkDecoderLayer"]
+
+    def run(flag):
+        monkeypatch.setenv("UNSLOTH_NEMOCHONK_COMPACT", flag)
+        model.zero_grad(set_to_none = True)
+        rows, cells = [], dict.fromkeys(layers, 0)
+
+        def count(layer, args):
+            cells[layer] += args[0].shape[0] * args[0].shape[1]
+
+        hooks = [experts.register_forward_pre_hook(lambda m, args: rows.append(args[0].size(0)))]
+        hooks += [layer.register_forward_pre_hook(count) for layer in layers]
+        try:
+            out = model(ids, position_ids = positions, use_cache = False, output_hidden_states = True)
+        finally:
+            for hook in hooks:
+                hook.remove()
+        assert set(cells.values()) == {sum(rows)}
+        out.logits.square().mean().backward()
+        grads = {k: p.grad for k, p in model.named_parameters() if p.grad is not None}
+        assert grads
+        return sum(rows), (out.logits, out.hidden_states, grads)
+
+    before, padded = run("0")
+    after, compact = run("1")
+    torch.testing.assert_close(compact, padded, rtol = 1e-8, atol = 1e-10)
+    if lengths == (23, 22):
+        assert before == after == 46
+    else:
+        assert after == sum(lengths) < before
+
+
+def test_pipeline_parallel_finds_the_layer_loop(checkpoint):
+    """Pipeline parallelism reads the loop from the source of the model's forward."""
+    from unsloth.models.pp_native import _layer_call_format
+    assert _layer_call_format(load(checkpoint[1]).model, "layers") == "tensor"
+
+
+@pytest.mark.parametrize("use_rslora", [False, True])
+@pytest.mark.parametrize("mode", ["auto_expert_cap", "heterogeneous_patterns"])
+def test_lora_gguf_export_preserves_capped_expert_and_pattern_deltas(
+    checkpoint, tmp_path, monkeypatch, mode, use_rslora
+):
+    gguf = pytest.importorskip("gguf")
+    import tokenizers
+    import unsloth.save as save
+    from peft import LoraConfig, get_peft_model
+    from peft.tuners.lora.layer import LoraLayer, ParamWrapper
+    from transformers import PreTrainedTokenizerFast
+    from unsloth.models._utils import EXPERT_LORA_RANK_ATTR, cap_expert_lora_rank
+    from unsloth.models.nemochonk.gguf_adapter import (
+        adapter_to_gguf,
+        gguf_tensor_name,
+        updates_first,
+    )
+
+    monkeypatch.setattr(
+        save,
+        "install_llama_cpp",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("llama.cpp was cloned")),
+    )
+    vocab = tokenizers.Tokenizer(tokenizers.models.WordLevel({"<unk>": 0}, unk_token = "<unk>"))
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object = vocab, unk_token = "<unk>")
+
+    base = load(checkpoint[1], torch.float32)
+    target_modules = [
+        "q_proj",
+        "k_proj",
+        "v_proj",
+        "o_proj",
+        "output_gate",
+        "up_proj",
+        "down_proj",
+        "latent_down_proj",
+        "latent_up_proj",
+        "decay_proj",
+        "beta_proj",
+    ]
+    target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+    if mode == "auto_expert_cap":
+        setattr(base, EXPERT_LORA_RANK_ATTR, 2)
+        rank_pattern, alpha_pattern = cap_expert_lora_rank(
+            base, 8, 16, target_parameters, use_rslora = use_rslora
+        )
+        assert rank_pattern and alpha_pattern
+    else:
+        rank_pattern = {
+            "q_proj": 2,
+            "mlp.experts.gate_up_proj": 2,
+            "mlp.experts.down_proj": 4,
+        }
+        alpha_pattern = {
+            "q_proj": 6,
+            "layers.0.self_attn.q_proj": 48,  # never used: q_proj matches first
+            "mlp.experts.gate_up_proj": 6,
+            "mlp.experts.down_proj": 12,
+        }
+
+    model = get_peft_model(
+        base,
+        LoraConfig(
+            r = 8,
+            lora_alpha = 16,
+            use_rslora = use_rslora,
+            rank_pattern = rank_pattern,
+            alpha_pattern = alpha_pattern,
+            target_modules = target_modules,
+            target_parameters = target_parameters,
+        ),
+    )
+    generator = torch.Generator().manual_seed(13)
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if "lora_" in name:
+                param.copy_(torch.randn(param.shape, generator = generator, dtype = param.dtype) * 0.1)
+
+    saved_gguf = save._unsloth_save_lora_gguf(
+        model, tokenizer, str(tmp_path / "saved"), outtype = "f32"
+    )
+    raw_dir = tmp_path / "raw_adapter"
+    model.save_pretrained(str(raw_dir))
+    written = raw_dir / "adapter_config.json"
+    # simulate PEFT before 0.22, which saves the patterns sorted
+    written.write_text(json.dumps(json.loads(written.read_text()), sort_keys = True))
+    direct_gguf = str(tmp_path / "direct.gguf")
+    adapter_to_gguf(str(raw_dir), direct_gguf, model.base_model.model.config, model = model)
+
+    config = model.base_model.model.config
+    expected = {}
+    for mod_name, module in model.named_modules():
+        if isinstance(module, ParamWrapper):
+            block = re.search(r"\.layers\.(\d+)\.mlp\.experts(\.|$)", mod_name)
+            assert block is not None
+            kind = "up" if module.parameter_name == "gate_up_proj" else "down"
+            expected[f"blk.{block[1]}.ffn_{kind}_exps.weight"] = (
+                module.get_delta_weight("default").detach().float()
+            )
+        elif isinstance(module, LoraLayer) and "default" in getattr(module, "lora_A", {}):
+            clean = mod_name.removeprefix("base_model.model.")
+            gguf_name, block, leaf = gguf_tensor_name(clean)
+            delta = module.get_delta_weight("default").detach().float()
+            if leaf in ("k_proj", "v_proj", "beta_proj") and config.blocks[block][0] == "M":
+                delta = delta[updates_first(delta.shape[0], config)]
+            expected[gguf_name] = delta
+
+    assert len(expected) > 25
+    for gguf_path in (saved_gguf, direct_gguf):
+        reader = gguf.GGUFReader(gguf_path)
+        gguf_alpha = float(reader.fields["adapter.lora.alpha"].contents())
+        tensors = {t.name: torch.from_numpy(t.data.copy()).float() for t in reader.tensors}
+        for tensor_name, want in expected.items():
+            a = tensors[f"{tensor_name}.lora_a"]
+            b = tensors[f"{tensor_name}.lora_b"]
+            scale = (gguf_alpha / b.shape[-1]) if gguf_alpha else 1.0
+            got = (b @ a) * scale
+            assert want.abs().max() > 1e-4, tensor_name
+            is_bf16_exps = tensor_name.endswith("_exps.weight")
+            torch.testing.assert_close(
+                got,
+                want,
+                rtol = 1e-2 if is_bf16_exps else 1e-5,
+                atol = 2e-3 if is_bf16_exps else 1e-6,
+                msg = tensor_name,
+            )
+
+
+def _one_rank_model(converted, **kwargs):
+    from peft import LoraConfig, get_peft_model
+
+    options = dict(
+        r = 8,
+        lora_alpha = 16,
+        target_modules = ["q_proj", "k_proj", "o_proj"],
+        target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+    )
+    model = get_peft_model(load(converted, torch.float32), LoraConfig(**{**options, **kwargs}))
+    generator = torch.Generator().manual_seed(5)
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if "lora_" in name:
+                param.copy_(torch.randn(param.shape, generator = generator) * 0.1)
+    return model
+
+
+def _export(
+    model,
+    tmp_path,
+    outtype = "f32",
+):
+    gguf = pytest.importorskip("gguf")
+    from unsloth.models.nemochonk.gguf_adapter import adapter_to_gguf
+
+    model.save_pretrained(str(tmp_path / "adapter"))
+    path = str(tmp_path / f"{outtype}.gguf")
+    config = model.base_model.model.config
+    adapter_to_gguf(str(tmp_path / "adapter"), path, config, model = model, outtype = outtype)
+    reader = gguf.GGUFReader(path)
+    tensors = {
+        t.name: torch.from_numpy(gguf.quants.dequantize(t.data, t.tensor_type).copy())
+        for t in reader.tensors
+    }
+    return float(reader.fields["adapter.lora.alpha"].contents()), tensors
+
+
+@pytest.mark.parametrize("use_rslora", [False, True])
+def test_lora_gguf_with_one_rank_stores_the_factors_unscaled(checkpoint, tmp_path, use_rslora):
+    from unsloth_zoo.temporary_patches.moe_utils import _extract_lora_from_wrapper
+
+    model = _one_rank_model(checkpoint[1], use_rslora = use_rslora)
+    alpha, tensors = _export(model, tmp_path)
+    assert alpha == pytest.approx(16 * 8**0.5 if use_rslora else 16)
+    compared = 0
+    for name, module in model.named_modules():
+        block = re.search(r"layers\.(\d+)\.", name)
+        if name.endswith("self_attn.o_proj"):
+            want = module.lora_B["default"].weight
+            stored = "attn_output"
+        elif getattr(module, "parameter_name", None) in ("gate_up_proj", "down_proj"):
+            want = _extract_lora_from_wrapper(module)[1].transpose(1, 2)
+            stored = "ffn_up_exps" if module.parameter_name == "gate_up_proj" else "ffn_down_exps"
+        else:
+            continue
+        assert torch.equal(tensors[f"blk.{block[1]}.{stored}.weight.lora_b"], want.detach().float())
+        compared += 1
+    assert compared > 4
+
+
+def test_lora_gguf_with_alpha_zero_changes_nothing(checkpoint, tmp_path):
+    alpha, tensors = _export(_one_rank_model(checkpoint[1], lora_alpha = 0), tmp_path)
+    assert alpha == 1.0
+    ups = [t for name, t in tensors.items() if name.endswith(".lora_b")]
+    assert ups and not any(t.any() for t in ups)
+
+
+@pytest.mark.parametrize("outtype", ["f16", "bf16", "q8_0"])
+def test_lora_gguf_outtypes_keep_the_scale_of_each_rank(checkpoint, tmp_path, outtype):
+    patterns = dict(
+        rank_pattern = {"o_proj": 32, "mlp.experts.down_proj": 2},
+        alpha_pattern = {"o_proj": 24, "mlp.experts.down_proj": 6},
+    )
+    model = _one_rank_model(checkpoint[1], **patterns)
+    _, want = _export(model, tmp_path)
+    _, got = _export(model, tmp_path, outtype)
+    assert want.keys() == got.keys()
+    for name, tensor in want.items():
+        assert (got[name] - tensor).abs().max() <= tensor.abs().max() / 100, name
+
+
+@pytest.mark.parametrize("name", ["use_dora", "modules_to_save", "fan_in_fan_out"])
+def test_lora_gguf_still_refuses_what_it_cannot_hold(checkpoint, tmp_path, name):
+    pytest.importorskip("gguf")
+    model = _one_rank_model(checkpoint[1], rank_pattern = {"q_proj": 2})
+    model.save_pretrained(str(tmp_path))
+    from unsloth.models.nemochonk.gguf_adapter import adapter_to_gguf
+
+    path = tmp_path / "adapter_config.json"
+    value = ["lm_head"] if name == "modules_to_save" else True
+    path.write_text(json.dumps({**json.loads(path.read_text()), name: value}))
+    with pytest.raises(ValueError, match = name):
+        adapter_to_gguf(str(tmp_path), str(tmp_path / "out.gguf"), model.config, model = model)
+    assert not (tmp_path / "out.gguf").exists()

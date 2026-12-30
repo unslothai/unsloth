@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Real browser runs of the shipped React hook and upload/SSE transport."""
-
 import json
 import os
 from pathlib import Path
@@ -37,7 +35,7 @@ def wait_state(predicate):
 
 
 def _watch_requests(page):
-    """What the page asked for and did not get: one lost module leaves an empty page and no error."""
+    """Records unanswered requests: one lost module leaves an empty page and no error."""
     failed, waiting = [], []
 
     # Plain functions: Playwright cannot register a builtin method such as list.append.
@@ -64,7 +62,6 @@ def _watch_requests(page):
 
 
 def _snapshot(page, requests):
-    """Capture page and fixture state on failure; a timed-out wait does not show which side stalled."""
     snapshot = {"requests": requests()}
     try:
         snapshot["page"] = page.evaluate(
@@ -81,6 +78,15 @@ def _snapshot(page, requests):
     return snapshot
 
 
+def _wait_for_page(page, errors):
+    """Fails on the first page error, before timeouts use up the job's time."""
+    deadline = time.monotonic() + 30
+    while not page.evaluate("Boolean(document.querySelector('#state'))"):
+        assert not errors, f"The page did not start: {errors}"
+        assert time.monotonic() < deadline, "The page did not start within 30 s"
+        page.wait_for_timeout(50)
+
+
 def run_case(browser, mode, action):
     request("/__scenario", {"mode": mode})
     context = browser.new_context()
@@ -90,7 +96,7 @@ def run_case(browser, mode, action):
     requests = _watch_requests(page)
     try:
         page.goto(BASE)
-        page.wait_for_selector("#state")
+        _wait_for_page(page, errors)
         action(page)
         assert not errors, errors
         assert not page.evaluate("window.pageErrors"), "Unexpected browser error"
@@ -103,7 +109,7 @@ def run_case(browser, mode, action):
 
 
 def complete(page):
-    # Three engines share a 2-core runner, so this waits on scheduling, not the app.
+    # Three engines share a 2-core runner, so the long timeout covers scheduling.
     page.wait_for_function(
         "window.sim.documents.length>0 && window.sim.documents.every(d=>d.status==='completed') && !window.sim.uploading && !window.sim.hasIndexing",
         timeout = 30000,
@@ -178,17 +184,30 @@ def duplicate_running(page):
     complete(page)
 
 
+def _failure_is_told_after_leaving(page):
+    """The upload outlives its page; failure is told once, holding no stream open."""
+    request("/__release", {})
+    page.evaluate("window.pending")
+    page.wait_for_function("window.errors.length>0", timeout = 30000)
+    page.wait_for_timeout(150)
+    assert page.evaluate("window.errors") == [
+        {
+            "message": "Couldn't index old.txt",
+            "details": {"description": "simulated indexing failure"},
+        }
+    ]
+    state = request("/__state")
+    assert len(state["uploads"]) == 1 and state["polls"] == 1
+    assert not state["eventRequests"], "An upload whose page was left opened a stream"
+
+
 def navigate(page):
     page.evaluate("window.pending=window.sim.uploadNames(['old.txt']);void 0")
     page.wait_for_function("window.sim.uploading")
     wait_state(lambda s: s["waiting"] == 1)
     page.locator("#switch").click()
     page.wait_for_function("window.sim.scopeId==='other'")
-    request("/__release", {})
-    page.evaluate("window.pending")
-    page.wait_for_timeout(150)
-    assert not request("/__state")["eventRequests"], "Old upload began tracking after navigation"
-    assert page.evaluate("window.errors") == []
+    _failure_is_told_after_leaving(page)
     assert page.evaluate("window.sim.documents") == []
 
 
@@ -197,11 +216,7 @@ def unmount(page):
     page.wait_for_function("window.sim.uploading")
     wait_state(lambda s: s["waiting"] == 1)
     page.locator("#unmount").click()
-    request("/__release", {})
-    page.evaluate("window.pending")
-    page.wait_for_timeout(150)
-    assert not request("/__state")["eventRequests"], "Unmounted component began job tracking"
-    assert page.evaluate("window.errors") == []
+    _failure_is_told_after_leaving(page)
 
 
 def large_batch(page):
@@ -332,9 +347,7 @@ def main():
         json.dumps(records, indent = 2), encoding = "utf-8"
     )
     failed = [r for r in records if r["status"] == "failed"]
-    # rag_upload_ci.py echoes only the tail of this log, which a long passing run pushes an
-    # early failure out of, so the failures are repeated last where the tail keeps them. The
-    # snapshot stays in the results file: it is large enough to push the summary out too.
+    # rag_upload_ci.py echoes only the log tail, so repeat failures last, without snapshots.
     for record in failed:
         brief = {k: v for k, v in record.items() if k != "snapshot"}
         print("FAILED " + json.dumps(brief), flush = True)

@@ -156,6 +156,7 @@ class _FakeBackend(video_module.VideoBackend):
         transformer_quant = None,
         text_encoder_quant = None,
         h3_task = None,
+        planning = False,
     ):
         from pathlib import Path
 
@@ -248,16 +249,13 @@ class _FakeBackend(video_module.VideoBackend):
 
 @pytest.fixture(autouse = True)
 def _pin_video_fetch_to_the_named_repo(monkeypatch):
-    """These tests are about plan / load decisions, written against the UPSTREAM ids their fake Hub serves. The fetch
-    swap onto the unsloth mirrors depends on the developer's own HF cache, so it is pinned off here, as the image
-    offline-load tests do; tests/test_video_unsloth_mirrors.py covers the swap itself."""
+    """The mirror swap depends on the local HF cache, so it is pinned off."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
 
 
 @pytest.fixture(autouse = True)
 def _ample_cpu_host_ram(monkeypatch):
-    """These route tests are not about host RAM: on a CPU-only runner the CPU video RAM check would read the runner's
-    own memory. Give it a fixed ample budget; tests/test_video_cpu_host_ram.py covers the refusals."""
+    """CPU-only runners would otherwise check their own host RAM."""
     import core.inference.video_cpu_host as video_cpu_host
     monkeypatch.setattr(video_cpu_host, "cpu_video_host_capacity_mib", lambda *a, **k: 1 << 30)
 
@@ -561,6 +559,50 @@ def test_generate_happy_path_persists_and_reports_record(client, monkeypatch):
     assert fetched.headers["content-type"] == "video/mp4"
     assert "immutable" in fetched.headers["cache-control"]
     assert fetched.content == b"MP4-FAKE-BYTES"
+
+
+def test_a_page_that_shows_another_model_gets_no_clip_of_it(client, monkeypatch):
+    _shared_setup_1(client)
+    url = "/api/inference/video/generate"
+    status = lambda: client.get("/api/inference/video/status").json()  # noqa: E731
+    shown = status()["model_ref"]
+    assert shown == "unsloth/LTX-2.3-GGUF"
+    assert client.post(url, json = {"prompt": "a"}, params = {"expect_model": shown}).status_code == 200
+    real = _FakeBackend.status
+    for other in ({"gguf_filename": "other.gguf"}, {"h3_task": "ref2va"}):
+        monkeypatch.setattr(_FakeBackend, "status", lambda self: {**real(self), **other})
+        refused = client.post(url, json = {"prompt": "b"}, params = {"expect_model": shown})
+        assert refused.status_code == 409 and "The video model changed" in refused.json()["detail"]
+        assert status()["model_ref"] != shown
+    assert client.post(url, json = {"prompt": "c"}).status_code == 200
+
+
+def test_a_clip_is_not_queued_for_the_model_another_window_is_loading(client):
+    _shared_setup_1(client)
+    url = "/api/inference/video/generate"
+    shown = client.get("/api/inference/video/status").json()["model_ref"]
+    backend = video_module.get_video_backend()
+    backend.loaded, backend.loading = False, ("unsloth/other-video-model",)
+    refused = client.post(url, json = {"prompt": "a"}, params = {"expect_model": shown})
+    assert refused.status_code == 409 and "The video model changed" in refused.json()["detail"]
+    assert client.get("/api/inference/video/queue").json()["jobs"] == []
+
+
+def test_a_video_model_swapped_in_after_the_check_is_refused(client, monkeypatch):
+    _shared_setup_1(client)
+    shown = client.get("/api/inference/video/status").json()["model_ref"]
+    backend = video_module.get_video_backend()
+    start = video_routes._start_page_video
+
+    async def swapped(*args, **kwargs):
+        backend._state.repo_id = "unsloth/other-video-model"
+        return await start(*args, **kwargs)
+
+    monkeypatch.setattr(video_routes, "_start_page_video", swapped)
+    refused = client.post(
+        "/api/inference/video/generate", json = {"prompt": "a"}, params = {"expect_model": shown}
+    )
+    assert refused.status_code == 409 and "model changed" in refused.json()["detail"]
 
 
 def test_generate_accepts_a_half_specified_size_without_a_keyframe(client):
@@ -2186,6 +2228,41 @@ def test_load_forwards_loras_for_the_loaded_family(client, monkeypatch, tmp_path
     assert [(s.id, s.weight) for s in backend.last_load_kwargs["loras"]] == [("my_ltx", 1.0)]
 
 
+@pytest.mark.parametrize("on_card", [True, False])
+def test_an_h3_gguf_beside_cpu_torch_claims_the_card_it_renders_on(client, monkeypatch, on_card):
+    import types
+
+    import core.inference.diffusion_device as devmod
+
+    _real_family_validation(monkeypatch, "minimax-h3")
+    cpu = types.SimpleNamespace(device = "cpu", backend = "cpu")
+    for module in (devmod, video_module):
+        monkeypatch.setattr(module, "resolve_diffusion_device_target", lambda **_k: cpu)
+    monkeypatch.setattr(
+        video_module, "h3_gguf_takes_vulkan_card", lambda *_a, **_k: on_card, raising = False
+    )
+    acquired: list = []
+
+    def _fake_acquire(
+        role,
+        register = None,
+        admit = None,
+    ):
+        acquired.append(role)
+        return register()
+
+    monkeypatch.setattr(gpu_arbiter, "acquire_for", _fake_acquire)
+    resp = client.post(
+        "/api/inference/video/load",
+        json = {
+            "model_path": "unsloth/MiniMax-H3-GGUF",
+            "gguf_filename": "minimax_h3_fl2va_pruned-Q4_K.gguf",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert acquired == ([gpu_arbiter.VIDEO] if on_card else [])
+
+
 def test_load_without_loras_passes_no_loras(client, monkeypatch):
     backend = _real_family_validation(monkeypatch, "ltx-2")
     resp = client.post("/api/inference/video/load", json = {"model_path": "Lightricks/LTX-2"})
@@ -2206,31 +2283,38 @@ def test_load_refuses_a_lora_of_another_family(client, monkeypatch, tmp_path):
     assert gpu_arbiter._owner is None
 
 
-def test_load_forwards_loras_on_an_ltx_gguf_pick(client, monkeypatch, tmp_path):
-    _lora_catalog(monkeypatch, tmp_path, my_ltx = "ltx-2")
-    backend = _real_family_validation(monkeypatch, "ltx-2")
+@pytest.mark.parametrize(
+    "family, repo, filename",
+    [
+        ("ltx-2", "unsloth/LTX-2.3-GGUF", "ltx-2.3-distilled-Q4_K_M.gguf"),
+        ("wan2.2-ti2v-5b", "unsloth/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q4_K_M.gguf"),
+    ],
+)
+def test_load_forwards_loras_on_a_gguf_pick(client, monkeypatch, tmp_path, family, repo, filename):
+    _lora_catalog(monkeypatch, tmp_path, my_lora = family)
+    backend = _real_family_validation(monkeypatch, family)
     resp = client.post(
         "/api/inference/video/load",
         json = {
-            "model_path": "unsloth/LTX-2.3-GGUF",
-            "gguf_filename": "ltx-2.3-distilled-Q4_K_M.gguf",
-            "loras": [{"id": "my_ltx", "weight": 1}],
+            "model_path": repo,
+            "gguf_filename": filename,
+            "loras": [{"id": "my_lora", "weight": 1}],
         },
     )
     assert resp.status_code == 200, resp.text
-    assert [(s.id, s.weight) for s in backend.last_load_kwargs["loras"]] == [("my_ltx", 1.0)]
+    assert [(s.id, s.weight) for s in backend.last_load_kwargs["loras"]] == [("my_lora", 1.0)]
 
 
 def test_load_refuses_loras_on_a_gguf_pick(client, monkeypatch, tmp_path):
-    """Only the LTX-2.x GGUFs take LoRAs."""
-    _lora_catalog(monkeypatch, tmp_path, my_wan = "wan2.2-ti2v-5b")
-    backend = _real_family_validation(monkeypatch, "wan2.2-ti2v-5b")
+    """Only the LTX-2.x and Wan GGUFs take LoRAs."""
+    _lora_catalog(monkeypatch, tmp_path, my_hunyuan = "hunyuanvideo-1.5")
+    backend = _real_family_validation(monkeypatch, "hunyuanvideo-1.5")
     resp = client.post(
         "/api/inference/video/load",
         json = {
-            "model_path": "unsloth/Wan2.2-TI2V-5B-GGUF",
-            "gguf_filename": "Wan2.2-TI2V-5B-Q4_K_M.gguf",
-            "loras": [{"id": "my_wan", "weight": 1}],
+            "model_path": "unsloth/HunyuanVideo-1.5-GGUF",
+            "gguf_filename": "HunyuanVideo-1.5-Q4_K_M.gguf",
+            "loras": [{"id": "my_hunyuan", "weight": 1}],
         },
     )
     assert resp.status_code == 400
@@ -2242,8 +2326,7 @@ def test_load_refuses_loras_on_a_gguf_pick(client, monkeypatch, tmp_path):
 def test_a_single_lora_on_a_two_expert_model_is_refused_before_the_gpu_is_touched(
     client, monkeypatch, tmp_path, lora_id
 ):
-    """Wan2.2-A14B takes catalog high / low-noise pairs only. A single adapter (a Hub id, or an untagged local file the
-    A14B picker lists) is a 400 at the route, before the arbiter evicts the resident model, not inside begin_load."""
+    """A single Wan A14B adapter must 400 before the arbiter evicts the resident model."""
     _lora_catalog(monkeypatch, tmp_path, my_untagged = "")
     backend = _real_family_validation(monkeypatch, "wan2.2-t2v-a14b")
 
@@ -2291,8 +2374,7 @@ def test_video_download_plan_forwards_the_lora_selection(client, monkeypatch):
 
 
 def test_download_plan_runs_the_cpu_ram_check_while_training(client, monkeypatch):
-    """Training holds the card, so the plan skips the GPU precision probes; the CPU host-RAM check runs none and still
-    refuses an oversized CPU load before anything is staged."""
+    """Training holds the card, so the plan skips GPU probes but checks CPU RAM."""
     import core.inference.diffusion_device as devmod
     import core.inference.video_cpu_host as video_cpu_host
     from core.inference.diffusion_device import DiffusionDeviceTarget

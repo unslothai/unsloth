@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Triton steps for SGD (momentum), RMSprop, Adagrad, LARS and LAMB: one launch per dtype and state kind.
-SGD, RMSprop and Adagrad match bitsandbytes' CUDA kernels bit for bit on NVIDIA, except 8-bit RMSprop / Adagrad with
-weight decay: they step with the decayed gradient, as the 32-bit kernels (bitsandbytes uses the undecayed one).
-LARS / LAMB sum norms in a fixed order, so a step repeats bit for bit; bitsandbytes' atomics do not."""
+"""With weight decay, 8-bit RMSprop / Adagrad use the decayed gradient; bitsandbytes uses the undecayed one."""
 
 import torch
 import triton
@@ -276,8 +273,7 @@ def _trust_scale_kernel(
         update += tl.sum(tl.load(NORMS + first + i, i < count, 0.0), axis = 0)
         weight += tl.sum(tl.load(NORMS + PROGRAMS + first + i, i < count, 0.0), axis = 0)
     tl.store(tl.load(TABLE + 6 * T + t).to(tl.pointer_type(tl.float32)), update)
-    # A weight that is all zero (LoRA B, a fresh bias) steps unscaled, as LARS / LAMB define it: bitsandbytes scales
-    # it by 0, so it never leaves zero.
+    # An all-zero weight steps unscaled: bitsandbytes scales it by 0, so it never leaves zero.
     update = tl.sqrt(update)
     limit = MAX_UNORM * tl.sqrt(weight)
     scale = tl.where((update > limit) & (weight > 0.0), limit / update, 1.0)

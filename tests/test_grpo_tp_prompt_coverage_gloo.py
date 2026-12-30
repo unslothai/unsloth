@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO under tensor parallel reaches every prompt of an epoch (gloo CPU ranks, dp 1 and 2)."""
-
 import json
 import os
 import subprocess
@@ -99,6 +97,7 @@ def _fake_sampler_case(
     dp = 1,
     bs = 1,
     steps = 2,
+    next_trial = None,
 ):
     from unsloth.models import tp_native
 
@@ -114,6 +113,8 @@ def _fake_sampler_case(
     sampler = sampler_cls()
     sampler.mini_repeat_count = 2
     sampler.batch_size = args.generation_batch_size // 2
+    if next_trial is not None:
+        trainer.num_generations, args.num_generations = 2, next_trial
     return tp_native._tp_grpo_repeat_sampler(trainer, sampler, dp)
 
 
@@ -126,10 +127,10 @@ def _trl_repeat_sampler():
 
 def test_resize_follows_subclassed_repeat_sampler_and_split_batches():
     base = _trl_repeat_sampler()
-    # Unsloth's No-Positive-Resampling sampler subclasses the TRL one.
     npr = type("_UnslothNPRSampler", (base,), {})
     assert _fake_sampler_case("UnslothGRPOTrainer", npr).batch_size == 1
     assert _fake_sampler_case("UnslothRLOOTrainer", base, dp = 2).batch_size == 2
+    assert _fake_sampler_case("UnslothGRPOTrainer", base, next_trial = 4).batch_size == 1
     # split_batches: one batch of 4 rows dealt over 2 replicas, 2 prompts per block.
     assert _fake_sampler_case("UnslothGRPOTrainer", base, split = True, dp = 2, bs = 2).batch_size == 2
     with pytest.raises(ValueError, match = "multiple of num_generations"):

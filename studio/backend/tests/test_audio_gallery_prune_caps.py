@@ -64,3 +64,29 @@ def test_prune_just_over_a_cap_still_prunes_the_oldest(monkeypatch, over):
     assert gallery._prune_to_cap() == 1
     assert gallery.audio_path(first["id"]) is None
     assert gallery.audio_path(second["id"]) is not None
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_a_clip_starred_while_the_prune_reads_is_kept(monkeypatch, grouped):
+    from storage import library_db
+
+    if grouped:
+        old = gallery.save(_wav(), _meta(workflow = "separate", group_id = "g", role = "vocals"))
+        sibling = gallery.save(_wav(), _meta(workflow = "separate", group_id = "g", role = "backing"))
+        for record in (old, sibling):
+            os.utime(gallery.audio_path(record["id"]), (100, 100))
+    else:
+        old = _save_with_mtime("old", 100.0)
+    _save_with_mtime("new", 200.0)
+    monkeypatch.setenv("UNSLOTH_AUDIO_GALLERY_MAX_CLIPS", "1")
+    read_sources = gallery._sources_in_use
+
+    def _star_meanwhile(directory, leaving):
+        library_db.add_favorites([f"audio:{old['id']}"])
+        return read_sources(directory, leaving)
+
+    monkeypatch.setattr(gallery, "_sources_in_use", _star_meanwhile)
+    assert gallery._prune_to_cap() == 0
+    assert gallery.audio_path(old["id"]) is not None
+    if grouped:
+        assert gallery.audio_path(sibling["id"]) is not None

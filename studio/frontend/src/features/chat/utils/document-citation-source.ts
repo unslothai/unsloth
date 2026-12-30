@@ -10,8 +10,7 @@ export function isSafeNavigableSourceUrl(raw: unknown): string {
   try {
     const parsed = new URL(value);
     if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-      // The parsed form: `https:evil.example` or a tab inside `https:\t//` parse as absolute, but the raw string
-      // has no `://`, so openLink would treat it as relative and let it replace Studio's own page.
+      // Parsed href: openLink treats a raw `https:x`, lacking `://`, as relative.
       return parsed.href;
     }
   } catch {}
@@ -100,7 +99,7 @@ export function parseSourcesFromResult(raw: string): {
     const urlMatch = block.match(/URL:\s*(.+)/);
     const snippetMatch = block.match(/Snippet:\s*(.+)/);
     if (titleMatch && urlMatch) {
-      // Attacker-controllable: a non-http(s) URL must not reach the Sources panel <a href>.
+      // Untrusted URL: only http(s) may reach an <a href>.
       const url = isSafeNavigableSourceUrl(urlMatch[1]);
       if (!url) continue;
       const snippet = snippetMatch?.[1]?.trim();

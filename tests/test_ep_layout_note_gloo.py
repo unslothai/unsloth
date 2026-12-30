@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""apply_expert_parallel's rank-0 layout warning (gloo CPU, 4 ranks, tiny Qwen3-MoE with 4 routed experts): ep=4
-on fused stacks keeps 2 per rank, so ranks 2-3 hold only zero padding experts and global rank 0 prints the warning
-naming ep=2 x 2 replicas; ep=2 x 2 replicas prints none. The per-expert ModuleList layout (transformers 4.x) keeps
-1 per rank at ep=4, so it is quiet there too. The check reads every rank's actual [lo, hi)."""
 
 import multiprocessing
 import os

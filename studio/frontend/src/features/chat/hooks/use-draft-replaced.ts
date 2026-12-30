@@ -11,7 +11,7 @@ export interface ComposerDraftOwner {
   empty: boolean;
 }
 
-/** Runs when a new chat's unsent draft gives way to another; New chat again can reuse its thread. */
+/** New chat again can reuse its thread. */
 export function useDraftReplaced(
   { thread, nonce, temporary, empty }: ComposerDraftOwner,
   onReplaced: () => void,

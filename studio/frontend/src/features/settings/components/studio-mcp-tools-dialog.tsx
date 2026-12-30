@@ -9,7 +9,7 @@ import {
 } from "../api/mcp-access";
 import { McpToolsDialog } from "./mcp-tools-dialog";
 
-/** Settings > Agents' tool list; the chat's Unsloth server honors it too. */
+/** The chat's Unsloth server honors this list too. */
 export function StudioMcpToolsDialog({
   open,
   onOpenChange,
@@ -58,7 +58,6 @@ export function StudioMcpToolsDialog({
     }
   };
 
-  // A failed first load still opens, with the error, so the click is not lost.
   if (!(tools || error)) {
     return null;
   }

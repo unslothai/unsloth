@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Radeon: training may use hipBLASLt (unsloth_zoo.rocm_blas); a quantized model generates faster on rocBLAS."""
-
 import functools
 
 try:
     from unsloth_zoo.rocm_blas import generation_blas
-except ImportError:  # older unsloth_zoo: nothing to switch
+except ImportError:
     generation_blas = None
 
 

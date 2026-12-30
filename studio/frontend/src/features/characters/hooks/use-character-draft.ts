@@ -21,7 +21,6 @@ function newDraft(kind: "character" | "assistant"): CharacterDraft {
   return kind === "assistant" ? { ...blank, assistant: newAssistantSettings() } : blank;
 }
 
-/** Loads a character (or a blank one), tracks unsaved edits, and saves the fields and portrait together. */
 export function useCharacterDraft(characterId: string | null, newKind: "character" | "assistant" = "character") {
   const t = useT();
   const navigate = useNavigate();

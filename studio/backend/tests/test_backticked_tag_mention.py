@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A tool tag alone in an inline code span is prose: shown by every display strip, never executed.
-
-A model explaining tool calling writes "Use `<tool_call>` tags." The display strips read the
-backticked opener as an unclosed call at end of turn and cut the answer to "Use `", and a
-backticked `<function=NAME>` was even run as a zero-argument call. Real calls (after a mention,
-with backticks in their arguments, inside a code fence) must still be hidden and executed.
-"""
+"""Backticked tool tags are prose: never executed, while real calls must still run."""
 
 import json
 import sys
@@ -111,7 +105,6 @@ def test_reported_example():
 
 
 def test_backticked_function_opener_no_longer_runs_a_zero_arg_call():
-    # Before: Auto-Heal ran web_search({}) for the first, strict mode for the second.
     assert _calls("Use `<function=web_search>` tags.\nok") == []
     assert _calls("Use `<function=web_search>` and `</function>` tags.", heal = False) == []
 
@@ -141,8 +134,6 @@ STREAM_CASES = PROSE_STREAM_CASES + [
 
 
 class _RouteStream:
-    """What the chat route runs per cumulative content event."""
-
     def __init__(self, heal = True):
         self._heal = heal
         self._strip = _StreamingDisplayStrip(auto_heal_tool_calls = heal, enabled_tool_names = NAMES)
@@ -153,14 +144,12 @@ class _RouteStream:
 
 @pytest.mark.parametrize("text", PROSE_STREAM_CASES)
 def test_route_stream_is_append_only_and_ends_on_the_one_shot_strip(text):
-    # The route sends clean[len(prev):] per event, so a display that shrinks and regrows duplicates text.
+    # Each event sends only the new suffix, so a display that shrinks would duplicate text.
     _assert_streams(text, _RouteStream, _route(text))
     assert _route(text) == text
 
 
 class _GuardStream:
-    """The Messages API emitter: one span guard fed every cumulative content event."""
-
     def __init__(self):
         self._guard = _ReasoningSpanGuard(None)
 
@@ -219,7 +208,7 @@ def test_real_call_with_backticks_in_its_arguments(query):
         assert _BLOCKED_BODY_MASK not in calls[0][1]["query"]
         assert strip_tool_markup(text, final = True, enabled_tool_names = NAMES) == "Searching."
         if "</function>" in query and call.startswith("<tool_call>"):
-            # Pre-existing and unchanged: the route regex closes a <tool_call> at a quoted </function>.
+            # The route regex closes a <tool_call> at a quoted </function>; left as is.
             assert _route(text) == _strip_tool_xml_for_display(
                 text.replace("`", "\x00"), auto_heal_tool_calls = True, enabled_tool_names = NAMES
             ).replace("\x00", "`")
@@ -229,7 +218,7 @@ def test_real_call_with_backticks_in_its_arguments(query):
 
 @pytest.mark.parametrize("call", [JSON_CALL, FUNC_CALL])
 def test_fenced_call_keeps_current_behaviour(call):
-    # A fenced call is still run (current behaviour), so its markup stays hidden.
+    # Fenced calls still run, so their markup stays hidden.
     text = "Running it:\n```\n" + call + "\n```\nok"
     assert _calls(text) == [("web_search", {"query": "unsloth"})]
     assert "<tool_call>" not in _route(text) and "<function=" not in _route(text)
@@ -238,7 +227,6 @@ def test_fenced_call_keeps_current_behaviour(call):
 def test_auto_heal_off_route_is_verbatim_and_strict_parse_ignores_mentions():
     text = "Use `<function=web_search>` and `</function>`.\n`<tool_call>` too."
     assert _route(text, heal = False) == text
-    # Nothing is stripped with Auto-Heal off, so nothing is held either.
     stream = _RouteStream(heal = False)
     assert [stream.strip(text[:i]) for i in range(1, len(text) + 1)] == [
         text[:i] for i in range(1, len(text) + 1)
@@ -247,7 +235,7 @@ def test_auto_heal_off_route_is_verbatim_and_strict_parse_ignores_mentions():
 
 
 def test_stream_display_strip_itself_still_equals_the_full_strip():
-    # The hold lives in the callers, so the incremental strip keeps its exact contract.
+    # The hold lives in callers, so the incremental strip must equal the full strip.
     for text in STREAM_CASES:
         strip = _StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = NAMES)
         for i in range(1, len(text) + 1):
@@ -275,7 +263,6 @@ def test_mention_spans_exclude_code_that_holds_more_than_a_tag():
     ],
 )
 def test_gguf_tool_loop_to_route_stream_end_to_end(monkeypatch, answer, chunk):
-    """Real GGUF tool loop on a fake llama-server stream, then the route's per-event strip and delta send."""
     sys.path.insert(0, str(BACKEND_ROOT / "tests"))
     from test_llama_cpp_tool_loop import _done, _finish, _make_backend, _sse, _web_search_tool
 
@@ -309,8 +296,7 @@ def test_gguf_tool_loop_to_route_stream_end_to_end(monkeypatch, answer, chunk):
     assert client == answer
 
 
-# A stream that ends while a backticked tag is still held: the closing backticks never come, so it is
-# not a mention, and every streaming path must end on what the one-shot strip keeps.
+# A stream ending on a held tag is no mention, so it must end as the one-shot strip does.
 UNCLOSED_ENDINGS = [
     "Pass the JSON after `[ARGS]",
     "Close it with `</functio",
@@ -324,7 +310,6 @@ UNCLOSED_ENDINGS = [
 
 
 def _route_stream_with_release(text, step = 1):
-    """The route loop: per-event held strip and delta send, then the end-of-turn release."""
     stream = _RouteStream()
     prev, client = "", ""
     cuts = list(range(1, len(text) + 1, step)) + [len(text)]
@@ -348,7 +333,6 @@ def test_route_stream_release_ends_on_the_one_shot_strip(text):
 
 @pytest.mark.parametrize("text", STREAM_CASES)
 def test_route_stream_release_leaves_a_real_call_alone(text):
-    # Nothing is held once the turn ends on a real call, so the release adds nothing.
     strip = _StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = NAMES)
     assert _held_mention_display(strip, text, True) is None
 
@@ -366,7 +350,7 @@ def _route_sse_visible(
     events,
     ui = False,
 ):
-    """POST /chat/completions (stream) on a backend that replays ``events``; returns the streamed content."""
+    """Streams POST /chat/completions over replayed events; returns the streamed text."""
     from types import SimpleNamespace
 
     from fastapi import FastAPI
@@ -454,7 +438,7 @@ def test_route_sse_stream_releases_a_held_tag_at_a_turn_boundary(
     monkeypatch, backend_kind, boundary
 ):
     first, second = "Checking `[ARGS]", "Done with `<tool_call>"
-    # API clients get no tool card, so a tool round is marked by a blank line in the text.
+    # API clients get no tool card, so a tool round is marked by a blank line.
     between = "\n\n" if boundary == "tool_start" else ""
     if boundary == "status":
         reset = [{"type": "status", "text": ""}]
@@ -537,7 +521,7 @@ def _messages_reduced_text(events):
 
 
 def _guard_full(text):
-    # The one-shot strip a non-streaming reply gets (no declared tools, so no name gate).
+    # One-shot strip for a non-streaming reply; no declared tools, so no name gate.
     full = _strip_tool_xml_for_display(text, auto_heal_tool_calls = True, enabled_tool_names = None)
     assert (
         _ReasoningSpanGuard(None).strip(
@@ -567,7 +551,7 @@ def test_messages_api_releases_a_held_tag_at_a_turn_boundary(collect, boundary):
         ]
     text = collect(_turn_events(first) + reset + _turn_events(second))
     assert text == _guard_full(first) + _guard_full(second)
-    # The unclosed `<tool_call> is an opener to the full strip; the released `[ARGS] is shown once.
+    # The released `[ARGS] shows; the unclosed `<tool_call> opener is cut.
     assert text == "Checking `[ARGS]Done with `"
 
 
@@ -623,7 +607,7 @@ def test_mention_survives_a_real_call_quoting_a_backticked_tag():
         strip_tool_markup(text, final = True, enabled_tool_names = NAMES) == "Use `<tool_call>` tags."
     )
     assert _calls(text) == [("web_search", {"query": "explain `<tool_call>` tags"})]
-    # Once streamed, the sentence is never taken back (a partial real opener's brief leak is pre-existing).
+    # Streamed text is never taken back; a partial real opener may leak briefly.
     sentence = "Use `<tool_call>` tags.\n"
     stream = _StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = NAMES)
     for i in range(len(sentence), len(text) + 1):

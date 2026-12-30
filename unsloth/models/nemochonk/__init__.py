@@ -1,20 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import os
 
 __all__ = [
     "NEMOCHONK_MODEL_TYPES",
+    "is_nemochonk",
+    "nemochonk_merge_base",
     "raise_if_merging_nemochonk",
     "register_nemochonk",
     "resolve_nemochonk",
@@ -41,16 +33,57 @@ def register_nemochonk():
     return NemoChonkConfig, NemoChonkForCausalLM
 
 
+def is_nemochonk(model):
+    return getattr(getattr(model, "config", None), "model_type", None) in NEMOCHONK_MODEL_TYPES
+
+
+def _converted_base(model):
+    model = model.get_base_model() if hasattr(model, "get_base_model") else model
+    return model.__dict__.get("_unsloth_converted_base")
+
+
 def raise_if_merging_nemochonk(model, save_method):
-    """Refuse merged saves up front: the generic merge finds no LoRA target in the released files and would save the untrained model."""
-    if getattr(getattr(model, "config", None), "model_type", None) not in NEMOCHONK_MODEL_TYPES:
+    if not is_nemochonk(model):
         return
-    if str(save_method).strip().lower() == "lora":
+    method = str(save_method).strip().lower()
+    if method == "lora":
         return
+    works = ""
+    if _converted_base(model) is not None:
+        from unsloth_zoo import saving_utils
+        if not hasattr(saving_utils, "_merges_into_stacked_mxfp4"):
+            works = " `merged_16bit` needs a newer unsloth_zoo: `pip install --upgrade --no-cache-dir unsloth_zoo`."
+        elif method == "merged_16bit":
+            return
+        else:
+            works = ' Use `save_method = "merged_16bit"`.'
     raise NotImplementedError(
-        f"Unsloth: a merged NemoChonk model cannot be saved as {save_method!r} yet. Save the LoRA adapter with "
-        "`model.save_pretrained(...)` and load it on top of the released model."
+        f"Unsloth: a merged NemoChonk model cannot be saved as {save_method!r} yet.{works} Or save the LoRA adapter "
+        "with `model.save_pretrained(...)` and load it on top of the released model."
     )
+
+
+def nemochonk_merge_base(model, token = None):
+    """Converted copy to merge into, since released tensor names differ; None when the model's own folder is the base."""
+    if not is_nemochonk(model) or _converted_base(model) is None:
+        return None
+    folder, commit = _converted_base(model)
+    name = model.config._name_or_path
+    if folder == name:
+        return None
+    if not os.path.isfile(os.path.join(folder, "config.json")):
+        again = str(resolve_nemochonk(name, token, commit))
+        # The folder name is a stamp of the released files: another one holds other weights.
+        if again == name or (
+            commit is None and os.path.basename(again) != os.path.basename(folder)
+        ):
+            raise RuntimeError(
+                f"Unsloth: {folder} is gone, and {name} was changed or cannot be read, so the weights this model was "
+                "trained on are not there to merge into. Nothing was written. Save the LoRA adapter with "
+                "`model.save_pretrained(...)`."
+            )
+        folder = again
+    return lambda *args, **kwargs: folder
 
 
 def resolve_nemochonk(

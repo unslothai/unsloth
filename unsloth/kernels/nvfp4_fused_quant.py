@@ -7,6 +7,14 @@ from contextlib import nullcontext as _nullcontext
 import numpy as np
 import torch
 
+try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
 __all__ = [
     "NVFP4_FUSED_QUANT_ENV",
     "nvfp4_fused_quant_enabled",
@@ -345,7 +353,7 @@ def to_nvfp4_fused(
             scales = scales.view(*hp_data_dims_to_swizzled_scale_dims_nvfp4(M, K))
         else:
             scales = scales.view(*data_hp.shape[:-1], K // 16)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception:
         return None
@@ -399,7 +407,7 @@ def nvfp4_dequantize_fused(
                 return None
             pts = per_tensor_scale.reshape(1).to(torch.float32)
         return _dequantize_launch(qdata, scale, pts, output_dtype)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception:
         return None
@@ -441,9 +449,7 @@ def nvfp4_fused_fake_quant_enabled() -> bool:
 
 
 def nvfp4_fake_quantize_fused(w, per_tensor_scale = None):
-    """`NVFP4Tensor.to_nvfp4(w, per_tensor_scale = s).dequantize(w.dtype)` in one pass for a 2-D (N, K) or 3-D
-    (E, N, K) bf16 / fp32 tensor (any strides; output contiguous). `per_tensor_scale`: one value, or one per
-    expert ((E,), (E, 1, 1)). Bit-identical to torchao; None when the kernel cannot take the input."""
+    """One-pass torchao NVFP4 fake quantize, bit-identical; None when the kernel cannot take the input."""
     if (
         triton is None
         or torch.compiler.is_compiling()  # first: Dynamo cannot trace the checks below or the launch
@@ -471,7 +477,7 @@ def nvfp4_fake_quantize_fused(w, per_tensor_scale = None):
             return None
     try:
         return _fake_quantize_launch(w, pts, pts_stride)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception:
         return None

@@ -5,7 +5,7 @@ export const PADDED_REPLY_HEADER = { "X-Unsloth-Padded-Reply": "1" } as const;
 
 const DEFERRED_ERROR = '{"_deferred_error"';
 
-/** A reply lost before its body throws a TypeError, as a failed fetch does. */
+/** Lost bodies throw fetch's TypeError. */
 export async function readPaddedReply(response: Response): Promise<Response> {
   if (!response.ok) return response;
   const received = await response.text().catch((err: unknown) => {

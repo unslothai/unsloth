@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Per-tensor / rowwise FP8 dequant to fp16 rounds once: an fp16 scale underflows or overflows."""
 
 import os
 
@@ -71,7 +70,7 @@ def test_fp16_rowwise_small_amax_error(F):
 def test_other_dtypes_keep_native_expression(F, dtype, layout):
     torch.manual_seed(1)
     w = torch.randn(32, 48) * torch.linspace(1e-4, 1.0, 32)[:, None]
-    # fp64 must not pass through an fp32 scale: give it bits fp32 cannot hold.
+    # fp64 scales need bits that fp32 cannot hold.
     s = (w.abs().amax(1, keepdim = True) / 448).to(
         torch.float64 if dtype == torch.float64 else torch.float32
     )
@@ -95,7 +94,7 @@ def test_other_dtypes_keep_native_expression(F, dtype, layout):
 @pytest.mark.parametrize("layout", ["tensor", "row"])
 @pytest.mark.parametrize("trainable", ["scale", "weight"])
 def test_fp16_dequant_keeps_autograd_for_trainable_inputs(F, layout, trainable):
-    """The fp16 out= rounding has no autograd: a trainable scale or weight must still backprop."""
+    """The fp16 out= rounding has no autograd; trainable inputs must still backprop."""
     q = _q(448.0, (4, 8))
     s = torch.tensor(1.234567e-4) if layout == "tensor" else torch.full((4, 1), 1.234567e-4)
     if trainable == "scale":

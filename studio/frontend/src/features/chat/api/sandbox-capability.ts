@@ -20,7 +20,6 @@ export type SandboxCapability = {
   setupAction: SandboxSetupAction | null;
   manualCommand: string;
   canRunSetup: boolean;
-  // "no_elevation": owner is local but there is no passwordless sudo or desktop prompt.
   setupBlocked: "not_owner" | "not_local" | "no_elevation" | null;
   needsConsent: boolean;
   windowsUpdate: { current: string; required: string } | null;
@@ -47,26 +46,17 @@ export type SandboxSetupJob = {
 };
 
 type ApiCapability = {
-  // biome-ignore lint/style/useNamingConvention: API schema
   python_os_isolated?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   terminal_os_isolated?: boolean;
   backend?: string;
   platform?: string;
   reason?: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   setup_action?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   manual_command?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   can_run_setup?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   setup_blocked?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   needs_consent?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   windows_build?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   builtin_container_build?: string | null;
 };
 
@@ -74,16 +64,11 @@ type ApiSetupJob = {
   id?: string | null;
   operation?: string | null;
   state?: SandboxSetupState;
-  // biome-ignore lint/style/useNamingConvention: API schema
   started_at?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   finished_at?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   exit_code?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   output_tail?: string[];
   steps?: string[];
-  // biome-ignore lint/style/useNamingConvention: API schema
   manual_command?: string | null;
   note?: string | null;
 };
@@ -148,7 +133,6 @@ export function capabilityPending(capability: SandboxCapability): boolean {
 
 let cached: { at: number; value: SandboxCapability | null } | null = null;
 let inFlight: Promise<SandboxCapability | null> | null = null;
-// Only the latest request writes the cache: an older one finishing last must not replace it.
 let latestRequest = 0;
 const changeListeners = new Set<() => void>();
 
@@ -215,7 +199,6 @@ export function watchSandboxCheck(
 
 const PENDING_RETRY_MS = 1500;
 
-/** A forced read that retries a few times while the backend is still "unknown". */
 export async function loadSettledSandboxCapability({
   attempts = 3,
   delayMs = PENDING_RETRY_MS,
@@ -263,7 +246,6 @@ export async function startSandboxSetup(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       operation,
-      // biome-ignore lint/style/useNamingConvention: API schema
       consent_dacl_fallback: consentDaclFallback,
     }),
   });

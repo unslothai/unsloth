@@ -1,9 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Unit test for Resolve-CudaToolkit with detection helpers stubbed. Runs in a child pwsh
-# per scenario because -RequireOrExit calls `exit`.
-# Run: pwsh -NoProfile -File tests/studio/test_resolve_cuda_toolkit.ps1
+# Each scenario runs in a child pwsh because -RequireOrExit calls `exit`.
 
 $ErrorActionPreference = "Stop"
 $setupPath = [System.IO.Path]::Combine($PSScriptRoot, "..", "..", "studio", "setup.ps1")
@@ -133,7 +131,7 @@ try {
     Check "winget NOT called"            ($r.Out -match "winget=False")
 
     Write-Host "Scenario 6: no toolkit, forced (-RequireOrExit) -> winget attempted then exit"
-    # The function exits before the RESULT line, so assert on the winget-block marker.
+    # The function exits before the RESULT line, so assert on the winget marker.
     $r = Run-Case -FindMode "none" -Require $true
     Check "winget attempted"             ($r.Out -match "installing via winget")
     Check "exits non-zero"               ($r.Exit -ne 0)

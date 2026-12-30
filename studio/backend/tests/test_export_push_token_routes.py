@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which credential an export's Hub push may fall back to when the token box is empty."""
-
 import pytest
 
 from hub.utils.hf_tokens import AmbientAuthorizedToken

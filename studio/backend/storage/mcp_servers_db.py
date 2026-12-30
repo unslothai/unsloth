@@ -12,9 +12,10 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from storage.studio_db import connect_studio_db
+from utils.encryption_support import EncryptionUnavailable, encryption_available, require_encryption
 from utils.paths import studio_db_path, ensure_dir
 
-_SECRET_COLUMNS = ("headers_json", "oauth_client_secret", "url")
+SECRET_COLUMNS = ("headers_json", "oauth_client_secret", "url")
 # Anything else may carry a key: ?api_key=, user:password@, or a command's arguments.
 _PLAIN_ADDRESS = re.compile(r"https?://[^?@#]+|studio:.*", re.IGNORECASE)
 UNREADABLE_ADDRESS = "https://saved-address-unreadable.invalid/"
@@ -33,16 +34,19 @@ def _seal(server_id: str, column: str, value: Optional[str]) -> Optional[str]:
 def _unseal(row: dict) -> dict:
     from storage.credential_secrets import is_sealed, unseal
 
-    for column in _SECRET_COLUMNS:
+    for column in SECRET_COLUMNS:
         if is_sealed(row.get(column)):
-            row[column] = unseal(f"mcp_server.{column}", row["id"], row[column])
+            try:
+                row[column] = unseal(f"mcp_server.{column}", row["id"], row[column])
+            except EncryptionUnavailable as error:
+                row[column], row["refused"] = None, str(error)
     row["url"] = row["url"] or UNREADABLE_ADDRESS
     return row
 
 
 def _seal_saved_rows(conn: sqlite3.Connection) -> None:
     for row in conn.execute("SELECT id, headers_json, oauth_client_secret, url FROM mcp_servers"):
-        for column in _SECRET_COLUMNS:
+        for column in SECRET_COLUMNS:
             sealed = _seal(row["id"], column, row[column])
             if sealed != row[column]:
                 conn.execute(
@@ -93,6 +97,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "slack_permissions",
         "tool_permissions_json",
         "sign_in_unchecked",
+        "shared_with_agents",
     ):
         if column not in cols:
             conn.execute(f"ALTER TABLE mcp_servers ADD COLUMN {column} TEXT")
@@ -106,7 +111,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "DELETE FROM mcp_servers WHERE pending_setup IS NOT NULL AND oauth_session IS NULL"
         " AND created_at = updated_at AND datetime(created_at) < datetime('now', '-1 hour')"
     )
-    _seal_saved_rows(conn)
+    try:
+        _seal_saved_rows(conn)
+    except EncryptionUnavailable:
+        pass
     # DML, unlike the DDL above: a read-only first connection would roll it back on close.
     conn.commit()
     conn.execute(
@@ -214,6 +222,28 @@ def create_server(
         conn.close()
 
 
+def require_readable(row: dict) -> None:
+    if message := row.get("refused"):
+        raise EncryptionUnavailable(message)
+
+
+def keep_unreadable_secrets(id: str, changes: dict) -> None:
+    """An edit made without seeing the saved token could overwrite it, or send it to a new address later."""
+    from storage.credential_secrets import is_sealed
+
+    if not changes.keys() & set(SECRET_COLUMNS) or encryption_available():
+        return
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT headers_json, oauth_client_secret, url FROM mcp_servers WHERE id = ?", (id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is not None and any(is_sealed(row[column]) for column in SECRET_COLUMNS):
+        require_encryption()
+
+
 def update_server(id: str, changes: dict) -> bool:
     """Apply column updates and bump ``updated_at``. Returns True on a hit."""
     if not changes:
@@ -221,11 +251,12 @@ def update_server(id: str, changes: dict) -> bool:
     if "url" in changes:
         from core.inference.mcp_client import validate_mcp_address
         validate_mcp_address(changes["url"])
+    keep_unreadable_secrets(id, changes)
     bool_cols = {"is_enabled", "use_oauth"}
     sets, params = [], []
     for col, value in changes.items():
         sets.append(f"{col} = ?")
-        if col in _SECRET_COLUMNS:
+        if col in SECRET_COLUMNS:
             value = _seal(id, col, value)
         params.append(int(value) if col in bool_cols else value)
     sets.append("updated_at = ?")
@@ -365,6 +396,8 @@ def _effective_row(row: dict) -> Optional[dict]:
                 headers_json = None,
                 oauth_session = None,
             )
+    if row.get("builtin_id"):
+        row.pop("refused", None)
     if row.get("builtin_id") == "blender":
         from integrations.blender.service import resolve_server
         return resolve_server(row)

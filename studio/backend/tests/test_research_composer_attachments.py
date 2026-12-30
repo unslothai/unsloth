@@ -109,6 +109,7 @@ def _run(
     instructions: str = "",
     report: str = "## Findings\n\nBIRCH-114 had the highest yield.",
     finish: str = "stop",
+    inline_pastes: list[str] | None = None,
 ):
     from core import research_runs as worker
 
@@ -128,6 +129,7 @@ def _run(
             "ragScope": None,
             "instructions": instructions,
             "question": question,
+            **({"inlinePastes": inline_pastes, "pastedText": True} if inline_pastes else {}),
             "budgets": {
                 "maxSteps": 2,
                 "maxSources": 5,
@@ -564,6 +566,54 @@ def test_two_long_attachments_both_reach_the_report_whole(research_home, monkeyp
     assert _attachment_block(prompts) == f"{CONTRACT}\n\n{lease}"
 
 
+def test_a_long_earlier_answer_takes_nothing_from_a_file(tmp_path, monkeypatch):
+    answer = "The tenant pays the rent. " * 300 + "End."
+    blocks = []
+    for name, text in (("long", answer), ("short", answer[:4_000])):
+        _studio_home(tmp_path / name, monkeypatch)
+        messages = [
+            _message("a1", "assistant", text, None),
+            _message("user-1", "user", USER_TEXT, "a1", [_document(CONTRACT * 3, "contract.pdf")]),
+        ]
+        prompts, _ = _run(monkeypatch, messages, context_length = 32_768)
+        assert (answer in _text(prompts, "synthesis")) is (name == "long")
+        blocks.append(_attachment_block(prompts))
+
+    assert blocks[0] == blocks[1] and "[Evidence truncated]" in blocks[0]
+
+
+@pytest.mark.parametrize("context_length", [16_384, 24_576, 32_768, 65_536, 131_072])
+@pytest.mark.parametrize(
+    "line",
+    ["The tenant pays the rent. ", "承租人应当提前三十天书面通知出租人。"],
+    ids = ["english", "chinese"],
+)
+@pytest.mark.parametrize(
+    "pages", ["", "Plant yields vary by site. " * 2_000], ids = ["short page", "long page"]
+)
+def test_a_long_earlier_answer_takes_nothing_from_the_report(
+    tmp_path, monkeypatch, context_length, line, pages
+):
+    from core import research_runs as worker
+
+    limits = []
+    for name, length in (("short", 4_000), ("long", 11_000)):
+        _studio_home(tmp_path / name, monkeypatch)
+        messages = [
+            _message("a1", "assistant", (line * 1_000)[:length], None),
+            _message("user-1", "user", USER_TEXT, "a1", [_document(line * 30_000, "big.txt")]),
+        ]
+        prompts, _ = _run(
+            monkeypatch, messages, context_length = context_length, search = f"{SEARCH}\n{pages}"
+        )
+        prompt = _text(prompts, "synthesis")
+        dense = sum(not char.isascii() for char in prompt)
+        limits.append(context_length - dense - (len(prompt) - dense) // 3)
+
+    short, long = limits
+    assert long >= min(short, worker._SYNTHESIS_MAX_TOKENS, context_length // 2)
+
+
 @pytest.mark.parametrize("context_length", [None, 8_192, 32_768])
 def test_the_report_names_a_file_it_read_only_in_part(research_home, monkeypatch, context_length):
     files = [_document(CONTRACT * 3, "contract.pdf"), _document(PDF)]
@@ -731,3 +781,33 @@ def test_an_attachment_with_no_room_in_the_prompt_is_not_evidence(research_home,
 
     assert "synthesis" not in prompts
     assert "No research step gathered any evidence" in research_db.get_run("run-1")["error"]
+
+
+def test_inline_paste_is_verified_and_only_reaches_local_synthesis(research_home, monkeypatch):
+    prompts, tools = _run(
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT + "\n" + HIGH, None)],
+        inline_pastes = [HIGH, HIGH, LOW],
+    )
+    assert HIGH not in _query_phases(prompts) and HIGH not in json.dumps(tools)
+    for phase in ("synthesis_audit", "synthesis"):
+        prompt = _text(prompts, phase)
+        assert LOW not in prompt
+        assert prompt.count(HIGH) == 1
+        assert HIGH in prompt.rsplit("<user_attachments>", 1)[1].split("</user_attachments>")[0]
+
+
+@pytest.mark.parametrize("included", ["question", "attachment"])
+def test_inline_paste_already_provided_to_research_is_not_duplicated(
+    research_home, monkeypatch, included
+):
+    files = [_document(HIGH)] if included == "attachment" else []
+    prompts, _ = _run(
+        monkeypatch,
+        [_message("user-1", "user", f"{USER_TEXT}\n{HIGH}\n{LOW}", None, files)],
+        inline_pastes = [HIGH, LOW],
+        question = HANDOFF + HIGH if included == "question" else HANDOFF,
+    )
+    for phase in ("synthesis_audit", "synthesis"):
+        assert _text(prompts, phase).count(HIGH) == 1
+        assert _text(prompts, phase).count(LOW) == 1

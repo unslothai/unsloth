@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Accept a caller's Hub token in variant preflight, since the grant is recorded only after download."""
+"""The grant is recorded only after download, so preflight accepts the caller's Hub token."""
 
 from __future__ import annotations
 
@@ -54,8 +54,6 @@ def isolated(monkeypatch, tmp_path):
 
 
 def _hub(monkeypatch, calls: list) -> None:
-    """A private repo: anonymous asks are refused, the caller's token is accepted."""
-
     def repo_info(repo, **kwargs):
         calls.append(kwargs.get("token"))
         if not isinstance(kwargs.get("token"), str):

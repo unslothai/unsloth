@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 (gloo CPU world of 2 where a process group is needed):
-
-* `_get_inference_mode_context_manager` picks no_grad (not inference_mode) under native FSDP2, whose
-  launch exports no accelerate FSDP variable: a unit gathered under inference mode breaks the next
-  training step;
-* a resume restores LoRA on an nn.Embedding (`lora_embedding_A.<adapter>`, saved without the name);
-* `input_values` audio (PeAudioVideo-style, run by a submodule only some ranks reach) is agreed on a
-  host every rank runs, and a mixed batch raises on every rank;
-* q_galore_config is refused before sharding;
-* native_clip_grad_norm_ with a negative norm type and an empty local shard matches torch."""
-
 import multiprocessing
 import os
 
@@ -45,8 +34,7 @@ NEGATIVE_NORMS = (-1.0, -2.0, -0.5, -math.inf)
 
 
 def _inference_helper():
-    """`_get_inference_mode_context_manager` from _utils.py (self-contained: GRPO's compiled trainer
-    copies its source too)."""
+    """GRPO's compiled trainer copies this function's source, so it must stay self-contained."""
     path = os.path.join(REPO, "unsloth", "models", "_utils.py")
     src = open(path, encoding = "utf-8").read()
     fn = next(
@@ -127,8 +115,6 @@ class _AudioModel(torch.nn.Module):
 
 
 class _AudioText(torch.nn.Module):
-    """PeAudioVideoModel-like: audio_model runs only when audio is given; else the text path."""
-
     def __init__(self):
         super().__init__()
         torch.manual_seed(0)
@@ -322,9 +308,6 @@ def test_negative_norm_with_an_empty_shard_matches_torch(tmp_path):
             assert math.isclose(v["got"], v["want"], rel_tol = 1e-5), (rank, norm_type, v)
 
 
-# ---- CPU unit checks (no process group) -------------------------------------------------------
-
-
 def test_inference_helper_env_and_marker(monkeypatch):
     helper = _inference_helper()
     for key in ("ACCELERATE_USE_FSDP", "FSDP_VERSION", "UNSLOTH_FSDP2", "WORLD_SIZE"):
@@ -360,7 +343,7 @@ def test_q_galore_is_refused_before_sharding(monkeypatch):
     with pytest.raises(ValueError, match = "q_galore_config"):
         native.native_fsdp2_trainer_setup(model = model, phase = "pre", training_args = args)
     assert not native.is_native_fsdp2(model)
-    with pytest.raises(_Stop):  # q_galore_config = None: sharding proceeds
+    with pytest.raises(_Stop):
         args = types.SimpleNamespace(q_galore_config = None, **base)
         native.native_fsdp2_trainer_setup(model = model, phase = "pre", training_args = args)
 
@@ -393,6 +376,6 @@ def test_galore_and_apollo_are_refused_before_sharding(monkeypatch, optim):
         args = types.SimpleNamespace(optim = optim, **base)
         native.native_fsdp2_trainer_setup(model = model, phase = "pre", training_args = args)
     assert not native.is_native_fsdp2(model)
-    with pytest.raises(_Stop):  # a torch optimizer: sharding proceeds
+    with pytest.raises(_Stop):
         args = types.SimpleNamespace(optim = "adamw_torch", **base)
         native.native_fsdp2_trainer_setup(model = model, phase = "pre", training_args = args)

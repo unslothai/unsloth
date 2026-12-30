@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tiny Wan video decoder: checkpoint routing by latent width, the TAEHV key layout, decode shapes, the opt-in
-draft decode (off by default, swaps and restores vae.decode) and the live previews it feeds."""
-
 from __future__ import annotations
 
 import threading
@@ -48,7 +45,7 @@ def test_routing_by_family_and_latent_width():
 def test_decoder_matches_the_released_taehv_key_layout():
     for channels, patch in ((16, 1), (48, 2)):
         sd = {k: tuple(v.shape) for k, v in TV._build(channels, patch).state_dict().items()}
-        # 64 decoder tensors in taew2_1 / taew2_2 / lighttaew2_2_v2 (read from the released headers)
+        # 64 decoder tensors, as read from the released taew2 headers.
         assert len(sd) == 64
         assert sd["decoder.1.weight"] == (256, channels, 3, 3)
         assert sd["decoder.7.conv.weight"] == (256, 256, 1, 1)
@@ -73,12 +70,13 @@ def test_decode_shapes_and_range(tmp_path, channels, patch):
 
 def test_decode_is_causal(tmp_path):
     path = _random_checkpoint(tmp_path, 16, 1, "c.safetensors")
-    model = TV.load_from_file(path, 16, 1, device = "cpu", dtype = torch.float32)
-    lat = torch.randn(1, 16, 3, 4, 4)
+    # float64: the random weights amplify float32 rounding.
+    model = TV.load_from_file(path, 16, 1, device = "cpu", dtype = torch.float64)
+    lat = torch.randn(1, 16, 3, 4, 4, dtype = torch.float64)
     full = model.decode(lat)
     head = model.decode(lat[:, :, :1])
-    # the first frame depends only on the first latent: the preview decode of frame 0 is the clip's frame 0
-    torch.testing.assert_close(full[:, :, :1], head, atol = 1e-3, rtol = 1e-3)
+    # The decode is causal, so the preview of frame 0 is the clip's frame 0.
+    torch.testing.assert_close(full[:, :, :1], head, atol = 1e-9, rtol = 1e-9)
 
 
 def test_draft_decode_is_off_by_default(monkeypatch):
@@ -111,16 +109,18 @@ def _fake_vae(z_dim):
 
 def test_draft_decode_swaps_and_restores_vae_decode(tmp_path):
     path = _random_checkpoint(tmp_path, 16, 1, "d.safetensors")
-    model = TV.load_from_file(path, 16, 1, device = "cpu", dtype = torch.float32)
+    model = TV.load_from_file(path, 16, 1, device = "cpu", dtype = torch.float64)
     vae = _fake_vae(16)
-    norm = torch.randn(1, 16, 2, 3, 3)
+    # Multiples of 1/64 keep the scaling below exact.
+    norm = torch.randn(1, 16, 2, 3, 3).mul(64).round().div(64)
     with TV.TinyVaeDraftDecode(vae, model) as ctx:
         assert ctx.engaged
         # the pipeline hands over un-normalised latents: latents * std + mean
         (video,) = vae.decode(norm * 2.0 + 0.5, return_dict = False)
     assert ctx.calls == 1
     assert video.shape == (1, 3, 5, 24, 24)
-    torch.testing.assert_close(video, model.decode(norm) * 2 - 1, atol = 2e-3, rtol = 2e-3)
+    direct = model.decode(norm.double()).float()
+    torch.testing.assert_close(video, direct * 2 - 1, atol = 1e-6, rtol = 1e-6)
     assert vae.decode(norm, return_dict = False)[0] == "full"
     assert "decode" not in vae.__dict__
 
@@ -242,17 +242,16 @@ def test_cuda_tiny_preview_publishes_without_syncing(tmp_path, monkeypatch):
 @pytest.mark.parametrize("chunk", [1, 2, 3, 0])
 def test_chunked_decode_matches_one_pass(tmp_path, chunk):
     path = _random_checkpoint(tmp_path, 48, 2, "k.safetensors")
-    model = TV.load_from_file(path, 48, 2, device = "cpu", dtype = torch.float32)
-    lat = torch.randn(1, 48, 5, 3, 4)
+    model = TV.load_from_file(path, 48, 2, device = "cpu", dtype = torch.float64)
+    lat = torch.randn(1, 48, 5, 3, 4, dtype = torch.float64)
     one = model.decode(lat, chunk_frames = 5)
     got = model.decode(lat, chunk_frames = chunk)
     assert got.shape == one.shape == (1, 3, 17, 48, 64)
-    torch.testing.assert_close(got, one, atol = 1e-2, rtol = 1e-2)
+    torch.testing.assert_close(got, one, atol = 1e-9, rtol = 1e-9)
 
 
 def test_draft_decode_runs_inside_the_decode_phase_wrappers(tmp_path):
-    """video.py enters the draft decoder before progress_ctx(): the decode-phase wrapper (which reports the decode and
-    lets video_stream_residency return lent denoiser groups) wraps the tiny decoder instead of being replaced by it."""
+    """The decode-phase wrapper must wrap the tiny decoder, not be replaced by it."""
     import ast
     from pathlib import Path
 
@@ -268,7 +267,6 @@ def test_draft_decode_runs_inside_the_decode_phase_wrappers(tmp_path):
     assert ctx.calls == 1 and fired == [1]
     assert "decode" not in vae.__dict__
 
-    # The render's ``with`` statement keeps that order.
     src = (Path(__file__).resolve().parents[1] / "core" / "inference" / "video.py").read_text(
         encoding = "utf-8"
     )
@@ -284,8 +282,6 @@ def test_draft_decode_runs_inside_the_decode_phase_wrappers(tmp_path):
 
 
 def test_tiny_checkpoint_lookup_and_download_use_studios_live_hf_cache(tmp_path, monkeypatch):
-    """Both the cache lookup and the background download pass Studio's active hub cache root (Settings can move it),
-    as every other video loader does through hub_cache_dir()."""
     import huggingface_hub
 
     from utils import hf_cache_settings
@@ -323,8 +319,6 @@ def test_tiny_checkpoint_lookup_and_download_use_studios_live_hf_cache(tmp_path,
 
 
 def test_a_failed_draft_decode_falls_back_to_the_full_decode(tmp_path):
-    """A tiny-decoder failure (an OOM on a full card) never fails the render: the decoder that ran before the swap
-    decodes instead, and the render is not recorded as a draft."""
     path = _random_checkpoint(tmp_path, 16, 1, "d.safetensors")
     model = TV.load_from_file(path, 16, 1, device = "cpu", dtype = torch.float32)
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pin the DeepSeek OCR fetch to a revision, check digests before import, and import from that fetch."""
-
 import hashlib
 import re
 import sys
@@ -29,7 +27,6 @@ BODY = "VALUE = 'pinned'\n"
 
 @pytest.fixture(autouse = True)
 def _studio_home(tmp_path, monkeypatch):
-    """Point cache_root() at a temp dir so a test never touches a real install."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio-home"))
     yield
     for name in [m for m in sys.modules if m.split(".")[0] == _DEEPSEEK_OCR_PACKAGE]:
@@ -38,7 +35,6 @@ def _studio_home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def pinned_digests(monkeypatch):
-    """Point the committed digest map at the fixture bodies these tests write."""
     digest = hashlib.sha256(BODY.encode("utf-8")).hexdigest()
     monkeypatch.setattr(
         third_party_source,
@@ -48,7 +44,6 @@ def pinned_digests(monkeypatch):
 
 
 def _write_package(root):
-    """A complete pinned package, as a successful install would leave it."""
     package = Path(root) / _DEEPSEEK_OCR_PACKAGE
     package.mkdir(parents = True, exist_ok = True)
     (package / "__init__.py").write_text("", encoding = "utf-8")
@@ -75,7 +70,6 @@ def test_the_pinned_revision_is_a_full_commit_sha():
 
 
 def test_every_pinned_module_has_a_digest():
-    """A module without one would be fetched and imported unverified."""
     assert set(third_party_source._DEEPSEEK_OCR_DIGESTS) == set(_DEEPSEEK_OCR_MODULES)
     for digest in third_party_source._DEEPSEEK_OCR_DIGESTS.values():
         assert re.fullmatch(r"[0-9a-f]{64}", digest)
@@ -106,8 +100,6 @@ def test_the_fetch_names_the_revision_and_only_python(tmp_path, monkeypatch, pin
 
 
 def test_a_complete_install_is_reused_without_fetching(monkeypatch, pinned_digests):
-    """Idempotent, and the second run is free."""
-
     def refuse(*args, **kwargs):
         raise AssertionError("a complete install must not fetch again")
 
@@ -119,7 +111,6 @@ def test_a_complete_install_is_reused_without_fetching(monkeypatch, pinned_diges
 
 
 def test_a_partial_install_is_rebuilt(monkeypatch, pinned_digests):
-    """A half-written tree is not a valid install, so it is replaced, not imported."""
     fetched = []
 
     def counting_download(
@@ -140,7 +131,6 @@ def test_a_partial_install_is_rebuilt(monkeypatch, pinned_digests):
 
 
 def test_a_cached_module_edited_in_place_is_rebuilt(monkeypatch, pinned_digests):
-    """Presence alone cannot catch an edited cached module; its digest is checked, so it is rebuilt."""
     fetched = []
 
     def counting_download(
@@ -164,8 +154,6 @@ def test_a_cached_module_edited_in_place_is_rebuilt(monkeypatch, pinned_digests)
 
 
 def test_a_fetch_that_does_not_match_the_digests_is_not_installed(monkeypatch, pinned_digests):
-    """A wrong fetch raises instead of being published for a later call to accept."""
-
     def wrong_download(
         repo_id = None,
         *args,
@@ -186,7 +174,7 @@ def test_a_fetch_that_does_not_match_the_digests_is_not_installed(monkeypatch, p
 
 
 def test_a_foreign_package_on_sys_path_is_not_what_gets_imported(tmp_path, monkeypatch):
-    """A foreign deepseek_ocr dir on sys.path must not be imported, since importing runs its code."""
+    """Importing a foreign deepseek_ocr from sys.path would run its code."""
     witness = tmp_path / "witness.txt"
     foreign = tmp_path / "foreign" / _DEEPSEEK_OCR_PACKAGE
     foreign.mkdir(parents = True)
@@ -211,7 +199,7 @@ def test_a_foreign_package_on_sys_path_is_not_what_gets_imported(tmp_path, monke
 
 
 def test_the_trainer_entry_point_reports_success_from_the_pinned_source(tmp_path, monkeypatch):
-    """_ensure_deepseek_ocr_installed must keep its True/False return: False is surfaced to the user."""
+    """Keep the True/False return: False is surfaced to the user."""
     pinned = tmp_path / "pinned"
     _write_package(pinned)
     monkeypatch.setattr(third_party_source, "ensure_deepseek_ocr_source", lambda *a, **k: pinned)
@@ -235,7 +223,7 @@ def test_the_trainer_entry_point_returns_false_when_the_source_is_unavailable(mo
 
 
 def test_an_added_shadowing_package_is_rebuilt(monkeypatch, pinned_digests):
-    """Digests miss an added __init__.py that wins the import; the file set itself must match."""
+    """Digests miss an added __init__.py that wins the import."""
     fetched = []
 
     def counting_download(
@@ -270,8 +258,6 @@ def test_a_bare_added_directory_is_also_rebuilt(monkeypatch, pinned_digests):
 
 
 def test_the_install_leaves_only_the_pinned_files(monkeypatch, pinned_digests):
-    """The hub's own metadata directory is removed, so the exact-contents rule holds."""
-
     def download_with_metadata(
         repo_id = None,
         *args,
@@ -292,7 +278,7 @@ def test_the_install_leaves_only_the_pinned_files(monkeypatch, pinned_digests):
 
 
 def test_generated_bytecode_does_not_invalidate_the_install(monkeypatch, pinned_digests):
-    """Ignore __pycache__ in the install check, or every import re-downloads and offline runs fail."""
+    """__pycache__ must be ignored, or every import re-downloads and offline runs fail."""
     monkeypatch.setattr("huggingface_hub.snapshot_download", _fake_download)
     source = ensure_deepseek_ocr_source()
 
@@ -311,7 +297,7 @@ def test_generated_bytecode_does_not_invalidate_the_install(monkeypatch, pinned_
 
 
 def test_a_sibling_planted_in_the_import_root_is_rebuilt(monkeypatch, pinned_digests):
-    """Origin checks cover only deepseek_ocr, so a planted addict.py in the import root runs unchecked."""
+    """Origin checks cover only deepseek_ocr, so a planted addict.py would run unchecked."""
     fetched = []
 
     def counting_download(

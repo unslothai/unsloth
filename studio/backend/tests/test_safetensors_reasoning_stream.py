@@ -273,8 +273,7 @@ def test_prefill_mode_without_messages_matches_the_single_user_probe():
 
 
 def _replay_sf_reasoning_stream(events: list[dict], *, prefilled: bool) -> dict:
-    """Mirrors sf_tool_stream's reasoning loop: feeds each cumulative content delta to the extractor
-    and resets (after flushing) on tool_start or empty status."""
+    """Mirrors sf_tool_stream's reasoning loop."""
     prev_text = ""
     extractor = _ResponsesReasoningExtractor(
         parse_think_markers = True, reasoning_prefilled = prefilled

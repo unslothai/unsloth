@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""setup.sh, setup.ps1 and the dist cache key must read the same inputs, or a stale dist is served."""
-
 from __future__ import annotations
 
 import re
@@ -35,7 +33,7 @@ def _step(action: Path, fragment: str) -> dict | None:
 
 
 def _code(step: dict) -> str:
-    """Run body with whole-line comments dropped, so greps cannot match the explanations quoting them."""
+    """Whole-line comments are dropped so greps cannot match the explanations quoting them."""
     body = str(step.get("run", ""))
     return "\n".join(l for l in body.splitlines() if not l.lstrip().startswith("#"))
 
@@ -54,7 +52,7 @@ def _key() -> str:
 
 
 def _balanced(text: str, open_at: int) -> str:
-    """Text inside the parens at open_at; a non-greedy match stops early when an argument is a call."""
+    """A non-greedy match stops early when an argument is a call."""
     depth = 0
     for i in range(open_at, len(text)):
         if text[i] == "(":
@@ -67,7 +65,6 @@ def _balanced(text: str, open_at: int) -> str:
 
 
 def _key_patterns() -> tuple[set[str], set[str]]:
-    """Hashed and excluded globs read from the cache key; negations go to the excluded set, not hashed."""
     at = _key().find("hashFiles(")
     assert at != -1, f"the dist cache key does not call hashFiles: {_key()!r}"
     inner = _balanced(_key(), at + len("hashFiles"))
@@ -86,7 +83,6 @@ def _key_globs() -> set[str]:
 
 
 def _staleness_inputs_sh() -> set[str]:
-    """The paths setup.sh's rebuild check compares against frontend/dist."""
     text = SETUP_SH.read_text(encoding = "utf-8")
     block = re.search(
         r"Detect whether frontend needs building(.*?)end packaged/Tauri guard", text, re.S
@@ -104,10 +100,8 @@ def _staleness_inputs_sh() -> set[str]:
 
 
 def _staleness_inputs_ps1() -> set[str]:
-    """The three path groups setup.ps1's rebuild check reads, rebuilt from its foreach structure."""
     text = SETUP_PS1.read_text(encoding = "utf-8")
     block = re.search(
-        # Matched on the stable "# Provision Node" prefix, not the whole sentence.
         r'\$DistDir = Join-Path \$FrontendDir "dist"(.*?)\n# Provision Node ',
         text,
         re.S,
@@ -149,8 +143,6 @@ def test_the_key_covers_every_path_the_rebuild_check_reads(reader) -> None:
 
 
 def test_the_two_installers_agree_on_what_makes_a_dist_stale() -> None:
-    """studio/setup.sh and studio/setup.ps1 share one dist cache key, so they must read the same
-    staleness inputs or Windows keeps hitting a key that no longer describes its reads."""
     assert _staleness_inputs_sh() == _staleness_inputs_ps1(), (
         f"studio/setup.sh checks {sorted(_staleness_inputs_sh())} but studio/setup.ps1 "
         f"checks {sorted(_staleness_inputs_ps1())}. They share one cache key, so the "
@@ -160,7 +152,7 @@ def test_the_two_installers_agree_on_what_makes_a_dist_stale() -> None:
 
 
 def test_the_key_does_not_hash_paths_the_rebuild_check_ignores() -> None:
-    """Over-broad keys silently cost hit rate; bun.lock is hashed on purpose via studio/frontend/*."""
+    """bun.lock is hashed on purpose via studio/frontend/*."""
     extra = sorted(_key_globs() - _staleness_inputs_sh() - _staleness_inputs_ps1())
     assert extra == [], (
         f"the dist cache key hashes {extra}, which neither installer's rebuild check "
@@ -171,7 +163,6 @@ def test_the_key_does_not_hash_paths_the_rebuild_check_ignores() -> None:
 
 
 def test_no_exclusion_hides_a_path_the_rebuild_check_reads() -> None:
-    """An exclusion that hides a path a rebuild check reads would serve a stale dist from the cache."""
     hashed, excluded = _key_patterns()
     reads = _staleness_inputs_sh() | _staleness_inputs_ps1()
     offenders = sorted(e for e in excluded if any(r == e or r.startswith(e + "/") for r in reads))
@@ -189,7 +180,6 @@ def test_no_exclusion_hides_a_path_the_rebuild_check_reads() -> None:
 
 
 def test_the_key_excludes_the_frontend_subdirs_the_rebuild_check_never_reads() -> None:
-    """Dropping the frontend/tests and frontend/scripts exclusions costs hit rate silently."""
     frontend = REPO / "studio" / "frontend"
     if not frontend.is_dir():
         pytest.skip("studio/frontend is absent")
@@ -226,7 +216,7 @@ def _touch_steps() -> list[dict]:
 
 
 def test_a_restored_dist_is_made_newer_than_the_checkout_on_every_os() -> None:
-    """Each OS needs its own touch: setup.ps1 reads LastWriteTime, which a bash touch may not update."""
+    """setup.ps1 reads LastWriteTime, which a bash touch may not update."""
     steps = _touch_steps()
     assert steps, (
         "nothing makes the restored dist outrank its sources. actions/cache restores "
@@ -247,7 +237,7 @@ def test_a_restored_dist_is_made_newer_than_the_checkout_on_every_os() -> None:
 
 
 def test_the_windows_touch_writes_the_property_setup_ps1_reads() -> None:
-    """The Windows branch writes LastWriteTime by name; touch is not proven to update that field on NTFS."""
+    """touch is not proven to update LastWriteTime on NTFS."""
     win = [s for s in _touch_steps() if "runner.os == 'Windows'" in str(s.get("if", ""))]
     assert len(win) == 1, f"expected exactly one Windows touch branch, got {len(win)}"
     step = win[0]
@@ -272,8 +262,6 @@ def test_the_posix_touch_still_touches() -> None:
     ), f"the POSIX branch no longer touches the dist directory: {_code(step)!r}"
 
 
-# After stamping, each branch must re-read the timestamp and compare it with a branch that
-# can fail.
 _READBACK = {
     "posix": (r'-newer\s+"\$DIST"', r'if\s+\[\s+-n\s+"\$newer"\s+\]'),
     "Windows": (r"\$distTime\s*=\s*\(Get-Item[^)]*\)\.LastWriteTime", r"if\s*\(\$newer\)"),
@@ -282,7 +270,6 @@ _READBACK = {
 
 @pytest.mark.parametrize("os_name", sorted(_READBACK))
 def test_each_touch_reads_its_work_back(os_name: str) -> None:
-    """A touch returning 0 proves nothing; each branch must re-check that the dist ends up newer."""
     marker = "runner.os == 'Windows'" if os_name == "Windows" else "runner.os != 'Windows'"
     step = next(s for s in _touch_steps() if marker in str(s.get("if", "")))
     body = _code(step)
@@ -330,7 +317,7 @@ def test_a_degenerate_key_is_refused_before_the_restore_runs() -> None:
 
 
 def test_the_degenerate_key_check_runs_on_a_miss_too() -> None:
-    """The empty-key check runs on a miss too: the first save after a frontend move writes that key."""
+    """The first save after a frontend move misses the restore, and would write the empty key."""
     step = _step(RESTORE_ACTION, "hashes nothing")
     assert step is not None, "the degenerate-key check is gone"
     cond = str(step.get("if", "")).strip()
@@ -343,7 +330,7 @@ def test_the_degenerate_key_check_runs_on_a_miss_too() -> None:
 
 
 def test_no_windows_job_reaches_the_posix_install_composite() -> None:
-    """No Windows job may reach install-unsloth-local, which runs bash install.sh, not install.ps1."""
+    """install-unsloth-local runs bash install.sh, not install.ps1."""
     offenders = []
     for name, jid, job in _jobs():
         runs_on = str(job.get("runs-on", ""))
@@ -380,12 +367,6 @@ def test_the_dist_cache_is_saved_on_main_only() -> None:
 
 
 def test_a_cache_hit_that_rebuilt_anyway_fails_the_job() -> None:
-    """The one failure mode of this cache that no other signal reveals.
-
-    Green job, `Cache hit for: fe-dist-...` in the log, a healthy hit rate on the cache
-    dashboard, and 96s still spent. Without this assertion the only way to notice is for
-    someone to time the install by hand, which is how the cost was found the first time.
-    """
     step = _step(SAVE_ACTION, "reused and not rebuilt")
     assert step is not None, (
         "nothing checks that a restored dist was actually reused. A hit whose touch did "
@@ -429,7 +410,7 @@ def test_a_cache_hit_that_rebuilt_anyway_fails_the_job() -> None:
     ],
 )
 def test_the_markers_the_reuse_assertion_greps_for_still_exist(script: Path, marker: str) -> None:
-    """The reuse assertion greps for markers the installers print; renaming one would disarm it silently."""
+    """Renaming a marker the installers print would silently disarm the reuse assertion."""
     assert marker in script.read_text(encoding = "utf-8"), (
         f"{script.name} no longer prints {marker!r}, so the reuse assertion in "
         f"frontend-dist-save greps for a string that never appears. Update both "
@@ -438,7 +419,6 @@ def test_the_markers_the_reuse_assertion_greps_for_still_exist(script: Path, mar
 
 
 def test_the_cache_key_has_exactly_one_definition() -> None:
-    """The cache key must have exactly one definition; copies in nine call sites would drift silently."""
     definers = []
     for path in sorted(list(ACTIONS.rglob("action.yml")) + list(WORKFLOWS.glob("*.yml"))):
         if re.search(r"key:\s*fe-dist-", path.read_text(encoding = "utf-8")):
@@ -468,7 +448,7 @@ def _jobs():
 
 
 def test_no_nested_checkout_job_calls_an_action_that_nests_another_one() -> None:
-    """A nested-checkout job must not call an action that nests another; uses: ./ paths fail inside it."""
+    """`uses: ./` paths fail inside a nested checkout."""
     nesting = {
         p.parent.name
         for p in ACTIONS.rglob("action.yml")
@@ -497,7 +477,7 @@ def test_no_nested_checkout_job_calls_an_action_that_nests_another_one() -> None
 
 
 def test_a_nested_checkout_caller_must_pass_a_prefix_that_can_match() -> None:
-    """A nested caller's path-prefix must match something; an empty hashFiles collapses every commit."""
+    """An empty hashFiles collapses every commit onto one key."""
     offenders = []
     for name, jid, job in _jobs():
         steps = job.get("steps") or []
@@ -534,7 +514,7 @@ def test_a_nested_checkout_caller_must_pass_a_prefix_that_can_match() -> None:
 
 
 def _produces_on_main(name: str) -> bool:
-    """Whether triggers put github.ref on refs/heads/main; workflow_dispatch is excluded as not routine."""
+    """workflow_dispatch is excluded as not routine."""
     doc = yaml.safe_load((WORKFLOWS / name).read_text(encoding = "utf-8"))
     on = doc.get("on", doc.get(True)) or {}
     if isinstance(on, str):
@@ -551,7 +531,6 @@ def _produces_on_main(name: str) -> bool:
 
 
 def test_every_restored_dist_is_also_saved_and_wired_to_its_restore() -> None:
-    """Every restore needs a paired save wired to its outputs; both halves fail silently when wrong."""
     offenders = []
     for name, jid, job in _jobs():
         steps = job.get("steps") or []
@@ -591,7 +570,6 @@ def test_every_restored_dist_is_also_saved_and_wired_to_its_restore() -> None:
 
 
 def test_at_least_one_producer_actually_fills_the_cache() -> None:
-    """At least one workflow must run the save on main, or the cache never hits."""
     producers = {
         name
         for name, jid, job in _jobs()
@@ -603,7 +581,6 @@ def test_at_least_one_producer_actually_fills_the_cache() -> None:
 
 
 def test_the_restore_comes_before_the_install_and_the_save_after_it() -> None:
-    """A restore after the install, or a save before it, is inert and still looks right."""
     offenders = []
     for name, jid, job in _jobs():
         steps = job.get("steps") or []
@@ -643,7 +620,7 @@ COLD_INSTALL_JOBS = (("studio-windows-inference-smoke.yml", "no-vs-cpu"),)
 
 @pytest.mark.parametrize("name", COLD_INSTALL_WORKFLOWS)
 def test_cold_install_lanes_never_adopt_this_action(name: str) -> None:
-    """Cold-install lanes must never adopt this action; a prebuilt frontend hides the cost they test."""
+    """A prebuilt frontend hides the cost that cold-install lanes test."""
     path = WORKFLOWS / name
     if not path.exists():
         pytest.skip(f"{name} no longer exists")
@@ -660,7 +637,7 @@ def test_cold_install_lanes_never_adopt_this_action(name: str) -> None:
 
 @pytest.mark.parametrize("name,jid", COLD_INSTALL_JOBS)
 def test_cold_install_jobs_never_adopt_this_action(name: str, jid: str) -> None:
-    """Exclusion must be per job, since one workflow can hold both a cold lane and a target job."""
+    """Exclusion is per job, since one workflow can hold both a cold lane and a target job."""
     doc = yaml.safe_load((WORKFLOWS / name).read_text(encoding = "utf-8"))
     job = (doc.get("jobs") or {}).get(jid)
     assert job is not None, f"{name} no longer has job {jid}; update COLD_INSTALL_JOBS"
@@ -677,7 +654,6 @@ def test_cold_install_jobs_never_adopt_this_action(name: str, jid: str) -> None:
 
 
 def test_the_actions_are_actually_used() -> None:
-    """Otherwise every assertion above guards something nothing runs."""
     users = [
         p.name
         for p in WORKFLOWS.glob("*.yml")
@@ -687,7 +663,6 @@ def test_the_actions_are_actually_used() -> None:
 
 
 def test_the_guard_is_reading_real_files() -> None:
-    """Every assertion above passes vacuously if these files stop being found."""
     for path in (RESTORE_ACTION, SAVE_ACTION, INSTALL_ACTION, SETUP_SH, SETUP_PS1):
         assert path.is_file(), path
     assert len(_staleness_inputs_sh()) >= 3, _staleness_inputs_sh()

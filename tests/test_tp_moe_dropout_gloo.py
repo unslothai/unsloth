@@ -1,16 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel on a gloo CPU world vs one process: mixture-of-experts blocks run replicated (attention and
-dense MLPs still sharded), and dropout draws the masks one process would draw."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -28,15 +25,12 @@ MOE_LORA = dict(target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.do
 
 
 def _seeded_train(model, ids, steps, clip, seed):
-    torch.manual_seed(seed)  # the same RNG state on every rank and in the one-process reference
+    torch.manual_seed(seed)
     model.train()
     return _train(model, ids, steps, clip)
 
 
 class _FusedO:
-    """o_proj through Unsloth's fused LoRA_W (apply_lora_o, as llama.py's attention forward calls it): its
-    lora_dropout runs inside the fused Function, on this rank's row shard of the input."""
-
     def __init__(self, attn):
         self.attn, self.inner = attn, attn.o_proj.forward
         self.busy = False
@@ -123,8 +117,6 @@ def _case_parity(
 
 
 def _case_replica_sync(rank, world, tmp, dtype):
-    """The replicated-MoE post hook on replicas that differ (as CUDA scatter / index_add can): tp groups of 2 (with
-    world 4, ranks [0, 1] and [2, 3], so the source is the group's first rank, not global rank 0)."""
     import torch.distributed as dist
 
     groups = [dist.new_group(list(range(r, r + 2))) for r in range(0, world, 2)]
@@ -133,7 +125,7 @@ def _case_replica_sync(rank, world, tmp, dtype):
     out = {}
     for value in (40000.0, 3.0):
         x = torch.full((4,), value, dtype = getattr(torch, dtype))
-        x[1:] += (rank % 2) * 2.0**-6 * value  # this rank's replica: rank-dependent rounding
+        x[1:] += (rank % 2) * 2.0**-6 * value
         x.requires_grad_(True)
         y, extra = tpn._moe_post_hook(module, (), (x, "router"))
         y.backward(torch.arange(4.0, dtype = x.dtype))
@@ -207,15 +199,13 @@ def _check(results):
     saved_tp, saved_ref = results[0]["saved_tp"], results[0]["saved_ref"]
     assert set(saved_tp) == set(saved_ref)
     for key in saved_ref:
-        # 3 AdamW steps: fp32 reduction noise ~5e-5; a missed/doubled reduction gives ~1e-2.
+        # fp32 reduction noise is ~5e-5; a missed or doubled reduction gives ~1e-2.
         torch.testing.assert_close(saved_tp[key], saved_ref[key], rtol = 1e-3, atol = 2e-4, msg = key)
     return results[0]
 
 
 @pytest.mark.parametrize("dtype", ["float16", "bfloat16", "float32"])
 def test_tp_replicated_moe_output_is_the_first_replica_bitwise(dtype, world = 4):
-    # Every tp rank gets its group's first replica bit for bit, in the output's own dtype (no float32 sum, so
-    # 40000 in fp16 cannot overflow), and the gradient passes through unchanged.
     results = _spawn("replica_sync", world, dtype = dtype)
     for rank, res in enumerate(results):
         source = results[rank - rank % 2]
@@ -236,11 +226,11 @@ def test_tp2_moe_runs_replicated_and_matches_one_process():
 @pytest.mark.parametrize(
     "overrides,lora_kwargs",
     [
-        ({}, {"lora_dropout": 0.25}),  # lora_dropout: column input replicated, row input sharded
+        ({}, {"lora_dropout": 0.25}),
         (
             {"attention_dropout": 0.25},
             {"lora_dropout": 0.25},
-        ),  # + eager attention probabilities, per head
+        ),
     ],
     ids = ["lora_dropout", "attention_and_lora_dropout"],
 )
@@ -265,11 +255,8 @@ def test_tp2_attention_dropout_in_a_fused_kernel_is_refused():
 @pytest.mark.parametrize(
     "overrides,kwargs",
     [
-        # Reentrant checkpointing: both attention dropout passes must use one process's masks.
         ({"attention_dropout": 0.25}, {"reentrant_checkpointing": True}),
-        # One KV head < tp 2: the replicated key / value projections read the whole (replicated) input.
         ({"num_attention_heads": 4, "num_key_value_heads": 1}, {}),
-        # Unsloth's fused LoRA o_proj (LoRA_W) with lora_dropout: its input is sharded over tp.
         ({}, {"fused_lora_o": True}),
     ],
     ids = ["reentrant_checkpointing", "kv_replicated_lora_dropout", "fused_lora_o_dropout"],

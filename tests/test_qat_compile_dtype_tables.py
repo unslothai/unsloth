@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Regression tests: torch 2.16's Dynamo can't hash torchao's TorchAODType, which broke every compiled QAT layer."""
+"""torch 2.16 Dynamo can't hash torchao's TorchAODType in compiled QAT."""
 
 import copy
 

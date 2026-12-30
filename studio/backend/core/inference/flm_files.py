@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Resumable FastFlowLM downloads into the folder it reads; renamed from .partial once hash matches"""
-
 from __future__ import annotations
 
 import hashlib
@@ -87,7 +85,6 @@ def _parsed(path: Path, stamp: tuple[int, int]) -> Any:
 
 
 def _load(path: Path) -> Any:
-    """Parsed once per version of the file: the catalog reads it for every model it lists."""
     info = path.stat()
     return _parsed(path, (info.st_mtime_ns, info.st_size))
 
@@ -95,8 +92,7 @@ def _load(path: Path) -> Any:
 def read_model_repo(
     flm_binary: Optional[Path], checkpoint: str
 ) -> tuple[Optional[str], Optional[str]]:
-    """(owner/name, revision or None) of the Hugging Face repo model_list.json names for
-    checkpoint; (None, None) when unknown or not on huggingface.co."""
+    """(owner/name, revision or None); (None, None) when unknown or not on huggingface.co."""
     if flm_binary is None or ":" not in checkpoint:
         return None, None
     family, size = checkpoint.split(":", 1)
@@ -113,8 +109,7 @@ def read_model_repo(
 def read_model_files(
     flm_binary: Optional[Path], flm_model_path: Path, checkpoint: str
 ) -> Optional[FlmModelFiles]:
-    """The files FastFlowLM expects for checkpoint (family:size), read from the manifests beside its
-    binary; None when unreadable, so the caller falls back to lemond."""
+    """None when the manifests are unreadable, so the caller falls back to lemond."""
     if flm_binary is None or ":" not in checkpoint:
         return None
     family, size = checkpoint.split(":", 1)
@@ -165,7 +160,6 @@ def folder_checkpoints(flm_binary: Optional[Path], checkpoint: str) -> set[str]:
 
 
 def model_folder_checkpoints(flm_binary: Optional[Path]) -> tuple[Optional[str], dict[str, str]]:
-    """FastFlowLM's models subfolder and each model folder's checkpoint, from its manifest."""
     if flm_binary is None:
         return None, {}
     try:
@@ -214,7 +208,7 @@ def _try_lock(handle: BinaryIO) -> None:
 
 
 def _acquire_lock(model: FlmModelFiles) -> BinaryIO:
-    """One downloader per model: an OS lock frees on process death, so no stale-lock cleanup."""
+    """An OS lock frees on process death, so no stale-lock cleanup is needed."""
     # Beside the folder (FastFlowLM owns it); unbuffered so reads cannot hit the locked byte.
     path = model.folder.with_name(model.folder.name + ".unsloth-download.lock")
     handle = open(path, "a+b", buffering = 0)
@@ -260,7 +254,7 @@ def download_files(
     lock = _acquire_lock(model)
     owned = client is None
     total = model.total
-    completed = 0  # bytes of the files already in place
+    completed = 0
     # One event per (file, percent): followers replay every event of a pull that can take hours.
     reported = None
     file = None
@@ -332,7 +326,6 @@ def download_files(
 
 
 def _resumed_from(response: httpx.Response) -> Optional[int]:
-    """The first byte a 206 answer carries, from ``Content-Range: bytes <start>-<end>/<size>``."""
     match = re.match(r"bytes (\d+)-", response.headers.get("Content-Range", ""))
     return int(match.group(1)) if match else None
 
@@ -340,7 +333,6 @@ def _resumed_from(response: httpx.Response) -> Optional[int]:
 def _download_file(
     client: httpx.Client, file: FlmFile, partial: Path, cancel: threading.Event
 ) -> Iterator[int]:
-    """Bring ``partial`` up to the whole file and check its hash, yielding its size as it grows."""
     digest = _hasher(file)
     offset = 0
     try:

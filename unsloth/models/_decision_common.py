@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# Checkpoint lookup, gold labels and calibration shared by FastDecisionModel's torch and MLX paths.
-# Imports torch only inside functions: the MLX path loads this file by path, without unsloth.models.
+# Import torch only inside functions: the MLX path loads this file by path, without unsloth.models.
 
 __all__ = [
     "TRAIN_MAX_LEN",
@@ -140,8 +139,6 @@ def _is_clef_adapter(folder) -> bool:
 
 
 def _is_clef_repo(model_name, prefix, token, revision) -> Optional[bool]:
-    # Asked up front: Unsloth's download wrapper rejects a snapshot that lacks an exact file it was
-    # asked for, so a Laya pattern on a Clef repo (or the reverse) would fail as "incomplete".
     from huggingface_hub import HfApi, constants
 
     if constants.HF_HUB_OFFLINE:
@@ -309,6 +306,18 @@ def _report_json_text_states(
         )
 
 
+def _turn_upright(image):
+    try:
+        from unsloth_zoo.image_orientation import turn_upright
+    except ImportError:  # an older unsloth_zoo
+        from PIL import ImageOps
+        try:
+            return ImageOps.exif_transpose(image) or image
+        except Exception:
+            return image
+    return turn_upright(image)
+
+
 def _row_images(row: dict) -> list:
     # A row's "images": PIL images, data URLs, or the {"bytes": ..., "path": ...} an undecoded image column holds.
     images = _parsed(row.get("images"))
@@ -334,7 +343,9 @@ def _row_images(row: dict) -> list:
             # A nullable image column holds an empty struct where a row has no image.
             try:
                 image = (
-                    Image.open(io.BytesIO(data) if data is not None else image["path"])
+                    _turn_upright(
+                        Image.open(io.BytesIO(data) if data is not None else image["path"])
+                    )
                     if data is not None or image.get("path")
                     else None
                 )
@@ -627,8 +638,7 @@ HEAD_TEMPERATURE_RANGE = (0.05, 20.0)
 
 
 def _calibrate_clef(config: dict, logits, items) -> dict:
-    # Hard gold: Clef's confidence is the chance an answer is right; soft targets made it
-    # underconfident.
+    # Hard gold: soft targets made Clef's confidence underconfident.
     common = _laya().common
     hard = [
         {**item, "target": [float(j == item["label"]) for j in range(len(z))]}

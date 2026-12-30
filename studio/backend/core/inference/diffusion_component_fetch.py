@@ -1,17 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``load_components`` that raises ``ComponentFetchError`` instead of registering a failed component as None.
-
-diffusers masks a failed safetensors fetch with a 404 on the ``.bin`` twin, so such a model component is retried once
-with ``use_safetensors=True`` to load it or surface the real cause (e.g. a full disk).
-"""
+"""diffusers can hide a failed safetensors fetch behind a .bin 404: retry once with use_safetensors=True."""
 
 from __future__ import annotations
 
 import re
 import shutil
 from typing import Any, Iterable, Iterator, Optional
+
+from .diffusion_load_stop import raise_if_load_stopped
 
 _NETWORK_NAMES = frozenset(
     {
@@ -175,6 +173,7 @@ def _spec_source(spec: Any, name: str, kwargs: dict) -> str:
 def _recording_load(name: str, spec: Any, load: Any, failures: dict[str, BaseException]) -> Any:
     def _load(**kwargs: Any) -> Any:
         try:
+            raise_if_load_stopped()
             return load(**kwargs)
         except Exception as exc:
             if (
@@ -215,6 +214,7 @@ def load_components_strict(
             patched.append(spec)
     try:
         pipe.load_components(**kwargs)
+        raise_if_load_stopped()  # diffusers logs a stopped component like a failed one
     finally:
         for spec in patched:
             try:

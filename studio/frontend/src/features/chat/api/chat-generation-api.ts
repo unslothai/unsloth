@@ -51,9 +51,7 @@ export interface CreateChatGenerationRunInput {
   userMessageId: string;
   assistantMessageId: string;
   requestPayload: OpenAIChatCompletionsRequest;
-  /** Stop the run once no tab follows it, instead of finishing in the background. Sent only when set. */
   stopWhenUnattended?: boolean;
-  /** A character chat's speaker for this reply, stored on the reply when the run is made. */
   assistantRoleplay?: CharacterReplyMeta;
 }
 
@@ -71,9 +69,13 @@ export interface ChatGenerationRunUpdate {
   source: "snapshot" | "event";
 }
 
+/** Tags control frames for the chat loop; other payloads come back as the same object. */
 export function normalizeChatGenerationChunkPayload(
   payload: OpenAIChatChunk | Record<string, unknown>,
 ): OpenAIChatChunk | Record<string, unknown> {
+  if ((payload as OpenAIChatChunk | null)?.token_limit === true) {
+    return { token_limit: true };
+  }
   if (payload !== null && typeof payload === "object" && "type" in payload) {
     const frameType = (payload as { type?: unknown }).type;
     if (frameType === "skill_load") {
@@ -84,8 +86,6 @@ export function normalizeChatGenerationChunkPayload(
         _reasoningDurationMs: (payload as { duration_ms?: unknown }).duration_ms,
       } as unknown as OpenAIChatChunk;
     }
-    // Persisted control frames arrive as plain chunks (the decoder drops the SSE event field); re-tag
-    // them as chat-api.ts does or a resumed run loses tool activity.
     if (frameType === "admission_status") {
       return { _admissionStatus: payload } as unknown as OpenAIChatChunk;
     }
@@ -102,7 +102,6 @@ export function normalizeChatGenerationChunkPayload(
       frameType === "tool_model_note" ||
       frameType === "tool_approved"
     ) {
-      // The consumer accumulates tool events by tag, so keep the frame whole.
       return { _toolEvent: payload } as unknown as OpenAIChatChunk;
     }
     if (frameType === "diffusion_frame") {
@@ -124,8 +123,6 @@ const TERMINAL_STATUSES = new Set<ChatGenerationStatus>([
   "failed",
 ]);
 
-/** The follower gave up on a run that stopped making progress. Distinct from the caller's Stop:
- *  the backend may still be generating, so the reply is incomplete. */
 export class ChatGenerationStalledError extends Error {
   constructor(runId: string) {
     super(`Chat generation run ${runId} made no progress`);
@@ -156,23 +153,29 @@ export function isToolEnabledChatGenerationAdmissionError(
   );
 }
 
+/** Also the answer when a chat holds more tool arguments than the server can search. */
+export function isRequestNotStoredError(error: unknown): boolean {
+  return (
+    error instanceof ChatGenerationApiError &&
+    error.status === 400 &&
+    error.message === "Credentials cannot be persisted"
+  );
+}
+
 export function isLegacyFallbackChatGenerationAdmissionError(
   error: unknown,
 ): boolean {
   return (
     isToolEnabledChatGenerationAdmissionError(error) ||
     (error instanceof ChatGenerationApiError && error.unsupportedResearchSettings) ||
-    (error instanceof ChatGenerationApiError &&
-      error.status === 400 &&
-      error.message === "Credentials cannot be persisted") ||
+    isRequestNotStoredError(error) ||
     (error instanceof ChatGenerationApiError &&
       error.status === 400 &&
       error.message === "This connection's chat runs use the legacy streaming path") ||
-    // A media payload rejection is a policy signal to use the legacy stream, not an error.
     (error instanceof ChatGenerationApiError &&
       error.status === 400 &&
       error.message === "Media chat runs use the legacy streaming path") ||
-    // A backend older than this UI rejects request fields it does not know yet (#13010); its legacy stream ignores them.
+    // Backends older than this UI reject unknown request fields (#13010); legacy ignores them.
     (error instanceof ChatGenerationApiError &&
       error.status === 400 &&
       error.message.startsWith("Unsupported durable request fields:")) ||
@@ -189,7 +192,7 @@ export function isLegacyFallbackChatGenerationAdmissionError(
 async function json<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
-    // Older run schemas reject the researchSettings envelope; only that 422 falls back.
+    // Only this 422 (an older schema rejecting researchSettings) falls back.
     const issue = Array.isArray(body?.detail) && body.detail.length === 1 ? body.detail[0] : null;
     throw new ChatGenerationApiError(
       formatApiErrorBody(body) ??
@@ -236,8 +239,7 @@ export function isTerminalChatGenerationRun(run: ChatGenerationRun): boolean {
   return TERMINAL_STATUSES.has(run.status);
 }
 
-/** A Stop before admission resolves has no run id and may still go legacy, so it needs the
- *  `cancel_id` POST, which the server stashes; also safe once the run exists. */
+/** A Stop before admission may still go legacy, so it needs the cancel_id POST. */
 export function chatGenerationStopPlan(
   decision: "pending" | "durable" | "legacy",
   runId: string | null,
@@ -269,13 +271,55 @@ export function explicitStopSignal(signal: AbortSignal): {
   };
 }
 
-// Failures while hidden (a locked phone) do not count.
 const ADMISSION_VISIBLE_ATTEMPTS = 4;
 
 function pageIsHidden(): boolean {
   return (
     typeof document !== "undefined" && document.visibilityState === "hidden"
   );
+}
+
+async function readChatGenerationSupport(
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const query = new URLSearchParams({ threadId });
+  const response = await authFetch(
+    `/api/inference/chat-runs/active?${query.toString()}`,
+    { signal },
+    { retryNetworkErrors: isTauri },
+  );
+  if (response.status === 404 || response.status === 405) return false;
+  await json<{ runs: ChatGenerationRun[] }>(response);
+  return true;
+}
+
+const EARLY_ANSWER_TTL_MS = 5_000;
+
+export function askChatGenerationSupport(
+  threadId: string,
+): (signal: AbortSignal) => Promise<boolean> {
+  const early = new AbortController();
+  const asked = readChatGenerationSupport(threadId, early.signal).then(
+    (supported) => ({ supported, at: Date.now() }),
+    () => undefined,
+  );
+  return async (signal) => {
+    const stop = () => early.abort();
+    if (signal.aborted) stop();
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      const answer = await asked;
+      // Stopped meanwhile: re-asking with the aborted signal throws, so no run starts.
+      return answer &&
+        !signal.aborted &&
+        Date.now() - answer.at < EARLY_ANSWER_TTL_MS
+        ? answer.supported
+        : await supportsChatGenerationRuns(threadId, signal);
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+  };
 }
 
 export async function supportsChatGenerationRuns(
@@ -286,20 +330,12 @@ export async function supportsChatGenerationRuns(
     delay?: (failures: number) => number;
   } = {},
 ): Promise<boolean> {
-  const query = new URLSearchParams({ threadId });
   const isHidden = options.isHidden ?? pageIsHidden;
   let failures = 0;
   let visibleFailures = 0;
   while (true) {
     try {
-      const response = await authFetch(
-        `/api/inference/chat-runs/active?${query.toString()}`,
-        { signal },
-        { retryNetworkErrors: isTauri },
-      );
-      if (response.status === 404 || response.status === 405) return false;
-      await json<{ runs: ChatGenerationRun[] }>(response);
-      return true;
+      return await readChatGenerationSupport(threadId, signal);
     } catch (error) {
       if (signal?.aborted || isPermanent(error)) throw error;
       failures += 1;
@@ -329,8 +365,7 @@ export async function getActiveChatGenerationRuns(
   return (await json<{ runs: ChatGenerationRun[] }>(response)).runs ?? [];
 }
 
-/** A reopened tab cannot tell an answered approval from a parked one, so ask the server. 404/405
- *  (older backend) means "cannot tell", keeping the arm-everything fallback. */
+/** 404/405 (older backend) means unknown: keep arming every approval. */
 export async function toolApprovalIsPending(
   approvalId: string,
   sessionId: string,
@@ -373,7 +408,6 @@ export async function createChatGenerationRun(
   }
 }
 
-/** Start idempotently, but let an explicit Stop return before a slow create reply. */
 export async function createChatGenerationRunUntilAbort(
   input: CreateChatGenerationRunInput,
   signal: AbortSignal,
@@ -431,7 +465,7 @@ export async function cancelChatGenerationRun(
   );
 }
 
-/** The events stream's own comment. Pinned by a test against the route that emits it. */
+/** Must match the events route; a test pins it. */
 const KEEPALIVE_PREFIX = ": keep-alive";
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: SSE framing retains state across reader chunks.
@@ -439,7 +473,7 @@ async function* streamChatGenerationEvents(
   id: string,
   after: number,
   signal?: AbortSignal,
-  /** A keep-alive is progress only if its stamp MOVED, judged by the caller across reconnects. */
+  /** A keep-alive is progress only if its stamp moved, judged across reconnects. */
   onActivity?: (keepAliveStamp?: string) => void,
   silenceTimeoutMs?: number,
 ): AsyncGenerator<ChatGenerationEvent> {
@@ -467,7 +501,6 @@ async function* streamChatGenerationEvents(
         const data: string[] = [];
         for (const line of block.split("\n")) {
           if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
-          // Reported, not judged: progress depends on stamps across all reconnects of this run.
           else if (line.startsWith(KEEPALIVE_PREFIX)) {
             const stamp = line.slice(KEEPALIVE_PREFIX.length).trim();
             if (stamp !== "") onActivity?.(stamp);
@@ -492,8 +525,7 @@ async function* streamChatGenerationEvents(
   }
 }
 
-/** Deadline on no PROGRESS, not duration: keep-alives carry a progress stamp that lease renewals
- *  move. Bytes alone are not progress. */
+/** Deadline on no progress, not duration; bytes alone are not progress. */
 export const CHAT_GENERATION_STALL_TIMEOUT_MS = 30 * 60_000;
 
 export async function* followChatGenerationRun(
@@ -502,7 +534,6 @@ export async function* followChatGenerationRun(
     initialRun?: ChatGenerationRun;
     replayFrom?: number;
     signal?: AbortSignal;
-    /** Overridable so a test can reach the deadline without waiting out the default. */
     stallTimeoutMs?: number;
     silenceTimeoutMs?: number;
   } = {},
@@ -510,7 +541,6 @@ export async function* followChatGenerationRun(
   const { replayFrom } = options;
   const stallTimeoutMs =
     options.stallTimeoutMs ?? CHAT_GENERATION_STALL_TIMEOUT_MS;
-  // One controller downstream of the caller covers both the open stream and reconnect sleeps.
   const deadline = new AbortController();
   const callerSignal = options.signal;
   const forwardAbort = () => deadline.abort(callerSignal?.reason);
@@ -521,10 +551,9 @@ export async function* followChatGenerationRun(
   }
   const signal = deadline.signal;
   let stallTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
-  // Caller abort is a clean stop; the deadline must surface as a failure, not a complete reply.
+  // Caller abort is a clean stop; the deadline must throw, not look like a complete reply.
   let stalled = false;
   let settled = false;
-  // Spans reconnects on purpose: see the onActivity contract in streamChatGenerationEvents.
   let lastKeepAliveStamp: string | null = null;
   const noteProgress = (keepAliveStamp?: string): void => {
     if (keepAliveStamp !== undefined) {
@@ -618,7 +647,7 @@ export async function* followChatGenerationRun(
   } finally {
     if (stallTimer !== undefined) globalThis.clearTimeout(stallTimer);
     callerSignal?.removeEventListener("abort", forwardAbort);
-    // Every exit funnels here; `settled` stops a same-tick terminal run being reported stalled.
+    // `settled` stops a same-tick terminal run being reported stalled.
     if (stalled && !settled) throw new ChatGenerationStalledError(id);
   }
 }

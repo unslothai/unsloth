@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""transformers 5.25 swaps in kernels from the Hub at every load. Through Unsloth only Mamba models, whose torch path
-is a Python loop, still get them unasked."""
+"""Through Unsloth, only Mamba models (Python-loop torch path) get Hub kernels unasked."""
 
 import pytest
 import torch
@@ -41,8 +40,6 @@ def _config(name):
 
 @pytest.fixture
 def kernelized(monkeypatch, tmp_path):
-    """Load through real transformers; True when it went on to fetch and bind Hub kernels."""
-
     def load(
         name,
         auto_model = AutoModelForCausalLM,

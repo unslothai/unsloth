@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A LoRA selection an INT8 / FP8 image load cannot take without a reload is refused with the remedy and a code the
-Images page and API clients can act on: X-Unsloth-Refusal: lora-reload on /images/generate, error.code
-lora_reload_required on /v1/images/generations. No GPU: the backend is faked."""
-
 from __future__ import annotations
 
 import sys
@@ -133,7 +129,7 @@ def test_openai_images_carry_the_reload_code(monkeypatch):
 
 
 def test_images_status_reports_the_baked_specs(client, monkeypatch):
-    # Regression: dropped by the status model, every INT8 LoRA read unbaked and Generate reloaded forever.
+    # Regression: the status model dropped this, so every INT8 LoRA read unbaked and reloaded forever.
     backend = diffusion_module.get_diffusion_backend()
     baked = [{"id": "tarot", "weight": 0.8}]
     monkeypatch.setattr(

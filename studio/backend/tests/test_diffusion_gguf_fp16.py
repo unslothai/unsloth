@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Float32 GGUF denoisers on Turing / Volta: the LTX-2.x DiT multiplies and attends in float16 inside a float32 residual (CPU, tiny DiT)."""
-
 from __future__ import annotations
 
 import types
@@ -62,7 +60,7 @@ def _quantize(linear, qtype):
 
 
 def _dit(qtype = gguf.GGMLQuantizationType.Q8_0):
-    """The DiT as the GGUF load leaves it on an fp16-only card: quantized block weights, float32 compute."""
+    """The DiT as a GGUF load leaves it on an fp16-only card: quantized block weights, float32 compute."""
     torch.manual_seed(0)
     dit = LTX2VideoTransformer3DModel(**CONFIG).eval()
     for name, module in list(dit.transformer_blocks.named_modules()):
@@ -123,7 +121,7 @@ def matmuls(monkeypatch):
 
 @pytest.fixture
 def attention(monkeypatch):
-    """dtypes of each call that reaches diffusers' dispatch; an earlier test may have left the int8 route installed."""
+    """An earlier test may have left the int8 attention route installed."""
     from diffusers.models.transformers import transformer_ltx2
 
     seen = []
@@ -208,7 +206,7 @@ def test_a_start_frame_holds_one_timestep_row_per_frame(turing, matmuls):
         got = _run(pipe, **call)
     assert rows[2:] == [2, 2]
     assert torch.float16 in matmuls
-    # Equal here; a CPU that rounds a row by its place in the batch can flip float16 roundings behind it (3e-4).
+    # A CPU that rounds a row by its batch position can flip float16 roundings, hence atol.
     assert all(torch.allclose(x, y, rtol = 0, atol = 2e-3) for x, y in zip(got, want))
     plain = _run(pipe, audio_timestep = call["audio_timestep"])
     assert (plain[0] - want[0]).abs().max() > 2e-2  # what a lost start frame would change
@@ -236,7 +234,7 @@ def test_attention_runs_in_float16_until_the_next_load(turing, attention):
     attention.clear()
     diffusion_fp16_attention.uninstall()
     _run(_dit())
-    assert not attention  # diffusers' own dispatch again
+    assert not attention
 
 
 @pytest.mark.parametrize(
@@ -291,7 +289,7 @@ def test_other_cards_and_the_switch_keep_float32(turing, matmuls, monkeypatch):
 def ltx25_load(fake_runtime, monkeypatch, tmp_path):
     from core.inference import video, video_ltx25, video_ltx25_qk_rope, video_ltx25_stg_gates
 
-    # Both cache processor classes bound to the torch they first see, here the fake one.
+    # Both cache processor classes bind to the first torch they see, here the fake one.
     monkeypatch.setattr(video_ltx25_qk_rope, "install_ltx2_fused_qk_rope", lambda *a, **k: 0)
     monkeypatch.setattr(video_ltx25_stg_gates, "install_ltx2_stg_gates", lambda *a, **k: 0)
     order = []
@@ -335,7 +333,7 @@ def test_the_gguf_load_installs_it_before_placement(ltx25_load, speed_mode, inst
 
 @pytest.mark.parametrize("speed_mode, installs", [(None, 1), ("off", 0)])
 def test_an_ltx2_gguf_load_installs_it_too(ltx25_load, tmp_path, speed_mode, installs):
-    """LTX-2.3 has LTX-2.5's DiT class: without this its GGUF multiplies in float32 on a T4 (68 s per step)."""
+    """LTX-2.3 has LTX-2.5's DiT class, so its GGUF load needs the install too."""
     backend, order, _load = ltx25_load
     (tmp_path / "model.gguf").write_bytes(b"weights")
     status = backend.load_pipeline(
@@ -366,7 +364,6 @@ def test_a_failed_load_puts_the_old_attention_back(ltx25_load, monkeypatch):
 
 
 def _live_at_feed_forward(pipe):
-    """Video-sized tensors alive when each block's feed-forward layer starts, and the widest activation inside it."""
     import gc
 
     tokens, wide = 32, [0]

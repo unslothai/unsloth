@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Print the absolute path of the `unsloth` CLI belonging to ONE Unsloth home.
-# Usage: parity-find-unsloth.sh <studio-home>
-# Not `command -v unsloth`: the shared ~/.local/bin shim points at the last install.
-# Candidates must match runtime/lifecycle._find_unsloth_bin.
+# Keep in step with runtime/lifecycle._find_unsloth_bin.
 
 set -euo pipefail
 

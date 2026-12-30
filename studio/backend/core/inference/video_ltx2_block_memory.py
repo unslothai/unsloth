@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.x blocks that compute in float32 (GGUF on Volta / Turing) need less card memory: four video-sized tensors go
-before the feed-forward layer instead of after the block, and that layer runs a few thousand tokens at a time. The clip
-is the same to the bit; the memory holds more of the streamed blocks. ``UNSLOTH_LTX2_BLOCK_MEMORY=0`` keeps the stock
-block."""
+"""LTX-2.x float32 blocks in less card memory, bit-identical; ``UNSLOTH_LTX2_BLOCK_MEMORY=0`` keeps stock."""
 
 from __future__ import annotations
 
@@ -40,8 +37,7 @@ def disabled() -> bool:
 
 
 def _feed_forward(self: Any, hidden_states: Any, *args: Any, **kwargs: Any) -> Any:
-    """The layer's activations are four times as wide as the video states, twice. Its matmuls already run ``_ROWS``
-    tokens at a time, so the same pieces for the whole layer change no bit; each weight is unpacked once."""
+    """Matmuls already run ``_ROWS`` tokens at a time, so the same pieces for the whole layer change no bit."""
     import torch
 
     from .diffusion_gguf_fp16 import _ROWS, held_weights
@@ -83,7 +79,7 @@ def install_block_memory(
     linears: list,
     logger: Optional[Any] = None,
 ) -> int:
-    """``linears``: the layers ``diffusion_gguf_fp16`` wrapped. Before the offload hooks. Returns the blocks rebuilt."""
+    """Call before the offload hooks. Returns the blocks rebuilt."""
     if disabled():
         return 0
     from .diffusion_capture_safe import _rebuild_forward

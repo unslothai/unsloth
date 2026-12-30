@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The LoRA precision probe (a child importing torch and Unsloth) runs for training, never for chat alone."""
-
 import asyncio
 import sys
 import threading
@@ -88,7 +86,6 @@ def test_the_train_page_starts_one_probe_and_every_reader_gets_its_answer(client
 
 
 def test_a_client_that_sends_no_flag_still_gets_a_verdict(client, probe):
-    """Older frontends and API clients: as before the flag."""
     assert _support(client) is None
     probe.release.set()
     lp._probe_thread.join(20)

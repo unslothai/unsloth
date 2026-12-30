@@ -23,15 +23,12 @@ import {
 import { useToolActivityOpen } from "./use-tool-activity-open";
 import { ScrollPane } from "./scroll-pane";
 import { CopyBtn } from "./tool-code-cell";
+import { ToolOutputText } from "./tool-output-text";
 
-/**
- * Backend collapses Anthropic's code_execution sub-tools into `arguments.kind`: bash
- * `{ command }` or text_editor `{ command: view|create|str_replace, path, ... }`; `result` is
- * preformatted text.
- */
+/** Backend folds code_execution sub-tools into `arguments.kind`; `result` is preformatted text. */
 interface CodeExecutionArgs {
   kind?: "bash" | "text_editor";
-  // Straight off the wire: the model, not the schema, decides the JSON type.
+  // The model, not the schema, decides the JSON type.
   command?: unknown;
   path?: unknown;
 }
@@ -77,7 +74,7 @@ export function CodeExecutionResultOutput({ result }: { result: unknown }) {
         className="mt-1 rounded-lg bg-muted/50 p-2"
         scrollerClassName="max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs"
       >
-        {displayedResult}
+        <ToolOutputText text={displayedResult} />
       </ScrollPane>
     </div>
   );
@@ -122,11 +119,10 @@ const CodeExecutionToolUIImpl: ToolCallMessagePartComponent = ({
     completedLabel = commandLabel ? `Ran \`${commandLabel}\`` : "Ran command";
   }
 
-  // Collapse once prose resumes after the call (like WebSearchToolUI).
   const hasText = useAuiState(({ message }) =>
     partsHaveNonEmptyText(message.content),
   );
-  // What is being approved lives inside the content, while Allow/Deny render outside it.
+  // Approval details are inside the content; Allow/Deny render outside it.
   const awaitingApproval = useToolAwaitingApproval(toolCallId);
   const [open, setOpen] = useToolActivityOpen(isRunning, hasText);
 

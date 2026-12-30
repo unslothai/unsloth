@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Engine-specific launch policy and selected-device memory budgeting."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -15,7 +13,6 @@ from pathlib import Path
 
 
 def tool_parser_for_template(template, engine):
-    """Select a native output parser from the model's own tool syntax."""
     if not isinstance(template, str) or "tools" not in template:
         return None
     formats = (
@@ -48,7 +45,6 @@ def reasoning_parser_for_template(
     engine,
     model_identifier = None,
 ):
-    """Reasoning parser for the model's own thinking markup; None leaves the launch unchanged."""
     parser = _vllm_reasoning_parser(template, model_identifier)
     return parser if engine == "vllm" else _SGLANG_REASONING_PARSERS.get(parser, parser)
 
@@ -67,8 +63,7 @@ def _vllm_reasoning_parser(template, model_identifier):
     ):
         if marker in template:
             return parser
-    # Per vLLM's reasoning_outputs.md: V3.1 / V3.2 gate on a `thinking` variable and answer untagged when
-    # it is off (deepseek_v3); R1, QwQ and Qwen3 Thinking-2507 open <think> in the prompt (deepseek_r1).
+    # vLLM reasoning_outputs.md: V3.1/V3.2 gate on `thinking`; R1, QwQ, Qwen3 Thinking-2507 prompts open <think>.
     if "<｜Assistant｜>" in template:
         if "reasoning_effort" in template:
             return None
@@ -104,8 +99,7 @@ class EngineAdapter:
 
     def environment(self, gpu_count):
         if self.name == "vllm":
-            # vLLM 0.30+ DeepSeek-OCR encoder kernel reads a plain-float LOG2E global, a NameError on
-            # Triton 3.7 (unslothai/unsloth#3911). The knob only lifts that error and is not in the cache key.
+            # vLLM 0.30+ DeepSeek-OCR kernel reads a plain-float global, a NameError on Triton 3.7 (unsloth#3911).
             env = {"TRITON_ALLOW_NON_CONSTEXPR_GLOBALS": "1"}
             if gpu_count > 1:
                 env["VLLM_HOST_IP"] = "127.0.0.1"
@@ -331,7 +325,6 @@ ADAPTERS = {
 
 
 def _wsl_guest_to_host(path: str, nt: "bool | None" = None) -> str:
-    """`/mnt/c/x` (the path the Windows WSL engine is given) back to `C:\\x` for host-side reads."""
     import os
     import re
 
@@ -341,8 +334,7 @@ def _wsl_guest_to_host(path: str, nt: "bool | None" = None) -> str:
 
 
 def vllm_speculative_args(model) -> list[str]:
-    """`--speculative-config` for a merged Studio export that carries a drafter trained with the
-    fine-tune (drafter.json): its own MTP head, or the EAGLE-3 drafter in `<export>/eagle3`."""
+    """`--speculative-config` for a merged Studio export that carries its own drafter (drafter.json)."""
     import json
     import os
 
@@ -358,8 +350,7 @@ def vllm_speculative_args(model) -> list[str]:
         return []
     if not isinstance(info, dict):
         return []
-    # A drafter vLLM cannot run (llama.cpp-only EAGLE-3 targets, some MTP families) must not stop
-    # the model from starting.
+    # A drafter vLLM cannot run must not stop the model from starting.
     if isinstance(info.get("engines"), dict) and not info["engines"].get("vllm"):
         return []
     steps = info.get("draft_steps") or 3
@@ -401,8 +392,6 @@ def launch_arguments(
 
 
 def memory_reserve_mib(engine: str, options: dict | None) -> int:
-    """Reserve for allocations the engine does not budget; the warmup grows with vocabulary and card
-    size."""
     options = options or {}
     precision = options.get("precision", "auto")
     torchao = engine == "vllm" and (
@@ -424,17 +413,13 @@ def gpu_memory_fraction(
     reserve_share: float = 0.0,
     measure = None,
 ) -> float:
-    """Budget every selected GPU after the previous resident stops; reserve the larger of
-    reserve_mib and reserve_share per card for unbudgeted allocations; measure gives (total,
-    free) MiB (default nvidia-smi); an unreadable device is an actionable failure, never a
-    fallback to a larger engine default."""
+    """Call after the previous resident stops. measure gives (total, free) MiB; an unreadable GPU raises."""
     from utils.vram_budget_settings import get_vram_budget_fraction
     try:
         rows = (measure or _nvidia_memory_rows)(gpu_ids)
         if len(rows) != len(gpu_ids):
             raise ValueError("Could not measure every selected GPU")
-        # vLLM / SGLang cannot offload to the CPU, so a GGUF-only low budget must not shrink them;
-        # the per-load engine_gpu_memory_utilization still caps lower.
+        # vLLM/SGLang can't offload to CPU, so floor a GGUF-only low budget; engine_gpu_memory_utilization still caps.
         fraction = max(get_vram_budget_fraction(), MANAGED_ENGINE_BUDGET_FLOOR)
         for total, free in rows:
             reserve = max(reserve_mib, reserve_share * total)

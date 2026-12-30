@@ -10,15 +10,14 @@ export type ChatMemorySettings = {
   path: string;
   maxBytes: number;
   lockedByEnvironment: boolean;
+  refused?: boolean;
 };
 
 type ApiChatMemorySettings = {
   enabled: boolean;
   text: string;
   path: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   max_bytes: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   locked_by_environment: boolean;
 };
 
@@ -43,14 +42,17 @@ export async function loadChatMemory(
 }
 
 export async function updateChatMemory(
-  patch: { enabled?: boolean; text?: string },
+  { baseText, ...patch }: { enabled?: boolean; text?: string; baseText?: string },
   fallbackMessage: string,
 ): Promise<ChatMemorySettings> {
   const res = await authFetch("/api/settings/chat-memory", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(patch),
+    body: JSON.stringify({ ...patch, base_text: baseText }),
   });
+  if (res.status === 409) {
+    return { ...(await loadChatMemory(fallbackMessage)), refused: true };
+  }
   if (!res.ok) {
     throw new Error(await readFastApiError(res, fallbackMessage));
   }

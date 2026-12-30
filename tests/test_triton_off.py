@@ -220,6 +220,32 @@ def test_only_a_real_card_is_judged(monkeypatch):
     assert not off.switch_off()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason = "writes a POSIX shell shim")
+@pytest.mark.parametrize("compiler", ["gcc", "clang", None])
+def test_triton_builds_with_ziglang_only_where_no_compiler_is(tmp_path, monkeypatch, compiler):
+    pytest.importorskip("triton")
+    from unsloth import _linux_cc
+
+    seen = []
+    zig = tmp_path / "zig"
+    zig.write_text("#!/bin/sh\necho zig $*\n")
+    zig.chmod(0o755)
+    monkeypatch.setenv("CC", "")  # monkeypatch restores CC, even if the code under test sets it
+    monkeypatch.delenv("CC")
+    monkeypatch.delenv(_linux_cc.USER_CC_FALLBACK_ENV, raising = False)
+    monkeypatch.setattr(_linux_cc.shutil, "which", lambda name: name if name == compiler else None)
+    monkeypatch.setattr(_linux_cc, "ziglang_binary", lambda: str(zig))
+    monkeypatch.setattr(_linux_cc, "_shim_dirs", lambda: [str(tmp_path / "bin")])
+    monkeypatch.setattr(off, "_libcuda_is_linked_later", lambda: False)
+    monkeypatch.setattr(off, "_driver_ready", lambda: seen.append(os.environ.get("CC")) or True)
+    assert off._does_not_work() is False
+    if compiler:
+        assert seen == [None], "a machine with a compiler is left alone"
+    else:
+        done = subprocess.run([seen[0], "x.c"], capture_output = True, text = True)
+        assert done.stdout.strip() == "zig cc x.c"
+
+
 def test_out_of_memory_is_not_taken_for_a_missing_compiler(monkeypatch):
     pytest.importorskip("triton")
     from unsloth import torch_native_fallback as tnf

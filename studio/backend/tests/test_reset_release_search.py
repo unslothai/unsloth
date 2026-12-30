@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A reset finds how much of a long agent turn to release without counting the prompt once per exchange,
-and stops exactly where counting every step would."""
-
 from __future__ import annotations
 
 import pytest
@@ -87,7 +84,6 @@ def test_the_preview_counts_a_few_prompts_and_keeps_every_exchange_that_fits(ear
     kept = _exchanges(fitted)
     assert kept == [f"call_{index}" for index in range(80 - len(kept), 80)]
     assert report["checkpoint_started"] and report["prompt_tokens_after"] == _tokens(fitted) <= LINE
-    # One more exchange would not have fitted.
     assert _tokens([*fitted, *_exchange(0, UNEVEN[80 - len(kept) - 1])]) > LINE
     assert evictions == [1]
     assert len(kept) < 65 and counts <= 8
@@ -109,8 +105,7 @@ def test_a_turn_no_release_can_fit_is_not_counted_exchange_by_exchange():
 
 
 def test_a_recap_turn_smaller_than_its_own_record_still_keeps_the_exchange():
-    """The record costs more than the short turn it quotes, so the prompt can fit with that turn back
-    where it did not fit without it. The search must not step over that release."""
+    """The record can cost more than a short turn, so the search must not step over that release."""
     for spare in range(0, 1200, 200):
         messages = _agent_turn([*([1200] * 40), 9000 + spare], [("Use tabs.", "Ok.")])
         fitted, report, _ = _fit(messages)
@@ -152,7 +147,7 @@ def test_a_failed_count_past_the_stopping_point_does_not_cost_the_reset():
 
 
 def test_a_system_row_inside_the_turn_is_counted_as_kept():
-    """A reset never drops it, and a template adds its default system prompt to a prompt without one."""
+    """A template adds its default system prompt to a prompt without one."""
     messages = _agent_turn([1200] * 40)[1:]
     messages.insert(1 + 2 * 3, {"role": "system", "content": "Be brief."})
 
@@ -166,7 +161,6 @@ def test_a_system_row_inside_the_turn_is_counted_as_kept():
 
 @pytest.mark.parametrize("spare", range(0, 2400, 300))
 def test_room_for_the_record_of_dropped_results_is_found_the_same_way(spare):
-    """The line drops once the first result of the turn goes, so a prompt just over it needs one more release."""
     messages = _agent_turn([*([1200] * 40), 4000 + spare], EARLIER)
     record = TurnRecord(lambda: messages)
     fitted, report, counts = _fit(messages, force_reset = True, turn_record = record)

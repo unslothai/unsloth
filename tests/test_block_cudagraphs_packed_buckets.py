@@ -403,8 +403,6 @@ def test_padded_rows_become_one_packed_row(monkeypatch):
 
 @pytest.mark.parametrize("verdict", [True, False, None])
 def test_collator_packs_padded_rows_only_where_the_trainer_allows_packing(monkeypatch, verdict):
-    """The SFT trainer's packing verdict (hybrid models without their varlen shim, rows that mix
-    documents, other trainers: no verdict) decides whether padded rows may become one packed row."""
     monkeypatch.setattr(bc, "_PACK_PADDED", True)
 
     class Args:

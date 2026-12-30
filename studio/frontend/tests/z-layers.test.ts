@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The ordering is the contract, not the numbers. tests/studio/test_overlay_layering.py checks usage.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -39,13 +37,12 @@ test("floating panels paint over the notification stack", () => {
   assert.ok(Z_LAYER.FLOATING_PANEL > Z_LAYER.OVERLAY_STACK);
 });
 
-// The stack reaches the bottom edge and is pointer-active while scrolling, so grips must outrank it.
+// The stack reaches the bottom edge, so grips must outrank it.
 test("the window's bottom resize grips outrank the notification stack", () => {
   assert.ok(Z_LAYER.WINDOW_RESIZE_EDGE > Z_LAYER.OVERLAY_STACK);
   assert.ok(Z_LAYER.WINDOW_RESIZE_EDGE < Z_LAYER.FLOATING_PANEL);
 });
 
-// In-page surfaces use Tailwind's scale up to 120; named layers stay clear of that band.
 test("the named layers stay clear of the in-page scale", () => {
   for (const name of ORDER) {
     assert.ok(

@@ -26,6 +26,8 @@ export const MCP_TOOL_LABEL_KEYS: Readonly<Record<string, TranslationKey>> = {
   export_model: "settings.mcp.toolLabels.exportModel",
   list_media: "settings.mcp.toolLabels.listMedia",
   voices: "settings.mcp.toolLabels.voices",
+  find_app_tools: "settings.mcp.toolLabels.findAppTools",
+  use_app_tool: "settings.mcp.toolLabels.useAppTool",
   cancel: "settings.mcp.toolLabels.cancel",
 };
 
@@ -52,10 +54,11 @@ export const MCP_TOOL_DESCRIPTION_KEYS: Readonly<Record<string, TranslationKey>>
   export_model: "settings.mcp.toolDescriptions.exportModel",
   list_media: "settings.mcp.toolDescriptions.listMedia",
   voices: "settings.mcp.toolDescriptions.voices",
+  find_app_tools: "settings.mcp.toolDescriptions.findAppTools",
+  use_app_tool: "settings.mcp.toolDescriptions.useAppTool",
   cancel: "settings.mcp.toolDescriptions.cancel",
 };
 
-/** A tool this build doesn't know yet gets null, and shows its raw name. */
 export function mcpToolLabelKey(name: string): TranslationKey | null {
   return Object.hasOwn(MCP_TOOL_LABEL_KEYS, name)
     ? MCP_TOOL_LABEL_KEYS[name]
@@ -73,10 +76,11 @@ type McpToolGroupId =
   | "generate"
   | "training"
   | "library"
+  | "apps"
   | "jobs"
   | "other";
 
-// Backend areas (each tool module's short name) folded into a few groups.
+// Backend tool module short names folded into a few groups.
 const MCP_TOOL_GROUPS: readonly {
   id: McpToolGroupId;
   labelKey: TranslationKey;
@@ -103,6 +107,11 @@ const MCP_TOOL_GROUPS: readonly {
     areas: ["data", "library"],
   },
   {
+    id: "apps",
+    labelKey: "settings.connectors.apps",
+    areas: ["apps"],
+  },
+  {
     id: "jobs",
     labelKey: "settings.mcp.tools.groups.jobs",
     areas: ["jobs", "cancel"],
@@ -115,7 +124,7 @@ export type McpToolGroup<T> = {
   tools: T[];
 };
 
-/** Tools in group order, keeping server order inside a group. Areas this build doesn't know go last. */
+/** Areas this build doesn't know go last. */
 export function groupMcpTools<T extends { area: string }>(
   tools: readonly T[],
 ): McpToolGroup<T>[] {

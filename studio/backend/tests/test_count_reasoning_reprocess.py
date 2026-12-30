@@ -31,7 +31,8 @@ class _Backend(FakeLlamaCppBackend):
         return self.cache_off
 
     def _request_reasoning_kwargs(self, enable_thinking, reasoning_effort, preserve_thinking):
-        return {"reasoning_effort": reasoning_effort, "preserve_thinking": preserve_thinking}
+        kwargs = {"reasoning_effort": reasoning_effort, "preserve_thinking": preserve_thinking}
+        return {name: value for name, value in kwargs.items() if value is not None}
 
     def count_chat_tokens(
         self,
@@ -120,3 +121,15 @@ def test_only_a_request_with_previous_settings_reports_it(count):
 def test_no_prompt_cache_means_nothing_to_lose(count):
     count.backend.cache_off = True
     assert count(_TWO_REPLIES, {}, reasoning_effort = "high")["reprocess_tokens"] == 0
+
+
+def test_an_unset_preserve_thinking_counts_as_the_server_decides_it(count):
+    backend = count.backend
+    backend._adds_earlier_thoughts = True
+    backend._effective_context_length = 100_000
+    backend._count_prompt = lambda messages, tools, kwargs: backend.count_chat_tokens(
+        messages, chat_template_kwargs = kwargs
+    )
+    unset = {"preserve_thinking": None}
+    assert count(_TWO_REPLIES, unset, preserve_thinking = True)["reprocess_tokens"] == 0
+    assert count(_TWO_REPLIES, unset, preserve_thinking = False)["reprocess_tokens"] > len(_ANSWER)

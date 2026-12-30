@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Nothing process-wide (a cache, a patched class, an optimizer registry) may hold a model after `del trainer, model`.
-
-UNSLOTH_TEST_ALL_DELETED_MODELS=1 runs ten families with SFT, DPO and GRPO (several minutes)."""
 
 import importlib.util
 import json
@@ -29,7 +26,7 @@ FAMILIES = [
 if os.environ.get("UNSLOTH_TEST_ALL_DELETED_MODELS", "0") == "1":
     ROUNDS, RUNS = 3, [[f"{family}:sft,dpo,grpo"] for family in FAMILIES]
 else:
-    # One table, one more table per layer (Gemma 4), a lookup table of n-grams (Qwen4).
+    # One table, per-layer tables (Gemma 4), an n-gram lookup table (Qwen4).
     ROUNDS, RUNS = 2, [["llama:sft,dpo,grpo", "gemma4:sft", "qwen4:sft"]]
 
 
@@ -44,7 +41,7 @@ def test_nothing_holds_a_deleted_model(cases, tmp_path):
         os.environ, PYTHONPATH = os.pathsep.join([REPO, os.environ.get("PYTHONPATH", "")]), UNSLOTH_FORCE_CPU = "1",
         UNSLOTH_CPU_8BIT_OPTIMIZER = "1", HF_HUB_OFFLINE = "1", UNSLOTH_DISABLE_STATISTICS = "1",
     )  # fmt: skip
-    # The child takes its route from here, not from what a CI job set for its own tests.
+    # A CI job's environment must not choose the child's route.
     for name in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK", "UNSLOTH_FORCE_GPU_PATH"):
         env.pop(name, None)
     worker = os.path.join(REPO, "tests", "_deleted_model_worker.py")
@@ -70,7 +67,6 @@ def test_nothing_holds_a_deleted_model(cases, tmp_path):
             if seen["error"]:
                 faults.append(f"{family} {mode}: {seen['error']}")
             elif min(seen["embeddings"]) < 1:
-                # Never reached the 8-bit optimizer, so its registry was not checked.
                 faults.append(
                     f"{family} {mode}: embeddings registered per round {seen['embeddings']}"
                 )

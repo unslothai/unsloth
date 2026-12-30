@@ -1,7 +1,62 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import dataclasses
+import sys
 from functools import wraps
+
+# Keyword only: the positional arguments of a user's own config subclass stay where they were.
+_KW_ONLY = {"kw_only": True} if sys.version_info >= (3, 10) else {}
+_ADDED_FIELDS = ("loraplus_lr_ratio", "embedding_learning_rate", "q_galore_config")
+
+
+def _check_loraplus_ratio(ratio):
+    if ratio is not None and not ratio > 0:
+        raise ValueError(f"Unsloth: loraplus_lr_ratio must be a positive number, got {ratio!r}.")
+
+
+def _patch_parser_script_fields():
+    """A script dataclass with a field of the same name still parses beside a config."""
+    try:
+        from transformers import HfArgumentParser, TrainingArguments
+    except ImportError:
+        return
+    original = getattr(HfArgumentParser, "_add_dataclass_arguments", None)
+    if original is None or getattr(original, "_unsloth_script_fields", False):
+        return
+
+    @wraps(original)
+    def _add_dataclass_arguments(self, dtype, *args, **kwargs):
+        types = getattr(self, "dataclass_types", [])
+        if isinstance(dtype, type) and issubclass(dtype, TrainingArguments):
+            taken = {
+                f.name
+                for t in types
+                if not (isinstance(t, type) and issubclass(t, TrainingArguments))
+                for f in dataclasses.fields(t)
+            }.intersection(_ADDED_FIELDS)
+            if taken:
+                config = dtype
+                fields = config.__dataclass_fields__
+                # Builds the real config, but does not offer the script's fields to the parser.
+                dtype = type(
+                    config.__name__,
+                    (config,),
+                    {
+                        "__new__": lambda cls, **values: config(**values),
+                        "__dataclass_fields__": {k: v for k, v in fields.items() if k not in taken},
+                        "__doc__": config.__doc__,
+                        "__module__": config.__module__,
+                    },
+                )
+                types[:] = [dtype if t is config else t for t in types]
+        return original(self, dtype, *args, **kwargs)
+
+    _add_dataclass_arguments._unsloth_script_fields = True
+    HfArgumentParser._add_dataclass_arguments = _add_dataclass_arguments
+
+
+_patch_parser_script_fields()
 
 
 def _embedding_module_weight_ids(model):
@@ -43,8 +98,7 @@ def _token_rows(module):
 
 
 def _trainable_token_row_ids(model):
-    # The wrapper's .weight is a merged tensor rebuilt on each read, so the getters' weight identity never matches
-    # the rows the optimizer steps. Tied embeddings share one parameter.
+    # The wrapper's .weight is rebuilt on each read, so its identity never matches the rows the optimizer steps.
     ids = set()
     owners = (
         model,
@@ -68,9 +122,7 @@ def _trainable_token_row_ids(model):
 
 
 def _lr_group_presence(model):
-    """(any trainable LoRA B outside the embeddings, any trainable embedding parameter) on the whole model, by the
-    rules UnslothTrainer.create_optimizer groups with. Pipeline parallel checks this once before the split, on
-    every rank alike, so each stage can then group only what it holds."""
+    """Pipeline parallel calls this before the split, on every rank alike."""
     getter_ids = set()
     owners = (
         model,
@@ -170,8 +222,6 @@ _EMBEDDING_LORA_SPLIT = "embedding_lora"
 
 
 def _split_layout(params, sizes, lrs):
-    """The layout after native TP / FSDP2 split each mixed DTensor / plain group in two (split_param_groups), or
-    None when no group is mixed."""
     try:
         from torch.distributed.tensor import DTensor
     except ImportError:

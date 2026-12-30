@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The python tool screens the source the interpreter runs: a leading BOM, a `# coding:` line and a
-literal `python -c` payload must not hide code from the static screen or the auto-mode approval."""
-
 import sys
 from pathlib import Path
 
@@ -50,7 +47,7 @@ def test_python_c_through_a_shell_string_is_screened():
 
 
 def test_coding_cookie_cannot_hide_code():
-    # utf_7 turns `+AAo-` into a newline, so the interpreter would run the "comment" as code.
+    # utf_7 turns `+AAo-` into a newline, so the "comment" would run as code.
     hidden = "# coding: utf_7\n#+AAo-print(+ACI-HIDDEN+ACI-)\nprint('VISIBLE')\n"
     out = t._python_exec(hidden)
     assert "HIDDEN" not in out, out

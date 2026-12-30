@@ -73,8 +73,7 @@ const COARSE_POINTER =
   typeof window.matchMedia === "function" &&
   window.matchMedia("(pointer: coarse)").matches;
 
-// Defer the cached-size chip until first hover/focus to keep virtualized scrolling cheap.
-// Coarse pointers arm immediately; default true so out-of-row usage works.
+// Default true so out-of-row usage works.
 const CatalogRowInteractiveContext = createContext(true);
 
 function CachedSizeChip(props: {
@@ -562,7 +561,7 @@ export const DiscoverModelRow = memo(function DiscoverModelRow({
                 <StatusDot tone="success" label="On device" />
               )}
             </div>
-            <div className="flex shrink-0 items-center gap-2.5">
+            <div className="flex shrink-0 items-center gap-2.5" hidden={row.result.statsUnknown}>
               <StatChip
                 icon={FavouriteIcon}
                 value={formatCompact(row.result.likes)}
@@ -908,10 +907,12 @@ export const InventoryRow = memo(function InventoryRow({
                     .
                   </>
                 ),
+                local: { path: localActionPath, id: row.id },
                 successMessage: `Deleted ${title}`,
                 onConfirm: async () => {
-                  await deleteLocalModel(localActionPath, row.loadId);
+                  const result = await deleteLocalModel(localActionPath, row.id);
                   if (pinId) usePinnedModelsStore.getState().unpinRepo(pinId);
+                  return result;
                 },
                 onDeleted: onChange,
               }

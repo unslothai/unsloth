@@ -11,7 +11,6 @@ export function autoscrollDelta(
   edge: number = AUTOSCROLL_EDGE,
   maxStep: number = AUTOSCROLL_MAX_STEP,
 ): number {
-  // Bands overlap on short panes: use the half the pointer is in.
   const band = Math.min(edge, (paneBottom - paneTop) / 2);
   if (band <= 0) return 0;
 
@@ -31,7 +30,6 @@ export interface VerticalSpan {
   bottom: number;
 }
 
-/** Clipped by ancestors and viewport (nested scrollers report full height); null if hidden. */
 export function clipSpan(
   span: VerticalSpan,
   clips: readonly VerticalSpan[],

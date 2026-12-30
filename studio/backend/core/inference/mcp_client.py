@@ -27,7 +27,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from contextlib import aclosing, contextmanager
+from contextlib import aclosing, asynccontextmanager, contextmanager, nullcontext
 from functools import cache, partial, wraps
 from typing import Any, Optional, get_type_hints
 from urllib.parse import parse_qs, quote, unquote, unquote_plus, urljoin, urlsplit, urlunsplit
@@ -50,8 +50,7 @@ MCP_TOOL_PREFIX = "mcp__"
 _WINDOWS_BATCH_ALWAYS_UNSAFE_ARGUMENT_CHARS = frozenset('%!"\r\n')
 _WINDOWS_BATCH_UNQUOTED_UNSAFE_ARGUMENT_CHARS = frozenset("&|<>^()")
 
-# -- and the chat send re-hung for the full timeout -- on every message. Cool off for this long after a failure; much
-# Failed probes are not cached but cool off, so a down server doesn't hang every send.
+# Failed probes cool off, so a down server doesn't hang every send.
 FAILED_PROBE_COOLOFF_SECONDS = 60.0
 OAUTH_FAILED_PROBE_COOLOFF_SECONDS = 300.0
 
@@ -59,6 +58,7 @@ _oauth_token_store = None
 _account_oauth_token_stores: dict[str, Any] = {}
 _oauth_refresh_locks: dict[Any, threading.Lock] = {}
 _oauth_refresh_locks_guard = threading.Lock()
+_oauth_callback_ports: set[int] = set()
 
 
 def _managed_mcp_restricted() -> bool:
@@ -110,7 +110,7 @@ def _public_mcp_addresses(url: str) -> list[str]:
 
 
 def validate_mcp_address(url: str) -> None:
-    # Studio's own Decisions server is answered in process; with a local model no request leaves this machine.
+    # Studio's Decisions server runs in process; with a local model no request leaves this machine.
     if not _managed_mcp_restricted() or (is_studio_decisions(url) and _local_decisions()):
         return
     if is_studio_tools(url):
@@ -125,7 +125,7 @@ def validate_mcp_address(url: str) -> None:
 
 
 def _public_http_client_factory(**kwargs):
-    """Pin public destinations, including redirects and OAuth discovery; SNI keeps the original hostname and proxy env vars are ignored so they cannot reach the LAN."""
+    """Pins public destinations, redirects and OAuth discovery too; ignores proxy env vars, which could reach LAN."""
     from mcp.shared._httpx_utils import create_mcp_http_client
 
     client_type = get_type_hints(create_mcp_http_client)["return"]
@@ -179,13 +179,13 @@ def _is_loopback_url(url: str) -> bool:
 
 
 def _tool_http_client_factory(*, loopback: bool = False, **kwargs):
-    """No read cap: _race_tool_call enforces each call's budget, which the SDK's 300s read timeout would cut short."""
+    """No read cap: _race_tool_call enforces each call's budget, which the SDK's 300s cap would cut short."""
     if _managed_mcp_restricted():
         client = _public_http_client_factory(**kwargs)
     else:
         from mcp.shared._httpx_utils import create_mcp_http_client
 
-        kwargs.pop("follow_redirects", None)  # create_mcp_http_client sets its own redirect policy
+        kwargs.pop("follow_redirects", None)
         client = create_mcp_http_client(**kwargs)
         if loopback:
             # HTTP(S)_PROXY would route this machine's own servers (and their headers) through the proxy.
@@ -227,7 +227,7 @@ class _PostTracker:
         self.installed = False
 
     def enqueue(self, slot: _PostSlot) -> None:
-        # Called on the session loop as the call starts, so the FIFO follows the order the SDK sends in.
+        # Called on the session loop as the call starts, so the FIFO follows the SDK's send order.
         if slot.key is not None:
             with self.lock:
                 self.waiting.append(slot)
@@ -276,9 +276,7 @@ class _PostTracker:
             self.abandoned.pop(token, None)
 
     def install(self, client) -> None:
-        http = sys.modules[
-            type(client).__module__.split(".")[0]
-        ]  # already imported: it built ``client``
+        http = sys.modules[type(client).__module__.split(".")[0]]
         tracker = self
 
         class Stream(http.AsyncByteStream):
@@ -321,7 +319,7 @@ class _PostTracker:
             async def aclose(self):
                 await self.inner.aclose()
 
-        # httpx has no public hook for a request ending without a response; unwrappable clients keep the deadline.
+        # No public httpx hook for a request ending without a response; unwrappable clients keep the deadline.
         if not hasattr(client, "_transport") or not isinstance(
             getattr(client, "_mounts", None), dict
         ):
@@ -425,15 +423,13 @@ async def note_probe_answer(response) -> None:
     seen["oauth"] = "resource_metadata" in response.headers.get("www-authenticate", "").lower()
 
 
-# Set by _McpSession.connect so _tool_http_client_factory can hook the client the SDK builds for that session.
+# Set by _McpSession.connect so _tool_http_client_factory can hook the client the SDK builds.
 _SESSION_POSTS: contextvars.ContextVar[Optional[_PostTracker]] = contextvars.ContextVar(
     "mcp_session_posts", default = None
 )
 
 
 def is_stdio(address: str) -> bool:
-    """A non-HTTP address is a local stdio command, e.g. 'npx -y
-    @modelcontextprotocol/server-filesystem /path'."""
     return not address.strip().lower().startswith(("http://", "https://"))
 
 
@@ -462,7 +458,7 @@ def _split_windows_command_line(address: str) -> list[str]:
             backslashes = 0
             i += 1
             continue
-        # list2cmdline splits only on space and tab; other Unicode or control whitespace is argument data and must not be split.
+        # list2cmdline splits only on space and tab; other whitespace is argument data.
         if ch in (" ", "\t") and not in_quotes:
             if backslashes:
                 current.extend("\\" * backslashes)
@@ -495,7 +491,6 @@ def _split_windows_command_line(address: str) -> list[str]:
 
 
 def parse_stdio_command(address: str) -> list[str]:
-    """Split a stdio command line into argv, shared so validation and transport quote alike."""
     posix = sys.platform != "win32"
     if posix:
         return shlex.split(address, posix = posix)
@@ -505,7 +500,6 @@ def parse_stdio_command(address: str) -> list[str]:
 
 
 def join_stdio_command(parts: list[str]) -> str:
-    """Inverse of parse_stdio_command: list2cmdline on Windows so paths round-trip, shlex.join elsewhere."""
     if sys.platform == "win32":
         return subprocess.list2cmdline(parts)
     return shlex.join(parts)
@@ -529,8 +523,7 @@ def _without_value(exe: str) -> str:
 
 
 def _session_log_id(url: str) -> str:
-    """Non-secret log label: never log the raw address, since argv and query can hold credentials;
-    use the executable basename or host plus a short digest"""
+    """Never log the raw address: argv and query can hold credentials."""
     digest = hashlib.sha256(url.encode()).hexdigest()[:12]
     if not is_stdio(url):
         try:
@@ -546,7 +539,7 @@ def _session_log_id(url: str) -> str:
     return f"{exe}#{digest}"
 
 
-# httpx prints a redirect's Location as sent, so it can be relative. An apostrophe inside a word is part of the URL.
+# httpx prints a redirect's Location as sent, so it can be relative.
 _URL_IN_TEXT = re.compile(
     r"(?:(https?://)(?:[^/\s?#\"]*@)?([^/\s?#@'\"]+)|(?<=Redirect location: '))(?:[^\s'\"]|'+(?=\w))*",
     re.IGNORECASE,
@@ -572,7 +565,7 @@ _NOT_A_KEY = re.compile(r"--.*|([A-Za-z]:)?[/\\].*|[~.@].*|[a-z._:/-]+(@.*)?")
 
 
 def _address_hider(url: str):
-    """Hides key-like pieces of the address wherever they appear; a URL with a login or query keeps only its host."""
+    """Hides key-like address pieces; a URL with a login or query keeps only its host."""
     exe, urls, words, values = "", [url], [], []
     try:
         if is_stdio(url):
@@ -621,7 +614,7 @@ class _HideAddresses(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         text = record.getMessage()
         if record.exc_info and record.exc_info[1]:
-            # Log only: the error itself keeps its text, since the user may need a redirect's target.
+            # Log only: the error keeps its text, as the user may need a redirect's target.
             text += "\n" + logging.Formatter().formatException(record.exc_info)
             record.exc_info = None
         record.msg, record.args = _URL_IN_TEXT.sub(_host_only, text), None
@@ -641,7 +634,7 @@ def _remote_pauses_local_mcp() -> bool:
 
 
 def stdio_mcp_enabled() -> bool:
-    """Stdio MCP spawns local processes outside the sandbox: loopback only via UNSLOTH_STUDIO_ALLOW_STDIO_MCP; Colab and network binds off unless set."""
+    """Stdio MCP spawns local processes outside the sandbox, so it needs UNSLOTH_STUDIO_ALLOW_STDIO_MCP=1."""
     if _managed_mcp_restricted():
         return False
     if os.environ.get("UNSLOTH_STUDIO_ALLOW_STDIO_MCP") != "1":
@@ -701,11 +694,13 @@ _STDIO_STDERR: contextvars.ContextVar[Optional[Any]] = contextvars.ContextVar(
     "_STDIO_STDERR", default = None
 )
 _STDERR_TAIL_CHARS = 600
+_STDERR_LOG_CHARS = 4000
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 class StdioStderr:
     tail = ""
+    log = ""
 
 
 @contextmanager
@@ -736,7 +731,10 @@ def capture_stdio_stderr(url: str, captured: StdioStderr):
         from utils.native_path_leases import redact_native_paths
 
         # Redact first: whitespace folding or truncation can split a registered path.
-        text = " ".join(redact_native_paths(text).split())
+        text = redact_native_paths(text)
+        lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+        captured.log = "\n".join(lines)[-_STDERR_LOG_CHARS:]
+        text = " ".join(text.split())
         if len(text) > _STDERR_TAIL_CHARS:
             text = "..." + text[-_STDERR_TAIL_CHARS:]
         captured.tail = text
@@ -807,7 +805,6 @@ def _registration_status(error: BaseException) -> Optional[int]:
 
 
 def registration_refused(error: BaseException) -> bool:
-    """The authorization server has no dynamic client registration, so sign-in needs a client the user created."""
     status = _registration_status(error)
     # A rate limit or an outage says nothing about whether registration exists.
     return status is not None and status != 429 and status < 500
@@ -866,16 +863,19 @@ def connection_error_detail(
     url: str,
     fallback: str = "Could not connect. Try again.",
 ) -> str:
-    """One readable sentence for a failed connection instead of the HTTP client's raw text."""
     from fastapi import HTTPException
+    from utils.code_integrity import refused_library_message
+    from utils.encryption_support import EncryptionUnavailable
     from utils.utils import safe_curated_detail
 
     chain = _error_chain(error)
     for item in chain:
-        if isinstance(item, (McpAccessRefused, McpSignInRequired)):
+        if isinstance(item, (McpAccessRefused, McpSignInRequired, EncryptionUnavailable)):
             return str(item)
         if isinstance(item, HTTPException) and isinstance(item.detail, str):
             return item.detail
+    if (refused := refused_library_message(error, "Using MCP servers")) is not None:
+        return refused
     if is_stdio(url):
         return _local_error_detail(chain, url) or safe_curated_detail(error, fallback)
     parts = urlsplit(url)
@@ -940,7 +940,7 @@ def connection_error_detail(
 
 
 def parse_server_headers(server: dict) -> Optional[dict]:
-    """Parsed headers_json; for stdio servers this dict is the process env, not HTTP headers."""
+    """For stdio servers this dict is the process env, not HTTP headers."""
     raw = server.get("headers_json")
     if not raw:
         return None
@@ -949,6 +949,18 @@ def parse_server_headers(server: dict) -> Optional[dict]:
     except (json.JSONDecodeError, ValueError):
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def connection_headers(server: dict) -> Optional[dict]:
+    from storage.mcp_servers_db import require_readable
+    require_readable(server)
+    return parse_server_headers(server)
+
+
+def may_be_local(server: dict) -> bool:
+    """An address that cannot be read can be a command, so it keeps the rules of one."""
+    from storage.mcp_servers_db import UNREADABLE_ADDRESS
+    return is_stdio(server["url"]) or server["url"] == UNREADABLE_ADDRESS
 
 
 def _oauth_store():
@@ -981,8 +993,7 @@ def _oauth_store():
 
 
 def _strip_client_id_under_basic_auth(auth) -> None:
-    """Strict servers (Notion) 401 on client_id in the body under Basic auth, as two auth methods
-    (RFC 6749 2.3); RFC 6749 3.2.1 makes it a MAY once authenticated, so dropping it is safe."""
+    """Strict servers (Notion) 401 on client_id in the body under Basic auth (RFC 6749 2.3)."""
     context = getattr(auth, "context", None)
     prepare = getattr(context, "prepare_token_auth", None)
     if prepare is None:
@@ -998,7 +1009,7 @@ def _strip_client_id_under_basic_auth(auth) -> None:
     try:
         context.prepare_token_auth = prepare_token_auth
     except Exception as exc:  # noqa: BLE001
-        # The SDK reach-in must never break OAuth: without it only strict servers fail, as before.
+        # The SDK reach-in must never break OAuth: without it only strict servers fail.
         logger.warning("MCP OAuth: client_id fixup could not be applied: %s", exc)
 
 
@@ -1023,7 +1034,7 @@ class _RootSlashIssuer(str):
 
 
 def _accept_root_issuer_slash(auth) -> None:
-    """Google advertises https://accounts.google.com/ but issues https://accounts.google.com (python-sdk#1919)."""
+    """Google advertises https://accounts.google.com/ but issues it without the slash (python-sdk#1919)."""
     expected = getattr(auth, "_expected_issuer", None)
     if expected is None:
         logger.warning("MCP OAuth: _expected_issuer missing; issuer slash fixup skipped")
@@ -1040,6 +1051,20 @@ def _accept_root_issuer_slash(auth) -> None:
 
 
 _OAUTH_METADATA_COLLECTION = "mcp-oauth-server-metadata"
+
+
+def _token_came_from(auth, metadata) -> bool:
+    """Whether the saved token fits the saved server. Older sign-ins do not name theirs; the two are saved together."""
+    from mcp.client.auth.utils import issuers_match
+
+    token, client = getattr(auth, "_stored_token", None), auth.context.client_info
+    return (
+        token is not None
+        and client is not None
+        and token.bound_client_id in (None, client.client_id)
+        and token.token_endpoint in (None, str(metadata.token_endpoint))
+        and (token.bound_issuer is None or issuers_match(token.bound_issuer, str(metadata.issuer)))
+    )
 
 
 def _remember_server_metadata(auth, store) -> None:
@@ -1066,13 +1091,20 @@ def _remember_server_metadata(auth, store) -> None:
             logger.warning("MCP OAuth: could not load the saved server metadata: %s", exc)
             return
         context.oauth_metadata = metadata
-        if hasattr(context, "token_endpoint") and hasattr(context, "token_issuer"):
-            # fastmcp>=4.2.11 refreshes only at a known issuer; asking the MCP server drops Google's token.
+        if not hasattr(context, "token_endpoint"):
+            return
+        # fastmcp>=4.2.11 refreshes only where the token came from; asking the MCP server drops Google's token.
+        if hasattr(context, "token_client_id"):  # 4.2.12
+            if not _token_came_from(auth, metadata):
+                context.oauth_metadata = None
+                return
+            context.token_client_id = context.client_info.client_id
+        elif hasattr(context, "token_issuer"):  # 4.2.11
             if context.token_issuer is None:
                 context.token_issuer = context.current_issuer()
             else:
                 context.auth_server_url = context.token_issuer
-            context.token_endpoint = context.current_token_endpoint()
+        context.token_endpoint = context.current_token_endpoint()
 
     async def _set_tokens(tokens):
         await set_tokens(tokens)
@@ -1124,17 +1156,45 @@ def _send_issued_secret(auth) -> None:
     adapter.set_client_info = _set
 
 
+@asynccontextmanager
+async def _address_client(auth, refusal):
+    """Home Assistant identifies an app by its callback origin (IndieAuth)."""
+    from fastmcp.client.auth.oauth import ClientNotFoundError
+
+    context = auth.context
+    authorize = auth._perform_authorization
+
+    @wraps(authorize)
+    async def _perform_authorization():
+        try:
+            return await authorize()
+        except ClientNotFoundError:
+            raise refusal
+
+    context.client_metadata_url = urljoin(str(context.client_metadata.redirect_uris[0]), "/")
+    auth._perform_authorization = _perform_authorization
+    try:
+        yield
+    finally:
+        context.client_metadata_url = None
+        auth._perform_authorization = authorize
+
+
 def oauth_refresh_lock(url: str) -> threading.Lock:
     with _oauth_refresh_locks_guard:
         return _oauth_refresh_locks.setdefault(_account_key(url), threading.Lock())
 
 
 def _serialize_token_refresh(auth, lock: threading.Lock) -> None:
-    """Parallel refreshes each rotate the token and the one saved last can be revoked, forcing re-consent (#18164)."""
+    """Parallel refreshes each rotate the token and the last saved can be revoked (#18164)."""
+    from mcp.client.auth.exceptions import OAuthRegistrationError
+
     flow = auth.async_auth_flow
 
+    @wraps(flow)
     async def async_auth_flow(request):
         refused = None
+        registration_error = None
         while True:
             held = False
             if refused is not None or not auth._initialized or not auth.context.is_token_valid():
@@ -1147,7 +1207,12 @@ def _serialize_token_refresh(auth, lock: threading.Lock) -> None:
                     tokens = auth.context.current_tokens
                     if refused is not None and tokens and tokens.access_token == refused:
                         auth.context.token_expiry_time = time.time() - 1
-                async with aclosing(flow(request)) as gen:
+                client = (
+                    _address_client(auth, registration_error)
+                    if registration_error
+                    else nullcontext()
+                )
+                async with client, aclosing(flow(request)) as gen:
                     response = None
                     while True:
                         try:
@@ -1166,6 +1231,18 @@ def _serialize_token_refresh(auth, lock: threading.Lock) -> None:
                         ):
                             refused = auth.context.current_tokens.access_token
                             break
+            except OAuthRegistrationError as exc:
+                metadata = auth.context.oauth_metadata
+                if (
+                    registration_error is not None
+                    or auth.context.client_info is not None
+                    or metadata is None
+                    or metadata.registration_endpoint
+                    or not metadata.client_id_metadata_document_supported
+                    or not registration_refused(exc)
+                ):
+                    raise
+                registration_error = exc
             finally:
                 if held:
                     lock.release()
@@ -1423,6 +1500,46 @@ def _scoped_client_metadata_type():
     return ScopedClientMetadata
 
 
+def _reuse_registered_redirect_port(auth, host: str) -> None:
+    authorize = getattr(auth, "_perform_authorization", None)
+    if authorize is None or host not in OAUTH_CALLBACK_HOSTS:
+        return
+
+    @wraps(authorize)
+    async def _perform_authorization():
+        # Some servers match the entire registered URI, including the loopback port.
+        saved = getattr(auth.context.client_info, "redirect_uris", None)
+        port = saved[0].port if saved else None
+        if not port or str(saved[0]) != f"http://{host}:{port}/callback":
+            return await authorize()
+        # FastMCP awaits the authorization server before starting its own listener.
+        with _oauth_refresh_locks_guard:
+            claimed = port not in _oauth_callback_ports
+            if claimed:
+                _oauth_callback_ports.add(port)
+        if not claimed:
+            return await authorize()
+        metadata = auth.context.client_metadata
+        fresh_port, fresh_uris = auth.redirect_port, metadata.redirect_uris
+        try:
+            try:
+                probe = await asyncio.get_running_loop().create_server(
+                    asyncio.Protocol, host, port, start_serving = False
+                )
+            except OSError:
+                return await authorize()
+            probe.close()
+            metadata.redirect_uris = [saved[0]]
+            auth.redirect_port = port
+            return await authorize()
+        finally:
+            auth.redirect_port, metadata.redirect_uris = fresh_port, fresh_uris
+            with _oauth_refresh_locks_guard:
+                _oauth_callback_ports.remove(port)
+
+    auth._perform_authorization = _perform_authorization
+
+
 def _oauth(
     url: str,
     oauth_client_id: Optional[str] = None,
@@ -1446,7 +1563,7 @@ def _oauth(
         if oauth_session:
             from key_value.aio.wrappers.prefix_keys import PrefixKeysWrapper
             store = PrefixKeysWrapper(store, prefix = oauth_session)
-    # A pre-registered client skips Dynamic Client Registration (Google's MCP servers have no /register).
+    # A pre-registered client skips Dynamic Client Registration (Google's MCP servers lack /register).
     auth = OAuth(
         mcp_url = url,
         token_storage = store,
@@ -1477,6 +1594,10 @@ def _oauth(
             auth, None if oauth_isolated else oauth_server_id, oauth_session
         )
     else:
+        if not oauth_client_id:
+            _reuse_registered_redirect_port(
+                auth, oauth_callback_host or DEFAULT_OAUTH_CALLBACK_HOST
+            )
         _share_signin_link(auth)
     return auth
 
@@ -1532,7 +1653,7 @@ _ACCOUNT_CLAIMS = ("email", "preferred_username", "upn", "name")
 
 
 def token_account_label(access_token: Optional[str]) -> Optional[str]:
-    """Who a JWT access token says it belongs to; display only, so the signature is not checked."""
+    """Display only, so the JWT signature is not checked."""
     parts = (access_token or "").split(".")
     if len(parts) != 3:
         return None
@@ -1559,7 +1680,7 @@ async def oauth_account_label(url: str, **oauth) -> Optional[str]:
 
 
 async def clear_oauth_tokens_async(url: str, *, oauth_session: Optional[str] = None) -> None:
-    """Must clear tokens on delete, URL change or OAuth disable: fastmcp keys them by URL, so a re-register reuses the old token; errors must not 500."""
+    """Call on delete, URL change or OAuth disable: fastmcp keys tokens by URL, so a re-register reuses them."""
     try:
         await _oauth(url, oauth_session = oauth_session).token_storage_adapter.clear()
     except Exception as exc:  # noqa: BLE001
@@ -1572,7 +1693,6 @@ _WINDOWS_LAUNCHER_SUFFIXES = (".cmd", ".exe", ".bat", ".ps1")
 
 
 def _launcher_name(command: str) -> str:
-    """argv[0] reduced to its bare launcher name, Windows suffix stripped."""
     name = os.path.basename(command).lower()
     for suffix in _WINDOWS_LAUNCHER_SUFFIXES:
         if name.endswith(suffix):
@@ -1581,7 +1701,6 @@ def _launcher_name(command: str) -> str:
 
 
 def _is_node_command(command: str) -> bool:
-    """Whether argv[0] is a Node launcher, the only kind given the managed runtime."""
     return _launcher_name(command) in _NODE_COMMANDS
 
 
@@ -1607,7 +1726,7 @@ def _runtime_requirements(command: Optional[str]) -> tuple[bool, bool]:
 
 
 def _path_key(env: dict) -> str:
-    """The env key holding PATH; Windows names are case-insensitive, so match any case there."""
+    """Windows env names are case-insensitive, so match any case there."""
     if _IS_WINDOWS:
         for key in env:
             if key.upper() == "PATH":
@@ -1629,7 +1748,6 @@ def _stdio_folder(headers: Optional[dict]) -> Optional[str]:
 
 
 def _stdio_env(headers: Optional[dict], command: Optional[str] = None) -> Optional[dict]:
-    """Stdio env: own vars plus the managed Node bin on PATH, so npx runs without system Node."""
     env = {k: v for k, v in (headers or {}).items() if k != STDIO_FOLDER_VARIABLE}
     for key, value in env.items():
         if not isinstance(key, str) or not isinstance(value, str):
@@ -1661,9 +1779,7 @@ def _stdio_env(headers: Optional[dict], command: Optional[str] = None) -> Option
 
 
 def _stdio_argv(parts: list, env: Optional[dict]) -> list:
-    """argv with argv[0] resolved against the child's PATH. Windows resolves the command against the
-    parent environment before ``env`` applies, so a managed-only ``npx`` has to be handed over as
-    a full path."""
+    """Windows resolves the command against the parent env before ``env`` applies, so argv[0] needs a full path."""
     path_key = _path_key(env or {})
     explicit_path = env is not None and path_key in env
     path = (env or {}).get(path_key)
@@ -1774,7 +1890,6 @@ def _client(
         return Client(chat_tools_mcp())
 
     if is_stdio(url):
-        # Belt-and-suspenders: never spawn unless stdio is enabled on this host.
         if not stdio_mcp_enabled():
             raise PermissionError("stdio MCP servers are disabled on this host")
         from fastmcp.client.transports import StdioTransport
@@ -1873,7 +1988,7 @@ _SESSION_CLOSE_TIMEOUT = 10.0
 _SESSION_WEDGE_MARGIN = 15.0
 _SESSION_LIVENESS_TIMEOUT = 5.0
 _CANCEL_UNWIND_TIMEOUT = 2.0
-# With no read cap, a still-open abandoned reply is bounded by retiring its session after the old cap or a pile-up.
+# With no read cap, a session with abandoned replies still open is retired after the old cap or a pile-up.
 _ABANDONED_REPLY_TIMEOUT = 300.0
 _MAX_ABANDONED_REPLIES = 8
 # Idle HTTP sessions are re-proved with tools/list: servers may expire them and HTTP has no probe.
@@ -1898,15 +2013,14 @@ _MAX_SESSIONS = _max_sessions_from_env()
 
 
 def _connect_window(url: str, timeout: Optional[float]) -> Optional[float]:
-    """Only stdio gets the cold-start cap, since its first run may download a package; HTTP does not."""
+    """Only stdio gets the cold-start cap, as its first run may download a package."""
     if timeout is None or not is_stdio(url):
         return timeout
     return min(timeout, _STDIO_CONNECT_TIMEOUT)
 
 
 class _ConnectTimeout(asyncio.TimeoutError):
-    """Ran out of time before the transport was up. Carries the window that actually expired, which
-    is not the caller's timeout when stdio's cold-start cap is the tighter bound."""
+    """Carries the expired window, which may be stdio's cold-start cap, not the caller's timeout."""
 
     def __init__(self, window: Optional[float]):
         super().__init__()
@@ -1914,8 +2028,7 @@ class _ConnectTimeout(asyncio.TimeoutError):
 
 
 def _is_tool_error(exc: BaseException) -> bool:
-    """Version-safe: fastmcp 3.0.2 has no dead probe. ToolError (tool ran and errored) leaves the
-    transport alive, so the session is kept; other call_tool errors are transport-level"""
+    """ToolError (tool ran and errored) leaves the transport alive, so the session is kept."""
     try:
         from fastmcp.exceptions import ToolError
     except Exception:  # noqa: BLE001
@@ -1934,13 +2047,11 @@ def _is_protocol_error(exc: BaseException) -> bool:
         except Exception:  # noqa: BLE001
             continue
         if cls is not None and isinstance(exc, cls):
-            # Only when the server sent an error object, not for a synthetic MCPError.
             return getattr(exc, "error", None) is not None
     return False
 
 
-# HTTP 404 for an unknown Mcp-Session-Id, so the request never ran: the client SDK's "Session terminated"
-# stand-in, or the server body mcp 2.x relays (Python SDK -32600 / TypeScript SDK -32001 "Session not found").
+# HTTP 404 for an unknown Mcp-Session-Id, so the request never ran; wording and code vary by SDK.
 _SESSION_GONE_MESSAGES = ("Session terminated", "Session not found")
 _SESSION_GONE_CODES = (32600, -32600, -32001)
 
@@ -1954,8 +2065,7 @@ def _is_session_terminated(exc: BaseException) -> bool:
     )
 
 
-# SEP-2243: a modern server rejects a tools/call (unrun) with HeaderMismatch when the client mirrored no
-# Mcp-Param-* headers; the SDK only mirrors them for tools this session listed.
+# SEP-2243: HeaderMismatch rejects a tools/call (unrun) that lacks the Mcp-Param-* headers.
 _HEADER_MISMATCH = -32020
 
 
@@ -1974,7 +2084,7 @@ async def _call_tool_with_param_headers(
     args: dict,
     config_check = None,
 ):
-    """The spec's recovery, as in the mcp and Go SDK clients: on HeaderMismatch re-list tools and resend once."""
+    """The spec's recovery: on HeaderMismatch re-list tools and resend once."""
     try:
         return await client.call_tool(name, args, raise_on_error = False)
     except Exception as exc:
@@ -1992,7 +2102,7 @@ async def _call_tool_with_param_headers(
 
 
 def _stream_closed(client) -> Optional[bool]:
-    # mcp 2.x flags its dispatcher once the read stream ends (a dropped SSE connection); None if the SDK hides it.
+    # mcp 2.x flags its dispatcher once the read stream ends; None if the SDK hides it.
     try:
         closed = client.session._dispatcher._closed
     except Exception:  # noqa: BLE001
@@ -2001,7 +2111,7 @@ def _stream_closed(client) -> Optional[bool]:
 
 
 def _connection_lost(session, exc: BaseException) -> bool:
-    # The SDK raises its own MCPError -32000 "Connection closed" for a dropped stream, which reads like a server reply.
+    # The SDK raises its own MCPError -32000 for a dropped stream, which reads like a server reply.
     closed = _stream_closed(session.client)
     if closed is not None:
         return closed
@@ -2013,7 +2123,7 @@ def _connection_lost(session, exc: BaseException) -> bool:
 
 
 def _transport_dead(session) -> bool:
-    """stdio and a closed stream can prove a transport dead; otherwise HTTP reads unknown, so this returns False there."""
+    """Only stdio and a closed stream can prove a transport dead; otherwise HTTP is unknown and returns False."""
     client = getattr(session, "client", None)
     if client is None:
         return True
@@ -2038,10 +2148,10 @@ def _transport_dead(session) -> bool:
 
 
 def _needs_idle_recheck(session, idle_for: float, remaining: Optional[float]) -> bool:
-    """Idle HTTP sessions are re-proved since a server may drop one silently; stdio is exempt; skipped when the budget is too small to afford the probe."""
+    """A server may drop an idle HTTP session silently; skipped when the budget cannot afford the probe."""
     if is_stdio(session.url):
         return False
-    # Negative means this borrower connected the session itself, so the handshake it just completed is proof enough.
+    # Negative means this borrower connected the session itself, so its handshake is proof enough.
     if idle_for < 0.0 or idle_for < _HTTP_IDLE_RECHECK:
         return False
     return remaining is None or remaining > _SESSION_LIVENESS_TIMEOUT * 2
@@ -2053,7 +2163,7 @@ def _session_responsive(
     cancel_event = None,
     timeout_is_fatal: bool = True,
 ) -> bool:
-    """Silence condemns a dirty session; an idle one retires only on definite failure; probe is one raw tools/list page, not ping or auto-paginating list_tools."""
+    """The probe is one raw tools/list page, not ping or the auto-paginating list_tools."""
     client = session.client
     if client is None:
         return False
@@ -2100,8 +2210,7 @@ def _abort_future(future) -> None:
 
 
 def _poolable_oauth(oauth: Optional[dict]) -> bool:
-    """A web sign-in never opens a browser mid-call, so its session can be kept like a header-auth one.
-    Scoped connectors (Slack, Google) check their grant and ask for approval per call, so they reconnect."""
+    """Scoped connectors (Slack, Google) check their grant and ask for approval per call, so they reconnect."""
     oauth = oauth or {}
     return bool(
         oauth.get("oauth_flow") == OAUTH_FLOW_WEB
@@ -2136,7 +2245,7 @@ class _McpSession:
         self.headers = headers
         self.client = None
         self.closed = threading.Event()
-        self.defunct = False  # discarded; close once in_flight drains (see _retire)
+        self.defunct = False  # discarded; close once in_flight drains
         self.dirty = False  # a call was abandoned on it; ping before reuse
         self.abandoned_at: Optional[float] = None
         self.abandoned = 0
@@ -2158,7 +2267,7 @@ class _McpSession:
         self._thread.start()
 
     def note_abandoned(self, slot: _PostSlot) -> None:
-        """Record a call abandoned mid-flight on an HTTP transport (stdio has no reply socket to leak)."""
+        """On stdio there is no reply socket to leak."""
         if is_stdio(self.url):
             return
         if self.posts.installed:
@@ -2169,7 +2278,6 @@ class _McpSession:
         self.abandoned += 1
 
     def abandoned_overdue(self, now: Optional[float] = None) -> bool:
-        """Whether still-open abandoned replies require closing the session rather than probing it."""
         now = time.monotonic() if now is None else now
         if self.posts.installed:
             pending = self.posts.pending()
@@ -2219,7 +2327,6 @@ class _McpSession:
             return client
 
         future = asyncio.run_coroutine_threadsafe(_open(), self.loop)
-        # timeout=None is no connect deadline; else _connect_window() caps stdio at its cold-start limit.
         window = _connect_window(self.url, timeout)
         deadline = None if window is None else time.monotonic() + window
         while True:
@@ -2295,7 +2402,7 @@ class _McpSession:
                 client, self.client = self.client, None
                 if client is not None:
                     await client.__aexit__(None, None, None)
-                # Cancel in-flight calls so they unwind before loop.stop; closed has already released run() waiters.
+                # Cancel in-flight calls so they unwind before loop.stop.
                 for task in asyncio.all_tasks():
                     if task is not asyncio.current_task():
                         task.cancel()
@@ -2323,10 +2430,8 @@ class _McpSession:
 _mcp_sessions: dict[tuple, _McpSession] = {}
 
 
-# Per-key locks so a slow connect/close never blocks unrelated servers; the global lock only guards the dicts.
+# The global lock only guards the dicts, so a slow connect or close never blocks unrelated servers.
 class _McpKeyLock:
-    """A per-key lock that can be removed once nobody references it."""
-
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.users = 0  # guarded by _mcp_sessions_lock
@@ -2335,12 +2440,10 @@ class _McpKeyLock:
 _mcp_key_locks: dict[tuple, _McpKeyLock] = {}
 _mcp_sessions_lock = threading.Lock()
 _mcp_reaper_started = False
-# Sessions discarded while somebody else was mid-call, closed by one worker off the request path. See _close_detached.
 _mcp_cleanup_lock = threading.Lock()
 _mcp_cleanup_queue: list = []
-# Depth past which an evicting caller closes the overflow itself. See _close_detached.
+# Depth past which an evicting caller closes the overflow itself.
 _MAX_PENDING_CLOSES = 8
-# How wide close_mcp_sessions fans out. See _close_all.
 _MAX_CLOSE_THREADS = 16
 _mcp_cleanup_worker: Optional[threading.Thread] = None
 # Bumped on every close so an in-flight connect discards its session instead of publishing it.
@@ -2395,7 +2498,7 @@ def _session_key(
 
 
 def _checkout_session(key: tuple) -> tuple[Optional[_McpSession], float]:
-    """Returns the idle gap, not stored on the session, since concurrent borrowers would overwrite it."""
+    """Returns the idle gap, not stored on the session: concurrent borrowers would overwrite it."""
     session = _mcp_sessions.get(key)
     if session is not None and session.is_connected():
         now = time.monotonic()
@@ -2407,7 +2510,6 @@ def _checkout_session(key: tuple) -> tuple[Optional[_McpSession], float]:
 
 
 def _borrow_key_lock(key: tuple) -> _McpKeyLock:
-    """Return a stable per-key lock while a caller waits for/connects it."""
     key_lock = _mcp_key_locks.setdefault(key, _McpKeyLock())
     key_lock.users += 1
     return key_lock
@@ -2452,7 +2554,7 @@ def _get_session(
     use_oauth: bool = False,
     oauth: Optional[dict] = None,
 ) -> tuple[_McpSession, float]:
-    """Key-lock wait and connect share one absolute deadline so slow startups cannot stack timeouts; only the borrower may act on its idle gap."""
+    """Key-lock wait and connect share one absolute deadline so slow startups cannot stack timeouts."""
     global _mcp_reaper_started
     key = _session_key(url, headers, scope, oauth)
     with _mcp_sessions_lock:
@@ -2507,7 +2609,7 @@ def _get_session(
                     )
                     if not closed_while_connecting:
                         session.in_flight = 1
-                        evicted = _evict_lru_locked()  # bound the cache (LRU idle)
+                        evicted = _evict_lru_locked()
                         _mcp_sessions[key] = session
                         if not _mcp_reaper_started:
                             _mcp_reaper_started = True
@@ -2536,7 +2638,7 @@ def _release_session(session: _McpSession, defer_close: bool = False) -> None:
         session.in_flight = max(0, session.in_flight - 1)
         session.last_used = time.monotonic()
         close_now = session.defunct and session.in_flight == 0
-        # Re-enforce the cap once a burst idles; never evict the session just used; the cap is per account, so a call never closes sessions of another account.
+        # The cap is per account, so a call never closes sessions of another account.
         account_id = getattr(session, "account_id", None) or current_account_id()
         mine = {
             k: s
@@ -2563,9 +2665,7 @@ def _release_session(session: _McpSession, defer_close: bool = False) -> None:
 
 
 def _retire_session(session: _McpSession) -> None:
-    """Close a discarded session, but only once no other borrower is mid-call on it: overlapping
-    same-scope calls share one client, and one call's timeout must not kill another's in-flight
-    request. The last borrower's _release_session() performs the deferred close."""
+    """Closes only when no call is in flight; else the last _release_session() performs the close."""
     with _mcp_sessions_lock:
         session.defunct = True
         busy = session.in_flight > 0
@@ -2582,8 +2682,7 @@ def _drop_session(key: tuple, session: _McpSession) -> None:
 
 
 def _evict_lru_locked() -> list:
-    """Caller holds _mcp_sessions_lock; returns idle LRU victims to close outside it; if every
-    session is busy the cache may overshoot the cap rather than kill an in-flight call"""
+    """Caller holds _mcp_sessions_lock and closes the victims outside it; busy sessions may overshoot the cap."""
     victims: list = []
     if len(_mcp_sessions) < _MAX_SESSIONS:
         return victims
@@ -2645,15 +2744,22 @@ def close_mcp_sessions(
     pending, worker = _drain_cleanup_queue()
     _close_all(sessions + pending)
     if worker is not None and worker is not threading.current_thread():
-        # Draining does not recall a popped session, so the join waits for that one close and no longer.
+        # Draining does not recall a popped session, so the join waits for that one close.
         worker.join(_SESSION_CLOSE_TIMEOUT + 5.0)
 
 
 def close_mcp_scopes(matches) -> None:
-    """Close every session whose scope ``matches``; one still mid-call closes on its release."""
+    _close_sessions_where(lambda key: key[2] and matches(key[2]))
+
+
+def close_remote_mcp_sessions() -> None:
+    _close_sessions_where(lambda key: not is_stdio(key[0]))
+
+
+def _close_sessions_where(matches) -> None:
     idle = []
     with _mcp_sessions_lock:
-        for key in [k for k in _mcp_sessions if k[2] and matches(k[2])]:
+        for key in [k for k in _mcp_sessions if matches(k)]:
             session = _mcp_sessions.pop(key)
             _discard_key_lock(key)
             session.defunct = True
@@ -2693,7 +2799,7 @@ def _close_all(sessions: list) -> None:
 
 
 def _close_detached(sessions: list) -> None:
-    """One worker, not a thread per session, so closes cannot spawn unbounded threads; past _MAX_PENDING_CLOSES the caller closes the overflow as backpressure."""
+    """One worker bounds the threads; past _MAX_PENDING_CLOSES the caller closes the overflow as backpressure."""
     global _mcp_cleanup_worker
     if not sessions:
         return
@@ -2714,14 +2820,13 @@ def _cleanup_worker() -> None:
     while True:
         with _mcp_cleanup_lock:
             if not _mcp_cleanup_queue:
-                _mcp_cleanup_worker = None  # _close_detached starts the next one
+                _mcp_cleanup_worker = None
                 return
             session = _mcp_cleanup_queue.pop(0)
         _close_quietly(session)
 
 
 def _drain_cleanup_queue() -> tuple[list, Optional[threading.Thread]]:
-    """Takes back unstarted cleanups and the worker so a caller can wait out the active close."""
     with _mcp_cleanup_lock:
         pending = list(_mcp_cleanup_queue)
         _mcp_cleanup_queue.clear()
@@ -2735,7 +2840,6 @@ def _close_quietly(session) -> None:
         logger.exception("Closing a discarded MCP session failed")
 
 
-# Legacy alias kept for callers of the old name.
 close_stdio_sessions = close_mcp_sessions
 
 
@@ -2749,7 +2853,6 @@ def _reset_after_fork() -> None:
     _mcp_key_locks.clear()
     _mcp_connects_in_flight = 0
     _mcp_reaper_started = False
-    # The cleanup worker did not survive the fork either, and its queue holds the parent's sessions.
     _mcp_cleanup_lock = threading.Lock()
     _mcp_cleanup_queue.clear()
     _mcp_cleanup_worker = None
@@ -2814,8 +2917,6 @@ MAX_MCP_RESOURCES = 200
 
 
 class McpToolList(list):
-    """Tools plus the resources listed on the same connection."""
-
     resources: Optional[list[dict]] = None
     discord_app: Optional[dict] = None
     account: Optional[str] = None
@@ -2869,7 +2970,7 @@ _METHOD_NOT_FOUND = -32601
 
 
 async def _list_resources(client, tools: McpToolList, url: str) -> None:
-    """Fills tools.resources page by page; complete stays False if the listing fails or is cut off."""
+    """complete stays False if the listing fails or is cut off."""
     capabilities = _capabilities(client)
     if capabilities is not None and getattr(capabilities, "resources", None) is None:
         return
@@ -2882,7 +2983,6 @@ async def _list_resources(client, tools: McpToolList, url: str) -> None:
             listed.extend(getattr(page, "resources", None) or ())
             tools.resources = _resource_entries(listed)
             cursor = getattr(page, "next_cursor", None)
-            # A repeated cursor would loop forever.
             if not cursor or cursor in cursors:
                 break
             cursors.add(cursor)
@@ -3080,13 +3180,12 @@ async def offers_sign_in(url: str, refusal: McpAccessRefused, timeout: float) ->
         return any(await asyncio.gather(*(published(client, address) for address in addresses)))
 
 
-# Probe only on cache miss, off the chat send's critical path. Complete probes cached forever.
 _tool_cache: dict[str | tuple[str, str], list[dict]] = {}
 _tool_cache_lock = threading.RLock()
 _tool_cached_at: dict[str | tuple[str, str], float] = {}
 TOOL_REFRESH_SECONDS = 600.0
 
-# Failed server's re-probe cooloff (monotonic time); cleared on a good probe or eviction.
+# Monotonic time before which a failed server is not re-probed.
 _probe_cooloff_until: dict[str | tuple[str, str], float] = {}
 
 _probe_refusals: dict[str | tuple[str, str], str] = {}
@@ -3105,8 +3204,6 @@ def mcp_server_snapshot_guard() -> asyncio.Lock:
 
 
 def serialize_mcp_server_mutation(handler):
-    """Run an MCP mutation from validation through row/cache commit as one snapshot."""
-
     @wraps(handler)
     async def _serialized(*args, **kwargs):
         async with mcp_server_snapshot_guard():
@@ -3238,7 +3335,6 @@ def _settle_saved_lists(lists: list[McpToolList], listed: Optional[list]) -> Non
 
 
 def commit_tool_refresh(server: dict, result: list[dict] | McpAccessRefused) -> None:
-    """Commit a background result only while its connection is still current."""
     from storage import mcp_servers_db
 
     # Edits invalidate after committing: the read and the write share one lock hold.
@@ -3330,7 +3426,6 @@ def _invalidate_oauth_catalog(server_id: Optional[str], session: Optional[str]) 
 
 
 def invalidate_tool_cache(server_id: Optional[str] = None) -> None:
-    """Evict one server's cached tools, or every entry when server_id is None."""
     with _tool_cache_lock:
         if server_id is None:
             account_id = current_account_id()
@@ -3513,7 +3608,6 @@ def _resource_mime(obj: Any) -> Any:
 
 
 def _block_image(block: Any) -> Optional[tuple[str, str]]:
-    # embedded resources keep binary data on resource.blob
     data = getattr(block, "data", None)
     mime = _resource_mime(block)
     if not data:
@@ -3585,7 +3679,6 @@ def _mirrored_extras(value: dict, payloads: set[str]) -> Optional[dict]:
 
 
 def _strip_payloads(value: Any, payloads: set[str]) -> Any:
-    # drop mirrored payloads and the MCP fields of the blocks carrying them, then containers left empty
     if isinstance(value, str):
         return _MIRRORED if value in payloads else value
     if isinstance(value, dict):
@@ -3617,14 +3710,13 @@ def _seeded_image_block(block: Any, mime: str) -> dict:
     return {**out, "type": "image", "mimeType": mime}
 
 
-# Below this an inline "image" is too small to be one, and the text too short to be worth parsing.
+# Text shorter than this cannot hold a real image.
 _INLINE_IMAGE_MIN_CHARS = 1024
 _INLINE_IMAGE_PLACEHOLDER = "<image data moved out of the text>"
 
 
 def _lift_inline_images(text: str) -> tuple[str, list[tuple[str, str]]]:
-    """Moves {"mimeType": "image/*", "data": <base64>} out of JSON text (Unreal's CaptureViewport) onto
-    the image-block path; left in, the model gets megabytes of truncated base64, never a picture."""
+    """Unreal's CaptureViewport puts base64 images in JSON text; left in, the model gets truncated base64."""
     if (
         len(text) < _INLINE_IMAGE_MIN_CHARS
         or '"mimeType"' not in text
@@ -3765,7 +3857,7 @@ def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
         parts.append(_json_text(structured))
     # After the block images: the widget hands images out positionally to the image blocks in its seed.
     for data, mime in lifted:
-        # Some servers send the same image as a block and again inside JSON text.
+        # Some servers repeat a block image inside JSON text.
         if (data, mime) in block_images:
             continue
         if len(data) > budget:
@@ -3797,7 +3889,6 @@ def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
 
 
 def _unwind_budget(unwind_timeout: float, timeout: Optional[float], elapsed: float) -> float:
-    """A cancelled call's unwind wait is the caller's leftover window, never past a deadline."""
     if not unwind_timeout:
         return 0.0
     if timeout is None:
@@ -3811,8 +3902,6 @@ async def _race_tool_call(
     cancel_event,
     unwind_timeout: float = 0.0,
 ) -> Any:
-    """Polls cancel_event alongside the call, so a /cancel interrupts a read already in flight."""
-
     async def _watch_cancel() -> None:
         while cancel_event is not None and not cancel_event.is_set():
             await asyncio.sleep(0.05)
@@ -3873,6 +3962,10 @@ async def _enqueued(tracker: _PostTracker, slot: _PostSlot, call) -> Any:
 
 
 _RESTARTED: contextvars.ContextVar[bool] = contextvars.ContextVar("_RESTARTED", default = False)
+# Whether the app itself reported an error; None when it never answered.
+APP_FAILED: contextvars.ContextVar[Optional[bool]] = contextvars.ContextVar(
+    "mcp_app_failed", default = None
+)
 OUTCOME_UNKNOWN = (
     "It had already been sent, so it may have taken effect. Check before calling it again."
 )
@@ -3913,7 +4006,6 @@ def _call_session_tool(
         raise _MCPCancelled
     if dispatch is None:
         rpc = ("tools/call", name)
-    # One deadline spans every wait and the call, as the one-shot path's single window did.
     deadline = None if timeout is None else time.monotonic() + timeout
 
     def _remaining() -> Optional[float]:
@@ -3932,7 +4024,7 @@ def _call_session_tool(
     if ephemeral:
         scope = f"request-{uuid.uuid4().hex}"
     key = _session_key(url, headers, scope, oauth)
-    # Attempt 0 may reconnect once if the cached session died before dispatch; attempt 1 is fresh.
+    # Attempt 0 may reconnect once if the cached session died before dispatch.
     for attempt in (0, 1):
         session, idle_for = _get_session(
             url, headers, scope, deadline, cancel_event, config_check, use_oauth, oauth
@@ -3958,13 +4050,11 @@ def _call_session_tool(
         slot = None
         retry = False
         try:
-            # Re-check after waiting on the call lock: session may be retired, invalidated or dead.
             if session.closed.is_set():
                 # Intentional close (server update/delete/shutdown): don't retry on stale config.
                 discard_session = True
                 raise RuntimeError("MCP server was updated or removed during the call")
             elif session.defunct:
-                # A same-scope timeout retired this session; switch to a fresh one rather than reuse it.
                 discard_session = True
                 if attempt == 0:
                     retry = True
@@ -3994,7 +4084,6 @@ def _call_session_tool(
             ) and not _session_responsive(
                 session, _remaining(), cancel_event, timeout_is_fatal = session.dirty
             ):
-                # Dirty or idle-HTTP sessions may be dead; reconnect BEFORE dispatch.
                 discard_session = True
                 if attempt == 0:
                     retry = True
@@ -4003,7 +4092,6 @@ def _call_session_tool(
             else:
                 rem = _remaining()
                 slot = _PostSlot(rpc)
-                # raise_on_error=False for the same reason as the one-shot path.
                 coro = _race_tool_call(
                     _enqueued(
                         session.posts,
@@ -4014,17 +4102,15 @@ def _call_session_tool(
                     ),
                     rem,
                     cancel_event,
-                    # Only a cached session is worth waiting on.
                     0.0 if ephemeral else _CANCEL_UNWIND_TIMEOUT,
                 )
                 out = session.run(coro, rem)
-                # A completed round trip proves the transport better than a probe, so it resets the idle clock.
                 session.proved_at = time.monotonic()
                 if out is not None and not ephemeral and _take_restart(key):
                     _RESTARTED.set(True)
                 return out
         except (_MCPCancelled, asyncio.TimeoutError):
-            # Keep the session so Stop doesn't destroy server state; reuse is gated on a live probe.
+            # Keep the session so Stop doesn't destroy server state; reuse needs a live probe.
             session.dirty = True
             if slot is not None:
                 _mark_sent(sys.exc_info()[1])
@@ -4035,19 +4121,18 @@ def _call_session_tool(
             discard_session = True
             raise asyncio.TimeoutError
         except _SessionClosed:
-            # close_mcp_sessions() shut this session mid-call, so do not retry against the stale config.
             discard_session = True
             raise RuntimeError("MCP server was updated or removed during the call")
         except Exception as exc:
             if session.closed.is_set():
-                # Intentional close may look like a transport error or AttributeError; do not treat as crash
+                # An intentional close may look like a transport error or AttributeError.
                 discard_session = True
                 raise RuntimeError("MCP server was updated or removed during the call")
             if _is_session_terminated(exc):
                 # A 404 means the server never processed the request, so reconnect and replay once.
                 discard_session = True
                 retry = attempt == 0
-            # Protocol error = server alive, keep session. Transport error: evict but DO NOT replay.
+            # A transport error evicts the session but must not replay the call.
             elif _is_protocol_error(exc) and not _connection_lost(session, exc):
                 # A protocol error means the server replied, so keep the session but probe it before the next call.
                 session.dirty = True
@@ -4062,7 +4147,7 @@ def _call_session_tool(
         finally:
             if slot is not None:
                 session.posts.settle(slot, abandoned = False)
-            # Drop the broken session from the cache before release, so no caller reuses it.
+            # Uncache the broken session before release, so no caller reuses it.
             if discard_session:
                 _drop_session(key, session)
             _release_session(session, defer_close = not ephemeral)
@@ -4087,7 +4172,7 @@ def call_tool_sync(
     google_approval = None,
     **oauth,
 ) -> str:
-    """Never raises: failures return as Error strings; scope-less HTTP and sign-ins that cannot be pooled connect once per call."""
+    """Never raises: failures return as Error strings."""
 
     if is_studio_tools(url):
         if config_check is not None and not config_check():
@@ -4208,8 +4293,11 @@ def call_tool_sync(
                 f"{REFUSED_ADVICE}"
             )
         logger.exception("MCP call_tool failed for %s: %s", name, exc)
+        if _is_tool_error(exc) or _is_protocol_error(exc):
+            APP_FAILED.set(True)
         return f"Error: MCP tool '{name}' failed: {_call_failure(exc, url)}{_after_sending(exc)}"
 
+    APP_FAILED.set(bool(getattr(result, "is_error", False)))
     body = _flatten_result(result, ui_resource_uri)
     if getattr(result, "is_error", False) or body.startswith("Error:"):
         return body
@@ -4226,7 +4314,7 @@ REFUSED_ADVICE = "Tell the user to fix this server's Authorization header in the
 
 
 def server_unreachable(exc: BaseException) -> bool:
-    """Refused/unanswered connection in cause chain; name match (httpx vendored); TLS excluded."""
+    """Detects a refused or unanswered connection in the cause chain, by name as httpx is vendored; TLS excluded."""
     chain, seen = [], 0
     while exc is not None and seen < 10:
         chain.append(exc)
@@ -4295,10 +4383,10 @@ def _ui_request_sync(
     rpc = None,
     **oauth,
 ) -> Any:
-    """``dispatch(client)`` on the transport call_tool_sync picks for this scope; ``rpc`` = (method, name or URI)."""
+    """``rpc`` is (method, tool name or resource URI)."""
 
     async def _one_shot() -> Any:
-        # As the session branch: an edit during discovery must not reach the old endpoint.
+        # An edit during discovery must not reach the old endpoint.
         if config_check is not None and not config_check():
             raise RuntimeError("MCP server was updated or removed during the call")
         async with _client(url, headers, use_oauth, **oauth) as client:
@@ -4320,6 +4408,8 @@ def _ui_request_sync(
         _hide_address(exc, url)
         if refused:
             raise McpAccessRefused(refused[0]) from exc
+        if _is_protocol_error(exc):
+            APP_FAILED.set(True)
         raise
 
 
@@ -4336,16 +4426,18 @@ def call_tool_structured_sync(
 
 def read_resource_sync(url: str, headers: Optional[dict], uri: str, **kw) -> dict:
     dispatch = lambda client: client.read_resource(uri)  # noqa: E731
-    return _resource_contents(
+    contents = _resource_contents(
         _ui_request_sync(
             url, headers, f"MCP resource '{uri}'", dispatch, rpc = ("resources/read", uri), **kw
         ),
         uri,
     )
+    APP_FAILED.set(False)
+    return contents
 
 
 def _resource_contents(blocks: Any, uri: str) -> dict:
-    """Keyed as McpUiResourceResponse. Of several contents the one matching ``uri`` wins, else the first."""
+    """Of several contents the one matching ``uri`` wins, else the first."""
     import base64
 
     items = list(blocks or [])
@@ -4367,7 +4459,6 @@ def _resource_contents(blocks: Any, uri: str) -> dict:
         except UnicodeDecodeError:
             text = ""
     text = str(text)
-    # Every block for a widget's own multi-block read; a single block is the fields above.
     contents = []
     for item in items if len(items) > 1 else ():
         entry = {"uri": str(getattr(item, "uri", "") or uri)}
@@ -4402,4 +4493,4 @@ def _resource_contents(blocks: Any, uri: str) -> dict:
 
 
 class _MCPCancelled(Exception):
-    """Internal sentinel raised when cancel_event fires before the tool returns."""
+    """Raised when cancel_event fires before the tool returns."""

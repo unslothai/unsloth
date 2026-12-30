@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The MLX reply snapshots decode only the ids since the last safe split, and still equal a full
-re-decode at every step. Built on small in-memory tokenizers, so no MLX and no download."""
-
 import random
 import sys
 import types
@@ -56,7 +53,7 @@ def _byte_level(cleanup = False):
 
 
 def _sentencepiece(decoder, cleanup = False):
-    """A Llama-style piece vocab with <0xNN> byte fallback, so pieces outside it arrive as bytes."""
+    """Pieces outside this vocab arrive as <0xNN> byte fallback."""
     pieces = ["<unk>", "<s>", "</s>"] + [f"<0x{value:02X}>" for value in range(256)]
     pieces += sorted({ch for line in _CORPUS[:2] for ch in line.replace(" ", "▁")})
     pieces += ["▁", "▁the", "▁a", "n't", "'s", "▁.", "▁,", "▁'", "▁n", "ve", "re", "▁▁", "日本"]
@@ -108,8 +105,6 @@ def tokenizer(request):
 
 
 class _Wrapper:
-    """mlx-lm's TokenizerWrapper forwards decode to the Hugging Face tokenizer."""
-
     def __init__(self, tokenizer):
         self._tokenizer = tokenizer
 
@@ -233,8 +228,7 @@ def test_an_unknown_decoder_keeps_the_full_decode(backend):
 
 @pytest.mark.parametrize("scheme", ["always", "first"])
 def test_a_metaspace_piece_ending_in_its_replacement_never_splits_a_cleanup_pattern(scheme):
-    # Metaspace drops the replacement char of a run's first id only: "a▁" decodes alone
-    # to "a" but to "a " mid-reply, so cleanup's " ." spans a split taken after it.
+    # Metaspace drops the replacement char of a run's first id only, so cleanup's " ." can span a split.
     vocab = {"<unk>": 0, "x": 1, "a▁": 2, ".": 3, "'s": 4, "▁b": 5}
     backend = Tokenizer(models.WordLevel(vocab, unk_token = "<unk>"))
     backend.decoder = decoders.Metaspace(prepend_scheme = scheme)
@@ -259,9 +253,6 @@ def test_an_overridden_decode_keeps_the_full_decode():
     tokenizer.__class__ = _Override
     assert split_profile(tokenizer) is None
     assert split_profile(SimpleNamespace(decode = lambda ids, **_k: "")) is None
-
-
-# End to end through the MLX text path, with mlx_lm faked and a real tokenizer.
 
 
 class _Resp:

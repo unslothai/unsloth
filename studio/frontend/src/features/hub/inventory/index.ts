@@ -20,6 +20,9 @@ export {
   deleteCachedModel,
   deleteEngramTable,
   deleteLocalModel,
+  fetchLocalDeletePlan,
+  type LocalDeletePlan,
+  type LocalDeleteResult,
   deleteUploadedDataset,
   revealLocalModel,
   fetchDeleteImpact,
@@ -97,3 +100,4 @@ export type {
   LocalInventoryRow,
   ModelInventoryCapabilities,
 } from "./types";
+export { rereadPendingExtras } from "./pending-extras";

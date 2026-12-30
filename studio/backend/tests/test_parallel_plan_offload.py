@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""parallel_plan.py follows Core on offload layers (block swap) under every multi-GPU layout."""
-
 from __future__ import annotations
 
 import os
@@ -103,11 +101,8 @@ def _moe(
 
 @pytest.fixture
 def _older_core(monkeypatch):
-    """A Core that streams layers under DDP alone: no parallel_capabilities.SWAP_AXES."""
+    """A Core without SWAP_AXES streams layers under DDP alone."""
     monkeypatch.delattr(pp._core_module("parallel_capabilities"), "SWAP_AXES")
-
-
-# ------------------------------------------------------------------ offload layers under each layout
 
 
 @pytest.mark.parametrize("offload", ["auto", 4, "4"])
@@ -118,7 +113,6 @@ def test_ddp_keeps_offload_layers(offload):
     assert rows["ddp"]["available"], rows["ddp"]
     for mode in ("fsdp2", "tp", "pp", "cp"):
         assert rows[mode]["available"], rows[mode]
-    # Over one GPU the layers are streamed, so no other layout is advised.
     big = pp.plan({"parallel_mode": "ddp", "offload_layers": offload}, _host(), _model(need = 20.0))
     assert not any("FSDP2" in w for w in big["warnings"]), big["warnings"]
 
@@ -148,7 +142,7 @@ def test_expert_parallel_keeps_offload_layers():
 
 
 def test_auto_offload_is_off_where_fsdp2_shards_fit():
-    # 20 GB: over one T4, 11 GB sharded. FSDP2 trains it without streaming, as before.
+    # 20 GB is over one T4, but its FSDP2 shards fit without streaming.
     model = _model(need = 20.0)
     for request_ in (_LAYOUTS[0], _LAYOUTS[4]):
         plan = pp.plan({**request_, "offload_layers": "auto"}, _host(), model)
@@ -172,7 +166,6 @@ def test_tensor_parallel_offload_needs_the_zoo_that_keeps_shards(monkeypatch):
         pp.plan({"parallel_mode": "tp", "offload_layers": 4}, _host(), _model())
     assert "pip install --upgrade unsloth_zoo" in err.value.payload["message"], err.value.payload
     assert pp.plan({"parallel_mode": "pp", "offload_layers": 4}, _host(), _model())["mode"] == "pp"
-    # The page turns Auto off for the axes missing here.
     assert pp.capabilities(_host())["offload_axes"] == ["cp", "dp", "ep", "fsdp", "pp"]
 
 
@@ -221,7 +214,6 @@ def test_auto_with_offload_takes_ddp_when_the_model_fits():
 
 
 def test_auto_with_an_offload_count_takes_ddp():
-    # Core: an explicit offload_layers = N takes DDP.
     plan = pp.plan({"parallel_mode": "auto", "offload_layers": 8}, _host(), _model(need = 20.0))
     assert plan["mode"] == "ddp" and "8 decoder layers" in plan["reason"], plan
 
@@ -231,8 +223,6 @@ def test_auto_with_offload_streams_under_ddp_within_cores_limits():
     # 16 GB on 14.5 GB T4s: about 3 GB of 12 GB weights streams per rank.
     plan = pp.plan(request, _host(ram = 64.0), _model(need = 16.0, weights = 12.0))
     assert plan["mode"] == "ddp" and "streams about 2.9 GB" in plan["reason"], plan
-    # Not enough host RAM for one streamed copy per rank, more than half the weights over, unknown weights or
-    # host RAM, or full finetuning: one process, as before.
     for host, model in (
         (_host(ram = 8.0), _model(need = 16.0, weights = 12.0)),
         (_host(ram = None), _model(need = 16.0, weights = 12.0)),
@@ -243,7 +233,6 @@ def test_auto_with_offload_streams_under_ddp_within_cores_limits():
         legacy = pp.plan(request, host, model)
         assert legacy["launcher"] == "single_process", (host, model, legacy)
         assert "Offload layers" in legacy["reason"], legacy
-    # A card that holds the model alone still trains it alone.
     mixed = _host(gpus = [_t4(0, free = 4.0), _t4(1, free = 14.5)])
     alone = pp.plan(request, mixed, _model(need = 12.0, weights = 10.0))
     assert alone["mode"] == "single", alone
@@ -258,7 +247,7 @@ def test_auto_with_offload_streams_under_ddp_within_cores_limits():
     ],
 )
 def test_checkpoints_core_cannot_load_to_host_keep_one_process(facts):
-    # Core turns offload_layers = "auto" into 0 for these loads, so a streamed rank would load whole and OOM.
+    # Core turns "auto" into 0 for these loads, so a streamed rank would load whole and OOM.
     for offload, need in (("auto", 16.0), (8, 20.0)):
         model = _model(need = need, weights = 12.0, **facts)
         plan = pp.plan({"parallel_mode": "auto", "offload_layers": offload}, _host(ram = 64.0), model)

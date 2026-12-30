@@ -42,7 +42,7 @@ async function countReprocessedTokens(
   const threadId = activeThreadId ?? undefined;
   const reasoning = buildLocalTokenCountReasoning();
   const { rolling, ...history } = await buildLocalTokenCountHistory(messages, threadId);
-  const extras = await buildLocalTokenCountExtras(threadId, history.messages, rolling, messages);
+  const extras = await buildLocalTokenCountExtras(threadId, history.messages, rolling);
   if (signal.aborted) return 0;
   const counted = await countChatInputTokens({
     model: params.checkpoint,

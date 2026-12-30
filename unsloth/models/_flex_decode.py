@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Flex decode over StaticCache; UNSLOTH_FLEX_DECODE auto (sm80+, MODEL_TYPES, graphed decode only;
-eager flex is slower than SDPA), 1 on, 0 off"""
-
 import inspect
 import os
 import threading
@@ -30,12 +27,15 @@ MODEL_TYPES = frozenset(
     (
         "gemma4",
         "gemma4_text",
+        "muse_glimmer_text",
         "qwen3_5",
         "qwen3_5_text",
         "qwen3_5_moe",
         "qwen3_5_moe_text",
     )
 )
+# Compute capabilities where the model was timed; other cards keep SDPA unless UNSLOTH_FLEX_DECODE=1.
+_TIMED_ON = {"muse_glimmer_text": ((8, 0), (8, 6), (8, 9), (12, 0))}
 # zoo owns these models' decode attention (gpt-oss: sinks and its own graph modes).
 EXCLUDED_MODEL_TYPES = frozenset(("gpt_oss",))
 _KINDS = {"full_attention": "full", "sliding_attention": "sliding"}
@@ -140,8 +140,7 @@ def register():
         if not hasattr(BlockMask, "contiguous"):
             BlockMask.contiguous = lambda self, *args, **kwargs: self
         try:
-            # Accelerate moves a split model's layer arguments with BlockMask.to(), which leaves mask_mod's
-            # offsets / padding on the first card; zoo's transfer rebuilds the mask on the target card.
+            # BlockMask.to() leaves mask_mod's offsets / padding on the first card of a split model.
             from unsloth_zoo.flex_attention.decode import install_block_mask_transfer
             install_block_mask_transfer()
         except Exception:
@@ -212,6 +211,17 @@ def _layer_types(config):
         return []
 
 
+def _timed(model, model_type):
+    cards = _TIMED_ON.get(model_type)
+    if cards is None:
+        return True
+    device = next((p.device for p in model.parameters()), None)
+    try:
+        return torch.cuda.get_device_capability(device) in cards
+    except Exception:
+        return False
+
+
 def routable(model, config):
     """Allowed model type, SDPA / eager / flex attention, no chunked layers. Records its layer shapes."""
     model_type = _model_type(config)
@@ -220,7 +230,7 @@ def routable(model, config):
     ):
         return False
     if _mode() not in ("1", "true", "on", "yes", "force"):
-        if model_type not in MODEL_TYPES:
+        if model_type not in MODEL_TYPES or not _timed(model, model_type):
             return False
         # Gemma 4 without shared KV layers (31B, 26B-A4B): no gain over dense masks on an RTX 4090.
         if getattr(_unwrap(config), "num_kv_shared_layers", None) == 0:

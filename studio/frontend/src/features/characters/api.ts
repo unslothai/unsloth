@@ -165,7 +165,7 @@ export async function removeCharacterAvatar(id: string): Promise<Character> {
 
 export type AvatarKind = "character" | "persona";
 
-// rev is in the URL because the server marks avatars immutable: a new avatar needs a new URL.
+// The server marks avatars immutable, so rev is in the URL to give a new avatar a new URL.
 export async function fetchAvatar(kind: AvatarKind, id: string, rev: number): Promise<Blob> {
   const path =
     kind === "character"
@@ -187,7 +187,6 @@ export async function exportCharacter(id: string, format: "png" | "json"): Promi
   return { blob: await response.blob(), filename };
 }
 
-/** The character's newest chats; `hasMore` when older ones were left out. */
 export async function listCharacterChats(id: string): Promise<{ chats: CharacterChatSummary[]; hasMore: boolean }> {
   return json(await authFetch(`${CHARACTERS_API}/${encodeURIComponent(id)}/chats`), "Could not load chats");
 }
@@ -200,7 +199,12 @@ export async function listPersonas(): Promise<Persona[]> {
   return result.personas;
 }
 
-export async function createPersona(input: { name: string; description?: string; isDefault?: boolean }): Promise<Persona> {
+export async function createPersona(input: {
+  name: string;
+  description?: string;
+  isDefault?: boolean;
+  characterId?: string;
+}): Promise<Persona> {
   return json(
     await authFetch(`${CHARACTERS_API}/personas`, { method: "POST", ...body(input) }),
     "Could not create the persona",
@@ -256,7 +260,8 @@ interface CharacterChatInput {
   projectId?: string | null;
   settings?: SceneSettings;
   reasoningLevels?: string[];
-  /** Per character, [firstMes, ...alternateGreetings, ...groupOnlyGreetings in a group] with macros resolved. */
+  searchOpensLinks?: boolean;
+  /** Per character: first, alternate, then (in groups) group-only greetings, macros resolved. */
   greetings?: Record<string, string[]>;
 }
 
@@ -272,7 +277,6 @@ export interface TemporaryCharacterChat extends CreatedCharacterChat {
   messages: MessageRecord[];
 }
 
-/** A character chat's opening without storing it. */
 export async function createTemporaryCharacterChat(input: CharacterChatInput): Promise<TemporaryCharacterChat> {
   return json(
     await authFetch(`${CHARACTERS_API}/chats`, { method: "POST", ...body({ ...input, temporary: true }) }),
@@ -287,13 +291,13 @@ export async function getChatScene(threadId: string): Promise<ChatScene | null> 
   return json(response, "Could not load the chat's characters");
 }
 
-/** One edit applied on top of the stored scene, so edits from several tabs compose. */
+/** One edit applied over the stored scene, so edits from several tabs compose. */
 export interface ScenePatch {
   add?: string[];
   remove?: string[];
   mute?: Record<string, boolean>;
   personaId?: string | null;
-  /** Merged into the stored settings: null clears a key, and the author's note merges field by field. */
+  /** Merged: null clears a key; the author's note merges field by field. */
   settings?: {
     [K in keyof SceneSettings]?: SceneSettings[K] | null;
   };

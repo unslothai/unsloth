@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows Studio is installed without pywin32, which mcp imports in one module to end the processes of a stdio server.
-That module gets the functions below instead, built on ctypes. Nobody else sees them: `import win32api` still fails."""
+"""Windows: ctypes stand-ins for the missing pywin32, visible only to the mcp module that needs it."""
 
 from __future__ import annotations
 

@@ -1023,9 +1023,7 @@ export function ResearchActivityPanel({
           </div>
         ) : null}
       </header>
-      {/* Key on runId only: keying on planRevision remounted PlanReview mid-approve
-          (updateResearchPlan bumps the revision), resetting local `pending` and
-          re-enabling "Start research" during the in-flight approve. */}
+      {/* Keying on planRevision would remount mid-approve and re-enable Start. */}
       <PlanReview key={runId} runId={runId} />
       <div
         ref={viewportRef}

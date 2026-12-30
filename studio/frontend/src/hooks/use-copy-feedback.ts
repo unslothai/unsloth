@@ -8,7 +8,6 @@ export function useCopyFeedback(resetMs = 1500) {
   const [copied, setCopied] = useState(false);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Cancel on cleanup, or navigating away mid-flash sets state after unmount.
   useEffect(
     () => () => {
       if (timeoutRef.current) clearTimeout(timeoutRef.current);

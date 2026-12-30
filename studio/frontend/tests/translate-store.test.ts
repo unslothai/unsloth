@@ -12,6 +12,7 @@ import * as text from "../src/features/translate/translate-text.ts";
 import * as settings from "../src/features/translate/translate-settings.ts";
 import * as accountTransition from "../src/lib/account-transition.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
+import { keepUnchanged } from "../src/lib/keep-unchanged.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const { store: storage, storage: storageFake, fireWindowEvent } = installLocalStorageFake();
@@ -106,6 +107,7 @@ const loadStore = () => loadWithStubs<{
   "./translate-settings": settings,
   "@/lib/api-base": { isTauri: false },
   "@/lib/copy-to-clipboard": { copyToClipboard: async () => false },
+  "@/lib/keep-unchanged": { keepUnchanged },
   "./translate-runner": {
     TranslateRunError,
     runTranslation: (options: RunOptions) => runner(options),
@@ -360,6 +362,39 @@ test("a new draft typed after another keeps both in the history", async () => {
   assert.equal(state().history.length, 2);
 });
 
+for (const boundary of ["clear", "erase", "clear during save"]) {
+  test(`similar translations remain separate after ${boundary}`, async () => {
+    const first = "Where is the hotel?";
+    const second = "Where is the station?";
+    state().setSource(first);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const saving = new Promise<void>((started) => {
+      server.hook = (op) => {
+        if (op === "add") {
+          started();
+          return gate;
+        }
+      };
+    });
+    const previous = state().translate({ auto: true });
+    await saving;
+    if (boundary !== "clear during save") {
+      release();
+      await previous;
+    }
+    if (boundary === "erase") state().setSource("", false, "deleteContentBackward");
+    else state().clear();
+    state().setSource(second);
+    const next = state().translate({ auto: true });
+    release();
+    await Promise.all([previous, next]);
+    assert.deepEqual(server.lastRemoves, []);
+    await state().syncHistory();
+    assert.deepEqual(sources(), [second, first]);
+  });
+}
+
 test("a Translate click is never replaced by a later typed draft", async () => {
   state().setSource("The quick");
   await state().translate();
@@ -396,6 +431,19 @@ test("History comes from Unsloth Studio, so every browser shows the same list", 
   await state().syncHistory();
   assert.deepEqual(sources(), ["Bye", "Hi"]);
   assert.equal(storage.has("unsloth_translate_history"), false);
+  const shown = state().history;
+  server.entries = structuredClone(server.entries);
+  await state().syncHistory();
+  assert.equal(state().history, shown);
+  const now = Date.now;
+  Date.now = () => now() + 900_000;
+  try {
+    await state().syncHistory();
+  } finally {
+    Date.now = now;
+  }
+  assert.notEqual(state().history, shown);
+  assert.deepEqual(state().history, shown);
   state().removeHistory("pc");
   await settle();
   await state().syncHistory();

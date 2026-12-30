@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video: Blackwell ``auto`` names cuDNN for the strided processors, so they and Auto INT8 attention over
-them install where native SDPA already dispatches cuDNN (sm100). CPU only: capability and SDPA probes faked; the
-attention block of ``_load_h3_modular_pipeline`` runs as written in video.py on a tiny real H3 transformer."""
-
 from __future__ import annotations
 
 import logging
@@ -143,7 +139,6 @@ def _run_block(
     hosted_int8 = True,
     cap = (10, 0),
 ):
-    """Run video.py's H3 attention block (apply backend, strided install, INT8 install) as written."""
     auto_calls = []
     monkeypatch.setattr(
         int8_attention,
@@ -207,7 +202,7 @@ def _run_block(
 
 
 def _census(model):
-    """One forward: SDPA calls from the strided processor (True = unwrapped) and fused q/k norm + RoPE op calls."""
+    """In sdpa_calls, True means SDPA ran unwrapped."""
     sdpa_calls = []
     real_sdpa = torch.nn.functional.scaled_dot_product_attention
 
@@ -242,7 +237,6 @@ def test_sm100_auto_names_cudnn_and_installs_strided_then_auto_int8(monkeypatch)
     assert ns["strided_installed"] is True
     assert A.strided_attention_count(model) == len(A._h3_attention_modules(model)) > 0
     assert "h3_strided_attn" in ns["h3_attn_levers"]
-    # Auto INT8 attention is gated on the strided processors: it now reaches its race
     assert ns["auto_calls"] == [model]
     assert ns["h3_int8_modules"] == 7
 
@@ -305,7 +299,7 @@ def test_explicit_native_pick_keeps_native(monkeypatch, requested):
 
 
 def test_card_where_native_does_not_run_cudnn_is_unchanged(monkeypatch):
-    # e.g. sm120: torch's own dispatch is flash, so auto pins cuDNN through sdpa_kernel as before
+    # On cards like sm120 torch dispatches flash, so auto pins cuDNN through sdpa_kernel.
     _fake_card(monkeypatch, (12, 0), native_cudnn = False)
     ns = _run_block(monkeypatch)
     model = ns["pipe"].transformer

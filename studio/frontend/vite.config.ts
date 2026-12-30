@@ -11,21 +11,18 @@ import { childSelectorOrder } from "./vite-plugin-child-selectors";
 import { englishSplit } from "./vite-plugin-english-split";
 import { groupStateKeys } from "./vite-plugin-group-state";
 import { hasAnchorOrder } from "./vite-plugin-has-anchor";
+import { hasSelectorsApart, indexedSelectors } from "./vite-plugin-indexed-selectors";
 import { katexWoff2Only } from "./vite-plugin-katex-woff2";
 import { localeCatalogPreload } from "./vite-plugin-locale-preload";
 import { pdfData } from "./vite-plugin-pdf-data";
+import { plainTreeWalk } from "./vite-plugin-plain-tree-walk";
 import { preloadNonceInHead } from "./vite-plugin-preload-nonce";
+import { selectViewportStyle } from "./vite-plugin-select-style";
 import { joinStartFiles } from "./vite-plugin-start-files";
 import { viewportMediaGate } from "./vite-plugin-viewport-media";
 import { previewRuntime } from "./vite-preview-runtime.ts";
 
-// assistant-ui's tap re-rendered every message client on each streamed token (O(messages) per
-// token); the stand-in skips unchanged children (src/lib/assistant-ui-tap-resources.ts). Not a
-// resolve alias: on the dev server that also sends the app's own `@assistant-ui/tap` import to
-// tap's raw files, a second copy beside the one prebundled into assistant-ui, and the thread never
-// renders. The build resolves the stand-in with this plugin; on the dev server the dependency
-// optimizer does, for assistant-ui's imports and for the app's `@assistant-ui/tap` entry, so both
-// share the one prebundled copy.
+// Not an alias: in dev, a second tap copy loads and threads never render.
 const TAP_STAND_IN = new Map([
   ["@assistant-ui/tap", path.resolve(__dirname, "./src/lib/assistant-ui-tap.ts")],
   ["@assistant-ui/tap/react", path.resolve(__dirname, "./src/lib/assistant-ui-tap-react.ts")],
@@ -63,23 +60,19 @@ function smokeModuleDelay(): Plugin {
 }
 
 export default defineConfig({
-  // concurrent browser checks use separate dependency optimizer caches.
   cacheDir: process.env.VITE_TEST_CACHE_DIR || "node_modules/.vite",
-  // Reasoning's highlighter loads only the grammar it needs in its module worker.
   worker: { format: "es" },
-  plugins: [react(), tailwindcss(), childSelectorOrder(), hasAnchorOrder(), viewportMediaGate(), groupStateKeys(), { ...assistantUiTapStandIn(), apply: "build", enforce: "pre" }, smokeModuleDelay(), previewRuntime(), joinStartFiles(), chatPagePreload(), localeCatalogPreload(), englishSplit(), pdfData(), katexWoff2Only(), preloadNonceInHead()],
-  // prevent ancestor PostCSS configs from leaking into installs; Tailwind uses its Vite plugin.
+  plugins: [react(), tailwindcss(), childSelectorOrder(), hasAnchorOrder(), indexedSelectors(), viewportMediaGate(), hasSelectorsApart(), groupStateKeys(), selectViewportStyle(), { ...assistantUiTapStandIn(), apply: "build", enforce: "pre" }, smokeModuleDelay(), previewRuntime(), joinStartFiles(), chatPagePreload(), localeCatalogPreload(), englishSplit(), pdfData(), plainTreeWalk(), katexWoff2Only(), preloadNonceInHead()],
+  // Blocks ancestor PostCSS configs.
   css: {
     postcss: {
       plugins: [],
     },
   },
   optimizeDeps: {
-    // react-remove-scroll/UI is only imported by the aliased stand-in (src/lib/remove-scroll.tsx),
-    // which the dev server's first scan does not see; found later, it forces a re-optimize and a
-    // full reload that native Safari does not recover from.
+    // A late react-remove-scroll/UI forces a dev reload native Safari can't survive.
     include: ["@dagrejs/dagre", "@dagrejs/graphlib", "react-remove-scroll/UI"],
-    rolldownOptions: { plugins: [assistantUiTapStandIn()] },
+    rolldownOptions: { plugins: [assistantUiTapStandIn(), selectViewportStyle()] },
   },
   server: {
     host: "0.0.0.0",
@@ -93,7 +86,6 @@ export default defineConfig({
         target: "http://127.0.0.1:8888",
         changeOrigin: true,
       },
-      // MCP setup snippets use the page's origin.
       "/mcp": {
         target: "http://127.0.0.1:8888",
         changeOrigin: true,
@@ -130,8 +122,6 @@ export default defineConfig({
           "./node_modules/@dagrejs/dagre/dist/dagre.cjs.js",
         ),
       },
-      // Radix's scroll lock without its document wheel / touch listeners, which restyle the
-      // whole page in WebKit on every modal open and close (src/lib/remove-scroll.tsx).
       {
         find: /^react-remove-scroll$/,
         replacement: path.resolve(__dirname, "./src/lib/remove-scroll.tsx"),
@@ -143,8 +133,7 @@ export default defineConfig({
       include: [/node_modules/, /@dagrejs\/dagre/, /@dagrejs\/graphlib/],
     },
     rolldownOptions: {
-      // import() of a statically imported module defers nothing and splits extra startup chunks,
-      // so fail the build rather than warn.
+      // import() of a static import adds startup chunks.
       onLog(level, log, handler) {
         if (log.code === "INEFFECTIVE_DYNAMIC_IMPORT") {
           throw new Error(log.message);

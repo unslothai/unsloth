@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unsloth extra-UI Playwright test: Compare tab, Recipes editor, /export, /studio, Settings tabs."""
-
 import json
 import os
 import re
@@ -40,7 +38,6 @@ ART_DIR = os.environ.get("PW_ART_DIR", "logs/playwright_extra")
 ART = Path(ART_DIR)
 ART.mkdir(parents = True, exist_ok = True)
 STRICT = os.environ.get("STUDIO_UI_STRICT", "0") == "1"
-# The Voice-picker media-access crash is specific to headless Chromium on macOS.
 MACOS_RUNNER = os.environ.get("RUNNER_OS", "").lower() == "macos" or sys.platform == "darwin"
 TURN_TIMEOUT_MS = int(os.environ.get("STUDIO_UI_TURN_TIMEOUT_MS", "180000"))
 WALL_TIMEOUT_S = float(os.environ.get("STUDIO_UI_WALL_TIMEOUT_S", "720"))
@@ -48,8 +45,7 @@ FETCH_TIMEOUT_MS = int(os.environ.get("STUDIO_UI_FETCH_TIMEOUT_MS", "30000"))
 LOAD_FETCH_TIMEOUT_MS = int(os.environ.get("STUDIO_UI_LOAD_TIMEOUT_MS", "180000"))
 # Blackholed egress can hang the search with no transport failure, so allow declaring offline.
 HF_OFFLINE = os.environ.get("STUDIO_UI_HF_OFFLINE", "0") == "1"
-# Searched rows arrive up to 15.3s later (300ms debounce + 15s HF_SEARCH_TIMEOUT_MS in
-# use-hub-model-search.ts); 15.5s outlives that abort. A still-open search re-bases the wait.
+# 15.5s outlives the search's 300ms debounce plus 15s HF_SEARCH_TIMEOUT_MS in use-hub-model-search.ts.
 WHEEL_ROWS_TIMEOUT_MS = 15_500
 WHEEL_DEADLINE_S = 30.0
 # The picker runs two searches in sequence, so re-basing onto the second must be allowed.
@@ -88,13 +84,10 @@ def soft_fail(m: str) -> None:
 
 
 def runtime_warn(m: str) -> None:
-    """Warn about a runtime-coupled assertion (Compare-pane streaming) that STRICT does not gate."""
     info(f"WARN (runtime): {m}")
 
 
 def page_crashed(pg, exc: Exception) -> bool:
-    """True when the browser/page/context died (a macos-14 renderer crash) rather than a live-page
-    assertion failing -- so the caller can downgrade CI-environment flakiness to a runtime warning."""
     try:
         if pg.is_closed():
             return True
@@ -105,7 +98,7 @@ def page_crashed(pg, exc: Exception) -> bool:
 
 
 with sync_playwright() as p:
-    # begin_step() restarts the inactivity budget, so the same number is also the whole-run total.
+    # begin_step() restarts the inactivity budget, so this number is also the whole-run total.
     _watchdog = install_wall_clock_watchdog(
         WALL_TIMEOUT_S,
         label = "ui-extra",
@@ -125,15 +118,13 @@ with sync_playwright() as p:
     )
     install_view_transition_killer(ctx)
 
-    # Collected for the whole session: the frontend backs off 30s after a failed Hub request
-    # (REMOTE_OFFLINE_TTL_MS). Bound to the context so a replacement page is covered.
+    # The frontend backs off 30s after a failed Hub request (REMOTE_OFFLINE_TTL_MS).
     hf_unreachable: list[str] = []
     wheel_step_active = [False]
     hf_inflight: dict[object, float] = {}
 
     def _is_hub_url(url: str) -> bool:
-        """Only the exact host huggingface.co counts; a substring also matches datasets-
-        server.huggingface.co."""
+        """Exact host: a substring also matches datasets-server.huggingface.co."""
         try:
             return urllib.parse.urlsplit(url).netloc.lower() == "huggingface.co"
         except Exception:
@@ -178,7 +169,6 @@ with sync_playwright() as p:
             if resp.status == 429 or resp.status >= 500:
                 _note_hf_unreachable(f"HTTP {resp.status}")
             elif hf_unreachable:
-                # A served response proves a route to the Hub, so drop stale failures, as markRemoteNetworkOnline does.
                 info(
                     f"Hugging Face reachable again (HTTP {resp.status}); dropping "
                     f"{len(hf_unreachable)} earlier failure(s)"
@@ -257,7 +247,6 @@ with sync_playwright() as p:
                 flush = True,
             )
             if _form_attempt < 2:
-                # ERR_NO_BUFFER_SPACE needs the OS to recover socket buffers.
                 if "ERR_NO_BUFFER_SPACE" in str(e):
                     backoff_s = 5 if _form_attempt == 0 else 15
                     print(
@@ -274,7 +263,6 @@ with sync_playwright() as p:
                 )
     if form_err is not None:
         raise form_err
-    # The post-submit re-render can crash the renderer on macOS.
     try:
         page.wait_for_load_state("networkidle", timeout = 30_000)
     except Exception:
@@ -359,7 +347,6 @@ with sync_playwright() as p:
     chat_only = bool(health.get("chat_only"))
     info(f"chat_only mode: {chat_only}")
 
-    # 1. Compare tab.
     step("Compare tab: send to two panes")
     compare_opened = False
     # Waited for, not counted: the composer can be on screen before it is in the accessibility tree.
@@ -368,7 +355,7 @@ with sync_playwright() as p:
     )
     if plus_btn is not None:
         click_forced(plus_btn)
-        # A miss here is a real branch (the item lives under "More"), so keep the wait short.
+        # A miss is a real branch (the item is under "More"), so keep the wait short.
         compare_item = wait_for_first(
             page.get_by_role("menuitem", name = re.compile(r"Compare chat", re.I)),
             timeout_ms = 2000,
@@ -425,7 +412,7 @@ with sync_playwright() as p:
                 cmp_composer.click()
                 cmp_composer.fill("Reply with: A")
                 cmp_composer.press("Enter")
-                # Panes have no explicit model in CI, so the backend may reject; downgrade to runtime_warn.
+                # Panes have no explicit model in CI, so the backend may reject.
                 first_pair_arrived = False
                 try:
                     page.wait_for_function(
@@ -475,7 +462,6 @@ with sync_playwright() as p:
     composer = page.locator('textarea[aria-label="Message input"]')
     composer.wait_for(state = "visible", timeout = 60_000)
 
-    # 2. Recipes editor.
     step("Recipes editor: click first template + Preview dialog")
     page.goto(f"{BASE}/data-recipes")
     wait_for_first(page.locator('[data-tour="recipes-templates"] button'), timeout_ms = 15_000)
@@ -489,7 +475,6 @@ with sync_playwright() as p:
         try:
             templates.first.scroll_into_view_if_needed()
             templates.first.click()
-            # The first `main button` is the "New Recipe" trigger, which opens a menu.
             wait_for_first(
                 page.locator(
                     ".react-flow__renderer, .react-flow, [data-testid*='react-flow'], "
@@ -508,7 +493,6 @@ with sync_playwright() as p:
         except Exception as exc:
             soft_fail(f"recipe template click failed: {exc!r}")
 
-    # 3. Export route.
     step(f"Export route ({'chat-only self-gated' if chat_only else 'form fields'})")
     page.goto(f"{BASE}/export")
     wait_for_first(
@@ -523,7 +507,7 @@ with sync_playwright() as p:
             soft_fail(f"chat-only mode should keep /export reachable; url={page.url}")
         else:
             unavailable = page.get_by_text(re.compile(r"Export unavailable", re.I)).first
-            # The gate renders only after the hardware query answers, later than the form satisfying the wait above.
+            # The gate renders only after the hardware query answers, later than the wait above.
             try:
                 unavailable.wait_for(state = "visible", timeout = 15_000)
                 info("OK chat-only /export rendered the unavailable gate")
@@ -550,7 +534,6 @@ with sync_playwright() as p:
                 "non-blocking for upload flow)"
             )
 
-    # 4. Unsloth training route.
     step(f"Unsloth route ({'chat-only redirect' if chat_only else 'tabs + sections'})")
     page.goto(f"{BASE}/studio")
     if chat_only:
@@ -581,7 +564,6 @@ with sync_playwright() as p:
             else:
                 info(f"OK [data-tour='{anchor}'] visible")
 
-    # 5. Settings dialog tabs.
     step("Settings dialog: cycle through tabs")
     page.goto(f"{BASE}/chat")
     composer.wait_for(state = "visible", timeout = 60_000)
@@ -651,7 +633,6 @@ with sync_playwright() as p:
         if voice_tab.count() == 0:
             fail("Voice settings tab not found")
         else:
-            # The dictation dropdown can crash headless Chromium on macOS; there a crash is only a warning.
             try:
                 voice_tab.click()
                 page.get_by_test_id("dictation-engine-trigger").click()
@@ -659,8 +640,7 @@ with sync_playwright() as p:
                 page.get_by_test_id("stt-model-trigger").click()
                 wheel_step_active[0] = True
                 results = page.get_by_test_id("stt-model-results")
-                # Wheel the searched rows: the pre-search built-in list overflows first, and during the search the list
-                # is one spinner row. Snapshot built-in rows and require a different list.
+                # Wheel the searched rows: the built-in list overflows first, so require a different list.
                 builtin_rows_js = """() => {
                     const node = document.querySelector('[data-testid="stt-model-results"]');
                     if (!node) return "";
@@ -699,7 +679,6 @@ with sync_playwright() as p:
                 next_rows_ms = float(WHEEL_ROWS_TIMEOUT_MS)
 
                 def search_abort_extension() -> tuple:
-                    """Budget rebased onto in-flight search; only requests after typing count."""
                     live = [(at, req) for req, at in hf_inflight.items() if at >= query_typed_at]
                     if not live:
                         return None, 0.0
@@ -735,7 +714,7 @@ with sync_playwright() as p:
                             ):
                                 extended_for.add(open_req)
                                 next_rows_ms = extra_ms
-                                # Push the step deadline past the re-based request, or the second search is cut off mid-flight.
+                                # Extend the step deadline too, or the second search is cut off mid-flight.
                                 wheel_deadline = min(
                                     wheel_started_at + WHEEL_DEADLINE_MAX_S,
                                     max(wheel_deadline, time.monotonic() + extra_ms / 1000),
@@ -746,7 +725,7 @@ with sync_playwright() as p:
                                     "answer or abort"
                                 )
                                 continue
-                        # The built-in list is only accepted on proof the Hub is unreachable or a declared offline runner.
+                        # Accept the built-in list only if the Hub is unreachable or the runner is declared offline.
                         offline = bool(hf_unreachable) or HF_OFFLINE
                         if cleared_search or not offline:
                             break
@@ -804,7 +783,6 @@ with sync_playwright() as p:
                     fail(f"Voice model picker did not wheel-scroll: {exc!r}")
             finally:
                 wheel_step_active[0] = False
-        # After a crash closed the context, the returned page is closed; skip teardown.
         if not page.is_closed():
             shoot("10-settings-tabs-visited")
             # The first Escape may only close the voice picker's popover.

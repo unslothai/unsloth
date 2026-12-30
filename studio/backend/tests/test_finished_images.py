@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Images of a batch that render one after the other reach the gallery as they finish. CPU only."""
-
 from __future__ import annotations
 
 import sys
@@ -36,8 +34,6 @@ GALLERY = "/api/inference/images/gallery"
 
 
 class _Run:
-    """A page's Generate whose fake engine finishes one image each time the test lets it."""
-
     def __init__(
         self,
         client,
@@ -131,13 +127,11 @@ def test_each_image_is_in_the_gallery_while_the_rest_still_render(client, monkey
         shown = run.gallery()
         assert len(ids) == count and set(ids) == set(shown)
         assert run.response is None
-        # in batch order, each under its own seed
         assert [shown[i]["batch_index"] for i in ids] == list(range(count))
         assert [shown[i]["seed"] for i in ids] == [7 + k for k in range(count)]
     run.finish_image()
     response = run.join()
 
-    # An API client still gets one answer with every image, in order, and nothing was saved twice.
     images = response.json()["images"]
     assert response.status_code == 200
     assert [image["seed"] for image in images] == [7, 8, 9, 10]
@@ -176,7 +170,7 @@ def test_progress_stays_active_while_an_early_save_is_still_writing(client, monk
     run.finish_image()
     assert writing.wait(20)
     run.finish_image()
-    # The fake engine reports idle throughout: only the route's own marker can say active.
+    # The fake engine reports idle, so only the route's own marker can say active.
     deadline = time.monotonic() + 5
     active = False
     while not active and time.monotonic() < deadline:
@@ -206,6 +200,75 @@ def test_an_early_save_that_fails_is_saved_with_the_last_image(client, monkeypat
     assert response.status_code == 200
     assert [image["seed"] for image in response.json()["images"]] == [7, 8, 9]
     assert sorted(run.saves) == [0, 1, 2]
+
+
+def _fail_first_save(monkeypatch):
+    save, failed = gallery_module.save, []
+
+    def _full_disk_once(image, meta):
+        if not failed:
+            failed.append(True)
+            raise OSError("no space left on device")
+        return save(image, meta)
+
+    monkeypatch.setattr(gallery_module, "save", _full_disk_once)
+    return failed
+
+
+@pytest.mark.parametrize("done", [1, 2])
+def test_a_stop_keeps_an_image_whose_first_save_failed(done, client, monkeypatch):  # noqa: F811
+    run = _Run(client, monkeypatch, count = 4)
+    failed = _fail_first_save(monkeypatch)
+    run.start()
+    run.finish_image()
+    deadline = time.monotonic() + 20
+    while not failed and time.monotonic() < deadline:
+        time.sleep(0.01)
+    if done == 2:
+        run.finish_image()
+        run.finished(2)
+    run.stopped = True
+    run.finish_image()
+    assert run.join().status_code == 409
+    assert sorted(image["seed"] for image in run.gallery().values()) == [7, 8][:done]
+
+
+def test_a_repeated_save_keeps_the_order_of_the_batch():
+    saved, failed = [], []
+
+    def save(_result, indices, _seconds):
+        for index in indices:
+            if index == 0 and not failed:
+                failed.append(True)
+                raise OSError("no space left on device")
+            saved.append(index)
+            yield {"id": str(index)}
+
+    finished = fi.FinishedImages(save, None)
+    finished.offer(["a"], lambda: {})
+    finished.offer(["a", "b"], lambda: {})
+    finished.wait()
+    assert saved == [0, 1] and sorted(finished.records) == [0, 1]
+
+
+def test_a_disk_that_stays_full_costs_two_tries_per_image_and_one_last_round():
+    tries, full = [], [True]
+
+    def save(_result, indices, _seconds):
+        for index in indices:
+            tries.append(index)
+            if full[0]:
+                raise OSError("no space left on device")
+            yield {"id": str(index)}
+
+    finished = fi.FinishedImages(save, None)
+    for count in range(1, 9):
+        finished.offer(["x"] * count, lambda: {})
+    finished.wait()
+    assert len(tries) == 1 + 2 * 7 + 8 and finished.records == {}
+    full[0], tries[:] = False, []
+    finished.wait()
+    assert tries == list(range(8)) and sorted(finished.records) == tries
 
 
 def test_an_image_deleted_during_the_run_stays_deleted(client, monkeypatch):  # noqa: F811
@@ -323,7 +386,7 @@ def test_an_account_sees_only_its_own_finished_images():
 
 
 def _collect(render):
-    """Runs ``render`` inside a scope; returns its result and the (indices, seeds so far) of each offer."""
+    """Returns render's result, the (indices, seeds) offers and each offer's engine."""
     offers, engines = [], []
 
     def save(result, indices, _seconds):
@@ -362,6 +425,51 @@ def test_the_engine_offers_what_is_done_while_more_is_left(
     assert result["seeds"] == [1, 2, 3, 4]
 
 
+def test_a_stop_keeps_an_image_drawn_before_an_earlier_prompt(
+    fake_runtime,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    backend = _load_zimage_backend(tmp_path)
+
+    class _StopInTheSecondCall(_CountingPipe):
+        calls = 0
+
+        def __call__(self, **kwargs):
+            type(self).calls += 1
+            if self.calls == 2:
+                backend.cancel_generate()
+            return super().__call__(**kwargs)
+
+    object.__setattr__(backend._state, "pipe", _StopInTheSecondCall(max_images = 2))
+
+    def reordered(
+        _family,
+        jobs,
+        _batch_size,
+        *,
+        row_order = None,
+        **_kwargs,
+    ):
+        row_order.extend([0, 2, 1])
+        return [[jobs[0], jobs[2]], [jobs[1]]]
+
+    monkeypatch.setattr(diffusion_module, "_generation_chunks", reordered)
+    for name in ("_flux3_rows_alone", "_flux3_rows_pairs"):
+        monkeypatch.setattr(backend, name, lambda *_a: True)
+    offers = []
+
+    def save(result, indices, _seconds):
+        offers.extend((index, result["seeds"][index]) for index in indices)
+        return [{"id": str(index)} for index in indices]
+
+    finished = fi.FinishedImages(save, None)
+    with fi.collecting(finished), pytest.raises(RuntimeError, match = DIFFUSION_CANCELLED_MSG):
+        backend.generate(prompt = "p", seeds = [41, 42, 43])
+    finished.wait()
+    assert offers == [(0, 41), (2, 43)]
+
+
 def test_the_mlx_engine_offers_every_image_but_the_last(env):  # noqa: F811
     backend, _runtime, _calls = env
     _load(backend)
@@ -375,7 +483,6 @@ def test_the_mlx_engine_offers_every_image_but_the_last(env):  # noqa: F811
 
 
 def _native_backend(monkeypatch):
-    """The native engine after its real load, with a stand-in for the sd-server process. -> (backend, server)"""
     import core.inference.sd_cpp_backend as native
 
     backend, servers = native.SdCppDiffusionBackend(), []
@@ -599,7 +706,7 @@ def test_a_card_restarted_with_less_memory_gets_the_rest_as_one_request(monkeypa
 
     server.img_gen = img_gen
     monkeypatch.setattr(backend, "_restart_server_with_vram_headroom", lambda *_args: (server, "4"))
-    monkeypatch.setattr(backend, "_hand_over_replacement", lambda *_args: None)
+    monkeypatch.setattr(backend, "_hand_over_replacement", lambda *_args, **_kwargs: None)
     result = _generate_native(backend, fi.FinishedImages(_saver([]), None), batch_size = 4)
     assert refused == [8]
     assert [(p["seed"], p["batch_count"]) for p in server.payloads] == [(7, 1), (8, 1), (9, 2)]
@@ -607,7 +714,7 @@ def test_a_card_restarted_with_less_memory_gets_the_rest_as_one_request(monkeypa
 
 
 def test_the_one_picture_program_hands_over_what_it_has(monkeypatch):
-    """Without sd-server, sd-cli runs once per picture on every device: each is there when its run ends."""
+    """Without sd-server, sd-cli runs once per picture."""
     from test_sd_cpp_backend import _loaded_backend
 
     backend, saved, saved_before = _loaded_backend(), [], []

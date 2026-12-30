@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The chat's "Unsloth Studio" MCP row: the /mcp tools minus the chat denylist, called in process as
-the chat's own account through a per-call internal key, against a fake Studio behind the real auth."""
-
 import asyncio
 import json
 import sqlite3
@@ -173,7 +170,8 @@ def test_the_reserved_url_is_port_agnostic_and_matches_the_frontend():
 def test_the_chat_instance_drops_exactly_the_withheld_tools():
     everything = [tool.name for tool in asyncio.run(create_studio_mcp().list_tools())]
     jobs = {"start_training", "export_model", "run_recipe"}
-    assert CHAT_WITHHELD == {"chat", "cancel", "plan_load"} | jobs
+    apps = {"find_app_tools", "use_app_tool"}
+    assert CHAT_WITHHELD == {"chat", "cancel", "plan_load"} | jobs | apps
     assert chat_tool_names() == [name for name in everything if name not in CHAT_WITHHELD]
     assert studio_tools_mcp.chat_tools_mcp() is studio_tools_mcp.chat_tools_mcp()
 
@@ -823,8 +821,7 @@ def test_a_chat_loads_a_catalog_image_model_beside_its_own(server_loop, monkeypa
     studio(monkeypatch, {**CATALOG, ("POST", "/api/inference/images/load"): load})
     monkeypatch.setattr(model_downloads, "start", download)
     monkeypatch.setattr(loading, "load_media", load_media)
-    # A bare name loads the same row, downloaded first so the load can be sized; the route sees the
-    # chat's own key, whose policy is beside_only.
+    # A bare name loads the same row; the route sees the chat's key, whose policy is beside_only.
     for asked in (FLUX, "flux.2-klein-4b"):
         order.clear()
         assert '"kind":"image"' in bridge(OWNER, "load_model", {"model": asked})

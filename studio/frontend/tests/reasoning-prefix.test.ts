@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { reasoningChoice } from "../src/features/chat/lib/reasoning-prefix.ts";
+import { preserveToRestore, reasoningChoice } from "../src/features/chat/lib/reasoning-prefix.ts";
 import {
   type ContextUsageReasoningFields,
   contextUsageReasoningKey,
@@ -44,4 +44,11 @@ test("unusable saved settings offer nothing to restore", () => {
   for (const key of [undefined, "", "{}", "null", "[true]"]) {
     assert.equal(reasoningChoice(key, "enable_thinking_effort", "medium"), null);
   }
+});
+
+test("restoring sets Preserve thinking only when it differs from what was sent", () => {
+  assert.equal(preserveToRestore(true, true), undefined);
+  assert.equal(preserveToRestore(false, true), false);
+  assert.equal(preserveToRestore(null, true), undefined);
+  assert.equal(preserveToRestore(null, false), true);
 });

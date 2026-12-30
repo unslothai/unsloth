@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio's --fit on spilled-MoE launches on an M5 Max engage _apple_cpu_moe_threads
-(Super + Performance // 2) without affecting other chips, resident or dense loads."""
-
 from __future__ import annotations
 
 import sys
@@ -48,7 +45,7 @@ def _clean_env(tmp_path, monkeypatch):
         "UNSLOTH_APPLE_SPILLED_MOE_CTX",
     ):
         monkeypatch.delenv(name, raising = False)
-    # Set --threads for the PC that runs the tests: a CI runner with 2 cores and SMT.
+    # Keeps a 2-core SMT CI runner from changing the expected --threads.
     monkeypatch.setattr(lc, "_small_smt_host_threads", lambda *_a, **_k: None)
 
 
@@ -164,7 +161,7 @@ def test_spilled_moe_takes_the_fast_cores_on_an_m5_max_only(
 
 
 def test_resident_qwen4_on_128gb_m5_max_keeps_default_6_threads(tmp_path, monkeypatch):
-    # Matches 0685 M5 Max 128 GB: Qwen4-35B-A3B fits Metal in full at 262K, so --threads stays unset.
+    # Qwen4-35B-A3B fits Metal in full at 262K, so --threads stays unset.
     cmd = _launch_mac_moe(
         tmp_path,
         monkeypatch,
@@ -180,7 +177,7 @@ def test_resident_qwen4_on_128gb_m5_max_keeps_default_6_threads(tmp_path, monkey
 
 @pytest.mark.parametrize("wired_mib, expected", [(60_000, None), (18_432, "12")])
 def test_gpu_memory_of_other_apps_is_counted_once(tmp_path, monkeypatch, wired_mib, expected):
-    # The rest of the 110,100 MiB working set is wired by other apps: the model fits beside 50 GB, not beside 90 GB.
+    # Other apps' wired memory eats into the Metal budget.
     cmd = _launch_mac_moe(
         tmp_path,
         monkeypatch,

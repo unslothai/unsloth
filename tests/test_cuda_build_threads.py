@@ -121,6 +121,12 @@ def test_not_on_a_mac(monkeypatch):
     assert _set(monkeypatch, 12, {}, platform = "darwin") is None
 
 
+def test_nothing_else_is_set(monkeypatch):
+    env = {}
+    _set(monkeypatch, 12, env)
+    assert list(env) == [_ENV]
+
+
 def test_unsloth_sets_it_before_torch_can_start_cuda():
     body = ast.parse((_PACKAGE / "__init__.py").read_text(encoding = "utf-8")).body
     calls = [

@@ -104,7 +104,6 @@ export type BackgroundTaskLookup =
   | { status: "gone" }
   | { status: "ready"; task: BackgroundTask };
 
-/** Polls a task while it runs: often while visible, rarely while the tab is hidden. */
 export function useBackgroundTask(
   threadId: string | null | undefined,
   label: string | null,
@@ -180,7 +179,6 @@ export function backgroundLookupSummary(lookup: BackgroundTaskLookup): string {
     : "Running in background";
 }
 
-/** One line for the card: "Running in background · 12 min", "Finished · 41 min", "Exit code 1 · 3 min". */
 export function backgroundTaskSummary(task: BackgroundTask): string {
   const elapsed = formatTaskDuration(task.elapsedS);
   if (task.state === "running") {

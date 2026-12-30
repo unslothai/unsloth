@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stop during a long step of the native engine ends its process: the model stays loaded and the next picture starts the
-engine again. The real SdCppServer drives a stand-in process that, like sd-server, sees a cancel only between steps."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -109,7 +106,6 @@ def _wait(check, seconds = 20):
 
 @pytest.fixture
 def rig(monkeypatch, tmp_path):
-    """A loaded model whose engine process is the stand-in; ``rig.pids()`` lists every process that started."""
     script, pids = tmp_path / "engine.py", tmp_path / "pids"
     script.write_text(_ENGINE)
     launches: list = []
@@ -134,7 +130,6 @@ def rig(monkeypatch, tmp_path):
 
 
 def _rendering(b, prompt):
-    """A picture whose step the engine is computing right now."""
     call = _Call(b, prompt)
     _wait(lambda: call.error is not None or b._active_generate_cancel is not None)
     assert call.error is None
@@ -143,7 +138,6 @@ def _rendering(b, prompt):
 
 
 def _stop_mid_step(b):
-    """Stop a picture in the middle of a 20 s step; returns the statuses polled while that happened."""
     call = _rendering(b, "step=20")
     seen, over = [], threading.Event()
     poll = threading.Thread(
@@ -163,12 +157,12 @@ def _stop_mid_step(b):
 def test_stop_in_a_long_step_keeps_the_model_for_the_next_picture(rig):
     old = rig._state.server
     assert set(_stop_mid_step(rig)) == {True}
-    assert not old.is_alive()  # the device is free at once, as before
+    assert not old.is_alive()
     assert rig.status()["loaded"] is True and rig.is_loaded
     assert len(_Call(rig, "next").done().result["images"]) == 1
     assert len(rig.pids()) == 2 and rig._state.server.is_alive()
     assert len(_Call(rig, "one more").done().result["images"]) == 1
-    assert len(rig.pids()) == 2  # started again once, not for each picture
+    assert len(rig.pids()) == 2
     assert rig._pending_server is None and rig._replacing_server is None
 
 

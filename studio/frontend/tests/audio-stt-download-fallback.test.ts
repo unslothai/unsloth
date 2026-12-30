@@ -32,14 +32,14 @@ test("Audio mirrors an STT transfer into Downloads without resetting an adopted 
 test("cancelling the shared STT download never loads a partial checkpoint", () => {
   assert.match(
     source,
-    /if \(download\?\.cancelled\) return;[\s\S]*if \(download\?\.error\)[\s\S]*if \(!download\?\.downloading\) break;[\s\S]*await loadSttModel\(\s*sidecarKey,\s*engine,\s*controller\.signal,/,
+    /if \(download\?\.cancelled\) \{[\s\S]{0,300}?return;\s*\}[\s\S]*if \(download\?\.error\)[\s\S]*if \(!download\?\.downloading\) break;[\s\S]*await loadSttModel\(\s*sidecarKey,\s*engine,\s*controller\.signal,/,
   );
 });
 
 test("hidden STT preparation resumes once only for the same selected repo", () => {
   assert.match(
     source,
-    /deferredSttLoad\.current = repoId[\s\S]*sttLoadGeneration\.current \+= 1/,
+    /deferredSttLoad\.current = repoId[\s\S]{0,260}?giveUpSttLoad\(\)/,
   );
   assert.match(
     source,
@@ -65,9 +65,8 @@ test("resolved Transformers transfers share one tracker identity", () => {
 test("hidden Audio cancels only an active sidecar load", () => {
   assert.match(
     source,
-    /if \(sttLoadingGeneration\.current !== null\)[\s\S]*sttLoadAbort\.current\?\.abort\(\)/,
+    /const giveUpSttLoad = useCallback\(\(\) => \{[\s\S]{0,240}?sttLoadGeneration\.current \+= 1;[\s\S]{0,80}?sttLoadAbort\.current\?\.abort\(\)[\s\S]*if \(sttLoadingGeneration\.current !== null\)[\s\S]{0,420}?giveUpSttLoad\(\)/,
   );
-  assert.doesNotMatch(source, /cancelSttLoad/);
 });
 
 test("STT loading stays busy until authoritative residency refresh completes", () => {

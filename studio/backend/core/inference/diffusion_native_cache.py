@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Native torchao-free denoiser cache, sharing diffusion_prequant_cache's root; key adds build spec."""
-
 from __future__ import annotations
 
 import hashlib
@@ -17,7 +15,7 @@ from . import diffusion_prequant_cache as _cache
 
 NATIVE_LAYOUT_VERSION = 1
 NATIVE_META_KEY = "unsloth_native_layers"
-# Resident ROCm RDNA int8 builds (quantised at load on the card) are cached and read back too. =0 rebuilds every load.
+# =0 rebuilds resident ROCm RDNA int8 builds on every load.
 RESIDENT_CACHE_ENV = "UNSLOTH_DIFFUSION_NATIVE_CACHE_RESIDENT"
 
 
@@ -37,7 +35,6 @@ def native_spec(
     act_int8: bool,
     scale_dtype: Any = None,
 ) -> dict:
-    """Everything beside the dense weights that ``quantize_transformer``'s native path bakes into the bytes."""
     from .diffusion_native_quant import NATIVE_INT8, int8_rotation_group
     from .diffusion_transformer_quant import DEFAULT_MIN_LINEAR_FEATURES, exclude_tokens_for_scheme
 
@@ -112,7 +109,7 @@ def _header_metadata(path: Any) -> Optional[dict]:
 def resident_prefetch_path(
     fam: Any, source: Optional[str], base_repo: Optional[str], act_int8: bool
 ) -> Optional[str]:
-    """Local I/O hint only: no Hub contact, no LRU touch, no hit; lookup and load still validate the entry."""
+    """Local I/O hint only, not a hit: lookup and load still validate the entry."""
     try:
         if not source or not resident_cache_enabled() or not _cache.enabled():
             return None
@@ -142,10 +139,7 @@ def lookup(
     component: str = "transformer",
     logger: Any = None,
 ) -> Optional[str]:
-    """``source_base`` is where the dense shards are found (default ``base_repo``), as for ``save``.
-
-    Path of a cached native build of ``component`` for this exact dense source and ``spec``, or None. Local reads
-    (plus the Hub staleness probe a torchao hit also makes); never raises."""
+    """``source_base`` is where the dense shards are found (default ``base_repo``); never raises."""
     if not _cache.enabled():
         return None
     try:
@@ -191,8 +185,7 @@ def lookup(
 
 
 def _layer_facts(transformer: Any, spec: dict) -> Optional[dict]:
-    """``{fqn: facts}`` of every native Linear, or None when one disagrees with ``spec`` (a build the key does not
-    describe)."""
+    """None when a native Linear disagrees with ``spec``: a build the key does not describe."""
     from .diffusion_native_quant import is_native_linear
 
     layers: dict = {}
@@ -218,12 +211,12 @@ def _layer_facts(transformer: Any, spec: dict) -> Optional[dict]:
 
 
 def _moves_with_offload(tensor: Any) -> bool:
-    """Accelerator storage is what an offload release frees; a host tensor is a stable copy, kept as captured."""
+    """Offload release frees accelerator storage; a host tensor is a stable copy."""
     return tensor.device.type != "cpu"
 
 
 def _wait_for_transfers(value: Any) -> None:
-    """Group offload onloads on its own stream with non_blocking copies: finish them before the writer reads."""
+    """Group offload onloads with non_blocking copies: finish them before the writer reads."""
     if value.device.type == "cuda":
         from .diffusion_cuda_graph import synchronize_outside_capture
 
@@ -232,8 +225,7 @@ def _wait_for_transfers(value: Any) -> None:
 
 
 def _live_refs(transformer: Any, state: dict) -> dict:
-    """``state`` with module params / buffers swapped for live reads at write time, so a held state_dict does not
-    pin offloaded CUDA storage; hook-built tensors stay captured, a shape / dtype change fails the write."""
+    """Live reads at write time, so a held state_dict does not pin offloaded CUDA storage."""
     import torch
 
     def resolve(name: str) -> Any:
@@ -259,7 +251,7 @@ def _live_refs(transformer: Any, state: dict) -> dict:
         try:
             if _moves_with_offload(tensor):
                 value = resolve(name)
-            # Same storage AND same view: a hook that hands back e.g. a transposed view keeps its captured tensor.
+            # Same storage and same view: a hook returning a transposed view keeps its captured tensor.
             same = (
                 isinstance(value, torch.Tensor)
                 and value.dtype == tensor.dtype
@@ -277,7 +269,7 @@ def _live_refs(transformer: Any, state: dict) -> dict:
 
 
 def _live_state(transformer: Any, state: dict) -> dict:
-    """``_live_refs``, recapturing once if an offload moved weights after capture (else the write pins old storage)."""
+    """Recaptures once if an offload moved weights after capture, else the write pins old storage."""
     import torch
 
     layout = {k: (v.dtype, tuple(v.shape)) for k, v in state.items()}
@@ -304,7 +296,7 @@ def save(
     logger: Any = None,
     cancel_check: Optional[Any] = None,
 ) -> Optional[str]:
-    """Persist a just-built native denoiser; returns the artifact path or None (logged). Never raises."""
+    """Never raises: returns the artifact path or None."""
     if not _cache.enabled():
         return None
     t0 = time.perf_counter()
@@ -351,7 +343,7 @@ def save(
                         logger, "info", f"native {component}: skipped (already cached as {key})"
                     )
                     return None
-                # an entry load() rejected (same size, bad bytes) would otherwise block every rebuild for good
+                # An entry load() rejected would otherwise block every rebuild.
                 _cache._log(
                     logger, "info", f"native {component}: replacing {key} (it failed to load)"
                 )
@@ -472,9 +464,7 @@ def load(
     cancel_check: Optional[Any] = None,
     on_host_memory_error: Optional[Any] = None,
 ) -> Any:
-    """Rebuild the cached native ``component`` (config from ``config_source``), or None. A cancel from
-    ``cancel_check`` is a miss that leaves the entry usable (the caller re-checks it). Raises only
-    ``on_host_memory_error(exc)`` (when given) on system-memory exhaustion, and keeps the entry."""
+    """None on miss or cancel. On host memory exhaustion keeps the entry and raises only on_host_memory_error, if given."""
     cancelled = [False]
 
     def _check() -> None:
@@ -512,7 +502,7 @@ def load(
             from accelerate import init_empty_weights
         except Exception:  # noqa: BLE001
             return None
-        # Buffers stay real: non-persistent ones (rope tables) are built by __init__ as a dense load builds them.
+        # Buffers stay real: __init__ builds the non-persistent ones (rope tables), as in a dense load.
         with init_empty_weights(include_buffers = False):
             model = transformer_cls.from_config(config)
         state = load_file(str(path))
@@ -545,7 +535,7 @@ def load(
             )
         from .prequant_safetensors import _unviewed
 
-        # No-copy aliases: a view's base survives offload's ``.data =`` re-point and keeps the whole file mapped.
+        # No-copy aliases: a view's base survives offload re-pointing ``.data`` and keeps the whole file mapped.
         state = {key: _unviewed(value) for key, value in state.items()}
         model.load_state_dict(state, strict = True, assign = True)
         del state
@@ -595,7 +585,7 @@ _STREAM_DTYPES = {
     "U8": "uint8",
     "BOOL": "bool",
 }
-# ``cast_floats``: floating dtypes a bf16 load casts per tensor exactly as diffusers' loader does.
+# With ``cast_floats``: floating dtypes a bf16 load casts per tensor, as diffusers' loader does.
 _CAST_DTYPES = {"F32": "float32", "F16": "float16", "F64": "float64"}
 
 
@@ -610,7 +600,6 @@ def _dense_shards(
     cache_dir: Optional[str],
     weights_name: str = "diffusion_pytorch_model",
 ) -> Optional[list[str]]:
-    """The shard files ``from_pretrained(source, subfolder = component)`` reads (index first, as diffusers), or None."""
     stem = f"{component}/{weights_name}"
     index = _cache._local_file(str(source), f"{stem}.safetensors.index.json", cache_dir)
     if index is not None:
@@ -624,8 +613,7 @@ def _dense_shards(
 
 
 def _shard_entries(path: str, dtypes: Optional[dict] = None) -> Optional[tuple[int, dict]]:
-    """(data start, ``{key: header entry}``) of a shard holding only dtypes in ``dtypes`` (default
-    ``_STREAM_DTYPES``), else None."""
+    """(data start, header entries), or None when the shard holds a dtype outside ``dtypes``."""
     dtypes = _STREAM_DTYPES if dtypes is None else dtypes
     raw = _cache.read_header_bytes(path)
     if raw is None:
@@ -643,9 +631,7 @@ def _stored_dtype(tag: str) -> Any:
 
 
 def _loaded_dtype(key: str, tag: str, dtype: Any, keep_in_fp32: Any) -> Any:
-    """The dtype ``from_pretrained(torch_dtype = dtype)`` gives the stored ``key``: diffusers'
-    ``load_model_dict_into_meta`` rule (a floating param under a ``_keep_in_fp32_modules`` name goes fp32, any other
-    floating param goes ``dtype``; integers stay)."""
+    """Mirrors diffusers' ``load_model_dict_into_meta`` dtype rule."""
     import torch
 
     stored = _stored_dtype(tag)
@@ -696,12 +682,7 @@ def build_from_shards(
     cast_floats: bool = False,
     reraise_oom: bool = False,
 ) -> Any:
-    """Build the native ``component`` per tensor, bit-identical to the in-place build, or None for the dense load
-    (also on cancel, which the caller re-checks). Never raises, except an out-of-memory under ``reraise_oom``.
-
-    ``cast_floats``: fp32 / fp16 shards and ``_keep_in_fp32_modules`` classes are built too, each tensor cast as the
-    dense bf16 load casts it (one Linear's bf16 copy at a time). Inside ``quantise_host_linears_on(device)`` each
-    Linear is quantised on ``device`` and returned to the host, as the in-place build there does."""
+    """Bit-identical to the in-place build; None (also on cancel) means dense load. Raises only OOM if asked."""
     cancelled = [False]
 
     def _check() -> None:
@@ -762,7 +743,7 @@ def build_from_shards(
             from accelerate import init_empty_weights
         except Exception:  # noqa: BLE001
             return skip("accelerate is missing")
-        # Buffers stay real: non-persistent ones (rope tables) are built by __init__ as a dense load builds them.
+        # Buffers stay real: __init__ builds the non-persistent ones (rope tables), as in a dense load.
         with init_empty_weights(include_buffers = False):
             model = transformer_cls.from_config(config)
         # The in-place build filters the loaded module, whose weights carry the stored dtype.
@@ -812,7 +793,6 @@ def build_from_shards(
                     _check()
                     tensor = _map_tensor(fd, start, entry)
                     if cast_floats:
-                        # What load_model_dict_into_meta does: ``param.to(dtype)`` (a no-op at the stored dtype).
                         tensor = tensor.to(_loaded_dtype(key, entry["dtype"], dtype, keep_in_fp32))
                     fqn, _, leaf = key.rpartition(".")
                     if leaf != "weight" or fqn not in quant:
@@ -895,7 +875,7 @@ def _is_oom(exc: BaseException) -> bool:
 
 
 def build_spec(transformer: Any, family: Optional[str]) -> Optional[dict]:
-    """``native_spec`` of an in-memory native build, read from its layers, or None (no native layers, or a mix)."""
+    """None when there are no native layers, or a mix of recipes."""
     try:
         from .diffusion_native_quant import is_native_linear
 
@@ -912,7 +892,7 @@ def build_spec(transformer: Any, family: Optional[str]) -> Optional[dict]:
 
 
 class NativePendingWrite:
-    """Background ``save``, awaited by ``finish_background_writes``; writes live host tensors (no snapshot copy)."""
+    """Background ``save`` of live host tensors (no snapshot copy), awaited by ``finish_background_writes``."""
 
     def __init__(
         self,
@@ -1055,8 +1035,7 @@ def read_for_load(
     cancel_check: Optional[Any] = None,
     on_host_memory_error: Optional[Any] = None,
 ) -> Any:
-    """``lookup`` + ``load`` of the cached native ``component``, or None (a miss). Raises only
-    ``on_host_memory_error(exc)``: see ``load``."""
+    """None on a miss; raises only ``on_host_memory_error(exc)``."""
     if spec is None or transformer_cls is None:
         return None
     path = lookup(

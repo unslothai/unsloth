@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Sandbox-escape file approval; tools.py and this module import each other, so both bind the module."""
-
 import ast
 import fnmatch
 import functools
@@ -42,7 +40,6 @@ _BORROWED = (
 
 
 def _bind(namespace) -> None:
-    """Completes the tables extended from tools; a module-level union would run before that import ends."""
     globals().update({name: namespace[name] for name in _BORROWED if name in namespace})
     global _PY_PATH_WRITE_CALLS, _PY_PATH_ARCHIVE_CTORS, _PY_ALIASABLE_PATH_CALLS
     _PY_PATH_WRITE_CALLS = _PY_PATH_WRITE_CALLS | frozenset(
@@ -63,7 +60,6 @@ def _bind(namespace) -> None:
     )
 
 
-# Unconfined child: absolute paths ask outside roots in auto mode; relative stay in workdir.
 _SYSTEM_READ_SILENT_ROOTS = (
     # Credential checks run first, so /etc/shadow still asks despite /etc being here.
     "/usr",
@@ -79,7 +75,7 @@ _SYSTEM_READ_SILENT_ROOTS = (
     "/var/lib",
     "/proc",
     "/sys",
-    # Named pseudo-devices and accelerator nodes only; raw disks ask. Mirrors tool_confinement.
+    # Raw disks are left out so they ask; mirrors tool_confinement.
     "/dev/null",
     "/dev/zero",
     "/dev/full",
@@ -98,10 +94,8 @@ _SYSTEM_READ_SILENT_ROOTS = (
     *(f"/dev/nvidia{index}" for index in range(64)),
     "/dev/dri",
     "/dev/kfd",
-    # Runtime state (pid files, sockets). /run/secrets and /run/credentials are covered by the credential check that
-    # runs first. Mirrors tool_confinement._SYSTEM_READ_ROOTS.
+    # Mirrors tool_confinement._SYSTEM_READ_ROOTS; the credential check covers /run/secrets first.
     "/run",
-    # Older name of /run; on macOS the real location is /private/var/run, which /etc/resolv.conf links into, so resolved paths must stay silent.
     "/var/run",
     "/System",
     "/Library",
@@ -113,12 +107,10 @@ _SYSTEM_READ_SILENT_ROOTS = (
 )
 
 
-# Carved out of the system roots: user-owned tmpfs holds user data, not machine state.
+# User-owned tmpfs holds user data, not machine state.
 _WRITABLE_RUNTIME_SUBTREES = tuple(
     os.path.normcase(part)
-    # `/dev/fd/<n>` is the same kernel link `/proc/self/fd/<n>` is, and it reaches whatever the
-    # descriptor was opened on, so it is no more a property of /dev than the /proc spellings are.
-    # /run/media, /run/mount and /run/host are user storage (removable drives, a container's host root).
+    # /dev/fd/<n> reaches whatever the descriptor was opened on, like /proc/self/fd/<n>.
     for part in (
         "/dev/shm",
         "/dev/mqueue",
@@ -132,13 +124,12 @@ _WRITABLE_RUNTIME_SUBTREES = tuple(
 )
 
 
-# User-storage mounts: a configured root on one (model folder, HF cache) still covers paths under it.
+# A configured root on one of these mounts still covers paths under it.
 _USER_STORAGE_MOUNTS = tuple(
     os.path.normcase(part) for part in ("/run/media", "/run/mount", "/run/host")
 )
 
 
-# Pseudo-devices commands write to (`2> /dev/null`); the rest of /dev is read-silent only.
 _WRITE_SILENT_DEVICE_NODES = (
     "/dev/null",
     "/dev/zero",
@@ -149,7 +140,6 @@ _WRITE_SILENT_DEVICE_NODES = (
 )
 
 
-# A stale entry only costs or spares one prompt, so a short TTL beats invalidation.
 _SILENT_ROOT_TTL_S = 60.0
 
 # Listing /dev yields node names only, like listing the filesystem root.
@@ -160,7 +150,6 @@ _silent_roots_cache = None
 
 
 def _normalized_fs_text(text: str) -> str:
-    """Fold for containment: ~ expanded, separators unified, case-folded if case-insensitive."""
     if os.sep != "/":
         text = text.replace("/", os.sep)
     if text[:1] == "~":
@@ -172,7 +161,6 @@ def _normalized_fs_text(text: str) -> str:
 
 
 def _silent_root_list(producers) -> "tuple[str, ...]":
-    """Skip raising producers: unresolvable roots narrow the allowlist, never crash the scan."""
     roots: "list[str]" = []
     for producer in producers:
         try:
@@ -196,7 +184,7 @@ def _silent_root_list(producers) -> "tuple[str, ...]":
 
 
 def _excluding_ancestors_of_studio_home(roots) -> "tuple[str, ...]":
-    """Drops any root equal to or containing the Studio home, since studio.db and auth/ live there."""
+    """studio.db and auth/ live in the Studio home, so no root may contain it."""
     from utils.paths.storage_roots import studio_root
 
     try:
@@ -207,14 +195,13 @@ def _excluding_ancestors_of_studio_home(roots) -> "tuple[str, ...]":
 
 
 def _build_silent_roots() -> "tuple[tuple[str, ...], tuple[str, ...]]":
-    """Write-silent roots are where tool output lands; read-silent adds software and model libraries."""
     from utils.paths.storage_roots import (
         cache_root,
         tmp_root,
         well_known_model_dirs,
     )
 
-    # Only output subdirectories, never the studio home: it holds studio.db and auth/, and shared_sandbox_root is that same dir by default.
+    # Never the studio home (studio.db, auth/); shared_sandbox_root is that dir by default.
     write_roots = _silent_root_list(
         (
             sandbox_root,
@@ -223,18 +210,15 @@ def _build_silent_roots() -> "tuple[tuple[str, ...], tuple[str, ...]]":
             # Not the shared bases: they are ancestors of every account's private data.
             _project_silent_roots,
             cache_root,
-            # Studio downloads models here; credential files inside are caught by the sensitive-path check.
             lambda: _hf_cache_dirs(),
             lambda: _WRITE_SILENT_DEVICE_NODES,
         )
     )
-    # Producers fall back to the studio home when unconfigured; drop it and its ancestors.
     write_roots = _excluding_ancestors_of_studio_home(write_roots)
     read_roots = write_roots + _excluding_ancestors_of_studio_home(
         _silent_root_list(
             (
                 lambda: _SYSTEM_READ_SILENT_ROOTS,
-                # The interpreter, its stdlib and site-packages: a tool reads these to introspect its own environment.
                 lambda: (
                     sys.prefix,
                     sys.base_prefix,
@@ -244,10 +228,9 @@ def _build_silent_roots() -> "tuple[tuple[str, ...], tuple[str, ...]]":
                     os.environ.get("VIRTUAL_ENV", ""),
                     _SANDBOX_SITE_DIR,
                 ),
-                # Model folders and LM Studio/Ollama dirs hold weights, not documents; reading them is the point.
                 _scan_folder_roots,
                 well_known_model_dirs,
-                # Read and run only: a write there still asks, so a call cannot plant code it then runs silently.
+                # A write there still asks, so a call cannot plant code it then runs silently.
                 _trusted_tool_folder_roots,
             )
         )
@@ -256,14 +239,13 @@ def _build_silent_roots() -> "tuple[tuple[str, ...], tuple[str, ...]]":
 
 
 def _project_silent_roots() -> "tuple[str, ...]":
-    """A saved home chooses where to create projects, not access to its other contents."""
+    """A saved projects home grants no access to its other contents."""
     from utils.account_context import is_owner_context
     from utils.paths.storage_roots import documents_root, project_workspaces_root
 
     if not is_owner_context():
         return (str(project_workspaces_root()),)
     override = (os.environ.get("UNSLOTH_STUDIO_PROJECTS_HOME") or "").strip()
-    # Keep the pre-existing environment/default grants, independently of the UI setting.
     roots = [
         os.path.expanduser(override)
         if override
@@ -284,8 +266,16 @@ def _project_silent_roots() -> "tuple[str, ...]":
     return tuple(roots)
 
 
+def _chosen_folder_roots() -> "tuple[str, ...]":
+    from core.inference.tools import classified_user_folder
+    try:
+        return _excluding_ancestors_of_studio_home(_silent_root_list((classified_user_folder,)))
+    except Exception:  # noqa: BLE001 - fails closed: the call asks
+        return ()
+
+
 def _hf_cache_dirs() -> "tuple[str, ...]":
-    """Skips the configured value when studio.db does not exist, since reading it would create that file."""
+    """Without studio.db the configured value is skipped, since reading it would create the file."""
     from utils.hf_cache_settings import known_hf_cache_homes, known_hf_hub_caches
 
     if not _studio_db_exists():
@@ -302,7 +292,6 @@ _studio_db_path_cache: "tuple | None" = None
 
 
 def _studio_db_path_for(identity) -> "str | None":
-    """Memoized on the same identity as the roots cache, so a changed Studio home still re-resolves."""
     global _studio_db_path_cache
     cached = _studio_db_path_cache
     if cached is not None and cached[0] == identity:
@@ -318,7 +307,7 @@ def _studio_db_path_for(identity) -> "str | None":
 
 
 def _studio_db_revision(identity = ()) -> int:
-    """Counts studio.db-wal too: committed changes land there and leave the main file's mtime alone."""
+    """Committed changes land in studio.db-wal and leave the main file's mtime alone."""
     path = _studio_db_path_for(identity)
     if path is None:
         return 0
@@ -328,7 +317,7 @@ def _studio_db_revision(identity = ()) -> int:
         return 0
     try:
         wal = os.stat(f"{path}-wal")
-        # Size as well as mtime: a commit within the same mtime granularity still grows the log.
+        # A commit within the mtime granularity still grows the log.
         revision ^= wal.st_mtime_ns ^ wal.st_size
     except Exception:  # noqa: BLE001 - no WAL is simply no extra revision
         pass
@@ -336,7 +325,6 @@ def _studio_db_revision(identity = ()) -> int:
 
 
 def _studio_db_exists() -> bool:
-    """Checks existence only: opening studio.db would create it as a side effect of a path check."""
     from storage.studio_db import studio_db_path
     try:
         return studio_db_path().exists()
@@ -345,16 +333,13 @@ def _studio_db_exists() -> bool:
 
 
 def _scan_folder_roots() -> "tuple[str, ...]":
-    """Reads only if studio.db exists, since opening it would create the file; no file means no folders."""
     from storage.studio_db import list_scan_folders
-
     if not _studio_db_exists():
         return ()
     return tuple(str(row.get("path") or "") for row in list_scan_folders())
 
 
 def _trusted_tool_folder_roots() -> "tuple[str, ...]":
-    """Skipped without studio.db for the same reason as the scan folders."""
     if not _studio_db_exists():
         return ()
     from . import os_sandbox
@@ -363,7 +348,7 @@ def _trusted_tool_folder_roots() -> "tuple[str, ...]":
     return _trusted_roots_built.roots
 
 
-# Trusted roots of the allowlist this thread builds (a swap for a link must not wait out the TTL); per thread so a concurrent build cannot overwrite it.
+# Trusted roots of this thread's allowlist build; per thread so a concurrent build can't overwrite them.
 _trusted_roots_built = threading.local()
 
 
@@ -371,10 +356,9 @@ def _trusted_roots_moved(roots) -> bool:
     return any(os.path.realpath(root) != root for root in roots)
 
 
-# Env vars that relocate a root are part of the cache key so a repoint takes effect at once.
+# Every env var that relocates a root must be listed, or old roots stay live until the TTL.
 _SILENT_ROOT_ENV_KEYS = (
     "UNSLOTH_STUDIO_HOME",
-    # Key on every root-moving env var, incl. the alias: one of a pair left old roots live until TTL.
     "STUDIO_HOME",
     "UNSLOTH_STUDIO_PROJECTS_HOME",
     "UNSLOTH_STUDIO_DOCUMENTS_HOME",
@@ -398,12 +382,9 @@ def _silent_roots() -> "tuple[tuple[str, ...], tuple[str, ...]]":
     try:
         account = current_account_id() or ""
         from utils.account_context import via_api_key_context
-
-        # Trusted tool folders apply to the owner's chats, not to an API key bound to the owner.
         api_key = via_api_key_context()
     except Exception:  # noqa: BLE001
         account, api_key = "", True
-    # The db mtime too: scan folders and the cache root live in it.
     from core.inference.skills import current_project_skills
 
     environment = tuple(os.environ.get(k) for k in _SILENT_ROOT_ENV_KEYS)
@@ -428,17 +409,16 @@ def _silent_roots() -> "tuple[tuple[str, ...], tuple[str, ...]]":
 
 
 def _looks_absolute(text: str) -> bool:
-    """True for absolute paths; Windows spellings count everywhere (false matches only prompt)."""
+    """Windows spellings count on every OS: a false match only prompts."""
     if not text:
         return False
     if text[0] == "/":
         return True
-    # A local `file:` URI is an absolute path spelled with a scheme, so operand scanners must keep it.
     if text[:5].lower() == "file:":
         uri_path = _file_uri_path(text)
         return bool(uri_path) and _looks_absolute(uri_path)
     if text[0] == "~":
-        # A plain `~` is the sandbox (child HOME is the workdir); `~alice` stays absolute.
+        # A plain `~` is the sandbox, since the child's HOME is the workdir.
         return not (len(text) == 1 or text[1] in "/\\")
     # A leading backslash is root-relative on Windows, not sandbox-relative.
     if text[0] == "\\":
@@ -451,32 +431,26 @@ def _looks_absolute(text: str) -> bool:
 _WIN_DRIVE_RELATIVE_RE = re.compile(r"^[A-Za-z]:(?![\\/:])[^:\s]+$")
 
 
-# Kernel links under /proc that reach outside it; shell PID spellings name the same links.
 _PROC_ID_RE = r"(?:self|thread-self|\d+|\$\$|\$\{?BASHPID\}?|\$\{?PPID\}?)"
-# Task-level `/proc/<pid>/task/<tid>/root` reaches the process-level link; match it too.
 _PROC_MAGIC_LINK_RE = re.compile(
     rf"/proc/{_PROC_ID_RE}/(?:task/{_PROC_ID_RE}/)?(?:root|cwd|fd)(?:/|$)"
 )
 
 
-# Local `file:` URI spellings; a non-localhost host is remote, not a path.
 _FILE_URI_RE = re.compile(r"^file://(?:localhost)?(?=/)|^file:(?=/)", re.IGNORECASE)
 
 
 def _contained_in(candidate: str, roots) -> bool:
-    """Component-boundary containment, never a raw prefix test."""
     return any(candidate == root or candidate.startswith(root + os.sep) for root in roots)
 
 
 def _uncovered_runtime_subtree(path: str, roots) -> bool:
-    """*path* is in a writable runtime subtree that no silent root on user storage covers."""
     return _contained_in(path, _WRITABLE_RUNTIME_SUBTREES) and not _contained_in(
         path, tuple(root for root in roots if _contained_in(root, _USER_STORAGE_MOUNTS))
     )
 
 
 def _follows_its_own_root_link(candidate: str, resolved: str, roots) -> bool:
-    """Links into runtime subtrees exempt only what resolves inside; a broad root exempts none"""
     for root in roots:
         if not _contained_in(candidate, (root,)):
             continue
@@ -491,7 +465,6 @@ def _follows_its_own_root_link(candidate: str, resolved: str, roots) -> bool:
 
 
 def _resolved_fs_text(text: str) -> str:
-    """*text* with its symlinked components resolved, folded the way the roots are."""
     try:
         return _normalized_fs_text(os.path.realpath(text))
     except Exception:  # noqa: BLE001 - an unresolvable path keeps the lexical answer
@@ -499,7 +472,6 @@ def _resolved_fs_text(text: str) -> str:
 
 
 def _file_uri_path(text: str) -> "str | None":
-    """Strips the query and fragment and decodes %XX, since the OS sees the decoded path."""
     if not _FILE_URI_RE.match(text):
         return None
     path = _FILE_URI_RE.sub("", text, count = 1)
@@ -516,80 +488,67 @@ def _file_uri_path(text: str) -> "str | None":
 
 
 def _names_a_managed_account_subtree(candidate: str) -> bool:
-    """Whether *candidate* descends into a per-account directory of a managed install."""
     parts = candidate.replace("\\", "/").lower().split("/")
     return any(part == "accounts" and index + 1 < len(parts) for index, part in enumerate(parts))
 
 
 def _path_needs_approval(text, *, writing: bool = False) -> bool:
-    """Credential checks run before the silent allowlist, so /etc/shadow stays gated even under /etc."""
     if not isinstance(text, str) or not text.strip():
         return False
     text = text.strip()
     if len(text) > _MAX_PATH_SCAN_CHARS:
         return True
-    # \x02 marks a pathlib .parent escaping its root: always ask, never treat it as unresolved marker.
+    # \x02 marks a pathlib .parent that escapes its root.
     if "\x02" in text:
         return True
-    # \x00 is a segment the folder could not resolve, which is not a decidable path.
+    # \x00 marks a segment the folder could not resolve.
     if "\x00" in text:
         return False
-    # A `file:` URI names the same file the bare path does, so it is classified as that path.
     uri_path = _file_uri_path(text)
     if uri_path is not None:
         return _path_needs_approval(uri_path, writing = writing)
     if not _looks_absolute(text):
-        # Relative: resolves inside the session workdir. Only the credential/traversal scan applies.
         return bool(_references_sensitive_path(text) or _glob_token_sensitive(text))
     try:
         candidate = _normalized_fs_text(text)
     except Exception:  # noqa: BLE001
         return True
-    # The filesystem root ITSELF, which no silent root can cover (`_silent_root_list` drops a root
-    # that folds to `os.sep`, or everything would be silent). Reading it yields the top-level names
-    # and nothing else, so `ls /` asked for approval while `ls /usr` did not. Exact match only:
-    # anything UNDER it is still decided by the roots below.
+    # No silent root covers the filesystem root itself; listing it only yields names.
     if not writing and candidate in (os.sep, _DEV_DIR):
         return False
     # Kernel magic symlinks: `/proc/self/root/home/x` opens `/home/x` while looking like /proc.
     if _PROC_MAGIC_LINK_RE.match(candidate.replace(os.sep, "/")):
         return True
-    # A writable subtree of an otherwise system root. `/dev/shm` and `/run/user/<uid>` are tmpfs the
-    # user's own processes write into, so a read there is a read of somebody's data, not of the
-    # machine's configuration. Checked before containment, so the enclosing root cannot cover them.
-    # Exception: a silent root INSIDE /run/media, /run/mount or /run/host covers it; `/run` itself never does.
+    # /run/user and /dev/shm hold user data; checked first so the enclosing root cannot cover them.
     read_roots, write_roots = _silent_roots()
     roots = write_roots if writing else read_roots
-    if _uncovered_runtime_subtree(candidate, roots):
-        return True
-    if not _contained_in(candidate, roots):
-        return True
+    if _uncovered_runtime_subtree(candidate, roots) or not _contained_in(candidate, roots):
+        # Relative paths in the project's chosen folder run silently, so its full paths do too.
+        roots = roots + _chosen_folder_roots()
+        if _uncovered_runtime_subtree(candidate, roots) or not _contained_in(candidate, roots):
+            return True
     # Shared project and tmp bases hold every account's subtree; never silent.
     if _names_a_managed_account_subtree(candidate):
         return True
-    # Symlinks may escape a silent root; resolved only when allowing (TOCTOU is the sandbox's).
+    # Symlinks may escape a silent root; the race after this check is the sandbox's job.
     resolved = _resolved_fs_text(candidate)
     if resolved != candidate:
         lexical_roots = roots
-        # Against the RESOLVED roots as well: a root that is itself a symlink (a sandbox under a
-        # macOS `/tmp`, `/dev/stdout`, `/models -> /run/media/...`) would otherwise reject everything under it.
+        # A root may itself be a symlink (a sandbox under macOS `/tmp`), so resolved roots count too.
         if not _contained_in(resolved, roots) or _contained_in(
             resolved, _WRITABLE_RUNTIME_SUBTREES
         ):
             roots = roots + tuple(_resolved_fs_text(r) for r in roots)
         if not _contained_in(resolved, roots):
             return True
-        # Same carve-out for the target (a link may point into /run/user, held by the broad `/run` root).
-        # Exempt only when it follows its own root link: macOS `/dev/stdout` -> `/dev/fd/1` (`2> /dev/stderr`).
+        # A link into /run/user must ask, unless it follows its own root link (macOS `/dev/stdout` -> `/dev/fd/1`).
         if _uncovered_runtime_subtree(resolved, roots) and not _follows_its_own_root_link(
             candidate, resolved, lexical_roots
         ):
             return True
-        # And the account segment: a link can hide `Accounts/<other>/...` behind an innocent name.
         if _names_a_managed_account_subtree(resolved):
             return True
-    # Only a credential under a silent root still asks; check the resolved target too
-    # (`/models/public -> $HF_HOME/token`).
+    # The resolved target too: /models/public -> $HF_HOME/token.
     if _credential_under_silent_root(candidate) or (
         resolved != candidate and _credential_under_silent_root(resolved)
     ):
@@ -619,7 +578,6 @@ _CREDENTIAL_BASENAMES = frozenset(
 )
 
 
-# Files under a read-silent system root that _SENSITIVE_PATH_RE does not name.
 _CREDENTIAL_PATH_SUFFIXES = (
     "/etc/gshadow",
     "/etc/gshadow-",
@@ -631,25 +589,15 @@ _CREDENTIAL_PATH_SUFFIXES = (
 
 
 def _credential_under_silent_root(candidate: str) -> bool:
-    """True for a secret sitting inside an otherwise silent root, so the allowlist cannot expose it."""
     if os.path.basename(candidate) in _CREDENTIAL_BASENAMES:
         return True
-    # Separator-unified so Windows hosts match POSIX paths too.
     unified = candidate.replace("\\", "/")
     if any(unified.endswith(suffix) for suffix in _CREDENTIAL_PATH_SUFFIXES):
         return True
-    # Studio's own identity database and key material live under <studio home>/auth.
     return "/auth/" in unified + "/"
 
 
-# Commands whose file operands are READ. Deliberately narrow: only names whose operands are unambiguously paths.
-# `zcat --help`: "Usage: zcat [OPTION]... [FILE]...", uncompressing each to stdout. The
-# whole family reads the file it is given exactly as `cat` does.
-# `iconv --help`: "Usage: iconv [OPTION...] [FILE...]", so a bare operand is a file it reads.
-# `help test`: "unary expressions ... are often used to examine the status of a file", and
-# the answer is existence, type, ownership and timestamps of whatever they are given.
-# Changing directory to an absolute path re-points every RELATIVE operand that follows it, which is how the
-# rest of this scan decides a command stays in the sandbox. `cd /usr/lib && ls` still stays silent.
+# cd re-points later relative operands, so it counts as a read; `cd /usr/lib && ls` stays silent.
 _PATH_READ_COMMANDS = frozenset(
     """
     cat zcat bzcat xzcat lzcat lz4cat zstdcat iconv test [ [[ tac head tail less more wc stat
@@ -663,7 +611,6 @@ _PATH_READ_COMMANDS = frozenset(
 
 _PATH_WRITE_COMMANDS = frozenset(
     {
-        # A permission change modifies file metadata, so it is a write; its first operand is a mode or owner.
         "chmod",
         "chown",
         "chgrp",
@@ -673,7 +620,6 @@ _PATH_WRITE_COMMANDS = frozenset(
         "truncate",
         "shred",
         "zip",
-        # Each of these replaces its operand with the compressed or decompressed file.
         "gzip",
         "gunzip",
         "bzip2",
@@ -683,24 +629,21 @@ _PATH_WRITE_COMMANDS = frozenset(
         "zstd",
     }
 )
-# With -c/--stdout the operand is only read.
 _STDOUT_COMPRESSORS = frozenset({"gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz", "zstd"})
 _STDOUT_FLAGS = frozenset({"-c", "--stdout", "--to-stdout"})
 
 
-# Copy-like commands: the LAST operand is the destination (a write), the earlier ones are sources (reads).
 _PATH_DEST_LAST_COMMANDS = frozenset({"cp", "mv", "install", "ln", "rsync"})
 
 
-# First positional is the archive written; later ones are read sources (`-m` makes them writes).
 _PATH_DEST_FIRST_COMMANDS = frozenset({"zip"})
 
 
-# Source checked as a write: `mv` removes it, and `ln` hands the sandbox a name that writes to it.
+# `mv` removes its source, and `ln` gives the sandbox a name that writes to it.
 _PATH_SOURCE_MUTATING_COMMANDS = frozenset({"mv", "ln"})
 
 
-# Interpreters reading operand files; awk/jq absent as their first positional is a program.
+# awk and jq are absent because their first positional is a program.
 _PATH_SCRIPT_COMMANDS = frozenset(
     """
     python python2 python3 py perl bash sh zsh ksh dash fish csh tcsh source ruby node deno bun
@@ -709,11 +652,10 @@ _PATH_SCRIPT_COMMANDS = frozenset(
 )
 
 
-# Paths only via flags; positionals here are subcommands, filters or sources.
 _PATH_FLAG_ONLY_COMMANDS = frozenset("git make jq gcc g++ cc c++ clang clang++".split())
 
 
-# First positional is a program or pattern, not a file; the value is how many to skip.
+# Number of leading positionals that are a program, pattern or mode, not a file.
 _PATH_ARG_SKIP = {
     "chmod": 1,
     "chown": 1,
@@ -736,7 +678,6 @@ _PATH_ARG_SKIP = {
 }
 
 
-# Tar alone skips its legacy option word, only as first argument; grep and sed skip unconditionally.
 _PATH_SKIP_FIRST_ARG_ONLY = frozenset({"tar"})
 
 
@@ -745,18 +686,14 @@ _ARCHIVE_CREATE_LONG_FLAGS = frozenset(
 )
 
 
-# The short spellings of the same three: create, append, update. All write the archive.
 _ARCHIVE_WRITE_SHORT_MODES = ("c", "r", "u", "A")
-# `7z`: the first word is the command; tar-style mode letters mean nothing here.
 _SEVENZIP_WRITE_COMMANDS = frozenset({"a", "u", "d", "rn"})
 
 
-# These flags supply the pattern, so no positional is skipped for one.
 _PATTERN_SUPPLYING_FLAGS = {
     "grep": {"-f", "--file", "-e", "--regexp"},
     "egrep": {"-f", "--file", "-e", "--regexp"},
     "fgrep": {"-f", "--file", "-e", "--regexp"},
-    # `rg --files` takes no pattern.
     "rg": {"-f", "--file", "-e", "--regexp", "--files"},
     "ag": {"-f", "--file", "-e"},
     "ack": {"-f", "--file"},
@@ -767,19 +704,17 @@ _PATTERN_SUPPLYING_FLAGS = {
 }
 
 
-# Module-level `open()` functions taking the path first (unlike `Path(p).open()`), including
-# tarfile, builtins and PIL Image.
+# These `open()` functions take the path first, unlike `Path(p).open()`.
 _PY_MODULE_OPEN_RECEIVERS = frozenset(
     """
     io os posix gzip bz2 lzma codecs tokenize dbm shelve wave tarfile builtins __builtin__ PIL
-    Image
+    Image fitz pymupdf pdfplumber pikepdf Pdf av
     """.split()
 )
 
 
 # Module receivers put paths in the arguments: `os.rename(src, dst)` vs `Path(src).rename(dst)`.
 _PY_MODULE_PATH_RECEIVERS = _PY_MODULE_OPEN_RECEIVERS | frozenset(
-    # pandas, like numpy, carries paths in arguments: `pd.read_csv(path)` has no path receiver.
     {
         "shutil",
         "pathlib",
@@ -808,7 +743,6 @@ _TEST_FILE_BINARY_OPS = frozenset({"-nt", "-ot", "-ef"})
 
 
 def _test_command_operands(args) -> "list[str]":
-    """Operands `test`/`[` stat: a unary file test's operand and both sides of -nt/-ot/-ef."""
     paths: "list[str]" = []
     for index, arg in enumerate(args):
         if arg in _TEST_FILE_UNARY_FLAGS:
@@ -822,13 +756,131 @@ def _test_command_operands(args) -> "list[str]":
     return paths
 
 
-# Commands turning piped input into arguments, so paths arrive from the pipeline, not operands.
 _PATH_FORWARDING_COMMANDS = frozenset({"xargs", "parallel"})
+
+
+_NEVER_RE = re.compile(r"(?!)")
+_NAME_LISTERS = {
+    **dict.fromkeys(
+        ("find", "bfs"), re.compile(r"-(?:exec(?:dir)?|ok(?:dir)?|delete|fprint[0f]?|fls)")
+    ),
+    **dict.fromkeys(("fd", "fdfind"), re.compile(r"-\w*[xX]|--exec(?:-batch)?(?:=.*)?")),
+    **dict.fromkeys(("locate", "plocate", "ls", "dir", "du"), _NEVER_RE),
+    "tree": re.compile(r"-o.*"),
+}
+_TREE_SWITCHES = {
+    **dict.fromkeys("find bfs fd fdfind locate plocate tree rg ag ack tar 7z 7za 7zr".split()),
+    **dict.fromkeys(
+        ("grep", "egrep", "fgrep"),
+        re.compile(r"-\w*[rR]\w*|--(?:dereference-)?recursive|(?:--directories=)?recurse"),
+    ),
+    **dict.fromkeys(("ls", "dir"), re.compile(r"-\w*R\w*|--recursive")),
+    "du": re.compile(r"-\w*a\w*|--all"),
+    "cp": re.compile(r"-\w*[rRa]\w*|--recursive|--archive"),
+    "rsync": re.compile(r"-\w*[ra]\w*|--recursive|--archive"),
+    "diff": re.compile(r"-\w*r\w*|--recursive"),
+    "zip": re.compile(r"-\w*r\w*|--recurse-paths"),
+}
+_NAME_FILTERS = frozenset("head tail wc sort uniq grep egrep fgrep cut tr cat nl".split())
+_OPENS_LISTED_RE = re.compile(r"--f(?!ie)|--comp")
+_SHELLS = frozenset("bash sh zsh dash ksh".split())
+
+
+def _opens_listed_files(tokens, index = 0) -> bool:
+    if index >= len(tokens):
+        return True
+    command = _token_command_base(tokens[index])
+    if command in ("sort", "wc"):
+        for pos in range(index + 1, len(tokens)):
+            if not tokens[pos].strip(";&|()"):
+                break
+            if _OPENS_LISTED_RE.match(tokens[pos]):
+                return True
+    return command not in _NAME_FILTERS
+
+
+def _saves_output(tokens, index: int) -> bool:
+    prefix = _REDIR_PREFIX_RE.match(tokens[index])
+    if not prefix or ">" not in tokens[index] or tokens[index][0] in "023456789":
+        return False
+    target = tokens[index][prefix.end() :] or "".join(tokens[index + 1 : index + 2])
+    return not target.startswith(("/dev/null", "&"))
+
+
+def _shell_signs(tokens, index: int) -> "list[str]":
+    if not tokens[index].strip(";&|()"):
+        return re.findall(r"&&|\|\||[|;()]", tokens[index])
+    starts = not index or _looks_separator_for_paths(tokens[index - 1])
+    return [tokens[index]] if starts else []
+
+
+def _group_ends(tokens) -> "list[int]":
+    ends = [len(tokens)] * len(tokens)
+    groups: list = [("", [])]
+    for index in range(len(tokens)):
+        for sign in _shell_signs(tokens, index):
+            opener = groups[-1][0]
+            if sign == "(" or sign in _SHELL_GROUP_OPENERS:
+                groups.append((sign, []))
+            elif opener and (sign == ")" if opener == "(" else sign in _SHELL_GROUP_CLOSERS):
+                for inside in groups.pop()[1]:
+                    ends[inside] = index
+        groups[-1][1].append(index)
+    return ends
+
+
+def _names_go_on(tokens, index: int, ends) -> bool:
+    depth, follows = 0, True
+    while index < len(tokens):
+        if depth == 0 and _saves_output(tokens, index):
+            return True
+        for sign in _shell_signs(tokens, index):
+            if sign == "(" or sign in _SHELL_GROUP_OPENERS:
+                depth += 1
+            elif sign == ")" or sign in _SHELL_GROUP_CLOSERS:
+                follows = follows or depth == 0
+                depth = max(0, depth - 1)
+            elif depth == 0 and sign in (";", "&&", "||"):
+                follows = False
+            elif depth == 0 and follows and sign == "|":
+                if _opens_listed_files(tokens, index + 1):
+                    return True
+        index = index + 1 if follows or depth else ends[index]
+    return False
+
+
+def _listing_actions(command: str, args):
+    if command == "rg" and "--files" in args:
+        return _NAME_LISTERS["fd"]
+    return _NAME_LISTERS.get(command)
+
+
+def _reads_whole_tree(command: str, args, names_go_on) -> bool:
+    if command not in _TREE_SWITCHES:
+        return False
+    switches = _TREE_SWITCHES[command]
+    if switches and not any(map(switches.fullmatch, args)):
+        return False
+    acts = _listing_actions(command, args)
+    return acts is None or any(map(acts.fullmatch, args)) or names_go_on()
+
+
+def _is_filesystem_root(path: str) -> bool:
+    return path[:1] in ("/", os.sep) and not os.path.normpath(path).strip("/\\")
+
+
+def _below_root(arg: str) -> str:
+    first = arg.split("/", 1)[0]
+    if not first or first[0] == "-" or _looks_absolute(arg):
+        return arg
+    found = first == "." or _GLOB_META_RE.search(first) or os.path.lexists("/" + first)
+    # Git Bash has the drives there: `c/Users`.
+    drive = os.sep != "/" and arg[1:2] == "/"
+    return "/" + arg if found or drive else arg
 
 
 @functools.lru_cache(maxsize = 1)
 def _classified_terminal_commands() -> frozenset:
-    """Lets the subprocess fallback tell a pathless command from an unmodelled name."""
     return frozenset(
         _PATH_READ_COMMANDS
         | _PATH_WRITE_COMMANDS
@@ -842,12 +894,10 @@ def _classified_terminal_commands() -> frozenset:
     )
 
 
-# Flag value kinds: read/write path, "skip" for data (`cut -d /`), "archive" per mode. An
-# unlisted flag does not consume the next token, so its path is still seen as a positional.
+# An unlisted flag does not consume the next token, so its path still counts as a positional.
 _PATH_FLAG_SPECS = {
     "cp": {"-t": "write", "--target-directory": "write", "-S": "skip", "--suffix": "skip"},
     "mv": {"-t": "write", "--target-directory": "write", "-S": "skip", "--suffix": "skip"},
-    # `iconv -o, --output=FILE` writes the converted text there; the rest name encodings, not paths.
     "iconv": {
         "-o": "write",
         "--output": "write",
@@ -856,19 +906,17 @@ _PATH_FLAG_SPECS = {
         "-t": "skip",
         "--to-code": "skip",
     },
-    # `-f` and `-C` select what make reads and runs; bare positionals are targets.
     "make": {
         "-f": "read",
         "--file": "read",
         "--makefile": "read",
-        # `-C DIR` is where make RUNS, and a recipe writes there (`make -C /models clean`).
+        # `-C DIR` is where recipes run and write.
         "-C": "write",
         "--directory": "write",
         "-j": "skip",
         "--jobs": "skip",
         "-l": "skip",
     },
-    # `-o <file>` for gcc truncates that file; positionals are source files and stay flag-only.
     "gcc": {"-o": "write"},
     "g++": {"-o": "write"},
     "cc": {"-o": "write"},
@@ -888,7 +936,6 @@ _PATH_FLAG_SPECS = {
         "-o": "write",
         "--output": "write",
         "--files0-from": "read",
-        # `sort --help`: "get random bytes from FILE", read whenever -R is in play.
         "--random-source": "read",
         "-t": "skip",
         "--field-separator": "skip",
@@ -918,20 +965,17 @@ _PATH_FLAG_SPECS = {
     "tar": {
         "-f": "archive",
         "--file": "archive",
-        # The snapshot is written regardless of create or extract.
         "-g": "write",
         "--listed-incremental": "write",
         "-C": "extract_dir",
         "--directory": "extract_dir",
         "-T": "read",
         "--files-from": "read",
-        # tar `--add-file=FILE` is a read like `-T`; unmodelled, the whole token was dropped unseen.
         "--add-file": "read",
         "-X": "read",
         "--exclude-from": "read",
         "--exclude": "skip",
     },
-    # `--from-file` is read; non-path value options are listed so they are stepped over.
     "diff": {
         "--from-file": "read",
         "--to-file": "read",
@@ -954,24 +998,20 @@ _PATH_FLAG_SPECS = {
         "-U": "skip",
         "--unified": "skip",
     },
-    # git -C runs the command in that dir, so a read there has no operand; only the flag spec catches it.
+    # A read in the `-C` dir has no operand, so only this flag spec catches it.
     "git": {
         "-C": "read",
         "--git-dir": "read",
         "--work-tree": "read",
-        # `git archive` options; no other git subcommand takes these names.
         "--add-file": "read",
         "--output": "write",
         "-o": "write",
-        # `git clone --separate-git-dir <gitdir>` writes outside the sandbox; other operands stay relative.
         "--separate-git-dir": "write",
         "-c": "skip",
         "--exec-path": "skip",
         "--namespace": "skip",
     },
-    # Only the `file:` scheme reaches the gate; http(s) URLs are not paths.
     "curl": {
-        # curl `-K`/`--config <file>` and the attached `--config=` spelling read a config file.
         "-K": "read",
         "--config": "read",
         "-o": "write",
@@ -997,10 +1037,8 @@ _PATH_FLAG_SPECS = {
     "wget": {
         "-O": "write",
         "--output-document": "write",
-        # `-P, --directory-prefix=PREFIX` (`wget --help`): both spellings save under that prefix.
         "-P": "write",
         "--directory-prefix": "write",
-        # wget `-o`/`--output-file` and `-a`/`--append-output` write their log file wherever pointed.
         "-o": "write",
         "--output-file": "write",
         "-a": "write",
@@ -1008,7 +1046,7 @@ _PATH_FLAG_SPECS = {
         "--header": "skip",
     },
     "zip": {"-x": "skip", "-i": "skip"},
-    # unzip stays all-writes (so unzip -l asks): a read of read-silent /usr is judged by write roots.
+    # unzip -l asks too, since every unzip operand is checked as a write.
     "unzip": {"-d": "write", "-x": "skip", "-O": "skip", "-P": "skip"},
     "cut": {
         "-d": "skip",
@@ -1026,7 +1064,6 @@ _PATH_FLAG_SPECS = {
     "jq": {
         "-f": "read",
         "--from-file": "read",
-        # `-L` lets the filter `include` modules from that directory.
         "-L": "read",
         "--library-path": "read",
         "--arg": "skip",
@@ -1040,7 +1077,6 @@ _PATH_FLAG_SPECS = {
         "-regex": "skip",
         "-newer": "read",
     },
-    # `fd --help`: `--ignore-file <path>` adds a custom ignore file, which it reads.
     "fd": {
         "--base-directory": "read",
         "--search-path": "read",
@@ -1054,7 +1090,6 @@ _PATH_FLAG_SPECS = {
     "tail": {"-n": "skip", "--lines": "skip", "-c": "skip", "--bytes": "skip"},
     "openssl": {"-in": "read", "-out": "write"},
     "du": {"--exclude": "skip"},
-    # `-f` reads dates from a file (bad lines are echoed) and `-r` reads its mtime; `-d` is a string.
     "date": {
         "-f": "read",
         "--file": "read",
@@ -1095,7 +1130,6 @@ _PATH_FLAG_SPECS["rg"] = {**_PATH_FLAG_SPECS["rg"], **_RG_EXTRA_FLAG_SPEC}
 _PATH_ARCHIVE_COMMANDS = frozenset({"tar", "zip", "7z"})
 
 
-# Wrapper flags taking a separate value; per-command sets override the shared fallback.
 _WRAPPER_VALUE_FLAGS = frozenset(
     {"-n", "-u", "--unset", "-S", "--signal", "-k", "--kill-after", "--chdir", "-C"}
 )
@@ -1108,17 +1142,15 @@ _WRAPPER_LEADING_VALUE_COMMANDS = frozenset({"timeout", "nice", "ionice", "stdbu
 _WRAPPER_LEADING_DURATION_RE = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
 
 
-# A token has to carry one of these before it can spell an absolute path in any supported syntax.
-_PATH_HINT_RE = re.compile(r"[/~\\:]")
+_PATH_HINT_RE = re.compile(r"[/~\\:]|\bp?locate\b")
 
 
 _SED_INPLACE_FLAGS = ("-i", "--in-place")
-# A short option that consumes the rest of its token as a value, so `perl -Ilib` is not an `-i`.
+# These take the rest of the token as a value, so `perl -Ilib` is not an `-i`.
 _SHORT_OPTION_VALUE_CHARS = "eflI"
 
 
 def _clusters_inplace(arg: str) -> bool:
-    """`sed -ni` edits in place just as `sed -i` does: short options cluster into one token."""
     if not arg.startswith("-") or arg.startswith("--"):
         return False
     for char in arg[1:]:
@@ -1132,22 +1164,20 @@ def _clusters_inplace(arg: str) -> bool:
 _REDIR_WRITE_RE = re.compile(r"^\d*(?:>>?\|?|&>>?)$")
 
 
-# A single `<` only: `<<` and `<<<` take a delimiter or literal data, never a file.
+# `<<` and `<<<` take a delimiter or literal data, never a file.
 _REDIR_READ_RE = re.compile(r"^\d*<$")
 
 
 _REDIR_HEREDOC_RE = re.compile(r"^\d*<<<?-?$")
 
 
-# A whole token that is a NAME=value prefix, as opposed to _SHELL_ASSIGN_RE which finds them inside a command string.
 _SHELL_ASSIGN_TOKEN_RE = re.compile(r"^[A-Za-z_]\w*=")
 
 
-# `cmd /c`, `robocopy a b /E`, find's `\;`: a switch, not a path; a dot keeps `/recording.wav` a file.
+# A switch such as `cmd /c`, not a path; a dot keeps `/recording.wav` a file.
 _BARE_SWITCH_RE = re.compile(r"^[/\\][^/\\.]*$")
 
 
-# `pandoc --help`: "-o FILE, --output=FILE  Write output to FILE", as for most unlisted tools.
 _OUTPUT_FILE_FLAGS = frozenset({"-o", "--output"})
 
 _COMMAND_OUTPUT_FLAGS = {"pandoc": frozenset({"--extract-media", "--log"})}
@@ -1156,9 +1186,7 @@ _MAGICK_OUTPUT_FLAGS = frozenset({"-write", "+write"})
 # ffmpeg's tee muxer: `[f=mp4]/out/a.mp4|b.mkv`.
 _FFMPEG_TEE_OPTIONS_RE = re.compile(r"^\[[^\]]*\]")
 
-# ffmpeg: any absolute operand not read by an `_FFMPEG_READ_VALUE_FLAGS` option is an output, since
-# its file-writing options (`-progress`, `-stats_enc_pre`, ...) are too many to list.
-# `compare image image [difference]`; `mogrify` overwrites its inputs or writes into `-path`.
+# ffmpeg's file-writing options are too many to list, so any operand no read flag takes is an output.
 _POSITIONAL_OUTPUT_COMMANDS = {
     "ffmpeg": "not_option_value",
     "magick": "last",
@@ -1185,7 +1213,6 @@ _MAGICK_COMPARE_VALUE_FLAGS = dict.fromkeys(
     1,
 ) | {"-limit": 2, "-set": 2}
 
-# Plus `-/opt FILE`, which loads an option's value from FILE.
 _FFMPEG_READ_VALUE_FLAGS = frozenset(
     "-i -filter_script -filter_complex_script -attach -fpre -vpre -apre -spre -pre "
     "-hls_key_info_file".split()
@@ -1261,31 +1288,71 @@ def _unlisted_command_operands(command, args) -> "list[tuple[str, bool]]":
     return operands
 
 
-def _terminal_path_operands(tokens, text = None) -> "list[tuple[str, bool]]":
-    """Absolute file operands a command list touches, as ``(path, writing)``.
-
-    Only tokens that look absolute are returned -- a relative operand lands in the session workdir,
-    and a flag value that is not a path (``head -n 5``) cannot look absolute. Redirection targets
-    are included whichever command owns them, since ``> /abs/file`` truncates that file regardless.
-    """
+def _terminal_path_operands(
+    tokens,
+    text = None,
+    passed_on = False,
+    *,
+    scan_substitutions = True,
+) -> "list[tuple[str, bool]]":
+    """Only absolute operands are returned: relative ones land in the session workdir."""
     if not any(_PATH_HINT_RE.search(t) for t in tokens):
         return []
     # shlex does not split on < and >, so `echo X>/media/x` is one token.
     tokens = _split_attached_redirections(tokens, text)
     operands: "list[tuple[str, bool]]" = []
     segment: "list[str]" = []
-    # Redirections come from the raw text when present, since quoting is what is being decided.
+    at_root = False
+    outside: "list[bool]" = []
+    start = 0
     if text and ("<" in text or ">" in text):
         operands.extend(_raw_redirection_targets(text))
 
-    def flush() -> None:
-        if segment:
-            operands.extend(_segment_path_operands(segment))
-            segment.clear()
+    ends = None
 
+    def names_go_on() -> bool:
+        nonlocal ends
+        if passed_on:
+            return True
+        if ends is None:
+            ends = _group_ends(tokens)
+        return _names_go_on(tokens, start, ends)
+
+    def flush() -> None:
+        nonlocal at_root
+        if not segment:
+            return
+        operands.extend(_segment_path_operands(segment, at_root, names_go_on))
+        if _token_command_base(segment[0]) in _DIRECTORY_CHANGE_COMMANDS:
+            at_root = any(map(_is_filesystem_root, segment[1:]))
+        segment.clear()
+
+    scripts = []
+    if scan_substitutions and text and ("$(" in text or "`" in text):
+        scripts = _tools._command_substitutions(text)
+    script_index = 0
+    in_backticks = False
     pending_redirect = None
     pending_heredoc = False
-    for token in tokens:
+    for index, token in enumerate(tokens):
+        if (
+            script_index < len(scripts)
+            and ("$" in token or "`" in token)
+            and ("'" not in text or not _token_is_always_quoted(token, text, double = False))
+        ):
+            # shlex splits unquoted $(...) before the opening parenthesis.
+            split = (
+                token.endswith("$")
+                and index + 1 < len(tokens)
+                and tokens[index + 1].startswith("(")
+            )
+            ticks = token.count("`")
+            count = token.count("$(") + int(split) + (ticks + int(not in_backticks)) // 2
+            if ticks % 2:
+                in_backticks = not in_backticks
+            for script in scripts[script_index : script_index + count]:
+                operands.extend(_everything_read_by(script, at_root, True))
+            script_index += count
         if pending_heredoc:
             # The word after `<<`/`<<<` is not opened, but a substitution inside it still runs.
             pending_heredoc = False
@@ -1297,6 +1364,8 @@ def _terminal_path_operands(tokens, text = None) -> "list[tuple[str, bool]]":
             if _looks_separator_for_paths(token):
                 continue
             writing, pending_redirect = pending_redirect, None
+            if at_root:
+                token = _below_root(token)
             if _looks_absolute(token):
                 operands.append((token, writing))
             continue
@@ -1306,6 +1375,11 @@ def _terminal_path_operands(tokens, text = None) -> "list[tuple[str, bool]]":
             continue
         if _looks_separator_for_paths(token):
             flush()
+            for char in token:
+                if char == "(":
+                    outside.append(at_root)
+                elif char == ")" and outside:
+                    at_root = outside.pop()
             continue
         if _REDIR_HEREDOC_RE.match(token):
             pending_heredoc = True
@@ -1315,41 +1389,51 @@ def _terminal_path_operands(tokens, text = None) -> "list[tuple[str, bool]]":
             continue
         prefix = _REDIR_PREFIX_RE.match(token)
         if prefix:
-            # `<<END` and `<<<data` carry their word in the same token, and neither is opened.
             if _REDIR_HEREDOC_RE.match(prefix.group(0)):
                 continue
             target = token[prefix.end() :]
+            target = _below_root(target) if at_root else target
             if target and _looks_absolute(target):
                 operands.append((target, ">" in prefix.group(0)))
             continue
+        if not segment:
+            start = index
         segment.append(token)
     flush()
-    # Forwarding commands build argv from the pipeline, so any absolute token is a candidate.
+    for script in scripts[script_index:]:
+        operands.extend(_everything_read_by(script, at_root, True))
     if any("xargs" in t or "parallel" in t for t in tokens) and any(
         _token_command_base(t) in _PATH_FORWARDING_COMMANDS for t in tokens
     ):
-        # The wrapped command decides the mode: `xargs touch` writes.
         forwarded_write = _forwarded_command_writes(tokens)
         operands.extend((t, forwarded_write) for t in tokens if _looks_absolute(t))
-    # Backticks are scanned too; cd to an absolute dir is a write if anything after it writes.
     operands.extend(_directory_change_write_targets(tokens))
     nested = _split_backticks(tokens, text)
     if nested != list(tokens):
-        operands.extend(_terminal_path_operands(nested, text))
-    # Process substitution bodies run as their own command; the lexer splits them across tokens.
-    if text and "(" in text:
+        operands.extend(_terminal_path_operands(nested, text, passed_on, scan_substitutions = False))
+    if scan_substitutions and text and "(" in text:
         for body in _process_substitution_bodies(text):
             try:
                 inner = shlex.split(body)
             except ValueError:
                 inner = body.split()
             if inner:
-                operands.extend(_terminal_path_operands(inner, body))
+                operands.extend(_terminal_path_operands(inner, body, True))
     return operands
 
 
+def _everything_read_by(script: str, at_root: bool, passed_on: bool) -> "list[tuple[str, bool]]":
+    lexer = shlex.shlex(script, posix = True, punctuation_chars = ";&|()")
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        tokens = script.split()
+    found = _terminal_path_operands(["cd", "/", ";"] * at_root + tokens, script, passed_on)
+    return found if at_root else [operand for operand in found if operand[0] == "/**"]
+
+
 def _process_substitution_bodies(text: str) -> "list[str]":
-    """Bodies of <( ) and >( ) substitutions, matched on balanced parentheses so nested ones are kept."""
     bodies: "list[str]" = []
     index = 0
     while index < len(text) - 1:
@@ -1374,7 +1458,7 @@ _ATTACHED_REDIR_RE = re.compile(r"(\d*(?:>>|>\||&>>|&>|>|<<<|<<|<))")
 
 
 def _raw_redirection_targets(text: str) -> "list[tuple[str, bool]]":
-    """Reads the raw command: token rules get quoted and attached targets wrong; here-docs are skipped."""
+    """Token rules get quoted and attached targets wrong, so this reads the raw command."""
     out: "list[tuple[str, bool]]" = []
     quote = ""
     index = 0
@@ -1432,7 +1516,6 @@ def _token_is_always_quoted(
     *,
     double: bool = True,
 ) -> bool:
-    """Counts every occurrence: one token can be quoted data in one place and live syntax in another."""
     if not text or not token:
         return False
     occurrences = text.count(token)
@@ -1445,7 +1528,6 @@ def _token_is_always_quoted(
 
 
 def _split_backticks(tokens, text = None) -> "list[str]":
-    """Backtick substitutions are commands of their own; the lexer kept them in tokens, hiding paths."""
     if not any("`" in token for token in tokens):
         return list(tokens)
     out: "list[str]" = []
@@ -1457,13 +1539,11 @@ def _split_backticks(tokens, text = None) -> "list[str]":
         for index, piece in enumerate(token.split("`")):
             if index:
                 out.append("(")
-            # Inside double quotes the substitution is one token, so split it into words.
             out.extend(piece.split())
     return out
 
 
 def _split_attached_redirections(tokens, text = None) -> "list[str]":
-    """shlex does not split on < or >, so attached targets hide; quoted words are data and stay whole."""
     if not any(("<" in t or ">" in t) for t in tokens):
         return list(tokens)
     out: "list[str]" = []
@@ -1477,16 +1557,14 @@ def _split_attached_redirections(tokens, text = None) -> "list[str]":
         prefix = _REDIR_PREFIX_RE.match(token)
         tail = token[prefix.end() :] if prefix else token
         if prefix and "<" not in tail and ">" not in tail:
-            # A single leading redirection with attached target (`>out.txt`) is handled upstream; keep it whole.
             out.append(token)
             continue
-        # Several redirections in one token (`</dev/null>/media/x`) must be split.
         parts = [piece for piece in _ATTACHED_REDIR_RE.split(token) if piece]
         out.extend(parts if len(parts) > 1 else [token])
     return out
 
 
-# Control words start a new command; otherwise the segment is in no table and goes unscanned.
+# Control words count as separators, or a segment starting with one goes unscanned.
 _SHELL_CONTROL_WORDS = frozenset(
     """
     if then elif else fi for while until select do done case esac in { } !
@@ -1494,14 +1572,16 @@ _SHELL_CONTROL_WORDS = frozenset(
 )
 
 
+_SHELL_GROUP_OPENERS = frozenset("if for while until select case {".split())
+_SHELL_GROUP_CLOSERS = frozenset("fi done esac }".split())
+
+
 def _looks_separator_for_paths(token: str) -> bool:
     return bool(token) and (all(ch in ";&|()" for ch in token) or token in _SHELL_CONTROL_WORDS)
 
 
-def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
-    """Operands of one simple command (no separators, redirections already removed)."""
+def _segment_path_operands(segment, at_root: bool, names_go_on) -> "list[tuple[str, bool]]":
     index = 0
-    # Skip leading assignments and wrappers with their own options/values (`timeout 5`, `env -u V`).
     while index < len(segment):
         token = segment[index]
         base = os.path.basename(token).lower()
@@ -1509,7 +1589,6 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
             index += 1
             continue
         if base in _tools._MULTICALL_BINARIES:
-            # `busybox cat` dispatches to the applet named first.
             index += 1
             continue
         if base not in _AUTO_SAFE_WRAPPERS:
@@ -1531,7 +1610,6 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
                 ):
                     index += 1
                 continue
-            # `timeout 5 cat x`: a bare duration is the wrapper's own operand, not the command.
             if base in _WRAPPER_LEADING_VALUE_COMMANDS and _WRAPPER_LEADING_DURATION_RE.match(
                 candidate
             ):
@@ -1544,12 +1622,20 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
     if command.endswith(".exe"):
         command = command[: -len(".exe")]
     args = segment[index + 1 :]
-    # Binary run by path is read; a trailing separator marks a directory, keeping sed /x/ out.
+    # A binary run by path is read; a trailing separator marks a directory, which keeps sed's /x/ out.
     launched = (
         [(segment[index], False)]
         if _looks_absolute(segment[index]) and not segment[index].endswith(("/", "\\"))
         else []
     )
+    if command in _SHELLS:
+        for before, script in zip(args, args[1:]):
+            if re.fullmatch(r"-\w*c", before):
+                forwarded = names_go_on()
+                if at_root or forwarded:
+                    launched.extend(_everything_read_by(script, at_root, forwarded))
+    if at_root:
+        args = [_below_root(arg) for arg in args]
     if command in _TEST_COMMANDS:
         operands = list(launched)
         for arg in _test_command_operands(args):
@@ -1558,7 +1644,6 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
             else:
                 operands.extend((path, False) for path in _substitution_operand_paths(arg))
         return operands
-    # sqlite3 creates/modifies its database unless invoked with -readonly.
     sqlite_write = command == "sqlite3" and not any(
         arg in ("-readonly", "--readonly") for arg in args
     )
@@ -1576,14 +1661,15 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
             for arg in args
         )
     ):
-        # The operand is still opened, just not modified, so it becomes a READ rather than nothing.
         write_cmd = False
         read_cmd = True
     dest_last = command in _PATH_DEST_LAST_COMMANDS
     if not (read_cmd or write_cmd or dest_last or flag_only):
         if command in _classified_terminal_commands():
             return launched
-        return launched + _unlisted_command_operands(command, args)
+        operands = launched + _unlisted_command_operands(command, args)
+        starts = ["/"] if "locate" in command else args
+        return operands + _whole_tree_below(command, args, starts, at_root, names_go_on)
     inplace = command in ("sed", "perl") and any(
         arg in _SED_INPLACE_FLAGS or arg.startswith("--in-place") or _clusters_inplace(arg)
         for arg in args
@@ -1591,22 +1677,21 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
     spec = _PATH_FLAG_SPECS.get(command, {})
     # tar scans c/r/u in args[0] and single-dash tokens only, as filenames may contain them.
     if command == "git" and "init" in args:
-        # `git init <dir>` creates the repository there.
         after = args[args.index("init") + 1 :]
         target = next((arg for arg in after if not arg.startswith("-")), None)
         return launched + ([(target, True)] if target else [])
     if command in ("7z", "7za", "7zr"):
-        # `7z a out.7z src`: the archive is the first positional after the command word.
+        # `7z a out.7z src`: the archive is the first positional.
         creating = bool(args) and args[0].lower() in _SEVENZIP_WRITE_COMMANDS
         archive_from_flag = False
-        return launched + _seven_zip_operands(args, creating)
+        operands = launched + _seven_zip_operands(args, creating)
+        return operands + _whole_tree_below(command, args, args, at_root, names_go_on)
     creating = command in _PATH_ARCHIVE_COMMANDS and (
         any(
             any(mode in arg.lstrip("-") for mode in _ARCHIVE_WRITE_SHORT_MODES)
             for index, arg in enumerate(args)
             if not arg.startswith("--") and (index == 0 or arg.startswith("-"))
         )
-        # Long spellings carry the same mode: `tar --create --file=/models/out.tar` was misread as a READ.
         or any(arg.split("=", 1)[0] in _ARCHIVE_CREATE_LONG_FLAGS for arg in args)
     )
     archive_from_flag = command in _PATH_ARCHIVE_COMMANDS and any(
@@ -1614,7 +1699,6 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
         or (arg.startswith("-") and not arg.startswith("--") and "f" in arg.lstrip("-"))
         for arg in args
     )
-    # `install -d` / `mkdir -p` style: every positional is a directory being CREATED.
     directory_mode = command == "install" and any(
         arg == "-d"
         or arg == "--directory"
@@ -1625,23 +1709,34 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
     operands: "list[tuple[str, bool]]" = list(launched)
     positionals: "list[str]" = []
     pattern_flags = _PATTERN_SUPPLYING_FLAGS.get(command, frozenset())
+    if pattern_flags and any(
+        arg.split("=", 1)[0] in pattern_flags or arg[:2] in pattern_flags for arg in args
+    ):
+        skip = 0
+    tar_root = False
+
+    def add_flag(kind, value):
+        nonlocal tar_root
+        if command == "tar" and kind == "extract_dir":
+            tar_root = _is_filesystem_root(value)
+        _add_flag_operand(operands, kind, value, write_cmd, creating)
+
     pending_flag = None
     for index, arg in enumerate(args):
         if pending_flag is not None:
             flag, pending_flag = pending_flag, None
-            _add_flag_operand(operands, spec.get(flag), arg, write_cmd, creating)
+            add_flag(spec.get(flag), arg)
             continue
         if arg.startswith("-") and arg != "-":
-            # A flag value is always consumed: a path, or data that merely looks like one (cut -d /).
+            # A flag value is always consumed, even data that looks like a path (cut -d /).
             name, sep, attached = arg.partition("=")
-            # The pattern came from a flag, so the first positional is a real operand.
             if name in pattern_flags:
                 skip = 0
             if name not in spec:
                 name = _resolved_long_flag(spec, name) or name
             kind = spec.get(name)
             if sep and kind:
-                _add_flag_operand(operands, kind, attached, write_cmd, creating)
+                add_flag(kind, attached)
                 continue
             if not sep and kind:
                 pending_flag = name
@@ -1650,23 +1745,21 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
             if flag in pattern_flags:
                 skip = 0
             if flag and value:
-                _add_flag_operand(operands, spec.get(flag), value, write_cmd, creating)
+                add_flag(spec.get(flag), value)
             elif flag:
                 pending_flag = flag
             continue
         if skip > 0:
-            # For legacy-option-word commands the skip only applies to the first argument.
             if command not in _PATH_SKIP_FIRST_ARG_ONLY or index == 0:
                 skip -= 1
                 continue
             skip = 0
-        positionals.append(arg)
+        positionals.append(_below_root(arg) if tar_root else arg)
+    starts = []
     for position, arg in enumerate(positionals):
-        # `key=value` forms (dd if=..., --output=...) carry the path on the right.
         if "=" in arg and not _looks_absolute(arg):
             arg = arg.split("=", 1)[1]
         if dest_last:
-            # `install -d` creates every operand, so there is no source to distinguish.
             writing = (
                 directory_mode
                 or command in _PATH_SOURCE_MUTATING_COMMANDS
@@ -1680,19 +1773,31 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
                 for arg in args
             )
         else:
-            # Legacy `tar cf out.tar src` puts the archive first; with `-f` the first positional is a source.
+            # With `-f`, the first positional is a source, not the archive.
             writing = write_cmd or inplace or (creating and position == 0 and not archive_from_flag)
         if not _looks_absolute(arg):
-            # The shell expands a substitution here into the operand actually opened.
             operands.extend((path, writing) for path in _substitution_operand_paths(arg))
             continue
         operands.append((arg, writing))
-    return operands
+        if not writing:
+            starts.append(arg)
+    if command == "tar":
+        starts, at_root = positionals, False
+    return operands + _whole_tree_below(command, args, starts, at_root, names_go_on)
 
 
-# Relative writes after `chdir` land in the new directory; mirrors the terminal `cd` rule.
+def _whole_tree_below(
+    command: str, args, starts, at_root: bool, names_go_on
+) -> "list[tuple[str, bool]]":
+    if not _reads_whole_tree(command, args, names_go_on):
+        return []
+    starts = [path for path in starts if _looks_absolute(path)]
+    if any(map(_is_filesystem_root, starts)) or (at_root and not starts):
+        return [("/**", False)]
+    return []
+
+
 def _ctor_opens_for_write(node) -> bool:
-    """`h5py.File(path, "w")` rewrites the file it names; the default `"r"` mode does not."""
     mode = next(
         (kw.value for kw in _call_keywords(node) if kw.arg == "mode"),
         node.args[1] if len(node.args) > 1 else None,
@@ -1705,7 +1810,6 @@ def _ctor_opens_for_write(node) -> bool:
 
 
 def _subprocess_child_writes(tree) -> bool:
-    """`subprocess.run(["touch", "f"])` writes, though no python writer call appears in the tree."""
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -1726,7 +1830,6 @@ def _subprocess_child_writes(tree) -> bool:
 
 
 def _python_directory_change_targets(tree, operands) -> "list[tuple[str, bool]]":
-    """The absolute destination of an `os.chdir` in a snippet that also writes."""
     # `open` is not listed: the operand pass already reports its mode.
     writers = _PY_PATH_WRITE_CALLS | _PY_PATH_CONTENT_FIRST_CALLS
     if (
@@ -1736,7 +1839,7 @@ def _python_directory_change_targets(tree, operands) -> "list[tuple[str, bool]]"
             and (getattr(node.func, "attr", None) or getattr(node.func, "id", None)) in writers
             for node in ast.walk(tree)
         )
-        # A child given a relative path leaves no path entry, so its write is only visible here.
+        # A child given a relative path leaves no operand, so its write is only visible here.
         and not _subprocess_child_writes(tree)
     ):
         return []
@@ -1753,7 +1856,6 @@ def _python_directory_change_targets(tree, operands) -> "list[tuple[str, bool]]"
 
 
 def _inline_code_operands(source: str) -> "list[tuple[str, bool]]":
-    """Operands of a literal `-c` payload, read as python. Anything unparseable yields nothing."""
     try:
         return _python_path_operands(ast.parse(source))
     except Exception:  # noqa: BLE001 - not python, or not parseable: the token scan still applies
@@ -1761,18 +1863,16 @@ def _inline_code_operands(source: str) -> "list[tuple[str, bool]]":
 
 
 def _shell_words(text: str) -> "list[str]":
-    """Shell-style split, so a quoted path with spaces stays one word; str.split() broke it."""
     if not text:
         return []
     try:
         words = shlex.split(text)
-    except ValueError:  # unbalanced quotes: the raw words are the best available reading
+    except ValueError:
         words = text.split()
     return words or [text]
 
 
 def _seven_zip_operands(args, creating: bool) -> "list[tuple[str, bool]]":
-    """The archive is written by add, update, delete and rename commands, and read by x, l and t."""
     positionals = [arg for arg in args[1:] if not arg.startswith("-")]
     operands: "list[tuple[str, bool]]" = []
     for index, arg in enumerate(positionals):
@@ -1786,7 +1886,6 @@ def _seven_zip_operands(args, creating: bool) -> "list[tuple[str, bool]]":
     return operands
 
 
-# Commands whose presence after a `cd` means something under the new directory is written.
 _DIRECTORY_CHANGE_COMMANDS = frozenset({"cd", "pushd"})
 
 
@@ -1799,7 +1898,6 @@ def _resolved_long_flag(spec, name: str) -> "str | None":
 
 
 def _command_base_writes(base: str) -> bool:
-    """Whether a bare command word modifies what it is handed."""
     return (
         base in _PATH_WRITE_COMMANDS
         or base in _PATH_DEST_LAST_COMMANDS
@@ -1811,12 +1909,10 @@ def _command_base_writes(base: str) -> bool:
 
 
 _EXTRA_WRITE_COMMANDS = frozenset("rm rmdir touch truncate dd shred sed perl".split())
-# `xargs -n 1 cmd`: these carry their value in the NEXT token, which is not the wrapped command.
 _FORWARDING_VALUE_FLAGS = frozenset("-a -d -E -e -I -i -L -l -n -P -s".split())
 
 
 def _forwarded_command_writes(tokens) -> bool:
-    """`... | xargs touch` writes every path it is handed; `... | xargs cat` only reads them."""
     for index, token in enumerate(tokens):
         if _token_command_base(token) not in _PATH_FORWARDING_COMMANDS:
             continue
@@ -1831,12 +1927,10 @@ def _forwarded_command_writes(tokens) -> bool:
     return False
 
 
-# An interpreter whose `-c` payload is a command line or a snippet of its own.
 _INLINE_CODE_COMMANDS = frozenset("python python2 python3 sh bash zsh dash ksh".split())
 
 
 def _nested_payload_writes(tokens, index: int) -> bool:
-    """A -c payload's relative writes land in the working directory, which is therefore a write target."""
     payload = next((tokens[i + 1] for i in range(index, len(tokens) - 1) if tokens[i] == "-c"), "")
     if not payload:
         return False
@@ -1848,7 +1942,6 @@ def _nested_payload_writes(tokens, index: int) -> bool:
 
 
 def _directory_change_write_targets(tokens) -> "list[tuple[str, bool]]":
-    """The absolute destination of a `cd` that is followed by a write, as a write operand."""
     targets: "list[str]" = []
     writes_after = False
     for index, token in enumerate(tokens):
@@ -1872,7 +1965,6 @@ def _directory_change_write_targets(tokens) -> "list[tuple[str, bool]]":
 
 
 def _serializes_to_second_arg(func, module_aliases: "dict | None" = None) -> bool:
-    """Resolves the receiver through import aliases first, so an aliased t.save still matches torch.save."""
     if not isinstance(func, ast.Attribute):
         return False
     receiver = func.value
@@ -1895,7 +1987,6 @@ def _short_flag_with_value(arg: str, spec) -> "tuple[str | None, str | None]":
     if body.isalpha():
         last = "-" + body[-1]
         return (last, None) if last in spec else (None, None)
-    # A value can be attached to the cluster (`tar -cf/media/x/out.tar`); split at the first non-letter.
     for index, char in enumerate(body):
         if not char.isalpha():
             break
@@ -1913,7 +2004,7 @@ _SUBSTITUTION_RE = re.compile(r"\$\((.*?)\)|`([^`]*)`|\$\{([^{}]*)\}", re.DOTALL
 
 
 def _substitution_operand_paths(token: str) -> "list[str]":
-    """Only literal absolute paths inside a substitution; dynamic output is a known static-analysis gap."""
+    """Finds only literal absolute paths; dynamic output is a known gap."""
     paths: "list[str]" = []
     for match in _SUBSTITUTION_RE.finditer(token):
         inner = next((group for group in match.groups() if group), "")
@@ -1928,7 +2019,6 @@ def _substitution_operand_paths(token: str) -> "list[str]":
 
 
 def _add_flag_operand(operands, kind, value: str, write_cmd: bool, creating: bool) -> None:
-    """Records a flag-supplied path with the access the flag implies; kind skip means the value is data."""
     if not kind or kind == "skip" or not value:
         return
     if not _looks_absolute(value):
@@ -1946,7 +2036,6 @@ def _add_flag_operand(operands, kind, value: str, write_cmd: bool, creating: boo
 
 
 def _terminal_reaches_outside_sandbox(tokens, text: "str | None" = None) -> bool:
-    """POSIX lexing eats backslashes in Windows paths, so the raw text is re-lexed without that rule."""
     if not any(_ABSOLUTE_HINT_RE.search(token) for token in tokens):
         # A POSIX lex may have eaten the separators, so recheck Windows spellings in the raw text.
         if not (text and _WINDOWS_SPELLING_RE.search(text)):
@@ -1967,12 +2056,12 @@ def _terminal_reaches_outside_sandbox(tokens, text: "str | None" = None) -> bool
     )
 
 
-# Drive-qualified, UNC, or root-relative Windows paths, which a POSIX lexer destroys.
 _WINDOWS_SPELLING_RE = re.compile(r"(?:^|[\s'\"=])[A-Za-z]:(?![:\s])|\\\\[^\\/]|(?:^|\s)\\[^\\/\s]")
 
 
 def _lex_keeping_backslashes(text: str) -> "list[str] | None":
-    """Split *text* with the backslash left alone, so a Windows path survives. None if unparseable."""
+    if "\\;" in text:
+        text = re.sub(r"(?<!\S)\\;", ";", text)
     try:
         lexer = shlex.shlex(text, posix = False, punctuation_chars = ";&|()")
         lexer.whitespace_split = True
@@ -1982,30 +2071,68 @@ def _lex_keeping_backslashes(text: str) -> "list[str] | None":
     return [t[1:-1] if len(t) > 1 and t[0] == t[-1] and t[0] in "\"'" else t for t in tokens]
 
 
-_ABSOLUTE_HINT_RE = re.compile(r"[/~\\]|^[A-Za-z]:")
+_ABSOLUTE_HINT_RE = re.compile(r"[/~\\]|^[A-Za-z]:|\bp?locate\b")
 
 
-# First arg (or receiver) is read; numpy.load takes a filename, other load() a file object.
 _PY_QUALIFIED_READ_CALLS = {
-    "numpy": frozenset({"load"}),
-    "np": frozenset({"load"}),
+    library: frozenset(names.split())
+    for library, names in {
+        "numpy": "load",
+        "np": "load",
+        "torch": "load",
+        "joblib": "load",
+        "safetensors": "load_file safe_open",
+        "datasets": "load_dataset load_from_disk",
+        "Dataset": "from_csv from_json from_parquet from_text",
+        "pyarrow": "open_file ParquetFile",
+        "fitz": "open Document Pixmap",
+        "pymupdf": "open Document Pixmap",
+        "pdfplumber": "open",
+        "pikepdf": "open",
+        "Pdf": "open",
+        "pymupdf4llm": "to_text",
+        "docx": "Document",
+        "docx2txt": "process",
+        "pptx": "Presentation",
+        "pypdf": "PdfReader",
+        "PyPDF2": "PdfReader PdfFileReader",
+        "pypdfium2": "PdfDocument",
+        "pdfminer": "extract_text extract_pages",
+        "soundfile": "read info blocks",
+        "scipy": "read",
+        "wavfile": "read",
+        "AudioSegment": "from_wav from_mp3 from_ogg from_flv",
+        "librosa": "load stream get_duration",
+        "torchaudio": "load info",
+        "torchcodec": "AudioDecoder VideoDecoder",
+        "torchvision": "decode_image read_file read_video",
+        "cv2": "VideoCapture",
+        "whisper": "load_audio",
+        "mlx_whisper": "transcribe",
+        "mailbox": "mbox Maildir MH Babyl MMDF",
+    }.items()
 }
-# Readers reached via an instance; the constructor identifies them (`ConfigParser().read(p)`).
+_PY_QUALIFIED_WRITE_CALLS = {
+    library: frozenset({"write"}) for library in ("soundfile", "scipy", "wavfile")
+}
 _PY_MODULE_OPEN_CTORS = {"FileIO"}
 
 
-# Constructors that open their first argument; the mode sits where `open`'s does.
-_PY_PATH_OPENING_CTORS = frozenset({"ExcelFile", "HDFStore", "File", "Dataset"})
+_PY_PATH_OPENING_CTORS = frozenset({"ExcelFile", "HDFStore", "File", "Dataset", "SoundFile"})
 
 
 _PY_INSTANCE_READ_CTORS = {
     "ConfigParser": frozenset({"read"}),
     "RawConfigParser": frozenset({"read"}),
     "SafeConfigParser": frozenset({"read"}),
+    "load_model": frozenset({"transcribe"}),
+    "WhisperModel": frozenset({"transcribe"}),
+    "PdfWriter": frozenset({"append"}),
+    "PdfMerger": frozenset({"append"}),
+    "MarkItDown": frozenset({"convert"}),
 }
 
 
-# io.open_code reads like open; stat and predicate helpers leak existence; glob at / reaches all.
 _PY_RECURSIVE_READ_CALLS = frozenset("walk rglob glob iglob".split())
 
 
@@ -2017,15 +2144,16 @@ _PY_PATH_READ_CALLS = frozenset(
     exists lexists isfile isdir islink ismount is_file is_dir is_symlink getsize getmtime
     getctime getatime listdir scandir walk iterdir glob iglob rglob samefile realpath readlink
     load_workbook from_file imageio parse iterparse chdir open_memmap memmap get_data read_image
-    loadmat
+    loadmat open_workbook read_pdf convert_from_path read_epub add_picture insert_image
+    VideoFileClip AudioFileClip scan_csv scan_parquet scan_ndjson scan_ipc read_ndjson read_ipc
+    read_avro
     """.split()
 )
 
 
-# Callables whose first argument (or receiver) names a file being CREATED, OVERWRITTEN or REMOVED.
 _PY_PATH_WRITE_CALLS = frozenset(
     {
-        # make_archive creates base_name + ext; its source dirs are read via _PY_PATH_KWARGS_BY_CALL.
+        # make_archive creates base_name + ext; its source dirs are in _PY_PATH_KWARGS_BY_CALL.
         "make_archive",
         "write_text",
         "write_bytes",
@@ -2054,8 +2182,8 @@ _PY_PATH_WRITE_CALLS = frozenset(
 )  # extended with `tools._AUTO_UNSAFE_PY_WRITE_METHODS` in `_bind`
 
 
-# Mode is the second argument, like open(). Extended with `tools._ARCHIVE_CTOR_NAMES` in `_bind`.
-_PY_PATH_ARCHIVE_CTORS = frozenset({"TarFile", "tarfile"})
+# Extended with `tools._ARCHIVE_CTOR_NAMES` in `_bind`; mode is the second argument.
+_PY_PATH_ARCHIVE_CTORS = frozenset({"TarFile", "tarfile", "SevenZipFile"})
 
 
 # Destination is the second argument for these modules; numpy.save takes the path first.
@@ -2078,7 +2206,6 @@ _PY_SERIALIZE_SECOND_ARG_MODULES = frozenset(
 )
 
 
-# Writers whose first argument is CONTENT, not a path (the path is the receiver).
 _PY_PATH_CONTENT_FIRST_CALLS = frozenset({"write_text", "write_bytes", "write"})
 
 
@@ -2098,15 +2225,13 @@ _PY_PATH_DEST_KWARGS = frozenset(
         "out",
         "save_directory",
         "f",
-        # `shutil.unpack_archive(a, extract_dir = d)` writes the members under `d`.
         "extract_dir",
     }
 )
 
 
-# Spawning a child hands the path to a process this scan does not see, so its argv is screened wholesale.
+# This scan cannot see a child process, so its argv is screened wholesale.
 _PY_PATH_SUBPROCESS_CALLS = frozenset(
-    # `os.popen(cmd)` shells out like `os.system`; the handle it returns does not decide path access.
     {
         "run",
         "Popen",
@@ -2121,7 +2246,6 @@ _PY_PATH_SUBPROCESS_CALLS = frozenset(
 )
 
 
-# Destination-second callables that also remove their source.
 _PY_PATH_MOVE_CALLS = frozenset({"move", "rename", "renames", "replace"})
 
 
@@ -2129,7 +2253,6 @@ _PY_PATH_MOVE_CALLS = frozenset({"move", "rename", "renames", "replace"})
 _PY_PATH_LINK_CALLS = frozenset({"link", "symlink"})
 
 
-# Archive members are written UNDER the destination these take, so it is a write of a whole tree.
 _PY_PATH_EXTRACT_CALLS = frozenset({"extract", "extractall"})
 
 
@@ -2147,7 +2270,6 @@ _PY_PATH_DEST_SECOND_CALLS = frozenset(
         "replace",
         "link",
         "symlink",
-        # `shutil.unpack_archive` reads the archive and CREATES members under the destination, like a copy.
         "unpack_archive",
     }
 )
@@ -2181,27 +2303,29 @@ _PY_PATH_KWARGS = (
 # Path parameters only these callables use; elsewhere the same keyword may not be a path.
 _PY_PATH_KWARGS_BY_CALL = {
     "read": ("filenames",),
-    # Pillow's `Image.open(fp = ...)`, and the stdlib spellings that name the file differently.
     "open": ("fp",),
     "imread": ("fname",),
-    "load": ("file",),
+    "load": ("file", "uri", "f"),
     "glob": ("pathname", "root_dir"),
     "iglob": ("pathname", "root_dir"),
     "listdir": ("path",),
     "scandir": ("path",),
     "walk": ("top",),
-    # `pandas.read_excel(io = ...)`: `io` is the documented name of its first parameter.
     "read_excel": ("io",),
-    # `shutil.make_archive`: the first argument is a write; root_dir and base_dir are reads.
     "make_archive": ("root_dir", "base_dir"),
+    "Document": ("docx",),
+    "Presentation": ("pptx",),
+    "PdfReader": ("stream",),
+    "extract_text": ("pdf_file",),
+    "convert_from_path": ("pdf_path",),
+    "transcribe": ("audio",),
+    "load_dataset": ("data_files", "data_dir"),
 }
 
 
-# Extra positional source paths, e.g. make_archive's root_dir/base_dir.
 _PY_PATH_EXTRA_READ_POSITIONS = {"make_archive": (2, 3)}
 
 
-# Built from the tables so a name added to one is aliasable at once.
 _PY_ALIASABLE_PATH_CALLS = (
     frozenset({"open", "fdopen"})
     | _PY_PATH_READ_CALLS
@@ -2215,7 +2339,6 @@ _PY_ALIASABLE_PATH_CALLS = (
 
 
 def _python_function_aliases(tree, module_aliases: "dict | None" = None) -> dict:
-    """Names map to real functions; twice-bound names drop; sock.open, self.open are never builtin open."""
     aliases: dict = {}
     assigned: dict = {}
     seen_twice: "set[str]" = set()
@@ -2246,17 +2369,14 @@ def _python_function_aliases(tree, module_aliases: "dict | None" = None) -> dict
                 continue
             # A rebinding does not undo earlier calls: keep the first modelled binding (fail closed).
             if target.id in seen_twice:
-                # A first binding that was not itself modelled leaves room for a later one.
                 if real and real != target.id:
                     assigned.setdefault(target.id, real)
                 continue
             seen_twice.add(target.id)
-            # Recorded even if not modelled yet; the chain below resolves or drops it.
             if real and real != target.id:
                 assigned[target.id] = real
     for name, real in assigned.items():
         aliases.setdefault(name, real)
-    # Follow alias chains to the modelled name; a cycle stops when a name repeats.
     resolved: dict = {}
     for name, real in aliases.items():
         seen = {name}
@@ -2269,16 +2389,18 @@ def _python_function_aliases(tree, module_aliases: "dict | None" = None) -> dict
 
 
 def _python_module_aliases(tree) -> dict:
-    """Records the root module, which receiver tables key on; from-import aliases count too."""
     aliases: dict = {}
     assigned: "list[tuple[str, str]]" = []
     for node in _tree_nodes(tree):
         if isinstance(node, ast.ImportFrom):
             for entry in node.names:
-                if entry.asname and entry.name in _PY_MODULE_PATH_RECEIVERS:
+                if entry.asname and (
+                    entry.name in _PY_MODULE_PATH_RECEIVERS
+                    or entry.name in _PY_QUALIFIED_READ_CALLS
+                ):
                     aliases[entry.asname] = entry.name
             continue
-        # `stream = io` aliases the module; resolved after the walk since the import may come later.
+        # `stream = io` aliases a module; resolved after the walk since the import may come later.
         if isinstance(node, ast.Assign) and isinstance(node.value, ast.Name):
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id != node.value.id:
@@ -2288,7 +2410,6 @@ def _python_module_aliases(tree) -> dict:
         for entry in node.names:
             root = entry.name.split(".", 1)[0]
             aliases[entry.asname or root] = root
-    # Only copies resolving to a modelled module count; names bound twice are dropped.
     bound_twice = {name for name, _ in assigned if sum(1 for n, _ in assigned if n == name) > 1}
     for name, source in assigned:
         if name in bound_twice or name in aliases:
@@ -2304,7 +2425,6 @@ def _python_module_aliases(tree) -> dict:
 
 
 def _chained_instance_reader_methods(receiver, module_aliases: "dict | None" = None) -> frozenset:
-    """Reader methods for `ConfigParser().read(p)`, where the receiver is the constructor call."""
     if not isinstance(receiver, ast.Call):
         return frozenset()
     func = receiver.func
@@ -2317,13 +2437,12 @@ def _chained_instance_reader_methods(receiver, module_aliases: "dict | None" = N
     return _PY_INSTANCE_READ_CTORS.get(name, frozenset())
 
 
-# ZipFile.write and TarFile.add read from disk, unlike f.write(data); GzipFile and BZ2File stay out.
-_PY_ARCHIVE_SOURCE_CALLS = frozenset({"write", "add"})
-_PY_ARCHIVE_MEMBER_CTORS = frozenset({"ZipFile", "TarFile"})
+# ZipFile.write and TarFile.add read from disk, unlike f.write(data).
+_PY_ARCHIVE_SOURCE_CALLS = frozenset({"write", "writeall", "add"})
+_PY_ARCHIVE_MEMBER_CTORS = frozenset({"ZipFile", "TarFile", "SevenZipFile"})
 
 
 def _python_archive_ctor_names(tree) -> "set[str]":
-    """Names imported from tarfile or zipfile that build archives; the module identifies them."""
     names: "set[str]" = set()
     for node in _tree_nodes(tree):
         if isinstance(node, ast.ImportFrom) and node.module in ("tarfile", "zipfile"):
@@ -2338,7 +2457,6 @@ def _is_archive_ctor_call(
     module_aliases = None,
     local_ctors = frozenset(),
 ) -> bool:
-    """True for `zipfile.ZipFile(...)`, `ZipFile(...)`, `tarfile.open(...)` and their aliases."""
     if not isinstance(node, ast.Call):
         return False
     func = node.func
@@ -2346,7 +2464,6 @@ def _is_archive_ctor_call(
         receiver = func.value
         base = receiver.id if isinstance(receiver, ast.Name) else ""
         base = (module_aliases or {}).get(base, base)
-        # `tarfile.open` / `zipfile.ZipFile` are the documented constructors.
         return func.attr in _PY_ARCHIVE_MEMBER_CTORS or (
             func.attr == "open" and base in ("tarfile", "zipfile")
         )
@@ -2363,7 +2480,6 @@ def _python_archive_object_names(
     module_aliases = None,
     local_ctors = frozenset(),
 ) -> "set[str]":
-    """Local names holding a member-based archive, bound by assignment or by `with ... as`."""
     names: "set[str]" = set()
 
     def bind(target, value) -> None:
@@ -2385,7 +2501,6 @@ def _python_archive_object_names(
 
 
 def _python_instance_reader_names(tree) -> dict:
-    """Names bound to a reader constructor; the constructor, not a bare read, marks the receiver."""
     ctors = dict(_PY_INSTANCE_READ_CTORS)
     for node in _tree_nodes(tree):
         if isinstance(node, ast.ImportFrom):
@@ -2394,7 +2509,6 @@ def _python_instance_reader_names(tree) -> dict:
                     ctors[entry.asname] = _PY_INSTANCE_READ_CTORS[entry.name]
     names: dict = {}
     for node in _tree_nodes(tree):
-        # `cfg: ConfigParser = ConfigParser()` binds exactly what the unannotated form binds.
         if isinstance(node, ast.AnnAssign) and node.value is not None:
             if not isinstance(node.target, ast.Name):
                 continue
@@ -2412,20 +2526,25 @@ def _python_instance_reader_names(tree) -> dict:
     return names
 
 
-def _python_qualified_read_aliases(tree) -> "set[str]":
-    """Names from modules whose reader is modelled only qualified, since numpy.load takes a filename."""
-    aliases: "set[str]" = set()
+def _python_qualified_names(tree) -> "dict[str, tuple[str, str]]":
+    names: "dict[str, tuple[str, str]]" = {}
     for node in _tree_nodes(tree):
         if not isinstance(node, ast.ImportFrom):
             continue
-        module = (node.module or "").split(".")[0]
-        readers = _PY_QUALIFIED_READ_CALLS.get(module)
-        if not readers:
-            continue
+        library = (node.module or "").split(".")[0]
+        reads = _PY_QUALIFIED_READ_CALLS.get(library, ())
+        writes = _PY_QUALIFIED_WRITE_CALLS.get(library, ())
         for entry in node.names:
-            if entry.name in readers:
-                aliases.add(entry.asname or entry.name)
-    return aliases
+            if entry.name in reads or entry.name in writes:
+                names[entry.asname or entry.name] = (library, entry.name)
+    return names
+
+
+def _python_receiver_library(receiver, module_aliases) -> str:
+    while isinstance(receiver, ast.Attribute):
+        receiver = receiver.value
+    root = getattr(receiver, "id", "")
+    return module_aliases.get(root, root)
 
 
 # Filesystem ops only on a path receiver: `text.replace(a, b)` touches no file.
@@ -2433,7 +2552,6 @@ _PY_AMBIGUOUS_PATH_METHODS = frozenset({"replace", "remove"})
 
 
 def _receiver_is_a_path_object(receiver, ctors, path_objects) -> bool:
-    """Path-like receivers only: a direct Path(...), a name bound to one, or a chain off either."""
     while isinstance(receiver, ast.Attribute):
         receiver = receiver.value
     if isinstance(receiver, ast.Call):
@@ -2446,7 +2564,6 @@ def _receiver_is_a_path_object(receiver, ctors, path_objects) -> bool:
 
 
 def _python_path_object_names(tree, ctors) -> "set[str]":
-    """Local names bound to a `Path`-like object, by assignment or by `with ... as`."""
     names: "set[str]" = set()
 
     def bind(target, value) -> None:
@@ -2470,7 +2587,6 @@ def _python_path_object_names(tree, ctors) -> "set[str]":
 
 
 def _python_path_fold_aliases(tree) -> "tuple[set, set]":
-    """Path constructor and os.path.join names, including import aliases such as Path as P."""
     ctors = set(_PATH_CTORS)
     joins: "set[str]" = set()
     for node in _tree_nodes(tree):
@@ -2508,7 +2624,6 @@ def _python_path_bindings(
     ctors = None,
     joins = None,
 ) -> dict:
-    """Keeps every path a name was bound to, not the last; binds all targets of chained assignments."""
     bindings: dict = {}
     extra: "dict[str, list[str]]" = {}
     for node in _tree_nodes(tree):
@@ -2533,7 +2648,7 @@ def _python_path_bindings(
                 folded = _folded_path(bound, bindings, ctors, joins)
             except Exception:  # noqa: BLE001 - folding is best effort
                 continue
-            # A derived name may hold other paths; fold one alternate at a time or an outside path is missed.
+            # Fold each alternate of a derived name, or an outside path is missed.
             derived: "list[str]" = []
             if extra:
                 for used in {n.id for n in ast.walk(bound) if isinstance(n, ast.Name)}:
@@ -2545,7 +2660,6 @@ def _python_path_bindings(
                         if isinstance(other, str) and other and "\x00" not in other:
                             derived.append(other)
             if not isinstance(folded, str) or not folded or "\x00" in folded:
-                # The primary fold failed, but a rebound dependency can still make it resolvable.
                 for candidate in _capped_alternates(derived):
                     extra.setdefault(target.id, []).append(candidate)
                 continue
@@ -2556,7 +2670,6 @@ def _python_path_bindings(
             for candidate in _capped_alternates(derived):
                 if candidate != bindings.get(target.id):
                     extra.setdefault(target.id, []).append(candidate)
-    # Rebindings ride along under a private key so `add` can test every value a name ever held.
     if extra:
         bindings[_REBOUND_PATHS_KEY] = extra
     return bindings
@@ -2566,21 +2679,18 @@ def _python_path_bindings(
 _REBOUND_PATHS_KEY = "\x00__rebound__"
 
 
-# Bounds alternates when a loop rebinds a name many times.
 _MAX_REBOUND_ALTERNATES = 8
 
 
-# Caps how many rebound names are substituted into one expression, bounding the work.
 _MAX_REBOUND_NAMES = 3
 
 
 def _capped_alternates(values) -> "list[str]":
-    """Caps candidates but keeps absolute ones first; a positional slice dropped the one that mattered."""
+    """Approval-needing paths rank first, so the cap does not drop them for harmless ones."""
     values = list(values)
     if len(values) <= _MAX_REBOUND_ALTERNATES:
         return values
 
-    # Ranked by approval cost so the cap keeps needy values; covers both read and write modes.
     def rank(value: str) -> int:
         if _path_needs_approval(value):
             return 0
@@ -2593,18 +2703,18 @@ def _capped_alternates(values) -> "list[str]":
 
 
 def _sequence_elements(node, containers) -> "list":
-    """Elements of a literal sequence, including one a name is bound to, not only an inline one."""
     if node is None:
         return []
     if isinstance(node, (ast.List, ast.Tuple)):
         return list(node.elts)
+    if isinstance(node, ast.Dict):
+        return [e for value in node.values for e in _sequence_elements(value, containers)]
     if isinstance(node, ast.Name) and node.id in containers:
         return [ast.Constant(value = path) for path in containers[node.id]]
     return [node]
 
 
 def _sqlite_opens_read_only(node, given = None) -> bool:
-    """True when a sqlite connection is provably read-only: a `file:...?mode=ro` URI."""
     first = given if given is not None else (node.args[0] if node.args else None)
     if not isinstance(first, ast.Constant) or not isinstance(first.value, str):
         return False
@@ -2613,7 +2723,6 @@ def _sqlite_opens_read_only(node, given = None) -> bool:
 
 
 def _call_keywords(node) -> "list":
-    """Expands a literal **{...} splat into its keywords, so the path is matched by its parameter name."""
     keywords = list(node.keywords)
     for keyword in node.keywords:
         if keyword.arg is not None or not isinstance(keyword.value, ast.Dict):
@@ -2625,7 +2734,6 @@ def _call_keywords(node) -> "list":
 
 
 def _python_fileinput_readers(tree) -> "set[str]":
-    """Tracked by import provenance, not name: a bare input is the builtin prompt, not the file reader."""
     names: "set[str]" = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module == "fileinput":
@@ -2635,8 +2743,7 @@ def _python_fileinput_readers(tree) -> "set[str]":
     return names
 
 
-def _python_literal_containers(tree) -> dict:
-    """Name -> the absolute-looking strings a literal list, tuple or dict assigned to it holds."""
+def _python_container_nodes(tree) -> dict:
     containers: dict = {}
     for node in _tree_nodes(tree):
         if isinstance(node, ast.AnnAssign) and node.value is not None:
@@ -2645,17 +2752,15 @@ def _python_literal_containers(tree) -> dict:
             targets, value = node.targets, node.value
         else:
             continue
-        paths = _literal_container_paths(value)
-        if not paths:
+        if not isinstance(value, (ast.List, ast.Tuple, ast.Dict)):
             continue
         for target in targets:
             if isinstance(target, ast.Name):
-                containers.setdefault(target.id, []).extend(paths)
+                containers.setdefault(target.id, []).append(value)
     return containers
 
 
 def _literal_container_paths(node) -> "list[str]":
-    """The absolute-looking strings a literal list, tuple or dict holds, values only for a dict."""
     if isinstance(node, (ast.List, ast.Tuple)):
         elements = node.elts
     elif isinstance(node, ast.Dict):
@@ -2672,7 +2777,6 @@ def _literal_container_paths(node) -> "list[str]":
 
 
 def _subscript_literal_paths(node, containers) -> "list[str]":
-    """A constant index gives one exact path; otherwise all container paths, approval-needing ones first."""
     target = node.value
     paths = (
         list(containers.get(target.id, ()))
@@ -2681,7 +2785,6 @@ def _subscript_literal_paths(node, containers) -> "list[str]":
     )
     index = node.slice
     if isinstance(index, ast.Constant) and isinstance(index.value, int) and paths:
-        # Resolves exactly only when the container holds nothing but paths.
         exact = _exact_indexed_path(target, containers, index.value)
         if exact is not None:
             return [exact]
@@ -2689,7 +2792,6 @@ def _subscript_literal_paths(node, containers) -> "list[str]":
 
 
 def _exact_indexed_path(target, containers, index: int) -> "str | None":
-    """The element a constant index names, when every element of the container is an absolute path."""
     if isinstance(target, (ast.List, ast.Tuple)):
         elements = target.elts
     else:
@@ -2705,10 +2807,101 @@ def _exact_indexed_path(target, containers, index: int) -> "str | None":
     return value if _looks_absolute(value) else None
 
 
+_PY_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+
+
+def _python_opens_printed(tree, prints, opened, module_aliases) -> bool:
+    nodes = list(_tree_nodes(tree))
+    functions: dict = {}
+    home: dict = {}
+    local: set = set()
+    for node in nodes:
+        inside, targets = [], []
+        if isinstance(node, _PY_FUNCTIONS):
+            functions.setdefault(getattr(node, "name", node), []).append(node)
+            inside = ast.iter_child_nodes(node)
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            inside, targets = node.body, [node.target]
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            inside, targets = node.body, [w.optional_vars for w in node.items if w.optional_vars]
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            inside, targets = ast.iter_child_nodes(node), [loop.target for loop in node.generators]
+        elif isinstance(node, ast.ClassDef):
+            starts = [f for f in node.body if getattr(f, "name", "") == "__init__"]
+            functions.setdefault(node.name, []).extend(starts)
+        for part in (*inside, *targets):
+            home.update(dict.fromkeys(ast.walk(part), node))
+        local.update((node, getattr(p, "id", None)) for part in targets for p in ast.walk(part))
+
+    def in_function(node):
+        node = home.get(node)
+        while node and not isinstance(node, _PY_FUNCTIONS):
+            node = home.get(node)
+        return node
+
+    for node in nodes:
+        if isinstance(node, ast.arg):
+            local.add((home.get(node), node.arg))
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            local.add((in_function(node), node.id))
+
+    def named(node):
+        while isinstance(node, (ast.Subscript, ast.Starred)):
+            node = node.value
+        if isinstance(node, ast.Attribute) and getattr(node.value, "id", "") not in module_aliases:
+            return "." + node.attr
+        if not isinstance(node, ast.Name):
+            return node
+        place = home.get(node)
+        while place and (place, node.id) not in local:
+            place = home.get(place)
+        return place, node.id
+
+    def parts(node) -> set:
+        return set(map(named, ast.walk(node)))
+
+    moves = []
+    for node in nodes:
+        source = getattr(node, "value", getattr(node, "iter", getattr(node, "context_expr", None)))
+        target = getattr(node, "target", getattr(node, "optional_vars", None))
+        stored = [
+            piece
+            for goal in getattr(node, "targets", [target])
+            for piece in (ast.walk(goal) if goal else ())
+            if isinstance(getattr(piece, "ctx", None), ast.Store)
+        ]
+        if source and stored:
+            left = [(in_function(piece), getattr(piece, "id", None)) for piece in stored]
+            moves.append((parts(source), [*map(named, stored), *left]))
+        function = in_function(node)
+        if isinstance(node, (ast.Return, ast.Yield, ast.YieldFrom)) and source and function:
+            name = getattr(function, "name", "")
+            moves.append((parts(source), [(None, name), "." + name]))
+        if not isinstance(node, ast.Call):
+            continue
+        given = [*node.args, *(keyword.value for keyword in node.keywords)]
+        if getattr(node.func, "attr", "") in ("append", "extend", "add", "insert", "update"):
+            moves.extend((parts(value), [named(node.func.value)]) for value in given)
+        for index, called in enumerate((node.func, *node.args)):
+            name = getattr(called, "attr", getattr(called, "id", called))
+            for function in functions.get(name, ()):
+                names = [arg.arg for arg in (*function.args.posonlyargs, *function.args.args)]
+                pairs = zip(names[names[:1] == ["self"] :], node.args[index:])
+                pairs = [*pairs, *((keyword.arg, keyword.value) for keyword in node.keywords)]
+                moves.extend((parts(value), [(function, name)]) for name, value in pairs)
+
+    reached, before = set(prints), 0
+    while len(reached) > before:
+        before = len(reached)
+        for source, targets in moves:
+            if not reached.isdisjoint(source):
+                reached.update(targets)
+    return any(not reached.isdisjoint(parts(node)) for node in opened)
+
+
 def _python_path_operands(tree) -> "list[tuple[str, bool]]":
-    """Reuses _folded_path, so f-strings, os.path.join and Path chains fold as in the credential scan."""
     ctors, joins = _python_path_fold_aliases(tree)
-    qualified_readers = _python_qualified_read_aliases(tree)
+    qualified_names = _python_qualified_names(tree)
     instance_readers = _python_instance_reader_names(tree)
     bindings = _python_path_bindings(tree, ctors, joins)
     rebound = bindings.get(_REBOUND_PATHS_KEY) or {}
@@ -2719,15 +2912,37 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
     archive_ctors = _python_archive_ctor_names(tree)
     path_objects = _python_path_object_names(tree, ctors)
     archive_objects = _python_archive_object_names(tree, archive_aliases, archive_ctors)
-    containers = _python_literal_containers(tree)
+    container_nodes = _python_container_nodes(tree)
+    containers = {
+        name: paths
+        for name, nodes in container_nodes.items()
+        if (paths := [path for node in nodes for path in _literal_container_paths(node)])
+    }
     fileinput_readers = _python_fileinput_readers(tree)
     operands: "list[tuple[str, bool]]" = []
+    prints: list = []
+    opened: list = []
+
+    def is_root(node) -> bool:
+        return _is_filesystem_root(_folded_path(node, bindings, ctors, joins) or "")
+
+    at_root = any(
+        "chdir" in (getattr(node.func, "attr", ""), getattr(node.func, "id", ""))
+        and any(map(is_root, node.args[:1]))
+        for node in _tree_nodes(tree)
+        if isinstance(node, ast.Call)
+    )
 
     def add_subprocess_operands(call) -> None:
-        """Child argv goes to the shell operand scanner, so `cp a /etc/b` is judged a write, not a read."""
+        """Shell operand scanning judges `cp a /etc/b` a write, not a read."""
         words: "list[str]" = []
+        keywords = _call_keywords(call)
+        root_cwds = {k.value for k in keywords if k.arg == "cwd" and is_root(k.value)}
+        argv = [*call.args, *(k.value for k in keywords if k.arg in ("args", "cmd", "command"))]
         for argument in (*call.args, *(k.value for k in call.keywords)):
             for piece in ast.walk(argument):
+                if piece in root_cwds:
+                    continue
                 if isinstance(piece, ast.Constant) and isinstance(piece.value, str):
                     words.extend(_shell_words(piece.value))
                 elif isinstance(piece, ast.Name):
@@ -2738,19 +2953,17 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
                     for path in rebound.get(piece.id, ()):
                         words.extend(_shell_words(path))
         # `executable =` launches that binary; argv[0] is only the child's name for itself.
-        for keyword in _call_keywords(call):
+        for keyword in keywords:
             if keyword.arg == "executable":
                 add(keyword.value, False)
-        # argv[0] is the binary that runs, even if a known command name appears later.
-        head = call.args[0] if call.args else None
+        head = argv[0] if argv else None
         if isinstance(head, (ast.List, ast.Tuple)) or (
             isinstance(head, ast.Name) and head.id in containers
         ):
             argv0 = next(iter(_sequence_elements(head, containers)), None)
             if argv0 is not None:
                 add(argv0, False)
-        # `python -c` carries code, scanned by the python scan.
-        elements = _sequence_elements(call.args[0], containers) if call.args else []
+        elements = _sequence_elements(head, containers) if head else []
         literals = [
             e.value for e in elements if isinstance(e, ast.Constant) and isinstance(e.value, str)
         ]
@@ -2761,24 +2974,24 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
             ):
                 operands.extend(_inline_code_operands(literals[index + 1]))
         if words:
-            from_command = _terminal_path_operands(words)
-            operands.extend(from_command)
-            # A bare path with no recognised command around it still reaches the child. Only then:
-            # once the scan has classified the child command, `subprocess.run(["echo", "/home/x"])`
-            # is the same nothing `echo /home/x` is at a terminal, and prompting on one and not the
-            # other was a difference with no reason behind it.
-            if not any(
-                _token_command_base(word) in _classified_terminal_commands() for word in words
-            ):
+            command = ["cd", "/", ";"] + words if at_root or root_cwds else words
+            operands.extend(_terminal_path_operands(command))
+            bases = set(map(_token_command_base, words))
+            if any(_listing_actions(base, words) for base in bases):
+                if ("/**", False) in _terminal_path_operands(command, passed_on = True):
+                    prints.append(call)
+            opened.extend(argv)
+            if _opens_listed_files(words):
+                opened.extend(k.value for k in keywords if k.arg in ("stdin", "input"))
+            if _classified_terminal_commands().isdisjoint(bases):
                 operands.extend((word, False) for word in words if _looks_absolute(word))
 
     def add(node, writing: bool) -> None:
         if node is None:
             return
-        # `open(p := "/media/x")` passes the assigned VALUE to the call, so fold through the walrus.
+        opened.append(node)
         if isinstance(node, ast.NamedExpr):
             node = node.value
-        # Only literal sequences are unpacked, so nothing dynamic is guessed.
         if isinstance(node, ast.Starred):
             for element in _sequence_elements(node.value, containers):
                 if element is not node.value:
@@ -2791,14 +3004,12 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
         if isinstance(folded, str) and folded:
             operands.append((folded, writing))
         elif isinstance(node, ast.Subscript):
-            # Every literal in the container counts: the index is not always constant.
             for path in _subscript_literal_paths(node, containers):
                 operands.append((path, writing))
         # Order is not tracked, so every value a rebound name held counts.
         if isinstance(node, ast.Name) and node.id in rebound:
             operands.extend((path, writing) for path in rebound[node.id])
             return
-        # Substitute one rebound name at a time inside larger expressions.
         names = [
             piece.id
             for piece in ast.walk(node)
@@ -2821,15 +3032,17 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
         func = node.func
         if isinstance(func, ast.Attribute):
             name = func.attr
+            library = _python_receiver_library(func.value, module_aliases)
         elif isinstance(func, ast.Name):
             # `from io import open as fopen` leaves a plain Name in no table; resolve it back.
-            name = function_aliases.get(func.id, func.id)
+            library, name = qualified_names.get(
+                func.id, ("", function_aliases.get(func.id, func.id))
+            )
         else:
             continue
         first = node.args[0] if node.args else None
         second = node.args[1] if len(node.args) > 1 else None
         is_method = isinstance(func, ast.Attribute)
-        # Resolved once: each path-receiver branch below has a module-function counterpart.
         receiver_name = (
             module_aliases.get(getattr(func.value, "id", ""), getattr(func.value, "id", ""))
             if is_method
@@ -2838,12 +3051,19 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
         module_receiver = is_method and receiver_name in _PY_MODULE_PATH_RECEIVERS
         writing_default = name in _PY_PATH_WRITE_CALLS
         if name in _PY_MODULE_OPEN_CTORS and receiver_name in _PY_MODULE_OPEN_RECEIVERS:
-            # `io.FileIO(p)` opens like `io.open(p)`: the mode sits in the same spot, so the same write check.
             add(first, _open_call_writes(node, mode_index = 1))
-        elif name in ("open", "fdopen"):
+        elif name in ("open", "fdopen") and (
+            name not in _PY_QUALIFIED_READ_CALLS.get(library, ())
+            or _ctor_opens_for_write(node)
+            # The import may belong to another scope, so a bare open() may be the builtin.
+            or (
+                not is_method
+                and func.id == "open"
+                and not isinstance(second, (ast.List, ast.Tuple))
+            )
+        ):
             # Method calls: mode first. Module functions (io.open, gzip.open): path first.
             receiver = receiver_name
-            # A dotted receiver has no `.id`; the trailing name is what the table is keyed on.
             tail = func.value.attr if is_method and isinstance(func.value, ast.Attribute) else ""
             path_is_receiver = is_method and not (
                 receiver in _PY_MODULE_OPEN_RECEIVERS or tail in _PY_MODULE_OPEN_RECEIVERS
@@ -2854,12 +3074,10 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
             writing_default = writing
             add(func.value if path_is_receiver else first, writing)
         elif name in _PY_PATH_ARCHIVE_CTORS:
-            # ZipFile(name) reads, ZipFile(name, "w") writes -- the same mode position as open().
             writing = _open_call_writes(node, mode_index = 1)
             writing_default = writing
             add(first, writing)
         elif name in _PY_PATH_SUBPROCESS_CALLS:
-            # A child is not bound by this scan, so screen its argv as a command line.
             add_subprocess_operands(node)
         elif (
             name in _PY_AMBIGUOUS_PATH_METHODS
@@ -2867,7 +3085,6 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
             and not module_receiver
             and not _receiver_is_a_path_object(func.value, ctors, path_objects)
         ):
-            # Only a Path-like receiver makes these filesystem calls.
             continue
         elif name in _PY_PATH_DEST_SECOND_CALLS:
             # As a method the receiver is the source; `os.rename(...)` is the function form.
@@ -2879,7 +3096,6 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
             )
             add(first if receiver_is_path else second, True)
         elif name in _PY_PATH_SERIALIZE_CALLS and _serializes_to_second_arg(func, module_aliases):
-            # torch.save / joblib.dump put the destination second, unlike numpy.save.
             add(second, True)
         elif name in _PY_PATH_EXTRACT_CALLS:
             add(second if name == "extract" else first, True)
@@ -2894,38 +3110,38 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
                 or _is_archive_ctor_call(func.value, module_aliases)
             )
         ):
-            # The member being added comes FROM the filesystem.
             add(first, False)
+        elif name in _PY_QUALIFIED_WRITE_CALLS.get(library, ()):
+            writing_default = True
+            add(first, True)
         elif name in _PY_PATH_CONTENT_FIRST_CALLS:
-            # The first argument is data, not a path; only the receiver is.
             add(func.value if is_method else None, True)
         elif name in _PY_PATH_WRITE_CALLS:
             add(first, True)
             if is_method:
                 add(func.value, True)
+                # `table.to_csv("a.csv")` opens none of the names in the table.
+                if name in _tools._AUTO_UNSAFE_PY_WRITE_METHODS:
+                    opened.pop()
         elif is_method and (
             name in instance_readers.get(receiver_name, ())
             or name in _chained_instance_reader_methods(func.value, module_aliases)
         ):
-            # Covers `cfg.read(p)`, chained `ConfigParser().read(p)`, and the list form `cfg.read([a, b])`.
             for element in _sequence_elements(first, containers):
                 add(element, False)
-        elif name in _PY_QUALIFIED_READ_CALLS.get(receiver_name, ()) or (
-            not is_method and name in qualified_readers
-        ):
-            # Qualified: `numpy.load` takes a path, `json/pickle/torch.load` take an open file.
-            add(first, False)
+        elif name in _PY_QUALIFIED_READ_CALLS.get(library, ()):
+            for element in (first, *_sequence_elements(first, containers)):
+                add(element, False)
         elif (name in ("input", "FileInput") and is_method and receiver_name == "fileinput") or (
             not is_method and func.id in fileinput_readers
         ):
-            # Qualified so builtin input() is not a file read; `files =` is the keyword form.
             given = first
             if given is None:
                 given = next((kw.value for kw in _call_keywords(node) if kw.arg == "files"), None)
             for element in _sequence_elements(given, containers):
                 add(element, False)
         elif name in ("connect", "Connection") and receiver_name in ("sqlite3", "apsw"):
-            # Missing file is created: a write unless URI says so. Keyword database (sqlite3), filename (apsw).
+            # sqlite creates a missing file, so this is a write unless the URI is read-only.
             given = first
             if given is None:
                 given = next(
@@ -2937,8 +3153,11 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
             # Without `dir` the file lands in the sandbox TMPDIR, which is silent.
             add(next((kw.value for kw in _call_keywords(node) if kw.arg == "dir"), None), True)
         elif name in _PY_PATH_OPENING_CTORS:
-            # The mode applies to the keyword spelling of the path too.
-            writing_default = _ctor_opens_for_write(node)
+            writing_default = (
+                _open_call_writes(node, mode_index = 1)
+                if name == "SoundFile"
+                else _ctor_opens_for_write(node)
+            )
             add(first, writing_default)
         elif name in _PY_PATH_READ_CALLS:
             start = len(operands)
@@ -2948,7 +3167,7 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
             if name in _PY_RECURSIVE_READ_CALLS:
                 # A recursive reader rooted at `/` descends the whole host, unlike `ls /`.
                 for path, _writing in operands[start:]:
-                    if path.rstrip("/\\") == "":
+                    if path.rstrip("/\\") == "" or (at_root and path == "."):
                         operands.append((path.rstrip("/\\") + "/**", False))
         else:
             continue
@@ -2957,21 +3176,25 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
                 add(node.args[position], False)
         for keyword in _call_keywords(node):
             if keyword.arg in _PY_PATH_KWARGS_BY_CALL.get(name, ()):
-                # Per-callable kwarg names read per call; `ConfigParser.read(filenames=...)` also takes a sequence.
-                for element in _sequence_elements(keyword.value, containers):
-                    add(element, False)
+                given = [keyword.value]
+                if name == "load_dataset":
+                    given += container_nodes.get(getattr(keyword.value, "id", ""), ())
+                for value in given:
+                    for element in _sequence_elements(value, containers):
+                        add(element, False)
             elif keyword.arg in _PY_PATH_DEST_KWARGS:
                 add(keyword.value, True)
             elif keyword.arg in _PY_PATH_KWARGS:
-                # Keyword `file =` carries the positional form's mode.
                 add(keyword.value, writing_default)
+    if prints and _python_opens_printed(tree, prints, opened, module_aliases):
+        operands.append(("/**", False))
+    if at_root:
+        operands.extend([(_below_root(path), writing) for path, writing in operands])
     operands.extend(_python_directory_change_targets(tree, operands))
     return operands
 
 
 def _python_reaches_outside_sandbox(tree, code = None) -> bool:
-    """True when python code reads or writes an absolute path outside the silent roots."""
-    # No separator, tilde or drive colon means no absolute path; skip the AST walks.
     if isinstance(code, str) and not _ABSOLUTE_HINT_RE.search(code):
         return False
     try:
@@ -2982,15 +3205,17 @@ def _python_reaches_outside_sandbox(tree, code = None) -> bool:
 
 
 def _open_call_writes(node, *, mode_index: int) -> bool:
-    """mode_index is 1 for open(file, mode) and 0 for Path(p).open(mode); a wrong one hides writes."""
+    """mode_index is 1 for open(file, mode) and 0 for Path(p).open(mode)."""
     if _has_kwarg_splat(node):
-        return True  # **{"mode": "w"} could request a write
+        return True
     if any(isinstance(a, ast.Starred) for a in node.args):
-        return True  # *("f", "w") could splat a write mode into the positionals
+        return True
     mode = node.args[mode_index] if len(node.args) > mode_index else None
     for kw in node.keywords or []:
         if kw.arg == "mode":
             mode = kw.value
+    if isinstance(mode, ast.Constant) and mode.value is None:
+        return False
     return _mode_arg_writes(mode)
 
 

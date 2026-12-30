@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Kernels in CUDA C++ for NVIDIA, built at the first use by the runtime compiler (NVRTC) that comes with torch's CUDA
-wheels: nothing is installed. The result is kept on disk (UNSLOTH_CUDA_CACHE_DIR)."""
+"""CUDA C++ kernels, built at first use by the NVRTC in torch's CUDA wheels."""
 
 import contextlib
 import ctypes
@@ -122,6 +121,19 @@ def check(code, what):
         raise RuntimeError(f"CUDA error {code} in {what}")
 
 
+def launch_failed(
+    code,
+    launch,
+    arguments,
+    what = "cuLaunchKernel",
+):
+    """A new thread has no CUDA context before its first CUDA runtime call: make one, call again. Else raise."""
+    if code == 201:  # CUDA_ERROR_INVALID_CONTEXT
+        torch.cuda.current_stream().query()
+        code = launch(*arguments)
+    check(code, what)
+
+
 @functools.lru_cache(maxsize = None)
 def arch(index):
     """Compute capability as one number: 75 for a T4."""
@@ -213,8 +225,7 @@ def options_for(capability, defines):
 
 
 def function(kernels, key, index, name, source, defines):
-    """The kernel `name` of `source` on card `index` (its context current), from the dict `kernels` once built.
-    defines: macro -> value; ARCH (75 for a T4) is added."""
+    """The context of card `index` must be current."""
     found = kernels.get(key)
     if found is not None:
         return found
@@ -224,10 +235,8 @@ def function(kernels, key, index, name, source, defines):
             cuda = library("cuda")
             data = _build(source, options_for(arch(index), defines))
             module, found = ctypes.c_void_p(), ctypes.c_void_p()
-            check(
-                cuda.cuModuleLoadData(ctypes.byref(module), ctypes.c_char_p(data)),
-                "cuModuleLoadData",
-            )
+            load, arguments = cuda.cuModuleLoadData, (ctypes.byref(module), ctypes.c_char_p(data))
+            launch_failed(load(*arguments), load, arguments, "cuModuleLoadData")
             check(
                 cuda.cuModuleGetFunction(ctypes.byref(found), module, name.encode()),
                 "cuModuleGetFunction",

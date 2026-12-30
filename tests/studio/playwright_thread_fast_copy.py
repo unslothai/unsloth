@@ -3,57 +3,26 @@
 
 """BYTE-FOR-BYTE, over every construct and over many partial selections.
 
-studio/frontend/src/components/assistant-ui/thread-fast-copy.ts writes the thread's `text/plain`
-clipboard payload itself instead of letting the browser build the styled flavour. That is only
-safe if the string it writes is the string the browser would have written, and no unit test can
-show that: the unit tests run against a hand-rolled DOM stub, so they check the patch's own
-bookkeeping and cannot see how a real engine serialises anything. This file is the part that
-needs a real browser and a real clipboard.
+thread-fast-copy.ts writes the thread's `text/plain` clipboard payload itself. In a real browser:
 
-Three claims are under test and they are different claims:
+  1. where it ANSWERS, the string is what the engine puts on the clipboard;
+  2. where the gate REFUSES, the engine really does differ;
+  3. a formula is copied once, although the engine would copy it twice.
 
-  1. where the serialiser ANSWERS, the string is identical to what the engine puts on the
-     clipboard for the same selection;
-  2. where the gate REFUSES, the refusal is not gratuitous -- a form control is refused because
-     the engine really does emit its value, and an unmapped engine is refused because its own
-     `toString()` really does disagree with its clipboard;
-  3. a formula is the one exception: it is copied once, although the engine would copy it twice.
-
-A refusal that happens to be right by accident is not a pass, so the refusals are checked
-separately rather than counted as successes.
-
-WHAT IS BUILT, AND WHY IT IS BUILT. The bundle comes from the TypeScript in this tree, compiled
-by studio/frontend/scripts/build-fast-copy-bundle.mjs. Proving a hand-kept reference implementation would
-only prove the reference implementation; the thing that reaches a user is the module, so the
-module is what is loaded into the page.
-
-WHAT THIS DOES NOT COVER. `decideThreadCopy`'s branches that need no DOM -- an already-handled
-event, a missing `clipboardData`, a copy originating in a text control -- are unit tested in
-studio/frontend/tests/thread-fast-copy.test.ts and are not re-driven here. This file drives the
-two halves that are only true of a real engine: `faithfulSelectionText` and
-`engineClipboardIsMapped`. The gate itself is called for real, so a construct's verdict comes
-from the shipped decision function rather than from a re-statement of it; only `scopeElement`,
-which the module does not export, is restated in the page shim.
+build-fast-copy-bundle.mjs builds the shipped module. thread-fast-copy.test.ts covers the branches
+that need no DOM.
 
 Prerequisites:
 
-    (cd studio/frontend && npm ci)      # the bundle is built with the frontend's own vite
+    (cd studio/frontend && npm ci)
     python3 -m playwright install chromium webkit
 
 Run:
 
-    python3 tests/studio/playwright_thread_fast_copy.py                # chromium, then webkit
-    python3 tests/studio/playwright_thread_fast_copy.py chromium
+    python3 tests/studio/playwright_thread_fast_copy.py [chromium]     # default: chromium, webkit
 
-Exit codes:
-
-    0  every claim above held, OR a prerequisite is missing and the run was SKIPPED
-    1  at least one divergence was proven
-    2  the harness itself could not run (the bundle would not build)
-
-It is deliberately not wired into Frontend CI, and is listed with its reason in
-tests/studio/test_playwright_suites_run_in_ci.py. The short version: that job installs Chromium
-only, and half of what is asserted here is about the engine that is NOT Chromium.
+Exit codes: 0 all claims held, or SKIPPED without a prerequisite; 1 a divergence; 2 no bundle.
+Not in Frontend CI: test_playwright_suites_run_in_ci.py says why.
 """
 
 from __future__ import annotations
@@ -87,7 +56,6 @@ class MissingPrerequisite(Exception):
     """Something the run needs is not installed. Reported as a SKIP, never as a pass."""
 
 
-# The only thing restated here is `scopeElement`, which is module-private.
 SHIM = """
 window.__fastCopy = function () {
   const M = window.SBFastCopy;
@@ -115,7 +83,6 @@ PAGE = """<!doctype html><meta charset=utf-8>
 
 SELECT_ALL = "window.getSelection().selectAllChildren(document.getElementById('v'))"
 
-# Partial selections: the range boundaries are what alt-text insertion could disturb.
 PARTIALS = """
   const v = document.getElementById('v');
   const walk = document.createTreeWalker(v, NodeFilter.SHOW_TEXT);
@@ -137,7 +104,6 @@ FORM_CONTROL = "form-control"
 
 
 def build_module() -> str:
-    """The shipped TypeScript, compiled to an IIFE bundle, as source text."""
     if not (FRONTEND / "node_modules").is_dir():
         raise MissingPrerequisite(
             f"{FRONTEND.relative_to(REPO)}/node_modules is missing; "
@@ -160,7 +126,6 @@ def build_module() -> str:
 
 
 def launch(playwright, engine: str):
-    """The browser, or a MissingPrerequisite if its executable was never downloaded."""
     args = {"args": ["--no-sandbox"]} if engine == "chromium" else {}
     try:
         return getattr(playwright, engine).launch(**args)
@@ -175,11 +140,6 @@ def launch(playwright, engine: str):
 
 
 def prime_clipboard(page, sentinel: str) -> None:
-    """Put a known string on the clipboard, so a copy that writes nothing is visible as such.
-
-    Without it, a selection the engine considers empty leaves the clipboard untouched and the
-    paste below reports the PREVIOUS construct's result as this one's.
-    """
     page.evaluate(
         "(s) => { const t = document.getElementById('sink');"
         " t.value = s; t.focus(); t.select(); document.execCommand('copy');"
@@ -189,7 +149,6 @@ def prime_clipboard(page, sentinel: str) -> None:
 
 
 def read_clipboard(page, sentinel: str, restore: str) -> str | None:
-    """What the engine's own copy of this selection puts on the clipboard, or None for nothing."""
     page.evaluate(f"() => {{ {restore} }}")
     page.evaluate("() => document.execCommand('copy')")
     page.click("#sink")
@@ -200,7 +159,6 @@ def read_clipboard(page, sentinel: str, restore: str) -> str | None:
 
 
 def compare(engine: str, label: str, verdict: dict, native: str) -> list[str]:
-    """One answered-or-refused verdict against one real clipboard string."""
     if verdict["text"] is None:
         if verdict["reason"] == UNMAPPED:
             return []
@@ -250,7 +208,6 @@ FORMATTED = {
 
 
 def check_formatted(engine: str, page, candidate: str, name: str) -> list[str]:
-    """The formatted copy keeps its structure, without styles, next to the browser's own plain text."""
     body, restore, expected = FORMATTED[name]
     page.set_content(PAGE.replace("__BODY__", body))
     page.add_script_tag(content = candidate)
@@ -276,13 +233,10 @@ def check_formatted(engine: str, page, candidate: str, name: str) -> list[str]:
     return problems
 
 
-# A run that skipped every comparison would print CLEAN having proven nothing.
 EXPECTED_VERDICTS = len(CONSTRUCTS) - len(MUST_REFUSE) - len(NO_COPY)
 
 
 class Tally:
-    """What a run reached a verdict on, so an empty run cannot read as a clean one."""
-
     def __init__(self) -> None:
         self.problems: list[str] = []
         self.compared = 0
@@ -303,7 +257,6 @@ FORMULAS = (
     r'<p id="h"><i>x\in\mathbb{R}</i> and <i>3\hspace{-1pt}.14</i></p>'
 )
 
-# KaTeX's own drawing, copied through the listeners the app attaches.
 DRAW_FORMULAS = """() => {
   for (const at of document.querySelectorAll('i')) katex.render(at.textContent, at);
   SBFastCopy.attachThreadFastCopy(document.getElementById('v'));
@@ -334,7 +287,6 @@ FORMULA_COPIES = {
 
 
 def check_formulas(engine: str, page, candidate: str) -> list[str]:
-    """Each formula lands on the clipboard once, and the page and the selection stay as they were."""
     problems: list[str] = []
     katex = FRONTEND / "node_modules" / "katex" / "dist"
     page.set_content(PAGE.replace("__BODY__", FORMULAS))
@@ -359,7 +311,6 @@ def check_formulas(engine: str, page, candidate: str) -> list[str]:
         if (got or "").strip() != expected:
             problems.append(f"{engine}/{name}: copied {got!r}, not {expected!r}")
 
-    # Headless WebKit starts no drag of text.
     if engine != "chromium":
         return problems
     page.evaluate("""() => {
@@ -381,7 +332,6 @@ def check_formulas(engine: str, page, candidate: str) -> list[str]:
 
 
 def check(engine: str, candidate: str) -> Tally:
-    """Every claim in the module docstring, driven against one real engine."""
     tally = Tally()
     problems = tally.problems
     with sync_playwright() as playwright:
@@ -393,7 +343,6 @@ def check(engine: str, candidate: str) -> Tally:
             page.add_script_tag(content = candidate)
             sentinel = f"__s{index}__"
             page.evaluate(f"() => {{ {SELECT_ALL} }}")
-            # Check the serialised DOM: removeAttribute does not remove a touched style attribute, leaving `style=""`.
             dom_before = page.evaluate("() => document.getElementById('v').outerHTML")
             verdict = page.evaluate("() => window.__fastCopy()")
             dom_after = page.evaluate("() => document.getElementById('v').outerHTML")
@@ -408,13 +357,11 @@ def check(engine: str, candidate: str) -> Tally:
             if after != before:
                 problems.append(f"{engine}/{name}: the serialiser did not restore the selection")
 
-            # Both engines' clipboards fold no-break spaces and `toString()` does not.
             raw = before.replace("\u00a0", " ")
             prime_clipboard(page, sentinel)
             native = read_clipboard(page, sentinel, SELECT_ALL)
 
             if name in MUST_REFUSE:
-                # The gate must refuse for the stated reason, not just because the engine was unmapped.
                 if verdict["text"] is not None:
                     problems.append(f"{engine}/{name}: ANSWERED a construct measured as divergent")
                 elif verdict["reason"] not in (FORM_CONTROL, UNMAPPED):
@@ -425,12 +372,10 @@ def check(engine: str, candidate: str) -> Tally:
                 continue
             if name in NO_COPY or native is None:
                 continue
-            # An engine-wide refusal is only honest if the clipboard really differs from `toString()`.
             if verdict["reason"] == UNMAPPED and native != raw:
                 tally.diverged += 1
             tally.record(engine, name, verdict, native)
 
-        # Alt holders are inserted before their images, so raw child offsets point at different children.
         for label, selection_js in (
             ("element offsets forward", "s.setBaseAndExtent(p, 0, p, 3)"),
             ("element offsets backward", "s.setBaseAndExtent(p, 3, p, 0)"),
@@ -452,7 +397,6 @@ def check(engine: str, candidate: str) -> Tally:
                 continue
             tally.record(engine, label, verdict, native)
 
-        # A cloned Range has no direction, so rebuilding with addRange turns a backward selection forward.
         page.set_content(
             PAGE.replace(
                 "__BODY__",

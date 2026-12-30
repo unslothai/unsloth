@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm keeps the MTP reserve under a capped expert cache (#24637). Linux ROCm keeps #23082's margin, one CUDA card
-starts with llama.cpp's own fit target (#25066)."""
+"""Windows ROCm keeps the MTP reserve under a capped expert cache (#24637)."""
 
 from __future__ import annotations
 
@@ -27,15 +26,22 @@ def _rows():
 
 
 def _capped_mtp_cache(row):
-    # The #23082 shape: Auto context capped for the expert cache, MTP drafting, the cache on.
+    # The #23082 shape.
     return row["spec"].startswith("mtp:") and row["moe"] == "auto" and row["c"] == "145920"
 
 
 def _targets(rows, reserve):
-    lend = str(lc._QWEN4_ROCM_LEND_FIT_TARGET)
-    return {
-        cid: lend if "LLAMA_KV_LEND=" in r.get("env", "") else reserve for cid, r in rows.items()
-    }
+    def target(cid, env):
+        if "LLAMA_KV_LEND=" not in env:
+            return reserve
+        if cid.startswith("rocm-win|"):
+            lent = lc._QWEN4_ROCM_LEND_FIT_TARGET + lc._KV_LEND_PROMPT_ROOM_MIB
+            return str(lent + lc._WINDOWS_RADEON_UNSEEN_MIB)
+        # Raised once more beside the higher floor for prompt groups (gfx1200, gfx1201).
+        floor = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB=544" in env
+        return "1184" if floor else str(lc._QWEN4_ROCM_LEND_FIT_TARGET)
+
+    return {cid: target(cid, r.get("env", "")) for cid, r in rows.items()}
 
 
 def test_switch_name():
@@ -52,7 +58,6 @@ def test_windows_rocm_capped_cache_keeps_reserve():
         and _capped_mtp_cache(r)
         and not cid.endswith("|rocm_win_reserve_off")
     }
-    # The reporter's 16 GB card with 36 GB free of 48 GB, and the 64 GB host.
     assert "rocm-win|qwen4_35b_a3b_q4kxl|v16|g4|r48|avail36" in win
     assert "rocm-win|qwen4_35b_a3b_q4kxl|v16|g4|r64|auto" in win
     assert {cid: r["ft"] for cid, r in win.items()} == _targets(win, "992")
@@ -78,4 +83,4 @@ def test_linux_rocm_and_cuda_do_not_take_the_windows_reserve():
     assert "512" in {r["ft"] for r in capped.values()}
     cuda = rows["cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|auto"]
     assert cuda["spec"] == "mtp:2" and cuda["moe"] == "auto"
-    assert "LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB=" in cuda["env"] and cuda["ft"] == "512"
+    assert "LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB=" in cuda["env"] and cuda["ft"] == "608"

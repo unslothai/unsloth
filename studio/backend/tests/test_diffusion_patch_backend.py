@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Patch entry point: the unsloth import retry must not fire where it cannot succeed."""
-
 from __future__ import annotations
 
 import sys
@@ -36,7 +34,6 @@ def _modules(
     torch = None,
     unsloth = False,
 ):
-    """Stub sys.modules so the gate sees a chosen torch / unsloth state."""
     mods = dict(sys.modules)
     mods.pop("unsloth", None)
     mods.pop("torch", None)
@@ -72,7 +69,6 @@ def test_retry_runs_on_cpu_when_explicitly_allowed(monkeypatch):
 
 
 def test_retry_skipped_when_unsloth_is_already_imported(monkeypatch):
-    # unsloth already imported: re-importing cannot fix the failure
     _modules(monkeypatch, torch = _torch(cuda = True), unsloth = True)
     assert pb._retry_could_help(_SENTINEL_ERROR) is False
 

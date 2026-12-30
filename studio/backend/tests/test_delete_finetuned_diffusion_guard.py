@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Refuse directories the Images or Video engine holds; other guards only cover chat models."""
-
 from __future__ import annotations
 
 import pytest
@@ -16,8 +14,6 @@ from storage import library_db
 
 
 class _Backend:
-    """Minimal stand-in for the Images engine / Video backend delete-guard surface."""
-
     def __init__(
         self,
         *,
@@ -45,8 +41,7 @@ class _Backend:
 
 @pytest.fixture(autouse = True)
 def forgotten(monkeypatch):
-    """Library entries the route dropped: a model's name, folder and star are keyed by its path,
-    and left behind they would land on the next model saved there."""
+    """Library entries are keyed by path and would land on the next model saved there."""
     ids: list[str] = []
     monkeypatch.setattr(library_db, "delete_entry", ids.append)
     return ids
@@ -200,7 +195,7 @@ def test_refuses_the_delete_while_a_diffusion_training_run_is_active(client, mon
 
 
 def test_deleting_a_gguf_variant_drops_its_library_entry(client, forgotten, monkeypatch):
-    """A GGUF export is listed via its files; deleting one variant drops only its own entry."""
+    """A GGUF export is listed via its files."""
     c, outputs = client
     run = outputs.parent / "exports" / "my-export"
     run.mkdir(parents = True)
@@ -218,3 +213,14 @@ def test_deleting_a_gguf_variant_drops_its_library_entry(client, forgotten, monk
     assert response.status_code == 200, response.text
     assert not q4.exists() and q8.exists()
     assert forgotten == [f"model:exported:{q4}"]
+
+
+def test_refuses_a_folder_that_holds_a_file_the_engine_reads(client, monkeypatch):
+    c, outputs = client
+    target = _model_dir(outputs)
+    engine = _Backend(loaded = "unsloth/Z-Image-Turbo-GGUF")
+    engine.loaded_files = lambda: (str(target / "style.safetensors"),)
+    monkeypatch.setattr(models_module, "_active_diffusion_backend", lambda: engine)
+    monkeypatch.setattr(models_module, "_active_video_backend", lambda: None)
+    assert _delete(c, target).status_code == 400
+    assert target.exists()

@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from playwright.sync_api import Route, sync_playwright
+from playwright.sync_api import Route, expect, sync_playwright
 
 from _playwright_robust import follow_os_reduced_motion
 
@@ -139,6 +139,10 @@ def _api_payload(path: str, query: dict[str, list[str]], *, full_footprint: bool
             "paletteSaved": False,
             "greetingSlothSaved": False,
         }
+    if path == "/api/settings/image-examples":
+        return {"examples": {}}
+    if path == "/api/inference/images/chat-models":
+        return {"models": []}
     if path == "/api/export/status":
         return {
             "current_checkpoint": None,
@@ -179,9 +183,29 @@ def klein_row(page):
     return page.locator(".unsloth-model-selector-menu").get_by_text(KLEIN_ROW).first
 
 
+def open_advanced(page) -> None:
+    show = page.get_by_role("button", name = "Show settings", exact = True)
+    panel = page.get_by_test_id("create-panel")
+    show.or_(panel).first.wait_for(state = "visible", timeout = 30_000)
+    if show.count():
+        show.click()
+    advanced = panel.get_by_role("button", name = "Advanced", exact = True)
+    advanced.wait_for(state = "visible")
+    model = panel.get_by_role("region", name = "Model", exact = True)
+    if not model.is_visible():
+        advanced.click()
+    expect(model).to_be_visible()
+
+
+def set_when_picked(page, option: str) -> None:
+    open_advanced(page)
+    page.get_by_role("combobox", name = "When you pick a model", exact = True).click()
+    page.get_by_role("option", name = option, exact = True).click()
+
+
 def _open_klein_quant(page) -> None:
     page.goto(f"{BASE_URL}/images", wait_until = "domcontentloaded")
-    trigger = page.get_by_role("button", name = "Select image model")
+    trigger = page.get_by_role("button", name = "Select model", exact = True)
     try:
         trigger.wait_for(state = "visible", timeout = 30_000)
     except Exception:

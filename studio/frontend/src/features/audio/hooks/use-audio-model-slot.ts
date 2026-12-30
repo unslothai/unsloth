@@ -7,6 +7,7 @@ import {
   LOAD_FAILURE_TOAST_DURATION,
   trackLoadFailureToast,
 } from "@/lib/load-failure-toasts";
+import { modelErrorParts } from "@/lib/model-error-message";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isAccountOwner } from "@/features/auth";
@@ -51,8 +52,11 @@ import {
   audioFailureActions,
   audioFailureOf,
 } from "../audio-failure-actions";
+import type { GenerateAction } from "../generate-blocker";
 import {
+  type AudioBusy,
   audioCppRuntimeProblem,
+  audioEjectId,
   audioModelToReplace,
   audioRestoreRequest,
   canTransitionAudioMode,
@@ -82,29 +86,34 @@ import {
   audioModelRequiresRemoteCode,
   audioTaskFor,
   ggufSiblingFor,
-  isMusicGenerationModel,
   musicGenerationRequiresCuda,
-  sttEngineForRepoId,
   sttSidecarKeyFor,
   usesNativeAudioRuntime,
 } from "../catalog";
 import { useAudioTranscribeStore } from "../stores/audio-transcribe-store";
 import { useAudioWorkspaceStore } from "../stores/audio-workspace-store";
-import {
-  type AudioWorkflowId,
-  slotForWorkflow,
-  workflowForLoadedModel,
-} from "../workflows";
+import { listingForTool } from "../audio-cpp-catalog";
+import { toolForLoaded, toolsOf } from "../model-tools";
+import { isJob, type SimpleTool, workflowOfTool } from "../simple/jobs";
+import { pauseTheStory } from "../story/story-run";
+import { type AudioWorkflowId, slotForWorkflow } from "../workflows";
 import type { AudioHostState } from "./audio-host-state";
+import { audioCatalogNow, sttEngineOf } from "./use-audio-catalog";
+import { useRunQueueStore } from "./use-run-queue";
 import type { SttSidecar } from "./use-stt-sidecar";
+import { useSimpleMode } from "../stores/simple-mode";
 
 const STT_STATUS_POLL_MS = 30_000;
+
+const waitText = (busy: AudioBusy) =>
+  busy === "transcribing"
+    ? "It is still writing. Stop it first, or give it a moment."
+    : "A model is opening. Give it a moment.";
 
 function hasBundledSpeechDecoder(meta: ModelSelectorChangeMeta): boolean {
   return meta.isDownloaded === true && meta.audioType === "audio_vlm";
 }
 
-/** Offered after a speech load replaced the chat model under Off. */
 async function keepBothLoaded(): Promise<void> {
   try {
     const mode = await updateMultiModelMode(
@@ -125,7 +134,6 @@ async function keepBothLoaded(): Promise<void> {
   }
 }
 
-/** What the page lends a failed load's toast action: it owns the selector, device and runtime update. */
 export type AudioLoadFailureHandlers = Pick<
   AudioFailureContext,
   "canUpdateRuntime" | "onUpdateRuntime" | "onChooseModel"
@@ -133,6 +141,9 @@ export type AudioLoadFailureHandlers = Pick<
 
 export function useAudioModelSlot({
   selectedSpeaker,
+  toolRef,
+  transcriptWaits,
+  onFetchStopped,
   active,
   activeRef,
   busy,
@@ -141,8 +152,7 @@ export function useAudioModelSlot({
   mode,
   setMode,
   modeRef,
-  generationPhaseRef,
-  handleStopGeneration,
+  sttFetching,
   refreshStatus,
   audioDevice,
   isMac,
@@ -165,7 +175,12 @@ export function useAudioModelSlot({
   selectedSttRepo,
   sttReady,
   sttStatusRefreshGeneration,
-}: { selectedSpeaker: React.RefObject<string | null> } & Pick<
+}: {
+  selectedSpeaker: React.RefObject<string | null>;
+  toolRef: React.RefObject<SimpleTool>;
+  transcriptWaits: React.RefObject<boolean>;
+  onFetchStopped: (tool: SimpleTool) => void;
+} & Pick<
   AudioHostState,
   | "active"
   | "activeRef"
@@ -175,8 +190,6 @@ export function useAudioModelSlot({
   | "mode"
   | "setMode"
   | "modeRef"
-  | "generationPhaseRef"
-  | "handleStopGeneration"
   | "refreshStatus"
   | "audioDevice"
   | "isMac"
@@ -202,6 +215,7 @@ export function useAudioModelSlot({
     | "selectedSttRepo"
     | "sttReady"
     | "sttStatusRefreshGeneration"
+    | "sttFetching"
   >) {
   const ttsLoadInFlight = useRef(false);
   const loadFailureHandlers = useRef<AudioLoadFailureHandlers | null>(null);
@@ -214,11 +228,13 @@ export function useAudioModelSlot({
   const pendingRoutedTtsPick = useRef<{
     repoId: string;
     ggufFilename?: string | null;
+    ggufVariant?: string | null;
     loadId?: string | null;
     audioType?: string | null;
     remoteCodeApproval?: RemoteCodeApproval;
     isGguf?: boolean | null;
     deviceOverride?: "cpu";
+    tool?: SimpleTool;
   } | null>(null);
   const ttsLoadGeneration = useRef(0);
   const statusRef = useRef(status);
@@ -235,62 +251,78 @@ export function useAudioModelSlot({
   } | null>(null);
 
   const ttsPickGeneration = useRef(0);
+  const lookup = useRef(0);
   const ttsInspectionGeneration = useRef<number | null>(null);
   const stagedTtsGeneration = useRef(0);
   const pendingStagedTtsLoad = useRef<{
     repoId: string;
     ggufFilename: string | null;
+    ggufVariant?: string | null;
     loadId?: string | null;
     audioType?: string | null;
     remoteCodeApproval?: RemoteCodeApproval;
     isGguf?: boolean | null;
     generation: number;
+    tool: SimpleTool;
   } | null>(null);
+  const stagedTtsTool = useRef<SimpleTool | null>(null);
   const stagedTtsLoadDeferred = useRef(false);
+  const [ttsNext, setTtsNext] = useState<string | null>(null);
+  const [ttsOpening, setTtsOpening] = useState<string | null>(null);
+  const [ttsFor, setTtsFor] = useState<SimpleTool | null>(null);
   const pickModelVariantRef = useRef<
-    (id: string, quant?: string) => Promise<void>
+    (id: string, quant?: string, orAny?: boolean, tool?: SimpleTool) => Promise<void>
   >(async () => {});
-  // Repeats the last successful load, so a generation failure's "Load into CPU RAM" reloads the resident model.
+  // Last good load, for "Load into CPU RAM" after a generation failure.
   const lastTtsLoad = useRef<((device: "cpu") => Promise<void>) | null>(null);
   const lastTtsLoadRequest = useRef<LoadModelRequest | null>(null);
+  const lastTtsLoadVariant = useRef<string | null>(null);
 
   const loadTtsModel = useCallback(
     async (
       repoId: string,
       ggufFilename?: string | null,
-      // Rows in a non-active HF cache load only by snapshot path (meta.loadId), as in chat-page.tsx.
+      // Non-active HF cache rows load only by snapshot path (loadId).
       loadId?: string | null,
       audioType?: string | null,
       remoteCodeApproval?: RemoteCodeApproval,
       isGguf?: boolean | null,
       // "Load into CPU RAM" from a failed load: the device choice has not re-rendered yet.
       deviceOverride?: "cpu",
+      tool: SimpleTool = toolRef.current,
+      ggufVariant?: string | null,
     ) => {
-      // ?model= is already cleared, so a pick arriving mid-teardown is replayed from the finally below.
+      const { setPick, setModel } = useSimpleMode.getState();
+      setPick(tool, { id: repoId, file: ggufFilename ?? null, loadId, audioType });
+      setTtsFor(tool);
+      // ?model= is cleared, so replay a mid-teardown pick from finally.
       if (ttsLoadInFlight.current || busyRef.current === "generating") {
         pendingRoutedTtsPick.current = {
           repoId,
           ggufFilename,
+          ggufVariant,
           loadId,
           audioType,
           remoteCodeApproval,
           isGguf,
           deviceOverride,
+          tool,
         };
+        setTtsNext(repoId);
         return;
       }
-      // A load stops every chat on the shared llama-server: ask as Chat does, gate claimed before the await so picks queue.
+      // Claim load gate before awaiting confirmation so picks queue.
       ttsLoadInFlight.current = true;
       const lifecycleLease = useChatRuntimeStore.getState().beginModelLoading();
       if (lifecycleLease === null) {
         ttsLoadInFlight.current = false;
         pendingRoutedTtsPick.current = null;
+        setTtsNext(null);
         toast.info("Wait for the current model to finish loading.");
         return;
       }
       const releaseLifecycle = () =>
         useChatRuntimeStore.getState().endModelLoading(lifecycleLease);
-      // A load kept beside the chat model leaves its chats running, as Chat's own keep-others load does.
       const keepsChat = useChatRuntimeStore.getState().keepModelsLoaded;
       const stopDecision = keepsChat
         ? {
@@ -303,26 +335,28 @@ export function useAudioModelSlot({
       if (!stopDecision.proceed) {
         releaseLifecycle();
         ttsLoadInFlight.current = false;
-        // Declining refuses the swap, so a queued pick must not reopen the dialog.
+        // Declining refuses swap: queued picks must not reopen dialog.
         pendingRoutedTtsPick.current = null;
+        setTtsNext(null);
         return;
       }
-      // Hidden while the dialog is open: nothing to abort yet, so queue for the activation replay.
       if (!activeRef.current) {
         releaseLifecycle();
         ttsLoadInFlight.current = false;
         pendingRoutedTtsPick.current = {
           repoId,
           ggufFilename,
+          ggufVariant,
           loadId,
           audioType,
           remoteCodeApproval,
           isGguf,
+          tool,
         };
         return;
       }
       const generation = ++ttsLoadGeneration.current;
-      const retryLoad = (device: "cpu") =>
+      const loadAgain = (device?: "cpu", forTool?: SimpleTool) =>
         loadTtsModelRef.current(
           repoId,
           ggufFilename,
@@ -331,13 +365,15 @@ export function useAudioModelSlot({
           remoteCodeApproval,
           isGguf,
           device,
+          forTool,
+          ggufVariant,
         );
       const controller = new AbortController();
       const loadRequestId = crypto.randomUUID();
       const pending = {
         generation,
         repoId,
-        // Cancel must name what was sent: for a pinned dir the display id makes _cancel_scoped_load_attempt refuse.
+        // Cancel must name what was sent, or a pinned dir's cancel is refused.
         loadTarget: loadId || repoId,
         loadRequestId,
         controller,
@@ -349,16 +385,34 @@ export function useAudioModelSlot({
       ttsLoadInFlight.current = true;
       busyRef.current = "loading";
       setBusy("loading");
+      setTtsNext(null);
+      setTtsOpening(repoId);
       const replacesChat =
         !useChatRuntimeStore.getState().keepModelsLoaded &&
         !statusRef.current?.is_audio &&
         (statusRef.current?.serving?.length ?? 0) > 0;
       let restore: { label: string; request: LoadModelRequest } | null = null;
-      const toastId = toast.loading(`Loading ${audioModelLabel(repoId)}…`, {
-        description: replacesChat
-          ? "Keep multiple models loaded is Off, so this unloads the chat model."
-          : undefined,
-      });
+      const tellBox = (message: string, action?: GenerateAction) => {
+        toast.dismiss(toastId);
+        useSimpleMode.setState({
+          failed: {
+            tool,
+            id: repoId,
+            reason: modelErrorParts(message).summary,
+            retry: () => loadAgain(deviceOverride, tool),
+            action: action && action.onClick !== loadFailureHandlers.current?.onChooseModel ? action : null,
+          },
+        });
+      };
+      const quiet = !replacesChat;
+      useSimpleMode.setState({ failed: null });
+      const toastId = quiet
+        ? loadRequestId
+        : toast.loading(`Loading ${audioModelLabel(repoId)}…`, {
+            description: replacesChat
+              ? "Keep multiple models loaded is Off, so this unloads the chat model."
+              : undefined,
+          });
       try {
         const hfToken = hfApiToken(getHfToken()) ?? null;
         let trustRemoteCode = remoteCodeApproval?.trustRemoteCode ?? false;
@@ -385,13 +439,11 @@ export function useAudioModelSlot({
         }
         const wantsCpu = deviceOverride === "cpu" || audioDevice === "cpu";
         const isGgufLoad = isGgufTtsTarget({ repoId, ggufFilename, loadId, isGguf });
-        // Unloaded just before /load goes out: as a third model, Always refuses a load that only
-        // fits in its place, and a load cancelled before then (token prompt, abort) keeps it.
+        // Unload only just before /load, so an earlier cancel keeps the old model.
         const previous = keepsChat
-          ? audioModelToReplace(statusRef.current, loadId || repoId)
+          ? audioModelToReplace(statusRef.current, loadId || repoId, ggufVariant, ggufFilename)
           : null;
-        // A refused unload (e.g. 409 while it reads aloud) stops the switch: loaded beside it, the
-        // old model would keep answering Read aloud and the Audio page.
+        // A refused unload stops the switch, else the old model keeps answering.
         const replacePrevious = previous
           ? () =>
               unloadModel({
@@ -410,6 +462,7 @@ export function useAudioModelSlot({
                 max_seq_length: TTS_MAX_TOKENS + TTS_PROMPT_CONTEXT_RESERVE,
                 audio_device: audioDevice === "cpu" ? "cpu" : "auto",
               },
+              lastTtsLoadVariant.current,
             ),
           };
         const request: LoadModelRequest = {
@@ -423,10 +476,9 @@ export function useAudioModelSlot({
           gguf_variant: ggufFilename ?? null,
           trust_remote_code: trustRemoteCode,
           approved_remote_code_fingerprint: approvedRemoteCodeFingerprint,
-          // The server ignores this under Off.
           alongside: true,
           audio_device: wantsCpu ? "cpu" : "auto",
-          // GGUF ignores audio_device; an absent speculative_type means auto, which may attach a GPU drafter.
+          // GGUF ignores audio_device; absent speculative_type may put a drafter on GPU.
           ...(wantsCpu && isGgufLoad
             ? // biome-ignore lint/style/useNamingConvention: API schema
               {
@@ -436,13 +488,15 @@ export function useAudioModelSlot({
               }
             : {}),
         };
+        await pauseTheStory();
+        if (controller.signal.aborted || !isCurrent()) return;
         const res = await loadModel(request, {
           signal: controller.signal,
           runtime: "tts",
           beforeRequest: replacePrevious,
           onRequestStart: () => {
             pending.requestStarted = true;
-            // Cancel queued prompts only once /load is really sent: loadModel can return without sending.
+            // Cancel queued prompts only once /load is sent: loadModel may not send it.
             if (!keepsChat) {
               cancelPreStreamRunReservations(stopDecision.preStreamRunTokens);
               requestLocalPromptQueueStop(stopDecision.promptQueueThreadIds);
@@ -455,7 +509,7 @@ export function useAudioModelSlot({
           const offloadNotice = offloadWarning(offloadCountsFrom(res));
           const showToast = offloadNotice ? toast.warning : toast.success;
           const evicted = evictedSlotsFrom(res);
-          showToast(
+          if (!quiet || offloadNotice || evicted.length > 0) showToast(
             `Model loaded (${loadedAudioKind(res.audio_type)})${offloadNotice?.titleSuffix ?? ""}`,
             {
               id: toastId,
@@ -463,7 +517,6 @@ export function useAudioModelSlot({
                 offloadNotice?.description ??
                 evictedToastOptions(evicted).description,
               duration: offloadNotice || replacesChat ? 8000 : undefined,
-              // The mode is an installation setting: a managed account's save is refused.
               action:
                 replacesChat && isAccountOwner()
                   ? { label: "Keep both loaded", onClick: () => void keepBothLoaded() }
@@ -472,18 +525,32 @@ export function useAudioModelSlot({
           );
           resyncEvicted(evicted, "audio");
           // Only on success: a failed attempt leaves the previous model resident.
-          selectedSpeaker.current = chatModelReadsAloud(res) ? res.model || request.model_path : null;
-          lastTtsLoad.current = retryLoad;
-          lastTtsLoadRequest.current = request;
+          const loadedId = res.model || request.model_path;
+          selectedSpeaker.current =
+            res.is_audio && res.gguf_variant ? `${loadedId}:${res.gguf_variant}` : loadedId;
+          lastTtsLoad.current = (device) => loadAgain(device);
+          lastTtsLoadRequest.current = {
+            ...request,
+            gguf_variant: request.gguf_variant ?? res.gguf_variant ?? null,
+          };
+          lastTtsLoadVariant.current = res.gguf_variant ?? ggufVariant ?? null;
           useSpeechModelLoadsStore.getState().record(request);
-          const loadedWorkflow = workflowForLoadedModel({
-            current: useAudioWorkspaceStore.getState().workflow,
-            audioWorkflows: res.audio_workflows,
-            music: isMusicGenerationModel(repoId, res.audio_type),
-          });
+          const landed = toolForLoaded(res, tool);
+          const loadedWorkflow = workflowOfTool(landed);
           const workspace = useAudioWorkspaceStore.getState();
           workspace.rememberModel(loadedWorkflow, repoId);
-          if (modeRef.current === "speak") workspace.commitWorkflow(loadedWorkflow);
+          setModel(landed, {
+            id: repoId,
+            file: ggufFilename ?? null,
+            loadId,
+            audioType,
+            as: res.model,
+          });
+          if (modeRef.current === "speak" && toolRef.current === tool) {
+            workspace.commitWorkflow(loadedWorkflow);
+            if (landed !== tool)
+              useSimpleMode.getState().setJob(isJob(landed) ? landed : null);
+          }
           if (res.audio_device_fallback === "cpu" && !wantsCpu) {
             toast.warning(
               "No usable GPU, so the model loaded into CPU RAM. Generation will be slower.",
@@ -501,7 +568,7 @@ export function useAudioModelSlot({
             );
           }
         } else {
-          toast.error(`${repoId} loaded but is not a supported TTS model.`, {
+          toast.error(`${repoId} opened, but it cannot speak. Choose another model.`, {
             id: toastId,
           });
         }
@@ -514,22 +581,16 @@ export function useAudioModelSlot({
             deviceIsCpu: deviceOverride === "cpu" || audioDevice === "cpu",
             cpuUnsupported: musicGenerationRequiresCuda(repoId, audioType),
             onUseVariant: (variant) =>
-              void pickModelVariantRef.current(repoId, variant),
+              void pickModelVariantRef.current(repoId, variant, false, tool),
             onUseCpu: () => {
               handlers.selectCpuDevice();
-              void retryLoad("cpu");
+              void loadAgain("cpu", tool);
             },
           });
-          trackLoadFailureToast(modelErrorToast((error as Error).message, {
-            id: toastId,
-            duration: LOAD_FAILURE_TOAST_DURATION,
-            action: action && { label: action.label, onClick: action.onClick },
-          }));
+          tellBox((error as Error).message, action);
         } else if (isCurrent()) {
-          trackLoadFailureToast(modelErrorToast(
-            error instanceof Error ? error.message : "Model load failed.",
-            { id: toastId, duration: LOAD_FAILURE_TOAST_DURATION },
-          ));
+          const message = error instanceof Error ? error.message : "Model load failed.";
+          tellBox(message);
         } else {
           toast.dismiss(toastId);
         }
@@ -539,8 +600,10 @@ export function useAudioModelSlot({
           isCurrent() &&
           shouldRestorePreviousModel(error)
         ) {
-          const restoreToastId = toast.loading(`Reloading ${restore.label}…`);
-          // Registered as the pending attempt, so hiding the page cancels the rollback too.
+          const restoreToastId = quiet
+            ? restore.request.model_path
+            : toast.loading(`Reloading ${restore.label}…`);
+          // Registered as pending so hiding the page cancels the rollback too.
           const rollback = {
             ...pending,
             loadTarget: restore.request.model_path,
@@ -557,7 +620,7 @@ export function useAudioModelSlot({
                 rollback.requestStarted = true;
               },
             });
-            if (isCurrent())
+            if (isCurrent() && !quiet)
               toast.success(`${restore.label} is loaded again`, {
                 id: restoreToastId,
               });
@@ -572,6 +635,7 @@ export function useAudioModelSlot({
           }
         }
       } finally {
+        if (isCurrent()) setPick(tool, null);
         if (pendingTtsLoad.current?.generation === generation)
           pendingTtsLoad.current = null;
         if (activeRef.current) await refreshStatus();
@@ -579,22 +643,21 @@ export function useAudioModelSlot({
         releaseLifecycle();
         busyRef.current = null;
         setBusy(null);
-        // Only while visible: a hidden replay escapes the deactivation cancel and can replace Chat's model.
+        setTtsOpening(null);
+        // A hidden replay escapes the deactivation cancel and can replace Chat's model.
         if (activeRef.current) replayQueuedTtsPick();
       }
     },
-    [refreshStatus, audioDevice, selectedSpeaker],
+    [refreshStatus, audioDevice, selectedSpeaker, toolRef],
   );
 
   const loadTtsModelRef = useRef(loadTtsModel);
   loadTtsModelRef.current = loadTtsModel;
-  /** Repeat the last load into CPU RAM; false when there is none to repeat. */
   const reloadOnCpu = useCallback(() => {
     void lastTtsLoad.current?.("cpu");
     return lastTtsLoad.current !== null;
   }, []);
-  /** Start a pick that lost the race with a load still settling. Visible pages only: a load started
-   *  while hidden outlives the deactivation effect that would cancel it. */
+  /** Start a pick that lost the race with a load still settling. Visible pages only: a hidden load outlives the effect that would cancel it. */
   const replayQueuedTtsPick = useCallback(() => {
     const queued = pendingRoutedTtsPick.current;
     if (!queued) return;
@@ -607,12 +670,15 @@ export function useAudioModelSlot({
       queued.remoteCodeApproval,
       queued.isGguf,
       queued.deviceOverride,
+      queued.tool,
+      queued.ggufVariant,
     );
   }, []);
   const invalidatePendingStagedTts = useCallback(() => {
     stagedTtsGeneration.current += 1;
     pendingStagedTtsLoad.current = null;
     stagedTtsLoadDeferred.current = false;
+    setTtsNext(null);
   }, []);
   const invalidatePendingTtsSelection = useCallback(() => {
     ttsPickGeneration.current += 1;
@@ -625,20 +691,21 @@ export function useAudioModelSlot({
         if (nextMode === "transcribe") invalidatePendingTtsSelection();
         return true;
       }
-      if (
-        !canTransitionAudioMode(busyRef.current, generationPhaseRef.current)
-      ) {
-        toast.info(
-          "Wait for the active audio task to finish before switching modes.",
-        );
+      const fetching = sttFetching.current;
+      if (!canTransitionAudioMode(busyRef.current) && !fetching) {
+        toast.info(waitText(busyRef.current));
         return false;
+      }
+      if (fetching && busyRef.current !== "generating") {
+        sttLoadingGeneration.current = null;
+        busyRef.current = null;
+        setBusy(null);
       }
 
       if (nextMode === "transcribe") invalidatePendingTtsSelection();
-      if (busyRef.current === "generating") handleStopGeneration();
       setMode(nextMode);
       if (mode === "transcribe") {
-        // Resolves to whether the sidecar is gone: a swallowed failed unload let the speech load OOM.
+        // False if unload failed; swallowing that lets the speech load OOM.
         const release = releaseTranscribeSelection().then(
           () => true,
           (error) => {
@@ -654,7 +721,7 @@ export function useAudioModelSlot({
         void release.then((released) => {
           if (pendingTranscribeRelease.current !== release) return;
           pendingTranscribeRelease.current = null;
-          // Sidecar still resident: back to Transcribe so Eject can retry, unless something moved on.
+          // Back to Transcribe so Eject can retry, unless something moved on.
           if (!released && modeRef.current === "speak") setMode("transcribe");
         });
       }
@@ -662,29 +729,26 @@ export function useAudioModelSlot({
     },
     [
       invalidatePendingTtsSelection,
-      handleStopGeneration,
       mode,
       releaseTranscribeSelection,
+      sttFetching,
+      sttLoadingGeneration,
+      setBusy,
     ],
   );
   const transitionWorkflow = useCallback(
     (next: AudioWorkflowId) => {
       const store = useAudioWorkspaceStore.getState();
-      // Speak and Music share the slot, so transitionMode would wave a switch between them through.
+      // Speak and Music share a slot: transitionMode would allow the switch.
       if (
         next !== store.workflow &&
         mode === "speak" &&
         slotForWorkflow(next) === "speak"
       ) {
-        if (
-          !canTransitionAudioMode(busyRef.current, generationPhaseRef.current)
-        ) {
-          toast.info(
-            "Wait for the active audio task to finish before switching modes.",
-          );
+        if (!canTransitionAudioMode(busyRef.current) && busyRef.current !== "loading") {
+          toast.info(waitText(busyRef.current));
           return false;
         }
-        if (busyRef.current === "generating") handleStopGeneration();
         invalidatePendingTtsSelection();
       } else if (!transitionMode(slotForWorkflow(next))) {
         return false;
@@ -696,12 +760,21 @@ export function useAudioModelSlot({
       transitionMode,
       mode,
       busyRef,
-      generationPhaseRef,
-      handleStopGeneration,
       invalidatePendingTtsSelection,
     ],
   );
-  const { stage: stageTtsDownload } = useStagedDownload({
+  const forgetStagedTts = useCallback(() => {
+    invalidatePendingStagedTts();
+    const tool = stagedTtsTool.current;
+    if (!tool) return;
+    onFetchStopped(tool);
+    useSimpleMode.getState().setPick(tool, null);
+  }, [invalidatePendingStagedTts, onFetchStopped]);
+  const {
+    stage: stageTtsDownload,
+    cancel: cancelTtsDownload,
+    remaining: ttsDownloads,
+  } = useStagedDownload({
     scopeId: "audio",
     onReady: () => {
       const pending = pendingStagedTtsLoad.current;
@@ -717,9 +790,14 @@ export function useAudioModelSlot({
         stagedTtsLoadDeferred.current = false;
         return;
       }
-      // Stays mounted: a hidden load would evict the visible page's model; also wait out generation.
-      if (!active || busyRef.current !== null) {
+      // Hidden loads would evict visible page's model; also wait out generation.
+      if (
+        !active ||
+        busyRef.current !== null ||
+        useRunQueueStore.getState().waiting.length > 0
+      ) {
         stagedTtsLoadDeferred.current = true;
+        setTtsNext(pending.repoId);
         return;
       }
       pendingStagedTtsLoad.current = null;
@@ -730,14 +808,19 @@ export function useAudioModelSlot({
         pending.audioType,
         pending.remoteCodeApproval,
         pending.isGguf,
+        undefined,
+        pending.tool,
+        pending.ggufVariant,
       );
     },
-    onCancelled: invalidatePendingStagedTts,
-    onReset: invalidatePendingStagedTts,
+    onCancelled: forgetStagedTts,
+    onReset: forgetStagedTts,
   });
 
+  const clipsWaiting = useRunQueueStore(({ waiting }) => waiting.length > 0);
   useEffect(() => {
-    if (!active || busy !== null || !stagedTtsLoadDeferred.current) return;
+    if (!active || busy !== null || clipsWaiting || !stagedTtsLoadDeferred.current)
+      return;
     stagedTtsLoadDeferred.current = false;
     const pending = pendingStagedTtsLoad.current;
     if (
@@ -759,19 +842,32 @@ export function useAudioModelSlot({
       pending.audioType,
       pending.remoteCodeApproval,
       pending.isGguf,
+      undefined,
+      pending.tool,
+      pending.ggufVariant,
     );
-  }, [active, busy]);
+  }, [active, busy, clipsWaiting]);
 
   const loadOrStageTtsModel = useCallback(
     async (
       repoId: string,
       ggufFilename: string | null,
       meta: ModelSelectorChangeMeta,
+      tool: SimpleTool,
     ) => {
       const generation = ++stagedTtsGeneration.current;
       pendingStagedTtsLoad.current = null;
       stagedTtsLoadDeferred.current = false;
       stageTtsDownload([]);
+      const { setPick } = useSimpleMode.getState();
+      setPick(tool, {
+        id: repoId,
+        file: ggufFilename,
+        loadId: meta.loadId,
+        audioType: meta.audioType,
+      });
+      stagedTtsTool.current = tool;
+      setTtsFor(tool);
 
       let remoteCodeApproval: RemoteCodeApproval | undefined;
       const hfToken = hfApiToken(getHfToken()) ?? null;
@@ -794,11 +890,13 @@ export function useAudioModelSlot({
           });
           if (generation !== stagedTtsGeneration.current) return;
           if (!approved) {
+            setPick(tool, null);
             toast.error("Custom code approval is required to load this model.");
             return;
           }
         } catch (error) {
           if (generation !== stagedTtsGeneration.current) return;
+          setPick(tool, null);
           toast.error(
             error instanceof Error
               ? error.message
@@ -808,7 +906,7 @@ export function useAudioModelSlot({
         }
       }
 
-      // Native models can need a second codec repo, so the backend plan owns every missing file.
+      // Native models can need a second codec repo; the backend plan owns missing files.
       if (meta.source === "hub" && !ggufFilename && !hasBundledSpeechDecoder(meta)) {
         let plan;
         try {
@@ -826,9 +924,13 @@ export function useAudioModelSlot({
               meta.audioType,
               remoteCodeApproval,
               meta.isGguf,
+              undefined,
+              tool,
+              meta.ggufVariant,
             );
             return;
           }
+          setPick(tool, null);
           toast.error(
             error instanceof Error
               ? error.message
@@ -842,11 +944,13 @@ export function useAudioModelSlot({
           pendingStagedTtsLoad.current = {
             repoId,
             ggufFilename,
+            ggufVariant: meta.ggufVariant,
             loadId: meta.loadId,
             audioType: meta.audioType,
             remoteCodeApproval,
             isGguf: meta.isGguf,
             generation,
+            tool,
           };
           stageTtsDownload(
             plannedEntries.map((entry) => ({
@@ -869,11 +973,13 @@ export function useAudioModelSlot({
         pendingStagedTtsLoad.current = {
           repoId,
           ggufFilename,
+          ggufVariant: meta.ggufVariant,
           loadId: meta.loadId,
           audioType: meta.audioType,
           remoteCodeApproval,
           isGguf: meta.isGguf,
           generation,
+          tool,
         };
         stageTtsDownload([
           meta.ggufVariant
@@ -901,27 +1007,52 @@ export function useAudioModelSlot({
         meta.audioType,
         remoteCodeApproval,
         meta.isGguf,
+        undefined,
+        tool,
+        meta.ggufVariant,
       );
     },
     [stageTtsDownload],
   );
 
-  // A hidden page may let the shared download continue, but it must not load the sidecar. Returning
-  // to the same still-selected repo resumes preparation once; a different selection clears it.
+  const giveUpTtsLoad = useCallback(() => {
+    const pending = pendingTtsLoad.current;
+    if (!pending) return false;
+    ttsLoadGeneration.current += 1;
+    pendingTtsLoad.current = null;
+    pending.controller.abort();
+    if (pending.requestStarted)
+      void unloadModel({
+        model_path: pending.loadTarget,
+        cancel_load_request_id: pending.loadRequestId,
+      }).catch(() => {});
+    return true;
+  }, []);
+  const giveUpSttLoad = useCallback(() => {
+    if (sttLoadingGeneration.current === null) return false;
+    sttLoadGeneration.current += 1;
+    sttLoadingGeneration.current = null;
+    sttLoadAbort.current?.abort();
+    sttLoadAbort.current = null;
+    busyRef.current = null;
+    setBusy(null);
+    return true;
+  }, [busyRef, setBusy, sttLoadGeneration, sttLoadingGeneration, sttLoadAbort]);
+  const stopOpening = useCallback(() => {
+    if (giveUpTtsLoad() || giveUpSttLoad()) return true;
+    if (ttsInspectionGeneration.current === null) return false;
+    ttsPickGeneration.current += 1;
+    ttsInspectionGeneration.current = null;
+    busyRef.current = null;
+    setBusy(null);
+    return true;
+  }, [giveUpTtsLoad, giveUpSttLoad, busyRef, setBusy]);
+
+  // A hidden page may let the shared download continue, but must not load the sidecar; returning resumes the same selection once.
   useEffect(() => {
     if (!active) {
       ttsPickGeneration.current += 1;
-      const pending = pendingTtsLoad.current;
-      if (pending) {
-        ttsLoadGeneration.current += 1;
-        pendingTtsLoad.current = null;
-        pending.controller.abort();
-        if (pending.requestStarted)
-          void unloadModel({
-            model_path: pending.loadTarget,
-            cancel_load_request_id: pending.loadRequestId,
-          }).catch(() => {});
-      }
+      giveUpTtsLoad();
       if (ttsInspectionGeneration.current !== null) {
         ttsInspectionGeneration.current = null;
         busyRef.current = null;
@@ -937,12 +1068,7 @@ export function useAudioModelSlot({
               engine: sttEngineFor(repoId),
             }
           : null;
-        sttLoadGeneration.current += 1;
-        sttLoadingGeneration.current = null;
-        sttLoadAbort.current?.abort();
-        sttLoadAbort.current = null;
-        busyRef.current = null;
-        setBusy(null);
+        giveUpSttLoad();
       }
       return;
     }
@@ -952,7 +1078,11 @@ export function useAudioModelSlot({
 
     const deferred = deferredSttLoad.current;
     deferredSttLoad.current = null;
-    if (deferred && selectedSttRepoRef.current === deferred.repoId) {
+    if (
+      deferred &&
+      !transcriptWaits.current &&
+      selectedSttRepoRef.current === deferred.repoId
+    ) {
       void (async () => {
         try {
           const status = await fetchSttStatusLight(
@@ -965,7 +1095,7 @@ export function useAudioModelSlot({
             deferred.sidecarKey,
             deferred.engine,
           )?.download;
-          // `model` is null once the download stopped, so a cancel made while hidden matched nothing.
+          // `model` is null once the download stops, so also match cancelled_model.
           if (
             download?.cancelled &&
             (download.model ?? download.cancelled_model) === deferred.sidecarKey
@@ -981,15 +1111,28 @@ export function useAudioModelSlot({
           );
       })();
     }
-  }, [active, ensureSttLoaded]);
+  }, [active, ensureSttLoaded, transcriptWaits]);
 
   const pendingTranscribeRelease = useRef<Promise<boolean> | null>(null);
 
   const handleModelSelect = useCallback(
-    async (id: string, meta: ModelSelectorChangeMeta) => {
-      if (busyRef.current !== null) return;
-      // Uncurated picks fall back to the pipeline tag, else community ASR repos load into the TTS slot.
-      const task = resolveAudioPickTask(audioTaskFor(id), meta.pipelineTag);
+    async (
+      id: string,
+      meta: ModelSelectorChangeMeta,
+      tool: SimpleTool = toolRef.current,
+    ) => {
+      // Without pipelineTag, community ASR repos load as TTS.
+      const tools = toolsOf({ id }, audioCatalogNow());
+      const task = tools?.length
+        ? (tools.includes(tool) ? tool === "transcribe" : tools.every((one) => one === "transcribe"))
+          ? "stt"
+          : "tts"
+        : resolveAudioPickTask(audioTaskFor(id), meta.pipelineTag);
+      if (
+        busyRef.current !== null &&
+        !(busyRef.current === "generating" && task !== "stt")
+      )
+        return;
       const runtimeProblem =
         task === "stt" ? null : audioCppRuntimeProblem(id, audioCppRuntime.current);
       if (runtimeProblem) {
@@ -999,6 +1142,7 @@ export function useAudioModelSlot({
       const cudaMusicPick =
         task !== "stt" && musicGenerationRequiresCuda(id, meta.audioType);
       const selectionGeneration = ++ttsPickGeneration.current;
+      lookup.current += 1;
       if (cudaMusicPick) {
         const system = await fetchSystemInfo();
         if (selectionGeneration !== ttsPickGeneration.current) return;
@@ -1014,7 +1158,7 @@ export function useAudioModelSlot({
       if (task === "stt") {
         if (!transitionMode("transcribe")) return;
         const sidecarKey = sttSidecarKeyFor(id);
-        const engine = sttEngineForRepoId(id, meta.isGguf);
+        const engine = sttEngineOf(id, meta.isGguf);
         sttEngines.current.set(id.toLowerCase(), engine);
         if (meta.ggufVariant) {
           sttGgufVariants.current.set(id.toLowerCase(), meta.ggufVariant);
@@ -1030,7 +1174,6 @@ export function useAudioModelSlot({
       }
       if (!transitionMode("speak")) return;
       const releaseInFlight = pendingTranscribeRelease.current;
-      // A failed release leaves the sidecar resident; claimed before the await since the button only disables on `busy`.
       if (releaseInFlight && !(await releaseInFlight)) {
         setMode("transcribe");
         return;
@@ -1062,6 +1205,10 @@ export function useAudioModelSlot({
         return;
       }
       if (macAction === "use-gguf-sibling" && ggufSibling) {
+        if (busyRef.current !== null) {
+          toast.info("Wait for the clip being made, then pick it again.");
+          return;
+        }
         toast.info(
           `Loading the GGUF build of ${id}. The safetensors build of this model cannot generate speech on this Mac.`,
           { duration: 7000 },
@@ -1070,9 +1217,9 @@ export function useAudioModelSlot({
         busyRef.current = "loading";
         setBusy("loading");
         try {
-          const listing = await listGgufVariants(
-            ggufSibling,
-            hfApiToken(getHfToken()),
+          const listing = listingForTool(
+            await listGgufVariants(ggufSibling, hfApiToken(getHfToken())),
+            tool,
           );
           if (selectionGeneration !== ttsPickGeneration.current) return;
           const variant = selectAutoGgufVariant(
@@ -1098,7 +1245,7 @@ export function useAudioModelSlot({
             ggufVariant: variant.quant,
             isDownloaded: variant.downloaded === true && !variant.partial,
             expectedBytes: expectedGgufDownloadBytes(variant),
-          });
+          }, tool);
         } catch (error) {
           if (selectionGeneration !== ttsPickGeneration.current) return;
           toast.error(
@@ -1115,18 +1262,18 @@ export function useAudioModelSlot({
         }
         return;
       }
-      await loadOrStageTtsModel(id, exactGguf, meta);
+      await loadOrStageTtsModel(id, exactGguf, meta, tool);
     },
     [
       ensureSttLoaded,
       isMac,
       loadOrStageTtsModel,
       transitionMode,
+      toolRef,
     ],
   );
 
-  // The sidecar unloads itself after its idle keep-alive and emits nothing, so re-read status
-  // while a model shows as loaded here.
+  // The sidecar silently unloads when idle, so poll.
   useEffect(() => {
     if (!active || mode !== "transcribe" || busy !== null || !sttLoadedModel)
       return;
@@ -1201,13 +1348,14 @@ export function useAudioModelSlot({
     setBusy("unloading");
     void (async () => {
       try {
-        // A speech model beside the chat model unloads alone, so the chats keep running.
         const slotModel = audioSlotRoutingId(activeModel);
+        const shown = statusRef.current;
+        const target = slotModel ?? (shown && audioEjectId(shown)) ?? activeModel;
         const slotEject =
           slotModel !== null || (statusRef.current?.serving?.length ?? 0) > 1;
         const stopDecision = slotEject
           ? await confirmStopRunningChatsIfNeeded(
-              "Unloading this model", "unloadOne", slotModel ?? activeModel,
+              "Unloading this model", "unloadOne", target,
             )
           : await confirmStopRunningChatsIfNeeded("Unloading the model", "unload");
         if (!stopDecision.proceed) {
@@ -1228,7 +1376,7 @@ export function useAudioModelSlot({
             requestLocalPromptQueueStop(stopDecision.promptQueueThreadIds);
           }
           await unloadModel({
-            model_path: slotModel ?? activeModel,
+            model_path: target,
             force_cancel_active: stopDecision.forceCancelActive,
           });
           if (!slotEject) requestLocalPromptQueueStop();
@@ -1261,7 +1409,7 @@ export function useAudioModelSlot({
     sttReady,
   ]);
 
-  // Scan rows carry no modality until the backend tags them; without this trained checkpoints are unreachable.
+  // Scan rows carry no modality yet; without this trained checkpoints are unreachable.
   const [trainedTtsModels, setTrainedTtsModels] = useState<ModelOption[]>([]);
   useEffect(() => {
     if (!active) return;
@@ -1305,16 +1453,34 @@ export function useAudioModelSlot({
     };
   }, [active, isMac]);
 
-  /** Pick one quant of a repo (a failed load's smaller variant), or the auto choice without one. */
   const pickModelVariant = useCallback(
-    async (id: string, quant?: string) => {
-      if (busyRef.current !== null) return;
+    async (
+      id: string,
+      quant?: string,
+      orAny = false,
+      tool: SimpleTool = toolRef.current,
+    ) => {
+      if (busyRef.current !== null && busyRef.current !== "generating") return;
+      ttsPickGeneration.current += 1;
+      const pick = ++lookup.current;
       try {
-        const listing = await listGgufVariants(id, hfApiToken(getHfToken()));
+        const all = await listGgufVariants(id, hfApiToken(getHfToken()));
+        const listing = listingForTool(all, tool);
+        if (
+          pick !== lookup.current ||
+          slotForWorkflow(workflowOfTool(tool)) !== modeRef.current
+        )
+          return;
         const wanted = quant?.toLowerCase();
-        const variant = wanted
-          ? listing.variants.find((v) => v.quant.toLowerCase() === wanted)
-          : selectAutoGgufVariant(listing.variants, listing.default_variant);
+        const exact = wanted
+          ? all.variants.find(
+              (v) => v.quant.toLowerCase() === wanted || v.filename.toLowerCase() === wanted,
+            )
+          : undefined;
+        const variant =
+          wanted && (exact?.downloaded || !orAny)
+            ? exact
+            : selectAutoGgufVariant(listing.variants, listing.default_variant);
         if (!variant) {
           toast.error(`${id} does not publish a ${quant ? `${quant} file` : "runnable GGUF file"}.`);
           return;
@@ -1327,22 +1493,29 @@ export function useAudioModelSlot({
           ggufVariant: variant.quant,
           isDownloaded: variant.downloaded === true && !variant.partial,
           expectedBytes: expectedGgufDownloadBytes(variant),
-        });
+        }, tool);
       } catch (error) {
         toast.error(
           error instanceof Error ? error.message : `Could not inspect ${id}.`,
         );
       }
     },
-    [busyRef, handleModelSelect],
+    [busyRef, handleModelSelect, toolRef],
   );
   useEffect(() => {
     pickModelVariantRef.current = pickModelVariant;
   }, [pickModelVariant]);
+  const keepOpenModel = useCallback(() => {
+    lookup.current += 1;
+    invalidatePendingTtsSelection();
+    stageTtsDownload([]);
+  }, [invalidatePendingTtsSelection, stageTtsDownload]);
   const pickRecommendedModel = useCallback(
     (id: string) => pickModelVariant(id),
     [pickModelVariant],
   );
+
+  const ttsDownload = ttsDownloads?.[0]?.repoId ?? null;
 
   return {
     replayQueuedTtsPick,
@@ -1352,6 +1525,13 @@ export function useAudioModelSlot({
     handleModelSelect,
     pickRecommendedModel,
     pickModelVariant,
+    ttsNext,
+    ttsOpening,
+    ttsFor,
+    stopOpening,
+    keepOpenModel,
+    ttsDownload,
+    cancelTtsDownload,
     reloadOnCpu,
     setLoadFailureHandlers,
     handleEject,

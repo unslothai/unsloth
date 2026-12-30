@@ -20,5 +20,9 @@ test("the build ships the data PDF.js asks for, and both readers use it", () => 
   assert.deepEqual([cMapPacked, useWasm], [true, false]);
   assert.doesNotThrow(() => (pdfData().buildStart as () => void)());
   assert.match(readSrc("components/file-viewer/pdf-view.tsx"), /\.\.\.pdfDataOptions\(\)/);
-  assert.match(readSrc("features/chat/attachment-content.ts"), /getDocumentProxy\(buffer, \{ cMapUrl, cMapPacked,/);
+  assert.match(readSrc("features/chat/pdf-text.ts"), /getDocumentProxy\(buffer, \{ cMapUrl, cMapPacked,/);
+});
+
+test("an attachment's thumbnail does not lay out the page's text", () => {
+  assert.match(readSrc("components/file-viewer/pdf-view.tsx"), /const readable = onGoTo !== undefined;[\s\S]{0,160}if \(!readable\) return;/);
 });

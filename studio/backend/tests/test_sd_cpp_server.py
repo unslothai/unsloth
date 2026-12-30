@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import io
 import threading
 
@@ -153,6 +154,7 @@ def _server_with(popen, client):
 def test_start_becomes_ready_when_capabilities_200(patched, caplog):
     patched.setattr(srv, "_verbose_native_logs", lambda: False)
     caplog.set_level("INFO", logger = srv.__name__)
+    patched.setattr(srv, "logger", logging.getLogger(srv.__name__))
     popen = _FakePopen(lines = ["loading model", "listening on: http://127.0.0.1:1"])
     patched.setattr(srv.subprocess, "Popen", lambda *a, **k: popen)
     client = _FakeClient(get = lambda url: _Resp(200, {"model": {"path": "/m/z.gguf"}}))
@@ -208,10 +210,14 @@ def test_img_gen_returns_image_bytes_in_index_order(patched):
             ),
         ),
     )
+    assert not s.weights_read
     blobs = s.img_gen({"prompt": "x", "batch_count": 2, "sample_params": {"sample_steps": 4}})
     assert len(blobs) == 2
     first = Image.open(io.BytesIO(blobs[0])).convert("RGB").getpixel((0, 0))
     assert first == (50, 50, 50)
+    assert s.weights_read
+    s.model_dropped = True
+    assert not s.weights_read
 
 
 def test_img_gen_failed_job_raises(patched):
@@ -446,6 +452,23 @@ def test_img_gen_abandons_when_cancel_not_honored(patched):
     assert not s.is_alive()
 
 
+def test_each_new_preview_is_delivered_once(patched):
+    jobs = [
+        {"status": "generating", "preview": {"step": step, "pass": 0, "b64_json": "QQ=="}}
+        for step in (1, 1, 2)
+    ]
+    done = {"images": [{"index": 0, "b64_json": _png_b64(9)}]}
+    jobs.append({"status": "completed", "result": done})
+    client = _FakeClient(
+        post = lambda url, json: _Resp(202, {"id": "jobP"}), get = lambda url: _Resp(200, jobs.pop(0))
+    )
+    seen = []
+    _server_with(_FakePopen(), client).img_gen(
+        {"prompt": "x"}, on_preview = lambda p: seen.append(p["step"]), poll_interval = 0.0
+    )
+    assert seen == [1, 2]
+
+
 def test_img_gen_non_dict_submit_json_raises(patched):
     popen = _FakePopen()
     s = _server_with(popen, _FakeClient(post = lambda url, json: _Resp(202, ["not", "a", "dict"])))
@@ -492,9 +515,7 @@ def test_start_aborted_by_concurrent_stop(patched):
 
 
 def test_diagnostic_tail_keeps_the_reason_not_just_the_backtrace():
-    """What a Metal host produces: the abort prints its cause, then ggml_print_backtrace fills the
-    buffer with stack frames. Taking the last N lines reported addresses and no cause, so the
-    failure was undiagnosable from the message alone."""
+    """ggml prints the cause before a backtrace long enough to fill the tail."""
     lines = [
         "loading model from flux-2-klein-4b-Q2_K.gguf",
         "ggml_metal_op_encode: error: unsupported op 'SOME_OP'",
