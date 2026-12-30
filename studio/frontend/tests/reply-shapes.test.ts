@@ -112,6 +112,20 @@ test("a large measurement is not an account number", () => {
   assert.equal(chart(column("Account", "123456789", "987654321")), null);
 });
 
+test("four-digit measurements stay on the value axis", () => {
+  const daily = chart([
+    ["Day", "Energy (kcal)", "Protein (g)"],
+    ["1", "2050", "90"], ["2", "1950", "95"], ["3", "2000", "100"],
+  ]);
+  assert.deepEqual(daily?.labels, ["1", "2", "3"]);
+  assert.deepEqual(daily?.panels.flatMap(({ series }) => series.map(({ values }) => values)),
+    [[2050, 1950, 2000], [90, 95, 100]]);
+  assert.deepEqual(chart(column("Visitors", "1900", "2000"))?.panels[0].series[0].values, [1900, 2000]);
+  assert.equal(chart(column("Year", "2024", "2025")), null);
+  assert.equal(chart(column("Jahr", "2024", "2025"), "de"), null);
+  assert.equal(chart([["User ID", "Sales"], ["2024", "10"], ["2025", "15"]])?.kind, "bars");
+});
+
 test("a chart is a line over dates or an ordered range, otherwise bars", () => {
   const over = (...labels: string[]) => {
     const found = chart([["x", "y"], ...labels.map((label) => [label, "5"])]);

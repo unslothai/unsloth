@@ -106,6 +106,7 @@ const NUMBER_HEADER = /(?:^|[\s_-])(?:ids?|uuid|no\.|nr\.?|n[°º]\.?)$|[#№]$|
 const CAMEL_CASE_ID = /[a-z]I[dD]$/;
 const MONTH_AND_YEAR = /^\d{1,2}\.\d{4}$/;
 const IDENTIFIER = /^(?:account|phone|telephone|serial|tracking|invoice|order|ticket)(?: number)?$/i;
+const YEAR_HEADER = /(?:^|[\s_-])(?:years?|yr|date|released?|published|founded|born|died|año|ano|année|jahr|anno|год|år|वर्ष|السنة|שנה|tahun|năm|yıl|rok|рік|ปี|سال|jaar)$|[年년]$/iu;
 const PANEL_SERIES = 4;
 const PANEL_RANGE = 10;
 
@@ -143,6 +144,7 @@ export function chartOf(table: Element, locale: string): TableNumbers | null {
     columns[at].some((text) => /^0\d+$/.test(asciiDigits(text))) ||
     (IDENTIFIER.test(names[at]) && columns[at].every((text) => /^\d+$/.test(asciiDigits(text))));
   const areYears = (at: number) =>
+    (!names[at] || YEAR_HEADER.test(names[at])) &&
     columns[at].every((text) => /^\d{4}$/.test(asciiDigits(text))) &&
     numbers[at]?.values.every((value) => isYearNumber(value, locale)) === true;
   const areValues = (at: number) => numbers[at] !== null && !areIds(at) && !areYears(at);
@@ -165,11 +167,12 @@ export function chartOf(table: Element, locale: string): TableNumbers | null {
 
   const labels = columns[labelled].map(label);
   const distinct = new Set(labels).size === labels.length;
-  const dated = distinct && labels.every(isWrittenDate);
+  const ids = areIds(labelled);
+  const dated = !ids && distinct && labels.every(isWrittenDate);
   const own = distinct ? numbers[labelled]?.values : undefined;
   const steps = own?.slice(1).map((value, before) => Math.sign(value - own[before]));
   const inOrder = steps?.every((step) => step !== 0 && step === steps[0]) === true;
-  const ordered = !areIds(labelled) && inOrder;
+  const ordered = !ids && inOrder;
   // "11.24" can be a month or a time and "10.25" a number: these count as numbers only if they are in order.
   const placed = !dated || labels.every(isYearOrDecade) || (inOrder && own?.some((value) => !Number.isInteger(value)));
   return {
