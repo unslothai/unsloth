@@ -54,6 +54,8 @@ export interface CachedGgufRepo {
   format_variant?: string | null;
   capabilities?: BackendModelCapabilities | null;
   size_bytes: number;
+  total_size_bytes?: number | null;
+  elsewhere_size_bytes?: number | null;
   cache_path?: string;
   /** Epoch seconds. */
   last_modified?: number | null;
@@ -81,6 +83,8 @@ export interface CachedModelRepo {
   format_variant?: string | null;
   capabilities?: BackendModelCapabilities | null;
   size_bytes: number;
+  total_size_bytes?: number | null;
+  elsewhere_size_bytes?: number | null;
   cache_path?: string;
   /** Epoch seconds. */
   last_modified?: number | null;

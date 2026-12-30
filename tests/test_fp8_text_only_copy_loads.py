@@ -50,7 +50,7 @@ FAMILIES = {
 def on_cpu(monkeypatch, tmp_path):
     import torchao.float8.inference as inference
     import torchao.quantization.quant_api as quant_api
-    from transformers import AutoTokenizer
+    from transformers import AutoProcessor, AutoTokenizer
 
     # Converting runs on the CPU here; only torchao's hardware checks need an answer.
     for module in (inference, quant_api):
@@ -63,6 +63,7 @@ def on_cpu(monkeypatch, tmp_path):
     monkeypatch.setattr(loader_utils, "clean_gpu_cache", lambda: None)
     tokenizer = types.SimpleNamespace(save_pretrained = lambda path: None)
     monkeypatch.setattr(AutoTokenizer, "from_pretrained", lambda *a, **k: tokenizer)
+    monkeypatch.setattr(AutoProcessor, "from_pretrained", lambda *a, **k: tokenizer)
 
 
 def _source(family, folder):
@@ -101,6 +102,42 @@ def test_the_fp8_copy_holds_every_weight_of_the_text_model(on_cpu, tmp_path, fam
         assert (got.dequantize().float() - want).norm() < 0.04 * want.norm()
     embed = model.model.embed_tokens.weight
     assert torch.equal(embed, whole.model.language_model.embed_tokens.weight.to(embed.dtype))
+
+
+@pytest.mark.parametrize("version", ["5.5.0", "5.5.4"])
+def test_the_fp8_copy_of_a_qwen3_5_with_nested_names_holds_its_weights(on_cpu, tmp_path, version):
+    import json
+
+    import transformers
+    from safetensors.torch import load_file, save_file
+
+    if not hasattr(transformers, "Qwen3_5ForConditionalGeneration"):
+        pytest.skip("this Transformers has no Qwen3.5")
+    vision = dict(hidden_size = 32, intermediate_size = 32, depth = 1, num_heads = 2)
+    vision.update(out_hidden_size = 256, num_position_embeddings = 16)
+    config = transformers.Qwen3_5Config(text_config = TEXT, vision_config = vision)
+    config.architectures = ["Qwen3_5ForConditionalGeneration"]
+    source = tmp_path / "source"
+    model = transformers.Qwen3_5ForConditionalGeneration(config).to(torch.bfloat16)
+    model.save_pretrained(source)
+    parts = ("model.visual.", "model.language_model.")[: 2 if version == "5.5.0" else 1]
+    tensors = {
+        "model.language_model." + name[len("model.") :] if name.startswith(parts) else name: tensor
+        for name, tensor in load_file(source / "model.safetensors").items()
+    }
+    save_file(tensors, source / "model.safetensors", {"format": "pt"})
+    saved = json.loads((source / "config.json").read_text())
+    (source / "config.json").write_text(json.dumps({**saved, "transformers_version": version}))
+    copy = loader_utils._offline_quantize_to_fp8(str(source), "row")
+    loaded, info = transformers.AutoModelForImageTextToText.from_pretrained(
+        copy, output_loading_info = True
+    )
+    assert set(info["missing_keys"]) <= {"lm_head.weight"} and not info["unexpected_keys"], info
+    state = loaded.state_dict()
+    for name, want in model.state_dict().items():
+        got = state[name]
+        got = got.dequantize() if isinstance(got, kernel_utils.Float8Tensor) else got
+        assert (got.float() - want.float()).norm() <= 0.05 * want.float().norm(), name
 
 
 @pytest.mark.parametrize("lora", [True, False], ids = ["lora", "no-lora"])

@@ -28,6 +28,9 @@ _STILL_WORKS = (
     "not load now"
 )
 
+# torch's inductor refuses older cards (GTX 900 / 10): GPUTooOldForTriton.
+TRITON_MIN_CAPABILITY = (7, 0)
+
 _LOCK = threading.Lock()
 _CHECKED = False
 _OFF_REASON: str | None = None
@@ -68,6 +71,77 @@ def note_refusal(exc: BaseException) -> bool:
         return False
     os.environ[REFUSED_ENV] = "1"
     return True
+
+
+def card_below_triton(index: int | None = None) -> str | None:
+    try:
+        import torch  # noqa: PLC0415
+
+        if getattr(torch.version, "hip", None):
+            return None
+        major, minor = torch.cuda.get_device_capability(index)[:2]
+        if (major, minor) >= TRITON_MIN_CAPABILITY:
+            return None
+        name = torch.cuda.get_device_name(index)
+    except Exception:  # noqa: BLE001
+        return None
+    lowest = ".".join(map(str, TRITON_MIN_CAPABILITY))
+    return f"{name} has compute capability {major}.{minor}, and Triton needs {lowest} or newer"
+
+
+def _off_for_the_card(
+    ordinal: int | None,
+    log: logging.Logger,
+    media: str | None = None,
+    replaces: bool = False,
+) -> bool:
+    global _CHECKED
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return False
+    count = torch.cuda.device_count()
+    too_old = card_below_triton(ordinal) if count else None
+    if too_old is None:
+        return False
+    if _CHECKED and (replaces or _another_model_uses_triton(media)):
+        return False
+    _switch_off(too_old)
+    _CHECKED = True
+    newer = any(card_below_triton(i) is None for i in range(count))
+    log.info(
+        "Triton and torch.compile stay off: %s. Pictures and videos still work, only slower.%s",
+        too_old,
+        " Restart Studio before using the newer card again." if newer else "",
+    )
+    return True
+
+
+_MEDIA_BACKENDS = {
+    "image": ("core.inference.diffusion", "_diffusion_backend"),
+    "video": ("core.inference.video", "_backend"),
+}
+
+
+def _another_model_uses_triton(media: str | None) -> bool:
+    """Without Triton a loaded model still renders, only slower, so a load beside it leaves Triton on."""
+    for kind, (home, name) in _MEDIA_BACKENDS.items():
+        backend = getattr(sys.modules.get(home), name, None)
+        if media is None or kind == media or backend is None:
+            continue
+        # Read without the backend's lock: a load may hold it for minutes.
+        for model in (backend._state, backend._loading):
+            if (
+                model is not None
+                and getattr(model, "error", None) is None
+                and getattr(model, "engine", None) != "sd_cpp"
+            ):
+                return True
+    return False
+
+
+def card_after_unload(log: logging.Logger, ordinal: int | None, media: str) -> None:
+    if _CHECKED:
+        ensure_triton_builds(log, ordinal, media)
 
 
 def _off_already() -> str | None:
@@ -212,12 +286,25 @@ def precision_blocked_reason() -> str | None:
     return f"it needs Triton, which is off here ({reason}){fix}"
 
 
+def _hide_mslk(saved: dict) -> None:
+    """mslk imports Triton at the top, and importing torchao (so every pipeline) or xformers imports mslk."""
+    if "mslk" in sys.modules and "torchao" in sys.modules:
+        return
+    saved.update({n: m for n, m in sys.modules.items() if n == "mslk" or n.startswith("mslk.")})
+    for name in ("mslk", *(n for n in saved if n.startswith("mslk."))):
+        sys.modules[name] = None  # type: ignore[assignment]
+    from ._torchao_stub import hide_xformers_built_for_another_torch  # noqa: PLC0415
+
+    hide_xformers_built_for_another_torch()
+
+
 def _switch_off(reason: str) -> None:
     global _OFF_REASON
     _OFF_REASON = reason
     # ``import triton`` now raises ImportError, the case every Triton path already handles.
     saved = {n: m for n, m in sys.modules.items() if n == "triton" or n.startswith("triton.")}
     sys.modules.update(dict.fromkeys(("triton", *saved)))  # type: ignore[arg-type]
+    _hide_mslk(saved)
     # Back at exit, or Triton's library prints leak notices.
     atexit.register(sys.modules.update, saved)
     for name, module in list(sys.modules.items()):
@@ -284,17 +371,23 @@ def _give_up(exc: BaseException, log: logging.Logger) -> None:
     log.debug("Triton could not start", exc_info = exc)
 
 
-def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
-    """Call before a load uses the GPU; False means Triton is off until Studio restarts."""
+def ensure_triton_builds(
+    log: logging.Logger | None = None,
+    ordinal: int | None = None,
+    media: str | None = None,
+    replaces: bool = False,
+) -> bool:
     global _CHECKED
     log = log or logger
-    if _CHECKED:
-        return _OFF_REASON is None
+    if _OFF_REASON is not None:
+        return False
     if not _enabled():
         return True
     with _LOCK:
+        if _OFF_REASON is not None:
+            return False
         if _CHECKED:
-            return _OFF_REASON is None
+            return not _off_for_the_card(ordinal, log, media, replaces)
         try:
             import torch  # noqa: PLC0415
 
@@ -313,6 +406,8 @@ def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
                     "Triton stays off: %s. %s. Restart Studio to try again.", off, _STILL_WORKS
                 )
                 _CHECKED = True
+                return False
+            if _off_for_the_card(ordinal, log):
                 return False
             try:
                 import triton  # noqa: PLC0415

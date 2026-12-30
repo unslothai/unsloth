@@ -6,6 +6,7 @@ import test from "node:test";
 import ts from "./helpers/typescript.mjs";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "../src/lib/clip-precision.ts";
 import { recipeModelReloadNote, recipeModelToReload } from "../src/lib/recipe-precision.ts";
+import { matchedCanvas, requestCanvas } from "../src/features/video/keyframe-canvas.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { restoredPrecisionOver } from "./helpers/restored-precision.ts";
 
@@ -197,4 +198,36 @@ test("a clip made with another model names that model until it is loaded, so the
   form.status = { loaded: true, repo_id: wan, model_kind: "pipeline" };
   assert.equal(hook.restoredModel(), null);
   assert.equal(form.textEncoderQuant, "fp8");
+});
+
+test("re-adding the start picture after Restore keeps the clip's own size", () => {
+  const page = readSrc("features/video/video-page.tsx");
+  const effect = page.slice(page.indexOf("const hadKeyframeRef ="), page.indexOf("const restoredClipLanded ="));
+  const { outputText } = ts.transpileModule(effect, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
+  const run = new Function("scope", `with (scope) { ${outputText} }`);
+  const matchedResolution = matchedCanvas(640, 360, {
+    resolution_multiple: 64, canvas_short_edge: 704, canvas_max_pixels: 1280 * 704,
+  } as NonNullable<Parameters<typeof matchedCanvas>[2]>);
+  assert.deepEqual(matchedResolution, [1280, 704]);
+  for (const [conditioning, width, height, match] of [
+    ["i2va", 768, 512, false],
+    ["i2va", 1280, 704, true],
+    ["t2va", 768, 512, true],
+  ] as const) {
+    const restoredSizeRef = { current: false };
+    const { restore, state } = restoreSettings({ restoredSizeRef });
+    restore({ ...recipe, conditioning, width, height });
+    const videoSize = state.setResolutionIntent as [number, number];
+    let source = false;
+    run({
+      useRef: (current: boolean) => ({ current }),
+      useEffect: (fn: () => void) => fn(),
+      canvasSource: "start.png", keyframeAspect: [640, 360], matchedResolution, shapeRefused: false,
+      autoMatchSource: true, keepsCanvas: false, restoredSizeRef, resolutionIntent: videoSize, videoSize,
+      setMatchSource: (value: boolean) => { source = value; },
+    });
+    assert.equal(restoredSizeRef.current, false);
+    assert.deepEqual(requestCanvas(source, matchedResolution, videoSize, false),
+      match ? { width: undefined, height: undefined } : { width, height });
+  }
 });

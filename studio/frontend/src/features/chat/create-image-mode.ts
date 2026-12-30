@@ -219,7 +219,21 @@ export type ImageQuantRow = {
   sizeBytes: number;
   downloaded: boolean;
   isDefault: boolean;
+  dependencyKey?: string | null;
 };
+
+export function quantPartsKey(row: ImageQuantRow): string {
+  return row.dependencyKey ?? `file:${row.filename}`;
+}
+
+export function quantsToPlan(rows: readonly ImageQuantRow[]): ImageQuantRow[] {
+  const byKey = new Map<string, ImageQuantRow>();
+  for (const row of rows) {
+    if (row.dependencyKey == null && !row.isDefault) continue;
+    if (!byKey.has(quantPartsKey(row))) byKey.set(quantPartsKey(row), row);
+  }
+  return [...byKey.values()];
+}
 
 export function imageQuantRows(
   variants: readonly {
@@ -227,6 +241,7 @@ export function imageQuantRows(
     quant?: string | null;
     size_bytes?: number;
     downloaded?: boolean;
+    dependency_key?: string | null;
   }[],
   defaultVariant: string | null | undefined,
 ): ImageQuantRow[] {
@@ -239,6 +254,7 @@ export function imageQuantRows(
             sizeBytes: v.size_bytes ?? 0,
             downloaded: v.downloaded === true,
             isDefault: !!defaultVariant && v.quant === defaultVariant,
+            dependencyKey: v.dependency_key,
           },
         ]
       : [],

@@ -2282,10 +2282,58 @@ _PP_MOE_CELLS = tuple(
         ("qlora", ("dpo",), _CP_MOE_ROUTER_LOSS, True, "*-dpo-qlora-router_loss"),
     )
 )
+_PP_MOE_SHARED = "tests/test_moe_pp_composed_trainers_gloo.py::test_pp2_shared_with_tp_or_fsdp2_matches_one_process"
+_PP_MOE_SHARED_CELLS = tuple(
+    Cell(
+        f"MoE x pp x {axes}, two stages, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}",
+        {
+            **_MOE_COMMON,
+            **_MOE_MODES["pp"],
+            **({"tp": (2,)} if axes == "tp" else {"dp": (2,), "fsdp2": (True,)}),
+            "trainer": trainers,
+            "family": families,
+            "multimodal": (False, True),
+            "mode": (mode,),
+            "expert_lora": (False, True),
+            "router_aux_loss": (aux,),
+            "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+            "loss": ("standard", "fused_rl"),
+            "block_swap": (False,),
+            "compile": ("eager",),
+            "pp": (2,),
+        },
+        parity = f"{_PP_MOE_SHARED}[{case}]",
+        engagement = f"{_PP_MOE_SHARED}[{case}] (each stage trains its own layers)",
+        compile = "eager: no compiled region",
+    )
+    for axes, layout, kinds in (
+        ("tp", "tp2_pp2", ("sft", "dpo", "grpo")),
+        ("fsdp2", "fsdp2_pp2", ("sft",)),
+    )
+    for mode, trainers, families, aux, case in (
+        ("lora", kinds, ("gemma4",), False, f"{layout}-mm:gemma4_moe-*-lora"),
+        ("qlora", kinds, (*_CP_MOE_ROUTER_LOSS, "gemma4"), False, f"{layout}-*-qlora"),
+        (
+            "lora",
+            tuple(k for k in kinds if k != "grpo"),
+            _CP_MOE_ROUTER_LOSS,
+            True,
+            f"{layout}-*-lora-router_loss",
+        ),
+        (
+            "qlora",
+            tuple(k for k in kinds if k != "grpo"),
+            _CP_MOE_ROUTER_LOSS,
+            True,
+            f"{layout}-*-qlora-router_loss",
+        ),
+    )
+)
 CELLS = (
     CELLS
     + _CP_MOE_CELLS
     + _PP_MOE_CELLS
+    + _PP_MOE_SHARED_CELLS
     + _moe_cells()
     + (
         # Inkling-2-Mini's looped layers stay on one stage (Inkling2PipelineAdapter in models/inkling2.py).
