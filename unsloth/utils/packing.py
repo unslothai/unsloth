@@ -2551,10 +2551,10 @@ def _probe_target(modules):
     return None
 
 
-def _holds_fsdp2_shard(module):
+def _fsdp2_shard_tag(module):
     tags = [getattr(p, "_unsloth_fsdp2_preload", None) for p in module._parameters.values()]
     tags.append(module.__dict__.get("_unsloth_fsdp2_ct_chunk"))
-    return any(tag is not None and tag["world"] > 1 for tag in tags)
+    return next((tag for tag in tags if tag is not None and tag["world"] > 1), None)
 
 
 def _swap_sharded_linears(module, swapped):
@@ -2565,7 +2565,7 @@ def _swap_sharded_linears(module, swapped):
     for parent in list(module.modules()):
         for name, child in list(parent._modules.items()):
             # Not by class: transformers' GgufLinear is no nn.Linear.
-            if not hasattr(child, "out_features") or not _holds_fsdp2_shard(child):
+            if not hasattr(child, "out_features") or _fsdp2_shard_tag(child) is None:
                 continue
             whole = torch.nn.utils.skip_init(
                 torch.nn.Linear,
@@ -2656,17 +2656,21 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
 
     After FSDP2 sharded loading every rank must call this."""
     # Direct packed calls ask again before every forward: once installed, no scan and no vote.
-    if getattr(model, "_unsloth_varlen_forward_wrapped", False) or not any(
-        _holds_fsdp2_shard(m) for m in model.modules()
-    ):
+    installed = getattr(model, "_unsloth_varlen_forward_wrapped", False)
+    tags = () if installed else filter(None, map(_fsdp2_shard_tag, model.modules()))
+    tag = next(iter(tags), None)
+    if tag is None:
         return _patch_hybrid_varlen(model, lambda reason: reason)
     from ..models._jit_checkpoint import _any_rank, _world
 
-    dist, voted = _world(), []
+    dist, group, voted = _world(), None, []
+    if dist is not None and len(tag["ranks"]) < dist.get_world_size():
+        # Only the ranks that loaded this model are here to vote.
+        group = dist.new_group(tag["ranks"], backend = "gloo", use_local_synchronization = True)
 
     def agree(reason):
         voted.append(True)
-        if dist is not None and _any_rank(dist, reason is not None, None) and reason is None:
+        if dist is not None and _any_rank(dist, reason is not None, group) and reason is None:
             return "another rank cannot pack"
         return reason
 

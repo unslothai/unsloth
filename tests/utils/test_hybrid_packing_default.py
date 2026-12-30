@@ -933,7 +933,11 @@ def _as_fsdp2_sharded_loading_leaves_it(
             rows = module.weight.shape[0]
             start, stop = fsdp2_load._chunk_rows(rows, world, rank)
             weight = torch.nn.Parameter(module.weight.data[start:stop].clone(), requires_grad = False)
-            setattr(weight, fsdp2_load._PRELOAD, {"shape": (rows, 8), "world": world, "rank": rank})
+            setattr(
+                weight,
+                fsdp2_load._PRELOAD,
+                {"shape": (rows, 8), "world": world, "rank": rank, "ranks": list(range(world))},
+            )
             module.weight = weight
             module.register_forward_pre_hook(fsdp2_load._refuse_unsharded_forward)
     model.register_forward_pre_hook(fsdp2_load._refuse_unsharded_forward)
@@ -1056,13 +1060,17 @@ def test_every_rank_probes_with_the_same_weights(monkeypatch):
 def ranks(monkeypatch):
     from unsloth.models import _jit_checkpoint
 
-    state = SimpleNamespace(votes = [], other_fails = False)
+    state = SimpleNamespace(votes = [], groups = [], other_fails = False, world = 2)
+    dist = SimpleNamespace(
+        get_world_size = lambda: state.world, new_group = lambda ranks, **kwargs: tuple(ranks)
+    )
 
     def any_rank(dist, flag, group):
         state.votes.append(flag)
+        state.groups.append(group)
         return flag or state.other_fails
 
-    monkeypatch.setattr(_jit_checkpoint, "_world", lambda: "two ranks")
+    monkeypatch.setattr(_jit_checkpoint, "_world", lambda: dist)
     monkeypatch.setattr(_jit_checkpoint, "_any_rank", any_rank)
     return state
 
@@ -1075,6 +1083,13 @@ def test_a_rank_that_cannot_pack_makes_every_rank_pad(ranks):
     assert patch_hybrid_linear_attention_varlen(model) is False
     assert ranks.votes == [False]
     assert _untouched(model, conv, scan)
+
+
+def test_only_the_ranks_that_loaded_the_model_vote(ranks):
+    patch_hybrid_linear_attention_varlen(_sharded_model())
+    ranks.world = 4
+    patch_hybrid_linear_attention_varlen(_sharded_model())
+    assert ranks.groups == [None, (0, 1)]
 
 
 def test_every_path_votes_once(monkeypatch, ranks):
