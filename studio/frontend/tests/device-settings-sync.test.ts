@@ -851,6 +851,27 @@ test("a debounced migration cannot overwrite a direct save awaiting its reply", 
   }
 });
 
+test("a partial prompt save finishes a pending reset instead of restoring old variables", async () => {
+  freshBrowser();
+  const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
+  const blank = { systemPrompt: "", systemVariables: "" };
+  markPending(["globalSystemPrompt"], true);
+  const realFetch = globalThis.fetch;
+  let server = { ...blank, systemVariables: '{"old":1}' };
+  globalThis.fetch = async (_url, init) => {
+    if (init?.method === "PUT") server = { ...server, ...JSON.parse(String(init.body)).globalSystemPrompt };
+    return Response.json({ ...empty, globalSystemPrompt: server });
+  };
+  try {
+    await saveGlobalPrompt(updated, blank);
+    assert.deepEqual(server, updated);
+    assert.equal(useGlobalSystemPromptStore.getState().systemVariables, "");
+    assert.equal(readPending().globalSystemPrompt, false);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test("a direct save retires a failed migration before the next refresh or background write", async () => {
   freshBrowser();
   const { saveGlobalPrompt, refreshGlobalPrompt } = await import(
