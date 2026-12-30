@@ -494,6 +494,17 @@ def test_stop_wins_over_a_run_that_finishes_in_the_same_poll(monkeypatch):
     assert backend.get_last_op_status() == "cancelled"
 
 
+def test_stop_is_turned_down_once_the_scores_are_being_stored(monkeypatch):
+    backend = _orchestrator(monkeypatch, lambda params: {"results": {"t": {}}})
+    assert backend.run({}) == {"results": {"t": {}}}
+    assert backend.is_active()  # until the caller has stored them
+    assert not backend.cancel()
+    backend.finish()
+    assert backend.get_last_op_status() == "success" and not backend.was_cancelled()
+    # The next run can be stopped again.
+    assert backend.try_begin() is not None and backend.cancel()
+
+
 def test_a_worker_that_quits_on_stop_is_cancelled_not_failed(monkeypatch):
     release = threading.Event()
 

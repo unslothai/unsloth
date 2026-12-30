@@ -152,6 +152,8 @@ class BenchmarkOrchestrator:
 
         self._active: bool = False
         self._cancel_requested: bool = False
+        # The scores are in and being stored: too late to stop.
+        self._scored: bool = False
         self._last_error: Optional[str] = None
         # Lets a client whose /run dropped tell whether the outcome on /status is its run.
         self._last_op_status: Optional[str] = None
@@ -270,6 +272,7 @@ class BenchmarkOrchestrator:
             self._result_account = account if account is not None else current_account()
             self._last_op_status = None
             self._cancel_requested = False
+            self._scored = False
             self._last_error = None
             # A fresh event per run: clearing a shared one would let a Run issued
             # right after Stop un-cancel the run being stopped.
@@ -299,10 +302,11 @@ class BenchmarkOrchestrator:
                     self._op_seq -= 1
 
     def cancel(self) -> bool:
+        """False without a run to stop, or once its scores are in and only being stored."""
         # Same lock as run()'s submit, so a Stop lands either before it (nothing submitted) or
         # after it (the worker is recorded and drains).
         with self._lock:
-            if not self._active:
+            if not self._active or self._scored:
                 return False
             self._cancel_requested = True
             self._cancel_event.set()
@@ -393,7 +397,13 @@ class BenchmarkOrchestrator:
                 self._active = False
             raise refused or RuntimeError(error)
 
-        self._last_error = None
+        # One step with cancel()'s check, so a Stop is either honoured here or turned down: the
+        # caller is about to store the scores, and the run would end as a success anyway.
+        with self._lock:
+            if cancel_event.is_set():
+                return {}
+            self._scored = True
+            self._last_error = None
         return result
 
     def _cleanup(self) -> None:
