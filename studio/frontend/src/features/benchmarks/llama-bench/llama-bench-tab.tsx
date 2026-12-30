@@ -6,8 +6,16 @@
 import { LogPopover } from "@/components/log-popover";
 import { SegmentedTabsList } from "@/components/segmented-tabs";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { SELECT_TRIGGER_CLASS } from "@/components/ui/select-trigger-class";
 import { Tabs } from "@/components/ui/tabs";
 import { useLocale } from "@/i18n";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { stripAnsi } from "@/lib/strip-ansi";
 import { cn } from "@/lib/utils";
@@ -32,6 +40,7 @@ import {
   ErrorNote,
   Field,
   MetaRow,
+  MoreSettings,
   ResultsHeading,
   RunClock,
   RunningCard,
@@ -79,49 +88,71 @@ const spread = (row: LlamaBenchRow) => {
   return `± ${(row.stddev_ts || 0).toFixed(digits)}`;
 };
 
-/** Toggle chips for a set of sizes; at least one stays on unless `allowNone`. */
-function SizeChips({
+/** A set of sizes behind one field, ticked in its menu; at least one stays on unless `allowNone`. */
+function SizeMenu({
+  label,
   options,
   value,
   onChange,
   allowNone = false,
   format = tokens,
 }: {
+  label: string;
   options: number[];
   value: number[];
   onChange: (next: number[]) => void;
   allowNone?: boolean;
   format?: (n: number) => string;
 }): ReactElement {
+  const text = value.map(format).join(", ") || "None";
   return (
-    <div
-      className="grid gap-1.5"
-      style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
-    >
-      {options.map((n) => {
-        const on = value.includes(n);
-        return (
-          <button
-            key={n}
-            type="button"
-            aria-pressed={on}
-            onClick={() => {
-              const next = on ? value.filter((x) => x !== n) : [...value, n];
-              if (next.length === 0 && !allowNone) return;
-              onChange(next.sort((a, b) => a - b));
-            }}
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild={true}>
+        <button
+          type="button"
+          data-size="default"
+          aria-label={`${label}: ${text}`}
+          className={cn(SELECT_TRIGGER_CLASS, "w-full tabular-nums")}
+        >
+          <span
             className={cn(
-              "h-8 rounded-full text-ui-12 font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              on
-                ? "bg-foreground text-background"
-                : "bg-wash-5 text-muted-foreground hover:text-foreground",
+              "truncate",
+              value.length === 0 && "text-muted-foreground",
             )}
           >
-            {format(n)}
-          </button>
-        );
-      })}
-    </div>
+            {text}
+          </span>
+          <HugeiconsIcon
+            icon={ChevronDownStandardIcon}
+            strokeWidth={2}
+            className="size-4 text-muted-foreground"
+          />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent sideOffset={4}>
+        {options.map((n) => {
+          const on = value.includes(n);
+          return (
+            <DropdownMenuCheckboxItem
+              key={n}
+              checked={on}
+              disabled={on && value.length === 1 && !allowNone}
+              className="tabular-nums"
+              onSelect={(e) => e.preventDefault()}
+              onCheckedChange={() =>
+                onChange(
+                  (on ? value.filter((x) => x !== n) : [...value, n]).sort(
+                    (a, b) => a - b,
+                  ),
+                )
+              }
+            >
+              {n === 0 ? format(n) : `${format(n)} tokens`}
+            </DropdownMenuCheckboxItem>
+          );
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -147,7 +178,20 @@ function LlamaBenchSetup({
   return (
     <SetupCard
       footer={
-        <div className="flex flex-col gap-2.5">
+        <>
+          <div className="flex flex-col gap-2">
+            <MetaRow label="Tests" value={count} />
+            <MetaRow label="Measured runs" value={count * config.repetitions} />
+            <MetaRow
+              label="Chat's model"
+              value={restores ? "Reloads when done" : "Unloads for the run"}
+              title={
+                restores
+                  ? "Chat's model is unloaded during the run and loaded back after."
+                  : "Chat's model is unloaded for the run. Load it in chat again afterwards."
+              }
+            />
+          </div>
           <Button
             size="lg"
             className={RUN_BUTTON}
@@ -159,23 +203,17 @@ function LlamaBenchSetup({
               strokeWidth={1.75}
               className="size-4"
             />
-            {(model ?? loaded)
-              ? `Run ${count} test${count === 1 ? "" : "s"}`
-              : "Pick a GGUF first"}
+            {(model ?? loaded) ? "Run llama-bench" : "Pick a GGUF first"}
           </Button>
-          <p className="text-balance text-center text-ui-11p5 leading-relaxed text-muted-foreground">
-            {restores
-              ? "Chat's model is unloaded during the run and loaded back after."
-              : "Chat's model is unloaded for the run. Load it in chat again afterwards."}
-          </p>
-        </div>
+        </>
       }
     >
       <Field
         label="Prompt sizes"
         hint="Prompt processing (pp): how fast the model reads a prompt this many tokens long."
       >
-        <SizeChips
+        <SizeMenu
+          label="Prompt sizes"
           options={PROMPT_SIZES}
           value={config.prompt_tokens}
           allowNone={config.gen_tokens.length > 0}
@@ -186,7 +224,8 @@ function LlamaBenchSetup({
         label="Generation sizes"
         hint="Text generation (tg): how fast the model writes this many tokens."
       >
-        <SizeChips
+        <SizeMenu
+          label="Generation sizes"
           options={GEN_SIZES}
           value={config.gen_tokens}
           allowNone={config.prompt_tokens.length > 0}
@@ -197,14 +236,17 @@ function LlamaBenchSetup({
         label="Context depth"
         hint="Runs each test with this many tokens already in the KV cache, to see how speed falls off as a chat gets long."
       >
-        <SizeChips
+        <SizeMenu
+          label="Context depth"
           options={DEPTHS}
           value={config.depths}
           onChange={(depths) => setConfig({ depths })}
           format={depthText}
         />
       </Field>
-      <div className="flex flex-col gap-2">
+      <MoreSettings
+        summary={`${config.repetitions} run${config.repetitions === 1 ? "" : "s"}, flash attn ${config.flash_attn}`}
+      >
         <SettingLine label="Repetitions" hint="Runs per test, averaged.">
           <CountInput
             label="Repetitions"
@@ -232,7 +274,7 @@ function LlamaBenchSetup({
             />
           </Tabs>
         </SettingLine>
-      </div>
+      </MoreSettings>
       {available === false && (
         <p className="rounded-lg bg-wash-5 px-3 py-2.5 text-ui-12 leading-relaxed text-muted-foreground">
           This llama.cpp install doesn't include llama-bench. It comes with the

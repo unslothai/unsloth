@@ -269,9 +269,12 @@ function PromptListEditor({
 export function SweepsModelPicker({
   status,
   locked,
+  measuring,
 }: {
   status: InferenceStatusResponse | null;
   locked: boolean;
+  /** A llama-bench run's model: chat's own is unloaded meanwhile, so status has none to name. */
+  measuring: { model: string; ggufVariant: string | null } | null;
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
   const setConfig = useBenchmarksStore((s) => s.setConfig);
@@ -292,14 +295,21 @@ export function SweepsModelPicker({
   return (
     <BenchModelPicker
       models={pickable}
-      value={config.tuneModel ?? status?.active_model ?? undefined}
-      ggufVariant={
-        config.tuneModel
-          ? (config.tuneVariant ?? null)
-          : (status?.gguf_variant ?? null)
+      value={
+        measuring?.model ?? config.tuneModel ?? status?.active_model ?? undefined
       }
-      loaded={!config.tuneModel && Boolean(status?.active_model)}
-      locked={locked}
+      ggufVariant={
+        measuring
+          ? measuring.ggufVariant
+          : config.tuneModel
+            ? (config.tuneVariant ?? null)
+            : (status?.gguf_variant ?? null)
+      }
+      loaded={
+        measuring !== null ||
+        (!config.tuneModel && Boolean(status?.active_model))
+      }
+      locked={locked || measuring !== null}
       variant="muted"
       className="max-w-full"
       placeholder="Pick a GGUF to benchmark"

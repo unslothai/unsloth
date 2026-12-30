@@ -35,6 +35,7 @@ import {
   SweepsModelPicker,
 } from "./components/setup-panel";
 import { TuneVerdictCard } from "./components/tune-section";
+import { useLlamaBenchStore } from "./llama-bench/llama-bench-store";
 import { LlamaBenchTab } from "./llama-bench/llama-bench-tab";
 import { useLocale } from "@/i18n";
 import { ago } from "./lib/ago";
@@ -315,6 +316,9 @@ function useModelShape(
 
 export function BenchmarksPage(): ReactElement {
   const live = useBenchmarksStore((s) => s.live);
+  const benched = useLlamaBenchStore((s) =>
+    s.job?.status === "running" ? s.job : null,
+  );
   const runs = useBenchmarksStore((s) => s.runs);
   const runsLoaded = useBenchmarksStore((s) => s.runsLoaded);
   const loaded = useBenchmarksStore((s) => s.loaded);
@@ -435,7 +439,11 @@ export function BenchmarksPage(): ReactElement {
               <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                 <MachinePills polling={!live} />
                 {tab !== "history" && (
-                  <SweepsModelPicker status={status} locked={Boolean(live)} />
+                  <SweepsModelPicker
+                    status={status}
+                    locked={Boolean(live)}
+                    measuring={benched}
+                  />
                 )}
               </div>
             </div>
