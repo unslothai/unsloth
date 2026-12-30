@@ -1237,9 +1237,6 @@ _STREAMED_INT8_RUN_TOKENS = 1 << 19
 
 
 def _settle_streamed_int8(owner, bases, tokens, hidden, device):
-    """Offloaded layers go back to 16 bit below their own floor: their codes are made at every visit, and the copies
-    leave less to win. RTX 3060, hidden size 2048: nothing won at 512 tokens, 4% of a step at 1,024. A run too short
-    to win back their compiles keeps them in 16 bit too."""
     streamed = [
         module
         for module in bases
@@ -1257,7 +1254,7 @@ def _settle_streamed_int8(owner, bases, tokens, hidden, device):
         module.__dict__.pop("_unsloth_fused_lora_forward", None)
     gone = {id(module) for module in streamed}
     owner.__dict__["_unsloth_fp8_lora_bases"] = tuple(m for m in bases if id(m) not in gone)
-    # enable_fp8_lora (for_training) must not convert them again.
+    # enable_fp8_lora must not convert them again.
     owner.__dict__[_STREAMED_INT8_OFF] = True
 
 
@@ -2673,7 +2670,6 @@ def _streamed_int8_enabled() -> bool:
 
 
 def _streamed_layers(model) -> dict:
-    """{id(module): (swapper, layer index, card)} for the modules offload_layers streams, if it can tell of arrivals."""
     out = {}
     for module in walk_modules(model):
         swapper = module.__dict__.get("_unsloth_block_swap")

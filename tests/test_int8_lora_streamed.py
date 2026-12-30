@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The int8 LoRA base of layers that offload_layers streams: codes made when the layer arrives, gone when it leaves."""
 
 import types
 
@@ -37,8 +36,6 @@ def _linear(
 
 
 class _Swapper:
-    """The parts of BlockSwap that the int8 base uses, on the CPU."""
-
     def __init__(self, layers, indices):
         self.layers, self.indices = layers, indices
         self.blocks = [types.SimpleNamespace(home = CPU, follower = None) for _ in indices]
@@ -82,7 +79,6 @@ def _streamed(*layers):
 
 
 def _same_codes(q, s, wq, ws):
-    # A CPU product may round the last bit by the number of its rows; a row read after its change would be far off.
     close = torch.allclose(s, ws, rtol = 1e-5) and (q.int() - wq.int()).abs().max() <= 1
     return close and (q != wq).float().mean() < 1e-3
 
@@ -105,10 +101,9 @@ def test_codes_live_only_while_the_layer_is_there():
     assert not any(s.ready or s.wq.numel() for s in states)
     for _ in range(2):
         swapper.enter(0)
-        swapper.blocks[0].follower.arrived()  # a layer that stayed makes nothing again
+        swapper.blocks[0].follower.arrived()
         for layer, state, host, (wq, ws) in zip(layers, states, swapper.host[0], want):
             assert state.ready and _same_codes(state.wq, state.ws, wq, ws)
-            # Whoever reads the weight gets the one in host RAM, never the codes.
             assert layer.weight.data_ptr() == host.data_ptr()
         swapper.leave(0)
         assert not any(s.ready or s.wq.numel() or s.offloaded for s in states)
@@ -122,7 +117,6 @@ def test_codes_made_while_decoding_serve_a_training_step():
     with torch.inference_mode():
         swapper.enter(0)
     assert state.ready
-    # left() may come twice, and arrived() again without it.
     swapper.leave(0)
     swapper.blocks[0].follower.left()
     swapper.enter(0)
@@ -139,7 +133,7 @@ def test_codes_made_while_decoding_serve_a_training_step():
 def test_a_layer_kept_on_the_card_for_generate_runs_in_16_bit():
     layer = _linear()
     (state,), swapper = _streamed(layer)
-    layer.weight.data = swapper.host[0][0].clone()  # no arrived() then
+    layer.weight.data = swapper.host[0][0].clone()
     x = torch.randn(4, 128).bfloat16()
     assert not state._use_fp8(x) and not state.offloaded
     assert torch.equal(state.matmul(x, layer.weight), x @ layer.weight.t())
@@ -161,7 +155,7 @@ def test_new_weights_are_used_at_once():
     (state,), swapper = _streamed(layer)
     swapper.enter(0)
     new = _linear(seed = 5).weight.data
-    swapper.host[0][0].copy_(new)  # what BlockSwap's load hook does
+    swapper.host[0][0].copy_(new)
     FL._fp8_requantize_after_load(layer, None)
     assert state.ready and torch.equal(state.wq, IL.quantize_weight(new)[0])
     assert torch.equal(layer.weight, new)
@@ -198,7 +192,7 @@ def test_a_full_card_runs_the_layer_in_16_bit(monkeypatch):
 
     def full(*a, **k):
         calls.append(1)
-        if len(calls) == 3:  # some rows are codes already
+        if len(calls) == 3:
             raise torch.cuda.OutOfMemoryError("no room")
         return real(*a, **k)
 
@@ -293,7 +287,6 @@ def test_streamed_layers_have_a_floor_of_their_own(monkeypatch, tokens, steps, s
     model.__dict__["_unsloth_fp8_lora_bases"] = (resident, away)
     monkeypatch.delenv("UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS", raising = False)
     floor = f8t.int8_lora_auto_min_tokens
-    # A small card: layers that stay on it win from 224 tokens on.
     monkeypatch.setattr(
         f8t,
         "int8_lora_auto_min_tokens",

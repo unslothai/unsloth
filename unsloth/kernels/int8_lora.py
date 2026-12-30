@@ -56,7 +56,7 @@ INT8_LORA_STATS = {
     "fwd_16bit": 0,
     "dgrad_16bit": 0,
     "quantize": 0,
-    "quantize_streamed": 0,  # layers whose codes were made on arrival (offload_layers)
+    "quantize_streamed": 0,
     "x_quant": 0,
     "x_quant_shared": 0,
     "x_quant_kernel": 0,
@@ -784,7 +784,6 @@ def _device_ctx(t):
 
 
 def quantize_rotated_rows(x: torch.Tensor, out = None):
-    """x [M, K], K % 128 == 0 -> (int8 codes of x @ H / sqrt(128) [M, K], fp32 per-row scales [M]), in `out` if given."""
     M, K = x.shape
     if x.stride(1) != 1:
         x = x.contiguous()
@@ -1781,8 +1780,8 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
     return state
 
 
-_STREAM_ROWS = 128  # rows of the first step in _codes_in_place
-_STREAM_SCRATCH = {}  # device -> (int8 buffer, fp32 buffer); every user runs on the compute stream
+_STREAM_ROWS = 128
+_STREAM_SCRATCH = {}  # shared scratch: safe only while every user runs on the compute stream
 
 
 def _stream_scratch(device, rows, cols):
@@ -1796,7 +1795,6 @@ def _stream_scratch(device, rows, cols):
 
 
 def _codes_in_place(weight):
-    """quantize_rotated_rows(weight [N, K], 16 bit), written over it: the codes take its first half, the scales follow."""
     N, K = weight.shape
     raw = weight.view(torch.int8).view(-1)
     first, scales = _stream_scratch(weight.device, N, K)
@@ -1815,8 +1813,7 @@ def _codes_in_place(weight):
 
 
 class Int8StreamedBaseState(Int8LoRABaseState):
-    """The base of a layer that offload_layers streams: its codes take the place of the 16-bit copy that arrived on the
-    card, and until the layer leaves the module's weight is the one in host RAM."""
+    """Codes take the 16-bit copy's place on the card; while the layer is there, the weight is the host master."""
 
     _unsloth_int8_streamed = True
 
@@ -1830,7 +1827,7 @@ class Int8StreamedBaseState(Int8LoRABaseState):
             self.ws = torch.empty(0, dtype = torch.float32, device = self.device)
         self._gone = (self.wq.data, self.ws.data)
         self.wqt = None
-        self.place = None  # the memory on the card that holds the codes
+        self.place = None
         self.ready = False
 
     @property
@@ -1843,18 +1840,15 @@ class Int8StreamedBaseState(Int8LoRABaseState):
 
     @_key.setter
     def _key(self, _):
-        # Whoever marks the codes as stale does it here.
         self.ready = False
 
     def arrived(self, weight, host):
-        """`weight` just came to the card, `host` is its master."""
         place = weight.data
         if place.data_ptr() == host.data_ptr():
             return False  # never write over the master
         try:
             self.wq.data, self.ws.data = _codes_in_place(place)
         except torch.cuda.OutOfMemoryError:
-            # The layer runs in 16 bit this time.
             place.copy_(host)
             self.wq.data, self.ws.data = self._gone
             return False
@@ -1891,7 +1885,6 @@ class Int8StreamedBaseState(Int8LoRABaseState):
         return True
 
     def _use_fp8(self, X):
-        # Any row count, as the layers that stay on the card: the automatic base has its own token floor.
         return self.ready and X.dtype in (torch.bfloat16, torch.float16)
 
     def resident_bytes(self, module = None):
@@ -1899,8 +1892,6 @@ class Int8StreamedBaseState(Int8LoRABaseState):
 
 
 class StreamedCodes:
-    """A streamed layer's int8 bases (BlockSwap.follow): their codes are made when the layer arrives."""
-
     def __init__(
         self,
         bases,
@@ -1932,7 +1923,6 @@ class StreamedCodes:
 
 
 def attach_int8_streamed_base(module, device) -> Int8StreamedBaseState:
-    """attach_int8_lora_base for a layer offload_layers streams; StreamedCodes fills the codes."""
     import types
 
     state = module.__dict__.get("_unsloth_fp8_lora")
