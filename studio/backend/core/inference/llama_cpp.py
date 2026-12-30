@@ -35899,12 +35899,15 @@ class LlamaCppBackend:
         def need_mib(priced: tuple[int, int]) -> int:
             return sum(priced) // 1024**2 + sidecar_mib + _WINDOWS_SERVER_COMMIT_MIB
 
+        def in_ram(priced: tuple[int, int]) -> bool:
+            return self._windows_host_commit_refusal_message(priced[0], avail_mib, None) is None
+
         def fits(argv: list[str]) -> bool:
             priced = price(argv)
             return (
                 priced is not None
                 and need_mib(priced) <= room
-                and self._windows_host_commit_refusal_message(priced[0], avail_mib, None) is None
+                and in_ram(priced)
                 and refusal(argv) is None
             )
 
@@ -35937,7 +35940,7 @@ class LlamaCppBackend:
                 break
             shorter = shorter // 2 // 256 * 256
         priced = price(small or cmd)
-        need = need_mib(priced) if priced else 0
+        need = need_mib(priced) if priced and in_ram(priced) else 0
         if need > room:
             gb = math.ceil((need - room) / 1024) + 4
             pagefile = _windows_pagefile_state()

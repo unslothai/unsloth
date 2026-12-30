@@ -678,6 +678,10 @@ class TestWayOut:
         fit = ("--fit-target", str(8 * _MIB + 1024))
         assert self._run(monkeypatch, 17, *fit, others_mib = 8 * _MIB)[0] == (None, note)
 
+    def test_a_larger_page_file_is_no_advice_where_ram_is_short(self, monkeypatch):
+        assert "page file" in self._run(monkeypatch, 17)[0][1]
+        assert "page file" not in self._run(monkeypatch, 17, ram_gb = 12)[0][1]
+
     def test_without_a_reading_nothing_is_advised(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "win32")
         backend = _backend()
