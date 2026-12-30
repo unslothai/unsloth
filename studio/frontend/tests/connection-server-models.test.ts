@@ -8,6 +8,7 @@ import {
   type ServerModels,
   mayManageServerModels,
   serverModelGroups,
+  withLeaving,
 } from "../src/features/chat/server-models.ts";
 
 const owner = { enabled: true, isOwner: true };
@@ -66,4 +67,24 @@ test("loaded models get Unload, the rest a Load menu where the server has a call
   });
   assert.deepEqual(other, { resident: [], loadable: [], moving: false });
   assert.deepEqual(serverModelGroups(null), other);
+});
+
+test("a model that finishes its reply first stays on its way out", () => {
+  const data: ServerModels = {
+    server: "ollama",
+    can_load: true,
+    models: [
+      { id: "a", state: "loaded" },
+      { id: "b", state: "loaded" },
+    ],
+  };
+  const groups = serverModelGroups(withLeaving(data, "a"));
+  assert.deepEqual(
+    groups.resident.map(({ state }) => state),
+    ["unloading", "loaded"],
+  );
+  assert.equal(groups.moving, true);
+  assert.equal(withLeaving(data, null), data);
+  const gone = { ...data, models: [{ id: "a", state: "unloaded" as const }] };
+  assert.equal(serverModelGroups(withLeaving(gone, "a")).moving, false);
 });
