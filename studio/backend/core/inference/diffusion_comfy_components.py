@@ -1403,8 +1403,8 @@ def hub_repo_ids(
 
 
 def _refuse_damaged_file(path: str) -> None:
-    from .damaged_files import damaged_file_reason
-    reason = damaged_file_reason(path)
+    from .damaged_files import refuse_damaged_pick
+    reason = refuse_damaged_pick(path)
     if reason:
         raise ComponentFileError(reason)
 

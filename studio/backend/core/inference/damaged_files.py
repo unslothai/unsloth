@@ -15,6 +15,7 @@ from typing import Iterable, Optional
 _SAFETENSORS_ERROR = "deserializing header"
 _MAX_HEADER = 128 * 1024 * 1024
 _MAX_FILES_CHECKED = 256
+_SMALLEST_REFUSED = 64
 _SUFFIXES = (".safetensors", ".sft", ".gguf")
 _AGAIN = "Download or copy the file again, then load it."
 
@@ -156,6 +157,16 @@ def damaged_file_reason(path: Optional[str]) -> Optional[str]:
     return reason
 
 
+def refuse_damaged_pick(path: str) -> Optional[str]:
+    """Before a load. A file of a few bytes is no model of any kind: its load fails at once and says the same."""
+    try:
+        if os.path.getsize(path) < _SMALLEST_REFUSED:
+            return None
+    except OSError:
+        return None
+    return damaged_file_reason(path)
+
+
 def _model_files(place: str) -> Iterable[str]:
     root = Path(place).expanduser()
     if root.is_file():
@@ -173,7 +184,10 @@ def _model_files(place: str) -> Iterable[str]:
 
 
 def damaged_load_message(exc: BaseException, *places: Optional[str]) -> Optional[str]:
-    """In place of the raw safetensors error. ``places``: files or folders the load read, the pick first."""
+    """In place of the raw reader error. ``places``: files or folders the load read, the pick first."""
+    for place in places:
+        if place and os.path.isfile(str(place)) and (reason := damaged_file_reason(str(place))):
+            return reason
     if _SAFETENSORS_ERROR not in str(exc):
         return None
     for place in places:

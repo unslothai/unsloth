@@ -130,6 +130,34 @@ def test_each_own_file_states_its_kind_its_family_and_its_size(listed):
     assert (row.task, row.media_family, row.problem) == ("text-to-image", "krea-2", None)
 
 
+@pytest.mark.parametrize(
+    "extra, family",
+    [
+        (["ref_time_in.in_layer.weight"], "flux.3-klein"),
+        (["target_timestep_embedder.linear_1.weight"], "flux.3-klein"),
+        ([], "flux.3-klein-base"),
+    ],
+)
+def test_a_renamed_flux3_file_is_known_by_its_tensors(listed, extra, family):
+    files, rows = listed
+    keys = [
+        "content_mode_blocks.image.0.attn_out.weight",
+        "early_stream_modulations.image.linear.weight",
+        "txt_mode_blocks.0.attn_out.weight",
+        "single_stream_modulations.0.linear.weight",
+        "emb_in.image.weight",
+        "time_in.in_layer.weight",
+        *extra,
+    ]
+    shapes = {key: [4, 32] for key in keys}
+    _safetensors(files / "my-mix.safetensors", shapes)
+    # Its architecture is only "flux", which was read as FLUX.1.
+    _gguf(files / "my-mix-Q8_0.gguf", "flux", shapes)
+    found = rows()
+    for name in ("my-mix.safetensors", "my-mix-Q8_0.gguf"):
+        assert (found[name].task, found[name].media_family) == ("text-to-image", family)
+
+
 def test_a_damaged_own_file_says_so_in_the_list(listed):
     files, rows = listed
     _safetensors(files / "cut-in-data.safetensors", _shapes(_KREA2))
@@ -243,3 +271,21 @@ def test_a_failed_load_names_the_damaged_file(tmp_path):
     # A file of the Hub cache is not named, but the message is still plain.
     assert "download it again" in damaged.damaged_load_message(raw, "org/model")
     assert damaged.damaged_load_message(RuntimeError("out of memory"), str(folder)) is None
+    # The picked file itself is named whatever its reader said.
+    (tmp_path / "empty.gguf").write_bytes(b"")
+    said = damaged.damaged_load_message(RuntimeError("bad magic"), str(tmp_path / "empty.gguf"))
+    assert "'empty.gguf' cannot be read" in said
+
+
+def test_a_damaged_lora_is_named_in_plain_words(tmp_path, monkeypatch):
+    pytest.importorskip("torch")
+    from core.inference import diffusion_lora_files as lora_files
+    from core.inference.diffusion_lora import LoraSelectionError
+
+    def raw(*_args):
+        raise RuntimeError("Error while deserializing header: incomplete metadata")
+
+    monkeypatch.setattr(lora_files, "_load_adapter", raw)
+    path = _cut(_safetensors(tmp_path / "my-style.safetensors", {"a": [1], "b": [2]}), 0.99)
+    with pytest.raises(LoraSelectionError, match = r"'my-style\.safetensors' is not complete"):
+        lora_files.load_adapter(object(), str(path), "my-style", "krea-2")
