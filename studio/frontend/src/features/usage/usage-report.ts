@@ -13,7 +13,7 @@ export type UsageSource = (typeof USAGE_SOURCES)[number];
 
 export const LOCAL_PROVIDER = "local";
 const OTHERS = "others";
-// --chart-1 and --chart-2 are both green in the default theme, so they are kept apart.
+// --chart-1 and --chart-2 are both green, so they are kept apart.
 const LINE_COLORS = [1, 5, 3, 4, 2].map((n) => `var(--chart-${n})`);
 const OTHER_COLOR = "var(--muted-foreground)";
 
@@ -122,7 +122,6 @@ export function byAmount<T extends UsageTokens>(
   );
 }
 
-/** By token rank among all providers, so a colour survives a filter or a metric change. */
 export function providerColors(
   providers: readonly UsageProvider[],
 ): (id: string) => string {
@@ -222,7 +221,6 @@ export function cacheShare(tokens: UsageTokens): number | null {
     : tokens.cachedTokens / tokens.cacheKnownInputTokens;
 }
 
-/** Input of requests that gave no cache figure. Under 1% is 0. */
 export function cacheUnknownInput(tokens: UsageTokens): number {
   const unknown = tokens.inputTokens - tokens.cacheKnownInputTokens;
   return tokens.cachedTokens !== null && unknown >= tokens.inputTokens * 0.01

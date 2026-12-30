@@ -39487,7 +39487,7 @@ async def produce_openai_chat_completions(
     if payload.temporary_chat and payload.temporary_chat_draft and payload.thread_id:
         from core.inference.temporary_media import name_draft
         await asyncio.to_thread(name_draft, payload.temporary_chat_draft, payload.thread_id)
-    # A chat always sends a thread or cancel id; titles, rewrites and translations send neither.
+    # Chats always send a thread or cancel id.
     saved_when_done.set(
         getattr(getattr(request, "state", None), "reply_is_saved", False)
         or REPLY_SAVED_HEADER in (getattr(request, "headers", None) or ())

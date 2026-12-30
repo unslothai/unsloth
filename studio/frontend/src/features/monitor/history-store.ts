@@ -103,7 +103,6 @@ export function useRecordedHistory(
   } | null>(null);
   const current =
     loaded?.windowMs === windowMs && loaded.cleared === cleared ? loaded : null;
-  // A paused chart holds still, but a range picked while paused still has to load.
   const held = paused && current !== null;
   useEffect(() => {
     if (!available || hidden || held) {

@@ -174,9 +174,8 @@ def _stream_tool_call_id(value: Any) -> Optional[str]:
     return "sha256:" + hashlib.sha256(value.encode("utf-8", errors = "replace")).hexdigest()
 
 
-# Set for a signed-in request whose reply no chat will save.
 unsaved_reply: ContextVar[bool] = ContextVar("api_monitor_unsaved_reply", default = False)
-# Set for a scheduled task or research report, saved only when the run succeeds.
+# Its reply is saved only when the run succeeds.
 saved_when_done: ContextVar[bool] = ContextVar("api_monitor_saved_when_done", default = False)
 REPLY_SAVED_HEADER = "x-unsloth-reply-saved"
 

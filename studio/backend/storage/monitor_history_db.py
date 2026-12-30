@@ -120,7 +120,7 @@ def _repair() -> None:
         db_repair.request_check(path)
         db_repair.repair_if_damaged(path)
         db_repair.request_check(path)
-        # A repair can also fail for want of disk space: only give up on a file that cannot be opened.
+        # A repair can fail for want of disk space, so only give up on a file that cannot be opened.
         if _is_damaged(path, "SELECT 'ok' FROM (SELECT COUNT(*) FROM sqlite_master)"):
             os.replace(path, path.with_name(f"{path.name}.damaged-unreadable"))
             path.with_name(f"{path.name}-journal").unlink(missing_ok = True)

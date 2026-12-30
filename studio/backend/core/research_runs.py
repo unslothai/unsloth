@@ -2811,7 +2811,6 @@ class ResearchSupervisor:
                             headers = {
                                 "Authorization": f"Bearer {token}",
                                 "X-Unsloth-Require-Text": "1",
-                                # The finished chat counts this call.
                                 **(
                                     {REPLY_SAVED_HEADER: "1"}
                                     if phase in ("synthesis", "synthesis_recovery")

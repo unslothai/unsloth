@@ -29,9 +29,7 @@ MAX_ENDPOINT_CHARS = 512
 MAX_MODEL_CHARS = 1024
 MAX_STATUS_CHARS = 64
 NO_API_KEY = 0
-# Unsloth's own calls that no saved chat reply counts; API rows have no origin.
 APP = "app"
-# Set while a request that gets a receipt of its own calls a connection.
 request_is_counted: ContextVar[bool] = ContextVar("api_usage_request_is_counted", default = False)
 
 _WRITE_BUSY_TIMEOUT_SECONDS = 0.05
@@ -157,7 +155,6 @@ def _insert_api_usage(receipt: ApiUsageReceipt) -> bool:
 
 
 def rename_usage_subject(username: str) -> None:
-    """A managed account's database holds only its own requests, filed under its name."""
     if not studio_db_path().is_file():
         return
     conn = get_connection()

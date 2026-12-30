@@ -106,7 +106,7 @@ class MonitorHistoryRecorder:
                 self._failing = True
 
     def _clock_is_settled(self) -> bool:
-        """A clock set ahead by mistake would make all of the history look expired."""
+        """A clock set ahead by mistake would expire all of the history."""
         now = time.monotonic()
         offset = time.time() - now
         if self._clock_offset is None or abs(offset - self._clock_offset) > _CLOCK_JUMP_S:
@@ -131,7 +131,6 @@ class MonitorHistoryRecorder:
                 self.take()
             except Exception as exc:
                 logger.debug("monitor history reading failed: %s", exc)
-            # Never a sliver of a step: its rates are noise.
             now = time.time()
             self._stop.wait(self._slot(now) + self._step_s - now)
 

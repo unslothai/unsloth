@@ -205,7 +205,6 @@ type RecoveryUsage = {
   speed?: unknown;
 };
 
-/** What Anthropic bills at a higher rate: cache writes kept for an hour, and fast mode. */
 export function usageRateDetails(
   usage: RecoveryUsage | undefined,
 ): { cacheWriteHourTokens?: number; speed?: "fast" } {

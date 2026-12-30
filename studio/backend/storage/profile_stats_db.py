@@ -430,7 +430,6 @@ def _metadata_dict(metadata: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 def _reply_model_id(metadata: dict[str, Any]) -> str:
-    """A stopped reply has only the stamp of the model that was asked."""
     return (
         _clean_str(_metadata_dict(metadata, "responseDetails").get("responseModelId"))
         or _clean_str(_metadata_dict(metadata, "contextUsage").get("modelId"))
@@ -447,7 +446,6 @@ def picked_model_id(metadata: dict[str, Any]) -> str:
 
 
 def reply_provider(metadata: dict[str, Any]) -> dict[str, str]:
-    """Empty when a model on this computer wrote the reply."""
     details = {
         **_metadata_dict(metadata, "modelStamp"),
         **_metadata_dict(metadata, "responseDetails"),
@@ -523,7 +521,6 @@ def _token_counts(usage, server, timing):
 def _usage_parts(
     metadata: dict[str, Any],
 ) -> list[tuple[str, tuple[int, int, int, int], dict[str, Any]]]:
-    """(model, token counts, metadata) for the reply, then for a research report written into it."""
     model = _reply_model_id(metadata)
     names = ("contextUsage", "serverTimings", "timing", "researchUsage")
     *reply, report = (_metadata_dict(metadata, name) for name in names)

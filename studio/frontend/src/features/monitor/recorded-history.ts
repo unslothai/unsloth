@@ -22,7 +22,6 @@ export interface RecordedSample {
 }
 
 export interface RecordedHistory {
-  /** Server clock; absent from older servers. */
   now?: number;
   bucket_s: number;
   samples: RecordedSample[];

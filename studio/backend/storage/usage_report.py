@@ -104,7 +104,7 @@ class _Tokens:
         fast: bool = False,
     ) -> None:
         vendor = _PRICE_LIST.get(kind or "")
-        # An exact name only: a prefix match would bill a new model at an older one's price.
+        # A prefix match would bill a new model at an older one's price.
         table = _PRICES.get(vendor or "", {})
         price = table.get(model) or table.get(_DATE_SUFFIX.sub("", model))
         if not price:
@@ -221,7 +221,6 @@ def _external_model(model: str) -> Optional[tuple[str, str]]:
 
 
 def _reply_model(answered: str, picked_id: str) -> str:
-    """A dated name such as gpt-5.5-2026-04-23 joins the model that was picked."""
     picked = _external_model(picked_id)
     if picked and _DATE_SUFFIX.sub("", answered) == picked[1]:
         return picked[1]
@@ -265,7 +264,7 @@ def _read_replies(conn) -> list[_Reply]:
 
 
 def _chat_fingerprint(conn) -> tuple:
-    """A reply gains its token counts after it is first saved, so the newest are measured too."""
+    """A reply gains its token counts after it is first saved."""
     return (
         str(studio_db_path()),
         *conn.execute(
@@ -409,7 +408,6 @@ class _Reader:
         return (provider_id if provider_id in self.providers else REMOVED), model
 
     def _embedder_name(self, model: str, provider_id: str) -> str:
-        """`connection:<name>/<model>`, where either part can hold a slash."""
         name = model.strip()[len(CONNECTION_MODEL_PREFIX) :].strip()
         known = self.providers.get(provider_id, _GONE)
         for label in (known.label, provider_id):

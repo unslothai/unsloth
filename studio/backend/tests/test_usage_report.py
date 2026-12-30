@@ -336,7 +336,6 @@ def test_cost_uses_the_price_list_and_splits_by_kind():
     usage = _spent(million, 100_000, cachedTokens = 600_000, cacheWriteTokens = 100_000)
     _reply(NOW, usage, _claude())
     totals = _report()["totals"]
-    # $5 in, $25 out, cache reads at a tenth and cache writes at 1.25 times the input price.
     assert totals["cost"] == {
         "total": 4.925,
         "input": 1.5,
@@ -355,7 +354,6 @@ def test_long_kept_cache_writes_and_fast_mode_cost_more():
         _spent(million, 0, cacheWriteTokens = million, cacheWriteHourTokens = 400_000, speed = "fast"),
         _claude(),
     )
-    # Twice $5; 1.25 times that for the writes kept 5 minutes, and twice for those kept an hour.
     assert _report()["totals"]["cost"]["cacheWrite"] == 7.5 + 8
 
 

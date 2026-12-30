@@ -251,7 +251,6 @@ export function TimeSeriesChart({
                   />
                 );
               })}
-              {/* The spacer gives way first, so the box stops at the edge of a narrow card. */}
               <div
                 className={cn(
                   "pointer-events-none absolute inset-x-1 top-1 z-10 flex",

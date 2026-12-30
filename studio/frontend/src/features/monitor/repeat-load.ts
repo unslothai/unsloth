@@ -8,7 +8,6 @@ export interface RepeatLoad {
   stop: () => void;
 }
 
-/** `repeatMs` null loads again only when asked. */
 export function repeatLoad<T>({
   fetch,
   onLoaded,

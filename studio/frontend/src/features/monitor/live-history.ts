@@ -82,7 +82,6 @@ export interface MonitorSample {
   decode: number | null;
   prefill: number | null;
   byModel?: ReadonlyMap<string, ModelRates>;
-  /** Recorded history has no rates per model. */
   onlyTotal?: boolean;
   diskRead: number | null;
   diskWrite: number | null;

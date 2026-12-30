@@ -852,7 +852,7 @@ export function ChatProvidersSettings({
 
   const pageTopRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    // scrollIntoView would also scroll past the margin above the title.
+    // scrollIntoView would scroll past the margin above the title.
     pageTopRef.current
       ?.closest("[data-settings-main-scroll]")
       ?.scrollTo({ top: 0 });
