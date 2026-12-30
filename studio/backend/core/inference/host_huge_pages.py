@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Linux: stops asking for 2 MiB pages while the kernel cannot make them. In fragmented RAM each one costs a failed search,
-which slowed page-locking from 1341 to 193 MiB/s and to 4 MiB/s in the worst case."""
+which slowed page-locking from 1341 to 193 MiB/s and to about 11 MiB/s in the slowest load."""
 
 from __future__ import annotations
 
