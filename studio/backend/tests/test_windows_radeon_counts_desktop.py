@@ -215,7 +215,7 @@ def test_only_the_measured_launches_get_the_extra_reserve(monkeypatch):
     for name, sizes in rooms.items():
         for gb in (6, 8, 10, 12, 16, 20, 24, 32, 48):
             assert room(name, gb, lending) == sizes.get(gb)
-    # 8 GB: a picture needs about 170 MiB at once. UD-Q4_K_XL is not measured with enough room yet.
+    # UD-Q4_K_XL at 8 GB is not measured with enough room yet.
     assert room(iq3, 8) == (784, 400, None) and room(qwen, 8) is None
     others = (
         "qwen4-35b-a3b-ud-q4_k_m",
