@@ -73,6 +73,8 @@ import {
   useSettingsDialogStore,
 } from "@/features/settings/stores/settings-dialog-store";
 import { SettingsDialogMount } from "@/features/settings/settings-dialog-mount";
+import { UsageDialogMount } from "@/features/usage/usage-dialog-mount";
+import { useUsageDialogStore } from "@/features/usage/usage-dialog-store";
 import { settingsTabVisible } from "@/features/settings/settings-tab-visibility";
 import {
   triggerShortcut,
@@ -399,6 +401,7 @@ function CredentialBootstrapGate({
   return (
     <>
       <SettingsDialogMount active={active && ready} />
+      <UsageDialogMount active={active && ready} />
       {active && !ready ? <RouteFallback /> : children}
     </>
   );
@@ -418,6 +421,7 @@ const CHAT_ONLY_ALLOWED = new Set([
   "/export",
   "/api-monitor",
   "/monitor",
+  "/usage",
 ]);
 
 // Redirecting these pages on an unmeasured guess strands healthy hosts on /chat.
@@ -585,6 +589,7 @@ function RootLayout() {
   });
 
   const settingsDialogOpen = useSettingsDialogStore((s) => s.open);
+  const usageDialogOpen = useUsageDialogStore((s) => s.open);
   const documentTitle =
     settingsDialogOpen && !isAuthFlowRoute ? t("settings.title") : matchedTitle;
 
@@ -656,7 +661,7 @@ function RootLayout() {
     plain();
   };
 
-  const routeShortcutEnabled = !isAuthFlowRoute && !settingsDialogOpen;
+  const routeShortcutEnabled = !isAuthFlowRoute && !settingsDialogOpen && !usageDialogOpen;
   useShortcut("newChat", () => startNewChat(), {
     enabled: routeShortcutEnabled,
   });
