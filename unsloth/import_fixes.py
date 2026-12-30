@@ -10772,6 +10772,9 @@ def fix_rocm_flash_backward_layout():
             return
         from torch._subclasses.fake_impls import op_implementations_dict
 
+        from unsloth_zoo.torch_config import tag_inductor_cache
+
+        tag_inductor_cache("unsloth/rocm-flash-dv-layout")  # a warm cache replays the old plan
         op = torch.ops.aten._scaled_dot_product_flash_attention_backward.default
         op_implementations_dict.setdefault(op, _fake_flash_backward)
     except Exception as e:

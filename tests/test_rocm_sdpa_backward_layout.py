@@ -15,6 +15,7 @@ from torch._subclasses.fake_impls import op_implementations_dict
 from torch._subclasses.fake_tensor import FakeTensor, FakeTensorMode
 
 OP = torch.ops.aten._scaled_dot_product_flash_attention_backward.default
+CACHE_TAG = "unsloth/rocm-flash-dv-layout"
 LAYOUTS = list(itertools.product(("transposed", "contiguous"), repeat = 3))
 needs_rocm = pytest.mark.skipif(
     not (has_real_cuda() and fixes._is_rocm_torch(torch)), reason = "needs an AMD GPU"
@@ -22,7 +23,9 @@ needs_rocm = pytest.mark.skipif(
 
 
 @pytest.fixture
-def registry():
+def registry(monkeypatch):
+    monkeypatch.setattr(torch.compiler.config, "cache_key_tag", "")
+    monkeypatch.setenv("TORCH_COMPILE_CACHE_KEY_TAG", "")
     probe = fixes._flash_backward_dv_follows_key
     saved = op_implementations_dict.pop(OP, None)
     probe.cache_clear()
@@ -120,6 +123,7 @@ def test_only_affected_rocm_builds_are_patched(monkeypatch, registry, version, r
     for _ in range(2):
         _install(monkeypatch, version, rocm)
     assert (registry.get(OP) is fixes._fake_flash_backward) is installed
+    assert torch.compiler.config.cache_key_tag == (CACHE_TAG if installed else "")
 
 
 def test_a_failed_probe_keeps_torchs_plan(monkeypatch, registry):
@@ -153,34 +157,30 @@ def test_real_and_planned_layouts_agree(registry, layouts):
 
 
 @needs_rocm
-def test_compiled_attention_with_rope_trains(registry):
-    """RoPE leaves the key contiguous and the value transposed, the layouts that stopped the reporter."""
+@pytest.mark.parametrize("layouts", LAYOUTS, ids = "-".join)
+def test_compiled_attention_trains(registry, layouts):
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
     fixes.fix_rocm_flash_backward_layout()
     torch.manual_seed(0)
-    weights = [
-        torch.randn(128, heads * 256, device = "cuda", dtype = torch.bfloat16).div_(12)
-        for heads in (24, 4, 4)
-    ]
-    x = torch.randn(2, 93, 128, device = "cuda", dtype = torch.bfloat16)
-    angle = torch.randn(1, 1, 93, 256, device = "cuda", dtype = torch.bfloat16)
 
-    def attend(x, angle, *weights):
-        q, k, v = ((x @ w).view(2, 93, -1, 256).transpose(1, 2) for w in weights)
-        q, k = (t * angle.cos() + t.roll(1, -1) * angle.sin() for t in (q, k))
-        with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
-            out = torch.nn.functional.scaled_dot_product_attention(
-                q, k, v, is_causal = True, enable_gqa = True
-            )
-        return out.transpose(1, 2).float().square().mean()
+    def make(*shape):
+        return torch.randn(shape, device = "cuda", dtype = torch.float16)
+
+    qkv = [_shaped(make, h, layout) for h, layout in zip((24, 4, 4), layouts)]
+
+    def attend(q, k, v):
+        return torch.nn.functional.scaled_dot_product_attention(
+            q, k, v, is_causal = True, enable_gqa = True
+        )
 
     def grads(fn):
-        leaves = [w.clone().requires_grad_() for w in weights]
-        fn(x, angle, *leaves).backward()
-        return [w.grad.float() for w in leaves]
+        leaves = [t.detach().requires_grad_() for t in qkv]
+        with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
+            fn(*leaves).float().square().sum().backward()
+        return [t.grad.float() for t in leaves]
 
     eager = grads(attend)
     torch._dynamo.reset()
     for want, got in zip(eager, grads(torch.compile(attend))):
-        assert (want - got).norm() <= 0.05 * want.norm()
+        assert (want - got).norm() <= 0.02 * want.norm()
