@@ -64,6 +64,7 @@ function useStarterHost(hostClass: HostClass): StarterHost {
         gpuGb: gpu.memoryTotalGb,
         systemRamGb: gpu.systemRamAvailableGb,
         hostPooledMemory: gpu.loadDeviceSharesHostMemory,
+        mediaGgufMaxGb: gpu.loadDeviceSharesHostMemory ? gpu.mediaGgufMaxGb : undefined,
         denseQuantSchemes: gpu.denseQuantSchemes,
         quantisedStreaming: gpu.quantisedStreaming,
         extraOffloadFitTiers: gpu.extraOffloadFitTiers,
