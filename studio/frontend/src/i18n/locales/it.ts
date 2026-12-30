@@ -8423,6 +8423,8 @@ export const it = {
         "Un passaggio del confronto non è riuscito; i messaggi rimanenti non sono stati inviati.",
       queueProgress: "Messaggio {current} / {total}",
       queuePausedDescription: "Non è stato possibile inviare il messaggio successivo. Riprendi la coda per riprovare.",
+      messageNotSent: "Messaggio non inviato",
+      documentFailedDescription: "Non è stato possibile elaborare {name}. Puoi comunque inviare il messaggio senza questo file.",
       messageNotQueued: "Il messaggio non è stato messo in coda",
       messageNotQueuedDescription: "La chat o le impostazioni sono cambiate. Invialo di nuovo.",
       queueStartFailed: "Impossibile avviare la coda dei messaggi",

@@ -8433,6 +8433,8 @@ export const de = {
         "Ein Vergleichsschritt ist fehlgeschlagen; die übrigen Nachrichten wurden nicht gesendet.",
       queueProgress: "Nachricht {current} / {total}",
       queuePausedDescription: "Die nächste Nachricht konnte nicht gesendet werden. Setze die Warteschlange fort, um es erneut zu versuchen.",
+      messageNotSent: "Nachricht nicht gesendet",
+      documentFailedDescription: "{name} konnte nicht verarbeitet werden. Du kannst die Nachricht trotzdem ohne die Datei senden.",
       messageNotQueued: "Nachricht wurde nicht eingereiht",
       messageNotQueuedDescription: "Der Chat oder die Einstellungen haben sich geändert. Sende sie erneut.",
       queueStartFailed: "Warteschlange konnte nicht gestartet werden",

@@ -2737,14 +2737,11 @@ export function ImagesPage({
     : !external && status?.loaded === true && status.supports_guidance === false;
   const maxSteps = remote
     ? maxStepsFor(remote.family)
-    : !external && status?.loaded === true
+    : !external && !pickInFlight && status?.loaded === true
       ? maxStepsFor(status.family)
       : null;
-  useEffect(() => {
-    if (maxSteps === null || steps <= maxSteps) return;
-    if (restoredRecipe.current) restoredRecipe.current.cutTo = maxSteps;
-    setSteps(maxSteps);
-  }, [maxSteps, steps]);
+  // Never written back to the form: during a pick it already holds the next model's steps.
+  const effectiveSteps = maxSteps === null ? steps : Math.min(steps, maxSteps);
   const effectiveGuidance = guidanceFixed
     ? ((remote ? remote.defaults : status?.generation_defaults)?.guidance ?? DEFAULT_GEN.guidance)
     : guidance;
@@ -3584,8 +3581,7 @@ export function ImagesPage({
     restoredRecipe.current = null;
     // Also when another window or device loaded it.
     seededModel.current.restored = loaded.model_ref;
-    const { recipe, shown, cutTo } = restored;
-    setSteps((cur) => (cur === cutTo ? recipe.steps : cur));
+    const { recipe, shown } = restored;
     // Its LoRAs are this family's, so the family change must not drop them.
     prevLoraFamilyRef.current = loaded.family ?? null;
     setShiftState((cur) => ({ ...cur, key: samplerKeyOf(loaded) }));
@@ -5888,7 +5884,7 @@ export function ImagesPage({
     </>
   );
 
-  const tierNow = { width, height, steps, guidance: effectiveGuidance };
+  const tierNow = { width, height, steps: effectiveSteps, guidance: effectiveGuidance };
   const recommended = shownSettings?.recommended;
   const tiers = qualityTiers(
     recommended
@@ -5897,7 +5893,7 @@ export function ImagesPage({
     maxSteps ?? STEPS_REQUEST_MAX,
   );
   const settingsChanged =
-    steps !== imageDefaultRecipe.steps ||
+    effectiveSteps !== imageDefaultRecipe.steps ||
     effectiveGuidance !== imageDefaultRecipe.guidance ||
     sizeChanged({ width, height }, imageDefaultRecipe, ownStartSize && !remote);
   const applyModelSettings = (recipe: Recipe) => {
@@ -6121,7 +6117,7 @@ export function ImagesPage({
 
     const draft =
       drafting && !compare && !vary
-        ? draftSettings({ width: w, height: h, steps, guidance: effectiveGuidance }, sizeLimits)
+        ? draftSettings({ width: w, height: h, steps: effectiveSteps, guidance: effectiveGuidance }, sizeLimits)
         : null;
 
     const requestFor = (i: number): DiffusionGenerateRequest => {
@@ -6131,8 +6127,8 @@ export function ImagesPage({
         negative_prompt: negativeEngaged ? negativePrompt.trim() || undefined : undefined,
         width: omitSize ? undefined : (draft?.width ?? w),
         height: omitSize ? undefined : (draft?.height ?? h),
-        steps: draft?.steps ?? steps,
-        draft: draft ? { width: w, height: h, steps } : undefined,
+        steps: draft?.steps ?? effectiveSteps,
+        draft: draft ? { width: w, height: h, steps: effectiveSteps } : undefined,
         guidance: effectiveGuidance,
         seed: runBaseSeed,
         seed_is_random: seedPicked || compare ? undefined : true,
@@ -6411,7 +6407,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, inpaintStrength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily, drafting]);
+  }, [setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, effectiveSteps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, inpaintStrength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily, drafting]);
 
   // Latch before the POST, so a multi-run stops even if it loses the race.
   const handleCancelGenerate = useCallback(async () => {
@@ -6544,7 +6540,7 @@ export function ImagesPage({
         ? image.model_kind === "connection" && image.model === external.modelId
         : image.model_kind !== "connection" && recipeModelToReload(image, status, ggufQuantLabel) === null,
     );
-    const full = { ...size, steps: maxSteps !== null ? Math.min(steps, maxSteps) : steps, guidance: 0 };
+    const full = { ...size, steps: effectiveSteps, guidance: 0 };
     const run = drafting ? draftSettings(full, sizeLimits) : full;
     return estimateSeconds(
       {
@@ -6558,7 +6554,7 @@ export function ImagesPage({
       history,
       cloud,
     );
-  }, [cloud, batchSize, controlnetEngaged, count, detailerOn, drafting, editSize, external, height, hires, hiresCapability, images, maxSteps, sizeLimits, sourceDims, status, steps, unifiedEdit, width, workflow]);
+  }, [cloud, batchSize, controlnetEngaged, count, detailerOn, drafting, editSize, external, height, hires, hiresCapability, images, effectiveSteps, sizeLimits, sourceDims, status, unifiedEdit, width, workflow]);
   const compareSdControls = sdCaps;
   const compareContext = useMemo<CompareContext>(
     () => ({
@@ -8701,7 +8697,7 @@ export function ImagesPage({
                   kind="image"
                   model={shownModel}
                   settings={shownSettings}
-                  current={{ steps, guidance, width, height }}
+                  current={{ steps: effectiveSteps, guidance, width, height }}
                   changed={settingsChanged}
                   newSize={sizeChanged({ width, height }, imageDefaultRecipe, true)}
                   onApply={applyModelSettings}
@@ -8725,7 +8721,7 @@ export function ImagesPage({
                           ? `The loaded model is distilled to ${maxSteps} steps, one output head per step: it runs 1 to ${maxSteps}, and the reference workflows use ${maxSteps}.`
                           : "Number of denoising steps. Start with the selected model's default; more steps take longer and may not improve quality."
                       }
-                      value={maxSteps !== null ? Math.min(steps, maxSteps) : steps}
+                      value={effectiveSteps}
                       min={1}
                       max={maxSteps ?? stepsSliderMax(startSteps, steps)}
                       step={1}
@@ -9043,7 +9039,7 @@ export function ImagesPage({
                     modelName={status?.repo_id ?? null}
                     width={width}
                     height={height}
-                    steps={steps}
+                    steps={effectiveSteps}
                     guidance={effectiveGuidance}
                     onRun={runCompare}
                   />
