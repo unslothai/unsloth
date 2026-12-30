@@ -10584,7 +10584,7 @@ def grpo_trainer_compute_loss(function_name, function):
             inputs["old_per_token_logps"] = _stored_old_logps
             _old_logps_store.zero_()
             self._unsloth_old_logps_stored = getattr(self, "_unsloth_old_logps_stored", 0) + 1
-        # The loss returns a placeholder zero when beta is zero and no reference was scored.
+        # mean_kl is a placeholder zero when beta is 0 and no reference was scored.
         if "train" in self._metrics:
             # model.training like TRL; should_evaluate is False under eval_on_start and evaluate().
             mode = "train" if self.model.training else "eval"
