@@ -1240,6 +1240,10 @@ export const vi = {
     title: "Mô hình đang chạy chậm lại",
     description:
       "Một chương trình khác đang dùng bộ nhớ của card đồ họa. Hãy đóng chương trình đó để lấy lại tốc độ tối đa.",
+    ownDescription:
+      "Một mô hình Unsloth khác, chẳng hạn mô hình giọng nói, đang dùng bộ nhớ của card đồ họa. Hãy gỡ mô hình đó khỏi bộ nhớ hoặc chạy nó trên CPU, rồi tải lại mô hình trò chuyện.",
+    reloadDescription:
+      "Bộ nhớ của card đồ họa đã trống trở lại, nhưng một phần mô hình vẫn nằm trong RAM hệ thống. Hãy tải lại mô hình để lấy lại tốc độ tối đa.",
   },
   chatMenu: {
     more: "Tùy chọn cuộc trò chuyện",

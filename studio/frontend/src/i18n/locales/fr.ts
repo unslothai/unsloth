@@ -1145,6 +1145,10 @@ export const fr = {
     title: "Le modèle est ralenti",
     description:
       "Un autre programme utilise la mémoire de la carte graphique. Fermez-le pour retrouver toute la vitesse.",
+    ownDescription:
+      "Un autre modèle d'Unsloth, par exemple le modèle vocal, utilise la mémoire de la carte graphique. Déchargez-le ou exécutez-le sur le processeur, puis rechargez le modèle de chat.",
+    reloadDescription:
+      "La mémoire de la carte graphique est de nouveau libre, mais une partie du modèle est encore dans la mémoire vive. Rechargez le modèle pour retrouver toute la vitesse.",
   },
   // The chat header's "…" menu.
   chatMenu: {

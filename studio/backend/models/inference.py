@@ -2765,6 +2765,11 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
         "a part of the model in system RAM; null where this is not watched. Covers every loaded model "
         "unless one is named.",
     )
+    gpu_memory_squeeze_cause: Optional[Literal["other", "own", "left_over"]] = Field(
+        None,
+        description = "Who took the graphics memory: another program, another model of Unsloth (for example the "
+        "voice model), or left_over: it is free again, but only a reload brings the model back.",
+    )
     loading: List[str] = Field(default_factory = list, description = "Models currently being loaded")
     loaded: List[str] = Field(default_factory = list, description = "Models currently loaded")
     multi_model_mode: Optional[Literal["off", "fit", "always"]] = Field(
