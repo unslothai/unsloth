@@ -45684,8 +45684,6 @@ def _advertised_local_path(model: str) -> Optional[str]:
 _CATALOG_TTL_S = 30.0
 # Files added or removed outside Studio move no counter, so an idle server's old list needs a bound.
 _CATALOG_MAX_STALE_S = 300.0
-# The listed catalog and the one being rebuilt behind it both need their scans, per account.
-_CATALOG_STAMPS_KEPT = 16
 # Per-loop lock: a module-level asyncio.Lock binds to the first loop and can hang others.
 _catalog_locks: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 _catalog_locks_guard = threading.Lock()
@@ -45717,10 +45715,17 @@ def _catalog_lock() -> asyncio.Lock:
         return lock
 
 
+def _account_stamped_cache(owner_cache: dict, name: str) -> dict:
+    """catalog_at -> what was scanned for that catalog."""
+    if not account_access.managed_account():
+        return owner_cache
+    return _account_catalog_cache().setdefault(name, {})
+
+
 def _keep_for_stamp(cache: dict, catalog_at: float, value) -> None:
-    """Call under the cache's lock."""
+    """Keeps two: the listed catalog's and the one being rebuilt behind it. Call under the cache's lock."""
     cache[catalog_at] = value
-    while len(cache) > _CATALOG_STAMPS_KEPT:
+    while len(cache) > 2:
         cache.pop(next(iter(cache)))
 
 
@@ -45771,16 +45776,17 @@ def _resident_media_status(task: str) -> Optional[dict]:
     return status if status and status.get("loaded") else None
 
 
-_MEDIA_PICK_CACHE: dict = {}  # catalog_at -> picks by task
+_MEDIA_PICK_CACHE: dict = {}
 _MEDIA_PICK_CACHE_LOCK = threading.Lock()
 
 
 def _validated_media_picks(catalog_at: float) -> dict:
-    known = _MEDIA_PICK_CACHE.get(catalog_at)
+    cache = _account_stamped_cache(_MEDIA_PICK_CACHE, "media")
+    known = cache.get(catalog_at)
     if known is not None:
         return known
     with _MEDIA_PICK_CACHE_LOCK:
-        known = _MEDIA_PICK_CACHE.get(catalog_at)
+        known = cache.get(catalog_at)
         if known is not None:
             return known
         from core.inference.media_locality import (
@@ -45816,7 +45822,7 @@ def _validated_media_picks(catalog_at: float) -> dict:
                     _PLANNED_ORDINAL.reset(planned)
                 rows.append((model_id, pick, local))
             picks[task] = rows
-        _keep_for_stamp(_MEDIA_PICK_CACHE, catalog_at, picks)
+        _keep_for_stamp(cache, catalog_at, picks)
         return picks
 
 
@@ -45890,16 +45896,17 @@ def _media_model_objects(catalog: list, created: int, catalog_at: float) -> list
     return objects
 
 
-_CUSTOM_STT_CACHE: dict = {}  # catalog_at -> ids
+_CUSTOM_STT_CACHE: dict = {}
 _CUSTOM_STT_CACHE_LOCK = threading.Lock()
 
 
 def _downloaded_custom_stt_ids(catalog_at: Optional[float]) -> tuple[str, ...]:
-    known = _CUSTOM_STT_CACHE.get(catalog_at)
+    cache = _account_stamped_cache(_CUSTOM_STT_CACHE, "speech")
+    known = cache.get(catalog_at)
     if known is not None:
         return known
     with _CUSTOM_STT_CACHE_LOCK:
-        known = _CUSTOM_STT_CACHE.get(catalog_at)
+        known = cache.get(catalog_at)
         if known is not None:
             return known
         from core.inference import stt_sidecar
@@ -45920,7 +45927,7 @@ def _downloaded_custom_stt_ids(catalog_at: Optional[float]) -> tuple[str, ...]:
             logger.debug("custom stt cache scan unavailable for /v1/models: %s", exc)
             ids = ()
         if catalog_at is not None:
-            _keep_for_stamp(_CUSTOM_STT_CACHE, catalog_at, ids)
+            _keep_for_stamp(cache, catalog_at, ids)
         return ids
 
 
@@ -46049,36 +46056,62 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
     return objects
 
 
+def _catalog_is_current(cache: dict) -> bool:
+    """Keyed on 'at', so an empty or failed scan counts too. Studio's own changes end it early."""
+    return bool(
+        cache["at"]
+        and time.monotonic() - cache["at"] <= _CATALOG_TTL_S
+        and cache.get("generation") == _inventory_generation()
+    )
+
+
 async def _cached_local_catalog() -> list:
     """Runs the scan in a worker thread so the event loop is not blocked; a lock collapses bursts."""
-    # Keyed on 'at' so an empty/errored scan is still cached.
-    now = time.monotonic()
-    if _account_catalog_cache()["at"] and (now - _account_catalog_cache()["at"]) <= _CATALOG_TTL_S:
-        return _account_catalog_cache()["models"]
+    cache = _account_catalog_cache()
+    if _catalog_is_current(cache):
+        return cache["models"]
     async with _catalog_lock():
-        now = time.monotonic()
-        if (
-            _account_catalog_cache()["at"]
-            and (now - _account_catalog_cache()["at"]) <= _CATALOG_TTL_S
-        ):
-            return _account_catalog_cache()["models"]
+        if _catalog_is_current(cache):
+            return cache["models"]
+        # Read before the scan, so a download or delete during it leaves the catalog outdated.
+        generation = _inventory_generation()
         try:
             from routes.models import collect_local_models
-            def _scan():
-                # Read before the scan, so a download or delete during it leaves the catalog outdated.
-                generation = _inventory_generation()
-                return generation, _classified_catalog(
+            models = await asyncio.to_thread(
+                lambda: _classified_catalog(
                     collect_local_models(Path("./models").resolve(), materialize_ollama_links = False)
                 )
-
-            generation, models = await asyncio.to_thread(_scan)
+            )
+            scanned_at = time.monotonic()
         except Exception as exc:
             logger.debug("model catalog scan failed: %s", exc)
-            generation, models = None, []
-        _account_catalog_cache().update(models = models, generation = generation)
+            # One failed scan must not empty the list; the next is due after the TTL.
+            models, scanned_at = cache["models"], cache.get("scanned_at")
+            if not _scanned_recently(scanned_at):
+                models, scanned_at = [], None
         # Stamp after the scan, else a scan slower than the TTL leaves the cache already expired.
-        _account_catalog_cache()["at"] = time.monotonic()
-    return _account_catalog_cache()["models"]
+        cache.update(
+            models = models,
+            generation = generation,
+            scanned_at = scanned_at,
+            at = time.monotonic(),
+        )
+    return cache["models"]
+
+
+def _scanned_recently(scanned_at: Optional[float]) -> bool:
+    return scanned_at is not None and time.monotonic() - scanned_at <= _CATALOG_MAX_STALE_S
+
+
+class _ListedCatalog(NamedTuple):
+    models: list
+    at: float
+    generation: Optional[tuple]
+    scanned_at: Optional[float]  # last scan that succeeded
+
+
+def _as_listed(cache: dict, models: list) -> _ListedCatalog:
+    return _ListedCatalog(models, cache["at"], cache.get("generation"), cache.get("scanned_at"))
 
 
 async def _listed_local_catalog() -> tuple[list, float]:
@@ -46086,17 +46119,15 @@ async def _listed_local_catalog() -> tuple[list, float]:
     so a polling client never waits for the scan (#28279). Lookups use _cached_local_catalog instead."""
     cache = _account_catalog_cache()
     listed = cache.get("listed")
-    if listed is not None and cache["at"]:
-        models, at, generation = listed
-        age = time.monotonic() - at
-        if age <= _CATALOG_TTL_S:
-            return models, at
-        # A download or delete through Studio moves the generation: wait for the scan that has it.
-        if age <= _CATALOG_MAX_STALE_S and generation == _inventory_generation():
+    # A download or delete through Studio moves the generation: wait for the scan that has it.
+    if listed is not None and cache["at"] and listed.generation == _inventory_generation():
+        if time.monotonic() - listed.at <= _CATALOG_TTL_S:
+            return listed.models, listed.at
+        if _scanned_recently(listed.scanned_at):
             _refresh_listed_catalog_soon(cache)
-            return models, at
+            return listed.models, listed.at
     models = await _cached_local_catalog()
-    cache["listed"] = (models, cache["at"], cache.get("generation"))
+    cache["listed"] = _as_listed(cache, models)
     return models, cache["at"]
 
 
@@ -46115,15 +46146,15 @@ async def _refresh_listed_catalog(cache: dict) -> None:
         _downloaded_custom_stt_ids(at)
 
     models = await _cached_local_catalog()
-    at, generation = cache["at"], cache.get("generation")
+    listed = _as_listed(cache, models)
     try:
-        await asyncio.to_thread(_scan_dependents, at)
+        await asyncio.to_thread(_scan_dependents, listed.at)
     except Exception as exc:  # noqa: BLE001 - the next listing retries it and reports it
         logger.debug("model list refresh incomplete: %s", exc)
-    cache["listed"] = (models, at, generation)
+    cache["listed"] = listed
     try:
         # Holds one catalog, so only once this one is listed.
-        await asyncio.to_thread(_servable_catalog_scan, models, at)
+        await asyncio.to_thread(_servable_catalog_scan, listed.models, listed.at)
     except Exception as exc:  # noqa: BLE001
         logger.debug("model servability refresh failed: %s", exc)
 
@@ -46492,7 +46523,10 @@ def _pinned_quant_row(model_id: str, objects: list[dict]) -> Optional[dict]:
 
 
 def _scanned_capabilities(model_id: str, variant: str) -> Optional[dict]:
-    for info in _account_catalog_cache()["models"] or ():
+    cache = _account_catalog_cache()
+    # The servability scan fills these in, so a catalog newer than the listed one has none yet.
+    listed = cache.get("listed")
+    for info in (*(cache["models"] or ()), *(listed.models if listed else ())):
         found = getattr(info, "_scan_chat_capabilities", None)
         if (
             found

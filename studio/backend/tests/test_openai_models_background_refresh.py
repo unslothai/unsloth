@@ -65,12 +65,18 @@ def scan(monkeypatch):
 
 def _age(cache, seconds):
     """Move the listed catalog into the past, stamps of its scans included."""
-    models, at, generation = cache["listed"]
-    for stamped in (inf._MEDIA_PICK_CACHE, inf._CUSTOM_STT_CACHE):
-        if at in stamped:
-            stamped[at - seconds] = stamped.pop(at)
-    cache["listed"] = (models, at - seconds, generation)
-    cache["at"] = at - seconds
+    listed = cache["listed"]
+    at, scanned_at = listed.at - seconds, listed.scanned_at and listed.scanned_at - seconds
+    for stamped in (
+        inf._MEDIA_PICK_CACHE,
+        inf._CUSTOM_STT_CACHE,
+        cache.get("media", {}),
+        cache.get("speech", {}),
+    ):
+        if listed.at in stamped:
+            stamped[at] = stamped.pop(listed.at)
+    cache["listed"] = listed._replace(at = at, scanned_at = scanned_at)
+    cache.update(at = at, scanned_at = scanned_at)
 
 
 async def _listed(**kwargs):
@@ -105,7 +111,6 @@ def test_a_list_that_may_be_wrong_waits_for_the_scan(scan, why):
         scan.name = "second"
         if why == "changed":
             scan.generation += 1
-            _age(inf._CATALOG_CACHE, inf._CATALOG_TTL_S + 1)
         else:
             _age(inf._CATALOG_CACHE, inf._CATALOG_MAX_STALE_S + 1)
         assert await _listed() == ["second"]
@@ -113,7 +118,7 @@ def test_a_list_that_may_be_wrong_waits_for_the_scan(scan, why):
     asyncio.run(_run())
 
 
-def test_a_change_during_the_refresh_is_not_hidden_past_the_ttl(scan):
+def test_a_change_during_the_refresh_is_in_the_next_list(scan):
     async def _run():
         assert await _listed() == ["first"]
         _age(inf._CATALOG_CACHE, inf._CATALOG_TTL_S + 1)
@@ -125,8 +130,9 @@ def test_a_change_during_the_refresh_is_not_hidden_past_the_ttl(scan):
         scan.open.set()
         await inf._CATALOG_CACHE["refresh"]
         scan.name = "second"
-        _age(inf._CATALOG_CACHE, inf._CATALOG_TTL_S + 1)
         assert await _listed() == ["second"]
+        scan.name = "third"
+        assert await _listed() == ["second"], "one change caused more than one scan"
 
     asyncio.run(_run())
 
@@ -157,13 +163,79 @@ def test_a_lookup_never_reads_an_expired_list(scan):
     asyncio.run(_run())
 
 
-def test_a_failed_scan_is_not_served_past_the_ttl(scan):
+def test_a_failed_first_scan_is_retried_by_a_waiting_request(scan):
     async def _run():
         scan.fail = True
         assert await _listed() == []
+        assert await _listed() == []
+        assert scan.calls.count("catalog") == 1
         scan.fail = False
         _age(inf._CATALOG_CACHE, inf._CATALOG_TTL_S + 1)
         assert await _listed() == ["first"]
+
+    asyncio.run(_run())
+
+
+def test_a_failed_refresh_keeps_the_last_good_list_for_a_while(scan):
+    async def _run():
+        cache = inf._CATALOG_CACHE
+        assert await _listed() == ["first"]
+        scan.fail = True
+        for _ in range(3):
+            _age(cache, inf._CATALOG_TTL_S + 1)
+            assert await _listed() == ["first"]
+            await cache["refresh"]
+            assert await _listed() == ["first"]
+        assert scan.calls.count("catalog") == 4, "a failed scan was not left alone for the TTL"
+        _age(cache, inf._CATALOG_MAX_STALE_S)
+        assert await _listed() == []
+
+    asyncio.run(_run())
+
+
+def test_quant_pins_keep_their_capabilities_during_a_refresh(scan, monkeypatch):
+    def _servable(info):
+        info._scan_chat_capabilities = {"Q4": {"tools": True}, "Q8": {"tools": True}}
+        return True, ("Q4", "Q8")
+
+    from core.inference import local_model_resolver as resolver
+
+    monkeypatch.setattr(resolver, "local_servable_model", _servable)
+    monkeypatch.setattr(resolver, "warm_index_soon", lambda: None)
+    monkeypatch.setattr(resolver, "index_is_built", lambda: True)
+    monkeypatch.setattr(
+        resolver, "local_gguf_pinned_variant", lambda ref, allow_scan = True: ref.rpartition(":")[2]
+    )
+
+    async def _pins():
+        rows = await inf._openai_catalog_objects(quant_pins = True, stale_ok = True)
+        return {row["id"]: row.get("capabilities") for row in rows if ":" in row["id"]}
+
+    async def _run():
+        expected = {"first:Q4": {"tools": True}, "first:Q8": {"tools": True}}
+        assert await _pins() == expected
+        _age(inf._CATALOG_CACHE, inf._CATALOG_TTL_S + 1)
+        # Hold a refresh between its catalog scan and its servability scan.
+        monkeypatch.setattr(inf, "_refresh_listed_catalog_soon", lambda cache: None)
+        await inf._cached_local_catalog()
+        assert not hasattr(inf._CATALOG_CACHE["models"][0], "_scan_chat_capabilities")
+        assert await _pins() == expected
+
+    asyncio.run(_run())
+
+
+def test_many_accounts_polling_in_turn_rebuild_nothing(scan, monkeypatch):
+    accounts = [AccountContext(f"{i:032x}", f"user{i}") for i in range(1, 25)]
+    monkeypatch.setattr(account_access, "filter_model_rows", lambda rows: rows)
+    monkeypatch.setattr(account_access, "resident_hidden", lambda *a, **k: False)
+
+    async def _run():
+        for account in accounts:
+            await arun_as(account, _listed())
+        scan.calls.clear()
+        for account in accounts * 2:
+            await arun_as(account, _listed())
+        assert scan.calls == []
 
     asyncio.run(_run())
 
