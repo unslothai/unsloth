@@ -866,6 +866,7 @@ def test_a_run_saves_the_exchange_as_a_new_chat(monkeypatch):
     ]
     assert assistant["metadata"]["scheduledTask"] == {"taskId": task["id"], "runId": run["id"]}
     assert assistant["metadata"]["responseDetails"]["modelId"] == "gemma-3"
+    assert "contextUsage" not in assistant["metadata"]
     duration = assistant["metadata"]["reasoningDuration"]
     assert isinstance(duration, int) and assistant["metadata"]["reasoningDurations"] == [duration]
 
@@ -5702,3 +5703,37 @@ def test_a_decoded_object_arguments_delta_does_not_fail_the_run():
 
     reply = asyncio.run(_collect_chat_completion(steps.relay(lines()), "m"))
     assert json.loads(reply.body)["choices"][0]["message"]["content"] == "Done."
+
+
+def test_scheduled_chat_keeps_reported_usage_separate_from_active_context(monkeypatch):
+    from storage.profile_stats_db import compute_profile_stats, export_usage_csv
+
+    _serving_llama(monkeypatch, reasoning = False)
+    usage = {
+        "prompt_tokens": 95,
+        "completion_tokens": 5,
+        "total_tokens": 100,
+        "context_tokens": 80,
+        "cache_creation_input_tokens": 10,
+        "prompt_tokens_details": {"cached_tokens": 30},
+    }
+    task, run = claim_manual_run()
+    final = {"choices": [], "usage": usage}
+    stream = _local_stream(
+        _delta("Done."), "data: " + json.dumps(final) + "\n\n", "data: [DONE]\n\n"
+    )
+    answer = generate(monkeypatch, FakeProducer(stream), task)
+    thread_id = scheduler_module.save_chat(task, run, answer, 1_000, 2_000)
+    metadata = studio_db.list_chat_messages(thread_id)[1]["metadata"]
+    assert metadata["contextUsage"] == {
+        "promptTokens": 95,
+        "completionTokens": 5,
+        "totalTokens": 100,
+        "contextTokens": 80,
+        "cachedTokens": 30,
+        "cacheWriteTokens": 10,
+        "modelId": answer.model,
+    }
+    assert compute_profile_stats()["totals"]["totalTokens"] == 100
+    _, row = export_usage_csv().splitlines()
+    assert row.endswith(f",chat,{answer.model},95,5,100,30")

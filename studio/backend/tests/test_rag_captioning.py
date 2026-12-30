@@ -209,6 +209,27 @@ def test_vision_complete_omits_header_when_unauthenticated(monkeypatch):
     assert captured["trust_env"] is False
 
 
+def test_vision_complete_carries_a_budget_changed_since_launch(monkeypatch):
+    from types import SimpleNamespace
+
+    import httpx
+
+    import routes.inference as inference_route
+
+    backend = SimpleNamespace(
+        _launched_reasoning_budget = (-1, ""),
+        _reasoning_budget = 90,
+        _reasoning_budget_message = "Answer now.",
+    )
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    sent: dict = {}
+    monkeypatch.setattr(
+        httpx, "post", lambda _url, *, json, **_kwargs: sent.update(json) or SimpleNamespace()
+    )
+    captioner._vision_complete("http://x", "local", b"i", prompt = "p", timeout = 5.0, max_tokens = 8)
+    assert (sent["thinking_budget_tokens"], sent["reasoning_budget_message"]) == (90, "Answer now.")
+
+
 @pytest.mark.parametrize(
     ("template", "expected"),
     [
