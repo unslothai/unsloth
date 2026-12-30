@@ -247,9 +247,10 @@ const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{L}+)?/gu;
 const units = (text: string): string[] =>
   [...text.matchAll(AMOUNT)].map(([, sign, unit = ""]) => sign ?? terms(unit)[0] ?? unit);
 
-/** 45.00 is 45, 45.50 is 45.5, and 1,200 is 1200. */
+/** 45.50 is 45.5, 1,200 is 1200, and 100Mbps is 100. */
 function plainNumber(term: string): number | string {
-  const value = Number(term.replace(/[.,](?=\d{3}(?!\d))/g, "").replace(",", "."));
+  const digits = term.replace(/(?<=\p{N})\p{L}+$/u, "");
+  const value = Number(digits.replace(/,(?=\d{3}(?!\d))/g, "").replace(",", "."));
   return Number.isNaN(value) ? term : value;
 }
 
@@ -318,13 +319,13 @@ function givesAnotherNumber(
   if (/^(?:19|20)\d\d$/.test(number!) && !/\p{Sc}/u.test(unit!)) return false;
   const words = wanted.filter((term) => term !== number);
   const sentences = passage.sentences();
-  if (!sentences.some(({ sentence }) => ENGLISH.test(sentence))) return false;
   const amount = plainNumber(number!);
   const other = sentences.find(
-    ({ found, amounts }) =>
+    ({ sentence, found, amounts }) =>
       words.filter((term) => found.has(term)).length * 2 >= words.length &&
       amounts().units.includes(unit!) &&
-      !amounts().before(amount),
+      !amounts().before(amount) &&
+      ENGLISH.test(sentence),
   );
   const lead = wanted.slice(0, wanted.indexOf(number!));
   if (!other || !lead.some((term) => other.found.has(term))) return false;
