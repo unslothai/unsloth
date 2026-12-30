@@ -7,6 +7,7 @@ import json
 import re
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -88,6 +89,9 @@ def env(tmp_path, monkeypatch):
         return NEW_TTS if filename.startswith("New-TTS-GGUF/") else None
 
     monkeypatch.setattr(acm, "_hub_listing", listing)
+    monkeypatch.setattr(
+        acm, "_public_files", lambda repo, commit = "": (acm._hub_listing(repo, "", False), commit)
+    )
     monkeypatch.setattr(acm, "read_remote_header", header)
     runtime = tmp_path / "runtime"
     (runtime / "bin").mkdir(parents = True)
@@ -489,3 +493,86 @@ def test_the_smallest_variant_skips_quants_a_gpu_cannot_run():
     header = AudioCppHeader("audiocpp", "kokoro_tts")
     row = catalog.catalog_row(repo, "kokoro_tts", {}, files, lambda _files: header)
     assert row.smallest_size_bytes == 40_000_000
+
+
+def test_the_community_repos_are_asked_beside_the_umbrella(env, monkeypatch):
+    listing, asked = acm._hub_listing, threading.Event()
+
+    def beside(repo_id, folder, token):
+        if repo_id == AUDIO_CPP_REPO:
+            assert asked.wait(20), "the community repos waited for the umbrella listing"
+        else:
+            asked.set()
+        return listing(repo_id, folder, token)
+
+    monkeypatch.setattr(acm, "_hub_listing", beside)
+    payload = catalog.audio_catalog_payload()
+    assert payload.source == "hub"
+    ids = [m.id for m in payload.models]
+    assert ids[-1] == "Jmica/Drama-3-GGUF" and ids[:-1] == sorted(ids[:-1], key = str.lower)
+    assert env["calls"]["hub"] == 2
+
+
+def test_a_build_looks_for_the_runtime_a_few_times_not_per_variant(env, monkeypatch):
+    find, looked = audio_cpp_server.find_audio_cpp_server_binary, []
+    env["umbrella"] += [RepoFile(f"T{n}-GGUF/t{n}-q8_0.gguf", 100) for n in range(40)]
+    monkeypatch.setattr(
+        audio_cpp_server, "find_audio_cpp_server_binary", lambda: looked.append(1) or find()
+    )
+    catalog.audio_catalog_payload()
+    assert len(looked) < 40
+
+
+def test_a_refresh_and_a_restart_ask_only_for_repos_that_changed(env, monkeypatch):
+    shas = {AUDIO_CPP_REPO: "1" * 40, "Jmica/Drama-3-GGUF": "2" * 40}
+    asked = []
+    monkeypatch.setattr(
+        acm,
+        "_public_files",
+        lambda repo, commit = "": (
+            asked.append(repo) or (acm._hub_listing(repo, "", False), commit or shas[repo])
+        ),
+    )
+
+    class Api:
+        def __init__(self, token = None):
+            assert token is False
+
+        def list_models(self, **_kwargs):
+            asked.append("commits")
+            return [SimpleNamespace(id = repo, sha = sha) for repo, sha in shas.items()]
+
+    monkeypatch.setattr("huggingface_hub.HfApi", Api)
+
+    def later():
+        asked.clear()
+        acm._listing_cache.clear()
+        catalog.forget_audio_catalog()
+        payload = catalog.audio_catalog_payload()
+        assert payload.source == "hub"
+        return [m.model_dump() for m in payload.models]
+
+    first = later()
+    assert sorted(asked) == ["Jmica/Drama-3-GGUF", AUDIO_CPP_REPO]
+    assert later() == first and asked == ["commits"]
+    shas[AUDIO_CPP_REPO] = "3" * 40
+    env["umbrella"].append(RepoFile("Extra-GGUF/new-tts-q8_0.gguf", 300))
+    assert len(later()) == len(first) + 1 and asked == ["commits", AUDIO_CPP_REPO]
+    tagged = {AUDIO_CPP_REPO: shas[AUDIO_CPP_REPO]}
+    monkeypatch.setattr(
+        Api,
+        "list_models",
+        lambda _self, **_kw: [SimpleNamespace(id = r, sha = s) for r, s in tagged.items()],
+    )
+    sizes = {row["id"]: row["size_bytes"] for row in later()}
+    assert asked == ["Jmica/Drama-3-GGUF"] and sizes["Jmica/Drama-3-GGUF"]
+    files = acm._public_files
+    monkeypatch.setattr(
+        acm, "_public_files", lambda repo, _c = "": 1 / 0 if repo != AUDIO_CPP_REPO else files(repo)
+    )
+    sizes = {row["id"]: row["size_bytes"] for row in later()}
+    assert not sizes["Jmica/Drama-3-GGUF"]
+    monkeypatch.setattr(acm, "_public_files", files)
+    monkeypatch.setattr(Api, "list_models", lambda _self, **_kw: 1 / 0)
+    later()
+    assert sorted(asked) == ["Jmica/Drama-3-GGUF", AUDIO_CPP_REPO]

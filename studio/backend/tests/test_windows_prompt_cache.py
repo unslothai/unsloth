@@ -95,9 +95,8 @@ def test_commit_bounds_the_cache(launch, monkeypatch):
     commit(monkeypatch, 4096)
     cmd = win(launch, n_parallel = 2)
     assert cache_ram_flags(cmd) == ["0"] and IDLE not in cmd
-    # A page file that can grow counts.
     commit(monkeypatch, 4096, growth_mib = 256 * 1024)
-    assert cache_ram_flags(win(launch)) == [str(full)]
+    assert cache_ram_flags(win(launch)) == [str(lc._SAVED_CHATS_PAGEFILE_MIB)]
 
 
 def test_the_commit_rule_charges_what_the_kit_measured(monkeypatch):

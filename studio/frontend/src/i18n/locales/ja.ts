@@ -9553,6 +9553,7 @@ export const ja = {
       deleteAll: "{count} 件すべて削除",
       folder: "フォルダー: {path}",
       reclaimed: "{size} のディスク容量を解放します。",
+      ownParts: "{assets} にあるこのモデルのファイル ({size}) も含まれます。",
       retained: "{size} の共有アセットはディスクに残ります: {assets} は {models} がまだ必要としています。",
       freeable: "これにより、ほかに必要とされていない共有アセット ({assets}) が {size} 残ります。「デバイス上」タブの「空き容量を確保」で削除できます。",
     },

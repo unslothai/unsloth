@@ -536,10 +536,10 @@ test("an id with a complete copy is never also marked partial", () => {
   const start = dedupe.indexOf("export function partialSetFromRows");
   assert.ok(start > 0, "the helper exists");
   const body = dedupe.slice(start, dedupe.indexOf("\n}", start));
-  assert.match(body, /if \(repoId && !row\.partial\) complete\.add/);
+  assert.match(body, /if \(repoId && !isUnfinishedRow\(row\)\) complete\.add/);
   assert.match(
     body,
-    /if \(row\.partial && !complete\.has\(key\)\) partial\.add\(key\)/,
+    /if \(isUnfinishedRow\(row\) && !complete\.has\(key\)\) partial\.add\(key\)/,
   );
   assert.ok(
     read("../src/features/hub/inventory/index.ts").includes(
