@@ -29,7 +29,7 @@ import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import { onAgentReopened } from "../agent-reopened";
 import { newClawConversation } from "../api";
-import { openApprovals } from "../events";
+import { openApprovals } from "../event-state";
 import { useClawStore } from "../store";
 import { useNow } from "../use-now";
 import { ClawAgentMenu } from "./claw-agent-menu";

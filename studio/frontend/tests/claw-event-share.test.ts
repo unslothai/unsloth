@@ -6,14 +6,16 @@ import test from "node:test";
 import * as zustand from "zustand";
 
 import * as eventShare from "../src/features/claw/event-share.ts";
-import * as events from "../src/features/claw/events.ts";
+import * as eventState from "../src/features/claw/event-state.ts";
 import { createTellOnce } from "../src/features/claw/tell-once.ts";
 import type { ClawEvent } from "../src/features/claw/types.ts";
 import { openStreamResponse } from "../src/lib/open-stream-response.ts";
-import { installLocalStorageFake } from "./helpers/kit.ts";
+import { installLocalStorageFake, registerBundlerResolver } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 installLocalStorageFake();
+registerBundlerResolver();
+const events = await import("../src/features/claw/events.ts");
 const settle = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
 
 class FakeChannel {
@@ -51,6 +53,7 @@ function fakeLocks() {
 }
 
 type Store = typeof import("../src/features/claw/store.ts");
+type Follow = typeof import("../src/features/claw/follow-events.ts");
 
 function browser({ shared = true } = {}) {
   const locks = fakeLocks();
@@ -71,13 +74,20 @@ function browser({ shared = true } = {}) {
   };
   const tab = () => {
     const stop = new AbortController();
-    const { useClawStore, followClawEvents, onClawEffect, refreshClawStatus } = loadWithStubs<Store>(
-      new URL("../src/features/claw/store.ts", import.meta.url),
+    const api = { CLAW_API: "/api/claw", getClawStatus: status };
+    const auth = { AUTH_SESSION_CLEARED_EVENT: "cleared", getAuthSessionEpoch: () => 1 };
+    const store = loadWithStubs<Store>(new URL("../src/features/claw/store.ts", import.meta.url), {
+      zustand,
+      "@/features/auth": auth,
+      "./status-api": api,
+      "./event-state": eventState,
+    });
+    const { useClawStore, onClawEffect, refreshClawStatus } = store;
+    const { followClawEvents } = loadWithStubs<Follow>(
+      new URL("../src/features/claw/follow-events.ts", import.meta.url),
       {
-        zustand,
         "@/features/auth": {
-          AUTH_SESSION_CLEARED_EVENT: "cleared",
-          getAuthSessionEpoch: () => 1,
+          ...auth,
           authFetch: async (url: string, { signal }: { signal: AbortSignal }) => {
             const after = Number(url.split("after=")[1]);
             server.opened.push(after);
@@ -106,7 +116,8 @@ function browser({ shared = true } = {}) {
           },
         },
         "@/lib/thread-open-prefetch": { expectThreadOpen: () => undefined },
-        "./api": { CLAW_API: "/api/claw", getClawStatus: status },
+        "./status-api": api,
+        "./events": events,
         "./event-share": {
           ...eventShare,
           createEventShare: (receive: (message: eventShare.SharedMessage) => void) =>
@@ -115,7 +126,7 @@ function browser({ shared = true } = {}) {
               locks: shared ? locks : null,
             }),
         },
-        "./events": events,
+        "./store": store,
       },
     );
     const got: number[] = [];

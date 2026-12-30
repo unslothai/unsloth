@@ -6,12 +6,15 @@ import test from "node:test";
 import {
   type ClawEventState,
   type PendingSend,
-  applyClawEvent,
   openApprovals,
   resolvePendingSend,
-} from "../src/features/claw/events.ts";
+} from "../src/features/claw/event-state.ts";
 import { clawMessagePlaces } from "../src/features/claw/queue.ts";
 import type { ClawQueued, ClawStatus } from "../src/features/claw/types.ts";
+import { registerBundlerResolver } from "./helpers/kit.ts";
+
+registerBundlerResolver();
+const { applyClawEvent } = await import("../src/features/claw/events.ts");
 
 const idle = { active: false, started_at: null, origins: [], run_id: null, thread_id: null };
 const busy: ClawStatus["turn"] = { ...idle, active: true, started_at: 1, run_id: "claw-1", thread_id: "t1" };

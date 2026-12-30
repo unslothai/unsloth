@@ -23,7 +23,6 @@ _BORROWED = (
     "_GLOB_META_RE",
     "_MAX_PATH_SCAN_CHARS",
     "_PATH_CTORS",
-    "_PATH_PASSTHROUGH_ATTRS",
     "_REDIR_PREFIX_RE",
     "_SANDBOX_SITE_DIR",
     "_WIN_DRIVE_RE",
@@ -2651,7 +2650,7 @@ class _PlainParents(ast.NodeTransformer):
         self.ctors, self.joins, self.known = ctors, joins, {}
 
     def _text(self, node) -> str:
-        text = _folded_path(node, self.known, self.ctors, self.joins) or ""
+        text = _tools._folded_path(node, self.known, self.ctors, self.joins) or ""
         return "" if "\x00" in text or "\x02" in text else text
 
     def visit_Attribute(self, node):
@@ -2677,7 +2676,7 @@ class _PlainParents(ast.NodeTransformer):
 
 def _python_with_plain_parents(tree):
     """The same tree if a path in it has two values or is resolved: `.parent` then stays an escape."""
-    nodes = _tree_nodes(tree)
+    nodes = _tools._tree_nodes(tree)
     if not any(isinstance(node, ast.Attribute) and node.attr == "parent" for node in nodes):
         return tree
     fold = _PlainParents(*_python_path_fold_aliases(tree))
@@ -2686,7 +2685,7 @@ def _python_with_plain_parents(tree):
     bound: set = set()
     for node in nodes:
         if isinstance(node, ast.Attribute):
-            if node.attr in _PATH_PASSTHROUGH_ATTRS:
+            if node.attr in _tools._PATH_PASSTHROUGH_ATTRS:
                 return tree
             continue
         if isinstance(node, ast.Name):
@@ -2696,7 +2695,7 @@ def _python_with_plain_parents(tree):
         else:
             names = tuple(getattr(node, field, None) for field in ("name", "asname", "rest"))
         for name in names:
-            if name in _PATH_PASSTHROUGH_ATTRS or (name in bound and name in fold.known):
+            if name in _tools._PATH_PASSTHROUGH_ATTRS or (name in bound and name in fold.known):
                 return tree
             bound.add(name)
     return plain

@@ -93,7 +93,7 @@ export function ClawAvatar({ size, badge = true }: { size: "sm" | "lg"; badge?: 
         />
       )}
       {badge && waiting > 0 ? (
-        <span className="absolute -top-0.5 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white tabular-nums ring-2 ring-background">
+        <span className="absolute -top-0.5 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-ui-10 font-semibold leading-none text-white tabular-nums ring-2 ring-background">
           {waiting}
         </span>
       ) : null}

@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
-import { readFastApiError } from "@/lib/format-fastapi-error";
 import type {
   ClawChatStep,
   ClawConversation,
@@ -21,25 +20,9 @@ import type {
   ClawStatus,
   DeepPartial,
 } from "./types";
+import { call, CLAW_API, ClawApiError, getClawStatus } from "./status-api";
 
-export const CLAW_API = "/api/claw";
-
-export class ClawApiError extends Error {
-  readonly status: number;
-
-  constructor(message: string, status: number) {
-    super(message);
-    this.status = status;
-  }
-}
-
-async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await authFetch(`${CLAW_API}${path}`, init);
-  if (!response.ok) {
-    throw new ClawApiError(await readFastApiError(response), response.status);
-  }
-  return (await response.json()) as T;
-}
+export { CLAW_API, ClawApiError, getClawStatus };
 
 function json(method: string, body?: unknown): RequestInit {
   return {
@@ -49,7 +32,6 @@ function json(method: string, body?: unknown): RequestInit {
   };
 }
 
-export const getClawStatus = () => call<ClawStatus>("/status");
 export const startClaw = () => call<ClawStatus>("/start", json("POST", {}));
 export const stopClaw = () => call<ClawStatus>("/stop", json("POST", {}));
 export const rebootClaw = () => call<ClawStatus>("/restart", json("POST"));

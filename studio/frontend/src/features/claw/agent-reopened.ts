@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { ClawSearch } from "./claw-search";
-import { openApprovals } from "./events";
+import { openApprovals } from "./event-state";
 import { useClawStore } from "./store";
 
 const EVENT = "unsloth:agent-reopened";

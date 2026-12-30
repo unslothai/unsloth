@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useEffect, useMemo } from "react";
-import { openApprovals } from "./events";
+import { openApprovals } from "./event-state";
 import { useClawStore } from "./store";
 
 export function useClawAttention(onClaw: boolean): { notice: boolean; approvals: number } {

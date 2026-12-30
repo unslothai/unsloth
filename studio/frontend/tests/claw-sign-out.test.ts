@@ -17,8 +17,7 @@ type Store = typeof import("../src/features/claw/store.ts");
 const stubs: Record<string, unknown> = {
   zustand,
   "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: SIGNED_OUT, getAuthSessionEpoch: () => epoch },
-  "./api": { getClawStatus: () => new Promise((resolve) => (answer = resolve)) },
-  "./event-share": { createEventCursor: () => null },
+  "./status-api": { getClawStatus: () => new Promise((resolve) => (answer = resolve)) },
 };
 const { useClawStore, refreshClawStatus } = loadWithStubs<Store>(
   new URL("../src/features/claw/store.ts", import.meta.url),

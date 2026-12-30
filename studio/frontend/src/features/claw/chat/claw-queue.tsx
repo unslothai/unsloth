@@ -9,7 +9,7 @@ import { translate, useT } from "@/i18n";
 import { TelegramLogo } from "../telegram-logo";
 import { ClawApiError, unqueueClawMessage } from "../api";
 import { useClawThread } from "../claw-thread-context";
-import type { PendingSend } from "../events";
+import type { PendingSend } from "../event-state";
 import { clawMessagePlaces } from "../queue";
 import { refreshClawStatus, useClawStore } from "../store";
 

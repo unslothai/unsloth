@@ -14,7 +14,7 @@ export const ClawStage = lazyWithoutSuspense(() => loader.load().then((window) =
 export const ClawHeader = lazyWithoutSuspense(() => loader.load().then((window) => window.ClawHeader));
 
 export function preloadClawWindow(): Promise<unknown> {
-  return Promise.all([ClawStage.preload(), ClawHeader.preload()]);
+  return Promise.all([ClawStage.preload(), ClawHeader.preload(), import("../background")]);
 }
 
 function inThread<P extends object>(pick: (window: ClawWindow) => ComponentType<P>): ComponentType<P> {

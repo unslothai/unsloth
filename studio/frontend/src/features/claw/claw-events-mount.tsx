@@ -3,7 +3,8 @@
 
 import { useEffect } from "react";
 import { requestChatHistoryPoll } from "@/lib/chat-history-poll";
-import { followClawEvents, onClawEffect, refreshClawStatus, useClawStore } from "./store";
+import { followClawEvents } from "./follow-events";
+import { onClawEffect, refreshClawStatus, useClawStore } from "./store";
 
 const PAGE_REFRESH_MS = 30_000;
 let refetching = false;

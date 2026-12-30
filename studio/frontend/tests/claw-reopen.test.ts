@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { openApprovals } from "../src/features/claw/events.ts";
+import { openApprovals } from "../src/features/claw/event-state.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -14,7 +14,7 @@ const useClawStore = {
 };
 const { leaveAgent, returnToAgent } = loadWithStubs<typeof import("../src/features/claw/agent-reopened.ts")>(
   new URL("../src/features/claw/agent-reopened.ts", import.meta.url),
-  { "./events": { openApprovals }, "./store": { useClawStore } },
+  { "./event-state": { openApprovals }, "./store": { useClawStore } },
 );
 
 test("the Agent tab returns to the chat that was open, or to the current one when it has news", () => {

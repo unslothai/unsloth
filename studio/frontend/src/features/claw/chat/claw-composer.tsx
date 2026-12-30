@@ -25,7 +25,7 @@ import { ClawCommandList } from "./claw-command-list";
 import { answeringInstead, elapsedLabel, modelLabel } from "./claw-state";
 import { ModelGone } from "../pickers";
 import { useNow } from "../use-now";
-import { openApprovals } from "../events";
+import { openApprovals } from "../event-state";
 import { useClawStore } from "../store";
 import { useClawLifecycle } from "./use-claw-lifecycle";
 import { useClawView } from "./use-claw-view";

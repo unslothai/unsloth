@@ -310,6 +310,8 @@ def test_heredoc_text_that_may_run_still_names_host_paths(host, command):
         ("from os.path import realpath as r\nPath(r('link')).parent.mkdir()  # /", True),
         ("p = Path('a/b')\np = p2 = make()\np.parent.mkdir()  # /", True),
         ("p = Path('a/b')\ndef f(p): p.parent.mkdir()\nf(make())  # /", True),
+        ("for p in [Path('a/b'), Path('/srv/x/y')]: p.parent.mkdir()", True),
+        ("p, q = Path('/srv/x/y'), 1\np.parent.mkdir()", True),
     ],
 )
 def test_the_parent_of_a_literal_path_is_its_folder(host, code, outside):

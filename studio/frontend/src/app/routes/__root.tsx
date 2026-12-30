@@ -38,8 +38,7 @@ import { type ChatSearch, queryParam } from "@/features/chat/chat-search";
 import type { ChatSurface } from "@/features/claw";
 // eslint-disable-next-line no-restricted-imports -- the index would load the whole Claw window at startup.
 import {
-  ClawEventsMount,
-  ClawNotifier,
+  ClawBackground,
   type ClawSearch,
   validateClawSearch,
 } from "@/features/claw/startup";
@@ -1005,8 +1004,13 @@ function RootLayout() {
       {/* Keep these mounts last so existing React useId paths do not shift. */}
       {!isAuthFlowRoute && <HubSourceNoticeMount />}
       {!isAuthFlowRoute && <ScheduledTaskRunNotifier />}
-      {!isAuthFlowRoute && isOwner && <ClawEventsMount />}
-      {!isAuthFlowRoute && isOwner && <ClawNotifier />}
+      {!isAuthFlowRoute && isOwner && (
+        <LazyImportBoundary fallback={null}>
+          <Suspense fallback={null}>
+            <ClawBackground />
+          </Suspense>
+        </LazyImportBoundary>
+      )}
       {!isAuthFlowRoute && <NowPlayingMount />}
       {!isAuthFlowRoute && <BlockedOriginPrompt />}
       {!isAuthFlowRoute && (

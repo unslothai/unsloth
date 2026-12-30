@@ -39,7 +39,8 @@ def test_thread_registers_both_media_cards() -> None:
     thread = source("components/assistant-ui/thread.tsx")
     assert "generate_image: ImageGenerationToolUIConfirmable," in thread
     assert "generate_video: VideoGenerationToolUIConfirmable," in thread
-    assert "const VideoGenerationToolUIConfirmable = withToolConfirmation(" in thread
+    assert "const VideoGenerationToolUIConfirmable = withToolCard(" in thread
+    assert re.search(r"const withToolCard = \([^)]*\) =>\s*withToolConfirmation\(", thread)
     assert "image_generation: ImageGenerationToolUIConfirmable," in thread
 
 
