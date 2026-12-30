@@ -425,7 +425,14 @@ export const IMAGE_CATALOG: CatalogGroup[] = [
     displayName: "FLUX.2 klein 4B",
     description: "Text-to-image",
     scope: "image",
-    artifacts: [gguf("unsloth/FLUX.2-klein-4B-GGUF")],
+    artifacts: [
+      bf16Mirror("black-forest-labs/FLUX.2-klein-4B", 14.9, {
+        totalParams: 3875544576,
+        prequantRepo: "unsloth/FLUX.2-klein-4B-FP8",
+        prequantSizeGb: { int8: 3.8 },
+      }),
+      gguf("unsloth/FLUX.2-klein-4B-GGUF"),
+    ],
   },
   {
     canonicalId: "unsloth/FLUX.2-klein-9B",

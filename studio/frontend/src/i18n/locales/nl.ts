@@ -10730,6 +10730,8 @@ export const nl = {
       memoryOffHint: "Inschakelen geldt voor al je chats.",
       apps: "Apps en MCP-servers",
       appsHint: "Kies wat chats in dit project mogen gebruiken.",
+      appsOwn: "Eigen apps voor dit project gebruiken",
+      appsOwnHint: "Nieuwe chats hier beginnen met de apps die je hieronder kiest. Andere chats veranderen niet.",
       appsNone: "Er zijn nog geen apps of MCP-servers ingeschakeld.",
       useMemory: "Geheugen gebruiken",
       useMemoryHint: "Chats onthouden hier nuttige details voor de volgende keer.",

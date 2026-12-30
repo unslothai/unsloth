@@ -10318,6 +10318,8 @@ export const en = {
       memoryOffHint: "Turning it on applies to all your chats.",
       apps: "Apps & MCP servers",
       appsHint: "Choose what this project's chats can use.",
+      appsOwn: "Use this project's own apps",
+      appsOwnHint: "New chats here start with the apps chosen below. Other chats are not affected.",
       appsNone: "No apps or MCP servers are on yet.",
       useMemory: "Use memory",
       useMemoryHint: "Chats here remember useful details for next time.",

@@ -10676,6 +10676,8 @@ export const cs = {
       memoryOffHint: "Zapnutí platí pro všechny vaše chaty.",
       apps: "Aplikace a servery MCP",
       appsHint: "Vyberte, co mohou chaty v tomto projektu používat.",
+      appsOwn: "Používat vlastní aplikace projektu",
+      appsOwnHint: "Nové chaty zde začínají s aplikacemi vybranými níže. Ostatních chatů se to netýká.",
       appsNone: "Zatím není zapnutá žádná aplikace ani server MCP.",
       useMemory: "Používat paměť",
       useMemoryHint: "Chaty si zde pamatují užitečné podrobnosti na příště.",
