@@ -7826,6 +7826,11 @@ export const ko = {
     notOnModelScopeBody: "{model}은(는) ModelScope에서 사용할 수 없어 보안 검사를 실행하지 못했고 그곳에서 로드할 수도 없습니다. 설정에서 모델 소스를 Hugging Face로 전환하세요.",
     checksFailedTitle: "보안 검사를 실행할 수 없습니다",
     checksFailedBody: "{source}에서 {model}을(를) 읽지 못해 보안 검사를 완료할 수 없었으며 로드할 수 없습니다. 연결과 토큰을 확인한 후 다시 시도하세요. {note}",
+    ggufTitle: "이 모델 파일에서 문제가 발견되었습니다",
+    ggufBlockedTitle: "모델 파일 차단됨",
+    ggufBody: "{model}에 일반 모델 파일에는 없는 내용이 있습니다. {note}",
+    ggufBlockedNote: "모델이 유해한 프로그램을 다운로드하거나 실행하는 명령을 알려 줄 수 있어 불러올 수 없습니다. 이 모델을 사용하려면 직접 만든 채팅 템플릿을 설정하세요.",
+    loadAnyway: "그래도 불러오기",
     enableAndContinue: "사용 설정 후 계속",
   },
   tour: {

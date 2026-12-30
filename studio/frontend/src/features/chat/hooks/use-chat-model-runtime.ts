@@ -57,7 +57,11 @@ import {
   appendSample,
   computeTransferStats,
 } from "@/lib/transfer-stats";
-import { confirmRemoteCodeIfNeeded } from "@/features/security";
+import {
+  confirmGgufReview,
+  confirmRemoteCodeIfNeeded,
+  ggufNotLoadedMessage,
+} from "@/features/security";
 import { defaultInferenceParams } from "../presets/preset-policy";
 import {
   type ReloadHint,
@@ -2655,6 +2659,9 @@ export function useChatModelRuntime() {
               if (!approved) {
                 throw new Error(getTrustRemoteCodeRequiredMessage(displayName));
               }
+            }
+            if (validation.gguf_review && !(await confirmGgufReview(validation.gguf_review))) {
+              throw new Error(ggufNotLoadedMessage(validation.gguf_review.model_name));
             }
             if (abortCtrl.signal.aborted) throw new Error("Cancelled");
             const loadNativePathLease = nativePathToken

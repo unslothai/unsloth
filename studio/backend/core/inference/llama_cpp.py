@@ -50546,6 +50546,15 @@ class LlamaCppBackend:
                 logger.info("Load cancelled before teardown")
                 return False
 
+            from utils.security.gguf_scan import require_reviewed_gguf
+
+            # Not the env's template: a repaired copy of the file's own one still beats it.
+            require_reviewed_gguf(
+                model_path,
+                hf_repo,
+                own_template = _user_chat_template(extra_args, {}) or chat_template_override,
+            )
+
             # Fail fast before killing the live server; an explicit reload retries.
             _abort_memo_model = repr(
                 (

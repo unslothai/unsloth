@@ -7897,6 +7897,11 @@ export const ptBR = {
     notOnModelScopeBody: "{model} não está disponível no ModelScope, então as verificações de segurança não puderam ser executadas e ele não pode ser carregado de lá. Mude a fonte de modelos para Hugging Face em Configurações para usá-lo.",
     checksFailedTitle: "Não foi possível executar as verificações de segurança",
     checksFailedBody: "Não foi possível ler {model} de {source}, então as verificações de segurança não puderam ser concluídas e ele não pode ser carregado. Verifique sua conexão e seu token e tente novamente. {note}",
+    ggufTitle: "Este arquivo de modelo foi sinalizado",
+    ggufBlockedTitle: "Arquivo de modelo bloqueado",
+    ggufBody: "{model} contém algo que um arquivo de modelo normal não tem. {note}",
+    ggufBlockedNote: "Ele pode fazer o modelo dar comandos que baixam ou iniciam programas nocivos, por isso não pode ser carregado. Para usar este modelo, defina seu próprio modelo de chat.",
+    loadAnyway: "Carregar mesmo assim",
     enableAndContinue: "Ativar e continuar",
   },
   tour: {
