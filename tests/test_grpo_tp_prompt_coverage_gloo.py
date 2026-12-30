@@ -99,6 +99,7 @@ def _block(
     repeats = 2,
     split = False,
     sampler_cls = None,
+    train = 1,
     **attributes,
 ):
     """The prompts in one repeated block after the loader of a layout with `copies` ranks per replica is prepared."""
@@ -112,6 +113,8 @@ def _block(
         # As TRL sizes it: every rank reads its own rows.
         sampler.batch_size = read * copies * dp // each
         sampler.mini_repeat_count, sampler.repeat_count = each, repeats
+    if train:
+        sampler._unsloth_tp_train = train  # as the train sampler of a tp / pp trainer is marked
     vars(sampler).update(attributes)
     tp_native._tp_repeated_rows(types.SimpleNamespace(sampler = sampler, batch_size = read), dp, split)
     return getattr(sampler, "batch_size", None)
@@ -149,10 +152,13 @@ def test_repeated_rows_follow_what_the_replicas_read(monkeypatch):
         )
         == 1
     )
-    # A sampler of the user is his own, whatever it is called.
-    own = type("RepeatSampler", (), {})
-    assert _block(monkeypatch, 2, copies = 2, sampler_cls = own) is None
-    assert _block(monkeypatch, 2, copies = 2, sampler_cls = own, batch_size = 7, repeat_count = 2) == 7
+    # Not marked: evaluation, SFT, DPO and the user's own samplers stay as they are, whatever their shape.
+    assert _block(monkeypatch, 2, copies = 2, train = None) == 2
+    assert _block(monkeypatch, 2, copies = 2, train = None, batch_size = 7) == 7
+    assert _block(monkeypatch, 2, copies = 2, train = None, sampler_cls = new) is None
+    # auto_find_batch_size: the loader reads half of what TRL sized the block for.
+    assert _block(monkeypatch, 2, copies = 2, train = 2, batch_size = 4) == 1
+    assert _block(monkeypatch, 2, copies = 2, train = 2, batch_size = 4, repeats = 1) == 1
 
 
 def test_group_mean_trainers_need_whole_groups_on_each_rank():

@@ -9207,11 +9207,28 @@ def _tp_share_grpo_rollout(trainer, tp_mesh, copies):
     trainer.rollout_func = shared
 
 
+# Until a run with a real engine on two cards shows both ranks train the same batches in the same order.
+_TP_VLLM_ROLLOUTS_PROVEN = False
+
+
 def _tp_share_vllm(trainer, tp_mesh, copies):
     """As above for vLLM. TRL seeds every rank differently and no generate() of the sharded model runs here, so
     without this the peers would shuffle the rows of one batch differently."""
-    if not getattr(trainer, "use_vllm", False) or copies <= 1 or copies != tp_mesh.size():
+    if (
+        not getattr(trainer, "use_vllm", False)
+        or getattr(trainer, "rollout_func", None) is not None  # vLLM makes no rollouts
+        or tp_mesh.size() <= 1
+    ):
         return
+    if not _TP_VLLM_ROLLOUTS_PROVEN:
+        raise NotImplementedError(
+            f"Unsloth: tp x vLLM: {type(trainer).__name__} with vLLM (fast_inference = True) and tensor parallel "
+            f"(tp = {tp_mesh.size()}) could train the cards on differently ordered rows. Instead: load the model with "
+            "fast_inference = False (and use_vllm = False), or keep vLLM and drop tp (UNSLOTH_TP_SIZE, or tp in "
+            "UNSLOTH_PARALLEL)."
+        )
+    if copies != tp_mesh.size():
+        return  # context parallel sends its batch to every peer
     owner, name = getattr(trainer, "vllm_generation", None), "generate"
     if owner is None:  # TRL before 1.0, online DPO
         owner = trainer
@@ -9243,8 +9260,9 @@ def _tp_repeated_rows(data_loader, dp_size, split_batches):
     """A TRL sampler that repeats its rows (one rollout serves several steps) sized them by every rank, but tp and
     cp peers and pipeline stages read the same ones: one repeated block is one batch of each data replica again."""
     sampler = data_loader.sampler
-    if not any(c.__module__.startswith("trl.") for c in type(sampler).__mro__):
-        return  # the user's own sampler, SFT, DPO
+    shrunk = getattr(sampler, "_unsloth_tp_train", None)
+    if shrunk is None:
+        return  # SFT, DPO, the user's own sampler, evaluation
     import torch.distributed as dist
 
     block, repeats = getattr(sampler, "batch_size", None), getattr(sampler, "repeat_count", None)
@@ -9260,7 +9278,7 @@ def _tp_repeated_rows(data_loader, dp_size, split_batches):
     rows, read = block * each, data_loader.batch_size * replicas
     if rows == read:
         return
-    if rows == read * (dist.get_world_size() // replicas) and read % each == 0:
+    if rows == read * (dist.get_world_size() // replicas) * shrunk and read % each == 0:
         sampler.batch_size = read // each
         return
     # A rollout is made from every repeats-th batch: right if those hold all rows of the block equally often.
@@ -9415,7 +9433,13 @@ def _tp_train_sampler(
         if before is not None:
             before()
         _tp_refuse_split_groups(trainer, dp_size)
-        return _tp_fix_train_sampler(get_sampler(*args, **kwargs), trainer.args, dp_size, dp_rank)
+        sampler = get_sampler(*args, **kwargs)
+        if any(c.__module__.startswith("trl.") for c in type(sampler).__mro__):
+            # Read by _tp_repeated_rows. auto_find_batch_size halves the batch, not the block TRL sized before.
+            now = getattr(trainer, "_train_batch_size", None) or 0
+            asked = trainer.args.per_device_train_batch_size
+            sampler._unsloth_tp_train = asked // now if now and asked % now == 0 else 1
+        return _tp_fix_train_sampler(sampler, trainer.args, dp_size, dp_rank)
 
     trainer.__dict__["_get_train_sampler"] = _get_train_sampler
 
@@ -9461,7 +9485,8 @@ def tp_trainer_setup(
     cp_data = _env_data_layout()
     data_size, data_rank = cp_data or (dp_size, dp_rank)
     trainer.accelerator.__dict__[_TP_DATA] = (data_size, data_rank)
-    share_vllm = None  # TRL makes its engine after Trainer.__init__: shared when training starts
+    # TRL makes its engine after Trainer.__init__: looked at when training starts, never for evaluation alone.
+    share_vllm = functools.partial(_tp_share_vllm, trainer, tp_mesh, 1)
     if not pipeline and cp_data is None:
         copies = _tp_rollout_copies(data_size, data_rank)
         share_vllm = functools.partial(_tp_share_vllm, trainer, tp_mesh, copies)
