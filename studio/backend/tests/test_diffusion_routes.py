@@ -887,6 +887,25 @@ def test_generate_native_job_failure_names_an_oom_from_its_log_tail(client, monk
         assert leak not in detail
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "ErrorOutOfDeviceMemory",
+        "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+        "ErrorOutOfHostMemory",
+        "VK_ERROR_OUT_OF_HOST_MEMORY",
+    ],
+)
+def test_vulkan_memory_failure_gets_the_size_advice(code):
+    tail = (
+        "sd-server generation failed: generation_failed: generate_image returned no results\n"
+        f"Last output:\nggml_vulkan: vk::Device::allocateMemory: {code}"
+    )
+    detail = inference_routes._generate_failure_detail(RuntimeError(tail))
+    assert "ran out of memory" in detail and "smaller size" in detail
+    assert code not in detail
+
+
 def test_generate_native_render_short_of_device_memory_names_the_shortfall(client, monkeypatch):
     backend = diffusion_module.get_diffusion_backend()
     backend.loaded = True

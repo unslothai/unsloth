@@ -61,6 +61,7 @@ from .rl_replacements import (
     RL_METRICS_CHANGES,
     RL_ADDITIONAL_FUNCTIONS,
 )
+from ..out_of_memory import out_of_memory_errors
 
 try:
     from unsloth_zoo.device_map_planner import detect_logit_transforms
@@ -942,6 +943,9 @@ class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
                 honour_gradient_checkpointing_off(args, model)
             except Exception:
                 pass
+        if "model" in locals():
+            from unsloth.models._rl_scoring_length import allow_rows_rounded_up
+            allow_rows_rounded_up(args, locals().get("data_collator"), model, locals().get("ref_model"), locals().get("teacher_model"))
         if "model" in locals() and hasattr(model, "for_training"):
             _use_gc = model._unsloth_gradient_checkpointing if hasattr(model, '_unsloth_gradient_checkpointing') else getattr(args, 'gradient_checkpointing', True)
             model.for_training(use_gradient_checkpointing=_use_gc)
@@ -4083,8 +4087,18 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             )
         data_collator_check += (
             "from unsloth_zoo.vision_utils import UnslothVisionDataCollator\n"
+            "from unsloth.models._own_collator import is_own_collator, labels_if_missing, let_processor_pad\n"
             "if not isinstance(data_collator, UnslothVisionDataCollator):\n"
-            "    if isinstance(data_collator, DataCollatorForSeq2Seq) and 'labels' not in _unsloth_dataset_column_names(train_dataset):\n"
+            "    if is_own_collator(data_collator, DataCollatorForSeq2Seq):\n"
+            + (
+                "        if 'labels' not in _unsloth_dataset_column_names(train_dataset):\n"
+                "            data_collator = labels_if_missing(data_collator)\n"
+                if trainer_file == "sft_trainer"
+                else "        pass\n"
+            )
+            + "    elif is_own_collator(data_collator, TransformersDataCollatorForLanguageModeling):\n"
+            "        pass\n"
+            "    elif isinstance(data_collator, DataCollatorForSeq2Seq) and 'labels' not in _unsloth_dataset_column_names(train_dataset):\n"
             "        data_collator = TransformersDataCollatorForLanguageModeling(\n"
             "            __tokenizer,\n"
             "            mlm = False,\n"
@@ -4114,7 +4128,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         pad_check = (
             "if not isinstance(data_collator, UnslothVisionDataCollator):\n"
             "    if not hasattr(__tokenizer, 'pad') and hasattr(__tokenizer, 'tokenizer'):\n"
-            "        if isinstance(data_collator, DataCollatorForSeq2Seq):\n"
+            "        if (is_own_collator(data_collator, DataCollatorForSeq2Seq)\n"
+            "                or is_own_collator(data_collator, TransformersDataCollatorForLanguageModeling)):\n"
+            "            let_processor_pad(data_collator)\n"
+            "        elif isinstance(data_collator, DataCollatorForSeq2Seq):\n"
             "            data_collator = DataCollatorForSeq2Seq(\n"
             "                __tokenizer.tokenizer,\n"
             "                pad_to_multiple_of = getattr(args, 'pad_to_multiple_of', None),\n"
@@ -8451,7 +8468,7 @@ def _async_distill_mm_fp32(a, b):
     ):
         try:
             return torch.mm(a, b, out_dtype = torch.float32)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except RuntimeError as e:
             # The reason only: the exception's traceback would keep the failed call's tensors alive.

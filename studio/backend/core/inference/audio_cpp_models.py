@@ -3037,6 +3037,21 @@ def filled_options(model: "AudioCppModel", workflow: str, values: Optional[dict]
     return _wire_option_names(out, pairs, model.request_keys)
 
 
+def with_current_voice_name(
+    model: "AudioCppModel", workflow: str, values: dict[str, Any]
+) -> dict[str, Any]:
+    """Saved clips and API clients can still name the built-in speaker the way the GGUF does."""
+    offered = {o["name"]: o for o in workflow_options(model, workflow)}
+    if "voice" not in offered or values.get("voice") is not None:
+        return values
+    speakers = offered["voice"].get("values") or ()
+    for older in SPEAKER_OPTIONS[1:]:
+        if older not in offered and values.get(older) in speakers:
+            kept = {name: value for name, value in values.items() if name != older}
+            return {**kept, "voice": values[older]}
+    return values
+
+
 def _unmet_requirements(model: "AudioCppModel", options: dict) -> set[str]:
     rules = rules_for(model.family, _rule_text(model), Path(model.variant.primary).name)
     return {

@@ -140,11 +140,14 @@ test("Delete all deletes the history only after the in-app confirmation", async 
       useCallback: (callback: unknown) => callback,
       useLayoutEffect: (effect: () => void) => effect(),
       useEffect: () => {},
-      deleteTranscript: async (...args: unknown[]) => {
+      deleteTranscripts: async (...args: unknown[]) => {
         deletes.push(args);
       },
       useCreateView: () => "",
-      listTranscripts: async () => ({ transcripts: [], next_cursor: null }),
+      listTranscripts: async (_archived: boolean, before: string | null) => ({
+        transcripts: before === "older" ? [{ id: "b" }] : [],
+        next_cursor: null,
+      }),
       toast: { error: (message: string) => assert.fail(message) },
     });
     const view = () => {
@@ -156,6 +159,7 @@ test("Delete all deletes the history only after the in-app confirmation", async 
     state[0] = [
       { id: "a", title: "First", created_at: "2026-10-27T00:00:00Z" },
     ];
+    state[1] = "older";
 
     const list = find(
       view(),
@@ -186,7 +190,7 @@ test("Delete all deletes the history only after the in-app confirmation", async 
     );
     (action[0].props.onClick as () => void)();
     await new Promise((resolve) => setTimeout(resolve, 0));
-    assert.deepEqual(deletes, [[]]);
+    assert.deepEqual(deletes, [[["a", "b"]]], "only the transcripts listed at the question");
     assert.equal(nativeConfirms, 0);
   } finally {
     (globalThis as { window?: unknown }).window = previousWindow;

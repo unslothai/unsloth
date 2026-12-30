@@ -294,18 +294,25 @@ def test_a_picture_that_never_fits_still_ends_with_the_engines_error(monkeypatch
     assert len([e for e in events if e[0] == "start"]) == 1
 
 
-def test_a_one_shot_picture_too_large_for_the_limit_renders_without_it(monkeypatch):
+@pytest.mark.parametrize("chat", [False, True])
+def test_a_one_shot_picture_too_large_for_the_limit_renders_without_it(monkeypatch, chat):
+    freed = []
+
     class Engine(_FakeEngine):
         def generate(self, *args, **kwargs):
             if "--max-vram" in (kwargs["offload"] or ()):
                 self.refused = True
+                raise RuntimeError(_VRAM_REFUSAL)
+            if chat and not freed:
                 raise RuntimeError(_VRAM_REFUSAL)
             return super().generate(*args, **kwargs)
 
     fake = Engine()
     b = _loaded_backend(engine = fake)
     b._state = replace(b._state, device = "vulkan", offload_flags = OFFLOAD, vram_cap = "1.00")
+    monkeypatch.setattr(b, "_chat_made_room", lambda *_a: freed.append(1) is None)
     b.generate(prompt = "p", steps = 1, seed = 1)
+    assert len(freed) == chat
     assert fake.refused and "--max-vram" not in fake.calls[-1][3]["offload"]
     assert b._state.vram_cap is None
 

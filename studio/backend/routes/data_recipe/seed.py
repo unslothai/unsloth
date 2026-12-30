@@ -41,6 +41,7 @@ from loggers import get_logger
 from utils.code_integrity import refused_library_message
 from utils.paths.lazy import LazyPath
 from utils.paths import ensure_dir, seed_uploads_root, unstructured_uploads_root
+from utils.security.parquet_brotli import BrotliParquetRefused
 from utils.utils import log_and_http_error
 from utils.upload_limits import (
     LOCAL_SEED_UPLOAD_MAX_BYTES,
@@ -960,7 +961,7 @@ def _read_preview_rows_from_local_file(path: Path, preview_size: int) -> list[di
         raise log_and_http_error(
             exc,
             422,
-            "seed inspect failed",
+            str(exc) if isinstance(exc, BrotliParquetRefused) else "seed inspect failed",
             event = "data_recipe.seed.local_preview_failed",
             log = logger,
         ) from exc
@@ -1144,7 +1145,7 @@ def inspect_seed_dataset(
             raise log_and_http_error(
                 exc,
                 422,
-                "seed inspect failed",
+                str(exc) if isinstance(exc, BrotliParquetRefused) else "seed inspect failed",
                 event = "data_recipe.seed.hf_preview_failed",
                 log = logger,
             ) from exc

@@ -1028,6 +1028,12 @@ def _h3_turbo_recipe(fam: Any, pipe: Any) -> Any:
     return h3_turbo_recipe(pipe)
 
 
+def _defaults_from_lora(fam: Any, pipe: Any) -> bool:
+    if fam.name == "minimax-h3":
+        return _h3_turbo_recipe(fam, pipe) is not None
+    return video_lora.recommended_params(pipe) is not None
+
+
 def _default_flow_shift(fam: Any, pipe: Any) -> Optional[float]:
     turbo = _h3_turbo_recipe(fam, pipe)
     if turbo is not None and turbo.flow_shift is not None:
@@ -8455,6 +8461,7 @@ def _video_spare_worker_card(fam: Any, pipe: Any, plan: Any) -> Optional[int]:
         current_selection,
         placement_decision,
         same_model_secondaries,
+        working_for_others,
     )
     from .video_ltx25 import encoder_resident_for_plan
 
@@ -8464,6 +8471,9 @@ def _video_spare_worker_card(fam: Any, pipe: Any, plan: Any) -> Optional[int]:
             return None
         selection = current_selection()
         cards = same_model_secondaries(selection)
+        if selection.automatic:
+            busy = working_for_others(cards)
+            cards = tuple(card for card in cards if card not in busy)
         return best_secondary(dataclasses.replace(selection, secondaries = cards)) if cards else None
     except Exception as exc:  # noqa: BLE001 - the encoder then stays beside the denoiser
         logger.warning("video.ltx25_te: no own card for the text encoder: %s", exc)
@@ -10475,12 +10485,15 @@ class VideoBackend:
             from .video_minimax_h3 import is_h3_native
 
             if is_h3_native(fam, kind):
-                self._run_load_h3_native(
-                    fam = fam,
-                    token = token,
-                    cancel_event = cancel_event,
-                    **kwargs,
-                )
+                from .sd_cpp_backend import install_stops_when
+
+                with install_stops_when(cancel_event.is_set):
+                    self._run_load_h3_native(
+                        fam = fam,
+                        token = token,
+                        cancel_event = cancel_event,
+                        **kwargs,
+                    )
                 with self._lock:
                     if self._load_token == token:
                         self._loading = None
@@ -24410,6 +24423,7 @@ class VideoBackend:
             "defaults": {
                 "steps": default_steps,
                 "guidance": default_guidance,
+                "from_lora": _defaults_from_lora(fam, getattr(state, "pipe", None)),
                 "num_frames": fam.default_num_frames,
                 "fps": fam.default_fps,
                 "fps_range": list(fam.fps_range) if fam.fps_range else None,

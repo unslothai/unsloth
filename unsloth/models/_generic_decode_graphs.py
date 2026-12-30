@@ -20,6 +20,7 @@ import weakref
 import torch
 
 from .._module_walk import walk_modules
+from ..out_of_memory import is_out_of_memory
 from . import _decode_graphs as G
 from . import _kv_cache as KV
 from ._cache_kwarg import get_cache_kwarg, output_cache
@@ -2834,12 +2835,6 @@ def _reset_rng_capture(cards):
         pass
 
 
-def _is_out_of_memory(error):
-    """PyTorch's OutOfMemoryError, or the driver's own error on a card that is full."""
-    from ..utils.attention_dispatch import _is_out_of_memory
-    return _is_out_of_memory(error)
-
-
 def _stop_for_memory(state, reason):
     """Not refused: a later call may fit. A card that stays full is asked after 1, 2, 4 ... 64 calls."""
     sig = state.cache_sig
@@ -2874,7 +2869,7 @@ def _capture(state, key, forward, kwargs, leaves, cache):
         it = iter([buffer.expand(leaf.shape) for buffer, leaf in zip(buffers, leaves)])
         static_kwargs = {k: _build(v, it, cache) for k, v in kwargs.items()}
     except Exception as error:
-        if _is_out_of_memory(error):
+        if is_out_of_memory(error):
             _stop_for_memory(state, "capture setup failed: out of memory")
         else:
             reason = f"capture setup failed: {type(error).__name__}"
@@ -2934,7 +2929,7 @@ def _capture(state, key, forward, kwargs, leaves, cache):
     except Exception as error:
         if graph is None:
             raise
-        if _is_out_of_memory(error):
+        if is_out_of_memory(error):
             reason = "capture failed: out of memory"
             if len(state.capture_errors) < 4:
                 state.capture_errors.append((reason, _where(error)))

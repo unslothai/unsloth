@@ -29,6 +29,7 @@ const PAGE = {
   },
   "@/hooks/use-scroll-fades": { useScrollFades: () => ({}) },
   "@/hooks/use-edge-fades": { useEdgeFades: () => undefined },
+  "@/hooks/use-composer-text-fade": { useComposerTextFade: () => undefined },
   "@/hooks/use-ui-space-scale": { useUiSpaceScale: () => 1 },
   "@/lib/toast-offset": { watchComposerClearance: () => undefined },
   "./example-marks": {
