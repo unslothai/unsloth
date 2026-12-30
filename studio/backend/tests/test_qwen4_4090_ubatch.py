@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import core.inference.llama_cpp as lc  # noqa: E402
+from core.inference import load_tuning  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 pytestmark = pytest.mark.xdist_group("qwen4_4090_ubatch")
@@ -31,6 +32,8 @@ def keeps(monkeypatch):
         backend = "cuda",
         link = 31.5,
         env = None,
+        architecture = "qwen4exp",
+        picked_q8 = False,
         **kw,
     ):
         monkeypatch.setattr(lc, "_x86_64_linux", lambda: linux)
@@ -43,14 +46,19 @@ def keeps(monkeypatch):
             LlamaCppBackend, "_planned_gpus_host_link", classmethod(lambda c, g: link)
         )
         plan = dict(
-            architecture = "qwen4exp",
             model_path = Q4,
             detected_gpus = [(0, free_mib)],
             gpu_indices = None,
             tensor_parallel = False,
             binary = "llama-server",
         )
-        return LlamaCppBackend()._qwen4_4090_keeps_ubatch_2048(**{**plan, **kw}, env = env or {})
+        backend_under_test = LlamaCppBackend()
+        backend_under_test._architecture = architecture
+        rows = backend_under_test._spill_ubatch_tuning(
+            **{**plan, **kw}, picked_q8 = picked_q8, block_drafter = True, env = env or {}
+        )
+        row = load_tuning.QWEN4_PICKED_Q8 if picked_q8 else load_tuning.QWEN4_4090
+        return row in rows
 
     return ask
 
