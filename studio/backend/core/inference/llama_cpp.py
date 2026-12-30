@@ -22869,6 +22869,19 @@ _PIN_OPT_INS = (
         backends = frozenset({"cuda", "rocm"}),
         when = _projector_on_cpu,
     ),
+    # At the build's 384 MiB, Muse Glimmer on an RTX 3060 missed by 15-20 MiB and took 100 s, not 6. Others keep 384:
+    # the build's sum leaves out the 32-bit copy of BF16 weights (RTX 20) and the cuBLAS workspace.
+    _PinOptIn(
+        "LLAMA_MMPROJ_VISIT_FREE_MIB",
+        "UNSLOTH_MMPROJ_VISIT_FREE_MIB",
+        _MTMD_LIB_GLOBS,
+        _MUSE_GLIMMER_ARCHS,
+        requires = ("LLAMA_MMPROJ_VISIT",),
+        when = _projector_on_cpu,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        value = "320",
+        cuda_sms = frozenset({86}),
+    ),
     _PinOptIn(
         "LLAMA_ROWS_AHEAD",
         "UNSLOTH_ROWS_AHEAD",

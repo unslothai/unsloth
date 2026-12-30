@@ -653,9 +653,11 @@ export const InventoryRow = memo(function InventoryRow({
 
   const subLabel = row.owner;
   const trailing =
-    row.kind === "local" && row.updatedAt
-      ? formatLocalUpdated(row.updatedAt)
-      : null;
+    row.kind === "local" && !isDataset && row.bytes
+      ? formatBytes(row.bytes)
+      : row.kind === "local" && row.updatedAt
+        ? formatLocalUpdated(row.updatedAt)
+        : null;
   const cacheDeletableRepoId =
     row.kind === "cache"
       ? row.repoId
@@ -692,7 +694,9 @@ export const InventoryRow = memo(function InventoryRow({
       ? "GGUF"
       : row.modelFormat === "adapter"
         ? "Adapter"
-        : row.modelFormat === "safetensors" || row.modelFormat === "checkpoint"
+        : row.modelFormat === "safetensors" ||
+            row.modelFormat === "checkpoint" ||
+            (row.kind === "local" && row.path?.toLowerCase().endsWith(".safetensors"))
           ? "Safetensors"
           : null;
   const paramLabel = useMemo(() => paramLabelFromId(title), [title]);
