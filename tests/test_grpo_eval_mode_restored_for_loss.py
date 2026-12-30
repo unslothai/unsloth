@@ -142,7 +142,6 @@ def test_a_trainer_without_the_method_is_left_alone():
     [
         ("unsloth", True, "unsloth"),
         (True, True, True),
-        # The trainer config is still True only when the user wrote it there.
         (False, True, True),
         (False, False, False),
     ],

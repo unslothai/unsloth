@@ -67,7 +67,6 @@ def track_explicit_gradient_checkpointing(config_class):
         original_setattr(self, name, value)
         if name in _FIELDS and EXPLICIT_FLAG in self.__dict__:
             self.__dict__[EXPLICIT_FLAG] = True
-            # The Trainer reads the new name, TRL and Unsloth the old one.
             for other in _FIELDS:
                 if other in self.__dict__:
                     self.__dict__[other] = value
