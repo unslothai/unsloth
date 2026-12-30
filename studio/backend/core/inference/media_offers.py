@@ -78,7 +78,6 @@ def _hosted(model: _Model, scheme: str) -> bool:
 
 
 def _empty_card(target: Any) -> Any:
-    """The card without a model on it, so an answer does not change with what else is loaded."""
     from dataclasses import replace
 
     from .diffusion_memory import snapshot_device_memory
@@ -89,7 +88,6 @@ def _empty_card(target: Any) -> Any:
 
 
 def _video_auto_build(model: _Model, target: Any, scheme: Optional[str]) -> Optional[str]:
-    """As _video_planned_auto_denoiser_scheme decides, on an empty card: sizes come from the family, never the Hub."""
     from . import video
 
     fam = model.family
@@ -124,7 +122,6 @@ def _video_auto_build(model: _Model, target: Any, scheme: Optional[str]) -> Opti
 
 
 def _image_auto_build(model: _Model, target: Any, scheme: str) -> Optional[str]:
-    """As _pipeline_planned_denoiser_scheme decides, on an empty card."""
     from . import diffusion
 
     fam, base = model.family, model.base
@@ -152,7 +149,6 @@ def _image_auto_build(model: _Model, target: Any, scheme: str) -> Optional[str]:
 
 
 def _auto_build(model: _Model, target: Any) -> Optional[str]:
-    """FAST_FP8 if Auto fetches an 8-bit file, CONVERTED if it fetches the 16-bit one and converts it, None if it runs 16 bits. Reads recorded probes only."""
     from . import diffusion_transformer_quant as tq
 
     name = getattr(model.family, "name", None)
@@ -268,7 +264,6 @@ def media_offers(target: Any, *, native_gpu: bool = False) -> list[dict]:
         except Exception:  # noqa: BLE001 -- a model without an answer keeps the list's own order
             continue
         needs_card = model.video and no_card and not (target and _on_a_vulkan_card(model))
-        # Both engines draw about as fast here: the page starts with the smaller download.
         weigh_engines = (
             offers[:1] == [GGUF] and not model.video and _native_gguf(model) and _is_gtx_10(target)
         )
