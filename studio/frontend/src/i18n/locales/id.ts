@@ -169,7 +169,7 @@ export const id = {
     sizeUnknown: "Tidak dapat memeriksa unduhan. Periksa koneksi Anda, lalu buka lagi.",
     downloaded: "Sudah diunduh",
     fits: "Cocok untuk komputer ini",
-    fitsWithMemory: "Berjalan di sini, juga memakai memori sistem",
+    fitsWithMemory: "Cocok, tetapi sedikit lebih lambat",
     download: "Unduh",
     load: "Muat",
     downloading: "Mengunduh {model}",
@@ -9991,7 +9991,7 @@ export const id = {
     },
     announcement: {
       title: "Kenali panel samping baru",
-      createTitle: "Gambar, audio, dan video, dengan wajah baru",
+      createTitle: "Kenali Unsloth Creative Studio",
       learnMore: "Pelajari lebih lanjut",
       description: "Jelajahi web, buka file, dan ikuti setiap langkah, tepat di samping chat Anda.",
       editsTitle: "Tinjau, commit, dan push",

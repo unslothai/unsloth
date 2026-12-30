@@ -169,7 +169,7 @@ export const hi = {
     sizeUnknown: "डाउनलोड की जाँच नहीं हो सकी। अपना कनेक्शन जाँचें, फिर इसे दोबारा खोलें।",
     downloaded: "पहले से डाउनलोड है",
     fits: "इस कंप्यूटर के लिए उपयुक्त",
-    fitsWithMemory: "यहाँ चलता है, सिस्टम मेमोरी का भी उपयोग करके",
+    fitsWithMemory: "चलता है, पर थोड़ा धीमा",
     download: "डाउनलोड करें",
     load: "लोड करें",
     downloading: "{model} डाउनलोड हो रहा है",
@@ -9597,7 +9597,7 @@ export const hi = {
     },
     announcement: {
       title: "नए साइड पैनल से मिलिए",
-      createTitle: "इमेज, ऑडियो और वीडियो, नए अंदाज़ में",
+      createTitle: "Unsloth Creative Studio से मिलिए",
       learnMore: "और जानें",
       description: "अपनी चैट के ठीक बगल में वेब ब्राउज़ करें, फ़ाइलें खोलें और हर चरण देखें।",
       editsTitle: "देखें, कमिट करें और पुश करें",

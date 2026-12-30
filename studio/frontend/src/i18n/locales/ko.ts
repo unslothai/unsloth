@@ -169,7 +169,7 @@ export const ko = {
     sizeUnknown: "다운로드를 확인할 수 없습니다. 연결을 확인한 후 다시 여세요.",
     downloaded: "이미 다운로드됨",
     fits: "이 컴퓨터에 적합",
-    fitsWithMemory: "시스템 메모리도 사용하여 여기서 실행",
+    fitsWithMemory: "적합하지만 조금 느림",
     download: "다운로드",
     load: "불러오기",
     downloading: "{model} 다운로드 중",
@@ -9518,7 +9518,7 @@ export const ko = {
     },
     announcement: {
       title: "새로운 사이드 패널을 만나 보세요",
-      createTitle: "새로워진 이미지, 오디오, 동영상",
+      createTitle: "Unsloth Creative Studio를 만나 보세요",
       learnMore: "자세히 알아보기",
       description: "채팅 바로 옆에서 웹을 탐색하고, 파일을 열고, 각 단계를 확인하세요.",
       editsTitle: "검토, 커밋, 푸시",

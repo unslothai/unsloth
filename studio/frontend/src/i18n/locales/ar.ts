@@ -169,7 +169,7 @@ export const ar = {
     sizeUnknown: "تعذّر التحقق من التنزيل. تحقق من اتصالك ثم افتح هذا مرة أخرى.",
     downloaded: "تم التنزيل مسبقًا",
     fits: "يناسب هذا الحاسوب",
-    fitsWithMemory: "يعمل هنا مع استخدام ذاكرة النظام أيضًا",
+    fitsWithMemory: "يناسب، لكن أبطأ قليلًا",
     download: "تنزيل",
     load: "تحميل",
     downloading: "جارٍ تنزيل {model}",
@@ -9574,7 +9574,7 @@ export const ar = {
     },
     announcement: {
       title: "تعرّف على اللوحة الجانبية الجديدة",
-      createTitle: "الصور والصوت والفيديو، برؤية جديدة",
+      createTitle: "تعرّف على Unsloth Creative Studio",
       learnMore: "معرفة المزيد",
       description: "تصفّح الويب وافتح الملفات وتابع كل خطوة، بجانب محادثتك مباشرةً.",
       editsTitle: "راجع وأودِع وادفع",

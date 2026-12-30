@@ -166,7 +166,7 @@ export const en = {
     sizeUnknown: "Could not check the download. Check your connection, then open this again.",
     downloaded: "Already downloaded",
     fits: "Fits this computer",
-    fitsWithMemory: "Runs here, using system memory too",
+    fitsWithMemory: "Fits but a little slower",
     download: "Download",
     load: "Load",
     downloading: "Downloading {model}",
@@ -10072,7 +10072,7 @@ export const en = {
     },
     announcement: {
       title: "Meet the new side panel",
-      createTitle: "Images, Audio and Video, reimagined",
+      createTitle: "Meet Unsloth Creative Studio",
       learnMore: "Learn more",
       description: "Browse the web, open files and follow each step, right beside your chat.",
       editsTitle: "Review, commit and push",

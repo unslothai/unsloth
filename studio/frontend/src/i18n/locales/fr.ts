@@ -169,7 +169,7 @@ export const fr = {
     sizeUnknown: "Impossible de vérifier le téléchargement. Vérifiez votre connexion, puis rouvrez ceci.",
     downloaded: "Déjà téléchargé",
     fits: "Convient à cet ordinateur",
-    fitsWithMemory: "Fonctionne ici, en utilisant aussi la mémoire système",
+    fitsWithMemory: "Convient, mais un peu plus lent",
     download: "Télécharger",
     load: "Charger",
     downloading: "Téléchargement de {model}",
@@ -9698,7 +9698,7 @@ export const fr = {
     },
     announcement: {
       title: "Découvrez le nouveau panneau latéral",
-      createTitle: "Images, audio et vidéo, réinventés",
+      createTitle: "Découvrez Unsloth Creative Studio",
       learnMore: "En savoir plus",
       description: "Naviguez sur le web, ouvrez des fichiers et suivez chaque étape, juste à côté de votre discussion.",
       editsTitle: "Vérifiez, validez et poussez",

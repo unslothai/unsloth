@@ -169,7 +169,7 @@ export const zhCN = {
     sizeUnknown: "无法检查下载。请检查网络连接，然后重新打开。",
     downloaded: "已下载",
     fits: "适合此电脑",
-    fitsWithMemory: "可在此运行，同时使用系统内存",
+    fitsWithMemory: "可运行，但稍慢",
     download: "下载",
     load: "加载",
     downloading: "正在下载 {model}",
@@ -9414,7 +9414,7 @@ export const zhCN = {
     },
     announcement: {
       title: "认识全新的侧边面板",
-      createTitle: "图片、音频和视频，焕然一新",
+      createTitle: "认识 Unsloth Creative Studio",
       learnMore: "了解详情",
       description: "在聊天旁浏览网页、打开文件并查看每一步。",
       editsTitle: "查看、提交并推送",

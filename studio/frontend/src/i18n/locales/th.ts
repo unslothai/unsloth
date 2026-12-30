@@ -168,7 +168,7 @@ export const th = {
     sizeUnknown: "ไม่สามารถตรวจสอบการดาวน์โหลดได้ ตรวจสอบการเชื่อมต่อแล้วเปิดอีกครั้ง",
     downloaded: "ดาวน์โหลดแล้ว",
     fits: "เหมาะกับคอมพิวเตอร์เครื่องนี้",
-    fitsWithMemory: "ทำงานที่นี่ได้ โดยใช้หน่วยความจำระบบด้วย",
+    fitsWithMemory: "ใช้ได้ แต่ช้ากว่าเล็กน้อย",
     download: "ดาวน์โหลด",
     load: "โหลด",
     downloading: "กำลังดาวน์โหลด {model}",
@@ -9689,7 +9689,7 @@ export const th = {
     },
     announcement: {
       title: "พบกับแผงด้านข้างใหม่",
-      createTitle: "รูปภาพ เสียง และวิดีโอ โฉมใหม่",
+      createTitle: "พบกับ Unsloth Creative Studio",
       learnMore: "ดูข้อมูลเพิ่มเติม",
       description: "ท่องเว็บ เปิดไฟล์ และติดตามทุกขั้นตอนได้ข้างแชตของคุณ",
       editsTitle: "ตรวจทาน คอมมิต และพุช",

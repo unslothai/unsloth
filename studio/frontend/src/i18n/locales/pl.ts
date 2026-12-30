@@ -169,7 +169,7 @@ export const pl = {
     sizeUnknown: "Nie udało się sprawdzić pobierania. Sprawdź połączenie i otwórz to ponownie.",
     downloaded: "Już pobrano",
     fits: "Mieści się na tym komputerze",
-    fitsWithMemory: "Działa tutaj, korzystając też z pamięci systemowej",
+    fitsWithMemory: "Mieści się, ale działa nieco wolniej",
     download: "Pobierz",
     load: "Wczytaj",
     downloading: "Pobieranie {model}",
@@ -10042,7 +10042,7 @@ export const pl = {
     },
     announcement: {
       title: "Poznaj nowy panel boczny",
-      createTitle: "Obrazy, dźwięk i wideo w nowej odsłonie",
+      createTitle: "Poznaj Unsloth Creative Studio",
       learnMore: "Więcej informacji",
       description: "Przeglądaj internet, otwieraj pliki i śledź każdy krok tuż obok czatu.",
       editsTitle: "Sprawdź, zatwierdź i wypchnij",

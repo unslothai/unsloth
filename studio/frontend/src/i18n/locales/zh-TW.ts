@@ -168,7 +168,7 @@ export const zhTW = {
     sizeUnknown: "無法檢查下載。請檢查網路連線，然後重新開啟。",
     downloaded: "已下載",
     fits: "適合這部電腦",
-    fitsWithMemory: "可在此執行，同時使用系統記憶體",
+    fitsWithMemory: "可執行，但稍慢",
     download: "下載",
     load: "載入",
     downloading: "正在下載 {model}",
@@ -9585,7 +9585,7 @@ export const zhTW = {
     },
     announcement: {
       title: "認識全新的側邊面板",
-      createTitle: "圖片、音訊與影片，煥然一新",
+      createTitle: "認識 Unsloth Creative Studio",
       learnMore: "瞭解詳情",
       description: "在聊天旁瀏覽網頁、開啟檔案並查看每個步驟。",
       editsTitle: "檢視、提交並推送",

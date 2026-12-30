@@ -169,7 +169,7 @@ export const tr = {
     sizeUnknown: "İndirme denetlenemedi. Bağlantınızı kontrol edip bunu yeniden açın.",
     downloaded: "Zaten indirildi",
     fits: "Bu bilgisayara uygun",
-    fitsWithMemory: "Sistem belleğini de kullanarak burada çalışır",
+    fitsWithMemory: "Uygun ama biraz daha yavaş",
     download: "İndir",
     load: "Yükle",
     downloading: "{model} indiriliyor",
@@ -9980,7 +9980,7 @@ export const tr = {
     },
     announcement: {
       title: "Yeni yan panelle tanışın",
-      createTitle: "Görsel, ses ve video, yeniden tasarlandı",
+      createTitle: "Unsloth Creative Studio ile tanışın",
       learnMore: "Daha fazla bilgi",
       description: "Web'de gezinin, dosyaları açın ve her adımı sohbetinizin hemen yanında izleyin.",
       editsTitle: "İnceleyin, commit ve push edin",

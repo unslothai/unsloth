@@ -169,7 +169,7 @@ export const fa = {
     sizeUnknown: "بررسی دانلود ممکن نشد. اتصال خود را بررسی کنید و دوباره این را باز کنید.",
     downloaded: "قبلاً دانلود شده",
     fits: "مناسب این رایانه",
-    fitsWithMemory: "اینجا اجرا می‌شود و از حافظهٔ سیستم هم استفاده می‌کند",
+    fitsWithMemory: "جا می‌شود، اما کمی کندتر",
     download: "دانلود",
     load: "بارگذاری",
     downloading: "در حال دانلود {model}",
@@ -9952,7 +9952,7 @@ export const fa = {
     },
     announcement: {
       title: "با پنل کناری جدید آشنا شوید",
-      createTitle: "تصویر، صدا و ویدیو، با نگاهی تازه",
+      createTitle: "با Unsloth Creative Studio آشنا شوید",
       learnMore: "بیشتر بدانید",
       description: "وب را بگردید، فایل‌ها را باز کنید و هر مرحله را درست کنار گفتگو دنبال کنید.",
       editsTitle: "بازبینی، کامیت و Push",

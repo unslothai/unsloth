@@ -170,7 +170,7 @@ export const ja = {
     sizeUnknown: "ダウンロードを確認できませんでした。接続を確認してから開き直してください。",
     downloaded: "ダウンロード済み",
     fits: "このコンピューターで動作します",
-    fitsWithMemory: "システムメモリも使ってここで動作します",
+    fitsWithMemory: "動作しますが、少し遅めです",
     download: "ダウンロード",
     load: "読み込む",
     downloading: "{model} をダウンロード中",
@@ -9480,7 +9480,7 @@ export const ja = {
     },
     announcement: {
       title: "新しいサイドパネルのご紹介",
-      createTitle: "生まれ変わった画像・音声・動画",
+      createTitle: "Unsloth Creative Studioのご紹介",
       learnMore: "詳細",
       description: "チャットのすぐ横で、ウェブの閲覧、ファイルの表示、各ステップの確認ができます。",
       editsTitle: "確認、コミット、プッシュ",

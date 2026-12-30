@@ -169,7 +169,7 @@ export const es = {
     sizeUnknown: "No se pudo comprobar la descarga. Revisa tu conexión y vuelve a abrir esto.",
     downloaded: "Ya descargado",
     fits: "Cabe en este ordenador",
-    fitsWithMemory: "Funciona aquí, usando también la memoria del sistema",
+    fitsWithMemory: "Cabe, pero es algo más lento",
     download: "Descargar",
     load: "Cargar",
     downloading: "Descargando {model}",
@@ -9671,7 +9671,7 @@ export const es = {
     },
     announcement: {
       title: "Conoce el nuevo panel lateral",
-      createTitle: "Imágenes, audio y vídeo, reinventados",
+      createTitle: "Conoce Unsloth Creative Studio",
       learnMore: "Más información",
       description: "Navega por la web, abre archivos y sigue cada paso, justo al lado de tu chat.",
       editsTitle: "Revisa, haz commit y push",

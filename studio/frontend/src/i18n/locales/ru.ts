@@ -169,7 +169,7 @@ export const ru = {
     sizeUnknown: "Не удалось проверить загрузку. Проверьте подключение и откройте это снова.",
     downloaded: "Уже скачано",
     fits: "Подходит для этого компьютера",
-    fitsWithMemory: "Работает здесь, используя и системную память",
+    fitsWithMemory: "Подходит, но чуть медленнее",
     download: "Скачать",
     load: "Загрузить",
     downloading: "Скачивание {model}",
@@ -9622,7 +9622,7 @@ export const ru = {
     },
     announcement: {
       title: "Знакомьтесь: новая боковая панель",
-      createTitle: "Изображения, аудио и видео по-новому",
+      createTitle: "Знакомьтесь: Unsloth Creative Studio",
       learnMore: "Подробнее",
       description: "Просматривайте сайты, открывайте файлы и следите за каждым шагом прямо рядом с чатом.",
       editsTitle: "Проверка, коммит и push",

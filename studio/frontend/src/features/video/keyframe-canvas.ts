@@ -159,6 +159,14 @@ export function keyframeSelectsMatchSource(
   return defaults?.keyframe_match_source ?? defaults?.keyframe_keeps_canvas !== true;
 }
 
+export function pictureShapeRefused(
+  aspect: readonly [number, number] | null | undefined,
+  defaults: VideoGenerationDefaults | null | undefined,
+): boolean {
+  if (!aspect || !defaults || defaults.canvas_from_presets || defaults.keyframe_keeps_canvas) return false;
+  return matchedCanvas(aspect[0], aspect[1], defaults) === null;
+}
+
 export function requestCanvas(
   sourceSized: boolean,
   matched: readonly [number, number] | null,

@@ -166,7 +166,7 @@ export const it = {
     sizeUnknown: "Impossibile controllare il download. Verifica la connessione, poi riapri.",
     downloaded: "Già scaricato",
     fits: "Adatto a questo computer",
-    fitsWithMemory: "Funziona qui, usando anche la memoria di sistema",
+    fitsWithMemory: "Adatto, ma un po' più lento",
     download: "Scarica",
     load: "Carica",
     downloading: "Download di {model}",
@@ -9673,7 +9673,7 @@ export const it = {
     },
     announcement: {
       title: "Ecco il nuovo pannello laterale",
-      createTitle: "Immagini, audio e video, reinventati",
+      createTitle: "Ecco Unsloth Creative Studio",
       learnMore: "Scopri di più",
       description: "Naviga sul web, apri file e segui ogni passaggio, proprio accanto alla chat.",
       editsTitle: "Rivedi, fai commit e push",

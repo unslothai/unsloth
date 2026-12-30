@@ -4,6 +4,7 @@
 import {
   Clock04Icon,
   DiceFaces05Icon,
+  Edit03Icon,
   ScanImageIcon,
   Search01Icon,
   TextIndentMoreIcon,
@@ -71,7 +72,7 @@ import {
 } from "./prompt-writer-api";
 import { SavePromptButton } from "./save-prompt";
 import { nameFor, pictureOf, savedFor } from "./saved-prompt-list";
-import { useSavedPrompts } from "./saved-prompts";
+import { useSavedPrompt, useSavedPrompts } from "./saved-prompts";
 import { pastPromptItems, wallPrompt } from "./wall-items";
 
 const DESCRIBE_IMAGE_SIDE = 1024;
@@ -300,14 +301,16 @@ const SHEET = { columns: 8, rows: 4 };
 function PartTile({
   part,
   on,
+  title,
   onClick,
-}: { part: PromptPart; on: boolean; onClick: () => void }) {
+}: { part: PromptPart; on: boolean; title?: string; onClick: () => void }) {
   const [column, row] = part.tile;
   return (
     <button
       type="button"
       aria-pressed={on}
       aria-description={part.words}
+      title={title}
       onClick={onClick}
       className="group/part min-w-0 rounded-md text-center outline-none"
     >
@@ -362,6 +365,9 @@ function PartTile({
   );
 }
 
+const HEAD_BUTTON =
+  "-my-1.5 h-8 gap-1.5 rounded-full px-3 text-ui-13 font-medium text-muted-foreground hover:text-foreground";
+
 function SurpriseButton({
   ideas: { prompt, setPrompt, subject },
   groups,
@@ -371,7 +377,7 @@ function SurpriseButton({
     <Button
       type="button"
       variant="ghost"
-      className="-my-1.5 ml-auto h-8 gap-1.5 rounded-full px-3 text-ui-13 font-medium text-muted-foreground hover:text-foreground"
+      className={HEAD_BUTTON}
       title={whole ? "Make up a whole prompt" : "Pick one of each"}
       onClick={() =>
         setPrompt(
@@ -388,6 +394,8 @@ function SurpriseButton({
     </Button>
   );
 }
+
+const OPENS_EDIT = "Opens Edit";
 
 function PromptParts({
   ideas,
@@ -406,7 +414,17 @@ function PromptParts({
   const tabs = offered.map(({ label, parts }) => ({
     value: label,
     label: (
-      <span className="flex items-center gap-1.5">
+      <span
+        title={label === CHANGES.label ? OPENS_EDIT : undefined}
+        className="flex items-center gap-1.5"
+      >
+        {label === CHANGES.label && (
+          <HugeiconsIcon
+            icon={Edit03Icon}
+            strokeWidth={1.75}
+            className="size-3.5"
+          />
+        )}
         {label}
         {parts.some((part) => hasPart(prompt, part)) && (
           <span className="size-1.5 rounded-full bg-control-accent" />
@@ -429,11 +447,6 @@ function PromptParts({
             Common changes
           </p>
         )}
-        {leaves && (
-          <span className="pr-1 text-ui-12 text-muted-foreground">
-            Opens Edit
-          </span>
-        )}
       </div>
       <div className="grid grid-cols-4 gap-x-2 gap-y-2.5">
         {group.parts.map((part) => (
@@ -441,6 +454,7 @@ function PromptParts({
             key={part.label}
             part={part}
             on={!leaves && hasPart(prompt, part)}
+            title={leaves ? OPENS_EDIT : undefined}
             onClick={() =>
               leaves
                 ? onChange(part.words)
@@ -723,7 +737,7 @@ function SavedPrompts({
   if (entries.length === 0)
     return loaded ? (
       <p className="px-6 py-6 text-center text-pretty text-ui-13 text-muted-foreground">
-        Nothing saved yet. Press the bookmark beside a prompt to keep it here.
+        Nothing saved yet. Type a prompt, then pick Save prompt in Ideas.
       </p>
     ) : (
       <Spinner className="mx-auto my-6 size-5" />
@@ -754,6 +768,30 @@ function SavedPrompts({
         Edit saved prompts
       </Button>
     </>
+  );
+}
+
+function SaveThisPrompt({ text, kind }: { text: string; kind: PromptKind }) {
+  const { saved, toggle } = useSavedPrompt(text);
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      className={HEAD_BUTTON}
+      title={saved ? "Remove from saved prompts" : "Keep it under Saved"}
+      aria-pressed={saved}
+      onClick={() => void toggle(kind)}
+    >
+      <HugeiconsIcon
+        icon={BookmarkIcon}
+        strokeWidth={1.75}
+        className={cn(
+          "size-4",
+          saved && "text-control-accent [&_path]:fill-current",
+        )}
+      />
+      {saved ? "Prompt saved" : "Save prompt"}
+    </Button>
   );
 }
 
@@ -997,8 +1035,15 @@ export function IdeasButton({
               </button>
             )}
             <p className="text-ui-14 font-medium">{TITLES[view ?? "home"]}</p>
-            {view === "home" && groups && kind !== "edit" && (
-              <SurpriseButton ideas={ideas} groups={groups} />
+            {view === "home" && (
+              <div className="ml-auto flex items-center">
+                {prompt.trim() && (
+                  <SaveThisPrompt text={prompt} kind={saveAs} />
+                )}
+                {groups && kind !== "edit" && (
+                  <SurpriseButton ideas={ideas} groups={groups} />
+                )}
+              </div>
             )}
           </div>
           <div key={view} className="create-rise flex min-w-0 flex-col gap-4">
