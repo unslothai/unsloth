@@ -493,12 +493,14 @@ def _keep_input_dtype(module) -> None:
         module.register_forward_hook(_cast_output_to_input_dtype)
 
 
-def _match_promoted_copies(model) -> None:
+def _match_promoted_copies(model, with_head = False) -> None:
     """Promoted float32 copies need an input cast that autocast hides; the fused losses decline a hooked lm_head."""
     get_output_head = getattr(model, "get_output_embeddings", None)
     output_head = get_output_head() if callable(get_output_head) else None
     for module in model.modules():
-        if not isinstance(module, ModulesToSaveWrapper) or module is output_head:
+        if not isinstance(module, ModulesToSaveWrapper):
+            continue
+        if module is output_head and not with_head:
             continue
         if not any(p.dtype == torch.float16 for p in module.original_module.parameters()):
             continue

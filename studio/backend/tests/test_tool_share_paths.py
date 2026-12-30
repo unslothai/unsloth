@@ -95,7 +95,7 @@ def test_approval_card_does_not_probe_a_share(touched, monkeypatch, path):
         ("terminal", {"command": f"cat '{path}'"}),
     ):
         assert tools._host_path_operands(name, next(iter(arguments.values())))
-        assert tools.approval_sandbox_paths(name, arguments) == {"read": [], "write": []}
+        assert tools.approval_sandbox_paths(name, arguments).card() == {"read": [], "write": []}
     assert not _reached(touched)
 
 
