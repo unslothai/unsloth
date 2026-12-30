@@ -38,7 +38,7 @@ def _int4_with_zero_points(weight):
     zero = (-8 - low / scale).round().clamp(-8, 7)
     codes = (groups / scale[..., None] + zero[..., None]).round().clamp(-8, 7)
     values = (codes - zero[..., None]) * scale[..., None].float()
-    # Eight codes, each plus 8, fill 32 bits; the zero points are packed along the rows.
+    # The zero points are packed along the rows.
     packed = _nibbles((codes + 8).reshape(rows, cols).long()).view(torch.int32)
     zeros = _nibbles((zero + 8).long().T).view(torch.int32).T.contiguous()
     shape = torch.tensor([rows, cols])

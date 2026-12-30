@@ -25,7 +25,6 @@ MXFP8 = ("self_attn.o_proj", "mlp.down_proj")
 
 
 def _mxfp8(weight, scale_name = "weight_scale_inv"):
-    """Stored codes, E8M0 scales, and the values they stand for (from the format's definition, in float64)."""
     rows, cols = weight.shape
     blocks = weight.double().reshape(rows, -1, 32)
     exponent = torch.floor(torch.log2(blocks.abs().amax(-1) / 448)) + 1
