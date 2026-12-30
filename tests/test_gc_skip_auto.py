@@ -9,6 +9,7 @@ from real_accelerator import has_real_cuda
 
 transformers = pytest.importorskip("transformers")
 from transformers import Qwen3Config, Qwen3ForCausalLM
+from tests._card_errors import FULL_CARD, full_card_errors, the_test_itself
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
@@ -106,6 +107,7 @@ def _load():
         "spare_gpu_bytes": lambda free, *args, **kwargs: free,
         "warn_if_too_large": lambda trainer: None,
         "_FLEX_PREFERRED_MODELS": (),
+        **the_test_itself(),
     }
     found = set()
     for n in ast.parse(src).body:
@@ -1099,6 +1101,8 @@ def test_the_trainer_says_how_safely_a_step_runs_again(
 
 
 class _OomTrainer:
+    error = "allocator"
+
     def __init__(
         self,
         model,
@@ -1110,7 +1114,7 @@ class _OomTrainer:
 
     def _full(self, *_):
         if self.always or not all(_checkpointed(self.model)):
-            raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+            raise full_card_errors()[self.error]
 
     def training_step(self, ids):
         self.steps += 1
@@ -1154,10 +1158,12 @@ def _reference_grads(ids, micro_batches = 1):
     return loss.detach(), {n: p.grad for n, p in model.named_parameters()}
 
 
+@FULL_CARD
 @pytest.mark.parametrize("where", ["forward", "backward"])
 def test_oom_with_kept_layers_retries_the_step_once_with_every_layer_recomputed(
-    monkeypatch, capsys, where
+    monkeypatch, capsys, where, full_card
 ):
+    monkeypatch.setattr(_OomTrainer, "error", full_card)
     import sys, types
 
     ns, found = _load()
@@ -2811,6 +2817,49 @@ def _planned(
     _fake_step(model, rows = rows)
     model(torch.zeros(1, rows, 4))
     return model, planner
+
+
+@pytest.mark.parametrize(
+    "cap, kept_long, kept_short, kept_next",
+    [("0.0625", 0, 1, 0), ("0.1875", 0, 3, 2), ("0.25", 1, 4, 2)],
+)
+def test_oom_in_the_backward_of_a_short_batch_is_retried(
+    monkeypatch, capsys, cap, kept_long, kept_short, kept_next
+):
+    """The marks return to the longest batch's plan after the last layer's gradient; that plan may keep nothing."""
+    import types
+
+    ns, _ = _load()
+    gib = 1 << 30
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_MAX_GB", cap)
+    model, planner = _planned(monkeypatch, ns, 4 * gib + (1 << 20), [gib // 16] * 8, target_batch = 4)
+    assert len(planner.kept) == kept_long
+    _backward(model)
+    model.zero_grad()
+    kept, trainer = [], type("SFTTrainer", (), {})()
+    trainer.model, trainer.state = model, types.SimpleNamespace(global_step = 5)
+    trainer.args = types.SimpleNamespace(gradient_accumulation_steps = 1)
+
+    def training_step(self):
+        model(torch.zeros(1, 16, 4))
+        kept.append(len(planner.kept))
+
+        def full_card(grad):
+            if kept[-1]:
+                raise torch.cuda.OutOfMemoryError()
+
+        hook = model.model.layers[5].adapter.register_hook(full_card)
+        try:
+            _backward(model)
+        finally:
+            hook.remove()
+
+    ns["_retry_step_on_oom"](training_step)(trainer)
+    assert kept == [kept_short, 0]
+    assert ("then keeping fewer" in capsys.readouterr().out) == (kept_next > 0)
+    model(torch.zeros(1, 16, 4))
+    assert len(planner.kept) == kept_next
+    monkeypatch.undo()
 
 
 @pytest.mark.parametrize(

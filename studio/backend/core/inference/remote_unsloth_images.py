@@ -6,10 +6,12 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
 import re
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional
 
 import httpx
@@ -24,6 +26,8 @@ logger = get_logger(__name__)
 NO_IMAGE_MODEL = "no_image_model"
 OTHER_ACCOUNT = "other_account"
 NOT_SHARED = "not_shared"
+SEVERAL_ACCOUNTS = "several_accounts"
+OUTDATED = "outdated"
 
 _PROBLEM_TEXT = {
     remote_unsloth.PEER_UNREACHABLE: remote_unsloth._PROBLEM_TEXT[remote_unsloth.PEER_UNREACHABLE],
@@ -33,6 +37,9 @@ _PROBLEM_TEXT = {
     NO_IMAGE_MODEL: "No image model is loaded there. Load one on its Images page, then it can be used here.",
     OTHER_ACCOUNT: "Another account there is using the image model.",
     NOT_SHARED: "It has a model loaded that the owner of this connection does not share.",
+    SEVERAL_ACCOUNTS: "Several accounts use Unsloth there, so its downloaded models are not listed here. Load one "
+    "on its Images page, then it can be used here.",
+    OUTDATED: "Its Unsloth is older. Update it to load its models from here, or load one on its Images page.",
 }
 
 _IMAGES = "/api/inference/images"
@@ -78,19 +85,48 @@ def _model_label(name: Optional[str]) -> str:
     return re.sub(r"-GGUF$", "", name or "Image model", flags = re.IGNORECASE)
 
 
+def _stem(filename: str) -> str:
+    stem = filename.replace("\\", "/").rpartition("/")[2].rpartition(".")[0]
+    return re.sub(r"-\d{5}-of-\d{5}$", "", stem)
+
+
+def _several_models(folder: str) -> bool:
+    try:
+        names = [p.name for p in Path(folder).iterdir()]
+    except OSError:
+        return False
+    checkpoints = (n for n in names if n.lower().endswith((".gguf", ".safetensors")))
+    return len({_stem(n) for n in checkpoints}) > 1
+
+
+def model_label(
+    name: str, filename: Optional[str], quant: Optional[str], folder: Optional[str]
+) -> str:
+    """In a folder of one's own with several models the file names it; the name of the folder would fit them all."""
+    from core.inference.model_ids import display_model_name
+
+    if filename and folder and _several_models(folder):
+        return _stem(filename)
+    label = _model_label(display_model_name(name))
+    return f"{label} {quant}" if quant and quant.lower() not in label.lower() else label
+
+
 def describe_model(status: Mapping[str, Any], steps: int, guidance: float) -> dict[str, Any]:
     from core.inference.diffusion_conditioning import default_txt2img_size
-    from core.inference.model_ids import display_model_name
+    from core.inference.media_model_index import resident_is_gguf
     from hub.utils.gguf import extract_quant_token
 
     name = status.get("display_repo_id") or status.get("repo_id") or ""
-    label = _model_label(display_model_name(name))
-    filename = status.get("gguf_filename") if status.get("model_kind") == "gguf" else None
-    quant = status.get("gguf_variant") or (extract_quant_token(filename) if filename else None)
+    filename, gguf = status.get("gguf_filename"), resident_is_gguf(dict(status))
+    quant = status.get("gguf_variant") or (
+        extract_quant_token(filename) if filename and gguf else None
+    )
+    path = str(status.get("repo_id") or "")
+    folder = path if os.path.isabs(path) else None
     width, height = default_txt2img_size(status) or (1024, 1024)
     return {
         "id": model_id(status),
-        "label": f"{label} {quant}" if quant else label,
+        "label": model_label(name, filename, quant, folder),
         "family": status.get("family"),
         "workflows": list(status.get("workflows") or ["txt2img"]),
         "defaults": {"steps": steps, "guidance": guidance, "width": width, "height": height},
@@ -263,6 +299,7 @@ _RECIPE_FIELDS = (
     "hires_base_height",
     "reference_image_count",
     "reference_resolution",
+    "edit_match_source",
     "localized_edit",
     "sampler",
     "schedule_type",
@@ -342,6 +379,29 @@ def _error_reason(response: httpx.Response) -> str:
             str(item["msg"]) for item in detail if isinstance(item, dict) and item.get("msg")
         )
     return _one_line(detail) or f"It answered with an error (HTTP {response.status_code})."
+
+
+_PART_WORDS = {
+    "model": "model file",
+    "text_encoder": "text encoder",
+    "vae": "VAE",
+    "tokenizer": "tokenizer",
+}
+
+
+def _files_missing(response: httpx.Response, name: str) -> Optional[str]:
+    from core.inference.peer_image_models import FILES_MISSING
+
+    try:
+        detail = response.json().get("detail")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(detail, dict) or detail.get("code") != FILES_MISSING:
+        return None
+    parts = detail.get("missing")
+    words = [_PART_WORDS[p] for p in parts if p in _PART_WORDS] if isinstance(parts, list) else []
+    what = f"its {' and '.join(words)}" if words else "files it needs"
+    return f"On {name}, open Images and load this model once: it is missing {what}."
 
 
 def _number(value: Any, low: float, high: float) -> Optional[float]:
@@ -667,7 +727,7 @@ _LOAD_LOST = " The model may still be loading there."
 
 
 async def read_peer_models(http: httpx.AsyncClient, base_url: str, headers: dict) -> Any:
-    """Its downloaded image models, or None: an older Unsloth, a key that may not load, nothing to answer."""
+    """Its downloaded image models or why it lists none; None: a refused key, nothing to answer."""
     from models.inference import PeerImageModelsResponse
     try:
         response = await remote_unsloth._peer_request(
@@ -677,6 +737,11 @@ async def read_peer_models(http: httpx.AsyncClient, base_url: str, headers: dict
             headers = headers,
             timeout = _LOAD_LIST_TIMEOUT,
         )
+        if response.status_code == 404:
+            # An address that shares no images at all has its own, truer reason.
+            problem = (await read_peer(http, base_url, headers)).problem
+            outdated = problem in (None, NO_IMAGE_MODEL)
+            return PeerImageModelsResponse(problem = OUTDATED) if outdated else None
         if response.status_code != 200:
             return None
         return PeerImageModelsResponse.model_validate(response.json())
@@ -796,7 +861,8 @@ class RemoteImageLoad:
             )
         )
         if response.status_code != 200:
-            raise RemoteImageError(409, _error_reason(response))
+            missing = _files_missing(response, self.name)
+            raise RemoteImageError(409, missing or _error_reason(response))
 
     async def _until_ready(self) -> None:
         seen_at = time.monotonic()

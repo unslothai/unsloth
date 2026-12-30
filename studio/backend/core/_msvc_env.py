@@ -181,6 +181,9 @@ def _triton_driver_builds() -> bool:
         return False
     try:
         _clear_compiler_cache()
+        from utils.torch_native_fallback import triton_without_compiler  # noqa: PLC0415
+
+        triton_without_compiler()
         from triton.runtime import driver  # noqa: PLC0415
 
         driver.active.get_current_target()

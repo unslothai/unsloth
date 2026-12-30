@@ -445,12 +445,12 @@ test("the store write merges per key and reaches the live params", () => {
   const runtime = readSrc("features/chat/stores/chat-runtime-store.ts");
   assert.match(
     runtime,
-    /saveSettingsPatch\(\{ inferenceParamsByModel: \{ \[modelId\]: patch \} \}\)/,
+    /saveSettingsPatch\(\{\s*inferenceParamsByModel: \{ \[modelId\]: patch \}/,
   );
   assert.match(runtime, /const live = state\.params\.checkpoint === modelId;/);
   assert.match(
     runtime,
-    /\/\/ \/api\/chat\/settings request was out\.\s*saveSettingsPatch\(/,
+    /const autoMinP = patch\.minPMode === "server-default" && patch\.minP === undefined;/,
   );
   assert.match(
     runtime,
@@ -470,7 +470,7 @@ test("the store write merges per key and reaches the live params", () => {
   );
   assert.match(
     runtime,
-    /const liveParams = live\s*\? restoreThreadScopedParams\(\s*capParamsToLoadedContext\(state, \{ \.\.\.state\.params, \.\.\.patch \}\),\s*\)\s*: null;/,
+    /const liveParams = live\s*\? restoreThreadScopedParams\(\s*capParamsToLoadedContext\(state, \{ \.\.\.state\.params, \.\.\.livePatch \}\),\s*\)\s*: null;/,
   );
   assert.match(
     runtime,

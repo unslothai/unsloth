@@ -166,7 +166,7 @@ export const en = {
     sizeUnknown: "Could not check the download. Check your connection, then open this again.",
     downloaded: "Already downloaded",
     fits: "Fits this computer",
-    fitsWithMemory: "Runs here, using system memory too",
+    fitsWithMemory: "Fits but a little slower",
     download: "Download",
     load: "Load",
     downloading: "Downloading {model}",
@@ -823,6 +823,7 @@ export const en = {
     ask: "{tool} wants to connect to {host}.",
     upload: "{tool} has sent {size} to {host} and wants to send more.",
     page: "The model wants to open {host}.",
+    pickSites: "Allow for this message:",
     allow: "Allow in this chat",
     always: "Always allow",
     deny: "Deny",
@@ -1403,6 +1404,8 @@ export const en = {
       translate: "Translate",
       characters: "Characters",
       monitor: "Monitor",
+      usage: "Usage",
+      usageDetails: "View usage details",
       assistants: "Assistants",
       // Hover text while the row spins, before this machine's capability is measured.
       imagesDescription: "Generate images",
@@ -2326,6 +2329,10 @@ export const en = {
           label: "Search chats",
           description: "Open the chat search dialog",
         },
+        openAudioTools: {
+          label: "Audio tools",
+          description: "Open the list of all audio tools",
+        },
         openMcpServers: {
           label: "MCP servers",
           description: "Configure MCP servers for this chat",
@@ -2792,9 +2799,16 @@ export const en = {
           "Smaller limits use less memory. Recordings that do not fit need a higher limit or Auto. Applies to Qwen3-ASR in Voice and Transcribe.",
         sttContextTokens: "{count} tokens",
         sttDeviceAuto: "GPU when available",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU RAM",
         sttDeviceAutoDescription:
-          "Use the GPU when there is one, and the CPU otherwise.",
+          "Use the GPU when it has room beside the chat model, and the CPU otherwise.",
+        sttDeviceGpuDescription:
+          "Always use the GPU. If the chat model already fills it, chat becomes much slower.",
+        sttDeviceBesideChat:
+          "Runs on the CPU for now, because the chat model uses the GPU memory. Choose GPU to change that.",
+        sttDeviceSlowOnCpu:
+          "This model is slow on a CPU and can take several times the length of the recording. A smaller one is much faster.",
         sttDeviceCpuDescription:
           "Keep the model in system RAM. Transcription is slower, but no GPU memory is used.",
         sttModelSearchPlaceholder: "Search any model on HF",
@@ -3019,6 +3033,7 @@ export const en = {
         datasetsDescription: "Prepare Datasets and its dependencies for previews and processing.",
         mediaLabel: "Image and video models",
         mediaDescription: "Prepare Diffusers and shared model dependencies.",
+        mediaAutomatic: "On automatically because an image or video model was loaded in the last 14 days.",
         advanced: "Advanced",
         quantizationLabel: "Image quantization prechecks",
         quantizationDescription:
@@ -3418,15 +3433,19 @@ export const en = {
         descriptionCpu:
           "Light install (GGUF). No supported GPU was found, so the full install adds training on the CPU.",
         action: "Upgrade to full install",
-        confirmTitle: "Upgrade to the full install?",
+        confirmTitle: "PyTorch needs to be installed",
         confirmDescription:
-          "This light install runs GGUF models. The full install adds PyTorch for this machine's GPU, which enables training, export, video, safetensors models and additional image generation features. It downloads several gigabytes (at least 5 GB of disk space) and restarts the server. Chats, models and settings are kept. This can take several minutes.",
-        confirmDescriptionMlx:
-          "This light install runs GGUF and MLX models. The full install adds PyTorch for this machine's GPU, which enables training, export, video, safetensors models and additional image generation features. It downloads several gigabytes (at least 5 GB of disk space) and restarts the server. Chats, models and settings are kept. This can take several minutes.",
+          "Training, exporting, video and fast image generation need PyTorch, which needs 5 GB of disk space.",
         confirmDescriptionCpu:
-          "This light install runs GGUF models. No supported GPU was found on this machine, so the full install adds PyTorch for the CPU, which enables training on the CPU. CPU training is much slower than GPU training. It needs at least 5 GB of disk space and restarts the server. Chats, models and settings are kept. This can take several minutes.",
+          "Training on this computer's CPU needs PyTorch, which needs 5 GB of disk space. It is much slower than on a graphics card.",
         runCommand: "Quit Unsloth, then run this on the computer it is installed on:",
-        confirmAction: "Upgrade",
+        modelTitle: "This model needs PyTorch",
+        modelDescription:
+          "PyTorch takes 5 GB of disk space. The GGUF version works without it.",
+        modelDescriptionNoGguf:
+          "PyTorch takes 5 GB of disk space. This model has no GGUF version.",
+        useGguf: "Use GGUF",
+        installPyTorch: "Install PyTorch",
         keywords:
           "full install upgrade install type light install chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors",
       },
@@ -3866,6 +3885,15 @@ export const en = {
       monitorWindowOff: "Off",
       monitorRefresh: "Refresh rate",
       monitorRefreshDescription: "Slower rates use less CPU and network over a remote link.",
+      monitorHistoryShort: "Record history",
+      monitorHistory: "Record history in the background",
+      monitorHistoryDescription: "Takes a reading every {seconds} seconds while Unsloth runs, even with no monitor open, and keeps {days} days. Uses a little CPU and can keep some laptop GPUs awake.",
+      monitorHistorySaved: "Saved history",
+      monitorHistorySavedDescription: "{size} since {date}",
+      monitorHistoryClear: "Clear",
+      monitorHistoryClearTitle: "Clear saved history?",
+      monitorHistoryClearDescription: "Every recorded reading is deleted. This cannot be undone.",
+      monitorHistoryError: "Could not update monitor history",
       monitorWindowUnit: "min",
       showFloatingWindow: "Show floating window",
       showFloatingWindowDescription: "Keep CPU, RAM and GPU usage on screen over Unsloth.",
@@ -7379,6 +7407,7 @@ export const en = {
     selectItem: "Select {name}",
     selection: {
       startChat: "Start chat",
+      joinClips: "Join clips",
       move: "Move",
       // The bar's count, with the select all link beside it; {total} is everything currently shown.
       selectAll: "Select all",
@@ -7391,6 +7420,7 @@ export const en = {
       chatWithModel: "Chat with this model",
       editImage: "Edit image",
       makeVideo: "Make a video",
+      joinBefore: "Join with the clip before it",
       addToFavorites: "Add to Favorites",
       regenerateTitle: "Regenerate title",
       removeFromFavorites: "Remove from Favorites",
@@ -7916,6 +7946,11 @@ export const en = {
     notOnModelScopeBody: "{model} is not available on ModelScope, so its security checks could not run and it cannot be loaded from there. Switch the model source to Hugging Face in Settings to use it.",
     checksFailedTitle: "Security checks could not run",
     checksFailedBody: "{model} could not be read from {source}, so its security checks could not finish and it cannot be loaded. Check your connection and token, then try again. {note}",
+    ggufTitle: "This model file was flagged",
+    ggufBlockedTitle: "Model file blocked",
+    ggufBody: "{model} contains something a normal model file does not. {note}",
+    ggufBlockedNote: "It can make the model give you commands that download or start harmful programs, so it cannot be loaded. To use this model, set your own chat template for it.",
+    loadAnyway: "Load anyway",
     enableAndContinue: "Enable and continue",
   },
   tour: {
@@ -8412,6 +8447,8 @@ export const en = {
       queueStoppedDescription: "A compare step failed; remaining prompts were not sent.",
       queueProgress: "Prompt {current} / {total}",
       queuePausedDescription: "The next prompt could not be sent. Resume the queue to try again.",
+      messageNotSent: "Message not sent",
+      documentFailedDescription: "{name} could not be processed. You can still send without it.",
       messageNotQueued: "Message was not queued",
       messageNotQueuedDescription: "The chat or settings changed. Send it again.",
       queueStartFailed: "Could not start prompt queue",
@@ -10056,7 +10093,7 @@ export const en = {
     },
     announcement: {
       title: "Meet the new side panel",
-      createTitle: "Images, Audio and Video, reimagined",
+      createTitle: "Meet Unsloth Creative Studio",
       learnMore: "Learn more",
       description: "Browse the web, open files and follow each step, right beside your chat.",
       editsTitle: "Review, commit and push",
@@ -10093,6 +10130,9 @@ export const en = {
       updating: "Updating…",
     },
     deleteImpact: {
+      localCounting: "Checking which files belong to this model…",
+      localFiles: "Files that will be deleted: {count} ({size})",
+      localKept: "Not part of this model, stays in the folder: {names}",
       namesPair: "{first} and {second}",
       namesMore: "{first}, {second} and {count} more",
       blocked: "These are shared assets that {models} still needs, so they cannot be removed yet. Delete those models first.",
@@ -10299,6 +10339,8 @@ export const en = {
       memoryOffHint: "Turning it on applies to all your chats.",
       apps: "Apps & MCP servers",
       appsHint: "Choose what this project's chats can use.",
+      appsOwn: "Use this project's own apps",
+      appsOwnHint: "New chats here start with the apps chosen below. Other chats are not affected.",
       appsNone: "No apps or MCP servers are on yet.",
       useMemory: "Use memory",
       useMemoryHint: "Chats here remember useful details for next time.",

@@ -121,7 +121,7 @@ def test_each_chat_queue_stays_sequential_and_targets_its_background_runtime():
     assert "for (const id of [threadId, item.target.getBesideThreadId?.()])" in indexing_probe
     assert "const documents = await listThreadDocuments(id)" in indexing_probe
     assert "catch {\n    // A failed status probe" in indexing_probe
-    assert "return true;" in indexing_probe
+    assert "waiting = true;" in indexing_probe
 
 
 def test_saved_queues_survive_navigation_but_abandoned_temporary_queues_stop():
@@ -739,12 +739,12 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert "await confirmStopRunningChatsIfNeeded(" in SHARED_COMPOSER
     send_flow = _between(
         SHARED_COMPOSER,
-        "async function send()",
+        "async function send(",
         "sendRef.current = send;",
     )
-    assert "const submittedText = text;" in send_flow
-    assert "const submittedImages = pendingImages;" in send_flow
-    assert "const submittedAudio = pendingAudio;" in send_flow
+    assert "const submittedText = queuedPrompt ?? text;" in send_flow
+    assert "const submittedImages = queued ? [] : pendingImages;" in send_flow
+    assert "const submittedAudio = queued ? [] : pendingAudio;" in send_flow
     assert "textRef.current === submittedText" in send_flow
     assert "pendingImagesRef.current === submittedImages" in send_flow
     assert "pendingAudioRef.current === submittedAudio" in send_flow
@@ -899,7 +899,7 @@ def test_compare_prompt_list_resets_when_preflight_never_starts_a_run():
 
     send_flow = _between(
         SHARED_COMPOSER,
-        "async function send()",
+        "async function send(",
         "sendRef.current = send;",
     )
     unavailable_lifecycle = _between(
@@ -1099,7 +1099,7 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
     append = _between(
         RUNTIME_PROVIDER,
         "      append({ parentId, message }: ExportedMessageRepositoryItem) {",
-        "\n  const dictation = useMemo(() => new StudioDictationAdapter(), []);",
+        "return trackHistoryAppend(",
     )
 
     # Match the call, not its argument list: it may carry options such as draftMaterialized.

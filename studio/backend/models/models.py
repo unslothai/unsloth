@@ -257,6 +257,9 @@ class LocalModelInfo(BaseModel):
 
     is_strata_ple: bool = False
     id: str = Field(..., description = "Identifier to use for loading/training")
+    inventory_id: Optional[str] = Field(
+        None, description = "Names one format of a folder that holds two, e.g. for a delete"
+    )
     display_name: str = Field(..., description = "Display label")
     path: str = Field(..., description = "Local path where model data was discovered")
     source: LocalModelSource = Field(

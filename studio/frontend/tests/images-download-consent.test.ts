@@ -15,6 +15,7 @@ import { createPickGuard } from "../src/lib/diffusion-gguf-pick.ts";
 import {
   canChooseImageEncoder,
   diffusionStagingEntries,
+  pinnedPipelinePath,
   stagedDownloadLabel,
 } from "../src/lib/diffusion-pipeline-load-target.ts";
 import { readSrc } from "./helpers/kit.ts";
@@ -123,6 +124,7 @@ function setup(
     },
     canChooseImageEncoder,
     diffusionStagingEntries,
+    pinnedPipelinePath,
     stagedDownloadLabel,
     setPlannedPrecisionOptions: noOp,
     gpuSelectionKey: noOp,

@@ -169,7 +169,7 @@ export const nl = {
     sizeUnknown: "Kan de download niet controleren. Controleer je verbinding en open dit opnieuw.",
     downloaded: "Al gedownload",
     fits: "Past op deze computer",
-    fitsWithMemory: "Werkt hier, met ook het systeemgeheugen",
+    fitsWithMemory: "Past, maar iets langzamer",
     download: "Downloaden",
     load: "Laden",
     downloading: "{model} downloaden",
@@ -892,6 +892,7 @@ export const nl = {
     ask: "{tool} wil verbinding maken met {host}.",
     upload: "{tool} heeft {size} naar {host} verzonden en wil meer verzenden.",
     page: "Het model wil {host} openen.",
+    pickSites: "Toestaan voor dit bericht:",
     allow: "Toestaan in deze chat",
     always: "Altijd toestaan",
     deny: "Weigeren",
@@ -1511,6 +1512,8 @@ export const nl = {
       translate: "Vertalen",
       characters: "Personages",
       monitor: "Monitor",
+      usage: "Verbruik",
+      usageDetails: "Verbruiksdetails bekijken",
       assistants: "Assistenten",
       imagesDescription: "Afbeeldingen genereren",
       videoDescription: "Video's genereren",
@@ -2468,6 +2471,10 @@ export const nl = {
           label: "Chats zoeken",
           description: "Het zoekvenster voor chats openen",
         },
+        openAudioTools: {
+          label: "Audiotools",
+          description: "De lijst met alle audiotools openen",
+        },
         openMcpServers: {
           label: "MCP-servers",
           description: "MCP-servers voor deze chat configureren",
@@ -2972,9 +2979,16 @@ export const nl = {
           "Kleinere limieten gebruiken minder geheugen. Opnamen die niet passen hebben een hogere limiet of Automatisch nodig. Geldt voor Qwen3-ASR in Spraak en Transcriberen.",
         sttContextTokens: "{count} tokens",
         sttDeviceAuto: "GPU indien beschikbaar",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU-RAM",
         sttDeviceAutoDescription:
-          "Gebruik de GPU als die er is, en anders de CPU.",
+          "Gebruik de GPU als er naast het chatmodel ruimte is, en anders de CPU.",
+        sttDeviceGpuDescription:
+          "Gebruik altijd de GPU. Als het chatmodel die al vult, wordt de chat veel trager.",
+        sttDeviceBesideChat:
+          "Draait voorlopig op de CPU, omdat het chatmodel het GPU-geheugen gebruikt. Kies GPU om dat te wijzigen.",
+        sttDeviceSlowOnCpu:
+          "Dit model is traag op een CPU en kan een veelvoud van de opnameduur nodig hebben. Een kleiner model is veel sneller.",
         sttDeviceCpuDescription:
           "Houd het model in het systeem-RAM. Transcriptie is trager, maar er wordt geen GPU-geheugen gebruikt.",
         sttModelSearchPlaceholder: "Zoek een model op HF",
@@ -3206,6 +3220,7 @@ export const nl = {
         datasetsDescription: "Datasets en de bijbehorende afhankelijkheden voorbereiden voor voorvertoningen en verwerking.",
         mediaLabel: "Afbeeldings- en videomodellen",
         mediaDescription: "Diffusers en gedeelde modelafhankelijkheden voorbereiden.",
+        mediaAutomatic: "Automatisch ingeschakeld omdat er in de afgelopen 14 dagen een afbeeldings- of videomodel is geladen.",
         advanced: "Geavanceerd",
         quantizationLabel: "Voorafgaande controles voor afbeeldingskwantisatie",
         quantizationDescription: "De ondersteuning controleren voordat een gekwantiseerd afbeeldingsmodel voor het eerst wordt geladen. Kan het RAM-gebruik kort verhogen.",
@@ -3627,15 +3642,18 @@ export const nl = {
         descriptionCpu:
           "Lichte installatie (GGUF). Er is geen ondersteunde GPU gevonden, dus de volledige installatie voegt training op de CPU toe.",
         action: "Upgraden naar volledige installatie",
-        confirmTitle: "Upgraden naar de volledige installatie?",
+        confirmTitle: "PyTorch moet worden geïnstalleerd",
         confirmDescription:
-          "Deze lichte installatie draait GGUF-modellen. De volledige installatie voegt PyTorch toe voor de GPU van deze machine, waarmee training, export, video, safetensors-modellen en extra functies voor het genereren van afbeeldingen beschikbaar worden. Er worden enkele gigabytes gedownload (minimaal 5 GB schijfruimte) en de server wordt opnieuw gestart. Chats, modellen en instellingen blijven behouden. Dit kan enkele minuten duren.",
-        confirmDescriptionMlx:
-          "Deze lichte installatie draait GGUF/MLX-modellen. De volledige installatie voegt PyTorch toe voor de GPU van deze machine, waarmee training, export, video, safetensors-modellen en extra functies voor het genereren van afbeeldingen beschikbaar worden. Er worden enkele gigabytes gedownload (minimaal 5 GB schijfruimte) en de server wordt opnieuw gestart. Chats, modellen en instellingen blijven behouden. Dit kan enkele minuten duren.",
+          "Training, export, video en snelle beeldgeneratie hebben PyTorch nodig, dat 5 GB schijfruimte inneemt.",
         confirmDescriptionCpu:
-          "Deze lichte installatie draait GGUF-modellen. Er is op deze machine geen ondersteunde GPU gevonden, dus de volledige installatie voegt PyTorch voor de CPU toe, waarmee training op de CPU beschikbaar wordt. Training op de CPU is veel trager dan op een GPU. Er is minimaal 5 GB schijfruimte nodig en de server wordt opnieuw gestart. Chats, modellen en instellingen blijven behouden. Dit kan enkele minuten duren.",
+          "Training op de CPU van deze computer heeft PyTorch nodig, dat 5 GB schijfruimte inneemt. Het is veel trager dan op een grafische kaart.",
         runCommand: "Sluit Unsloth af en voer dit uit op de computer waarop het is geïnstalleerd:",
-        confirmAction: "Upgraden",
+        modelTitle: "Dit model heeft PyTorch nodig",
+        modelDescription: "PyTorch neemt 5 GB schijfruimte in. De GGUF-versie werkt zonder.",
+        modelDescriptionNoGguf:
+          "PyTorch neemt 5 GB schijfruimte in. Dit model heeft geen GGUF-versie.",
+        useGguf: "GGUF gebruiken",
+        installPyTorch: "PyTorch installeren",
         keywords:
           "volledige installatie upgraden installeren installatietype alleen chat gguf training trainen finetunen fine-tune pytorch torch export exporteren video afbeeldingen genereren safetensors",
       },
@@ -4081,6 +4099,15 @@ export const nl = {
       monitorWindowOff: "Uit",
       monitorRefresh: "Verversingsfrequentie",
       monitorRefreshDescription: "Een lagere frequentie gebruikt minder CPU en netwerk via een externe verbinding.",
+      monitorHistoryShort: "Geschiedenis vastleggen",
+      monitorHistory: "Geschiedenis op de achtergrond vastleggen",
+      monitorHistoryDescription: "Doet elke {seconds} seconden een meting zolang Unsloth draait, ook als er geen monitor open is, en bewaart die {days} dagen. Gebruikt een beetje CPU en kan de GPU van sommige laptops wakker houden.",
+      monitorHistorySaved: "Opgeslagen geschiedenis",
+      monitorHistorySavedDescription: "{size} sinds {date}",
+      monitorHistoryClear: "Wissen",
+      monitorHistoryClearTitle: "Opgeslagen geschiedenis wissen?",
+      monitorHistoryClearDescription: "Alle vastgelegde metingen worden verwijderd. Dit kan niet ongedaan worden gemaakt.",
+      monitorHistoryError: "Monitorgeschiedenis kon niet worden bijgewerkt",
       monitorWindowUnit: "min",
       showFloatingWindow: "Zwevend venster tonen",
       showFloatingWindowDescription:
@@ -7751,6 +7778,7 @@ export const nl = {
     selectItem: "{name} selecteren",
     selection: {
       startChat: "Chat starten",
+      joinClips: "Clips samenvoegen",
       move: "Verplaatsen",
       selectAll: "Alles selecteren",
       countOfTotal: "{count} van {total} geselecteerd",
@@ -7762,6 +7790,7 @@ export const nl = {
       chatWithModel: "Chatten met dit model",
       editImage: "Afbeelding bewerken",
       makeVideo: "Video maken",
+      joinBefore: "Samenvoegen met de vorige clip",
       addToFavorites: "Toevoegen aan favorieten",
       regenerateTitle: "Titel opnieuw genereren",
       removeFromFavorites: "Verwijderen uit favorieten",
@@ -8304,6 +8333,11 @@ export const nl = {
     notOnModelScopeBody: "{model} is niet beschikbaar op ModelScope, dus de beveiligingscontroles konden niet worden uitgevoerd en het kan daar niet worden geladen. Stel in Instellingen Hugging Face in als modelbron om het te gebruiken.",
     checksFailedTitle: "Beveiligingscontroles konden niet worden uitgevoerd",
     checksFailedBody: "{model} kon niet worden gelezen van {source}, dus de beveiligingscontroles konden niet worden voltooid en het kan niet worden geladen. Controleer je verbinding en token en probeer het opnieuw. {note}",
+    ggufTitle: "Dit modelbestand is gemarkeerd",
+    ggufBlockedTitle: "Modelbestand geblokkeerd",
+    ggufBody: "{model} bevat iets wat een normaal modelbestand niet heeft. {note}",
+    ggufBlockedNote: "Het kan het model opdrachten laten geven die schadelijke programma's downloaden of starten, dus het kan niet worden geladen. Stel een eigen chatsjabloon in om dit model te gebruiken.",
+    loadAnyway: "Toch laden",
     enableAndContinue: "Inschakelen en doorgaan",
   },
   tour: {
@@ -8806,6 +8840,8 @@ export const nl = {
         "Een vergelijkingsstap is mislukt; de overige prompts zijn niet verstuurd.",
       queueProgress: "Prompt {current} / {total}",
       queuePausedDescription: "De volgende prompt kon niet worden verzonden. Hervat de wachtrij om het opnieuw te proberen.",
+      messageNotSent: "Bericht niet verzonden",
+      documentFailedDescription: "{name} kon niet worden verwerkt. Je kunt het bericht nog steeds zonder dit bestand verzenden.",
       messageNotQueued: "Bericht is niet in de wachtrij gezet",
       messageNotQueuedDescription: "De chat of instellingen zijn gewijzigd. Verstuur het opnieuw.",
       queueStartFailed: "Kan de promptwachtrij niet starten",
@@ -10042,7 +10078,7 @@ export const nl = {
     },
     announcement: {
       title: "Maak kennis met het nieuwe zijpaneel",
-      createTitle: "Afbeeldingen, audio en video, opnieuw bedacht",
+      createTitle: "Maak kennis met Unsloth Creative Studio",
       learnMore: "Meer informatie",
       description: "Surf op het web, open bestanden en volg elke stap, direct naast je chat.",
       editsTitle: "Bekijk, commit en push",
@@ -10079,6 +10115,9 @@ export const nl = {
       updating: "Bijwerken…",
     },
     deleteImpact: {
+      localCounting: "Controleren welke bestanden bij dit model horen…",
+      localFiles: "Bestanden die worden verwijderd: {count} ({size})",
+      localKept: "Hoort niet bij dit model en blijft in de map: {names}",
       namesPair: "{first} en {second}",
       namesMore: "{first}, {second} en {count} meer",
       blocked: "Dit zijn gedeelde onderdelen die {models} nog nodig heeft, dus ze kunnen nog niet worden verwijderd. Verwijder eerst die modellen.",
@@ -10711,6 +10750,8 @@ export const nl = {
       memoryOffHint: "Inschakelen geldt voor al je chats.",
       apps: "Apps en MCP-servers",
       appsHint: "Kies wat chats in dit project mogen gebruiken.",
+      appsOwn: "Eigen apps voor dit project gebruiken",
+      appsOwnHint: "Nieuwe chats hier beginnen met de apps die je hieronder kiest. Andere chats veranderen niet.",
       appsNone: "Er zijn nog geen apps of MCP-servers ingeschakeld.",
       useMemory: "Geheugen gebruiken",
       useMemoryHint: "Chats onthouden hier nuttige details voor de volgende keer.",

@@ -421,10 +421,13 @@ def _alpha_source(image):
 
 
 def _ink_background(rgba, alpha):
-    from PIL import ImageChops, ImageStat
+    import numpy as np
 
-    ink = ImageStat.Stat(ImageChops.multiply(rgba.convert("L"), alpha)).sum[0]
-    light = 255 * ink > 128 * ImageStat.Stat(alpha).sum[0] > 0
+    from .image_color import condition_srgb
+
+    seen = np.asarray(alpha, dtype = np.float32)
+    ink = np.asarray(condition_srgb(rgba).convert("L"), dtype = np.float32)
+    light = float((ink * seen).sum(dtype = np.float64)) > 128 * float(seen.sum(dtype = np.float64))
     return (0, 0, 0) if light else (255, 255, 255)
 
 

@@ -78,7 +78,8 @@ import {
   LIBRARY_SETTINGS_STORAGE_KEY,
   LIBRARY_VIEW_STORAGE_KEY,
 } from "@/features/library";
-import { readPending, writePending } from "../lib/client-prefs-pending";
+import { loadClientPreferences } from "../api/device-sync";
+import { readPending, RESET_PREFS, writePending } from "../lib/client-prefs-pending";
 import { DesktopInstallTypeControl } from "../components/full-install-dialog";
 import { ChangePasswordDialog } from "../components/change-password-dialog";
 import { DesktopRepairControl } from "../components/desktop-repair-control";
@@ -225,7 +226,11 @@ const PREFS_KEYS: string[] = [
 let resetInProgress = false;
 
 async function resetAllPrefs() {
-  if (!(await resetChatBackground())) {
+  const [backgroundReset, resetRestoreId] = await Promise.all([
+    resetChatBackground(),
+    loadClientPreferences().then((prefs) => prefs.restoreId ?? undefined, () => undefined),
+  ]);
+  if (!backgroundReset) {
     toast.error(translate("chatBackground.storageError", {}, getLocale()));
     return;
   }
@@ -241,12 +246,10 @@ async function resetAllPrefs() {
   // Unsent, so the defaults beat the account's saved copy after the reload.
   writePending({
     ...readPending(),
-    scale: true,
-    chat: true,
-    timeFormat: true,
-    spellcheck: true,
-    material: true,
-    globalSystemPrompt: true,
+    ...RESET_PREFS,
+    promptMigration: false,
+    resetAt: Date.now(),
+    resetRestoreId,
   });
   window.location.reload();
 }

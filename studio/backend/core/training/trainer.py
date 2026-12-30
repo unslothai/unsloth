@@ -79,11 +79,13 @@ from utils.datasets.audio_decode import ensure_audio_decoding
 from utils.datasets.audio_rows import (
     ArrowRows,
     audio_transcription_messages,
+    has_speaker_besides_zero,
     image_slot_count,
     prepare_audio_vlm_image_column,
     require_audio_columns,
     resolve_audio_columns,
     resolve_audio_vlm_image_column,
+    text_with_speaker,
 )
 from utils.datasets.tokenizer_fingerprint import install_tokenizer_fingerprint
 from utils.datasets.cache_safe import load_dataset_cache_safe as load_dataset
@@ -96,7 +98,12 @@ from utils.third_party_source import (
     import_sparktts_module,
 )
 
-from utils.models import is_vision_model, audio_vlm_multimodal_lm_checked, detect_audio_type_checked
+from utils.models import (
+    audio_vlm_multimodal_lm_checked,
+    detect_audio_type_checked,
+    is_vision_model,
+    is_voxtral_model,
+)
 from utils.models.diffusion_lm import (
     diffusion_lm_profile_for_model,
     loaded_diffusion_profile,
@@ -834,6 +841,7 @@ class UnslothTrainer:
         self.is_audio_vlm = False
         self._model_accepts_audio_input = False
         self._audio_type = None
+        self._name_speaker_zero = False
         self.diffusion_lm_profile = None
         self.gguf_file = None
         self.gguf_lora_outtype = None
@@ -1075,6 +1083,13 @@ class UnslothTrainer:
             self.is_vlm,
             self.diffusion_lm_profile,
         )
+
+        if self.is_audio_vlm and is_voxtral_model(
+            lookup_name, hf_token, local_files_only, model_revision
+        ):
+            from utils.datasets.audio_chat import voxtral_problem
+            if problem := voxtral_problem():
+                raise RuntimeError(problem)
 
         # CPU-only load: Whisper needs AutoProcessor, others AutoTokenizer (CSM loads its own inline).
         def _load_tokenizer_for_detected_type():
@@ -2565,6 +2580,7 @@ class UnslothTrainer:
         modules_to_save: list = None,
         random_state: int = 3407,
         use_pissa: bool = False,
+        auto_vision_targets: bool | None = None,
     ) -> bool:
         try:
             if self.model is None:
@@ -2645,7 +2661,8 @@ class UnslothTrainer:
                     use_pissa = use_pissa,
                 )
 
-            # LoRA/QLoRA. "all-linear" is a PEFT keyword targeting every linear layer.
+            if auto_vision_targets is None:
+                auto_vision_targets = not target_modules
             if isinstance(target_modules, list) and "all-linear" in target_modules:
                 if len(target_modules) == 1:
                     target_modules = "all-linear"
@@ -2768,6 +2785,13 @@ class UnslothTrainer:
                 logger.info(f"  - Finetune language layers: {finetune_language_layers}")
                 logger.info(f"  - Finetune attention modules: {finetune_attention_modules}")
                 logger.info(f"  - Finetune MLP modules: {finetune_mlp_modules}\n")
+                # Studio's text defaults miss vision projections like qkv and proj.
+                if (
+                    auto_vision_targets
+                    and isinstance(target_modules, list)
+                    and set(target_modules) == set(_STUDIO_DEFAULT_TARGETS)
+                ):
+                    target_modules = None
 
                 self.model = FastVisionModel.get_peft_model(
                     self.model,
@@ -2840,167 +2864,6 @@ class UnslothTrainer:
             logger.info(f"[ERROR] Full traceback:\n{full_traceback}")
             self._update_progress(error = error_details)
             return False
-
-    def _apply_csm_forward_fix(self):
-        """The stock forward leaks Trainer kwargs into the depth decoder, causing a None loss and a crash."""
-        import torch
-        import torch.nn as nn
-        from transformers.models.csm.modeling_csm import (
-            CsmForConditionalGeneration,
-            CsmOutputWithPast,
-        )
-
-        base_csm = self.model.base_model.model
-
-        # Original forward (@can_return_tuple wrapped version)
-        _original_forward = CsmForConditionalGeneration.forward
-
-        # Keys the depth decoder and its sub-layers understand
-        _TRANSFORMERS_KWARGS = {
-            "num_items_in_batch",
-            "output_hidden_states",
-            "output_attentions",
-            "output_router_logits",
-            "cu_seq_lens_q",
-            "cu_seq_lens_k",
-            "max_length_q",
-            "max_length_k",
-        }
-
-        def _fixed_csm_forward(
-            self,
-            input_ids = None,
-            input_values = None,
-            attention_mask = None,
-            input_values_cutoffs = None,
-            position_ids = None,
-            past_key_values = None,
-            inputs_embeds = None,
-            labels = None,
-            use_cache = None,
-            cache_position = None,
-            logits_to_keep = 0,
-            **kwargs,
-        ):
-            # Strip non-standard kwargs from Unsloth/PEFT.
-            output_attentions = kwargs.pop("output_attentions", None)
-            output_hidden_states = kwargs.pop("output_hidden_states", None)
-            kwargs.pop("return_dict", None)
-            kwargs.pop("causal_mask", None)
-            kwargs.pop("num_logits_to_keep", None)
-            kwargs.pop("task_ids", None)
-
-            clean_kwargs = {k: v for k, v in kwargs.items() if k in _TRANSFORMERS_KWARGS}
-
-            if input_ids is not None and input_ids.ndim == 2:
-                merged = self._merge_input_ids_with_input_values(
-                    input_ids, input_values, input_values_cutoffs, labels
-                )
-                inputs_embeds = merged["inputs_embeds"]
-                labels = merged["labels"]
-                input_ids = None
-
-            backbone_outputs = self.backbone_model(
-                input_ids = input_ids,
-                attention_mask = attention_mask,
-                position_ids = position_ids,
-                past_key_values = past_key_values,
-                inputs_embeds = inputs_embeds,
-                use_cache = use_cache,
-                cache_position = cache_position,
-                output_attentions = output_attentions,
-                output_hidden_states = output_hidden_states,
-                **clean_kwargs,
-            )
-
-            backbone_hidden_states = backbone_outputs[0]
-            slice_indices = (
-                slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
-            )
-            backbone_logits = self.lm_head(backbone_hidden_states[:, slice_indices, :])
-
-            loss = None
-            backbone_loss = None
-            depth_decoder_loss = None
-            depth_decoder_outputs = None
-            if labels is not None:
-                backbone_labels = labels[:, :, 0]
-                backbone_loss = self.loss_function(
-                    logits = backbone_logits,
-                    labels = backbone_labels,
-                    vocab_size = self.config.vocab_size,
-                    **clean_kwargs,
-                )
-
-                train_mask = ~(labels[:, :, 1:] == -100).all(dim = -1)
-                depth_decoder_input_ids = labels[train_mask][..., : self.config.num_codebooks - 1]
-                depth_decoder_input_ids = nn.functional.pad(
-                    depth_decoder_input_ids, (1, 0), value = 0
-                )
-
-                train_idxs = train_mask.nonzero(as_tuple = True)
-                backbone_last_hidden_states = backbone_hidden_states[
-                    train_idxs[0], train_idxs[1] - 1, :
-                ]
-                depth_decoder_labels = labels[train_mask]
-
-                # Scale num_items_in_batch for the depth decoder's 31 codebooks.
-                dd_kwargs = clean_kwargs.copy()
-                if "num_items_in_batch" in dd_kwargs:
-                    dd_kwargs["num_items_in_batch"] = dd_kwargs["num_items_in_batch"] * (
-                        self.config.num_codebooks - 1
-                    )
-
-                depth_decoder_outputs = self.depth_decoder(
-                    input_ids = depth_decoder_input_ids,
-                    backbone_last_hidden_state = backbone_last_hidden_states,
-                    use_cache = False,
-                    return_dict = True,
-                    labels = depth_decoder_labels,
-                    output_attentions = output_attentions,
-                    output_hidden_states = output_hidden_states,
-                    **dd_kwargs,
-                )
-
-                depth_decoder_loss = depth_decoder_outputs.loss
-                if depth_decoder_loss is None:
-                    logger.warning(
-                        "CSM depth_decoder_loss is None! "
-                        f"labels shape={depth_decoder_labels.shape}, "
-                        f"train_mask sum={train_mask.sum().item()}"
-                    )
-                    # Fallback: use only backbone loss to avoid crashing
-                    loss = backbone_loss
-                else:
-                    loss = backbone_loss + depth_decoder_loss
-
-            return CsmOutputWithPast(
-                loss = loss,
-                backbone_loss = backbone_loss,
-                depth_decoder_loss = depth_decoder_loss,
-                logits = backbone_logits,
-                past_key_values = backbone_outputs.past_key_values,
-                hidden_states = backbone_outputs.hidden_states,
-                attentions = backbone_outputs.attentions,
-                depth_decoder_logits = (
-                    depth_decoder_outputs.logits if depth_decoder_outputs else None
-                ),
-                depth_decoder_past_key_values = (
-                    depth_decoder_outputs.past_key_values if depth_decoder_outputs else None
-                ),
-                depth_decoder_hidden_states = (
-                    depth_decoder_outputs.hidden_states if depth_decoder_outputs else None
-                ),
-                depth_decoder_attentions = (
-                    depth_decoder_outputs.attentions if depth_decoder_outputs else None
-                ),
-            )
-
-        # Instance level: catches BaseTuner.forward -> self.model.forward().
-        base_csm.forward = types.MethodType(_fixed_csm_forward, base_csm)
-        # Class level: catches paths resolving through the class dict.
-        CsmForConditionalGeneration.forward = _fixed_csm_forward
-        logger.info("Applied CSM forward fix (class + instance level)\n")
 
     def _preprocess_csm_dataset(
         self,
@@ -3245,11 +3108,7 @@ class UnslothTrainer:
                     deduped.extend(all_codes[i : i + 7])
             all_codes = deduped
 
-            text_prompt = (
-                f"{example[speaker_col]}: {text}"
-                if has_source and example.get(speaker_col)
-                else text
-            )
+            text_prompt = text_with_speaker(text, example.get(speaker_col), self._name_speaker_zero)
             text_ids = tokenizer.encode(text_prompt, add_special_tokens = True)
             text_ids.append(END_OF_TEXT)
 
@@ -3390,10 +3249,8 @@ class UnslothTrainer:
                 [f"<|bicodec_semantic_{i}|>" for i in semantic_token_ids.squeeze().cpu().numpy()]
             )
 
-            text_content = (
-                f"{example[speaker_col]}: {text}"
-                if has_source and example.get(speaker_col)
-                else text
+            text_content = text_with_speaker(
+                text, example.get(speaker_col), self._name_speaker_zero
             )
 
             formatted = "".join(
@@ -4326,6 +4183,8 @@ class UnslothTrainer:
                         "FFmpeg libraries, and the soundfile fallback needs soundfile and "
                         "PyAV. Install an FFmpeg full-shared build, or install both."
                     )
+            if self._audio_type in ("snac", "bicodec"):
+                self._name_speaker_zero = has_speaker_besides_zero(dataset, custom_format_mapping)
             if self._audio_type == "csm":
                 processed = self._preprocess_csm_dataset(dataset, custom_format_mapping)
                 return (
@@ -4983,8 +4842,6 @@ class UnslothTrainer:
                 from transformers import Trainer as HFTrainer, TrainingArguments
                 from unsloth.optimizers.muon import build_training_args
 
-                self._apply_csm_forward_fix()
-
                 eval_args, eval_dataset = self._audio_eval_config(training_args)
                 config = self._build_audio_training_args(
                     training_args,
@@ -5007,6 +4864,8 @@ class UnslothTrainer:
                 if eval_dataset is not None:
                     trainer_kwargs["eval_dataset"] = eval_dataset
                 self.trainer = HFTrainer(**trainer_kwargs)
+                if getattr(self, "_full_finetuning", False):
+                    _save_whole_processor(self.trainer, self.tokenizer)
                 _route_loraplus(self.trainer, training_args.get("loraplus_lr_ratio"))
                 self.trainer.add_callback(self._create_progress_callback())
                 self._attach_early_stopping(training_args)
@@ -5224,15 +5083,23 @@ class UnslothTrainer:
                 processor = self.tokenizer
 
                 audio_col_name = getattr(self, "_audio_vlm_audio_col", "audio")
+                from utils.datasets.audio_chat import (
+                    audio_token_ids,
+                    is_voxtral,
+                    prompt_answer_batch,
+                    require_audio_tokens,
+                    takes_plain_turns,
+                )
                 from utils.datasets.data_collators import mask_padding_labels
                 from utils.datasets.training_pictures import training_rgb
 
                 image_col_name = getattr(self, "_audio_vlm_image_col", None)
+                audio_ids = audio_token_ids(processor)
+                own_prompts = is_voxtral(processor) or takes_plain_turns(processor)
                 # Placeholder ids stay out of the loss; LFM3-Audio keeps them on the processor, Gemma 3n on its tokenizer.
-                placeholder_ids = set()
+                placeholder_ids = set(audio_ids)
                 for holder in (processor, getattr(processor, "tokenizer", None)):
                     for attr in (
-                        "audio_token_id",
                         "audio_out_token_id",
                         "image_token_id",
                         "boi_token_id",
@@ -5241,9 +5108,10 @@ class UnslothTrainer:
                         token_id = getattr(holder, attr, None)
                         if type(token_id) is int:
                             placeholder_ids.add(token_id)
-                if training_args.get("train_on_completions", False) and not training_args.get(
-                    "is_cpt", False
-                ):
+                completions_only = training_args.get(
+                    "train_on_completions", False
+                ) and not training_args.get("is_cpt", False)
+                if completions_only and not own_prompts:
                     from unsloth.chat_templates import train_on_responses_only
 
                     def _build_response_masker(holder, **kwargs):
@@ -5269,6 +5137,17 @@ class UnslothTrainer:
                     )
                     if audio_masking_applied:
                         audio_response_masker = holder.masker
+
+                def prompt_answer_collate_fn(examples):
+                    clips = [example[audio_col_name]["array"] for example in examples]
+                    batch = prompt_answer_batch(
+                        processor,
+                        [example["messages"] for example in examples],
+                        clips,
+                        completions_only,
+                    )
+                    require_audio_tokens(batch, audio_ids, clips)
+                    return batch
 
                 def audio_vlm_collate_fn(examples):
                     texts = []
@@ -5307,6 +5186,7 @@ class UnslothTrainer:
                         padding = True,
                         **processor_kwargs,
                     )
+                    require_audio_tokens(batch, audio_ids, audios)
 
                     batch["labels"] = mask_padding_labels(
                         batch,
@@ -5320,6 +5200,8 @@ class UnslothTrainer:
                     return batch
 
                 data_collator = audio_vlm_collate_fn
+                if own_prompts:
+                    data_collator = prompt_answer_collate_fn
                 logger.info("Audio VLM data collator configured\n")
 
             elif self.is_vlm and not raw_text_mode:
@@ -5564,6 +5446,9 @@ class UnslothTrainer:
                 if eval_dataset is not None:
                     trainer_kwargs["eval_dataset"] = eval_dataset
                 self.trainer = SFTTrainer(**trainer_kwargs)
+                # Checkpoints keep the audio and image processors; a full one has no base model to take them from.
+                if processing_class is not self.tokenizer:
+                    self.trainer.processing_class = self.tokenizer
             elif self.is_vlm and not raw_text_mode:
                 train_dataset = dataset["dataset"] if isinstance(dataset, dict) else dataset
                 trainer_kwargs = {

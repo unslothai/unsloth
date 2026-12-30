@@ -1,0 +1,48 @@
+name: Report a problem
+description: Something is broken or not working as expected
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, and what went wrong? Include the model name if there was one. Screenshots help.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where are you using Unsloth?
+      options:
+        - Desktop app
+        - Web UI (unsloth studio)
+        - Python package or notebook
+        - Colab or Kaggle
+        - Command line
+        - Docker
+    validations:
+      required: true
+
+  - type: textarea
+    id: setup
+    attributes:
+      label: Your setup
+      description: >
+        In the app, open **Settings > About**, click **Copy diagnostics** and paste it here.
+        Or type your operating system, GPU and Unsloth version.
+      placeholder: Windows 11, RTX 5090, Unsloth v0.1.943-beta
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error, logs or code
+      description: |
+        Paste the full error, or attach the file from **Settings > Logs > Download all logs**. If you use Python, add the code that causes it.
+
+        If the app won't start, click **Copy Diagnostics** on the error screen or attach `tauri.log` from the `.unsloth/studio` folder in your home folder.
+
+        Issues are public, so remove passwords, tokens and private chats first.

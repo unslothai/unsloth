@@ -745,6 +745,20 @@ def _smi_util_pct(ordinal: int) -> Optional[float]:
         return None
 
 
+def working_for_others(ordinals: Sequence[int]) -> tuple[int, ...]:
+    """The cards that compute, read twice: a reading covers up to the last second. Unknown counts as idle."""
+    from .diffusion_device import smi_rows_snapshot
+
+    busy = tuple(ordinals)
+    for wait_s in (0.0, _UTIL_SETTLE_S):
+        if not busy:
+            break
+        time.sleep(wait_s)
+        with smi_rows_snapshot():
+            busy = tuple(o for o in busy if (_smi_util_pct(o) or 0.0) > idle_util_limit_pct())
+    return busy
+
+
 def best_secondary(
     selection: MultiGpuSelection,
     probes: Optional[dict[int, DeviceProbe]] = None,
@@ -5158,6 +5172,15 @@ class CfgParallelRouter:
         # why this load's calls are never split by tokens (set once a split failed), else None
         self.sequence_split_off: Optional[str] = None
         self.step_trial = card_trial.StepTrial()
+        # Image loads: a picture shares every step, and one card's step is timed after it (time_one_step).
+        self.between_pictures = False
+        self.timing_owed: Optional[dict] = None
+        self.timing = False
+        self.timing_step = False
+        self.timing_failed = False
+        self._split_choice: dict = {}
+        # This request's guidance, None if the caller did not say.
+        self.expect_single: Optional[bool] = None
         self._split_warm: set = set()
         self.edit_split_off: Optional[str] = None
         self._split_skip_logged: Optional[str] = None
@@ -5243,6 +5266,7 @@ class CfgParallelRouter:
         self.warm_primary.clear()
         self.warm_replica.clear()
         self._split_warm.clear()
+        self.timing_owed = None
         self.prefetched.clear()
         self.carry = []
         self.next_carry = []
@@ -5277,6 +5301,12 @@ class CfgParallelRouter:
         self.cfg_seen = False
         self.singles = 0
         self.probed_this_render = False
+        self.expect_single = None
+        self._split_choice.clear()
+
+    def new_trial(self) -> None:
+        self.step_trial = card_trial.StepTrial()
+        self.timing_owed = None
 
     def _note_refusal(self, exc: BaseException) -> None:
         from .diffusion_cuda_graph import OutsideWorkRefused
@@ -5370,7 +5400,7 @@ class CfgParallelRouter:
         if (
             self.branch == 0
             and not self.cfg_seen
-            and (self.singles >= 1 or self.last_render_single or self.rows_paired)
+            and (self.singles >= 1 or self._single_render() or self.rows_paired)
             and self.disabled_reason is None
         ):
             out = self._batch_split(latent, args, kwargs)
@@ -5528,6 +5558,9 @@ class CfgParallelRouter:
         self.stats["rows_alone_steps"] += 1
         return joined
 
+    def _single_render(self) -> bool:
+        return self.last_render_single if self.expect_single is None else self.expect_single
+
     def note_single_branch(self) -> None:
         self.singles = max(1, self.singles)
 
@@ -5630,7 +5663,11 @@ class CfgParallelRouter:
             rows = 1 if latent is None else int(latent.shape[0])
             work = rows * (sp.call_tokens(module, latent, kwargs) or 1)
             size = (card_trial.near(work), rows, edit)
-            if self.step_trial.wins(size) is False:
+            wins = self.step_trial.wins(size)
+            if self.between_pictures:
+                # one picture, one way: cards round differently
+                wins = self._split_choice.setdefault(size, wins)
+            if wins is False:
                 return self._whole_step(size, work, latent, kwargs)
         if self.replica is None and self.disabled_reason is None:
             self._build_replica(latent)
@@ -5662,36 +5699,19 @@ class CfgParallelRouter:
             self.prev_latent = latent
             self.branch = 0
             return None
-        if size is not None and not self.step_trial.share_next(size):
+        if size is not None and not (self.between_pictures or self.step_trial.share_next(size)):
             return self._whole_step(size, work, latent, kwargs)
         begin = 0.0 if size is None else card_trial.finished(self.primary)
-        self.prefetched.clear()
-        _mirror_hook_state(self.pairs)
         try:
-            r_kwargs = self._to_replica(kwargs)
+            r_kwargs = self._shared_inputs(kwargs)
         except Exception as exc:  # noqa: BLE001 - e.g. no room on the replica card: this step runs whole
             if edit:
                 self._edit_split_failed(exc)
                 return None
             self.disable(f"replica input copy failed: {type(exc).__name__}: {exc}")
             return None
-        finally:
-            self.next_carry = []
-            self.prefetched.clear()
-        worker = self.worker
         try:
-            out = sp.run(
-                module,
-                self.replica,
-                worker.submit,
-                _ReplicaWorker.wait,
-                primary_forward = self.orig_forward,
-                args = (),
-                kwargs = kwargs,
-                replica_args = (),
-                replica_kwargs = r_kwargs,
-                devices = (self.primary, self.secondary),
-            )
+            out = self._shared_step(module, kwargs, r_kwargs)
         except Exception as exc:  # noqa: BLE001 - the step reruns whole on the source; no later step splits
             from .diffusion_batched import is_oom_error
 
@@ -5725,7 +5745,7 @@ class CfgParallelRouter:
             self.branch = 0
             return None
         if size is not None:
-            self._time_split(size, work, card_trial.finished(self.primary) - begin)
+            self._time_split(size, work, card_trial.finished(self.primary) - begin, kwargs)
         # a new step's latent is told apart by identity: keep this one
         self.prev_latent = latent
         self.branch = 0
@@ -5765,8 +5785,81 @@ class CfgParallelRouter:
         self.stats["primary_calls"] += 1
         return out
 
-    def _time_split(self, size: tuple, work: int, seconds: float) -> None:
+    def _shared_inputs(self, kwargs: dict) -> dict:
+        self.prefetched.clear()
+        _mirror_hook_state(self.pairs)
+        try:
+            return self._to_replica(kwargs)
+        finally:
+            self.next_carry = []
+            self.prefetched.clear()
+
+    def _shared_step(self, module: Any, kwargs: dict, r_kwargs: dict) -> Any:
+        from . import diffusion_sequence_parallel as sp
+        return sp.run(
+            module,
+            self.replica,
+            self.worker.submit,
+            _ReplicaWorker.wait,
+            primary_forward = self.orig_forward,
+            args = (),
+            kwargs = kwargs,
+            replica_args = (),
+            replica_kwargs = r_kwargs,
+            devices = (self.primary, self.secondary),
+        )
+
+    def time_one_step(self, stopped: Callable[[], bool]) -> bool:
+        """One step of a waiting size both ways, on idle cards (diffusion_card_trial.time_when_idle). The caller holds
+        the render lock. False: ``stopped``, so it waits for the next idle time."""
+        owed, module = self.timing_owed, self.module_ref()
+        if owed is None or module is None or self.replica is None or self.worker is None:
+            self.timing_owed = None
+            return True
+        torch = _torch()
+        size, work, kwargs = owed["size"], owed["work"], owed["kwargs"]
+        sig = self._signature((), kwargs)
+
+        def whole() -> None:
+            self._arm((), kwargs)
+            self._primary_noting(sig, (), kwargs)
+
+        def shared() -> None:
+            self._shared_step(module, kwargs, self._shared_inputs(kwargs))
+
+        # one card's first call of these shapes warms it up
+        steps = [whole] * (1 if sig in self.warm_primary else 2) + [shared]
+        seconds = []
+        with (
+            torch.inference_mode(owed["inference"]),
+            torch.no_grad(),
+            _device_context(self.primary),
+        ):
+            for step in steps:
+                if stopped():
+                    return False
+                begin = card_trial.finished(self.primary)
+                step()
+                seconds.append(card_trial.finished(self.primary) - begin)
+        self.timing_owed = None
+        self.step_trial.note_both(size, seconds[-2], seconds[-1], work)
+        if self.logger is not None:
+            self.logger.info(
+                "diffusion.multigpu: single-branch steps of %s tokens run on %s (%s, timed after the picture)",
+                work,
+                "both cards" if self.step_trial.wins(size) else self.primary,
+                self.step_trial.speeds(size),
+            )
+        return True
+
+    def _time_split(self, size: tuple, work: int, seconds: float, kwargs: dict) -> None:
         trial, known = self.step_trial, self.step_trial.wins(size)
+        if self.between_pictures and trial.whole_s(size) is None:
+            self._split_warm.add(size)
+            if self.timing_owed is None:
+                inference = _torch().is_inference_mode_enabled()
+                self.timing_owed = dict(size = size, work = work, kwargs = kwargs, inference = inference)
+            return
         if size not in self._split_warm:
             # the first shared step of a size warms the other card up
             self._split_warm.add(size)
@@ -6076,7 +6169,7 @@ class CfgParallelRouter:
                 return
             self.drop_replica()
             # other weights, another LoRA: other step times
-            self.step_trial = card_trial.StepTrial()
+            self.new_trial()
             return
         # A step cache may be installed on the source after the build; the copy would then run uncached.
         hooked = _hooks_present(module)
@@ -7321,7 +7414,8 @@ def invalidate_cfg_replica(
     if router is None:
         return False
     # before the replica check: a size that lost has none
-    router.step_trial = card_trial.StepTrial()
+    router.new_trial()
+    router.between_pictures = False  # the next request looks up the times kept for the new weights
     if router.replica is None:
         return False
     if logger is not None:
@@ -7504,6 +7598,53 @@ def drop_displaced_cfg_router(
     if logger is not None:
         logger.info("diffusion.multigpu: CFG-parallel dropped (%s)", reason)
     return True
+
+
+def begin_image_render(pipe: Any, guided: Optional[bool], model: Callable[[], str]) -> None:
+    """Every step of a request runs the same way, also its first and also in the first picture after a load."""
+    try:
+        router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
+    except TypeError:
+        return
+    if router is None:
+        return
+    from .diffusion_cfg_batch import PIPELINE_BATCHED, compiled_denoiser
+
+    module = router.module_ref()
+    # whole-module offload has the weights in RAM between pictures: nothing to time there
+    if compiled_denoiser(module) is not None or _paged_call(module) is not None:
+        return
+    if guided is not None:
+        batched = type(module).__name__ in PIPELINE_BATCHED
+        router.expect_single = batched or not guided
+    if not router.between_pictures and card_trial.applies(router.primary):
+        router.between_pictures = True
+        router.new_trial()
+        with contextlib.suppress(Exception):  # no card identity: times stay with this load
+            kept = card_trial.KeptTimes((router.primary.index, router.secondary.index), model())
+            router.step_trial = card_trial.StepTrial(kept)
+
+
+def time_steps_when_idle(
+    pipe: Any,
+    lock: Any,
+    logger: Any = None,
+) -> None:
+    try:
+        router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
+    except TypeError:
+        return
+    if router is not None and router.timing_owed is not None:
+        card_trial.time_when_idle(pipe, router, lock, logger)
+
+
+def timing_a_step(pipe: Any) -> bool:
+    """The render lock is held by time_when_idle, which soon gives it back, not by a picture."""
+    try:
+        router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
+    except TypeError:
+        return False
+    return router is not None and router.timing_step
 
 
 def end_cfg_render(pipe: Any) -> None:

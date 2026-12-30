@@ -310,10 +310,11 @@ RULES = (
     ),
     Rule(
         "tp x adapter",
-        "tensor parallel with DoRA adapters (use_dora = True)",
-        lambda q: q.tp > 1 and q.dora,
-        "DoRA scales by the norm of whole weight rows, and each GPU holds only a part of the o_proj / down_proj rows",
-        "plain LoRA (use_dora = False), or DDP / UNSLOTH_FSDP2=1 without tp for DoRA",
+        "tensor parallel with DoRA adapters (use_dora = True) and FSDP2, pipeline or expert parallel",
+        lambda q: q.tp > 1 and q.dora and (q.fsdp2 or q.pp > 1 or q.ep > 1),
+        "DoRA scales by the norm of whole weight rows, which only tensor parallel alone or with DDP / context "
+        "parallel puts together",
+        "tp alone or with DDP, plain LoRA (use_dora = False), or DDP / UNSLOTH_FSDP2=1 without tp for DoRA",
     ),
     Rule(
         "tp x model",
@@ -1581,6 +1582,11 @@ _MOE_EVIDENCE = {
             "deepseek_v3",
         )  # fmt: skip
     },
+    ("nemochonk", "lora+experts", False, "ep"): (
+        "tests/test_ep_nemochonk_gloo.py::test_ep_nemochonk_matches_one_process",
+    )
+    * 2
+    + ("eager: no compiled region",),
     ("qwen3_moe", "lora+experts", False, "ep_fsdp2"): (
         "tests/test_ep_x_fsdp2_gloo.py::test_matches_one_process",
     )
@@ -2108,16 +2114,20 @@ _CP_MOE_DEFAULTS = (
     "tests/test_cp_tp_rl_gloo.py::"
     "test_context_parallel_on_vision_language_and_moe_models_matches_one_process"
 )
+_CP_MOE_ROUTER_LOSS = ("qwen3_moe", "qwen3_5_moe", "qwen4_moe", "qwen4_exp")
+_CP_MOE_FAMILIES = (*_CP_MOE_ROUTER_LOSS, "gemma4", "nemochonk", "deepseek_v41")
+# Compiled Qwen4 DPO hit CheckpointError under cp on one CPU setup: 4-bit DPO runs it eager only.
+_CP_MOE_BLOCK_DPO = tuple(f for f in _CP_MOE_FAMILIES if not f.startswith("qwen4"))
 _CP_MOE_CELLS = tuple(
     Cell(
-        f"cp on MoE models, {'/'.join(trainers)}{', packed rows' if packed else ''}"
+        f"cp on MoE models, {'4-bit, ' if mode == 'qlora' else ''}{'/'.join(trainers)}{', packed rows' if packed else ''}"
         f"{', router loss' if aux else ''}, {compiled}",
         {
             **_MOE_COMMON,
             "trainer": trainers,
             "family": families,
             "multimodal": (False, True),
-            "mode": ("lora",),
+            "mode": (mode,),
             "expert_lora": (False, True),
             "router_aux_loss": (aux,),
             "memory": _WITH_UNSLOTH_GC,
@@ -2137,15 +2147,17 @@ _CP_MOE_CELLS = tuple(
         note = f"unsloth_checkpointing: {_CP_MOE_DEFAULTS}[*-block-unsloth_gc|*-eager-packed]",
         min_torch = None if compiled == "eager" else BLOCK_COMPILE_TORCH,
     )
-    for trainers, families, packed, aux, runs in (
+    for mode, trainers, families, packed, aux, runs in (
         (
+            "lora",
             ("sft", "dpo", "grpo"),
-            ("qwen3_moe", "gemma4", "qwen4_moe", "qwen4_exp", "nemochonk", "deepseek_v41"),
+            _CP_MOE_FAMILIES,
             False,
             False,
             {"eager": "*-eager", "block": "*-block-unsloth_gc"},
         ),
         (
+            "lora",
             ("sft",),
             ("qwen3_moe", "gemma4"),
             True,
@@ -2153,25 +2165,127 @@ _CP_MOE_CELLS = tuple(
             {"eager": "*-sft-eager-packed", "block": "*-sft-block-packed"},
         ),
         (
+            "lora",
             ("sft", "dpo"),
-            ("qwen3_moe", "qwen4_moe", "qwen4_exp"),
+            _CP_MOE_ROUTER_LOSS,
             False,
             True,
             {"eager": "*-eager-router_loss", "block": "*-block-router_loss"},
         ),
         (
+            "lora",
             ("sft",),
             ("qwen3_moe",),
             True,
             True,
             {"block": "*-sft-block-packed-router_loss"},
         ),
+        (
+            "qlora",
+            ("sft", "grpo"),
+            _CP_MOE_FAMILIES,
+            False,
+            False,
+            {"eager": "*-eager-qlora", "block": "*-block-qlora"},
+        ),
+        (
+            "qlora",
+            ("dpo",),
+            _CP_MOE_FAMILIES,
+            False,
+            False,
+            {"eager": "*-eager-qlora"},
+        ),
+        (
+            "qlora",
+            ("dpo",),
+            _CP_MOE_BLOCK_DPO,
+            False,
+            False,
+            {"block": "*-block-qlora"},
+        ),
+        (
+            "qlora",
+            ("sft", "dpo"),
+            _CP_MOE_ROUTER_LOSS,
+            False,
+            True,
+            {"eager": "*-eager-qlora-router_loss"},
+        ),
+        (
+            "qlora",
+            ("sft",),
+            _CP_MOE_ROUTER_LOSS,
+            False,
+            True,
+            {"block": "*-block-qlora-router_loss"},
+        ),
+        (
+            "qlora",
+            ("dpo",),
+            ("qwen3_moe", "qwen3_5_moe"),
+            False,
+            True,
+            {"block": "*-block-qlora-router_loss"},
+        ),
+        (
+            "qlora",
+            ("sft",),
+            ("qwen3_moe", "gemma4"),
+            True,
+            False,
+            {"eager": "*-sft-eager-packed-qlora", "block": "*-sft-block-packed-qlora"},
+        ),
+        (
+            "qlora",
+            ("sft",),
+            ("qwen3_moe",),
+            True,
+            True,
+            {
+                "eager": "*-sft-eager-packed-qlora-router_loss",
+                "block": "*-sft-block-packed-qlora-router_loss",
+            },
+        ),
     )
     for compiled, case in runs.items()
+)
+_PP_MOE_TRAINERS = "tests/test_moe_pp_trainers_gloo.py::test_pp2_moe_trainers_match_one_process"
+_PP_MOE_RL_FAMILIES = tuple(f for f in _CP_MOE_FAMILIES if f != "deepseek_v41")
+_PP_MOE_CELLS = tuple(
+    Cell(
+        f"MoE x pp, two stages, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}",
+        {
+            **_MOE_COMMON,
+            **_MOE_MODES["pp"],
+            "trainer": trainers,
+            "family": families,
+            "multimodal": (False, True),
+            "mode": (mode,),
+            "expert_lora": (False, True),
+            "router_aux_loss": (aux,),
+            "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+            "loss": ("standard", "fused_rl"),
+            "block_swap": (False,),
+            "compile": ("eager",),
+            "pp": (2,),
+        },
+        parity = f"{_PP_MOE_TRAINERS}[{case}]",
+        engagement = f"{_PP_MOE_TRAINERS}[{case}] (each stage trains its own layers)",
+        compile = "eager: no compiled region",
+    )
+    for mode, trainers, families, aux, case in (
+        ("lora", ("dpo", "grpo"), _PP_MOE_RL_FAMILIES, False, "*-lora"),
+        ("qlora", ("dpo", "grpo"), _PP_MOE_RL_FAMILIES, False, "*-qlora"),
+        ("qlora", ("sft",), ("deepseek_v41",), False, "deepseek_v41-sft-qlora"),
+        ("lora", ("dpo",), _CP_MOE_ROUTER_LOSS, True, "*-dpo-lora-router_loss"),
+        ("qlora", ("dpo",), _CP_MOE_ROUTER_LOSS, True, "*-dpo-qlora-router_loss"),
+    )
 )
 CELLS = (
     CELLS
     + _CP_MOE_CELLS
+    + _PP_MOE_CELLS
     + _moe_cells()
     + (
         # Inkling-2-Mini's looped layers stay on one stage (Inkling2PipelineAdapter in models/inkling2.py).

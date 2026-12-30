@@ -10,6 +10,9 @@ peft = pytest.importorskip("peft")
 
 from core.inference import diffusion_int8_fused as fused_mod  # noqa: E402
 from core.inference import diffusion_qwenimage21_fused as qf  # noqa: E402
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
+
+install_peft_torchao_dispatch_guard()
 
 
 class QwenImage21Attention(torch.nn.Module):

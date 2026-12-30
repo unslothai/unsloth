@@ -9,6 +9,14 @@ import types
 import torch
 import torch.nn as nn
 
+try:
+    from ..out_of_memory import is_out_of_memory
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
+
 __all__ = ["merge_nf4_stack", "patch_peft_lora_merge"]
 
 _FP8_MERGE_STATE = "_unsloth_fp8_merge_state"
@@ -29,7 +37,8 @@ def _no_room(error):
     # The CPU allocator raises a plain RuntimeError; `..kernels` cannot be imported there without Triton.
     text = str(error)
     return (
-        isinstance(error, (torch.OutOfMemoryError, MemoryError))
+        is_out_of_memory(error)
+        or isinstance(error, MemoryError)
         or "can't allocate memory" in text
         or "not enough memory" in text
     )

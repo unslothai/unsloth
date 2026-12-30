@@ -168,7 +168,9 @@ def test_a_second_train_of_a_4bit_model_survives_a_full_card(monkeypatch, capsys
 
 
 @pytest.mark.skipif(
-    not has_real_cuda() or not torch.cuda.is_available() or IL.int8_lora_supported() is not None,
+    not has_real_cuda()
+    or not torch.cuda.is_available()
+    or IL.int8_lora_supported("cuda") is not None,
     reason = "needs an NVIDIA card with the int8 kernels",
 )
 def test_a_card_that_is_full_attaches_every_layer():
@@ -179,6 +181,10 @@ def test_a_card_that_is_full_attaches_every_layer():
     used = torch.cuda.memory_reserved()
     torch.cuda.set_per_process_memory_fraction((used + (4 << 20)) / total)
     try:
+        held = []
+        with pytest.raises(OOM):  # free tails inside the reserved memory are room too
+            while True:
+                held.append(torch.empty(2 << 20, dtype = torch.uint8, device = "cuda"))
         with pytest.raises(OOM):
             torch.empty(8 << 20, dtype = torch.uint8, device = "cuda")
         for layer, codes in zip(layers, want):

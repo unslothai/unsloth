@@ -79,9 +79,8 @@ sqlite-vec==0.1.9; sys_platform != "win32" or platform_machine != "ARM64"
 # demand through studio/install_hnsw_prebuilt.py, so a target with no wheel never fails this file.
 # Chat PDF export disables code ligatures while preserving the font tables.
 fonttools>=4.22
-# pymupdf publishes a win_arm64 wheel only for 1.28.2 (2.0 has none, so ">=" builds MuPDF from source).
-pymupdf==1.27.2.3; sys_platform != "win32" or platform_machine != "ARM64"
-pymupdf==1.28.2; sys_platform == "win32" and platform_machine == "ARM64"
+# Pinned: only 1.28.2 has a win_arm64 wheel, and a newer one without wheels builds MuPDF from source.
+pymupdf==1.28.2
 # 0.3.x keeps pymupdf-layout (which pulls onnxruntime) an optional extra; the
 # lockstep 1.27.x line makes it a hard dep we do not need for to_markdown().
 pymupdf4llm==0.3.4

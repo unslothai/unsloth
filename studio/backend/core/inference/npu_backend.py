@@ -77,10 +77,11 @@ _EXCLUDED_LABELS = frozenset(
 )
 # FastFlowLM 1.0.13 *-oga-hipep models run on the GPU, not the NPU.
 _GPU_FAMILY_SUFFIX = "-oga-hipep"
-# From FastFlowLM v1.0.12 / v1.0.16 model cards and ROCm/FastFlowLM#1001; recheck on pin bumps.
+# From FastFlowLM v1.0.12 / v1.0.17 model cards; recheck on pin bumps. The 27B pair holds 16384
+# rows and its last 8-row pass must still fit, hence 16377 (8192 before 1.0.13, FastFlowLM#1001).
 _FLM_CONTEXT_LIMITS = {
-    "qwen3.8-mtp:27b": 8192,
-    "qwen3.8-dflash2:27b": 8192,
+    "qwen3.8-mtp:27b": 16377,
+    "qwen3.8-dflash2:27b": 16377,
     **dict.fromkeys(
         (
             "qwen3:0.6b",

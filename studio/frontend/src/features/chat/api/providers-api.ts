@@ -6,6 +6,7 @@ import { authFetch } from "@/features/auth/api";
 import { formatApiErrorBody, readFastApiError } from "@/lib/format-fastapi-error";
 import type { ModelCatalogSnapshotEntry } from "../model-catalog-snapshot";
 import type { CustomReasoningConfig } from "../custom-reasoning";
+import type { ServerModels } from "../server-models";
 import type { ProviderCompactionMode } from "../utils/auto-compaction";
 
 
@@ -571,6 +572,31 @@ export async function listProviderModelCapabilities(payload: {
   });
 }
 
+
+export async function listServerModels(
+  providerId: string,
+): Promise<ServerModels> {
+  const response = await authFetch(
+    `/api/providers/${encodeURIComponent(providerId)}/server-models`,
+  );
+  return parseJsonOrThrow<ServerModels>(response);
+}
+
+export async function changeServerModel(
+  providerId: string,
+  action: "load" | "unload",
+  model: string,
+): Promise<ServerModels> {
+  const response = await authFetch(
+    `/api/providers/${encodeURIComponent(providerId)}/server-models/${action}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model }),
+    },
+  );
+  return parseJsonOrThrow<ServerModels>(response);
+}
 
 export interface CodexUsageWindow {
   used_percent: number;
