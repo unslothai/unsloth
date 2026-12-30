@@ -27,6 +27,8 @@ def pc(studio, monkeypatch):  # noqa: F811
 
     def size(path):
         name = str(path).lower()
+        if "qwen-image-2.1-turbo" in name:
+            return 4005
         return 4800 if "z-image" in name else 7672 if "qwen3" in name else 320
 
     def made_up(
@@ -56,6 +58,18 @@ def pc(studio, monkeypatch):  # noqa: F811
 @pytest.mark.parametrize("free, both", [(10_700, True), (9_500, True), (9_300, False)])
 def test_a_picture_model_stays_beside_a_small_chat_model(pc, name, free, both):
     studio = pc(name, free)
+    assert studio.load("chat").status_code == 200
+    assert studio.load("image").status_code == 200
+    assert studio.loaded() == ({"chat", "image"} if both else {"image"})
+
+
+# Beside a 2.4 GB chat model: 12 GB and 16 GB cards.
+@pytest.mark.parametrize("free, both", [(9_800, False), (13_900, True)])
+def test_qwen_image_21_also_keeps_room_for_an_edit(pc, monkeypatch, free, both):
+    pick = ("unsloth/Qwen-Image-2.1-Turbo-GGUF", "qwen-image-2.1-turbo-Q4_K_M.gguf")
+    monkeypatch.setitem(PICKS, "image", pick)
+    studio = pc("windows-cuda", free)
+    assert _price() == 10_640
     assert studio.load("chat").status_code == 200
     assert studio.load("image").status_code == 200
     assert studio.loaded() == ({"chat", "image"} if both else {"image"})

@@ -1097,7 +1097,9 @@ def _native_image_need(request: Any, fam: Any, gpu_ordinal: Optional[int]) -> Op
     if weights is None:
         return None
     files = SimpleNamespace(**{kind: _cached_native_file(r, f) for r, f, kind in specs})
-    peak = streamed_card_peak_mib(files, getattr(request, "memory_mode", None), gpu_ordinal)
+    peak = streamed_card_peak_mib(
+        files, getattr(request, "memory_mode", None), gpu_ordinal, fam.name
+    )
     if peak is not None and peak < weights + headroom:
         # Nothing but the VAE stays between two pictures: the rest is room for the next one.
         vae = file_size_mib(files.vae) or 1

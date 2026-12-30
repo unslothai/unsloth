@@ -3790,8 +3790,16 @@ def _offload_would_exhaust_host_ram(
     return True
 
 
+# What an edit takes above the denoiser file where that is more than a new picture's room: Qwen-Image-2.1-Turbo
+# Q4_K_M (4005 MiB) edited a 1024 px picture with 10,640 MiB in use (Radeon 8060S, Windows, Vulkan).
+_EDIT_ABOVE_DENOISER_MIB = {"qwen-image-2.1": 6_635}
+
+
 def streamed_card_peak_mib(
-    files: Any, memory_mode: Optional[str], ordinal: Optional[int]
+    files: Any,
+    memory_mode: Optional[str],
+    ordinal: Optional[int],
+    family: Optional[str] = None,
 ) -> Optional[int]:
     """What a load without PyTorch takes of a graphics card when its weights wait in RAM and pass through the card one
     part at a time, with the text encoder and decode still on the card. None: another plan, or a GPU that shares the RAM."""
@@ -3809,7 +3817,13 @@ def streamed_card_peak_mib(
         files, klass, None, ordinal
     ):
         return None
-    return _streamed_room_mib(files)
+    room = _streamed_room_mib(files)
+    edit = _EDIT_ABOVE_DENOISER_MIB.get(family or "")
+    if edit is None:
+        return room
+    from core.inference.sd_cpp_multigpu import file_mib
+
+    return max(room, file_mib(getattr(files, "diffusion_model", None)) + edit)
 
 
 _VIDEO_ONLY_FIELDS = ("high_noise_diffusion_model", "embeddings_connectors", "audio_vae")
