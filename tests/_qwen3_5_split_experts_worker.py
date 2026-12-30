@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Qwen3.5 MoE checkpoints with one tensor per expert, through the real loaders."""
-
 import shutil
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -14,7 +12,7 @@ import torch
 import transformers
 from torch.utils._device import _device_constructors
 
-# Cached before the harness wraps them, or a meta model gets buffers on the CPU.
+# Call before the harness wraps the constructors, or meta models get CPU buffers.
 _device_constructors()
 sys.path.insert(0, str(Path(__file__).resolve().parent / "version_compat"))
 from test_trl_fake_train_cpu import _cpu_only_torch  # noqa: E402, F401

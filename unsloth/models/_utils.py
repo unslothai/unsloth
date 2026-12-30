@@ -3327,7 +3327,6 @@ def _get_text_only_key_mapping(parent_config, text_config):
 
 
 _TEXT_ONLY_PARENT_MODEL_TYPES = {}
-# Per-thread, set only during one text-only `get_model_conversion_mapping` call or one split-expert load.
 _TEXT_ONLY_LOOKUP_OVERRIDES = threading.local()
 _TEXT_ONLY_PREFIX_RENAME = r"^language_model\.model\."
 
@@ -3949,10 +3948,7 @@ def _nested_qwen3_5_key_mapping(
 
 @contextlib.contextmanager
 def _qwen3_5_split_experts(config, model_name, **where):
-    """Transformers 5.5.2 to 5.6.0 cannot read Qwen3.5 / 3.6 MoE files with one tensor per expert: lend them the rule.
-
-    Only this thread, while such a file loads: the rule also turns saves around, and stacked models must keep their names.
-    """
+    """Lend Transformers 5.5.2-5.6.0 the per-expert Qwen3.5 MoE rule on this thread while loading: it also reverses saves."""
     key, rules = "qwen3_5_moe_text", None
     try:
         if getattr(config, "model_type", None) in ("qwen3_5_moe", key):
