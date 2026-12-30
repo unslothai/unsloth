@@ -38107,7 +38107,6 @@ class LlamaCppBackend:
         )
 
     def _expert_lock_dropped_notice(self, more_gb: Optional[int], whole: bool) -> Optional[str]:
-        """For a load that cannot page-lock its experts. whole: more_gb of free commit brings the lock back."""
         room = self._windows_commit_room_mib()
         if room is None or not more_gb:
             return None
@@ -65538,7 +65537,6 @@ class LlamaCppBackend:
                                 if self._sized_cache_ram_flags[:1] == ["--cache-ram"]
                                 else _pin_cram
                             )
-                            # Closing programs also frees RAM: llama.cpp locks more, and Studio reserves more.
                             _frees_ram = _windows_manages_pagefile()
                             _more_gb = (
                                 math.ceil(_cache_short_mib / 1024)

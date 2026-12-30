@@ -456,9 +456,7 @@ def test_a_dropped_page_lock_says_how_much_page_file_brings_it_back(tmp_path):
             for c in cells
         ]
 
-    # A PC with enough of everything locks as before and gets no notice.
     assert plan([(60_000, 28_000), (90_000, 28_000)]) == [(True, None)] * 2
-    # The expert cache itself does not fit: the next plan spends new room on context first.
     ((locked, warning),) = plan([(14_000, 25_600)], "v12", total_mib = 12_288, free_mib = 11_300)
     assert not locked
     assert re.search(r"needs at least \d+ GB more to run faster", warning)
@@ -471,10 +469,8 @@ def test_a_dropped_page_lock_says_how_much_page_file_brings_it_back(tmp_path):
         assert (
             plan([(mib + 1024 * gb, avail) for mib, gb in zip(rooms, more)]) == [(True, None)] * 3
         )
-        # Not more than it takes: the prompt cache shrinks before the lock goes.
         less = plan([(mib + 1024 * (gb - 2), avail) for mib, gb in zip(rooms, more)])
         assert [locked for locked, _ in less] == [False] * 3
-    # Closing programs frees RAM too, and then more of the experts are locked.
     managed = {"pagefile_growth": 1, "avail_mib": 20_000}
     iq3 = "qwen4_35b_a3b_iq3xxs"
     ((locked, warning),) = plan([(14_000, 20_000)], model = iq3, **managed)
@@ -482,7 +478,6 @@ def test_a_dropped_page_lock_says_how_much_page_file_brings_it_back(tmp_path):
     gb = 1024 * int(re.search(r"With about (\d+) GB more", warning).group(1))
     managed["avail_mib"] += gb
     assert plan([(14_000 + gb, 20_000 + gb)], model = iq3, **managed) == [(True, None)]
-    # RAM is the limit: with any page file the lock stays off, so the page file is not blamed.
     card = {"total_mib": 24_576, "free_mib": 23_200}
     limited = plan([(32_000, 25_600), (200_000, 25_600)], "v24", **card)
     assert [locked for locked, _ in limited] == [False] * 2
