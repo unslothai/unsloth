@@ -20,7 +20,11 @@ export type PendingSection = (typeof PENDING_SECTIONS)[number];
 // true means all fields.
 export type PendingFields = true | string[];
 export type Pending = Record<PendingSection, PendingFields | false>;
-type StoredPending = Pending & { promptMigration?: boolean; resetAt?: number; resetRestoreId?: string };
+type StoredPending = Pending & {
+  promptMigration?: boolean;
+  resetAt?: number;
+  resetRestoreId?: string;
+};
 
 export const RESET_PREFS = {
   scale: true,

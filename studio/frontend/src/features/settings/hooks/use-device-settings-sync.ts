@@ -210,6 +210,11 @@ function savedPrompt(value: Prefs | null, fallback?: GlobalSystemPrompt): Global
   };
 }
 
+function accountWatch() {
+  const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
+  return () => accountTransitionPending() || !sameBrowserAccount(account);
+}
+
 let readSequence = 0;
 const promptReads = new WeakMap<GlobalSystemPrompt, { order: number; remote: ClientPreferences }>();
 
@@ -232,14 +237,11 @@ export async function refreshGlobalPrompt(confirmSave = false): Promise<void> {
     const pending = readPending();
     return pending.globalSystemPrompt && !(confirmSave && pending.promptMigration);
   };
-  if (blocked() || accountTransitionPending()) return;
-  const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
+  const switched = accountWatch();
+  if (blocked() || switched()) return;
   const read = beginPromptRead();
   const remote = await loadClientPreferences();
-  if (
-    accountTransitionPending() || !sameBrowserAccount(account) ||
-    !read.current() || blocked()
-  ) return;
+  if (switched() || !read.current() || blocked()) return;
   if (!remote.globalSystemPrompt && !remote.restoreId) return;
   const before = useGlobalSystemPromptStore.getState();
   const current = savedPrompt(remote.globalSystemPrompt, remote.restoreId ? undefined : before);
@@ -270,10 +272,13 @@ function migratePrompt(
 }
 
 export async function saveGlobalPrompt(changes: Partial<GlobalSystemPrompt>, base: GlobalSystemPrompt) {
-  const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
-  if (accountTransitionPending()) throw new Error("Account changed");
+  const switched = accountWatch();
+  const assertAccount = () => {
+    if (switched()) throw new Error("Account changed");
+  };
+  assertAccount();
   const snapshot = promptSnapshot();
-  const result = saving.then(() => writeGlobalPrompt(changes, base, account, snapshot));
+  const result = saving.then(() => writeGlobalPrompt(changes, base, assertAccount, snapshot));
   saving = result.then(() => undefined, () => undefined);
   return result;
 }
@@ -281,15 +286,15 @@ export async function saveGlobalPrompt(changes: Partial<GlobalSystemPrompt>, bas
 async function writeGlobalPrompt(
   changes: Partial<GlobalSystemPrompt>,
   base: GlobalSystemPrompt,
-  account: string | null,
+  assertAccount: () => void,
   snapshot: ReturnType<typeof promptSnapshot>,
 ) {
-  if (accountTransitionPending() || !sameBrowserAccount(account)) throw new Error("Account changed");
+  assertAccount();
   const { globalSystemPrompt: pending, promptMigration, resetAt } = readPending();
   if (pending && !promptMigration && snapshot.current()) {
     const fields = pendingValue(prefsOf(snapshot.before), pending) as Prefs;
     await saveClientPreferences({ globalSystemPrompt: fields });
-    if (accountTransitionPending() || !sameBrowserAccount(account)) throw new Error("Account changed");
+    assertAccount();
     if (snapshot.current()) clearSent({ globalSystemPrompt: pending }, resetAt);
   }
   let saved;
@@ -298,18 +303,18 @@ async function writeGlobalPrompt(
   } catch (error) {
     if (!(error instanceof PromptConflict)) throw error;
   }
-  if (accountTransitionPending() || !sameBrowserAccount(account)) throw new Error("Account changed");
+  assertAccount();
   let confirmed = saved;
   if (!saved && pending && promptMigration && snapshot.current()) {
     confirmed = await migratePrompt(snapshot.before, pending);
-    if (accountTransitionPending() || !sameBrowserAccount(account)) throw new Error("Account changed");
+    assertAccount();
   }
   if (confirmed && snapshot.current() && (!promptMigration || readPending().promptMigration)) {
     if (pending && promptMigration) clearSent({ globalSystemPrompt: pending }, resetAt);
     useGlobalSystemPromptStore.setState(savedPrompt(confirmed.globalSystemPrompt));
   } else {
     await refreshGlobalPrompt(true);
-    if (accountTransitionPending() || !sameBrowserAccount(account)) throw new Error("Account changed");
+    assertAccount();
   }
   if (saved) return null;
   const { systemPrompt, systemVariables } = useGlobalSystemPromptStore.getState();
@@ -339,8 +344,7 @@ export function startClientPreferencesSync(): () => void {
     markPending([section], fields, section === "globalSystemPrompt" && !promptEdited);
   };
 
-  const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
-  const switched = () => accountTransitionPending() || !sameBrowserAccount(account);
+  const switched = accountWatch();
 
   const pushAll = () => {
     clearTimeout(timer);
@@ -349,10 +353,8 @@ export function startClientPreferencesSync(): () => void {
         .then(async () => {
           const sent = edits;
           const pending = readPending();
-          if (touched.globalSystemPrompt) {
-            if (!pending.globalSystemPrompt || !!pending.promptMigration === promptEdited)
-              touched.globalSystemPrompt = false;
-          }
+          if (!pending.globalSystemPrompt || !!pending.promptMigration === promptEdited)
+            touched.globalSystemPrompt = false;
           const edited = PENDING_SECTIONS.filter(
             (section) => touched[section] !== false,
           );

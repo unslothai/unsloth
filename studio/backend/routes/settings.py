@@ -6081,12 +6081,22 @@ class ClientPreferencesResponse(ClientPreferencesPayload):
 
 
 def _client_preferences_response(stored: dict) -> ClientPreferencesResponse:
-    response = ClientPreferencesResponse.model_validate(
-        {
-            k: stored.get(k)
-            for k in (*ClientPreferencesPayload.model_fields, "updatedAt", "restoreId")
-        }
-    )
+    values = {
+        k: stored.get(k) for k in (*ClientPreferencesPayload.model_fields, "updatedAt", "restoreId")
+    }
+    while True:
+        try:
+            response = ClientPreferencesResponse.model_validate(values)
+            break
+        except ValidationError as exc:
+            # A backup can hold values this build rejects: read those as unset and keep the rest.
+            for error in exc.errors():
+                section, *field = error["loc"]
+                kept = values[section]
+                if field and isinstance(kept, dict) and field[0] in kept:
+                    values[section] = {k: v for k, v in kept.items() if k != field[0]}
+                else:
+                    values[section] = None
     response.saved = bool(stored)
     return response
 

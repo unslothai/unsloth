@@ -539,3 +539,37 @@ def test_first_partial_prompt_save_keeps_local_text_unless_restored(client, rest
     prompt = response.json()["globalSystemPrompt"]
     assert prompt["systemPrompt"] == (None if restored else "Local only")
     assert prompt["systemVariables"] == "{}"
+
+
+@pytest.mark.parametrize(
+    "damaged, kept",
+    [
+        ({"interfaceScale": "huge", "spellcheck": False}, {"spellcheck": False}),
+        (
+            {"chat": {"showReplyTimes": True, "followUpBehavior": "?"}},
+            {"chat": {"showReplyTimes": True}},
+        ),
+        ({"globalSystemPrompt": ["x"]}, {}),
+        ({"globalSystemPrompt": {"systemPrompt": 5}}, {"globalSystemPrompt": {}}),
+        ({"translate": {"modelId": 5}, "timeFormat": "24h"}, {"timeFormat": "24h"}),
+    ],
+)
+def test_damaged_preferences_read_as_unset_and_keep_the_rest(client, damaged, kept):
+    url = "/api/settings/client-preferences"
+    sync.update_client_preferences({**damaged, "restoreId": "restored"})
+    shown = client.get(url)
+    assert shown.status_code == 200
+    values = _without_none(shown.json())
+    assert values.pop("restoreId") == "restored" and values.pop("saved") and values.pop("updatedAt")
+    assert values == kept
+    patch = {
+        "globalSystemPrompt": {"systemPrompt": "Mine"},
+        "baseGlobalSystemPrompt": {"systemPrompt": ""},
+    }
+    assert client.put(url, json = patch).json()["globalSystemPrompt"]["systemPrompt"] == "Mine"
+
+
+def _without_none(value):
+    if not isinstance(value, dict):
+        return value
+    return {k: _without_none(v) for k, v in value.items() if v is not None}
