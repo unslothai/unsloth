@@ -314,3 +314,51 @@ def test_native_approved_read_and_write_hold_for_one_launch(tmp_path):
     )
     proc.communicate(timeout = 90)
     assert proc.returncode != 0
+
+
+@pytest.mark.native_mxc
+@pytest.mark.usefixtures("_stage_installed_native_runtime")
+def test_native_an_approved_card_reads_writes_and_deletes_on_the_host(
+    tmp_path, monkeypatch, tmp_grants_allowed
+):
+    from core.inference import tools
+
+    _require_native_mxc()
+    workdir, data, other = (tmp_path / name for name in ("chat", "data", "other"))
+    for folder in (workdir, data, other):
+        folder.mkdir()
+    (data / "sales.csv").write_text("SALES-ROW")
+    (data / "old.csv").write_text("old")
+    (other / "secret.txt").write_text("SECRET-ROW")
+    monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(workdir))
+    for kind in ("python", "terminal"):
+        assert os_sandbox.refresh_tool_isolation(kind)
+
+    def approve(kind, text):
+        card = tools.approval_sandbox_paths(
+            kind, {"code" if kind == "python" else "command": text}, "live-approved"
+        )
+        assert isinstance(card, tools.ApprovedPaths), text
+        return card
+
+    def python(code):
+        return tools._python_exec(
+            code, session_id = "live-approved", host_access_approved = approve("python", code)
+        )
+
+    assert "SALES-ROW" in python(f"print(open({str(data / 'sales.csv')!r}).read())")
+    assert tools._last_tool_execution_record.os_isolation
+    out = python(f"open({str(data / 'out.csv')!r}, 'w').write('NEW')")
+    assert (data / "out.csv").read_text() == "NEW", out
+    out = python(f"import os\nos.remove({str(data / 'old.csv')!r})")
+    assert not (data / "old.csv").exists(), out
+
+    (workdir / "probe.py").write_text(f"print(open({str(other / 'secret.txt')!r}).read())")
+    code = f"open({str(data / 'sales.csv')!r}).read()\nimport probe"
+    assert "SECRET-ROW" not in python(code)
+
+    command = f"type {data / 'sales.csv'}  \n"
+    out = tools._bash_exec(
+        command, session_id = "live-approved", host_access_approved = approve("terminal", command)
+    )
+    assert "SALES-ROW" in out

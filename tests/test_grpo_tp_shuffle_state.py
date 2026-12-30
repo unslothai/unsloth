@@ -9,7 +9,7 @@ from tests.version_compat._rl_anchors import _rl_replacements_function
 
 
 @pytest.mark.parametrize(
-    "case", ["single", "vllm", "own_rollout", "context_parallel", "eval", "tp", "pp_tp"]
+    "case", ["single", "vllm", "own_rollout", "context_parallel", "eval", "tp", "tp_vllm", "pp_tp"]
 )
 def test_only_tensor_parallel_peers_save_the_random_state(monkeypatch, case):
     torch = pytest.importorskip("torch")
@@ -35,7 +35,8 @@ def test_only_tensor_parallel_peers_save_the_random_state(monkeypatch, case):
     trainer = Trainer()
     trainer.model = types.SimpleNamespace(training = case != "eval")
     trainer.accelerator = types.SimpleNamespace(num_processes = 1 if case == "single" else 2)
-    trainer.use_vllm = case == "vllm"
+    trainer.use_vllm = case in ("vllm", "tp_vllm")
+    trainer._unsloth_tp_shared_vllm = case == "tp_vllm"
     if case == "own_rollout":
         trainer.rollout_func = lambda *a: None
     if case == "context_parallel":
@@ -56,7 +57,7 @@ def test_only_tensor_parallel_peers_save_the_random_state(monkeypatch, case):
     drawn = torch.get_rng_state()
     own = scope["_unsloth_shuffle_like_peers"](trainer)
     assert "_unsloth_shared_rng" not in vars(trainer)
-    if case in ("tp", "pp_tp"):
+    if case in ("tp", "tp_vllm", "pp_tp"):
         assert torch.equal(own, drawn) and torch.equal(torch.get_rng_state(), before)
     else:
         assert own is None and torch.equal(torch.get_rng_state(), drawn)

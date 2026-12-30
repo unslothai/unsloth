@@ -372,9 +372,11 @@ const BookmarkItem = memo(function BookmarkItem({
         url={bookmark.url}
         tabId={tabId}
         onCloseAutoFocus={(event) => {
+          // Opened only now: the closing menu takes the focus back, which would close the editor.
           if (!editChosen.current) return;
           editChosen.current = false;
           event.preventDefault();
+          setEditing(true);
         }}
         extra={
           <>
@@ -382,7 +384,6 @@ const BookmarkItem = memo(function BookmarkItem({
               icon={Edit03Icon}
               onSelect={() => {
                 editChosen.current = true;
-                setEditing(true);
               }}
             >
               {t("browser.bookmarks.edit")}

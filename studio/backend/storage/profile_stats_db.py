@@ -300,6 +300,15 @@ def _fork_clones(
     deleting: Optional[set[str]] = None,
     pruned: Optional[set[str]] = None,
 ):
+    # Walking every chat's ancestry is slow, and only forks need it.
+    if (
+        pruned is not None
+        and not conn.execute(
+            "SELECT 1 FROM chat_threads WHERE forked_from_thread_id IS NOT NULL "
+            "UNION ALL SELECT 1 FROM chat_usage_links LIMIT 1"
+        ).fetchone()
+    ):
+        return {}, {}
     clones = {}
     sources = {}
     keepers = {}
@@ -568,10 +577,14 @@ def _better_usage(first, second):
     return json.dumps(best, separators = (",", ":"))
 
 
-def archive_chat_usage(conn, thread_ids: set[str]) -> None:
+def archive_chat_usage(
+    conn,
+    thread_ids: set[str],
+    pruned: Optional[set[str]] = None,
+) -> None:
     if not thread_ids:
         return
-    clones, sources = _fork_clones(conn, thread_ids)
+    clones, sources = _fork_clones(conn, thread_ids, pruned)
     kept = {source: mid for mid, source in sources.items()}
     conn.create_function("better_usage", 2, _better_usage)
     conn.executemany(
@@ -589,9 +602,11 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                 SELECT m.id, t.pair_id, m.role, m.created_at, m.metadata_json,
                        (SELECT COUNT(*) FROM chat_attachment_inventory WHERE message_id = m.id)
                 FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id
-                WHERE m.thread_id = ? ORDER BY m.created_at
+                WHERE m.thread_id = ?1
+                  AND (?2 IS NULL OR m.id IN (SELECT value FROM json_each(?2)))
+                ORDER BY m.created_at
                 """,
-                (tid,),
+                (tid, json.dumps(sorted(pruned)) if pruned is not None else None),
             ):
                 if mid in clones:
                     inherited |= clones[mid][1]

@@ -4201,6 +4201,7 @@ from state.tool_approvals import (
 
 from core.inference.model_ids import (
     display_model_name,
+    hf_cache_repo_id,
     model_changed_msg,
     model_id_matches,
     public_model_id,
@@ -10728,6 +10729,7 @@ def _gguf_load_response(
         is_lora = False,
         is_gguf = True,
         gguf_variant = getattr(llama_backend, "hf_variant", None),
+        native_load_id = getattr(llama_backend, "_native_load_id", None),
         is_local_model = is_local_model,
         inference = _gguf_inference_config(
             llama_backend, inference_identifier or llama_backend.model_identifier or model
@@ -11187,6 +11189,7 @@ def _resolve_model_identifier_for_request(
     *,
     operation: str,
     resolved_ollama_path: Optional[str] = None,
+    consume: bool = True,
 ) -> tuple[str, str, bool]:
     if is_ollama_manifest_ref(request.model_path):
         if resolved_ollama_path is None:
@@ -11208,6 +11211,7 @@ def _resolve_model_identifier_for_request(
             expected_kind = "model",
             expected_path_type = "file",
             allowed_suffixes = (".gguf",),
+            consume = consume,
         )
     except NativePathLeaseError as exc:
         # Keep the actionable lease error, but redact paths.
@@ -11433,9 +11437,11 @@ async def _wait_for_model_switch_idle(
 
 
 def _llama_public_model_id(llama_backend, fallback: Optional[str] = None) -> Optional[str]:
+    identifier = getattr(llama_backend, "model_identifier", None)
     return (
         getattr(llama_backend, "_openai_advertised_id", None)
-        or public_model_id(getattr(llama_backend, "model_identifier", None))
+        or hf_cache_repo_id(identifier)
+        or public_model_id(getattr(llama_backend, "_native_display_label", None) or identifier)
         or public_model_id(fallback)
         or fallback
     )
@@ -11477,6 +11483,29 @@ def _llama_status_model_ids(llama_backend) -> "tuple[Optional[str], Optional[str
         # No label registered: report the public id, not the snapshot's sha.
         display_model_id = _llama_public_model_id(llama_backend) or display_model_id
     return display_model_id, (None if native_grant_backed else model_id)
+
+
+_native_model_labels: dict[tuple[str, str], str] = {}
+
+
+def _native_model_label(path: str, label: str) -> str:
+    account = current_account_id()
+    key = (account, os.path.normcase(path))
+    if key in _native_model_labels:
+        return _native_model_labels[key]
+    taken = {
+        name.casefold() for (owner, _), name in _native_model_labels.items() if owner == account
+    }
+    stem, suffix = os.path.splitext(label)
+    candidate = label
+    index = 1
+    while candidate.casefold() in taken:
+        index += 1
+        candidate = f"{stem} ({index}){suffix}"
+    if len(_native_model_labels) >= 10_000:
+        _native_model_labels.pop(next(iter(_native_model_labels)))
+    _native_model_labels[key] = candidate
+    return candidate
 
 
 def _llama_status_checkpoint_id(llama_backend) -> Optional[str]:
@@ -13070,6 +13099,8 @@ def _loaded_satisfies(requested: str) -> bool:
             for candidate in (
                 getattr(llama_backend, "model_identifier", None),
                 getattr(llama_backend, "_openai_advertised_id", None),
+                getattr(llama_backend, "_native_display_label", None),
+                getattr(llama_backend, "_native_load_id", None),
                 _llama_public_model_id(llama_backend),
             )
             if candidate
@@ -13224,7 +13255,23 @@ def _uses_chat_model(request, cancel_id: Optional[str]) -> bool:
     )
 
 
-def _resolve_current_quant(base: str, resolved: tuple, current) -> tuple:
+def _remembered_quant(base: str, resolved: tuple) -> tuple:
+    """The settings are saved per quant, so the preferred one would load without them."""
+    from core.inference.local_model_resolver import local_gguf_variants
+    from utils.openai_auto_switch_settings import resolve_override_for_load
+
+    load_path, preferred, alias_id = resolved[:3]
+
+    def remembered(quant: str) -> bool:
+        return bool(resolve_override_for_load(load_path, alias_id, quant)[1])
+
+    if remembered(preferred):
+        return resolved
+    others = [q for q in local_gguf_variants(base, load_path) if q != preferred and remembered(q)]
+    return (load_path, others[0], *resolved[2:]) if len(others) == 1 else resolved
+
+
+def _resolve_unnamed_quant(base: str, resolved: tuple, current) -> tuple:
     from core.inference.local_model_resolver import (
         local_gguf_companion_roots,
         resolve_local_gguf_for_switch,
@@ -13232,7 +13279,9 @@ def _resolve_current_quant(base: str, resolved: tuple, current) -> tuple:
     )
 
     target_id = resolved[0]
-    if not _same_launch_target(current[0], current[1], target_id, None):
+    if not current or not _same_launch_target(current[0], current[1], target_id, None):
+        return _remembered_quant(base, resolved)
+    if not current[1] or current[1].casefold() == resolved[1].casefold():
         return resolved
     named = f"{base}:{current[1]}"
     found = resolve_local_gguf_for_switch(named, include_companion_scope = True)
@@ -14646,15 +14695,12 @@ async def _maybe_auto_switch_model(
             current = last or loaded_identity()
             if (
                 bare
-                and current
-                and current[1]
                 and resolved[1]
                 and len(resolved) <= 4  # audio.cpp already picked a file
-                and current[1].casefold() != resolved[1].casefold()
                 and not _looks_like_local_path(requested_model)
             ):
                 resolved = await asyncio.to_thread(
-                    _resolve_current_quant, requested_base, resolved, current
+                    _resolve_unnamed_quant, requested_base, resolved, current
                 )
             # load_path is a concrete local path, so /load cannot trigger a download.
             if len(resolved) >= 4:
@@ -21325,10 +21371,13 @@ def _ollama_ref_for_link(model_path: str) -> Optional[str]:
 def _names_the_resident_gguf(llama_backend, model_path: str) -> bool:
     """/unload must accept the published repo id of a scan-folder GGUF, not only its directory (#13766)."""
     identifier = llama_backend.model_identifier
-    if (
-        identifier == model_path
-        or is_registered_native_path_label(identifier, model_path)
-        or _names_the_resident_model(identifier, model_path)
+    label = getattr(llama_backend, "_native_display_label", None)
+    if identifier == model_path or (
+        not label
+        and (
+            is_registered_native_path_label(identifier, model_path)
+            or _names_the_resident_model(identifier, model_path)
+        )
     ):
         return True
     # A load in flight can still carry the previous model's advertised id.
@@ -21338,6 +21387,8 @@ def _names_the_resident_gguf(llama_backend, model_path: str) -> bool:
 
     published = [
         getattr(llama_backend, "_openai_advertised_id", None),
+        label,
+        getattr(llama_backend, "_native_load_id", None),
         _llama_public_model_id(llama_backend),
     ]
     if _matches_any(model_path, published):
@@ -22976,6 +23027,12 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
     from utils.multi_model_settings import get_multi_model_enabled
 
     keeps = await asyncio.to_thread(get_multi_model_enabled)
+    if request.native_path_lease and not is_ollama_manifest_ref(request.model_path):
+        # Only the load itself consumes the lease.
+        path, _, _ = await asyncio.to_thread(
+            _resolve_model_identifier_for_request, request, operation = "load-model", consume = False
+        )
+        request = request.model_copy(update = {"model_path": path})
     requested = _model_key(request)
     slot = await _route_to_extra_slot(requested)
     beside = keeps and request.alongside and not _replaces_its_repo.get()
@@ -23685,6 +23742,8 @@ async def _load_model_impl(
         if native_access_deferred:
             await asyncio.to_thread(account_access.require_model_access, model_identifier)
 
+        if native_grant_backed:
+            model_log_label = _native_model_label(model_identifier, model_log_label)
         public_model_identifier = _public_model_identifier(request.model_path, model_identifier)
         request = await asyncio.to_thread(
             _careful_after_pc_restart,
@@ -27608,6 +27667,48 @@ async def get_status(current_subject: str, model: Optional[str] = None):
     return response
 
 
+def _opaque_model_ref(*parts) -> str:
+    """Opaque: a local model's identity is a path on this computer."""
+    return _hashlib.sha256(json.dumps(parts, default = str).encode()).hexdigest()[:16]
+
+
+def _gguf_model_ref(llama) -> str:
+    fields = ("model_identifier", "hf_variant", "_gguf_path")
+    return _opaque_model_ref("gguf", *(getattr(llama, field, None) for field in fields))
+
+
+def _active_model_ref(name: Optional[str], entry: Optional[dict]) -> Optional[str]:
+    if not name:
+        return None
+    entry = entry or {}
+    # One audio.cpp folder holds files for different work; a key shifts when a file is downloaded.
+    return _opaque_model_ref("model", name, entry.get("gguf_file") or entry.get("gguf_variant"))
+
+
+def _loaded_model_ref() -> Optional[str]:
+    llama = get_llama_cpp_backend()
+    if getattr(llama, "is_loaded", False):
+        return _gguf_model_ref(llama)
+    backend = _peek_inference_backend()
+    name = getattr(backend, "active_model_name", None)
+    return _active_model_ref(name, (getattr(backend, "models", None) or {}).get(name))
+
+
+# Set by the audio routes; read once the request's model, kept models included, is settled.
+_EXPECTED_AUDIO_MODEL: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "expected_audio_model", default = None
+)
+
+
+def _require_expected_audio_model() -> None:
+    expected = _EXPECTED_AUDIO_MODEL.get()
+    if expected is None:
+        return
+    loaded = _loaded_model_ref()
+    if loaded is not None and loaded != expected:
+        raise HTTPException(status_code = 409, detail = model_changed_msg("audio"))
+
+
 def _llama_resident() -> "tuple[Optional[int], Optional[bool], Optional[dict[int, int]]]":
     """Returns (MiB, on GPU or None if unknown, Vulkan MiB by ordinal for the Live monitor)."""
     try:
@@ -27683,7 +27784,7 @@ def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[s
     if getattr(llama, "is_loaded", False):
         public = _llama_public_model_id(llama)
         if public:
-            checkpoints[public] = _llama_status_model_ids(llama)[1] or public
+            checkpoints[public] = _llama_status_checkpoint_id(llama) or public
             if getattr(llama, "hf_variant", None):
                 quant[public] = llama.hf_variant
     backend = _peek_inference_backend()
@@ -27857,6 +27958,7 @@ async def _slot_status(current_subject: str):
             return InferenceStatusResponse(
                 active_model = _display_model_id,
                 model_identifier = _reported_model_identifier,
+                model_ref = _gguf_model_ref(llama_backend),
                 native_load_id = getattr(llama_backend, "_native_load_id", None)
                 if _native_grant_backed
                 else None,
@@ -27957,6 +28059,7 @@ async def _slot_status(current_subject: str):
             tensor_parallel = bool(model_info.get("tensor_parallel", False)),
             active_model = _active,
             model_identifier = _active,
+            model_ref = _active_model_ref(_active, model_info),
             is_vision = is_vision,
             is_gguf = False,
             is_local_model = bool(_active and is_local_path(_active)),
@@ -28320,6 +28423,7 @@ async def _generate_tts_wav(
     )
     if requested_model == _RELOAD_ONLY_MODEL:
         await _route_to_kept_audio_model(workflow or "speak")
+    _require_expected_audio_model()
     # Recheck after loading: with nothing loaded, the earlier check passes everything.
     _raise_if_prompt_leaves_no_speech_budget(text)
 
@@ -28588,9 +28692,13 @@ async def generate_audio(
     payload: AudioGenerateRequest,
     request: Request,
     current_subject: str = Depends(get_current_subject),
+    expect_model: Annotated[Optional[str], Query(max_length = 64)] = None,
 ):
     """Generate audio (TTS) from the latest user message, as base64 WAV.
-    Works with both GGUF (llama-server) and Unsloth/transformers backends."""
+    Works with both GGUF (llama-server) and Unsloth/transformers backends.
+
+    ``expect_model`` (``model_ref`` of GET /status) refuses the request when another model would speak."""
+    _EXPECTED_AUDIO_MODEL.set(expect_model)
     return await _padded_for_page(
         request, _generate_audio(payload, request, current_subject), label = "Audio generation"
     )
@@ -29207,6 +29315,7 @@ async def _run_music_workflow(
     )
     if not body.model:
         await _route_to_kept_audio_model("music")
+    _require_expected_audio_model()
     backend = await asyncio.to_thread(get_inference_backend)
     if not backend.active_model_name:
         raise HTTPException(
@@ -29498,10 +29607,14 @@ async def run_audio_workflow(
     body: AudioRunRequest,
     request: Request,
     current_subject: str = Depends(get_current_subject),
+    expect_model: Annotated[Optional[str], Query(max_length = 64)] = None,
 ):
     """Run one Audio page workflow (Clone, Speak in a saved voice, Edit, Convert, Music or
     Separate); clips go to history. Audio is named by id and resolved here in the caller's account;
-    the worker gets a prepared copy's path, never bytes."""
+    the worker gets a prepared copy's path, never bytes.
+
+    ``expect_model`` (``model_ref`` of GET /status) refuses the run when another model would make it."""
+    _EXPECTED_AUDIO_MODEL.set(expect_model)
     if not request.url.path.startswith("/v1/"):
         return await _padded_for_page(
             request, _dispatch_audio_run(body, request, current_subject), label = "Audio run"
@@ -29899,6 +30012,7 @@ async def _run_separation(
     )
     if not body.model:
         await _route_to_kept_audio_model("separate")
+    _require_expected_audio_model()
     backend = await asyncio.to_thread(get_inference_backend)
     model_info = (
         backend.models.get(backend.active_model_name, {}) if backend.active_model_name else {}
@@ -31283,6 +31397,7 @@ async def stt_status(
                 "loaded_model": sidecar.loaded_model,
                 "loading": sidecar.is_loading(),
                 "device": sidecar.device,
+                "yielded_gpu": sidecar.yielded_gpu,
                 "keep_alive_seconds": sidecar.keep_alive_seconds,
                 "default_model": DEFAULT_STT_MODEL,
                 "models": list(STT_MODELS.keys()),
@@ -31295,6 +31410,7 @@ async def stt_status(
                 "loaded_model": mtmd.loaded_model,
                 "loading": mtmd.is_loading(),
                 "device": mtmd.device,
+                "yielded_gpu": mtmd.yielded_gpu,
                 "keep_alive_seconds": mtmd.keep_alive_seconds,
                 "default_model": None,
                 "models": list(stt_mtmd_sidecar.MTMD_STT_MODELS),
@@ -31307,6 +31423,7 @@ async def stt_status(
                 "loaded_model": ggml.loaded_model,
                 "loading": ggml.is_loading(),
                 "device": ggml.device,
+                "yielded_gpu": ggml.yielded_gpu,
                 "keep_alive_seconds": ggml.keep_alive_seconds,
                 "default_model": stt_ggml_sidecar.DEFAULT_GGML_STT_MODEL,
                 "models": list(stt_ggml_sidecar.GGML_STT_MODELS.keys()),
@@ -31319,6 +31436,7 @@ async def stt_status(
                 "loaded_variant": audiocpp.loaded_variant,
                 "loading": audiocpp.is_loading(),
                 "device": audiocpp.device,
+                "yielded_gpu": audiocpp.yielded_gpu,
                 "keep_alive_seconds": audiocpp.keep_alive_seconds,
                 "default_model": None,
                 "models": list(
@@ -59588,6 +59706,10 @@ async def diffusion_download_plan(
                     ),
                 )
             from core.inference.diffusion import _memory_request_forces_offload
+            from core.inference.diffusion_precision_offers import (
+                text_encoder_options_on_card,
+                transformer_refusal,
+            )
             from core.inference.diffusion_transformer_quant import plan_precision_options
 
             # While training holds the GPU, don't probe; only the family table answers.
@@ -59600,6 +59722,7 @@ async def diffusion_download_plan(
                 except Exception:  # noqa: BLE001 -- no target, no probe verdicts
                     plan_target = None
 
+            plan_base = request.model_path if kind == "pipeline" else request.base_repo
             plan = {
                 **plan,
                 "precision_options": plan_precision_options(
@@ -59612,6 +59735,17 @@ async def diffusion_download_plan(
                     offload = _memory_request_forces_offload(
                         request.memory_mode, bool(request.cpu_offload)
                     ),
+                    refusal = lambda scheme: transformer_refusal(
+                        fam, scheme, model_kind = kind, base = plan_base, target = plan_target
+                    ),
+                ),
+                "text_encoder_options": await asyncio.to_thread(
+                    text_encoder_options_on_card,
+                    fam,
+                    gpu_ordinal,
+                    model_kind = kind,
+                    base = plan_base,
+                    target = plan_target,
                 ),
             }
         return DiffusionDownloadPlanResponse(**plan)

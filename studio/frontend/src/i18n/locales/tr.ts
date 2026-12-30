@@ -2949,8 +2949,16 @@ export const tr = {
           "Daha küçük sınırlar daha az bellek kullanır. Sığmayan kayıtlar daha yüksek bir sınır veya Otomatik gerektirir. Ses ve Yazıya dök bölümlerindeki Qwen3-ASR için geçerlidir.",
         sttContextTokens: "{count} token",
         sttDeviceAuto: "Varsa GPU",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU RAM",
-        sttDeviceAutoDescription: "Varsa GPU'yu, yoksa CPU'yu kullanın.",
+        sttDeviceAutoDescription:
+          "Sohbet modelinin yanında yer varsa GPU'yu, yoksa CPU'yu kullanın.",
+        sttDeviceGpuDescription:
+          "Her zaman GPU'yu kullanın. Sohbet modeli GPU'yu zaten dolduruyorsa sohbet çok yavaşlar.",
+        sttDeviceBesideChat:
+          "GPU belleğini sohbet modeli kullandığı için şimdilik CPU'da çalışıyor. Değiştirmek için GPU'yu seçin.",
+        sttDeviceSlowOnCpu:
+          "Bu model CPU'da yavaştır ve kaydın süresinin birkaç katı kadar sürebilir. Daha küçük bir model çok daha hızlıdır.",
         sttDeviceCpuDescription:
           "Modeli sistem RAM'inde tutun. Metne dönüştürme daha yavaştır ancak GPU belleği kullanılmaz.",
         sttModelSearchPlaceholder: "HF'de herhangi bir modeli arayın",

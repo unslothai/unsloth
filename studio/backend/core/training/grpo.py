@@ -9,6 +9,7 @@ import json
 import math
 from fractions import Fraction
 from functools import lru_cache
+from itertools import takewhile
 from typing import Any, Callable, Iterable, Optional
 
 try:  # `regex` matchers take a timeout; plain `re` is the fallback.
@@ -553,8 +554,13 @@ def _trailing_fraction(text: str, number_end: int) -> Optional[tuple[int, Option
 
 
 _DECIMAL = r"(?:\d+(?:\.\d+)?|\.\d+)"
+# A coefficient may touch Euler's number (11e/24), but 2e-3 is scientific notation.
+_EULER = _re.compile(r"(?<![\w.\\])e\b|(?<=\d)e\b(?![+-]\d)")
+# "3 e -3" and "-√2 e √2" can be two answers: "e" is "and" in Portuguese and Italian.
+_EULER_OR_AND = _re.compile(r"(?:[\d)}π]|pi)\s+e\s+(?:[-+]\S|\\(?:sqrt|pi)|sqrt|pi|[√π(])")
 _ROOT_TOKEN = _re.compile(
     rf"\s*(?:(?P<number>{_DECIMAL})|(?P<root>\\sqrt(?:\s*\[\s*\d+\s*\])?|sqrt|√)|(?P<pi>\\pi|pi|π)|(?P<pair>\\[dt]?(?:frac|binom))"
+    rf"|(?P<euler>{_EULER.pattern})"
     r"|(?P<times>[×*·]|\\times|\\cdot)|(?:\\left\s*|\\right\s*)?(?P<mark>[-+/^(){}]))\s*"
 )
 
@@ -583,6 +589,7 @@ class _RootExpression:
             end = match.end()
         self.tokens.append((None, ""))
         self.at = self.depth = 0
+        self.has_euler = ("euler", "e") in self.tokens
 
     def take(self, *kinds):
         kind = self.tokens[self.at][0]
@@ -604,7 +611,7 @@ class _RootExpression:
     def sum(self) -> float:
         self.depth += 1
         if self.depth > 8:
-            raise ValueError("not a number")
+            raise (OverflowError if self.has_euler else ValueError)("not a number")
         value = self.signed_term()
         while sign := self.take("+", "-"):
             value += self.term() if sign == "+" else -self.term()
@@ -625,7 +632,7 @@ class _RootExpression:
     def product(self, divisor: bool) -> float:
         """Factors without a sign between them: √3/2π is √3/(2π)."""
         value = self.power()
-        while (kind := self.tokens[self.at][0]) in ("root", "pi", "("):
+        while (kind := self.tokens[self.at][0]) in ("root", "pi", "euler", "("):
             # Two readings: 1/2(√5 + 1). Repeated value: 2√3 (3.46).
             if kind == "(" and (divisor or self.tokens[self.at + 2][0] == ")"):
                 raise ValueError("not a number")
@@ -636,11 +643,18 @@ class _RootExpression:
         value = self.factor()
         if self.take("^"):
             braced = self.take("{")
-            sign = -1 if self.take("-") else 1
-            self.need("number")
-            value **= sign * int(self.tokens[self.at - 1][1])
-            if braced:
-                self.need("}")
+            # e^{-1/2} and (1/e)^{1/e} need the whole exponent, not an integer.
+            if braced and self.has_euler and value > 0:
+                exponent = self.group("}")
+            else:
+                sign = -1 if self.take("-") else 1
+                self.need("number")
+                exponent = sign * int(self.tokens[self.at - 1][1])
+                if braced:
+                    self.need("}")
+            powered = math.exp(exponent) if value == math.e else value**exponent
+            # e^{-9999} underflows, it is not 0.
+            return math.nan if self.has_euler and value and not powered else powered
         return value
 
     def group(self, close: str) -> float:
@@ -653,6 +667,8 @@ class _RootExpression:
         self.at += 1
         if kind == "number":
             return float(text)
+        if kind == "euler":
+            return math.e
         if kind == "pi":
             return math.pi
         if kind in ("(", "{"):
@@ -680,16 +696,23 @@ class _RootExpression:
         return math.sqrt(inside) if index == 2 else inside ** (1 / index)
 
 
-def _root_or_pi_number(text: str):
+def _root_or_pi_number(text: str, euler_in_both: bool = False):
     """False for unsupported symbolic expressions, None for invalid real values."""
     markers = ("sqrt", "√", "pi", "π", "binom")
-    if not any(mark in text for mark in markers):
+    if not any(mark in text for mark in markers) and not ("e" in text and _EULER.search(text)):
         return parse_number(text)
     # Closing prose or a lone "\]" may follow the answer line.
     text = text.replace("\N{MINUS SIGN}", "-")
     plain = _without_unit_exponents(text)
-    lines = reversed(plain.splitlines())
+    lines = plain.splitlines()[::-1]
     answer = next((line for line in lines if _re.search(r"[\dπ]|\bpi\b", line)), "")
+    if euler_in_both:
+        # "There are 2 steps.\nThe answer is e."
+        later = takewhile(lambda line: line is not answer, lines[:32])
+        explicit = (line for line in later if _EULER.search(line) and _root_or_pi_number(line))
+        answer = next(explicit, answer)
+    # "e" is also a word (Portuguese "and"), so such a line counts only when no other has a number.
+    answer = answer or next((line for line in lines if _EULER.search(line)), "")
     removed_unit = plain != text
     if removed_unit:
         answer = _re.sub(_UNIT_SPACE, " ", answer)
@@ -697,9 +720,10 @@ def _root_or_pi_number(text: str):
     if answer.endswith("</answer>"):
         answer = answer[:-9].rpartition("<answer>")[2].strip()
     answer = _re.split(r"[:=]|####|\banswer is\b", answer, flags = _re.I)[-1].strip()
-    if not any(mark in answer for mark in markers):
+    if not any(mark in answer for mark in markers) and not _EULER.search(answer):
         return parse_number(text)
     too_long = len(answer) > 256
+    two_answers = not too_long and _EULER_OR_AND.search(answer)
     for left, right in (
         ("$$", "$$"),
         ("$", "$"),
@@ -714,12 +738,15 @@ def _root_or_pi_number(text: str):
         # "\pi/cm^2" has lost its divisor.
         answer = _re.sub(r"\{\s*\}$", "{1}", answer.rstrip("/ "))
     try:
-        if too_long:
+        if two_answers:
             raise ValueError("not a number")
-        value = _RootExpression(answer).value()
+        expression = _RootExpression(answer)
+        if too_long:
+            raise (OverflowError if expression.has_euler else ValueError)("not a number")
+        value = expression.value()
     except (ValueError, IndexError):
-        # Plain "pi" and "binom" also occur in prose ("spin", "the binomial theorem").
-        if not any(mark in answer for mark in ("sqrt", "√", r"\pi", "π")):
+        # Plain "pi", "binom" and "e" also occur in prose ("spin", "the binomial theorem", "option e").
+        if not euler_in_both and not any(mark in answer for mark in ("sqrt", "√", r"\pi", "π")):
             return parse_number(text)
         return False
     except (ZeroDivisionError, OverflowError):
@@ -837,7 +864,8 @@ def _numeric_values(reference: str, text: str):
     if powers is not None:
         return powers
     # If either side is unsupported, both keep the last-number extraction so equal answers still match.
-    want, got = _root_or_pi_number(reference), _root_or_pi_number(text)
+    both = bool(_EULER.search(reference) and _EULER.search(text))
+    want, got = _root_or_pi_number(reference, both), _root_or_pi_number(text, both)
     if want is False or got is False:
         return parse_number(reference), parse_number(text)
     return want, got
@@ -918,6 +946,9 @@ def _exact_match(spec: dict) -> Callable:
 
 def _uses_scientific_notation(text: str) -> bool:
     """Only the number being graded counts, not earlier steps in the solution."""
+    # The word "e" beside a plain number does not count.
+    if _EULER.search(text) and _root_or_pi_number(text) not in (False, parse_number(text)):
+        return True
     last = _last_number_text(text.replace("\N{MINUS SIGN}", "-"))
     if last and "e" in last.lower():
         return True

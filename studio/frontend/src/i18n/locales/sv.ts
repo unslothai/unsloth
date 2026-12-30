@@ -2892,8 +2892,16 @@ export const sv = {
           "Lägre gränser använder mindre minne. Inspelningar som inte ryms behöver en högre gräns eller Auto. Gäller Qwen3-ASR i Röst och Transkribera.",
         sttContextTokens: "{count} token",
         sttDeviceAuto: "GPU när tillgänglig",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU-RAM",
-        sttDeviceAutoDescription: "Använd GPU:n om det finns en, annars CPU:n.",
+        sttDeviceAutoDescription:
+          "Använd GPU:n om det finns plats bredvid chattmodellen, annars CPU:n.",
+        sttDeviceGpuDescription:
+          "Använd alltid GPU:n. Om chattmodellen redan fyller den blir chatten mycket långsammare.",
+        sttDeviceBesideChat:
+          "Körs på CPU:n tills vidare, eftersom chattmodellen använder GPU-minnet. Välj GPU för att ändra det.",
+        sttDeviceSlowOnCpu:
+          "Den här modellen är långsam på en CPU och kan ta flera gånger inspelningens längd. En mindre är mycket snabbare.",
         sttDeviceCpuDescription:
           "Behåll modellen i systemets RAM. Transkriberingen går långsammare, men inget GPU-minne används.",
         sttModelSearchPlaceholder: "Sök efter valfri modell på HF",
