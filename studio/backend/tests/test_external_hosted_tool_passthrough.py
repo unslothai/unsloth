@@ -355,6 +355,23 @@ def test_a_server_that_gets_no_live_page_guide_keeps_the_tool_that_makes_pages(m
     assert ("render_html" in inf._catalog_names(seen["policy"].tools)) is not guided
 
 
+def test_the_page_guide_can_replace_the_only_studio_tool(monkeypatch):
+    inf = _install(monkeypatch, "openai")
+    _run(
+        inf,
+        _payload(
+            enable_tools = True,
+            enabled_tools = ["render_html"],
+            run_tools_locally = True,
+            live_replies = True,
+            live_pages = "offline",
+        ),
+    )
+    sent = FakeExternalClient.last["passthrough"]
+    assert "```html live" in str(sent["messages"])
+    assert not sent.get("tools")
+
+
 def test_a_hosted_code_execution_is_not_dropped(monkeypatch):
     inf = _install(monkeypatch, "openai")
     _run(inf, _payload(enable_tools = True, enabled_tools = ["web_search", "code_execution"]))

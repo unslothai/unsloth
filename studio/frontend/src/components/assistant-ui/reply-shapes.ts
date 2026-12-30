@@ -119,13 +119,17 @@ function fitsScale({ series }: ChartPanel, values: number[]): boolean {
 export function chartOf(table: Element, locale: string): TableNumbers | null {
   const cells = cellsOf(table);
   if (!cells || cells.rows.length < 2) return null;
-  const plain = (cell: Element) => textOf(cell).replaceAll(NO_TEXT, "").replace(/\s+/g, " ").trim();
-  const names = cells.headers.map(plain);
+  const plain = (cell: Element) => textOf(cell).replace(/\s+/g, " ").trim();
+  const label = (text: string) => text.replaceAll(NO_TEXT, "").trim();
+  const names = cells.headers.map((cell) => label(plain(cell)));
   const columns = names.map((_, at) => cells.rows.map((row) => plain(row[at])));
   const areMonths = (column: string[]) => column.every((text) => MONTH_AND_YEAR.test(asciiDigits(text)) && isWrittenDate(text));
   const ambiguous = (cell: Element) => find(cell, "br") || find(cell, "del") || find(cell, "s");
   const numbers = readWrittenColumns(
-    columns.map((column, at) => areMonths(column) || cells.rows.some((row) => ambiguous(row[at])) ? [] : column),
+    columns.map((column, at) =>
+      areMonths(column) || column.some((text, row) => text.includes(NO_TEXT) || ambiguous(cells.rows[row][at]))
+        ? [] : column,
+    ),
     decimalMarkOf(locale),
   );
   const areIds = (at: number) =>
@@ -155,7 +159,7 @@ export function chartOf(table: Element, locale: string): TableNumbers | null {
   }
   if (panels.length === 0) return null;
 
-  const labels = columns[labelled];
+  const labels = columns[labelled].map(label);
   const distinct = new Set(labels).size === labels.length;
   const dated = distinct && labels.every(isWrittenDate);
   const own = distinct ? numbers[labelled]?.values : undefined;

@@ -64,6 +64,40 @@ def test_only_a_request_with_the_field_gets_the_guide(request_type):
         request_type(messages = [_HELLO], live_replies = True, live_pages = "yes")
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_client_tools_keep_the_same_undated_prompt_in_count_and_generation(monkeypatch, enabled):
+    from .llama_backend_double import FakeLlamaCppBackend
+    from .test_ollama_modelfile_system_prompt import _client
+
+    backend = FakeLlamaCppBackend()
+    backend.supports_tools = True
+    backend.context_length = 65536
+    backend._request_reasoning_kwargs = lambda *_: None
+    client = _client(backend, monkeypatch)
+    data = dict(
+        messages = [{"role": "system", "content": "Be brief."}, _HELLO],
+        tools = [
+            {"type": "function", "function": {"name": "weather", "parameters": {"type": "object"}}}
+        ],
+        live_replies = enabled,
+        live_pages = "offline",
+    )
+    counted = []
+
+    def count(_backend, _payload, messages, *_):
+        counted.extend(messages)
+        return 1, None, None
+
+    monkeypatch.setattr(inference, "_count_chat_context_tokens", count)
+    response = client.post("/chat/count_tokens", json = data)
+    assert response.status_code == 200, response.text
+    sent = inference._build_openai_passthrough_body(
+        ChatCompletionRequest(**data), backend_ctx = 65536, llama_backend = backend
+    )
+    expected = (_guide("offline") + "\n\n" if enabled else "") + "Be brief."
+    assert counted[0]["content"] == sent["messages"][0]["content"] == expected
+
+
 def test_the_guide_names_what_the_page_builder_styles():
     root = Path(__file__).parents[2] / "frontend/src/features/chat/live"
     builder = (root / "build-page.ts").read_text(encoding = "utf-8")

@@ -8119,9 +8119,10 @@ def _apply_current_date_prompt(
     tools: bool = False,
     controls: tuple = (),
     guide: str = "",
+    add_date: bool = True,
 ) -> str:
     """Date and live replies guide go before the user's system prompt so its trailing instruction stays last."""
-    date_line = _request_date_line(request, include_api_key)
+    date_line = _request_date_line(request, include_api_key) if add_date else ""
     if not date_line and not guide:
         return system_prompt
     today = _prompt_day(date_line, request)
@@ -36647,22 +36648,20 @@ async def _proxy_to_external_provider(
             recall_only = True,
         )
     run_studio_tool_loop = bool(external_studio_tools)
-    _external_fit_tools = external_studio_tools if run_studio_tool_loop else payload.tools
     _refuse_unused_mcp_image(_mcp_image, _catalog_names(external_studio_tools))
     if run_studio_tool_loop:
         # Check after the catalog is known: MCP with no tools skips the loop and needs no channel.
         _reject_confirm_gate_without_channel(
             payload, _ui_events, monitor_id, _catalog_names(external_studio_tools)
         )
-    # The guide replaces render_html, but some servers get no guide. Never an empty list: it allows every tool.
     _tools_beside_guide = external_studio_tools
     if _asks_for_live_pages(payload):
         _tools_beside_guide = [
             t for t in external_studio_tools if t["function"]["name"] != "render_html"
-        ] or external_studio_tools
+        ]
     # Build before the date: a nudge displaces the server prompt, voiding its exemption.
     _external_nudge = ""
-    if run_studio_tool_loop:
+    if _tools_beside_guide:
         _external_nudge = _build_tool_action_nudge(
             tools = _tools_beside_guide,
             model_name = model,
@@ -36697,7 +36696,9 @@ async def _proxy_to_external_provider(
         if provider_type in ("llama_cpp", "vllm"):
             payload._served_template = _served_template
     if _live_guide and run_studio_tool_loop:
-        external_studio_tools = _external_fit_tools = _tools_beside_guide
+        external_studio_tools = _tools_beside_guide
+        run_studio_tool_loop = bool(external_studio_tools)
+    _external_fit_tools = external_studio_tools or payload.tools
     _date_asks_server = (
         not _live_guide
         and _date_provider_type in ("llama_cpp", "custom")
@@ -52808,13 +52809,13 @@ async def chat_count_tokens(
     if not _has_system_turn(payload.messages):
         _system_prompt = await asyncio.to_thread(_resident_ollama_system_prompt, llama_backend)
         _hoisted_system_prompt = _system_prompt
-    # The verbatim passthrough carries no date line.
     _user_system_prompt = _system_prompt
-    _date_controls = _template_controls(payload)
-    _live_guide = live_replies_prompt(payload)
-    if not _takes_passthrough:
+    if _takes_passthrough:
+        _system_prompt = _passthrough_system_prompt(payload, _system_prompt)
+    else:
+        _date_controls = _template_controls(payload)
         _system_prompt = _apply_current_date_prompt(
-            _system_prompt, request, controls = _date_controls, guide = _live_guide
+            _system_prompt, request, controls = _date_controls, guide = live_replies_prompt(payload)
         )
     openai_messages = _place_system_prompt(openai_messages, _system_prompt, _keep_late_system)
 
@@ -57404,6 +57405,19 @@ def _response_format_beside_tools(payload, tools):
     return _extract_response_format(payload)
 
 
+def _passthrough_system_prompt(payload, prompt: str) -> str:
+    guide = live_replies_prompt(payload)
+    if not guide:
+        return prompt
+    return _apply_current_date_prompt(
+        prompt,
+        tools = bool(_passthrough_client_tools(payload)),
+        controls = () if prompt else _template_controls(payload),
+        guide = guide,
+        add_date = False,
+    )
+
+
 def _build_openai_passthrough_body(
     payload,
     backend_ctx = None,
@@ -57422,7 +57436,9 @@ def _build_openai_passthrough_body(
         system_prompt = _leading_system_prompt(payload.messages)
     if llama_backend is not None and not _has_system_turn(payload.messages):
         system_prompt = _resident_ollama_system_prompt(llama_backend)
-    messages = _place_system_prompt(messages, system_prompt, keep_late)
+    messages = _place_system_prompt(
+        messages, _passthrough_system_prompt(payload, system_prompt), keep_late
+    )
     if llama_backend is not None:
         messages = _without_promoted_thought_echo(llama_backend, payload, messages)
     # Control markup is neutralized later, in _build_passthrough_payload (#7066).

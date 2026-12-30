@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { Element } from "hast";
+import { createMathPlugin } from "@streamdown/math";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Streamdown, defaultRehypePlugins } from "streamdown";
@@ -25,7 +26,10 @@ function nodeOf(tag: "ol" | "p" | "table" | "ul", markdown: string): Element {
   };
   const rehypePlugins = [...Object.values(defaultRehypePlugins), rehypeAutoDirection];
   renderToStaticMarkup(
-    createElement(Streamdown, { mode: "static", components: { [tag]: seen }, rehypePlugins }, markdown),
+    createElement(Streamdown, {
+      mode: "static", components: { [tag]: seen }, rehypePlugins,
+      plugins: { math: createMathPlugin({ singleDollarTextMath: true }) },
+    }, markdown),
   );
   assert.ok(found, markdown);
   return found;
@@ -103,6 +107,7 @@ test("a table without a column of numbers in one unit has no chart", () => {
   for (const rows of [
     column("Price", "~~100~~ 120", "~~200~~ 150"),
     column("Price", "100<br>120", "200<br>150"),
+    column("Amount", "2 $\\times 10^3$", "5 $\\times 10^2$"),
     column("Size", "850 MB", "1.2 GB"),
     column("Speed", "71", "n/a"),
     column("Score", "2–1", "3–0"),
