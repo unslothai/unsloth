@@ -145,3 +145,17 @@ def test_lora_training_drops_attention_and_the_setting_is_saved(tmp_path, monkey
     tokenizer.save_pretrained(merged)
     model, _ = _load(monkeypatch, "FastModel", str(merged))
     assert model.config.attention_dropout == 0.1
+
+
+def test_dtype_stays_an_argument_when_from_pretrained_is_replaced(monkeypatch):
+    from transformers import PreTrainedModel
+
+    from unsloth.models import modelopt_fp8
+
+    monkeypatch.setattr(PreTrainedModel, "from_pretrained", classmethod(lambda cls, *a, **k: None))
+    modelopt_fp8._from_pretrained_own_kwargs.cache_clear()
+    try:
+        own = modelopt_fp8._from_pretrained_own_kwargs()
+    finally:
+        modelopt_fp8._from_pretrained_own_kwargs.cache_clear()
+    assert {"dtype", "torch_dtype"} <= own

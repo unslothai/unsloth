@@ -453,7 +453,8 @@ def _from_pretrained_own_kwargs() -> frozenset:
         names |= set(re.findall(r"kwargs\.pop\(\s*[\"'](\w+)[\"']", inspect.getsource(fn)))
     except Exception:
         pass
-    return frozenset(names | {"quantization_config", "key_mapping", "attn_implementation"})
+    names |= {"quantization_config", "key_mapping", "attn_implementation", "dtype", "torch_dtype"}
+    return frozenset(names)
 
 
 def move_config_overrides_onto_config(
