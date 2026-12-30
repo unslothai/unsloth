@@ -3,6 +3,7 @@
 
 """generate(adapter_names = [...]) answers with one call per adapter: same rows, and nothing left behind."""
 
+import copy
 import queue
 import threading
 import types
@@ -417,9 +418,10 @@ def test_only_the_adapters_of_the_call_count(folder):
     assert not covers(model, {"default", "second", "__base__"})
 
 
-@pytest.mark.parametrize("name", ["Llama", "Gemma3", "Gemma4", "Qwen3_5", "Mistral3", "GptOss"])
+@pytest.mark.parametrize("name", ["Llama", "Gemma3", "Gemma4", "Qwen3_5", "Qwen3_5Moe", "Mistral3", "GptOss"])  # fmt: skip
 def test_our_default_lora_covers_the_language_model(monkeypatch, name):
-    """Real sizes without weights; a vision or audio tower has no LoRA when loaded as text."""
+    """Real sizes without weights; a vision or audio tower has no LoRA when loaded as text. On a hybrid model
+    it reaches half of the layers, and one mixed batch is faster (Qwen3.5-4B on an RTX 3060) if PEFT takes one."""
     config = getattr(transformers, name + "Config", None)
     if config is None:
         pytest.skip(f"transformers {transformers.__version__} has no {name}")
@@ -436,6 +438,44 @@ def test_our_default_lora_covers_the_language_model(monkeypatch, name):
     model = unsloth.FastLanguageModel.get_peft_model(
         model, r = 2, use_gradient_checkpointing = False, random_state = None
     )
-    assert _mixed_adapters._covers_the_model(model, {"default"})
+    assert _mixed_adapters._covers_the_model(model, {"default"}) == (name != "Qwen3_5")
     few = get_peft_model(few, LoraConfig(r = 2, target_modules = ["q_proj", "v_proj"]))
     assert not _mixed_adapters._covers_the_model(few, {"default"})
+
+
+@pytest.mark.parametrize("name, kind", [("Qwen3_5", "mixed"), ("Qwen3_5Moe", "split")])
+def test_rows_of_a_hybrid_model(split, monkeypatch, name, kind):
+    """PEFT refuses the mixed batch on experts, so a MoE must keep one call per adapter."""
+    if not hasattr(transformers, name + "ForCausalLM"):
+        pytest.skip(f"transformers {transformers.__version__} has no {name}")
+    sizes = dict(
+        vocab_size = 96, hidden_size = 64, intermediate_size = 512, num_hidden_layers = 4, num_attention_heads = 4,
+        num_key_value_heads = 2, head_dim = 16, pad_token_id = 0, bos_token_id = 1, eos_token_id = 2,
+        linear_key_head_dim = 16, linear_value_head_dim = 16, linear_num_key_heads = 4, linear_num_value_heads = 4,
+    )  # fmt: skip
+    if name == "Qwen3_5Moe":
+        sizes |= dict(moe_intermediate_size = 256, shared_expert_intermediate_size = 64)
+        sizes |= dict(num_experts = 8, num_experts_per_tok = 2)
+    torch.manual_seed(0)
+    model = getattr(transformers, name + "ForCausalLM")(
+        getattr(transformers, name + "TextConfig")(**sizes)
+    ).float()
+    vars(model).update(_saved_temp_tokenizer = None, _unsloth_new_model_path = True, max_seq_length = 128)
+    ready = staticmethod(lambda model, *args, **kwargs: model)
+    monkeypatch.setattr(unsloth.models.vision.FastBaseModel, "post_patch_model", ready)
+    model = unsloth.FastLanguageModel.get_peft_model(
+        model, r = 4, use_gradient_checkpointing = False, random_state = None
+    )
+    model.add_adapter("second", copy.deepcopy(model.peft_config["default"]))
+    for weight_name, weight in model.named_parameters():
+        if "lora_" in weight_name:
+            torch.nn.init.normal_(weight, std = 0.35)
+    model.eval()
+    inputs, kwargs = batch(4), settings(max_new_tokens = 8)
+    for names in (["default", "second"] * 2, ["second"] * 4):
+        before = split()
+        out = model.generate(**inputs, adapter_names = names, **kwargs).tolist()
+        took = kind if len(set(names)) == 2 else "split"
+        assert split() == before | {took: before[took] + 1}
+        own = one_call_each(model, names, inputs, **kwargs)
+        assert all(tuple(row[: len(o)]) == o for row, o in zip(out, own))

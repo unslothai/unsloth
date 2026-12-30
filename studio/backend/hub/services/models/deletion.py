@@ -1345,6 +1345,50 @@ def _refuse_undeletable_copies(
             )
 
 
+async def delete_model_and_its_parts_response(
+    repo_id: str,
+    variant: Optional[str] = None,
+    hf_token: Optional[str] = None,
+    cache_path: Optional[str] = None,
+    only_if_orphan: bool = False,
+    delete_with: Sequence[tuple[str, Optional[str]]] = (),
+):
+    account_access.require_installation_owner()
+    parts: list[dict] = []
+    if not only_if_orphan:
+        from hub.services.models import companion_cleanup
+        try:
+            impact = await companion_cleanup.delete_impact_response(
+                repo_id, variant, cache_path, hf_token
+            )
+            parts = impact.get("own_parts") or []
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Could not list the part repositories of %s: %s", repo_id, exc)
+    result = await delete_cached_model_response(
+        repo_id,
+        variant,
+        hf_token,
+        cache_path,
+        only_if_orphan = only_if_orphan,
+        delete_with = delete_with,
+    )
+    gone = []
+    for part in parts:
+        try:
+            await delete_cached_model_response(
+                part["repo_id"], None, hf_token, part["cache_path"], only_if_orphan = True
+            )
+            gone.append(part["repo_id"])
+        except HTTPException as exc:
+            logger.warning(
+                "Kept %s after deleting %s: %s",
+                part["repo_id"],
+                repo_id,
+                download_registry.scrub_secrets(str(exc.detail), hf_token = hf_token),
+            )
+    return {**result, "also_deleted": gone} if gone else result
+
+
 async def delete_cached_model_response(
     repo_id: str,
     variant: Optional[str] = None,

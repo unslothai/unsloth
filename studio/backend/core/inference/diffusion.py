@@ -9540,11 +9540,13 @@ class DiffusionBackend:
         failed_load_cleanup.wait_idle(logger)
         release_token = failed_load_cleanup.request()
         try:
+            from .._gtx10_attention import attend_in_float32_on_gtx10
             from .._triton_guard import ensure_triton_builds
 
             ensure_triton_builds(
                 logger, kwargs.get("gpu_ordinal"), "image", replaces = self._state is not None
             )
+            attend_in_float32_on_gtx10(kwargs.get("gpu_ordinal"), logger)
             fam = detect_family_for_pick(
                 kwargs["repo_id"], kwargs.get("gguf_filename"), kwargs.get("family_override")
             )

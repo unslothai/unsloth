@@ -558,7 +558,8 @@ export async function fetchGalleryVideoExport(
   format: "webm" | "gif",
 ): Promise<Blob> {
   const res = await authFetch(
-    `/api/inference/video/gallery/${id}/export?format=${format}`,
+    // The browser keeps an export for a year: raise v when exports of the same clip change.
+    `/api/inference/video/gallery/${id}/export?format=${format}&v=2`,
   );
   if (!res.ok) throw new Error(await readFastApiError(res));
   return res.blob();
