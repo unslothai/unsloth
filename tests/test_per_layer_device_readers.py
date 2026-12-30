@@ -633,8 +633,6 @@ def test_a_parameter_derived_answer_is_never_memoised(monkeypatch):
 
 
 class _CardTensor(torch.Tensor):
-    """A host tensor that says it is on `card`."""
-
     device = property(lambda self: self.card)
 
 
@@ -662,7 +660,6 @@ def _cards(
 def _on_card(layer, card):
     weight = torch.zeros(2).as_subclass(_CardTensor)
     weight.card = torch.device("cuda", card)
-    # First the host weight: only the card's one may answer.
     weights = [layer.weight, weight]
     layer.parameters = lambda recurse = True: iter(weights)
     return layer
@@ -674,7 +671,6 @@ def test_a_layer_without_a_card_runs_on_this_processs_card(monkeypatch, card):
     layer = _Layer()
     for _ in range(2):
         assert _utils.per_layer_device(layer) == (torch.device("cuda", card), card)
-    # A published card always wins.
     layer._per_layer_device, layer._per_layer_device_index = torch.device("cuda", 0), 0
     assert _utils.per_layer_device(layer) == (torch.device("cuda", 0), 0)
 
@@ -716,7 +712,6 @@ def test_one_card_keeps_the_memo(monkeypatch):
 def test_every_swapped_layer_in_a_chain_gets_its_blocks_card(
     monkeypatch, model_card, current, placement_support
 ):
-    """offload_layers = N appends layers after the loader published the others; host-held ones say "cpu"."""
     from types import SimpleNamespace
 
     _utils = _cards(monkeypatch, 2, current)
@@ -740,7 +735,6 @@ def test_every_swapped_layer_in_a_chain_gets_its_blocks_card(
     _utils._new_block_swap(layers, list(range(1, 8)), 2, placement = "tail")
     for layer in layers:
         assert _utils.per_layer_device(layer) == (home, model_card)
-        # Every later token is answered from the memo.
         memo = layer.__dict__[_utils._PER_LAYER_DEVICE_MEMO]
         assert memo[2] == _utils._MEMO_FROM_DEVICE
         assert _utils.per_layer_device(layer) is memo[1]

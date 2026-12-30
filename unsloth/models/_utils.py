@@ -6357,7 +6357,7 @@ def _as_torch_device(value):
 
 
 def _default_layer_device(module, default):
-    """(device, may be memoised) of a layer without a published card: its weights' card, else this process's own."""
+    """(device, may be memoised) for a layer with no usable published card."""
     device = _as_torch_device(default)
     if default != 0 or device is None or device.type != "cuda" or torch.cuda.device_count() < 2:
         return device, True
@@ -13596,7 +13596,7 @@ def _new_block_swap(layers, n, *args, placement, **kwargs):
             raise
         # unsloth_zoo before placement support always swaps the last n.
         swapper = BlockSwap(layers, n, *args, **kwargs)
-    # A layer built or held in host RAM has no card published, or "cpu": it runs on its block's card.
+    # Layers built or held in host RAM publish no card, or "cpu"; they run on their block's card.
     for i, block in zip(getattr(swapper, "indices", ()), getattr(swapper, "blocks", ())):
         home = getattr(block, "home", None)
         if isinstance(home, torch.device) and home.type == "cuda" and home.index is not None:
@@ -18534,7 +18534,6 @@ def attach_offload_layers(
     weight = getattr(head, "weight", None)
     device = weight.device if weight is not None else next(layers[first - 1].parameters()).device
     if device.type != "cuda":
-        # A resident layer names the card, which need not be the current one.
         device = next(
             (p.device for p in layers[first - 1].parameters() if p.device.type == "cuda"), None
         ) or torch.device("cuda", torch.cuda.current_device())
