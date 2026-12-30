@@ -5388,7 +5388,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
               index={index}
               now={allButtons || favorite || rowCurrent}
               width={(npuOffer ? 0 : 35) + (canStar ? 20 : 0) - 3}
-              render={() => (<span
+              render={() => (
+            <span
               role="toolbar"
               aria-disabled={pleTable ? false : undefined}
               aria-label={t("composerModelPicker.row.actions", { name: row.label })}
@@ -5628,7 +5629,9 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                   </button>
                 </Hint>
               ) : null}
-            </span>)} />
+            </span>
+              )}
+            />
           </div>
         )}
       />
