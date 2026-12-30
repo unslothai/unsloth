@@ -9850,11 +9850,12 @@ def _apple_sysctl(name: str, as_str: bool = False):
         return None
 
 
-# Attention over the chosen cells, the short convolution and the recurrence of a Qwen4 prompt.
 _METAL_PROMPT_KERNELS = (
     ("GGML_METAL_FA_SPARSE_TENSOR", "UNSLOTH_METAL_SPARSE_ATTENTION"),
     ("GGML_METAL_CONV_ROWS", "UNSLOTH_METAL_CONV_ROWS"),
     ("GGML_METAL_GDN_BLOCKS", "UNSLOTH_METAL_GDN_BLOCKS"),
+    ("GGML_METAL_MM_ID_SUB", "UNSLOTH_METAL_EXPERT_TILES"),
+    ("GGML_METAL_MM_ID_MAP_CHUNKS", "UNSLOTH_METAL_EXPERT_MAP"),
 )
 
 
@@ -23753,7 +23754,7 @@ _PIN_OPT_INS = (
         table_in_ram = True,
         measured_card_only = True,
     ),
-    # M5 Max, llama-server as Studio starts it, 8K to 96K prompts with all three: 1.33x to 1.41x.
+    # M5 Max, Studio's llama-server: first three kernels 1.33x-1.41x at 8K-96K prompts; two expert kernels add 1.07x.
     *(
         _PinOptIn(
             kernel,
