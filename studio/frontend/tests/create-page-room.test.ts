@@ -57,10 +57,13 @@ test("the view and closed settings chosen after the update are kept by the next 
   const key = "unsloth_create_view";
   stored.set(key, JSON.stringify({ state: { single: { image: true, video: true }, panelOpen: null }, version: 4 }));
   assert.deepEqual(seen(), { single: { image: false, video: false }, panelOpen: null });
+  assert.equal(visit().rounded, true);
   const page = visit();
   page.setSingle("image", true);
   page.setPanelOpen(false);
+  page.setRounded(false);
   for (const _ of [1, 2]) assert.deepEqual(seen(), { single: { image: true, video: false }, panelOpen: false });
+  assert.equal(visit().rounded, false);
   assert.equal(JSON.parse(stored.get(key)!).version, 5);
 });
 

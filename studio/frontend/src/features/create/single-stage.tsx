@@ -444,7 +444,7 @@ export function SingleStage({
           <div
             key={subject}
             data-wall-id={subject ?? undefined}
-            className="media-stage-shadow relative shrink-0 rounded-[14px] shadow-sm"
+            className="media-stage-shadow relative shrink-0 rounded-[var(--tile-corner,14px)] shadow-sm"
             style={
               {
                 aspectRatio: ratio,
@@ -477,7 +477,7 @@ export function SingleWaiting() {
     >
       <div className="flex min-w-0 flex-1 px-6 py-4">
         <div className="flex min-w-0 flex-1 items-center justify-center [container-type:size]">
-          <div className="create-wait aspect-square w-[min(100cqw,100cqh)] rounded-[14px] bg-muted" />
+          <div className="create-wait aspect-square w-[min(100cqw,100cqh)] rounded-[var(--tile-corner,14px)] bg-muted" />
         </div>
       </div>
     </div>

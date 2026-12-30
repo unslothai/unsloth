@@ -43,6 +43,8 @@ interface CreateView {
   setStacked: (stacked: boolean) => void;
   fullWidth: boolean;
   setFullWidth: (fullWidth: boolean) => void;
+  rounded: boolean;
+  setRounded: (rounded: boolean) => void;
   toolMenu: ToolMenu;
   audioToolMenu: ToolMenu;
   sorts: Record<WallMedia, MediaSort>;
@@ -125,6 +127,8 @@ export const useCreateView = create<CreateView>()(
       setStacked: (stacked) => set({ stacked }),
       fullWidth: false,
       setFullWidth: (fullWidth) => set({ fullWidth }),
+      rounded: true,
+      setRounded: (rounded) => set({ rounded }),
       toolMenu: "hover",
       audioToolMenu: "open",
       sorts: { image: NEWEST_FIRST, video: NEWEST_FIRST, audio: NEWEST_FIRST },
@@ -180,6 +184,7 @@ export const useCreateView = create<CreateView>()(
         audioToolMenu,
         sorts,
         single,
+        rounded,
       }) => ({
         tileHeight,
         panelOpen,
@@ -190,6 +195,7 @@ export const useCreateView = create<CreateView>()(
         audioToolMenu,
         sorts,
         single,
+        rounded,
       }),
     },
   ),

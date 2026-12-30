@@ -12,6 +12,7 @@ import {
   ImageIcon,
   Layers01Icon,
   Search01Icon,
+  SquareRoundCornerIcon,
   PanelLeftIcon,
   ApiIcon,
 } from "@hugeicons/core-free-icons";
@@ -343,6 +344,8 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
     setStacked,
     fullWidth,
     setFullWidth,
+    rounded,
+    setRounded,
     favorites: tab,
     favoriteKind,
     setFavorites,
@@ -429,6 +432,15 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
         >
           <MenuIcon icon={ArrowExpand01Icon} />
           Full width
+        </DropdownMenuCheckboxItem>
+      )}
+      {!one && wall === "image" && (
+        <DropdownMenuCheckboxItem
+          checked={rounded}
+          onCheckedChange={(on) => setRounded(on === true)}
+        >
+          <MenuIcon icon={SquareRoundCornerIcon} />
+          Rounded corners
         </DropdownMenuCheckboxItem>
       )}
       {!mixed && <ToolMenuChoice />}
