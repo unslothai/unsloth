@@ -11098,10 +11098,16 @@ def _mmproj_q8_sibling(projector: Optional[str]) -> Optional[str]:
 _MMPROJ_SMALL_SIBLING_ENV = "UNSLOTH_MMPROJ_SMALL_SIBLING"
 _MMPROJ_SMALL_SIBLING_TAGS = ("q4_k_m", "q8_0")
 _MMPROJ_SIBLING_TAG_RE = re.compile(r"[-_.](bf16|f16|f32|q8_0|q4_k_m)$", re.IGNORECASE)
+_PICKED_DRAFTER_MMPROJ_CPU_ENV = "UNSLOTH_PICKED_DRAFTER_MMPROJ_CPU"
 
 
 def _mmproj_small_sibling_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     raw = str((os.environ if env is None else env).get(_MMPROJ_SMALL_SIBLING_ENV) or "")
+    return raw.strip().lower() not in ("0", "off", "false", "no", "none")
+
+
+def _picked_drafter_mmproj_cpu_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = str((os.environ if env is None else env).get(_PICKED_DRAFTER_MMPROJ_CPU_ENV) or "")
     return raw.strip().lower() not in ("0", "off", "false", "no", "none")
 
 
@@ -13151,6 +13157,7 @@ _GEMMA_SHARED_MTP_RESIDENT_CTX_ENV = "UNSLOTH_GEMMA_SHARED_MTP_RESIDENT_CTX"
 _PARK_WIDE_ENV = "UNSLOTH_PARK_WIDER_SHARE"
 # Also where the user chose MTP, its draft length or a micro-batch: the assistant starts with one row per slot there too.
 _GEMMA_CHOSEN_MTP_CTX_ENV = "UNSLOTH_GEMMA_CHOSEN_MTP_CTX"
+_GEMMA_CHOSEN_MTP_NGRAM_CTX_ENV = "UNSLOTH_GEMMA_CHOSEN_MTP_NGRAM_CTX"
 
 
 def _gemma_shared_mtp_n_ubatch(
@@ -53411,15 +53418,23 @@ class LlamaCppBackend:
                                     model_size += _mm_q8_bytes - mmproj_size
                                     mmproj_size = _mm_q8_bytes
                                     launch_mmproj_path = _mm_q8
-                                elif _spec_canon_requested == "auto":
+                                elif (
+                                    _spec_canon_requested == "auto"
+                                    or _picked_drafter_mmproj_cpu_enabled()
+                                ):
                                     logger.info(
                                         "Auto: the vision projector leaves no room for the %s; "
                                         "running the projector on the CPU instead to keep the "
-                                        "drafter. Image encoding gets much slower (about 25 s per "
-                                        "image for Muse Glimmer); %s=0 keeps the projector on the GPU "
-                                        "and drops the drafter.",
+                                        "drafter and context. Image encoding gets much slower "
+                                        "(about 25 s per image for Muse Glimmer); %s=0 keeps the "
+                                        "projector on the GPU%s.",
                                         _mm_df_kind,
-                                        _MMPROJ_DRAFTER_FLOOR_ENV,
+                                        _MMPROJ_DRAFTER_FLOOR_ENV
+                                        if _spec_canon_requested == "auto"
+                                        else _PICKED_DRAFTER_MMPROJ_CPU_ENV,
+                                        " and drops the drafter"
+                                        if _spec_canon_requested == "auto"
+                                        else "",
                                     )
                                     if _mm_small_orig is not None:
                                         # The CPU runs the projector the plan started from.
@@ -53524,7 +53539,12 @@ class LlamaCppBackend:
                                             _cb = self._mmproj_vram_bytes(_cand)
                                             if 0 < _cb < _sz and _mm_keeps_drafter(_cb):
                                                 return (_cand, "gpu")
-                                        if _spec_canon_requested == "auto":
+                                        if (
+                                            _spec_canon_requested == "auto"
+                                            # The chain alone does not move the projector of a picked drafter.
+                                            or _picked_drafter_mmproj_cpu_enabled()
+                                            and (_mmproj_cpu_pinned or not chain)
+                                        ):
                                             return (_orig or _p, "cpu")
                                 if _mm_ctx_cost is not None:
                                     _cost = _mm_ctx_cost(_sz)
@@ -59848,7 +59868,16 @@ class LlamaCppBackend:
                         and not getattr(self, "_reserves_micro_batch_outputs", True)
                         and (
                             (_spec_canon_requested == "auto" and spec_draft_n_max is None)
-                            or (_gemma_chosen_ok and _spec_canon_requested == "mtp")
+                            or (
+                                _gemma_chosen_ok
+                                and (
+                                    _spec_canon_requested == "mtp"
+                                    or (
+                                        _spec_canon_requested == "mtp+ngram"
+                                        and _moe_switch(_GEMMA_CHOSEN_MTP_NGRAM_CTX_ENV) != "off"
+                                    )
+                                )
+                            )
                         )
                         and (
                             _mtp_eff_n_max == 2
