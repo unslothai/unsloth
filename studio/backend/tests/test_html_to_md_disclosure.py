@@ -175,9 +175,10 @@ def test_unterminated_noscript_starts_stay_linear():
     html = (
         f'<button aria-expanded="false" aria-controls="n">{label}</button>' + "<noscript>x" * 8000
     )
-    started = time.perf_counter()
+    # CPU time: a busy runner took 2.1 s of wall time for 0.4 s of work.
+    started = time.process_time()
     html_to_markdown(html, main_content = True)
-    assert time.perf_counter() - started < 2
+    assert time.process_time() - started < 2
 
 
 @pytest.mark.parametrize("main_content", [True, False])
