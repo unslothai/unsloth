@@ -116,3 +116,13 @@ test("Run keeps the path of an own file out of the address", () => {
     assert.match(source, /if \(!takeMediaPick\(handedPick\)\) return;/, file);
   }
 });
+
+test("Run loads the file when Images was left on Only download it", () => {
+  const images = read("features/images/images-page.tsx");
+  const effect = images.slice(images.indexOf('useHandedMediaPick("images")'));
+  const toLoad = effect.search(
+    /if \(busy === null && modelSelectionAction === "download"\) \{\s*setModelSelectionAction\("load"\);\s*return;/,
+  );
+  assert.ok(toLoad > 0 && toLoad < effect.indexOf("takeMediaPick(handedPick)"));
+  assert.match(effect, /handleModelSelect, imagePresets\.hydrated, modelSelectionAction\]\);/);
+});
