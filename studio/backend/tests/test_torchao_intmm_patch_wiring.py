@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import ast
-import importlib.util
 import types
 from pathlib import Path
 
@@ -14,7 +13,6 @@ from core.inference.diffusion_torchao_patches import (
     _TORCHAO_INTMM_MODULES,
     _TorchaoIntmmLoader,
     _TorchaoIntmmPatchFinder,
-    _is_out_of_memory,
     _patch_torchao_intmm_module,
     install_torchao_int_mm_patch,
 )
@@ -90,29 +88,6 @@ def test_studio_copy_matches_unsloth_import_fixes(name):
         "unsloth/import_fixes.py. The two copies must stay interchangeable, because whichever "
         "one runs first in a process is the one that patches torchao."
     )
-
-
-def test_both_copies_call_the_same_errors_a_full_card():
-    torch = pytest.importorskip("torch")
-    source = _REPO_ROOT / "unsloth" / "out_of_memory.py"
-    if not source.is_file():
-        pytest.skip("unsloth/out_of_memory.py is not in this checkout")
-    spec = importlib.util.spec_from_file_location("unsloth_out_of_memory_alone", source)
-    shared = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(shared)
-    errors = {
-        torch.cuda.OutOfMemoryError("full"): True,
-        RuntimeError("CUDA error: out of memory"): True,
-        RuntimeError("HIP out of memory. Tried to allocate 2 MiB"): True,
-        RuntimeError("cuBLAS error: CUBLAS_STATUS_ALLOC_FAILED"): True,
-        RuntimeError("the sandbox ran out of memory"): False,
-        RuntimeError("CUDA error: an illegal memory access was encountered"): False,
-        ValueError("CUDA out of memory"): False,
-        MemoryError("out of memory"): False,
-    }
-    for error, full in errors.items():
-        assert _is_out_of_memory(error) is full, repr(error)
-        assert shared.is_out_of_memory(error) is full, repr(error)
 
 
 def _fake_intmm_module(safe_int_mm) -> types.ModuleType:

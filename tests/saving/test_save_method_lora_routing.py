@@ -220,6 +220,7 @@ _GENERIC_SAVE_REAL_HELPERS = (
 )
 _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
     {
+        "_device_supports_bf16",
         "patch_saving_functions",
         "_defer_to_main_process",
         "_push_merged_to_hub_revision",
@@ -326,8 +327,8 @@ def _routing_environment(monkeypatch, model, **overrides):
             float16 = "float16",
             float32 = "float32",
             save = lambda *args, **kwargs: None,
-            cuda = types.SimpleNamespace(is_bf16_supported = lambda: False),
         ),
+        _device_supports_bf16 = lambda: False,
         **overrides,
     )
     return namespace["unsloth_generic_save"], calls

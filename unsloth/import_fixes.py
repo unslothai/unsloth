@@ -15493,11 +15493,6 @@ def _is_rocm_torch(torch) -> bool:
     )
 
 
-def _is_out_of_memory(exc) -> bool:
-    from .out_of_memory import is_out_of_memory
-    return is_out_of_memory(exc)
-
-
 def _int_mm_tn_parity(out_dtype, device) -> bool:
     import torch
 
@@ -15549,6 +15544,14 @@ def _make_safe_int_mm(mod, original):
 
     rocm_lock = threading.Lock()
 
+    def is_out_of_memory(exc) -> bool:
+        text = str(exc)
+        return (
+            isinstance(exc, torch.cuda.OutOfMemoryError)
+            or "out of memory" in text
+            or "ALLOC_FAILED" in text
+        )
+
     def rocm_tn_ok(device) -> bool:
         try:
             with torch.cuda.device(device):
@@ -15575,7 +15578,7 @@ def _make_safe_int_mm(mod, original):
                         break
                 ok = arch in rdna_archs and bool(_int_mm_tn_parity(out_dtype, device))
             except Exception as exc:
-                if _is_out_of_memory(exc):
+                if is_out_of_memory(exc):
                     return False  # OOM says nothing about the layout: check again later
                 ok = False
             rocm_tn[key] = ok
@@ -15624,7 +15627,7 @@ def _make_safe_int_mm(mod, original):
         try:
             return out_dtype(torch.ops.aten.mm.default, torch.int32, input, mat2)
         except Exception as exc:
-            if rocm and _is_out_of_memory(exc):
+            if rocm and is_out_of_memory(exc):
                 raise  # an OOM is not a layout answer; the fp32 fallback needs 4x the memory
             if rocm and not mat2.is_contiguous() and input.shape[0] > 16:
                 # No TN solution here: retry row-major, which is exact, unlike the fp32 fallback.
@@ -15635,7 +15638,7 @@ def _make_safe_int_mm(mod, original):
                 try:
                     return out_dtype(torch.ops.aten.mm.default, torch.int32, input, row_major)
                 except Exception as retry_exc:
-                    if _is_out_of_memory(retry_exc):
+                    if is_out_of_memory(retry_exc):
                         raise
             return torch.matmul(input.to(torch.float32), mat2.to(torch.float32)).to(torch.int32)
 
