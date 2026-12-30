@@ -2450,8 +2450,21 @@ export function findLatestUserVideoBase64(
   return undefined;
 }
 
-function previousVideoTurn(messages: RunMessages) {
+function previousVideoTurn(
+  messages: RunMessages,
+  external?: { checkpoint: string; provider: ExternalProviderConfig },
+) {
   if (findLatestUserVideoBase64(messages)) return undefined;
+  if (external) {
+    // Match the backend's _VIDEO_URL_PROVIDER_TYPES, including legacy custom rows.
+    const { provider } = external;
+    const type = provider.backendProviderType ?? provider.providerType;
+    if (
+      !["custom", "vllm", "llama_cpp", "ollama"].includes(type) ||
+      provider.apiType === "responses" ||
+      provider.decisionsOnly
+    ) return undefined;
+  }
   const earlier = messages.filter((message) => message.role === "user").slice(0, -1);
   for (const message of earlier.reverse()) {
     const visible = modelVisibleMessage(message);
@@ -2464,6 +2477,20 @@ function previousVideoTurn(messages: RunMessages) {
     for (const part of parts) {
       const base64 = extractVideoPartBase64(part);
       if (base64) {
+        if (external) {
+          // The reply to this upload identifies its destination. Never fall back
+          // to an older clip if this one belongs to a different connection.
+          const reply = messages[messages.indexOf(message) + 1];
+          const stamp = reply?.role === "assistant"
+            ? reply.metadata?.custom?.modelStamp as ModelStamp | undefined
+            : undefined;
+          const { id, baseUrl, apiType } = external.provider;
+          if (
+            stamp?.modelId !== external.checkpoint ||
+            !stamp.videoConnectionKey ||
+            stamp.videoConnectionKey !== providerCompactionConnectionKey(id, baseUrl, apiType)
+          ) return undefined;
+        }
         const { mimeType } = part as unknown as { mimeType: string };
         return { id: message.id, url: `data:${mimeType};base64,${base64}` };
       }
@@ -2476,6 +2503,13 @@ export function hasUncountableChatVideo(messages: RunMessages): boolean {
   if (findLatestUserVideoBase64(messages)) return true;
   const state = useChatRuntimeStore.getState();
   const checkpoint = state.params.checkpoint;
+  if (isExternalModelId(checkpoint)) {
+    const routing = resolveExternalRouting(checkpoint);
+    return routing.kind === "external" && previousVideoTurn(
+      pruneOutboundHistory(messages, true),
+      { checkpoint, provider: routing.provider },
+    ) !== undefined;
+  }
   if (
     !isServedByLlamaCpp({
       loadedIsGguf: state.loadedIsGguf,
@@ -6401,8 +6435,9 @@ export function createOpenAIStreamAdapter(
         (isGgufForCompaction || servedByMlx) && activeModel?.hasAudioInput
           ? previousAudioTurn(survivingMessages, !queuedRunSettings && !continuation)
           : undefined;
-      const replayVideo =
-        isGgufForCompaction && activeModel?.hasVideoInput
+      const replayVideo = externalProvider
+        ? previousVideoTurn(survivingMessages, { checkpoint: params.checkpoint, provider: externalProvider })
+        : isGgufForCompaction && activeModel?.hasVideoInput
           ? previousVideoTurn(survivingMessages)
           : undefined;
       const lonePicture = sideContext.some(({ pictures }) => pictures)
@@ -6914,6 +6949,9 @@ export function createOpenAIStreamAdapter(
       });
       const modelStamp: ModelStamp = {
         modelId: params.checkpoint,
+        ...(videoBase64 && externalProvider
+          ? { videoConnectionKey: providerCompactionTargetConnectionKey }
+          : {}),
         ...(!isExternalRequest && runtime.activeGgufVariant ? { ggufVariant: runtime.activeGgufVariant } : {}),
         ...((externalSelection?.modelId ?? selectedModelSummary?.name)
           ? { label: externalSelection?.modelId ?? selectedModelSummary?.name }

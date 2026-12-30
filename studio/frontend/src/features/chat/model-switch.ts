@@ -9,6 +9,7 @@ export type ModelStamp = {
   label?: string;
   providerType?: string;
   providerName?: string;
+  videoConnectionKey?: string;
 };
 
 export type ModelSwitch = { from: ModelStamp; to: ModelStamp };
