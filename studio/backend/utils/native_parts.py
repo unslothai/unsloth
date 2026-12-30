@@ -3,9 +3,9 @@
 
 """Windows Smart App Control can refuse a native file when it is loaded, and shows a notification for each."""
 
-import functools
 from __future__ import annotations
 
+import functools
 import importlib.util
 import os
 import sys
