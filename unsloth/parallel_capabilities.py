@@ -1581,6 +1581,11 @@ _MOE_EVIDENCE = {
             "deepseek_v3",
         )  # fmt: skip
     },
+    ("nemochonk", "lora+experts", False, "ep"): (
+        "tests/test_ep_nemochonk_gloo.py::test_ep_nemochonk_matches_one_process",
+    )
+    * 2
+    + ("eager: no compiled region",),
     ("qwen3_moe", "lora+experts", False, "ep_fsdp2"): (
         "tests/test_ep_x_fsdp2_gloo.py::test_matches_one_process",
     )

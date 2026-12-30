@@ -408,6 +408,7 @@ export interface GalleryImage {
   hires_guidance?: number | null;
   hires_base_width?: number | null;
   hires_base_height?: number | null;
+  edit_match_source?: boolean | null;
   snapback?: boolean | null;
   sources?: {
     init?: ImageSourceRef;
@@ -749,8 +750,9 @@ export async function unloadDiffusionModel(): Promise<DiffusionStatus> {
   return parseJson(await authFetch("/api/inference/images/unload", { method: "POST" }));
 }
 
-export async function listDiffusionLoras(family?: string): Promise<DiffusionLoraInfo[]> {
-  const qs = family ? `?family=${encodeURIComponent(family)}` : "";
+export async function listDiffusionLoras(family?: string, h3Task?: string | null): Promise<DiffusionLoraInfo[]> {
+  const task = family && h3Task ? `&h3_task=${encodeURIComponent(h3Task)}` : "";
+  const qs = family ? `?family=${encodeURIComponent(family)}${task}` : "";
   const data = await parseJson<{ loras: DiffusionLoraInfo[] }>(
     await authFetch(`/api/models/diffusion-loras${qs}`),
   );
@@ -789,8 +791,16 @@ export async function setGalleryImageFlags(
   );
 }
 
-export async function deleteGalleryImage(id: string, keepalive = false): Promise<void> {
-  const res = await authFetch(`/api/inference/images/gallery/${id}`, { method: "DELETE", keepalive });
+export async function deleteGalleryImage(
+  id: string,
+  keepalive = false,
+  scope?: "archive",
+): Promise<void> {
+  const query = scope === "archive" ? "?archived_only=true" : "";
+  const res = await authFetch(
+    `/api/inference/images/gallery/${id}${query}`,
+    { method: "DELETE", keepalive },
+  );
   if (!res.ok && res.status !== 404) throw new Error(await readFastApiError(res));
 }
 

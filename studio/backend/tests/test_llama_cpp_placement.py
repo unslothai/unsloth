@@ -7570,7 +7570,9 @@ def test_vulkan_auto_pool_does_not_flip_with_free_dgpu_memory(tmp_path):
 
 
 def test_a_device_list_still_sees_an_auto_filtered_vulkan_igpu(monkeypatch):
+    import ast
     import inspect
+    import textwrap
 
     off = LlamaCppBackend()._lazy_auto_resolves_off
     kw = dict(
@@ -7586,7 +7588,25 @@ def test_a_device_list_still_sees_an_auto_filtered_vulkan_igpu(monkeypatch):
     assert off(**dict(kw, extra_args = ["--device", "Vulkan0"]), integrated_gpu_ids = {1}) is False
     src = inspect.getsource(LlamaCppBackend.load_model)
     assert src.index("_vulkan_igpu_ids = (") < src.index("_gpu_mem = self._vulkan_auto_gpu_memory(")
-    assert src.count("integrated_gpu_ids = _vulkan_igpu_ids") == 11
+    # A launch step that is told the shared cards is told the integrated ones too, except on ROCm alone.
+    told, missing = 0, []
+    for call in ast.walk(ast.parse(textwrap.dedent(src))):
+        if not isinstance(call, ast.Call):
+            continue
+        given = {k.arg: ast.unparse(k.value) for k in call.keywords}
+        name = getattr(call.func, "attr", "")
+        step = getattr(LlamaCppBackend, name, None)
+        if step is None:
+            continue
+        takes = inspect.signature(step).parameters.values()
+        if not any(p.name == "integrated_gpu_ids" or p.kind is p.VAR_KEYWORD for p in takes):
+            continue
+        if "shared_gpu_ids" not in given or given.get("is_vulkan_backend") == "False":
+            continue
+        told += 1
+        if given.get("integrated_gpu_ids") != "_vulkan_igpu_ids":
+            missing.append((name, call.lineno))
+    assert missing == [] and told, missing
 
 
 def test_the_oversized_readings_share_their_preflights_ram_snapshot():

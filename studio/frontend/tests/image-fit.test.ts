@@ -11,7 +11,17 @@ import {
   fitImageDataUrl,
   fitOutputType,
   fitWithinMaxSide,
+  referenceUploadSide,
 } from "../src/lib/image-fit.ts";
+
+class Reader {
+  result = "";
+  onload = () => undefined;
+  readAsDataURL(blob: { url: string }) {
+    this.result = blob.url;
+    queueMicrotask(() => this.onload());
+  }
+}
 
 test("the upload cap matches the backend decode limit", () => {
   const backend = readFileSync(
@@ -51,7 +61,8 @@ test("only JPEG sources are re-encoded as JPEG", () => {
 
 test("a picture for someone else is drawn again even when it fits, so its file details stay here", async () => {
   const page = globalThis as unknown as Record<string, unknown>;
-  const before = { Image: page.Image, document: page.document };
+  const before = { Image: page.Image, document: page.document, FileReader: page.FileReader };
+  page.FileReader = Reader;
   page.Image = class {
     naturalWidth = 640;
     naturalHeight = 480;
@@ -65,8 +76,8 @@ test("a picture for someone else is drawn again even when it fits, so its file d
       width: 0,
       height: 0,
       getContext: () => ({ drawImage: () => undefined }),
-      toDataURL(type: string) {
-        return `data:${type};base64,${this.width}x${this.height}`;
+      toBlob(done: (blob: object) => void, type: string) {
+        done({ url: `data:${type};base64,${this.width}x${this.height}` });
       },
     }),
   };
@@ -84,7 +95,8 @@ type Encoded = Partial<Record<"image/png" | "image/jpeg" | "image/webp", string>
 
 async function onPage(size: [number, number], encoded: Encoded, run: (filled: string[]) => Promise<void>) {
   const page = globalThis as unknown as Record<string, unknown>;
-  const before = { Image: page.Image, document: page.document };
+  const before = { Image: page.Image, document: page.document, FileReader: page.FileReader };
+  page.FileReader = Reader;
   const filled: string[] = [];
   page.Image = class {
     naturalWidth = size[0];
@@ -105,8 +117,9 @@ async function onPage(size: [number, number], encoded: Encoded, run: (filled: st
           filled.push(this.fillStyle);
         },
       }),
-      toDataURL(type: keyof Encoded) {
-        return `${encoded[type] ?? encoded["image/png"]}${this.width}x${this.height}`;
+      toBlob(done: (blob: object | null) => void, type: keyof Encoded) {
+        const start = encoded[type] ?? encoded["image/png"];
+        done(start ? { url: `${start}${this.width}x${this.height}` } : null);
       },
     }),
   };
@@ -150,10 +163,51 @@ test("a format the server cannot open is sent as PNG, every other file as it is"
   });
 });
 
+test("a photo the browser cannot write again is sent as it is", async () => {
+  await onPage([9000, 9000], {}, async () => {
+    const photo = "data:image/jpeg;base64,AAAA";
+    assert.equal(await fitImageDataUrl(photo, 1024), photo);
+  });
+});
+
 test("the length cap matches the backend's picture fields", () => {
   const models = readFileSync(new URL("../../backend/models/inference.py", import.meta.url), "utf8");
   const match = /first_frame: Optional\[str\] = Field\([\s\S]*?max_length = ([\d* ]+),/.exec(models);
   assert.ok(match, "first_frame max_length not found");
   const cap = match[1].split("*").reduce((product, factor) => product * Number(factor), 1);
   assert.equal(MAX_UPLOAD_DATA_URL_LENGTH, cap);
+});
+
+test("a picture that neither the browser nor the server can open is refused, not handed on", async () => {
+  const page = globalThis as unknown as Record<string, unknown>;
+  const before = page.Image;
+  page.Image = class {
+    onerror = () => undefined;
+    set src(_: string) {
+      queueMicrotask(() => this.onerror());
+    }
+  };
+  try {
+    for (const type of ["heic", "heif", "svg+xml", "jpeg", "png", "webp", "gif"])
+      await assert.rejects(fitImageDataUrl(`data:image/${type};base64,AAAA`, 1024), /JPEG or PNG/, type);
+    for (const type of ["tiff", "avif", "bmp"]) {
+      const file = `data:image/${type};base64,AAAA`;
+      assert.equal(await fitImageDataUrl(file, 1024), file, `the server may open ${type}`);
+    }
+  } finally {
+    page.Image = before;
+  }
+});
+
+test("a reference picture is shrunk only when the server would refuse its size", async () => {
+  const backend = readFileSync(new URL("../../backend/core/inference/video_minimax_h3.py", import.meta.url), "utf8");
+  assert.match(backend, /H3_REF_IMAGE_SOURCE_MAX_SIDE = 8192\nH3_REF_IMAGE_SOURCE_MAX_PIXELS = 32_000_000\n/);
+  const fit = (w: number, h: number) => fitWithinMaxSide(w, h, referenceUploadSide(w, h));
+  for (const [w, h] of [[5712, 4284], [8000, 4000], [8192, 3000]]) assert.equal(fit(w, h), null);
+  assert.deepEqual(fit(8064, 6048), { width: 4096, height: 3072 });
+  assert.deepEqual(fit(9000, 3000), { width: 4096, height: 1365 });
+  await onPage([8064, 6048], { "image/jpeg": "data:image/jpeg;base64," }, async () => {
+    const photo = "data:image/jpeg;base64,AAAA";
+    assert.equal(await fitImageDataUrl(photo, referenceUploadSide), "data:image/jpeg;base64,4096x3072");
+  });
 });

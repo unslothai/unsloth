@@ -181,6 +181,10 @@ def test_a_card_that_is_full_attaches_every_layer():
     used = torch.cuda.memory_reserved()
     torch.cuda.set_per_process_memory_fraction((used + (4 << 20)) / total)
     try:
+        held = []
+        with pytest.raises(OOM):  # free tails inside the reserved memory are room too
+            while True:
+                held.append(torch.empty(2 << 20, dtype = torch.uint8, device = "cuda"))
         with pytest.raises(OOM):
             torch.empty(8 << 20, dtype = torch.uint8, device = "cuda")
         for layer, codes in zip(layers, want):

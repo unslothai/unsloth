@@ -217,3 +217,82 @@ def test_a_quantized_gguf_pick_is_not_replaced_by_the_other_model(family, filena
 def test_an_sdxl_turbo_file_offers_one_step():
     assert families.default_generation_params("sd_xl_turbo_1.0_fp16.safetensors") == (1, 0.0)
     assert families.default_generation_params("sd_xl_base_1.0.safetensors", SDXL) == (25, 7.0)
+
+
+_RELEASED_GGUFS = r"""
+z-image Tongyi-MAI/Z-Image-Turbo unsloth/Z-Image-Turbo-GGUF z-image-turbo-Q8_0.gguf
+z-image Tongyi-MAI/Z-Image-Turbo leejet/Z-Image-Turbo-GGUF z_image_turbo-Q2_K.gguf
+z-image Tongyi-MAI/Z-Image-Turbo wbruna/Z-Image-Turbo-sdcpp-GGUF z_image_turbo-Q8_0.gguf
+z-image Tongyi-MAI/Z-Image babakarto/z-image-base-gguf z_image_base_Q8_0.gguf
+z-image Tongyi-MAI/Z-Image jayn7/Z-Image-GGUF z_image-Q4_K_M.gguf
+flux.1 black-forest-labs/FLUX.1-dev city96/FLUX.1-dev-gguf flux1-dev-Q4_K_S.gguf
+flux.1 black-forest-labs/FLUX.1-dev calcuis/flux1-gguf flux1-dev-Q4_0.gguf
+flux.1 black-forest-labs/FLUX.1-schnell leejet/FLUX.1-schnell-gguf flux1-schnell-q2_k.gguf
+flux.1-kontext black-forest-labs/FLUX.1-Kontext-dev QuantStack/FLUX.1-Kontext-dev-GGUF flux1-kontext-dev-Q2_K.gguf
+flux.2-klein black-forest-labs/FLUX.2-klein-4B leejet/FLUX.2-klein-4B-GGUF flux-2-klein-4b-Q4_0.gguf
+flux.2-klein black-forest-labs/FLUX.2-klein-9B unsloth/FLUX.2-klein-9B-GGUF flux-2-klein-9b-Q8_0.gguf
+flux.3-klein black-forest-labs/flux-3-image-klein leejet/flux-3-image-klein-GGUF flux3-image-klein-Q2_K.gguf
+flux.3-klein black-forest-labs/flux-3-image-klein unsloth/flux-3-image-klein-GGUF flux-3-image-klein-UD-Q5_K_XL.gguf
+qwen-image Qwen/Qwen-Image QuantStack/Qwen-Image-GGUF Qwen_Image-Q2_K.gguf
+qwen-image Qwen/Qwen-Image-2512 byteshape/Qwen-Image-2512-GGUF Qwen-Image-2512-Q3_K_M-3.46bpw.gguf
+qwen-image-edit Qwen/Qwen-Image-Edit-2511 w3ss/Qwen-Image-Edit-2511-GGUF qwen-image-edit-2511-Q8_0.gguf
+qwen-image-2.1 Qwen/Qwen-Image-2.1 leejet/Qwen-Image-2.1-GGUF qwen_image_2.1-Q2_K.gguf
+qwen-image-2.1-turbo Qwen/Qwen-Image-2.1-Turbo AtomicChat/Qwen-Image-2.1-Turbo-GGUF Qwen-Image-2.1-Turbo-AD-Q4_K.gguf
+flux.2-klein black-forest-labs/FLUX.2-klein-9B ChrisColeTech/flux2-klein-GGUF split/flux-2-klein-9b-Q4_K_M.gguf
+qwen-image-2.1 Qwen/Qwen-Image-2.1 vantagewithai/Qwen-Image-2.1-ComfyUI-GGUF qwen_image_2.1-Q3_K_M.gguf
+qwen-image-2.1 Qwen/Qwen-Image-2.1-Turbo unsloth/Qwen-Image-2.1-Turbo-GGUF qwen-image-2.1-turbo-Q4_K_M.gguf
+moss-image OpenMOSS-Team/MOSS-Image-Base PALLER-NOVUS/MOSS-Image-GGUF MOSS-Image-BASE-TQ1_0.gguf
+krea-2 krea/Krea-2-Turbo realrebelai/KREA-2_GGUFs TURBO/Krea-2-Turbo-Q8_0.gguf
+krea-2 krea/Krea-2-Turbo vantagewithai/Krea-2-Turbo-GGUF krea2_turbo-Q2_K.gguf
+chroma lodestones/Chroma1-HD silveroxides/Chroma1-HD-GGUF Chroma1-HD-Q8_0.gguf
+hidream-i1 HiDream-ai/HiDream-I1-Full city96/HiDream-I1-Full-gguf hidream-i1-full-Q8_0.gguf
+z-image Tongyi-MAI/Z-Image-Turbo /home/me/models z-image-turbo-Q4_K_M.gguf
+z-image Tongyi-MAI/Z-Image-Turbo C:\Users\me\Downloads z-image-turbo-Q4_K_M.gguf
+z-image Tongyi-MAI/Z-Image-Turbo /home/me/.cache/huggingface/hub/models--leejet--Z-Image-Turbo-GGUF/snapshots/abc z_image_turbo-Q4_K.gguf
+"""
+# The last rows are released models too, but not the one the base repo holds.
+_FINE_TUNED_GGUFS = r"""
+z-image Tongyi-MAI/Z-Image RunDiffusion/Juggernaut-Z-Image Juggernaut_Z_V1_by_RunDiffusion_q4_k_m-002.gguf
+z-image Tongyi-MAI/Z-Image SeeSee21/Z-Anime gguf/z-anime-base-q4_k_s.gguf
+z-image Tongyi-MAI/Z-Image-Turbo wikeeyang/Z-Image-Turbo-Art Z-Image-Turbo-Art-Q8_0.gguf
+flux.2-klein black-forest-labs/FLUX.2-klein-9B wikeeyang/Flux2-Klein-9B-True-V2 Flux2-Klein-9B-True-v2-Q4_K.gguf
+qwen-image-2.1 Qwen/Qwen-Image-2.1 chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized qwen-image-2.1-step90000-Q8_0.gguf
+qwen-image-2.1 Qwen/Qwen-Image-2.1 0xSojalSec/Qwen-Image-2.1-Uncensored-GGUF qwen-image-2.1-Q4_0.gguf
+qwen-image-2.1 Qwen/Qwen-Image-2.1 KasugaiSakura/Qwen-Image-2.1-Uncensored-Abenzerps-GGUF qwen-image-2.1-UC-Q8_0.gguf
+krea-2 krea/Krea-2-Turbo wikeeyang/Krea2-Turbo-HD-V1 Krea2-Turbo-HD-V1-Q8_0.gguf
+krea-2 krea/Krea-2-Turbo realrebelai/Krea-R-Turbo Krea-R-Turbo-Q8_0.gguf
+flux.1 black-forest-labs/FLUX.1-dev anlord/Flux-12B-abliterated-V2-GGUF flux-abliterated-v2-Q4_K_M.gguf
+z-image Tongyi-MAI/Z-Image-Turbo /home/me/models z-image-my-style-Q4_K_M.gguf
+z-image Tongyi-MAI/Z-Image-Turbo /home/me/models m.gguf
+qwen-image-2.1 Qwen/Qwen-Image-2.1 /home/me/lm/Qwen-Image-2.1-Uncensored-GGUF qwen-image-2.1-Q4_0.gguf
+z-image Tongyi-MAI/Z-Image-Turbo /home/me/.cache/huggingface/hub/models--wikeeyang--Z-Image-Turbo-Art/snapshots/abc z-image-turbo-Q8_0.gguf
+qwen-image-2.1 Qwen/Qwen-Image-2.1 D:\ai\Qwen-Image-2.1-Uncensored qwen-image-2.1-Q4_0.gguf
+chroma lodestones/Chroma1-HD someone/Chroma1-Base-GGUF Chroma1-Base-Q8_0.gguf
+moss-image OpenMOSS-Team/MOSS-Image-SFT realrebelai/MOSS-Image_GGUFs MOSS-Image-Base-Q2_K.gguf
+flux.2-klein black-forest-labs/FLUX.2-klein-base-9B unsloth/FLUX.2-klein-9B-GGUF flux-2-klein-9b-Q8_0.gguf
+"""
+
+
+@pytest.mark.parametrize(
+    "released, row",
+    [
+        (released, row)
+        for released, table in ((True, _RELEASED_GGUFS), (False, _FINE_TUNED_GGUFS))
+        for row in table.split("\n")
+        if row
+    ],
+)
+def test_only_a_gguf_of_the_released_model_may_be_replaced_by_its_prebuilt_file(released, row):
+    from core.inference.diffusion_file_recipe import gguf_is_released_model
+
+    family, base, repo, filename = row.split()
+    fam = families.detect_family(family)
+    assert gguf_is_released_model(fam, base, filename, repo) is released
+
+
+def test_a_home_folder_named_like_us_is_not_our_repo():
+    from core.inference.diffusion_file_recipe import gguf_is_released_model
+
+    fam = families.detect_family("z-image")
+    args = ("Tongyi-MAI/Z-Image-Turbo", "z-image-turbo-style-Q4_K.gguf", "/home/unsloth/models")
+    assert gguf_is_released_model(fam, *args) is False

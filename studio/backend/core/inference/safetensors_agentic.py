@@ -2019,12 +2019,13 @@ def run_safetensors_tool_loop(
             if paid is not None:
                 paid.asked(decision_slot)
                 start_event["paid_picture"] = paid.card()
+            sandbox_paths = None
             if needs_confirm:
                 sandbox_paths = sandbox_paths_for_card(
                     decision.tool_name, decision.arguments, session_id, sandbox_level
                 )
                 if sandbox_paths is not None:
-                    start_event["sandbox_paths"] = sandbox_paths
+                    start_event["sandbox_paths"] = sandbox_paths.card()
 
             try:
                 yield {
@@ -2080,7 +2081,7 @@ def run_safetensors_tool_loop(
 
             eff_timeout = None if tool_call_timeout >= 9999 else tool_call_timeout
             # Host paths only for an answered call.
-            _host_access_approved = _decision not in (None, "deny")
+            _host_access_approved = _decision not in (None, "deny") and (sandbox_paths or True)
             _started_spec, _, _started_read = _started_reads.pop(_call_index, (None, None, None))
             if (
                 _started_spec is None
@@ -2139,7 +2140,7 @@ def run_safetensors_tool_loop(
                 if _accepts_kwarg(execute_tool, "conversation_branch"):
                     kwargs["conversation_branch"] = _extend_live_branch(conversation)
                 if _approved and _accepts_kwarg(execute_tool, "host_access_approved"):
-                    kwargs["host_access_approved"] = True
+                    kwargs["host_access_approved"] = _approved
                 # Without a budget the tool clamp is skipped and top_k=8 adds ~4K tokens.
                 if context_length and _accepts_kwarg(execute_tool, "conversation_budget_tokens"):
                     from core.inference.context_window import retrieval_budget

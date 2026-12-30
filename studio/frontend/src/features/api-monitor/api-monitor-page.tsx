@@ -130,6 +130,7 @@ import {
   useResidentFileGrant,
   useResidentRunTarget,
 } from "./use-resident-run-target";
+import { queuedRequests } from "./monitor-snapshot";
 import {
   type MonitorStatusFilter,
   computeStats,
@@ -1386,7 +1387,7 @@ export function ApiMonitorPage(): ReactElement {
   const serverStatus = SERVER_STATUS[status];
   // older backends omit the field, so only explicit `false` disables recording.
   const loggingDisabled = data?.logging_enabled === false;
-  const queued = data?.queue?.queued ?? 0;
+  const queued = queuedRequests(data);
 
   const ejecting = unloading || ejectingKept;
   const ejectServed = async (model: ServedModel): Promise<void> => {

@@ -193,6 +193,15 @@ def read_trusted(directory: Path) -> dict[str, dict[str, Any]]:
     return {k: v for k, v in items.items() if isinstance(v, dict)}
 
 
+def read_archived(directory: Path, item_id: str) -> bool:
+    """A store restarted after damage still vouches for items archived since."""
+    with _lock:
+        data, trusted = _load(directory)
+    if not trusted and not data.get(_TAINT_KEY):
+        raise FlagsUnavailable(f"{_store_path(directory)} could not be read")
+    return on_shelf(data["items"], item_id, True)
+
+
 def _finite(value: Any) -> Optional[float]:
     """Huge ints, NaN and infinity read as unset, so listing never raises or poisons the sort."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
