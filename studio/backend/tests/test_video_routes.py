@@ -880,6 +880,22 @@ def test_serve_and_export_refuse_orphan_mp4(client, tmp_path):
     assert client.get("/api/inference/video/gallery/recording/export?format=gif").status_code == 404
 
 
+def test_archive_delete_skips_a_video_restored_in_another_tab(client):
+    _shared_setup_1(client)
+    clip = _generate_and_wait(client, {"prompt": "keep me"})
+    url = f"/api/inference/video/gallery/{clip['id']}"
+    assert client.patch(url, json = {"archived": True}).status_code == 200
+    archive = client.get("/api/inference/video/gallery?archived=true").json()["videos"]
+    assert [v["id"] for v in archive] == [clip["id"]]
+    assert client.patch(url, json = {"archived": False}).status_code == 200
+
+    assert client.delete(url + "?archived_only=true").json() == {"deleted": False}
+    assert client.get(url + "/file").status_code == 200
+    assert client.patch(url, json = {"archived": True}).status_code == 200
+    assert client.delete(url + "?archived_only=true").json() == {"deleted": True}
+    assert client.get(url + "/file").status_code == 404
+
+
 def test_delete_and_clear(client):
     _shared_setup_1(client)
     first = _generate_and_wait(client, {"prompt": "a"})

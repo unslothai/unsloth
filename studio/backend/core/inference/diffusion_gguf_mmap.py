@@ -70,7 +70,21 @@ def _check_quant_type(name: Any, quant_type: Any) -> None:
         )
 
 
-def _threaded_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = False):
+def _empty_state_dict(reader: Any) -> dict:
+    """From diffusers 0.44 on a state dict carries the file's fields, read here as diffusers reads them."""
+    from diffusers.models import model_loading_utils as mlu
+
+    state_dict = getattr(mlu, "_TorchStateDict", None)
+    if state_dict is None:
+        return {}
+    metadata = {}
+    for name, field in reader.fields.items():
+        values = [mlu._gguf_parse_value(field.parts[i], field.types) for i in field.data]
+        metadata[name] = values[0] if len(values) == 1 else values
+    return state_dict({}, metadata = metadata)
+
+
+def _threaded_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = True):
     from .diffusion_load_stop import raise_if_load_stopped
     from .gguf_threaded_read import read_arrays, read_threads
 
@@ -82,6 +96,9 @@ def _threaded_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = False)
     from gguf import GGUFReader
 
     reader = GGUFReader(gguf_checkpoint_path)
+    parsed_parameters = _empty_state_dict(reader)
+    if not return_tensors and hasattr(parsed_parameters, "metadata"):
+        return parsed_parameters
     unquantized = (gguf.GGMLQuantizationType.F32, gguf.GGMLQuantizationType.F16)
     for tensor in reader.tensors:
         if tensor.tensor_type not in unquantized:
@@ -95,7 +112,6 @@ def _threaded_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = False)
             except Exception as stopped:
                 raise _ReadStopped() from stopped
         raise
-    parsed_parameters = {}
     for tensor, array in zip(reader.tensors, arrays):
         weights = torch.from_numpy(array)  # BF16 stays raw bytes, as in diffusers
         parsed_parameters[tensor.name] = (
@@ -106,7 +122,7 @@ def _threaded_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = False)
     return parsed_parameters
 
 
-def _mapped_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = False):
+def _mapped_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = True):
     stock = _STATE.get("stock")
     if not gguf_mmap_enabled() and stock is not None:
         return stock(gguf_checkpoint_path, return_tensors)
@@ -117,10 +133,12 @@ def _mapped_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = False):
 
     # "c" = MAP_PRIVATE: writable views, the file is never written.
     reader = GGUFReader(gguf_checkpoint_path, "c")
+    parsed_parameters = _empty_state_dict(reader)
+    if not return_tensors and hasattr(parsed_parameters, "metadata"):
+        return parsed_parameters
     unquantized = (gguf.GGMLQuantizationType.F32, gguf.GGMLQuantizationType.F16)
     # gguf-py returns BF16 as raw uint8 that only GGUFLinear decodes (diffusers#15406).
     bf16 = getattr(gguf.GGMLQuantizationType, "BF16", None)
-    parsed_parameters = {}
     nbytes = 0
     for tensor in reader.tensors:
         name = tensor.name

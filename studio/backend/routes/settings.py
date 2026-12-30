@@ -851,7 +851,8 @@ def get_hugging_face_token(
     via_api_key: bool = Depends(authenticated_via_api_key),
 ) -> HuggingFaceTokenResponse:
     require_ui_session(via_api_key)
-    token = credential_secrets.get_hf_token()
+    # 503 while Windows holds the encryption library back: "no token" would stay in the page until a reload.
+    token = credential_secrets.get_hf_token(strict = True)
     return HuggingFaceTokenResponse(token = token, has_token = token is not None)
 
 
@@ -6365,11 +6366,18 @@ def delete_translate_history_entry_settings(
     return _translate_history_response(remove_translate_history(entry_id))
 
 
+class TranslateHistoryClearPayload(BaseModel):
+    ids: list[str] = Field(max_length = 10_000)
+
+
 @_account_settings_router.delete("/translate-history", response_model = TranslateHistoryResponse)
 def clear_translate_history_settings(
+    payload: Optional[TranslateHistoryClearPayload] = None,
     current_subject: str = Depends(get_current_subject),
 ) -> TranslateHistoryResponse:
-    return _translate_history_response(clear_translate_history())
+    return _translate_history_response(
+        clear_translate_history(None if payload is None else payload.ids)
+    )
 
 
 class DebugLogSourceModel(BaseModel):

@@ -335,6 +335,10 @@ async def video_download_plan(
 
             if not training and not is_h3_native(fam, kind):  # the native engine needs no diffusers
                 warm_media_imports_on_page_open(to_download = plan["total_bytes"])
+            from core.inference.diffusion_precision_offers import (
+                text_encoder_options_on_card,
+                transformer_refusal,
+            )
             from core.inference.diffusion_transformer_quant import plan_precision_options
 
             plan_target = None
@@ -347,6 +351,7 @@ async def video_download_plan(
                 except Exception:  # noqa: BLE001 -- no target, no probe verdicts
                     plan_target = None
 
+            plan_base = request.model_path if kind == "pipeline" else request.base_repo
             plan = {
                 **plan,
                 "precision_options": plan_precision_options(
@@ -359,6 +364,22 @@ async def video_download_plan(
                     # Video's native INT8 offload follows the memory request too; unknown here, so counted as possible.
                     offload = None,
                     modular = bool(getattr(fam, "modular_workflow", None)),
+                    refusal = lambda scheme: transformer_refusal(
+                        fam,
+                        scheme,
+                        model_kind = kind,
+                        base = plan_base,
+                        task = request.h3_task,
+                        target = plan_target,
+                    ),
+                ),
+                "text_encoder_options": await asyncio.to_thread(
+                    text_encoder_options_on_card,
+                    fam,
+                    gpu_ordinal,
+                    model_kind = kind,
+                    base = plan_base,
+                    target = plan_target,
                 ),
             }
         return DiffusionDownloadPlanResponse(**plan)
@@ -2185,16 +2206,22 @@ async def update_gallery_video_flags(
 
 
 @router.delete("/video/gallery/{video_id}")
-async def delete_gallery_video(video_id: str, current_subject: str = Depends(get_current_subject)):
+async def delete_gallery_video(
+    video_id: str,
+    current_subject: str = Depends(get_current_subject),
+    archived_only: bool = False,
+):
     from core.inference import video_gallery
+    from routes.gallery_delete import delete_gallery_item
 
-    deleted = await asyncio.to_thread(video_gallery.delete, video_id)
-    if not deleted:
-        raise HTTPException(status_code = 404, detail = "Video not found.")
-    _forget_terminal_video(video_id)
-    if not await asyncio.to_thread(_forget_openai_job, video_id):
-        raise HTTPException(status_code = 500, detail = "Could not delete the video job.")
-    return {"deleted": True}
+    deleted = await asyncio.to_thread(
+        delete_gallery_item, video_gallery, video_id, archived_only, "Video not found."
+    )
+    if deleted:
+        _forget_terminal_video(video_id)
+        if not await asyncio.to_thread(_forget_openai_job, video_id):
+            raise HTTPException(status_code = 500, detail = "Could not delete the video job.")
+    return {"deleted": deleted}
 
 
 @router.delete("/video/gallery")

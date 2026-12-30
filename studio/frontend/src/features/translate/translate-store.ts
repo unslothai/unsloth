@@ -10,6 +10,7 @@ import {
 } from "@/lib/account-transition";
 import { isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { keepUnchanged } from "@/lib/keep-unchanged";
 import type { ImageOverlaySource } from "./image-overlay-dialog";
 import {
   DEFAULT_TARGET_LANGUAGE,
@@ -146,7 +147,7 @@ type TranslateState = {
   syncHistory: () => Promise<void>;
   syncModel: () => Promise<void>;
   removeHistory: (id: string) => void;
-  clearHistory: () => void;
+  clearHistory: (ids: string[]) => void;
 };
 
 function readJson(key: string): unknown {
@@ -553,6 +554,8 @@ function restoreEdit(
   return undefined;
 }
 
+let shownQuarter = 0;
+
 export const useTranslateStore = create<TranslateState>((set, get) => ({
   prefs: loadPrefs(),
   history: [],
@@ -950,7 +953,16 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         saved = await loadTranslateHistory();
         if (!historyAllowed()) return;
       }
-      set({ history: parseHistory(saved) });
+      const history = parseHistory(saved);
+      // A new list now and then: the rows of an unchanged one would still say "Today" after midnight.
+      const quarter = Math.floor(Date.now() / 900_000);
+      set({
+        history:
+          quarter === shownQuarter
+            ? keepUnchanged(history, get().history)
+            : history,
+      });
+      shownQuarter = quarter;
     }).catch(() => undefined),
 
   syncModel: () => {
@@ -987,10 +999,14 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       () => removeTranslateHistory(id),
     ),
 
-  clearHistory: () => {
+  clearHistory: (ids) => {
     // Unsent entries in this browser go too, or the next sync re-adds them.
     if (historyAllowed()) removeStorage(LEGACY_HISTORY_KEY);
-    mutateHistory(() => [], clearTranslateHistory);
+    const listed = new Set(ids);
+    mutateHistory(
+      (history) => history.filter(({ id }) => !listed.has(id)),
+      () => clearTranslateHistory(ids),
+    );
   },
 }));
 

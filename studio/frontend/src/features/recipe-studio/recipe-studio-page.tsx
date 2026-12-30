@@ -81,6 +81,7 @@ const EDGE_TYPES: EdgeTypes = {
   canvas: DataEdge,
   semantic: RecipeGraphSemanticEdge,
 };
+const DEFAULT_EDGE_OPTIONS = { type: "canvas", data: { path: "smoothstep" } };
 const COMPLETE_ISLAND_VISIBLE_MS = 7_000;
 const TAB_SWITCH_FIT_DELAY_MS = 110;
 /** Max RAF frames (~333 ms) to wait for ResizeObserver to fill `node.measured` before fitView. */
@@ -666,10 +667,7 @@ export function RecipeStudioPage({
         proOptions={{ hideAttribution: true }}
         nodeTypes={NODE_TYPES}
         edgeTypes={EDGE_TYPES}
-        defaultEdgeOptions={{
-          type: "canvas",
-          data: { path: "smoothstep" },
-        }}
+        defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
         onNodesChange={handleNodesChange}
         onEdgesChange={handleEdgesChange}
         onConnect={onConnect}

@@ -12,7 +12,9 @@ import pytest
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def test_a_classifier_trains_its_new_token():
+# FastLanguageModel patches the causal models of its process, so the FastModel ones get another.
+@pytest.mark.parametrize("which", ["not language_model", "language_model"])
+def test_a_model_trains_its_new_token(which):
     for name in ("torch", "torchvision", "trl"):
         if importlib.util.find_spec(name) is None:
             pytest.skip(reason = f"needs {name}")
@@ -29,7 +31,7 @@ def test_a_classifier_trains_its_new_token():
         "addopts=",
     ]
     done = subprocess.run(
-        command + [os.path.join(HERE, "_classifier_with_new_tokens_worker.py")],
+        command + [os.path.join(HERE, "_classifier_with_new_tokens_worker.py"), "-k", which],
         cwd = os.path.dirname(HERE),
         capture_output = True,
         text = True,

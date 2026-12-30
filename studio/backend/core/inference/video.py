@@ -376,6 +376,12 @@ from .diffusion_precision import (
     te_quant_unsupported_reason,
     torchao_quantize_importable,
 )
+from .diffusion_precision_offers import (
+    te_family_refusal,
+    te_loads_its_own_file,
+    text_encoder_options_on_card,
+    transformer_refusal,
+)
 from .family_name_match import model_identity
 from .video_families import (
     VIDEO_CANCELLED_MSG,
@@ -2356,6 +2362,7 @@ def h3_gguf_host_fit(
                 vae_bytes = vae,
                 host_ram_bytes = ram_bytes,
                 host_swap_bytes = swap,
+                references = "minimax_h3_ref2va" in gguf_filename.lower(),
             )
             return fit if fit.refusal or fit.notice else None
 
@@ -2664,14 +2671,24 @@ def _assert_video_precision_for_target(
                     "transformer_quant", pinned, reason, off_label = "Off to run the DiT at bf16"
                 )
             )
+    refusal = te_family_refusal(
+        fam,
+        te_mode,
+        model_kind = model_kind,
+        base = checkpoint_repo if model_kind == "pipeline" else base_repo,
+    )
+    if refusal is not None:
+        raise RuntimeError(
+            precision_refusal_message(
+                "text_encoder_quant",
+                te_mode,
+                refusal.reason,
+                off_label = refusal.remedy,
+                auto_available = False,
+            )
+        )
     # Gate the mode attempted, not the raw int8 request; a hosted conditioner skips this path.
-    if (
-        model_kind in ("pipeline", "single_file")
-        and getattr(fam, "modular_workflow", None)
-        and h3_te_quant_scheme(te_mode) is not None
-    ):
-        return
-    if getattr(fam, "name", None) == "ltx-2.5":
+    if te_loads_its_own_file(fam, model_kind):
         return
     # MPS runs a hosted int8 ConvRot encoder without fp8, so explicit int8 must not be rewritten to fp8 below.
     from .diffusion_te_prequant import (
@@ -2681,6 +2698,12 @@ def _assert_video_precision_for_target(
         te_prequant_sources_for_base,
     )
 
+    def hosted_encoder() -> dict:
+        base = (checkpoint_repo if model_kind == "pipeline" else None) or resolve_video_base_repo(
+            fam, base_repo, checkpoint_repo
+        )
+        return te_prequant_sources_for_base(fam, base, te_quant_mode = te_mode, target = target)
+
     if (
         te_mode == "int8"
         and model_kind in ("pipeline", "single_file")
@@ -2688,6 +2711,11 @@ def _assert_video_precision_for_target(
         and int8_convrot_te_runs_on(target)
     ):
         missing = explicit_int8_unavailable_reason(fam, getattr(fam, "base_repo", None), target)
+        if not missing and not hosted_encoder():
+            missing = (
+                f"the published INT8 text encoder belongs to {fam.base_repo}, not to this copy of the "
+                "model"
+            )
         if missing:
             raise RuntimeError(
                 precision_refusal_message(
@@ -2711,16 +2739,7 @@ def _assert_video_precision_for_target(
         te_effective is not None
         and not te_quant_supported(target, te_effective)
         # Without bf16 only the hosted file runs as fp8: the load must take it for this request and base.
-        and not (
-            te_mode == "fp8"
-            and te_prequant_sources_for_base(
-                fam,
-                (checkpoint_repo if model_kind == "pipeline" else None)
-                or resolve_video_base_repo(fam, base_repo, checkpoint_repo),
-                te_quant_mode = te_mode,
-                target = target,
-            )
-        )
+        and not (te_mode == "fp8" and hosted_encoder())
     ):
         te_reason = te_quant_unsupported_reason(te_effective)
         if normalize_te_quant(te_mode) == "int8" and te_effective != "int8":
@@ -10485,12 +10504,15 @@ class VideoBackend:
             from .video_minimax_h3 import is_h3_native
 
             if is_h3_native(fam, kind):
-                self._run_load_h3_native(
-                    fam = fam,
-                    token = token,
-                    cancel_event = cancel_event,
-                    **kwargs,
-                )
+                from .sd_cpp_backend import install_stops_when
+
+                with install_stops_when(cancel_event.is_set):
+                    self._run_load_h3_native(
+                        fam = fam,
+                        token = token,
+                        cancel_event = cancel_event,
+                        **kwargs,
+                    )
                 with self._lock:
                     if self._load_token == token:
                         self._loading = None
@@ -11508,17 +11530,17 @@ class VideoBackend:
         requests = self._h3_native_requests(repo_id, filename, qwen_filename)
         total = 0
         try:
-            api = (
-                hub_reachability.guarded(HfApi(token = hf_token or None))
+            listings = (
+                _OneCommitListings(hub_reachability.guarded(HfApi(token = hf_token or None)))
                 if not local_files_only
                 else None
             )
             for repo, wanted in requests:
-                if api is None:
+                if listings is None:
                     break
                 if Path(repo).expanduser().exists():
                     continue
-                info = api.model_info(h3_component_metadata_repo(repo), files_metadata = True)
+                info = listings.info(h3_component_metadata_repo(repo))
                 total += sum(
                     int(s.size or 0) for s in (info.siblings or []) if s.rfilename == wanted
                 )
@@ -11813,6 +11835,7 @@ class VideoBackend:
                 else (fit_accelerator == "cuda" or (pageable_offload and may_map))
                 and sd_cpp_args_mod.gpu_offload_maps_weights(binary, native_offload),
                 plain_attn_bytes = H3_NATIVE_PLAIN_ATTN_BYTES if timed_attn else 0,
+                references = "minimax_h3_ref2va" in str(resolved[0]).lower(),
                 split = h3_split,
             )
             # The smallest clip's estimate: a load is refused only when even that is not expected to fit.
@@ -11835,11 +11858,11 @@ class VideoBackend:
             if fit.refusal and release_pending:
                 fit = dataclasses.replace(fit, refusal = fit.refusal + H3_NATIVE_RENDER_RUNNING_HINT)
             # An outgoing diffusers model's memory is freed only at commit, so the pre-launch fit decides.
+            # Only the answer: a local that holds the state would keep its model through the teardown below.
             with self._lock:
-                outgoing = self._state
-            outgoing_in_process = (
-                outgoing is not None and getattr(outgoing, "engine", None) != "sd_cpp"
-            )
+                outgoing_in_process = (
+                    self._state is not None and getattr(self._state, "engine", None) != "sd_cpp"
+                )
             if fit.refusal and native_device == "vulkan" and not outgoing_in_process:
                 ram, swap = h3_native_host_budgets()
                 in_ram = 0 if native_fit_inputs.mappable else sum(_size(p) for p in resolved[:4])
@@ -14251,13 +14274,13 @@ class VideoBackend:
         required_total = 0
         checkpoint_bytes = 0
         try:
-            api = hub_reachability.guarded(HfApi(token = hf_token or None))
+            listings = _OneCommitListings(hub_reachability.guarded(HfApi(token = hf_token or None)))
             for repo, filename in wanted:
                 if Path(repo).expanduser().exists():
                     continue
                 # Sizes from our mirror: the repack may be gone, and one failing model_info fails the whole plan.
                 meta_repo = h3_component_metadata_repo(repo)
-                info = api.model_info(meta_repo, files_metadata = True)
+                info = listings.info(meta_repo)
                 match = next((s for s in (info.siblings or []) if s.rfilename == filename), None)
                 if match is None:
                     raise ValueError(
@@ -16257,10 +16280,19 @@ class VideoBackend:
                     and not (ltx2_keys and getattr(c, "component", "") == "connectors")
                 ]
             if cast_missed:
-                from .diffusion_cast_cache import defer_writes
+                from .diffusion_cast_cache import defer_writes, render_turn
 
                 # Names only: the write reads the live tensors once the load is published.
-                cast_writes = defer_writes(pipe, cast_missed, logger = logger)
+                cast_writes = defer_writes(
+                    pipe,
+                    cast_missed,
+                    logger = logger,
+                    device_turn = render_turn(
+                        self._generate_lock,
+                        wait = self._gc_settle_busy,
+                        give_up = lambda: self._teardown_waiters > 0,
+                    ),
+                )
                 if cast_writes is not None:
                     from .diffusion_memory import note_cast_cache_writes
                     note_cast_cache_writes(pipe, cast_writes)
@@ -24314,6 +24346,7 @@ class VideoBackend:
                 "defaults": None,
                 "resolved": None,
                 "precision_options": None,
+                "text_encoder_options": None,
                 "precision_options_card": None,
             }
         from hub.utils.gguf import extract_quant_token
@@ -24334,6 +24367,8 @@ class VideoBackend:
                 # Per request: never part of a calibration key.
                 speed_optims = [*speed_optims, "ltx25_fused_guidance"]
         default_steps, default_guidance = _generation_defaults(state)
+        card = state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal
+        next_load_target = precision_target(state.device, state.dtype, card)
         return {
             "loaded": True,
             "repo_id": state.repo_id,
@@ -24376,15 +24411,26 @@ class VideoBackend:
                 state.base_repo,
                 state.device,
                 # The probe only judges a load that runs torchao on this card, not a native path.
-                target = precision_target(
-                    state.device,
-                    state.dtype,
-                    state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal,
-                ),
+                target = next_load_target,
                 model_kind = state.kind,
                 # These verdicts describe the NEXT load, which may offload, so the resident's own policy is not assumed.
                 offload = None,
                 modular = bool(getattr(fam, "modular_workflow", None)),
+                refusal = lambda scheme: transformer_refusal(
+                    fam,
+                    scheme,
+                    model_kind = state.kind,
+                    base = state.base_repo,
+                    task = getattr(state, "h3_task", None),
+                    target = next_load_target,
+                ),
+            ),
+            "text_encoder_options": text_encoder_options_on_card(
+                fam,
+                card,
+                model_kind = state.kind,
+                base = state.base_repo,
+                target = next_load_target,
             ),
             # The card those verdicts were judged on, so a pick for another card does not inherit its probe failures.
             "precision_options_card": physical_gpu_id_for_ordinal(

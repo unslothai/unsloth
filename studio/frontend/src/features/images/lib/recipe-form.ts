@@ -36,7 +36,7 @@ export function recipeForm(
     base,
     size: restorableSize(base.width, base.height, image.workflow, limits),
     overLimit,
-    editSizing: edit ? (overLimit ? "source" : "custom") : null,
+    editSizing: edit ? (overLimit || image.edit_match_source === true ? "source" : "custom") : null,
     hires: resolveRestoredHires(hiresFromRecipe(image), hires),
   };
 }

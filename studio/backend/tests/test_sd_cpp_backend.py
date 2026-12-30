@@ -644,7 +644,8 @@ def test_download_plan_refuses_a_pick_native_cannot_serve():
         )
 
 
-def test_asset_specs_flux2_klein_selects_encoder_by_variant():
+def test_asset_specs_flux2_klein_selects_encoder_by_variant(monkeypatch):
+    monkeypatch.setattr("core.inference.sd_cpp_args.apple_silicon_machine", lambda: False)
     b = SdCppDiffusionBackend(engine = _FakeEngine())
     fam = detect_family("flux.2-klein")
 

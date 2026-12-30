@@ -2525,7 +2525,13 @@ def _prefetch_backend(monkeypatch, *, cached, model_info):
     return backend, tokens
 
 
-_NVFP4_PREFETCH_KWARGS = {"transformer_quant": "nvfp4", "hf_token": "hf_user_token"}
+_NVFP4_PREFETCH_KWARGS = {
+    "transformer_quant": "nvfp4",
+    "hf_token": "hf_user_token",
+    "repo_id": "leejet/Z-Image-Turbo-GGUF",
+    "gguf_filename": "z_image_turbo-Q4_K.gguf",
+    "base_repo": "Tongyi-MAI/Z-Image-Turbo",
+}
 
 
 def test_an_unreachable_prequant_does_not_suppress_the_dense_shards(monkeypatch):

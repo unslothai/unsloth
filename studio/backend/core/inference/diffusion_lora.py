@@ -497,12 +497,24 @@ def _read_lora_sidecar(weight_path: Path) -> tuple[tuple[str, ...], float]:
 
 
 def list_loras(
-    *, family: Optional[str] = None, include_copies: bool = False
+    *,
+    family: Optional[str] = None,
+    include_copies: bool = False,
+    task: Optional[str] = None,
 ) -> list[LoraCatalogEntry]:
+    from .lora_repo_files import made_for_another
+
     merged = [e for e in list(_CURATED) + _scan_local() if include_copies or not e.copy_of]
     if family:
         fam = family.strip().lower()
         merged = [e for e in merged if not e.families or fam in {f.lower() for f in e.families}]
+    if task:
+        merged = [
+            e
+            for e in merged
+            if e.source == "local"
+            or not made_for_another(e.repo_id or "", e.weight_name or "", task)
+        ]
     merged.sort(key = lambda e: (e.source != "local", e.display_name.lower()))
     return merged
 

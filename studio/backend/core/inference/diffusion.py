@@ -566,6 +566,12 @@ from .diffusion_precision import (
     te_quant_unsupported_reason,
     torchao_quantize_importable,
 )
+from .diffusion_precision_offers import (
+    te_family_refusal,
+    te_loads_its_own_file,
+    text_encoder_options_on_card,
+    transformer_refusal,
+)
 from .diffusion_te_lean import lean_text_encode
 from .diffusion_te_prequant import (
     _dense_component_cached,
@@ -635,7 +641,7 @@ from .diffusion_fp16_variant import (
     plan_fp16_twins,
     twin_of,
 )
-from .diffusion_file_recipe import apply_file_recipe, named_base
+from .diffusion_file_recipe import apply_file_recipe, gguf_is_released_model, named_base
 from .diffusion_flow_shift import (
     SAMPLE_SIGMAS_KEY,
     apply_comfy_schedule,
@@ -3361,6 +3367,53 @@ def _has_active_lora(loras: Any) -> bool:
         except (TypeError, ValueError):  # an unreadable weight must not skip the bake
             return True
     return False
+
+
+def _gguf_keeps_its_weights_reason(
+    fam: Any,
+    *,
+    base_repo: Optional[str],
+    gguf_filename: Optional[str],
+    repo_id: Optional[str],
+    display_repo_id: Optional[str] = None,
+    checkpoint_base: Optional[str] = None,
+    prequant_path: Any = None,
+) -> Optional[str]:
+    """Why the base's transformer may not stand in for this GGUF; the plan and the load must agree."""
+    # 2509 / original Edit GGUFs resolve to the 2511 base, whose transformer/ is another model.
+    if transformer_variant_differs_from_base(
+        fam,
+        base_repo,
+        gguf_filename,
+        content_variant_hint(repo_id, gguf_filename),
+        repo_id,
+        display_repo_id,
+        checkpoint_base,
+    ):
+        return (
+            f"{base_repo} has a different transformer than this GGUF, so only the GGUF "
+            "itself can run it"
+        )
+    # A file the caller names is their own choice.
+    if prequant_path or gguf_is_released_model(
+        fam, base_repo, gguf_filename, repo_id, display_repo_id
+    ):
+        return None
+    return (
+        f"the name of this GGUF differs from {base_repo}, so it may be a fine-tune, "
+        f"and a build from {base_repo} would lose its changes"
+    )
+
+
+def _weights_pick(kwargs: dict[str, Any]) -> dict[str, Any]:
+    return dict(
+        base_repo = kwargs.get("base_repo"),
+        gguf_filename = kwargs.get("gguf_filename"),
+        repo_id = kwargs.get("repo_id"),
+        display_repo_id = kwargs.get("display_repo_id"),
+        checkpoint_base = kwargs.get("_checkpoint_base"),
+        prequant_path = kwargs.get("transformer_prequant_path"),
+    )
 
 
 def _planned_quant_scheme(
@@ -7587,6 +7640,8 @@ class DiffusionBackend:
         text_encoder_files: Optional[Sequence[str]] = None,
         gguf_filename: Optional[str] = None,
         has_lora: bool = False,
+        display_repo_id: Optional[str] = None,
+        transformer_prequant_path: Any = None,
     ) -> None:
         """Raises for a card torch cannot run on or an impossible explicit precision; call before taking the GPU."""
         refuse_card_without_torch_kernels(gpu_ordinal)
@@ -7623,7 +7678,7 @@ class DiffusionBackend:
                 )
         with diffusion_device_scope(gpu_ordinal):
             target = self._target_for_ordinal(fam, gpu_ordinal)
-            return self._assert_precision_for_target(
+            self._assert_precision_for_target(
                 fam,
                 target,
                 model_kind = model_kind,
@@ -7643,6 +7698,26 @@ class DiffusionBackend:
                     te_mode,
                 ),
             )
+
+        # Without a base only the load, which reads the model card, can tell.
+        if model_kind == "gguf" and pinned not in (None, TQ_AUTO) and (base_repo or "").strip():
+            reason = _gguf_keeps_its_weights_reason(
+                fam,
+                base_repo = base_repo,
+                gguf_filename = gguf_filename,
+                repo_id = repo_id,
+                display_repo_id = display_repo_id,
+                prequant_path = transformer_prequant_path,
+            )
+            if reason is not None:
+                raise RuntimeError(
+                    precision_refusal_message(
+                        "transformer_quant",
+                        pinned,
+                        reason,
+                        off_label = "Off to run the checkpoint as-is",
+                    )
+                )
 
     def _planned_supplied_text_encoders(
         self,
@@ -7790,6 +7865,20 @@ class DiffusionBackend:
                         off_label = "Off to run the checkpoint as-is",
                     )
                 )
+        # Before the card check, so a missing encoder file is reported before a card reason.
+        refusal = te_family_refusal(fam, te_mode, model_kind = model_kind, base = base_repo)
+        if refusal is not None:
+            raise RuntimeError(
+                precision_refusal_message(
+                    "text_encoder_quant",
+                    te_mode,
+                    refusal.reason,
+                    off_label = refusal.remedy,
+                    auto_available = False,
+                )
+            )
+        if te_loads_its_own_file(fam, model_kind):
+            return
         # Check the mode the loader will attempt: explicit int8 without keep-bf16 becomes layerwise fp8.
         te_effective = effective_te_quant(te_mode, getattr(fam, "name", None))
         if te_effective is not None and normalize_te_quant(te_mode) == "int8":
@@ -7968,15 +8057,7 @@ class DiffusionBackend:
         speed = kwargs.get("speed_mode")
         if speed is not None and str(speed).strip().lower() == SPEED_OFF:
             return False
-        if transformer_variant_differs_from_base(
-            fam,
-            kwargs.get("base_repo"),
-            kwargs.get("gguf_filename"),
-            content_variant_hint(kwargs.get("repo_id"), kwargs.get("gguf_filename")),
-            kwargs.get("repo_id"),
-            kwargs.get("display_repo_id"),
-            kwargs.get("_checkpoint_base"),
-        ):
+        if _gguf_keeps_its_weights_reason(fam, **_weights_pick(kwargs)) is not None:
             return False
         try:
             # A definite-offload policy skips the dense build, so widening would waste a multi-GB pull.
@@ -9024,6 +9105,8 @@ class DiffusionBackend:
             text_encoder_files = text_encoder_files,
             gguf_filename = gguf_filename,
             has_lora = _has_active_lora(loras),
+            display_repo_id = display_repo_id,
+            transformer_prequant_path = transformer_prequant_path,
         )
         own = (
             own_file_for(fam, repo_id, gguf_filename)
@@ -11275,6 +11358,8 @@ class DiffusionBackend:
                 return None
         elif kind != "gguf":
             return None
+        elif _gguf_keeps_its_weights_reason(fam, **_weights_pick(kwargs)) is not None:
+            return None
         try:
             if planned:
                 from .diffusion_rocm_hosted_int8 import rocm_native_read_scope
@@ -11970,6 +12055,8 @@ class DiffusionBackend:
                 hf_token,
                 {
                     **load_kwargs,
+                    "repo_id": repo_id,
+                    "gguf_filename": gguf_filename,
                     "base_repo": base,
                     "_pipeline_prequant_planned": pipeline_planned,
                 },
@@ -13884,26 +13971,21 @@ class DiffusionBackend:
                 dense_declined = False
                 # No dense fallback without a prefetched transformer/ (it would pull inline), so a failed prequant load raises.
                 dense_fallback_allowed = bool(_transformer_prefetched)
-                # 2509 / original Edit GGUFs resolve to the 2511 base, whose transformer/ is another model.
-                if (
-                    kind == "gguf"
-                    and normalize_transformer_quant(transformer_quant) is not None
-                    and transformer_variant_differs_from_base(
+                other_weights = None
+                if kind == "gguf" and normalize_transformer_quant(transformer_quant) is not None:
+                    other_weights = _gguf_keeps_its_weights_reason(
                         fam,
-                        base,
-                        gguf_filename,
-                        content_variant_hint(repo_id, gguf_filename),
-                        repo_id,
-                        display_repo_id,
-                        checkpoint_base,
+                        base_repo = base,
+                        gguf_filename = gguf_filename,
+                        repo_id = repo_id,
+                        display_repo_id = display_repo_id,
+                        checkpoint_base = checkpoint_base,
+                        prequant_path = transformer_prequant_path,
                     )
-                ):
+                if other_weights is not None:
                     dense_declined = True
                     if transformer_quant_decline is None:
-                        transformer_quant_decline = (
-                            f"{base} has a different transformer than this GGUF, so only the GGUF "
-                            "itself can run it"
-                        )
+                        transformer_quant_decline = other_weights
                     if transformer_quant_pinned is None:
                         loras = None
                         transformer_quant = "off"
@@ -20369,8 +20451,11 @@ class DiffusionBackend:
         import diffusers
 
         pipe = self._from_pipe_no_recast(state.pipe, getattr(diffusers, class_name))
+        from .diffusion_qwen_vl_mm_types import forward_mm_token_type_ids
+
         # from_pipe copies components, not the base pipe's wrapped methods.
         lean_text_encode(pipe, logger = logger)
+        forward_mm_token_type_ids(pipe, logger = logger)
         prompt_cache.install(
             pipe,
             identity = {
@@ -20511,6 +20596,9 @@ class DiffusionBackend:
                 state.pipe, getattr(diffusers, pipe_cls_name), controlnet = cn_model
             )
             # from_pipe copies components, not the base pipe's wrapped encode_prompt.
+            from .diffusion_qwen_vl_mm_types import forward_mm_token_type_ids
+
+            forward_mm_token_type_ids(pipe, logger = logger)
             prompt_cache.install(
                 pipe,
                 identity = {
@@ -23414,6 +23502,10 @@ class DiffusionBackend:
                         "active_loras": _active_lora_pairs(state.pipe),
                         "workflow": workflow,
                         "reference_resolution": ref_resolution,
+                        # Match Image 1 can use a different grid than the same explicit size.
+                        "edit_match_source": True
+                        if ideogram46_source_size and workflow == "edit"
+                        else None,
                         "localized_edit": localized_edit.mode
                         if localized_edit is not None
                         else None,
@@ -25249,6 +25341,7 @@ class DiffusionBackend:
                 "resolved": None,
                 "generation_defaults": None,
                 "precision_options": None,
+                "text_encoder_options": None,
                 "precision_options_card": None,
             }
         from core.inference import diffusion_controlnet, diffusion_lora
@@ -25295,6 +25388,8 @@ class DiffusionBackend:
             **lora_gate
         )
         baked_loras, baked_lora_specs = _visible_baked_loras(state.pipe)
+        card = state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal
+        next_load_target = precision_target(state.device, state.dtype, card)
         return {
             "loaded": True,
             "repo_id": state.repo_id,
@@ -25341,14 +25436,24 @@ class DiffusionBackend:
                 state.base_repo,
                 state.device,
                 # The probe only judges a load that runs torchao on this card, not a native path.
-                target = precision_target(
-                    state.device,
-                    state.dtype,
-                    state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal,
-                ),
+                target = next_load_target,
                 model_kind = state.kind,
                 # These verdicts describe the NEXT load, which may offload, so the resident's policy is not assumed.
                 offload = None,
+                refusal = lambda scheme: transformer_refusal(
+                    state.family,
+                    scheme,
+                    model_kind = state.kind,
+                    base = state.base_repo,
+                    target = next_load_target,
+                ),
+            ),
+            "text_encoder_options": text_encoder_options_on_card(
+                state.family,
+                card,
+                model_kind = state.kind,
+                base = state.base_repo,
+                target = next_load_target,
             ),
             # The card those verdicts were judged on, so a pick for another card does not inherit them.
             "precision_options_card": physical_gpu_id_for_ordinal(

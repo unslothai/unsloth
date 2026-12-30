@@ -121,6 +121,16 @@ def test_account_roots_are_separate(monkeypatch, tmp_path):
     assert gallery.get(account["id"]) is None
 
 
+def test_clear_with_ids_keeps_what_the_page_did_not_list():
+    listed, other, archived = save(), save(), save()
+    gallery.set_archived(archived["id"], True)
+    assert gallery.clear([listed["id"], archived["id"], "f" * 32]) == 1
+    assert [t["id"] for t in gallery.list_transcripts()["transcripts"]] == [other["id"]]
+    assert gallery.get(archived["id"])
+    assert gallery.clear([]) == 0
+    assert gallery.clear() == 1
+
+
 def test_archive_and_delete_survive_a_filesystem_without_flock(monkeypatch):
     """Archive and delete use the plain lock; require_file_lock would 500 on a mount without flock."""
     import contextlib
