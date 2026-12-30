@@ -300,7 +300,7 @@ def test_saved_tensor_without_a_place_is_reported(tmp_path, capsys):
     save_file(state, file, {"format": "pt"})
     model = _model(_gemma3n_text)
     model.model.layers[0].self_attn.q_proj.weight.requires_grad_(False)
-    _trainer(model, tmp_path / "b").train(resume_from_checkpoint = str(checkpoint))
+    _trainer(model, tmp_path / "b")._load_from_checkpoint(str(checkpoint))
     assert "1 tensors that have no place in the model" in capsys.readouterr().out
 
 
