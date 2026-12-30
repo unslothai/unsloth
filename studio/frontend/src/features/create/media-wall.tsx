@@ -1250,12 +1250,10 @@ export function MediaWall({
     const stack = stacks.find(({ item }) => item.id === id);
     if (!stack || moving.current) return;
     moving.current = true;
-    void moveOnWall(tileMoves(stack, afterId, all))
-      .then(refresh)
-      .finally(() => {
-        moving.current = false;
-      });
-  }, [stacks, all, refresh]);
+    void moveOnWall(tileMoves(stack, afterId, all)).finally(() => {
+      moving.current = false;
+    });
+  }, [stacks, all]);
   const dragProps = (id: string) => ({
     draggable: true,
     onDragStart: (event: DragEvent<HTMLElement>) => {

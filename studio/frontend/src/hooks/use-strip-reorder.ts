@@ -11,7 +11,6 @@ export interface StripDropCue {
 
 // Custom type: drop targets see no file or link.
 export const GALLERY_ITEM_DRAG_TYPE = "application/x-unsloth-gallery-item";
-// Clips have their own, so a picture box does not offer to take one.
 export const GALLERY_CLIP_DRAG_TYPE = "application/x-unsloth-gallery-clip";
 
 /** Skips portalled menu and dialog events */
@@ -21,7 +20,7 @@ function fromTile(event: React.SyntheticEvent<HTMLElement>): boolean {
 
 /** Tiles need `data-reorder-id` in display order; a null afterId means front. */
 export function useStripReorder(
-  onMove: (id: string, afterId: string | null) => void,
+  onMove: ((id: string, afterId: string | null) => void) | null,
   {
     axis = "x",
     dragData = (id) => id,
@@ -96,11 +95,11 @@ export function useStripReorder(
       event.preventDefault();
       const drop = resolve(event.currentTarget, vertical ? event.clientY : event.clientX);
       end();
-      if (drop) onMove(dragged, drop.afterId);
+      if (drop) onMove?.(dragged, drop.afterId);
     },
   };
 
-  function tileProps(id: string) {
+  const tileProps = useCallback((id: string) => {
     return {
       "data-reorder-id": id,
       draggable: true,
@@ -115,6 +114,7 @@ export function useStripReorder(
       onDragEnd: end,
       onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
         if (
+          !latestMove.current ||
           !fromTile(event) ||
           !event.altKey ||
           (event.key !== backKey && event.key !== forwardKey)
@@ -135,7 +135,7 @@ export function useStripReorder(
         }
       },
     };
-  }
+  }, [backKey, forwardKey, dragType, dragData, end]);
 
   return { stripProps, tileProps, cue, draggingId };
 }

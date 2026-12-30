@@ -9,7 +9,6 @@ import {
   memo,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
@@ -173,18 +172,19 @@ const StripItem = memo(function StripItem({
   item,
   current,
   onPick,
-  tile,
+  tileProps,
   className,
   cue,
 }: {
   item: LibraryItem;
   current: boolean;
   onPick: (id: string) => void;
-  tile?: StripTileProps;
+  tileProps?: (id: string) => StripTileProps;
   className?: string;
   cue?: ReactNode;
 }) {
   const { ref, url } = useNearThumbnail<HTMLSpanElement>(item);
+  const tile = tileProps?.(item.id) ?? { draggable: true, "data-drag-id": item.id };
   return (
     <ItemStripTile item={item} tile={tile} className={className}>
       <StripButton
@@ -212,12 +212,6 @@ const StripItem = memo(function StripItem({
     </ItemStripTile>
   );
 });
-
-function kept<T>(all: Map<string, T>, key: string, make: () => T): T {
-  const one = all.get(key) ?? make();
-  all.set(key, one);
-  return one;
-}
 
 const PAGE = 40;
 const FOLDED: SingleEntries = { pending: [], stacks: [], examples: [] };
@@ -269,25 +263,11 @@ const Strip = memo(function Strip({
     return () => observer.disconnect();
   }, []);
   const axis = flat ? "x" : "y";
-  const reorder = useStripReorder((id, afterId) => onMove?.(id, afterId), {
+  const reorder = useStripReorder(onMove, {
     axis,
     dragData: fileIdOf,
     dragType:
       noun === "images" ? GALLERY_ITEM_DRAG_TYPE : GALLERY_CLIP_DRAG_TYPE,
-  });
-  // Kept per tile, or every thumbnail redraws at each step of a run.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the arrow keys follow the axis
-  const tiles = useMemo(
-    () => new Map<string, ReturnType<typeof reorder.tileProps>>(),
-    [axis],
-  );
-  const versionTiles = useMemo(() => new Map<string, StripTileProps>(), []);
-  const reorderable = (id: string) => ({
-    tile: kept(tiles, id, () => reorder.tileProps(id)),
-    className: cn(reorder.draggingId === id && "opacity-40"),
-    cue: reorder.cue?.id === id && (
-      <StripDropLine edge={reorder.cue.edge} axis={axis} />
-    ),
   });
   const label = `Show all ${noun}`;
   const toggle = hidden ? `Show other ${noun}` : `Hide other ${noun}`;
@@ -296,6 +276,7 @@ const Strip = memo(function Strip({
       <div
         ref={ref}
         role="toolbar"
+        aria-orientation={flat ? "horizontal" : "vertical"}
         aria-label={noun.replace(/^./, (letter) => letter.toUpperCase())}
         {...(onMove && reorder.stripProps)}
         onScroll={({ currentTarget: el }) =>
@@ -373,11 +354,15 @@ const Strip = memo(function Strip({
           </StripButton>
         ))}
         {stacks.slice(0, Math.max(shown, at + 1)).map((stack, index) => {
-          const { tile, className, cue } = reorderable(stack.item.id);
+          const { id } = stack.item;
+          const className = reorder.draggingId === id ? "opacity-40" : undefined;
+          const cue = reorder.cue?.id === id && (
+            <StripDropLine edge={reorder.cue.edge} axis={axis} />
+          );
           return index === at && stack.versions.length > 1 ? (
             <fieldset
               key={stack.item.id}
-              {...tile}
+              {...reorder.tileProps(id)}
               aria-label="Versions of this one"
               className={cn(
                 "relative -mx-1 flex min-w-0 shrink-0 flex-col gap-2 rounded-xl bg-muted p-1 under:-my-1 under:mx-0 under:flex-row",
@@ -391,10 +376,6 @@ const Strip = memo(function Strip({
                   item={version}
                   current={version.id === subject}
                   onPick={onPick}
-                  tile={kept(versionTiles, version.id, () => ({
-                    draggable: true,
-                    "data-drag-id": version.id,
-                  }))}
                 />
               ))}
             </fieldset>
@@ -404,7 +385,7 @@ const Strip = memo(function Strip({
               item={stack.item}
               current={index === at}
               onPick={onPick}
-              tile={tile}
+              tileProps={reorder.tileProps}
               className={className}
               cue={cue}
             />

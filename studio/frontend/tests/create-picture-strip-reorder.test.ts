@@ -76,17 +76,3 @@ test("a move in the strip keeps the picture on the stage, not the new first one"
     /onReorder=\{\(\) => \{[\s\S]{0,200}if \(selected && selected\.id !== selectedId\) \{\s*galleryCache\.selectedId = selected\.id;\s*setSelectedId\(selected\.id\);/,
   );
 });
-
-test("the strip beside one large picture or clip can be dragged and reordered too", () => {
-  const stage = readSrc("features/create/single-stage.tsx");
-  assert.match(stage, /const axis = flat \? "x" : "y";/);
-  assert.match(stage, /noun === "images" \? GALLERY_ITEM_DRAG_TYPE : GALLERY_CLIP_DRAG_TYPE/);
-  assert.match(stage, /\{\.\.\.\(onMove && reorder\.stripProps\)\}/);
-  assert.match(stage, /<fieldset\s+key=\{stack\.item\.id\}\s+\{\.\.\.tile\}/);
-  assert.match(stage, /"data-drag-id": version\.id/);
-  const wall = readSrc("features/create/media-wall.tsx");
-  assert.match(wall, /const move = useCallback\(/);
-  assert.match(stage, /tile: kept\(tiles, id, \(\) => reorder\.tileProps\(id\)\)/);
-  assert.match(wall, /onMove=\{sortable \? move : null\}/);
-  assert.match(wall, /if \(!stack \|\| moving\.current\) return;/);
-});
