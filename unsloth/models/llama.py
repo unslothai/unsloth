@@ -12,6 +12,7 @@ from typing import Optional, Tuple, List, Union
 from ._accelerate_onload import (
     install_accelerate_onload,
     onload_offloaded,
+    refuse_training_offloaded_weights,
     release_offloaded,
 )
 from ._utils import *
@@ -27,7 +28,7 @@ from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
-from ._utils import set_processor_padding_side
+from ._utils import set_processor_padding_side, warn_unmatched_lora_targets
 from ._utils import trainer_source_namespace
 from ._generation_blas import with_generation_blas
 from ._decode_promote import (
@@ -82,6 +83,8 @@ from ._utils import (
 )
 from .loader_utils import (
     _resolved_revision,
+    _checkpoint_config_kwargs,
+    _checkpoint_tokenizer_dir,
     DEFAULT_DEVICE_MAP,
     set_deepspeed_fused_lora_leaf_modules,
     set_deepspeed_moe_leaf_modules,
@@ -144,6 +147,8 @@ from ..utils.attention_dispatch import (
     select_attention_backend,
     resolve_prefix_seg_info,
     applies_prefix_seg_info,
+    ignore_config_dropout,
+    training_dropout,
 )
 from torch.nn.functional import scaled_dot_product_attention as _torch_sdpa
 from transformers import __version__ as transformers_version
@@ -1429,8 +1434,11 @@ def LlamaAttention_fast_forward(
     past_key_value = (K, V) if use_cache else None
 
     use_varlen = seq_info is not None and not had_cache
+    dropout_p = training_dropout(self)
     backend = (
-        SDPA if attention_mask is not None or Q.is_cpu else select_attention_backend(use_varlen)
+        SDPA
+        if attention_mask is not None or Q.is_cpu
+        else select_attention_backend(use_varlen, dropout_p)
     )
 
     config = AttentionConfig(
@@ -1439,7 +1447,7 @@ def LlamaAttention_fast_forward(
         n_groups = n_groups,
         flash_dense_kwargs = {"causal": True},
         flash_varlen_kwargs = {"dropout_p": 0.0, "causal": True},
-    )
+    ).with_dropout(dropout_p)
     # Raises when a PrefixGrouper seg table is combined with a KV cache or padding mask.
     _pg_seg = resolve_prefix_seg_info(kwargs, past_key_value, attention_mask)
     context = AttentionContext(
@@ -1448,7 +1456,7 @@ def LlamaAttention_fast_forward(
         kv_seq_len = kv_seq_len,
         n_heads = n_heads,
         head_dim = head_dim,
-        requires_grad = hidden_states.requires_grad,
+        requires_grad = hidden_states.requires_grad or bool(dropout_p),
         seq_info = seq_info,
         training = self.training,
         attention_mask = attention_mask,
@@ -2058,7 +2066,9 @@ def LlamaModel_fast_forward(
                 attention_mask,
                 position_ids,
                 use_reentrant = True,
-                preserve_rng_state = False,
+                preserve_rng_state = bool(
+                    getattr(decoder_layer.self_attn, "attention_dropout", None)
+                ),
             )
             hidden_states = layer_outputs[0]
 
@@ -4440,6 +4450,7 @@ class FastLlamaModel:
 
         # Pop a user config so HF does not receive it twice, via **kwargs and our config=.
         user_config = kwargs.pop("config", None)
+        _dropout_requested = user_config is not None or "attention_dropout" in kwargs
         offload_layers = legacy_offload_layers(kwargs, kwargs.pop("offload_layers", None))
         _offload_layers_requested = offload_layers
         _quantization_config_requested = kwargs.get("quantization_config")
@@ -4477,6 +4488,7 @@ class FastLlamaModel:
                     token = token,
                     attn_implementation = "sdpa",
                     revision = _resolved_revision(model_name, revision, token),
+                    **_checkpoint_config_kwargs(model_name, kwargs, token, revision),
                 )
                 _checkpoint_quant = getattr(_checkpoint_config, "quantization_config", None)
                 if _checkpoint_quant is not None:
@@ -4487,6 +4499,7 @@ class FastLlamaModel:
                 token = token,
                 attn_implementation = "sdpa",
                 revision = _resolved_revision(model_name, revision, token),
+                **_checkpoint_config_kwargs(model_name, kwargs, token, revision),
             )
         model_config.model_name = model_name
         _fp8_backfilled = backfill_fp8_modules_to_convert(
@@ -4926,6 +4939,9 @@ class FastLlamaModel:
         _undo_block_swap_keys = skip_swapped_checkpoint_keys(
             _block_swap_saved, model_config.num_hidden_layers
         )
+        _checkpoint_files, _undo_checkpoint_files = record_checkpoint_files(
+            _block_swap_saved, model_name
+        )
 
         _gguf_embedding_to_host = bool(offload_embedding) and not _is_distributed()
         raise_handler = RaiseUninitialized()
@@ -5026,6 +5042,8 @@ class FastLlamaModel:
                     _rope_scaling = kwargs.pop("rope_scaling", None)
                     if _rope_scaling is not None:
                         assign_rope_scaling(model_config, _rope_scaling)
+                    if "attention_dropout" in kwargs:
+                        model_config.attention_dropout = kwargs.pop("attention_dropout")
                     if (
                         _modelopt_rewritten or _fp8_to_nf4 or _fp8_backfilled
                     ) and user_config is None:
@@ -5113,9 +5131,13 @@ class FastLlamaModel:
                 model.fast_generate = make_fast_generate_wrapper(model.generate)
                 model.fast_generate_batches = None
             else:
-                from .loader_utils import refuse_fast_inference_use_async
+                from .loader_utils import (
+                    refuse_fast_inference_subfolder,
+                    refuse_fast_inference_use_async,
+                )
 
                 refuse_fast_inference_use_async(kwargs.get("use_async", False))
+                refuse_fast_inference_subfolder(kwargs)
                 from unsloth_zoo.vllm_utils import (
                     load_vllm,
                     get_vllm_state_dict,
@@ -5186,6 +5208,8 @@ class FastLlamaModel:
                     config = model_config,
                     load_in_fp8 = load_in_fp8,
                 )
+                if "attention_dropout" in kwargs:
+                    model_config.attention_dropout = kwargs["attention_dropout"]
                 model = convert_vllm_to_huggingface(
                     quant_state_dict, model_config, dtype, bnb_config
                 )
@@ -5213,6 +5237,7 @@ class FastLlamaModel:
         finally:
             raise_handler.remove()
             _undo_block_swap_keys()
+            _undo_checkpoint_files()
             os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = old_hf_transfer
         note_all_cpu_bnb_load(
             model,
@@ -5227,7 +5252,8 @@ class FastLlamaModel:
             keep_fp8_scale_names_on_save(model)
 
         # Counteract saved tokenizers.
-        tokenizer_name = model_name if tokenizer_name is None else tokenizer_name
+        if tokenizer_name is None:
+            tokenizer_name = _checkpoint_tokenizer_dir(model_name, kwargs, token, revision)
         _tokenizer_cache_kwargs = {}
         if kwargs.get("cache_dir") is not None:
             _tokenizer_cache_kwargs["cache_dir"] = kwargs["cache_dir"]
@@ -5276,6 +5302,7 @@ class FastLlamaModel:
             local_files_only = kwargs.get("local_files_only", False),
             subfolder = kwargs.get("subfolder"),
             variant = kwargs.get("variant"),
+            files = _checkpoint_files,
         )
         if (
             _offload_layers_auto
@@ -5312,6 +5339,8 @@ class FastLlamaModel:
         for idx, layer in enumerate(model.model.layers):
             layer.self_attn.apply_qkv = original_apply_qkv
             layer.self_attn.apply_o = original_apply_o
+        if not _dropout_requested:
+            ignore_config_dropout(model)
 
         from transformers.trainer import Trainer
 
@@ -5395,6 +5424,10 @@ class FastLlamaModel:
             "    try:\n"
             "        from unsloth.models._utils import _unsloth_resume_data_guard\n"
             "        _unsloth_resume_data_guard(self, resume_from_checkpoint)\n"
+            "    except Exception: pass\n"
+            "    try:\n"
+            "        from unsloth.utils.attention_dispatch import note_ignored_dropout\n"
+            "        note_ignored_dropout(self)\n"
             "    except Exception: pass",
             1,
         )
@@ -5906,6 +5939,8 @@ class FastLlamaModel:
                 f"to `modules_to_save`, so they are trained as full weight matrices.\n"
                 f"This uses more VRAM than LoRA. Please list them in `modules_to_save` directly."
             )
+        if target_modules is not _DEFAULT_TARGET_MODULES:
+            warn_unmatched_lora_targets(model, target_modules)
         if isinstance(target_modules, str):
             # A str is one PEFT regex or "all-linear"; iterating it yields characters that suffix-match `layers.1`.
             final_modules = target_modules
@@ -6252,6 +6287,9 @@ class FastLlamaModel:
                 logger.warning_once(
                     f"Unsloth: Failed to ensure weight tying between embeddings and lm_head: {e}"
                 )
+
+        if train_embed_tokens or train_lm_head:
+            refuse_training_offloaded_weights(model)
 
         if train_embed_tokens:
             print("Unsloth: Training embed_tokens in mixed precision to save VRAM")

@@ -240,3 +240,24 @@ def test_the_smallest_pc_that_starts_from_q4_k_may_load_it(ram_gib, shared, mapp
         mappable = mapped,
     )
     assert fit.refusal is None
+
+
+@pytest.mark.parametrize("task", ["fl2va", "ref2va"])
+def test_the_vulkan_card_is_asked_about_the_file_of_the_task(monkeypatch, task):
+    from core.inference import diffusion_device, sd_cpp_args, video
+
+    asked = []
+    monkeypatch.setattr(sd_cpp_args, "_runs_on_apple_metal", lambda: False)
+    monkeypatch.setattr(
+        diffusion_device,
+        "resolve_diffusion_device_target",
+        lambda *_a, **_k: SimpleNamespace(backend = "cpu"),
+    )
+    monkeypatch.setattr(
+        video, "h3_gguf_takes_vulkan_card", lambda _repo, name: asked.append(name) or True
+    )
+    monkeypatch.setattr(gd, "_h3_larger_file_fits", lambda: True)
+    monkeypatch.setattr(gd, "_cached_names", lambda _repo: [])
+    larger = f"minimax_h3_{task}_pruned-Q4_K.gguf"
+    assert gd.h3_default_file(FILES, task, REPO) == larger
+    assert asked == [larger]

@@ -1990,11 +1990,36 @@ def _h3_vulkan_card_unproven(binary: Optional[str]) -> bool:
     )
 
 
-def _h3_radeon_maps_from_disk() -> bool:
-    """Whether an AMD card maps the weights from their files; never waits for an install."""
+class _H3VulkanCard(NamedTuple):
+    amd: bool
+    shares_ram: bool
+    # False: processor graphics no clip was measured on; the load goes to the processor.
+    renders: bool
+    maps: bool
+    total_bytes: int
+
+
+_H3_VULKAN_ROWS_TTL_S = 60.0
+_h3_vulkan_rows_read: Optional[tuple[float, list[dict]]] = None
+
+
+def _h3_vulkan_rows() -> list[dict]:
+    """One probe process serves the default file, the plan and the load; a failed probe is asked again."""
+    global _h3_vulkan_rows_read
+    from .llama_cpp import LlamaCppBackend
+
+    read = _h3_vulkan_rows_read
+    if read and time.monotonic() - read[0] < _H3_VULKAN_ROWS_TTL_S:
+        return read[1]
+    rows = [row for row in LlamaCppBackend._run_vulkan_probe() if row["type_known"]]
+    _h3_vulkan_rows_read = (time.monotonic(), rows) if rows else None
+    return rows
+
+
+def _h3_vulkan_card() -> Optional[_H3VulkanCard]:
+    """The card a load would use, read before it; never waits for an install. None: cannot be read."""
     try:
         from . import sd_cpp_backend as sd
-        from .llama_cpp import LlamaCppBackend
         from .sd_cpp_args import gpu_offload_maps_weights, offload_flags, vulkan_pageable_offload
         from .sd_cpp_engine import find_sd_cpp_binary
         from .video_minimax_h3 import vulkan_device_is_amd
@@ -2002,28 +2027,31 @@ def _h3_radeon_maps_from_disk() -> bool:
         offload = offload_flags("group", vae_on_cpu = False)
         binary = find_sd_cpp_binary()
         if binary and not sd.is_managed_binary(binary):
-            return False
+            return None
+        rows = _h3_vulkan_rows()
+        row = next((row for row in rows if not row["is_igpu"]), rows[0] if rows else None)
         ours = binary and sd._installed_accelerator_of(binary) == "vulkan"
         if not ours or sd._tree_installing:
-            return gpu_offload_maps_weights(None, offload, to_install = True) and any(
-                row["type_known"]
-                and vulkan_device_is_amd(row["name"])
-                and (not row["is_igpu"] or H3_VULKAN_SHARED_MEASURED.search(row["name"]))
-                for row in LlamaCppBackend._run_vulkan_probe()
-            )
-        if not vulkan_pageable_offload(binary) or not gpu_offload_maps_weights(binary, offload):
-            return False
-        with sd._tree_reader(binary):
-            sd.sd_cpp_device_listing(binary)
-        device = _h3_vulkan_render_device(binary)
-        shares_ram = sd.sd_cpp_vulkan_device_is_uma(binary, device, probe = False)
-        name = sd.sd_cpp_listed_device(binary, device, probe = False)[1]
-        if shares_ram and not H3_VULKAN_SHARED_MEASURED.search(name or ""):
-            return False
-        return shares_ram is not None and vulkan_device_is_amd(name)
+            if row is None:
+                return None
+            shares_ram, name = bool(row["is_igpu"]), row["name"]
+            maps = gpu_offload_maps_weights(None, offload, to_install = True)
+        else:
+            with sd._tree_reader(binary):
+                sd.sd_cpp_device_listing(binary)
+            device = _h3_vulkan_render_device(binary)
+            shares_ram = sd.sd_cpp_vulkan_device_is_uma(binary, device, probe = False)
+            if shares_ram is None:
+                return None
+            name = sd.sd_cpp_listed_device(binary, device, probe = False)[1]
+            maps = vulkan_pageable_offload(binary) and gpu_offload_maps_weights(binary, offload)
+        amd = vulkan_device_is_amd(name)
+        renders = not shares_ram or H3_VULKAN_SHARED_MEASURED.search(name or "") is not None
+        total = int((row or {}).get("total_mib") or 0) << 20
+        return _H3VulkanCard(amd, bool(shares_ram), renders, bool(maps and amd and renders), total)
     except Exception as exc:  # noqa: BLE001 -- unsure: the files count as RAM
         logger.debug("video.h3_vulkan_card: card not read: %s", exc)
-        return False
+        return None
 
 
 def h3_gguf_takes_vulkan_card(
@@ -2063,7 +2091,10 @@ def h3_gguf_takes_vulkan_card(
             return True
         need = sum(os.path.getsize(path) for path in paths) + h3.H3_NATIVE_HOST_OVERHEAD_BYTES
         fits = need <= (ram_mib << 20) + int(psutil.swap_memory().total)
-        return fits or _h3_radeon_maps_from_disk()
+        if fits:
+            return True
+        card = _h3_vulkan_card()
+        return card is not None and card.maps
     except Exception as exc:  # noqa: BLE001 -- an unreadable PC is judged by the load
         logger.debug("video.h3_vulkan_card: host RAM not read: %s", exc)
         return True
@@ -2143,6 +2174,25 @@ def _h3_no_gpu_package_notice(fam: Any, gpu_ordinal: Optional[int] = None) -> Op
     )
 
 
+def _h3_processor_refusal(release_gb: float = 0.0) -> Optional[str]:
+    from .video_cpu_host import cpu_video_host_shortfall
+    fam = detect_video_family("MiniMax-H3", "minimax-h3")
+    return cpu_video_host_shortfall(fam, model_kind = "gguf", release_gb = release_gb)
+
+
+def _h3_processor_fit(refuse: bool = True, hint: str = "") -> Any:
+    from .video_minimax_h3 import H3NativeFit
+
+    refusal = _h3_processor_refusal() if refuse else None
+    if refusal:
+        return H3NativeFit((), refusal = refusal + hint)
+    notice = (
+        "MiniMax-H3 GGUF renders on the processor here, not on a graphics card, and one video can take several "
+        f"hours.{hint}"
+    )
+    return H3NativeFit((), notice = notice)
+
+
 def h3_gguf_host_shortfall(*args: Any, **kwargs: Any) -> Optional[str]:
     fit = h3_gguf_host_fit(*args, **kwargs)
     return fit.refusal if fit else None
@@ -2195,12 +2245,19 @@ def h3_gguf_host_fit(
             )
             target = video_sd_cpp.h3_target(target)
         torchless = target.backend == "cpu" and h3_gguf_takes_vulkan_card(repo_id, gguf_filename)
-        # The loader checks no CPU render, and a user's own sd-cli may be a CPU build.
+        binary = find_sd_cpp_binary()
+        if (
+            not torchless
+            and target.device == "cpu"
+            and sys.platform != "darwin"
+            and (not binary or is_managed_binary(binary))
+        ):
+            # No room there is refused before this check.
+            return _h3_processor_fit(refuse = False)
         if not torchless and (
             target.device not in ("cuda", "mps") or forces_cpu_backend(target.device)
         ):
             return None
-        binary = find_sd_cpp_binary()
         card = selected_card_identity(gpu_ordinal)
         wanted = h3_install_accelerator(_install_accelerator_for(target.backend), card)
         accelerator = "vulkan" if torchless else preferred_accelerator(wanted, card)
@@ -2274,13 +2331,34 @@ def h3_gguf_host_fit(
             )
             return fit if fit.refusal or fit.notice else None
 
+        if torchless:
+            card = _h3_vulkan_card()
+            if card is None:
+                return None
+            if not card.renders:
+                return _h3_processor_fit(refuse = live is not None)
+            amd, mappable, shares_ram = card.amd, card.maps, card.shares_ram
+            room = ram if live is None else min(ram, live)
+            found = judge(te, room)
+            if found is None or not found.refusal:
+                return found
+            # Too little RAM: the load moves to the processor instead of refusing.
+            if "Memory mode to Auto" in found.refusal:
+                return _h3_processor_fit(
+                    refuse = live is not None,
+                    hint = " Set Memory mode to Auto to use the graphics card.",
+                )
+            if (
+                mappable
+                and shares_ram
+                and mode != "low_vram"
+                and room >= h3.H3_NATIVE_HOST_OVERHEAD_BYTES
+            ):
+                # Memory set aside for the chip can hold its working copy; the load reads it.
+                return None
+            return _h3_processor_fit(refuse = live is not None)
         if judge(te, ram) is None:
             return None
-        if torchless:
-            # Too little RAM: the load moves to the processor instead of refusing.
-            mappable = shares_ram = _h3_radeon_maps_from_disk()
-            found = judge(te, ram if live is None else min(ram, live)) if mappable else None
-            return None if found is None or found.refusal else found
         # Without a usable GPU build the loader renders on the CPU; on a Mac the loader never checks for one.
         if not h3_gpu_build_expected(None if target.device == "mps" else binary, accelerator):
             return None
@@ -9940,18 +10018,9 @@ class VideoBackend:
                 from .diffusion_families import resolve_local_gguf_child
                 try:
                     resolve_local_gguf_child(root, gguf_filename or "")
-                    if fam.is_moe:
-                        resolve_local_gguf_child(root, moe_partner_filename(gguf_filename) or "")
                 except Exception as exc:  # noqa: BLE001 -- surface as client input error
                     raise ValueError(str(exc)) from exc
             elif root.is_file():
-                if fam.is_moe:
-                    partner = root.with_name(moe_partner_filename(root.name) or root.name)
-                    if not partner.is_file():
-                        raise ValueError(
-                            f"'{root.name}' is one expert of a dual-expert pair, but its partner "
-                            f"'{partner.name}' is not in the same folder."
-                        )
                 # Local FILE loads ignoring gguf_filename, so its suffix must match the kind.
                 suffix = root.suffix.lower()
                 if kind == "gguf" and suffix != ".gguf":
@@ -9966,6 +10035,10 @@ class VideoBackend:
                     )
             elif path_shaped:
                 raise ValueError(f"Local model path '{repo_id}' does not exist.")
+            if fam.is_moe and root.exists():
+                from .video_release_files import local_partner, missing_partner_message
+                if local_partner(repo_id, gguf_filename) is None:
+                    raise ValueError(missing_partner_message(repo_id, gguf_filename))
         normalize_transformer_quant(transformer_quant)
         if fam.name == "ltx-2.5":
             from .video_ltx25 import ltx25_te_quant_scheme
@@ -11224,6 +11297,9 @@ class VideoBackend:
         selected_card = selected_card_identity(gpu_ordinal)
 
         def on_processor(why: str) -> None:
+            # The outgoing model is unloaded only at commit.
+            if refusal := _h3_processor_refusal(_resident_video_cpu_release_gb()):
+                raise RuntimeError(refusal)
             logger.warning("video.h3_vulkan_card: rendering on the processor: %s", why)
             self._run_load_h3_native(
                 repo_id = repo_id,
@@ -13963,15 +14039,10 @@ class VideoBackend:
     @staticmethod
     def _h3_bundled_repo(repo_id: str, filename: str, hub_repo: str) -> str:
         """Local bundle with filename, else Hub repo; the bundle carries its own Qwen and VAEs."""
-        root = Path(repo_id).expanduser()
-        if root.is_dir():
-            from .diffusion_families import resolve_local_gguf_child
-            try:
-                resolve_local_gguf_child(root, filename)
-            except Exception:  # noqa: BLE001 -- not in the local clone, so the Hub copy it is
-                return hub_repo
-            return repo_id
-        return hub_repo
+        from .video_release_files import companion_folder
+
+        folder = companion_folder(repo_id, filename)
+        return hub_repo if folder is None else str(folder)
 
     @staticmethod
     def _h3_text_encoder_repo(repo_id: str, qwen_filename: str) -> str:
@@ -19828,17 +19899,17 @@ class VideoBackend:
         fetch: Optional[tuple[str, Optional[str]]] = None,
     ) -> Path:
         root = Path(repo_id).expanduser()
-        if root.is_file():
-            partner = moe_partner_filename(root.name)
-            if partner is None:
-                raise ValueError(f"'{root.name}' does not name a high_noise / low_noise expert.")
-            path = root.with_name(partner)
-            if not path.is_file():
-                raise FileNotFoundError(f"The partner expert '{path}' does not exist.")
-            return path
-        partner = moe_partner_filename(gguf_filename)
+        picked = root.name if root.is_file() else gguf_filename
+        partner = moe_partner_filename(picked)
         if partner is None:
-            raise ValueError(f"'{gguf_filename}' does not name a high_noise / low_noise expert.")
+            raise ValueError(f"'{picked}' does not name a high_noise / low_noise expert.")
+        if root.exists():
+            from .video_release_files import local_partner, missing_partner_message
+
+            path = local_partner(repo_id, gguf_filename)
+            if path is None:
+                raise FileNotFoundError(missing_partner_message(repo_id, gguf_filename))
+            return path
         return VideoBackend._resolve_checkpoint_path(
             repo_id, partner, hf_token, local_files_only = local_files_only, fetch = fetch
         )

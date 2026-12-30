@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
+from pydantic import ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 from auth import policy
 from auth.authentication import authenticated_via_api_key, get_current_subject
@@ -19,6 +19,7 @@ from core.backup import (
     restore,
 )
 from utils import backup_settings
+from utils.lazy_model import BaseModel
 
 
 def _require_ui_session(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
