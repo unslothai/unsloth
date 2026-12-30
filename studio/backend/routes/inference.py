@@ -54295,6 +54295,7 @@ async def _anthropic_in_process_messages(
                 server_tools = server_tools,
             )
         elif server_tools:
+            _expect_terminal_usage(monitor_id)
             response = await _anthropic_in_process_tool_message(
                 chat_req,
                 request,
@@ -55059,6 +55060,7 @@ async def anthropic_messages(
                 context_overflow = _overflow_truncation_policy(payload),
                 payload = payload,
                 **_reasoning_args,
+                monitor_id = monitor_id,
             )
         )
 
@@ -56733,6 +56735,7 @@ async def _anthropic_passthrough_non_streaming(
     thinking_budget_tokens = None,
     context_overflow = None,
     payload = None,
+    monitor_id = None,
 ):
     body = _build_passthrough_payload(
         openai_messages,
@@ -56769,6 +56772,7 @@ async def _anthropic_passthrough_non_streaming(
         _uncut_messages, _cut_scope, _truncated_messages = await _prepare_passthrough_cut(
             llama_backend, body, context_overflow, payload, thinking_budget_tokens
         )
+        _expect_terminal_usage(monitor_id)
         resp = await upstream.post(body, timeout = _timeout, answer_stops = answer_stops)
         while (
             resp.status_code != 200
