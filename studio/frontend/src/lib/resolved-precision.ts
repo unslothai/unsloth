@@ -237,8 +237,12 @@ function denseDtypeLabel(dtype: string | null | undefined): string {
 }
 
 /** "gguf" means as stored, not BF16: sd.cpp has no runtime TE quant. */
-export function denseTextEncoderBuildLabel(status: { dtype?: string | null }): string {
-  return status.dtype === "gguf" ? "As in checkpoint" : denseDtypeLabel(status.dtype);
+export function denseTextEncoderBuildLabel(status: {
+  dtype?: string | null;
+  text_encoder_stored_precision?: string | null;
+}): string {
+  if (status.dtype === "gguf") return "As in checkpoint";
+  return storedPrecisionLabel(status.text_encoder_stored_precision) ?? denseDtypeLabel(status.dtype);
 }
 
 const DENOISER_PLACEMENTS: Record<string, { label: string; detail: string }> = {

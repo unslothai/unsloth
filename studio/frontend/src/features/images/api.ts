@@ -68,6 +68,7 @@ export interface DiffusionStatus {
   // Engaged runtime build, not the request; null = GGUF ran as-is.
   transformer_quant?: string | null;
   transformer_stored_precision?: string | null;
+  text_encoder_stored_precision?: string | null;
   transformer_quant_backend?: string | null;
   transformer_quant_backend_reason?: string | null;
   text_encoder_quant?: string | null;

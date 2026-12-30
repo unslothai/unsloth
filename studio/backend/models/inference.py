@@ -7507,6 +7507,10 @@ class DiffusionStatusResponse(BaseModel):
         description = "Precision a pre-quantized checkpoint is published in (bnb-4bit, fp8, ...), "
         "or null for a dense or GGUF one. `dtype` is the compute dtype.",
     )
+    text_encoder_stored_precision: Optional[str] = Field(
+        None,
+        description = "bnb-4bit or bnb-8bit when the loaded text encoder is a pre-quantized one, else null.",
+    )
     transformer_quant_backend: Optional[str] = Field(
         None,
         description = "Which NVFP4 kernel path the loaded DiT actually runs: flashinfer | "
@@ -9815,6 +9819,10 @@ class VideoStatusResponse(BaseModel):
         None,
         description = "Precision a pre-quantized checkpoint is published in (bnb-4bit, fp8, ...), "
         "or null for a dense or GGUF one. `dtype` is the compute dtype.",
+    )
+    text_encoder_stored_precision: Optional[str] = Field(
+        None,
+        description = "bnb-4bit or bnb-8bit when the loaded text encoder is a pre-quantized one, else null.",
     )
     transformer_quant_backend: Optional[str] = Field(
         None,
