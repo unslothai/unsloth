@@ -257,6 +257,7 @@ class _Walk:
         self.state[held] = {**old, **new}
 
     def _either(self, acts):
+        """Each alternative starts from the same state."""
         before, found, states = self.state, [], []
         for act in acts:
             self.state = dict(before)
@@ -267,6 +268,7 @@ class _Walk:
         return self._one_of(*found)
 
     def _perhaps(self, act):
+        """For what may not run, or not to its end."""
         before = dict(self.state)
         found = act()
         if self.state != before:
@@ -301,6 +303,7 @@ class _Walk:
         return [value for values in ranked for value in values[:_MAX_VALUES]]
 
     def _rows(self, columns) -> list:
+        """Every combination or, if they are too many, some with each value, paths first."""
         columns = [*map(tuple, columns)]
         if math.prod(map(len, columns)) <= _MAX_ROWS:
             return list(itertools.product(*columns))
@@ -671,6 +674,7 @@ class _Walk:
         self.state = self._joined([self.state, *left])
 
     def _repeat(self, items, turn, test) -> list:
+        """Runs the turns and returns the states a `break` left with."""
         outer = self.now.loop, self.now.guarded, self.now.skipping, self.room
         self.now.loop, self.now.skipping, ends = ([], []), False, []
         begin, last, stopped = dict(self.state), None, False
