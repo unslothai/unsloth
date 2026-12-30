@@ -22,17 +22,23 @@ LINE = "Windows will make its page file about"
 SLOWER = re.compile(
     r"runs slower, down to half the speed, because drive C: .* Free about (\d+) GB on C:"
 )
-SHORT = {"pagefile_growth": 24 * 1024, "pagefile_held": 19 * 1024}
+SHORT = {
+    "pagefile_growth": 24 * 1024,
+    "pagefile_held": 19 * 1024,
+    "pagefile_lock_held": 9 * 1024,
+}
 ROOM = {"pagefile_growth": 24 * 1024, "pagefile_held": 0}
 
 
 def _drive(free_gb):
     growth = min(56 * 1024, (free_gb - 1) * 1024)
-    spare = (free_gb - 20) * 1024
+    spare, lock_spare = (free_gb - 20) * 1024, (free_gb - 10) * 1024
     return {
         "pagefile_growth": growth,
         "pagefile_held": max(0, growth - max(0, spare)),
         "pagefile_below": max(0, -spare),
+        "pagefile_lock_held": max(0, growth - max(0, lock_spare)),
+        "pagefile_lock_below": max(0, -lock_spare),
     }
 
 
@@ -144,6 +150,28 @@ def test_the_named_space_brings_the_locked_experts_back(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_the_experts_stay_locked_down_to_half_the_free_space(tmp_path):
+    models = str(tmp_path / "models")
+    H.materialize(models)
+    plan = _plans(
+        tmp_path, models, {("drive", str(gb)): (QWEN4, _4070, _drive(gb)) for gb in range(8, 41, 4)}
+    )
+    kept = []
+    for gb in range(8, 41, 4):
+        row = plan["drive", str(gb)]
+        warning = row["warning"] or ""
+        locked = row["env_added"].get("GGML_CUDA_REGISTER_HOST") != "0"
+        assert locked != bool(SLOWER.search(warning)), gb
+        if locked and LINE in warning:
+            assert re.search(r"Free about \d+ GB on C:, or move the page file", warning), gb
+            grown = int(re.search(LINE + r" (\d+) GB", warning)[1])
+            assert gb - grown >= 9, gb
+            assert _value(row["argv"], "--cache-ram") == "0", gb
+            kept.append(gb)
+    assert kept and "slower" in plan["drive", "8"]["warning"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_the_rest_of_the_plan_stays_as_it_is(tmp_path):
     models = str(tmp_path / "models")
     H.materialize(models)
@@ -178,7 +206,7 @@ def test_the_rest_of_the_plan_stays_as_it_is(tmp_path):
     off = [plan["off", 8, rule] for rule in ("old", "new")]
     assert off[0]["env_added"].keys() == off[1]["env_added"].keys()
     assert _value(off[0]["argv"], "--cache-ram") == _value(off[1]["argv"], "--cache-ram")
-    limit = plan["limit", 15, "new"]["env_added"]["LLAMA_MOE_CACHE_PIN_MAX_MIB"]
+    limit = plan["limit", 8, "new"]["env_added"]["LLAMA_MOE_CACHE_PIN_MAX_MIB"]
     assert int(limit) >= 1024
 
 
@@ -272,9 +300,12 @@ def _page_file(
 
     limit = min(3 * RAM, disk_gb * 1024 // 8) if mode == "system" else 0
     growth = max(0, min(limit - PAGE_FILE, (free_gb - 1) * 1024))
-    spare = free_gb * 1024 - L._pagefile_drive_reserve_mib(disk_gb * 1024)
-    held = max(0, growth - max(0, spare))
-    return L._WindowsPagefile(mode, growth, False, held, drive, max(0, -spare))
+    reserve = L._pagefile_drive_reserve_mib(disk_gb * 1024)
+    spare, lock_spare = free_gb * 1024 - reserve, free_gb * 1024 - reserve // 2
+    held, lock_held = (max(0, growth - max(0, x)) for x in (spare, lock_spare))
+    return L._WindowsPagefile(
+        mode, growth, False, held, drive, max(0, -spare), lock_held, max(0, -lock_spare)
+    )
 
 
 def _step(
@@ -458,3 +489,25 @@ def test_one_saved_chat_is_priced_as_the_server_saves_it(monkeypatch):
     assert size() == size("--ctx-checkpoints", "32") > size("--ctx-checkpoints", "8") > none
     assert size("--swa-checkpoints", "8") == size("--ctx-checkpoints", "8")
     assert size(env = {"LLAMA_ARG_CTX_CHECKPOINTS": "8"}) == size("--ctx-checkpoints", "8")
+
+
+def test_experts_in_ram_are_counted_in_full(monkeypatch):
+    """Measured with Qwen3.6-35B, a 12 GB card and --load-mode none: 19,241 MiB in RAM, 7,383 MiB on the card."""
+    from core.inference import llama_cpp as L
+
+    gib = 1024**3
+    backend = L.LlamaCppBackend()
+    monkeypatch.setattr(backend, "_gguf_read_bytes", lambda *a, **k: 20 * gib)
+    monkeypatch.setattr(backend, "_gguf_tensor_scan", lambda *a, **k: (None, {}, 18 * gib))
+
+    def in_ram(*flags):
+        cmd = ["llama-server", "-m", "model.gguf", "-c", "8192", "--fit", "on", *flags]
+        card = [(0, 11 * 1024, 12 * 1024)]
+        return backend._windows_launch_commit_bytes(
+            cmd, card, {}, price_gpu = True, price_displaced = True
+        )[0]
+
+    cache = ("--moe-cache-mib", "auto")
+    assert in_ram("--load-mode", "none", *cache) >= 18 * gib
+    assert in_ram("--load-mode", "none") < 12 * gib
+    assert in_ram(*cache) == 0

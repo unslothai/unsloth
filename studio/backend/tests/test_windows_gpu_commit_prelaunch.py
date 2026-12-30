@@ -320,6 +320,26 @@ class TestPageFile:
         assert (state.growth_mib, state.held_back_mib) == (growth * _MIB, held * _MIB)
         assert not state.partly_unread
 
+    @pytest.mark.parametrize(
+        "drive, held, below",
+        [
+            ((4, 2000, 150), 0, 0),
+            ((2, 400, 27), 9, 0),
+            ((2, 80, 14), 0, 0),
+            ((2, 80, 4), 3, 1),
+            ((4, 400, 8), 7, 2),
+        ],
+    )
+    def test_locked_weights_may_use_half_of_the_free_space(self, monkeypatch, drive, held, below):
+        monkeypatch.setattr(sys, "platform", "win32")
+        self._registry(monkeypatch, ["?:\\pagefile.sys"])
+        monkeypatch.setattr(llama_cpp_module, "_windows_total_ram_mib", lambda: 32 * _MIB)
+        monkeypatch.setattr(
+            llama_cpp_module, "_windows_pagefile_disk", lambda *a: tuple(v * _MIB for v in drive)
+        )
+        state = llama_cpp_module._windows_pagefile_state()
+        assert (state.lock_held_back_mib, state.lock_below_mib) == (held * _MIB, below * _MIB)
+
     def test_a_page_file_on_a_missing_drive_is_partly_unread(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "win32")
         self._registry(monkeypatch, ["D:\\pagefile.sys 0 0"])

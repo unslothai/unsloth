@@ -8185,6 +8185,9 @@ class _WindowsPagefile(NamedTuple):
     held_back_mib: int = 0
     short_drive: str = ""
     below_reserve_mib: int = 0
+    # The same two with half the reserve: without the page lock a model runs at down to half its speed.
+    lock_held_back_mib: int = 0
+    lock_below_mib: int = 0
 
 
 def _pagefile_drive_reserve_mib(disk_total_mib: int) -> int:
@@ -8325,7 +8328,7 @@ def _windows_pagefile_state() -> Optional[_WindowsPagefile]:
         ram_mib = _windows_total_ram_mib()
         system_drive = (os.environ.get("SystemDrive") or "C:").rstrip("\\")
         managed = unread = False
-        growth = held_back = most = below = 0
+        growth = held_back = most = below = lock_held = lock_below = 0
         short_drive = ""
         named = {path.lower() for path, _ in entries}
         chosen = [
@@ -8359,13 +8362,23 @@ def _windows_pagefile_state() -> Optional[_WindowsPagefile]:
             # Keep 1 GB of the drive free, as Windows does when growing for a crash dump.
             grows = max(0, min(maximum - current, disk_free - 1024))
             growth += grows
-            spare = disk_free - _pagefile_drive_reserve_mib(disk_total)
+            reserve = _pagefile_drive_reserve_mib(disk_total)
+            spare, lock_spare = disk_free - reserve, disk_free - reserve // 2
             held = max(0, grows - max(0, spare))
             held_back += held
+            lock_held += max(0, grows - max(0, lock_spare))
             if held > most:
                 most, short_drive, below = held, drive, max(0, -spare)
+                lock_below = max(0, -lock_spare)
         return _WindowsPagefile(
-            "system" if managed else "custom", growth, unread, held_back, short_drive, below
+            "system" if managed else "custom",
+            growth,
+            unread,
+            held_back,
+            short_drive,
+            below,
+            lock_held,
+            lock_below,
         )
     except Exception as e:  # noqa: BLE001
         _say_pagefile_unread(f"its settings ({e})")
@@ -36489,6 +36502,9 @@ class LlamaCppBackend:
                 argv, _env, auto_unmapped = auto_unmapped
             )
             private = spill if reserves_ram else 0
+            if private and price_displaced and _moe_cache_on(argv, _env):
+                # An expert cache keeps every expert in locked RAM and copies of some on the card.
+                private = max(private, (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2])
             # argv wins over LLAMA_ARG_*, as in llama.cpp.
             ctx_raw = _extra_args_device(argv, frozenset({"-c", "--ctx-size"}))
             if ctx_raw is None:
@@ -38906,7 +38922,7 @@ class LlamaCppBackend:
         shared_gpu_ids: Iterable[int] = (),
         integrated_gpu_ids: Iterable[int] = (),
     ) -> tuple[list[str], list[str]]:
-        """Gives up saved chats, a lookup table in RAM and locked weights, in this order, before the page file leaves its drive nearly full. Saved chats beyond one never make it larger, whatever the drive has."""
+        """Gives up saved chats and a lookup table in RAM before the page file leaves its drive nearly full, locked weights only at half that free space. Saved chats beyond one never make it larger, whatever the drive has."""
         if sys.platform != "win32" or _moe_switch(_WINDOWS_COMMIT_PLAN_ENV, env = env) == "off":
             return cmd, []
         pagefile, room = _windows_pagefile_state(), self._windows_commit_room_mib()
@@ -38925,6 +38941,10 @@ class LlamaCppBackend:
             grown = pagefile.growth_mib - held
             allowed = free - _pagefile_grows_ahead_mib()
             allowed = max(allowed, free + grown - _pagefile_grows_ahead_mib(grown))
+        lock_grown = pagefile.growth_mib - pagefile.lock_held_back_mib
+        lock_allowed = room
+        if pagefile.lock_held_back_mib:
+            lock_allowed = max(allowed, free + lock_grown - _pagefile_grows_ahead_mib(lock_grown))
         sidecars = (
             _extra_args_mtp_draft_path(cmd, env = env),
             _last_flag_value(cmd, frozenset({"--mmproj", "-mm"})),
@@ -39010,8 +39030,12 @@ class LlamaCppBackend:
                         fixed = still
                     else:
                         fixed -= unloaded
-            short = fixed + lock - allowed
+            short = fixed + lock - lock_allowed
             if short > 0 and lock > 0 and not _expert_lock_typed(env, backend):
+                grows = 0
+                for _ in range(4):
+                    # The further it grows, the earlier an older Windows makes it larger.
+                    grows = fixed + lock - free + _pagefile_grows_ahead_mib(grows)
                 keep = self._unlock_for_drive(
                     cmd, env, binary, lock - short, backend = backend, moe_cache = moe_cache
                 )
@@ -39028,7 +39052,7 @@ class LlamaCppBackend:
                 )
                 lock = keep
                 drive = pagefile.short_drive or "C:"
-                short += pagefile.below_reserve_mib
+                short = grows - lock_grown + pagefile.lock_below_mib
                 notices.append(
                     f"This model runs slower, down to half the speed, because drive {drive} with the "
                     f"Windows page file has too little free space. Free about {math.ceil(short / 1024)} GB on {drive}, or move the "
@@ -39068,15 +39092,20 @@ class LlamaCppBackend:
                 )
         if held and fixed + lock > allowed:
             grows = fixed + lock - free + (_pagefile_grows_ahead_mib() if early else 0)
-            notices.append(
+            line = (
                 f"Windows will make its page file about {math.ceil(grows / 1024)} GB larger for this "
                 "model, and its drive has little free space left."
-                + (
-                    " Other chats are not kept in memory, so going back to one reads it again."
-                    if own_cache_ram and chats >= _CACHE_RAM_MIN_USEFUL_MIB
-                    else ""
-                )
             )
+            if own_cache_ram and chats >= _CACHE_RAM_MIN_USEFUL_MIB:
+                line += " Other chats are not kept in memory, so going back to one reads it again."
+            if not notices:
+                drive = pagefile.short_drive or "C:"
+                short = fixed + lock - allowed + pagefile.below_reserve_mib
+                line += (
+                    f" Free about {math.ceil(short / 1024)} GB on {drive}, or move the page file to "
+                    f"another drive, under {self._GPU_COMMIT_SETTINGS_PATH}."
+                )
+            notices.append(line)
         return cmd, notices
 
     def _one_saved_chat_mib(self, cmd: Sequence[str], env: Mapping[str, str]) -> int:
