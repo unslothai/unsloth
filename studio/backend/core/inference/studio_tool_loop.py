@@ -1692,6 +1692,8 @@ async def _stream_with_studio_tools(
     claude_nudges = []
     max_reprompts = MAX_ACT_REPROMPTS
     last_reprompt_text = ""
+    # The reply a nudge followed, until a tool runs.
+    nudged_reply = ""
     thought_nudged = False
     reply_before_tools = ""
     provider_turns = 0
@@ -2105,13 +2107,17 @@ async def _stream_with_studio_tools(
                     not thought_nudged
                     and not answered_before_tools(conversation, reply_before_tools)
                     if thought_only
-                    else is_short_intent_without_action(visible_answer)
+                    # Asked once and still no call: the reply was the answer (#28572).
+                    else not nudged_reply
+                    and is_short_intent_without_action(visible_answer)
                 )
                 and not is_reprompt_repeat(intent_text, last_reprompt_text)
             ):
                 reprompts += 1
                 thought_nudged = thought_nudged or thought_only
                 last_reprompt_text = intent_text
+                if not thought_only:
+                    nudged_reply = visible_answer
                 prompt = reprompt_to_act_message(tool_hint)
                 stalled_hosted = turn.hosted_replay_text()
                 if stalled_hosted or visible_answer.strip():
@@ -2624,7 +2630,7 @@ async def _stream_with_studio_tools(
                 remaining -= 1
             turn_executed_real_tool = True
             executed_any = True
-            last_reprompt_text = ""
+            last_reprompt_text = nudged_reply = ""
             yield _sse(completion.tool_end_event())
             tool_messages.append(completion.tool_message())
             _completion_images = (
