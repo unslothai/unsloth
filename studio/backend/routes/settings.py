@@ -6089,7 +6089,6 @@ def _client_preferences_response(stored: dict) -> ClientPreferencesResponse:
             response = ClientPreferencesResponse.model_validate(values)
             break
         except ValidationError as exc:
-            # A backup can hold values this build rejects: read those as unset and keep the rest.
             for error in exc.errors():
                 section, *field = error["loc"]
                 kept = values[section]

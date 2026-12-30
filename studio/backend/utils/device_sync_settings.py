@@ -59,7 +59,6 @@ def update_client_preferences(changes: dict, base_prompt: Optional[dict] = None)
             saved = saved if isinstance(saved, dict) else {}
             current = {k: v for k, v in saved.items() if isinstance(v, str)}
             if not stored.get("restoreId"):
-                # An edit can arrive before this browser migrates its local-only fields.
                 current = {**base_prompt, **current}
                 stored = {**stored, "globalSystemPrompt": current}
             for key, value in changes["globalSystemPrompt"].items():
