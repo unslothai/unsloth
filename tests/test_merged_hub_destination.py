@@ -123,7 +123,9 @@ def saving(monkeypatch, tmp_path):
             records["repos"].append(kwargs)
 
         def repo_info(self, **kwargs):
-            return SimpleNamespace(private = records.get("existing_repo_private"))
+            return SimpleNamespace(
+                private = records.get("existing_repo_private", records["repos"][-1]["private"])
+            )
 
         def create_branch(self, **kwargs):
             records["branches"].append(kwargs)
