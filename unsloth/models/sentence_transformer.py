@@ -671,7 +671,7 @@ def _apply_lean_lora(peft_model):
 
 
 def _prepare_encoder_lora(peft_model):
-    from ._utils import _mark_unsloth_disable_data_parallel
+    from ._utils import _mark_unsloth_disable_data_parallel, _train_embedding_in_float32
     from .llama import ModulesToSaveWrapper, _keep_input_dtype, _unfreeze_modules_to_save
 
     _apply_lean_lora(peft_model)
@@ -683,6 +683,7 @@ def _prepare_encoder_lora(peft_model):
             for copy in module.modules_to_save.values():
                 if not isinstance(copy, torch.nn.Embedding):
                     _keep_input_dtype(copy)
+    _train_embedding_in_float32(peft_model)
     _mark_unsloth_disable_data_parallel(peft_model)
 
 
@@ -3619,6 +3620,11 @@ class FastSentenceTransformer(FastModel):
                 if random_state is not None:
                     from transformers import set_seed as transformers_set_seed
                     transformers_set_seed(random_state)
+                from ._utils import _save_new_tokens
+
+                modules_to_save = _save_new_tokens(
+                    inner_model, modules_to_save, kwargs.get("trainable_token_indices")
+                )
                 lora_options = inspect.signature(LoraConfig).parameters
                 lora_config = LoraConfig(
                     r = r,

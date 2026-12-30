@@ -140,6 +140,10 @@ __all__ = [
     "_raise_if_no_lora_targets_left",
     "_resolve_ensure_weight_tying",
     "_vllm_unmovable_embedding_modules",
+    "_own_embedding_names",
+    "_modules_for_new_tokens",
+    "_save_new_tokens",
+    "_train_embedding_in_float32",
     "_drop_tied_output_module",
     "_cover_untied_new_token_rows",
     "_raise_if_fast_inference_modules_to_save",
@@ -19261,6 +19265,82 @@ def _embedding_leaf(name):
 
 def _embedding_leaves(names):
     return {leaf for leaf in map(_embedding_leaf, names or ()) if leaf is not None}
+
+
+def _own_embedding_names(model):
+    """Paths of the input embedding and the head where a model has neither `embed_tokens` nor `lm_head`:
+    BERT says word_embeddings, ModernBERT tok_embeddings, GPT-NeoX embed_in and embed_out. None = the usual name."""
+    names = {id(module): name for name, module in model.named_modules()}
+    leaves = {name.rsplit(".", 1)[-1] for name in names.values()}
+
+    def path(getter, usual):
+        if usual in leaves:
+            return None
+        try:
+            return names.get(id(getattr(model, getter)())) or None
+        except Exception:
+            return None
+
+    return (
+        path("get_input_embeddings", "embed_tokens"),
+        path("get_output_embeddings", "lm_head"),
+        "lm_head" in leaves,
+    )
+
+
+def _modules_for_new_tokens(model, modules_to_save):
+    """`modules_to_save` with what it misses to train new tokens, and whether PEFT must tie the head to the embedding."""
+    if modules_to_save is None:
+        modules_to_save = []
+    elif isinstance(modules_to_save, str):
+        modules_to_save = [modules_to_save]
+    saved = _embedding_leaves(modules_to_save)
+    embedding, head, usual_head = _own_embedding_names(model)
+    heads = ["lm_head"] if usual_head else [head] if head else []
+    tie = None
+    if embedding is None:
+        names = ["embed_tokens", *heads]
+    elif heads and _model_ties_embeddings(model):
+        # PEFT rebuilds the head from the embedding, but only if the list has the usual name too.
+        names, tie = [embedding, "embed_tokens"], "lm_head" not in saved or None
+    else:
+        names = [embedding, *heads]
+    missing = [
+        name
+        for name in names
+        if name not in saved
+        and not any(name == str(x) or name.endswith("." + str(x)) for x in modules_to_save)
+    ]
+    if missing:
+        print(
+            "Unsloth: You added new tokens but did not specify if you wanted to "
+            f"train {' and '.join(reversed(missing))}.\nWe must turn it on for you."
+        )
+    return [*modules_to_save, *missing], tie
+
+
+def _save_new_tokens(
+    model,
+    modules_to_save,
+    trainable_token_indices = None,
+):
+    """For models that get their LoRA from PEFT directly: `modules_to_save` that also trains the added tokens."""
+    if trainable_token_indices or not getattr(model, "_need_to_train_embeddings", False):
+        return modules_to_save
+    return _modules_for_new_tokens(model, modules_to_save)[0]
+
+
+def _train_embedding_in_float32(model):
+    """Small updates vanish in a 16-bit table. Its rows reach the model in the model's own precision."""
+    from peft.utils.other import ModulesToSaveWrapper
+
+    embedding = model.get_input_embeddings()
+    if not isinstance(embedding, ModulesToSaveWrapper):
+        return
+    dtype = embedding.original_module.weight.dtype
+    if dtype in (torch.float16, torch.bfloat16):
+        embedding.modules_to_save.to(torch.float32)
+        embedding.register_forward_hook(lambda module, args, output: output.to(dtype))
 
 
 def _vllm_unmovable_embedding_modules(model, target_modules):
