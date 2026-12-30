@@ -105,10 +105,12 @@ function formatStderr(m: BenchmarkRunMetric): string | null {
 
 function formatDate(iso: string): string {
   try {
-    return new Date(iso).toLocaleDateString(undefined, {
+    const date = new Date(iso);
+    const thisYear = date.getFullYear() === new Date().getFullYear();
+    return date.toLocaleDateString(undefined, {
       day: "numeric",
       month: "short",
-      year: "numeric",
+      year: thisYear ? undefined : "numeric",
     });
   } catch {
     return iso;
@@ -356,7 +358,7 @@ function RunFacts({ detail }: { detail: BenchmarkRunDetail }) {
     <section className={cn(BENCH_CARD, "overflow-hidden")}>
       <div className="flex items-start justify-between gap-6 p-5">
         <div className="flex min-w-0 flex-col gap-0.5">
-          <h3 className="truncate font-heading text-ui-18 font-semibold leading-tight tracking-[-0.02em] text-foreground">
+          <h3 className="[overflow-wrap:anywhere] font-heading text-ui-18 font-semibold leading-tight tracking-[-0.02em] text-foreground">
             {detail.task}
           </h3>
           <p

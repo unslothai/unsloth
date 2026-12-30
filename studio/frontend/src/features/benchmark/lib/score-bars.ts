@@ -98,9 +98,13 @@ export function latestScores(
     bars.push({ model, label: labels.get(model) ?? model, ...s, run });
     byTask.set(run.task, bars);
   }
+  // Level scores keep the models' own order, so two groups never list them differently by chance.
   const groups = [...byTask.entries()].map(([task, bars]) => ({
     task,
-    bars: bars.sort((a, b) => b.score - a.score),
+    bars: bars.sort(
+      (a, b) =>
+        b.score - a.score || shown.indexOf(a.model) - shown.indexOf(b.model),
+    ),
   }));
   const best = groups
     .flatMap((g) => g.bars)

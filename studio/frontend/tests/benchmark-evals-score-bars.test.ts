@@ -64,6 +64,17 @@ test("the scoreboard keeps each model's latest run per task, best first", () => 
   assert.equal(latestScores(runs, 1).models.length, 1);
 });
 
+test("level scores list the models in the same order in every group", () => {
+  const level = [
+    run("1", "copa", "org/A", 0.7, null, "2026-10-01T00:00:00"),
+    run("2", "copa", "org/B", 0.6, null, "2026-10-02T00:00:00"),
+    run("3", "mmlu", "org/A", 0.42, null, "2026-10-03T00:00:00"),
+    run("4", "mmlu", "org/B", 0.42, null, "2026-10-04T00:00:00"),
+  ];
+  for (const g of latestScores(level, 7).groups)
+    assert.deepEqual(g.bars.map((b) => b.model), ["org/A", "org/B"]);
+});
+
 test("scoreboard rows are percent with stderr as the whisker, clamped by the chart", () => {
   const groups = scoreboardGroups(latestScores(runs, 7).groups, () => "#123456");
   const [mmlu, copa] = groups;
