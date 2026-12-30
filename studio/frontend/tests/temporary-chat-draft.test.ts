@@ -869,3 +869,18 @@ for (const existing of [false, true]) {
     assert.equal(drafts.latestDraft(shared), "Review this");
   });
 }
+
+test("sharing keeps the first chat's files when one is too large for the shared draft", async () => {
+  const tab = `?tab=${++tabs}`;
+  const drafts = await import(`../src/features/chat/utils/composer-draft.ts${tab}`);
+  const files = await import(`../src/features/chat/utils/draft-files.ts${tab}`);
+  const from = drafts.composerDraftKey("saved");
+  const shared = drafts.composerDraftKey("", true);
+  await files.keepDraftFiles(shared, [file("first.pdf")]);
+  drafts.stageComposerDraft(from, "Review this");
+  await files.keepDraftFiles(from, [Object.defineProperty(file("archive.zip"), "size", { value: 200 * 1024 * 1024 })]);
+  assert.equal(drafts.adoptCurrentDraft(), true);
+  assert.deepEqual((await files.draftFiles(shared)).map((f: File) => f.name), ["first.pdf", "archive.zip"]);
+  assert.deepEqual(rows.get(shared)?.files.map((f) => f.name), ["first.pdf"]);
+  assert.deepEqual(rows.get(from)?.files.map((f) => f.name), ["archive.zip"]);
+});

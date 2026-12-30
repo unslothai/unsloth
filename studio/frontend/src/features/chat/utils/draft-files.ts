@@ -190,8 +190,9 @@ export function adoptDraftFiles(from: string, to: string): void {
   });
   const copied = returnDraftFiles(to, merged, async (saved) => {
     const files = await incoming;
-    if (!files.length || kept.get(from) !== files || saved.reduce((n, file) => n + file.size, 0) > MAX_BYTES) return;
+    if (!files.length || kept.get(from) !== files) return;
     const table = drafts();
+    if ((await table.get(to))?.files.length !== saved.length) return;
     await table.db.transaction("rw", table, async () => {
       const row = await table.get(from);
       if (kept.get(from) !== files || revisionOf(row) !== revisions.get(from)) return;
