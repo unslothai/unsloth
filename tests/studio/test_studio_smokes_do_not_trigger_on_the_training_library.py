@@ -15,7 +15,6 @@ STUDIO_SMOKES = (
     "studio-inference-smoke.yml",
     "studio-ui-smoke.yml",
     "studio-update-smoke.yml",
-    "studio-windows-api-smoke.yml",
     "studio-windows-inference-smoke.yml",
     "studio-windows-ui-smoke.yml",
     "studio-mac-ui-smoke.yml",
