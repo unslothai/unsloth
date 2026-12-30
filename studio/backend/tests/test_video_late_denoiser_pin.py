@@ -63,6 +63,36 @@ def test_a_denoiser_too_big_to_pin_whole_pins_its_last_blocks_before_the_encoder
     assert callable(kwargs["byte_cap"]) and kwargs["from_last"] is True
 
 
+@pytest.mark.parametrize("dtype", ["float8_e4m3fn", "bfloat16", "float16"])
+def test_fp8_and_16_bit_files_follow_the_same_rule(monkeypatch, dtype):
+    """Plain tensors, priced by their real size: 1 or 2 bytes per weight."""
+    monkeypatch.delenv(_SWITCH, raising = False)
+    pipe = _pipe()
+    for block in pipe.transformer.blocks:
+        block.weight.data = block.weight.data.to(getattr(torch, dtype))
+    size = dm._module_offload_registered_mib(pipe.transformer)
+    assert (size < 12) == (dtype == "float8_e4m3fn")
+
+    def locked(budget):
+        _plan_only(monkeypatch, budget)
+        out = []
+        monkeypatch.setattr(
+            dm,
+            "_defer_pinning",
+            lambda _p, m, *_a, **kw: (
+                out.append(("dit" if m is pipe.transformer else "te", bool(kw.get("byte_cap"))))
+                or True
+            ),
+        )
+        dm._apply_streaming_offload(pipe, "cuda", None)
+        return out
+
+    assert locked(size - 1) == [("dit", True), ("te", True)]
+    assert locked(size) == [("dit", False), ("te", True)]
+    monkeypatch.setenv(_SWITCH, "0")
+    assert locked(size - 1) == [("te", True)]
+
+
 def test_the_switch_restores_the_encoder_only_prefix(plan, monkeypatch):
     monkeypatch.setenv(_SWITCH, "0")
     assert [name for name, _ in plan(10)] == ["te"]
