@@ -1192,14 +1192,14 @@ class _Notes:
         self.last = len(self.lines) - 1
         newest = dict(zip(self.source_of, dropped))
         self.pairs = [_standins(newest[source]) for source in range(self.last + 1)[-2:]]
-        self.older = sum(source < self.last for source in self.source_of)
-        self.dropped = dropped
+        self.before = [e for e, source in zip(dropped, self.source_of) if source < self.last]
+        self.older = len(self.before)
         self.changed: list[str] = []
 
     def name_changes(self, chars: float) -> None:
         """No search finds them all, so each file that a removed call changed is named."""
         said: dict[str, list[str]] = {}
-        for exchange in self.dropped[: self.older]:
+        for exchange in self.before:
             path = str(exchange.arguments.get("path") or "")
             if exchange.name not in _FILE_WRITING_TOOLS or not path:
                 continue

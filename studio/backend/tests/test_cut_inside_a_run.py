@@ -540,6 +540,28 @@ def test_a_record_names_every_file_that_the_calls_changed():
     assert notes.changed == ["a.py", "c.py"]
 
 
+def test_a_page_read_between_the_edits_hides_none_of_them():
+    rows = []
+    for at, (name, arguments) in enumerate(
+        [
+            ("web_search", {"url": "https://example.com/a"}),
+            ("edit_file", {"path": "a.py"}),
+            ("web_search", {"url": "https://example.com/a"}),
+            ("edit_file", {"path": "b.py"}),
+            ("web_search", {"url": "https://example.com/a"}),
+        ]
+    ):
+        call = {"id": f"c{at}", "function": {"name": name, "arguments": json.dumps(arguments)}}
+        rows += [
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": f"c{at}", "name": name, "content": f"Row {at}."},
+        ]
+    notes = turn_record._Notes(turn_record._exchanges(rows), [], False)
+    assert notes.source_of == [2, 0, 2, 1, 2]
+    notes.name_changes(1000)
+    assert notes.changed == ["a.py", "b.py"]
+
+
 @pytest.mark.parametrize("window", [8180, 8225, 8765])
 def test_a_shorter_note_alone_does_not_have_everything_read_again(chat, monkeypatch, window):
     # At these sizes the note about the earlier turns is all that is over the line at some step.
