@@ -94,6 +94,12 @@ from .import_fixes import fix_transformers_fp8_modulelist_experts
 fix_transformers_fp8_modulelist_experts()
 del fix_transformers_fp8_modulelist_experts
 
+# Must run before any config is read.
+from ._config_versions import fix_transformers_configs_of_other_versions
+
+fix_transformers_configs_of_other_versions()
+del fix_transformers_configs_of_other_versions
+
 # Tokenizer files naming host paths (vocab_file, vocab, merges, ...); the GPU route installs it in _gpu_init.
 from .import_fixes import fix_transformers_tokenizer_config_vocab_file_override
 

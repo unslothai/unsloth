@@ -285,6 +285,7 @@ from .diffusion_auto_policy import (
     precision_refusal_message,
 )
 from .diffusion_nvfp4_flag import nvfp4_diffusion_enabled
+from .native_unused_settings import H3_SPEEDS, unused_record, unused_settings, VIDEO_SPEEDS
 from .diffusion_nvfp4_route import with_route_scope
 from .diffusion_nvfp4_install import nvfp4_backend_fields as _nvfp4_backend_fields
 from .diffusion_transformer_quant import (
@@ -9628,13 +9629,6 @@ def _skip_pipe(state: Any, pipe: Any = None) -> Any:
     return _denoiser_view(pipe, h3_denoiser_component(getattr(state, "h3_task", None)))
 
 
-def _is_static_cache_request(value: Optional[str]) -> bool:
-    try:
-        return normalize_transformer_cache(value) == TC_STATIC
-    except ValueError:
-        return False
-
-
 def _views_for(pipe: Any, fam: VideoFamily) -> tuple[Any, ...]:
     if fam.is_moe and getattr(pipe, "transformer_2", None) is not None:
         return (pipe, _SecondDiTView(pipe))
@@ -10653,12 +10647,14 @@ class VideoBackend:
         except Exception as exc:  # noqa: BLE001 - a safety net, never a new failure
             logger.debug("dynamo import gate skipped: %r", exc)
         try:
+            from .._gtx10_attention import attend_in_float32_on_gtx10
             from .._triton_guard import ensure_triton_builds
 
             if getattr(self._loading, "engine", None) != "sd_cpp":
                 ensure_triton_builds(
                     logger, kwargs.get("gpu_ordinal"), "video", replaces = self._state is not None
                 )
+                attend_in_float32_on_gtx10(kwargs.get("gpu_ordinal"), logger)
             fam = _detect_load_family(
                 kwargs["repo_id"],
                 kwargs.get("gguf_filename"),
@@ -11525,6 +11521,9 @@ class VideoBackend:
         # NAMED so a static step-skip ask can be recorded as declined: sd.cpp runs every step itself.
         transformer_cache: Optional[str] = None,
         speed_mode: Optional[str] = None,
+        attention_backend: Optional[str] = None,
+        int8_attention: Optional[str] = None,
+        text_encoder_quant: Optional[str] = None,
         # Named, not swallowed by **_, or an offline load would fetch the bundle and sd-cli.
         local_files_only: bool = False,
         allow_vulkan_card: bool = True,
@@ -11621,6 +11620,9 @@ class VideoBackend:
                 gpu_ordinal = gpu_ordinal,
                 transformer_cache = transformer_cache,
                 speed_mode = speed_mode,
+                attention_backend = attention_backend,
+                int8_attention = int8_attention,
+                text_encoder_quant = text_encoder_quant,
                 local_files_only = local_files_only,
                 allow_vulkan_card = False,
             )
@@ -12286,7 +12288,7 @@ class VideoBackend:
                                     RESOLVED_FELL_BACK if h3_max_declined else None,
                                 ),
                                 "attention_backend": (
-                                    None,
+                                    attention_backend,
                                     "sage" if h3_sage else "auto" if timed_attn else "flash",
                                     "sd.cpp SageAttention (speed_mode=max)"
                                     if h3_sage
@@ -12294,18 +12296,18 @@ class VideoBackend:
                                     if timed_attn
                                     else "sd.cpp diffusion flash attention"
                                     + (f"; {H3_SAGE_UNAVAILABLE}" if h3_max_declined else ""),
+                                    None
+                                    if h3_sage and str(attention_backend).startswith("sage")
+                                    else RESOLVED_UNSUPPORTED,
                                 ),
-                                **(
+                                **unused_record(
                                     {
-                                        "transformer_cache": (
-                                            transformer_cache,
-                                            "off",
-                                            "static step skip is not supported by the native sd.cpp runtime",
-                                            RESOLVED_UNSUPPORTED,
-                                        )
-                                    }
-                                    if _is_static_cache_request(transformer_cache)
-                                    else {}
+                                        "speed_mode": speed_mode,
+                                        "transformer_cache": transformer_cache,
+                                        "int8_attention": int8_attention,
+                                        "text_encoder_quant": text_encoder_quant,
+                                    },
+                                    H3_SPEEDS,
                                 ),
                             }
                         ),
@@ -15212,6 +15214,9 @@ class VideoBackend:
                 local_files_only = local_files_only,
                 transformer_cache = transformer_cache,
                 speed_mode = speed_mode,
+                attention_backend = attention_backend,
+                int8_attention = int8_attention,
+                text_encoder_quant = text_encoder_quant,
             )
             return self.status()
         if video_sd_cpp.runs_natively(fam, kind):
@@ -15230,6 +15235,7 @@ class VideoBackend:
                 local_files_only = local_files_only,
                 speed_mode = speed_mode,
                 attention_backend = attention_backend,
+                int8_attention = int8_attention,
                 transformer_cache = transformer_cache,
                 transformer_quant = transformer_quant,
                 text_encoder_quant = text_encoder_quant,
@@ -24624,6 +24630,7 @@ class VideoBackend:
                 "resolved": None,
                 "precision_options": None,
                 "text_encoder_options": None,
+                "native_unused_settings": None,
                 "precision_options_card": None,
             }
         from hub.utils.gguf import extract_quant_token
@@ -24710,6 +24717,11 @@ class VideoBackend:
                 model_kind = state.kind,
                 base = state.base_repo,
                 target = next_load_target,
+            ),
+            "native_unused_settings": (
+                unused_settings(H3_SPEEDS if fam.name == "minimax-h3" else VIDEO_SPEEDS)
+                if state.engine == "sd_cpp"
+                else None
             ),
             # The card those verdicts were judged on, so a pick for another card does not inherit its probe failures.
             "precision_options_card": physical_gpu_id_for_ordinal(

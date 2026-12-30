@@ -63,6 +63,7 @@ export interface VideoStatus {
   loaded: boolean;
   precision_options?: Record<string, string | null> | null;
   text_encoder_options?: Record<string, string | null> | null;
+  native_unused_settings?: Record<string, Record<string, string>> | null;
   precision_options_card?: number | null;
   repo_id: string | null;
   display_repo_id?: string | null;
@@ -557,7 +558,8 @@ export async function fetchGalleryVideoExport(
   format: "webm" | "gif",
 ): Promise<Blob> {
   const res = await authFetch(
-    `/api/inference/video/gallery/${id}/export?format=${format}`,
+    // The browser keeps an export for a year: raise v when exports of the same clip change.
+    `/api/inference/video/gallery/${id}/export?format=${format}&v=2`,
   );
   if (!res.ok) throw new Error(await readFastApiError(res));
   return res.blob();

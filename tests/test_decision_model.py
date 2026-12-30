@@ -993,6 +993,13 @@ def test_push_to_hub_merged_uploads_a_complete_checkpoint(checkpoint, monkeypatc
             pushed["private"] = private
             return types.SimpleNamespace(repo_id = f"me/{repo_id}")
 
+        def repo_info(
+            self,
+            repo_id,
+            repo_type = None,
+        ):
+            return types.SimpleNamespace(private = pushed["private"])
+
         def upload_folder(self, folder_path, repo_id, **kwargs):
             pushed["repo_id"] = repo_id
             pushed["complete"] = decision.is_decision_checkpoint(folder_path)
