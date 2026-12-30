@@ -12262,6 +12262,7 @@ class _GroupPinner:
             self.wait(group)
 
     def pause(self) -> None:
+        """No host copy changes place until ``resume``: a render reads them."""
         if self.pace.paused or (self._started and not self._thread.is_alive()):
             return
         rate, left = self.pace.rate(), self.pace.left_bytes()
