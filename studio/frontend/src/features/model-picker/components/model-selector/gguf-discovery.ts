@@ -40,12 +40,16 @@ export function mergePickerGgufVariants<V extends GgufVariantDetail>(
       .filter((v) => v.filename)
       .map((v) => [v.filename.toLowerCase(), v]),
   );
+  const remoteByQuant = new Map(
+    remote.map((v) => [v.quant.toLowerCase(), v]),
+  );
   const merged = new Map<string, V>();
   const seen = new Set<V>();
   for (const local of cached) {
-    const published = local.filename
-      ? remoteByFile.get(local.filename.toLowerCase())
-      : undefined;
+    const published =
+      (local.filename
+        ? remoteByFile.get(local.filename.toLowerCase())
+        : undefined) ?? remoteByQuant.get(local.quant.toLowerCase());
     if (published) seen.add(published);
     // Keep the local quant key: the loaded badge and pin keys match it exactly.
     const row = withHubState(local, published);
