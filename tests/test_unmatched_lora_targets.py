@@ -22,7 +22,7 @@ _SIZES = dict(
 )
 
 
-def _warnings(
+def _attach(
     name,
     target_modules,
     monkeypatch,
@@ -48,8 +48,13 @@ def _warnings(
     model = getattr(module, api).get_peft_model(
         model, r = 2, target_modules = target_modules, use_gradient_checkpointing = False, **kwargs
     )
-    assert any(p.requires_grad for p in model.parameters())
-    return [message for message in records if "match nothing" in message]
+    trained = [name for name, p in model.named_parameters() if p.requires_grad]
+    assert trained
+    return trained, [message for message in records if "match nothing" in message]
+
+
+def _warnings(*args, **kwargs):
+    return _attach(*args, **kwargs)[1]
 
 
 @pytest.mark.parametrize("name", ["Llama", "GptOss", "Qwen3Moe"])
@@ -70,11 +75,16 @@ def test_a_misspelt_name_is_named_once_with_the_real_one(name, monkeypatch):
         ("GptOss", _STANDARD, {}),
         ("GptOss", ["q_proj", "gate_up_proj"], {}),
         ("GptOss", ["q_proj", "up_proj"], {}),
-        ("Mixtral", ["q_proj", "w1", "w2", "w3"], {}),
     ],
 )
 def test_names_that_are_there_stay_silent(name, target_modules, kwargs, monkeypatch):
     assert _warnings(name, target_modules, monkeypatch, **kwargs) == []
+
+
+def test_mixtral_expert_names_are_reported_only_where_they_train_nothing(monkeypatch):
+    # PEFT < 0.19 does not map them to the stacked experts of transformers 5.
+    trained, messages = _attach("Mixtral", ["q_proj", "w1", "w2", "w3"], monkeypatch)
+    assert any("experts" in name for name in trained) == (messages == [])
 
 
 def test_a_right_name_at_a_wrong_path(monkeypatch):
