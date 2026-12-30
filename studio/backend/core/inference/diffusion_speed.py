@@ -2602,6 +2602,24 @@ def _fuse_qkv(pipe: Any, logger: Any) -> bool:
     return engaged
 
 
+def unfuse_qkv(pipe: Any) -> None:
+    unet = _denoiser_unet(pipe)
+    vae = getattr(pipe, "vae", None)
+    for module in (*(_denoiser_dits(pipe) if unet is None else [unet]), vae):
+        if not callable(getattr(module, "unfuse_qkv_projections", None)):
+            continue
+        parts = [m for m in module.modules() if m.__dict__.get("fused_projections") is True]
+        if not parts:
+            continue
+        restore_unfused_projections(module)
+        module.unfuse_qkv_projections()
+        for part in parts:
+            for name in ("to_qkv", "to_kv", "to_added_qkv"):
+                if hasattr(part, name):
+                    delattr(part, name)
+            part.fused_projections = False
+
+
 DROP_UNFUSED_QKV_ENV = "UNSLOTH_DIFFUSION_DROP_UNFUSED_QKV"
 _DROPPED_ATTR = "_unsloth_dropped_projections"
 

@@ -4,6 +4,7 @@
 import asyncio
 import json
 import os
+import sys
 import threading
 import time
 import types
@@ -475,6 +476,7 @@ def test_a_snapshot_save_keeps_the_repo_rows_flags_over_the_files(
     assert resolved.get("llama_extra_args") != ["--keep", "16"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "Windows has no file names with a colon")
 def test_a_standalone_file_with_a_colon_is_not_read_as_a_folder_selector(override_store, tmp_path):
     other = tmp_path / "M" / "Q6_K.gguf"
     other.parent.mkdir()
@@ -5647,9 +5649,9 @@ def test_build_index_survives_a_failing_scanner(tmp_path, monkeypatch):
 
     from hub.services.models import local_inventory
 
-    lm_info = _scanned_row(
-        "/lm/Repo", source = "lmstudio", model_id = "org/Repo-GGUF", display_name = "Repo"
-    )
+    # A path with a drive on Windows: "/lm/Repo" is not absolute there.
+    repo = str(tmp_path / "Repo")
+    lm_info = _scanned_row(repo, source = "lmstudio", model_id = "org/Repo-GGUF", display_name = "Repo")
     monkeypatch.setattr(local_inventory, "_scan_models_dir", _boom)
     monkeypatch.setattr(local_inventory, "_scan_lmstudio_dir", lambda *a, **k: [lm_info])
     _local_sources(monkeypatch, tmp_path, lm_dirs = (tmp_path,))
@@ -5657,7 +5659,7 @@ def test_build_index_survives_a_failing_scanner(tmp_path, monkeypatch):
     monkeypatch.setattr(
         resolver,
         "_local_gguf_entry",
-        lambda loader_id, info: resolver._LocalGgufEntry(loader_id, "/lm/Repo", ()),
+        lambda loader_id, info: resolver._LocalGgufEntry(loader_id, repo, ()),
     )
     resolver._scan = (0.0, {})
     index = resolver._build_index()
@@ -13087,8 +13089,11 @@ def test_a_model_type_without_architectures_is_not_switchable(tmp_path):
         (path / "config.json").write_text(json.dumps({"model_type": model_type}))
         assert resolver.local_servable_model(info) is None, model_type
 
-    import transformers  # noqa: F401
 
+def test_a_model_type_without_architectures_is_not_switchable_beside_transformers(tmp_path):
+    pytest.importorskip("transformers")
+    path = _local_checkpoint(tmp_path, "no-arch")
+    info = SimpleNamespace(id = str(path), path = str(path))
     for model_type in ("t5", "deberta-v2", "qwen3"):
         (path / "config.json").write_text(json.dumps({"model_type": model_type}))
         assert resolver.local_servable_model(info) is None, model_type

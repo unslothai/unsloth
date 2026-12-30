@@ -13,6 +13,7 @@ from transformers import TrainerCallback, TrainingArguments
 
 from unsloth import DecisionTrainer, FastDecisionModel
 from unsloth.models import decision
+from unsloth.models.clef import HEAD_FILES
 from unsloth.models.decision_from_lm import default_head_config
 
 TINY_QWEN3 = "trl-internal-testing/tiny-Qwen3ForCausalLM"
@@ -697,3 +698,123 @@ def test_a_plain_lm_in_a_subfolder_loads_from_it(tmp_path, monkeypatch):
     with pytest.raises(Captured):
         FastDecisionModel.from_pretrained(str(tmp_path), subfolder = "lm", decision_head = "clef")
     assert seen == [str(tmp_path / "lm")]
+
+
+@pytest.mark.parametrize("hub_strategy", ["every_save", "checkpoint", "end"])
+@pytest.mark.parametrize("full_finetuning", [False, True])
+def test_hub_saves_hold_the_trained_head(tmp_path, monkeypatch, full_finetuning, hub_strategy):
+    import shutil
+    import types
+    from concurrent.futures import Future
+
+    import transformers.trainer as trainer_module
+
+    monkeypatch.setattr(decision, "_device", lambda: torch.device("cpu"))
+    model, processor = FastDecisionModel.from_pretrained(
+        TINY_QWEN3,
+        decision_head = "clef",
+        head_width = 32,
+        max_seq_length = 512,
+        full_finetuning = full_finetuning,
+    )
+    if not full_finetuning:
+        model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4)
+    items, _ = FastDecisionModel.build_dataset(_rows(6), processor, model)
+    uploads = []
+
+    def upload_folder(
+        folder_path,
+        ignore_patterns = (),
+        path_in_repo = None,
+        **kwargs,
+    ):
+        folder = tmp_path / f"hub-{len(uploads)}-{path_in_repo}"
+        shutil.copytree(folder_path, folder, ignore = shutil.ignore_patterns(*ignore_patterns))
+        uploads.append((path_in_repo, folder))
+        done = Future()
+        done.set_result(None)
+        return done
+
+    hub = types.SimpleNamespace(
+        create_repo = lambda repo_id, **kwargs: types.SimpleNamespace(repo_id = repo_id),
+        upload_folder = upload_folder,
+    )
+    # transformers 5 goes through hf_api(), 4 calls the two functions.
+    if hasattr(trainer_module, "hf_api"):
+        monkeypatch.setattr(trainer_module, "hf_api", lambda: hub)
+    else:
+        monkeypatch.setattr(trainer_module, "create_repo", hub.create_repo)
+        monkeypatch.setattr(trainer_module, "upload_folder", hub.upload_folder)
+    trainer = DecisionTrainer(
+        model = model,
+        processing_class = processor,
+        train_dataset = items,
+        head_learning_rate = 5e-3,
+        args = TrainingArguments(
+            output_dir = str(tmp_path / "run"),
+            per_device_train_batch_size = 2,
+            max_steps = 2,
+            learning_rate = 5e-3,
+            report_to = "none",
+            save_steps = 1,
+            push_to_hub = True,
+            hub_model_id = "user/decisions",
+            hub_strategy = hub_strategy,
+        ),
+    )
+    trainer.train()
+    during = {"every_save": [None] * 2, "checkpoint": [None, "last-checkpoint"] * 2, "end": []}
+    assert [path for path, _ in uploads] == during[hub_strategy]
+    trainer.push_to_hub()
+    assert len(uploads) == len(during[hub_strategy]) + 1 and not hasattr(model, "config")
+
+    weights = "model.safetensors" if full_finetuning else "adapter_model.safetensors"
+    names = (weights, *HEAD_FILES, "unsloth_decision_config.json")
+    steps = [1, 2] if hub_strategy == "every_save" else [1, 1, 2, 2]
+    for step, (path, upload) in zip([*steps[: len(uploads) - 1], 2], uploads):
+        saved = tmp_path / "run" / f"checkpoint-{step}"
+        for name in names:
+            assert (upload / name).read_bytes() == (saved / name).read_bytes(), (step, path, name)
+        assert (upload / "optimizer.pt").exists() == (path is not None)
+    assert TINY_QWEN3 in (uploads[-1][1] / "README.md").read_text(encoding = "utf-8")
+    trained = {name: value.float().cpu() for name, value in model.head.state_dict().items()}
+    for _, upload in uploads[-2:]:
+        reloaded, _ = FastDecisionModel.from_pretrained(str(upload), max_seq_length = 512)
+        for name, value in reloaded.head.state_dict().items():
+            assert torch.equal(value.float().cpu(), trained[name]), name
+
+
+def _hub_trainer(monkeypatch, tmp_path, main_process, **attributes):
+    import types
+
+    (tmp_path / "run").mkdir()
+    (tmp_path / "checkpoint").mkdir()
+    (tmp_path / "checkpoint" / "joint_head.safetensors").write_bytes(b"new")
+    trainer = DecisionTrainer.__new__(DecisionTrainer)
+    trainer.model = types.SimpleNamespace(is_clef = True)
+    trainer.args = types.SimpleNamespace(
+        hub_strategy = "every_save", hub_always_push = False, output_dir = str(tmp_path / "run")
+    )
+    trainer.is_world_process_zero = lambda: main_process
+    vars(trainer).update(attributes)
+    reached = []
+    monkeypatch.setattr(
+        decision.Trainer, "_push_from_checkpoint", lambda self, folder: reached.append(folder)
+    )
+    trainer._push_from_checkpoint(str(tmp_path / "checkpoint"))
+    return reached, tmp_path / "run" / "joint_head.safetensors"
+
+
+def test_hub_saves_on_other_processes_copy_nothing(tmp_path, monkeypatch):
+    # Trainer sets push_in_progress on the main process only.
+    reached, head = _hub_trainer(monkeypatch, tmp_path, main_process = False)
+    assert len(reached) == 1 and not head.exists()
+
+
+def test_hub_save_is_skipped_whole_while_an_upload_runs(tmp_path, monkeypatch):
+    import types
+
+    running = types.SimpleNamespace(is_done = lambda: False)
+    reached, head = _hub_trainer(monkeypatch, tmp_path, main_process = True, push_in_progress = running)
+    # Trainer would look again, and upload new weights beside the old head if the upload ended by then.
+    assert not reached and not head.exists()
