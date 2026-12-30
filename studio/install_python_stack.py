@@ -10938,6 +10938,61 @@ def _rerun_replaced_installer() -> int:
     ).returncode
 
 
+def _specs_that_hold_torch(*wanted: str) -> "list[str]":
+    """Extra requirements for the core update when it would move a torch that works: xformers 0.0.35 and newer need
+    torch 2.10, so uv swapped a 2.9.1 for PyPI's CUDA build. The steps below still move torch where that is meant."""
+    if (
+        not USE_UV
+        or _TORCH_FREEZE_ACTIVE
+        or _is_win_arm64_interpreter()
+        or os.environ.get("UNSLOTH_TORCH_UPGRADE", "") == "1"
+    ):
+        return []
+    held = _resident_torch_trio_pins()
+    if not held or not held[0].startswith("torch=="):
+        return []
+
+    upgrade = [arg for name in ("unsloth", "unsloth-zoo") for arg in ("--upgrade-package", name)]
+
+    def plan(*specs: str) -> "str | None":
+        constraints, temps = _effective_constraints()
+        limits = ["-c", _uv_safe_path(constraints)] if CONSTRAINTS.is_file() else []
+        cmd, env = _pinned_cmd_and_env(
+            _build_uv_cmd((*upgrade, *wanted, *specs, "--dry-run")) + limits
+        )
+        try:
+            done = subprocess.run(
+                cmd, stdout = subprocess.PIPE, stderr = subprocess.STDOUT, env = env, timeout = 300
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        finally:
+            for temp in temps:
+                temp.unlink(missing_ok = True)
+        return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else None
+
+    def moves_torch(text: str) -> bool:
+        return bool(re.search(r"^ *- torch(vision|audio)?==", text, re.M))
+
+    planned = plan()
+    if planned is None or not moves_torch(planned):
+        return []
+    ran, importable, *_ = _probe_torch_runtime()
+    if ran and not importable:
+        return []
+    # The same unsloth as without: uv could settle a conflict with an old release instead.
+    for name in ("unsloth", "unsloth-zoo"):
+        new = re.search(rf"^ *\+ {name}==(\S+)", planned, re.M)
+        version = new[1] if new else _installed_distribution_version(name)
+        if version:
+            held.append(f"{name}=={version}")
+    kept = plan(*held)
+    if kept is None or moves_torch(kept):
+        return []
+    _note(f"keeping {held[0]}: the newest packages would have replaced it")
+    return held
+
+
 def _under_pass_lock(func):
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
@@ -11168,6 +11223,7 @@ def install_python_stack() -> int:
                 "unsloth-zoo",
                 "unsloth",
                 "unsloth-zoo",
+                *_specs_that_hold_torch("unsloth", "unsloth-zoo"),
             )
         _overlay_local_core_packages(local_repo)
     elif package_name != "unsloth":
@@ -11190,6 +11246,7 @@ def install_python_stack() -> int:
                 "unsloth-zoo",
                 unsloth_spec,
                 zoo_spec,
+                *_specs_that_hold_torch(unsloth_spec, zoo_spec),
             )
 
     # Raise to release the pass lock before the new installer runs.
