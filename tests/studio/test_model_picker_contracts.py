@@ -2867,7 +2867,10 @@ def test_picker_rows_keep_their_automation_attributes():
     pickers = _read("features/model-picker/components/model-selector/pickers.tsx")
     assert '"data-model-picker-option": true;' in pickers
     assert '"data-model-picker-option": true,' in pickers
-    assert "data-model-picker-search-input" in pickers
+    assert "<PickerSearchInput" in pickers
+    assert "data-model-picker-search-input" in _read(
+        "features/model-picker/components/model-selector/picker-search-input.tsx"
+    )
     assert "data-model-picker-list" in pickers
     # ModelRow reads onKeyDown separately, so the spread can vanish and still type-check.
     row_button = re.search(r"const content = \(\s*<button\b(.*?)>", pickers, re.S)
