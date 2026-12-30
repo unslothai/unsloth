@@ -9385,9 +9385,25 @@ main()
         return $specs + @("torchaudio>=2.6,<2.11.0")
     }
 
+    # importing torch loads numpy too, and Windows may refuse either without a signature.
+    function Use-SignedLibraries {
+        param([string]$PythonExe)
+        if (-not (Test-SmartAppControlOn)) { return }
+        try {
+            $site = Join-Path (Split-Path -Parent (Split-Path -Parent $PythonExe)) "Lib\site-packages"
+            $client = @($site, $RepoRoot) | Where-Object { $_ } |
+                ForEach-Object { Join-Path $_ "unsloth\_windows_signed_files.py" } |
+                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+            if (-not $client) { return }
+            $said = & $PythonExe -I $client $site 2>$null | Select-Object -Last 1
+            if ($said -and $said -notmatch '^0 ') { substep "Smart App Control: $said" }
+        } catch {}
+    }
+
     function Get-InstalledTorchTag {
         param([string]$PythonExe)
         if (-not $PythonExe -or -not (Test-Path -LiteralPath $PythonExe)) { return $null }
+        Use-SignedLibraries -PythonExe $PythonExe
         $probe = Invoke-BoundedPythonProbe -PythonExe $PythonExe -Code 'import torch; print(torch.__version__)'
         if (-not $probe.Ok) { return $null }
         $torchVer = $probe.Output.Trim()
@@ -9399,6 +9415,7 @@ main()
     function Get-InstalledTorchVersion {
         param([string]$PythonExe)
         if (-not $PythonExe -or -not (Test-Path -LiteralPath $PythonExe)) { return $null }
+        Use-SignedLibraries -PythonExe $PythonExe
         $probe = Invoke-BoundedPythonProbe -PythonExe $PythonExe -Code 'import torch; print(torch.__version__)'
         if (-not $probe.Ok) { return $null }
         $torchVer = $probe.Output.Trim()
