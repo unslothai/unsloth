@@ -145,7 +145,7 @@ function terms(text: string): string[] {
   for (const [word] of text.normalize("NFKC").toLowerCase().matchAll(WORD)) {
     if (UNSPACED.test(word)) {
       for (let i = 0; i + 1 < word.length; i++) out.push(word.slice(i, i + 2));
-    } else if (HAS_NUMBER.test(word)) out.push(word.replace(/[.,]00$/, ""));
+    } else if (HAS_NUMBER.test(word)) out.push(word.replace(/^([\d.,]+)[.,]00$/, "$1"));
     else if (word.length > 2 && !COMMON.has(word))
       out.push(word.length > 5 ? word.replace(/(?:ing|ed|es|s)$/, "") : word);
   }
@@ -232,11 +232,13 @@ function givesAnotherNumber(
       [...found].some((term) => QUANTITY.test(term)) &&
       words.filter((term) => found.has(term)).length * 2 >= words.length,
   );
-  const subject = words.find((term) => other?.found.has(term));
-  if (!subject) return false;
+  const lead = wanted.slice(0, wanted.indexOf(number!));
+  const subject = lead.find((term) => other?.found.has(term));
+  if (!other || !subject) return false;
   return !sentences.some(({ sentence, found }) => {
     if (!found.has(number!)) return false;
     if (found.has(subject) || PRONOUN.test(sentence)) return true;
+    if (lead.some((term) => found.has(term) && !other.found.has(term))) return true;
     const said = [...found];
     return said.slice(0, said.indexOf(number!)).every((term) => wanted.includes(term));
   });

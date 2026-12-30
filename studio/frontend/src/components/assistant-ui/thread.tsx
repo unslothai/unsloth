@@ -9880,7 +9880,7 @@ const EditAssistantMessageMenuItem: FC = () => {
 async function exportMessageMarkdown(content: string): Promise<void> {
   try {
     await downloadFile(
-      readableSourceMarks(stripSearchImageTokens(content)),
+      stripSearchImageTokens(content),
       `message-${Date.now()}.md`,
       "text/markdown",
     );
@@ -9979,7 +9979,7 @@ const AssistantActionBar: FC = () => {
               {!inlineEdit && <EditAssistantMessageMenuItem />}
               <ActionBarPrimitive.ExportMarkdown
                 asChild={true}
-                onExport={exportMessageMarkdown}
+                onExport={(content) => exportMessageMarkdown(readableSourceMarks(content))}
               >
                 <ActionBarMorePrimitive.Item className="aui-action-bar-more-item flex cursor-pointer select-none items-center gap-2 rounded-md px-3 py-2 text-sm outline-none hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground">
                   <HugeiconsIcon
