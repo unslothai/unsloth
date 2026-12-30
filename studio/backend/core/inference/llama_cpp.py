@@ -4614,9 +4614,11 @@ def _note_slow_slot_disk(path: Path, seconds: float) -> None:
     try:
         written = path.stat().st_size
     except OSError:
-        written = 0
-    speed = min(max(written / seconds, 1.0), _SLOT_FILE_BYTES_PER_S)
-    _slot_slow_disks[str(path.parent)] = (time.monotonic(), speed)
+        return
+    # Nothing written: the save still waited for a running answer, which says nothing about the disk.
+    if written:
+        speed = min(written / seconds, _SLOT_FILE_BYTES_PER_S)
+        _slot_slow_disks[str(path.parent)] = (time.monotonic(), speed)
 
 
 def _free_disk_bytes(path) -> Optional[int]:

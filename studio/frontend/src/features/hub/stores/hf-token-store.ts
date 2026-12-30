@@ -105,6 +105,7 @@ function persistenceErrorMessage(error: unknown): string {
 
 function persistTokenToBackend(token: string): void {
   const revision = ++persistenceRevision;
+  forgetUnavailableRetry();
   const sessionRevision = authSessionRevision;
   useHfTokenStore.setState({ isPersisting: true, persistenceError: null });
   persistenceChain = persistenceChain
@@ -297,7 +298,7 @@ export function hydrateHfTokenFromBackend(): Promise<void> {
     if (sessionRevision === authSessionRevision) forgetUnavailableRetry();
   })()
     .catch((error: unknown) => {
-      if (sessionRevision === authSessionRevision) readAgainLater(error);
+      if (sessionRevision === authSessionRevision && canApplyHydratedToken()) readAgainLater(error);
       throw error;
     })
     .finally(() => {

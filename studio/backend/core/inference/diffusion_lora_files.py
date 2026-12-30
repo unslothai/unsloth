@@ -70,11 +70,22 @@ _IDEOGRAM4_KOHYA_PATHS = {
 
 
 def _stays_as_it_is(path: str) -> bool:
-    """A blob of the Hub cache: another version gets another name. Windows cannot delete a mapped file."""
+    """A Hub snapshot's blob: another version gets another name. Windows cannot delete a mapped file."""
+    from .page_read_ahead import on_network_drive
+
     if sys.platform == "win32":
         return False
-    folder = Path(path).resolve().parent
-    return folder.name == "blobs" and folder.parent.name.startswith("models--")
+    blob = Path(path).resolve()
+    repo = blob.parent.parent
+    if blob.parent.name != "blobs" or not repo.name.startswith("models--"):
+        return False
+    # The user's own link to a blob is not enough: a save through it rewrites the blob.
+    snapshot = any(
+        p.name == "snapshots" and p.parent.name == repo.name
+        for p in Path(os.path.abspath(path)).parents
+    )
+    # A file deleted on the server ends the process at the next read of its mapping (SIGBUS).
+    return snapshot and not on_network_drive(str(blob))
 
 
 def read_lora_file(path: str) -> dict:

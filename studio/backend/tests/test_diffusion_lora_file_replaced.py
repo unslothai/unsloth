@@ -26,6 +26,7 @@ from core.inference import diffusion_lora_files as lf  # noqa: E402
 from core.inference import diffusion_lora_memory as lora_memory  # noqa: E402
 from core.inference import diffusion_lora_quant_merge as qm  # noqa: E402
 from core.inference import diffusion_prompt_cache as prompt_cache  # noqa: E402
+from core.inference import page_read_ahead  # noqa: E402
 from test_diffusion_lora_slot import LAYERS, _apply, _flux, _load, _picture, files  # noqa: E402, F401
 
 
@@ -267,8 +268,8 @@ def test_an_adapter_in_ram_does_not_follow_its_file(files):
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "reads /proc")
-@pytest.mark.parametrize("released", [True, False])
-def test_a_released_lora_takes_no_ram_of_its_own(tmp_path, released):
+@pytest.mark.parametrize("kind", ["released", "own file", "own link", "network drive"])
+def test_a_released_lora_takes_no_ram_of_its_own(tmp_path, monkeypatch, kind):
     """A clone of the 8.9 GB LTX-2.5 file is memory that Linux cannot take back; its file view is."""
     from safetensors.torch import save_file
 
@@ -281,10 +282,34 @@ def test_a_released_lora_takes_no_ram_of_its_own(tmp_path, released):
     path = repo / "snapshots" / ("a" * 40) / "loras" / "style.safetensors"
     for folder in (blob.parent, path.parent):
         folder.mkdir(parents = True)
-    save_file({"w": torch.ones(64, 1 << 20, dtype = torch.bfloat16)}, blob if released else path)
-    if released:
+    own = kind == "own file"
+    save_file({"w": torch.ones(64, 1 << 20, dtype = torch.bfloat16)}, path if own else blob)
+    if not own:
         path.symlink_to(blob)
+    if kind == "own link":  # a save through it rewrites the blob
+        path = tmp_path / "mine.safetensors"
+        path.symlink_to(blob)
+    drive = ("server:/hub", "nfs4") if kind == "network drive" else ("/dev/sda1", "ext4")
+    monkeypatch.setattr(page_read_ahead, "_linux_mount", lambda _path: drive)
     before = own_mib()
     state = lf.read_lora_file(str(path))
     assert int(state["w"][:, ::1024].sum()) == 64 * 1024
-    assert (own_mib() - before < 32) is released
+    assert (own_mib() - before < 32) is (kind == "released")
+
+
+@pytest.mark.parametrize(
+    "fstype, network",
+    [("apfs", False), ("exfat", False), ("smbfs", True), ("nfs", True), ("macfuse", True)],
+)
+def test_a_mac_tells_a_network_drive_from_its_own(monkeypatch, fstype, network):
+    psutil = pytest.importorskip("psutil")
+    mount = types.SimpleNamespace
+    mounts = [
+        mount(mountpoint = "/", fstype = "apfs"),
+        mount(mountpoint = "/Volumes/hub", fstype = fstype),
+        mount(mountpoint = "/Volumes/hub2", fstype = "smbfs"),
+    ]
+    monkeypatch.setattr(page_read_ahead.sys, "platform", "darwin")
+    monkeypatch.setattr(psutil, "disk_partitions", lambda all: mounts)
+    assert page_read_ahead.on_network_drive("/Volumes/hub/blobs/deadbeef") is network
+    assert page_read_ahead.on_network_drive("/Users/me/blobs/deadbeef") is False
