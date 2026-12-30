@@ -18,7 +18,13 @@ import pytest
 
 pytest.importorskip("av")
 
-from core.inference import sd_cpp_args, torch_free, video as v, video_sd_cpp as native
+from core.inference import (
+    sd_cpp_args,
+    torch_free,
+    video as v,
+    video_cpu_host,
+    video_sd_cpp as native,
+)
 from core.inference.sd_cpp_args import SdCppModelFiles, build_sd_cpp_clip_command
 from core.inference.torch_free import TorchRequiredError
 from core.inference.video_families import detect_video_family
@@ -1055,6 +1061,26 @@ def test_a_clip_left_to_the_processor_keeps_the_engine_of_the_card(h3_on, served
     assert device == "cpu" and set(asked) == {"vulkan"}
     flags = served.backend._state.pipe.offload_flags
     assert flags[-len(sd_cpp_args.CPU_BACKEND_FLAGS) :] == tuple(sd_cpp_args.CPU_BACKEND_FLAGS)
+
+
+def test_a_clip_the_processor_has_no_room_for_ends_the_load(h3_on, served, monkeypatch):
+    monkeypatch.setattr(v, "_h3_vulkan_card_declined", False)
+    monkeypatch.setattr(v, "_h3_vulkan_card_unproven", lambda _b: True)
+    monkeypatch.setattr(
+        video_cpu_host, "cpu_video_host_capacity_mib", lambda gb = 0.0: int((4 + gb) * 1000)
+    )
+    assert h3_on("linux", RADEON)[0] is None
+    assert "Not enough system RAM" in served.backend._loading.error
+
+
+def test_the_memory_of_the_replaced_model_counts_for_the_processor(h3_on, served, monkeypatch):
+    monkeypatch.setattr(v, "_h3_vulkan_card_declined", False)
+    monkeypatch.setattr(v, "_h3_vulkan_card_unproven", lambda _b: True)
+    monkeypatch.setattr(
+        video_cpu_host, "cpu_video_host_capacity_mib", lambda gb = 0.0: int((4 + gb) * 1000)
+    )
+    monkeypatch.setattr(v, "_resident_video_cpu_release_gb", lambda: 3.0)
+    assert h3_on("linux", RADEON)[0] == "cpu"
 
 
 def test_with_pytorch_minimax_h3_keeps_the_device_pytorch_names(monkeypatch):
