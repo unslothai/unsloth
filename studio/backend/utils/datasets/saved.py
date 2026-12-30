@@ -4,6 +4,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import uuid
 from pathlib import Path
@@ -23,12 +24,35 @@ def load_saved_dataset(path, splits: tuple[str, ...] = ("train",)):
         view = path
     dataset = load_from_disk(str(view))
     if isinstance(dataset, DatasetDict):
-        # Match local data folders. Keep the old fallback for a separately saved source.
-        key = next((name for name in splits if name in dataset), None)
-        if key is None:
-            key = "train" if "train" in dataset else next(iter(dataset))
-        dataset = dataset[key]
+        dataset = dataset[_pick_split(list(dataset), splits)]
     return with_preparation_version(_plain_rows(dataset))
+
+
+def saved_split_folder(path, splits: tuple[str, ...] = ("train",)) -> Path | None:
+    """The folder holding the rows load_saved_dataset would read, or None."""
+    path = Path(path)
+    if _is_saved_dataset(path):
+        return path
+    if not _is_saved_dataset_dict(path):
+        return None
+    _require_manifest_inside(path)
+    names = json.loads((path / "dataset_dict.json").read_text(encoding = "utf-8"))["splits"]
+    return path / _pick_split(names, splits)
+
+
+def _pick_split(names: list[str], splits: tuple[str, ...]) -> str:
+    if splits != ("train",):
+        from datasets.data_files import SPLIT_KEYWORDS
+
+        # datasets matches file names the same way, so "val" or "test_sft" count here too.
+        for split in splits:
+            if split in names:
+                return split
+            keywords = set(SPLIT_KEYWORDS.get(split, ()))
+            for name in names:
+                if keywords & set(re.split(r"[-._ 0-9]+", name)):
+                    return name
+    return "train" if "train" in names else names[0]
 
 
 def _plain_rows(dataset):

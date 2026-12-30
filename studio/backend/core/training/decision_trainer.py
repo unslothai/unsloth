@@ -139,12 +139,16 @@ def _from_arrow(rows, warn: Callable[[str], None]) -> list[dict]:
 
 
 def _local_files(paths: list[str], splits: tuple[str, ...] = ("train",)) -> list[Path]:
+    from utils.datasets.saved import saved_split_folder
     from utils.paths import dataset_files_in_dir, datasets_root
 
     files: list[Path] = []
     for entry in paths:
         path = Path(entry if os.path.isabs(entry) else os.path.join(str(datasets_root()), entry))
-        files.extend(dataset_files_in_dir(path, splits) if path.is_dir() else [path])
+        if saved := saved_split_folder(path, splits):
+            files.append(saved)
+        else:
+            files.extend(dataset_files_in_dir(path, splits) if path.is_dir() else [path])
     return files
 
 
@@ -160,12 +164,16 @@ def _read_local_rows(
     splits: tuple[str, ...] = ("train",),
 ) -> list[dict]:
     from utils.datasets.cells import csv_as_text_kwargs
+    from utils.datasets.saved import load_saved_dataset
 
     files = _local_files(paths, splits)
     if not files:
         raise ValueError("No local dataset files found")
     rows: list[dict] = []
     for path in files:
+        if path.is_dir():
+            rows.extend(_from_arrow(load_saved_dataset(path), warn))
+            continue
         suffix = path.suffix.lower()
         if suffix in (".json", ".jsonl"):
             # Read directly: Arrow would merge every question's criteria keys into one struct.
