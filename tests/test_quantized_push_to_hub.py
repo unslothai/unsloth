@@ -25,7 +25,7 @@ CLOSE = {"atol": 2e-2, "rtol": 2e-2}
 class _Hub:
     def __init__(self, root):
         self.root = pathlib.Path(root)
-        self.private, self.commits, self.fails = {}, [], False
+        self.private, self.commits, self.fails, self.written = {}, [], False, {}
 
     def _repo(self, repo_id):
         huggingface_hub.utils.validate_repo_id(repo_id)
@@ -56,6 +56,7 @@ class _Hub:
         path = self._repo(repo_id) / name
         path.parent.mkdir(parents = True, exist_ok = True)
         path.write_bytes(data)
+        self.written[path] = len(self.commits)
 
     def create_commit(self, repo_id, operations, **kwargs):
         self._commit(kwargs)
@@ -74,6 +75,22 @@ class _Hub:
     def file_exists(self, repo_id, filename, **kwargs):
         return (self._repo(repo_id) / filename).is_file()
 
+    def get_paths_info(self, repo_id, paths, **kwargs):
+        paths = {name: self._repo(repo_id) / name for name in reversed(paths)}
+        return [
+            types.SimpleNamespace(
+                path = name, last_commit = types.SimpleNamespace(date = self.written.get(path, 0))
+            )
+            for name, path in paths.items()
+            if path.is_file()
+        ]
+
+    def hf_hub_download(self, repo_id, filename, **kwargs):
+        if not self.file_exists(repo_id, filename):
+            missing = huggingface_hub.utils.EntryNotFoundError
+            raise missing.__new__(missing)  # its arguments differ between versions
+        return str(self._repo(repo_id) / filename)
+
     def whoami(self, *args, **kwargs):
         return {"name": "me"}
 
@@ -86,6 +103,7 @@ def hub(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
     (tmp_path / "tmp").mkdir()
     names = ("create_repo", "repo_info", "create_commit", "upload_folder", "file_exists", "whoami")
+    names += ("get_paths_info",)
     for name in names:
         call = getattr(hub, name)
         monkeypatch.setattr(
@@ -94,6 +112,7 @@ def hub(tmp_path, monkeypatch):
         for module in (huggingface_hub, transformers_hub):
             if hasattr(module, name):
                 monkeypatch.setattr(module, name, call)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", hub.hf_hub_download)
     if hasattr(transformers_hub, "create_and_tag_model_card"):
         card = types.SimpleNamespace(save = lambda path: pathlib.Path(path).write_text("card"))
         monkeypatch.setattr(transformers_hub, "create_and_tag_model_card", lambda *a, **k: card)
@@ -278,3 +297,44 @@ def test_a_sentence_model_goes_where_it_was_asked_to(hub, sentence_model):
     (commit,) = hub.commits
     assert {name: commit[name] for name in where} == where and commit["commit_message"] == "mine"
     assert (hub.root / "me" / "model" / "modules.json").is_file()
+
+
+def _old_llama():
+    old = _llama()
+    for param in old.parameters():
+        param.data.mul_(-1.5)
+    return old.eval()
+
+
+@pytest.mark.parametrize("how", ["quantized", "merged", "merged in shards"])
+def test_old_weights_that_would_still_be_loaded_are_named(hub, words, capsys, how):
+    ids = torch.tensor([[2, 5, 6, 7]])
+    old, repo = _old_llama(), "model-torchao" if how == "quantized" else "model"
+    old.save_pretrained(hub._repo(repo))
+    first = (hub._repo(repo) / "model.safetensors").read_bytes()
+    if how == "quantized":
+        _push_llama(words)
+    else:
+        size = {"max_shard_size": "20KB"} if how == "merged in shards" else {}
+        save.unsloth_generic_push_to_hub_merged(_llama(), "me/model", words, token = TOKEN, **size)
+    stays = (hub._repo(repo) / "model.safetensors").read_bytes() == first
+    # Transformers 4 writes a quantized model as pytorch_model.bin.
+    v4 = transformers.__version__.startswith("4.")
+    assert stays == (how == "merged in shards" or (how == "quantized" and v4))
+    said = (
+        f"me/{repo} still holds model.safetensors from an earlier upload" in capsys.readouterr().out
+    )
+    reloaded = transformers.AutoModelForCausalLM.from_pretrained(hub._repo(repo))
+    got = reloaded(input_ids = ids).logits.float()
+    assert said == stays == torch.allclose(got, old(input_ids = ids).logits.float(), atol = 1e-4)
+
+
+def test_old_weights_of_an_embedding_model_are_named(hub, sentence_model, capsys):
+    _push_sentence(sentence_model, "merged")
+    assert "still holds" not in capsys.readouterr().out
+    _push_sentence(sentence_model, "quantized")
+    v4 = transformers.__version__.startswith("4.")
+    said = (
+        "me/model still holds model.safetensors from an earlier upload" in capsys.readouterr().out
+    )
+    assert said == v4 == (hub._repo("me/model") / "pytorch_model.bin").is_file()
