@@ -463,10 +463,10 @@ test("the card says what Always allow covers", () => {
   assert.equal(scope(harness({ paid: true }).render("generate_image", {}))?.id, "approvalCard.always.paid");
 });
 
-function approvalCard(tokensOf: (source: string) => Array<Array<{ content: string }>> | null = () => null) {
+function approvalCard(tokensOf: (source: string) => Array<Array<{ content: string }>> | null = () => null, react: object = {}) {
   return loadWithStubs<{ onScreen: (card: unknown) => boolean; swallowKey: (event: unknown) => void; ApprovalCode: (props: unknown) => unknown }>(
     new URL("../src/components/approval-card.tsx", import.meta.url), {
-      "react/jsx-runtime": stubJsxRuntime(), react: { Fragment: "Fragment" }, "@/components/ui/button": {}, "@/components/ui/shortcut-kbd": {}, "@/i18n": { useT: () => (id: string) => id },
+      "react/jsx-runtime": stubJsxRuntime(), react: { Fragment: "Fragment", ...react }, "@/components/ui/button": {}, "@/components/ui/shortcut-kbd": {}, "@/i18n": { useT: () => (id: string) => id },
       "@/lib/review-text": reviewText, "@/lib/utils": { cn: () => "" }, "@/lib/markdown-plugins": { MAX_HIGHLIGHT_CHARS: 100 },
       "@hugeicons/core-free-icons": {}, "@hugeicons/react": {},
       "@/components/assistant-ui/code-fence-defer": { FenceTokenChunk: "Tokens" },
@@ -562,4 +562,34 @@ test("a sentence names a tool whole, however long", () => {
   const stubs = approvalCard() as unknown as { ForeignText: (props: unknown) => Node; ApprovalSentence: (props: unknown) => unknown };
   const shown = descendants(stubs.ApprovalSentence({ id: "Allow {tool}?", values: { tool: name } })).find((node) => node.type === stubs.ForeignText);
   assert.equal(stubs.ForeignText(shown?.props).props.children, name);
+});
+
+test("Enter waits for the card to stay uncovered the whole time", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let armedFor: unknown = null;
+  let covered = false;
+  const { useArmedApproval } = approvalCard(undefined, {
+    useState: () => [null, (value: unknown) => { armedFor = value; }], useEffect: (run: () => void) => run(), useCallback: (run: unknown) => run,
+  }) as unknown as { useArmedApproval: (card: unknown, request: string) => void };
+  const button = { getBoundingClientRect: () => ({ left: 0, top: 40, width: 70, height: 30 }), contains: () => !covered };
+  const card = { querySelector: () => button, getBoundingClientRect: () => ({ left: 0, top: 0, width: 100 }), contains: () => !covered };
+  const target = { addEventListener: () => {}, removeEventListener: () => {} };
+  const globals = { window: target, IntersectionObserver: class { observe() {} disconnect() {} }, document: { ...target, visibilityState: "visible", hasFocus: () => true, elementFromPoint: () => ({}) } };
+  const before = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value });
+  try {
+    // Small steps: a timer set during a tick counts from its end.
+    const pass = (ms: number) => { for (let at = 0; at < ms; at += 50) t.mock.timers.tick(50); };
+    useArmedApproval({ current: card }, "call");
+    pass(100);
+    covered = true;
+    pass(600);
+    covered = false;
+    pass(700);
+    assert.equal(armedFor, null, "seen for less than the delay");
+    pass(400);
+    assert.equal(armedFor, "call");
+  } finally {
+    for (const [key, value] of before) if (value) Object.defineProperty(globalThis, key, value); else Reflect.deleteProperty(globalThis, key);
+  }
 });

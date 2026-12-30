@@ -286,6 +286,7 @@ const typing = () => {
 export const useTypingInField = (): boolean => useSyncExternalStore(subscribeFocus, typing, () => true);
 
 export const ARM_DELAY_MS = 800;
+const ARM_LOOKS = 4;
 
 const HIT_STEP_PX = 16;
 
@@ -319,14 +320,18 @@ export function useArmedApproval(
     const el = card.current;
     if (request === null || !el) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let looks = 0;
+    // No event tells when a toast or dialog covers the card, so look several times.
+    const look = () => {
+      looks = onScreen(card.current) ? looks + 1 : 0;
+      if (looks > ARM_LOOKS) setArmedFor(request);
+      else timer = setTimeout(look, ARM_DELAY_MS / ARM_LOOKS);
+    };
     const rearm = () => {
       clearTimeout(timer);
       setArmedFor(null);
-      const seenBefore = onScreen(card.current);
-      timer = setTimeout(() => {
-        if (seenBefore && onScreen(card.current)) setArmedFor(request);
-        else rearm();
-      }, ARM_DELAY_MS);
+      looks = 0;
+      look();
     };
     rearm();
     const seen = new IntersectionObserver(rearm, { threshold: [0, 1] });
