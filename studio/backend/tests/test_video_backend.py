@@ -2816,7 +2816,7 @@ def test_explicit_dense_quant_refuses_under_offload(fake_runtime, monkeypatch):
             transformer_quant = "fp8",
         )
     assert "transformer_quant='fp8' could not be used" in str(excinfo.value)
-    assert "resident memory mode" in str(excinfo.value)
+    assert "stay on the graphics card" in str(excinfo.value)
     assert backend.status()["loaded"] is False
 
 

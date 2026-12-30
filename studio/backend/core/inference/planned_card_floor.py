@@ -19,16 +19,37 @@ _LEAST_BYTES_PER_VALUE = {"pipeline": 0.5}
 _LEAST_BYTES_IN_A_GGUF = 0.25
 
 
-def _module(library: str, class_name: str, config: Path) -> Any:
-    import torch
+def part_classes(folder: Path) -> dict[str, tuple[str, Any]]:
+    """The class of each part, imported as a load imports it: two threads that are first in diffusers at the same
+    time break it for the whole process."""
+    from utils.lean_media_imports import install_lean_media_imports
+    from utils.torch_warmup import diffusers_import_window
 
     from .diffusion_cast_cache import _load_class
 
-    cls = _load_class(library, class_name)
+    index = json.loads((folder / "model_index.json").read_text(encoding = "utf-8"))
+    parts = {
+        name: spec
+        for name, spec in index.items()
+        if isinstance(spec, (list, tuple))
+        and len(spec) == 2
+        and all(isinstance(part, str) for part in spec)
+    }
+    install_lean_media_imports()
+    with diffusers_import_window(logger):
+        return {name: (spec[0], _load_class(*spec)) for name, spec in parts.items()}
+
+
+def _module(library: str, cls: Any, config: Path) -> Any:
+    import torch
+
     if not isinstance(cls, type) or not issubclass(cls, torch.nn.Module):
         return None
     values = json.loads(config.read_text(encoding = "utf-8"))
     with torch.device("meta"):
+        # Something that wraps torch.empty hides it from this context, and the weights would take real RAM.
+        if not torch.nn.Linear(1, 1).weight.is_meta:
+            return None
         if library != "transformers":
             return cls.from_config(values)
         module = cls(cls.config_class.from_dict(values))
@@ -50,16 +71,13 @@ def least_pipeline(
 
     from .diffusion_memory import CARD_BYTES_ATTR
 
-    index = json.loads((folder / "model_index.json").read_text(encoding = "utf-8"))
     components: dict[str, Any] = {}
-    for name, spec in index.items():
+    for name, (library, cls) in part_classes(folder).items():
         config = folder / name / "config.json"
-        if name in unused or not isinstance(spec, (list, tuple)) or len(spec) != 2:
-            continue
-        if not all(isinstance(part, str) for part in spec) or not config.is_file():
+        if name in unused or not config.is_file():
             continue
         try:
-            module = _module(*spec, config)
+            module = _module(library, cls, config)
         except Exception as exc:  # noqa: BLE001 -- needs values, or another version's class
             logger.debug("video.card_floor: %s left out: %r", name, exc)
             continue

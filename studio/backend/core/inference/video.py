@@ -6846,6 +6846,10 @@ def _host_ram_never_holds(
 # The least card memory by configs, dtype and precision; the answer for one set never changes.
 _LEAST_CARD_MIB: dict[tuple, Optional[int]] = {}
 
+# Cards with more hold one step of every released model, with and without bf16. Asking them too would import
+# diffusers, which takes seconds, for a first plan.
+_ROOMY_CARD_MIB = {True: 10 * 1024, False: 15 * 1024}
+
 
 def _card_never_holds(
     fam: Any,
@@ -6901,6 +6905,8 @@ def _card_never_holds(
         ).dtype
         if dtype is torch.float16 and fp16_promotes_to_fp32(fam):
             dtype = torch.float32
+        if memory.total_mib > _ROOMY_CARD_MIB[dtype is torch.bfloat16]:
+            return None
         unused = {"ltx-2.5": LTX25_NONE_COMPONENTS}.get(fam.name, ())
         if fam.name in COSMOS3_FAMILIES:
             unused = COSMOS3_NONE_COMPONENTS
@@ -14733,6 +14739,7 @@ class VideoBackend:
         if getattr(fam, "modular_workflow", None):
             return None  # MiniMax-H3 is asked in assert_video_precision_available
         from .diffusion_small_host import host_ram_mib, host_reserve_mib
+        from .planned_card_floor import part_classes
         from .planned_weights import PlannedFile, header_folder
 
         try:
@@ -14768,6 +14775,7 @@ class VideoBackend:
                     **asked,
                 )
                 if refusal is None and ask_ram:
+                    part_classes(Path(folder))
                     refusal = _host_ram_never_holds(
                         fam, folder, base = base, revision = None, cache_dir = None, **asked
                     )
@@ -14804,6 +14812,7 @@ class VideoBackend:
             return None
         from .diffusion_cast_cache import _shards_of
         from .diffusion_prequant_cache import _local_file
+        from .planned_card_floor import part_classes
 
         base = repo_id if kind == "pipeline" else resolve_video_base_repo(fam, base_repo, repo_id)
         source = _video_fetch_repo(base, hf_token) or base
@@ -14842,6 +14851,7 @@ class VideoBackend:
             fam, text_encoder_quant, base = base, speed_mode = speed_mode
         )
         hosted = self._te_prequant_sources(fam, te_planned, gpu_ordinal, base = base)
+        part_classes(Path(index).parent)
         return _host_ram_never_holds(
             fam,
             source,

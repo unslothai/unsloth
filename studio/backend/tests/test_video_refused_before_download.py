@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import struct
+import threading
 import types
 
 import pytest
@@ -419,6 +420,47 @@ def test_auto_is_named_only_where_auto_fits(hub, pc, monkeypatch):
     assert _plan(transformer_quant = None)["incompatible_reason"].endswith("Pick a smaller model.")
 
 
+def test_diffusers_is_imported_in_turn(tmp_path, monkeypatch):
+    """Page and plan are first in it at the same time: beside another importer it stays broken for the process."""
+    from core.inference import diffusion_cast_cache, planned_card_floor
+    from utils import torch_warmup
+
+    owners = []
+    monkeypatch.delenv(torch_warmup.DYNAMO_GATE_DISABLE_ENV_VAR, raising = False)
+    monkeypatch.setattr(
+        diffusion_cast_cache,
+        "_load_class",
+        lambda library, name: owners.append(torch_warmup._media_import_owner) or library,
+    )
+    index = {"_class_name": "P", "vae": ["diffusers", "A"], "text_encoder": ["transformers", "B"]}
+    (tmp_path / "model_index.json").write_text(json.dumps(index))
+    classes = planned_card_floor.part_classes(tmp_path)
+    assert {name: library for name, (library, _) in classes.items()} == {
+        "vae": "diffusers",
+        "text_encoder": "transformers",
+    }
+    assert owners == [threading.get_ident()] * 2 and torch_warmup._media_import_owner is None
+
+
+@pytest.mark.parametrize(
+    "card, dtype, asked", [(12, "bfloat16", 0), (12, "float32", 1), (8, "bfloat16", 1)]
+)
+def test_a_card_with_room_is_not_kept_waiting(hub, pc, monkeypatch, card, dtype, asked):
+    from core.inference import planned_card_floor
+
+    builds = []
+    real = planned_card_floor.least_pipeline
+    monkeypatch.setattr(
+        planned_card_floor, "least_pipeline", lambda *a, **k: builds.append(1) or real(*a, **k)
+    )
+    monkeypatch.setattr(V, "_LEAST_CARD_MIB", {})
+    pc.card = pc.card_free = card
+    pc.dtype = getattr(torch, dtype)
+    pc.ram = pc.ram_free = 192
+    _plan(transformer_quant = None)
+    assert len(builds) == asked
+
+
 def test_the_least_never_exceeds_what_the_load_counts(tmp_path):
     from core.inference.planned_card_floor import least_pipeline
 
@@ -451,6 +493,21 @@ def test_the_least_never_exceeds_what_the_load_counts(tmp_path):
     assert held(dense.transformer) == held(loaded)
     assert held(gguf.transformer) < held(eight_bit.transformer) < held(loaded) // 2
     assert V._video_offload_vram_floor_mib(dense, plan, without_weights = True) is not None
+
+
+def test_nothing_is_built_with_real_weights(tmp_path, monkeypatch):
+    from diffusers import AutoencoderKLWan
+
+    from core.inference import planned_card_floor
+
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    built = planned_card_floor._module("diffusers", AutoencoderKLWan, config)
+    assert all(p.is_meta for p in built.parameters())
+    real = torch.empty
+    monkeypatch.setattr(torch, "empty", lambda *a, **k: real(*a, **{**k, "device": "cpu"}))
+    monkeypatch.setattr(AutoencoderKLWan, "from_config", lambda *a: pytest.fail("built in RAM"))
+    assert planned_card_floor._module("diffusers", AutoencoderKLWan, config) is None
 
 
 def test_the_load_decides_where_the_plan_cannot(pc, monkeypatch):
