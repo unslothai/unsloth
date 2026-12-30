@@ -430,3 +430,18 @@ def test_an_older_windows_leaves_the_same_free_space(monkeypatch, card_mib, free
     keeps = grown <= page_file.growth_mib - page_file.held_back_mib + 1
     assert keeps or old == 0 and any(LINE in note for note in notices)
     assert free_gb < 200 or old >= 2048
+
+
+def test_one_saved_chat_counts_the_full_sliding_window():
+    from core.inference import llama_cpp as L
+
+    backend = L.LlamaCppBackend()
+    shape = {"n_layers": 26, "n_kv_heads": 4, "n_heads": 8, "embedding_length": 1152}
+    shape.update(kv_key_length = 256, kv_value_length = 256, sliding_window = 512)
+    for name, value in shape.items():
+        setattr(backend, f"_{name}", value)
+    cmd = ["llama-server", "-c", "16384", "--parallel", "1"]
+    whole_mib = backend._estimate_kv_cache_bytes(16384, "f16", swa_full = True) // 1024**2
+    assert backend._one_saved_chat_mib(cmd, {}) < whole_mib
+    assert backend._one_saved_chat_mib([*cmd, "--swa-full"], {}) >= whole_mib
+    assert backend._one_saved_chat_mib(cmd, {"LLAMA_ARG_SWA_FULL": "1"}) >= whole_mib

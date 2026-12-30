@@ -39094,6 +39094,7 @@ class LlamaCppBackend:
                 self._estimate_kv_cache_bytes(
                     n,
                     kind,
+                    swa_full = _swa_full_from_args_or_env(cmd, env),
                     n_parallel = 1,
                     n_ubatch = _extra_args_n_ubatch(cmd, env, n_ctx),
                     ctx_checkpoints = checkpoints,
