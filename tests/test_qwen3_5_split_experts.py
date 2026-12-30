@@ -38,6 +38,7 @@ def test_split_experts_through_the_real_loaders():
         timeout = 900,
     )
     output = done.stdout + done.stderr
-    assert done.returncode == 0, output[-6000:]
+    # 5: nothing collected, as this Transformers has no Qwen3.5.
+    assert done.returncode in (0, 5), output[-6000:]
     if not re.search(r"\b[1-9]\d* passed", output):
         pytest.skip(reason = output[-500:])
