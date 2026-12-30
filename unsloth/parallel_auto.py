@@ -69,6 +69,7 @@ _STATE = {
     "offload": False,
     "offload_pending": False,
     "offload_credit": None,
+    "ep_later": None,
 }
 
 
@@ -992,6 +993,7 @@ def _resolve(
             fits = bool(fits),
             need = need,
             capacity = capacity,
+            total = total,
             weights = weights,
             state = state,
             margin = need - weights - state,
@@ -1053,6 +1055,7 @@ def _resolve(
     if streamed:
         choice = DDP
     reason = _describe(choice, entries, streamed)
+    _STATE["ep_later"] = _ep_later((offload or {}).get("ep"), entries) if choice == FSDP2 else None
     os.environ["UNSLOTH_FSDP2"] = "1" if choice == FSDP2 else "0"
     os.environ[RESOLVED] = choice
     _STATE.update(choice = choice, reason = reason, offload = streamed, offload_pending = False)
@@ -1140,17 +1143,75 @@ def _resolve_ep(
     return EP
 
 
+def _ep_later(ep, entries):
+    """What the Trainer needs to size expert parallel again: the load assumed LoRA on every layer, experts too."""
+    if not ep or "frozen" not in ep or not all("total" in e for e in entries):
+        return None
+    return dict(
+        size = ep["size"],
+        frozen = ep["frozen"],
+        share = ep.get("share", _EP_ACTIVATION_SHARE),
+        room = [(e["capacity"], e["total"]) for e in entries],
+    )
+
+
+def _ep_note_for_trainer(model, training_args, optimizer):
+    """FSDP2 is set at load. The LoRA layers are known only now: say when expert parallel would have fit."""
+    later, _STATE["ep_later"] = _STATE.get("ep_later"), None
+    if not later or _STATE["choice"] != FSDP2 or getattr(model, "peft_config", None) is None:
+        return None
+    if str(os.environ.get("RANK", "0")).strip() not in ("", "0"):
+        return None
+    moments, size, need, trained, routed = (
+        _trainer_state_bytes(training_args, optimizer), later["size"], later["frozen"], 0, 0,
+    )  # fmt: skip
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        count, width = p.numel(), p.element_size()
+        trained += count
+        if _is_routed_expert(name):
+            # Cut over the ranks, and outside DDP: no bucket copy of its gradient.
+            routed += count
+            need += count // size * width + training_state_bytes(
+                count // size, width, "sgd", bucket_copy = False
+            )
+            need += count // size * moments
+        else:
+            need += count * width + training_state_bytes(count, width, "sgd") + count * moments
+    needs = [(need + int(later["share"] * total), capacity) for capacity, total in later["room"]]
+    if not trained or any(n > capacity for n, capacity in needs):
+        return None
+    most, capacity = max(needs, key = lambda x: x[0] - x[1])
+    note = (
+        f"Unsloth: this run trains {trained / 1e6:.1f}M LoRA parameters"
+        + ("" if routed else ", none of them on the experts")
+        + f", so expert parallel would fit too ({_gib(most)} of {_gib(capacity)} on each GPU) and is usually faster "
+        f'than FSDP2. To use it, start again with {FLAG}="ep={size}". Merged and GGUF export then needs a run of its own.'
+    )
+    print(note)
+    return note
+
+
 def _ep_advice(entries):
     if not all("ep_need" in e for e in entries):
         return None
     short = max(e.get("ep_short", 0) for e in entries)
     if short <= 0:
         return None
+    held = all(
+        e.get("ep_short", 0) <= e["total"] - e["capacity"] for e in entries if e.get("total")
+    )
     ram = max(e.get("host_short", 0) for e in entries) * _local_world()
+    ways = [
+        f"{_gib(short)} more on each GPU (close other programs that use it)" if held else "",
+        f"{_gib(ram)} of system RAM (it then offloads some layers)" if ram else "",
+    ]
+    if not any(ways):
+        return None  # the GPUs are too small, whatever is closed
     return (
-        f"Unsloth: expert parallel would train this model faster than FSDP2. For that, free {_gib(short)} more on each "
-        "GPU (close other programs that use it)"
-        + (f", or {_gib(ram)} of system RAM (it then offloads some layers)" if ram else "")
+        "Unsloth: expert parallel would train this model faster than FSDP2. For that, free "
+        + ", or ".join(w for w in ways if w)
         + "."
     )
 
@@ -1847,11 +1908,13 @@ def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, w
         ep_trainable * optimizer_state_bytes(),
         largest = optimizer_state_bytes() * largest,
     )
+    ep_weights = weights - expert_weights + local_weights - 4 * gone_lora
     probe["ep"] = dict(
         size = ep,
         experts = experts,
-        weights = weights - expert_weights + local_weights - 4 * gone_lora,
+        weights = ep_weights,
         state = ep_state,
+        frozen = ep_weights - 4 * ep_trainable,
     )
     probe["ep"].update(_ep_layers(tensors, routed, sizing, ep), slots = _ep_swap_slots(call))
     probe["ep"]["refusal"] = _block_swap_refusal(call) or (
@@ -2276,6 +2339,11 @@ def resolve_for_trainer(
 ):
     """`optimizer` is the Trainer's supplied instance or class, which `optim` does not describe."""
     _check_load_offload_credit(training_args, optimizer, model)
+    if model is not None and _STATE.get("ep_later"):
+        try:
+            _ep_note_for_trainer(model, training_args, optimizer)
+        except Exception:
+            pass
     if _STATE["choice"] is not None or not auto_requested() or model is None:
         return _STATE["choice"]
 
