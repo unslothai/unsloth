@@ -296,7 +296,7 @@ def _rocm_index(spec: str) -> list[str]:
     rocm = re.search(r"\+rocm(\d+\.\d+)(\.[1-9]\d*)?", importlib.metadata.version("torch"))
     if rocm is None:
         return []
-    if re.search(r"\+.*rocm", spec):  # AMD's own build, PyTorch's asks for triton-rocm
+    if re.search(r"\+.*rocm", spec):
         if tuple(map(int, rocm[1].split("."))) >= (7, 13):
             return ["--index-url", "https://repo.amd.com/rocm/whl-multi-arch/"]
         release = rocm[1] + (rocm[2] or "")

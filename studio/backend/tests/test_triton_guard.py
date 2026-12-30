@@ -718,7 +718,6 @@ def test_the_command_runs_in_a_shell_with_studios_own_python(monkeypatch, tmp_pa
 
 @pytest.mark.parametrize("studios_own", [True, False])
 def test_the_command_names_studios_own_uv_by_its_path(monkeypatch, tmp_path, studios_own):
-    """The installer keeps a uv of its own under UNSLOTH_HOME, and only Studio has it on PATH."""
     from core import _triton_guard as guard
     from core.inference import cosmos_guardrail_install as guardrail
     from utils import mlx_repair, paths

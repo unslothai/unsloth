@@ -301,7 +301,7 @@ def _uv_executable() -> str | None:
 
 
 def uv_for_a_users_shell(uv: str | None) -> str | None:
-    """Plain uv where a terminal finds it too. Studio's own copy is on PATH only inside Studio."""
+    """Studio's own copy is on PATH only inside Studio."""
     from utils.paths import studio_root
 
     if uv and shutil.which("uv") == uv and Path(uv).parent != studio_root() / "uv":
