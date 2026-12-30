@@ -9663,6 +9663,8 @@ export const zhTW = {
       ownParts: "其中包括此模型在 {assets} 中的檔案（{size}）。",
       retained: "{size} 的共用資源會保留在磁碟上：{models} 仍需要 {assets}。",
       freeable: "這也會留下 {size} 不再被其他項目需要的共用資源（{assets}）。可在「裝置上」分頁中使用「釋放空間」將其移除。",
+      unread: "Unsloth 目前無法讀取 {path}。其中的模型可能需要這些檔案。",
+      ownFiles: "{names} 位於您自己的資料夾中。將該資料夾從模型資料夾中移除後，Unsloth 也不再計入它。",
     },
     transport: {
       title: "傳輸模式不同",

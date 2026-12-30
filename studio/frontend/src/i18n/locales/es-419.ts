@@ -10168,6 +10168,8 @@ export const es419 = {
       ownParts: "Esto incluye los archivos de este modelo en {assets} ({size}).",
       retained: "{size} de recursos compartidos se quedan en el disco: {models} todavía necesita {assets}.",
       freeable: "También quedan {size} de recursos compartidos ({assets}) que nada más necesita. Elimínalos con Liberar espacio en la pestaña En el dispositivo.",
+      unread: "Unsloth no puede leer {path} ahora. Un modelo que esté ahí puede necesitar estos archivos.",
+      ownFiles: "{names} está en una de tus propias carpetas. Unsloth también deja de contarlo si quitas esa carpeta de las carpetas de modelos.",
     },
     transport: {
       title: "Modo de transferencia diferente",

@@ -10060,6 +10060,8 @@ export const tr = {
       ownParts: "Buna bu modelin {assets} içindeki dosyaları da dahildir ({size}).",
       retained: "{size} paylaşılan varlık diskte kalır: {assets}, {models} için hâlâ gerekli.",
       freeable: "Bu işlem ayrıca başka hiçbir şeyin ihtiyaç duymadığı {size} paylaşılan varlık ({assets}) bırakır. Bunları Cihazda sekmesindeki Alan boşalt ile kaldırın.",
+      unread: "Unsloth şu anda {path} konumunu okuyamıyor. Oradaki bir model bu dosyalara ihtiyaç duyabilir.",
+      ownFiles: "{names} kendi klasörlerinizden birinde. Bu klasörü model klasörlerinden kaldırırsanız Unsloth onu da hesaba katmaz.",
     },
     transport: {
       title: "Farklı aktarım modu",

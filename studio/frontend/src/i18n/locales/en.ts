@@ -10154,6 +10154,8 @@ export const en = {
       ownParts: "This includes the files of this model in {assets} ({size}).",
       retained: "{size} of shared assets stay on disk: {assets} is still needed by {models}.",
       freeable: "This also leaves {size} of shared assets ({assets}) that nothing else needs. Remove them with Free up space on the On Device tab.",
+      unread: "Unsloth cannot read {path} now. A model there may need these files.",
+      ownFiles: "{names} lies in one of your own folders. Unsloth also stops counting it once you remove that folder from the model folders.",
     },
     transport: {
       title: "Different transport mode",
