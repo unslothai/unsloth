@@ -195,7 +195,7 @@ export function IntentStrip({
                 strokeWidth={1.75}
                 aria-hidden="true"
                 className={cn(
-                  "size-[15px] shrink-0 transition-opacity duration-150",
+                  "size-[calc(15px*var(--ui-space-scale,1))] shrink-0 transition-opacity duration-150",
                   active ? "opacity-100" : "opacity-70",
                 )}
               />

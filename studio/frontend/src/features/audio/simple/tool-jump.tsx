@@ -160,7 +160,7 @@ export function ToolJump({
             event.preventDefault();
             inputRef.current?.focus();
           }}
-          className="grid-cols-1 grid-rows-[auto_minmax(0,1fr)] content-start gap-0 overflow-hidden sm:rounded-[24px] border border-transparent bg-popover p-0 shadow-[var(--popup-shadow)] sm:max-w-[30rem]"
+          className="grid-cols-1 grid-rows-[auto_minmax(0,1fr)] content-start gap-0 overflow-hidden sm:rounded-[24px] border border-transparent bg-popover p-0 shadow-[var(--popup-shadow)] sm:max-w-[min(calc(30rem*var(--ui-space-scale,1)),calc(100%-2rem))]"
         >
           <DialogTitle className="sr-only">Jump to an audio tool</DialogTitle>
           <div className="flex min-w-0 items-center gap-2.5 border-b border-border ps-4 pe-2.5 py-2.5">
