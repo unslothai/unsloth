@@ -2702,8 +2702,11 @@ export function ImagesPage({
       const applied = pickRecipe(recommended, lorasRef.current, sortedLorasRef.current);
       setSteps(applied.steps);
       setGuidance(applied.guidance);
-      const nativeSize =
-        published?.width && published.height
+      // Only settings saved for this model replace a size chosen by hand.
+      const keepsSize = sizeChosen.current && !(saved?.width && saved.height);
+      const nativeSize = keepsSize
+        ? null
+        : published?.width && published.height
           ? { width: published.width, height: published.height }
           : defaultSizeFor(recipeKey);
       if (nativeSize) {
@@ -3959,6 +3962,9 @@ export function ImagesPage({
             setPageSize(start);
             setWidth(start.width);
             setHeight(start.height);
+            const matched = matchAspect(start.width, start.height);
+            setAspect(matched.key);
+            setPortrait(matched.portrait);
             toast.info(`Picture size set to ${start.width}x${start.height}`, {
               description: start.fromLoad
                 ? "This model runs on the processor here, so it starts small: 1024x1024 takes more than three times as long. You can choose a larger size at any time."
