@@ -1848,6 +1848,8 @@ class Ltx25TextEncoderClient:
             while True:
                 msg = self._get(cancel, what, request_id = seq)
                 if msg.get("type") in ("embeds", "own_card_lost") and msg.get("id") == seq:
+                    if msg.get("embed_host_mib") and msg.get("stream_fit_need_mib"):
+                        self.info["stream_fit_need_mib"] = int(msg["stream_fit_need_mib"])
                     self._inflight = None
                     return msg
         except TextEncoderWorkerError:
