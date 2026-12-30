@@ -599,7 +599,6 @@ def test_a_native_video_model_on_the_old_card_leaves_triton_on(name, native):
         + _CARDS.format(cards = [(8, 6), (6, 1)], hip = None)
         + _BACKENDS.format(backend = "video")
         + f"""
-other._state = resident(engine = "diffusers")
 from core.inference.video_families import detect_video_family
 fam = detect_video_family("MiniMax-H3" if {native!r} else "Wan2.2-TI2V-5B")
 mine.validate_load_request = lambda *a, **k: fam
@@ -615,8 +614,8 @@ for _ in range(1200):
 out(engine = mine._loading.engine, error = mine._loading.error, off = guard.triton_off_reason())
 """
     )
-    assert got["engine"] == ("sd_cpp" if native else "diffusers") and got["off"] is None
-    assert ("stop here" if native else "Unload that model first") in got["error"]
+    assert got["engine"] == ("sd_cpp" if native else "diffusers") and "stop here" in got["error"]
+    assert (got["off"] is None) == native
 
 
 _BACKENDS = """
@@ -663,7 +662,7 @@ out(error = error, kept = kept, newer = newer, off = guard.triton_off_reason())
 
 @pytest.mark.parametrize("backend", ["image", "video"])
 @pytest.mark.parametrize("what", ["loaded", "loading", "native", "native loading", "failed"])
-def test_a_load_on_the_old_card_never_takes_triton_from_the_other_media_model(backend, what):
+def test_a_load_on_the_old_card_leaves_triton_to_the_other_media_model(backend, what):
     got = _run(
         _STUB_TRITON
         + _CARDS.format(cards = [(8, 6), (6, 1)], hip = None)
@@ -677,19 +676,20 @@ else:
     )
 newer = load(0)
 error = load(1)
-out(newer = newer, error = error, off = guard.triton_off_reason())
+off, kept = guard.triton_off_reason(), sys.modules["triton"] is stub
+from core.inference import diffusion_speed as speed
+speed.torch_compile_runtime_available = lambda: True
+compiled = speed._gguf_dequant_compilable(is_gguf = True, on_cuda = True, family_allows_compile = True, target = types.SimpleNamespace(ordinal = 1))
+other._state = other._loading = None
+load(1)
+out(newer = newer, error = error, off = off, kept = kept, compiled = compiled, later = guard.triton_off_reason())
 """
     )
-    assert "stop here" in got["newer"]
+    assert "stop here" in got["newer"] and "stop here" in got["error"]
     if what in ("loaded", "loading"):
-        kind = "video" if backend == "image" else "image"
-        assert (
-            f"the {kind} model old/model on another card uses it. Unload that model first"
-            in got["error"]
-        )
-        assert got["off"] is None
+        assert got["off"] is None and got["kept"] and not got["compiled"] and got["later"]
     else:
-        assert "stop here" in got["error"] and got["off"].startswith("Card 1")
+        assert got["off"].startswith("Card 1")
 
 
 def test_beside_a_newer_card_only_the_old_one_unpacks_gguf_uncompiled():

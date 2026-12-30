@@ -103,9 +103,7 @@ def _off_for_the_card(
     too_old = card_below_triton(ordinal) if count else None
     if too_old is None:
         return False
-    if _CHECKED and media is not None:
-        _refuse_beside_a_model_on_triton(too_old, media)
-    if _CHECKED and replaces:
+    if _CHECKED and (replaces or _another_model_uses_triton(media)):
         return False
     _switch_off(too_old)
     _CHECKED = True
@@ -124,24 +122,21 @@ _MEDIA_BACKENDS = {
 }
 
 
-def _refuse_beside_a_model_on_triton(too_old: str, media: str) -> None:
-    """A loaded model launches kernels by names that _switch_off clears, so its next render would fail."""
+def _another_model_uses_triton(media: str | None) -> bool:
+    """Without Triton a loaded model still renders, only slower, so a load beside it leaves Triton on."""
     for kind, (home, name) in _MEDIA_BACKENDS.items():
         backend = getattr(sys.modules.get(home), name, None)
-        if kind == media or backend is None:
+        if media is None or kind == media or backend is None:
             continue
         # Read without the backend's lock: a load may hold it for minutes.
         for model in (backend._state, backend._loading):
             if (
-                model is None
-                or getattr(model, "error", None) is not None
-                or getattr(model, "engine", None) == "sd_cpp"
+                model is not None
+                and getattr(model, "error", None) is None
+                and getattr(model, "engine", None) != "sd_cpp"
             ):
-                continue
-            raise RuntimeError(
-                f"{too_old}. This load would switch Triton off, and the {kind} model {model.repo_id} on another card "
-                "uses it. Unload that model first; both can be loaded after that."
-            )
+                return True
+    return False
 
 
 def card_after_unload(log: logging.Logger, ordinal: int | None, media: str) -> None:
