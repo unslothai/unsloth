@@ -144,7 +144,14 @@ print("PROBE_DONE")
 _SPECS = ("bs", "sb", "bh", "bb", "ss")
 
 
-@pytest.fixture(scope = "module", params = ["AdamW", "Lion", "AdEMAMix", "LAMB"])
+# One worker per optimizer: a second one runs its seven trainings again.
+@pytest.fixture(
+    scope = "module",
+    params = [
+        pytest.param(name, marks = pytest.mark.xdist_group(f"bnb_resume_moment_precision_{name}"))
+        for name in ("AdamW", "Lion", "AdEMAMix", "LAMB")
+    ],
+)
 def results(tmp_path_factory, request):
     pytest.importorskip("bitsandbytes")
     pytest.importorskip("trl")

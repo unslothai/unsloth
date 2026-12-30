@@ -259,6 +259,10 @@ _E2E = textwrap.dedent(
 )
 
 
+# One worker: a second one runs the costly module fixture again.
+pytestmark = pytest.mark.xdist_group("test_gradient_checkpointing_off_honoured")
+
+
 @pytest.fixture(scope = "module")
 def e2e_results(tmp_path_factory):
     pytest.importorskip("trl")

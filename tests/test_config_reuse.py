@@ -16,6 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKER = Path(__file__).with_name("_config_reuse_worker.py")
 
 
+# One worker: a second one runs the costly module fixture again.
+pytestmark = pytest.mark.xdist_group("test_config_reuse")
+
+
 @pytest.fixture(scope = "module")
 def reuse():
     path = ROOT / "unsloth" / "models" / "_config_reuse.py"

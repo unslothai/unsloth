@@ -344,6 +344,10 @@ def _spawn(cases):
     return results[0]["cases"]
 
 
+# One worker: a second one runs the costly module fixture again.
+pytestmark = pytest.mark.xdist_group("test_muon_fsdp2_split_fused_gloo")
+
+
 @pytest.fixture(scope = "module")
 def results():
     archs = [a for a in ARCHS if _available(a) and a != ARCH_8BIT]

@@ -15,7 +15,11 @@ pytest.importorskip("accelerate")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # spawned ranks inherit sys.path
 import _ddp_comm_defaults_worker as worker  # noqa: E402
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason = "two gloo ranks over TCP localhost")
+# One worker: a second one runs the costly module fixture again.
+pytestmark = [
+    pytest.mark.xdist_group("test_ddp_comm_defaults"),
+    pytest.mark.skipif(sys.platform == "win32", reason = "two gloo ranks over TCP localhost"),
+]
 
 
 def _bf16_hook_supported():

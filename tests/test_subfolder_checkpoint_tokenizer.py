@@ -25,6 +25,10 @@ OWN, ABOVE = "template 2.0", "template 1.0"
 TOKENIZER = ("tokenizer_config.json", "tokenizer.json")
 
 
+# One worker: a second one runs the costly module fixture again.
+pytestmark = pytest.mark.xdist_group("test_subfolder_checkpoint_tokenizer")
+
+
 @pytest.fixture(scope = "module")
 def loads():
     path = os.pathsep.join(filter(None, [str(ROOT), os.environ.get("PYTHONPATH")]))

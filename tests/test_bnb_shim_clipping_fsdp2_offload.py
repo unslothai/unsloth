@@ -303,6 +303,10 @@ def _ranks(
     return _out(proc)
 
 
+# One worker: a second one runs the costly module fixture again.
+pytestmark = pytest.mark.xdist_group("test_bnb_shim_clipping_fsdp2_offload")
+
+
 @pytest.fixture(scope = "module")
 def fsdp2(tmp_path_factory):
     dist = pytest.importorskip("torch.distributed")
