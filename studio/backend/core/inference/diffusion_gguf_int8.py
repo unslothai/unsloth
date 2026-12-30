@@ -84,7 +84,7 @@ def takes(
         and not _kept_out_by_name(fam, base_repo, gguf_filename, *names)
         and family_pipeline_class(fam, base_repo, gguf_filename, *names)
         == getattr(fam, "pipeline_class", None)
-        and _compared_release(family, gguf_filename, base_repo)
+        and _compared_release(family, gguf_filename, *names, base_repo)
         and _rotated(family)
         and narrow_enough(gguf_filename)
     )
