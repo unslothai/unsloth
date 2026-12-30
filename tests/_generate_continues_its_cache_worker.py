@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import json
 import sys
 from pathlib import Path
 
@@ -56,9 +57,17 @@ def _save(family, folder):
             text_config = text, vision_config = vision, mm_tokens_per_image = 4, **tokens
         )
         kind = transformers.Gemma3ForConditionalGeneration
+        names = dict(boi_token = "t500", eoi_token = "t501", image_token = "t502")
+        processor = {"processor_class": "Gemma3Processor", "image_seq_length": 4}
+        images = dict(
+            processor, image_processor_type = "Gemma3ImageProcessor", size = dict(height = 28, width = 28)
+        )
+        (folder / "processor_config.json").write_text(json.dumps(processor), encoding = "utf-8")
+        (folder / "preprocessor_config.json").write_text(json.dumps(images), encoding = "utf-8")
     else:
         config = transformers.LlamaConfig(**TEXT, tie_word_embeddings = True)
         kind = transformers.LlamaForCausalLM
+        names = {}
     torch.manual_seed(0)
     kind(config).save_pretrained(folder)
     words = {"<unk>": 0, "<eos>": 1, **{f"t{i}": i for i in range(2, 512)}}
@@ -67,6 +76,7 @@ def _save(family, folder):
         unk_token = "<unk>",
         eos_token = "<eos>",
         pad_token = "<eos>",
+        extra_special_tokens = names,
     ).save_pretrained(folder)
 
 
