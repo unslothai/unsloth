@@ -85,9 +85,7 @@ async def _listed_row(
     allow_inactive_hf_cache: bool = False,
 ) -> LocalModelInfo:
     return (
-        await _listed_rows(
-            path, sources, row_id, allow_inactive_hf_cache = allow_inactive_hf_cache
-        )
+        await _listed_rows(path, sources, row_id, allow_inactive_hf_cache = allow_inactive_hf_cache)
     )[0][0]
 
 
