@@ -3,13 +3,12 @@
 
 """The fast tokenizer isn't thread-safe: serialize encode and token counting, or "Already borrowed"."""
 
-import importlib.util
 import json
 import os
 import sys
 import threading
 import time
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -17,11 +16,7 @@ import pytest
 from core.rag import config, embeddings
 
 
-@pytest.fixture(autouse = True)
-def _torch_stand_in_where_it_is_not_installed(monkeypatch):
-    """The loader stops without torch (#28091); these tests replace what would use it."""
-    if importlib.util.find_spec("torch") is None:
-        monkeypatch.setitem(sys.modules, "torch", ModuleType("torch"))
+pytestmark = pytest.mark.usefixtures("torch_stand_in_where_missing")
 
 
 def _shared_setup_1(monkeypatch):
