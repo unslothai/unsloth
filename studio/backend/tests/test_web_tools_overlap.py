@@ -133,6 +133,7 @@ def _run(
     transport,
     *,
     cancel_event = None,
+    served_window = None,
     **policy,
 ):
     fields = {
@@ -152,7 +153,10 @@ def _run(
         async for line in stream_with_studio_tools(
             transport,
             run = ToolLoopRun(
-                messages = [{"role": "user", "content": "read"}], session_id = "s1", thread_id = "t1"
+                messages = [{"role": "user", "content": "read"}],
+                session_id = "s1",
+                thread_id = "t1",
+                served_window = served_window,
             ),
             policy = ToolLoopPolicy(**fields),
             cancel_event = cancel_event,
@@ -186,8 +190,7 @@ def _serial_and_overlapped(monkeypatch, recorder, calls, **policy):
     assert not cancel.is_set()
     assert lines == serial_lines
     assert transport.requests == serial_transport.requests
-    # Start order among calls running together is not observable.
-    assert sorted(recorder.calls) == sorted(serial_calls)
+    assert recorder.calls == serial_calls
     return serial_peak, serial_s, overlapped_s, lines
 
 
@@ -235,10 +238,87 @@ def test_non_web_call_is_never_overlapped(monkeypatch, recorder):
     assert recorder.peak == 1
 
 
-def test_web_search_queries_are_not_overlapped(monkeypatch, recorder):
-    calls = [_url("a.example"), ("web_search", {"query": "x"}), _url("b.example")]
+def _query(text):
+    return ("web_search", {"query": text})
+
+
+def test_searches_run_two_at_once_and_replay_in_order(monkeypatch, recorder):
+    calls = [_query("one"), _query("two"), _query("three"), _query("four")]
+    serial_peak, serial_s, overlapped_s, lines = _serial_and_overlapped(
+        monkeypatch, recorder, calls
+    )
+    assert serial_peak == 1
+    assert recorder.peak == 2
+    assert overlapped_s < serial_s - 0.5, (serial_s, overlapped_s)
+    assert [result for _, result in _tool_ends(lines)] == [
+        f"RESULT web_search {text}" for text in ("one", "two", "three", "four")
+    ]
+
+
+def test_a_call_that_starts_slowly_still_starts_first(monkeypatch, recorder):
+    real = loop_mod.search_images_kwargs
+    waits = iter([0.3, 0.1])
+
+    def slow(*args):
+        time.sleep(next(waits, 0))
+        return real(*args)
+
+    monkeypatch.setattr(loop_mod, "search_images_kwargs", slow)
+    _run(Transport([_query("one"), _query("two"), _url("a.example")]))
+    assert recorder.calls == ["one", "two", "https://a.example/p"]
+    assert recorder.peak == 3
+
+
+def test_a_search_runs_beside_page_reads(monkeypatch, recorder):
+    calls = [_url("a.example"), _query("x"), _url("b.example")]
+    _serial_and_overlapped(monkeypatch, recorder, calls)
+    assert recorder.peak == 3
+
+
+def test_a_search_never_passes_another_tool(monkeypatch, recorder):
+    calls = [_query("one"), ("python", {"code": "print(1)"}), _query("two")]
     _serial_and_overlapped(monkeypatch, recorder, calls)
     assert recorder.peak == 1
+
+
+def test_searches_that_ask_first_are_never_started_early(monkeypatch, recorder):
+    asked: list[int] = []
+
+    def deny(slot, approval_id, cancel_event):
+        asked.append(len(recorder.calls))
+        return "deny"
+
+    monkeypatch.setattr(loop_mod, "wait_tool_decision", deny)
+    calls = [_query("one"), _query("two")]
+    _run(Transport(calls), permission_mode = "ask", confirm_calls = True)
+    assert asked == [0, 0]
+    assert recorder.calls == []
+
+
+def test_a_search_does_not_start_a_page_read_that_asks_first(monkeypatch, recorder):
+    waits: list[list[str]] = []
+
+    def deny(slot, approval_id, cancel_event):
+        waits.append(list(recorder.calls))
+        return "deny"
+
+    monkeypatch.setattr(loop_mod, "wait_tool_decision", deny)
+    calls = [_query("one"), _url("a.example"), _query("two")]
+    _run(Transport(calls), permission_mode = "auto", confirm_calls = True)
+    assert waits == [["one"]]
+    assert recorder.calls == ["one", "two"]
+
+
+def test_budget_is_reserved_before_searches_start(monkeypatch, recorder):
+    calls = [_query("one"), _query("two"), _query("three")]
+    _serial_and_overlapped(monkeypatch, recorder, calls, max_calls = 2)
+    assert sorted(recorder.calls) == ["one", "two"]
+
+
+def test_repeated_search_keeps_duplicate_handling(monkeypatch, recorder):
+    calls = [_query("one"), _query("one"), _query("two")]
+    _serial_and_overlapped(monkeypatch, recorder, calls)
+    assert sorted(recorder.calls) == ["one", "two"]
 
 
 def test_reads_that_ask_first_are_never_started_early(monkeypatch, recorder):
@@ -825,6 +905,19 @@ def test_cancel_during_text_search_discards_images(monkeypatch, fake_ddgs):
     assert fake_ddgs == []
 
 
+def test_stop_while_waiting_for_previous_search_skips_images(monkeypatch, fake_ddgs):
+    cancel = threading.Event()
+    previous = threading.Event()
+    monkeypatch.setattr(previous, "wait", cancel.set)
+    started = []
+    monkeypatch.setattr(tools._ImageSweep, "start", lambda *args: started.append(args))
+    search = tools.StartedWebCall(
+        {"query": "two"}, 20, cancel, None, search_images = True, previous = previous
+    )
+    assert search.result() == "Search cancelled."
+    assert not started
+
+
 def test_failing_text_engines_hold_back_the_early_image_lookup(monkeypatch, fake_ddgs):
     """While text search keeps failing, only the first failure pays a discarded lookup."""
     monkeypatch.setattr(_FakeDDGS, "text_error", RuntimeError("202 Ratelimit"))
@@ -1027,3 +1120,159 @@ def test_an_own_file_as_address_is_not_fetched_early(
 
     assert slow.fetched == [f"http://a.sites.example:{local_sites}/p"]
     assert "is a file in your working folder" in events[-1]["result"]
+
+
+def _local_query(index, query, **extra):
+    arguments = json.dumps({"query": query, **extra})
+    return {"id": f"c{index}", "function": {"name": "web_search", "arguments": arguments}}
+
+
+class _SlowSearches:
+    def __init__(
+        self,
+        monkeypatch,
+        seconds = 0.4,
+    ):
+        self.lock = threading.Lock()
+        self.running = 0
+        self.peak = 0
+        self.asked = []
+
+        def text(client, query, max_results, backend):
+            with self.lock:
+                self.running += 1
+                self.peak = max(self.peak, self.running)
+                self.asked.append(query)
+            time.sleep(seconds)
+            with self.lock:
+                self.running -= 1
+            if query == "nothing":
+                return []
+            return [
+                {
+                    "title": f"{query} {i}",
+                    "href": f"https://site{i}.example.com/{query}",
+                    "body": f"{query} snippet {i} " + "word " * 60,
+                }
+                for i in range(max_results)
+            ]
+
+        monkeypatch.setattr(tools, "_ddgs_text", text)
+        monkeypatch.setattr(tools, "_wikipedia_search", lambda *a, **k: [])
+        monkeypatch.setattr(loop_mod, "build_rag_autoinject", lambda *a, **k: None)
+
+
+_LOCAL_LOOPS = pytest.mark.parametrize(
+    "turn, kwargs", [(_local_turn, {}), (_in_process_turn, {"context_length": 8192})]
+)
+
+
+def test_connected_search_uses_room_left_by_previous_result(monkeypatch, fake_ddgs):
+    async def window():
+        return 2048
+
+    slow = _SlowSearches(monkeypatch)
+    calls = [_query("nothing"), _query("two")]
+    monkeypatch.setattr(loop_mod, "_WEB_FETCH_CONCURRENCY", 1)
+    serial = _run(Transport(calls), served_window = window)[0]
+    monkeypatch.setattr(loop_mod, "_WEB_FETCH_CONCURRENCY", 4)
+    together = _run(Transport(calls), served_window = window)[0]
+    assert slow.peak == 2
+    assert "two snippet" in _tool_ends(serial)[1][1]
+    assert _tool_ends(together) == _tool_ends(serial)
+
+
+@_LOCAL_LOOPS
+def test_local_searches_run_two_at_once_and_match_serial(monkeypatch, fake_ddgs, turn, kwargs):
+    calls = [_local_query(i, q) for i, q in enumerate(["one", "nothing", "three"])]
+    slow = _SlowSearches(monkeypatch)
+    monkeypatch.setattr(loop_mod, "_WEB_FETCH_CONCURRENCY", 1)
+    serial, serial_replay = turn(monkeypatch, calls, **kwargs)[:2]
+    assert slow.peak == 1
+    monkeypatch.setattr(loop_mod, "_WEB_FETCH_CONCURRENCY", 4)
+    overlapped, replay = turn(monkeypatch, calls, **kwargs)[:2]
+
+    assert slow.peak == 2
+    assert slow.asked == ["one", "nothing", "three"] * 2
+    assert overlapped == serial
+    if turn is _local_turn:
+        assert _tool_replay(replay[1]) == _tool_replay(serial_replay[1])
+    ends = [e["result"] for e in overlapped if e["type"] == "tool_end"]
+    assert "one snippet 0" in ends[0] and "three snippet 0" in ends[2]
+    assert tools.found_nothing(ends[1])
+
+
+@_LOCAL_LOOPS
+def test_a_started_search_fits_the_room_of_its_own_turn(monkeypatch, fake_ddgs, turn, kwargs):
+    real = tools.execute_tool
+
+    def execute(name, arguments, **kwargs):
+        kwargs["result_budget_tokens"] = 600 if arguments["query"] == "one" else 300
+        return real(name, arguments, **kwargs)
+
+    monkeypatch.setattr(tools, "execute_tool", execute)
+    calls = [_local_query(0, "one"), _local_query(1, "two")]
+    slow = _SlowSearches(monkeypatch)
+    monkeypatch.setattr(loop_mod, "_WEB_FETCH_CONCURRENCY", 1)
+    serial = turn(monkeypatch, calls, **kwargs)[0]
+    monkeypatch.setattr(loop_mod, "_WEB_FETCH_CONCURRENCY", 4)
+    overlapped = turn(monkeypatch, calls, **kwargs)[0]
+
+    assert slow.peak == 2
+    assert overlapped == serial
+    first, second = [e["result"] for e in overlapped if e["type"] == "tool_end"]
+    assert len(second) < len(first)
+    assert second.count("URL: ") == first.count("URL: ")
+
+
+@_LOCAL_LOOPS
+def test_local_searches_that_ask_first_are_not_started(monkeypatch, fake_ddgs, turn, kwargs):
+    from core.inference import safetensors_agentic
+
+    slow = _SlowSearches(monkeypatch)
+    asked = []
+
+    def deny(*a, **k):
+        asked.append(list(slow.asked))
+        return "deny"
+
+    monkeypatch.setattr(llama_cpp, "wait_tool_decision", deny, raising = False)
+    monkeypatch.setattr(safetensors_agentic, "wait_tool_decision", deny)
+    calls = [_local_query(0, "one"), _local_query(1, "two")]
+    turn(monkeypatch, calls, permission_mode = "ask", confirm_tool_calls = True, **kwargs)
+
+    assert asked == [[], []]
+    assert slow.asked == []
+
+
+@_LOCAL_LOOPS
+def test_local_searches_keep_their_pictures(monkeypatch, fake_ddgs, turn, kwargs):
+    monkeypatch.setattr(search_images, "search_images_enabled", lambda: True)
+    calls = [_local_query(0, "one"), _local_query(1, "two", image_queries = ["Pug"])]
+    slow = _SlowSearches(monkeypatch)
+    events = turn(monkeypatch, calls, **kwargs)[0]
+
+    assert slow.peak == 2
+    first, second = [e["result"] for e in events if e["type"] == "tool_end"]
+    assert "Images from this search" in first
+    assert "Pug:\n- [[img:" in second
+
+
+@_LOCAL_LOOPS
+def test_a_search_naming_an_own_file_keeps_its_note(monkeypatch, fake_ddgs, tmp_path, turn, kwargs):
+    (tmp_path / "words.py").write_text("x")
+    monkeypatch.setattr(tools, "resolve_sandbox_workdir", lambda session_id = None: str(tmp_path))
+    slow = _SlowSearches(monkeypatch)
+    calls = [_local_query(0, "one"), _local_query(1, "words.py error")]
+    events = turn(monkeypatch, calls, **kwargs)[0]
+
+    assert slow.asked == ["one", "words.py error"]
+    assert "words.py is a file in your working folder" in events[-1]["result"]
+
+
+def test_searches_overlap_while_the_firewall_may_ask(monkeypatch):
+    from utils import network_firewall
+
+    monkeypatch.setattr(network_firewall, "confines_code", lambda: True)
+    assert loop_mod._web_fetch_host(*_url("a.example")) is None
+    assert loop_mod._web_fetch_host(*_query("one")) == loop_mod._SEARCH_ENGINES
