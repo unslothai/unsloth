@@ -189,7 +189,6 @@ jobs:
   pytest:
     name: (Python ${{ matrix.python }}, ${{ matrix.shard }})
     needs: backend-plan
-    # Also if the plan was skipped (a push) or failed.
     if: ${{ !cancelled() && needs.backend-plan.outputs.all != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45

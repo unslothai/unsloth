@@ -135,7 +135,7 @@ def _on_start(code, offset):
                     if (rel, name) not in _at_load:
                         _at_load.add((rel, name))
                         _write(f"F\t{rel}:{name}\t{loading}\n")
-                    return None  # noted again when something calls it later
+                    return None
                 _write(f"F\t{rel}:{name}\t{loading}\n")
     except Exception as e:  # noqa: BLE001 - a recorder must not fail a test
         _failed(e)
@@ -167,7 +167,6 @@ def _import_ended() -> None:
 
 
 def only(path: str) -> None:
-    """The process runs one test file: what it does before collecting (a folder's conftest) is that file's."""
     global _first, _parent
     if OUT and CALLED:
         _first, _parent = True, _rel(path)
@@ -274,7 +273,7 @@ def _on_program(executable, args, cwd) -> None:
     if program.startswith("python") and any(
         re.fullmatch("-[A-Za-z]*S[A-Za-z]*", w) for w in words[1:4]
     ):
-        program = "python -S"  # loads no .pth, so nothing is noted in it
+        program = "python -S"
     elif program.startswith(("python", *_SYSTEM)):
         return
     where = os.path.realpath(os.fsdecode(cwd) if cwd else os.getcwd()) + "/"
