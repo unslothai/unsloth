@@ -208,11 +208,12 @@ def load_pretokenized_dataset(
     offsets_identity = _file_identity(offsets_path)
 
     def check_identity():
-        if (
-            tokens_identity != _file_identity(tokens_path)
-            or offsets_identity != _file_identity(offsets_path)
+        if tokens_identity != _file_identity(tokens_path) or offsets_identity != _file_identity(
+            offsets_path
         ):
-            raise RuntimeError("Unsloth: pretokenized files changed while loading; retry with stable files.")
+            raise RuntimeError(
+                "Unsloth: pretokenized files changed while loading; retry with stable files."
+            )
 
     offsets = _load_offsets(offsets_path)
     dtype = _resolve_dtype(
