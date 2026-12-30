@@ -181,16 +181,13 @@ export function takeDraftFiles(from: string, to: string): Promise<readonly File[
 
 // A preference change can adopt an off-screen draft. Make both readers wait
 // for the copy, and only clear the source revision we actually copied.
-export function adoptDraftFiles(from: string, to: string): void {
+export async function adoptDraftFiles(from: string, to: string): Promise<void> {
   if (from === to || UNSAVED_KEY.test(from)) return;
-  const incoming = draftFiles(from);
-  const merged = Promise.all([draftFiles(to), incoming]).then(([existing, files]) => {
-    const known = new Set(existing.map((file) => origins.get(file)).filter(Boolean));
-    return [...existing, ...files.filter((f) => !existing.includes(f) && !known.has(origins.get(f)))];
-  });
-  const copied = returnDraftFiles(to, merged, async (saved) => {
-    const files = await incoming;
-    if (!files.length || kept.get(from) !== files) return;
+  const incoming = Promise.all([draftFiles(from), draftFiles(to)]).then(([files]) => files);
+  const copied = returnDraftFiles(to, incoming, async (saved) => {
+    const copiedFiles = (await incoming).map(latestFile);
+    const files = kept.get(from);
+    if (!files?.length || files.length !== copiedFiles.length || files.some((file, i) => file !== copiedFiles[i])) return;
     const table = drafts();
     if ((await table.get(to))?.files.length !== saved.length) return;
     await table.db.transaction("rw", table, async () => {
@@ -204,6 +201,12 @@ export function adoptDraftFiles(from: string, to: string): void {
     });
   });
   moves.set(from, copied);
+  await copied;
+}
+
+function withAdopted(existing: readonly File[], files: readonly File[]): File[] {
+  const known = new Set(existing.map((file) => origins.get(file)).filter(Boolean));
+  return [...existing, ...files.map(latestFile).filter((file) => !existing.includes(file) && !known.has(origins.get(file)))];
 }
 
 export function returnDraftFiles(
@@ -211,11 +214,16 @@ export function returnDraftFiles(
   files: Promise<readonly File[]>,
   afterSave?: (files: readonly File[]) => Promise<void>,
 ): Promise<void> {
-  const restore = Promise.all([moves.get(key), files]).then(([, mine]) => queueWrite(async () => {
+  const restore = Promise.all([moves.get(key), files]).then(([, returned]) => queueWrite(async () => {
     let current = kept.get(key);
     while (kept.get(key) === current) {
       const row = await readDraftRecord(key);
-      if (kept.get(key) !== current) return;
+      if (kept.get(key) !== current) {
+        if (!afterSave) return;
+        current = kept.get(key);
+        continue;
+      }
+      const mine = afterSave ? withAdopted(current ?? [], returned) : returned;
       const theirs = row.revision === revisions.get(key) ? [] : row.files;
       if (!mine.length) {
         kept.set(key, theirs);
@@ -249,8 +257,13 @@ export function saveDraftPlaces(files: readonly File[]): void {
 
 const replaced = new WeakMap<File, File>();
 
-export function draftFileNow(file: File): File | undefined {
+function latestFile(file: File): File {
   for (let next = replaced.get(file); next; next = replaced.get(file)) file = next;
+  return file;
+}
+
+export function draftFileNow(file: File): File | undefined {
+  file = latestFile(file);
   return [...kept].some(([key, files]) => !key.startsWith(QUEUED_FILES_PREFIX) && files.includes(file)) ? file : undefined;
 }
 

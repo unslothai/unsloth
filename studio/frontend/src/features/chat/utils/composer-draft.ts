@@ -236,13 +236,28 @@ export function adoptLegacyDraft(threadId: string | null, overwrite = false): bo
     latest = text ?? "";
     seeded = null;
     latestPastes = parsePastes(pastes);
-    adoptDraftFiles(textKey, DRAFT_KEY);
+    const off = draftMemoryIsOff(textKey);
     moveDraftMemoryOff(textKey, DRAFT_KEY);
+    const adopted = adoptDraftFiles(textKey, DRAFT_KEY);
     dropPerChatDraft(id, true);
+    if (off) void keepMemoryOffWithFiles(textKey, adopted);
     return true;
   } catch {
     return false;
   }
+}
+
+// Files that could not move stay private in the first chat.
+async function keepMemoryOffWithFiles(key: string, adopted: Promise<void>): Promise<void> {
+  keepDraftMemoryOff(key, true);
+  const stored = MEMORY_OFF_PREFIX + slotId(key);
+  const token = readComposerDraft(stored);
+  await adopted;
+  if (hasDraftFiles(key) || readComposerDraft(stored) !== token) return;
+  memoryOff.delete(key);
+  try {
+    storageFor(stored).removeItem(stored);
+  } catch {}
 }
 
 type DraftListener = (text: string, source: symbol) => void;
