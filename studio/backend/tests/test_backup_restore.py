@@ -1589,9 +1589,10 @@ def test_restore_never_guesses_or_merges_chat_history(root, tmp_path, monkeypatc
         assert paths["earlier"] == str(target)
 
 
-def test_failed_history_move_rolls_back_before_restore(root, tmp_path, monkeypatch):
+def test_failed_history_move_rolls_back_and_the_restore_goes_on(root, tmp_path, monkeypatch):
     folder = _chat_makes("chat", {})
     _tracked_creation(root, folder)
+    _setting("saved")
     made = _back_up(root)
     home = _other_computer(tmp_path, monkeypatch)
     _setting("keep")
@@ -1606,8 +1607,9 @@ def test_failed_history_move_rolls_back_before_restore(root, tmp_path, monkeypat
         restore._point_history_here(index.parents[1], None)
     with closing(sqlite3.connect(index)) as conn:
         assert conn.execute("SELECT workdir FROM checkpoints").fetchall() == [(str(folder),)]
-    assert not _restart()["ok"] and _setting() == "keep"
-    assert not (home / "file_history" / "index.sqlite").exists()
+    assert _restart()["ok"] and _setting() == "saved"
+    with closing(sqlite3.connect(home / "file_history" / "index.sqlite")) as conn:
+        assert conn.execute("SELECT workdir FROM checkpoints").fetchall() == [(str(folder),)]
 
 
 def test_restored_history_is_per_account_even_for_the_same_chat_id(root, tmp_path, monkeypatch):

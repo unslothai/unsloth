@@ -583,7 +583,10 @@ class _Swap:
                 with closing(sqlite3.connect(staged, uri = True)) as conn, conn:
                     _keep_current_settings(conn, current, media)
                 _fold_log(current)
-            _point_history_here(self.staged / contents.account_prefix(account_id), account_id)
+            try:
+                _point_history_here(self.staged / contents.account_prefix(account_id), account_id)
+            except sqlite3.Error as exc:
+                logger.warning("restore.history_not_moved", error = str(exc))
             self._plan_skills(contents.account_prefix(account_id), names)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         kept, copy = f"{KEPT_PREFIX}{stamp}", 1
