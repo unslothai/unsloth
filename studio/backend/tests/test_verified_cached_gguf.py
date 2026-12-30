@@ -8,6 +8,7 @@ import hashlib
 import threading
 from collections import OrderedDict
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 
 import huggingface_hub
@@ -20,7 +21,7 @@ from core.inference.llama_cpp import GgufLoadIntent
 from core.inference.tensor_fallback import DamagedModelFile, load_with_tensor_fallback
 from hub.services.models import gguf_variants
 from hub.utils import snapshot_reuse
-from hub.utils.download_manifest import ExpectedFile, write_manifest
+from hub.utils.download_manifest import ExpectedFile, read_manifest, write_manifest
 
 from .test_llama_cpp_placement import _backend, _launch, _write_gguf
 
@@ -153,6 +154,40 @@ def test_a_damaged_file_is_named(cache, backend, monkeypatch, damaged, symlinks)
     _damage(snapshot / damaged)
     with pytest.raises(DamagedModelFile, match = damaged):
         _reload(backend, **settings)
+
+
+def test_a_load_by_path_uses_the_download_record(cache, backend):
+    snapshot = cache(MAIN, "mmproj-BF16.gguf", symlinks = False)
+    paths = [str(snapshot / MAIN), str(snapshot / "mmproj-BF16.gguf")]
+    intent = GgufLoadIntent(REPO, gguf_path = paths[0], speculative_type = "off")
+    _launch(backend, paths[0], REPO, speculative_type = "off")
+    label = lc._snapshot_variant(paths[0])
+    lc._check_cached_files(paths, None, label, lambda: False)
+    for path in reversed(paths):
+        _damage(Path(path))
+        with pytest.raises(DamagedModelFile, match = Path(path).name):
+            lc._check_cached_files(paths, None, label, lambda: False)
+    with pytest.raises(DamagedModelFile, match = MAIN):
+        backend.load_model(lc.replace(intent, force_reload = True))
+
+
+def test_an_older_copy_is_checked_against_its_own_checksums(cache):
+    snapshot = cache(MAIN, symlinks = False)
+    record = read_manifest("model", REPO, VARIANT, hub_cache = snapshot.parents[2])
+    assert write_manifest(
+        "model",
+        REPO,
+        VARIANT,
+        [ExpectedFile(MAIN, 1, "0" * 64)],
+        hub_cache = snapshot.parents[2],
+        commit_hash = "b" * 40,
+        metadata_derived = True,
+        older_copies = {COMMIT: record.expected_files},
+    )
+    lc._check_cached_files([str(snapshot / MAIN)], None, VARIANT, lambda: False)
+    _damage(snapshot / MAIN)
+    with pytest.raises(DamagedModelFile):
+        lc._check_cached_files([str(snapshot / MAIN)], None, VARIANT, lambda: False)
 
 
 @pytest.mark.parametrize("flag", ["-md", "--model-draft", "--spec-draft-model"])

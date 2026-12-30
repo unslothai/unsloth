@@ -6195,28 +6195,38 @@ def hf_gguf_load_in_flight(hf_repo: str) -> bool:
         return _LOADS_IN_FLIGHT.get(key, 0) > 0
 
 
-def _cached_file_checksum(
-    path: Path, snapshot: Path, repo: Optional[str], variant: Optional[str]
-) -> Optional[str]:
+def _cached_file_checksum(path: Path, snapshot: Path, variant: Optional[str]) -> Optional[str]:
     """The checksum the Hub gave a cached file: its blob's name, else (no symlinks) the download record."""
     from hub.utils.download_manifest import read_manifest
+    from utils.models.model_config import _gguf_variant_key
 
     target = path.resolve()
     if target.parent == (snapshot.parent.parent / "blobs").resolve():
         return target.name
-    if not repo or not variant:
-        return None
-    record = read_manifest("model", repo, variant, hub_cache = str(snapshot.parent.parent.parent))
-    if record is None or record.commit_hash != snapshot.name:
-        return None
+    repo = hf_cache_repo_id(str(snapshot))
     name = Path(os.path.abspath(path)).relative_to(snapshot).as_posix()
-    return next((item.sha256 for item in record.expected_files if item.path == name), None)
+    for label in filter(None, dict.fromkeys((variant, _gguf_variant_key(name)))):
+        record = repo and read_manifest(
+            "model", repo, label, hub_cache = str(snapshot.parent.parent.parent)
+        )
+        if not record:
+            continue
+        copies = {**record.older_copies, record.commit_hash: record.expected_files}
+        for item in copies.get(snapshot.name, ()):
+            if item.path == name:
+                return item.sha256
+    return None
+
+
+def _snapshot_variant(path: str) -> Optional[str]:
+    from utils.models.model_config import _gguf_variant_key
+    snapshot = _snapshot_dir_of(path)
+    return snapshot and _gguf_variant_key(Path(path).relative_to(snapshot).as_posix())
 
 
 def _check_cached_files(
     paths: Iterable[Optional[str]],
     unused_shard: Optional[str],
-    repo: Optional[str],
     variant: Optional[str],
     cancelled: Callable[[], bool],
 ) -> None:
@@ -6237,7 +6247,7 @@ def _check_cached_files(
         if unused_shard and path.name == os.path.basename(unused_shard):
             continue
         snapshot = _snapshot_dir_of(str(path))
-        checksum = snapshot and _cached_file_checksum(path, snapshot, repo, variant)
+        checksum = snapshot and _cached_file_checksum(path, snapshot, variant)
         if digest_kind(checksum) == "sha256":
             expected[path] = checksum
             found[path], _ = cached_file_digest(
@@ -64835,8 +64845,7 @@ class LlamaCppBackend:
                         or _last_flag_value(spec_flags, _LOCAL_DRAFT_FLAGS),
                     ),
                     _engram_skip_shard,
-                    hf_repo,
-                    hf_variant,
+                    hf_variant or _snapshot_variant(model_path),
                     _load_cancelled,
                 )
                 if _load_cancelled():
