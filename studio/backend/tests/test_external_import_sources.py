@@ -514,7 +514,6 @@ def test_unsloth_import_merges_only_new_sidebar_rows(other, monkeypatch):
         "rowOrder": {imported: [pair, project, chat]},
     }
 
-    # Moving a chat and unfiling a project here must survive new messages and new chats.
     edited = {
         **layout,
         "sectionByChatId": {pair: imported, chat: "s"},

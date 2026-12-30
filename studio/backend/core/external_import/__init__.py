@@ -41,7 +41,6 @@ class ImportSummary:
     warnings: list[str] = field(default_factory = list)
     missing_documents: list[str] = field(default_factory = list)
     indexing_documents: dict[str, str] = field(default_factory = dict)  # {job id: name}
-    # Source to destination sidebar row ids for sources that carry section assignments.
     new_chat_rows: dict[str, str] = field(default_factory = dict)
     new_project_rows: dict[str, str] = field(default_factory = dict)
 
@@ -89,7 +88,6 @@ class Transcript:
     on_new: Optional[Callable[[], None]] = None
     on_messages: Optional[Callable[[list[dict], list[dict], ImportSummary], None]] = None
     forward_parents: dict[str, str] = field(default_factory = dict)
-    # Compare panes share the source pair id as their sidebar row.
     sidebar_id: Optional[str] = None
 
 

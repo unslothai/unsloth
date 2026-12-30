@@ -163,7 +163,6 @@ def _restorable_settings(settings: object) -> Optional[dict]:
 
 
 def copy_sections(home: Path, summary: ImportSummary) -> None:
-    """Merge a single layout across Recents and all selected projects."""
     from routes.sidebar_sections import Layout
     from storage.sidebar_sections import get_sidebar_layout, save_sidebar_layout
 
@@ -195,7 +194,6 @@ def copy_sections(home: Path, summary: ImportSummary) -> None:
     by_project = assignments(saved.sectionByProjectId, summary.new_project_rows)
     if not ids:
         return
-    # Rows and sections from an earlier import stay in the order, so new ones land beside them.
     current = get_sidebar_layout()
     kept = {key: stable_id("unsloth-section", key) for key in saved.sections}
     kept = {old: new for old, new in kept.items() if new in current.get("sections", {})}
