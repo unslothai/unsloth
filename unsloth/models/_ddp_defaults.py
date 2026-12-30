@@ -433,12 +433,12 @@ def _tower_params(model):
     return names, params
 
 
-# Only move which experts a token goes to (DeepSeek-V4.1, NemoChonk); balanced by counts, never by a gradient.
-_ROUTER_BIASES = (".e_score_correction_bias", ".e_score_correction_bias_vl")
+# Only pick the experts of a token (DeepSeek-V4.1, NemoChonk, Trinity), so they never get a gradient.
+_ROUTER_BIASES = (".e_score_correction_bias", ".e_score_correction_bias_vl", ".expert_bias")
 
 
 def _token_selector_params(model):
-    """Weights without a gradient: integer top-k indexers, router biases, and the unused K / V of a layer that reuses an earlier one's."""
+    """Weights without a gradient: top-k indexers, router biases, unused K / V of layers that reuse an earlier one's."""
     skipped = tuple(
         f"{name}.{part}."
         for name, module in model.named_modules()

@@ -36,10 +36,11 @@ class Router(nn.Module):
         super().__init__()
         self.weight = nn.Parameter(torch.randn(4, 16))
         self.e_score_correction_bias = nn.Parameter(torch.zeros(4))
+        self.expert_bias = nn.Parameter(torch.zeros(4))
 
     def forward(self, x):
         scores = torch.sigmoid(x @ self.weight.T)
-        index = (scores + self.e_score_correction_bias).topk(2, dim = -1).indices
+        index = (scores + self.e_score_correction_bias + self.expert_bias).topk(2, dim = -1).indices
         return x * scores.gather(-1, index).sum(-1, keepdim = True)
 
 
@@ -104,7 +105,7 @@ def main(mode, out_dir):
     if mode.startswith("router_bias"):
         for layer in model.layers:
             layer.gate = Router()
-        unused += (".e_score_correction_bias",)
+        unused += (".e_score_correction_bias", ".expert_bias")
     if mode.startswith("shared_kv"):
         model.layers[1].is_kv_shared_layer = True
         # Without a cache, older transformers versions run the layer's own weights after all.
