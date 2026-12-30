@@ -59,35 +59,31 @@ def loaded_weights(model, folder):
     asked = names_other_weights(model)
     if not asked and _is_one_save(saves, indexes):
         return None
+    from unsloth.models._weight_file import checkpoint_file_taken
+
     variant = getattr(model, "_unsloth_hub_variant", None)
-    named = getattr(getattr(model, "config", None), "transformers_weights", None)
-    tag = f".{variant}" if variant and not named else ""
-    choices = [
-        (f"model{tag}.safetensors", "model.safetensors"),
-        (f"model.safetensors.index{tag}.json", None),
-        (f"pytorch_model{tag}.bin", "pytorch_model.bin"),
-        (f"pytorch_model.bin.index{tag}.json", None),
-    ]
-    if isinstance(named, str):
-        choices = [(named, None if named.endswith(".json") else "model.safetensors")]
+    tag = f".{variant}" if variant and asked == variant else ""
+    source = checkpoint_file_taken(folder, model.config, variant)
+    if source is None:
+        bins = (f"pytorch_model{tag}.bin", f"pytorch_model.bin.index{tag}.json")
+        source = next((n for n in bins if n in names), None)
+    if source not in names:
+        return None
     listed = {n: _shards(folder, n) for n in indexes}
-    for source, plain in choices:
-        if source not in names:
-            continue
-        index = None if plain else source
-        if plain and not asked:
-            # An index that names the loaded file is of the same save: its other files (an MTP head) stay.
-            index = next((n for n in sorted(indexes) if source in listed[n]), None)
-        files = (
-            {n: n.replace(tag, "", 1) for n in _shards(folder, index)} if index else {source: plain}
-        )
-        if not files or not files.keys() <= names:
-            return None  # shards in subfolders or missing: not a choice between two saves
-        others = ((saves.union(*listed.values()) & names) - files.keys()) | (indexes - {index})
-        if not others and all(k == v for k, v in files.items()):
-            return None
-        return files, index, others
-    return None
+    index = source if source.endswith(".json") else None
+    if index is None and not asked:
+        # An index that names the loaded file is of the same save: its other files (an MTP head) stay.
+        index = next((n for n in sorted(indexes) if source in listed[n]), None)
+    if index:
+        files = {n: n.replace(tag, "", 1) for n in _shards(folder, index)}
+    else:
+        files = {source: "pytorch_model.bin" if source.endswith(".bin") else "model.safetensors"}
+    if not files or not files.keys() <= names:
+        return None  # shards in subfolders or missing: not a choice between two saves
+    others = ((saves.union(*listed.values()) & names) - files.keys()) | (indexes - {index})
+    if not others and all(k == v for k, v in files.items()):
+        return None
+    return files, index, others
 
 
 def older_zoo_mixes_saves(model):

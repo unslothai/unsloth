@@ -561,6 +561,7 @@ def save_inkling2_merged_16bit(
     revision = getattr(base.config, "_commit_hash", None)
     loaded_from = source
     from unsloth._loaded_weights import names_other_weights
+    from unsloth.models._weight_file import checkpoint_file_taken
 
     if getattr(model, "_unsloth_hub_subfolder", None) or names_other_weights(model):
         from ..save import _subfolder_merge_base
@@ -596,21 +597,22 @@ def save_inkling2_merged_16bit(
             token = token,
             revision = revision,
         )
-    index_path = os.path.join(source, "model.safetensors.index.json")
-    weight_map, single = {}, os.path.join(source, "model.safetensors")
+    taken, index = (
+        checkpoint_file_taken(source) or "model.safetensors",
+        "model.safetensors.index.json",
+    )
+    if getattr(model, "vllm_engine", None) is not None and os.path.exists(
+        os.path.join(source, index)
+    ):
+        taken = index  # vLLM follows the index
+    index_path = os.path.join(source, taken if taken.endswith(".json") else index)
+    weight_map = {}
     if os.path.exists(index_path):
         with open(index_path, encoding = "utf-8") as f:
             weight_map = json.load(f)["weight_map"]
-    # transformers loads a model.safetensors that the index does not name; vLLM follows the index.
-    if (
-        getattr(model, "vllm_engine", None) is None
-        and "model.safetensors" not in weight_map.values()
-        and os.path.exists(single)
-    ):
-        weight_map = {}
-    if not weight_map:
-        with safe_open(single, "pt") as f:
-            weight_map = {k: "model.safetensors" for k in f.keys()}
+    if not taken.endswith(".json") and taken not in weight_map.values():
+        with safe_open(os.path.join(source, taken), "pt") as f:
+            weight_map = {k: taken for k in f.keys()}
     from unsloth_zoo.saving_utils import _shard_name_stays_inside
 
     # The index is untrusted: a shard outside its folder would copy another checkpoint's tensors into the export.

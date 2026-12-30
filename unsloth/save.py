@@ -8751,6 +8751,13 @@ def _links_to_the_loaded_weights(model, folder, save_directory, cleanup):
             shutil.copy2(path, os.path.join(target, name))
     if index is not None:
         write_plain_index(folder, index, files, target)
+    if getattr(model.config, "transformers_weights", None):
+        path = os.path.join(target, "config.json")
+        with open(path, "r", encoding = "utf-8") as file:
+            config = json.load(file)
+        config.pop("transformers_weights", None)
+        with open(path, "w", encoding = "utf-8") as file:
+            json.dump(config, file, indent = 2)
     return target
 
 
