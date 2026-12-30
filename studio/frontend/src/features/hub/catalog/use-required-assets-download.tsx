@@ -21,6 +21,11 @@ export type AssetRuntime = "images" | "video" | "audio";
 class NoEnginePackageError extends Error {}
 
 const DENSE = { transformer_quant: "none", text_encoder_quant: "none" } as const;
+// What the two plan routes answer for a family Studio has no pipeline for (ERNIE-Image, Wan 2.2 I2V A14B).
+const UNKNOWN_FAMILY = /is not a supported (?:diffusion image|text-to-video) model/;
+const NOTHING_PLANNED: DiffusionDownloadPlan = { entries: [], total_bytes: 0, required_bytes: 0 };
+const isUnknownFamily = (e: unknown): boolean =>
+  e instanceof Error && UNKNOWN_FAMILY.test(e.message);
 
 export function useRequiredAssetsDownload({
   repoId,
@@ -113,9 +118,15 @@ export function useRequiredAssetsDownload({
           setInstalled(missing ? null : { plan: resolvePlan });
         })
         .catch((e: unknown) => {
-          if (current) setKnown({ asked: resolvePlan, plan: null });
+          // Download then takes the repository itself, so its size is the right one.
+          if (current) setKnown({ asked: resolvePlan, plan: isUnknownFamily(e) ? NOTHING_PLANNED : null });
           if (current && e instanceof NoEnginePackageError)
             setNote({ plan: resolvePlan, text: e.message });
+          else if (current && isUnknownFamily(e))
+            setNote({
+              plan: resolvePlan,
+              text: "Unsloth cannot run this model yet. You can download it for use in other programs.",
+            });
         });
     }, 200);
     return () => {
@@ -162,6 +173,10 @@ export function useRequiredAssetsDownload({
       else fallback();
     } catch (e) {
       if (sequence.current !== id) return;
+      if (isUnknownFamily(e)) {
+        fallback();
+        return;
+      }
       toast.error(
         e instanceof NoEnginePackageError
           ? "This file cannot run on this PC"

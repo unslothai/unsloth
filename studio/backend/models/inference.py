@@ -866,6 +866,7 @@ class ValidateModelRequest(BaseModel):
     load_in_4bit: bool = Field(True)
     mlx_preserve_dtype: bool = False
     cache_type_kv: Optional[str] = Field(None)
+    chat_template_override: Optional[str] = None
     tensor_parallel: bool = Field(False)
     # Follow-up /load opens no projector when set, so do not charge for one.
     disable_vision: bool = Field(False)
@@ -1192,6 +1193,10 @@ class ValidateModelResponse(BaseModel):
         False,
         description = "Whether Hugging Face's security scan flagged unsafe files (e.g. a "
         "malicious pickle), so the load is hard-blocked pending review.",
+    )
+    gguf_review: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "What the GGUF file check flagged in a downloaded file, so the UI can ask before the load.",
     )
     context_length: Optional[int] = Field(
         None,
@@ -5388,6 +5393,12 @@ class DiffusionLoadRequest(BaseModel):
     model_path: str = Field(..., description = "Diffusion repo id or local path")
     display_repo_id: Optional[str] = Field(None, description = "Logical Hub id of a local snapshot")
     _blank_display_id = field_validator("display_repo_id")(lambda v: (v or "").strip() or None)
+    pinned_path: Optional[str] = Field(
+        None,
+        description = "Download plans only: the cached snapshot that the load will name in place of model_path, so "
+        "that no hosted file is planned which such a load does not read.",
+    )
+    _resolve_the_pinned_handle = field_validator("pinned_path")(resolve_inventory_handle)
     # The same inventory handle the picker was shown; see `resolve_inventory_handle`.
     _resolve_the_handle = field_validator("model_path")(resolve_inventory_handle)
     gguf_filename: Optional[str] = Field(
@@ -8760,6 +8771,12 @@ class VideoLoadRequest(BaseModel):
     model_path: str = Field(..., description = "Video repo id or local path")
     display_repo_id: Optional[str] = Field(None, description = "Logical Hub id of a local snapshot")
     _blank_display_id = field_validator("display_repo_id")(lambda v: (v or "").strip() or None)
+    pinned_path: Optional[str] = Field(
+        None,
+        description = "Download plans only: the cached snapshot that the load will name in place of model_path, so "
+        "that no hosted file is planned which such a load does not read.",
+    )
+    _resolve_the_pinned_handle = field_validator("pinned_path")(resolve_inventory_handle)
     # The same inventory handle the picker was shown; see `resolve_inventory_handle`.
     _resolve_the_handle = field_validator("model_path")(resolve_inventory_handle)
     gguf_filename: Optional[str] = Field(

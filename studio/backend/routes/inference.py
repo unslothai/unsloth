@@ -15411,16 +15411,17 @@ async def _maybe_auto_switch_model(
         ) from exc
     except HTTPException as exc:
         path = getattr(getattr(fastapi_request, "url", None), "path", None)
+        cause = exc.detail if isinstance(exc.detail, dict) else {}
+        code = cause.get("error") or cause.get("error_kind")
         if (
             path
             and path.startswith("/v1/")
-            and isinstance(exc.detail, dict)
-            and exc.detail.get("error") == "gpu_busy"
+            and code in ("gpu_busy", "gguf_review_required", "gguf_blocked")
         ):
             raise HTTPException(
                 status_code = 409,
                 detail = error_body_for_path(
-                    path, exc.detail["message"], status = 409, code = "gpu_busy", param = "model"
+                    path, cause["message"], status = 409, code = code, param = "model"
                 ),
                 headers = exc.headers,
             ) from exc
@@ -23629,6 +23630,8 @@ async def _load_model_impl(
             }
         return message
 
+    from utils.security.gguf_scan import GgufReviewRequired
+
     _reset_load_progress_step()
 
     _load_event = api_monitor.record_lifecycle(
@@ -24949,6 +24952,8 @@ async def _load_model_impl(
 
     except HTTPException:
         raise
+    except GgufReviewRequired as e:
+        raise HTTPException(status_code = 409, detail = e.review.payload()) from e
     except ValueError as e:
         redacted_msg = redact_native_paths(str(e))
         _unsupported_quantization = _unsupported_quantization_detail(
@@ -25200,6 +25205,37 @@ def _mlx_base_for_config(config) -> Optional[str]:
         if base:
             return base
     return None
+
+
+def _gguf_review_for_validate(
+    request, config, model_identifier: str, extra_args, *, label: str, native_grant_backed: bool
+) -> Optional[dict]:
+    try:
+        from core.inference.llama_cpp import _user_chat_template
+        from hub.utils.gguf import resolve_local_gguf_path
+        from utils.security.gguf_scan import review_gguf
+
+        path = (
+            model_identifier
+            if native_grant_backed
+            else config.gguf_file or resolve_local_gguf_path(model_identifier, request.gguf_variant)
+        )
+        if not path:
+            return None
+        review = review_gguf(
+            str(path),
+            getattr(config, "gguf_hf_repo", None),
+            label = None if os.path.isabs(label) else label,
+            own_template = _user_chat_template(extra_args, {})
+            or resolve_effective_chat_template_override(
+                model_identifier = model_identifier,
+                user_override = getattr(request, "chat_template_override", None),
+            ),
+        )
+        return review.payload() if review else None
+    except Exception as e:  # noqa: BLE001
+        logger.debug("GGUF check failed for %s: %s", label, e)
+        return None
 
 
 @router.post("/validate", response_model = ValidateModelResponse)
@@ -25567,6 +25603,18 @@ async def validate_model(
                             chat_template = raw_template
             except Exception as e:
                 logger.debug("Header probe failed for %s: %s", model_log_label, e)
+        gguf_review = None
+        if is_gguf and not (request.include_context_length or request.include_chat_template):
+            # Asked here, before the picker unloads the resident; /load checks again.
+            gguf_review = await asyncio.to_thread(
+                _gguf_review_for_validate,
+                request,
+                config,
+                model_identifier,
+                effective_extra_args,
+                label = model_log_label,
+                native_grant_backed = native_grant_backed,
+            )
 
         managed_engine_offer = None
         if request.engine == "auto" and not is_gguf:
@@ -25607,6 +25655,7 @@ async def validate_model(
                 if transformers_upgrade is not None
                 else None,
                 requires_security_review = requires_security_review,
+                gguf_review = gguf_review,
                 context_length = context_length,
                 layer_count = layer_count,
                 moe_layer_count = moe_layer_count,
@@ -59645,6 +59694,7 @@ async def diffusion_download_plan(
             # Forced accumulate the checkpoint cannot bake declines the seed, else the plan stages a refused file
             transformer_quant_fast_accum = request.transformer_quant_fast_accum,
             loras = request.loras,
+            **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
             **_component_file_kwargs(request),
             # The probe only reads capability, never allocates; without it a GGUF pick's plan reports 21 GB short.
             memory_verdict = not training,

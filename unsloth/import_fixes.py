@@ -4741,6 +4741,28 @@ def fix_transformers_bnb_dense_checkpoint_linears():
     keep_dense(getattr(quantizer_bnb_8bit, "Bnb8BitHfQuantizer", None))
 
 
+def fix_transformers_4_global_scale_cast():
+    """Transformers 4 casts the global scale of NVFP4 weights to the model dtype. In float16 it becomes infinite
+    above 65504, which makes the whole layer zero. Transformers 5 keeps the dtype of the file."""
+    try:
+        from transformers import modeling_utils
+    except Exception:
+        return
+    infer = getattr(modeling_utils, "_infer_parameter_dtype", None)
+    if infer is None or getattr(infer, "_unsloth_keeps_global_scale", False):
+        return
+
+    @functools.wraps(infer)
+    def _infer_parameter_dtype(model, param_name, *args, **kwargs):
+        contiguous, dtype = infer(model, param_name, *args, **kwargs)
+        if param_name.endswith("_global_scale"):
+            dtype = None
+        return contiguous, dtype
+
+    _infer_parameter_dtype._unsloth_keeps_global_scale = True
+    modeling_utils._infer_parameter_dtype = _infer_parameter_dtype
+
+
 _QUANTIZED_COMPANION_SUFFIXES = (
     "_packed",
     "_scale",

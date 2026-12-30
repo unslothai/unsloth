@@ -37,6 +37,7 @@ def pc(monkeypatch):
         pageable = False,
         replaced = False,
         metal = False,
+        chip = "gfx1151",
     ):
         import torch
 
@@ -62,7 +63,7 @@ def pc(monkeypatch):
         monkeypatch.setattr(
             torch.cuda,
             "get_device_properties",
-            lambda *a: SimpleNamespace(total_memory = int(card * 1024**3)),
+            lambda *a: SimpleNamespace(total_memory = int(card * 1024**3), gcnArchName = chip),
         )
 
     return _set
@@ -108,6 +109,8 @@ def _listed(names, downloaded = ()):
         (dict(ram = 62, shares_ram = True), Q4),
         (dict(ram = 46.5, shares_ram = True), Q3),
         (dict(ram = 31, shares_ram = True, from_disk = True), Q3),
+        (dict(ram = 62, shares_ram = True, chip = "gfx1103"), Q3),
+        (dict(ram = 92, shares_ram = True, chip = "gfx1103"), Q4),
         (dict(ram = 62, shares_ram = None), Q3),
         (dict(ram = 62, backend = "cuda"), Q3),
         (dict(ram = 62, backend = "mps"), Q3),
@@ -200,6 +203,35 @@ def test_a_reference_file_on_the_disk_is_used_too(pc, monkeypatch, held, want):
     monkeypatch.setattr(gd, "_cached_names", lambda _repo: list(held))
     assert gd.resolve_default_video_gguf(REPO, h3_task = "ref2va") == want
     assert want in _marked(FILES)
+
+
+@pytest.mark.parametrize("name", [Q3, Q4])
+def test_an_unmeasured_shared_chip_loads_what_the_list_picks(name):
+    from core.inference import video_minimax_h3 as h3
+
+    gib = 1024**3
+
+    def refused(free_gib):
+        fit = h3.h3_native_memory_fit(
+            ("--offload-to-cpu",),
+            accelerator = "vulkan",
+            memory_mode = None,
+            dit_bytes = 11_420_663_904 if name == Q4 else 9_558_675_552,
+            te_bytes = h3.H3_NATIVE_AUTO_PAIR_BYTES[1],
+            vae_bytes = h3.H3_NATIVE_VAE_PAIR_BYTES,
+            pinned_free_bytes = 29 * gib,
+            host_ram_bytes = int((free_gib - 4) * gib),
+            host_swap_bytes = 4 * gib,
+            device_spill_bytes = int(5.4 * gib),
+            compute_bytes = int(5.4 * gib),
+            reserve_pinned = True,
+            pageable_offload = True,
+            mappable = False,
+        )
+        return fit.refusal is not None
+
+    assert refused(51.0) is (name == Q4)
+    assert refused(gd._H3_LARGER_SHARED_UNMAPPED_RAM_GIB - 11) is False
 
 
 def test_a_plain_q2_k_on_the_disk_does_not_save_the_download(pc, monkeypatch):
