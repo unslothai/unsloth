@@ -1864,6 +1864,18 @@ def _cached_listing(repo_id: str, folder: str) -> list[RepoFile]:
 
 def _hub_listing(repo_id: str, folder: str, hf_token: Optional[str]) -> list[RepoFile]:
     from huggingface_hub import HfApi
+    from utils.models.model_config import scoped_repo_files
+
+    prefix = f"{folder.strip('/')}/" if folder else ""
+    known = [
+        f for f in scoped_repo_files(repo_id, hf_token) or () if f.rfilename.startswith(prefix)
+    ]
+    if known and all(isinstance(f.size, int) for f in known):
+        files = (
+            RepoFile(f.rfilename, f.size, str(getattr(f.lfs, "sha256", "") or "").lower())
+            for f in known
+        )
+        return sorted(files, key = lambda f: f.path)
 
     api = HfApi(token = hf_token)
     entries = api.list_repo_tree(
@@ -3035,6 +3047,21 @@ def filled_options(model: "AudioCppModel", workflow: str, values: Optional[dict]
     for name in _unmet_requirements(model, out):
         del out[name]
     return _wire_option_names(out, pairs, model.request_keys)
+
+
+def with_current_voice_name(
+    model: "AudioCppModel", workflow: str, values: dict[str, Any]
+) -> dict[str, Any]:
+    """Saved clips and API clients can still name the built-in speaker the way the GGUF does."""
+    offered = {o["name"]: o for o in workflow_options(model, workflow)}
+    if "voice" not in offered or values.get("voice") is not None:
+        return values
+    speakers = offered["voice"].get("values") or ()
+    for older in SPEAKER_OPTIONS[1:]:
+        if older not in offered and values.get(older) in speakers:
+            kept = {name: value for name, value in values.items() if name != older}
+            return {**kept, "voice": values[older]}
+    return values
 
 
 def _unmet_requirements(model: "AudioCppModel", options: dict) -> set[str]:

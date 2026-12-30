@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from .diffusion_conditioning import MAX_REQUEST_SIDE, default_txt2img_size
+from .diffusion_conditioning import MAX_REQUEST_SIDE, default_txt2img_size, edit_start_side
 from .media_chat_tools import CANNOT_EDIT
 
 logger = logging.getLogger(__name__)
@@ -633,7 +633,8 @@ def _shape_of(source: str, status: dict) -> dict[str, int]:
     except (OSError, ValueError):
         return {}
     pixels = (width * height) ** 0.5
-    scale = min(1024, max(512, pixels)) / pixels
+    largest = edit_start_side(status.get("family"), status.get("device"))
+    scale = min(largest, max(512, pixels)) / pixels
     width, height = _snap_size({"width": width * scale, "height": height * scale}, status)
     return {"width": width, "height": height}
 
@@ -815,6 +816,8 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     loop = server_loop()
     if loop is None:
         return ERR_NO_LOOP
+    if cancel_event is not None and cancel_event.is_set():
+        return ERR_STOPPED
     from core.inference import chat_media_swap
     from core.inference.hosted_images import parse_generator
 

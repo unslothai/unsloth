@@ -631,6 +631,7 @@ from utils.torch_warmup import (
     prewarm_quant_probe_if_image_models_exist,
     reset_background_warm,
     start_background_warm,
+    warm_media_imports_while_idle,
     warm_status,
 )
 from utils.cache_cleanup import (
@@ -964,6 +965,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
         return
     if _ml_warmup_enabled("quantization"):
         prewarm_quant_probe_if_image_models_exist()
+    warm_media_imports_while_idle(lambda: _post_warm_retired(generation))
 
 
 def clear_compiled_cache_unless_shared(app: FastAPI) -> None:
@@ -3225,11 +3227,15 @@ def _probe_slow_media_rows() -> dict[str, bool]:
 
 
 def _probe_media_gguf_limits() -> dict[str, float]:
+    limits: dict[str, float] = {}
     try:
-        from core.inference.mac_native_route import largest_gguf_gib
-        return largest_gguf_gib()
+        from core.inference.mac_native_route import largest_gguf_gib, largest_video_gguf_gib
+        limits.update(largest_gguf_gib())
+        if _media_stack_ready("core.inference.video"):
+            limits.update(largest_video_gguf_gib())
     except Exception:  # noqa: BLE001 -- must never fail a status request
-        return {}
+        pass
+    return limits
 
 
 def _probe_media_cards() -> dict[str, dict]:

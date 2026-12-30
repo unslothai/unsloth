@@ -404,6 +404,7 @@ def _group_offloaded(model, fake_stream = True):
     for g in groups:
         g.stream = object()
         g.low_cpu_mem_usage = True
+        g.keep_cpu_copies = True  # diffusers 0.44 sets it when the group is built with a stream
         g.cpu_param_dict = g._init_cpu_param_dict()
     pf = GroupPrefetcher(model, groups, "cpu", depth = 1)
     model.__dict__[PREFETCHER_ATTR] = pf

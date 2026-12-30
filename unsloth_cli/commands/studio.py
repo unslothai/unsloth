@@ -344,9 +344,22 @@ def _studio_runtime_launch_guard(*, inherited: bool = False, wait: bool = False)
         typer.echo(f"Error: could not coordinate the Unsloth launch: {exc}", err = True)
         raise typer.Exit(1)
 
+    global _held_launch_guard
+    _held_launch_guard = guard
     try:
         yield acquired
     finally:
+        _release_studio_runtime_launch_guard()
+
+
+_held_launch_guard = None
+
+
+def _release_studio_runtime_launch_guard() -> None:
+    """Call only from the thread that took the guard: a Windows mutex has an owner."""
+    global _held_launch_guard
+    guard, _held_launch_guard = _held_launch_guard, None
+    if guard is not None:
         guard.__exit__(None, None, None)
 
 
@@ -1773,6 +1786,10 @@ def _load_model_via_http(
         return require_completed_padded_body(url, raise_for_deferred_error(url, body))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode(errors = "replace")
+        try:
+            body = json.loads(body)["detail"]["message"]
+        except (ValueError, KeyError, TypeError):
+            pass
         raise RuntimeError(f"Model load failed (HTTP {exc.code}): {body}") from exc
 
 
@@ -2252,6 +2269,7 @@ def studio_default(
         if resolved_frontend is not None:
             run_kwargs["frontend_path"] = resolved_frontend
         _drop_refused_shim()
+        run_mod._on_secure_link_wait = _release_studio_runtime_launch_guard
         run_server(**run_kwargs)
 
     _graceful_shutdown_on_sigterm()
@@ -3025,6 +3043,7 @@ def run(
         run_kwargs["frontend_path"] = resolved_frontend
     with _studio_runtime_launch_guard(inherited = runtime_gate_handoff):
         _drop_refused_shim()
+        run_mod._on_secure_link_wait = _release_studio_runtime_launch_guard
         app = run_server(**run_kwargs)
     actual_port = getattr(app.state, "server_port", port) or port
 
@@ -4178,6 +4197,8 @@ def _fetch_installer(installer_name: str, *, verbose: bool = False) -> Optional[
     if not _is_allowed_installer_url(url):
         typer.echo(f"  refresh-launcher  refusing to fetch {installer_name} from {url}")
         return None
+    with contextlib.suppress(Exception):
+        import studio.prebuilt_core  # noqa: F401  its import lets Windows and macOS check certificates
     try:
         opener = _build_installer_opener()
         request = urllib.request.Request(url, headers = {"User-Agent": "unsloth-studio-update"})

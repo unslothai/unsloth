@@ -57,6 +57,7 @@ type ResidentRuntime = Pick<
   | "reasoning_budget_message"
   | "requested_reasoning_budget"
   | "requested_reasoning_budget_message"
+  | "reasoning_budget_without_reload"
   | "requested_cache_ram"
   | "tensor_parallel"
   | "disable_vision"
@@ -625,3 +626,18 @@ export function residentRuntimeMatchesConfig(
   );
 }
 
+export function takesOnlyNewReasoningBudget<Status extends ResidentRuntime>(
+  status: Status,
+  config: PerModelConfig,
+  matches: (status: Status) => boolean,
+): boolean {
+  return (
+    status.reasoning_budget_without_reload === true &&
+    !matches(status) &&
+    matches({
+      ...status,
+      requested_reasoning_budget: config.reasoningBudget ?? -1,
+      requested_reasoning_budget_message: config.reasoningBudgetMessage ?? "",
+    })
+  );
+}

@@ -16,6 +16,7 @@ from unsloth_zoo.utils import Version
 from .indexing import long_indexing
 from ..fake_tensors import is_cpp_fake_tensor
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
+from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 from unsloth_zoo.log import logger
 from unsloth_zoo.temporary_patches.common import torch_compile
 
@@ -762,7 +763,7 @@ def _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k):
 
 def _fp8_gemm_must_raise(error):
     return (
-        isinstance(error, torch.cuda.OutOfMemoryError)
+        is_out_of_memory(error)
         or type(error).__module__.startswith(("torch._dynamo", "torch._inductor"))
         or torch.compiler.is_compiling()
     )
@@ -2264,20 +2265,13 @@ def _clear_failed_probe(device):
         pass
 
 
-def _probe_out_of_memory(error):
-    oom = getattr(torch, "OutOfMemoryError", None)
-    return (isinstance(oom, type) and isinstance(error, oom)) or "out of memory" in str(
-        error
-    ).lower()
-
-
 def _rowwise_gemm_works(gemm, device):
     # Out of memory says nothing about the kernel: return None, which callers must not cache.
     try:
         x = torch.ones(128, 128, dtype = torch.float8_e4m3fn, device = device)
         return bool((gemm(x) == 128).all())
     except Exception as error:
-        if _probe_out_of_memory(error):
+        if is_out_of_memory(error):
             return None
         _clear_failed_probe(device)
         return False
@@ -3132,7 +3126,7 @@ def test_has_fbgemm(device = None):
         with torch.cuda.device(device):
             xq = torch.ones(M, K, dtype = torch.float8_e4m3fn, device = device)
             block_scale = torch.ones(M // 128, K // 128, dtype = torch.float32, device = device)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         return None
     except Exception:
         return False
@@ -3146,7 +3140,7 @@ def test_has_fbgemm(device = None):
             assert torch.unique(out).item() == 128
         has_fbgemm = True
         del out
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         has_fbgemm = None
     except Exception as e:
         error_str = str(e).lower()
@@ -3217,7 +3211,7 @@ def fbgemm_block_fp8_available():
         # The guard covers suppress_cuda_printf's synchronize too, else it syncs (and opens) the current card.
         with torch.cuda.device(device), suppress_cuda_printf():
             has_fbgemm = test_has_fbgemm(device)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         has_fbgemm = None
     except Exception:
         has_fbgemm = False
@@ -3560,17 +3554,6 @@ if FP8GroupedLinear is not None:
             return True
         return _fp8_hub_offline()
 
-    _FP8_OOM_ERRORS = tuple(
-        {
-            t
-            for t in (
-                getattr(torch, "OutOfMemoryError", None),
-                getattr(torch.cuda, "OutOfMemoryError", None),
-            )
-            if isinstance(t, type)
-        }
-    )
-
     def _fp8_grouped_eval_kernel_ok():
         try:
             loader = _fp8_grouped_eval_kernel_loader()
@@ -3581,7 +3564,7 @@ if FP8GroupedLinear is not None:
             if not is_kernels_available():
                 return False
             return bool(loader())
-        except _FP8_OOM_ERRORS:
+        except out_of_memory_errors():
             # The dequant path materialises the whole grouped weight, so do not trade an OOM for a bigger one.
             raise
         except Exception as e:

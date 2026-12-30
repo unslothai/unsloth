@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type * as NativeFilesModule from "../src/lib/native-files.ts";
+import type { LibraryExample } from "../src/features/library/api.ts";
 import * as fflate from "fflate";
 import * as zustand from "zustand";
 import * as zustandMiddleware from "zustand/middleware";
@@ -77,6 +78,7 @@ function loadApi(session: { epoch: number }, authFetch: (url: string, init?: Req
     updateLibraryFolder: (id: string, patch: { name?: string }) => Promise<void>;
     fetchLibraryBlob: (item: object, type: string, maxBytes?: number) => Promise<Blob>;
     LibraryFileTooLarge: new () => Error;
+    libraryExampleFile: (example: LibraryExample, budget: number) => Promise<File>;
   }>(new URL("../src/features/library/api.ts", import.meta.url), {
     "@/features/auth": {
       authFetch,
@@ -511,6 +513,7 @@ test("a chat attachment is not deleted when an open chat could not drop it after
 });
 
 const cancelledDownload = new Error("Save cancelled");
+const cat = { id: "cat", name: "Cat", bytes: 2, src: "data:image/webp,ab" };
 
 function loadDownloads(
   fflate: object,
@@ -528,7 +531,11 @@ function loadDownloads(
 ) {
   const toast = Object.assign(() => {}, { loading: () => 0, dismiss: () => {}, error: (...args: unknown[]) => options.errors?.push(args) });
   return loadWithStubs<{
-    downloadLibraryItems: (items: { id?: string; name: string; sizeBytes: number | null; textOnly?: boolean }[]) => Promise<void>;
+    downloadLibraryItems: (
+      items: { id?: string; name: string; sizeBytes: number | null; textOnly?: boolean }[],
+      examples?: LibraryExample[],
+      readerFor?: (item: { name: string }) => ((item: { name: string }) => Promise<File>) | undefined,
+    ) => Promise<void>;
   }>(new URL("../src/features/library/actions.ts", import.meta.url), {
     fflate,
     "@/config/env": { usePlatformStore: { getState: () => ({ deviceType: "linux" }) } },
@@ -545,6 +552,7 @@ function loadDownloads(
     "@/stores/video-start-handoff": {},
     "@/lib/native-files": {
       downloadFile: options.save ?? (async (f: File | Blob) => saved.push(f)),
+      downloadUrl: async (_url: string, name: string) => saved.push(file(name)),
       downloadUrlStreaming: async (_url: string, name: string) => {
         const save = options.save ?? (async (f: File | Blob) => saved.push(f));
         return save(file(name));
@@ -555,6 +563,7 @@ function loadDownloads(
     "@/lib/toast": { toast },
     "@/lib/video-utils": {},
     "./api": {
+      ...loadApi(session, () => assert.fail("unexpected API request")),
       errorMessage: String,
       libraryDownloadUrl: options.downloadUrl ?? (async (i: { id: string }) => `/download/${i.id}`),
       libraryItemFile: async (i: { name: string }) => {
@@ -639,6 +648,95 @@ test("a zip whose last file is read as another account signs in is not saved", a
   assert.deepEqual(saved, []);
 });
 
+test("a browser bundles examples and uploads together with unique names", async () => {
+  const saved: Blob[] = [];
+  const download = loadDownloads(fflate, saved, { uniqueFileNames });
+  await download([{ name: "cat.webp", sizeBytes: 1 }], [cat, cat]);
+  assert.equal(saved.length, 1);
+  const archive = fflate.unzipSync(new Uint8Array(await saved[0].arrayBuffer()));
+  assert.deepEqual(Object.keys(archive), ["cat.webp", "cat (2).webp", "cat (3).webp"]);
+  assert.deepEqual(Object.values(archive).map((value) => new TextDecoder().decode(value)), ["x", "ab", "ab"]);
+});
+
+test("examples alone form one zip at the limit and save directly above it", async () => {
+  const saved: File[] = [];
+  const download = loadDownloads(fflate, saved, { uniqueFileNames });
+  const large = { ...cat, id: "large", bytes: 256 * 1024 * 1024 - 2, src: "data:image/webp,x" };
+  await download([], [large, cat]);
+  assert.equal(saved.length, 1);
+  assert.equal(saved.pop()?.type, "application/zip");
+  await download([], [large, { ...cat, bytes: 3 }]);
+  assert.deepEqual(names(saved), ["large.webp", "cat.webp"]);
+});
+
+test("a growing example stops at the remaining ZIP budget", async () => {
+  const api = loadApi({ epoch: 0 }, () => assert.fail("unexpected API request"));
+  await assert.rejects(api.libraryExampleFile(cat, 1), api.LibraryFileTooLarge);
+  assert.equal((await api.libraryExampleFile(cat, 2)).size, 2);
+});
+
+test("an example over the combined limit leaves an existing uploads zip intact", async () => {
+  const saved: File[] = [];
+  const download = loadDownloads(fflate, saved, { uniqueFileNames });
+  const item = { name: "a.txt", sizeBytes: 128 * 1024 * 1024 };
+  await download([item, item], [cat]);
+  assert.equal(saved.length, 2);
+  assert.equal(saved[0].type, "application/zip");
+  assert.equal(saved[1].name, "cat.webp");
+});
+
+test("single, native and over-budget examples keep direct downloads", async () => {
+  for (const [native, sizeBytes] of [[false, 0], [true, 1], [false, null], [false, 256 * 1024 * 1024]] as const) {
+    const saved: File[] = [];
+    const download = loadDownloads(fflate, saved, { uniqueFileNames }, undefined, undefined, { native });
+    await download(sizeBytes === 0 ? [] : [{ name: "note.txt", sizeBytes }], [cat]);
+    assert.deepEqual(names(saved), sizeBytes === 0 ? ["cat.webp"] : ["note.txt", "cat.webp"]);
+  }
+});
+
+test("a page's own copies are what is saved, alone, zipped and in the desktop app", async () => {
+  const read = async ({ name }: { name: string }) => new File(["stamped"], name);
+  const two = [{ name: "a.png", sizeBytes: 1 }, { name: "b.png", sizeBytes: 1 }];
+  for (const native of [false, true]) {
+    const saved: Blob[] = [];
+    const stored: string[] = [];
+    const download = loadDownloads(fflate, saved, { uniqueFileNames }, undefined, (name) => stored.push(name), { native });
+    await download(two.slice(0, 1), [], () => read);
+    assert.equal(await saved[0].text(), "stamped");
+    await download(two, [cat], () => read);
+    assert.equal(saved.length, 2, "one archive");
+    const archive = fflate.unzipSync(new Uint8Array(await saved[1].arrayBuffer()));
+    assert.deepEqual(Object.values(archive).map((bytes) => new TextDecoder().decode(bytes)), ["stamped", "stamped", "ab"]);
+    assert.deepEqual(stored, []);
+  }
+});
+
+test("the desktop app streams what a page does not change and stays quiet when its archive is cancelled", async () => {
+  const clip = { id: "clip", name: "clip.mp4", sizeBytes: 1 };
+  const picture = { id: "a", name: "a.png", sizeBytes: 1 };
+  const readerFor = ({ name }: { name: string }) =>
+    name.endsWith(".png") ? async () => new File(["stamped"], name) : undefined;
+  const saved: File[] = [];
+  const read: string[] = [];
+  const picked: string[] = [];
+  const errors: unknown[] = [];
+  const nativeFiles = {
+    pickNativeDownloadDirectory: async () => "folder",
+    downloadUrlInDirectory: async (_token: string, _url: string, name: string) => void picked.push(name),
+    releaseNativeDownloadDirectory: async () => {},
+  };
+  const download = loadDownloads(fflate, saved, { uniqueFileNames }, undefined, (name) => read.push(name), { native: true, nativeFiles });
+  await download([clip], [], readerFor);
+  await download([clip, clip], [], readerFor);
+  assert.deepEqual([names(saved), picked, read], [["clip.mp4"], ["1-clip.mp4", "2-clip.mp4"], []]);
+
+  const save = async () => {
+    throw cancelledDownload;
+  };
+  await loadDownloads(fflate, saved, { uniqueFileNames }, undefined, undefined, { native: true, save, errors })([picture, picture], [], readerFor);
+  assert.deepEqual(errors, []);
+});
+
 test("a file named __proto__ is kept in a zipped download", async () => {
   const saved: Blob[] = [];
   const downloadLibraryItems = loadDownloads(fflate, saved, { uniqueFileNames });
@@ -708,7 +806,7 @@ test("cancelling the directory picker stops a batch without fetching or saving i
   let lookups = 0;
   const download = loadDownloads({}, [], {}, undefined, undefined, {
     native: true,
-    nativeFiles,
+    nativeFiles: { ...nativeFiles, downloadUrl: async () => { calls.push("example"); return undefined; } },
     errors,
     downloadUrl: async () => {
       lookups += 1;
@@ -718,7 +816,7 @@ test("cancelling the directory picker stops a batch without fetching or saving i
   await download([
     { id: "image:first", name: "first.png", sizeBytes: 1 },
     { id: "image:second", name: "second.png", sizeBytes: 1 },
-  ]);
+  ], [cat]);
   assert.deepEqual(calls, ["pick_native_download_directory"]);
   assert.equal(lookups, 0);
   assert.deepEqual(errors, []);

@@ -276,16 +276,19 @@ def sandbox_is_referenced_elsewhere(
     conn = get_connection()
     try:
         # LIKE only narrows, on the JSON-escaped id; every hit is parsed and must be a sessionId value, since a short id is a substring of ordinary prose.
-        escaped = json.dumps(session_id)[1:-1]
+        pattern = f"%{_like_escape(json.dumps(session_id)[1:-1])}%"
         rows = conn.execute(
             """
-            SELECT content_json FROM chat_messages
-            WHERE (? IS NULL OR thread_id != ?) AND content_json LIKE ? ESCAPE '\\'
+            SELECT content_json, metadata_json FROM chat_messages
+            WHERE (? IS NULL OR thread_id != ?)
+              AND (content_json LIKE ? ESCAPE '\\' OR metadata_json LIKE ? ESCAPE '\\')
             """,
-            (exclude_thread_id, exclude_thread_id, f"%{_like_escape(escaped)}%"),
+            (exclude_thread_id, exclude_thread_id, pattern, pattern),
         )
         for row in rows:
-            if _mentions_session(row["content_json"], session_id):
+            if _mentions_session(row["content_json"], session_id) or _mentions_session(
+                row["metadata_json"], session_id
+            ):
                 return True
         return False
     except sqlite3.Error:
@@ -294,6 +297,11 @@ def sandbox_is_referenced_elsewhere(
         return True
     finally:
         conn.close()
+
+
+def split_import_session(session_id: str) -> tuple[str, str]:
+    match = re.fullmatch(r"(unsloth-thread-[0-9a-f]{12})@(workspace-[0-9a-f]{12})", session_id)
+    return match.groups() if match else (session_id, "")
 
 
 def _mentions_session(content_json: str, session_id: str) -> bool:
@@ -305,7 +313,10 @@ def _mentions_session(content_json: str, session_id: str) -> bool:
     while stack:
         node = stack.pop()
         if isinstance(node, dict):
-            if node.get("sessionId") == session_id:
+            ref = node.get("sessionId")
+            if isinstance(ref, str) and (
+                ref == session_id or split_import_session(ref)[0] == session_id
+            ):
                 return True
             stack.extend(node.values())
         elif isinstance(node, list):
@@ -1098,6 +1109,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             allow_model_load INTEGER NOT NULL DEFAULT 0,
             archive_successful INTEGER NOT NULL DEFAULT 0,
             project_id TEXT,
+            use_project_folder INTEGER NOT NULL DEFAULT 0,
             web_search INTEGER NOT NULL DEFAULT 0,
             mcp_server_ids_json TEXT NOT NULL DEFAULT '[]',
             thread_id TEXT,
@@ -1132,6 +1144,11 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
     if "project_id" not in scheduled_task_cols:
         conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN project_id TEXT")
+    if "use_project_folder" not in scheduled_task_cols:
+        # Existing schedules keep writing to their reply chat until the user changes project.
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN use_project_folder INTEGER NOT NULL DEFAULT 0"
+        )
     if "web_search" not in scheduled_task_cols:
         conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN web_search INTEGER NOT NULL DEFAULT 0")
     if "mcp_server_ids_json" not in scheduled_task_cols:
@@ -3465,6 +3482,11 @@ SIDEBAR_ROWS_MAX_LIMIT = 200
 
 _SIDEBAR_ROW_ID_SQL = "COALESCE(NULLIF(pair_id, ''), id)"
 _SIDEBAR_ACTIVITY_SQL = "COALESCE(updated_at, created_at)"
+# Every thread of the row ids in a JSON list, found by index. Takes the list twice.
+_SIDEBAR_ROW_THREADS_SQL = (
+    "(pair_id IN (SELECT value FROM json_each(?))"
+    " OR (COALESCE(pair_id, '') = '' AND id IN (SELECT value FROM json_each(?))))"
+)
 
 
 class SidebarCursorError(ValueError):
@@ -3511,33 +3533,54 @@ def list_chat_sidebar_rows(
 ) -> dict:
     position = decode_sidebar_cursor(cursor, sort) if cursor else None
 
+    if now_ms is None:
+        now_ms = int(time.time() * 1000)
+    asleep_sql = "(sleep_event IS NOT NULL OR COALESCE(sleep_until, 0) > ?)"
+
     filters: list[str] = []
     filter_values: list[object] = []
+    # The only rows a listing by id, project or sleep can hold, so it does not group every chat.
+    # Whole rows: a pair takes its title and project from its newest pane.
+    held: list[tuple[str, list[object]]] = []
     if include_ids is not None:
         # Matches row or member ids; only panes on this side of the archive filter count.
-        filters.append(
-            "(rows.row_id IN (SELECT value FROM json_each(?)) OR rows.row_id IN ("
-            f"SELECT {_SIDEBAR_ROW_ID_SQL} FROM chat_threads WHERE id IN (SELECT value FROM json_each(?))"
-            " AND (COALESCE(archived, 0) <> 0) = ?))"
+        held.append(
+            (
+                "SELECT value AS row_id FROM json_each(?) UNION "
+                f"SELECT {_SIDEBAR_ROW_ID_SQL} FROM chat_threads WHERE id IN (SELECT value FROM json_each(?))"
+                " AND (COALESCE(archived, 0) <> 0) = ?",
+                [json.dumps(include_ids), json.dumps(include_ids), 1 if archived else 0],
+            )
         )
-        filter_values += [json.dumps(include_ids), json.dumps(include_ids), 1 if archived else 0]
     if exclude_ids:
         filters.append("rows.row_id NOT IN (SELECT value FROM json_each(?))")
         filter_values.append(json.dumps(exclude_ids))
     if project_id is not None:
+        held.append(
+            (
+                f"SELECT {_SIDEBAR_ROW_ID_SQL} AS row_id FROM chat_threads WHERE project_id = ?",
+                [project_id],
+            )
+        )
         filters.append("rows.project_id = ?")
         filter_values.append(project_id)
     if unfiled_only:
         filters.append("rows.project_id IS NULL")
     # Sleep is decided at read time; archived lists show every archived chat.
     if not archived:
+        if sleeping:
+            held.append(
+                (
+                    f"SELECT {_SIDEBAR_ROW_ID_SQL} AS row_id FROM chat_threads WHERE {asleep_sql}",
+                    [now_ms],
+                )
+            )
         filters.append("rows.asleep = ?")
         filter_values.append(1 if sleeping else 0)
-    if now_ms is None:
-        now_ms = int(time.time() * 1000)
 
     # Last occurrence wins, as `new Map(order.map((id, i) => [id, i]))` does.
     ranks_json = json.dumps(manual_order or []) if sort == "manual" else "[]"
+    held_sql = f" AND {_SIDEBAR_ROW_THREADS_SQL}" * len(held)
     base = f"""
         WITH members AS (
             SELECT {_SIDEBAR_ROW_ID_SQL} AS row_id,
@@ -3549,8 +3592,7 @@ def list_chat_sidebar_rows(
                    NULLIF(modified_at, 0) AS modified_at,
                    CASE WHEN COALESCE(forked_from_thread_id, '') <> '' THEN 1 ELSE 0 END AS is_fork,
                    CASE WHEN COALESCE(scheduled_task_id, '') <> '' THEN 1 ELSE 0 END AS is_scheduled,
-                   CASE WHEN sleep_event IS NOT NULL OR COALESCE(sleep_until, 0) > ?
-                        THEN 1 ELSE 0 END AS asleep,
+                   CASE WHEN {asleep_sql} THEN 1 ELSE 0 END AS asleep,
                    sleep_until,
                    sleep_event,
                    rowid AS member_rowid,
@@ -3559,7 +3601,7 @@ def list_chat_sidebar_rows(
                        ORDER BY {_SIDEBAR_ACTIVITY_SQL} DESC, created_at DESC, rowid ASC
                    ) AS member_rank
             FROM chat_threads
-            WHERE (COALESCE(archived, 0) <> 0) = ?
+            WHERE (COALESCE(archived, 0) <> 0) = ?{held_sql}
         ),
         rows AS (
             SELECT row_id,
@@ -3596,14 +3638,12 @@ def list_chat_sidebar_rows(
             {"WHERE " + " AND ".join(filters) if filters else ""}
         )
     """
-    base_values: list[object] = [now_ms, 1 if archived else 0, ranks_json, *filter_values]
-
-    page_values = list(base_values)
+    page_values: list[object] = []
     if sort == "updated":
         where = ""
         if position is not None:
             where = "WHERE (updated_at, lead_created_at, -lead_rowid) < (?, ?, ?)"
-            page_values += [position["u"], position["c"], -position["r"]]
+            page_values = [position["u"], position["c"], -position["r"]]
         page_sql = (
             f"{base} SELECT * FROM (SELECT *, COUNT(*) OVER () AS total FROM eligible) {where} "
             "ORDER BY updated_at DESC, lead_created_at DESC, lead_rowid ASC LIMIT ?"
@@ -3616,12 +3656,19 @@ def list_chat_sidebar_rows(
             "ORDER BY manual_rank IS NOT NULL, manual_rank ASC, updated_at DESC, lead_created_at DESC, lead_rowid ASC "
             "LIMIT ? OFFSET ?"
         )
-        page_values += [limit + 1, offset]
+        page_values = [limit + 1, offset]
 
     conn = get_connection()
     try:
         conn.execute("BEGIN")
-        page = conn.execute(page_sql, page_values).fetchall()
+        held_values: list[object] = []
+        for sql, values in held:
+            row_ids = json.dumps(
+                [row["row_id"] for row in conn.execute(sql, values) if row["row_id"]]
+            )
+            held_values += [row_ids, row_ids]
+        base_values = [now_ms, 1 if archived else 0, *held_values, ranks_json, *filter_values]
+        page = conn.execute(page_sql, [*base_values, *page_values]).fetchall()
         if page:
             total = page[0]["total"]
         else:
@@ -3635,11 +3682,7 @@ def list_chat_sidebar_rows(
                 f"""
                 SELECT id, {_SIDEBAR_ROW_ID_SQL} AS row_id, NULLIF(model_id, '') AS model_id, title
                 FROM chat_threads
-                WHERE (COALESCE(archived, 0) <> 0) = ?
-                  AND (
-                      pair_id IN (SELECT value FROM json_each(?))
-                      OR (COALESCE(pair_id, '') = '' AND id IN (SELECT value FROM json_each(?)))
-                  )
+                WHERE (COALESCE(archived, 0) <> 0) = ? AND {_SIDEBAR_ROW_THREADS_SQL}
                 ORDER BY {_SIDEBAR_ACTIVITY_SQL} DESC, created_at DESC, rowid ASC
                 """,
                 (1 if archived else 0, row_ids, row_ids),
@@ -3776,9 +3819,13 @@ def build_chat_history_export(
         conn.close()
 
 
-def _archive_chat_usage(conn: sqlite3.Connection, thread_ids: set[str]) -> None:
+def _archive_chat_usage(
+    conn: sqlite3.Connection,
+    thread_ids: set[str],
+    pruned: Optional[set[str]] = None,
+) -> None:
     from storage.profile_stats_db import archive_chat_usage
-    archive_chat_usage(conn, thread_ids)
+    archive_chat_usage(conn, thread_ids, pruned)
 
 
 def _reparent_surviving_forks(conn: sqlite3.Connection, deleted_ids: set[str]) -> None:
@@ -3931,12 +3978,25 @@ def delete_chat_threads_in(conn: sqlite3.Connection, ids: list[str]) -> tuple[li
     return active_research_run_ids, active_chat_run_ids
 
 
-def delete_chat_threads_with_active_runs(ids: list[str]) -> tuple[list[str], list[str]]:
+class ChatNotArchivedError(RuntimeError):
+    """An archived-only delete was refused; nothing was deleted."""
+
+
+def delete_chat_threads_with_active_runs(
+    ids: list[str], *, archived_only: bool = False
+) -> tuple[list[str], list[str]]:
     if not ids:
         return [], []
     conn = get_connection(_CONTENDED_BUSY_TIMEOUT_SECONDS)
     try:
         conn.execute("BEGIN IMMEDIATE")
+        if archived_only and any(
+            conn.execute(
+                "SELECT 1 FROM chat_threads WHERE id = ? AND COALESCE(archived, 0) = 0", (id,)
+            ).fetchone()
+            for id in ids
+        ):
+            raise ChatNotArchivedError("This chat was taken out of the archive, so it was kept.")
         active = delete_chat_threads_in(conn, ids)
         _load_chat_pins_in_conn(conn, repair = True, remember_removed = True)
         conn.commit()
@@ -5948,6 +6008,18 @@ def sync_chat_messages(
             if pruned
             else {}
         )
+        # Before the upsert reparents survivors: old forks find their originals by ancestry.
+        if pruned and explicitly_deleted_ids:
+            _archive_chat_usage(conn, {thread_id}, pruned)
+        elif (
+            pruned
+            and conn.execute(
+                "SELECT 1 FROM chat_threads WHERE forked_from_thread_id = ? LIMIT 1",
+                (thread_id,),
+            ).fetchone()
+        ):
+            from storage.profile_stats_db import _fork_clones
+            _fork_clones(conn, {thread_id}, pruned)
         conn.executemany(
             """
             INSERT INTO chat_messages
@@ -5974,15 +6046,6 @@ def sync_chat_messages(
             )
         if prune_missing:
             missing_ids = sorted(pruned)
-            if (
-                pruned
-                and conn.execute(
-                    "SELECT 1 FROM chat_threads WHERE forked_from_thread_id = ? LIMIT 1",
-                    (thread_id,),
-                ).fetchone()
-            ):
-                from storage.profile_stats_db import _fork_clones
-                _fork_clones(conn, {thread_id}, pruned)
             if explicitly_deleted_ids:
                 shown_parents = _displayed_parent_ids(stored_rows)
                 conn.executemany(
@@ -7417,14 +7480,17 @@ def _may_hold_a_term(column: str) -> str:
     )
 
 
+_SEARCH_ATTACHMENT_MATCH = (
+    "(m.attachments_json LIKE ?2 ESCAPE '!' OR m.attachments_json LIKE ?3 ESCAPE '!')"
+)
 _SEARCH_MESSAGES_SQL = f"""
     SELECT m.thread_id, m.role, m.content_json,
-           CASE WHEN m.attachments_json LIKE ?2 ESCAPE '!' THEN m.attachments_json END
+           CASE WHEN {_SEARCH_ATTACHMENT_MATCH} THEN m.attachments_json END
                AS attachments_json
     FROM chat_threads AS t JOIN chat_messages AS m ON m.thread_id = t.id
     WHERE t.archived = 0
       AND ({_may_hold_a_term("m.content_json")}
-           OR (m.attachments_json LIKE ?2 ESCAPE '!'
+           OR ({_SEARCH_ATTACHMENT_MATCH}
                AND {_may_hold_a_term("m.attachments_json")}))
 """
 _SEARCH_PATTERN_CHARS = 100
@@ -7440,7 +7506,7 @@ def _like_pattern(term: str) -> str:
 def find_terms_in_chats(
     terms: list[str],
     searchable_text: Callable[[list, Any], str],
-    attachment_marker: str,
+    attachment_markers: tuple[str, str],
     stopped: Callable[[], bool],
     thread_ids: list[str] | None = None,
 ) -> list[tuple[list[str], list[str]]]:
@@ -7450,11 +7516,13 @@ def find_terms_in_chats(
     conn = get_connection()
     try:
         conn.set_progress_handler(stopped, _SEARCH_STOP_CHECK_STEPS)
-        patterns = json.dumps([r"%\u%", *map(_like_pattern, terms)])
+        # Annotation requests are JSON strings inside the attachment JSON.
+        nested = (json.dumps(t)[1:-1] for t in terms if '"' in t or "\\" in t)
+        patterns = json.dumps([r"%\u%", *map(_like_pattern, terms), *map(_like_pattern, nested)])
         sql = _SEARCH_MESSAGES_SQL
-        params = [patterns, _like_pattern(attachment_marker)]
+        params = [patterns, *map(_like_pattern, attachment_markers)]
         if thread_ids is not None:
-            sql += " AND m.thread_id IN (SELECT value FROM json_each(?3))"
+            sql += " AND m.thread_id IN (SELECT value FROM json_each(?4))"
             params.append(json.dumps(thread_ids))
         for row in conn.execute(sql, params):
             if stopped():

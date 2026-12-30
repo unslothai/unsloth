@@ -116,11 +116,14 @@ import {
   sttModelVariant,
   sttPickerModels,
   sttShownVariant,
+  type SttDevice,
   type TtsEngine,
   useVoiceSettingsStore,
 } from "../stores/voice-settings-store";
 
 const STT_RUNTIME_NAMES = new Set(["whisper.cpp", "llama.cpp"]);
+/** Whisper medium and up: 5 s of speech took large-v3-turbo 25 s on four cores. */
+const SLOW_ON_CPU = /(^|whisper-)(medium|large|turbo)/i;
 
 const WHISPER_CPP_NOTICE = {
   pending: "settings.voice.dictation.sttWhisperCppPending",
@@ -745,6 +748,7 @@ export function VoiceTab() {
     "checking" | "missing" | "downloaded" | "error";
   const [sttPhase, setSttPhase] = useState<SttPhase>("idle");
   const [sttDevice, setSttDevice] = useState<string | null>(null);
+  const [sttYieldedGpu, setSttYieldedGpu] = useState(false);
   const [whisperCppProblem, setWhisperCppProblem] =
     useState<WhisperCppProblem | null>(null);
   const [statusNonce, setStatusNonce] = useState(0);
@@ -944,6 +948,7 @@ export function VoiceTab() {
         }
         if (loaded && !engineStatus.loading) {
           setSttDevice(engineStatus.device);
+          setSttYieldedGpu(engineStatus.yielded_gpu === true);
           setSttPhase("ready");
           window.setTimeout(
             () => {
@@ -1563,13 +1568,21 @@ export function VoiceTab() {
             description={
               sttDevicePreference === "cpu"
                 ? t("settings.voice.dictation.sttDeviceCpuDescription")
-                : t("settings.voice.dictation.sttDeviceAutoDescription")
+                : sttDevicePreference === "gpu"
+                  ? t("settings.voice.dictation.sttDeviceGpuDescription")
+                  : sttYieldedGpu && sttPhase === "ready"
+                    ? `${t("settings.voice.dictation.sttDeviceBesideChat")}${
+                        SLOW_ON_CPU.test(sttModel)
+                          ? ` ${t("settings.voice.dictation.sttDeviceSlowOnCpu")}`
+                          : ""
+                      }`
+                    : t("settings.voice.dictation.sttDeviceAutoDescription")
             }
           >
             <Select
               value={sttDevicePreference}
               onValueChange={(value) => {
-                const next = value === "cpu" ? "cpu" : "auto";
+                const next = value as SttDevice;
                 if (next === sttDevicePreference) return;
                 // Scoped to spare another surface's model; wait:false spares a decoding dictation.
                 void unloadSttModel(sttEngineFor(sttModel), sttModel, {
@@ -1591,6 +1604,9 @@ export function VoiceTab() {
               <SelectContent>
                 <SelectItem value="auto" data-testid="stt-device-auto">
                   {t("settings.voice.dictation.sttDeviceAuto")}
+                </SelectItem>
+                <SelectItem value="gpu" data-testid="stt-device-gpu">
+                  {t("settings.voice.dictation.sttDeviceGpu")}
                 </SelectItem>
                 <SelectItem value="cpu" data-testid="stt-device-cpu">
                   {t("settings.voice.dictation.sttDeviceCpu")}

@@ -510,6 +510,7 @@ _ROUTES_WITHOUT_HOST_PATHS = {
     "delete_engram_table": "status, repo id, precision and a byte count",
     "reveal_local_model": "status only",
     "delete_local_model": "status only",
+    "local_delete_plan": "counts and names relative to the model's own folder",
 }
 
 

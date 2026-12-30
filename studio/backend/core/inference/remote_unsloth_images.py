@@ -263,6 +263,7 @@ _RECIPE_FIELDS = (
     "hires_base_height",
     "reference_image_count",
     "reference_resolution",
+    "edit_match_source",
     "localized_edit",
     "sampler",
     "schedule_type",

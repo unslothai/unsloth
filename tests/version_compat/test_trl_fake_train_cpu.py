@@ -28,7 +28,9 @@ if importlib.util.find_spec("torch") is None:
 
 _SPOOF_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_SPOOF_DIR))
+sys.path.insert(0, str(_SPOOF_DIR / "_shared"))
 import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
+from hub_once import from_hub  # noqa: E402
 
 _spoof.apply()
 
@@ -155,8 +157,8 @@ def _load_plain():
 
     try:
         # `dtype=` fails on transformers 4.52.4, and `torch_dtype=` is deprecated from 4.57.6.
-        tok = AutoTokenizer.from_pretrained(_MODEL)
-        model = AutoModelForCausalLM.from_pretrained(_MODEL).to(torch.float32)
+        tok = from_hub(AutoTokenizer, _MODEL)
+        model = from_hub(AutoModelForCausalLM, _MODEL).to(torch.float32)
     except OSError as e:
         pytest.skip(f"could not fetch {_MODEL} (network/hub): {str(e)[:150]}")
     got = next(model.parameters()).dtype
@@ -721,7 +723,7 @@ def test_sft_applies_trl_router_aux_loss_coef(tmp_path):
     if "router_aux_loss_coef" not in inspect.signature(SFTConfig).parameters:
         pytest.skip("SFTConfig has no router_aux_loss_coef before TRL 1.7")
     try:
-        tok = AutoTokenizer.from_pretrained(_MODEL)
+        tok = from_hub(AutoTokenizer, _MODEL)
     except OSError as e:
         pytest.skip(f"could not fetch {_MODEL} (network/hub): {str(e)[:150]}")
     tok.pad_token = tok.pad_token or tok.eos_token
@@ -782,10 +784,10 @@ def test_gkd_trains_text_only_with_a_multimodal_processor(tmp_path, repo):
         from trl import GKDConfig, GKDTrainer
     assert GKDTrainer.__name__ == "UnslothGKDTrainer", "GKD patch did not apply"
     try:
-        processor = AutoProcessor.from_pretrained(repo)
+        processor = from_hub(AutoProcessor, repo)
         torch.manual_seed(0)
-        model = AutoModelForCausalLM.from_pretrained(repo).to(torch.float32)
-        teacher = AutoModelForCausalLM.from_pretrained(repo).to(torch.float32)
+        model = from_hub(AutoModelForCausalLM, repo).to(torch.float32)
+        teacher = from_hub(AutoModelForCausalLM, repo).to(torch.float32)
     except (OSError, ValueError, KeyError) as e:
         pytest.skip(f"{repo} not loadable here: {str(e)[:150]}")
     assert not hasattr(processor, "pad_token_id")
@@ -964,7 +966,7 @@ def test_sft_router_aux_loss_keeps_its_gradient_under_gradient_checkpointing(tmp
     if "router_aux_loss_coef" not in inspect.signature(SFTConfig).parameters:
         pytest.skip("SFTConfig has no router_aux_loss_coef before TRL 1.7")
     try:
-        tok = AutoTokenizer.from_pretrained(_MODEL)
+        tok = from_hub(AutoTokenizer, _MODEL)
     except OSError as e:
         pytest.skip(f"could not fetch {_MODEL} (network/hub): {str(e)[:150]}")
     tok.pad_token = tok.pad_token or tok.eos_token
