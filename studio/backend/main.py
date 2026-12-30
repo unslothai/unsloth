@@ -625,6 +625,7 @@ from utils.torch_warmup import (
     background_media_import,
     gate_torch_stack_import,
     join_background_warm,
+    media_load_started,
     prewarm_diffusers_if_image_models_exist,
     prewarm_quant_probe_if_image_models_exist,
     reset_background_warm,
@@ -930,6 +931,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
                     _structlog.get_logger(__name__).debug(
                         "quantised streaming capability skipped: %s", _qs_exc
                     )
+        _measure_media_offers_once()
 
     if _post_warm_retired(generation):
         return
@@ -3369,6 +3371,35 @@ def _refresh_media_offers() -> None:
     _media_offers = _probe_media_offers()
 
 
+_MEDIA_OFFERS_JOIN_S = 0.5
+_media_offers_lock = threading.Lock()
+_media_offers_thread: Optional[threading.Thread] = None
+
+
+def _media_offers_worker() -> None:
+    # A load that has just started imports diffusers itself: never beside it.
+    for _ in range(60):
+        if not media_load_started() or _media_stack_ready():
+            break
+        time.sleep(0.5)
+    _refresh_media_offers()
+
+
+def _measure_media_offers_once() -> None:
+    """On its own thread: the first import of diffusers takes seconds, and the page waits for the hardware
+    in the same answer. Until then the offers are null and the page asks again."""
+    global _media_offers_thread
+    if _media_offers is not None or _media_capabilities_pending():
+        return
+    with _media_offers_lock:
+        thread = _media_offers_thread
+        if thread is None or not thread.is_alive():
+            thread = threading.Thread(target = _media_offers_worker, name = "media-offers", daemon = True)
+            _media_offers_thread = thread
+            thread.start()
+    thread.join(_MEDIA_OFFERS_JOIN_S)
+
+
 _DENSE_QUANT_REPROBE_S = 5.0
 _dense_quant_probed_at: Optional[float] = None
 
@@ -3654,8 +3685,7 @@ def get_system_info(
                 except Exception as exc:
                     _media_probe_failed = True
                     logger.debug("quantised streaming capability unavailable: %s", exc)
-        if _media_offers is None and not _media_capabilities_pending():
-            _refresh_media_offers()
+        _measure_media_offers_once()
 
     gpu_info, inference_gpu_info = _get_cached_system_gpu_info(
         logger,
@@ -3780,10 +3810,10 @@ def get_system_info(
         "dense_quant_schemes": _dense_quant_schemes(),
         "slow_media_rows": dict(_slow_media_rows),
         "media_cards": dict(_media_cards),
-        "media_offers": _current_media_offers(),
+        "media_offers": (_offers := _current_media_offers()),
         "media_gguf_max_gb": dict(_media_gguf_limits),
         "quantised_streaming": _quantised_streaming(),
-        "media_capabilities_pending": _media_capabilities_pending(),
+        "media_capabilities_pending": _media_capabilities_pending() or _offers is None,
         "diffusers_offload_tiers": _diffusers_offload_tiers(gpu_info),
         "nvfp4_diffusion": _nvfp4_diffusion_enabled(),
         "checkpoint_quant_formats": (_quant_formats := _checkpoint_quant_formats()),

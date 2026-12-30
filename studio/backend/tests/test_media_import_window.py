@@ -202,6 +202,7 @@ def measure():
         main.get_system_info(current_subject = "owner", probe_media = True)
     except Measured:
         pass
+    main._media_offers_thread.join()
 """
 
 _ONE_THREAD = """
@@ -246,6 +247,54 @@ for thread in threads:
 print("met:", sorted(met), "stuck:", [t.name for t in threads if t.is_alive()])
 print("offers:", bool(main._media_offers))
 """
+
+
+@pytest.fixture
+def offers(monkeypatch):
+    import main
+
+    for name in ("_dense_quant_capability", "_quantised_streaming_capability"):
+        monkeypatch.setattr(main, name, True)
+    monkeypatch.setattr(main, "_media_offers", None)
+    monkeypatch.setattr(main, "_media_offers_thread", None)
+    monkeypatch.setattr(main, "media_load_started", lambda: False)
+    monkeypatch.setattr(main, "_probe_media_cards", dict)
+    return main
+
+
+def test_slow_offers_come_with_a_later_answer(offers, monkeypatch):
+    """The first import of diffusers takes seconds, and the page waits for its hardware in the same answer."""
+    release, started = threading.Event(), []
+
+    def slow():
+        started.append(threading.current_thread().name)
+        release.wait(30)
+        return [{"offers": ["full"]}]
+
+    monkeypatch.setattr(offers, "_probe_media_offers", slow)
+    monkeypatch.setattr(offers, "_MEDIA_OFFERS_JOIN_S", 0.05)
+    for _ in range(2):
+        offers._measure_media_offers_once()
+        assert offers._current_media_offers() is None
+    release.set()
+    offers._media_offers_thread.join(30)
+    assert started == ["media-offers"], "one measurement for every request"
+    assert offers._current_media_offers() == [{"offers": ["full"]}]
+
+
+def test_the_offers_wait_for_a_load_that_imports_diffusers(offers, monkeypatch):
+    ready, asked = [False], []
+    monkeypatch.setattr(offers, "media_load_started", lambda: True)
+    monkeypatch.setattr(offers, "_media_stack_ready", lambda *_more: ready[0])
+    monkeypatch.setattr(offers, "_probe_media_offers", lambda: asked.append(ready[0]) or [])
+
+    def the_load_has_imported(_seconds):
+        assert not asked
+        ready[0] = True
+
+    monkeypatch.setattr(offers.time, "sleep", the_load_has_imported)
+    offers._media_offers_worker()
+    assert asked == [True]
 
 
 def _run_offers_probe(body: str) -> str:

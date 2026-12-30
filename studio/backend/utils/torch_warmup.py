@@ -985,6 +985,10 @@ def hand_media_imports_to_load(reason: str, log = None) -> None:
     wait_for_media_imports(reason, log)
 
 
+def media_load_started() -> bool:
+    return _media_load_started
+
+
 def wait_for_media_imports(reason: str, log = None) -> None:
     """Never two importers: also joins a stopped load's import."""
     thread = _media_page_warm_thread

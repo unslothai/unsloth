@@ -1524,6 +1524,10 @@ def _scheduler_bases() -> tuple:
         with _diffusers_import_window():
             from diffusers.configuration_utils import ConfigMixin, register_to_config
             from diffusers.schedulers.scheduling_utils import SchedulerMixin
+
+            # The pipeline's base too, or a load could import it between the two windows.
+            with contextlib.suppress(Exception):
+                from diffusers import DiffusionPipeline  # noqa: F401
         return SchedulerMixin, ConfigMixin, register_to_config
     except Exception:  # noqa: BLE001 - diffusers missing: distinct empty bases (object twice is a TypeError)
 
