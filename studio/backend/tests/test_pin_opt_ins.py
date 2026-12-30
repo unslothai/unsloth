@@ -183,6 +183,7 @@ ALL = (
     "GGML_HIP_FA_WMMA_512",
     "GGML_HIP_MMQ_F16_WMMA",
     "GGML_VK_SITU",
+    "GGML_VK_MOE_SUM",
     # Inkling 2: gfx1201 and gfx1151 on Linux, gfx1151 on Windows
     "GGML_HIP_FA_128_BANDED",
     "GGML_HIP_MOE_FFN_SITU",
@@ -247,6 +248,8 @@ ALL = (
     "LLAMA_SHARE_ENCODER_BUFFERS",
     "LLAMA_MMPROJ_VISIT",
     "LLAMA_MMPROJ_VISIT_FREE_MIB",
+    "GGML_SCHED_PREFETCH_HEADROOM_MIB",
+    "LLAMA_ROWS_AHEAD",
     "LLAMA_ROWS_AHEAD",
     "LLAMA_QSA_PROMPT_RANGE",
     "LLAMA_QSA_ALLFIT_MAX_TOKENS",
@@ -6051,6 +6054,37 @@ def test_a_picture_of_muse_glimmer_may_leave_320_mib_free(tmp_path, linux, monke
     (tmp_path / "win").mkdir()
     windows = _build(tmp_path / "win", {"mtmd.dll": (visit, keep)})
     assert _run(windows, args, **card) == alone
+
+
+def test_early_uploads_stay_on_beside_the_pictures_of_muse_glimmer(tmp_path, linux, monkeypatch):
+    binary = _build(tmp_path, HEADROOM_LIBS)
+    tight = [*PICTURES, "--no-mmproj-offload", "--fit", "on", "--fit-target", "512"]
+    card = dict(arch = "muse-glimmer", cuda_sm = 86)
+
+    def value(
+        args = tight,
+        env = None,
+        **kw,
+    ):
+        return _run(binary, args, env = env, **{**card, **kw})[1].get(HEADROOM)
+
+    assert value() == "384"
+    assert value([*tight, "--spec-type", "ngram-mod"]) == "384"
+    assert value([*tight, "--spec-type", "ngram-mod,draft-dflash"]) is None
+    assert value([*tight, "--spec-type", "draft-dflash", "--spec-type", "ngram-mod"]) is None
+    assert value([*PICTURES, "--no-mmproj-offload", "--fit", "on", "--fit-target", "1024"]) is None
+    assert value([*PICTURES, "--fit", "on", "--fit-target", "512"]) is None
+    assert value(env = {HEADROOM: "300"}) == "300"
+    for other in (
+        dict(arch = "gemma4"),
+        dict(cuda_sm = 75),
+        dict(cuda_sm = 89),
+        dict(cuda_sm = None),
+        dict(backend = "rocm", hip_arch = "gfx1201", cuda_sm = None),
+    ):
+        assert value(**other) is None, other
+    monkeypatch.setenv("UNSLOTH_QWEN38_PREFETCH_HEADROOM", "off")
+    assert value() is None
 
 
 @pytest.mark.parametrize("gpu_backend", ["cuda", "rocm"])
