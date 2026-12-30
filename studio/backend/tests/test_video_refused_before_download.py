@@ -357,6 +357,102 @@ def test_a_hosted_fp8_pair_streams_from_enough_ram(pc, monkeypatch):
     assert "stay on the graphics card" in _refusal(A14B, "fp8", loras_active = True)
 
 
+CARD_REFUSAL = "GiB of VRAM on any setting that keeps part of it in RAM"
+
+
+@pytest.mark.parametrize("ram", [16, 64])
+def test_a_card_without_room_for_one_step_is_refused(hub, pc, ram):
+    pc.card = pc.card_free = 4
+    pc.ram = pc.ram_free = ram
+    reason = _plan()["incompatible_reason"]
+    assert CARD_REFUSAL in reason and "this graphics card has 4.0 GiB" in reason
+    assert reason == _before_unload(lambda: _plan())
+
+
+def test_what_uses_the_card_now_can_be_closed(hub, pc):
+    pc.card_free = 1
+    pc.ram = pc.ram_free = 64
+    assert "incompatible_reason" not in _plan()
+
+
+def test_the_load_is_left_the_cards_that_it_does_not_check(hub, pc):
+    pc.card = pc.card_free = 4
+    pc.ram = pc.ram_free = 64
+    assert "incompatible_reason" not in _plan(memory_mode = "fast")
+    pc.cards = 2
+    assert "incompatible_reason" not in _plan()
+
+
+def _a_smaller_denoiser(hub):
+    """Few layers: what Auto holds on the card is then the rest, and Off holds more."""
+    for name in ("transformer", "transformer_2"):
+        hub[A14B][f"{name}/config.json"] = b'{"num_layers": 2}'
+
+
+def test_auto_is_named_only_where_auto_fits(hub, pc, monkeypatch):
+    floors = {True: 9 * 1024, False: 3 * 1024}
+    monkeypatch.setattr(
+        V,
+        "_video_offload_vram_floor_mib",
+        lambda pipe, *a, **k: floors[
+            not any(
+                hasattr(p, memory_module.CARD_BYTES_ATTR) for p in pipe.transformer.parameters()
+            )
+        ],
+    )
+    _a_smaller_denoiser(hub)
+    monkeypatch.setattr(V, "_LEAST_CARD_MIB", {})
+    pc.ram = pc.ram_free = 64
+    pc.card = pc.card_free = 8
+    reason = _plan()["incompatible_reason"]
+    assert CARD_REFUSAL in reason and reason.endswith("Set Precision (Advanced settings) to Auto.")
+    assert "incompatible_reason" not in _plan(transformer_quant = None)
+    pc.card = pc.card_free = 4
+    assert _plan()["incompatible_reason"].endswith("Pick a smaller model.")
+    assert _plan(transformer_quant = None)["incompatible_reason"].endswith("Pick a smaller model.")
+    # A card with neither bf16 nor 8-bit kernels runs Auto in full size too.
+    pc.card = pc.card_free = 8
+    pc.dtype = torch.float32
+    monkeypatch.setattr(V, "native_quant_scheme", lambda *a, **k: None)
+    monkeypatch.setattr(V, "_video_fp16_card_hosted_int8", lambda *a, **k: False)
+    monkeypatch.setattr(V, "_video_rocm_hosted_scheme", lambda *a, **k: None)
+    assert _plan(transformer_quant = None)["incompatible_reason"].endswith("Pick a smaller model.")
+
+
+def test_the_least_never_exceeds_what_the_load_counts(tmp_path):
+    from core.inference.planned_card_floor import least_pipeline
+
+    diffusers = pytest.importorskip("diffusers")
+    config = {"num_layers": 2, "num_attention_heads": 2, "attention_head_dim": 16, "ffn_dim": 64}
+    index = {
+        "transformer": ["diffusers", "WanTransformer3DModel"],
+        "vae": ["diffusers", "ThisClassDoesNotExist"],
+        "scheduler": ["diffusers", "UniPCMultistepScheduler"],
+    }
+    for name in index:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "config.json").write_text(json.dumps(config))
+    (tmp_path / "model_index.json").write_text(json.dumps(index))
+    loaded = diffusers.WanTransformer3DModel(**config).to(torch.bfloat16)
+    plan = types.SimpleNamespace(
+        offload_policy = V.OFFLOAD_MODEL, stream_transformer = True, estimates = {}
+    )
+    # A MiB is too coarse for a model this small: compare the bytes that the floor adds up.
+    held = lambda model: sum(  # noqa: E731
+        getattr(p, memory_module.CARD_BYTES_ATTR, 0) or p.numel() * p.element_size()
+        for p in model.parameters()
+    )
+    settings = dict(torch_dtype = torch.bfloat16, unused = ())
+    dense, eight_bit, gguf = (
+        least_pipeline(tmp_path, kind = kind, dense_denoiser = full, **settings)
+        for kind, full in (("pipeline", True), ("pipeline", False), ("gguf", False))
+    )
+    assert list(dense.components) == ["transformer"]  # What cannot be built is not counted.
+    assert held(dense.transformer) == held(loaded)
+    assert held(gguf.transformer) < held(eight_bit.transformer) < held(loaded) // 2
+    assert V._video_offload_vram_floor_mib(dense, plan, without_weights = True) is not None
+
+
 def test_the_load_decides_where_the_plan_cannot(pc, monkeypatch):
     pc.card = 8
     assert _refusal(WAN21, "fp8")
@@ -378,7 +474,7 @@ def test_the_load_route_refuses_before_anything_goes(video_client, monkeypatch):
         def lacks_denoiser_files(self, *a, **k):
             return False
 
-        def host_ram_refusal_before_unload(self, fam, repo_id, **settings):
+        def memory_refusal_before_unload(self, fam, repo_id, **settings):
             asked.update(settings, repo_id = repo_id)
             return "Not enough system RAM to load this model"
 
@@ -398,11 +494,19 @@ def test_the_load_route_refuses_before_anything_goes(video_client, monkeypatch):
 
 
 def _before_unload(plan, **settings):
-    settings = {"transformer_quant": "none", "speed_mode": None, "loras": None, **settings}
-    return V.VideoBackend().host_ram_refusal_before_unload(
+    settings = {
+        "kind": "pipeline",
+        "gguf_filename": None,
+        "transformer_quant": "none",
+        "speed_mode": None,
+        "memory_mode": None,
+        "loras": None,
+        **settings,
+    }
+    return V.VideoBackend().memory_refusal_before_unload(
         V.detect_video_family(A14B),
         A14B,
-        kind = "pipeline",
+        base_repo = A14B,
         text_encoder_quant = "none",
         gpu_ordinal = None,
         hf_token = None,
@@ -419,5 +523,14 @@ def test_a_load_with_its_files_here_asks_them_and_not_the_hub(hub, tmp_path):
 def test_a_load_without_its_files_asks_the_plan(hub):
     assert _before_unload(lambda: {"incompatible_reason": "too large"}) == "too large"
     assert _before_unload(lambda: {}) is None
-    auto = _before_unload(lambda: pytest.fail("planned"), transformer_quant = None)
-    assert auto is None
+    assert _before_unload(lambda: {}, transformer_quant = None) is None
+
+
+def test_a_gguf_is_asked_with_the_parts_of_its_base(hub, pc, tmp_path):
+    _in_the_cache(tmp_path, A14B, hub[A14B])
+    pc.ram = pc.ram_free = 64
+    gguf = dict(kind = "gguf", gguf_filename = "wan-Q4_K_M.gguf", transformer_quant = None)
+    never = lambda: pytest.fail("planned")  # noqa: E731
+    assert _before_unload(never, **gguf) is None
+    pc.card = pc.card_free = 2
+    assert CARD_REFUSAL in _before_unload(never, **gguf)

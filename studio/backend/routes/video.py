@@ -619,13 +619,16 @@ async def load_video_model_gated(
         )
         await asyncio.to_thread(
             files_not_here.refuse_too_large,
-            lambda: backend.host_ram_refusal_before_unload(
+            lambda: backend.memory_refusal_before_unload(
                 fam,
                 request.model_path,
                 kind = kind,
+                base_repo = request.base_repo,
+                gguf_filename = request.gguf_filename,
                 transformer_quant = request.transformer_quant,
                 text_encoder_quant = request.text_encoder_quant,
                 speed_mode = request.speed_mode,
+                memory_mode = request.memory_mode,
                 loras = request.loras,
                 gpu_ordinal = gpu_ordinal,
                 hf_token = request.hf_token,

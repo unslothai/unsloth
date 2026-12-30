@@ -31,18 +31,15 @@ class PlannedFile(NamedTuple):
 
 
 def _wanted(files: Iterable[PlannedFile]) -> list[PlannedFile]:
-    """The files that tell a component's size: one folder deep, as from_pretrained reads them."""
+    """The configs, and what tells the size of each part with weights: one folder deep, as from_pretrained reads them."""
     files = [f for f in files if len(PurePosixPath(f.name).parts) <= 2]
     folders = {f.name.split("/")[0] for f in files if "/" in f.name and _is_weight(f.name)}
     return [
         f
         for f in files
         if f.name == "model_index.json"
-        or (
-            f.name.split("/")[0] in folders
-            and "/" in f.name
-            and (_is_weight(f.name) or f.name.endswith(("/config.json", ".index.json")))
-        )
+        or f.name.endswith("/config.json")
+        or (f.name.split("/")[0] in folders and f.name.endswith((".safetensors", ".index.json")))
     ]
 
 
