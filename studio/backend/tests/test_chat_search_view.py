@@ -381,6 +381,58 @@ def test_known_revisions_leave_out_unchanged_threads(history):
     assert after["revisions"]["t2"] != first["revisions"]["t2"]
 
 
+@pytest.mark.parametrize("page_bytes", [1, 200, 700, 10**6])
+def test_pages_hold_the_same_texts_as_one_answer(history, page_bytes):
+    for name, count in (("long", 9), ("empty", 0), ("short", 1)):
+        _write(name, "first")
+        for i in range(count):
+            studio_db.upsert_chat_message(
+                {
+                    "id": f"{name}-{i}",
+                    "threadId": name,
+                    "parentId": f"{name}-u",
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": f"{i} " * 40}],
+                    "createdAt": 1_700_000_000_002 + i // 2,
+                }
+            )
+    asked = ["t1", "missing", "long", "empty", "short"]
+    whole = _changes({}, asked)
+    known = {"short": whole["revisions"]["short"]}
+    whole = _changes(known, asked)
+    lists, after, pages = {}, None, 0
+    while asked:
+        body = json.loads(
+            chat_history.batch_thread_messages(
+                chat_history.ChatMessagesBatchRequest(
+                    threadIds = asked,
+                    view = "search",
+                    knownRevisions = known,
+                    pageBytes = page_bytes,
+                    after = after,
+                ),
+                current_subject = "test-user",
+            ).body
+        )
+        for thread_id, messages in body["messagesByThreadId"].items():
+            lists.setdefault(thread_id, []).extend(messages)
+        assert body["revisions"] == {k: v for k, v in whole["revisions"].items() if k in asked}
+        asked, after, pages = body["rest"], body["after"], pages + 1
+    assert lists == whole["messagesByThreadId"]
+    assert (pages == 1) == (page_bytes == 10**6)
+
+
+def test_after_belongs_to_the_first_thread_asked_for(history):
+    _write("t1", "first")
+    _write("t2", "second")
+    first = _changes({}, ["t1", "t2"])
+    page = studio_db.list_changed_chat_messages_for_threads(
+        ["t1", "t2"], {"t1": first["revisions"]["t1"]}, max_bytes = 10**6, after = "t1-u"
+    )
+    assert page.changed == ["t2"]
+    assert [m["id"] for m in page.messages] == [m["id"] for m in first["messagesByThreadId"]["t2"]]
+
+
 def test_a_thread_from_before_the_counters_is_known_too(history):
     conn = studio_db.get_connection()
     conn.execute("DELETE FROM chat_history_revisions")

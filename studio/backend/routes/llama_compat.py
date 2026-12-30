@@ -11,10 +11,11 @@ from typing import Any, Optional
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from auth.authentication import get_current_subject
 from loggers import get_logger
+from utils.lazy_model import BaseModel
 
 logger = get_logger(__name__)
 

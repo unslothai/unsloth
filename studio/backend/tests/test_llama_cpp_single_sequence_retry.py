@@ -161,8 +161,8 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
             # The #23953 plan revert is not a --fit rung.
             plan_reverts.append(node.lineno)
             continue
-        if any("_FIT_REFUSED_LOAD_MARKER" in t for t in others):
-            # Only when llama.cpp refused to load for want of room (#26803).
+        if any(t.startswith("any(") and "_FIT_REFUSED_LOAD_MARKER" in t for t in others):
+            # Only when llama.cpp refused to load for want of room (#26803, #28200): it never says so here.
             own_refusal.append(node.lineno)
         elif "not _capability_crash" in terms:
             full.append(node.lineno)
@@ -172,7 +172,7 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
             ungated.append((node.lineno, terms))
     assert ungated == []
     assert len(plan_reverts) <= 1
-    assert len(own_refusal) <= 1
+    assert own_refusal
     assert len(narrow) == 1
     assert len(full) >= 4
 

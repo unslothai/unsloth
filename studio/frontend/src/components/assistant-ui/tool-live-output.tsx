@@ -6,6 +6,7 @@
 import { useToolOutput } from "@/features/chat";
 import { stripAnsi, tailToolOutput } from "@/lib/strip-ansi";
 import { useEffect, useMemo, useRef } from "react";
+import { ToolOutputText } from "./tool-output-text";
 
 export function ToolLiveOutput({ toolCallId }: { toolCallId: string }) {
   const output = useToolOutput("toolLiveOutput", toolCallId);
@@ -46,7 +47,7 @@ export function ToolLiveOutputPane({ output }: { output: string }) {
         onScroll={handleScroll}
         className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap break-words font-mono text-xs"
       >
-        {visible}
+        <ToolOutputText text={visible} />
       </pre>
     </div>
   );

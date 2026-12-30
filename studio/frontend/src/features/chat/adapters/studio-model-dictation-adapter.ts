@@ -10,6 +10,7 @@ import {
   type AudioCppRuntimeStatus,
   isAudioCppFolderId,
 } from "../../audio/audio-cpp-catalog";
+import { usePlatformStore } from "@/config/env";
 import { authFetch } from "@/features/auth";
 import { listGgufVariants } from "@/features/hub/inventory/api";
 import { hubTokenHeader } from "@/features/hub/lib/hub-token-header";
@@ -319,11 +320,25 @@ function queueSttLifecycle<T>(operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
+/** Skips the Transformers check (imports PyTorch) when another engine serves the model. */
 export async function fetchSttStatus(
   refreshKey?: number,
   model?: string,
   signal?: AbortSignal,
-  checkTransformers = true,
+  engine?: SttEngine,
+): Promise<SttStatus> {
+  if (model) {
+    const light = await requestSttStatus(refreshKey, model, signal, false);
+    if (sttEngineStatusFor(light, model, engine) !== light.transformers) return light;
+  }
+  return requestSttStatus(refreshKey, model, signal, true);
+}
+
+async function requestSttStatus(
+  refreshKey: number | undefined,
+  model: string | undefined,
+  signal: AbortSignal | undefined,
+  checkTransformers: boolean,
 ): Promise<SttStatus> {
   const params = new URLSearchParams();
   if (refreshKey !== undefined) params.set("refresh", String(refreshKey));
@@ -341,7 +356,7 @@ export async function fetchSttStatus(
 
 /** Residency only: skips the Transformers check, which imports PyTorch and Transformers. */
 export function fetchSttStatusLight(model?: string): Promise<SttStatus> {
-  return fetchSttStatus(undefined, model, undefined, false);
+  return requestSttStatus(undefined, model, undefined, false);
 }
 
 export function sttEngineStatusFor(
@@ -798,7 +813,11 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         chunks: [],
         startedAt: performance.now(),
         voiced: false,
-        recorder: createAudioRecorder(stream, mimeType),
+        recorder: createAudioRecorder(
+          stream,
+          mimeType,
+          !usesExternalEndpoint && usePlatformStore.getState().wavDictation,
+        ),
       };
       currentSeg = seg;
       silenceMs = 0;

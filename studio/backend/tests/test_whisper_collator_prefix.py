@@ -66,3 +66,22 @@ def test_strips_decoder_start_from_model_config():
 def test_strips_startoftranscript_without_a_model_config_value():
     labels = DataCollatorSpeechSeq2SeqWithPadding(_Processor())(_features())["labels"]
     assert labels[:, 0].tolist() == [EN, EN]
+
+
+def test_english_only_whisper_gets_no_language_or_task_token():
+    from types import SimpleNamespace
+
+    from core.training.trainer import _reset_english_only_whisper_prefix
+    for end, english_only in ((50256, True), (EOT, False)):
+        calls = []
+        tokenizer = SimpleNamespace(
+            eos_token_id = end,
+            language = "english",
+            task = "transcribe",
+            set_prefix_tokens = lambda: calls.append(True),
+        )
+        assert (
+            _reset_english_only_whisper_prefix(SimpleNamespace(tokenizer = tokenizer)) is english_only
+        )
+        assert (tokenizer.language is None and tokenizer.task is None) is english_only
+        assert len(calls) == english_only

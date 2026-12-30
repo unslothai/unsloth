@@ -27,7 +27,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from contextlib import aclosing, contextmanager
+from contextlib import aclosing, asynccontextmanager, contextmanager, nullcontext
 from functools import cache, partial, wraps
 from typing import Any, Optional, get_type_hints
 from urllib.parse import parse_qs, quote, unquote, unquote_plus, urljoin, urlsplit, urlunsplit
@@ -1053,6 +1053,20 @@ def _accept_root_issuer_slash(auth) -> None:
 _OAUTH_METADATA_COLLECTION = "mcp-oauth-server-metadata"
 
 
+def _token_came_from(auth, metadata) -> bool:
+    """Whether the saved token fits the saved server. Older sign-ins do not name theirs; the two are saved together."""
+    from mcp.client.auth.utils import issuers_match
+
+    token, client = getattr(auth, "_stored_token", None), auth.context.client_info
+    return (
+        token is not None
+        and client is not None
+        and token.bound_client_id in (None, client.client_id)
+        and token.token_endpoint in (None, str(metadata.token_endpoint))
+        and (token.bound_issuer is None or issuers_match(token.bound_issuer, str(metadata.issuer)))
+    )
+
+
 def _remember_server_metadata(auth, store) -> None:
     """Fresh providers skip discovery and refresh at <origin>/token: 404 on better-auth (#18164)."""
     from mcp.shared.auth import OAuthMetadata
@@ -1077,13 +1091,20 @@ def _remember_server_metadata(auth, store) -> None:
             logger.warning("MCP OAuth: could not load the saved server metadata: %s", exc)
             return
         context.oauth_metadata = metadata
-        if hasattr(context, "token_endpoint") and hasattr(context, "token_issuer"):
-            # fastmcp>=4.2.11 refreshes only at a known issuer; asking the MCP server drops Google's token.
+        if not hasattr(context, "token_endpoint"):
+            return
+        # fastmcp>=4.2.11 refreshes only where the token came from; asking the MCP server drops Google's token.
+        if hasattr(context, "token_client_id"):  # 4.2.12
+            if not _token_came_from(auth, metadata):
+                context.oauth_metadata = None
+                return
+            context.token_client_id = context.client_info.client_id
+        elif hasattr(context, "token_issuer"):  # 4.2.11
             if context.token_issuer is None:
                 context.token_issuer = context.current_issuer()
             else:
                 context.auth_server_url = context.token_issuer
-            context.token_endpoint = context.current_token_endpoint()
+        context.token_endpoint = context.current_token_endpoint()
 
     async def _set_tokens(tokens):
         await set_tokens(tokens)
@@ -1135,6 +1156,30 @@ def _send_issued_secret(auth) -> None:
     adapter.set_client_info = _set
 
 
+@asynccontextmanager
+async def _address_client(auth, refusal):
+    """Home Assistant identifies an app by its callback origin (IndieAuth)."""
+    from fastmcp.client.auth.oauth import ClientNotFoundError
+
+    context = auth.context
+    authorize = auth._perform_authorization
+
+    @wraps(authorize)
+    async def _perform_authorization():
+        try:
+            return await authorize()
+        except ClientNotFoundError:
+            raise refusal
+
+    context.client_metadata_url = urljoin(str(context.client_metadata.redirect_uris[0]), "/")
+    auth._perform_authorization = _perform_authorization
+    try:
+        yield
+    finally:
+        context.client_metadata_url = None
+        auth._perform_authorization = authorize
+
+
 def oauth_refresh_lock(url: str) -> threading.Lock:
     with _oauth_refresh_locks_guard:
         return _oauth_refresh_locks.setdefault(_account_key(url), threading.Lock())
@@ -1142,10 +1187,14 @@ def oauth_refresh_lock(url: str) -> threading.Lock:
 
 def _serialize_token_refresh(auth, lock: threading.Lock) -> None:
     """Parallel refreshes each rotate the token and the last saved can be revoked (#18164)."""
+    from mcp.client.auth.exceptions import OAuthRegistrationError
+
     flow = auth.async_auth_flow
 
+    @wraps(flow)
     async def async_auth_flow(request):
         refused = None
+        registration_error = None
         while True:
             held = False
             if refused is not None or not auth._initialized or not auth.context.is_token_valid():
@@ -1158,7 +1207,12 @@ def _serialize_token_refresh(auth, lock: threading.Lock) -> None:
                     tokens = auth.context.current_tokens
                     if refused is not None and tokens and tokens.access_token == refused:
                         auth.context.token_expiry_time = time.time() - 1
-                async with aclosing(flow(request)) as gen:
+                client = (
+                    _address_client(auth, registration_error)
+                    if registration_error
+                    else nullcontext()
+                )
+                async with client, aclosing(flow(request)) as gen:
                     response = None
                     while True:
                         try:
@@ -1177,6 +1231,18 @@ def _serialize_token_refresh(auth, lock: threading.Lock) -> None:
                         ):
                             refused = auth.context.current_tokens.access_token
                             break
+            except OAuthRegistrationError as exc:
+                metadata = auth.context.oauth_metadata
+                if (
+                    registration_error is not None
+                    or auth.context.client_info is not None
+                    or metadata is None
+                    or metadata.registration_endpoint
+                    or not metadata.client_id_metadata_document_supported
+                    or not registration_refused(exc)
+                ):
+                    raise
+                registration_error = exc
             finally:
                 if held:
                     lock.release()

@@ -34,6 +34,7 @@ from core.inference.diffusion_families import (
     gguf_flux2_inner_dim_from_header,
     resolve_local_gguf_child,
 )
+from utils.utils import hf_env_offline
 
 _GGUF_HEADER_BYTES = 256 * 1024
 _HEADER_TIMEOUT_SECONDS = 15
@@ -243,6 +244,8 @@ def _read_gguf_header(
         from huggingface_hub import hf_hub_url
         from huggingface_hub.utils import build_hf_headers, get_session
     except Exception:  # noqa: BLE001 — an unexpected hub layout leaves today's behaviour
+        return b""
+    if hf_env_offline():
         return b""
     max_bytes = _GGUF_HEADER_BYTES if max_bytes is None else max_bytes
     timeout_seconds = _HEADER_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds

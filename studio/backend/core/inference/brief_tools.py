@@ -9,55 +9,41 @@ from collections.abc import Iterator
 
 TOOLS_SHARE = 0.2
 SHORT = {
-    "web_search": "Search the web, or read one page.",
-    "python": (
-        "Run Python code and return its output. Files in the working directory stay and are shown to "
-        "the user: use relative paths."
-    ),
-    "terminal": (
-        "Run a shell command and return its output. Files in the working directory stay and are shown "
-        "to the user: use relative paths."
-    ),
+    "web_search": "Search or read a page.",
+    "python": "Run Python with relative paths. Files persist for the user.",
+    "terminal": "Run shell commands with relative paths. Files persist for the user.",
     "edit_file": (
-        "Change a file: each old_string, copied exactly from the file, is replaced by its new_string. "
-        "It must match one place unless replace_all is set. Send all changes to a file in one call. "
-        "One edit with an empty old_string creates the file."
+        "Batch exact old_string to new_string edits per file. Match once unless replace_all. "
+        "One empty old_string creates a file."
     ),
     "render_html": (
         "Show the user a page or an interactive canvas. code is one complete HTML document with its "
         "CSS and JavaScript inside."
     ),
     "update_todos": (
-        "Show the user a checklist for a task of three or more steps. Send the whole list each time a "
-        "step starts or finishes, with at most one in_progress."
+        "For 3+ steps, send the full checklist at each start and finish. At most one in_progress."
     ),
     "read_skill": (
         "Read an enabled skill by name before doing the kind of work it is for. resource is another "
         "file of that skill, offset the character to read on from."
     ),
-    "background_task": (
-        "Check on (status), wait for or stop a python or terminal call that is running in the "
-        "background. task_id is in that call's result."
-    ),
+    "background_task": "Check, wait for or stop a task using its returned task_id.",
     "update_memory": (
         "Save a lasting preference or a project fact or decision as soon as the user states or "
         "corrects it, without being asked to. value is one full sentence, null to forget. Never for "
         "questions, one-time requests or your own answers."
     ),
-    "ask_user": (
-        "Ask one multiple-choice question when a missing decision changes the work and has no "
-        "sensible default. This ends your turn."
-    ),
+    "ask_user": "End the turn for one essential choice with no sensible default.",
 }
 # Told in one text what url and query take, small models search for an address instead of opening it.
 FIELDS = {
     "web_search": {
-        "url": "The address of a page to read, such as one the user gave.",
-        "query": "The words to search for. To read a page whose address you have, give url instead.",
-        "start": "To read on in a page that was cut: the character to go on from.",
+        "url": "Page the user gave or you found.",
+        "query": "Search terms. For URLs use url instead.",
+        "start": "Character offset.",
     },
 }
-BACKGROUND = " background is only for a server or a job that takes minutes."
+BACKGROUND = " Use background only for servers or jobs taking minutes."
 # Keep their descriptions: every other parameter must be explained by its short text.
 KEPT = {"image_queries", "key", "lookup", "scope", "use_host_gh_config"}
 

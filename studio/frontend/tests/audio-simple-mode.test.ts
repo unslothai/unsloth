@@ -5,23 +5,27 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  AUDIO_CPP_MODELS,
   AUDIO_CPP_REPO,
   audioCppModelFor,
-  speaksInCopiedVoices,
 } from "../src/features/audio/audio-cpp-catalog.ts";
 import {
   DESIGN_LINE,
   JOB_WORKFLOW,
-  fitsJob,
   isDesigned,
   isJob,
-  jobOfModel,
-  nameFitsJob,
-  nameSings,
+  jobOfTools,
   toolOf,
 } from "../src/features/audio/simple/jobs.ts";
 import { leadRows } from "../src/features/model-picker/components/model-selector/recommended-fit.ts";
-import { readSrc } from "./helpers/kit.ts";
+import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
+
+registerBundlerResolver();
+const { servesTool, singsLyrics, speaksInCopiedVoices, toolForLoaded, toolsOf, toolsOfLoaded } =
+  await import("../src/features/audio/model-tools.ts");
+const { PAIRS, SIMPLE_TOOLS, pairOf, pairOnTop } = await import(
+  "../src/features/audio/simple/tools.ts"
+);
 
 const read = (path: string) => readSrc(`features/audio/${path}`);
 const host = read("audio-page.tsx");
@@ -50,37 +54,20 @@ test("only a voice made from a description counts as one", () => {
   assert.equal(toolOf(clip("speak", {}, DESIGN_LINE)), "speak");
 });
 
-test("a model fits the very job, not only the page it belongs to", () => {
-  const music = (...ids: string[]) => ({
-    active_model: "x",
-    audio_music: { modes: ids.map((id) => ({ id })) },
-  });
-  assert.ok(fitsJob(music("song"), "music", null));
-  assert.ok(!fitsJob(music("song"), "music", "sounds"));
-  assert.ok(fitsJob(music("sfx"), "music", "sounds"));
-  assert.ok(!fitsJob(music("sfx"), "music", null));
-  assert.ok(fitsJob(music("song", "sfx"), "music", "sounds"));
-  assert.ok(fitsJob({ active_model: "x" }, "music", null));
-  assert.ok(!fitsJob({ active_model: "x" }, "music", "sounds"));
-
-  const splits = (goal: string) => ({ active_model: "x", audio_separation: { goal } });
-  assert.ok(fitsJob(splits("stems"), "separate", null));
-  assert.ok(!fitsJob(splits("stems"), "separate", "clean"));
-  assert.ok(fitsJob(splits("voice"), "separate", "clean"));
-  assert.ok(fitsJob(splits("restore"), "separate", "clean"));
-
-  const speaks = (active_model: string, needs: string[] = []) => ({
-    active_model,
-    audio_required_inputs: needs,
-  });
-  assert.ok(fitsJob(speaks("PocketTTS-GGUF"), "speak", null));
-  assert.ok(!fitsJob(speaks("PocketTTS-GGUF"), "speak", "design"));
-  assert.ok(fitsJob(speaks("VoxCPM2-GGUF"), "speak", null));
-  assert.ok(fitsJob(speaks("VoxCPM2-GGUF"), "speak", "design"));
-  assert.ok(fitsJob(speaks("Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF"), "speak", "design"));
-  assert.ok(!fitsJob(speaks("Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF"), "speak", null));
-  assert.ok(!fitsJob(speaks("Maya1-GGUF", ["instruct"]), "speak", null));
-  assert.ok(!fitsJob(null, "speak", null));
+test("an open model serves what its file serves, not all of its page", () => {
+  const open = (...audio_tools: string[]) => ({ audio_tools });
+  assert.deepEqual(toolsOfLoaded(open("sounds")), ["sounds"]);
+  assert.deepEqual(toolsOfLoaded(open("music", "sounds")), ["music", "sounds"]);
+  assert.equal(toolForLoaded(open("sounds"), "sounds"), "sounds");
+  assert.equal(toolForLoaded(open("sounds"), "music"), "sounds");
+  assert.equal(toolForLoaded(open("clean"), "separate"), "clean");
+  assert.equal(toolForLoaded(open("design"), "speak"), "design");
+  assert.equal(toolForLoaded(open("speak", "clone", "design"), "design"), "design");
+  assert.equal(toolForLoaded(open("speak", "clone"), "design"), "speak");
+  assert.equal(toolForLoaded(open("clone", "transcribe"), "transcribe"), "clone");
+  assert.deepEqual(toolsOfLoaded({ audio_workflows: ["music"] }), ["music"]);
+  assert.deepEqual(toolsOfLoaded({ audio_type: "minimax_music3" }), ["music"]);
+  assert.deepEqual(toolsOfLoaded({}), ["speak"]);
 });
 
 const starterIds = (part: string) =>
@@ -99,45 +86,68 @@ test("every suggested model exists", () => {
   }
 });
 
-test("the models suggested for a job can do it by their name", () => {
+test("the models suggested for a job can do it", () => {
   const jobs = starters.slice(starters.indexOf("export const JOB_STARTERS"));
   for (const job of Object.keys(JOB_WORKFLOW)) {
     assert.ok(isJob(job));
     const from = jobs.indexOf(`  ${job}: [`);
     const ids = starterIds(jobs.slice(from, jobs.indexOf("\n  ],", from)));
     assert.ok(ids.length > 1, job);
-    for (const id of ids)
-      assert.ok(
-        nameFitsJob(id, JOB_WORKFLOW[job], job, audioCppModelFor(id)?.goal ?? null),
-        `${id} for ${job}`,
-      );
+    for (const id of ids) assert.ok(servesTool({ id }, job), `${id} for ${job}`);
   }
 });
 
 test("a model that does one job only opens that job's page", () => {
-  assert.equal(jobOfModel("Stable-Audio-3-Small-SFX-GGUF", "music"), "sounds");
-  assert.equal(jobOfModel("Stable-Audio-3-Medium-GGUF", "music"), null);
-  assert.equal(jobOfModel("x", "separate", "voice"), "clean");
-  assert.equal(jobOfModel("x", "separate", "stems"), null);
-  assert.equal(jobOfModel("Qwen3-TTS-VoiceDesign", "speak"), "design");
-  assert.equal(jobOfModel("PocketTTS-GGUF", "speak"), null);
+  assert.equal(jobOfTools(["sounds"], "music"), "sounds");
+  assert.equal(jobOfTools(["music", "sounds"], "music"), null);
+  assert.equal(jobOfTools(["clean"], "separate"), "clean");
+  assert.equal(jobOfTools(["separate"], "separate"), null);
+  assert.equal(jobOfTools(["design"], "speak"), "design");
+  assert.equal(jobOfTools(["clone", "design"], "clone"), null);
+  assert.equal(jobOfTools(["clean"], "music"), null);
+  assert.equal(jobOfTools(null, "speak"), null);
 });
 
-test("a model's name says what it can do before it is open", () => {
+test("the bundled list says what a model does before the backend answers", () => {
   const id = (name: string) => `${AUDIO_CPP_REPO}/${name}`;
-  assert.ok(nameFitsJob(id("Irodori-TTS-600M-v3-VoiceDesign-GGUF"), "speak", null));
-  assert.ok(!nameFitsJob(id("Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF"), "speak", null));
-  assert.ok(!nameSings(id("MiDashengLM-Gen-GGUF")));
-  assert.ok(nameSings(id("ACE-Step1.5-GGUF")));
-  assert.ok(speaksInCopiedVoices(id("KugelAudio-0-Open-GGUF")));
+  assert.deepEqual(toolsOf({ id: id("Stable-Audio-3-Small-SFX-GGUF") }), ["sounds"]);
+  assert.deepEqual(toolsOf({ id: id("Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF") }), ["design"]);
+  assert.ok(servesTool({ id: id("Irodori-TTS-600M-v3-VoiceDesign-GGUF") }, "speak"));
+  assert.ok(servesTool({ id: id("VoxCPM2-GGUF") }, "design"));
+  assert.ok(!servesTool({ id: id("PocketTTS-GGUF") }, "design"));
+  assert.ok(!singsLyrics(id("MiDashengLM-Gen-GGUF")));
+  assert.ok(singsLyrics(id("ACE-Step1.5-GGUF")));
 });
 
 test("the models that copy voices are the ones the catalogue says do", () => {
-  const id = (name: string) => `${AUDIO_CPP_REPO}/${name}`;
-  assert.ok(speaksInCopiedVoices(id("PocketTTS-GGUF")));
-  assert.ok(speaksInCopiedVoices(id("VoxCPM2-GGUF")));
-  assert.ok(!speaksInCopiedVoices(id("Kokoro-82M-GGUF")));
-  assert.ok(!speaksInCopiedVoices(id("Chatterbox-GGUF")));
+  const speaks = (name: string) => speaksInCopiedVoices({ id: `${AUDIO_CPP_REPO}/${name}` });
+  assert.ok(speaks("PocketTTS-GGUF"));
+  assert.ok(speaks("VoxCPM2-GGUF"));
+  assert.ok(speaks("KugelAudio-0-Open-GGUF"));
+  assert.ok(!speaks("Kokoro-82M-GGUF"));
+  assert.ok(!speaks("Chatterbox-GGUF"));
+});
+
+test("every tool a model can serve has a way in on the page", () => {
+  const shown = new Set<string>([
+    ...SIMPLE_TOOLS.map(({ id }) => id),
+    ...Object.values(PAIRS).flatMap((pair) => pair.map(({ id }) => id)),
+    // Voices opens it with "Describe a voice".
+    "design",
+  ]);
+  for (const { id } of AUDIO_CPP_MODELS) {
+    const tools = toolsOf({ id }) ?? [];
+    assert.deepEqual(tools.filter((tool) => !shown.has(tool)), [], id);
+  }
+});
+
+test("Create switches between speaking and cloning a voice, above the text", () => {
+  assert.deepEqual(pairOf("clone")?.map(({ id }) => id), ["speak", "clone"]);
+  assert.ok(pairOnTop("speak") && pairOnTop("clone"));
+  assert.ok(!pairOnTop("clean") && !pairOnTop("separate"));
+  const base = { id: `${AUDIO_CPP_REPO}/Qwen3-TTS-12Hz-0.6B-Base-GGUF` };
+  assert.ok(!servesTool(base, "speak"));
+  assert.ok(servesTool(base, "clone"));
 });
 
 test("the last choice of a voice or a connection is the one that speaks", () => {

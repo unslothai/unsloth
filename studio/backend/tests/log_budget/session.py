@@ -33,6 +33,7 @@ IDLE_POLLS: dict[str, tuple[float, str]] = {
     "/api/chat/sidebar-sections": (30.0, "declared"),
     # use-benchmark-runtime-lifecycle.ts, mounted at the app root.
     "/api/benchmarks/evals/status": (5.0, "declared"),
+    "/api/settings/pinned-models": (30.0, "declared"),
 }
 
 BUSY_POLLS: dict[str, tuple[float, str]] = {
@@ -42,6 +43,7 @@ BUSY_POLLS: dict[str, tuple[float, str]] = {
     "/api/inference/images/generate-progress": (0.3, "declared"),
     "/api/inference/video/generate-progress": (0.3, "declared"),
     "/api/inference/images/load-progress": (1.0, "declared"),
+    "/api/inference/images/computers/load": (1.0, "declared"),
     "/api/inference/video/load-progress": (1.0, "declared"),
     "/api/inference/images/prompt-upsampler/status": (1.0, "declared"),
     "/api/train/diffusion/status": (1.5, "declared"),

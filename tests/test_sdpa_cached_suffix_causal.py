@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 
 import unsloth  # noqa: F401
 import unsloth.models.llama as llama_module
+import unsloth.models.mistral as mistral_module
 import unsloth.models.qwen3 as qwen3_module
 import unsloth.utils.attention_dispatch as ad
 from unsloth.utils.attention_dispatch import (
@@ -50,7 +53,11 @@ def _rope_tables(head_dim, n = 64):
     return emb.cos(), emb.sin()
 
 
-def _attention_module(arch, n_kv_heads):
+def _attention_module(
+    arch,
+    n_kv_heads,
+    dropout = 0.0,
+):
     torch.manual_seed(0)
     if arch == "llama":
         from transformers import LlamaConfig
@@ -65,6 +72,19 @@ def _attention_module(arch, n_kv_heads):
             vocab_size = 32,
         )
         forward = llama_module.LlamaAttention_fast_forward
+    elif arch == "mistral":
+        from transformers import MistralConfig
+        from transformers.models.mistral.modeling_mistral import MistralAttention as Attn
+
+        cfg = MistralConfig(
+            hidden_size = 32,
+            num_attention_heads = 4,
+            num_key_value_heads = n_kv_heads,
+            intermediate_size = 64,
+            num_hidden_layers = 1,
+            vocab_size = 32,
+        )
+        forward = mistral_module.MistralAttention_fast_forward
     else:
         from transformers import Qwen3Config
         from transformers.models.qwen3.modeling_qwen3 import Qwen3Attention as Attn
@@ -79,18 +99,25 @@ def _attention_module(arch, n_kv_heads):
             vocab_size = 32,
         )
         forward = qwen3_module.Qwen3Attention_fast_forward
+    cfg.attention_dropout = dropout
     cfg._attn_implementation = "sdpa"
     attn = Attn(cfg, layer_idx = 0).double().eval()
     if not hasattr(attn, "num_key_value_groups"):
         attn.num_key_value_groups = cfg.num_attention_heads // n_kv_heads
     if not hasattr(attn, "head_dim"):
         attn.head_dim = cfg.hidden_size // cfg.num_attention_heads
+    if arch == "mistral":
+        attn.rotary_emb = SimpleNamespace(
+            extend_rope_embedding = lambda *a, **k: None,
+            get_cached = lambda *a: _rope_tables(attn.head_dim),
+        )
     return attn, forward
 
 
 @pytest.fixture
 def cpu_kernels(monkeypatch):
     monkeypatch.setattr(llama_module, "fast_rope_embedding", _rope_ref)
+    monkeypatch.setattr(mistral_module, "fast_rope_embedding", _rope_ref)
     monkeypatch.setattr(qwen3_module, "fast_rope_embedding", _rope_ref)
     monkeypatch.setattr(qwen3_module, "fast_rms_layernorm", _rms_ref)
     monkeypatch.setattr(qwen3_module._qk_norm_rope, "QK_NORM_ROPE_ENABLED", False)
@@ -99,6 +126,110 @@ def cpu_kernels(monkeypatch):
     ad._WINDOW_MASK_CACHE.clear()
     yield
     ad._WINDOW_MASK_CACHE.clear()
+
+
+@pytest.mark.parametrize("arch", ["llama", "mistral", "qwen3"])
+def test_attention_dropout_is_training_only(cpu_kernels, arch):
+    attn, forward = _attention_module(arch, 2, dropout = 0.25)
+    x = torch.randn(2, 8, 32, dtype = torch.float64)
+    tables = _rope_tables(attn.head_dim)
+    pos = torch.arange(8).expand(2, -1)
+
+    def call(seed):
+        torch.manual_seed(seed)
+        return forward(attn, x, position_ids = pos, position_embeddings = tables)[0]
+
+    with torch.no_grad():
+        attn.train()
+        first = call(1)
+        torch.testing.assert_close(first, call(1))
+        assert not torch.equal(first, call(2))
+        attn.eval()
+        torch.testing.assert_close(call(1), call(2))
+
+
+@pytest.mark.parametrize("dropout", [0.0, 0.25])
+@pytest.mark.parametrize("arch", ["llama", "mistral", "qwen3"])
+def test_checkpoint_replay_takes_the_first_pass_route(cpu_kernels, monkeypatch, arch, dropout):
+    attn, forward = _attention_module(arch, 2, dropout = dropout)
+    attn.train()
+    x = torch.randn(2, 8, 32, dtype = torch.float64)
+    tables = _rope_tables(attn.head_dim)
+    pos = torch.arange(8).expand(2, -1)
+    mask = torch.ones(2, 8, dtype = torch.long)
+    mask[0, :3] = 0
+    calls = []
+    sdpa = torch.nn.functional.scaled_dot_product_attention
+
+    def spy(Q, K, V, **kwargs):
+        calls.append((K.shape[1], kwargs.get("enable_gqa", False), kwargs.get("dropout_p")))
+        return sdpa(Q, K, V, **kwargs)
+
+    monkeypatch.setattr(torch.nn.functional, "scaled_dot_product_attention", spy)
+
+    def call(grad):
+        torch.manual_seed(1)
+        with torch.set_grad_enabled(grad):
+            return forward(
+                attn,
+                x.detach().requires_grad_(grad),
+                attention_mask = mask,
+                position_ids = pos,
+                position_embeddings = tables,
+            )[0].detach()
+
+    first, replay = call(False), call(True)
+    torch.testing.assert_close(first, replay)
+    assert [c[2] for c in calls] == [dropout or None] * 2
+    if dropout:
+        assert calls[0] == calls[1]
+
+
+@pytest.mark.parametrize("arch", ["llama", "mistral", "qwen3"])
+def test_config_dropout_is_ignored_and_named_once(monkeypatch, capsys, arch):
+    attn, forward = _attention_module(arch, 2, dropout = 0.25)
+    monkeypatch.setattr(type(attn), "forward", forward)
+    model = torch.nn.Sequential(attn)
+    ad.ignore_config_dropout(model)
+    assert attn.attention_dropout == 0.0 and attn.config.attention_dropout == 0.25
+
+    main = True
+    trainer = SimpleNamespace(model = model, is_world_process_zero = lambda: main)
+    ad.note_ignored_dropout(trainer)
+    assert "attention_dropout = 0.25" in capsys.readouterr().out
+    ad.note_ignored_dropout(trainer)
+    assert capsys.readouterr().out == ""
+    model._unsloth_ignored_attention_dropout, main = 0.25, False
+    ad.note_ignored_dropout(trainer)
+    assert capsys.readouterr().out == ""
+
+
+def test_other_attention_keeps_its_config_dropout(monkeypatch):
+    attn, _ = _attention_module("llama", 2, dropout = 0.25)
+    monkeypatch.setattr(type(attn), "forward", lambda self, x: x)
+    model = torch.nn.Sequential(attn)
+    ad.ignore_config_dropout(model)
+    assert attn.attention_dropout == 0.25
+    ad.note_ignored_dropout(SimpleNamespace(model = model))
+
+
+def test_ring_context_parallel_refuses_dropout(monkeypatch):
+    monkeypatch.setattr(ad, "_ring_attention_active", lambda: True)
+    assert ad.select_attention_backend(False, 0.0) == SDPA
+    with pytest.raises(ValueError, match = "attention dropout"):
+        ad.select_attention_backend(False, 0.1)
+
+
+def test_every_backend_gets_the_dropout_and_none_without():
+    config = ad.AttentionConfig(
+        backend = SDPA, n_kv_heads = 2, n_groups = 2, flash_dense_kwargs = {"causal": True}
+    )
+    assert config.with_dropout(0.0).flash_dense_kwargs == {"causal": True}
+    assert config.sdpa_kwargs is None and config.xformers_kwargs is None
+    config.with_dropout(0.1)
+    assert config.flash_dense_kwargs == {"causal": True, "dropout_p": 0.1}
+    assert config.flash_varlen_kwargs == config.sdpa_kwargs == {"dropout_p": 0.1}
+    assert config.xformers_kwargs == {"p": 0.1}
 
 
 @pytest.mark.parametrize("arch", ["llama", "qwen3"])

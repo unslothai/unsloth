@@ -182,6 +182,59 @@ def mark_allow_overlength(module):
         mark_allow_overlength(child)
 
 
+_OVERLENGTH_LOCK = threading.Lock()
+
+
+def _fast_backbones(models):
+    """Collect backbones by walking down, not modules(): a MoE model has tens of thousands."""
+    found, stack = {}, list(models)
+    while stack:
+        module = stack.pop()
+        if not isinstance(module, torch.nn.Module) or isinstance(module, torch.nn.ModuleList):
+            continue
+        if "embed_tokens" in module._modules and hasattr(module, "max_seq_length"):
+            found[id(module)] = module
+        else:
+            stack.extend(module._modules.values())
+    return list(found.values())
+
+
+@contextlib.contextmanager
+def allow_overlength(*models):
+    with _OVERLENGTH_LOCK:
+        states = [
+            state
+            for state in map(vars, _fast_backbones(models))
+            if "_unsloth_overlength_scopes" in state
+            or not state.get("_unsloth_allow_packed_overlength", False)
+        ]
+        for state in states:
+            state["_unsloth_overlength_scopes"] = state.get("_unsloth_overlength_scopes", 0) + 1
+            state["_unsloth_allow_packed_overlength"] = True
+    try:
+        yield
+    finally:
+        with _OVERLENGTH_LOCK:
+            for state in states:
+                state["_unsloth_overlength_scopes"] -= 1
+                if not state["_unsloth_overlength_scopes"]:
+                    del state["_unsloth_overlength_scopes"]
+                    del state["_unsloth_allow_packed_overlength"]
+
+
+def longest_known_row(kwargs, seq_length):
+    """Longest row of a forward, 0 when only a GPU sync could tell."""
+    if kwargs.get("prefix_seg_info") is not None:
+        return 0
+    lengths = kwargs.get("packed_seq_lengths")
+    if lengths is None:
+        return seq_length
+    host = _attached_host_lengths(lengths)
+    if host is None and lengths.device.type == "cpu":
+        host = lengths.tolist()
+    return max(host) if host else 0
+
+
 def configure_sample_packing(config):
     _ensure_trl_warning_filter()
     setattr(config, "packing", True)
@@ -2872,6 +2925,7 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
                 setattr(forward_with_varlen, attribute, getattr(forward_orig, attribute))
             except Exception:
                 pass
+        forward_with_varlen._unsloth_wrapped_forward = forward_orig
         if forward_sig is not None:
             # Bound below, so callers see forward_orig's parameters once `self` is dropped.
             self_param = inspect.Parameter("self", inspect.Parameter.POSITIONAL_ONLY)

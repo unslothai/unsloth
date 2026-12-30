@@ -4,23 +4,33 @@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { FileGlyph } from "@/lib/file-icon";
+import { Folder02Icon } from "@/lib/folder-icons";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useMemo, useState } from "react";
 import { isLinkedFolderManaged } from "../types/rag";
 import { STAGE_LABELS } from "./document-status-chip";
+import { groupByLinkedFolder, uploadedFolderName } from "./linked-folder-groups";
 import { RagDocumentTrigger } from "./rag-document-trigger";
+import { type FolderToRemove, RemoveFolderDialog } from "./remove-folder-dialog";
 import {
   UNREAD_PAGES_HELP,
+  linkedFolderDocumentsSummary,
   runningPercent,
   unreadPagesNote,
 } from "./source-folder-copy";
+import { folderCounts } from "./uploaded-folder-chip";
 import type { TrackedDocument } from "./use-rag-documents";
 
 const FILTER_FROM = 8;
 const PAGE = 200;
+
+type ListRow =
+  | { doc: TrackedDocument; path?: string }
+  | { folder: string; docs: TrackedDocument[] };
 
 function addedOn(createdAt: string | null | undefined): string | null {
   const date = createdAt ? new Date(createdAt) : null;
@@ -31,10 +41,12 @@ function addedOn(createdAt: string | null | undefined): string | null {
 
 function DocumentRow({
   doc,
+  path = doc.filename,
   onRemove,
   onRetry,
 }: {
   doc: TrackedDocument;
+  path?: string;
   onRemove?: () => void;
   onRetry?: () => void;
 }) {
@@ -52,11 +64,16 @@ function DocumentRow({
   ].filter(Boolean);
   const name = (
     <span className="block truncate" title={doc.filename}>
-      {doc.filename}
+      {path}
     </span>
   );
   return (
-    <li className="flex items-start gap-2.5 px-3 py-2">
+    <li
+      className={cn(
+        "flex items-start gap-2.5 px-3 py-2",
+        path !== doc.filename && "pl-9",
+      )}
+    >
       <FileGlyph
         className={cn(
           "mt-0.5 size-4 shrink-0 text-muted-foreground",
@@ -130,32 +147,117 @@ function DocumentRow({
   );
 }
 
+function FolderRow({
+  name,
+  docs,
+  open,
+  onToggle,
+  onRemove,
+}: {
+  name: string;
+  docs: TrackedDocument[];
+  open: boolean;
+  onToggle: () => void;
+  onRemove: () => void;
+}) {
+  const { indexing, failed } = folderCounts(docs);
+  const summary = linkedFolderDocumentsSummary(name, docs.length, indexing, true);
+  return (
+    <li className="flex items-start gap-2.5 px-3 py-2" data-testid="uploaded-folder">
+      <HugeiconsIcon
+        icon={Folder02Icon}
+        strokeWidth={1.75}
+        className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+      />
+      <button
+        type="button"
+        aria-expanded={open}
+        title={summary.title}
+        onClick={onToggle}
+        className="min-w-0 flex-1 rounded-sm text-left text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        <span className="flex items-center gap-1.5 font-medium">
+          <span className="truncate">{name}</span>
+          <HugeiconsIcon
+            icon={ChevronDownStandardIcon}
+            className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-180")}
+          />
+        </span>
+        <span className="block text-xs text-muted-foreground">
+          {summary.label}
+          {failed > 0 ? <span className="text-destructive"> · {failed} failed</span> : null}
+        </span>
+      </button>
+      {indexing > 0 ? (
+        <Spinner className="m-1.5 size-3.5 text-muted-foreground" />
+      ) : (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          onClick={onRemove}
+          aria-label={`Remove folder ${name}`}
+        >
+          <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
+        </Button>
+      )}
+    </li>
+  );
+}
+
 export function DocumentList({
   documents,
   dragging,
   canRetry,
   onRetry,
   onRemove,
+  onRemoveFolder,
 }: {
   documents: TrackedDocument[];
   dragging: boolean;
   canRetry: (id: string) => boolean;
   onRetry: (id: string) => void;
   onRemove: (id: string) => void;
+  onRemoveFolder: (ids: string[]) => void;
 }) {
   const [filter, setFilter] = useState("");
+  const [openFolders, setOpenFolders] = useState<ReadonlySet<string>>(new Set());
+  const [removingFolder, setRemovingFolder] = useState<FolderToRemove | null>(null);
+  const toggleFolder = (name: string) =>
+    setOpenFolders((open) => {
+      const next = new Set(open);
+      if (!next.delete(name)) next.add(name);
+      return next;
+    });
   const [limit, setLimit] = useState(PAGE);
   const failed = documents.filter((doc) => doc.status === "failed").length;
-  const shown = useMemo(() => {
+  const shown = useMemo((): ListRow[] => {
     const wanted = filter.trim().toLowerCase();
     const rows = wanted
       ? documents.filter((doc) => doc.filename.toLowerCase().includes(wanted))
       : documents;
-    return [
-      ...rows.filter((doc) => doc.status === "failed"),
-      ...rows.filter((doc) => doc.status !== "failed"),
-    ];
-  }, [documents, filter]);
+    const failedFirst = (docs: TrackedDocument[]): ListRow[] =>
+      [
+        ...docs.filter((doc) => doc.status === "failed"),
+        ...docs.filter((doc) => doc.status !== "failed"),
+      ].map((doc) => ({ doc }));
+    if (wanted) return failedFirst(rows);
+    const { folders } = groupByLinkedFolder(rows);
+    const grouped = new Set<TrackedDocument>();
+    const uploaded: ListRow[] = [];
+    for (const [id, docs] of folders) {
+      const name = uploadedFolderName(id);
+      if (name === null) continue;
+      for (const doc of docs) grouped.add(doc);
+      uploaded.push({ folder: name, docs });
+      if (!openFolders.has(name)) continue;
+      const byPath = [...docs].sort((a, b) => a.filename.localeCompare(b.filename));
+      for (const doc of byPath) {
+        uploaded.push({ doc, path: doc.filename.slice(name.length + 1) });
+      }
+    }
+    return [...uploaded, ...failedFirst(rows.filter((doc) => !grouped.has(doc)))];
+  }, [documents, filter, openFolders]);
 
   return (
     <div className="flex min-w-0 flex-col gap-2">
@@ -185,16 +287,37 @@ export function DocumentList({
               "bg-wash-3 ring-1 ring-wash-30 dark:bg-wash-5 dark:ring-wash-60",
           )}
         >
-          {shown.slice(0, limit).map((doc) => (
-            <DocumentRow
-              key={doc.id}
-              doc={doc}
-              onRemove={
-                isLinkedFolderManaged(doc) ? undefined : () => onRemove(doc.id)
-              }
-              onRetry={canRetry(doc.id) ? () => onRetry(doc.id) : undefined}
-            />
-          ))}
+          {shown.slice(0, limit).map((row) => {
+            if ("folder" in row) {
+              return (
+                <FolderRow
+                  key={`folder:${row.folder}`}
+                  name={row.folder}
+                  docs={row.docs}
+                  open={openFolders.has(row.folder)}
+                  onToggle={() => toggleFolder(row.folder)}
+                  onRemove={() =>
+                    setRemovingFolder({
+                      name: row.folder,
+                      ids: row.docs.map((doc) => doc.id),
+                    })
+                  }
+                />
+              );
+            }
+            const { doc, path } = row;
+            return (
+              <DocumentRow
+                key={doc.id}
+                doc={doc}
+                path={path}
+                onRemove={
+                  isLinkedFolderManaged(doc) ? undefined : () => onRemove(doc.id)
+                }
+                onRetry={canRetry(doc.id) ? () => onRetry(doc.id) : undefined}
+              />
+            );
+          })}
           {shown.length > limit ? (
             <li className="px-3 py-1.5 text-center">
               <Button
@@ -213,6 +336,11 @@ export function DocumentList({
           No file name matches that.
         </p>
       )}
+      <RemoveFolderDialog
+        folder={removingFolder}
+        onClose={() => setRemovingFolder(null)}
+        onConfirm={onRemoveFolder}
+      />
     </div>
   );
 }

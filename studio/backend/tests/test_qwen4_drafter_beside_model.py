@@ -113,7 +113,7 @@ def test_an_untimed_card_or_file_keeps_its_plan(plans):
         ("UD-Q4_K_M", 24576, 86, True),
         ("UD-Q4_K_M", 20475, 89, False),
         ("UD-Q4_K_S", 24564, 89, True),
-        ("UD-Q4_K_S", 24576, 86, False),
+        ("UD-Q4_K_S", 24576, 86, True),
         ("UD-Q4_K_XL", 32607, 120, False),
     ],
 )

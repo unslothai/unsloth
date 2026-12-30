@@ -965,6 +965,7 @@ def resolve_model_config(
     defer_hub_errors: bool = False,
 ):
     ensure_studio_backend_path()
+    from core.inference import hub_replay
     from utils.models import ModelConfig
     from utils.models.model_config import LocalModelMissingError
 
@@ -975,10 +976,14 @@ def resolve_model_config(
         if os.path.exists(model) or model.startswith(("ollama/", "ollama-manifest:"))
         else _split_repo_variant(model)
     )
+    asked = SimpleNamespace(hf_repo = repo, hf_variant = variant, hf_token = hf_token)
     try:
-        model_config = ModelConfig.from_identifier(
-            model_id = repo, hf_token = hf_token, gguf_variant = variant
-        )
+        with hub_replay.chat_load(asked) as session:
+            model_config = ModelConfig.from_identifier(
+                model_id = repo, hf_token = hf_token, gguf_variant = variant
+            )
+            if session is not None:
+                session.complete = getattr(model_config, "is_gguf", False)
     except LocalModelMissingError as exc:
         # The server may run where this path exists (WSL, a container), so let it answer first.
         if defer_hub_errors:

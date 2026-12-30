@@ -293,6 +293,7 @@ export const sv = {
     modelReady: "{model} är redo att redigera",
     failedModel: "Det gick inte att göra {model} redo",
     moreModels: "Redigera med alla modeller och inställningar",
+    getAnother: "Ladda ner en annan modell",
     thisComputer: "Den här datorn",
     connected: "Ansluten",
     addReference: "Lägg till en referensbild",
@@ -1473,6 +1474,7 @@ export const sv = {
     cancel: "Avbryt",
     close: "Stäng",
     delete: "Ta bort",
+    discard: "Kassera",
     done: "Klar",
     error: "Fel",
     export: "Exportera",
@@ -3308,7 +3310,7 @@ export const sv = {
         idleUnsaved: "Inte sparat ännu.",
         keepKv: "Behåll chattkontext mellan avlastningar",
         keepKvDescription:
-          "Spara KV-cachen före en avlastning efter inaktivitet, eller innan en bild- eller videomodell tar över GPU:n, så att återupptagna chattar slipper läsa historiken igen. Upp till 10 GB på disk.",
+          "Spara KV-cachen före en avlastning efter inaktivitet, eller innan en bild- eller videomodell tar över GPU:n, så att återupptagna chattar slipper läsa historiken igen. Upp till 32 GB på disk.",
         keepKvKeywords:
           "kv cache kontext växling återuppta bild video context swap resume image",
         apiOnly: "Avlasta endast modeller som lästs in av API:et",
@@ -3637,19 +3639,20 @@ export const sv = {
       fullInstall: {
         label: "Installationstyp",
         description:
-          "Endast chatt (GGUF). Den fullständiga installationen lägger till träning, export, video, safetensors-modeller och fler funktioner för bildgenerering.",
+          "Lätt installation (GGUF). Den fullständiga installationen lägger till träning, export, video, safetensors-modeller och fler funktioner för bildgenerering.",
         descriptionMlx:
-          "Endast chatt (GGUF/MLX). Den fullständiga installationen lägger till träning, export, video, safetensors-modeller och fler funktioner för bildgenerering.",
+          "Lätt installation (GGUF/MLX). Den fullständiga installationen lägger till träning, export, video, safetensors-modeller och fler funktioner för bildgenerering.",
         descriptionCpu:
-          "Endast chatt (GGUF). Ingen GPU som stöds hittades, så den fullständiga installationen lägger till träning på CPU:n.",
+          "Lätt installation (GGUF). Ingen GPU som stöds hittades, så den fullständiga installationen lägger till träning på CPU:n.",
         action: "Uppgradera till fullständig installation",
         confirmTitle: "Uppgradera till den fullständiga installationen?",
         confirmDescription:
-          "Den här installationen med endast chatt kör GGUF-modeller. Den fullständiga installationen lägger till PyTorch för den här datorns GPU, vilket aktiverar träning, export, video, safetensors-modeller och fler funktioner för bildgenerering. Den laddar ner flera gigabyte (minst 5 GB diskutrymme) och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
+          "Den här lätta installationen kör GGUF-modeller. Den fullständiga installationen lägger till PyTorch för den här datorns GPU, vilket aktiverar träning, export, video, safetensors-modeller och fler funktioner för bildgenerering. Den laddar ner flera gigabyte (minst 5 GB diskutrymme) och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
         confirmDescriptionMlx:
-          "Den här installationen med endast chatt kör GGUF/MLX-modeller. Den fullständiga installationen lägger till PyTorch för den här datorns GPU, vilket aktiverar träning, export, video, safetensors-modeller och fler funktioner för bildgenerering. Den laddar ner flera gigabyte (minst 5 GB diskutrymme) och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
+          "Den här lätta installationen kör GGUF/MLX-modeller. Den fullständiga installationen lägger till PyTorch för den här datorns GPU, vilket aktiverar träning, export, video, safetensors-modeller och fler funktioner för bildgenerering. Den laddar ner flera gigabyte (minst 5 GB diskutrymme) och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
         confirmDescriptionCpu:
-          "Den här installationen med endast chatt kör GGUF-modeller. Ingen GPU som stöds hittades på den här datorn, så den fullständiga installationen lägger till PyTorch för CPU:n, vilket aktiverar träning på CPU:n. Träning på CPU är mycket långsammare än på GPU. Den kräver minst 5 GB diskutrymme och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
+          "Den här lätta installationen kör GGUF-modeller. Ingen GPU som stöds hittades på den här datorn, så den fullständiga installationen lägger till PyTorch för CPU:n, vilket aktiverar träning på CPU:n. Träning på CPU är mycket långsammare än på GPU. Den kräver minst 5 GB diskutrymme och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
+        runCommand: "Avsluta Unsloth och kör sedan detta på datorn där det är installerat:",
         confirmAction: "Uppgradera",
         keywords:
           "full install upgrade installationstyp fullständig installation uppgradera endast chatt chat only gguf add training träning träna train fine-tune pytorch torch export video bildgenerering safetensors",
@@ -3662,8 +3665,6 @@ export const sv = {
         confirmTitle: "Reparera den här installationen?",
         confirmDescription:
           "Stoppar servern och kör installationsprogrammet igen, vilket installerar om PyTorch för den här datorns GPU i den senaste versionen som stöds. Chattar och inställningar behålls. Det kan ta flera minuter.",
-        confirmDescriptionChatOnly:
-          "Stoppar servern och kör installationsprogrammet igen. Det här är en installation med endast chatt, så installationsprogrammet uppgraderar den även till den fullständiga installationen med PyTorch, flera gigabyte totalt. Chattar och inställningar behålls. Det kan ta flera minuter.",
         confirmAction: "Reparera nu",
         recommendedTorch:
           "Reparation rekommenderas: den här installationen har PyTorch {torch}, äldre än den hanterade {managedTorch} som GPU:er i RTX 50-serien stöds på.",
@@ -5113,7 +5114,7 @@ export const sv = {
         sectionTitle: "Säkerhetskopiering och återställning",
         make: "Säkerhetskopiera nu",
         makeDescription: "Sparar chattar, uppladdade filer, dokumentsökning, ditt bibliotek och inställningar i en fil.",
-        makeHint: "Modeller, träningsutdata, projektmappar, lösenord och inloggningar ingår inte.",
+        makeHint: "Modeller, träningsutdata, projektmappar, länkade färdigheter, installerade paket, lösenord och inloggningar ingår inte.",
         makeAction: "Säkerhetskopiera",
         running: "Säkerhetskopierar… {percent}%",
         checking: "Kontrollerar… {percent}%",
@@ -5135,7 +5136,7 @@ export const sv = {
         automatic: "Automatisk",
         restore: "Återställ",
         restoreTitle: "Återställa den här säkerhetskopian?",
-        restoreDescription: "Den ersätter dina chattar, filer och inställningar nästa gång Unsloth startar. Filer återställs till standardmapparna. Filer i egna lagringsmappar ligger kvar där de är.",
+        restoreDescription: "Den ersätter dina chattar, filer och inställningar nästa gång Unsloth startar. Filer återställs till standardmapparna. Filer i egna lagringsmappar ligger kvar där de är. Strängare gränser på den här datorn, till exempel för godkännanden och webbplatser, ligger kvar.",
         pending: "Starta om Unsloth för att återställa {name}.",
         cancelRestore: "Avbryt återställning",
         restored: "{name} har återställts. Dina tidigare data finns i {folder}. Filer i egna lagringsmappar ligger kvar där.",
@@ -5271,6 +5272,11 @@ export const sv = {
         label: "Kör aldrig verktyg på den här datorn",
         description:
           "Om fjärr-Unsloth inte kan köra ett verktyg skickas inte ditt meddelande.",
+      },
+      holdMcpTools: {
+        label: "Behåll MCP-verktygslistan oförändrad",
+        description:
+          "Lägger till nya matchande MCP-verktyg efter ditt meddelande, så att servern inte läser om hela chatten. Stäng av om modellen missar verktyg eller anropar fel verktyg.",
       },
       firstTokenWait: {
         useSettings: "Gräns från inställningar",
@@ -6923,6 +6929,11 @@ export const sv = {
       knowledgeBaseHint: "Dokument som nya chattar söker i innan de svarar.",
       noKnowledgeBase: "Ingen",
       missingKnowledgeBase: "En kunskapsbas som inte längre finns",
+      folder: "Mapp",
+      folderHint: "Nya chattar delar det här projektets filer, källor och arbetsmapp.",
+      noFolder: "Ingen",
+      newFolder: "Ny mapp",
+      missingFolder: "En mapp som inte längre finns",
       replyLanguage: "Svarsspråk",
       replyLanguageHint: "Lämna tomt för att svara på språket i varje meddelande.",
       replyLanguagePlaceholder: "Till exempel: spanska",
@@ -8239,7 +8250,7 @@ export const sv = {
     checking: "Kontrollerar...",
     installPrompt: "Klicka på Kom igång för att installera Unsloth.",
     getStarted: "Kom igång",
-    chatOnly: "Endast chatt: mindre installation, ingen träning",
+    includeTraining: "Installera även träning (cirka 5 GB). Du kan lägga till det senare.",
     installLocation: "Installationsplats:",
     changeLocation: "Ändra",
     useDefaultLocation: "Använd standard",
@@ -8279,6 +8290,7 @@ export const sv = {
         "Laddar ned PyTorch och dess bibliotek för den här datorns GPU. Det här kan ta flera minuter.",
       wontTakeLong: "Det här tar inte lång tid.",
       upgradeFailed: "Det gick inte att uppgradera till den fullständiga installationen",
+      keepCurrent: "Fortsätt använda Unsloth utan det",
       updateFailed: "Uppdateringen misslyckades",
     },
     closing: "Stänger Unsloth Desktop...",
@@ -8537,6 +8549,7 @@ export const sv = {
       ram: "{size} GB RAM",
       chat: "Chatt",
       train: "Träning",
+      trainLater: "Träning (kan läggas till senare)",
       image: "Bilder",
       video: "Video",
     },
@@ -8673,6 +8686,7 @@ export const sv = {
         "Endast textuppmaningar och färdiga bilagor kan köas medan ett svar pågår eller uppmaningskön är aktiv.",
       modelLoading: "En modell läses in",
       modelLoadingDescription: "Vänta tills den är klar eller avbryt den först.",
+      changesKept: "Dina ändringar för {model} finns kvar och kommer tillbaka när du läser in den.",
       finishDictatingBeforeList: "Avsluta dikteringen innan du kör en lista",
       waitForTranscriptionBeforeList: "Vänta tills transkriberingen är klar innan du kör en lista",
       removeAttachmentBeforeList: "Ta bort den förberedda bilagan innan du kör en lista",
@@ -8727,6 +8741,9 @@ export const sv = {
       retrySend: "Försök skicka igen.",
       waitingForResponse: "Väntar på att det aktuella svaret ska bli klart",
       waitingForImages: "Väntar på släppta bilder",
+      waitingForPhoto: "Bilden förbereds…",
+      editedPhotoNotKept:
+        "Den här webbläsaren kan inte behålla din redigerade bild. Skicka meddelandet innan du laddar om sidan, eller bifoga bilden igen senare.",
       waitingForAudio: "Väntar på släppt ljud",
       waitingForVideo: "Väntar på släppt video",
       waitingForSettings: "Läser in chattens inställningar",
@@ -9805,6 +9822,7 @@ export const sv = {
       noModels: "Inga modeller",
       ggufMlxOnly: "Den här enheten kör endast GGUF- och MLX-modeller.",
       ggufOnly: "Den här enheten kör endast GGUF-modeller.",
+      needsFullInstall: "Den här installationen kör GGUF-modeller. Safetensors-modeller kräver den fullständiga installationen.",
     },
     connections: {
       fallbackName: "Leverantör",
@@ -10028,6 +10046,7 @@ export const sv = {
   chatExtras: {
     edits: {
       note: "Från chattens redigeringsanrop, inte läst från disk",
+      scopeNote: "Filer som chatten har redigerat. Filer som bara ändrats av kommandon visas inte.",
       filesOne: "1 fil",
       files: "{count} filer",
       added: "Skapad av den här chatten",
@@ -10053,6 +10072,7 @@ export const sv = {
       filter: "Filtrera filer",
       noMatch: "Inga matchande filer",
       binary: "Binär fil, ingen text att jämföra",
+      noLines: "Den här ändringen kan inte visas rad för rad",
       loadFailed: "Det gick inte att läsa in ändringen",
       firstFiles: "Visar de första {count} filerna",
       onlyRenamed: "Omdöpt, inget annat ändrat",
@@ -10316,6 +10336,7 @@ export const sv = {
         saved: "Sparad för den här modellen",
         unsaved: "Osparade ändringar",
         willForget: "Sparade inställningar kommer att glömmas",
+        afterLoad: "Sparas när modellen har lästs in",
       },
     },
     browserUse: {

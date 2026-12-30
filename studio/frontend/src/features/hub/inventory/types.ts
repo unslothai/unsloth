@@ -55,7 +55,9 @@ export interface CachedInventoryRow {
   task?: string | null;
   audioType?: string | null;
   audioWorkflows?: string[] | null;
+  audioTools?: string[] | null;
   umbrellaFolder?: boolean;
+  hasUnfinishedVariant?: boolean;
   // No pipeline index: not offerable as a pipeline load.
   singleFile?: boolean;
   // Delete-only, never picked.
@@ -95,6 +97,7 @@ export interface LocalInventoryRow {
   task?: string | null;
   audioType?: string | null;
   audioWorkflows?: string[] | null;
+  audioTools?: string[] | null;
   updatedAt: number | null;
   partial?: boolean;
   partialTransport?: string | null;

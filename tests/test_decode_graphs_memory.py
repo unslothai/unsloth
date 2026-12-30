@@ -853,3 +853,14 @@ def test_a_sleeping_cache_gets_no_reuse_credit(G, monkeypatch, awake):
         True,
         buf.numel() * buf.element_size() if awake else 0,
     )
+
+
+def test_windows_keeps_a_reserve_of_the_free_memory(G, monkeypatch):
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (1000, 9000))
+    monkeypatch.setattr(G, "_allocator", lambda device: (300, 500, 700))
+    monkeypatch.setattr(G, "_WINDOWS_RESERVE_BYTES", 0)
+    assert G._free_bytes(CUDA0) == 1200
+    monkeypatch.setattr(G, "_WINDOWS_RESERVE_BYTES", 400)
+    assert G._free_bytes(CUDA0) == 800
+    monkeypatch.setattr(G, "_WINDOWS_RESERVE_BYTES", 4000)
+    assert G._free_bytes(CUDA0) == 200

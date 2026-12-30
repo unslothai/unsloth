@@ -103,11 +103,13 @@ def test_every_pair_is_the_peft_delta_under_the_gguf_name(tmp_path, outtype, tol
 
 
 def test_names_are_the_ones_the_packed_loader_reads():
-    archs = pytest.importorskip("unsloth.models.gguf_packed_archs")
-    try:
-        transforms = archs._deepseek41(None)
-    except NameError:
-        pytest.skip("packed GGUF loading needs transformers 5")
+    from unsloth.models import gguf_packed as gp
+
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+    from unsloth.models.gguf_packed_archs import _deepseek41
+
+    transforms = _deepseek41(None)
     for module, tensor in {
         **lora_gguf._LAYER_TENSORS,
         "mlp.experts.down_proj": "ffn_down_exps",
