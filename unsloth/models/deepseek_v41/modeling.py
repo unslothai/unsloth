@@ -2109,13 +2109,16 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
         tables = [k for k in missing if _ENGRAM_ROWS.search(k)]
         if tables and not released:
             folder = str(pretrained_model_name_or_path)
-            files = ("model.safetensors.index.json", "model.safetensors")
-            found = [f for f in (os.path.join(folder, name) for name in files) if os.path.isfile(f)]
-            raise RuntimeError(
-                f"Unsloth: missing from {(found or [folder])[0]}: {', '.join(tables)}. These engram tables are not "
-                "trained, so they can be copied from the checkpoint this model was trained from. Loading stops here "
-                "because they would otherwise start with random rows."
-            )
+            single = os.path.join(folder, "model.safetensors")
+            try:
+                from unsloth_zoo.frozen_table_store import missing_tables_error
+            except ImportError:  # an older one, without the lines that repair the folder
+                raise RuntimeError(
+                    f"Unsloth: {', '.join(tables)} are missing from {folder}. Loading stops here, or these engram "
+                    "tables would start with random rows. They are not trained: update unsloth_zoo, load again and "
+                    "follow the message to copy them from the checkpoint this model was trained from."
+                )
+            raise missing_tables_error(tables, folder, [single] if os.path.isfile(single) else ())
         if released:
             if missing:
                 raise RuntimeError(

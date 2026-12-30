@@ -708,10 +708,21 @@ def test_a_folder_without_its_engram_tables_never_starts_them_at_random(
     )
     with pytest.raises(RuntimeError, match = "engram_tables.4.weight") as stopped:
         dsv41.DeepseekV41ForCausalLM.from_pretrained(tmp_path)
-    name = "model.safetensors.index.json" if sharded else "model.safetensors"
-    assert str(tmp_path / name) in str(stopped.value) and "tables.1.weight" not in str(
-        stopped.value
+    message = str(stopped.value)
+    assert str(tmp_path) in message and "tables.1.weight" not in message
+    if "copy_missing_tables" not in message:
+        pytest.skip("this unsloth_zoo cannot repair the folder")
+    monkeypatch.undo()
+    _parameter_backed_engram(monkeypatch)
+    start = tmp_path / "start"
+    model.save_pretrained(start)
+    exec(
+        message[message.index("from unsloth_zoo") :].replace(
+            "path/to/the/start/checkpoint", str(start)
+        )
     )
+    again = dsv41.DeepseekV41ForCausalLM.from_pretrained(tmp_path, dtype = torch.float32)
+    assert all(torch.equal(v, model.state_dict()[k]) for k, v in again.state_dict().items())
 
 
 def test_parameter_backed_engram_tables_survive_state_dict_and_reload(tmp_path, monkeypatch):
