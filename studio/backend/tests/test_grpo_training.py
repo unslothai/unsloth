@@ -545,6 +545,7 @@ def test_numeric_match_powers_inside_expressions_units_and_limits_grade_as_befor
     assert _score(spec, products, [r"2^{3}\pi"] * 6) == [1] * 6
     unread = ["(2^3)!", "(2^3)^x", r"\left(2^3\right)^n", "((2^3))!"]
     assert _score(spec, unread, ["8"] * 4) == [0] * 4
+    assert _score(spec, ["√(2^4)", "√2^4", "∛((-2)^4)"], ["16"] * 3) == [0] * 3
     assert _score(spec, ["2^3 pints", r"2^3 \pm 0"], ["8", "0"]) == [1, 1]
 
 

@@ -652,6 +652,7 @@ _POWER_CONTINUES = _re.compile(
     r"(?:π|\\?pi(?![A-Za-z]))"
 )
 _MINUS_BEFORE_GROUP = _re.compile(r"-(?:\\left\s*)?[({]\s*$")
+_ROOT_BEFORE_POWER = _re.compile(r"[√∛∜]\s*(?:(?:\\left\s*)?[({]\s*)*$")
 
 
 def _trailing_integer_power(text: str):
@@ -667,7 +668,12 @@ def _trailing_integer_power(text: str):
         if match.end(match.lastindex) != number_end:
             continue
         start = match.start()
-        if _inside_expression(text, start) or _POWER_CONTINUES.match(text, match.end()):
+        before = text[max(0, start - 16) : start]
+        if (
+            _inside_expression(text, start)
+            or _ROOT_BEFORE_POWER.search(before)
+            or _POWER_CONTINUES.match(text, match.end())
+        ):
             return None
         sign, bare, round_group, braced = match.groups()[:4]
         base = (bare or round_group or braced).replace(",", "")
@@ -683,7 +689,7 @@ def _trailing_integer_power(text: str):
         value = Fraction(base) ** exponent
         if sign == "-" or (not sign and _minus_before_currency(text, start)):
             value = -value
-        return -value if _MINUS_BEFORE_GROUP.search(text[max(0, start - 16) : start]) else value
+        return -value if _MINUS_BEFORE_GROUP.search(before) else value
     return None
 
 
