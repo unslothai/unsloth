@@ -1248,6 +1248,10 @@ export const pl = {
     title: "Model działa wolniej",
     description:
       "Inny program używa pamięci karty graficznej. Zamknij go, aby przywrócić pełną szybkość.",
+    ownDescription:
+      "Inny model Unsloth, na przykład model głosowy, używa pamięci karty graficznej. Usuń go z pamięci lub uruchom na procesorze, a potem wczytaj model czatu ponownie.",
+    reloadDescription:
+      "Pamięć karty graficznej jest znowu wolna, ale część modelu nadal znajduje się w pamięci RAM. Wczytaj model ponownie, aby odzyskać pełną szybkość.",
   },
   chatMenu: {
     more: "Opcje czatu",

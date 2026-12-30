@@ -1197,6 +1197,10 @@ export const sv = {
     title: "Modellen har blivit långsammare",
     description:
       "Ett annat program använder grafikkortets minne. Stäng det för att få tillbaka full hastighet.",
+    ownDescription:
+      "En annan Unsloth-modell, till exempel röstmodellen, använder grafikkortets minne. Ta bort den ur minnet eller kör den på processorn och ladda sedan chattmodellen igen.",
+    reloadDescription:
+      "Grafikkortets minne är ledigt igen, men en del av modellen ligger kvar i arbetsminnet. Ladda modellen igen för att få tillbaka full hastighet.",
   },
   chatMenu: {
     more: "Chattalternativ",

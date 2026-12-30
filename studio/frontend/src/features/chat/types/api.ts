@@ -386,6 +386,7 @@ export interface InferenceStatusResponse {
   audio_gguf_file?: string | null;
   memory_warning?: string | null;
   gpu_memory_squeezed?: boolean | null;
+  gpu_memory_squeeze_cause?: "other" | "own" | "left_over" | null;
   is_audio?: boolean;
   audio_type?: string | null;
   audio_family?: string | null;

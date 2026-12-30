@@ -1247,6 +1247,10 @@ export const es419 = {
     title: "El modelo está más lento",
     description:
       "Otro programa está usando la memoria de la tarjeta gráfica. Ciérralo para recuperar la velocidad completa.",
+    ownDescription:
+      "Otro modelo de Unsloth, por ejemplo el de voz, está usando la memoria de la tarjeta gráfica. Quítalo de la memoria o ejecútalo en la CPU y vuelve a cargar el modelo de chat.",
+    reloadDescription:
+      "La memoria de la tarjeta gráfica está libre otra vez, pero parte del modelo sigue en la RAM del sistema. Vuelve a cargar el modelo para recuperar toda la velocidad.",
   },
   chatMenu: {
     more: "Opciones del chat",
