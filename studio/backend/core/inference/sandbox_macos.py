@@ -745,13 +745,14 @@ def _tmpdir(env: dict[str, str], workdir: str, private_tmp: str) -> str:
     return private_tmp
 
 
-def _xcode_tools_first(path: str, developer_dir: str) -> str:
+def xcode_tools_first(path: str) -> str:
     """Xcode's own git ahead of Apple's launcher in /usr/bin.
 
     The launcher cannot save its cache from inside the sandbox, so with a full Xcode it starts
     xcodebuild on every call: 6 to 8 s for ``git --version`` against 0.1 s.
     """
     parts = path.split(os.pathsep)
+    developer_dir = next(iter(_developer_paths()), "")
     if not developer_dir.endswith(".app/Contents/Developer") or "/usr/bin" not in parts:
         return path
     # Directly before /usr/bin: whatever came ahead of it (a venv's python) stays ahead.
@@ -799,7 +800,7 @@ def _sandbox_environment(env: dict[str, str], workdir: str, private_tmp: str) ->
     developer_paths = _developer_paths()
     if developer_paths and "DEVELOPER_DIR" not in sanitized:
         sanitized["DEVELOPER_DIR"] = developer_paths[0]
-        sanitized["PATH"] = _xcode_tools_first(sanitized["PATH"], developer_paths[0])
+        sanitized["PATH"] = xcode_tools_first(sanitized["PATH"])
     return sanitized
 
 

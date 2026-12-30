@@ -8,6 +8,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -740,6 +741,35 @@ def test_xcode_tools_come_right_before_the_slow_launcher(monkeypatch, developer_
     env = backend._sandbox_environment({"PATH": "/venv/bin:/usr/bin:/bin"}, _WORKDIR, _PRIVATE_TMP)
     assert env["DEVELOPER_DIR"] == developer_dir
     assert env["PATH"].split(os.pathsep)[:-1] == expected
+
+
+def test_other_accounts_skip_the_slow_launcher_too(monkeypatch, tmp_path):
+    from core import project_files
+    from core.inference import tools
+    from core.inference.tool_confinement import Confinement
+
+    developer_dir = tmp_path / "Xcode.app/Contents/Developer"
+    git = developer_dir / "usr/bin/git"
+    git.parent.mkdir(parents = True)
+    git.write_text("#!/bin/sh\n")
+    git.chmod(0o755)
+    monkeypatch.setattr(backend, "_developer_paths", lambda: (str(developer_dir),))
+    confinement = Confinement(mechanism = "sandbox-exec", wrapper = ("sandbox-exec",))
+
+    kwargs = {"env": {"PATH": "/venv/bin:/usr/bin"}}
+    assert tools._apply_confinement(confinement, kwargs, ["bash"]) == ["sandbox-exec", "bash"]
+    assert kwargs["env"]["PATH"].split(os.pathsep) == ["/venv/bin", str(git.parent), "/usr/bin"]
+
+    ran = []
+    monkeypatch.setattr(project_files, "_account_confinement", lambda: confinement)
+    monkeypatch.setattr(
+        project_files.subprocess,
+        "run",
+        lambda argv, **_: ran.append(argv) or subprocess.CompletedProcess(argv, 0, stdout = b""),
+    )
+    for chosen in ("/usr/bin/git", "/opt/homebrew/bin/git"):
+        project_files._run_git(chosen, str(tmp_path), ["status"], [], time.monotonic() + 60)
+    assert [argv[1] for argv in ran] == [str(git), "/opt/homebrew/bin/git"]
 
 
 def test_the_semaphore_namespace_is_named_rather_than_narrowed(profile):
