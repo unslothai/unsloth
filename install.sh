@@ -8031,7 +8031,8 @@ _read_newest_unsloth() {
     _newest_unsloth=""
     [ "${PACKAGE_NAME:-unsloth}" = unsloth ] && [ "${STUDIO_LOCAL_INSTALL:-false}" != true ] || return 0
     _newest_unsloth=$("$_VENV_PY" -I -c '
-import re, subprocess, sys, tempfile
+import os, re, subprocess, sys, tempfile
+os.environ["UV_HTTP_RETRIES"] = "1"
 with tempfile.TemporaryDirectory() as scratch:
     out = scratch + "/probe.txt"
     argv = ["uv", "pip", "compile", "--python", sys.executable, "--no-deps", "--resolution", "highest"]

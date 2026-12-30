@@ -178,7 +178,10 @@ def installer(request, tmp_path, monkeypatch):
         return " ".join(done.stdout.split())
 
     return (
-        lambda: run_ps("Write-Output (Get-NewestUnsloth)\n"),
+        lambda: run_ps(
+            "$before = $env:UV_HTTP_RETRIES\nWrite-Output (Get-NewestUnsloth)\n"
+            "if ($env:UV_HTTP_RETRIES -ne $before) { throw 'UV_HTTP_RETRIES changed' }\n"
+        ),
         lambda installed, newest: run_ps(
             f"Write-UnslothStayedBehind {quote(installed)} {quote(newest)}\n"
         ),
@@ -213,6 +216,14 @@ def test_an_index_that_does_not_answer_is_left_after_15_seconds(index, installer
     start = time.monotonic()
     assert installer[0]() == ""
     assert 10 < time.monotonic() - start < 45
+
+
+def test_an_index_that_refuses_is_left_at_once(index, installer, monkeypatch):
+    monkeypatch.setenv("UV_DEFAULT_INDEX", "http://127.0.0.1:9/simple")
+    monkeypatch.setenv("UV_HTTP_RETRIES", "5")
+    start = time.monotonic()
+    assert installer[0]() == ""
+    assert time.monotonic() - start < 12
 
 
 def test_without_uv_nothing_fails(index, installer, monkeypatch, tmp_path):

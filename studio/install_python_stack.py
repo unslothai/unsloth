@@ -8877,6 +8877,7 @@ def _read_newest_unsloth() -> "str | None":
             result = subprocess.run(
                 [*argv, "--output-file", str(out), "-"],
                 input = "unsloth\nunsloth-zoo\n",
+                env = {**os.environ, "UV_HTTP_RETRIES": "1"},
                 stdout = subprocess.DEVNULL,
                 stderr = subprocess.DEVNULL,
                 text = True,

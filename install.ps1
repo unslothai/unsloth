@@ -10116,7 +10116,9 @@ print(*pair)
         $probeIn = Join-Path $VenvDir ".unsloth-index-probe.in"
         $probeOut = Join-Path $VenvDir ".unsloth-index-probe.txt"
         $proc = $null
+        $prevRetries = $env:UV_HTTP_RETRIES
         try {
+            $env:UV_HTTP_RETRIES = "1"
             Remove-Item -LiteralPath $probeOut -Force -ErrorAction SilentlyContinue
             [System.IO.File]::WriteAllText($probeIn, "unsloth`nunsloth-zoo`n")
             $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -10141,6 +10143,7 @@ print(*pair)
             }
         } catch {
         } finally {
+            $env:UV_HTTP_RETRIES = $prevRetries
             if ($proc) { try { $proc.Dispose() } catch { } }
             Remove-Item -LiteralPath $probeIn, $probeOut -Force -ErrorAction SilentlyContinue
         }
