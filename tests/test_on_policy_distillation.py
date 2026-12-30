@@ -419,6 +419,19 @@ def test_adapter_off_teacher_scores_without_dropout():
     assert teacher.generate(ids) == "ids" and seen == [False] and inner.drop.training
 
 
+@pytest.mark.parametrize("p", [0.5, 0.0, None])
+def test_adapter_off_teacher_turns_off_attention_dropout_without_a_module(p):
+    inner = ToyCausalLM()
+    inner.attention = torch.nn.Identity()
+    inner.attention.attention_dropout = p
+    student = FakeLora(inner)
+    student.train()
+    seen = []
+    inner.register_forward_pre_hook(lambda *_: seen.append(inner.attention.training))
+    opd.AdapterOffTeacher(student)(input_ids = torch.randint(1, 11, (2, 6)))
+    assert seen == [not p] and inner.attention.training
+
+
 def _neftune_student(**lora):
     peft = pytest.importorskip("peft")
     pytest.importorskip("unsloth_zoo")
@@ -757,6 +770,15 @@ def test_grpo_add_distillation_advantages_end_to_end(monkeypatch):
     )
     kl = trainer._metrics["train"]["distillation/teacher_kl"]
     assert len(kl) == 2
+    first = output["unsloth_distillation_advantages"]
+    del output["sampling_per_token_logps"]
+    opd.grpo_add_distillation_advantages(trainer, output)
+    want = output["unsloth_distillation_advantages"]
+    trainer.temperature, trainer.args.temperature = 1.0, 0.25
+    opd.grpo_add_distillation_advantages(trainer, output)
+    assert torch.equal(output["unsloth_distillation_advantages"], want) and not torch.equal(
+        want, first
+    )
     with pytest.raises(NotImplementedError):
         opd.grpo_add_distillation_advantages(trainer, dict(output, pixel_values = torch.zeros(1)))
 

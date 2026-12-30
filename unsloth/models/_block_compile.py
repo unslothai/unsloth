@@ -1751,8 +1751,7 @@ def _hf_static_varlen(layer, hidden_states, kwargs):
     if _CUDAGRAPH_MODE != "on" and is_rocm_torch(torch):
         return kwargs
     module = sys.modules.get(_PACKED_MODULE)
-    static = getattr(module, "block_varlen_static", None)
-    if static is None or getattr(module, "BLOCK_VARLEN_KWARG", None) != _HF_VARLEN_KWARG:
+    if getattr(module, "BLOCK_VARLEN_KWARG", None) != _HF_VARLEN_KWARG:
         return kwargs
     try:
         varlen = module.block_varlen_kwargs(layer, hidden_states, kwargs)
@@ -1760,12 +1759,12 @@ def _hf_static_varlen(layer, hidden_states, kwargs):
         return kwargs
     if varlen is None:
         return kwargs
-    if not static(varlen) or any(
+    if not isinstance(varlen, tuple) or any(
         getattr(layer, name, None) is not None for name in ("linear_attn", "mamba", "mixer")
     ):
         # What _run would add: joined here once instead of looked up again per call.
         return {**kwargs, _HF_VARLEN_KWARG: varlen}
-    # Only flash attention reads these per-layout kwargs; this layer's sdpa / flex reads the static varlen inputs.
+    # Only flash attention reads these; kept on some rows only, they make dynamo compile every layer kind again.
     out = {k: v for k, v in kwargs.items() if k not in _HF_FLASH_KWARGS}
     out[_HF_VARLEN_KWARG] = varlen
     return out

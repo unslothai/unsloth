@@ -152,3 +152,46 @@ def test_a_hub_lora_on_a_cpu_needs_no_triton():
     assert result["record"]["gguf_file"] == "m.gguf"
     assert result["gguf"] == "m.gguf"
     assert not result["gpu loader"]
+
+
+_EXCLUDE_SCRIPT = """
+import importlib.machinery, os, sys
+sys.path.insert(0, sys.argv[1])
+
+class NoTriton(importlib.machinery.PathFinder):
+    @classmethod
+    def find_spec(cls, name, path = None, target = None):
+        return None if name.split(".")[0] == "triton" else super().find_spec(name, path, target)
+
+sys.meta_path[sys.meta_path.index(importlib.machinery.PathFinder)] = NoTriton
+import unsloth
+from peft import LoraConfig, get_peft_model
+from transformers import AutoConfig, AutoModelForCausalLM
+
+assert unsloth.__file__.startswith(sys.argv[1]) and unsloth._IS_CPU_BACKEND
+common = dict(vocab_size = 64, hidden_size = 32, intermediate_size = 64, num_hidden_layers = 1,
+              num_attention_heads = 2, num_key_value_heads = 2)
+experts = dict(head_dim = 16, moe_intermediate_size = 8, num_experts = 4, num_experts_per_tok = 2)
+for kind, more in (("llama", {}), ("qwen3_moe", experts)):
+    model = AutoModelForCausalLM.from_config(AutoConfig.for_model(kind, **common, **more))
+    targets = ["q_proj", "gate_proj", "up_proj", "down_proj"]
+    model = get_peft_model(
+        model, LoraConfig(r = 2, target_modules = targets, exclude_modules = r".*\\.mlp(\\..*)?")
+    )
+    trained = {n.split(".lora_")[0].rsplit(".", 1)[-1] for n, _ in model.named_parameters() if ".lora_" in n}
+    assert trained == {"q_proj"}, trained
+assert "unsloth.models.llama" not in sys.modules
+print("RESULT ok")
+"""
+
+
+def test_exclude_modules_on_a_cpu_needs_no_triton():
+    env = dict(os.environ, UNSLOTH_FORCE_CPU = "1", CUDA_VISIBLE_DEVICES = "")
+    run = subprocess.run(
+        [sys.executable, "-c", _EXCLUDE_SCRIPT, _ROOT],
+        capture_output = True,
+        text = True,
+        env = env,
+        timeout = 600,
+    )
+    assert run.returncode == 0 and "RESULT ok" in run.stdout, run.stderr[-3000:]

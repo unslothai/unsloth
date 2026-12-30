@@ -3025,6 +3025,7 @@ export const es = {
         datasetsDescription: "Preparar Datasets y sus dependencias para las vistas previas y el procesamiento.",
         mediaLabel: "Modelos de imagen y vídeo",
         mediaDescription: "Preparar Diffusers y las dependencias compartidas de los modelos.",
+        mediaAutomatic: "Activado automáticamente porque se ha cargado un modelo de imagen o vídeo en los últimos 14 días.",
         advanced: "Avanzado",
         quantizationLabel: "Comprobaciones previas de cuantización de imagen",
         quantizationDescription: "Comprobar la compatibilidad antes de cargar por primera vez un modelo de imagen cuantizado. Puede aumentar brevemente el uso de RAM.",
@@ -3098,7 +3099,7 @@ export const es = {
           "Descarga un GGUF que se indique en una solicitud de la API y que aún no esté descargado. Cualquiera con una clave de API podría así consumir disco y ancho de banda.",
         keepKv: "Conservar el contexto del chat entre descargas",
         keepKvDescription:
-          "Guarda la caché KV antes de liberar el modelo por inactividad, o antes de que un modelo de imagen o vídeo ocupe la GPU, para que los chats reanudados no vuelvan a leer el historial. Hasta 10 GB en disco.",
+          "Guarda la caché KV antes de liberar el modelo por inactividad, o antes de que un modelo de imagen o vídeo ocupe la GPU, para que los chats reanudados no vuelvan a leer el historial. Hasta 32 GB en disco.",
         keepKvKeywords: "kv cache contexto cambio reanudar imagen video",
         apiOnly: "Liberar solo los modelos cargados por la API",
         apiOnlyDescription:
@@ -8430,6 +8431,8 @@ export const es = {
         "Falló un paso de la comparación; los mensajes restantes no se enviaron.",
       queueProgress: "Mensaje {current} / {total}",
       queuePausedDescription: "No se ha podido enviar el siguiente mensaje. Reanuda la cola para volver a intentarlo.",
+      messageNotSent: "Mensaje no enviado",
+      documentFailedDescription: "No se ha podido procesar {name}. Aún puedes enviar el mensaje sin ese archivo.",
       messageNotQueued: "El mensaje no se ha añadido a la cola",
       messageNotQueuedDescription: "El chat o los ajustes han cambiado. Envíalo de nuevo.",
       queueStartFailed: "No se pudo iniciar la cola de mensajes",
@@ -9692,6 +9695,9 @@ export const es = {
       updating: "Actualizando…",
     },
     deleteImpact: {
+      localCounting: "Comprobando qué archivos pertenecen a este modelo…",
+      localFiles: "Archivos que se eliminarán: {count} ({size})",
+      localKept: "No forma parte de este modelo y se queda en la carpeta: {names}",
       namesPair: "{first} y {second}",
       namesMore: "{first}, {second} y {count} más",
       blocked: "Son recursos compartidos que {models} todavía necesita, así que aún no se pueden eliminar. Elimina primero esos modelos.",

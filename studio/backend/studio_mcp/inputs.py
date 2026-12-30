@@ -13,12 +13,13 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Optional, Union
 
 from fastmcp.exceptions import ToolError
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import BeforeValidator, ConfigDict, Field, model_validator
 
 from studio_mcp.caller import Caller
 from studio_mcp.errors import raise_for_route
 from studio_mcp.forward import forward
 from studio_mcp.media import image_gallery_path, video_frame_path, video_gallery_path
+from utils.lazy_model import BaseModel
 
 PATH_REMOTE = (
     "File paths work only when the agent runs on the Unsloth Studio computer. "

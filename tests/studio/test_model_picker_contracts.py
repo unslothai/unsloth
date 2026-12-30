@@ -1422,12 +1422,13 @@ def test_a_routed_local_single_file_pick_keeps_its_load_kind():
 
 
 def test_video_reapply_recovers_a_resident_pipeline_target_after_remount():
-    src = _read("features/video/video-page.tsx")
-    assert 'status?.model_kind !== "pipeline"' in src
-    assert "displayRepoId: status.display_repo_id ?? undefined," in src
-    assert 'status.h3_task === "fl2va" || status.h3_task === "ref2va"' in src
-    assert "lastLoad.current = {" in src
-    assert "setCanReapply(true);" in src
+    helper = _read("features/video/video-reapply.ts")
+    assert 'if (kind === "pipeline") {' in helper
+    assert "const displayRepoId = status.display_repo_id ?? undefined;" in helper
+    assert 'h3Task: task === "fl2va" || task === "ref2va" ? task : undefined' in helper
+    page = _read("features/video/video-page.tsx")
+    assert "const l = videoReapplyTarget(status);" in page
+    assert "const canReapply = videoReapplyTarget(status) !== null;" in page
 
 
 def test_a_routed_curated_pick_uses_the_same_load_spec_as_a_direct_one():
@@ -2328,7 +2329,9 @@ def test_vulkan_inference_devices_are_the_pickable_set():
     # ROCm reuses torch.cuda.* and physical IDs, so excluding it hides the multi-GPU picker.
     assert (
         "const diffusionBackend = "
-        'data?.device_backend === "cuda" || data?.device_backend === "rocm";' in src
+        'data?.device_backend === "cuda" || data?.device_backend === "rocm" || '
+        '(nativeOnly && inventory?.backend === "cuda" && '
+        "inventory.gguf_gpu_ids_supported === true);" in src
     )
     assert (
         "diffusionPinnable: diffusionBackend && "

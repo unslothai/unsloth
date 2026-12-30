@@ -158,6 +158,10 @@ class _AutoReference(str):
     """An automatic `ground_truth` column: only a cell with one answer counts."""
 
 
+class _AutoRule(_AutoReference):
+    """An automatic `reward_spec` column: only a rule-based reward has a reference answer."""
+
+
 class _AutoCompletion(str):
     """A prompt-completion pair supplies one reply, never a whole dialogue."""
 
@@ -172,6 +176,12 @@ def _single_answer(value: Any) -> Any:
     if not isinstance(value, (str, int, float)) or not str(value).strip():
         return None
     return None if _holds_json_dicts(value) else value
+
+
+def _rule_answer(value: Any) -> Any:
+    if isinstance(value, dict) and value.get("method") == "rule":
+        return _single_answer(value.get("ground_truth"))
+    return None
 
 
 def _nested_answer(value: Any) -> Any:
@@ -198,7 +208,7 @@ def _answer_text(value: Any, column: Any = None) -> str:
     if isinstance(column, _AutoCompletion) and isinstance(value, (list, tuple, dict)):
         return (_final_assistant(value) or "") if len(value) == 1 else ""
     if isinstance(column, _AutoReference):
-        value = _single_answer(value)
+        value = _rule_answer(value) if isinstance(column, _AutoRule) else _single_answer(value)
     if isinstance(value, dict) and value.get("content") is None:
         answer = value.get("value")
         if answer is None:
@@ -510,12 +520,17 @@ def _plain_math(text: str) -> str:
     )
 
 
-def _trailing_power_of_ten(text: str) -> Optional[tuple[int, Optional[float]]]:
+def _plain_math_and_number_end(text: str) -> tuple[str, Optional[int]]:
     text = _plain_math(text)
     text = _TEX_RELATION.sub(lambda relation: "=" * len(relation.group()), text)
     number_end = None
     for last in _NUMBER.finditer(text):
         number_end = last.start() + len(last.group().rstrip(","))
+    return text, number_end
+
+
+def _trailing_power_of_ten(text: str) -> Optional[tuple[int, Optional[float]]]:
+    text, number_end = _plain_math_and_number_end(text)
     for match in _POWER_OF_TEN.finditer(text):
         if match.end("braced" if match["braced"] else "bare") == number_end:
             start, value = _power_of_ten_value(match)
@@ -537,18 +552,137 @@ def _trailing_fraction(text: str, number_end: int) -> Optional[tuple[int, Option
     return None
 
 
-# Matched against a whole factor, so a subexpression never replaces a sum.
 _DECIMAL = r"(?:\d+(?:\.\d+)?|\.\d+)"
-_ROOT_OR_PI = _re.compile(
-    rf"([+-]?)\s*(?:({_DECIMAL})\s*(?:[×*·]|\\times|\\cdot)?\s*)?"
-    rf"(?:(?:\\pi|π|pi)|(?:\\sqrt|sqrt|√)\s*"
-    rf"(?:\{{\s*(-?{_DECIMAL})\s*\}}|\(\s*(-?{_DECIMAL})\s*\)|(-?{_DECIMAL})))"
+_ROOT_TOKEN = _re.compile(
+    rf"\s*(?:(?P<number>{_DECIMAL})|(?P<root>\\sqrt(?:\s*\[\s*\d+\s*\])?|sqrt|√)|(?P<pi>\\pi|pi|π)|(?P<pair>\\[dt]?(?:frac|binom))"
+    r"|(?P<times>[×*·]|\\times|\\cdot)|(?:\\left\s*|\\right\s*)?(?P<mark>[-+/^(){}]))\s*"
 )
+
+
+def _binomial(n: float, k: float) -> float:
+    # A completion chooses these numbers: math.comb of huge ones would never return.
+    if not (0 <= n <= 10000 and 0 <= k <= 10000 and n == int(n) and k == int(k)):
+        raise ValueError("not a number")
+    value = math.comb(int(n), int(k))
+    if value.bit_length() > 1000:
+        raise ValueError("not a number")
+    return float(value)
+
+
+class _RootExpression:
+    """Reads a whole answer such as 2√2 + 4 or \\binom{16}{10}. ValueError for anything else in it."""
+
+    def __init__(self, text: str):
+        self.tokens, end = [], 0
+        while end < len(text):
+            match = _ROOT_TOKEN.match(text, end)
+            if not match:
+                raise ValueError("not a number")
+            kind = match.lastgroup
+            self.tokens.append((match[kind] if kind == "mark" else kind, match[kind]))
+            end = match.end()
+        self.tokens.append((None, ""))
+        self.at = self.depth = 0
+
+    def take(self, *kinds):
+        kind = self.tokens[self.at][0]
+        if kind is None or kind not in kinds:
+            return None
+        self.at += 1
+        return kind
+
+    def need(self, kind: str):
+        if not self.take(kind):
+            raise ValueError("not a number")
+
+    def value(self) -> float:
+        value = self.sum()
+        if self.tokens[self.at][0] is not None:
+            raise ValueError("not a number")
+        return value
+
+    def sum(self) -> float:
+        self.depth += 1
+        if self.depth > 8:
+            raise ValueError("not a number")
+        value = self.signed_term()
+        while sign := self.take("+", "-"):
+            value += self.term() if sign == "+" else -self.term()
+        self.depth -= 1
+        return value
+
+    def signed_term(self) -> float:
+        return -self.term() if self.take("+", "-") == "-" else self.term()
+
+    def term(self) -> float:
+        value = self.product(False)
+        while operator := self.take("times", "/"):
+            sign = -1 if self.take("+", "-") == "-" else 1
+            factor = sign * self.product(operator == "/")
+            value = value * factor if operator == "times" else value / factor
+        return value
+
+    def product(self, divisor: bool) -> float:
+        """Factors without a sign between them: √3/2π is √3/(2π)."""
+        value = self.power()
+        while (kind := self.tokens[self.at][0]) in ("root", "pi", "("):
+            # Two readings: 1/2(√5 + 1). Repeated value: 2√3 (3.46).
+            if kind == "(" and (divisor or self.tokens[self.at + 2][0] == ")"):
+                raise ValueError("not a number")
+            value *= self.power()
+        return value
+
+    def power(self) -> float:
+        value = self.factor()
+        if self.take("^"):
+            braced = self.take("{")
+            sign = -1 if self.take("-") else 1
+            self.need("number")
+            value **= sign * int(self.tokens[self.at - 1][1])
+            if braced:
+                self.need("}")
+        return value
+
+    def group(self, close: str) -> float:
+        value = self.sum()
+        self.need(close)
+        return value
+
+    def factor(self) -> float:
+        kind, text = self.tokens[self.at]
+        self.at += 1
+        if kind == "number":
+            return float(text)
+        if kind == "pi":
+            return math.pi
+        if kind in ("(", "{"):
+            return self.group(")" if kind == "(" else "}")
+        if kind == "pair":
+            self.need("{")
+            top = self.group("}")
+            self.need("{")
+            bottom = self.group("}")
+            return top / bottom if text.endswith("frac") else _binomial(top, bottom)
+        if kind != "root":
+            raise ValueError("not a number")
+        if opened := self.take("(", "{"):
+            inside = self.group(")" if opened == "(" else "}")
+        else:
+            sign = -1 if self.take("-") else 1
+            self.need("number")
+            inside = sign * float(self.tokens[self.at - 1][1])
+            # √2π has two readings.
+            if text == "√" and self.tokens[self.at][0] == "pi":
+                raise ValueError("not a number")
+        index = int(text.partition("[")[2].strip("] ") or 2)
+        if inside < 0:
+            return -((-inside) ** (1 / index)) if index % 2 else math.nan
+        return math.sqrt(inside) if index == 2 else inside ** (1 / index)
 
 
 def _root_or_pi_number(text: str):
     """False for unsupported symbolic expressions, None for invalid real values."""
-    markers = ("sqrt", "√", "pi", "π")
+    markers = ("sqrt", "√", "pi", "π", "binom")
     if not any(mark in text for mark in markers):
         return parse_number(text)
     # Closing prose or a lone "\]" may follow the answer line.
@@ -565,8 +699,7 @@ def _root_or_pi_number(text: str):
     answer = _re.split(r"[:=]|####|\banswer is\b", answer, flags = _re.I)[-1].strip()
     if not any(mark in answer for mark in markers):
         return parse_number(text)
-    if len(answer) > 256:
-        return False
+    too_long = len(answer) > 256
     for left, right in (
         ("$$", "$$"),
         ("$", "$"),
@@ -577,42 +710,21 @@ def _root_or_pi_number(text: str):
         if answer.startswith(left) and answer.endswith(right):
             answer = answer[len(left) : -len(right)].strip()
     answer = answer.replace(r"\,", " ")
-    fraction = _re.fullmatch(r"([+-]?)\s*\\[dt]?frac\s*\{(.+)\}\s*\{(.+)\}", answer)
-    if fraction:
-        sign, top, bottom = fraction.groups()
-    else:
-        top, slash, bottom = answer.partition("/")
-        sign = ""
-        if not slash:
-            bottom = "1"
-    if removed_unit and not bottom.strip():
-        bottom = "1"
-
-    def factor(part):
-        part = part.strip()
-        if _re.fullmatch(rf"[+-]?{_DECIMAL}", part):
-            return float(part)
-        match = _ROOT_OR_PI.fullmatch(part)
-        if not match:
-            return False
-        prefix, scale, braced, parenthesized, bare = match.groups()
-        root = braced or parenthesized or bare
-        value = math.pi if root is None else math.sqrt(float(root))
-        return (-1 if prefix == "-" else 1) * float(scale or 1) * value
-
+    if removed_unit:
+        # "\pi/cm^2" has lost its divisor.
+        answer = _re.sub(r"\{\s*\}$", "{1}", answer.rstrip("/ "))
     try:
-        a, b = factor(top), factor(bottom)
-        if a is False or b is False:
-            # Plain "pi" can also occur in prose ("spin", "pi is about 3.14").
-            if not any(mark in answer for mark in ("sqrt", "√", r"\pi", "π")):
-                return parse_number(text)
-            return False
-        if not b or not math.isfinite(b):
-            return None
-        value = (-a if sign == "-" else a) / b
-        return value if math.isfinite(value) else None
-    except ValueError:
+        if too_long:
+            raise ValueError("not a number")
+        value = _RootExpression(answer).value()
+    except (ValueError, IndexError):
+        # Plain "pi" and "binom" also occur in prose ("spin", "the binomial theorem").
+        if not any(mark in answer for mark in ("sqrt", "√", r"\pi", "π")):
+            return parse_number(text)
+        return False
+    except (ZeroDivisionError, OverflowError):
         return None
+    return value if math.isfinite(value) else None
 
 
 def _numeric_answer(value: Any, mode: str) -> str:
@@ -633,16 +745,107 @@ def _answer_base(text: str) -> Optional[int]:
     return None
 
 
+# "3^{16}", "(-2)**4" or "2^(-3)". The lookbehinds leave out x3^2, 1.5^2 and 2/3^2.
+_INTEGER_POWER = _re.compile(
+    r"(?:(?<![\w.,/^)\]}])|(?<=[A-Za-z:]{2}\s\})|(?<=\\[,:;!])(?<![\w)}\]]\\[,:;!]))([+-]?)"
+    rf"(?:({_INTEGER})|(?:\\left\s*)?\(\s*([+-]?\d+)\s*(?:\\right\s*)?\)|\{{\s*([+-]?\d+)\s*\}})"
+    r"(?:\s*\^\s*|\*\*(?=[+\d-]|[({]\s*[+\d-])|\s\*\*\s)"
+    r"(?:\{\s*([+-]?\d+)\s*\}|\(\s*([+-]?\d+)\s*\)|([+-]?\d+))"
+)
+_TEX_GAP = r"(?:[~\s]|\\[,:;! ]){0,16}"
+_TIMES_OR_PLUS = r"(?:[-+*/×·⋅÷{]|\\(?:times|cdot|div)(?![A-Za-z]))"
+# "2^{3^2}", "(2^3)!", "2^3 + x": the power is not the whole answer.
+_POWER_CONTINUES = _re.compile(
+    r"(?:\s*(?:\\right\s*)?\)){0,8}\s*[!^]|(?:[)}~\s]|\\[,:;! ]){0,16}"
+    rf"(?:(?:(?:{_TIMES_OR_PLUS}|\(){_TEX_GAP})?(?:π|\\?pi(?![A-Za-z]))"
+    # Not the words of "3^{16} - a large number".
+    rf"|{_TIMES_OR_PLUS}{_TEX_GAP}(?:\\[A-Za-z]|[A-Za-z](?![A-Za-z]|\s+[A-Za-z]{{2}})))"
+)
+_MINUS_BEFORE_GROUP = _re.compile(r"-(?:(?:\\left\s*)?[({]\s*)+$")
+_FUNCTION_BEFORE_POWER = _re.compile(
+    r"(?:[√∛∜]\s*|(?<=[A-Za-z])(?<!\\left)(?=(?:\\left\s*)?\())(?:(?:\\left\s*)?[({]\s*)*$"
+)
+
+
+def _trailing_integer_power(text: str):
+    """The value of an integer power that ends the answer, False if it is too large to compute.
+
+    None for no power, a power inside an expression and one that _trailing_power_of_ten reads.
+    """
+    if "^" not in text and "**" not in text:
+        return None
+    text, number_end = _plain_math_and_number_end(text)
+    # Only the end can match, so a long reply is not searched whole.
+    for match in _INTEGER_POWER.finditer(text, max(0, (number_end or 0) - 10000)):
+        if match.end(match.lastindex) != number_end:
+            continue
+        start = match.start()
+        before = text[max(0, start - 16) : start]
+        if (
+            _inside_expression(text, start)
+            or _FUNCTION_BEFORE_POWER.search(before)
+            or _POWER_CONTINUES.match(text, match.end())
+        ):
+            return None
+        sign, bare, round_group, braced = match.groups()[:4]
+        base = (bare or round_group or braced).replace(",", "")
+        exponent = match[match.lastindex]
+        # A completion chooses these numbers: int() raises above 4300 digits, and the power could be endless.
+        if max(len(base), len(exponent)) > 4000:
+            return False
+        base, exponent = int(base), int(exponent)
+        if (base == 10 and not round_group and not match[6]) or (not base and exponent <= 0):
+            return None
+        if abs(exponent) * base.bit_length() > 65536:
+            return False
+        value = Fraction(base) ** exponent
+        if sign == "-" or (not sign and _minus_before_currency(text, start)):
+            value = -value
+        return -value if _MINUS_BEFORE_GROUP.search(before) else value
+    return None
+
+
+def _power_values(reference: str, text: str):
+    """Both sides as numbers if one is an integer power, so 3^{16} is 43046721 and not its exponent."""
+    values = [_trailing_integer_power(side) for side in (reference, text)]
+    if all(value is None for value in values) or all(value is False for value in values):
+        return None
+    if any(value is False for value in values):
+        return None, None
+    for i, side in enumerate((reference, text)):
+        if values[i] is None:
+            number = _root_or_pi_number(side)
+            values[i] = parse_number(side) if number is False else number
+    if None in values:
+        return None, None
+    try:
+        want, got = map(float, values)
+    except OverflowError:
+        want = got = 0.0
+    # Exact where a float overflows, or would round 2^{-2000} to 0.
+    if (values[0] and not want) or (values[1] and not got):
+        want, got = map(Fraction, values)
+    return want, got
+
+
 def _numeric_values(reference: str, text: str):
     if "_" in reference and "_" in text:
         expected, actual = _answer_base(reference), _answer_base(text)
         if expected is not None and actual is not None and expected != actual:
             return None, None
+    powers = _power_values(reference, text)
+    if powers is not None:
+        return powers
     # If either side is unsupported, both keep the last-number extraction so equal answers still match.
     want, got = _root_or_pi_number(reference), _root_or_pi_number(text)
     if want is False or got is False:
         return parse_number(reference), parse_number(text)
     return want, got
+
+
+def _minus_before_currency(text: str, start: int) -> bool:
+    sign = _MINUS_BEFORE_CURRENCY.search(text[:start])
+    return bool(sign) and not text[: sign.start()].rstrip()[-1:].isdigit()
 
 
 def parse_number(value: Any) -> Optional[float]:
@@ -678,10 +881,8 @@ def parse_number(value: Any) -> Optional[float]:
             number = float(last.group().replace(",", ""))
         except ValueError:
             return None
-    if text[start] != "-":
-        sign = _MINUS_BEFORE_CURRENCY.search(text[:start])
-        if sign and not text[: sign.start()].rstrip()[-1:].isdigit():
-            number = -number
+    if text[start] != "-" and _minus_before_currency(text, start):
+        number = -number
     return number if math.isfinite(number) else None
 
 
@@ -720,7 +921,9 @@ def _uses_scientific_notation(text: str) -> bool:
     last = _last_number_text(text.replace("\N{MINUS SIGN}", "-"))
     if last and "e" in last.lower():
         return True
-    return ("^" in text or "**" in text) and _trailing_power_of_ten(text) is not None
+    if "^" not in text and "**" not in text:
+        return False
+    return _trailing_power_of_ten(text) is not None or _trailing_integer_power(text) is not None
 
 
 _COORDINATE = rf"(?:[+-]\s*)?(?:\d+\s*/\s*\d+|{_DECIMAL}|\\[dt]?frac\s*\{{\s*[+-]?\d+\s*\}}\s*\{{\s*\d+\s*\}})"
@@ -767,6 +970,119 @@ def _coordinates(text: str, is_reference: bool) -> Optional[list[float]]:
     return None if None in values else values
 
 
+_NAME = r"(?:\\[A-Za-z]+|[A-Za-z])(?:_(?:\w+|\{\w+\}))?"
+# The value must end there: "x = 2y" and "x = 2 + y" do not say that x is 2.
+_CONTINUED = (
+    r"\s*(?:[-+*/=^!%\d×·⋅÷√π²³¼½¾±<>≤≥≠]|\\(?!(?:text|end)\b)"
+    r"|(?:sqrt|pi|i|or|\(?mod|thousand|million|billion)\b)"
+)
+# Group 1 is an operator or factor: "p + q = 9", "2 q = 9" and "\sin q = 1" give no value to q.
+_NAMED = _re.compile(
+    r"([-+*/^×·⋅÷√±]\s*|[\d²³¼½¾](?:\s*\\?[!%])?\s*|\\[dt]?frac\s*(?:\{[^{}]*\}\s*){2}"
+    r"|\\(?:cdot|times|div|pm|sqrt|sin|cos|tan|log|ln)\s*)?"
+    rf"(?:(?<![\w)}}])(?<!\b[A-Za-z]\s)\(\s*({_NAME}(?:\s*,\s*{_NAME}){{1,7}})\s*\)\s*=\s*\(({_COORDINATES.pattern})\)(?!{_CONTINUED})"
+    rf"|(?<![\w\\^{{])({_NAME})\s*="
+    rf"(?:\s*({_COORDINATE})(?!\.?\w|[({{]|,\d|{_CONTINUED}))?)"
+)
+_ANY_NAME = _re.compile(rf"(?<![\\\w]){_NAME}(?!\w)")
+_BULLET = _re.compile(r"^[ \t]*[-•][ \t]+", _re.M)
+_GROUPED_VALUE = _re.compile(rf"=\s*-?{_THOUSANDS.pattern}")
+
+
+def _name(text: str) -> str:
+    return _re.sub(r"\\(?:var(?=[a-z]))?|[_{}\s]", "", text)
+
+
+def _names_in(line: str) -> list[tuple[str, Optional[float]]]:
+    """The names a line assigns; None is a value that is not read, such as \\sqrt{4}."""
+    pairs = []
+    for operator, names, numbers, name, number in _NAMED.findall(line):
+        if _re.search(r",\s", numbers):
+            numbers = _THOUSANDS.sub(lambda m: m[0].replace(",", ""), numbers)
+        names, numbers = (names or name).split(","), (numbers or number).split(",")
+        if not operator and len(names) == len(numbers):
+            values = [parse_number("".join(number.split())) for number in numbers]
+            pairs += zip(map(_name, names), values)
+    return pairs
+
+
+def _named_values(text: str, is_reference: bool) -> dict[str, float]:
+    """{"q": 2, "p": 7} for an answer such as q=2, p=7 or (q, p) = (2, 7), else {}."""
+    if "=" not in text or (is_reference and len(text) > 500):
+        return {}
+    text = _plain_math(text).replace(r"\\", "\n").replace("&", "").replace(r"\boxed{", " ")
+    text = _BULLET.sub("", _MATH_LAYOUT.sub(" ", text))
+    text = _GROUPED_VALUE.sub(lambda m: m[0].replace(",", ""), text)
+    if is_reference:
+        pairs = _names_in(text)
+        # Prose, "or" and a name with two values are not one named answer.
+        rest = _AND.sub("", _NAMED.sub(lambda m: m[1] or "", text)).strip(" \n,;.()")
+        named = dict(pairs)
+        return (
+            named
+            if not rest and 1 < len(named) == len(pairs) and None not in named.values()
+            else {}
+        )
+    values = {}
+    # Only the last lines give the answer, and not if another number follows the names.
+    for line in reversed(text.splitlines()):
+        pairs = _names_in(line)
+        after = _NAMED.sub(lambda m: m[0] if m[1] else "\n", line).rpartition("\n")[2]
+        if pairs and (values or not any(map(str.isdecimal, after))):
+            for name, value in reversed(pairs):
+                values.setdefault(name, value)
+        elif any(map(str.isdecimal, line)) or (values and line.strip(" .*{}")):
+            break
+    return {name: value for name, value in values.items() if value is not None}
+
+
+def _all_close(found: list[float], values: list[float], tolerance: float) -> bool:
+    return len(found) == len(values) and all(
+        abs(got - want) <= tolerance for got, want in zip(found, values)
+    )
+
+
+def _named_match(
+    want: dict[str, float], text: str, completion: Any, mode: str, tolerance: float
+) -> Optional[bool]:
+    """Whether the reply gives each name its value; None if that cannot be told."""
+    text = text.rpartition("</think>")[2]
+    got = _named_values(text, False)
+    whole = _completion_text(completion).rpartition("</think>")[2]
+    if mode == "auto" and "<think>" in whole:  # A reply cut inside its reasoning has no answer.
+        return False
+    boxes = whole.count("\\boxed{") if mode in ("auto", "boxed") else 0
+    if boxes and want.keys() - got.keys() and (mode == "boxed" or "</answer>" not in whole):
+        # The names may stand outside the box: "x = \boxed{2} and y = \boxed{3}".
+        end = whole.find("\n", whole.rfind("\\boxed{"))
+        got = _named_values(whole[: end if end >= 0 else None], False) or got
+    if want.keys() - got.keys():
+        folded = [{name.casefold(): v for name, v in side.items()} for side in (want, got)]
+        if [len(side) for side in folded] == [len(want), len(got)]:
+            want, got = folded
+    if want.keys() & got.keys():
+        missing = {name.casefold() for name in want.keys() - got.keys()}
+        if missing:
+            # The value may be there in a form that is not read, such as "x = \sqrt{4} = 2".
+            lines = whole.splitlines() if mode == "last_line" else [text]
+            lines += [line for line in whole.splitlines() if "\\boxed{" in line or "####" in line]
+            seen = {_name(name).casefold() for name in _ANY_NAME.findall(" ".join(lines))}
+            return None if missing & seen else False
+        return all(abs(got[name] - value) <= tolerance for name, value in want.items())
+    found = _coordinates(text, False)
+    if found is None:
+        several = len(_NUMBER.findall(text)) >= len(want) or boxes > 1 or mode == "last_line"
+        return None if several else False
+    # A list without names has the order of the reference or of the alphabet.
+    values = list(want.values())
+    if any(
+        _all_close(found, v, tolerance) for v in (values, [want[name] for name in sorted(want)])
+    ):
+        return True
+    # The same values in another order may be a second solution: "(2, 3, 2) and (3, 2, 2)".
+    return None if _all_close(sorted(found), sorted(values), tolerance) else False
+
+
 def _numeric_match(spec: dict) -> Callable:
     mode = spec.get("extract") or "auto"
     tolerance = float(spec.get("tolerance", DEFAULT_TOLERANCE) or 0.0)
@@ -782,13 +1098,15 @@ def _numeric_match(spec: dict) -> Callable:
             reference = _numeric_answer(answer, "auto") if answer is not None else ""
             # last_number takes the full text: parse_number needs the context around the number.
             text = _numeric_answer(completion, "full" if mode == "last_number" else mode)
+            named = _named_values(reference, True) if mode != "last_number" else None
+            same = _named_match(named, text, completion, mode, tolerance) if named else None
+            if same is not None:
+                scores.append(1.0 if same else 0.0)
+                continue
             pair = _coordinates(reference, True) if mode != "last_number" else None
             if pair is not None:
                 found = _coordinates(text, False) or []
-                same = len(found) == len(pair) and all(
-                    abs(got - want) <= tolerance for got, want in zip(found, pair)
-                )
-                scores.append(1.0 if same else 0.0)
+                scores.append(1.0 if _all_close(found, pair, tolerance) else 0.0)
                 continue
             want, got = _numeric_values(reference, text)
             if want is None or got is None:
@@ -1024,11 +1342,15 @@ def resolve_columns(
                 names.append(_AutoReference("ground_truth"))
             if _nested_answer((first_row or {}).get("reward_model")) is not None:
                 names.append("reward_model")
+            spec = (first_row or {}).get("reward_spec")
+            if _rule_answer(spec) is not None:
+                names.append(_AutoRule("reward_spec"))
             # A rollout next to a grading spec isn't a reference.
             if (
                 prompt == "prompt"
                 and "completion" in columns
                 and not ("ground_truth" in columns or "reward_model" in columns)
+                and not (isinstance(spec, dict) and spec.get("method") in ("rule", "reward_model"))
             ):
                 names.append(_AutoCompletion("completion"))
             # AQuA-RAT keeps the letter of the right option in "correct".
@@ -1422,7 +1744,7 @@ def _first_prompt_row(dataset, column: str) -> Optional[dict]:
 
     if not len(dataset):
         return None
-    fields = {column, "answers", "ground_truth", "reward_model"}
+    fields = {column, "answers", "ground_truth", "reward_model", "reward_spec"}
     fields.update(prefix for prefix, prompt in _PROMPT_PAIRS if prompt == column)
     sample = dataset.select_columns([c for c in dataset.column_names if c in fields])
     first = sample[0]

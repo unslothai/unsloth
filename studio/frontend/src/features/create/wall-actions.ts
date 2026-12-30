@@ -212,13 +212,19 @@ export async function moveOnWall(
   announce(moves.map(([id]) => id));
 }
 
-export async function addWallItemToProject(
-  id: string,
+export async function addWallItemsToProject(
+  items: readonly LibraryItem[],
   projectId: string,
 ): Promise<{ already: boolean }> {
-  const response = await send(id, "POST", {
-    suffix: "/project",
-    body: { project_id: projectId },
-  });
-  return (await response.json()) as { already: boolean };
+  if (!items.length) throw new Error("This clip is no longer available.");
+  let already = true;
+  for (const { id } of items) {
+    const response = await send(id, "POST", {
+      suffix: "/project",
+      body: { project_id: projectId },
+    });
+    const result = await response.json();
+    if (!result.already) already = false;
+  }
+  return { already };
 }

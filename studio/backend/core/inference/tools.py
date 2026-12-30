@@ -6254,13 +6254,27 @@ _classifying_sandbox_level: "ContextVar[str | None]" = ContextVar(
 )
 
 
+_classifying_user_folder: "ContextVar" = ContextVar(
+    "unsloth_classifying_user_folder", default = lambda: None
+)
+
+
 @contextlib.contextmanager
-def classifying_under(sandbox_level: "str | None"):
+def classifying_under(sandbox_level: "str | None", session_id: "str | None" = None):
     token = _classifying_sandbox_level.set(sandbox_level)
+    # Looked up at most once per call: a script can name hundreds of paths.
+    folder_token = _classifying_user_folder.set(
+        functools.cache(functools.partial(_user_folder, session_id))
+    )
     try:
         yield
     finally:
+        _classifying_user_folder.reset(folder_token)
         _classifying_sandbox_level.reset(token)
+
+
+def classified_user_folder() -> "str | None":
+    return _classifying_user_folder.get()()
 
 
 class PythonCallAnalyses:
@@ -11278,6 +11292,10 @@ def _apply_confinement(confinement, popen_kwargs: dict, argv: list) -> list:
         popen_kwargs["preexec_fn"] = partial(
             _run_preexecs, popen_kwargs.get("preexec_fn"), confinement.preexec
         )
+    if confinement.mechanism == "sandbox-exec":
+        from .sandbox_macos import xcode_tools_first
+        env = popen_kwargs["env"]
+        popen_kwargs["env"] = {**env, "PATH": xcode_tools_first(env["PATH"])}
     return confinement.wrap(argv)
 
 
@@ -12476,19 +12494,23 @@ def _project_workdir_for(session_id: "str | None") -> "str | None":
     return _get_project_workdir(session_id)
 
 
-def session_runs_in_user_folder(session_id: "str | None") -> bool:
+def _user_folder(session_id: "str | None") -> "str | None":
     if not session_id or not session_id.startswith(_PROJECT_SESSION_PREFIX):
-        return False
+        return None
     try:
         from storage.studio_db import available_project_working_folder, get_chat_project
 
         project = get_chat_project(session_id[len(_PROJECT_SESSION_PREFIX) :])
         if not available_project_working_folder(project):
-            return False
+            return None
         workdir = _project_workdir_for(session_id)
-        return bool(workdir) and _is_user_project_folder(session_id, workdir)
+        return workdir if workdir and _is_user_project_folder(session_id, workdir) else None
     except Exception:
-        return False
+        return None
+
+
+def session_runs_in_user_folder(session_id: "str | None") -> bool:
+    return _user_folder(session_id) is not None
 
 
 def _get_project_workdir(session_id: str) -> str | None:
@@ -14383,24 +14405,21 @@ WEB_SEARCH_TOOL = {
     "type": "function",
     "function": {
         "name": "web_search",
-        "description": (
-            "Search the web and fetch page content. Returns snippets for all results. "
-            "Use the url parameter to fetch full page text from a specific URL."
-        ),
+        "description": "Search the web for snippets or read a page.",
         "parameters": {
             "type": "object",
             "properties": {
                 "url": {
                     "type": "string",
-                    "description": "A URL to fetch full page content from (instead of searching): one the user gave or one found in search results.",
+                    "description": "Page from the user or search results.",
                 },
                 "query": {
                     "type": "string",
-                    "description": "The words to search for. To read a page whose address you have, give url instead.",
+                    "description": "Search terms. For addresses use url instead.",
                 },
                 "start": {
                     "type": "integer",
-                    "description": "Character offset to read the url's page from, to continue a page that was cut off.",
+                    "description": "Resume at character offset.",
                 },
             },
             "required": [],
@@ -14705,51 +14724,29 @@ EDIT_FILE_TOOL = {
     "function": {
         "name": "edit_file",
         "description": (
-            "Change a file by replacing exact strings. Prefer this over rewriting a "
-            "file with python or a shell heredoc: it sends only what changes. Copy each "
-            "old_string verbatim from the file, indentation included. Batch every change "
-            "to one file into edits rather than calling repeatedly, since each call "
-            "replays the whole conversation. Every old_string matches the file as it was "
-            "BEFORE this call, not the result of earlier edits, and no two may overlap. "
-            "Each must match exactly one place unless it sets replace_all; if any matches "
-            "none or several, nothing is written. Paths are relative to the working "
-            "directory. A successful call means the file holds what you sent, so do not "
-            "read it back."
+            "Prefer this over rewriting a file. Batch all non-overlapping edits in one call. "
+            "Replace each old_string (copied exactly from the original, including indentation) "
+            "with new_string. Each must match once unless replace_all is true, or nothing "
+            "is written. Do not reread after success."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "File to edit, relative to the working directory.",
+                    "description": "Relative to the working directory.",
                 },
                 "edits": {
                     "type": "array",
-                    "description": (
-                        "One or more replacements to apply together. A single "
-                        "entry whose old_string is empty creates a new file."
-                    ),
+                    "description": "One edit with an empty old_string creates a new file.",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "old_string": {
-                                "type": "string",
-                                "description": (
-                                    "Exact text to replace, copied from the file. "
-                                    "Empty creates a new file."
-                                ),
-                            },
-                            "new_string": {
-                                "type": "string",
-                                "description": "Text to put in its place.",
-                            },
+                            "old_string": {"type": "string"},
+                            "new_string": {"type": "string"},
                             "replace_all": {
                                 "type": "boolean",
-                                "description": (
-                                    "Replace every occurrence of this entry's "
-                                    "old_string instead of requiring a unique "
-                                    "match. Defaults to false."
-                                ),
+                                "description": "Replace every match. Default false.",
                             },
                         },
                         "required": ["old_string", "new_string"],
@@ -14996,27 +14993,18 @@ ASK_USER_TOOL = {
     "function": {
         "name": "ask_user",
         "description": (
-            "Ask one essential multiple-choice question with 2 to 4 short options. "
-            "Ends this turn until the user picks or types a reply. Use only when "
-            "a missing decision changes the work and has no sensible default. "
-            "Request files or pasted text in a plain reply."
+            "Only for blocking decisions without sensible defaults. End the turn with one "
+            "question and short, distinct choices. Request files or pasted text in plain replies."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "question": {
-                    "type": "string",
-                    "description": "One short question for the user.",
-                },
+                "question": {"type": "string"},
                 "options": {
                     "type": "array",
                     "items": {"type": "string"},
                     "minItems": 2,
                     "maxItems": ASK_USER_MAX_OPTIONS,
-                    "description": (
-                        f"2 to {ASK_USER_MAX_OPTIONS} short, distinct answers the user can "
-                        "pick from."
-                    ),
                 },
             },
             "required": ["question", "options"],
@@ -15033,22 +15021,16 @@ CONNECT_APP_TOOL = {
     "function": {
         "name": "connect_app",
         "description": (
-            "Offer to connect an app or MCP server when the user asks for one. Shows the user a "
-            "card; nothing is added until they accept it. Never ask for or include a key, token "
-            "or password: the card asks for those privately."
+            "Show a confirmation card only when asked to connect an app or MCP server. "
+            "Never ask for or include keys, tokens or passwords. Only unknown apps need "
+            "config (documented URL, command or JSON). Keep reason brief."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "name": {"type": "string", "description": "The app, such as Linear."},
-                "config": {
-                    "type": "string",
-                    "description": (
-                        "Its MCP address, command or JSON config, copied from its own guide. "
-                        "Leave out for a well-known app."
-                    ),
-                },
-                "reason": {"type": "string", "description": "One short line on what it is for."},
+                "name": {"type": "string"},
+                "config": {"type": "string"},
+                "reason": {"type": "string"},
             },
             "required": ["name"],
         },
@@ -16802,7 +16784,7 @@ def execute_tool(
     mcp_image = None,
     mcp_approval: bytes | None = None,
     mcp_still_allowed = None,
-    started_read: "StartedUrlRead | None" = None,
+    started_read: "StartedWebCall | None" = None,
     python_analyses: "PythonCallAnalyses | None" = None,
     background_tasks: bool = False,
     edit_version = None,
@@ -17205,7 +17187,7 @@ def execute_tool(
         if url and query:
             _REQUEST_TEXT.set(f"{query}\n{request_text or ''}")
         if started_read is not None:
-            return fit_output(started_read.result(start))
+            return fit_output(started_read.result())
         page_gate = _PAGE_GATE.set(
             _network_gate(
                 bool(url) and network_firewall.confines_code(),
@@ -21288,37 +21270,83 @@ def _wrap_ddgs_client(cls, wrap, follow_redirects, signature, ddgs_exception) ->
     cls._unsloth_http1_retry = True
 
 
-class StartedUrlRead:
-    def __init__(self, url: str, timeout, cancel_event, website_policy) -> None:
+_WEB_CALL_BEGINS: contextvars.ContextVar = contextvars.ContextVar("web_call_begins", default = None)
+
+
+def on_web_call(begins) -> None:
+    _WEB_CALL_BEGINS.set(begins)
+
+
+def _begin_web_call() -> None:
+    begins = _WEB_CALL_BEGINS.get()
+    if begins is not None:
+        begins()
+
+
+class StartedWebCall:
+    def __init__(
+        self,
+        arguments: dict,
+        timeout,
+        cancel_event,
+        website_policy,
+        search_images: bool = False,
+        previous: "threading.Event | None" = None,
+    ) -> None:
+        self.begun = threading.Event()
+        self._previous = previous
         self._done = threading.Event()
-        self._value = None
+        self._render = None
         self._error: BaseException | None = None
         context = contextvars.copy_context()
         threading.Thread(
             target = context.run,
-            args = (self._run, url, timeout, cancel_event, website_policy),
-            name = "web-url-read",
+            args = (self._run, arguments, timeout, cancel_event, website_policy, search_images),
+            name = "web-call",
             daemon = True,
         ).start()
 
-    def _run(self, url, timeout, cancel_event, website_policy) -> None:
+    def _run(self, arguments, timeout, cancel_event, website_policy, search_images) -> None:
         try:
-            self._value = _download_page(
-                url,
-                timeout = _url_read_timeout(timeout),
-                cancel_event = cancel_event,
-                website_policy = website_policy,
-            )
+            if self._previous is not None:
+                self._previous.wait()
+            if cancel_event is not None and cancel_event.is_set():
+                self._render = lambda: "Search cancelled."
+                return
+            query, url = _resolve_web_search_args(arguments)
+            if url:
+                self.begun.set()
+                page = _download_page(
+                    url,
+                    timeout = _url_read_timeout(timeout),
+                    cancel_event = cancel_event,
+                    website_policy = website_policy,
+                )
+                self._render = functools.partial(
+                    _render_page, page, start = _web_search_start(arguments)
+                )
+            else:
+                on_web_call(self.begun.set)
+                found = _find_results(
+                    query,
+                    timeout = timeout,
+                    cancel_event = cancel_event,
+                    website_policy = website_policy,
+                    include_images = search_images,
+                    image_queries = arguments.get("image_queries"),
+                )
+                self._render = functools.partial(_render_results, found)
         except BaseException as exc:  # noqa: BLE001 - re-raised to the caller by result()
             self._error = exc
         finally:
+            self.begun.set()
             self._done.set()
 
-    def result(self, start: int = 0) -> str:
+    def result(self) -> str:
         self._done.wait()
         if self._error is not None:
             raise self._error
-        return _render_page(self._value, start = start)
+        return self._render()
 
 
 def _url_read_timeout(timeout):
@@ -21585,8 +21613,9 @@ def _own_file(
     return "", ""
 
 
-def is_own_file_url(url: str, session_id) -> bool:
-    return bool(_own_file(url.strip(), session_id, "python", is_url = True)[0])
+def names_own_file(arguments, session_id) -> bool:
+    query, url = _resolve_web_search_args(arguments)
+    return bool(_own_file(url or query, session_id, "python", is_url = bool(url))[0])
 
 
 def found_nothing(web_result: str) -> bool:
@@ -21637,6 +21666,7 @@ def _web_search(
     note: str = "",
 ) -> str:
     if url and url.strip():
+        _begin_web_call()
         return _fetch_page_text(
             url.strip(),
             max_chars = min(page_chars, _page_char_budget()) if page_chars else None,
@@ -21646,7 +21676,38 @@ def _web_search(
             start = start,
             **({} if page_out is None else {"page_out": page_out}),
         )
+    return _render_results(
+        _find_results(
+            query,
+            max_results,
+            timeout,
+            cancel_event,
+            website_policy,
+            include_images,
+            image_queries,
+            note,
+        )
+    )
 
+
+# Reads the call's budget context vars, like _render_page.
+def _render_results(found: "str | tuple") -> str:
+    if isinstance(found, str):
+        return found
+    lead, parts, footer, images = found
+    return lead + _search_snippets(parts, footer) + images
+
+
+def _find_results(
+    query: str,
+    max_results: int | None = None,
+    timeout: int = _EXEC_TIMEOUT,
+    cancel_event = None,
+    website_policy: dict | None = None,
+    include_images: bool = False,
+    image_queries = None,
+    note: str = "",
+) -> "str | tuple":
     subjects = _clean_image_queries(image_queries)
     if query and len(query) > SEARCH_QUERY_MAX_CHARS:
         return SEARCH_QUERY_TOO_LONG
@@ -21660,6 +21721,7 @@ def _web_search(
     if subjects and not (query and query.strip()):
         if not include_images:
             return IMAGE_SEARCH_DISABLED
+        _begin_web_call()
         found = _image_search_or_none(subjects, timeout, cancel_event, website_policy)
         if found is None:
             return "No images found for: " + ", ".join(subjects)
@@ -21703,6 +21765,9 @@ def _web_search(
             engine_tiers = _resolve_engine_tiers(text_engines)
             if not engine_tiers:
                 raise RuntimeError("no approved search engine is available.")
+            _begin_web_call()
+            if cancel_event is not None and cancel_event.is_set():
+                return "Search cancelled."
             # Reset so setup time does not eat the primary budget.
             deadline = time.monotonic() + timeout if timeout else None
             failed_at = _text_search_failed_at
@@ -21815,19 +21880,18 @@ def _web_search(
             "To get the full page content, call web_search with "
             'the url parameter (e.g. {"url": "<URL>"}).'
         )
-        text = _search_snippets(parts, footer + not_opened)
+        lead = images = ""
         if wikipedia_fallback:
-            text = (
+            lead = (
                 "General web search was unavailable or returned no usable results. "
                 "These are Wikipedia-only encyclopedia results, not current web coverage.\n\n"
-                + text
             )
         if include_images and subjects:
             found = _image_search_or_none(subjects, timeout, cancel_event, website_policy, sweep)
             if found is not None:
-                text += "\n\n---\n\n" + found
+                images = "\n\n---\n\n" + found
         elif include_images and not wikipedia_fallback:
-            text += _web_search_images_suffix(
+            images = _web_search_images_suffix(
                 client,
                 effective_query,
                 wanted,
@@ -21837,8 +21901,8 @@ def _web_search(
                 blocked_sites,
             )
         elif subjects:
-            text += "\n\n---\n\n" + IMAGE_SEARCH_DISABLED
-        return text
+            images = "\n\n---\n\n" + IMAGE_SEARCH_DISABLED
+        return lead, parts, footer + not_opened, images
     except Exception as e:
         failure = _search_failure_message(e, timeout)
         if failure == EMPTY_SEARCH_RESULTS[0]:

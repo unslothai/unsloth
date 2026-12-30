@@ -129,6 +129,20 @@ const chat = (attachment: unknown): Record<string, unknown>[] => [
   },
 ];
 
+test("deleting the last exchange keeps it out of the live thread and saved history", async (t) => {
+  const { thread, saved } = openSideChat(t, chat(photo().attachment));
+  const previous = store.getState().open.tab;
+  assert.ok(previous);
+  history.saveSideChat({ id: "other", chat: "single:a", title: "Other", updatedAt: 1, repo: { messages: [] } });
+  history.clearSideChatMessages("tab", () => thread.import({ messages: [] }));
+  assert.deepEqual(thread.getState().messages, []);
+  assert.deepEqual(store.getState().sessions.map(({ id }) => id), ["other"]);
+  thread.append({ role: "user", content: [{ type: "text", text: "Fresh" }], startRun: false });
+  await settled();
+  assert.notEqual(store.getState().open.tab, previous);
+  assert.equal(saved()?.messages.length, 1);
+});
+
 test("typing in a side chat does not write out its photos again", (t) => {
   const { written, attachment } = photo();
   const { thread, saved } = openSideChat(t, chat(attachment));

@@ -18,10 +18,13 @@ for p in (_BACKEND, Path(__file__).resolve().parent):
 import core.inference.sd_cpp_args as args_mod
 import core.inference.sd_cpp_backend as bk
 from core.inference.diffusion_families import detect_family
+from core.inference.diffusion_memory import _user_budget_reserve_mib
 from core.inference.llama_cpp import LlamaCppBackend
 from core.inference.sd_cpp_backend import SdCppDiffusionBackend
+from core.inference.video_minimax_h3 import amdgpu_vram_reading as _AMDGPU_READING
 
 CARD = "Radeon RX 580 Series"
+REAL_BUDGET_RESERVE = _user_budget_reserve_mib
 
 
 def _row(
@@ -380,8 +383,135 @@ def test_a_model_that_fits_its_card_is_not_copied_for_each_picture(own_card, mon
     assert [f for f in flags if f not in ("--params-backend", "te=cpu")] == list(before[1:])
 
 
-def test_an_nvidia_card_through_cuda_keeps_the_offload(own_card):
+def serve_through_sd_server(monkeypatch):
+    binary = "/sd/sd-server"
+    server = types.SimpleNamespace(
+        binary = binary, start = lambda *a, **k: None, stop = lambda: None, is_alive = lambda: True
+    )
+    monkeypatch.setattr(
+        SdCppDiffusionBackend, "_resolve_backend", lambda _self: ("server", binary, None)
+    )
+    monkeypatch.setattr(bk, "ensure_sd_server_binary", lambda **_k: binary)
+    monkeypatch.setattr(bk, "_server_binary_runnable", lambda *_a, **_k: True)
+    monkeypatch.setattr(bk, "SdCppServer", lambda _binary: server)
+    monkeypatch.setattr(bk, "_server_previews", lambda _server: None)
+
+
+@pytest.fixture
+def one_model(monkeypatch):
+    from utils import multi_model_settings
+
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "off")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    serve_through_sd_server(monkeypatch)
+
+
+def test_a_large_card_through_cuda_holds_the_whole_model(own_card, one_model, monkeypatch):
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
+    before = _offloaded(own_card, monkeypatch, 31_000, "cuda")
+    assert "--clip-on-cpu" not in before
+    assert own_card(31_000, "cuda") == before[1:]
+
+
+def test_sd_cli_reads_the_weights_for_each_picture_so_nothing_changes_for_it(
+    own_card, one_model, monkeypatch
+):
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
+    monkeypatch.setattr(
+        SdCppDiffusionBackend, "_resolve_backend", lambda self: ("oneshot", None, self._engine)
+    )
     assert own_card(31_000, "cuda")[0] == "--offload-to-cpu"
+
+
+def test_a_model_that_stays_on_the_card_is_not_shown_as_offloaded():
+    pin = ("--backend", "diffusion=CUDA1,te=CUDA1,vae=CUDA1")
+
+    def shown(device, *flags):
+        return bk._reports_offload(types.SimpleNamespace(device = device, offload_flags = flags))
+
+    assert not shown("cuda", *CUDA_RESIDENT, *pin) and not shown("cuda", *pin)
+    assert shown("cuda", "--offload-to-cpu", *CUDA_RESIDENT, *pin)
+    assert shown("vulkan", *CUDA_RESIDENT)
+
+
+@pytest.mark.parametrize(
+    "family, need_mib, tile",
+    [
+        ("flux.2-klein", 12_000, "2048"),
+        ("z-image", 13_500, "2048"),
+        ("qwen-image", 8_192, "1024"),
+    ],
+)
+def test_through_cuda_the_largest_picture_has_to_fit_beside_the_whole_model(
+    monkeypatch, one_model, family, need_mib, tile
+):
+    from core.inference import sd_cpp_multigpu
+
+    monkeypatch.setattr(sd_cpp_multigpu, "file_mib", lambda path: KLEIN.get(path, 0))
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
+    monkeypatch.setattr(args_mod, "whole_vae_tiles", lambda *_a, **_k: ())
+    files = types.SimpleNamespace(diffusion_model = "/m/k.gguf", vae = "/m/v.sft", llm = "/m/l.gguf")
+    offload = ("--offload-to-cpu", *CUDA_RESIDENT[:3], tile)
+    limit = sum(KLEIN.values()) + sd_cpp_multigpu.CARD_RESERVE_MIB + need_mib
+    for free, stays in ((limit, True), (limit - 1, False)):
+        monkeypatch.setattr(bk, "_unmeasured_card_free_mib", lambda *_a: (free, 32_607))
+        kept = bk._cuda_resident_flags(offload, files, "/sd/sd-server", family, None)
+        assert kept == (offload[1:] if stays else None)
+
+
+@pytest.mark.parametrize("ordinal, stays", [(None, False), (0, False), (1, True)])
+def test_of_two_nvidia_cards_only_a_pinned_one_with_room_holds_the_model(
+    monkeypatch, one_model, ordinal, stays
+):
+    from core.inference import sd_cpp_multigpu
+
+    monkeypatch.setattr(sd_cpp_multigpu, "file_mib", lambda path: KLEIN.get(path, 0))
+    monkeypatch.setattr(bk, "_unmeasured_card_free_mib", lambda *_a: (None, None))
+    monkeypatch.setattr(bk, "_engine_card_free_mib", lambda o: ((12_000, 31_000)[o], 32_000))
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
+    files = types.SimpleNamespace(diffusion_model = "/m/k.gguf", vae = "/m/v.sft", llm = "/m/l.gguf")
+    offload = ("--offload-to-cpu", *CUDA_RESIDENT)
+    kept = bk._cuda_resident_flags(offload, files, "/sd/sd-server", "flux.2-klein", ordinal)
+    assert kept == (CUDA_RESIDENT if stays else None)
+
+
+def test_a_mask_with_two_cards_keeps_the_offload(own_card, one_model, monkeypatch):
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
+    for mask, stays in (("1", True), ("0,1", False)):
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+        assert (own_card(31_000, "cuda")[0] != "--offload-to-cpu") is stays
+
+
+@pytest.mark.parametrize("mode", ["fit", "always"])
+def test_beside_other_models_an_nvidia_card_keeps_the_offload(
+    own_card, one_model, monkeypatch, mode
+):
+    from utils import multi_model_settings
+
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: mode)
+    assert own_card(31_000, "cuda")[0] == "--offload-to-cpu"
+
+
+@pytest.mark.parametrize("budget, stays", [(None, True), (0.9, False), (0.5, False)])
+def test_a_set_vram_budget_keeps_the_offload_through_cuda(
+    own_card, one_model, monkeypatch, budget, stays
+):
+    from core.inference import diffusion_memory
+    from utils.vram_budget_settings import VRAM_FRACTION_DEFAULT
+
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
+    monkeypatch.setattr(diffusion_memory, "_user_budget_reserve_mib", REAL_BUDGET_RESERVE)
+    monkeypatch.setattr(
+        diffusion_memory, "_live_vram_budget_fraction", lambda: budget or VRAM_FRACTION_DEFAULT
+    )
+    assert (own_card(31_000, "cuda")[0] != "--offload-to-cpu") is stays
+
+
+@pytest.mark.parametrize("asked_for", [{"memory_mode": "low_vram"}, {"cpu_offload": True}])
+def test_an_offload_the_user_chose_stays_through_cuda(own_card, one_model, monkeypatch, asked_for):
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
+    assert own_card(31_000, "cuda", **asked_for)[0] == "--offload-to-cpu"
 
 
 def test_a_card_without_the_room_keeps_the_offload(own_card, monkeypatch):
@@ -440,9 +570,17 @@ def test_a_chat_model_gets_the_card_of_a_kept_picture_model(monkeypatch):
 OUT_OF_MEMORY = "sd-server generation failed: vk::Device::allocateMemory: ErrorOutOfDeviceMemory"
 
 
-@pytest.mark.parametrize("flags", [RESIDENT, RESIDENT[1:]])
+CUDA_RESIDENT = ("--diffusion-fa", "--vae-tiling", "--vae-tile-size", "2048")
+
+
+@pytest.mark.parametrize(
+    "device, flags",
+    [("vulkan", RESIDENT), ("vulkan", RESIDENT[1:]), ("cuda", CUDA_RESIDENT)],
+)
 @pytest.mark.parametrize("error", [None, OUT_OF_MEMORY])
-def test_a_card_that_filled_up_after_the_load_still_makes_the_picture(monkeypatch, flags, error):
+def test_a_card_that_filled_up_after_the_load_still_makes_the_picture(
+    monkeypatch, device, flags, error
+):
     """The weights go back to RAM, then the memory limit is tried as for any model there."""
     from test_sd_cpp_backend import _VRAM_REFUSAL, _gen_kwargs, _vram_refusal_backend
 
@@ -454,7 +592,7 @@ def test_a_card_that_filled_up_after_the_load_still_makes_the_picture(monkeypatc
             error = error or _VRAM_REFUSAL,
             planned_free_mib = {"Vulkan0": 20_000},
         )
-        backend._state = dataclasses.replace(backend._state, device = "vulkan", offload_flags = flags)
+        backend._state = dataclasses.replace(backend._state, device = device, offload_flags = flags)
         if error and refusals == 2:
             with pytest.raises(RuntimeError, match = "ErrorOutOfDeviceMemory"):
                 backend._generate_server(backend._state, **_gen_kwargs())
@@ -543,3 +681,76 @@ def test_the_model_before_does_not_count_as_used_memory(own_card, monkeypatch):
     monkeypatch.setattr(bk, "_vulkan_card_row", row)
     flags = own_card(31_000, old_state = old)
     assert stopped and "--offload-to-cpu" not in flags
+
+
+RYZEN = ("AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)", "0000:0d:00.0")
+RX = ("AMD Radeon RX 9070 XT (RADV NAVI48)", "0000:03:00.0")
+
+
+@pytest.fixture
+def amd_pc(pc, monkeypatch, tmp_path):
+    from core.inference import video_minimax_h3
+
+    real = _AMDGPU_READING
+    monkeypatch.setattr(
+        video_minimax_h3,
+        "amdgpu_vram_reading",
+        lambda pci_slot = None: real(pci_slot, sysfs_root = str(tmp_path)),
+    )
+
+    def load(*chips):
+        rows = []
+        for i, ((name, slot), total_mib, used_mib, igpu) in enumerate(chips):
+            device = tmp_path / "class" / "drm" / f"card{i}" / "device"
+            device.mkdir(parents = True)
+            (device / "vendor").write_text("0x1002\n")
+            (device / "uevent").write_text(f"DRIVER=amdgpu\nPCI_SLOT_NAME={slot}\n")
+            (device / "mem_info_vram_total").write_text(f"{total_mib << 20}\n")
+            (device / "mem_info_vram_used").write_text(f"{used_mib << 20}\n")
+            row = _row(i, 30_000 if igpu else total_mib - used_mib, igpu = igpu)
+            rows.append({**row, "name": name, "pci_id": slot})
+        return pc(rows)[0]
+
+    return load
+
+
+def test_a_radeon_beside_a_ryzens_graphics_encodes_the_prompt_like_a_radeon_alone(amd_pc):
+    flags = amd_pc((RYZEN, 512, 100, True), (RX, 16_304, 700, False))
+    assert "--clip-on-cpu" not in flags and "--vae-on-cpu" not in flags
+
+
+def test_a_radeon_alone_encodes_the_prompt(amd_pc):
+    flags = amd_pc((RX, 16_304, 700, False))
+    assert "--clip-on-cpu" not in flags and "--vae-on-cpu" not in flags
+
+
+def test_a_full_radeon_beside_a_ryzens_graphics_leaves_the_prompt_to_the_processor(amd_pc):
+    assert "--clip-on-cpu" in amd_pc((RYZEN, 512, 100, True), (RX, 8_176, 3_500, False))
+
+
+def test_of_two_radeon_cards_the_one_the_engine_takes_is_read(amd_pc):
+    other = ("AMD Radeon RX 6600 (RADV NAVI23)", "0000:0a:00.0")
+    assert "--clip-on-cpu" not in amd_pc((RX, 16_304, 700, False), (other, 8_176, 7_900, False))
+
+
+def test_the_command_line_tool_maps_the_weights_that_the_ram_cannot_take(monkeypatch):
+    from test_sd_cpp_backend import _FakeEngine, _loaded_backend
+
+    plans = []
+
+    class Engine(_FakeEngine):
+        binary = "/sd/sd-cli"
+
+        def generate(self, *args, **kwargs):
+            plans.append(tuple(kwargs["offload"]))
+            if "--offload-to-cpu" not in plans[-1]:
+                raise RuntimeError(OUT_OF_MEMORY)
+            return super().generate(*args, **kwargs)
+
+    monkeypatch.setattr(bk.sd_cpp_args_mod, "gpu_offload_maps_weights", lambda *_a, **_k: True)
+    monkeypatch.setattr(bk, "_settled_host_spare_mib", lambda *_a: -4_342)
+    backend = _loaded_backend(engine = Engine())
+    backend._state = dataclasses.replace(backend._state, device = "vulkan", offload_flags = RESIDENT)
+    assert backend.generate(prompt = "x", steps = 4, seed = 1)["images"]
+    assert plans[-1] == ("--offload-to-cpu", "--clip-on-cpu", *RESIDENT[3:], "--mmap")
+    assert backend._state.offload_flags == plans[-1]

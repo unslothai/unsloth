@@ -337,6 +337,33 @@ PROFILES = {
             "Shared Usage": 300,
         },
     },
+    "radeon_commit": {
+        "ctx": 524288,
+        "total_mib": 8176,
+        "free_mib": 8026,
+        "ram_mib": 65143,
+        "avail_mib": 20153,
+        "commit_mib": (24000, 68990),
+        "pagefile_growth": 0,
+        "wddm": {
+            "own": 8176,
+            "Dedicated Usage": 3100,
+            "Shared Usage": 0,
+            "Total Committed": 3100,
+        },
+    },
+    "xtx_filled": {
+        "total_mib": 24560,
+        "free_mib": 24410,
+        "ram_mib": 65143,
+        "avail_mib": 20153,
+        "wddm": {
+            "own": 24560,
+            "Dedicated Usage": 24253,
+            "Shared Usage": 0,
+            "Total Committed": 24253,
+        },
+    },
     # CUDA reports carve-out + shared RAM, nvidia-smi the carve-out only; GPU bytes use Windows commit.
     "spark_win": {
         "integrated": True,
@@ -1086,6 +1113,9 @@ def cells(full = None):
         add("vulkan-win", model, 32, 4, 64, "vk_nvidia")
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 32, 4, 64, "vk_nvidia_64k")
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 112, 4, 32, "strix_win")
+    add("rocm-win", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "xtx_filled")
+    for group in ("rocm-win", "vulkan-win"):
+        add(group, "qwen38_27b_q4kxl", 8, 4, 64, "radeon_commit")
     for model in (
         "nemochonk_95b_a7b_q4kxl",
         "qwen4_35b_a3b_q4kxl",
@@ -2122,6 +2152,11 @@ def _hide_sidecars(
     return os.path.join(os.path.dirname(dst), rel)
 
 
+def _torch_device():
+    from utils.hardware import get_device
+    return get_device().value
+
+
 def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadRequest, ModelConfig, B):
     import collections
     import inspect
@@ -2154,6 +2189,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     other_cache = PROFILES[cell["profile"]].get("other_cache_mib")
     if other_cache:
         L.LlamaCppBackend._other_sized_cache_mib = lambda self: other_cache
+    if PROFILES[cell["profile"]].get("other_server"):
+        L.LlamaCppBackend._other_servers_running = lambda self: True
 
     if torch is not None:
         if vendor == "cuda":
@@ -2200,6 +2237,28 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             fakes = dict(is_available = lambda: False, device_count = lambda: 0)
         for fn, v in fakes.items():
             setattr(torch.cuda, fn, v)
+        if PROFILES[cell["profile"]].get("torch_xpu"):
+            import types
+
+            import utils.hardware.hardware as xpu_hw
+
+            props = types.SimpleNamespace(
+                name = "Intel(R) Arc(TM) Graphics", total_memory = total * MIB, device_id = 0x7D55
+            )
+            torch.xpu = types.SimpleNamespace(
+                is_available = lambda: True,
+                device_count = lambda: 1,
+                current_device = lambda: 0,
+                get_device_properties = lambda *x, **k: props,
+                get_device_name = lambda *x, **k: props.name,
+                mem_get_info = lambda *x, **k: (free * MIB, total * MIB),
+                memory_allocated = lambda *x, **k: 0,
+                memory_reserved = lambda *x, **k: 0,
+                is_initialized = lambda: False,
+                is_bf16_supported = lambda *x, **k: True,
+                empty_cache = lambda: None,
+            )
+            xpu_hw.DEVICE = xpu_hw.DeviceType.XPU
 
     vm = collections.namedtuple(
         "svmem", "total available percent used free active inactive buffers cached shared slab"
@@ -2225,6 +2284,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         # (available, limit) MiB of Windows commit.
         HM.windows_commit_mib = lambda *x, **k: tuple(commit)
         L._windows_host_commit_headroom_mib = lambda *x, **k: commit[0]
+    if "commit_over_mib" in PROFILES[cell["profile"]]:
+        L._WINDOWS_COMMIT_CLEARLY_OVER_MIB = PROFILES[cell["profile"]]["commit_over_mib"]
     NV._nvidia_smi_executable = lambda: "nvidia-smi"
     if vendor == "cuda":
         integrated = bool(PROFILES[cell["profile"]].get("integrated"))
@@ -2279,6 +2340,17 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             )
             rows = [dict(row, index = i) for i, row in enumerate(rows)]
         B._run_vulkan_probe = staticmethod(lambda *x, **k: [dict(r) for r in rows])
+        if PROFILES[cell["profile"]].get("first_start_fails"):
+
+            def _probe_through_memo(binary = None):
+                found = L._load_probe_memo_get("vulkan", binary)
+                if found is None:
+                    now_free = int(os.environ["FAKE_GPU"].split("|")[2])
+                    found = [dict(r, free_mib = now_free) for r in rows]
+                    L._load_probe_memo_put("vulkan", binary, found)
+                return found
+
+            B._run_vulkan_probe = staticmethod(_probe_through_memo)
     else:
         B._run_vulkan_probe = staticmethod(lambda *x, **k: [])
 
@@ -2365,6 +2437,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     nodraft_mode = os.environ.get("LAUNCH_PLAN_TEXTONLY_RETRY") == "nodraft"
     retry_mode = nodraft_mode or os.environ.get("LAUNCH_PLAN_TEXTONLY_RETRY") == "1"
     in_start = []
+    first_start = [True] if PROFILES[cell["profile"]].get("first_start_fails") else []
 
     class _PlanOnly(sp.Popen):
         def __init__(self, args, *pa, **kw):
@@ -2396,6 +2469,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                         **kw,
                     )
                     return
+                if first_start and first_start.pop():
+                    kw = {k: v for k, v in kw.items() if k != "cwd"}
+                    super().__init__([sys.executable, "-c", "raise SystemExit(1)"], *pa, **kw)
+                    return
                 if PROFILES[cell["profile"]].get("server_runs"):
                     kw = {k: v for k, v in kw.items() if k != "cwd"}
                     log = PROFILES[cell["profile"]].get("server_log", "")
@@ -2426,6 +2503,15 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             return True
 
         B._wait_for_health = _log_was_read
+    if first_start:
+
+        def _start_failed(self, *x, **k):
+            self._kill_process()
+            self._auto_tensor_launch_key = ("server", "model", None, None)
+            os.environ.update(PROFILES[cell["profile"]].get("after_failed_env", {}))
+            raise RuntimeError("the first start failed")
+
+        B._wait_for_health = _start_failed
     if retry_mode:
         _start = B._start_llama_process
 
@@ -2808,6 +2894,22 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if prof.get("dflash_unasked"):
         B._dflash_fits_beside_ctx = lambda self, *x, **k: True
     backend = B()
+    waits = []
+    if "last_stop_s" in prof:
+        backend._last_kill_monotonic = time.monotonic() - prof["last_stop_s"]
+        _wait, _begin, _passes = B._wait_for_vram_settle, B._begin_load_warnings, []
+
+        def _waited(**kw):
+            waits.append(len(_passes))
+            return _wait(**kw)
+
+        def _next_pass(self):
+            _passes.append(1)
+            if len(_passes) == 2:
+                os.environ.update(prof.get("second_pass_env", {}))
+            return _begin(self)
+
+        B._wait_for_vram_settle, B._begin_load_warnings = staticmethod(_waited), _next_pass
     err = None
     try:
         backend.load_model(intent)
@@ -2821,6 +2923,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             reused = backend.adopt_load_intent_if_matched(intent),
             requested_n_ctx = backend.requested_n_ctx,
             cache_type_kv = backend.cache_type_kv,
+            effective_cache_type_kv = backend.effective_cache_type_kv,
+            cache_type_kv_auto_stepped = backend.cache_type_kv_auto_stepped,
             context_length = backend.context_length,
             max_context_length = backend.max_context_length,
             warning = backend.last_load_warning,
@@ -2829,9 +2933,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     return dict(
         id = cell["id"],
         started = started,
+        vram_waits = waits,
         cell = cell,
         argv = caught.get("argv"),
         env_added = caught.get("env_added"),
+        torch_device = _torch_device(),
         env_removed = caught.get("env_removed"),
         droppable_load_mode = list(backend._fit_load_mode_flags),
         retry_argv = caught.get("retry_argv"),

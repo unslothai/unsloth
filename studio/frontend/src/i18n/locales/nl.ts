@@ -3206,6 +3206,7 @@ export const nl = {
         datasetsDescription: "Datasets en de bijbehorende afhankelijkheden voorbereiden voor voorvertoningen en verwerking.",
         mediaLabel: "Afbeeldings- en videomodellen",
         mediaDescription: "Diffusers en gedeelde modelafhankelijkheden voorbereiden.",
+        mediaAutomatic: "Automatisch ingeschakeld omdat er in de afgelopen 14 dagen een afbeeldings- of videomodel is geladen.",
         advanced: "Geavanceerd",
         quantizationLabel: "Voorafgaande controles voor afbeeldingskwantisatie",
         quantizationDescription: "De ondersteuning controleren voordat een gekwantiseerd afbeeldingsmodel voor het eerst wordt geladen. Kan het RAM-gebruik kort verhogen.",
@@ -3289,7 +3290,7 @@ export const nl = {
         idleUnsaved: "Nog niet opgeslagen.",
         keepKv: "Chatcontext behouden bij ontladen",
         keepKvDescription:
-          "De KV-cache opslaan vóór het ontladen bij inactiviteit, of voordat een afbeeldings- of videomodel de GPU overneemt, zodat hervatte chats de geschiedenis niet opnieuw hoeven te lezen. Tot 10 GB op schijf.",
+          "De KV-cache opslaan vóór het ontladen bij inactiviteit, of voordat een afbeeldings- of videomodel de GPU overneemt, zodat hervatte chats de geschiedenis niet opnieuw hoeven te lezen. Tot 32 GB op schijf.",
         keepKvKeywords:
           "kv cache context wisselen swap hervatten afbeelding video",
         apiOnly: "Alleen modellen ontladen die via de API zijn geladen",
@@ -8806,6 +8807,8 @@ export const nl = {
         "Een vergelijkingsstap is mislukt; de overige prompts zijn niet verstuurd.",
       queueProgress: "Prompt {current} / {total}",
       queuePausedDescription: "De volgende prompt kon niet worden verzonden. Hervat de wachtrij om het opnieuw te proberen.",
+      messageNotSent: "Bericht niet verzonden",
+      documentFailedDescription: "{name} kon niet worden verwerkt. Je kunt het bericht nog steeds zonder dit bestand verzenden.",
       messageNotQueued: "Bericht is niet in de wachtrij gezet",
       messageNotQueuedDescription: "De chat of instellingen zijn gewijzigd. Verstuur het opnieuw.",
       queueStartFailed: "Kan de promptwachtrij niet starten",
@@ -10079,6 +10082,9 @@ export const nl = {
       updating: "Bijwerken…",
     },
     deleteImpact: {
+      localCounting: "Controleren welke bestanden bij dit model horen…",
+      localFiles: "Bestanden die worden verwijderd: {count} ({size})",
+      localKept: "Hoort niet bij dit model en blijft in de map: {names}",
       namesPair: "{first} en {second}",
       namesMore: "{first}, {second} en {count} meer",
       blocked: "Dit zijn gedeelde onderdelen die {models} nog nodig heeft, dus ze kunnen nog niet worden verwijderd. Verwijder eerst die modellen.",

@@ -2988,6 +2988,7 @@ export const ko = {
         datasetsDescription: "미리보기와 처리에 사용할 Datasets 및 관련 의존성을 준비합니다.",
         mediaLabel: "이미지 및 동영상 모델",
         mediaDescription: "Diffusers와 모델 간 공유 의존성을 준비합니다.",
+        mediaAutomatic: "최근 14일 이내에 이미지 또는 동영상 모델이 로드되어 자동으로 켜졌습니다.",
         advanced: "고급",
         quantizationLabel: "이미지 양자화 사전 검사",
         quantizationDescription: "양자화된 이미지 모델을 처음 로드하기 전에 지원 여부를 확인합니다. RAM 사용량이 잠시 늘어날 수 있습니다.",
@@ -3057,7 +3058,7 @@ export const ko = {
           "API 요청에 지정된 GGUF 모델이 아직 다운로드되어 있지 않으면 해당 모델을 자동으로 다운로드합니다. 이 기능을 사용하면 API 키를 가진 사용자가 디스크 공간과 네트워크 대역폭을 사용할 수 있습니다.",
         keepKv: "해제 후에도 채팅 컨텍스트 유지",
         keepKvDescription:
-          "유휴 해제 전이나 이미지 또는 동영상 모델이 GPU를 사용하기 전에 KV 캐시를 저장해, 이어서 하는 채팅이 기록을 다시 읽지 않도록 합니다. 디스크를 최대 10GB 사용합니다.",
+          "유휴 해제 전이나 이미지 또는 동영상 모델이 GPU를 사용하기 전에 KV 캐시를 저장해, 이어서 하는 채팅이 기록을 다시 읽지 않도록 합니다. 디스크를 최대 32GB 사용합니다.",
         keepKvKeywords: "kv 캐시 컨텍스트 전환 이어서 이미지 동영상",
         apiOnly: "API가 불러온 모델만 해제",
         apiOnlyDescription:
@@ -8304,6 +8305,8 @@ export const ko = {
       queueStoppedDescription: "비교 단계가 실패해 남은 프롬프트는 보내지 않았습니다.",
       queueProgress: "프롬프트 {current} / {total}",
       queuePausedDescription: "다음 메시지를 보내지 못했습니다. 대기열을 재개하여 다시 시도하세요.",
+      messageNotSent: "메시지를 보내지 않았습니다",
+      documentFailedDescription: "{name}을(를) 처리하지 못했습니다. 이 파일 없이도 보낼 수 있습니다.",
       messageNotQueued: "메시지가 대기열에 추가되지 않았습니다",
       messageNotQueuedDescription: "채팅 또는 설정이 변경되었습니다. 다시 보내세요.",
       queueStartFailed: "메시지 대기열을 시작하지 못했습니다",
@@ -9540,6 +9543,9 @@ export const ko = {
       updating: "업데이트하는 중…",
     },
     deleteImpact: {
+      localCounting: "이 모델에 속한 파일을 확인하는 중…",
+      localFiles: "삭제될 파일: {count}개 ({size})",
+      localKept: "이 모델의 파일이 아니므로 폴더에 남습니다: {names}",
       namesPair: "{first} 및 {second}",
       namesMore: "{first}, {second} 외 {count}개",
       blocked: "{models}에서 아직 필요한 공유 자산이므로 지금은 제거할 수 없습니다. 먼저 해당 모델을 삭제하세요.",

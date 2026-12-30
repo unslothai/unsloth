@@ -56,6 +56,7 @@ from core.inference.stt_sidecar import (
     SttUnavailableError,
     _claim_stt_repository,
     _decode_audio_bounded,
+    plain_wav,
     _prepare_stt_cache_for_http,
     _SttDownloadState,
     _training_active,
@@ -903,7 +904,7 @@ class AudioCppSttSidecar:
         # Check before decoding; the cheap probe goes first because materialize prunes the link farm.
         if not audio_cpp_files.is_downloaded(entry):
             self._ensure_model_downloaded(entry)
-        decoded_audio = _decode_audio_bounded(audio, cancel_event)
+        decoded_audio = plain_wav(audio) or _decode_audio_bounded(audio, cancel_event)
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         with _temp_wav(_pcm_to_wav_bytes(decoded_audio)) as path:

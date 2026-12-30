@@ -3118,6 +3118,7 @@ export const sv = {
         datasetsDescription: "Förbered Datasets och dess beroenden för förhandsvisningar och bearbetning.",
         mediaLabel: "Bild- och videomodeller",
         mediaDescription: "Förbered Diffusers och delade modellberoenden.",
+        mediaAutomatic: "På automatiskt eftersom en bild- eller videomodell har lästs in under de senaste 14 dagarna.",
         advanced: "Avancerat",
         quantizationLabel: "Förkontroller för bildkvantisering",
         quantizationDescription: "Kontrollera stödet innan en kvantiserad bildmodell läses in för första gången. Kan tillfälligt öka RAM-användningen.",
@@ -3191,7 +3192,7 @@ export const sv = {
         idleUnsaved: "Inte sparat ännu.",
         keepKv: "Behåll chattkontext mellan avlastningar",
         keepKvDescription:
-          "Spara KV-cachen före en avlastning efter inaktivitet, eller innan en bild- eller videomodell tar över GPU:n, så att återupptagna chattar slipper läsa historiken igen. Upp till 10 GB på disk.",
+          "Spara KV-cachen före en avlastning efter inaktivitet, eller innan en bild- eller videomodell tar över GPU:n, så att återupptagna chattar slipper läsa historiken igen. Upp till 32 GB på disk.",
         keepKvKeywords:
           "kv cache kontext växling återuppta bild video context swap resume image",
         apiOnly: "Avlasta endast modeller som lästs in av API:et",
@@ -8586,6 +8587,8 @@ export const sv = {
         "Ett jämförelsesteg misslyckades; återstående uppmaningar skickades inte.",
       queueProgress: "Uppmaning {current} / {total}",
       queuePausedDescription: "Nästa uppmaning kunde inte skickas. Återuppta kön för att försöka igen.",
+      messageNotSent: "Meddelandet skickades inte",
+      documentFailedDescription: "{name} kunde inte bearbetas. Du kan fortfarande skicka utan filen.",
       messageNotQueued: "Meddelandet lades inte i kön",
       messageNotQueuedDescription: "Chatten eller inställningarna har ändrats. Skicka det igen.",
       queueStartFailed: "Det gick inte att starta uppmaningskön",
@@ -9851,6 +9854,9 @@ export const sv = {
       updating: "Uppdaterar…",
     },
     deleteImpact: {
+      localCounting: "Kontrollerar vilka filer som hör till modellen…",
+      localFiles: "Filer som tas bort: {count} ({size})",
+      localKept: "Hör inte till modellen och blir kvar i mappen: {names}",
       namesPair: "{first} och {second}",
       namesMore: "{first}, {second} och {count} till",
       blocked: "Det här är delade resurser som {models} fortfarande behöver, så de kan inte tas bort än. Ta bort de modellerna först.",

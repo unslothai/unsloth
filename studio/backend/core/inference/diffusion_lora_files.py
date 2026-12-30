@@ -1156,6 +1156,8 @@ def _flux2_names(path: str, family: Optional[str], layers: Optional[dict]) -> Op
         or (native and any(k.startswith("transformer.") for k in named))
         # native lora_down keys are converted here, not left to _fill_missing_alphas
         or any(k.endswith(".alpha") or ".lora_down." in k for k in native)
+        # saved settings name the layers as the file does: diffusers finds none of them after it renamed the layers
+        or (native and _rewrite_metadata(path))
     ):
         return None
     from diffusers.loaders.lora_conversion_utils import (
@@ -1174,6 +1176,86 @@ def _flux2_names(path: str, family: Optional[str], layers: Optional[dict]) -> Op
     if twice:
         raise LoraFileError(f"LoRA key {twice[0]} names a layer another key already adapts")
     return {**converted, **state}
+
+
+_FLUX1_NATIVE = re.compile(
+    r"(?:diffusion_model\.|base_model\.model\.)?"
+    r"((?:double|single)_blocks\.|(?:img|txt|time|vector|guidance)_in\.|final_layer\.)"
+)
+_FLUX1_KOHYA_OUTER = re.compile(
+    r"lora_unet_(?:(?:img|txt|time|vector|guidance)_in|final_layer)[._]"
+)
+
+
+def _flux1_names(pipe: Any, path: str, family: Optional[str], name: str) -> Optional[dict]:
+    """FLUX.1 layer names renamed for diffusers, since its converter drops outer layers; None when diffusers reads it."""
+    if family not in _ALPHA_READ_FAMILIES:
+        return None
+    keys = _source_keys(path)
+    if any(
+        "lokr_" in k or "hada_" in k or "_norm.scale" in k or k.startswith("transformer.")
+        for k in keys
+    ):
+        return None
+    native = [k for k in keys if ".lora" in k and _FLUX1_NATIVE.match(k)]
+    if not (
+        any(".lora_down." not in k and ".lora_up." not in k for k in native)
+        or any(not k.startswith("diffusion_model.") for k in native)
+        or any(_FLUX1_KOHYA_OUTER.match(k) for k in keys)
+        or any("_blocks." not in k for k in native)
+        or (
+            any(
+                k.endswith(".alpha") and (k.startswith("lora_unet_") or _FLUX1_NATIVE.match(k))
+                for k in keys
+            )
+            and _rewrite_metadata(path)
+        )
+    ):
+        return None
+    from diffusers.loaders.lora_conversion_utils import _convert_kohya_flux_lora_to_diffusers
+
+    state = {}
+    for key, value in read_lora_file(path).items():
+        m = _FLUX1_NATIVE.match(key)
+        key = "diffusion_model." + key[m.start(1) :] if m else key
+        if key in state:
+            raise LoraFileError(f"two of its LoRA keys name the layer of {key}")
+        state[key] = value
+    state = normalize_lora(_down_up_names(state), family, _rewrite_metadata(path))
+    # diffusers strips dora_scale itself; the log line about it reads the keys handed over
+    dora = {k: state.pop(k) for k in list(state) if k.endswith(".dora_scale")}
+    converted = _convert_kohya_flux_lora_to_diffusers(
+        {
+            k.replace(".lora_A.", ".lora_down.").replace(".lora_B.", ".lora_up."): v
+            for k, v in state.items()
+        }
+    )
+    out = {
+        k if k.startswith(("transformer.", "text_encoder.")) else f"transformer.{k}": v
+        for k, v in converted.items()
+    }
+    return {**_without_foreign_outer_layers(pipe, out, name), **dora}
+
+
+def _without_foreign_outer_layers(pipe: Any, state: dict, name: str) -> dict:
+    layers = {n.replace("_orig_mod.", ""): m for n, m in pipe.transformer.named_modules()}
+    left_out = set()
+    for key, down in state.items():
+        stem = key.removeprefix("transformer.").removesuffix(".lora_A.weight")
+        if not key.endswith(".lora_A.weight") or "_blocks." in stem or key.startswith("text_"):
+            continue
+        up = state.get(f"transformer.{stem}.lora_B.weight")
+        layer = layers.get(stem)
+        size = (getattr(layer, "in_features", None), getattr(layer, "out_features", None))
+        if up is None or (int(down.shape[1]), int(up.shape[0])) != size:
+            left_out.add(f"transformer.{stem}")
+    if left_out:
+        logger.warning(
+            "diffusion.lora: %s: left out %s, which this model does not have in that size",
+            name,
+            ", ".join(sorted(left_out)),
+        )
+    return {k: v for k, v in state.items() if k.split(".lora_")[0] not in left_out}
 
 
 def _zimage_native_blocks(keys: list) -> Optional[set]:
@@ -1314,7 +1396,7 @@ def _fill_missing_alphas(path: str) -> Optional[dict]:
     present = set(keys) - zero
     fill = {}
     for k in keys:
-        for down in (".lora_down.weight", ".lora_A.weight"):
+        for down in (".lora_down.weight", ".lora_A.weight", ".lora.down.weight"):
             stem = k[: -len(down)]
             # a PEFT-style module with no alpha is left to its metadata / the converter default
             if k.endswith(down) and stem + ".alpha" not in present:
@@ -1352,12 +1434,24 @@ def _down_up_names(state: dict) -> dict:
 
 # diffusers applies a ``.alpha`` beside its own layer names in these families itself.
 _ALPHA_READ_FAMILIES = ("flux.1", "flux.1-kontext", "chroma")
+_DIFFUSERS_ROOTS = ("transformer.", "text_encoder.", "text_encoder_2.")
 _DIFFUSERS_PARTS = (".lora_A.weight", ".lora_B.weight", ".lora.down.weight", ".lora.up.weight")
+
+
+def _alpha_spills_over(keys: list) -> bool:
+    """PEFT gives a layer without an alpha the commonest one of the file, and ``proj_out``'s to every ``*.proj_out``."""
+    present = set(keys)
+    layers = {k[: m.start()] for k in keys if (m := _DOWN_HALF.search(k))}
+    return "transformer.proj_out.alpha" in present or any(
+        f"{s}.alpha" not in present for s in layers
+    )
 
 
 def _alpha_misread(keys: list, family: Optional[str]) -> bool:
     """diffusers converts its own layer names twice, or refuses the file, when ``.alpha`` keys sit beside them."""
-    if family in _ALPHA_READ_FAMILIES or not any(k.endswith(".alpha") for k in keys):
+    if not any(k.endswith(".alpha") for k in keys):
+        return False
+    if family in _ALPHA_READ_FAMILIES and not _alpha_spills_over(keys):
         return False
     own = {k for k in keys if not k.startswith(("text_encoder.", "text_encoder_2."))}
     if not all(k.startswith(("transformer.", "unet.")) for k in own):
@@ -1374,9 +1468,15 @@ def _one_spelling(path: str, family: Optional[str]) -> Optional[dict]:
     try:
         with safe_open(str(path), framework = "pt") as handle:
             keys = list(getattr(handle, "offset_keys", handle.keys)())
+            saved = _METADATA_KEY in (handle.metadata() or {})
     except Exception:  # not a safetensors file: diffusers' loader reports it as before
         return None
-    if not _diffusers_misreads(keys) and not _alpha_misread(keys, family):
+    both = (
+        saved
+        and family in _ALPHA_READ_FAMILIES
+        and any(k.endswith(".alpha") and k.startswith(_DIFFUSERS_ROOTS) for k in keys)
+    )
+    if not both and not _diffusers_misreads(keys) and not _alpha_misread(keys, family):
         return None
     state = _down_up_names(read_lora_file(path))
     encoders: dict = {}
@@ -1674,6 +1774,8 @@ def _load_layers(
         return
     if family not in NORMALIZED_FAMILIES:
         state = _flux2_names(path, family, layers)
+        if state is None:
+            state = _flux1_names(pipe, path, family, name)
         if state is None and layers is not None:
             state = normalize_lora(layers, family, _rewrite_metadata(path))
         if state is None:
