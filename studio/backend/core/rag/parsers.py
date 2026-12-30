@@ -21,6 +21,8 @@ import secrets
 import struct
 import sys
 import threading
+import traceback
+import traceback
 import unicodedata
 import zipfile
 from bisect import bisect_left, bisect_right
@@ -42,6 +44,20 @@ def mupdf_serialized(fn):
             return fn(*args, **kwargs)
 
     return locked
+
+
+def open_document(path: str):
+    """A file that cannot be read is closed again at once.
+
+    PyMuPDF 1.28 keeps it open as long as the error lives, and Windows then lets nobody replace or delete it."""
+    import pymupdf
+    try:
+        return pymupdf.open(path)
+    except Exception as exc:
+        for error in (exc, exc.__cause__):
+            if error is not None:
+                traceback.clear_frames(error.__traceback__)
+        raise
 
 
 def mupdf_isolated(failed = None, seconds: float | None = None):
@@ -1845,7 +1861,7 @@ def _read_pdf(
     doc = (
         pymupdf.open(stream = source, filetype = "pdf")
         if isinstance(source, bytes)
-        else pymupdf.open(source)
+        else open_document(source)
     )
     try:
         if doc.needs_pass:
@@ -1946,8 +1962,7 @@ def parse_pdf_bytes(
 
 @mupdf_isolated()
 def mupdf_document_text(path: str) -> str:
-    import pymupdf
-    with pymupdf.open(path) as doc:
+    with open_document(path) as doc:
         # A tall page keeps paragraphs from splitting at page breaks.
         doc.layout(width = 1000, height = 100000, fontsize = 11)
         paragraphs = [
