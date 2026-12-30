@@ -15,7 +15,7 @@ from utils.scan_memo import in_scan_memo
 from hub.utils import companion_assets, download_registry
 from hub.utils.gguf import gguf_variant_key
 from hub.services.models import cache_inventory
-from hub.services.models.own_model_files import own_model_files
+from hub.services.models.own_model_files import OwnFiles, own_model_files
 from hub.services.models.common import _is_main_gguf_filename
 from hub.utils.paths import is_valid_gguf_variant as _is_valid_gguf_variant
 from hub.utils.paths import is_valid_repo_id as _is_valid_repo_id
@@ -284,13 +284,14 @@ def _delete_impact_blocking(
                 break
 
     ignore = [repo_id, stored_id] if removes_last_checkpoint else []
-    own = own_model_files(scans)
-    required_after = companion_assets.required_companion_bases(
-        scans, ignore_repo_ids = ignore, own_files = own.files
-    )
-
     own_bases = companion_assets.required_companion_bases(
         [_SingleRepoScan(repos)] if repos else [],
+    )
+    # Any other model, such as one for chat, shares no parts, so no folder is read for it.
+    is_base = companion_assets.is_companion_base(repo_id)
+    own = own_model_files(scans) if is_base or own_bases else OwnFiles()
+    required_after = companion_assets.required_companion_bases(
+        scans, ignore_repo_ids = ignore, own_files = own.files
     )
     retained: list[dict] = []
     freeable: list[dict] = []
@@ -330,7 +331,7 @@ def _delete_impact_blocking(
 
         # The orphan list is table-only, so never advertise a base known only by a recorded link.
     target_ids = [repo_id, stored_id]
-    shared = companion_assets.is_companion_base(repo_id) and (
+    shared = is_base and (
         variant is None or _variant_is_a_required_companion_asset(repo_id, variant, own.files)
     )
     blocked_by = (

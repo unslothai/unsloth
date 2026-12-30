@@ -1734,8 +1734,8 @@ def _delete_cached_model_blocking(
             raise HTTPException(
                 status_code = 409,
                 detail = (
-                    f"Unsloth cannot read {own.unread[0]}, and a model there may need {repo_id}. "
-                    "Connect the drive or remove that folder from the model folders first."
+                    "Unsloth cannot read one of your model folders now, and a model there may need "
+                    f"{repo_id}. Connect the drive or remove that folder from the model folders first."
                 ),
             )
 

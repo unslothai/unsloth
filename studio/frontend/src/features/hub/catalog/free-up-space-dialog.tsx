@@ -124,7 +124,7 @@ export const FreeUpSpaceDialog = memo(function FreeUpSpaceDialog({
         ) : error ? (
           <p className="py-6 text-ui-13 text-destructive">{error}</p>
         ) : unread.withheld ? (
-          <p className="break-words py-6 text-ui-13 text-muted-foreground" data-testid="free-up-space-withheld">
+          <p className="py-6 text-ui-13 text-muted-foreground [overflow-wrap:anywhere]" data-testid="free-up-space-withheld">
             Unsloth cannot read {unread.unread_folders?.join(", ")} now. A model there may need any
             of these files, so none are listed. Connect the drive, or remove the folder from your
             model folders.
@@ -167,7 +167,7 @@ export const FreeUpSpaceDialog = memo(function FreeUpSpaceDialog({
           </ul>
         )}
         {!loading && !error && !unread.withheld && unread.unread_folders?.length ? (
-          <p className="break-words text-ui-12p5 text-muted-foreground" data-testid="free-up-space-unread">
+          <p className="text-ui-12p5 text-muted-foreground [overflow-wrap:anywhere]" data-testid="free-up-space-unread">
             Not checked, because Unsloth cannot read it: {unread.unread_folders.join(", ")}
           </p>
         ) : null}

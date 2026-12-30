@@ -700,7 +700,11 @@ def _own_file_bases(own: OwnFile) -> set[str]:
     from core.inference.diffusion_families import named_variant_base
 
     named = named_variant_base(own.family, own.folder, own.file) or own.family.base_repo
-    by_width = klein_base_for_pick(own.family, named, own.folder, own.file, allow_network = False)
+    try:
+        by_width = klein_base_for_pick(own.family, named, own.folder, own.file, allow_network = False)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable header leaves the name
+        logger.debug("Could not read the width of %s: %s", own.name, exc)
+        by_width = named
     return _bases_of(own.family, own.folder, own.file) | _with_mirrors({named, by_width})
 
 

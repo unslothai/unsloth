@@ -195,6 +195,14 @@ def test_every_family_keeps_its_own_repositories(pc):
     for repo, _name in companion_assets._sd_cpp_component_specs(image, "/m", "q.safetensors"):
         assert needed[repo.lower()] == {"q"}
 
+    def hosted(folder: str) -> bool:
+        whole = companion_assets.OwnFile("p", folder, None, "image", image)
+        needed = companion_assets.required_companion_bases([], own_files = [whole])
+        assert "unsloth/qwen-image-2.1" not in needed
+        return "unsloth/qwen-image-2.1-fp8" in needed
+
+    assert hosted("/m/Qwen-Image-2.1") and not hosted("/m/my-mix")
+
 
 def test_a_lora_and_a_vae_keep_nothing(pc):
     pc.base()
@@ -232,9 +240,12 @@ def test_a_folder_that_is_gone_leads_to_no_deletion(pc, tmp_path):
     assert (answer["companions"], answer["withheld"]) == ([], True)
     assert answer["unread_folders"] == [str(drive)]
     assert pc.ask()["unread_folders"] == [str(drive)]
+    from hub.utils.host_paths import redact_host_paths
+
+    assert str(drive) not in str(redact_host_paths(answer, via_api_key = True))
     with pytest.raises(HTTPException) as refused:
         pc.delete(BASE, orphan = True)
-    assert refused.value.status_code == 409 and str(drive) in refused.value.detail
+    assert refused.value.status_code == 409 and str(drive) not in refused.value.detail
     assert (base / "snapshots").is_dir()
     (tmp_path / "unplugged").rename(drive)
     assert pc.free() == [BASE]
@@ -276,3 +287,16 @@ def test_another_account_sees_no_file_names(pc, monkeypatch):
     monkeypatch.setattr(account_access, "filter_model_rows", lambda rows, **_k: [])
     found = own_model_files.own_model_files(scans)
     assert found == own_model_files.OwnFiles()
+
+
+def test_a_chat_model_reads_no_folder(pc, monkeypatch):
+    pc.cached("org/chat", {"config.json": "{}", "model.safetensors": "x"})
+    pc.register()
+
+    def read(*_a, **_k):
+        raise AssertionError("read a folder")
+
+    monkeypatch.setattr(companion_cleanup, "own_model_files", read)
+    monkeypatch.setattr(own_model_files, "own_model_files", read)
+    assert pc.ask("org/chat")["blocked_by"] == []
+    assert pc.delete("org/chat")["status"] == "deleted"

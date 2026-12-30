@@ -113,7 +113,11 @@ def _own_files(row) -> list[OwnFile]:
     shown = getattr(row, "_scan_model_id", None) or (path.name if is_file else None)
     found = []
     for name in names:
-        family = local_pick_family(folder, name, video = row.task == _VIDEO_GEN_TASK)
+        try:
+            family = local_pick_family(folder, name, video = row.task == _VIDEO_GEN_TASK)
+        except Exception as exc:  # noqa: BLE001 -- the loader asks the same question, so it cannot run
+            logger.warning("Could not tell the family of a local model file: %s", exc)
+            continue
         if family is not None:
             label = shown or (name if name and len(names) == 1 else path.name)
             found.append(OwnFile(label, str(folder), name, *family))
@@ -121,7 +125,7 @@ def _own_files(row) -> list[OwnFile]:
 
 
 def _and_parents(path: str) -> list[str]:
-    real = Path(os.path.realpath(path))
+    real = Path(os.path.normcase(os.path.realpath(path)))
     return [str(real), *map(str, real.parents)]
 
 
@@ -134,7 +138,7 @@ def own_model_files(cache_scans, *, fresh: bool = False) -> OwnFiles:
     rows = _listed_rows(folders, fresh)
     rows = [*rows, *_rows_of_typed_paths(rows)]
     cached = {
-        os.path.realpath(repo.repo_path)
+        os.path.normcase(os.path.realpath(repo.repo_path))
         for scan in cache_scans or ()
         for repo in getattr(scan, "repos", ()) or ()
         if getattr(repo, "repo_path", None)

@@ -209,7 +209,7 @@ export function DeleteImpactSummary({ impact }: { impact: DeleteImpact | null })
   if (impact.blocked_by.length > 0) {
     const ownFiles = impact.own_files_blocking ?? [];
     return (
-      <span className="mt-2 block space-y-1 break-words text-ui-12p5">
+      <span className="mt-2 block space-y-1 text-ui-12p5 [overflow-wrap:anywhere]">
         <span className="block text-destructive">
           {t("composerModelPicker.deleteImpact.blocked", { models: joinNames(impact.blocked_by) })}
         </span>
@@ -235,7 +235,7 @@ export function DeleteImpactSummary({ impact }: { impact: DeleteImpact | null })
         {t("composerModelPicker.deleteImpact.reclaimed", { size: formatBytes(impact.reclaimed_bytes) })}
       </span>
       {impact.unread_folders?.length ? (
-        <span className="block break-words text-destructive" data-testid="delete-impact-unread">
+        <span className="block text-destructive [overflow-wrap:anywhere]" data-testid="delete-impact-unread">
           {t("composerModelPicker.deleteImpact.unread", { path: joinNames(impact.unread_folders) })}
         </span>
       ) : null}
