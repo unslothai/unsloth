@@ -286,9 +286,10 @@ def test_a_connection_outlives_a_pause_of_five_seconds():
         connection.close()
 
 
-def test_run_server_keeps_connections_like_the_lan_address():
+@pytest.mark.parametrize("path", ["run.py", "hub/modelscope/router.py"])
+def test_the_other_servers_keep_connections_as_long(path):
     """AST-only, as above."""
-    source = (Path(__file__).resolve().parents[1] / "run.py").read_text(encoding = "utf-8")
+    source = (Path(__file__).resolve().parents[1] / path).read_text(encoding = "utf-8")
     values = [
         getattr(node.value, "id", None)
         for node in ast.walk(ast.parse(source))
