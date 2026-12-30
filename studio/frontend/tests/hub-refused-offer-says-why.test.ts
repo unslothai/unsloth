@@ -23,7 +23,7 @@ interface Window {
 /** Download on the card of the Hub: the window it opens, or what it says instead. */
 async function click(refusedKinds: string[], filename?: string) {
   const said: { window?: Window; error?: string } = {};
-  const { useRequiredAssetsDownload } = loadWithStubs<{
+  const { useRequiredAssetsDownload: card } = loadWithStubs<{
     useRequiredAssetsDownload: (of: object) => { request: (fallback: () => void) => Promise<void> };
   }>(new URL("../src/features/hub/catalog/use-required-assets-download.tsx", import.meta.url), {
     "react/jsx-runtime": jsx,
@@ -62,7 +62,7 @@ async function click(refusedKinds: string[], filename?: string) {
     "../download-manager/required-assets-dialog": { RequiredAssetsDownloadDialog: () => null },
     "../download-manager/use-hub-download-queue": { enqueueHubDownload: () => undefined },
   });
-  const hub = useRequiredAssetsDownload({ repoId: "org/model", runtime: "video", filename });
+  const hub = card({ repoId: "org/model", runtime: "video", filename });
   await hub.request(() => assert.fail("the whole repository"));
   return said;
 }

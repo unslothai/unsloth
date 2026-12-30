@@ -420,6 +420,32 @@ def test_auto_is_named_only_where_auto_fits(hub, pc, monkeypatch):
     assert _plan(transformer_quant = None)["incompatible_reason"].endswith("Pick a smaller model.")
 
 
+def test_no_listed_name_leaves_the_folder(tmp_path, monkeypatch):
+    from core.inference import planned_weights as planned
+
+    monkeypatch.setattr(planned, "_read", lambda *a: b"{}")
+    monkeypatch.setattr(planned.tempfile, "tempdir", str(tmp_path))
+    good = [
+        "model_index.json",
+        "text_encoder_2/config.json",
+        "vae/model-00001-of-00002.safetensors",
+    ]
+    bad = [
+        f"{tmp_path}/config.json",
+        "../config.json",
+        "/config.json",
+        "..\\up/config.json",
+        "c:/config.json",
+    ]
+    bad.append("a/b/config.json")
+    files = [planned.PlannedFile(name, 9, "../../blob") for name in good + bad]
+    with planned.header_folder("org/names", COMMIT, files) as folder:
+        written = {
+            str(p.relative_to(folder).as_posix()) for p in tmp_path.rglob("*") if p.is_file()
+        }
+    assert written == set(good)
+
+
 def test_diffusers_is_imported_in_turn(tmp_path, monkeypatch):
     """Page and plan are first in it at the same time: beside another importer it stays broken for the process."""
     from core.inference import diffusion_cast_cache, planned_card_floor

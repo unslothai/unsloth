@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import tempfile
 import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, Iterable, Iterator, NamedTuple, Optional
 
 from . import diffusion_component_sizes as sizes, diffusion_prequant_cache as quant_cache
@@ -24,6 +25,11 @@ _LOCK = threading.Lock()
 _READ: OrderedDict[tuple, bytes] = OrderedDict()
 
 
+# These names become paths here: one folder deep, as from_pretrained reads them, and none that leaves the folder.
+_NAME = re.compile(r"\w[\w.-]*(/\w[\w.-]*)?", re.ASCII)
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
 class PlannedFile(NamedTuple):
     name: str
     size: int
@@ -31,8 +37,8 @@ class PlannedFile(NamedTuple):
 
 
 def _wanted(files: Iterable[PlannedFile]) -> list[PlannedFile]:
-    """The configs, and what tells the size of each part with weights: one folder deep, as from_pretrained reads them."""
-    files = [f for f in files if len(PurePosixPath(f.name).parts) <= 2]
+    """The configs, and what tells the size of each part with weights."""
+    files = [f for f in files if _NAME.fullmatch(f.name)]
     folders = {f.name.split("/")[0] for f in files if "/" in f.name and _is_weight(f.name)}
     return [
         f
@@ -104,7 +110,7 @@ def _contents(
 def _write(root: Path, file: PlannedFile, data: bytes, here: bool) -> None:
     path = root / "files" / file.name
     path.parent.mkdir(parents = True, exist_ok = True)
-    if _is_weight(file.name) and file.sha256:
+    if _is_weight(file.name) and _SHA256.fullmatch(file.sha256 or ""):
         # As in the Hub cache: the cast cache knows a file by the name of its blob.
         blob = root / "blobs" / file.sha256
         blob.parent.mkdir(exist_ok = True)
