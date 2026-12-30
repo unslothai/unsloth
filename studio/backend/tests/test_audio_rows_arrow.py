@@ -110,8 +110,10 @@ class _Clips:
         n,
         damaged = (),
         texts = None,
+        speakers = (),
     ):
         self.n, self.damaged, self.texts = n, damaged, texts or {}
+        self.speakers = dict(enumerate(speakers))
 
     def cast_column(self, *args, **kwargs):
         return self
@@ -125,7 +127,7 @@ class _Clips:
         return {
             "audio": {"array": np.full(1000 + idx, idx, dtype = np.float32), "sampling_rate": 24000},
             "text": self.texts.get(idx, f"clip {idx}"),
-            "source": str(idx % 2),
+            "source": self.speakers.get(idx, str(idx % 2)),
         }
 
 
@@ -138,9 +140,11 @@ class _Processor:
     ):
         self.tokenizer = types.SimpleNamespace(init_kwargs = {})
         self.trainer, self.stop_after, self.bad, self.calls = trainer, stop_after, bad, 0
+        self.turns = []
 
     def apply_chat_template(self, conversation, **kwargs):
         self.calls += 1
+        self.turns.append((conversation[0]["role"], conversation[0]["content"][0]["text"]))
         if self.stop_after is not None and self.calls == self.stop_after:
             self.trainer.should_stop = True
         audio = torch.from_numpy(conversation[0]["content"][1]["path"])
@@ -240,3 +244,21 @@ def test_each_clip_is_decoded_once(csm_trainer, monkeypatch):
     run(3)
 
     assert reads.count("array") == 3
+
+
+def test_csm_rows_without_a_speaker_are_speaker_0_and_a_transcript_can_be_0(monkeypatch):
+    monkeypatch.setattr(tmod, "should_use_mlx_training_backend", lambda: False)
+    processor = _Processor()
+    monkeypatch.setattr(transformers.AutoProcessor, "from_pretrained", lambda *a, **k: processor)
+    trainer = tmod.UnslothTrainer()
+    trainer.model_name = "org/csm"
+    trainer._preprocess_csm_dataset(
+        _Clips(5, texts = {0: 0, 1: 7}, speakers = (None, 0, "", float("nan"), "b"))
+    )
+    assert processor.turns == [
+        ("0", "0"),
+        ("0", "7"),
+        ("0", "clip 2"),
+        ("0", "clip 3"),
+        ("b", "clip 4"),
+    ]
