@@ -8906,14 +8906,15 @@ export function createOpenAIStreamAdapter(
                 if (toolEvent.type === "tool_output" && toolEvent.network_request) {
                   const id = resolveToolPartId((toolEvent.tool_call_id as string) || "");
                   const request = parseNetworkRequest(toolEvent.network_request);
-                  if (
-                    request?.kind === "website" &&
-                    userTypedHost(request.host, survivingMessages)
-                  ) {
-                    void resolveNetworkRequest(request.sessionId, request.id, "allow").catch(
-                      () => undefined,
-                    );
-                  } else if (id && request !== undefined) {
+                  if (request?.kind === "website") {
+                    const source = userTypedHost(request.host, survivingMessages)
+                      ? [...survivingMessages].reverse().find(message => message.role === "user")
+                      : undefined;
+                    if (source?.id && await resolveNetworkRequest(
+                      request.sessionId, request.id, "allow", false, source.id,
+                    ).catch(() => false)) continue;
+                  }
+                  if (id && request !== undefined) {
                     useChatRuntimeStore.getState().setToolNetworkRequest(
                       id,
                       request,

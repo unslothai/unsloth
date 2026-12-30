@@ -593,6 +593,32 @@ class TestDecisionRoute:
             json = {"request_id": request_id, "session_id": session, "decision": decision},
         )
 
+    def test_automatic_allow_needs_a_matching_saved_site(self, client, monkeypatch):
+        from storage import studio_db
+
+        request_id, slot = network_requests.begin_request(
+            "session-1", OWNER.account_id, "example.org", thread_id = "thread-1", user_message_id = "m"
+        )
+        saved = {
+            "role": "user",
+            "content": [{"type": "text", "text": "Open https://example.org"}],
+            "metadata": {"submission": {"text": "Open https://example.org", "sites": ["example.org"]}},
+        }
+        monkeypatch.setattr(
+            studio_db,
+            "get_chat_message",
+            lambda t, m: saved if (t, m) == ("thread-1", "m") else None,
+        )
+        answer = {"request_id": request_id, "session_id": "session-1", "decision": "allow"}
+        with client(OWNER) as http:
+            url = "/api/inference/network-decision"
+            http.post(url, json = answer)
+            assert slot["decision"] is None
+            for source in ("other", "m"):
+                reply = http.post(url, json = {**answer, "source_message_id": source})
+                assert reply.json()["resolved"] is (source == "m")
+        assert slot["decision"] == "selected" and not slot["clicked"]
+
     def test_always_allow_adds_the_asked_website_to_the_allowed_list(self, client):
         request_id, slot = network_requests.begin_request(
             "session-1", OWNER.account_id, "example.org"

@@ -46,7 +46,6 @@ import {
   isTypedPart,
   splitInlinePastes,
 } from "@/features/chat/utils/pasted-text";
-import { noteOutsideText, typedSitesIn } from "@/features/chat/utils/typed-sites";
 import { NewChatNonceContext } from "@/features/chat/query-draft";
 import { useInDetachedChat } from "@/features/chat/runtime-provider";
 import { type TranslationKey, translate, useT } from "@/i18n";
@@ -162,7 +161,6 @@ async function runEnhance(
           stream,
           { threadId },
         );
-    noteOutsideText(after, typedSitesIn(before) ?? []);
     stream(after);
     const left = settled || typedOnly ? [] : shown.getState().attachments;
     const used = pastes.filter((paste) =>

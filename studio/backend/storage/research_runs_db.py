@@ -14,7 +14,7 @@ import time
 from typing import Any
 
 from core.inference.message_content import content_to_text
-from core.inference.web_access_policy import check_url_access, named_sites, normalize_website_policy
+from core.inference.web_access_policy import check_url_access, normalize_website_policy, selected_sites
 from storage.chat_generation_runs_db import API_MONITOR_ORIGIN_FIELD
 from storage.studio_db import get_connection as _studio_connection, insert_server_chat_message
 
@@ -270,28 +270,17 @@ def _bind_assistant_locked(
 def _initial_config(conn, thread_id, user_message_id, config, handoff_via_api_key):
     if handoff_via_api_key:
         config = {**config, "viaApiKey": True}
-    # Freeze consent with the run: earlier turns can be edited while the plan waits.
+    # A previous turn's one-time selection cannot authorize a new request.
+    row = conn.execute(
+        """SELECT content_json, metadata_json FROM chat_messages
+           WHERE thread_id=? AND id=? AND role='user'""", (thread_id, user_message_id)
+    ).fetchone()
+    text, metadata = "", {}
+    if row:
+        text = content_to_text(_loads(row[0], [])).strip()
+        metadata = _loads(row[1], {}) or {}
     if not config.get("viaApiKey"):
-        rows = conn.execute(
-            """WITH RECURSIVE branch(id) AS (
-                   SELECT ? UNION
-                   SELECT m.parent_id FROM chat_messages m JOIN branch b ON m.id=b.id
-                   WHERE m.thread_id=?
-               )
-               SELECT content_json, metadata_json FROM chat_messages JOIN branch USING(id)
-               WHERE thread_id=? AND role='user'""",
-            (user_message_id, thread_id, thread_id),
-        )
-        sites = set()
-        for content, metadata in rows:
-            named = named_sites(content_to_text(_loads(content, [])).strip())
-            if named:
-                typed = (_loads(metadata, {}) or {}).get("typedSites")
-                if typed is None:
-                    sites.update(named)
-                elif isinstance(typed, list):
-                    sites.update(site for site in named if site in typed)
-        config = {**config, "namedSites": sorted(sites)}
+        config = {**config, "namedSites": sorted(selected_sites(text, metadata))}
     return json.dumps(config, ensure_ascii = False)
 
 

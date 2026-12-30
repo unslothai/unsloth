@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { addDraftFiles, draftFiles, savedFilesAreOurs, forgetDraftFiles, hasDraftFiles, keepDraftFiles, returnDraftFiles, takeDraftFiles } from "./draft-files.ts";
-import { noteOutsideText, typedSitesIn } from "./typed-sites.ts";
+import { restoreOrigins, savedOrigins } from "./typed-sites.ts";
 
 // account-transition.ts clears chat-draft prefix on account switch.
 const DRAFT_KEY = "chat-draft:latest";
@@ -51,7 +51,7 @@ export function readComposerDraft(key: string): string | null {
 function readDraftText(key: string): string {
   const text = readComposerDraft(key) ?? "";
   const typedSites = readComposerDraft(TYPED_SITES_PREFIX + slotId(key));
-  if (typedSites) noteOutsideText(text, parsePastes(typedSites));
+  restoreOrigins(key, text, typedSites);
   return text;
 }
 
@@ -145,8 +145,7 @@ export function writeComposerDraft(key: string, text: string): void {
   }
   try {
     writeSlot(key, text || null);
-    const typedSites = typedSitesIn(text);
-    writeSlot(TYPED_SITES_PREFIX + slotId(key), typedSites && JSON.stringify(typedSites));
+    writeSlot(TYPED_SITES_PREFIX + slotId(key), savedOrigins(key, text));
   } catch {
   }
   if (text) storeMemoryOff(key);

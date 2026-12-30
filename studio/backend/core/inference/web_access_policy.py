@@ -25,8 +25,33 @@ _SITE_FILTER_LIMIT = 8
 _SITE_SEPARATOR = re.compile(r"""[\s<>"`(){}\[\]]+""")
 
 
-def named_sites(text: str) -> set[str]:
-    if len(text) > 300 or len(text.splitlines()) != 1:
+def selected_sites(text: str, metadata: Any) -> set[str]:
+    """Accept an explicit selection on this exact revision, never an inferred mention."""
+    submitted = metadata.get("submission") if isinstance(metadata, dict) else None
+    if not isinstance(submitted, dict) or submitted.get("text") != text.strip():
+        return set()
+    sites = submitted.get("sites")
+    if not isinstance(sites, list) or not sites or len(sites) > 8:
+        return set()
+    return named_sites(text, marked = True).intersection(s for s in sites if isinstance(s, str))
+
+
+def site_decision(host: str, *, selected = (), approved = False, policy = None) -> str:
+    """Apply live blocks and run constraints before any per-message or user grant."""
+    try:
+        host = normalize_domain(host)
+    except ValueError:
+        return "deny"
+    verdict = network_firewall.decide(host)
+    if verdict == "deny" or (policy and not hostname_allowed(host, policy)):
+        return "deny"
+    if verdict == "allow" or approved or host.removeprefix("www.") in selected:
+        return "allow"
+    return "ask"
+
+
+def named_sites(text: str, *, marked: bool = False) -> set[str]:
+    if not marked and (len(text) > 300 or len(text.splitlines()) != 1):
         return set()
     sites = set()
     for token in _SITE_SEPARATOR.split(text):

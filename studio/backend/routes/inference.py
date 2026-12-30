@@ -26833,6 +26833,21 @@ async def network_decision(
     if question is None:
         raise HTTPException(status_code = 404, detail = "No pending network request")
     host, kind = question
+    decision = body.decision
+    if body.source_message_id is not None:
+        if (
+            decision != "allow"
+            or body.clicked
+            or via_api_key_context()
+            or kind != "website"
+            or not await asyncio.to_thread(
+                network_requests.selected_in_chat,
+                body.request_id, body.source_message_id, account_id,
+            )
+        ):
+            # A missing or edited message still needs the ordinary approval card.
+            return {"resolved": False}
+        decision = "selected"
     if body.decision == "always":
         if kind != "website" or not is_owner_context() or via_api_key_context():
             raise HTTPException(
@@ -26845,10 +26860,11 @@ async def network_decision(
             raise HTTPException(status_code = 400, detail = str(exc)) from exc
     if not network_requests.resolve_request(
         body.request_id,
-        body.decision,
+        decision,
         body.session_id,
         account_id,
         clicked = body.clicked and not via_api_key_context(),
+        require_click = True,
     ):
         raise HTTPException(status_code = 404, detail = "No pending network request")
     if body.decision == "always":

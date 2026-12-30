@@ -26,36 +26,55 @@ async function openPage() {
   const sites = (await import(`../src/features/chat/utils/typed-sites.ts?page=${++pages}`)) as TypedSites;
   sites.watchPastes();
   Reflect.deleteProperty(globalThis, "document");
-  const composer = { matches: () => true };
-  const send = (text: string) => {
+  const composer = { matches: () => true, dataset: {originKey:"chat"} };
+  const send = (text: string, choices: string[] = []) => {
     const message = { role: "user", content: [{ type: "text", text }], metadata: { custom: {} as Record<string, unknown> } };
-    sites.markTypedSites(message);
+    sites.stageSubmission("chat", sites.submission("chat", text, choices));
+    sites.markTypedSites(message, "chat");
     return message;
   };
   return {
     ...sites,
     send,
-    paste(text: string, target = composer) {
-      listeners.paste({ target, clipboardData: { getData: () => text.replace(/\n/g, "\r\n") } });
+    select(value: string, selectionStart: number, selectionEnd: number) {
+      Object.assign(composer, { value, selectionStart, selectionEnd });
+      listeners.beforeinput({ target: composer });
+    },
+    edit(value: string, inputType: string) {
+      Object.assign(composer, { value });
+      listeners.input({ target: composer, inputType });
+    },
+    paste(text: string, target = composer as {matches():boolean}) {
+      if (target.matches()) {
+        this.select("", 0, 0);
+        this.edit(text, "insertFromPaste");
+      }
       return text;
     },
     drop(text: string) {
-      listeners.drop({ target: composer, dataTransfer: { getData: () => text } });
+      this.select("", 0, 0);
+      this.edit(text, "insertFromDrop");
       return text;
     },
     cut(value: string, selectionStart = 0, selectionEnd = value.length) {
-      listeners.cut({ target: { ...composer, value, selectionStart, selectionEnd } });
+      this.select(value, selectionStart, selectionEnd);
+      this.edit(value.slice(0,selectionStart)+value.slice(selectionEnd), "deleteByCut");
       return value.slice(selectionStart, selectionEnd);
     },
     type(text: string) {
-      for (const data of text) listeners.input({ target: composer, inputType: "insertText", data });
+      let value = "";
+      for (const data of text) {
+        this.select(value, value.length, value.length);
+        value += data;
+        this.edit(value, "insertText");
+      }
       return text;
     },
     asks: (host: string, text: string) => !sites.userTypedHost(host, [send(text)]),
   };
 }
 
-test("an address the user typed needs no card, a lookalike still does", async () => {
+test("a typed address needs a selection, and a lookalike cannot grant it", async () => {
   const page = await openPage();
   for (const text of [
     "fetch https://www.iana.org/ for me",
@@ -69,8 +88,8 @@ test("an address the user typed needs no card, a lookalike still does", async ()
     "iana.org:8080",
     `${"I need this for a short note to my team. ".repeat(10)}\nPlease read iana.org for me.`,
   ]) {
-    assert.equal(page.asks("www.iana.org", text), false, text);
-    assert.equal(page.asks("iana.org", text), false, text);
+    assert.equal(page.asks("www.iana.org", text), true, text);
+    assert.equal(page.asks("iana.org", text), true, text);
   }
   for (const text of [
     "tell me about iana",
@@ -95,7 +114,7 @@ test("an address the user typed needs no card, a lookalike still does", async ()
     ["my_host.example.com", "curl https://my_host.example.com/status"],
     ["example.com", "curl https://alice:secret@example.com/docs"],
   ]) {
-    assert.equal(page.asks(host, text), false, text);
+    assert.equal(page.asks(host, text), true, text);
   }
 });
 
@@ -128,14 +147,14 @@ test("blank edges of a pasted text make no difference", async () => {
         page.paste(pasted);
         for (const text of [pasted, `Look:${pasted}`, `${pasted}Why?`, `Look: ${pasted} Why?`, `Look:\n${pasted}\nWhy?`]) {
           assert.equal(page.asks("example.com", text), true, JSON.stringify(text));
-          assert.deepEqual(page.typedSitesIn(text), [], JSON.stringify(text));
+          assert.deepEqual(page.submission("chat", text, []).sites, [], JSON.stringify(text));
         }
-        assert.equal(page.asks("example.com", `${pasted}\nPlease open example.com`), false, "typed below");
+        assert.equal(page.asks("example.com", `${pasted}\nPlease open example.com`), true, "typed below");
       }
     }
     const page = await openPage();
-    assert.equal(page.asks("example.com", page.paste(`${edge}https://example.com/times${edge}`)), false, "alone");
-    page.notePastedText(`${edge}See [the times](https://example.org/times)${edge}`, `${edge}See the times${edge}`);
+    assert.equal(page.asks("example.com", page.paste(`${edge}https://example.com/times${edge}`)), true, "alone");
+    page.paste(`${edge}See [the times](https://example.org/times)${edge}`);
     assert.equal(page.asks("example.org", `${edge}See [the times](https://example.org/times)${edge}`), true, "formatted");
   }
 });
@@ -143,19 +162,19 @@ test("blank edges of a pasted text make no difference", async () => {
 test("formatted text asks for the links it brings", async () => {
   const page = await openPage();
   const markdown = "See [the times](https://example.com/times) now";
-  page.notePastedText(markdown, "See the times now");
+    page.paste(markdown);
   assert.equal(page.asks("example.com", `${markdown}\n\nWhat is there?`), true);
-  page.notePastedText("[Example](https://example.org/docs)", "https://example.org/docs");
-  assert.equal(page.asks("example.org", "[Example](https://example.org/docs) what is this?"), false, "one address, named by its page");
+    page.paste("[Example](https://example.org/docs)");
+  assert.equal(page.asks("example.org", "[Example](https://example.org/docs) what is this?"), true, "one address, named by its page");
 });
 
 test("pasting in Search does not change how chat handles a single address", async () => {
   const page = await openPage();
   page.paste("Read: https://example.com", { matches: () => false });
-  assert.equal(page.asks("example.com", `Read: ${page.paste("https://example.com")}`), false);
+  assert.equal(page.asks("example.com", `Read: ${page.paste("https://example.com")}`), true);
 });
 
-test("an address pasted alone counts as typed", async () => {
+test("a pasted address still requires a selection", async () => {
   const page = await openPage();
   for (const pasted of [
     "https://example.com/docs/file.html?a=b.c#d",
@@ -164,26 +183,26 @@ test("an address pasted alone counts as typed", async () => {
     "//example.com/docs",
     "https://alice:secret@example.com/docs",
   ]) {
-    assert.equal(page.asks("example.com", `${page.paste(pasted)} what is this?`), false, pasted);
+    assert.equal(page.asks("example.com", `${page.paste(pasted)} what is this?`), true, pasted);
   }
 });
 
-test("a paste never takes away what the user typed", async () => {
+test("cutting and pasting never selects a site", async () => {
   const page = await openPage();
   page.paste(MAIL);
   assert.equal(page.asks("example.com", MAIL), true);
-  assert.equal(page.asks("example.com", `${MAIL}\n\nOpen example.com please`), false);
-  assert.equal(page.asks("example.com", `Does example.com fit this mail?\n${MAIL}`), false);
-  assert.equal(page.asks("example.com", "open https://example.com/times please"), false, "typed by hand in another chat");
+  assert.equal(page.asks("example.com", `${MAIL}\n\nOpen example.com please`), true);
+  assert.equal(page.asks("example.com", `Does example.com fit this mail?\n${MAIL}`), true);
+  assert.equal(page.asks("example.com", "open https://example.com/times please"), true, "typed by hand in another chat");
   const typed = "Does iana.org fit this mail?";
-  assert.equal(page.asks("iana.org", page.paste(page.cut(typed))), false, "cut and pasted back");
+  assert.equal(page.asks("iana.org", page.paste(page.cut(typed))), true, "cut and pasted back");
   assert.equal(page.asks("example.com", page.paste(page.cut(`Hello. ${MAIL}`, 40))), true, "pasted text cut and pasted back");
 });
 
-test("words typed by hand count although the same ones were pasted before", async () => {
+test("manually retyping a site does not select it", async () => {
   const page = await openPage();
   assert.equal(page.asks("example.com", page.paste("visit https://example.com")), true);
-  assert.equal(page.asks("example.com", page.type("please visit https://example.com")), false);
+  assert.equal(page.asks("example.com", page.type("please visit https://example.com")), true);
   assert.equal(page.asks("example.com", page.paste("visit https://example.com")), true, "pasted again");
   page.type("please visit https://example.com.evil.test");
   assert.equal(page.asks("example.com", "visit https://example.com"), true, "a longer name was typed");
@@ -195,65 +214,54 @@ test("only what stands in the message counts", async () => {
   assert.equal(page.asks("example.com", page.paste(MAIL)), true, "a longer name was typed before");
   page.paste("Please summarize https://example.org");
   assert.equal(page.asks("example.org", "Please summarize https://example.org"), true, "it begins like the text it replaced");
-  assert.deepEqual(page.send("no address in here").metadata.custom, {});
+  assert.deepEqual(page.submission("chat", "no address in here", []).sites, []);
 });
 
-test("a message keeps what was typed for later questions, Edit and Retry", async () => {
+test("a selection applies only to the same turn and text", async () => {
   const page = await openPage();
-  page.paste(MAIL);
-  const [typed, pasted] = ["open iana.org", MAIL].map((text) => JSON.parse(JSON.stringify(page.send(text))));
+  const typed = page.send("open iana.org", ["iana.org"]);
+  const pasted = page.send(MAIL);
   const later = await openPage();
-  assert.equal(later.userTypedHost("iana.org", [typed, pasted]), true);
-  assert.equal(later.userTypedHost("example.com", [typed, pasted]), false);
-  for (const message of [typed, pasted]) later.noteSentMessage(message);
-  assert.equal(later.asks("iana.org", "please open iana.org"), false);
-  assert.equal(later.asks("example.com", `${MAIL} Thanks`), true);
+  assert.equal(later.userTypedHost("www.iana.org", [typed]), true);
+  assert.equal(later.userTypedHost("iana.org", [typed,pasted]), false);
+  assert.equal(later.userTypedHost("example.com", [typed,pasted]), false);
+  assert.equal(later.userTypedHost("iana.org", [page.send("iana.org.evil.test", ["iana.org"])]), false);
+  typed.content[0].text += " later";
+  assert.equal(later.userTypedHost("iana.org", [typed]), false);
 });
 
-test("in a message from before the mark a short line counts as typed", async () => {
+test("legacy messages without provenance require confirmation", async () => {
   const page = await openPage();
   const old = (text: string, role = "user") => [{ role, content: [{ type: "text", text }], metadata: { custom: {} } }];
-  assert.equal(page.userTypedHost("example.com", old("what is on example.com ?")), true);
+  assert.equal(page.userTypedHost("example.com", old("what is on example.com ?")), false);
   assert.equal(page.userTypedHost("example.com", old(MAIL)), false);
   assert.equal(page.userTypedHost("example.com", old(`${"word ".repeat(70)} example.com`)), false);
   assert.equal(page.userTypedHost("example.com", old("read example.com", "assistant")), false);
 });
 
-test("a draft, a shared draft and a waiting message keep it over a reload", async () => {
-  const load = <T>(module: string, tab: string) => import(`../src/features/chat/utils/${module}.ts?${tab}`) as Promise<T>;
-  type Draft = typeof import("../src/features/chat/utils/composer-draft.ts");
-  const { noteOutsideText, typedSitesIn } = await import("../src/features/chat/utils/typed-sites.ts");
-  const text = "open iana.org\n\nAnna: new times are on https://example.com/times";
-  noteOutsideText("Anna: new times are on https://example.com/times");
-  assert.deepEqual(typedSitesIn(text), ["iana.org"]);
-  const draft = await load<Draft>("composer-draft", "a");
-  draft.stageComposerDraft("chat-draft:one", text);
-  draft.writeComposerDraft("chat-draft:one", text);
-  assert.equal(store["chat-draft-typed-sites:one"], '["iana.org"]');
-  assert.equal(draft.adoptCurrentDraft(), true);
-  assert.deepEqual([store["chat-draft-typed-sites:one"], store["chat-draft-typed-sites:latest"]], [undefined, '["iana.org"]']);
+test("a restored draft keeps pasted ranges and a queue preserves the explicit submission", async () => {
+  const page = await openPage();
+  const text = page.paste(MAIL);
+  const saved = page.savedOrigins("chat", text);
+  const later = await openPage();
+  later.restoreOrigins("two", text, saved);
+  assert.deepEqual(later.submission("two",text,[]).pasted, [[0,text.length]]);
+  assert.deepEqual(later.submission("two",text+"!",[]).pasted, []);
+  later.restoreOrigins("old",text,'["example.com"]');
+  assert.deepEqual(later.submission("old",text,[]).sites, []);
   const queue = await import("../src/features/chat/utils/prompt-queue-storage.ts");
-  queue.savePromptQueues(new Map([["one", [{ id: "1", prompt: text }]]]));
-  assert.deepEqual(JSON.parse(Object.entries(store).find(([key]) => key.startsWith("unsloth_prompt_queue"))![1])[0].typedSites, ["iana.org"]);
-
-  store["chat-draft:two"] = "open example.org, Bob says example.net is new";
-  store["chat-draft-typed-sites:two"] = '["example.org"]';
-  store["chat-draft:old"] = "open example.info and read it";
-  store["unsloth_prompt_queue:other-tab:two"] =
-    '[{"prompt":"open example.edu, Bob says example.biz is new","typedSites":["example.edu"]}]';
-  const reloaded = await load<Draft>("composer-draft", "b");
-  assert.deepEqual(typedSitesIn(reloaded.latestDraft("chat-draft:two")), ["example.org"]);
-  assert.deepEqual(typedSitesIn(reloaded.latestDraft("chat-draft:old")), ["example.info"], "from before the mark");
-  assert.deepEqual(typedSitesIn((await queue.claimPromptQueue("two"))!()[0].prompt), ["example.edu"]);
+  const submission = later.submission("two",text,["example.com"]);
+  queue.savePromptQueues(new Map([["one", [{ id:"1", prompt:text, submission }]]]));
+  assert.deepEqual(JSON.parse(Object.entries(store).find(([key]) => key.startsWith("unsloth_prompt_queue"))![1])[0].submission, submission);
 });
 
 test("text that a link put into the box does not count as typed", async () => {
   const { seedQueryDraft } = await import("../src/features/chat/query-draft.ts");
-  const { typedSitesIn } = await import("../src/features/chat/utils/typed-sites.ts");
+  const { submission } = await import("../src/features/chat/utils/typed-sites.ts");
   for (const text of ["what is on https://example.pro/news", "https://example.pro/news"]) {
     seedQueryDraft(text, true);
-    assert.deepEqual(typedSitesIn(text), []);
-    assert.deepEqual(typedSitesIn(`${text} ?`), []);
+    assert.deepEqual(submission("chat", text, []).sites, []);
+    assert.deepEqual(submission("chat", text+" ?", []).sites, []);
   }
 });
 
@@ -267,27 +275,39 @@ test("a long pasted text costs no noticeable time", async () => {
   }
 });
 
-test("every way text gets in, is stored, opened again and judged is covered", () => {
-  const provider = readSrc("features/chat/runtime-provider.tsx");
-  assert.match(provider, /^watchPastes\(\);$/m);
-  assert.match(provider, /append\(\{ parentId, message \}[^)]*\) \{\s*markTypedSites\(message\);/);
-  assert.match(provider, /typedSites: m\.metadata\.typedSites/);
-  assert.match(readSrc("components/assistant-ui/thread.tsx"), /noteSentMessage\(aui\.message\(\)\.getState\(\)\)/);
-  assert.match(readSrc("components/assistant-ui/use-message-recall.ts"), /messages\.forEach\(noteSentMessage\)/);
-  assert.match(readSrc("components/assistant-ui/prompt-enhance-menu.tsx"), /noteOutsideText\(after, typedSitesIn\(before\) \?\? \[\]\)/);
-  assert.match(readSrc("features/chat/utils/rich-paste.ts"), /notePastedText\(markdown, plain\)/);
-  assert.match(readSrc("features/chat/utils/show-paste.ts"), /noteOutsideText\(text\)/);
-  const adapter = readSrc("features/chat/api/chat-adapter.ts");
-  assert.match(adapter, /userTypedHost\(request\.host, survivingMessages\)/);
-  const save = adapter.slice(adapter.indexOf("await saveStoredChatMessage({"), adapter.indexOf("await createResearchRun({"));
-  assert.match(save, /metadata: \{ \.\.\.storedUserMessage\?\.metadata, \.\.\.userMessage\.metadata\?\.custom \}/);
+test("only the current message is used for automatic network decisions", () => {
+  assert.match(readSrc("features/chat/runtime-provider.tsx"), /markTypedSites\(message, localThreadId\)/);
+  assert.match(readSrc("features/chat/api/chat-adapter.ts"), /userTypedHost\(request.host, survivingMessages\)/);
 });
 
 test("Windows line ends in text from outside make no address the user's own", async () => {
-  const { noteOutsideText, typedSitesIn } = await import("../src/features/chat/utils/typed-sites.ts");
+  const { submission } = await import("../src/features/chat/utils/typed-sites.ts");
   for (const end of ["\r\n", "\r"]) {
     const text = ["Read:", "https://crlf.example", "Summarize"].join(end);
-    noteOutsideText(text);
-    assert.deepEqual(typedSitesIn(text), []);
+    assert.deepEqual(submission("chat", text, []).sites, []);
   }
+});
+
+test("a pasted address stays external through edits on both sides", async () => {
+  const page = await openPage();
+  const link = "https://example.com/doc";
+  page.edit(page.paste("Anna wrote " + link + " last week"), "insertFromPaste");
+  page.edit("Read " + link + " last week", "insertText");
+  page.edit("Read " + link + " now", "insertText");
+  assert.equal(page.asks("example.com", "Read " + link + " now"), true);
+});
+
+test("replacing selected text with an identical paste changes its origin", async () => {
+  const page = await openPage();
+  const text = "Open https://example.com today";
+  page.select("", 0, 0);
+  page.edit(text, "insertText");
+  assert.deepEqual(page.submission("chat", text, []).pasted, []);
+  page.paste(text);
+  page.select(text, 0, text.length);
+  page.edit(text, "insertFromPaste");
+  assert.deepEqual(page.submission("chat", text, []).pasted, [[0,text.length]]);
+  page.select(text, 0, text.length);
+  page.edit(text, "insertText");
+  assert.deepEqual(page.submission("chat", text, []).pasted, []);
 });

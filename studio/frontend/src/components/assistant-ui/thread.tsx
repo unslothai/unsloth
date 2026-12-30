@@ -663,7 +663,7 @@ import { projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/proj
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
 import { draftPasteOf, noteComposerCopy, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
-import { noteSentMessage } from "@/features/chat/utils/typed-sites";
+import { stageSubmission, submission, suggestedSites } from "@/features/chat/utils/typed-sites";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
 import { keepDraftFiles } from "@/features/chat/utils/draft-files";
 import { isToolOnlyFile, temporaryChatRefusal } from "@/features/chat/open-document-accept";
@@ -4263,6 +4263,13 @@ const Composer: FC<{
   const [draftSource] = useState(() => Symbol("chat composer"));
   // A temporary chat's pastes never cross into the saved draft, nor back.
   const shownDraftKey = draftScope === INCOGNITO_DRAFT_SCOPE ? null : draftKey;
+  const originKey = shownDraftKey ?? draftScope;
+  const siteChoice = useRef({ key: originKey, text: composerText, sites: [] as string[] });
+  const [, refreshChoice] = useState(0);
+  const sites = useMemo(() => suggestedSites(composerText), [composerText]);
+  if (siteChoice.current.key !== originKey || siteChoice.current.text !== composerText) {
+    siteChoice.current = {key: originKey, text: composerText, sites: []};
+  }
   const pasteKeyShownRef = useRef(shownDraftKey);
   const pasteDraftKey = composerPasteDraftKey(draftThreadId, shareDraft);
   const lastDraftScopeRef = useRef(draftScope);
@@ -5286,6 +5293,8 @@ const Composer: FC<{
               }
             : null);
         if (!prepared) return false;
+        const choice = siteChoice.current;
+        prepared.submission = submission(choice.key, text, choice.text === text ? choice.sites : []);
         const ids = attachments.map((attachment) => attachment.id);
         startHydratedPromptQueue(
           [prepared],
@@ -5449,8 +5458,10 @@ const Composer: FC<{
       if (!queuedPrompt) {
         return;
       }
+      const choice = siteChoice.current;
       startHydratedPromptQueue(
-        [queuedPrompt],
+        [{ prompt: queuedPrompt, submission: submission(choice.key, choice.text,
+          choice.text.trim() === queuedPrompt ? choice.sites : []) }],
         waitForCurrentRun,
         () => {
           // Guard the untrimmed text too: that is what a late write carries.
@@ -5713,6 +5724,9 @@ const Composer: FC<{
         submittedChoice.current = reply;
         askUserDrafts.delete(form);
       }
+      const choice = siteChoice.current;
+      const submitted = submission(choice.key, sentText, choice.text === sentText ? choice.sites : []);
+      stageSubmission(threadListItemId, submitted);
       aui.composer().send();
       armJustSent(sentText, ...alsoGuard);
     } catch (error) {
@@ -6734,6 +6748,20 @@ const Composer: FC<{
     <>
       {!isDictating && !overlay ? <CharacterSpeakerBar /> : null}
       {!isDictating ? attachments : null}
+      {!isDictating && sites.length > 0 && (
+        <div className="flex flex-wrap gap-1 px-3 pt-2 text-xs">
+          {sites.map(site => {
+            const active = siteChoice.current.sites.includes(site);
+            return <button key={site} type="button" aria-pressed={active}
+              className="rounded-full border px-2 py-1 text-muted-foreground aria-pressed:bg-primary aria-pressed:text-primary-foreground"
+              onClick={() => {
+                const choice = siteChoice.current;
+                choice.sites = active ? choice.sites.filter(s => s !== site) : [...choice.sites,site];
+                refreshChoice(n => n+1);
+              }}>{active ? "✓ " : "Allow for this request · "}{site}</button>;
+          })}
+        </div>
+      )}
       {!isDictating ? <ComposerDraftPreview text={composerText} /> : null}
       <div
         className="unsloth-composer-line"
@@ -6768,6 +6796,7 @@ const Composer: FC<{
               }
             >
               <ComposerPrimitive.Input
+                data-origin-key={originKey}
                 id={inputId}
                 submitMode="none"
                 placeholder={
@@ -10333,7 +10362,6 @@ const EditComposer: FC = () => {
   if (sendWhenReady && photoEditFailed) setSendWhenReady(false);
   const inCharacterChat = useInCharacterChat();
 
-  useEffect(() => noteSentMessage(aui.message().getState()), [aui]);
 
   useAuiEvent("thread.runEnd", () => {
     if (!resendAfterCancelRef.current) {

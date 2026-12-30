@@ -250,19 +250,18 @@ async function enhance(text: string, replies: string[], { chips = [] as string[]
 const RECIPE = "Beef and barley stew (serves 6)\n\n1.5 lb stewing beef, in cubes\n2 onions, sliced\n4 carrots, in thick rounds\n6 cups beef stock";
 const LETTER = "Dear tenant,\n\nthe monthly rent will increase from 940 to 1,015 with effect from 1 March. Costs of $& are not included.";
 
-test("a rewritten text names only the websites the user typed", async () => {
-  typedSites.notePastedText("Anna: new times are on https://example.com/times");
+test("a rewritten text grants no automatic website access", async () => {
   const draft = "Compare iana.org. Anna: new times are on https://example.com/times";
   const { text } = await enhance(draft, ["Compare https://example.com/times with iana.org and example.net."], { keepPastes: false });
   assert.match(text, /^Compare https:/);
-  assert.deepEqual(typedSites.typedSitesIn(text), ["iana.org"]);
+  assert.deepEqual(typedSites.submission("chat", text, []).sites, []);
 });
 
 test("a website that stands only in a pasted chip does not become a typed one", async () => {
   const chip = "Bob: the slides are on https://example.edu/slides";
   const { text } = await enhance("Compare w3.org.", [`Compare w3.org with https://example.edu/slides.`], { chips: [chip], keepPastes: false });
   assert.equal(text, "Compare w3.org with https://example.edu/slides.");
-  assert.deepEqual(typedSites.typedSitesIn(text), ["w3.org"]);
+  assert.deepEqual(typedSites.submission("chat", text, []).sites, []);
 });
 
 test("a request typed above pasted text is rewritten alone and the paste stays as it was", async () => {

@@ -1390,7 +1390,7 @@ function toThreadMessage(m: MessageRecord): ThreadMessage {
           ...(m.metadata?.scheduledTask ? { scheduledTask: m.metadata.scheduledTask } : {}),
           ...(typeof m.metadata?.revision === "number" ? { revision: m.metadata.revision } : {}),
           ...(m.metadata?.roleplay ? { roleplay: m.metadata.roleplay } : {}),
-          ...(m.metadata?.typedSites ? { typedSites: m.metadata.typedSites } : {}),
+          ...(m.metadata?.submission ? { submission: m.metadata.submission } : {}),
         },
       },
     };
@@ -3313,8 +3313,8 @@ function useStudioRuntimeAdapters(
       },
 
       append({ parentId, message }: ExportedMessageRepositoryItem) {
-        markTypedSites(message);
         const localThreadId = aui.threadListItem().getState().id;
+        markTypedSites(message, localThreadId);
         const historyClearGeneration = chatHistoryClearBoundary.capture();
         const throwIfHistoryWasCleared = async (remoteId: string) => {
           if (chatHistoryClearBoundary.capture() === historyClearGeneration) {

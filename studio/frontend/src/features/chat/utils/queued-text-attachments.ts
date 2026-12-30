@@ -12,6 +12,7 @@ import { attachmentContentText, isPastedTextFile } from "./pasted-text.ts";
 import { annotationsContentText, annotationsOfFile } from "./document-annotations.ts";
 
 export type QueuedPrompt = {
+  submission?: import("./typed-sites.ts").Submission;
   prompt: string;
   attachments?: CompleteAttachment[];
   attachmentFiles?: File[];
@@ -149,6 +150,7 @@ export function queuedPromptMessage(item: QueuedPrompt) {
   return {
     role: "user" as const,
     content: item.prompt ? [{ type: "text" as const, text: item.prompt }] : [],
+    ...((item.submission && item.submission.text === item.prompt) && { metadata: { custom: { submission: item.submission } } }),
     attachments: item.attachments ?? [],
     createdAt: new Date(),
   };
