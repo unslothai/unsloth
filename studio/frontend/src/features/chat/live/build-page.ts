@@ -169,7 +169,7 @@ const TOKEN_RE = new RegExp(
     String.raw`(${LINE_COMMENT}|\/\*[\s\S]*?(?:\*\/|$)|\s+)`,
     String.raw`import${SPACE}(?:${NAMED}(?:\s*,\s*${NAMED})?${SPACE}from${SPACE})?(["'])([^"'\n]+)\2`,
     String.raw`export\s*(?:\*(?:\s*as\s+[\w$]+)?|\{[^{}]*\})${SPACE}from${SPACE}(["'])([^"'\n]+)\4`,
-    String.raw`(import${SPACE}\()(?:${SPACE}(["'\`])([^"'\`\n$]+)\7)?`,
+    String.raw`(import${SPACE}\()(?:${SPACE}(["'\`])([^"'\`\n$]+)\7(?=${SPACE}[,)]))?`,
     String.raw`"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\[\s\S])*'`,
     String.raw`(\/(?:[^\\/[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\/[a-z]*)`,
     String.raw`\.?\s*[\w$]+|\\?[\s\S]`,
@@ -179,9 +179,10 @@ const TOKEN_RE = new RegExp(
 const VALUE_END_RE = /[\w$)\]}"'`]$/;
 const KEYWORD_RE = /^(?:return|typeof|case|in|of|do|else|void|delete|throw|new|await|yield)$/;
 
-export function findImports(code: string): { names: string[]; calls: number[] } {
+export function findImports(code: string) {
   const names = new Set<string>();
   const calls: number[] = [];
+  let computed = false;
   const interpolations: number[] = [];
   let depth = 0;
   let before = "";
@@ -216,10 +217,13 @@ export function findImports(code: string): { names: string[]; calls: number[] } 
     }
     const name = fixed ?? passed ?? called;
     if (name) names.add(name);
-    if (call) calls.push(token.index);
+    if (call) {
+      calls.push(token.index);
+      computed ||= !called;
+    }
     before = text;
   }
-  return { names: [...names], calls };
+  return { names: [...names], calls, computed };
 }
 
 const FONT = 'system-ui,-apple-system,"Segoe UI",sans-serif';
@@ -515,6 +519,11 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
     let light = false;
     let css = "";
     const imported = new Set<string>();
+    let computed = false;
+    const collect = (imports: ReturnType<typeof findImports>) => {
+      for (const name of imports.names) imported.add(name);
+      computed ||= imports.computed;
+    };
     const translate: Element[] = [];
     const plain: Element[] = [];
 
@@ -553,7 +562,7 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
         translate.push(element);
         cut(element);
       } else if (/^$|^module$|(?:java|ecma)script$/.test(type)) {
-        for (const name of findImports(textOf(element)).names) imported.add(name);
+        collect(findImports(textOf(element)));
         const counts = ["src", "async", "defer", "integrity"].some((name) => attribute(element, name) !== undefined);
         if (addressed && type !== "module" && !counts) plain.push(element);
       }
@@ -573,7 +582,8 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
       light ||= jsxNeedsWhite(code);
       css += jsxSheets(code);
       // The compiler takes no import(), so for it the browser's own goes by another name.
-      const { calls } = findImports(code);
+      const imports = findImports(code);
+      const { calls } = imports;
       for (const at of [...calls].reverse()) code = `${code.slice(0, at)}_load_${code.slice(at + "import".length)}`;
       const result = await compile(code, "tsx", signal);
       if (result.status === "unavailable") return { reason: result.reason };
@@ -581,7 +591,7 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
         end = script(compileErrorScript(result.diagnostics));
       } else {
         for (const name of result.deps) imported.add(name);
-        for (const name of findImports(translate.map(textOf).join(";\n")).names) imported.add(name);
+        collect(imports);
         const load = calls.length > 0 ? "const _load_ = (id) => import(id);\n" : "";
         end = `<script type="module">${escapeInlineScript(pageModule(load + result.code, "page.tsx", result.deps))}</script>`;
       }
@@ -600,12 +610,14 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
       others.push(name);
       missing.push({ name: library.kind === "other" ? library.name : packageName(name), address });
     }
-    if (network && others.length > 0) {
+    const external = network && others.length > 0;
+    if (computed || external) {
       for (const [name, address] of Object.entries(own.imports)) {
+        if (name.endsWith("/") || wanted.has(name)) continue;
         const library = [address, name].map((entry) => libraryOf(entry, available)).find(({ kind }) => kind === "shipped");
-        if (library?.kind === "shipped" && !name.endsWith("/")) wanted.set(name, library.id);
+        if (library?.kind === "shipped") wanted.set(name, library.id);
       }
-      if ([...wanted.values()].some((id) => packageName(id) !== "three")) {
+      if (external && [...wanted.values()].some((id) => packageName(id) !== "three")) {
         for (const name of reactNames) wanted.set(name, name);
         for (const name of others) {
           const address = withOurReact(mapped(name, own));

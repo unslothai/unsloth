@@ -69,6 +69,7 @@ test("only the expressions in a template literal import libraries, at their orig
   const source = 'const page = `skip import("motion") ${ {label: `r${(await import("three")).REVISION}`} .label } ${import("react")}`';
   assert.deepEqual(findImports(source), {
     names: ["three", "react"],
+    computed: false,
     calls: [source.indexOf('import("three")'), source.indexOf('import("react")')],
   });
 });
@@ -100,6 +101,19 @@ test("separate import maps keep earlier names and combine shared scopes", async 
     const { html } = await build(source, make);
     assert.ok(html.includes(code("three")) && html.includes(code("react")));
     assert.ok(html.includes("/a.js") && html.includes("/b.js") && !html.includes("/wrong.js"));
+  }
+});
+
+test("computed imports use bundled import-map targets in chat and downloads", async () => {
+  const map = '<script type="importmap">{"imports":{"scene":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>';
+  assert.ok(!(await build(map)).html.includes(code("three")));
+  assert.ok(!(await build(map + '<script>import("react")</script>')).html.includes(code("three")));
+  for (const type of ["module", "text/babel"]) {
+    const source = map + `<script type="${type}">const name = "scene"; import(${type === "module" ? "name" : '"sc" + "ene"'});</script>`;
+    for (const make of [livePage, standalonePage]) {
+      const { html } = await build(source, make);
+      assert.ok(html.includes(code("three")) && html.includes('{"scene":"three"}'));
+    }
   }
 });
 
