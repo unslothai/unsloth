@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Requests that name a speaker or a described voice the way an older clip, client or GGUF does."""
+"""Requests that name a speaker the way an older clip, client or engine does."""
 
 import sys
 from pathlib import Path
-
-import pytest
 
 from core.inference import audio_cpp_models as acm
 
@@ -65,21 +63,15 @@ def test_the_current_name_wins_and_an_unknown_speaker_is_reported(catalog_hub):
     assert "voice" not in body and ignored == ["voice_id"]
 
 
-@pytest.mark.parametrize(
-    "folder, option",
-    [
-        ("Irodori-TTS-600M-v3-VoiceDesign-GGUF", "caption"),
-        ("Irodori-TTS-v4-Small-GGUF", "instruction"),
-    ],
-)
-def test_a_described_voice_reaches_the_engine(catalog_hub, folder, option):
-    looks = ("A deep slow voice", "A bright quick voice")
-    bodies = [_spoken(_model(folder), instructions = look)[0] for look in looks]
-    assert [body["options"][option] for body in bodies] == list(looks)
+def test_an_engine_that_reads_only_the_older_name_gets_the_speaker(catalog_hub):
+    # audio.cpp v0.9.0 and v0.9.1 speak as Emily when only the top-level voice names Dave.
+    body, _ = _spoken(_model("NeuTTS-2E-GGUF"), {"voice": "dave"})
+    assert body["voice"] == body["options"]["voice_id"] == "dave"
 
 
-def test_a_model_without_voice_design_gets_no_description(catalog_hub):
-    model = _model("Irodori-TTS-500M-v3-GGUF")
-    assert "caption" in model.request_keys
-    body, _ = _spoken(model, instructions = "A deep slow voice")
-    assert "A deep slow voice" not in str(body)
+def test_a_description_that_the_engine_refuses_is_reported(catalog_hub):
+    look = "A deep slow voice"
+    body, ignored = _spoken(_model("Irodori-TTS-v4-Small-GGUF"), instructions = look)
+    assert body["options"]["instruction"] == look and ignored == []
+    body, ignored = _spoken(_model("Irodori-TTS-600M-v3-VoiceDesign-GGUF"), instructions = look)
+    assert look not in str(body) and ignored == ["instructions"]
