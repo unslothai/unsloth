@@ -332,7 +332,6 @@ class TestPageFile:
     @pytest.mark.parametrize(
         "paging_files, in_use, found, growth",
         [
-            # The PC of the comment on #28209: 16 GB of RAM, Windows keeps the file on D:.
             (["?:\\pagefile.sys"], ["\\??\\D:\\pagefile.sys"], "D", 44),
             (["?:\\pagefile.sys"], ["\\??\\C:\\pagefile.sys"], "C", 44),
             (["?:\\pagefile.sys"], "\\??\\D:\\pagefile.sys", "D", 44),

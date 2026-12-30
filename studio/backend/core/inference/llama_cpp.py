@@ -8211,7 +8211,7 @@ def _windows_commit_limit_mib() -> int:
 
 
 def _pagefile_grows_ahead_mib(growth_mib: int = 0) -> int:
-    """Commit left when Windows grows a managed page file that has grown by growth_mib. Before 24H2 it is a tenth of the commit limit including that growth: https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/introduction-to-the-page-file"""
+    """Commit left when Windows grows a managed page file that has grown by growth_mib. Before 24H2 it is a tenth of the commit limit including that growth, and at least 1 GB: https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/introduction-to-the-page-file"""
     if _windows_build() >= _WINDOWS_11_24H2_BUILD:
         return _WINDOWS_PAGEFILE_GROWS_AHEAD_MIB
     limit = _windows_commit_limit_mib()
@@ -8327,7 +8327,6 @@ def _windows_pagefile_state() -> Optional[_WindowsPagefile]:
         managed = unread = False
         growth = held_back = most = below = 0
         short_drive = ""
-        # "?:" leaves the drive to Windows, which need not take the system drive.
         named = {path.lower() for path, _ in entries}
         chosen = [
             path
@@ -17487,7 +17486,6 @@ def _before_drive_step(
 
 
 def _expert_lock_typed(env: Mapping[str, str], backend: str) -> bool:
-    """Whether the user asked for experts in locked RAM. Studio itself only ever sets these to "0" or a lower limit."""
     if backend == "rocm":
         return _rocm_expert_copy_override(env) is True
     names = (_CUDA_REGISTER_HOST_ENV, _MOE_CACHE_DEVICE_ENV, _EXPERT_LOCK_LIMIT_ENV)
@@ -38888,14 +38886,13 @@ class LlamaCppBackend:
         shared_gpu_ids: Iterable[int] = (),
         integrated_gpu_ids: Iterable[int] = (),
     ) -> tuple[list[str], list[str]]:
-        """Gives up saved chats, a lookup table in RAM and locked weights, in this order, before the page file leaves its drive nearly full. Saved chats beyond one never make it larger, whatever the drive has."""
+        """Gives up a lookup table in RAM, then locked weights, then saved chats, before the page file leaves its drive nearly full. Saved chats beyond one never make it larger, whatever the drive has."""
         if sys.platform != "win32" or _moe_switch(_WINDOWS_COMMIT_PLAN_ENV, env = env) == "off":
             return cmd, []
         pagefile, room = _windows_pagefile_state(), self._windows_commit_room_mib()
         if room is None:
             return cmd, []
         if pagefile is None or pagefile.partly_unread:
-            # Unknown how far it can grow, so only what is free now counts.
             room -= pagefile.growth_mib if pagefile is not None else 0
             pagefile = _WindowsPagefile("custom", 0)
         held = pagefile.held_back_mib
@@ -38903,7 +38900,6 @@ class LlamaCppBackend:
             return cmd, []
         allowed = room - held
         free = room - pagefile.growth_mib
-        # An older Windows makes the page file larger well before the memory is used up.
         early = held > 0 and _windows_build() < _WINDOWS_11_24H2_BUILD
         if early:
             grown = pagefile.growth_mib - held
@@ -38943,7 +38939,6 @@ class LlamaCppBackend:
         if need is None:
             if igpu_left_mib is None:
                 return cmd, []
-            # On a GPU that shares the RAM only the saved chats are Studio's to give up.
             need = room - igpu_left_mib
         raw = _last_flag_value(cmd, _CACHE_RAM_FLAGS)
         chats = int(raw) if str(raw or "").isdigit() else _LLAMA_CACHE_RAM_DEFAULT_MIB
@@ -67995,7 +67990,6 @@ class LlamaCppBackend:
                     )
                     if cmd != _was:
                         _keep_before = _HYBRID_KEEP_ENV in env
-                        # One slot: a title request must not push the long chat out of the smaller cache.
                         self._apply_hybrid_keep(
                             cmd,
                             env,

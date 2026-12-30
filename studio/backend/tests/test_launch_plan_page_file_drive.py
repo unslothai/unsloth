@@ -315,7 +315,6 @@ def _step(
         ({"card_mib": 13970, "chat_mib": 3370}, 2048),
         ({"chat_mib": 700}, 700),
         ({"chat_mib": 200}, 0),
-        # What the user typed stays, and so does main's launch with the switch.
         ({"typed": True}, 8192),
         ({"env": {"UNSLOTH_WINDOWS_COMMIT_PLAN": "0"}}, 8192),
         ({"card_mib": 2000}, 8192),
