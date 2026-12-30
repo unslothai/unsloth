@@ -2234,7 +2234,7 @@ async def list_local_models_response(
                 )
             try:
                 models = _with_one_file_sizes(models)
-            except Exception as e:  # noqa: BLE001 -- the rows then show their own size
+            except Exception as e:  # noqa: BLE001
                 logger.warning("Could not size the one-file models: %s", scrub_paths(e))
             return response.model_copy(update = {"models": models})
         except Exception as e:  # noqa: BLE001 -- classification never breaks the listing
@@ -2298,7 +2298,6 @@ async def list_local_models_response(
 
 
 def _with_one_file_sizes(models: List[LocalModelInfo]) -> List[LocalModelInfo]:
-    """A Hub repository that is one whole model file (LTX-2.3) has no cached row to say what it uses."""
     from hub.services.models.catalog_classification import _LOADABLE_MEDIA_GGUF_TASKS
 
     def may_be_one_file(row: LocalModelInfo) -> bool:

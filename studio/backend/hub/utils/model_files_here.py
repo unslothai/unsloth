@@ -81,7 +81,7 @@ def _current_files(
 
 @functools.lru_cache(maxsize = 64)
 def _ltx23_parts_lacking(path: str, blob: str, size: int, name: str) -> tuple[str, ...]:
-    """``blob`` and ``size`` only key the cache: a header is 0.9 MB, and the list is asked often."""
+    """``blob`` and ``size`` are not read here; they only key the cache."""
     from core.inference.diffusion_component_sizes import read_safetensors_header, tensor_entries
     from core.inference.video_ltx2 import ltx23_extras_files
 
@@ -108,7 +108,6 @@ def _weight_folders(names: Iterable[str]) -> set[str]:
 
 
 def _whole_weights(names: Iterable[str]) -> bool:
-    """One file, or every shard of one set."""
     counts: dict[tuple[str, int], int] = {}
     for stem in (name.rpartition(".")[0] for name in names):
         shard = _SHARD.search(stem)
@@ -248,7 +247,6 @@ class ModelFilesHere:
         return self._listed[key]
 
     def holds(self, repo_id: str, path: str) -> Any:
-        """The scanned copy of ``repo_id`` that ``path`` is, or lies in."""
         # The scan resolves links, the list does not: a cache is often a link to another disk.
         wanted = Path(os.path.realpath(path))
         for repo in self._repos.get(assets._normalise(repo_id), ()):
@@ -310,9 +308,7 @@ class ModelFilesHere:
     def one_file_model(
         self, repo_id: str, repo_info: Any
     ) -> tuple[int, int, Optional[tuple[str, ...]]]:
-        """``sizes`` of a repository that is one whole model file without a config, and the parts that are not here.
-
-        None for the parts: this is no file that Studio loads by the id of its repository."""
+        """Own bytes, bytes elsewhere, and the parts not here; None if Studio does not load it by its repo id."""
         try:
             own = _current_files([repo_info], loaded = True)
             names = [name for name in _denoiser_only_files(own) if not _QUANTIZED.search(name)]

@@ -20,7 +20,6 @@ function repoKey(repoId: string | null | undefined): string | null {
   return repoId?.trim().toLowerCase() || null;
 }
 
-/** What the lists mark as unfinished: a whole model file with all its parts here is not. */
 export function isUnfinishedRow(row: {
   partial?: boolean;
   oneFileReady?: boolean;

@@ -171,7 +171,6 @@ export function SafetensorsDownloadCard({
   useEffect(() => {
     if (activeFilename) setPicked({ key: sizeKey, filename: activeFilename });
   }, [sizeKey, activeFilename]);
-  // LTX-2.3 and LTX-2.5 load one file of their repository, so the plan is asked for that file.
   const builtIn = loadSpecFor(repoId, VIDEO_CATALOG);
   const planFilename =
     checkpoint?.filename ?? (builtIn?.kind === "single_file" ? builtIn.filename : undefined);

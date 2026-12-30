@@ -385,13 +385,10 @@ def test_an_ltx23_file_is_read_from_the_snapshot_that_is_sized(tmp_path, monkeyp
 def test_the_ltx23_fp8_repository_needs_no_separate_parts():
     repo, name = "unsloth/LTX-2.3-FP8", "vae/ltx-2.3-22b-distilled_video_vae.safetensors"
     files = {"ltx-2.3-22b-distilled.safetensors": 46_000, "LTX-2.3-FP8.safetensors": 19_000}
-    assert (
-        total({repo: files, "unsloth/LTX-2.3-GGUF": {name: 1_450}}, repo) == 0
-    )  # nothing beside its own files
+    assert total({repo: files, "unsloth/LTX-2.3-GGUF": {name: 1_450}}, repo) == 0
 
 
 def one_file(tmp_path, repos: dict[str, dict[str, int]], repo: str):
-    """Own bytes, bytes elsewhere, the parts that are missing."""
     found = {name: repository(name, files, tmp_path) for name, files in repos.items()}
     here = ModelFilesHere([SimpleNamespace(repos = list(found.values()))])
     return here.one_file_model(repo, found[repo])
@@ -422,14 +419,12 @@ def test_a_one_file_repository_has_the_size_of_all_it_loads(tmp_path, monkeypatc
     hosted = "unsloth/LTX-2.3-FP8"
     both = {hosted: {full: 46_000, fp8: 19_000}, **encoder}
     assert one_file(tmp_path, both, hosted) == (65_000, 15_000, ())
-    # Alone the FP8 weights are no whole model, and Studio loads the distilled file.
     assert one_file(tmp_path, {hosted: {fp8: 19_000}, **encoder}, hosted) == (0, 0, None)
     dev = {hosted: {"ltx-2.3-22b-dev.safetensors": 46_000}, **encoder}
     assert one_file(tmp_path, dev, hosted) == (46_000, 15_000, None)
 
     repo, dit = "Lightricks/LTX-2.5", "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16"
     model = {f"{dit}.safetensors": 42_000}
-    # The Diffusers copy of the base is another set of files; this file never reads it.
     base = {"Lightricks/LTX-2.5-Diffusers": {"text_encoder/model.safetensors": 24_000}}
     parts = {"unsloth/LTX-2.5-GGUF": LTX25_PARTS}
     assert one_file(tmp_path, {repo: model, **parts, **base}, repo) == (42_000, 28_600, ())
@@ -516,8 +511,6 @@ def test_the_list_gives_a_one_file_repository_its_full_size(tmp_path, monkeypatc
     rows = listed()
     assert rows["hf_cache", "Lightricks/LTX-2.3"] == (460, 610, 150, True)
     assert [key[1] for key, row in rows.items() if row[1] or row[3]] == ["Lightricks/LTX-2.3"]
-    # Nobody knows which parts a person's own file uses.
     assert [row for key, row in rows.items() if key[0] != "hf_cache"] == [(460, None, None, False)]
-    # An unfinished download beside it is no ready model.
     (folder / "blobs/other.incomplete").write_bytes(bytes(10))
     assert listed()["hf_cache", "Lightricks/LTX-2.3"][3] is False
