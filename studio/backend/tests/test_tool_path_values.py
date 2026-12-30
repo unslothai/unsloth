@@ -146,9 +146,7 @@ _NOTES = (
     "    def go(self): open(self.p, self.mode)\n    def save(self): open(self.p, 'w')\n"
 )
 
-# Everything these do can be read from the script, so what is found is exactly what Python opens.
 _KNOWN = [
-    # Calls and their arguments.
     _USE + f"use('{_A}', 'r')\nuse('{_A}', 'w')\nuse('{_B}', 'r')",
     _USE + f"for args in [('{_A}',), ('{_B}', 'w')]: use(*args)",
     _USE + f"for p, more in [('{_A}', {{}}), ('{_B}', {{'mode': 'w'}})]: use(p, **more)",
@@ -165,7 +163,6 @@ _KNOWN = [
     f"def full(n):\n    path = f'/media/alice/{{n}}'\n    return path\nopen(full('a'), 'w')\nopen(full('b'))",
     f"def show(root):\n    def read(name): open(root + '/' + name)\n    read('x')\n    read('y')\nshow('{_A}')\nshow('{_B}')",
     f"def path(p, more): return more.get('path', p)\nprint(path('{_A}', {{}}))\nopen(path('{_B}', {{}}), 'w')",
-    # Functions handed on.
     _LOAD_SAVE + f"for f, p in [(fetch, '{_A}'), (store, '{_B}')]: f(p)",
     _LOAD_SAVE + f"def each(f, p): f(p)\neach(fetch, '{_A}')\neach(store, '{_B}')",
     _LOAD_SAVE
@@ -173,7 +170,6 @@ _KNOWN = [
     _LOAD_SAVE + f"for f, p in [(print, '{_A}'), (store, '{_B}')]: f(p)",
     _USE + f"list(map(use, ['{_A}', '{_B}'], ['w']))\nlist(map(use, ['{_C}'], []))",
     f"def source(): return '{_A}'\ndef target(): return '{_B}'\nfor f, m in [(source, 'r'), (target, 'w')]: open(f(), m)",
-    # Lists and loops.
     f"for p, mode in [('{_A}', 'r'), ('{_B}', 'w')]: open(p, mode)",
     f"for p, mode in zip(reversed(['{_A}', '{_B}']), ['r', 'w']): open(p, mode)",
     f"for p, _ in zip(['{_A}', '{_B}'], range(1)): open(p, 'w')",
@@ -200,7 +196,6 @@ _KNOWN = [
     ),
     f"def use(files):\n    del files[0]\n    files[0] = '{_C}'\n    open(files[0], 'w')\nuse(['{_A}', '{_B}'])",
     f"queue = ['{_A}', '{_B}']\nwhile queue: open(queue.pop(), 'w')",
-    # Dictionaries.
     *(
         f"def use(cfg):\n    {change}\n    open({path}, 'w')\nuse({{'path': '{_A}'}})"
         for change in (
@@ -215,7 +210,6 @@ _KNOWN = [
     f"def use(p, given): open(p, **{{'mode': 'w', **given}})\nuse('{_A}', {{'mode': 'r'}})\nuse('{_B}', {{}})",
     f"def use(p, given): open(p, **{{**given, 'mode': 'w'}})\nuse('{_A}', {{'mode': 'r'}})",
     f"def walk(cfg):\n    for p in ['x', '{_B}']:\n        open(cfg['path'])\n        cfg['path'] = p\nwalk({{'path': '{_A}'}})",
-    # Classes.
     _NOTES + f"Notes('{_A}', 'w').go()\nNotes('{_B}').go()\nNotes('{_C}')",
     _NOTES + f"for n in [Notes('{_A}'), Notes('{_B}')]: n.save()",
     f"class Base:\n    p = '{_A}'\n    def run(self): open(self.p, 'w')\nclass Child(Base):\n    p = '{_B}'\nChild().run()",
@@ -241,7 +235,7 @@ def test_a_script_that_spells_everything_out_gets_exactly_what_it_opens(code):
         opened.add((p, "w" in mode))
         return io.StringIO()
 
-    exec(code, {"open": fake_open, "__name__": "script"})  # noqa: S102 - the scripts above
+    exec(code, {"open": fake_open, "__name__": "script"})  # noqa: S102
     outside = {(path, writing) for path, writing in opened if path.startswith("/")}
     assert set(_host_path_operands("python", code)) == outside
 
@@ -315,7 +309,6 @@ _TIDY = (
 @pytest.mark.parametrize(
     "code, places",
     [
-        # A mode or option it can't read counts as writing.
         (_USE + f"use('{_A}', pick())", {(_A, True)}),
         (_USE + f"use('{_A}', **options())", {(_A, True)}),
         (f"def use(p, *args): open(p, *args)\nuse('{_A}', *unknown)", {(_A, True)}),
@@ -328,11 +321,9 @@ _TIDY = (
         ),
         (f"def store(o): open(o.get('path', '{_A}'), 'w')\nstore({{'path': pick()}})", set()),
         (f"from pathlib import Path\nfor p in [Path('{_A}'), other]: p.unlink()", {(_A, True)}),
-        # A check around the only path decides whether it is written, not which one.
         (_TIDY.format("os.remove(p)"), {(_A, True)}),
         (_TIDY.format("drop(p)"), {(_A, True)}),
         (_TIDY.format("drop(p)") + f"\ntidy('{_B}')", {(_A, False), (_B, False), ("/**", False)}),
-        # Threads, and an opener under another name.
         (
             "from threading import Thread\ndef use(p, mode = 'w'): open(p, mode)\n"
             f"Thread(target = use, args = ('{_A}',), kwargs = {{'mode': 'r'}}).start()\n"

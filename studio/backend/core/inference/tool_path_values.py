@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Walks a script with the values it spells out, to see which paths reach a file call.
-
-Nothing is executed. What isn't known stays `_UNKNOWN`, every branch is taken, and a name the
-branches fill differently holds `_OneOf` them: enough to ask, but not to open a file for writing.
-"""
+"""Walks a script with the values it spells out, without running it, taking every branch."""
 
 import ast
 import collections
@@ -60,8 +56,6 @@ class _Items(NamedTuple):
 
 
 class _Obj:
-    """A frame, list, dict, class or object. `_Walk.state` holds its contents, so branches differ."""
-
     outer = cls = None
     bases = fields = ()
 
@@ -162,9 +156,7 @@ class _Walk:
         self.ran: set = set()
         self.trying = False
         self.raised: list = []
-        # Per file call: {the values it got: [(are they certain, the guarded calls around it)]}.
         self.rows = collections.defaultdict(lambda: collections.defaultdict(set))
-        # Per guarded call: the values it was reached with.
         self.sent = collections.defaultdict(set)
         self.maybe, self.links = False, frozenset()
         self.frame, self.now = self._new("frame", {}), self._begun()
@@ -201,7 +193,6 @@ class _Walk:
         return handed, unsure
 
     def _run_unasked(self) -> None:
-        """What a decorator, `with` or a base class from elsewhere calls, then what may be unused."""
         left = [(node, func) for node, func in self.made.items() if node not in self.ran]
         for node, func in left:
             owner, asked = func.owner, node.decorator_list or node.name[:2] == "__"
@@ -220,8 +211,6 @@ class _Walk:
             pass
         self.partial = partial
 
-    # Values and what holds them.
-
     def _new(self, kind, held, **about) -> _Obj:
         made = _Obj(kind, **about)
         self.state[made] = held
@@ -239,7 +228,6 @@ class _Walk:
         self.state[held] = {**old, **new}
 
     def _on_each(self, holders, act):
-        """Which of several holders is meant isn't known, so none is certain to change."""
         before = dict(self.state)
         found = self._one_of(*map(act, holders))
         if len(holders) > 1:
@@ -317,7 +305,6 @@ class _Walk:
         return bool(items.values) if items.whole else None
 
     def _picked(self, value, at, default):
-        """`value[at]`"""
         if isinstance(value, _OneOf) or isinstance(at, _OneOf):
             pairs = _rows((_options(value), _options(at)))
             return self._one_of(*(self._picked(v, i, default) for v, i in pairs))
@@ -339,7 +326,7 @@ class _Walk:
             return self._one_of(*items.values)
         return items.values[at] if -len(items.values) <= at < len(items.values) else _UNKNOWN
 
-    # Statements. A state of None means this point isn't reached.
+    # A state of None means this point isn't reached.
 
     def _step(self, cost = 1) -> None:
         self.steps += cost
@@ -392,7 +379,6 @@ class _Walk:
     def _do_ClassDef(self, node) -> None:
         bases = [v for v in map(self._value, node.bases) if isinstance(v, _Obj)]
         made = self._new("class", {}, outer = self.frame, bases = bases)
-        # `Thread` calls `run`.
         made.asked = len(bases) < len({*map(_name_of, node.bases)} - _QUIET_BASES)
         made.fields = [_name_of(s.target) for s in node.body if isinstance(s, ast.AnnAssign)]
         self.frame = made
@@ -519,7 +505,6 @@ class _Walk:
         self.raised += [start] if self.trying else []
         self._branches(start, [handler.body for handler in node.handlers], [self.state])
         if node.finalbody:
-            # Errors, `return` and `break` pass through here too.
             reached, self.state = self.state, dict(start)
             self._block(node.finalbody)
             self.state = reached
@@ -560,7 +545,6 @@ class _Walk:
         if self.state is not None:
             look()
             if changed:
-                # The loop changed its own list.
                 items = _Items((*changed,), False, False)
                 self._repeat(items, turn, None)
         if self.state is not None:
@@ -586,7 +570,6 @@ class _Walk:
             # A library call may have filled a list that looks empty here.
             rounds = [*items.values] or [_UNKNOWN]
             if not items.ordered:
-                # Any turn may follow any other.
                 rounds.append(rounds[0])
             if len(rounds) > room:
                 first = self._kept(rounds)[: room - 1]
@@ -614,14 +597,11 @@ class _Walk:
             if self.state is None:
                 break
             if items and not items.ordered:
-                # Any turn may be the last. Lists only grow, so the final one holds them all.
                 ends.append({o: held for o, held in self.state.items() if o.kind != "list"})
         self.state = self._joined([self.state, *self.now.loop[0], *ends])
         self.now.loop, self.now.guarded, self.now.skipping, self.room = outer
         self.now.skipping = self.now.skipping or self.now.leaving
         self.now.guarded = self.now.guarded or self.now.skipping
-
-    # Expressions.
 
     def _value(self, node):
         self._step()
@@ -760,7 +740,6 @@ class _Walk:
         return made
 
     def _update(self, held, value) -> None:
-        """`held.update(value)`"""
         states, before = [], self.state
         for option in _options(value):
             self.state = dict(before)
@@ -844,8 +823,6 @@ class _Walk:
         named = isinstance(text, _OneOf) and all(type(v) is not _OneOf for v in pieces.values())
         return _Named(text) if named else text
 
-    # Calls.
-
     def _on_Call(self, node):
         func = node.func
         receiver = self._value(func.value) if isinstance(func, ast.Attribute) else _UNKNOWN
@@ -871,7 +848,6 @@ class _Walk:
         return isinstance(value, _Func) or isinstance(value, _Obj) and value.kind == "class"
 
     def _signatures(self, node, given) -> list:
-        """Every (positional, named, may there be more) the call can pass."""
         spread = [isinstance(a, ast.Starred) for a in node.args] + [
             not k.arg for k in node.keywords
         ]
@@ -957,7 +933,6 @@ class _Walk:
         return held
 
     def _outside(self, node, receiver, args, named, _opaque):
-        """A call to something the script doesn't define."""
         name, holders = _name_of(node.func), [v for v in _options(receiver) if isinstance(v, _Obj)]
         if holders:
             return self._on_each(holders, lambda held: self._method(held, name, args, named))
@@ -1088,10 +1063,7 @@ class _Walk:
         views = {"items": pairs, "values": [v for _k, v in pairs], "keys": [k for k, _v in pairs]}
         return self._list(views[name], True, True) if name in views else _UNKNOWN
 
-    # What reached a call that may touch a file.
-
     def _plain(self, value, depth) -> "tuple[list, bool]":
-        """The values as text, tuples and pairs, and whether their order is known."""
         if isinstance(value, _OneOf):
             parts = [self._plain(v, depth) for v in value]
             return [v for found, _exact in parts for v in found], all(e for _f, e in parts)
@@ -1128,7 +1100,6 @@ class _Walk:
 
 
 def calls_with_values(tree, ctors, joins) -> "tuple[list, list]":
-    """The script's calls with their values filled in: (what they get, what they may get)."""
     if all(_literal_call(node) for node in _gate._tree_nodes(tree) if isinstance(node, ast.Call)):
         return [], []
     return _Walk(tree, ctors, joins).calls()
