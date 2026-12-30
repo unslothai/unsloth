@@ -5946,7 +5946,6 @@ class FastLlamaModel:
             )
         elif hasattr(model, "_need_to_train_embeddings"):
             _embed_already_trained = train_embed_tokens or "embed_tokens" in final_modules
-            # A classifier scores the hidden states and has no lm_head.
             _has_lm_head = model.get_output_embeddings() is not None
             _lm_head_already_trained = (
                 train_lm_head or "lm_head" in final_modules or not _has_lm_head
