@@ -104,7 +104,7 @@ def _family_buildable_for_listing(family, *, model_kind: str) -> bool:
     from core.inference.diffusion_engine_router import family_buildable_here
     from utils.hardware import hardware as hw
 
-    if hw.DETECTION_COMPLETE.is_set():
+    if hw.torch_was_asked():
         return family_buildable_here(family, model_kind = model_kind)
     # Listing must not run hardware detection; the load re-checks the provisional answer.
     return family_buildable_here(family, model_kind = model_kind, provisional = True)
