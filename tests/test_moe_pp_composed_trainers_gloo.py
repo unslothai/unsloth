@@ -34,7 +34,7 @@ def _cases():
 @pytest.mark.parametrize(
     "arch", ["Qwen3Moe", "mm:qwen3_5_moe", "mm:qwen4_moe", "mm:qwen4_exp", "mm:gemma4_moe"]
 )
-@pytest.mark.parametrize("layout,run", _cases())
+@pytest.mark.parametrize("layout,run", list(_cases()))
 def test_pp2_shared_with_tp_or_fsdp2_matches_one_process(
     launch,  # noqa: F811
     tmp_path,
