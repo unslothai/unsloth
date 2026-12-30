@@ -505,8 +505,7 @@ def _set_freeze_events(on: bool) -> None:
         mon.set_events(tool, mon.events.PY_START if on else 0)
 
 
-# Calls where torch expects an error itself: a bytecode it cannot trace, a node, a fusion or a kernel that fails.
-# A compile ended at the start of one unwinds as after such an error. Names a torch version lacks are left out.
+# Calls where torch expects an error itself; a compile ended at one unwinds as after that error.
 _STOP_POINTS = (
     ("torch._dynamo.symbolic_convert", "InstructionTranslatorBase.step"),
     ("torch.fx.interpreter", "Interpreter.run_node"),
@@ -540,7 +539,6 @@ def _set_stop_events(on: bool) -> None:
 
 
 def _arm_stop(job: Any) -> None:
-    """Local events: only the calls above get slower, and only until the compile has ended."""
     if _freeze_tool() is None:
         return
     # The lock: a stop that fires while its events still go on would leave the later ones on.
@@ -2021,7 +2019,6 @@ class BackgroundCompile:
         return time.perf_counter() - t0
 
     def stop(self, cancel: Any = None) -> float:
-        """Ends the compile at its next stop point, else at its next block; the module stays, and cancel ends the wait."""
         self.stopped = True
         self._end_early()
         waited = self.wait(cancel)
@@ -2202,14 +2199,13 @@ class BackgroundCompile:
             with_kwargs = key in self.module._forward_hooks_with_kwargs
             try:
                 hooks[key](self.module, args, *([kwargs] if with_kwargs else ()), None)
-            except Exception as exc:  # noqa: BLE001 - torch silences these too
+            except Exception as exc:  # noqa: BLE001
                 if self.logger is not None:
                     self.logger.warning(
                         "diffusion.bg_compile: a hook of the ended compile failed: %s", exc
                     )
 
     def _offload_groups_of_an_ended_forward(self) -> None:
-        """torch skipped the hooks that take streamed blocks off the card."""
         from .diffusion_memory import _offload_groups
         from .diffusion_offload_prefetch import module_prefetchers
 
@@ -2222,7 +2218,7 @@ class BackgroundCompile:
         for end in ends:
             try:
                 end()
-            except Exception as exc:  # noqa: BLE001 - the next forward streams them again
+            except Exception as exc:  # noqa: BLE001
                 if self.logger is not None:
                     self.logger.warning(
                         "diffusion.bg_compile: offload after the ended compile failed: %s", exc
@@ -2251,7 +2247,6 @@ class BackgroundCompile:
         self.float_seeds_learned = _keep_floats(seeded)
 
     def close(self, timeout: Optional[float] = None) -> None:
-        """Ends an in-flight compile, which holds the module, and waits until it has; used on unload."""
         self._end_early()
         self._remove_hook()
         thread = self._thread

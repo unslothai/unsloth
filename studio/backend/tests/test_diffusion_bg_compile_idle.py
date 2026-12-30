@@ -489,8 +489,6 @@ def test_a_long_block_is_left_in_the_middle_and_nothing_stays_behind(by, unet, f
 
 
 class _StopJob(bg.BackgroundCompile):
-    """Its thread calls one stop point until the stop fires, then runs ``unwind``."""
-
     def __init__(self, unwind = lambda step: None) -> None:
         super().__init__(torch.nn.Linear(2, 2))
         self.unwind = unwind
@@ -504,7 +502,7 @@ class _StopJob(bg.BackgroundCompile):
         from torch._dynamo.symbolic_convert import InstructionTranslatorBase
         try:
             InstructionTranslatorBase.step(None)
-        except Exception:  # noqa: BLE001 - no translator: only the call's start matters
+        except Exception:  # noqa: BLE001
             pass
 
     def _steps(self) -> None:
@@ -519,7 +517,7 @@ class _StopJob(bg.BackgroundCompile):
 
 @needs_monitoring
 def test_a_stop_that_fires_while_its_events_go_on_leaves_none_on(monkeypatch):
-    import torch._inductor.graph  # noqa: F401 - more than one stop point to turn on
+    import torch._inductor.graph  # noqa: F401
 
     tool = bg._freeze_tool()
     turn = bg._set_stop_events
@@ -529,7 +527,7 @@ def test_a_stop_that_fires_while_its_events_go_on_leaves_none_on(monkeypatch):
             return turn(on)
         codes = sorted(bg._STOP_CODES[0], key = lambda code: code.co_name != "step")
         assert len(codes) > 1
-        for code in codes:  # the call the job is in comes first
+        for code in codes:
             sys.monitoring.set_local_events(tool, code, sys.monitoring.events.PY_START)
             time.sleep(0.05)
 
@@ -551,7 +549,7 @@ def test_a_second_stop_does_not_end_the_clean_up_of_the_first():
         cleaned.append(True)
 
     job = _StopJob(unwind)
-    job.stop(SimpleNamespace(is_set = unwinding.is_set))  # a cancelled picture leaves the wait
+    job.stop(SimpleNamespace(is_set = unwinding.is_set))
     job._end_early()
     again.set()
     job._thread.join(10)
@@ -600,12 +598,12 @@ def test_a_streamed_block_leaves_the_card_with_the_ended_compile(monkeypatch, by
         "offload_",
         torch.compiler.disable(lambda g: on_card.discard(id(g))),
     )
-    net = _Net(n = 2, ops = 1500, fullgraph = False).eval()  # the hooks break the graph
+    net = _Net(n = 2, ops = 1500, fullgraph = False).eval()
     cpu = torch.device("cpu")
     config = dict(offload_type = "block_level", num_blocks_per_group = 1)
     group_offloading.apply_group_offloading(net, cpu, cpu, **config)
     ended = []
-    if prefetched:  # its groups go through end(), which knows what else it has copied ahead
+    if prefetched:
         from core.inference.diffusion_memory import _offload_groups
 
         def end(aborted = False):
