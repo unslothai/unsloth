@@ -965,6 +965,8 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
             # MLX decides at load: an mlx-lm text build reads no images, an mlx-vlm-only tower does.
             if model_info["is_mlx"] and isinstance(_entry.get("is_vision"), bool):
                 model_info["is_vision"] = _entry["is_vision"]
+            if _entry.get("vision_needs_gpu"):
+                model_info.update(is_vision = False, vision_needs_gpu = True)
             # Only the backend knows which MLX runtime knobs it honored.
             model_info.update(
                 {
@@ -2821,7 +2823,9 @@ def run_inference_process(
         else:
             # Recover from any namespace-package shadow before importing Unsloth.
             from core.import_guards import ensure_real_packages
+
             ensure_real_packages("unsloth_zoo", "unsloth")
+            _hw.use_cpu_backend_without_a_gpu()
 
             from core.inference.inference import InferenceBackend
 

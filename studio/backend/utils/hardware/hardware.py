@@ -1984,6 +1984,15 @@ def trains_on_cpu(reason: Optional[str]) -> bool:
     return reason is not None and reason == _CPU_TRAINING_REASON
 
 
+def use_cpu_backend_without_a_gpu() -> None:
+    """For a worker process, after detection and before `import unsloth`: hosts that train on the CPU load there too."""
+    if trains_on_cpu(CHAT_ONLY_REASON):
+        # Wins over the inherited UNSLOTH_DISABLE_CPU_FALLBACK=1 and zoo's own CPU refusals.
+        os.environ["UNSLOTH_FORCE_CPU"] = "1"
+        # The Docker image exports it without a GPU; unsloth then ignores FORCE_CPU and expects CUDA.
+        os.environ.pop("UNSLOTH_ALLOW_CPU", None)
+
+
 def current_chat_only_verdict() -> tuple[Optional[str], Optional[str]]:
     reason, detail = CHAT_ONLY_REASON, CHAT_ONLY_DETAIL
     frozen_but_measurable = reason == "detection_failed" and TORCH_IMPORT_ERROR is not None
