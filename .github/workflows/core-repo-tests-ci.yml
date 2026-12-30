@@ -297,12 +297,7 @@ jobs:
               tests/diffusion
               tests/kaggle
               tests/test_cpu*.py
-              tests/test_dp*.py
-              tests/test_gra*.py
               tests/test_m[!u]*.py
-              tests/test_sh*.py
-              tests/test_w*.py
-              tests/test_y*.py
               --deselect tests/test_model_registry.py::test_model_registration
               --deselect tests/test_model_registry.py::test_all_model_registration
               --deselect tests/kaggle/test_studio_gpu_harness.py
@@ -310,7 +305,6 @@ jobs:
               --deselect tests/kaggle/test_studio_tabs.py
               --deselect tests/test_cpu_backend_init.py
               --deselect tests/test_managed_tools_master_root.py
-              --deselect tests/test_windows_no_sentencepiece.py
           # Gloo files d/i/m/s/u run here, rest in distributed-cpu-ci.yml; slow first so light fill other workers.
           - shard: rest-2
             selection: >-
@@ -344,6 +338,7 @@ jobs:
           - shard: rest-4
             selection: >-
               tests/test_mu*.py
+              tests/test_sh*.py
               tests/test_layer_major_ga*.py
               tests/test_fle*.py
               tests/test_off*[!o].py
@@ -362,7 +357,12 @@ jobs:
               tests/test_to*.py
               tests/test_bnb*.py
               tests/test_qat*.py
+              tests/test_dp*.py
+              tests/test_gra*.py
+              tests/test_w*.py
+              tests/test_y*.py
               --deselect tests/test_torch_config_guard.py
+              --deselect tests/test_windows_no_sentencepiece.py
     steps: &shard_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
