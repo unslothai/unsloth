@@ -3729,7 +3729,6 @@ def get_system_info(
     history = {}
     if gpu_power_history:
         from utils import gpu_power
-
         history["gpu_power_history"] = gpu_power.history(gpu_info)
 
     from core.inference.torch_free import torch_absent

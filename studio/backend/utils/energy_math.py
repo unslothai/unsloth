@@ -121,7 +121,13 @@ class _Cutoffs:
         return at <= self.latest and at <= self.on(_day(at, tz))
 
 
-def _after_deletion(book, left, right, tz, calendar = None):
+def _after_deletion(
+    book,
+    left,
+    right,
+    tz,
+    calendar = None,
+):
     # Call only on a single date. A fractional cutoff must not discard
     # a whole subsequent pause or an unsettled diagnostic interval.
     if book.get("_deleted"):
@@ -1192,7 +1198,9 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
         continuing = l == left and prior.intersection(q.get("id") for q in opening)
         if opening and not active and not continuing:
             opened = math.floor(opening[0].get("opened", l))
-            book.update(generation = empty_sum(), start = opened, end = opened, groupDayTokens = 0, _span = (l, l))
+            book.update(
+                generation = empty_sum(), start = opened, end = opened, groupDayTokens = 0, _span = (l, l)
+            )
         g = book["generation"]
         for q in opening:
             active.add(id(q))

@@ -1218,7 +1218,9 @@ class ApiMonitor:
         snapshot["entries"] = [
             {
                 **{k: row[k] for k in fields},
-                "completion_tokens": None if row.get("partial_tokens") else row["completion_tokens"],
+                "completion_tokens": None
+                if row.get("partial_tokens")
+                else row["completion_tokens"],
             }
             for row in snapshot["entries"]
         ]
@@ -1274,7 +1276,11 @@ class ApiMonitor:
                 for row in self._entries
                 if row.kind == "request"
                 and row.status == "running"
-                and (row.authenticated_usage if host else row.generates_text and row.energy_key == key)
+                and (
+                    row.authenticated_usage
+                    if host
+                    else row.generates_text and row.energy_key == key
+                )
             )
             result["cursor"] = f"{stream.epoch}.{stream.sequence}"
             if stream.edits:
