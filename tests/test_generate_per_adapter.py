@@ -110,10 +110,21 @@ def test_every_row_is_the_answer_of_its_adapter(model, split, monkeypatch, names
     # Behind the end of a row there is only filler, as long as the longest row.
     assert all(tuple(row[: len(o)]) == o for row, o in zip(out.tolist(), own))
     assert out.shape[1] == max(map(len, own))
-    if "num_return_sequences" not in kwargs:  # PEFT's mixed batch cannot do these
-        monkeypatch.setenv("UNSLOTH_SPLIT_ADAPTER_ROWS", "0")
-        assert torch.equal(out, model.generate(**inputs, adapter_names = names, **kwargs))
-        assert split() == {"split": 1, "mixed": 1}
+    monkeypatch.setenv("UNSLOTH_SPLIT_ADAPTER_ROWS", "0")
+    assert torch.equal(out, model.generate(**inputs, adapter_names = names, **kwargs))
+    assert split() == {"split": 1, "mixed": 1}
+
+
+@pytest.mark.parametrize("sampling", [True, False], ids = ["several samples", "beams in the config"])
+def test_calls_a_mixed_batch_refuses(model, split, monkeypatch, sampling):
+    names, inputs = NAMES["with the base"], batch(5)
+    kwargs = settings(do_sample = True, num_return_sequences = 2) if sampling else None
+    if not sampling:
+        kwargs = dict(generation_config = transformers.GenerationConfig(**settings(num_beams = 2)))
+    assert len(model.generate(**inputs, adapter_names = names, **kwargs)) == (10 if sampling else 5)
+    monkeypatch.setenv("UNSLOTH_SPLIT_ADAPTER_ROWS", "0")
+    with pytest.raises(ValueError, match = "Length of `adapter_names`"):
+        model.generate(**inputs, adapter_names = names, **kwargs)
 
 
 def test_the_filler_is_what_the_mixed_batch_writes(model, split, monkeypatch):
