@@ -1607,10 +1607,10 @@ def _fit_h3_video_frame(
     from PIL import Image
 
     from .video_color import sdr_image
-    from .video_frames import pixel_aspect
+    from .video_frames import frame_rotation, pixel_aspect
 
     image = h3_video_frame_rgb(frame, alignment = alignment)
-    rotation = getattr(frame, "rotation", 0)
+    rotation = frame_rotation(frame, stream)
     if fitted_size is None:
         shown = (image.width * pixel_aspect(stream), image.height)
         if h3_rotation_quarter_turns(rotation) % 2:
