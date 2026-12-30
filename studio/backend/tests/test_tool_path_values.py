@@ -545,6 +545,42 @@ def test_several_bases_do_not_pick_the_wrong_path():
     assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
 
 
+@pytest.mark.parametrize(
+    "batches",
+    [
+        "for files, mode in [(['{a}', '{b}'], 'r'), (['x'], 'w')]:\n    for p in files: use(p, mode)",
+        "def run(files, mode):\n    for p in files: use(p, mode)\nrun(['{a}', '{b}'], 'r')\nrun(['x'], 'w')",
+    ],
+)
+def test_a_batch_does_not_lend_its_mode_to_another(batches):
+    code = "def use(p, mode): open(p, mode)\n" + batches.format(a = _A, b = _B)
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
+
+
+def test_an_index_that_skips_items_writes_none_for_certain():
+    code = (
+        "def save(files):\n    for i in range(len(files)):\n        if i == 0: continue\n"
+        f"        open(files[i], 'w')\nsave(['{_A}', '{_B}'])"
+    )
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
+
+
+def test_a_list_built_from_each_caller_is_not_one_list():
+    code = (
+        "def first(pairs):\n    names = [p for p, _ in pairs]\n    open(names[0])\n"
+        f"first([('{_A}', 1), ('x', 2)])\nfirst([('{_B}', 1), ('y', 2)])"
+    )
+    assert {path for path, _writing in _host_path_operands("python", code)} >= {_A, _B}
+
+
+def test_a_mapping_changed_at_the_end_of_a_loop_keeps_its_first_path():
+    code = (
+        "def walk(cfg):\n    for p in ['x', 'y']:\n        open(cfg['path'])\n"
+        f"        cfg['path'] = p\nwalk({{'path': '{_A}'}})"
+    )
+    assert (_A, False) in _host_path_operands("python", code)
+
+
 def test_ambiguous_instance_paths_do_not_get_write_access():
     code = (
         "class Notes:\n    def __init__(self, path): self.path = path\n"

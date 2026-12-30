@@ -206,7 +206,8 @@ def _picked(
     try:
         at = _index(index)
     except ValueError:
-        return [item if in_turn else _maybe(item) for item in _all_held(values)]
+        held = _all_held(values)
+        return held if in_turn or len(held) == 1 else list(map(_maybe, held))
     out: list = []
     for value in values:
         if isinstance(value, _Mixed):
@@ -453,7 +454,7 @@ class _Values:
         made.defaults = {name: self._values(value, scope) for name, value in pairs if value}
 
     def _assign(self, node, scope, at) -> None:
-        looped = self._reach(scope.runner, at) > at
+        looped = self._loop_end(scope.runner, at) >= at
         self._filling = node, looped and getattr(node, "grows", False)
         try:
             values = self._values(node.value, scope)
@@ -529,9 +530,13 @@ class _Values:
             self._ranks[value] = min([own, *map(self._rank, parts)])
         return self._ranks[value]
 
-    def _reach(self, runner, at) -> "tuple[int, int]":
+    # Of the last loop that starts before here.
+    def _loop_end(self, runner, at) -> "tuple[int, int]":
         index = bisect.bisect_right(runner.loops, (at, _NEVER))
-        return max(at, runner.loops[index - 1][1]) if index else at
+        return runner.loops[index - 1][1] if index else (-1, 0)
+
+    def _reach(self, runner, at) -> "tuple[int, int]":
+        return max(at, self._loop_end(runner, at))
 
     def _kept(self, values) -> list:
         count, out = [0, 0, 0], []
@@ -554,7 +559,7 @@ class _Values:
                 if values and isinstance(values[0], _Update):
                     updates.append(values)
                     optional.append(
-                        source in self._conditional or self._reach(home.runner, at) > at
+                        source in self._conditional or self._loop_end(home.runner, at) >= at
                     )
                 else:
                     out += values
@@ -618,6 +623,23 @@ class _Values:
                 found.add(piece)
         return found
 
+    def _roots(
+        self,
+        part,
+        scope,
+        depth = 0,
+    ) -> set:
+        roots: set = set()
+        for found in self._filled_by(part, scope) if depth <= _MAX_DEPTH else ():
+            home, source = found if isinstance(found, tuple) else (None, None)
+            over = getattr(source, "iter", None)
+            if over is not None or source == "args" and len(home.rows) > 1:
+                roots.add(found)
+            value = over or getattr(source, "value", None)
+            if isinstance(value, ast.expr):
+                roots |= self._roots(value, home, depth + 1)
+        return roots
+
     def _in_turn(self, node, scope) -> bool:
         if not isinstance(node.slice, ast.Name):
             return False
@@ -626,7 +648,7 @@ class _Values:
             over = getattr(loop, "iter", None)
             while isinstance(over, ast.Call) and _name_of(over.func) in _EVERY:
                 over = over.args[0] if len(over.args) == 1 else getattr(over.func, "value", None)
-            if over is None or ast.dump(over) != ast.dump(node.value):
+            if over is None or _skips_items(loop) or ast.dump(over) != ast.dump(node.value):
                 return False
         return bool(loops)
 
@@ -701,7 +723,8 @@ class _Values:
         if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
             inner, loops = self._scopes[node], node.generators
             mixed = isinstance(node, ast.SetComp) or len(loops) > 1 or loops[0].ifs
-            mixed = mixed or any(isinstance(v, _Mixed) for v in self._values(loops[0].iter, inner))
+            over = self._values(loops[0].iter, inner)
+            mixed = mixed or len(over) > 1 or any(isinstance(v, _Mixed) for v in over)
             return [(_Mixed if mixed else tuple)(self._values(node.elt, inner))]
         return self._texts(node, scope) if isinstance(node, (ast.BinOp, ast.JoinedStr)) else []
 
@@ -824,10 +847,13 @@ class _Values:
         choices = itertools.product(
             *(_rows(group.values()) or [(None,) * len(group)] for group in groups.values())
         )
+        roots = [self._roots(next(iter(group)), scope) for key, group in groups.items() if key]
+        # Loops over parts of one batch don't meet the parts of another.
+        shared = len(set().union(*roots)) < sum(map(len, roots))
         combined = {part: [] for part in pieces}
         for row in itertools.islice(choices, max(1, _MAX_ITEMS // len(order))):
             for part, value in zip(order, itertools.chain.from_iterable(row)):
-                combined[part].append(value)
+                combined[part].append(_maybe(value) if shared else value)
         return combined
 
     def _texts(self, node, scope) -> list:
