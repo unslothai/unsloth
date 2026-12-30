@@ -5118,7 +5118,6 @@ except:
     pass
 
 try:
-    # By name: the same logger, without importing the model.
     gemma4_logger = logging.getLogger("transformers.models.gemma4.modeling_gemma4")
     gemma4_logger.addFilter(HideLoggingMessage("strongly recommended"))
     del gemma4_logger

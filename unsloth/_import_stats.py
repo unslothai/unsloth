@@ -43,7 +43,6 @@ def _installed_folders():
 
 
 def install(owner = None):
-    """owner: the module being imported; Python's own function is back as soon as its import failed."""
     if _TORCH_UTILS in sys.modules:
         _cheap_op_source(sys.modules[_TORCH_UTILS])
     else:
@@ -64,9 +63,7 @@ def install(owner = None):
             return original(path)
         folder, _, file = path.rpartition(os.sep)
         if file in compiled and folder.startswith(inside):
-            listed = last[
-                0
-            ]  # one pair: another importing thread cannot swap the listing in between
+            listed = last[0]
             if listed[0] != folder:
                 try:
                     listed = last[0] = folder, os.listdir(folder)

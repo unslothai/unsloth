@@ -19,9 +19,7 @@ _KEEP = 8
 
 def cache_dir():
     base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
-    if not os.path.isabs(
-        base
-    ):  # no home: expanduser("~") is "~", a folder in the working directory
+    if not os.path.isabs(base):
         raise OSError(f"not an absolute path: {base}")
     return os.path.join(base, "unsloth", "import_index")
 
@@ -37,7 +35,6 @@ def is_off():
 
 def write_json(path, value):
     folder = os.path.dirname(path)
-    # Two containers that share a home may have the same process number.
     temporary = f"{path}.{os.getpid()}-{os.urandom(6).hex()}.tmp"
     os.makedirs(folder, exist_ok = True)
     try:

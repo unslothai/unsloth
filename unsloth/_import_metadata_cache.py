@@ -37,7 +37,6 @@ def _copy(mapping):
     return {name: list(dists) for name, dists in mapping.items()}
 
 
-# Older Pythons also name what a RECORD lists and the disk does not have.
 _SKIPS_MISSING = sys.version_info >= (3, 12)
 _NAME = re.compile(r"^name:[ \t]*([\w.-]+)[ \t]*$", re.IGNORECASE)
 
@@ -51,7 +50,6 @@ class _Distribution:
 
     @property
     def files(self):
-        # Top-level names only: one existing file per kind (folder and suffix, or whole name) stands for the rest.
         record = self._dist.read_text("RECORD")
         if not record:
             return self._dist.files
