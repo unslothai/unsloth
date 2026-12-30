@@ -43,6 +43,7 @@ def test_no_ollama_prompt_ends_in_a_space():
     wrong = [
         name
         for name, text in OLLAMA_TEMPLATES.items()
-        if re.search(r" \{\{-? *\.Response", text) or text.count("{{ if .Response }} ") != text.count(space)
+        if re.search(r" \{\{-? *\.Response", text)
+        or text.count("{{ if .Response }} ") != text.count(space)
     ]
     assert wrong == []
