@@ -31,6 +31,7 @@ from ._transformers_minimum import raise_if_transformers_too_old_in_chain
 from ..kernels import gguf_reference as _ref
 from .packed_weight_metadata import weight_metadata
 from .._module_walk import walk_modules
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = [
     "GGUF_PACKED_KWARG",
@@ -1099,7 +1100,7 @@ class UnslothGGUFLinear(nn.Linear):
             # Compiled layers only read prepared codes: requantize the reloaded weight now, in eager code.
             try:
                 self.mxfp4_quant_state()._codes()
-            except torch.cuda.OutOfMemoryError:
+            except out_of_memory_errors():
                 _drop_gguf_int8([self])
                 torch.cuda.empty_cache()
                 print(
@@ -1716,7 +1717,7 @@ def drop_gguf_int8_codes(model, force = False):
         try:
             restore_offloaded_gguf_packed(model, keep_host = True)
             return
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             pass
         # No room for the blocks beside the kept codes: free the codes; for_training prepares them again.
     if model is None:
@@ -1744,7 +1745,7 @@ def drop_gguf_int8_codes(model, force = False):
             # Eligibility goes only once the blocks are back: the packed path must never run on a host tensor.
             module.__dict__.pop("_unsloth_gguf_int8_ok", None)
             module.__dict__.pop("_unsloth_gguf_int8_auto_refused", None)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         # No room for the blocks: the layers left in host RAM are brought back by the next call.
         for root in _gguf_int8_roots(model):
             root.__dict__[_GGUF_INT8_MARKED] = True
@@ -2045,7 +2046,7 @@ def prepare_gguf_int8(model):
     try:
         for base in bases:
             base.mxfp4_quant_state()._codes()
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         _drop_gguf_int8(bases)
         torch.cuda.empty_cache()
         print(

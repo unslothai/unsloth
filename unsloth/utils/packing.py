@@ -20,6 +20,14 @@ from typing import Any, Iterable, NamedTuple, Optional, Sequence, Tuple
 import torch
 
 try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
     from xformers.ops.fmha.attn_bias import (
         BlockDiagonalCausalMask as _XFormersBlockMask,
     )
@@ -806,7 +814,7 @@ def packing_reference_forward(model, input_ids, **kwargs):
         try:
             with uncompiled():
                 return model(input_ids = input_ids, **kwargs)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             raise  # the caller turns packing off
         except Exception as exc:
             logging.getLogger(__name__).info(f"Unsloth: uncompiled packing check failed ({exc})")
@@ -2925,6 +2933,7 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
                 setattr(forward_with_varlen, attribute, getattr(forward_orig, attribute))
             except Exception:
                 pass
+        forward_with_varlen._unsloth_wrapped_forward = forward_orig
         if forward_sig is not None:
             # Bound below, so callers see forward_orig's parameters once `self` is dropped.
             self_param = inspect.Parameter("self", inspect.Parameter.POSITIONAL_ONLY)

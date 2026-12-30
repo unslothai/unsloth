@@ -16,6 +16,7 @@ from hub.services.models.common import (
     _local_path_can_chat,
     _read_local_json_object,
 )
+from utils.scan_memo import memoized
 from utils import gguf_archs as _gguf_archs
 from utils.gguf_archs import (
     SPEECH_GGUF_ARCHS,
@@ -96,14 +97,14 @@ def _gguf_architecture(path: str) -> Optional[str]:
     if not file_contents_available_locally(path):
         return None
     from utils.models.gguf_metadata import read_gguf_architecture
-    return read_gguf_architecture(path)
+    return memoized(("gguf_architecture", str(path)), lambda: read_gguf_architecture(path))
 
 
 def _family_buildable_for_listing(family, *, model_kind: str) -> bool:
     from core.inference.diffusion_engine_router import family_buildable_here
     from utils.hardware import hardware as hw
 
-    if hw.DETECTION_COMPLETE.is_set():
+    if hw.torch_was_asked():
         return family_buildable_here(family, model_kind = model_kind)
     # Listing must not run hardware detection; the load re-checks the provisional answer.
     return family_buildable_here(family, model_kind = model_kind, provisional = True)
@@ -565,7 +566,13 @@ def _local_family_needles(model) -> tuple[str, ...]:
         path = Path(model.path)
         if path.suffix.lower() == ".safetensors" and path.is_file():
             from core.inference.diffusion_content import inspect_checkpoint
+
             needles.append(inspect_checkpoint(str(path)).family)
+            from core.inference.diffusion_own_files import own_prequant_file
+
+            own = own_prequant_file(str(path.parent), path.name)
+            if own is not None:
+                needles.append(own.base)
     except Exception:
         pass
     return tuple(needle for needle in needles if needle)

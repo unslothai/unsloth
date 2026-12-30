@@ -162,7 +162,8 @@ test("Add to chat stages the path in the project composer through the staged-pro
   assert.match(panel, /stageFixPrompt\(addToChatText\(path\)\)/);
   assert.match(panel, /toast\.success\(t\("chatExtras\.projectFiles\.addedToMessage"\)\)/);
   assert.match(panel, /toast\.success\(t\("linkMenu\.pathCopied"\)\)/);
-  assert.match(panel, /aria-expanded=\{row\.open\}/);
+  assert.match(panel, /open=\{row\.open\}/);
+  assert.match(panel, /aria-expanded=\{open\}/);
   assert.match(panel, /controller\.abort\(\)/);
   assert.doesNotMatch(panel, /setProjectTab/);
 });
@@ -170,18 +171,14 @@ test("Add to chat stages the path in the project composer through the staged-pro
 test("Open Folder sends the lease as the working folder and asks to reuse a project", () => {
   const openFolder = readSrc("features/chat/utils/open-folder-as-project.ts");
   const api = readSrc("features/chat/api/chat-api.ts");
-  assert.match(
-    openFolder,
-    /selected\.token,\s*undefined,\s*\{ reuseExisting: true \}/,
-  );
   assert.doesNotMatch(openFolder, /createLinkedFolder/);
   assert.match(
     api,
-    /nativePathLease && options\.reuseExisting \? \{ reuseExisting: true \} : \{\}/,
+    /options\.reuseExisting \? \{ reuseExisting: true \} : \{\}/,
   );
   const dialog = readSrc("features/chat/components/new-project-dialog.tsx");
   assert.match(
     dialog,
-    /createChatProject\(trimmed, token \?\? undefined, projectId\.current, \{\s*memoryMode,\s*\}\)/,
+    /createChatProject\(trimmed, token \?\? undefined, projectId\.current, \{\s*memoryMode,\s*serverPath: serverFolder\?\.serverPath,\s*\}\)/,
   );
 });

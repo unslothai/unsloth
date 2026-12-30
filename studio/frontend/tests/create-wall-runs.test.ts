@@ -39,6 +39,7 @@ async function wall(extra: Props = {}, made = [picture("a", 1), picture("b", 2)]
     run: 0,
     scrolled: 0,
     active: true,
+    moves: [] as [string, string | null][],
   };
   const library = {
     get items() {
@@ -80,7 +81,11 @@ async function wall(extra: Props = {}, made = [picture("a", 1), picture("b", 2)]
       exampleKey: ({ id }: { id: string }) => `example:${id}`,
       useExampleStar: () => ({ favorite: false, toggle: () => undefined }),
     },
-    "./wall-actions": { finishDeletes: () => undefined },
+    "./wall-actions": {
+      finishDeletes: ignore,
+      fileIdOf: (id: string) => id.split(":")[1],
+      moveOnWall: async (moves: [string, string | null][]) => world.moves.push(...moves),
+    },
     "./picture-thumbs": { thumbClass: () => "", useNearThumbnail: () => ({}) },
     "./run-viewer": { previewBlur: () => ({}), runText: () => "" },
   });
@@ -89,6 +94,7 @@ async function wall(extra: Props = {}, made = [picture("a", 1), picture("b", 2)]
     useWallStacks: (active: boolean) =>
       active ? wallStacks(wallItems(world.items, { kind: "image" }), true) : HIDDEN,
   };
+  stubs["@/hooks/use-strip-reorder"] = load("../../hooks/use-strip-reorder.ts");
   stubs["./single-stage"] = load("single-stage.tsx");
   const { MediaWall } = load<{ MediaWall: (props: Props) => unknown }>(
     "media-wall.tsx",
@@ -139,6 +145,35 @@ async function wall(extra: Props = {}, made = [picture("a", 1), picture("b", 2)]
 
 const SAMPLE = { id: "poppy", name: "Poppy", src: "poppy.webp", size: [1, 1], bytes: 1 };
 
+test("one picture: dragging moves the tile, and sorting disables manual moves", async () => {
+  const { world, view, settle, page } = await wall();
+  view.getState().setSingle("image", true);
+  await settle();
+  const strip = () => page.find("div", { role: "toolbar" })[0].props;
+  const tiles = page.find("ItemStripTile").map(({ props }) => props.tile);
+  const nodes = tiles.map((tile, i) => ({
+    dataset: { reorderId: tile["data-reorder-id"] },
+    getBoundingClientRect: () => ({ top: 60 * i, height: 50 }),
+  }));
+  const parentElement = { querySelectorAll: () => nodes };
+  const currentTarget = { contains: () => true, parentElement };
+  const setData = (type: string, id: string) => {
+    assert.equal(type, "application/x-unsloth-gallery-item");
+    assert.equal(id, "a");
+  };
+  tiles[1].onDragStart({ currentTarget, target: nodes[1], dataTransfer: { setData } });
+  strip().onDrop({
+    currentTarget: parentElement, clientY: 0, preventDefault() {},
+    dataTransfer: { types: ["application/x-unsloth-gallery-item"] },
+  });
+  assert.deepEqual(world.moves, [["image:a", null]]);
+  view.getState().setSort("image", { by: "name", ascending: true });
+  await settle();
+  assert.equal(strip().onDrop, undefined);
+  tiles[1].onKeyDown({ currentTarget, altKey: true, key: "ArrowUp", preventDefault: assert.fail });
+  assert.equal(world.moves.length, 1);
+});
+
 test("a wall with pictures of its own draws nothing while it is out of sight, also not the examples", async () => {
   const { world, view, settle, ids, stage } = await wall({
     examples: [SAMPLE],
@@ -179,6 +214,48 @@ test("a wall that shows the examples keeps them while it is out of sight", async
   world.active = false;
   await settle();
   assert.deepEqual([ids(), stage().includes("starter cards")], seen);
+});
+
+test("a redraw of the page hands an example the same things, and a click still reaches the newest handler", async () => {
+  const icon: never[] = [];
+  const calls: string[] = [];
+  let draw = 0;
+  const { world, settle, page } = await wall(
+    {
+      examples: [SAMPLE],
+      empty: null,
+      get onExample() {
+        const at = ++draw;
+        return () => calls.push(`use ${at}`);
+      },
+      get toolStart() {
+        const at = draw;
+        return { label: "Edit", icon, onPick: () => calls.push(`tool ${at}`) };
+      },
+    },
+    [],
+  );
+  world.active = false;
+  await settle();
+  world.active = true;
+  await settle();
+  const tile = () => {
+    const { children } = page.find("li")[0].props;
+    return (children as { props: Props }).props;
+  };
+  const first = tile();
+  const before = draw;
+  await settle();
+  const later = tile();
+  assert.ok(draw > before);
+  assert.notEqual(later, first);
+  assert.deepEqual(Object.keys(later), Object.keys(first));
+  for (const [name, value] of Object.entries(later)) {
+    assert.ok(Object.is(value, first[name]), `${name} is new on each redraw`);
+  }
+  (first.onUse as (...given: unknown[]) => void)(SAMPLE, "prompt");
+  (first.toolStart as { onPick: (one: unknown) => void }).onPick(SAMPLE);
+  assert.deepEqual(calls, [`use ${draw}`, `tool ${draw}`]);
 });
 
 test("the glow of a running picture stands still once a preview covers it", async () => {

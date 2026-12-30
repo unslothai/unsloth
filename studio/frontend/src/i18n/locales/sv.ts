@@ -852,6 +852,7 @@ export const sv = {
     ask: "{tool} vill ansluta till {host}.",
     upload: "{tool} har skickat {size} till {host} och vill skicka mer.",
     page: "Modellen vill öppna {host}.",
+    pickSites: "Tillåt för det här meddelandet:",
     allow: "Tillåt i den här chatten",
     always: "Tillåt alltid",
     deny: "Neka",
@@ -2890,8 +2891,16 @@ export const sv = {
           "Lägre gränser använder mindre minne. Inspelningar som inte ryms behöver en högre gräns eller Auto. Gäller Qwen3-ASR i Röst och Transkribera.",
         sttContextTokens: "{count} token",
         sttDeviceAuto: "GPU när tillgänglig",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU-RAM",
-        sttDeviceAutoDescription: "Använd GPU:n om det finns en, annars CPU:n.",
+        sttDeviceAutoDescription:
+          "Använd GPU:n om det finns plats bredvid chattmodellen, annars CPU:n.",
+        sttDeviceGpuDescription:
+          "Använd alltid GPU:n. Om chattmodellen redan fyller den blir chatten mycket långsammare.",
+        sttDeviceBesideChat:
+          "Körs på CPU:n tills vidare, eftersom chattmodellen använder GPU-minnet. Välj GPU för att ändra det.",
+        sttDeviceSlowOnCpu:
+          "Den här modellen är långsam på en CPU och kan ta flera gånger inspelningens längd. En mindre är mycket snabbare.",
         sttDeviceCpuDescription:
           "Behåll modellen i systemets RAM. Transkriberingen går långsammare, men inget GPU-minne används.",
         sttModelSearchPlaceholder: "Sök efter valfri modell på HF",
@@ -3119,6 +3128,7 @@ export const sv = {
         datasetsDescription: "Förbered Datasets och dess beroenden för förhandsvisningar och bearbetning.",
         mediaLabel: "Bild- och videomodeller",
         mediaDescription: "Förbered Diffusers och delade modellberoenden.",
+        mediaAutomatic: "På automatiskt eftersom en bild- eller videomodell har lästs in under de senaste 14 dagarna.",
         advanced: "Avancerat",
         quantizationLabel: "Förkontroller för bildkvantisering",
         quantizationDescription: "Kontrollera stödet innan en kvantiserad bildmodell läses in för första gången. Kan tillfälligt öka RAM-användningen.",
@@ -3192,7 +3202,7 @@ export const sv = {
         idleUnsaved: "Inte sparat ännu.",
         keepKv: "Behåll chattkontext mellan avlastningar",
         keepKvDescription:
-          "Spara KV-cachen före en avlastning efter inaktivitet, eller innan en bild- eller videomodell tar över GPU:n, så att återupptagna chattar slipper läsa historiken igen. Upp till 10 GB på disk.",
+          "Spara KV-cachen före en avlastning efter inaktivitet, eller innan en bild- eller videomodell tar över GPU:n, så att återupptagna chattar slipper läsa historiken igen. Upp till 32 GB på disk.",
         keepKvKeywords:
           "kv cache kontext växling återuppta bild video context swap resume image",
         apiOnly: "Avlasta endast modeller som lästs in av API:et",
@@ -8092,6 +8102,11 @@ export const sv = {
     notOnModelScopeBody: "{model} är inte tillgänglig på ModelScope, så säkerhetskontrollerna kunde inte köras och den kan inte läsas in därifrån. Byt modellkälla till Hugging Face i Inställningar för att använda den.",
     checksFailedTitle: "Säkerhetskontrollerna kunde inte köras",
     checksFailedBody: "{model} kunde inte läsas från {source}, så säkerhetskontrollerna kunde inte slutföras och den kan inte läsas in. Kontrollera anslutningen och din token och försök igen. {note}",
+    ggufTitle: "Den här modellfilen flaggades",
+    ggufBlockedTitle: "Modellfilen blockerades",
+    ggufBody: "{model} innehåller något som en vanlig modellfil inte har. {note}",
+    ggufBlockedNote: "Den kan få modellen att ge dig kommandon som laddar ner eller startar skadliga program, så den kan inte läsas in. Om du vill använda modellen anger du en egen chattmall.",
+    loadAnyway: "Läs in ändå",
     enableAndContinue: "Aktivera och fortsätt",
   },
   tour: {
@@ -8587,6 +8602,8 @@ export const sv = {
         "Ett jämförelsesteg misslyckades; återstående uppmaningar skickades inte.",
       queueProgress: "Uppmaning {current} / {total}",
       queuePausedDescription: "Nästa uppmaning kunde inte skickas. Återuppta kön för att försöka igen.",
+      messageNotSent: "Meddelandet skickades inte",
+      documentFailedDescription: "{name} kunde inte bearbetas. Du kan fortfarande skicka utan filen.",
       messageNotQueued: "Meddelandet lades inte i kön",
       messageNotQueuedDescription: "Chatten eller inställningarna har ändrats. Skicka det igen.",
       queueStartFailed: "Det gick inte att starta uppmaningskön",
@@ -9852,6 +9869,9 @@ export const sv = {
       updating: "Uppdaterar…",
     },
     deleteImpact: {
+      localCounting: "Kontrollerar vilka filer som hör till modellen…",
+      localFiles: "Filer som tas bort: {count} ({size})",
+      localKept: "Hör inte till modellen och blir kvar i mappen: {names}",
       namesPair: "{first} och {second}",
       namesMore: "{first}, {second} och {count} till",
       blocked: "Det här är delade resurser som {models} fortfarande behöver, så de kan inte tas bort än. Ta bort de modellerna först.",

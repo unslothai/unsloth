@@ -939,7 +939,7 @@ test("search waits on the community search and shows its failure", () => {
   );
   assert.match(
     pickerSource,
-    /<HubFailureHint\s*message=\{searchError \?\? communitySearchError\}\s*onRetry=\{\s*searchError\s*\? retrySearch\s*: communityQuerySearch\.retry\s*\}/,
+    /<HubFailureHint\s*message=\{searchError \?\? communitySearchError\}\s*onRetry=\{\(\) => \{\s*if \(searchError\) retrySearch\(\);\s*else communityQuerySearch\.retry\(\);\s*moreModels\?\.onRetry\?\.\(\);/,
   );
 });
 

@@ -826,6 +826,7 @@ export const de = {
     ask: "{tool} möchte sich mit {host} verbinden.",
     upload: "{tool} hat {size} an {host} gesendet und möchte mehr senden.",
     page: "Das Modell möchte {host} öffnen.",
+    pickSites: "Für diese Nachricht erlauben:",
     allow: "In diesem Chat erlauben",
     always: "Immer erlauben",
     deny: "Ablehnen",
@@ -2796,9 +2797,16 @@ export const de = {
           "Kleinere Grenzen benötigen weniger Speicher. Für Aufnahmen, die nicht hineinpassen, ist eine höhere Grenze oder Auto nötig. Gilt für Qwen3-ASR unter „Sprachfunktionen“ und „Transkribieren“.",
         sttContextTokens: "{count} Token",
         sttDeviceAuto: "GPU, wenn verfügbar",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU-RAM",
         sttDeviceAutoDescription:
-          "Die GPU verwenden, sofern vorhanden, sonst die CPU.",
+          "Die GPU verwenden, wenn neben dem Chat-Modell Platz ist, sonst die CPU.",
+        sttDeviceGpuDescription:
+          "Immer die GPU verwenden. Wenn das Chat-Modell sie schon füllt, wird der Chat deutlich langsamer.",
+        sttDeviceBesideChat:
+          "Läuft vorerst auf der CPU, weil das Chat-Modell den GPU-Speicher belegt. Wähle GPU, um das zu ändern.",
+        sttDeviceSlowOnCpu:
+          "Dieses Modell ist auf einer CPU langsam und kann ein Mehrfaches der Aufnahmedauer brauchen. Ein kleineres ist viel schneller.",
         sttDeviceCpuDescription:
           "Das Modell im Arbeitsspeicher halten. Die Transkription ist langsamer, belegt aber keinen GPU-Speicher.",
         sttModelSearchPlaceholder: "Modell suchen",
@@ -3031,6 +3039,7 @@ export const de = {
         datasetsDescription: "Datasets und seine Abhängigkeiten für Vorschauen und die Verarbeitung vorbereiten.",
         mediaLabel: "Bild- und Videomodelle",
         mediaDescription: "Diffusers und gemeinsam genutzte Modellabhängigkeiten vorbereiten.",
+        mediaAutomatic: "Automatisch aktiviert, weil in den letzten 14 Tagen ein Bild- oder Videomodell geladen wurde.",
         advanced: "Erweitert",
         quantizationLabel: "Vorabprüfungen für die Bildquantisierung",
         quantizationDescription: "Die Unterstützung vor dem ersten Laden eines quantisierten Bildmodells prüfen. Kann den RAM-Verbrauch kurzzeitig erhöhen.",
@@ -3105,7 +3114,7 @@ export const de = {
           "Lädt ein in einer API-Anfrage genanntes GGUF herunter, das noch nicht vorhanden ist. Wer einen API-Schlüssel hat, kann dann Speicherplatz und Bandbreite verbrauchen.",
         keepKv: "Chat-Kontext über Entladungen hinweg behalten",
         keepKvDescription:
-          "Speichert den KV-Cache vor dem Entladen bei Inaktivität oder bevor ein Bild- oder Videomodell die GPU übernimmt, damit der Verlauf bei fortgesetzten Chats nicht erneut eingelesen werden muss. Bis zu 10 GB auf der Festplatte.",
+          "Speichert den KV-Cache vor dem Entladen bei Inaktivität oder bevor ein Bild- oder Videomodell die GPU übernimmt, damit der Verlauf bei fortgesetzten Chats nicht erneut eingelesen werden muss. Bis zu 32 GB auf der Festplatte.",
         keepKvKeywords: "kv cache kontext wechsel fortsetzen bild video",
         apiOnly: "Nur über die API geladene Modelle entladen",
         apiOnlyDescription:
@@ -7938,6 +7947,11 @@ export const de = {
     notOnModelScopeBody: "{model} ist auf ModelScope nicht verfügbar, daher konnten die Sicherheitsprüfungen nicht laufen und es kann von dort nicht geladen werden. Wechsle in den Einstellungen die Modellquelle zu Hugging Face, um es zu verwenden.",
     checksFailedTitle: "Sicherheitsprüfungen konnten nicht laufen",
     checksFailedBody: "{model} konnte nicht von {source} gelesen werden. Die Sicherheitsprüfungen konnten daher nicht abgeschlossen werden und es kann nicht geladen werden. Prüfe deine Verbindung und dein Token und versuche es erneut. {note}",
+    ggufTitle: "Diese Modelldatei wurde beanstandet",
+    ggufBlockedTitle: "Modelldatei blockiert",
+    ggufBody: "{model} enthält etwas, das in einer normalen Modelldatei nicht vorkommt. {note}",
+    ggufBlockedNote: "Das Modell kann Ihnen dadurch Befehle geben, die schädliche Programme herunterladen oder starten. Deshalb kann es nicht geladen werden. Um dieses Modell zu verwenden, legen Sie eine eigene Chat-Vorlage dafür fest.",
+    loadAnyway: "Trotzdem laden",
     enableAndContinue: "Aktivieren und fortfahren",
   },
   tour: {
@@ -8434,6 +8448,8 @@ export const de = {
         "Ein Vergleichsschritt ist fehlgeschlagen; die übrigen Nachrichten wurden nicht gesendet.",
       queueProgress: "Nachricht {current} / {total}",
       queuePausedDescription: "Die nächste Nachricht konnte nicht gesendet werden. Setze die Warteschlange fort, um es erneut zu versuchen.",
+      messageNotSent: "Nachricht nicht gesendet",
+      documentFailedDescription: "{name} konnte nicht verarbeitet werden. Du kannst die Nachricht trotzdem ohne die Datei senden.",
       messageNotQueued: "Nachricht wurde nicht eingereiht",
       messageNotQueuedDescription: "Der Chat oder die Einstellungen haben sich geändert. Sende sie erneut.",
       queueStartFailed: "Warteschlange konnte nicht gestartet werden",
@@ -9711,6 +9727,9 @@ export const de = {
       updating: "Wird aktualisiert…",
     },
     deleteImpact: {
+      localCounting: "Es wird geprüft, welche Dateien zu diesem Modell gehören…",
+      localFiles: "Dateien, die gelöscht werden: {count} ({size})",
+      localKept: "Gehört nicht zu diesem Modell und bleibt im Ordner: {names}",
       namesPair: "{first} und {second}",
       namesMore: "{first}, {second} und {count} weitere",
       blocked: "Dies sind gemeinsam genutzte Dateien, die {models} noch benötigt, daher können sie noch nicht entfernt werden. Lösche zuerst diese Modelle.",

@@ -39,6 +39,7 @@ from ..utils.packing import (
     packed_block_mask,
     packed_segment_lengths,
 )
+from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 
 flash_attn_func = None
 flash_attn_varlen_func = None
@@ -357,15 +358,11 @@ def _cudnn_first_eager(*args, **kwargs):
         return _cudnn_first_sdpa(*args, **kwargs)
     except RuntimeError as error:
         # Running out of memory is transient, so that shape class tries cuDNN again later.
-        if not _is_out_of_memory(error):
+        if not is_out_of_memory(error):
             _NO_FLASH_CUDNN_FAILED.add(_cudnn_first_class(args[0], args[1]))
     finally:
         torch._C._set_sdp_priority_order(orders[0])
     return _cudnn_free_retry(*args, **kwargs)
-
-
-def _is_out_of_memory(error):
-    return isinstance(error, _OUT_OF_MEMORY) or "out of memory" in str(error).lower()
 
 
 _NO_MEMORY = {}
@@ -1699,6 +1696,19 @@ def _warn_varlen_int32_overflow_once(backend: str, n_seqs: int, total_q: int, el
     )
 
 
+_XFORMERS_DROPOUT_NOTED = [False]
+
+
+def _note_xformers_dropout_once():
+    # _compiling() first: a traced read of the flag would recompile every layer once it flips.
+    if _compiling() or _XFORMERS_DROPOUT_NOTED[0]:
+        return
+    _XFORMERS_DROPOUT_NOTED[0] = True
+    print(
+        "Unsloth: Attention dropout runs on PyTorch attention, not xFormers, whose gradients with dropout are wrong."
+    )
+
+
 @dataclass
 class AttentionConfig:
     """Built on every forward pass: it can be invalid across passes (e.g. switching training / inference)."""
@@ -1711,6 +1721,54 @@ class AttentionConfig:
     sdpa_kwargs: Optional[dict[str, Any]] = None
     xformers_kwargs: Optional[dict[str, Any]] = None
 
+    def with_dropout(self, dropout_p):
+        if dropout_p:
+            self.flash_dense_kwargs = {**(self.flash_dense_kwargs or {}), "dropout_p": dropout_p}
+            self.flash_varlen_kwargs = {**(self.flash_varlen_kwargs or {}), "dropout_p": dropout_p}
+            self.sdpa_kwargs = {**(self.sdpa_kwargs or {}), "dropout_p": dropout_p}
+            self.xformers_kwargs = {**(self.xformers_kwargs or {}), "p": dropout_p}
+        return self
+
+
+def training_dropout(attention):
+    return (getattr(attention, "attention_dropout", None) or 0.0) if attention.training else 0.0
+
+
+_OPT_IN_DROPOUT_FORWARDS = (
+    "LlamaAttention_fast_forward",
+    "MistralAttention_fast_forward",
+    "Qwen3Attention_fast_forward",
+    "Gemma2Attention_fast_forward",
+)
+
+
+def ignore_config_dropout(model):
+    """These forwards never used a released config's rate, so only a rate the caller passes is used."""
+    rate = 0
+    for module in model.modules():
+        p = getattr(module, "attention_dropout", None)
+        if (
+            isinstance(p, (int, float))
+            and p > 0
+            and type(module).forward.__name__ in _OPT_IN_DROPOUT_FORWARDS
+        ):
+            module.attention_dropout = 0.0
+            rate = p
+    if rate:
+        model._unsloth_ignored_attention_dropout = rate
+
+
+def note_ignored_dropout(trainer):
+    rate = getattr(trainer.model, "_unsloth_ignored_attention_dropout", None)
+    if not rate:
+        return
+    trainer.model._unsloth_ignored_attention_dropout = None
+    if trainer.is_world_process_zero():
+        print(
+            f"Unsloth: The model's config has attention_dropout = {rate}, but Unsloth trains without it. "
+            f"To use it, pass attention_dropout = {rate} to FastLanguageModel.from_pretrained."
+        )
+
 
 @dataclass
 class AttentionContext:
@@ -1719,6 +1777,7 @@ class AttentionContext:
     kv_seq_len: int
     n_heads: int
     head_dim: int
+    # Also true with dropout: a checkpoint's no_grad pass must take the replay's route to draw its mask.
     requires_grad: bool
     seq_info: Optional[Tuple[Tensor, Tensor, int]]
     attention_mask: Optional[Tensor]
@@ -1754,6 +1813,12 @@ def select_attention_backend(use_varlen: bool = False, dropout_p: float = 0.0) -
             raise ValueError(
                 "Unsloth: ring context parallelism does not support packing / padding-free; "
                 "use context_parallel_backend = 'ulysses'."
+            )
+        if dropout_p:
+            # torch's ring backward replays every step with the first step's dropout seed.
+            raise ValueError(
+                "Unsloth: ring context parallelism does not support attention dropout; use "
+                "context_parallel_backend = 'ulysses' or set the model's attention_dropout to 0."
             )
         return SDPA
     if HAS_FLASH_ATTENTION:
@@ -1833,7 +1898,11 @@ def _sdpa_replaces_half_kernel(config, context) -> bool:
     return True
 
 
-def _sdpa_replaces_xformers(config, context) -> bool:
+def _sdpa_replaces_xformers(
+    config,
+    context,
+    window_bias = False,
+) -> bool:
     """SDPA computes this xformers call: same scale and dropout, no softcap, no caller-built bias."""
     xformers_kwargs, sdpa_kwargs = config.xformers_kwargs or {}, config.sdpa_kwargs or {}
     return (
@@ -1844,7 +1913,18 @@ def _sdpa_replaces_xformers(config, context) -> bool:
             context.causal_mask is None
             or context.seq_info is not None
             or type(context.causal_mask).__name__ == "LowerTriangularMask"
+            or (window_bias and _sdpa_builds_window_bias(context))
         )
+    )
+
+
+def _sdpa_builds_window_bias(context) -> bool:
+    bias = context.causal_mask
+    return (
+        context.sliding_window is not None
+        and type(bias).__name__ == "BlockDiagonalCausalLocalAttentionMask"
+        and bias._window_size == context.sliding_window
+        and len(bias.q_seqinfo.seqstart_py) - 1 == context.bsz
     )
 
 
@@ -2013,7 +2093,7 @@ def _packed_varlen_ok_eager(
                     # A compiled graph asserts the op's outputs against its fake kernel.
                     ok = _flash_meta_matches(query, key_, cu_seqlens, 9, window)
             except Exception as error:
-                if _is_out_of_memory(error):
+                if is_out_of_memory(error):
                     return _wait_for_memory("varlen", key)
                 ok = False
         _PACKED_VARLEN_OK[key] = ok
@@ -2025,7 +2105,6 @@ _packed_varlen_ok = _constant_probe(_packed_varlen_ok_eager)
 
 _NO_FLASH_CUDNN_OK = {}
 _NO_FLASH_CUDNN_OOMS = {}
-_OUT_OF_MEMORY = getattr(torch, "OutOfMemoryError", torch.cuda.OutOfMemoryError)
 
 
 def _no_flash_cudnn_ok_eager(device, dtype, head_dim, n_heads, n_kv_heads, enable_gqa):
@@ -2070,7 +2149,7 @@ def _no_flash_cudnn_ok_eager(device, dtype, head_dim, n_heads, n_kv_heads, enabl
                             and float((a - b).norm()) <= 0.02 * float(b.norm()) + 1e-6
                             for a, b in zip(*grads)
                         )
-            except _OUT_OF_MEMORY:
+            except out_of_memory_errors():
                 # Transient: decline this call, retry later; a shape that keeps failing is declined for good.
                 _NO_FLASH_CUDNN_OOMS[key] = _NO_FLASH_CUDNN_OOMS.get(key, 0) + 1
                 if _NO_FLASH_CUDNN_OOMS[key] < 3:
@@ -2329,7 +2408,7 @@ def _packed_efficient_ok_eager(device_index, dtype, head_dim, n_heads, n_kv_head
                             for r, f in zip(real, fake)
                         )
                 except Exception as error:
-                    if _is_out_of_memory(error):
+                    if is_out_of_memory(error):
                         return _wait_for_memory("efficient", key)
                     ok = False
         _PACKED_EFFICIENT_OK[key] = bool(ok)
@@ -2481,7 +2560,7 @@ def _packed_static_ok_eager(
                     results.append((out, *torch.autograd.grad(out, leaves, grad)))
                 ok = all(torch.equal(a, b) for a, b in zip(*results))
             except Exception as error:
-                if _is_out_of_memory(error):
+                if is_out_of_memory(error):
                     return _wait_for_memory("static", key)
                 ok = False
         _PACKED_STATIC_OK[key] = ok
@@ -2959,6 +3038,16 @@ def _run_attention(
         and (Q.shape[-1] % 4 != 0 or Q.dtype != torch.float32 or xformers_fp32_unsupported)
         and _sdpa_replaces_xformers(config, context)
     ):
+        backend = SDPA
+
+    if backend == XFORMERS and (config.xformers_kwargs or {}).get("p"):
+        if not _sdpa_replaces_xformers(config, context, window_bias = True):
+            raise RuntimeError(
+                "Unsloth: Attention dropout has wrong gradients on xFormers, and PyTorch attention cannot "
+                "run this call: it has a custom xFormers causal_mask, attention softcapping or its own "
+                "scale. Set attention_dropout to 0, or pass packed_seq_lengths instead of a causal_mask."
+            )
+        _note_xformers_dropout_once()
         backend = SDPA
 
     int32_groups = None

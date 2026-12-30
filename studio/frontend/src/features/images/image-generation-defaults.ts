@@ -38,9 +38,16 @@ export function loadedRecipeFor(
   pickDefaults: { steps: number; guidance: number } | null | undefined,
   residentKey: string,
   reported?: { steps?: number; guidance?: number } | null,
+  fromHeader = false,
 ): { steps: number; guidance: number } | null {
-  if (!isGuessedImageRecipe(pickDefaults)) return null;
+  if (!pickDefaults) return null;
   const resident = residentRecipeFor(residentKey, reported);
+  if (!isGuessedImageRecipe(pickDefaults)) {
+    return fromHeader &&
+      (resident.steps !== pickDefaults.steps || resident.guidance !== pickDefaults.guidance)
+      ? resident
+      : null;
+  }
   return resident.steps === IMAGE_DEFAULT_GEN.steps &&
     resident.guidance === IMAGE_DEFAULT_GEN.guidance
     ? null

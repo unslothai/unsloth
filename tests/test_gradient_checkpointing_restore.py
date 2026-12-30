@@ -7,6 +7,8 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
+
 _ROOT = Path(__file__).resolve().parent.parent / "unsloth" / "models"
 _RL = (_ROOT / "rl.py").read_text(encoding = "utf-8")
 _RL_REPLACEMENTS = (_ROOT / "rl_replacements.py").read_text(encoding = "utf-8")
@@ -103,6 +105,21 @@ def test_prepare_for_training_mode_block_semantics():
         assert (
             got == expected and type(got) is type(expected)
         ), f"prepare block: recorded={recorded!r} args={args_gc!r} -> {got!r}, expected {expected!r}"
+
+
+@pytest.mark.parametrize(
+    "recorded, args_gc, expected",
+    [(False, True, True), (False, False, False), ("unsloth", False, "unsloth"), (None, True, None)],
+)
+def test_the_mode_restored_after_a_callback_generates(recorded, args_gc, expected):
+    line = next(
+        l
+        for l in _RL.splitlines()
+        if l.strip().startswith("self._unsloth_run_checkpointing = getattr(")
+    )
+    trainer = _Self(args = _Obj(gradient_checkpointing = args_gc))
+    exec(line.strip(), {}, {"self": trainer, "use_gc": recorded})
+    assert trainer._unsloth_run_checkpointing == expected
 
 
 def test_prepare_block_tolerates_missing_model():

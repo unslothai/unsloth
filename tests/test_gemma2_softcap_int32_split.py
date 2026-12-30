@@ -104,7 +104,7 @@ def _raising_compiled(monkeypatch, error):
         calls["compiled"] += 1
         raise error
 
-    def eager(Q, K, V, causal_mask, self, bsz, q_len):
+    def eager(Q, *_):
         calls["eager"] += 1
         return Q[:, 0]
 

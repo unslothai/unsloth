@@ -826,6 +826,7 @@ export const ptBR = {
     ask: "{tool} quer se conectar a {host}.",
     upload: "{tool} enviou {size} para {host} e quer enviar mais.",
     page: "O modelo quer abrir {host}.",
+    pickSites: "Permitir para esta mensagem:",
     allow: "Permitir neste chat",
     always: "Permitir sempre",
     deny: "Negar",
@@ -2790,9 +2791,16 @@ export const ptBR = {
           "Limites menores usam menos memória. Gravações que ultrapassam o limite precisam de um limite maior ou do modo Auto. Aplica-se ao Qwen3-ASR em Voz e Transcrever.",
         sttContextTokens: "{count} tokens",
         sttDeviceAuto: "GPU quando disponível",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM da CPU",
         sttDeviceAutoDescription:
-          "Usar a GPU quando houver uma e, caso contrário, a CPU.",
+          "Usar a GPU quando houver espaço ao lado do modelo de chat e, caso contrário, a CPU.",
+        sttDeviceGpuDescription:
+          "Sempre usar a GPU. Se o modelo de chat já a ocupa por completo, o chat fica muito mais lento.",
+        sttDeviceBesideChat:
+          "Por enquanto roda na CPU, porque o modelo de chat ocupa a memória da GPU. Escolha GPU para mudar isso.",
+        sttDeviceSlowOnCpu:
+          "Este modelo é lento em uma CPU e pode levar várias vezes a duração da gravação. Um menor é muito mais rápido.",
         sttDeviceCpuDescription:
           "Manter o modelo na RAM do sistema. A transcrição fica mais lenta, mas não usa memória da GPU.",
         sttModelSearchPlaceholder: "Buscar modelo",
@@ -3020,6 +3028,7 @@ export const ptBR = {
         datasetsDescription: "Preparar o Datasets e suas dependências para prévias e processamento.",
         mediaLabel: "Modelos de imagem e vídeo",
         mediaDescription: "Preparar o Diffusers e as dependências compartilhadas dos modelos.",
+        mediaAutomatic: "Ativado automaticamente porque um modelo de imagem ou vídeo foi carregado nos últimos 14 dias.",
         advanced: "Avançado",
         quantizationLabel: "Verificações prévias de quantização de imagem",
         quantizationDescription: "Verificar a compatibilidade antes de carregar um modelo de imagem quantizado pela primeira vez. Pode aumentar brevemente o uso de RAM.",
@@ -3090,7 +3099,7 @@ export const ptBR = {
           "Busca um GGUF indicado em uma requisição da API que ainda não foi baixado. Com isso, qualquer pessoa com uma chave de API pode consumir disco e largura de banda.",
         keepKv: "Manter o contexto do chat entre descarregamentos",
         keepKvDescription:
-          "Salva o cache KV antes de um descarregamento por inatividade, ou antes que um modelo de imagem ou vídeo ocupe a GPU, para que chats retomados não releiam o histórico. Até 10 GB em disco.",
+          "Salva o cache KV antes de um descarregamento por inatividade, ou antes que um modelo de imagem ou vídeo ocupe a GPU, para que chats retomados não releiam o histórico. Até 32 GB em disco.",
         keepKvKeywords: "kv cache contexto troca retomar imagem video",
         apiOnly: "Descarregar apenas modelos carregados pela API",
         apiOnlyDescription:
@@ -7889,6 +7898,11 @@ export const ptBR = {
     notOnModelScopeBody: "{model} não está disponível no ModelScope, então as verificações de segurança não puderam ser executadas e ele não pode ser carregado de lá. Mude a fonte de modelos para Hugging Face em Configurações para usá-lo.",
     checksFailedTitle: "Não foi possível executar as verificações de segurança",
     checksFailedBody: "Não foi possível ler {model} de {source}, então as verificações de segurança não puderam ser concluídas e ele não pode ser carregado. Verifique sua conexão e seu token e tente novamente. {note}",
+    ggufTitle: "Este arquivo de modelo foi sinalizado",
+    ggufBlockedTitle: "Arquivo de modelo bloqueado",
+    ggufBody: "{model} contém algo que um arquivo de modelo normal não tem. {note}",
+    ggufBlockedNote: "Ele pode fazer o modelo dar comandos que baixam ou iniciam programas nocivos, por isso não pode ser carregado. Para usar este modelo, defina seu próprio modelo de chat.",
+    loadAnyway: "Carregar mesmo assim",
     enableAndContinue: "Ativar e continuar",
   },
   tour: {
@@ -8383,6 +8397,8 @@ export const ptBR = {
         "Uma etapa da comparação falhou; as mensagens restantes não foram enviadas.",
       queueProgress: "Mensagem {current} / {total}",
       queuePausedDescription: "Não foi possível enviar a próxima mensagem. Retome a fila para tentar novamente.",
+      messageNotSent: "Mensagem não enviada",
+      documentFailedDescription: "Não foi possível processar {name}. Você ainda pode enviar a mensagem sem esse arquivo.",
       messageNotQueued: "A mensagem não foi colocada na fila",
       messageNotQueuedDescription: "O chat ou as configurações mudaram. Envie-a novamente.",
       queueStartFailed: "Não foi possível iniciar a fila de mensagens",
@@ -9649,6 +9665,9 @@ export const ptBR = {
       updating: "Atualizando…",
     },
     deleteImpact: {
+      localCounting: "Verificando quais arquivos pertencem a este modelo…",
+      localFiles: "Arquivos que serão excluídos: {count} ({size})",
+      localKept: "Não faz parte deste modelo e fica na pasta: {names}",
       namesPair: "{first} e {second}",
       namesMore: "{first}, {second} e mais {count}",
       blocked: "Estes são recursos compartilhados de que {models} ainda precisa, então ainda não podem ser removidos. Exclua esses modelos primeiro.",

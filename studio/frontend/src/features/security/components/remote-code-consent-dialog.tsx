@@ -205,6 +205,7 @@ export function RemoteCodeConsentDialog() {
     modelDisplayName(scan?.blockTarget ?? scan?.modelName) ?? t("remoteCode.thisModel");
   const provider = scan?.provider ?? null;
   const blocked = scan ? !scan.approvable : false;
+  const modelFile = scan?.blockCause === "gguf_flagged";
   const findings = scan?.findings ?? [];
   const unsafeFiles = scan?.unsafeFiles ?? [];
   const codeSources = scan?.codeSources ?? [];
@@ -247,12 +248,14 @@ export function RemoteCodeConsentDialog() {
                 <AlertDialogTitle>
                   {block
                     ? t(block.title, { source })
-                    : t("remoteCode.enableTitle")}
+                    : t(modelFile ? "remoteCode.ggufTitle" : "remoteCode.enableTitle")}
                 </AlertDialogTitle>
                 <AlertDialogDescription>
                   {fillSlots(
                     block
                       ? t(block.body)
+                      : modelFile
+                        ? t("remoteCode.ggufBody")
                       : provider
                         ? t("remoteCode.customCodeFromProvider")
                         : t("remoteCode.customCode"),
@@ -325,7 +328,7 @@ export function RemoteCodeConsentDialog() {
           <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
           {blocked ? null : (
             <AlertDialogAction variant="dark" onClick={() => resolve(true)}>
-              {t("remoteCode.enableAndContinue")}
+              {t(modelFile ? "remoteCode.loadAnyway" : "remoteCode.enableAndContinue")}
             </AlertDialogAction>
           )}
         </AlertDialogFooter>

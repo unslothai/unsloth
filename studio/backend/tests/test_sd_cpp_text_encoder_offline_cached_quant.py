@@ -43,6 +43,7 @@ def cache(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(hub_constants, "HF_HUB_CACHE", str(tmp_path / "empty"))
     monkeypatch.delenv(df.SD_CPP_TEXT_ENCODER_QUANT_ENV, raising = False)
+    monkeypatch.setattr("core.inference.sd_cpp_args.apple_silicon_machine", lambda: False)
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
     fetched = []

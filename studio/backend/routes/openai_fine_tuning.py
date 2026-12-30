@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from auth.policy import permission_granted, require_permission
@@ -39,6 +39,7 @@ from utils.account_context import (
     current_account_id,
     run_as,
 )
+from utils.lazy_model import BaseModel
 from utils.training_runs import drop_non_finite
 
 logger = get_logger(__name__)

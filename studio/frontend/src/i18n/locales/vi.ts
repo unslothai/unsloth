@@ -889,6 +889,7 @@ export const vi = {
     ask: "{tool} muốn kết nối với {host}.",
     upload: "{tool} đã gửi {size} tới {host} và muốn gửi thêm.",
     page: "Mô hình muốn mở {host}.",
+    pickSites: "Cho phép cho tin nhắn này:",
     allow: "Cho phép trong cuộc trò chuyện này",
     always: "Luôn cho phép",
     deny: "Từ chối",
@@ -2957,8 +2958,16 @@ export const vi = {
           "Giới hạn nhỏ hơn dùng ít bộ nhớ hơn. Bản ghi không vừa cần giới hạn cao hơn hoặc Tự động. Áp dụng cho Qwen3-ASR trong Giọng nói và Chép lời.",
         sttContextTokens: "{count} token",
         sttDeviceAuto: "GPU khi có sẵn",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM của CPU",
-        sttDeviceAutoDescription: "Dùng GPU nếu có, nếu không thì dùng CPU.",
+        sttDeviceAutoDescription:
+          "Dùng GPU khi còn chỗ bên cạnh mô hình trò chuyện, nếu không thì dùng CPU.",
+        sttDeviceGpuDescription:
+          "Luôn dùng GPU. Nếu mô hình trò chuyện đã chiếm hết, trò chuyện sẽ chậm hơn nhiều.",
+        sttDeviceBesideChat:
+          "Hiện chạy trên CPU vì mô hình trò chuyện đang dùng bộ nhớ GPU. Chọn GPU để thay đổi.",
+        sttDeviceSlowOnCpu:
+          "Mô hình này chạy chậm trên CPU và có thể mất gấp nhiều lần độ dài bản ghi. Mô hình nhỏ hơn nhanh hơn nhiều.",
         sttDeviceCpuDescription:
           "Giữ mô hình trong RAM hệ thống. Chép lời chậm hơn, nhưng không dùng bộ nhớ GPU.",
         sttModelSearchPlaceholder: "Tìm kiếm bất kỳ mô hình nào trên HF",
@@ -3185,6 +3194,7 @@ export const vi = {
         datasetsDescription: "Chuẩn bị Datasets và các thư viện phụ thuộc để xem trước và xử lý dữ liệu.",
         mediaLabel: "Mô hình hình ảnh và video",
         mediaDescription: "Chuẩn bị Diffusers và các thư viện phụ thuộc dùng chung của mô hình.",
+        mediaAutomatic: "Tự động bật vì một mô hình hình ảnh hoặc video đã được tải trong 14 ngày qua.",
         advanced: "Nâng cao",
         quantizationLabel: "Kiểm tra trước lượng tử hóa hình ảnh",
         quantizationDescription: "Kiểm tra khả năng hỗ trợ trước lần đầu tải mô hình hình ảnh đã lượng tử hóa. Có thể tạm thời làm tăng mức sử dụng RAM.",
@@ -3263,7 +3273,7 @@ export const vi = {
         idleUnsaved: "Chưa được lưu.",
         keepKv: "Giữ ngữ cảnh trò chuyện qua các lần gỡ",
         keepKvDescription:
-          "Lưu KV cache trước khi gỡ do không hoạt động, hoặc trước khi một mô hình hình ảnh hay video chiếm GPU, để các cuộc trò chuyện được tiếp tục không phải đọc lại lịch sử. Tối đa 10 GB trên ổ đĩa.",
+          "Lưu KV cache trước khi gỡ do không hoạt động, hoặc trước khi một mô hình hình ảnh hay video chiếm GPU, để các cuộc trò chuyện được tiếp tục không phải đọc lại lịch sử. Tối đa 32 GB trên ổ đĩa.",
         keepKvKeywords:
           "bộ nhớ đệm ngữ cảnh hoán đổi tiếp tục hình ảnh kv cache context swap resume image video",
         apiOnly: "Chỉ gỡ các mô hình được nạp bởi API",
@@ -8247,6 +8257,11 @@ export const vi = {
     notOnModelScopeBody: "{model} không có trên ModelScope nên không thể chạy kiểm tra bảo mật và không thể tải từ đó. Hãy chuyển nguồn mô hình sang Hugging Face trong Cài đặt để sử dụng.",
     checksFailedTitle: "Không thể chạy kiểm tra bảo mật",
     checksFailedBody: "Không thể đọc {model} từ {source} nên không thể hoàn tất kiểm tra bảo mật và không thể tải. Hãy kiểm tra kết nối và token rồi thử lại. {note}",
+    ggufTitle: "Tệp mô hình này đã bị gắn cờ",
+    ggufBlockedTitle: "Đã chặn tệp mô hình",
+    ggufBody: "{model} chứa thứ mà một tệp mô hình bình thường không có. {note}",
+    ggufBlockedNote: "Nó có thể khiến mô hình đưa ra các lệnh tải xuống hoặc khởi chạy chương trình độc hại, nên không thể tải. Để dùng mô hình này, hãy đặt mẫu trò chuyện của riêng bạn.",
+    loadAnyway: "Vẫn tải",
     enableAndContinue: "Bật và tiếp tục",
   },
   tour: {
@@ -8742,6 +8757,8 @@ export const vi = {
       queueStoppedDescription: "Một bước so sánh thất bại; các lời nhắc còn lại chưa được gửi.",
       queueProgress: "Lời nhắc {current} / {total}",
       queuePausedDescription: "Không thể gửi lời nhắc tiếp theo. Tiếp tục hàng đợi để thử lại.",
+      messageNotSent: "Tin nhắn chưa được gửi",
+      documentFailedDescription: "Không thể xử lý {name}. Bạn vẫn có thể gửi mà không cần tệp này.",
       messageNotQueued: "Tin nhắn chưa được đưa vào hàng đợi",
       messageNotQueuedDescription: "Cuộc trò chuyện hoặc cài đặt đã thay đổi. Hãy gửi lại.",
       queueStartFailed: "Không thể bắt đầu hàng đợi lời nhắc",
@@ -10005,6 +10022,9 @@ export const vi = {
       updating: "Đang cập nhật…",
     },
     deleteImpact: {
+      localCounting: "Đang kiểm tra các tệp thuộc mô hình này…",
+      localFiles: "Tệp sẽ bị xóa: {count} ({size})",
+      localKept: "Không thuộc mô hình này, vẫn ở lại trong thư mục: {names}",
       namesPair: "{first} và {second}",
       namesMore: "{first}, {second} và {count} mục khác",
       blocked: "Đây là các tài nguyên dùng chung mà {models} vẫn cần, nên chưa thể xóa. Hãy xóa các mô hình đó trước.",

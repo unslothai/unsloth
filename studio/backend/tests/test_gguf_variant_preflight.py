@@ -71,6 +71,46 @@ def test_unknown_variant_rejected_before_load(remote_gguf_repo):
     assert "Q4_K_M" in msg and "Q8_0" in msg
 
 
+def _info(*names, size = 100):
+    lfs = SimpleNamespace(sha256 = "AB" * 32)
+    files = [SimpleNamespace(rfilename = name, size = size, lfs = lfs) for name in names]
+    return SimpleNamespace(sha = "a" * 40, siblings = files, tags = [], gated = False)
+
+
+@pytest.mark.parametrize(
+    "variant, listed, asked", [("Q8_0", REPO_FILES, 0), ("Q8_0", REPO_FILES[:1], 1)]
+)
+def test_a_file_list_already_read_is_not_asked_for_again(
+    remote_gguf_repo, monkeypatch, variant, listed, asked
+):
+    calls = []
+    monkeypatch.setattr(huggingface_hub, "model_info", lambda *_a, **_kw: _info(*listed))
+    monkeypatch.setattr(
+        huggingface_hub, "list_repo_files", lambda *a, **_kw: calls.append(a) or list(REPO_FILES)
+    )
+    with mc.shared_hub_model_info():
+        mc._hub_model_info(REPO)
+        assert ModelConfig.from_identifier(REPO, gguf_variant = variant).gguf_variant == variant
+    assert len(calls) == asked
+
+
+@pytest.mark.parametrize("folder, asked", [("", 0), ("sub", 0), ("missing", 1)])
+def test_the_audio_listing_uses_the_file_list_already_read(monkeypatch, folder, asked):
+    from core.inference.audio_cpp_models import RepoFile, _hub_listing
+
+    calls = []
+    monkeypatch.setattr(huggingface_hub, "model_info", lambda *_a, **_kw: _info("sub/b", "a"))
+    monkeypatch.setattr(
+        huggingface_hub.HfApi, "list_repo_tree", lambda self, *a, **_kw: calls.append(a) or []
+    )
+    with mc.shared_hub_model_info():
+        mc._hub_model_info(REPO)
+        files = _hub_listing(REPO, folder, None)
+    want = [name for name in ("a", "sub/b") if name.startswith(folder)]
+    assert files == [RepoFile(name, 100, "ab" * 32) for name in want]
+    assert len(calls) == asked
+
+
 def test_known_variant_accepted(remote_gguf_repo):
     config = ModelConfig.from_identifier(REPO, gguf_variant = "Q8_0")
     assert config is not None

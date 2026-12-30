@@ -167,14 +167,16 @@ def _mps_untiled_fits(vae: Any, z: Any) -> bool:
     output = batch * 3 * ((frames - 1) * 4 + 1) * height * ratio * width * ratio * 4
     need = int(coef * itemsize / 4 * batch * height * width + output)
     from .diffusion_gguf_dense_cache import release_kept
+    from .diffusion_vae_oom import _empty_cache
 
     want = need * _mps_margin() + _MPS_MARGIN_BYTES
     try:
-        # A GGUF DiT's kept dense weights must not turn an untiled decode into a tiled one (different pixels).
-        return want <= _mps_free_bytes() or (
-            release_kept("the untiled video decode needs the memory") > 0
-            and want <= _mps_free_bytes()
-        )
+        if want <= _mps_free_bytes():
+            return True
+        # Kept GGUF dense weights or torch's cached blocks must not force tiles (different pixels).
+        release_kept("the untiled video decode needs the memory")
+        _empty_cache(getattr(z, "device", None))
+        return want <= _mps_free_bytes()
     except Exception:  # noqa: BLE001 - unreadable: keep the tiles
         return False
 

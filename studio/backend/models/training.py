@@ -7,7 +7,6 @@ import math
 import re
 from pathlib import Path, PureWindowsPath
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
     field_validator,
@@ -23,6 +22,7 @@ from utils.hf_dataset_options import (
     valid_hf_dataset_split_name,
     valid_hf_dataset_split_instruction,
 )
+from utils.lazy_model import BaseModel
 from utils.training_runs import normalize_project_name
 
 
@@ -237,7 +237,7 @@ class GRPOSettings(BaseModel):
         max_length = 256,
         description = "Dataset column holding the reference answer for exact_match / numeric_match. Unset picks "
         "answer / solution / final_answer / target / output / label, then ground_truth, also inside reward_model, "
-        "then completion next to prompt",
+        "or inside reward_spec for rule-based rewards, then completion next to prompt",
     )
     system_prompt: Optional[str] = Field(
         None, max_length = 8000, description = "System message put before every prompt"

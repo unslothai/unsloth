@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""httpx parses the CA bundle per client even for http:// loopback; every llama-server call shares one context."""
-
 import ast
 import json
 import os
@@ -17,10 +15,11 @@ import pytest
 _backend = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, _backend)
 
-from core.inference import llama_cpp  # noqa: E402
+from core.inference import engine_transport, llama_cpp, managed_engine  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend, _local_ssl_context  # noqa: E402
+from routes import managed_engine_chat  # noqa: E402
 
-_ONE_SHOT = {"get", "post", "put", "delete", "request", "stream", "Client"}
+_ONE_SHOT = {"get", "post", "put", "delete", "request", "stream", "Client", "AsyncClient"}
 
 
 def _httpx_calls_without_verify(path: Path) -> list[int]:
@@ -30,7 +29,8 @@ def _httpx_calls_without_verify(path: Path) -> list[int]:
         if not isinstance(node, ast.Call):
             continue
         func = node.func
-        if not (
+        gated = isinstance(func, ast.Name) and func.id == "gated_async_client"
+        if not gated and not (
             isinstance(func, ast.Attribute)
             and isinstance(func.value, ast.Name)
             and func.value.id == "httpx"
@@ -42,9 +42,12 @@ def _httpx_calls_without_verify(path: Path) -> list[int]:
     return missing
 
 
-def test_loopback_llama_calls_pass_verify():
-    missing = _httpx_calls_without_verify(Path(llama_cpp.__file__))
-    assert missing == [], f"llama_cpp.py: httpx calls without verify= at lines {missing}"
+@pytest.mark.parametrize(
+    "module", [llama_cpp, managed_engine, engine_transport, managed_engine_chat]
+)
+def test_loopback_calls_pass_verify(module):
+    missing = _httpx_calls_without_verify(Path(module.__file__))
+    assert missing == [], f"{module.__name__}: httpx calls without verify= at lines {missing}"
 
 
 def _stub(port: int) -> LlamaCppBackend:

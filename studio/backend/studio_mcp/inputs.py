@@ -13,12 +13,13 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Optional, Union
 
 from fastmcp.exceptions import ToolError
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import BeforeValidator, ConfigDict, Field, model_validator
 
 from studio_mcp.caller import Caller
 from studio_mcp.errors import raise_for_route
 from studio_mcp.forward import forward
 from studio_mcp.media import image_gallery_path, video_frame_path, video_gallery_path
+from utils.lazy_model import BaseModel
 
 PATH_REMOTE = (
     "File paths work only when the agent runs on the Unsloth Studio computer. "
@@ -68,8 +69,11 @@ class ImageInput(BaseModel):
         return self
 
 
-# These have no blank value, so filled in without a source they mean nothing.
 _DETAILS = {"frame", "start_s", "end_s"}
+
+
+def _default_detail(value: Any) -> bool:
+    return value in ("first", 0, "0") or _blank_to_none(value) is None
 
 
 def _skip_blank_media(model: type[BaseModel]) -> BeforeValidator:
@@ -77,7 +81,8 @@ def _skip_blank_media(model: type[BaseModel]) -> BeforeValidator:
         if isinstance(value, dict):
             # An unknown key is a misspelled source, which must fail.
             return value.keys() <= model.model_fields.keys() and all(
-                key in _DETAILS or _blank_to_none(item) is None for key, item in value.items()
+                _default_detail(item) if key in _DETAILS else _blank_to_none(item) is None
+                for key, item in value.items()
             )
         return _blank_to_none(value) is None
 

@@ -5,7 +5,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import Field, model_validator
+
+from utils.lazy_model import BaseModel
 
 
 class CheckFormatRequest(BaseModel):

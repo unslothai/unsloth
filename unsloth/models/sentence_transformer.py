@@ -601,6 +601,8 @@ def _adapter_base_loader(
 ):
     from peft import PeftModel
     from transformers.utils import find_adapter_config_file
+    from .loader import _adapter_token_rows, _adapter_vocab_rows, _grow_vocab_for_adapter
+
     with _ADAPTER_LOADER_LOCK:
         original, left_out = AutoModel.from_pretrained, []
         # These versions match no key of a PEFT adapter and leave it untrained, with only a load report.
@@ -611,24 +613,32 @@ def _adapter_base_loader(
         def ours(name):
             return name == model_name and threading.get_ident() == owner
 
+        def _adapter_rows(name):
+            return _adapter_vocab_rows(name, **hub_kwargs) or _adapter_token_rows(
+                name, **hub_kwargs
+            )
+
         def load(name, *args, **kwargs):
             config_file = None
             if ours(name):
+                adapter, wanted = True, trainable or drops_adapter
                 if os.path.isdir(name):
-                    reads_folder = _reads_config_as_complete_model() and os.path.isfile(
-                        os.path.join(name, "config.json")
+                    adapter = _is_adapter_only_folder(name)
+                    wanted = wanted or (
+                        _reads_config_as_complete_model()
+                        and os.path.isfile(os.path.join(name, "config.json"))
                     )
-                    wanted = _is_adapter_only_folder(name) and (
-                        trainable or drops_adapter or reads_folder
-                    )
-                else:
-                    wanted = trainable or drops_adapter
-                config_file = find_adapter_config_file(name, **hub_kwargs) if wanted else None
+                config_file = find_adapter_config_file(name, **hub_kwargs) if adapter else None
+                # Transformers injects an adapter with added tokens into the base's smaller table, which fails.
+                if config_file and not (wanted or _adapter_rows(name)):
+                    config_file = None
             base = _adapter_base(config_file) if config_file else None
             if not base:
                 return original(name, *args, **kwargs)
             kwargs.pop("revision", None)
             model = original(base, *args, **kwargs)
+            if _grow_vocab_for_adapter(model, name, **hub_kwargs):
+                model._need_to_train_embeddings = True
             if trainable:
                 left_out.append(name)
             else:
@@ -671,7 +681,7 @@ def _apply_lean_lora(peft_model):
 
 
 def _prepare_encoder_lora(peft_model):
-    from ._utils import _mark_unsloth_disable_data_parallel
+    from ._utils import _mark_unsloth_disable_data_parallel, _train_embedding_in_float32
     from .llama import ModulesToSaveWrapper, _keep_input_dtype, _unfreeze_modules_to_save
 
     _apply_lean_lora(peft_model)
@@ -683,6 +693,7 @@ def _prepare_encoder_lora(peft_model):
             for copy in module.modules_to_save.values():
                 if not isinstance(copy, torch.nn.Embedding):
                     _keep_input_dtype(copy)
+    _train_embedding_in_float32(peft_model)
     _mark_unsloth_disable_data_parallel(peft_model)
 
 
@@ -738,6 +749,11 @@ def _continue_from_adapter(get_peft_model):
         for key in ("r", "lora_alpha", "lora_dropout", "bias", "use_rslora", "use_dora"):
             if (getattr(config, key, None) or None) != (wanted[key] or None):
                 _refuse_other_lora(f"{key} is {getattr(config, key, None)}, not {wanted[key]}")
+        if wanted["modules_to_save"] is None:
+            # Not named, so new tokens added it; a vocabulary with spare rows did not grow at load.
+            table = getattr(encoder.get_input_embeddings(), "modules_to_save", ())
+            if name in table:
+                encoder.get_base_model()._need_to_train_embeddings = True
         state = get_peft_model_state_dict(encoder, adapter_name = name)
         state = {k: v.detach().clone() for k, v in state.items()}
         dtypes = {n: p.dtype for n, p in encoder.named_parameters()}
@@ -823,6 +839,16 @@ def _files_written_since(folder, before):
     return sorted(glob.escape(rel) for rel, stamp in after.items() if before.get(rel) != stamp)
 
 
+def _one_process_writes(fn):
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        from ..save import _ddp_export_once
+        return _ddp_export_once("save_pretrained_gguf")(fn)(self, *args, **kwargs)
+
+    return wrapper
+
+
+@_one_process_writes
 def _save_pretrained_gguf(
     self,
     save_directory,
@@ -2769,7 +2795,8 @@ class FastSentenceTransformer(FastModel):
         if not enable_sentence_transformer_unpadding(st_model, auto = use_unpadding == "auto"):
             print(
                 "Unsloth: use_unpadding needs Transformers 5, a BERT / RoBERTa encoder, "
-                "mean pooling and flash-attn or xformers; training stays padded."
+                "mean pooling and flash-attn, or xformers for a model without attention dropout; "
+                "training stays padded."
             )
 
     @staticmethod
@@ -3619,6 +3646,11 @@ class FastSentenceTransformer(FastModel):
                 if random_state is not None:
                     from transformers import set_seed as transformers_set_seed
                     transformers_set_seed(random_state)
+                from ._utils import _save_new_tokens
+
+                modules_to_save = _save_new_tokens(
+                    inner_model, modules_to_save, kwargs.get("trainable_token_indices")
+                )
                 lora_options = inspect.signature(LoraConfig).parameters
                 lora_config = LoraConfig(
                     r = r,

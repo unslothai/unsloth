@@ -3,9 +3,10 @@
 
 from typing import Annotated, Any, Literal, Optional
 
-from pydantic import AfterValidator, BaseModel, Field, JsonValue, StrictStr
+from pydantic import AfterValidator, Field, JsonValue, StrictStr
 
 from core.inference.mcp_client import OAUTH_CALLBACK_HOSTS
+from utils.lazy_model import BaseModel
 
 
 class McpImageInputMapping(BaseModel):

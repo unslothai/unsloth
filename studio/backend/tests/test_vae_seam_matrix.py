@@ -88,14 +88,16 @@ def test_split_decode_matches_the_whole_map(cell, monkeypatch):
     assert v.ok, f"{cell.id}: {'; '.join(v.why)} (route {res.route}; {res.note})"
 
 
-def test_the_mps_fault_model_reaches_the_band_reads_and_writes(monkeypatch):
+@pytest.mark.parametrize("fault", ["read", "write"])
+def test_the_mps_fault_model_reaches_the_band_reads_and_writes(monkeypatch, fault):
+    from core.inference import diffusion_vae_strips as strips
+
+    monkeypatch.setattr(strips, "_dense", lambda t: t)
+    monkeypatch.setattr(strips, "_put", lambda dst, v: dst.copy_(v))
     cell = S.Cell(
-        "kl_flux1_zimage", "full_map_strips", "mps_bf16_readfault", (40, 56, S.STRIPS_FORCED)
+        "kl_flux1_zimage", "full_map_strips", f"mps_bf16_{fault}fault", (40, 56, S.STRIPS_FORCED)
     )
-    res = S.run_cell(cell, monkeypatch)
-    assert res.route in ("full_map_strips", "stock_whole_forward")
-    if res.route == "full_map_strips":
-        assert res.fault_hits > 0
+    assert S.run_cell(cell, monkeypatch).fault_hits > 0
 
 
 def test_fake_device_reports_the_device_and_keeps_cpu_data(monkeypatch):
