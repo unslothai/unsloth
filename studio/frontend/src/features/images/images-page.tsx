@@ -451,6 +451,7 @@ import {
   withLocalizedHint,
   withTransparencyPrompt,
 } from "./edit-conditioning";
+import { toPng } from "./edit-bar/edit-canvas";
 import type { AppliedMask } from "./lib/mask-from-text";
 import { PaintStage, type PaintMemory } from "./paint-stage";
 import { paintForSource } from "./lib/paint-ops";
@@ -1349,6 +1350,15 @@ function scaleToCanvas(source: CanvasImageSource, w: number, h: number): HTMLCan
   return dst;
 }
 
+async function outpaintFields(
+  picture: HTMLCanvasElement,
+  area: HTMLCanvasElement,
+): Promise<{ image: string; mask: string }> {
+  const image = await uploadDataUrl(picture);
+  if (!image.startsWith("data:image/")) throw new Error("Could not save the extended canvas");
+  return { image, mask: await toPng(area) };
+}
+
 async function buildOutpaint(
   src: string,
   sides: ExtendSides,
@@ -1414,13 +1424,10 @@ async function buildOutpaint(
     const scale = MAX_SIDE / longest;
     const sw = Math.max(1, Math.round(nw * scale));
     const sh = Math.max(1, Math.round(nh * scale));
-    return {
-      image: uploadDataUrl(scaleToCanvas(ic, sw, sh)),
-      mask: scaleToCanvas(mc, sw, sh).toDataURL("image/png"),
-    };
+    return outpaintFields(scaleToCanvas(ic, sw, sh), scaleToCanvas(mc, sw, sh));
   }
 
-  return { image: uploadDataUrl(ic), mask: mc.toDataURL("image/png") };
+  return outpaintFields(ic, mc);
 }
 
 function RecipeRow({
