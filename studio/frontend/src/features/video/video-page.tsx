@@ -1978,11 +1978,11 @@ function VideoGenerator({
     prevFamilyRef.current = loadedFamily;
     const fpsChanged = fps !== prevFpsRef.current;
     prevFpsRef.current = fps;
-    const applyFamilyDefault = !restoredClipLanded(status) && shouldApplyModelDefaults(
+    const applyFamilyDefault = shouldApplyModelDefaults(
       familySeeded.current,
       videoPresets.storedRecipe,
       pickRecipeSuperseded.current?.() ?? false,
-    );
+    ) && !restoredClipLanded(status);
     if (familyChanged && loadedFamily && applyFamilyDefault && !resolutionChosen.current) {
       const firstSize: [number, number] | null | undefined =
         residentWidth && residentHeight
@@ -2040,11 +2040,11 @@ function VideoGenerator({
     if (modelChanged && loadedModelKey && defaultSteps != null && defaultGuidance != null) {
       setPendingModelDefaults(null);
       const landed = restoredClipLanded(status);
-      const applyDefaults = !landed && shouldApplyModelDefaults(
+      const applyDefaults = shouldApplyModelDefaults(
         modelSeeded.current,
         videoPresets.storedRecipe,
         pickRecipeSuperseded.current?.() ?? false,
-      );
+      ) && !landed;
       const former = formerDefaults.current;
       const reloaded = pickRecipeSuperseded.current == null && former?.model === loadedModelId;
       const startsAt = { steps: residentSteps ?? defaultSteps, guidance: residentGuidance ?? defaultGuidance };
