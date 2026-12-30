@@ -463,6 +463,7 @@ def test_a_price_specification_is_a_price_unless_it_has_conditions():
     offer = {
         "priceSpecification": [
             {**spec, "price": "18.00"},
+            {**spec, "price": "15.00", "valueAddedTaxIncluded": False},
             {**spec, "price": "25.00", "priceType": "https://schema.org/ListPrice"},
             {**spec, "price": "3.60", "referenceQuantity": {"value": "100", "unitCode": "GRM"}},
             {**spec, "price": "15.00", "validForMemberTier": {"name": "Gold"}},
@@ -472,7 +473,11 @@ def test_a_price_specification_is_a_price_unless_it_has_conditions():
     out = _read(_json_ld({"@type": "Product", "name": "Coffee", "offers": [offer, bulk]}))
     assert re.findall('"role": "(.*?)", "offer": "(.*?)"', out) == [
         ("price", "18.00 GBP"),
+        ("price", "15.00 GBP"),
         ("previousPrice", "25.00 GBP"),
+    ]
+    assert re.findall('"valueAddedTaxIncluded": "(.*?)", .*"offer": "(.*?)"', out) == [
+        ("false", "15.00 GBP")
     ]
 
 
@@ -487,3 +492,16 @@ def test_a_quoted_metadata_record_is_whole(monkeypatch):
         tools._REQUEST_TEXT.reset(token)
     quoted = out.split(tools._PAGE_MATCHES)[1]
     assert "Zephyr" in quoted and '"offer": "12345.67 GBP"}' in quoted
+
+
+def test_metadata_left_for_later_starts_where_the_shown_text_ends(monkeypatch):
+    monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: None)
+    links = "".join(f'<li><a href="/boots/{i}">Boots {i}</a></li>' for i in range(5))
+    main = f"<main><p>{PROSE}</p><ul>{links}</ul></main>"
+    text = tools._render_page(("html", "https://shop.example/", main), 16_000)
+    assert "/boots/1" in text
+    offers = _json_ld([_product(f"Pan {i}", i, sku = "s" * 100) for i in range(1, 6)])
+    out = tools._render_page(("html", "https://shop.example/", main + offers), len(text) + 50)
+    notice = tools._PAGE_READ_ON_RE.search(out)
+    # A result shortened further counts back from this position.
+    assert notice.start() == int(notice[2])

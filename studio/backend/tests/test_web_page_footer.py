@@ -269,9 +269,11 @@ def test_branch_hours_keep_their_own_address_and_special_dates():
     details = """<script type="application/ld+json">{"@graph":[
         {"name":"North","address":{"streetAddress":"42 Station Road"},"openingHours":"Mo 09:00-17:00"},
         {"name":"South","specialOpeningHoursSpecification":{
-            "validFrom":"2026-12-25","opens":"10:00","closes":"12:00"}}
+            "validFrom":"2026-12-25","opens":"10:00","closes":"12:00"}},
+        {"name":"East","address":{"streetAddress":"7 Mill Lane"}}
     ]}</script>"""
     result = _read(FOOTER + details)
     assert "Saturday 9am to 4pm" in result
     assert '"North", "streetAddress": "42 Station Road", "hours": "Mo 09:00-17:00"' in result
+    assert '{"source": "JSON-LD", "name": "East", "streetAddress": "7 Mill Lane"}' in result
     assert '"South", "specialOpeningHoursSpecification"' in result and "2026-12-25" in result

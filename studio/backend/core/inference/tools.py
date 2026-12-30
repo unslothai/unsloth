@@ -20925,27 +20925,20 @@ def _render_page(
         )
 
     # a page that fits keeps same-site links so the model can follow them.
-    if not fits(text):
+    # Metadata that does not fit is left to a later read, which counts without links.
+    rest = footer + details if details else ""
+    if not fits(text + rest):
         text = site_links.strip(text)
-        if not fits(text):
+        if not fits(text + rest):
             return _truncate_page_text(text + footer + details, max_chars, start)
-    # What a later read starts from.
-    whole = site_links.strip(text) + footer + details
+    if rest:
+        return text + rest
     if footer:
         room = max(0, _dense_char_limit(text + footer, max_chars) - len(text))
         if room < len(footer):
             footer = footer[: footer.rfind("\n", 0, room + 1)]
         if footer.strip("\n-"):
             text += footer
-    if details:
-        heading, *records = details.strip().splitlines()
-        for line in records:
-            addition = f"\n\n{heading}\n{line}" if heading else f"\n{line}"
-            if not fits(text + addition):
-                left = whole.rfind(heading or line)
-                return text + _PAGE_READ_ON_NOTICE.format(len(whole), left)
-            text += addition
-            heading = ""
     return text
 
 

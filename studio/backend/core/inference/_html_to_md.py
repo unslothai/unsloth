@@ -3777,6 +3777,8 @@ def _prices(spec, context):
     currency = _field(spec.get("priceCurrency"))
     if not re.fullmatch("[A-Z]{3}", currency):
         return
+    if (tax := spec.get("valueAddedTaxIncluded")) is not None:
+        context = {**context, "valueAddedTaxIncluded": _field(str(tax)).lower()}
     listed = _term(spec.get("priceType")) in ("ListPrice", "StrikethroughPrice")
     for key in ("price", "previousPrice", "lowPrice", "highPrice"):
         role = "previousPrice" if listed and key == "price" else key
@@ -3799,8 +3801,13 @@ def _details(record):
                 place[key] = value
     elif street := _field(address):
         place["address"] = street
+    located = len(place) > 1
     if zone := _field(record.get("timeZone")):
         place["timeZone"] = zone
+    yield from list(_contacts(record, place)) or [place] * located
+
+
+def _contacts(record, place):
     for key in ("telephone", "email"):
         for contact in _items(record.get(key)):
             if value := _field(contact):
