@@ -25,7 +25,7 @@ CLOSE = {"atol": 2e-2, "rtol": 2e-2}
 class _Hub:
     def __init__(self, root):
         self.root = pathlib.Path(root)
-        self.private, self.commits, self.fails, self.written = {}, [], False, {}
+        self.private, self.commits, self.fails, self.asked = {}, [], False, []
 
     def _repo(self, repo_id):
         huggingface_hub.utils.validate_repo_id(repo_id)
@@ -55,18 +55,21 @@ class _Hub:
             raise ConnectionError("the Hub is away")
         self.commits.append(kwargs)
 
+    def _info(self, kwargs):
+        revision = "refs/pr/3" if kwargs.get("create_pr") else None
+        return types.SimpleNamespace(commit_url = "", pr_url = None, pr_revision = revision)
+
     def _write(self, repo_id, name, data):
         path = self._repo(repo_id) / name
         path.parent.mkdir(parents = True, exist_ok = True)
         path.write_bytes(data)
-        self.written[path] = len(self.commits)
 
     def create_commit(self, repo_id, operations, **kwargs):
         self._commit(kwargs)
         for operation in operations:
             with operation.as_file() as file:
                 self._write(repo_id, operation.path_in_repo, file.read())
-        return types.SimpleNamespace(commit_url = "", pr_url = None)
+        return self._info(kwargs)
 
     def upload_folder(self, repo_id, folder_path, **kwargs):
         assert "/" in repo_id
@@ -74,20 +77,15 @@ class _Hub:
         for path in pathlib.Path(folder_path).rglob("*"):
             if path.is_file():
                 self._write(repo_id, path.relative_to(folder_path).as_posix(), path.read_bytes())
+        return self._info(kwargs)
 
     def file_exists(self, repo_id, filename, **kwargs):
         return (self._repo(repo_id) / filename).is_file()
 
-    def list_repo_tree(
-        self,
-        repo_id,
-        path_in_repo = None,
-        **kwargs,
-    ):
-        root = self._repo(repo_id)
-        for path in sorted((root / (path_in_repo or "")).iterdir()):
-            commit = types.SimpleNamespace(date = self.written.get(path, 0))
-            yield types.SimpleNamespace(path = path.relative_to(root).as_posix(), last_commit = commit)
+    def get_paths_info(self, repo_id, paths, **kwargs):
+        self.asked.append((paths, kwargs["revision"]))
+        found = [name for name in reversed(paths) if self.file_exists(repo_id, name)]
+        return [types.SimpleNamespace(path = name) for name in found]
 
     def hf_hub_download(self, repo_id, filename, **kwargs):
         if not self.file_exists(repo_id, filename):
@@ -107,7 +105,7 @@ def hub(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
     (tmp_path / "tmp").mkdir()
     names = ("create_repo", "repo_info", "create_commit", "upload_folder", "file_exists", "whoami")
-    names += ("list_repo_tree", "create_branch")
+    names += ("get_paths_info", "create_branch")
     for name in names:
         call = getattr(hub, name)
         monkeypatch.setattr(
@@ -299,6 +297,7 @@ def test_a_sentence_model_goes_where_it_was_asked_to(hub, sentence_model):
         "model", push_to_hub = True, token = TOKEN, commit_message = "mine", **where
     )
     (commit,) = hub.commits
+    assert [revision for _, revision in hub.asked] == ["refs/pr/3"]
     assert {name: commit[name] for name in where} == where and commit["commit_message"] == "mine"
     assert (hub.root / "me" / "model" / "modules.json").is_file()
 
@@ -344,56 +343,73 @@ def test_old_weights_of_an_embedding_model_are_named(hub, sentence_model, capsys
     assert said == v4 == (hub._repo("me/model") / "pytorch_model.bin").is_file()
 
 
-@pytest.mark.parametrize("where", [{}, {"revision": "dev"}, {"create_pr": True}])
-def test_old_weights_are_looked_up_where_the_upload_went(hub, words, capsys, monkeypatch, where):
-    _old_llama().save_pretrained(hub._repo("model"))
-    asked = []
-
-    def ask(self, *args, **kwargs):
-        asked.append((len(hub.commits), kwargs["revision"]))
-        return hub.list_repo_tree(*args, **kwargs)
-
-    monkeypatch.setattr(huggingface_hub.HfApi, "list_repo_tree", ask)
-    push = {"token": TOKEN, "max_shard_size": "20KB", **where}
+def _push_merged(words, shards, **where):
+    push = {"token": TOKEN, "max_shard_size": "20KB" if shards else "5GB", **where}
     save.unsloth_generic_push_to_hub_merged(_llama(), "me/model", words, **push)
-    # The new weights of a pull request are not in the repo yet, so nothing can be said about them.
-    pull_request = "create_pr" in where
-    assert asked == ([] if pull_request else [(len(hub.commits), where.get("revision"))])
-    assert ("still holds model.safetensors" in capsys.readouterr().out) == (not pull_request)
 
 
 @pytest.mark.parametrize(
-    "dates, named",
+    "where, revision",
+    [({}, None), ({"revision": "dev"}, "dev"), ({"create_pr": True}, "refs/pr/3")],
+)
+def test_old_files_are_looked_for_where_the_push_went(hub, words, capsys, where, revision):
+    _old_llama().save_pretrained(hub._repo("model"))
+    _push_merged(words, True, **where)
+    assert hub.asked == [(["adapter_config.json", "model.safetensors"], revision)]
+    assert "me/model still holds model.safetensors from" in capsys.readouterr().out
+
+
+def test_unchanged_weights_pushed_again_are_not_called_old(hub, words, capsys):
+    for shards in (False, True, False):
+        capsys.readouterr()
+        _push_merged(words, shards)
+    assert (hub._repo("model") / "model.safetensors.index.json").is_file()
+    assert "still holds" not in capsys.readouterr().out
+
+
+def test_shards_after_one_file_after_shards_name_the_one_file(hub, words, capsys):
+    _push_merged(words, True)
+    _push_merged(words, False)
+    assert "still holds" not in capsys.readouterr().out
+    _push_merged(words, True)
+    said = capsys.readouterr().out
+    assert said.count("still holds") == 1 and "still holds model.safetensors from" in said
+
+
+INDEX, BIN, BIN_INDEX = (
+    "model.safetensors.index.json",
+    "pytorch_model.bin",
+    "pytorch_model.bin.index.json",
+)
+
+
+@pytest.mark.parametrize(
+    "written, on_the_hub, named",
     [
-        ({"model.safetensors": 1, "model.safetensors.index.json": 2}, "model.safetensors"),
-        ({"model.safetensors": 2, "model.safetensors.index.json": 1}, None),
-        (
-            {"model.safetensors.index.json": 1, "pytorch_model.bin": 2},
-            "model.safetensors.index.json",
-        ),
-        ({"model.safetensors.index.json": 2, "pytorch_model.bin.index.json": 1}, None),
-        ({"model.safetensors": 1, "pytorch_model.bin": 1}, None),
-        # The same index as before: only the shards are committed again.
-        (
-            {
-                "model.safetensors": 2,
-                "model.safetensors.index.json": 1,
-                "model-00001-of-00002.safetensors": 3,
-            },
-            "model.safetensors",
-        ),
-        ({}, None),
-        (ConnectionError("the Hub is away"), None),
+        ([INDEX], ["model.safetensors", INDEX], "model.safetensors"),
+        (["model.safetensors"], ["model.safetensors", INDEX, BIN], None),
+        ([INDEX], [INDEX, BIN, BIN_INDEX], None),
+        ([BIN], [INDEX, BIN], INDEX),
+        ([BIN_INDEX], [BIN, BIN_INDEX], BIN),
+        ([], ["model.safetensors", INDEX], None),
     ],
 )
-def test_only_a_file_that_hides_newer_weights_is_named(hub, capsys, monkeypatch, dates, named):
-    def ask(self, repo_id, *args, **kwargs):
-        if isinstance(dates, Exception):
-            raise dates
-        commit = {name: types.SimpleNamespace(date = date) for name, date in dates.items()}
-        return [types.SimpleNamespace(path = name, last_commit = commit[name]) for name in dates]
-
-    monkeypatch.setattr(huggingface_hub.HfApi, "list_repo_tree", ask)
-    save._say_what_stays_on_the_hub("me/model", TOKEN)
+@pytest.mark.parametrize("folder", ["", "0_Transformer"])
+def test_only_a_file_that_hides_the_new_weights_is_named(
+    hub, capsys, written, on_the_hub, named, folder
+):
+    for name in on_the_hub:
+        hub._write("me/model", pathlib.PurePosixPath(folder, name).as_posix(), b"")
+    save._say_what_stays_on_the_hub("me/model", written, TOKEN, folder)
     out = capsys.readouterr().out
-    assert (f"still holds {named} from an earlier upload" in out) if named else out == ""
+    assert len(hub.asked) == 1 and out.count("still holds") == bool(named)
+    assert named is None or f"still holds {f'{folder}/' if folder else ''}{named} from" in out
+
+
+def test_a_push_does_not_fail_when_the_hub_cannot_be_asked_afterwards(hub, words, monkeypatch):
+    def away(*args, **kwargs):
+        raise ConnectionError("the Hub is away")
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "get_paths_info", away)
+    _push_merged(words, True)
+    assert len(hub.commits) == 1

@@ -49,7 +49,6 @@ import gc
 import time
 import contextvars
 import copy
-import fnmatch
 import functools
 from transformers.models.llama.modeling_llama import logger
 
@@ -4185,52 +4184,55 @@ def _keep_hub_model_card(
         return True
 
 
-# In the order in which Transformers looks for them, with the shards of an index.
-_HUB_WEIGHT_FILES = {
-    "model.safetensors": None,
-    "model.safetensors.index.json": "model*-of-*.safetensors",
-    "pytorch_model.bin": None,
-    "pytorch_model.bin.index.json": "pytorch_model*-of-*.bin",
-}
+# In the order in which Transformers looks for them.
+_HUB_WEIGHT_FILES = (
+    "model.safetensors",
+    "model.safetensors.index.json",
+    "pytorch_model.bin",
+    "pytorch_model.bin.index.json",
+)
+_PUSHED = contextvars.ContextVar("unsloth_pushed", default = None)
+
+
+def _names_in(folder):
+    return [path.name for path in Path(folder).glob("*")]
+
+
+def _note_push(folder, commit):
+    pushed = _PUSHED.get()
+    if pushed is not None:
+        pushed["written"] = _names_in(folder)
+        pushed["revision"] = getattr(commit, "pr_revision", None)
 
 
 def _say_what_stays_on_the_hub(
     repo_id,
+    written,
     token = None,
     folder = "",
     revision = None,
-    create_pr = False,
 ):
     """Called after merged weights were uploaded. Files of the user on the Hub are never deleted."""
     try:
         repo_id, _ = _determine_username(os.fspath(repo_id), None, token)
-        api, folder = HfApi(token = token), f"{folder}/" if folder else ""
-        name = f"{folder}adapter_config.json"
-        if api.file_exists(repo_id, name, revision = revision):
+        folder = f"{folder}/" if folder else ""
+        new = next((name for name in _HUB_WEIGHT_FILES if name in written), None)
+        # Only a file that Transformers looks for first, and that this push did not write, hides the new weights.
+        first = _HUB_WEIGHT_FILES[: _HUB_WEIGHT_FILES.index(new)] if new else ()
+        names = [folder + name for name in ("adapter_config.json", *first)]
+        info = HfApi(token = token).get_paths_info(repo_id, names, revision = revision)
+        found = {file.path for file in info}
+        if names[0] in found:
             print(
-                f"Unsloth: {repo_id} still holds a LoRA adapter ({name}) from an earlier upload. Nothing was "
+                f"Unsloth: {repo_id} still holds a LoRA adapter ({names[0]}) from an earlier upload. Nothing was "
                 "deleted, but loading this repo can apply that LoRA on top of the merged weights, or load the base "
                 "model instead of them. Delete that file on the Hub, or push to a new repo."
             )
-        if create_pr:
-            return  # The new weights are in the pull request, not on `revision`.
-        files = api.list_repo_tree(
-            repo_id, folder.rstrip("/") or None, expand = True, revision = revision
-        )
-        written, dates = {file.path: file.last_commit.date for file in files}, {}
-        for weights, shards in _HUB_WEIGHT_FILES.items():
-            if folder + weights in written:
-                # The Hub does not commit an unchanged index again, only its shards.
-                names = [
-                    folder + weights,
-                    *fnmatch.filter(written, folder + shards if shards else ""),
-                ]
-                dates[folder + weights] = max(written[name] for name in names)
-        loaded, newest = next(iter(dates)), max(dates, key = dates.get)
-        if dates[loaded] < dates[newest]:
+        loaded = next((name for name in names[1:] if name in found), None)
+        if loaded:
             print(
                 f"Unsloth: {repo_id} still holds {loaded} from an earlier upload. Nothing was deleted, but "
-                f"Transformers loads that file instead of the new {newest}, so this repo still gives the OLD "
+                f"Transformers loads that file instead of the new {folder}{new}, so this repo still gives the OLD "
                 "weights. Delete that file on the Hub, or push to a new repo."
             )
     except Exception:
@@ -4244,7 +4246,12 @@ def _checks_the_hub_for_old_files(fn):
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        result = fn(*args, **kwargs)
+        pushed = {}
+        reset = _PUSHED.set(pushed)
+        try:
+            result = fn(*args, **kwargs)
+        finally:
+            _PUSHED.reset(reset)
         given = signature.bind(*args, **kwargs).arguments
         repo_id = given.get("repo_id")
         if repo_id is None and given.get("push_to_hub"):
@@ -4256,9 +4263,9 @@ def _checks_the_hub_for_old_files(fn):
         ):
             _say_what_stays_on_the_hub(
                 repo_id,
+                pushed.get("written", ()),
                 given.get("token"),
-                revision = given.get("revision"),
-                create_pr = given.get("create_pr", False),
+                revision = pushed.get("revision") or given.get("revision"),
             )
         return result
 
@@ -9551,6 +9558,7 @@ def _push_merged_to_hub_revision(save_kwargs):
             ),
             commit_description = save_kwargs["commit_description"],
         )
+        _note_push(directory, commit)
         destination = getattr(commit, "pr_url", None)
         if destination is None:
             destination = f"https://huggingface.co/{repo_id}"
@@ -10969,6 +10977,27 @@ def _refuse_public_torchao_push(repo_id, private, token):
         _refuse_private_push_to_public_repo(repo_id, private, token = token)
 
 
+@contextmanager
+def _notes_saved_files(item, written):
+    """`push_to_hub` saves into a temporary folder and uploads it: adds the names of those files to `written`."""
+    save, own = item.save_pretrained, vars(item).get("save_pretrained")
+
+    @functools.wraps(save)
+    def save_pretrained(folder, *args, **kwargs):
+        result = save(folder, *args, **kwargs)
+        written.extend(_names_in(folder))
+        return result
+
+    item.save_pretrained = save_pretrained
+    try:
+        yield
+    finally:
+        if own is None:
+            del item.save_pretrained
+        else:
+            item.save_pretrained = own
+
+
 def _push_torchao_model(
     model,
     tokenizer,
@@ -10976,6 +11005,7 @@ def _push_torchao_model(
     token,
     private = None,
 ):
+    written = []
     for item in (model, tokenizer):
         # Only Transformers 4 takes these, and without use_temp_dir it saves into a local folder named like the repo.
         keywords = (
@@ -10983,8 +11013,9 @@ def _push_torchao_model(
             if _honours_safe_serialization(item.push_to_hub)
             else {}
         )
-        item.push_to_hub(repo_id, token = token, private = private, **keywords)
-    _say_what_stays_on_the_hub(repo_id, token)
+        with _notes_saved_files(item, written):
+            item.push_to_hub(repo_id, token = token, private = private, **keywords)
+    _say_what_stays_on_the_hub(repo_id, written, token)
 
 
 def _unsloth_save_torchao_with_attached_config(
@@ -12058,7 +12089,7 @@ def _unsloth_save_compressed_tensors(
 
         if push_to_hub:
             print(f"Unsloth: Uploading {scheme} checkpoint to '{repo_id}' ...")
-            api.upload_folder(
+            commit = api.upload_folder(
                 folder_path = out_dir,
                 repo_id = repo_id,
                 repo_type = "model",
@@ -12067,6 +12098,7 @@ def _unsloth_save_compressed_tensors(
                 create_pr = merge_kwargs.get("create_pr", False),
                 revision = merge_kwargs.get("revision", None),
             )
+            _note_push(out_dir, commit)
             datasets = merge_kwargs.get("datasets", None)
             if datasets:
                 try:
@@ -12343,7 +12375,7 @@ def _unsloth_save_torchao(
 
         if push_to_hub:
             print(f"Unsloth: Uploading torchao {kind} checkpoint to '{repo_id}' ...")
-            api.upload_folder(
+            commit = api.upload_folder(
                 folder_path = out_dir,
                 repo_id = repo_id,
                 repo_type = "model",
@@ -12352,6 +12384,7 @@ def _unsloth_save_torchao(
                 create_pr = merge_kwargs.get("create_pr", False),
                 revision = merge_kwargs.get("revision", None),
             )
+            _note_push(out_dir, commit)
             datasets = merge_kwargs.get("datasets", None)
             if datasets:
                 try:
