@@ -189,6 +189,37 @@ def _loras_active(loras: Any) -> bool:
     return video_lora.has_active(loras)
 
 
+def _plan_video_files(
+    request: VideoLoadRequest,
+    backend: Any,
+    kind: str,
+    gpu_ordinal: Optional[int],
+    allow_device_probe: bool = True,
+) -> dict:
+    from core.inference.diffusion_memory import unified_oversize_scoped
+    plan = unified_oversize_scoped(request.allow_oversized_load, backend.download_plan)
+    return plan(
+        request.model_path,
+        gpu_ordinal = gpu_ordinal,
+        gguf_filename = request.gguf_filename,
+        base_repo = request.base_repo,
+        family_override = request.family_override,
+        display_repo_id = request.display_repo_id,
+        **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
+        model_kind = kind,
+        hf_token = request.hf_token,
+        text_encoder_quant = request.text_encoder_quant,
+        transformer_quant = request.transformer_quant,
+        h3_task = request.h3_task,
+        # An fp8 LTX-2.3 pick under balanced / low_vram loads bf16 and must not stage the FP8 DiT.
+        memory_mode = request.memory_mode,
+        speed_mode = request.speed_mode,
+        allow_device_probe = allow_device_probe,
+        # A LoRA load bakes into the dense denoiser, so no hosted quantized one may be staged.
+        loras = request.loras,
+    )
+
+
 @router.post("/video/download-plan", response_model = DiffusionDownloadPlanResponse)
 @hub_replay.replays_plan("video")
 async def video_download_plan(
@@ -307,29 +338,13 @@ async def video_download_plan(
                 request.hf_token,
                 False,
             )
-        from core.inference.diffusion_memory import unified_oversize_scoped
-
         plan = await asyncio.to_thread(
-            # "Load anyway" keeps the bf16 DiT, so the plan must know it, as the load does.
-            unified_oversize_scoped(request.allow_oversized_load, backend.download_plan),
-            request.model_path,
-            gpu_ordinal = gpu_ordinal,
-            gguf_filename = request.gguf_filename,
-            base_repo = request.base_repo,
-            family_override = request.family_override,
-            display_repo_id = request.display_repo_id,
-            **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
-            model_kind = kind,
-            hf_token = request.hf_token,
-            text_encoder_quant = request.text_encoder_quant,
-            transformer_quant = request.transformer_quant,
-            h3_task = request.h3_task,
-            # An fp8 LTX-2.3 pick under balanced / low_vram loads bf16 and must not stage the FP8 DiT.
-            memory_mode = request.memory_mode,
-            speed_mode = request.speed_mode,
+            _plan_video_files,
+            request,
+            backend,
+            kind,
+            gpu_ordinal,
             allow_device_probe = not training,
-            # A LoRA load bakes into the dense denoiser, so no hosted quantized one may be staged.
-            loras = request.loras,
         )
         if fam is not None:
             from core.inference.video_minimax_h3 import is_h3_native
@@ -502,7 +517,7 @@ async def load_video_model_gated(
     from core.inference.video_minimax_h3 import is_h3_native
     from utils.native_path_leases import redact_native_paths
 
-    from core.inference import media_load_ids
+    from core.inference import files_not_here, hub_reachability, media_load_ids
 
     backend = get_video_backend()
     try:
@@ -599,6 +614,39 @@ async def load_video_model_gated(
             request.hf_token,
             not user_initiated,
         )
+        from core.inference.same_media_load import load_key, same_load
+
+        def _lacks_files() -> bool:
+            if not backend.lacks_denoiser_files(
+                fam,
+                request.model_path,
+                kind = kind,
+                transformer_quant = request.transformer_quant,
+                text_encoder_quant = request.text_encoder_quant,
+                speed_mode = request.speed_mode,
+                memory_mode = request.memory_mode,
+                loras = request.loras,
+                gpu_ordinal = gpu_ordinal,
+                hf_token = request.hf_token,
+            ):
+                return False
+            key = load_key(asked, gpu_ordinal, backend, fam) if user_initiated else None
+            return key is None or not media_load_ids.keeps_loaded(
+                "video", backend, lambda then, state: same_load(then, key, state)
+            )
+
+        await asyncio.to_thread(
+            files_not_here.refuse,
+            "video",
+            request.display_repo_id or request.model_path,
+            _lacks_files,
+            lambda: _plan_video_files(request, backend, kind, gpu_ordinal),
+            ask = files_not_here.hub_question(request.model_path, request.hf_token)
+            if user_initiated
+            and not request.local_files_only
+            and not hub_reachability.offline_mode()
+            else None,
+        )
         # CPU loads take no GPU from chat; they only release stale VIDEO ownership, owner-guarded.
         device = await asyncio.to_thread(
             lambda: video_sd_cpp.host_device()
@@ -612,8 +660,6 @@ async def load_video_model_gated(
             from core.inference.diffusion_engine_router import native_engine_on_gpu_beside_cpu_torch
             if await asyncio.to_thread(native_engine_on_gpu_beside_cpu_torch):
                 device = "gpu"
-
-        from core.inference.same_media_load import load_key, same_load
 
         same_key = (
             await asyncio.to_thread(load_key, asked, gpu_ordinal, backend, fam)
@@ -814,6 +860,8 @@ async def load_video_model_gated(
         raise HTTPException(status_code = 400, detail = redact_native_paths(str(exc)))
     except account_access.GpuBusyForAnotherAccountError as exc:
         raise account_access.gpu_busy_error() from exc
+    except files_not_here.FilesNotHereError as exc:
+        raise exc.as_http_exception() from exc
     except MultiModelAlwaysRefusal as exc:
         raise exc.as_http_exception() from exc
     except RuntimeError as exc:
