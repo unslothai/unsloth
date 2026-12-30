@@ -71,10 +71,21 @@ function savedDraft(state: AudioEditState) {
   };
 }
 
+function sameDraft(a: ReturnType<typeof savedDraft>, b: ReturnType<typeof savedDraft>) {
+  const key = ({ source, ...rest }: typeof a) =>
+    JSON.stringify([source?.kind, source?.id, rest]);
+  return key(a) === key(b);
+}
+
 export function replaceEditDraft(replace: () => void) {
-  const before = savedDraft(useAudioEditStore.getState());
+  const state = useAudioEditStore.getState();
+  const before = savedDraft(state);
   replace();
   const after = useAudioEditStore.getState();
+  if (sameDraft(before, savedDraft(after))) {
+    useAudioEditStore.setState({ undo: state.undo });
+    return;
+  }
   const words = before.edited.trim();
   // Reused recordings also set editedTouched to keep transcription from replacing their words.
   if (!before.editedTouched || !words || words === (before.recipeText ?? before.transcript).trim())

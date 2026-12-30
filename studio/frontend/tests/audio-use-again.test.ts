@@ -180,3 +180,28 @@ test("sending a transcript to Edit replaces an unfinished correction and lets Un
   await page.act(() => page.world.actions.pop()?.onClick());
   assert.deepEqual(draft(), ["a", "Monday", "a", "Tuesday"]);
 });
+
+test("sending the same recording to Edit again keeps the Undo of the correction it replaced", async () => {
+  const { audioPage } = await import("./helpers/audio-page.ts");
+  const page = await audioPage();
+  const edit = page.edits.getState;
+  const step = (id: string, clip: object) =>
+    page.act(() => page.find("SimplePage")[0].props.page.steps({}, clip)
+      .find((one: { id: string }) => one.id === id).run());
+  const first = { id: "a", prompt: "Monday", model: "m", workflow: "speak", duration_s: 4 };
+  const second = { ...first, id: "b", prompt: "Friday" };
+  const saved = {
+    ...first, id: "c", workflow: "edit", source_clip_id: "b",
+    settings: { original_text: "Friday" }, prompt: "Sunday",
+  };
+  for (const [id, clip] of [["word", second], ["again", saved]] as const) {
+    await step("word", first);
+    edit().setEdited("Tuesday");
+    page.world.actions.length = 0;
+    await step(id, clip);
+    await step(id, clip);
+    assert.equal(page.world.actions.length, 1, id);
+    await page.act(() => page.world.actions.pop()?.onClick());
+    assert.deepEqual([edit().source?.id, edit().edited], ["a", "Tuesday"], id);
+  }
+});
