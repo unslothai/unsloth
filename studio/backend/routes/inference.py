@@ -36699,8 +36699,6 @@ async def _proxy_to_external_provider(
             context_length = managed.context_length if managed is not None else None,
             subject = current_subject,
         )
-    if not payload.stream:
-        _expect_terminal_usage(monitor_id)
 
     _non_stream_custom_responses = (
         provider_type == "custom" and api_type == "responses" and payload.stream is False
@@ -37300,6 +37298,8 @@ async def _proxy_to_external_provider(
             await asyncio.sleep(0.1)
 
     async def _stream():
+        if not payload.stream:
+            _expect_terminal_usage(monitor_id)
         _provider_kwargs = dict(
             temperature = (
                 None
@@ -39970,9 +39970,6 @@ async def produce_openai_chat_completions(
                 server_model = _monitor_serving_model(),
             )
 
-        if not payload.stream:
-            _expect_terminal_usage(monitor_id)
-
         # With auto-switch off the capability check never ran.
         if payload.audio_base64 and not model_info.get("has_audio_input"):
             _audio_unsupported_detail = (
@@ -40387,6 +40384,7 @@ async def produce_openai_chat_completions(
                             text_parts.append(chunk_text)
                         return "".join(text_parts)
 
+                    _expect_terminal_usage(monitor_id)
                     full_text = await _run_blocking_generation(
                         _drain_audio_input,
                         cancel_event,
@@ -43808,6 +43806,7 @@ async def produce_openai_chat_completions(
             disconnect_watcher = asyncio.create_task(
                 _await_disconnect_then_cancel(request, cancel_event)
             )
+            _expect_terminal_usage(monitor_id)
             try:
                 content_text, _sf_drain_prefilled = await asyncio.to_thread(_drain_to_text)
             finally:
@@ -44531,6 +44530,7 @@ async def produce_openai_chat_completions(
         )
 
     else:
+        _expect_terminal_usage(monitor_id)
         # Register so a swap returns 409 instead of cancelling (/unload runs no idle drain).
         _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
         _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
