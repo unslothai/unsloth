@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import socket
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -399,7 +401,6 @@ def slow_read(cache, backend, monkeypatch):
     """A cached model whose file is read only after ``read`` is set, beside a server that is healthy at once."""
     snapshot = cache(MAIN)
     _hub_lists(monkeypatch, MAIN)
-    monkeypatch.setattr(lc, "_drives_take_two_readers", lambda _paths: True)
     real, events = snapshot_reuse.file_digest, []
     state = SimpleNamespace(
         path = snapshot / MAIN, events = events, read = threading.Event(), up = threading.Event()
@@ -622,42 +623,11 @@ def test_a_load_that_waits_for_its_turn_leaves_the_running_check_alone(
     assert isinstance(result.get("error"), DamagedModelFile)
 
 
-@pytest.mark.parametrize("reports", [True, False])
-def test_the_check_tells_how_much_is_read(cache, monkeypatch, reports):
-    """``progress`` of a digest is optional: without it the blocks are counted."""
+def test_the_check_tells_how_much_is_read(cache):
     snapshot = cache(*SHARDS)
-    shards = [snapshot / name for name in SHARDS]
-    total = sum(path.stat().st_size for path in shards)
-    read = snapshot_reuse.cached_file_digest
-
-    def told(
-        path,
-        kind,
-        *,
-        progress = None,
-        **kwargs,
-    ):
-        found = read(path, kind, **kwargs)
-        if progress:
-            progress(path.stat().st_size, path.stat().st_size)
-        return found
-
-    def silent(
-        path,
-        kind,
-        *,
-        compute = True,
-        learned = None,
-        persisted = None,
-        cancel = None,
-    ):
-        return read(
-            path, kind, compute = compute, learned = learned, persisted = persisted, cancel = cancel
-        )
-
-    monkeypatch.setattr(snapshot_reuse, "cached_file_digest", told if reports else silent)
+    total = sum((snapshot / name).stat().st_size for name in SHARDS)
     check = lc._FileCheck(lambda: False)
-    check.add([str(shards[0])], None, VARIANT)
+    check.add([str(snapshot / SHARDS[0])], None, VARIANT)
     check.wait()
     assert check.progress() == {
         "phase": "check",
@@ -672,8 +642,8 @@ def test_a_hard_disk_gets_one_reader(cache, monkeypatch, fast, readers):
     import core.inference.page_read_ahead as ahead
 
     snapshot = cache(*SHARDS)
-    monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.setattr(ahead, "_drive_is_fast", lambda _path: fast)
+    monkeypatch.setattr(sys, "platform", "linux")
     together, reading, most = threading.Lock(), [0], [0]
     read, gate = snapshot_reuse.file_digest, threading.Event()
 
@@ -695,29 +665,24 @@ def test_a_hard_disk_gets_one_reader(cache, monkeypatch, fast, readers):
     assert most == [readers]
 
 
-def test_on_a_hard_disk_the_server_starts_after_the_check(backend, monkeypatch, slow_read):
-    monkeypatch.setattr(lc, "_drives_take_two_readers", lambda _paths: False)
-    thread, result = _load_in_thread(backend, monkeypatch)
-    deadline = time.monotonic() + 20
-    while (backend.load_progress() or {}).get("phase") != "check":
-        assert thread.is_alive() and time.monotonic() < deadline
-        time.sleep(0.01)
-    assert not slow_read.up.is_set()
-    slow_read.read.set()
-    thread.join(20)
-    assert "cmd" in result and backend.is_loaded
-    assert slow_read.events.index("read ends") < slow_read.events.index("server up")
-
-
-@pytest.mark.parametrize(
-    "cores, fast, yields", [(2, True, True), (4, True, False), (2, False, False)]
-)
-def test_on_few_cores_the_check_yields_to_the_server(cache, monkeypatch, cores, fast, yields):
-    import core.inference.page_read_ahead as ahead
-
-    monkeypatch.setattr(lc, "_drives_take_two_readers", lambda _paths: fast)
+@pytest.mark.parametrize("cores, yields", [(2, True), (4, False)])
+def test_on_few_cores_the_check_yields_to_the_server(cache, monkeypatch, cores, yields):
     snapshot, calls = cache(MAIN), []
-    monkeypatch.setattr(ahead, "_lowest_priority", lambda: calls.append(threading.current_thread()))
+    monkeypatch.setattr(lc, "_set_check_priority", lambda thread, low: low and calls.append(thread))
     monkeypatch.setattr(lc.os, "cpu_count", lambda: cores)
     _check([str(snapshot / MAIN)], None, VARIANT, lambda: False)
-    assert len(calls) == yields and threading.current_thread() not in calls
+    assert len(calls) == yields and threading.get_native_id() not in calls
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "a raised priority needs rights on Linux")
+def test_the_priority_of_the_check_is_raised_again():
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.GetCurrentThread.restype = ctypes.c_void_p
+    kernel.GetThreadPriority.argtypes = [ctypes.c_void_p]
+    seen = []
+    for low in (True, False):
+        lc._set_check_priority(threading.get_native_id(), low)
+        seen.append(kernel.GetThreadPriority(kernel.GetCurrentThread()))
+    assert seen == [-2, 0]

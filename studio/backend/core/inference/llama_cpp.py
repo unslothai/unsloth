@@ -6253,14 +6253,19 @@ def _snapshot_variant(path: str) -> Optional[str]:
     )
 
 
-def _drives_take_two_readers(paths: Iterable[Path]) -> bool:
-    """False on a hard disk or an unknown drive, where a second place to read from slows both."""
-    from core.inference.page_read_ahead import _drive_is_fast
+def _set_check_priority(thread: int, low: bool) -> None:
+    """Processor time only: with a low disk priority any other program could hold up the check for minutes."""
+    with contextlib.suppress(Exception):
+        if sys.platform == "win32":
+            import ctypes
 
-    files = [os.path.realpath(path) for path in paths]
-    if sys.platform == "darwin":
-        return platform.machine() == "arm64" and not any(f.startswith("/Volumes/") for f in files)
-    return all(map(_drive_is_fast, files))
+            kernel = ctypes.WinDLL("kernel32")
+            kernel.OpenThread.restype = ctypes.c_void_p
+            handle = ctypes.c_void_p(kernel.OpenThread(0x20, False, thread))
+            kernel.SetThreadPriority(handle, -2 if low else 0)
+            kernel.CloseHandle(handle)
+        elif sys.platform == "linux":
+            os.setpriority(os.PRIO_PROCESS, thread, 10 if low else 0)
 
 
 # Up to this many cores the check takes only what the start of llama-server leaves.
@@ -6298,7 +6303,7 @@ class _FileCheck:
         self._ended = 0.0
         self.awaited = False
         self.pending = False
-        self._reads_alone = False
+        self._yielding: set[int] = set()
 
     def add(
         self, paths: Iterable[Optional[str]], unused_shard: Optional[str], variant: Optional[str]
@@ -6306,7 +6311,12 @@ class _FileCheck:
         """Raises at once for a file that is missing or already known as damaged."""
         from core.inference.offload_layout import split_shard_paths
         from hub.utils.download_manifest import read_manifest
-        from hub.utils.snapshot_reuse import _load_digest_cache, cached_file_digest, digest_kind
+        from hub.utils.snapshot_reuse import (
+            _load_digest_cache,
+            cached_file_digest,
+            digest_kind,
+            digest_workers,
+        )
         from utils.scan_memo import scan_memo
 
         files = (file for path in filter(None, paths) for file in split_shard_paths(path) or [path])
@@ -6336,9 +6346,7 @@ class _FileCheck:
         if not unread:
             return
         logger.info("Checking %s against the checksums", ", ".join(path.name for path in unread))
-        fast = _drives_take_two_readers(unread)
-        self._reads_alone = self._reads_alone or not fast
-        readers = min(4, len(unread)) if fast else 1
+        readers = digest_workers(unread)
         with self._changed:
             self.pending = True
             self._began = self._began or time.monotonic()
@@ -6353,32 +6361,22 @@ class _FileCheck:
         return self._closed or self._cancelled()
 
     def _read(self) -> None:
-        from core.inference.page_read_ahead import _lowest_priority
-        from hub.utils.snapshot_reuse import (
-            _HASH_CHUNK,
-            _remember_digests,
-            cached_file_digest,
-            digest_kind,
-        )
-
-        if (os.cpu_count() or 1) <= _FILE_CHECK_YIELDS_CORES and not self._reads_alone:
-            _lowest_priority()
-        reports = "progress" in inspect.signature(cached_file_digest).parameters
+        from hub.utils.snapshot_reuse import _remember_digests, cached_file_digest, digest_kind
+        if (os.cpu_count() or 1) <= _FILE_CHECK_YIELDS_CORES:
+            with self._changed:
+                _set_check_priority(threading.get_native_id(), True)
+                self._yielding.add(threading.get_native_id())
 
         while True:
             with self._changed:
                 if self._stopped() or not self._queue:
                     self._readers -= 1
+                    self._yielding.discard(threading.get_native_id())
                     self._ended = time.monotonic()
                     self._changed.notify_all()
                     return
                 path = self._queue.popleft()
             digest, learned = None, {}
-
-            def stopped(path: Path = path) -> bool:
-                if not reports:  # asked after every block
-                    self._done[path] = min(self._done.get(path, 0) + _HASH_CHUNK, self._sizes[path])
-                return self._stopped()
 
             def progress(
                 done: int,
@@ -6392,8 +6390,8 @@ class _FileCheck:
                     path,
                     digest_kind(self._expected[path]),
                     learned = learned,
-                    cancel = stopped,
-                    **({"progress": progress} if reports else {}),
+                    cancel = self._stopped,
+                    progress = progress,
                 )
                 _remember_digests(learned)
             except Exception as exc:  # noqa: BLE001 - an unread file is refused below
@@ -6441,6 +6439,9 @@ class _FileCheck:
     def wait(self) -> bool:
         """Until every file matches, one is damaged (raises) or the load is cancelled. Whether that took any time."""
         waited, self.awaited = False, True
+        with self._changed:
+            for thread in self._yielding:
+                _set_check_priority(thread, False)
         while not self._stopped():
             self._refuse_damaged()
             with self._changed:
@@ -6453,11 +6454,6 @@ class _FileCheck:
             self.pending = False
         self.awaited = False
         return waited
-
-    def before_server(self) -> None:
-        """On a hard disk the check ends first: beside it the start of llama-server took almost twice as long."""
-        if self._reads_alone:
-            self.wait()
 
     def log_times(self, server_began: float, server_ended: float) -> None:
         if self._began is not None:
@@ -52172,7 +52168,6 @@ class LlamaCppBackend:
                 )
                 _say_held_lines()
                 with self._lock:
-                    self._file_check.before_server()
                     if _load_cancelled():
                         logger.info("Load cancelled before diffusion server start")
                         return False
@@ -66444,7 +66439,6 @@ class LlamaCppBackend:
                         _engram_skip_shard,
                         hf_variant or _snapshot_variant(model_path),
                     )
-                    self._file_check.before_server()
                 if _load_cancelled():
                     logger.info("Load cancelled before llama-server started")
                     return False
