@@ -31,6 +31,7 @@ function restoreSettings(extra: Record<string, unknown> = {}) {
     sizeLimits: {},
     ASPECT_RATIOS: {},
     resolutionChosen: { current: false },
+    durationChosen: { current: false },
     fitVideoSize: (width: number, height: number) => [width, height],
     videoSizeAspect: () => ({ key: "16:9", portrait: false }),
     toast: { success: (message: string) => toasts.push(message) },

@@ -405,6 +405,7 @@ import {
   keyframeSelectsMatchSource,
   keyframeSupport,
   matchedCanvasAtSize,
+  pictureShapeRefused,
   requestCanvas,
   stretchFactor,
 } from "./keyframe-canvas";
@@ -1377,6 +1378,7 @@ function VideoGenerator({
   const [aspect, setAspect] = useState(() => matchAspect(...FALLBACK_RESOLUTION_PRESETS[0]!).key);
   // A family's first-render size must not replace a chosen/restored one.
   const resolutionChosen = useRef(false);
+  const durationChosen = useRef(false);
   const [sizePicked, setSizePicked] = useState(false);
   const resolutionIntentRef = useRef(resolutionIntent);
   useEffect(() => {
@@ -1624,8 +1626,6 @@ function VideoGenerator({
   const modelKnown = hosted !== null || status?.loaded === true;
   const supportsKeyframes = supportsFirstFrame || supportsLastFrame;
   const canvasKeyframe = firstFrame ?? lastFrame;
-  // Only MiniMax-H3 derives its canvas from the aspect and refuses ratios past 1:4 / 4:1.
-  const canvasRefusesAspect = !hosted && !status?.defaults?.canvas_from_presets;
 
   const supportsReferences = !hosted && status?.supports_references === true;
   const hasReferenceRoom = hasReferenceCapacity(
@@ -1635,10 +1635,6 @@ function VideoGenerator({
   );
   const canPickReferenceSize = supportsReferences && status?.engine !== "sd_cpp";
 
-  useEffect(() => {
-    if (modelKnown && !supportsFirstFrame) setFirstFrame(null);
-    if (modelKnown && !supportsLastFrame) setLastFrame(null);
-  }, [modelKnown, supportsFirstFrame, supportsLastFrame]);
   const supportsContinuation = !hosted && supportsVideoContinuation(status);
   const supportsNegative = hosted ? hosted.supports_negative_prompt : status?.supports_cfg !== false;
   const liveInputs = useRef({ firstFrame, lastFrame, continuationClip });
@@ -1686,6 +1682,17 @@ function VideoGenerator({
     setRestoreGeneration((n) => n + 1);
     setHeldStart(null);
   }, [dropContinuationClip, heldStart, supportsFirstFrame]);
+  // Held, not lost: the next model that starts from a picture takes it again.
+  useEffect(() => {
+    if (!modelKnown || supportsFirstFrame || !firstFrame) return;
+    setHeldStart((held) => held ?? { dataUrl: firstFrame });
+    setFirstFrame(null);
+  }, [firstFrame, modelKnown, supportsFirstFrame]);
+  useEffect(() => {
+    if (!modelKnown || supportsLastFrame || !lastFrame) return;
+    setLastFrame(null);
+    toast.info("Removed the end frame: this model cannot end on a picture");
+  }, [lastFrame, modelKnown, supportsLastFrame]);
   const continueRequest = useRef(0);
   const continueClip = useCallback(
     async (video: GalleryVideo) => {
@@ -1743,13 +1750,15 @@ function VideoGenerator({
     [keyframeAspect, status?.defaults, videoSize],
   );
 
-  const sourceSized = matchSource && canvasSource != null && matchedResolution != null;
+  const shapeRefused = !hosted && pictureShapeRefused(keyframeAspect, status?.defaults);
+  // A refused shape stays on Match: no size goes out, and the server says why instead of cropping it to another shape.
+  const sourceSized = matchSource && canvasSource != null && (matchedResolution != null || shapeRefused);
   const keepsCanvas = status?.defaults?.keyframe_keeps_canvas === true;
-  const shownSize = sourceSized ? matchedResolution : videoSize;
+  const shownSize = (sourceSized && matchedResolution) || videoSize;
 
   const videoPresetParams = useMemo<VideoGenerationPresetParams>(() => {
     // MiniMax-H3: the picture's shape goes with the picture, the chosen size stays for the next clip.
-    const resolution = sourceSized && !keepsCanvas ? matchedResolution : videoSize;
+    const resolution = (sourceSized && !keepsCanvas && matchedResolution) || videoSize;
     return {
       negativePrompt,
       width: resolution[0],
@@ -1985,12 +1994,12 @@ function VideoGenerator({
   useEffect(() => {
     const has = canvasSource != null;
     if (has === hadKeyframeRef.current) return;
-    if (has && !matchedResolution) return;
+    if (has && !matchedResolution && !shapeRefused) return;
     hadKeyframeRef.current = has;
     // A restored MiniMax-H3 clip's own size stays when its picture is added again.
     setMatchSource(has && autoMatchSource && !(keepsCanvas && restoredSizeRef.current));
     if (has) restoredSizeRef.current = false;
-  }, [autoMatchSource, canvasSource, keepsCanvas, matchedResolution]);
+  }, [autoMatchSource, canvasSource, keepsCanvas, matchedResolution, shapeRefused]);
 
   const restoredClipLanded = useCallback(
     (loaded: VideoStatus | null) =>
@@ -2017,7 +2026,7 @@ function VideoGenerator({
       if (firstSize) showResolution(firstSize);
     }
     if (familyChanged && loadedFamily) familySeeded.current = true;
-    if (familyChanged && loadedFamily && familyDefaultFrames && applyFamilyDefault) {
+    if (familyChanged && loadedFamily && familyDefaultFrames && applyFamilyDefault && !durationChosen.current) {
       const option =
         durationOptions[
           closestDurationIndex(durationOptions, familyDefaultFrames / fps)
@@ -2267,6 +2276,8 @@ function VideoGenerator({
       const clipFps = video.fps;
       const clipFrames = video.num_frames;
       if (clipFps && clipFrames) {
+        // The clip's own length, like its steps, does not follow to another model.
+        durationChosen.current = false;
         setDurationIntentSeconds(clipFrames / clipFps);
         if (!statusKnown) {
           setPendingPresetFps({ fps: clipFps });
@@ -2283,6 +2294,7 @@ function VideoGenerator({
           setNumFrames(clipFrames);
         }
       }
+      setHeldStart(null);
       setFirstFrame(null);
       setLastFrame(null);
       setContinuationClip(null);
@@ -4671,6 +4683,7 @@ function VideoGenerator({
       value={String(numFrames)}
       onChange={(v) => {
         const frames = Number(v);
+        durationChosen.current = true;
         setDurationIntentSeconds(frames / fps);
         setNumFrames(frames);
       }}
@@ -5231,10 +5244,10 @@ function VideoGenerator({
                       </div>
                     )}
                   </div>
-                  {canvasKeyframe && !matchedResolution && canvasRefusesAspect && !keepsCanvas && (
+                  {canvasKeyframe && shapeRefused && sourceSized && (
                     <p className="text-ui-11 leading-snug text-destructive">
-                      This picture is too far from square for MiniMax-H3, which was trained between
-                      1:4 and 4:1. Crop it, or pick a resolution preset to stretch it onto.
+                      This picture is too tall or too wide for this model, which takes shapes between
+                      1:4 and 4:1. Crop it, or pick a size: the clip then shows the middle of the picture.
                     </p>
                   )}
                 </div>

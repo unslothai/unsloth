@@ -911,6 +911,8 @@ def _refuse_page_request_for(request: VideoGenerateRequest, fam, h3_task, engine
     )
     if request.first_frame:
         assert_first_frame_pipeline_available(fam)
+        if request.width is None:
+            _check_ltx25_switch_frame(fam, request.first_frame, True)
     validate_video_reference_conditioning(
         fam,
         h3_task,
@@ -1434,7 +1436,8 @@ async def _start_page_video(
         kind = resolve_video_model_kind(pick.gguf_filename, pick.model_kind)
         engine = "sd_cpp" if is_h3_native(fam, kind) else None
         _refuse_page_request_for(request, fam, expected_partition(pick), engine)
-        _check_ltx25_switch_frame(fam, request.first_frame, request.width is None)
+        # The shape is judged above; an unreadable picture must not cost the loaded model either.
+        _check_ltx25_switch_frame(fam, request.first_frame, False)
 
     # Before the backend is resolved: the requested model may be the one this brings up.
     try:
