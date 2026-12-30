@@ -111,7 +111,6 @@ jobs:
           if printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'; then
             sha="$REF"
           else
-            # Exact names only: ls-remote matches by suffix, so "v1" also lists refs/heads/release/v1.
             resolve_ref() {
               local ref="$1" out want line
               out="$(git ls-remote https://github.com/unslothai/unsloth-zoo \

@@ -63,7 +63,6 @@ def _build_arg(argv: list[str], name: str) -> str:
     raise AssertionError(f"--build-arg {name} was never passed: {argv}")
 
 
-# Answers every lookup under the exact tag name asked for, like a remote that has the tag.
 LS_REMOTE_STUB = f"""
 if [ "$1" = "ls-remote" ]; then
     case "$2" in

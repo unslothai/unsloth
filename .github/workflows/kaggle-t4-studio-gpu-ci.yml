@@ -138,8 +138,6 @@ jobs:
             RESOLVED="$UNSLOTH_REF"
           else
             RESOLVED=''
-            # Exact names only: ls-remote matches by suffix, so "v1" also lists refs/heads/release/v1.
-            # The peeled ^{} line wins: an annotated tag's own sha is not a commit.
             TAG="refs/tags/$UNSLOTH_REF" HEAD="refs/heads/$UNSLOTH_REF"
             case "$UNSLOTH_REF" in refs/*) TAG="$UNSLOTH_REF" HEAD="$UNSLOTH_REF" ;; esac
             for attempt in 1 2 3; do

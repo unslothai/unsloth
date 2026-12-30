@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""ls-remote matches by suffix: tag v0.1.944-beta also listed refs/heads/release/v0.1.944-beta, first."""
-
 from __future__ import annotations
 
 import os
@@ -28,13 +26,12 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 BUILD_SH = REPO_ROOT / "docker" / "build.sh"
 URLS = [f"https://github.com/unslothai/{name}" for name in ("unsloth", "unsloth-zoo", "notebooks")]
 
-# (workflow, step id): the steps that turn a name into a commit and stop when there is none.
 PUBLISH_STEPS = [
     (workflow, step)
     for workflow in ("docker-publish.yml", "docker-publish-rocm.yml")
     for step in ("unsloth_ref", "zoo_ref", "notebooks")
 ]
-# These leave the commit empty instead; their GPU job reports it and starts nothing.
+# These leave the commit empty rather than failing; their GPU job reports it and starts nothing.
 KAGGLE_STEPS = [
     ("kaggle-t4-notebook-ci.yml", "ref"),
     ("kaggle-t4-studio-gpu-ci.yml", "ref"),
@@ -59,7 +56,6 @@ def _git(repo: Path, *args: str) -> str:
 
 @pytest.fixture(scope = "module")
 def remote(tmp_path_factory) -> tuple[Path, dict]:
-    """main, vX (lightweight) and vY (annotated), each with a branch that ends in the same name."""
     repo = tmp_path_factory.mktemp("remote")
     _git(repo, "init", "-q", "-b", "main")
     sha = {}
@@ -77,7 +73,6 @@ def remote(tmp_path_factory) -> tuple[Path, dict]:
 
 
 def _remote_env(repo: Path) -> dict:
-    """Real git, with every github.com URL of ours answered by the local repository."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM = "1", GIT_CONFIG_GLOBAL = os.devnull)
     pairs = [url + suffix for url in URLS for suffix in ("", ".git")]

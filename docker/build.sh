@@ -42,8 +42,6 @@ resolve_git_ref() {
     local repo="$1" ref="$2" ls_out sha tag head
     printf '%s' "$ref" | grep -Eq '^[0-9a-f]{40}$' && { printf '%s' "$ref"; return 0; }
     command -v git >/dev/null 2>&1 || { printf '%s' "$ref"; return 0; }
-    # Exact names only: ls-remote matches by suffix, so "v1" also lists refs/heads/release/v1.
-    # The peeled ^{} line wins: an annotated tag's own sha is not a commit.
     tag="refs/tags/$ref" head="refs/heads/$ref"
     case "$ref" in refs/*) tag="$ref" head="$ref" ;; esac
     if ! ls_out="$(git ls-remote "$repo" "$tag" "${tag}^{}" "$head" 2>/dev/null)"; then

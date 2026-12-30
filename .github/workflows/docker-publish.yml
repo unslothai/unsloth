@@ -112,8 +112,6 @@ jobs:
           if printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'; then
               SHA="$REF"
           else
-              # Exact names only: ls-remote matches by suffix, so "v1" also lists refs/heads/release/v1.
-              # The peeled ^{} line wins: an annotated tag's own sha is not a commit.
               TAG="refs/tags/$REF" HEAD="refs/heads/$REF"
               case "$REF" in refs/*) TAG="$REF" HEAD="$REF" ;; esac
               if ! LS_OUT="$(git ls-remote https://github.com/unslothai/unsloth "$TAG" "${TAG}^{}" "$HEAD")"; then
