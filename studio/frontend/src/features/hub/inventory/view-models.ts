@@ -346,6 +346,8 @@ export function buildLocalInventoryRows(
         audioType: model.audio_type ?? null,
         audioWorkflows: model.audio_workflows ?? null,
         audioTools: model.audio_tools ?? null,
+        mediaFamily: model.media_family ?? null,
+        problem: model.problem ?? null,
         tags: model.tags,
         libraryName: model.library_name ?? null,
         quantMethod: model.quant_method ?? null,

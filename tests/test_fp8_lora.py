@@ -11,6 +11,7 @@ from unsloth import precision as P
 from unsloth.kernels import fp8_lora as FL
 from unsloth.kernels import fast_lora as FLK
 from unsloth.models import float8_training as f8t
+from own_model_classes import use_own_model_classes
 from real_accelerator import has_real_cuda
 from torch_version_tag import drop_rocm_tag  # noqa: E402
 
@@ -83,6 +84,12 @@ def _cos(a, b):
 def _stats():
     FL.reset_fp8_lora_stats()
     yield
+
+
+@pytest.fixture(autouse = True)
+def _own_classes(monkeypatch):
+    for model_type in ("qwen3", "llama"):
+        use_own_model_classes(monkeypatch, model_type)
 
 
 def _weight(
@@ -422,13 +429,14 @@ def _loss_and_grads(model):
 @needs_cpu_scaled_mm
 def test_enable_fp8_lora_on_a_peft_model():
     model = _tiny_qwen3_peft()
+    model.enable_input_require_grads()
     loss_ref, grads_ref = _loss_and_grads(model)
     f8t.mark_fp8_lora(model.base_model.model, f8t.FP8_LORA_RECIPE)
     converted = f8t.enable_fp8_lora(model, allow_cpu = True)
     assert len(converted) == 2 * 7
     assert P.engaged(model)[f8t.FP8_LORA_RECIPE]["modules"] == 14
     loss, grads = _loss_and_grads(model)
-    assert FL.FP8_LORA_STATS["fwd"] == 14 and FL.FP8_LORA_STATS["dgrad"] == 11
+    assert FL.FP8_LORA_STATS["fwd"] == 14 and FL.FP8_LORA_STATS["dgrad"] == 14
     assert abs(loss - loss_ref) / loss_ref < 0.01
     assert grads.keys() == grads_ref.keys()
     for name, g in grads.items():

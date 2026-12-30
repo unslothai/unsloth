@@ -44,7 +44,6 @@ import {
   AdvancedSettings,
   COMPOSER_CARD,
   COMPOSER_CHIPS,
-  COMPOSER_ESTIMATE,
   COMPOSER_INPUT,
   COMPOSER_MODEL,
   COMPOSER_MODEL_CHOOSE,
@@ -144,7 +143,7 @@ import {
 } from "@/features/native-intents";
 import { useVideoStartHandoffStore, type VideoStart } from "@/stores/video-start-handoff";
 import { buildVideoTourSteps } from "./tour";
-import { guidanceNote, negativePromptHint, usesNegativePrompt } from "./guidance-notes";
+import { fixedRecipeNote, guidanceNote, negativePromptHint, usesNegativePrompt } from "./guidance-notes";
 import {
   type ConnectedVideoSettings,
   connectedPhaseLabel,
@@ -167,7 +166,6 @@ import {
 } from "./clip-order";
 import { isSecondClick } from "@/lib/second-click";
 import { LoadedModelDetails } from "./loaded-model-details";
-import { NativeVideoNotice } from "./native-video-notice";
 import { useConnectedVideoModels } from "./use-connected-video-models";
 import { CloudVideoPicker, ConnectedVideoChips, ConnectedVideoFields, VideoRunOn, askForCloudVideo } from "./video-run-on";
 import { type MoreClip, clipUnknown, runSeeds, watchForLoss } from "./more-clips";
@@ -192,7 +190,7 @@ import {
 import { type RestyleRecipe, VideoRestylePanel } from "./restyle-panel";
 import { checkMediaCodecsOnce, desktopMissingMediaCodecPackages } from "./media-codec-notice";
 import { FullInstallDialog } from "@/features/settings/components/full-install-dialog";
-import { useFullInstallBringsVideo } from "@/hooks/use-full-install-upgrade";
+import { useFullInstallBringsVideo, usePyTorchCanBeAdded } from "@/hooks/use-full-install-upgrade";
 import {
   notifyGalleryChanged,
   subscribeGalleryChanged,
@@ -297,6 +295,7 @@ import {
 } from "@/hooks/use-host-class";
 import type { SlowMediaRows } from "@/lib/slow-media-rows";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
+import { loadedCheckpointKey, otherH3Mode } from "@/lib/loaded-checkpoint";
 import {
   type RestoredRecipe,
   pickKeepsRestored,
@@ -342,6 +341,7 @@ import { looksLikeLocalPath } from "@/features/hub/lib/local-path";
 import { generatePhaseLabel, sameGenerateProgress } from "@/lib/media-generate-phase";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { confirmLinkedModel, modelLinkedFromOutside } from "@/lib/linked-model-arrival";
+import { takeMediaPick, useHandedMediaPick } from "@/lib/media-pick-handoff";
 import { useStagedDownload } from "@/features/hub/download-manager";
 import { isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
@@ -376,6 +376,7 @@ import {
 import {
   diffusionPipelineLoadTarget,
   diffusionStagingEntries,
+  pinnedPipelinePath,
   stagedDownloadRepoId,
 } from "@/lib/diffusion-pipeline-load-target";
 import {
@@ -406,6 +407,7 @@ import {
   keyframeSelectsMatchSource,
   keyframeSupport,
   matchedCanvasAtSize,
+  pictureShapeRefused,
   requestCanvas,
   stretchFactor,
 } from "./keyframe-canvas";
@@ -495,9 +497,10 @@ function useVideoModels(
   slowRows: SlowMediaRows,
 ): ModelOption[] {
   const catalog = useVideoCatalog();
+  const withPyTorchRows = usePyTorchCanBeAdded();
   return useMemo(
-    () => catalogToModelOptions(catalog, host, denseQuantSchemes, slowRows),
-    [catalog, host, denseQuantSchemes, slowRows],
+    () => catalogToModelOptions(catalog, host, denseQuantSchemes, slowRows, withPyTorchRows),
+    [catalog, host, denseQuantSchemes, slowRows, withPyTorchRows],
   );
 }
 
@@ -622,7 +625,6 @@ const CLIP_LOST =
 
 const wholeStep = (p: VideoGenerateProgress | null) => p;
 const timeLeft = (p: VideoGenerateProgress | null) => (p?.eta_seconds ? formatEta(p.eta_seconds) : null);
-const decodesAfter = (p: VideoGenerateProgress | null) => Boolean(p?.eta_without_decode);
 const drawn = (p: VideoGenerateProgress | null) =>
   p && (p.phase === "denoise" || p.provider) && p.total > 0 ? p.step / p.total : null;
 
@@ -668,12 +670,6 @@ function RunWall({
     [running, queued, ratio, step, hasAudio, preview],
   );
   return <MediaWall {...wall} pending={pending} />;
-}
-
-function RunTimeLeft({ progress }: { progress: RunProgress<VideoGenerateProgress> }) {
-  const left = useRunProgress(progress, timeLeft);
-  const decodes = useRunProgress(progress, decodesAfter);
-  return left && <span data-testid="video-time-left" title={decodes ? `${left}, then decoding` : undefined} className={COMPOSER_ESTIMATE}>{left}</span>;
 }
 
 function RunStopRing({ progress, queued }: { progress: RunProgress<VideoGenerateProgress>; queued: boolean }) {
@@ -813,6 +809,13 @@ function LoadedBuildSummary({ status }: { status: VideoStatus | null }) {
   const multiGpu = multiGpuPlacementRow(status.multi_gpu);
   return (
     <PanelGroup title="Loaded build" hint="What the loaded model is actually running, reported by the backend. A control whose requested value could not be used shows it next to that control, with the reason.">
+      {status.engine_build ? (
+        <BuildRow
+          label="Engine"
+          value={`Native (${status.engine_build.name})`}
+          badge={<InfoHint>{status.engine_build.reason}</InfoHint>}
+        />
+      ) : null}
       <BuildRow
         label="Transformer"
         value={
@@ -1117,7 +1120,7 @@ type PendingH3Load = {
 
 const H3_BF16_REPO = "MiniMaxAI/MiniMax-H3";
 
-function isH3PipelinePick(repoId: string, kind: VideoLoadOptions["kind"], familyOverride?: string): boolean {
+function isH3PipelinePick(repoId: string, kind: string | null | undefined, familyOverride?: string): boolean {
   if (kind !== "pipeline") return false;
   if (familyOverride?.trim().toLowerCase() === "minimax-h3") return true;
   const id = repoId.toLowerCase();
@@ -1248,9 +1251,7 @@ export function VideoPage({
               <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.75} className="size-3.5" />
             </Button>
           </div>
-        ) : (
-          hardware.videoNativeOnly && <NativeVideoNotice active={active} repair={isTauri ? fullInstall : null} />
-        )
+        ) : null
       }
       onInitialReady={onInitialReady}
       connectedModels={connectedModels}
@@ -1378,6 +1379,7 @@ function VideoGenerator({
   const [aspect, setAspect] = useState(() => matchAspect(...FALLBACK_RESOLUTION_PRESETS[0]!).key);
   // A family's first-render size must not replace a chosen/restored one.
   const resolutionChosen = useRef(false);
+  const durationChosen = useRef(false);
   const [sizePicked, setSizePicked] = useState(false);
   const resolutionIntentRef = useRef(resolutionIntent);
   useEffect(() => {
@@ -1635,8 +1637,6 @@ function VideoGenerator({
   const modelKnown = hosted !== null || status?.loaded === true;
   const supportsKeyframes = supportsFirstFrame || supportsLastFrame;
   const canvasKeyframe = firstFrame ?? lastFrame;
-  // Only MiniMax-H3 derives its canvas from the aspect and refuses ratios past 1:4 / 4:1.
-  const canvasRefusesAspect = !hosted && !status?.defaults?.canvas_from_presets;
 
   const supportsReferences = !hosted && status?.supports_references === true;
   const hasReferenceRoom = hasReferenceCapacity(
@@ -1646,10 +1646,6 @@ function VideoGenerator({
   );
   const canPickReferenceSize = supportsReferences && status?.engine !== "sd_cpp";
 
-  useEffect(() => {
-    if (modelKnown && !supportsFirstFrame) setFirstFrame(null);
-    if (modelKnown && !supportsLastFrame) setLastFrame(null);
-  }, [modelKnown, setFirstFrame, setLastFrame, supportsFirstFrame, supportsLastFrame]);
   const supportsContinuation = !hosted && supportsVideoContinuation(status);
   const supportsNegative = hosted ? hosted.supports_negative_prompt : status?.supports_cfg !== false;
   const liveInputs = useRef({ firstFrame, lastFrame, continuationClip });
@@ -1697,6 +1693,16 @@ function VideoGenerator({
     setRestoreGeneration((n) => n + 1);
     setHeldStart(null);
   }, [dropContinuationClip, heldStart, setFirstFrame, supportsFirstFrame]);
+  useEffect(() => {
+    if (!modelKnown || supportsFirstFrame || !firstFrame) return;
+    setHeldStart((held) => held ?? { dataUrl: firstFrame });
+    setFirstFrame(null);
+  }, [firstFrame, modelKnown, setFirstFrame, supportsFirstFrame]);
+  useEffect(() => {
+    if (!modelKnown || supportsLastFrame || !lastFrame) return;
+    setLastFrame(null);
+    toast.info("Removed the end frame: this model cannot end on a picture");
+  }, [lastFrame, modelKnown, setLastFrame, supportsLastFrame]);
   const continueRequest = useRef(0);
   const continueClip = useCallback(
     async (video: GalleryVideo) => {
@@ -1754,13 +1760,15 @@ function VideoGenerator({
     [keyframeAspect, status?.defaults, videoSize],
   );
 
-  const sourceSized = matchSource && canvasSource != null && matchedResolution != null;
+  const shapeRefused = !hosted && pictureShapeRefused(keyframeAspect, status?.defaults);
+  // A refused shape stays on Match: no size goes out, and the server says why instead of cropping it to another shape.
+  const sourceSized = matchSource && canvasSource != null && (matchedResolution != null || shapeRefused);
   const keepsCanvas = status?.defaults?.keyframe_keeps_canvas === true;
-  const shownSize = sourceSized ? matchedResolution : videoSize;
+  const shownSize = (sourceSized && matchedResolution) || videoSize;
 
   const videoPresetParams = useMemo<VideoGenerationPresetParams>(() => {
     // MiniMax-H3: the picture's shape goes with the picture, the chosen size stays for the next clip.
-    const resolution = sourceSized && !keepsCanvas ? matchedResolution : videoSize;
+    const resolution = (sourceSized && !keepsCanvas && matchedResolution) || videoSize;
     return {
       negativePrompt,
       width: resolution[0],
@@ -1775,7 +1783,8 @@ function VideoGenerator({
   }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, keepsCanvas, matchedResolution, negativePrompt, sourceSized, videoSize, steps]);
   const defaultSteps = status?.defaults?.steps;
   const defaultGuidance = status?.defaults?.guidance;
-  const distilledNote = guidanceNote(defaultGuidance, guidance);
+  const fixedNote = fixedRecipeNote(status?.defaults, steps, guidance);
+  const distilledNote = fixedNote ?? guidanceNote(defaultGuidance, guidance);
   const familyDefaultFrames = status?.defaults?.num_frames;
   const defaultFlowShift = status?.defaults?.flow_shift ?? null;
   const defaultAudioFlowShift = status?.defaults?.audio_flow_shift ?? null;
@@ -1862,6 +1871,7 @@ function VideoGenerator({
       setAspect(matched.key);
       setPortrait(matched.portrait);
       setMatchSource((on) => on && keepsCanvas);
+      if (params === videoDefaultRecipe) durationChosen.current = false;
       setDurationIntentSeconds(params.durationSeconds);
       setNegativePrompt(params.negativePrompt);
       if (params.negativePrompt) setNegativeOpen(true);
@@ -1872,7 +1882,7 @@ function VideoGenerator({
       setAudioFlowShift(params.audioFlowShift);
       return { ...params, fps: rate };
     },
-    [keepsCanvas, numFrames, presetDurationOptions, presetFps, setPickedFps, sizeLimits, statusKnown],
+    [keepsCanvas, numFrames, presetDurationOptions, presetFps, setPickedFps, sizeLimits, statusKnown, videoDefaultRecipe],
   );
   const normalizeVideoPresetParams = useCallback(
     (params: VideoGenerationPresetParams) => {
@@ -1996,12 +2006,12 @@ function VideoGenerator({
   useEffect(() => {
     const has = canvasSource != null;
     if (has === hadKeyframeRef.current) return;
-    if (has && !matchedResolution) return;
+    if (has && !matchedResolution && !shapeRefused) return;
     hadKeyframeRef.current = has;
     // A restored MiniMax-H3 clip's own size stays when its picture is added again.
     setMatchSource(has && autoMatchSource && !(keepsCanvas && restoredSizeRef.current));
     if (has) restoredSizeRef.current = false;
-  }, [autoMatchSource, canvasSource, keepsCanvas, matchedResolution]);
+  }, [autoMatchSource, canvasSource, keepsCanvas, matchedResolution, shapeRefused]);
 
   const restoredClipLanded = useCallback(
     (loaded: VideoStatus | null) =>
@@ -2028,7 +2038,7 @@ function VideoGenerator({
       if (firstSize) showResolution(firstSize);
     }
     if (familyChanged && loadedFamily) familySeeded.current = true;
-    if (familyChanged && loadedFamily && familyDefaultFrames && applyFamilyDefault) {
+    if (familyChanged && loadedFamily && familyDefaultFrames && applyFamilyDefault && !durationChosen.current) {
       const option =
         durationOptions[
           closestDurationIndex(durationOptions, familyDefaultFrames / fps)
@@ -2057,9 +2067,10 @@ function VideoGenerator({
     videoPresets.storedRecipe,
   ]);
 
-  // Keyed on the schedule too: a GGUF repo holds several variants.
+  const loadedModelId = loadedCheckpointKey(status);
+  // A pick ends when its load lands; only another loadedModelId resets edited settings.
   const loadedModelKey = status?.loaded
-    ? `${status.repo_id ?? ""}|${defaultSteps ?? ""}|${defaultGuidance ?? ""}|${defaultFlowShift ?? ""}|${defaultAudioFlowShift ?? ""}`
+    ? `${loadedModelId}|${status.resident_load_id ?? status.gguf_filename ?? ""}|${defaultSteps ?? ""}|${defaultGuidance ?? ""}|${defaultFlowShift ?? ""}|${defaultAudioFlowShift ?? ""}`
     : null;
   const prevLoadedModelRef = useRef<string | null>(null);
   const formerDefaults = useRef<{
@@ -2069,11 +2080,9 @@ function VideoGenerator({
     flowShift: number | null;
     audioFlowShift: number | null;
   } | null>(null);
-  const loadedModelId = [status?.repo_id, status?.gguf_variant, status?.h3_task].join("|");
   useEffect(() => {
     const modelChanged = loadedModelKey !== prevLoadedModelRef.current;
     prevLoadedModelRef.current = loadedModelKey;
-    if (!modelChanged && loadedModelKey && formerDefaults.current) formerDefaults.current.model = loadedModelId;
     if (modelChanged && loadedModelKey && defaultSteps != null && defaultGuidance != null) {
       setPendingModelDefaults(null);
       const landed = restoredClipLanded(status);
@@ -2083,7 +2092,7 @@ function VideoGenerator({
         pickRecipeSuperseded.current?.() ?? false,
       ) && !landed;
       const former = formerDefaults.current;
-      const reloaded = pickRecipeSuperseded.current == null && former?.model === loadedModelId;
+      const sameModel = former?.model === loadedModelId;
       const startsAt = { steps: residentSteps ?? defaultSteps, guidance: residentGuidance ?? defaultGuidance };
       formerDefaults.current = {
         model: loadedModelId,
@@ -2103,7 +2112,8 @@ function VideoGenerator({
         if (restored.recipe.audio_flow_shift == null) setAudioFlowShift(defaultAudioFlowShift);
       } else if (restored?.step === "passed") restoredClip.current = null;
       if (!applyDefaults) return;
-      if (reloaded && former) {
+      const gaveUpOtherMode = restored?.step === "passed" && otherH3Mode(restored.recipe, status?.h3_task);
+      if (sameModel && former && !gaveUpOtherMode) {
         setSteps((cur) => reloadedValue(cur, former.steps, startsAt.steps));
         setGuidance((cur) => reloadedValue(cur, former.guidance, startsAt.guidance));
         setFlowShift((cur) => reloadedValue(cur, former.flowShift, defaultFlowShift));
@@ -2254,6 +2264,7 @@ function VideoGenerator({
           ratio: video.aspect_ratio ?? null,
           choices: video.connection_options ?? {},
         });
+        setHeldStart(null);
         setFirstFrame(null);
         setLastFrame(null);
         const inputs = CONDITIONING_INPUTS[video.conditioning ?? ""];
@@ -2284,6 +2295,8 @@ function VideoGenerator({
       const clipFps = video.fps;
       const clipFrames = video.num_frames;
       if (clipFps && clipFrames) {
+        // The clip's own length, like its steps, does not follow to another model.
+        durationChosen.current = false;
         setDurationIntentSeconds(clipFrames / clipFps);
         if (!statusKnown) {
           setPendingPresetFps({ fps: clipFps });
@@ -2300,6 +2313,7 @@ function VideoGenerator({
           setNumFrames(clipFrames);
         }
       }
+      setHeldStart(null);
       setFirstFrame(null);
       setLastFrame(null);
       setContinuationClip(null);
@@ -2320,7 +2334,9 @@ function VideoGenerator({
       const reloadModel = recipeModelToReload(video, restoreStatusRef.current, ggufQuantLabel);
       if (reloadModel) {
         restoredClip.current = { recipe: video, step: "waiting" };
-        toast.info(`This clip was made with ${reloadModel}`, { description: recipeModelReloadNote(video, "clip") });
+        toast.info(`This clip was made with ${reloadModel}`, {
+          description: recipeModelReloadNote(video, "clip", isH3PipelinePick(reloadModel, video.model_kind)),
+        });
       }
     },
     [sizeLimits, durationOptions, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator, localRefusal, showPrecisionOf],
@@ -2933,7 +2949,7 @@ function VideoGenerator({
   const currentLoadAdvanced = useCallback(
     (repoId: string, opts: VideoLoadOptions, familyOverrideRequired = true): VideoLoadAdvanced => {
       const controls = loadControlsRef.current;
-      const { transformerQuant, textEncoderQuant } = precisionFor(repoId, opts.filename, opts.displayRepoId);
+      const { transformerQuant, textEncoderQuant } = precisionFor(repoId, opts.filename, opts.displayRepoId, opts.h3Task);
       return {
         memory_mode: controls.memoryMode === "auto" ? undefined : controls.memoryMode,
         speed_mode: controls.speedMode === "auto" ? undefined : controls.speedMode,
@@ -3198,6 +3214,7 @@ function VideoGenerator({
       try {
         const plan = await getVideoDownloadPlan({
           model_path: opts.displayRepoId ?? repoId,
+          pinned_path: pinnedPipelinePath(repoId, opts),
           gguf_filename: opts.filename,
           base_repo: opts.baseRepo,
           model_kind: opts.kind,
@@ -3474,6 +3491,11 @@ function VideoGenerator({
       setPendingH3Load(null);
       if (!pending || !pickGuard.holds(pending.token)) return;
       const revert = quantRevert.current;
+      const restored = restoredClip.current;
+      if (restored?.step === "loading" && otherH3Mode(restored.recipe, task)) {
+        restored.step = "passed";
+        applyVideoModelDefaults(pending.opts.displayRepoId ?? pending.repoId, undefined, pending.repoId);
+      }
       void loadOrStage(
         pending.repoId,
         { ...pending.opts, h3Task: task },
@@ -3487,7 +3509,7 @@ function VideoGenerator({
         }
       });
     },
-    [loadOrStage, pendingH3Load, pickGuard, revertPick],
+    [applyVideoModelDefaults, loadOrStage, pendingH3Load, pickGuard, revertPick],
   );
 
   const cancelH3TaskChoice = useCallback(() => {
@@ -3725,11 +3747,22 @@ function VideoGenerator({
     ],
   );
 
+  const handedPick = useHandedMediaPick("video");
+  useEffect(() => {
+    if (!(active && videoPresets.hydrated && handedPick)) return;
+    if (!takeMediaPick(handedPick)) return;
+    if (busy !== null) {
+      toast.info("Video is busy", { description: "Wait until it is done, then choose Run again." });
+      return;
+    }
+    handleModelSelect(handedPick.id, handedPick.meta);
+  }, [active, busy, handedPick, handleModelSelect, videoPresets.hydrated]);
+
   const loraCapable = videoLoraCapable(status);
   const loraFamily = loraCapable ? (status?.family ?? null) : null;
   const loraTask = loraCapable ? (status?.h3_task ?? null) : null;
   const bakedLoraSpecs = useMemo(() => heldVideoLoraSpecs(status), [status]);
-  const bakedLoraKey = `${status?.loaded ? (status.repo_id ?? "") : ""}|${JSON.stringify(bakedLoraSpecs)}`;
+  const bakedLoraKey = `${loadedModelId}|${JSON.stringify(bakedLoraSpecs)}`;
   const [seededLoraKey, setSeededLoraKey] = useState(bakedLoraKey);
   if (seededLoraKey !== bakedLoraKey) {
     setSeededLoraKey(bakedLoraKey);
@@ -3955,6 +3988,12 @@ function VideoGenerator({
       toast.error("Prompt is empty");
       return;
     }
+    if (heldStart && modelKnown && !supportsFirstFrame) {
+      toast.error("This model cannot start from a picture", {
+        description: "Remove the picture to make a clip from text, or pick another model.",
+      });
+      return;
+    }
     if (hosted && lastFrame && !firstFrame) {
       toast.error("Add a start frame too: this model only uses an end frame together with one");
       return;
@@ -4067,6 +4106,11 @@ function VideoGenerator({
       }
     };
     submittedAt.current = performance.now();
+    if (!hosted && fixedNote && defaultSteps != null && defaultGuidance != null) {
+      setSteps(defaultSteps);
+      setGuidance(defaultGuidance);
+      toast.info(fixedNote, { id: "video-fixed-recipe" });
+    }
     saveLastPrompt("video", prompt);
     if (!adding) runsStopped.current = false;
     const showRefusal = (err: unknown, taken = 0) => {
@@ -4165,8 +4209,13 @@ function VideoGenerator({
   }, [
     addMoreClip,
     connectedSettings,
+    defaultGuidance,
+    defaultSteps,
+    fixedNote,
     generating,
+    heldStart,
     hosted,
+    modelKnown,
     runs,
     setGenStep,
     livePreview,
@@ -4598,7 +4647,7 @@ function VideoGenerator({
       blocked: !supportsReferences
         ? otherModel
         : missingReference
-          ? "Add a picture first"
+          ? "Add a picture or video first"
           : referenceAudios.length < 3 && hasReferenceRoom
             ? undefined
             : "No room left",
@@ -4694,6 +4743,7 @@ function VideoGenerator({
       value={String(numFrames)}
       onChange={(v) => {
         const frames = Number(v);
+        durationChosen.current = true;
         setDurationIntentSeconds(frames / fps);
         setNumFrames(frames);
       }}
@@ -4841,7 +4891,7 @@ function VideoGenerator({
               <span className="grid gap-1">
                 <span className="font-medium">Reference to video</span>
                 <span className="text-ui-11 font-normal leading-snug text-muted-foreground">
-                  Images, videos or audio as references.
+                  Add a reference picture or video. Sound is optional.
                 </span>
               </span>
             </Button>
@@ -5015,7 +5065,7 @@ function VideoGenerator({
                 <ComposerDrop active={active} targets={dropTargets} onDrop={dropPicture} />
                 <ComposerPrompt
                   hint={(hosted ? null : status)?.prompt_hint || undefined}
-                  save={{ text: prompt, kind: "video" }}
+                  text={prompt}
                   pictures={
                     <>
                       <IdeasLine ideas={ideas} />
@@ -5113,7 +5163,6 @@ function VideoGenerator({
                   {heldStart && !supportsFirstFrame && modelKnown && (
                     <p className={COMPOSER_NOTE}>This model cannot start from a picture.</p>
                   )}
-                  {generating && queuedVideo === null && <RunTimeLeft progress={genProgress} />}
                   {modelPicker}
                   <div className={cn(COMPOSER_RUN, opening ? NARROW_HIDDEN : needsModel && !generating && RUN_AWAY)}>
                     <DictateButton active={active && pageMode === "create"} className={PHONE_HIDDEN} />
@@ -5255,10 +5304,10 @@ function VideoGenerator({
                       </div>
                     )}
                   </div>
-                  {canvasKeyframe && !matchedResolution && canvasRefusesAspect && !keepsCanvas && (
+                  {canvasKeyframe && shapeRefused && sourceSized && (
                     <p className="text-ui-11 leading-snug text-destructive">
-                      This picture is too far from square for MiniMax-H3, which was trained between
-                      1:4 and 4:1. Crop it, or pick a resolution preset to stretch it onto.
+                      This picture is too tall or too wide for this model, which takes shapes between
+                      1:4 and 4:1. Crop it, or pick a size: the clip then shows the middle of the picture.
                     </p>
                   )}
                 </div>

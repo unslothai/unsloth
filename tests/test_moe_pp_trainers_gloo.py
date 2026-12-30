@@ -10,7 +10,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _shared.warm_script import WarmScripts  # noqa: E402
 from test_cp_tp_rl_gloo import WORKER, _close, _run  # noqa: E402
 
-pytestmark = pytest.mark.timeout(900)
+pytestmark = [
+    pytest.mark.timeout(900),
+    pytest.mark.skipif(sys.platform == "win32", reason = "torchrun needs libuv, absent on Windows"),
+]
 CLASSES = {
     "Qwen3Moe": "Qwen3MoeConfig",
     "mm:gemma4_moe": "Gemma4Config",
@@ -81,6 +84,10 @@ def test_pp2_moe_trainers_match_one_process(launch, tmp_path, arch, kind, run):
         pytest.skip(reason = "refused: its stages run a forward of their own")
     if run.endswith("router_loss") and (kind != "dpo" or "wen" not in arch):
         pytest.skip(reason = "DPO of the families with a router loss")
+    if kind == "grpo" and not hasattr(
+        pytest.importorskip("trl").GRPOTrainer, "_generate_single_turn"
+    ):
+        pytest.skip(reason = "the worker records the rollouts of a newer TRL")
     run = dict(RUNS[run], gc = "unsloth")
     four = run["four"]
     if four:

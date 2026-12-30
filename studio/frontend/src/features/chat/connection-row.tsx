@@ -79,6 +79,7 @@ export function ConnectionRow({
   source,
   modelSummary,
   badges,
+  usage,
   busy,
   checking,
   onEdit,
@@ -94,6 +95,7 @@ export function ConnectionRow({
   source: string;
   modelSummary: string;
   badges?: ReactNode;
+  usage?: ReactNode;
   busy: boolean;
   checking: boolean;
   onEdit: () => void;
@@ -161,6 +163,7 @@ export function ConnectionRow({
         </button>
       )}
       <div className="flex shrink-0 items-center justify-end gap-0.5 text-muted-foreground">
+        {usage}
         {enabled ? (
           <Button
             type="button"
