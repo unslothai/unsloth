@@ -406,7 +406,6 @@ export class LoadModelError extends Error {
   }
 }
 
-/** Another window took the chat out of the archive, so an archived-only delete left it alone. */
 export const isChatNotArchived = (error: unknown): boolean =>
   error instanceof LoadModelError &&
   (error.detail as { code?: unknown } | null)?.code === "chat_not_archived";

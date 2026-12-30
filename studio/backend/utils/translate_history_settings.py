@@ -70,7 +70,6 @@ def remove_translate_history(entry_id: str) -> list[dict]:
 
 
 def clear_translate_history(ids: Iterable[str] | None = None) -> list[dict]:
-    """With ids, only those: another window may have added entries since."""
     if ids is None:
         return _update(lambda entries: [])
     listed = set(ids)

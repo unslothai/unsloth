@@ -655,7 +655,6 @@ class ChatMessageSyncRequest(BaseModel):
 class ChatDeleteRequest(BaseModel):
     ids: list[str]
     delete_files: bool = False
-    # Refuse with 409 when another window took one of the chats out of the archive.
     archived_only: bool = False
 
 

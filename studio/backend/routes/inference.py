@@ -62692,7 +62692,6 @@ async def clear_gallery_transcripts(
     payload: Optional[TranscriptClearRequest] = None,
     current_subject: str = Depends(get_current_subject),
 ):
-    """With ids, only those: the list on screen can be older than the history."""
     from core.inference import transcript_gallery
     from core.inference.gallery_flags import FlagsUnavailable
 

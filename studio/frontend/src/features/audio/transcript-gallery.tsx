@@ -292,7 +292,6 @@ export function TranscriptGallery({
       );
     }
   };
-  // The ids as listed now: what another window adds before the confirmation stays.
   const askClear = async () => {
     const ids = records.map(({ id }) => id);
     try {

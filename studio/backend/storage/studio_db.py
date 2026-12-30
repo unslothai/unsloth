@@ -3900,7 +3900,7 @@ def delete_chat_threads_in(conn: sqlite3.Connection, ids: list[str]) -> tuple[li
 
 
 class ChatNotArchivedError(RuntimeError):
-    """An archived-only delete named a chat that is out of the archive; nothing was deleted."""
+    """An archived-only delete was refused; nothing was deleted."""
 
 
 def delete_chat_threads_with_active_runs(

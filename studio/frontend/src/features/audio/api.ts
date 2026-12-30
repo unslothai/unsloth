@@ -313,7 +313,6 @@ export async function archiveTranscript(
   );
 }
 
-/** Ends an undoable delete: a transcript that was restored meanwhile stays. */
 export async function deleteTranscript(
   id: string,
   { keepalive = false }: { keepalive?: boolean } = {},

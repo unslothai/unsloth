@@ -75,7 +75,6 @@ export const removeTranslateHistory = (id: string) =>
     "Failed to delete the translation",
   );
 
-/** Only what this window lists: another one may have added entries since. */
 export const clearTranslateHistory = (ids: string[]) =>
   entries(
     send("DELETE", URL, { ids }),

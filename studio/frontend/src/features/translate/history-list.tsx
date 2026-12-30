@@ -83,7 +83,7 @@ export const TranslateHistoryList = memo(function TranslateHistoryList() {
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const [newestFirst, setNewestFirst] = useState(true);
-  // The ids as listed when asked: the list refreshes behind the question.
+  // Snapshot the ids when asked: the list refreshes behind the question.
   const [clearing, setClearing] = useState<string[] | null>(null);
   // History is stored newest first.
   const shown = useMemo(() => {

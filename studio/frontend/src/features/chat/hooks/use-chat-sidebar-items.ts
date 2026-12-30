@@ -436,7 +436,6 @@ export async function deleteChatItem(
 
 const ARCHIVED_DELETE_GROUP = 50;
 
-/** Deletes chats listed as archived. One that another window took out of the archive stays; returns the deleted ones. */
 export async function deleteArchivedChatItems(
   items: SidebarItem[],
   activeId: string | undefined,
@@ -450,7 +449,6 @@ export async function deleteArchivedChatItems(
       deleted.push(...group);
     } catch (error) {
       if (!isChatNotArchived(error)) throw error;
-      // The refusal deleted nothing of the group.
       if (group.length > 1) for (const item of group) await remove([item]);
     }
   };

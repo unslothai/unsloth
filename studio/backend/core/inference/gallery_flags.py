@@ -194,7 +194,7 @@ def read_trusted(directory: Path) -> dict[str, dict[str, Any]]:
 
 
 def read_archived(directory: Path, item_id: str) -> bool:
-    """For a delete of one archived item. A store restarted after damage vouches for what was archived since."""
+    """A store restarted after damage still vouches for items archived since."""
     with _lock:
         data, trusted = _load(directory)
     if not trusted and not data.get(_TAINT_KEY):

@@ -11,13 +11,12 @@ from core.inference import gallery_flags
 def delete_gallery_item(
     gallery: ModuleType, item_id: str, archived_only: bool, missing: str
 ) -> bool:
-    """With archived_only, an item another window took out of the archive stays; False then."""
     if not archived_only:
         deleted = gallery.delete(item_id)
     else:
         directory = gallery.gallery_dir()
         try:
-            # Restore takes the same lock. All windows share this process, so a disk without file locks is fine.
+            # Restore takes the same lock; windows share this process, so no file lock is needed.
             with gallery_flags.exclusive(directory):
                 if not gallery_flags.read_archived(directory, item_id):
                     return False

@@ -159,7 +159,6 @@ test("Delete all deletes the history only after the in-app confirmation", async 
     state[0] = [
       { id: "a", title: "First", created_at: "2026-10-27T00:00:00Z" },
     ];
-    // More than one page: the ids of the pages not shown yet are asked for too.
     state[1] = "older";
 
     const list = find(
