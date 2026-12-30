@@ -27721,6 +27721,9 @@ async def get_status(current_subject: str, model: Optional[str] = None):
                     other_squeezed = model_slots.in_slot(other, _slot_memory_squeezed)
                     if response.gpu_memory_squeezed is None or other_squeezed:
                         response.gpu_memory_squeezed = other_squeezed
+                        response.gpu_memory_squeeze_cause = model_slots.in_slot(
+                            other, _slot_memory_squeeze_cause
+                        )
                 for e in entries:
                     # By checkpoint: two local files can share a label.
                     key = (checkpoints.get(e["id"]) or e["id"], quant.get(e["id"]))
@@ -27843,6 +27846,10 @@ def _npu_resident_mib() -> "tuple[Optional[int], Optional[bool]]":
 
 def _slot_memory_squeezed() -> Optional[bool]:
     return getattr(get_llama_cpp_backend(), "gpu_memory_squeezed", None)
+
+
+def _slot_memory_squeeze_cause() -> Optional[str]:
+    return getattr(get_llama_cpp_backend(), "gpu_memory_squeeze_cause", None)
 
 
 def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[str, str]]":
@@ -28040,6 +28047,7 @@ async def _slot_status(current_subject: str):
                 gguf_variant = llama_backend.hf_variant,
                 memory_warning = _status_load_warning(llama_backend),
                 gpu_memory_squeezed = _slot_memory_squeezed(),
+                gpu_memory_squeeze_cause = _slot_memory_squeeze_cause(),
                 loading = _loading,
                 # A GGUF load unloads only the ACTIVE model; registry-cached ones stay in VRAM.
                 loaded = ([_display_model_id] if _display_model_id else [])

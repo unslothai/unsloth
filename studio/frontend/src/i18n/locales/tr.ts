@@ -1346,6 +1346,10 @@ export const tr = {
     title: "Model yavaşladı",
     description:
       "Başka bir program ekran kartının belleğini kullanıyor. Tam hıza dönmek için o programı kapatın.",
+    ownDescription:
+      "Ses modeli gibi başka bir Unsloth modeli ekran kartının belleğini kullanıyor. Onu bellekten kaldırın veya CPU'da çalıştırın, ardından sohbet modelini yeniden yükleyin.",
+    reloadDescription:
+      "Ekran kartının belleği yeniden boş, ancak modelin bir kısmı hâlâ sistem RAM'inde. Tam hıza dönmek için modeli yeniden yükleyin.",
   },
   chatMenu: {
     more: "Sohbet seçenekleri",
@@ -7837,6 +7841,7 @@ export const tr = {
     selectItem: "Seç: {name}",
     selection: {
       startChat: "Sohbet başlat",
+      joinClips: "Klipleri birleştir",
       move: "Taşı",
       selectAll: "Tümünü seç",
       countOfTotal: "{total} öğeden {count} tanesi seçildi",
@@ -7848,6 +7853,7 @@ export const tr = {
       chatWithModel: "Bu modelle sohbet et",
       editImage: "Görseli düzenle",
       makeVideo: "Video oluştur",
+      joinBefore: "Önceki kliple birleştir",
       addToFavorites: "Sık Kullanılanlara ekle",
       regenerateTitle: "Başlığı yeniden oluştur",
       removeFromFavorites: "Sık Kullanılanlardan kaldır",

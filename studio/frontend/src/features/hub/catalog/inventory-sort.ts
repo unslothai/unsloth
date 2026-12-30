@@ -16,7 +16,7 @@ export function inventoryItemTitle(item: InventoryItem): string {
 }
 
 export function inventoryItemSize(item: InventoryItem): number {
-  return item.variant === "cached" ? item.row.bytes : (item.row.bytes ?? 0);
+  return item.variant === "cached" ? (item.row.totalBytes ?? item.row.bytes) : (item.row.bytes ?? 0);
 }
 
 /** The scan never reports "mlx"; it is inferred from name, library, tags or oMLX source. */

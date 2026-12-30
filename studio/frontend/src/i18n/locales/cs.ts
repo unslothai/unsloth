@@ -1353,6 +1353,10 @@ export const cs = {
     title: "Model je zpomalený",
     description:
       "Paměť grafické karty používá jiný program. Zavřete ho a model poběží zase plnou rychlostí.",
+    ownDescription:
+      "Jiný model Unsloth, například hlasový model, používá paměť grafické karty. Uvolněte ho z paměti nebo ho spusťte na procesoru a pak znovu načtěte model chatu.",
+    reloadDescription:
+      "Paměť grafické karty je opět volná, ale část modelu je stále v paměti RAM. Načtěte model znovu, aby běžel plnou rychlostí.",
   },
   chatMenu: {
     more: "Možnosti chatu",
@@ -7862,6 +7866,7 @@ export const cs = {
     selectItem: "Vybrat: {name}",
     selection: {
       startChat: "Zahájit chat",
+      joinClips: "Spojit klipy",
       move: "Přesunout",
       selectAll: "Vybrat vše",
       countOfTotal: "Vybráno {count} z {total}",
@@ -7873,6 +7878,7 @@ export const cs = {
       chatWithModel: "Chatovat s tímto modelem",
       editImage: "Upravit obrázek",
       makeVideo: "Vytvořit video",
+      joinBefore: "Spojit s předchozím klipem",
       addToFavorites: "Přidat do oblíbených",
       regenerateTitle: "Znovu vygenerovat název",
       removeFromFavorites: "Odebrat z oblíbených",

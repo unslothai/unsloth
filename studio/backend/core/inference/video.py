@@ -91,6 +91,7 @@ from . import (
     hub_replay,
     numpy_huge_pages,
     page_read_ahead,
+    pin_pace,
 )
 from .diffusion_comfy_quant import (
     comfy_fp8_backend,
@@ -229,6 +230,7 @@ from .diffusion_memory import (
     finish_background_pins,
     release_pinned_host_memory,
     request_background_pins,
+    resume_background_pins,
     request_fast_pins,
     safetensors_prefix_mib,
     settled_snapshot_device_memory,
@@ -1490,6 +1492,47 @@ def _fast_uses_full_size_after_card_oom(fam: Any, memory_mode: Any, source: str)
     raise card_memory_load_error(fam, "denoiser")
 
 
+def _hub_tensor_names(
+    repo_id: str, sizes: list, revision: Optional[str], hf_token: Optional[str]
+) -> Optional[list]:
+    """Tensor names of a safetensors file that is not here yet, from its header; None when it cannot be read."""
+    from . import diffusion_component_sizes as component_sizes, hub_reachability
+
+    if len(sizes) != 1 or not sizes[0][0].lower().endswith(".safetensors"):
+        return None
+    if component_sizes.hub_disabled():
+        return None
+    name, size = sizes[0]
+    deadline = time.monotonic() + hub_reachability.METADATA_TIMEOUT_SECONDS
+    header = component_sizes._hub_header(repo_id, name, revision, hf_token, size, deadline)
+    return [key for key, _meta in component_sizes.tensor_entries(header)] or None
+
+
+def _ltx23_prequant_never_fits(fam: Any, target: Any, memory_mode: Optional[str]) -> Optional[int]:
+    """The MiB of a card that cannot hold the hosted fp8 DiT whole even when empty, by the load's own planner; else None."""
+    try:
+        from .video_ltx2 import LTX23_PREQUANT_RESIDENT_GB
+
+        memory = snapshot_device_memory(target)
+        if not memory.total_mib:
+            return None
+        te_quant, _ = video_te_quant_request(fam, None, base = fam.base_repo, speed_mode = None)
+        plan = _video_seed_plan(
+            fam,
+            target = target,
+            scheme = TQ_FP8,
+            memory_mode = memory_mode,
+            text_encoder_quant = te_quant,
+            base_repo = fam.base_repo,
+            device_memory_reader = lambda: dataclasses.replace(memory, free_mib = memory.total_mib),
+            denoiser_bytes = int(LTX23_PREQUANT_RESIDENT_GB * 1000**3),
+        )
+    except Exception as exc:  # noqa: BLE001 -- unpriced: the load decides
+        logger.debug("video.ltx23_prequant: size check before the download skipped: %r", exc)
+        return None
+    return None if plan is None or plan_keeps_transformer_resident(plan) else int(memory.total_mib)
+
+
 def _ltx23_prequant_serves(
     fam: Any,
     model_kind: str,
@@ -1603,15 +1646,19 @@ def _ltx23_prequant_serves_on_card(
                 if gpu_ordinal is None
                 else resolve_diffusion_device_target(ordinal = gpu_ordinal)
             )
-            return _ltx23_prequant_serves(
-                fam,
-                model_kind,
-                checkpoint_filename,
-                pinned,
-                target = target,
-                memory_mode = memory_mode,
-                checkpoint_repo = checkpoint_repo,
-                probe = probe,
+            return (
+                _ltx23_prequant_serves(
+                    fam,
+                    model_kind,
+                    checkpoint_filename,
+                    pinned,
+                    target = target,
+                    memory_mode = memory_mode,
+                    checkpoint_repo = checkpoint_repo,
+                    probe = probe,
+                )
+                # Never opened by the load of a card that cannot hold it.
+                and _ltx23_prequant_never_fits(fam, target, memory_mode) is None
             )
     except Exception:  # noqa: BLE001
         return True
@@ -2726,6 +2773,11 @@ def _assert_video_precision_for_target(
             elif not _ltx23_prequant_scheme_supported(fam, target, pinned):
                 # Check the scheme now, else it fails only after the eviction and the hosted DiT download.
                 reason = explain_unusable_scheme(getattr(fam, "name", None), pinned)
+            elif card_mib := _ltx23_prequant_never_fits(fam, target, memory_mode):
+                reason = (
+                    "the FP8 video model of LTX-2.3 (19 GB) has to stay on the card as a whole, which leaves too little "
+                    f"room for a clip on this card ({card_mib / 1024:.0f} GB)"
+                )
         elif model_kind != "pipeline":
             reason = (
                 f"the dense DiT quant applies to full-pipeline loads only, and this is a "
@@ -8400,12 +8452,14 @@ def _video_offload_vram_floor_mib(
                 group_run_once_companions,
                 host_pinning_allowed,
                 run_once_companions,
+                streams_companions_unpinned,
             )
 
-            # Run-once companions count resident before placement unless they widen per layer from host RAM.
             run_once = {n for n in run_once_companions(pipe) if n in sizes}
             encoders |= run_once
-            if (
+            if streams_companions_unpinned(plan):
+                streamed |= run_once
+            elif (
                 getattr(getattr(plan, "device_memory", None), "backend", None) == "cuda"
                 and host_pinning_allowed()
                 and group_run_once_companions(
@@ -8497,6 +8551,52 @@ def _stream_encoder_plan(
         return plan
     reason = f"the text encoder streams too: with it on the card the weights do not fit ({floor} MiB without it)"
     return dataclasses.replace(streamed, reasons = tuple(plan.reasons) + (reason,))
+
+
+def _stream_companions_plan(
+    pipe: Any, plan: Any, device: Any, refused: Callable[[Optional[int]], Optional[str]]
+) -> Any:
+    """Group offload leaves the text connectors on the card when RAM cannot pin them: stream them unpinned."""
+    from .diffusion_memory import (
+        STREAM_COMPANIONS_UNPINNED_KEY,
+        group_run_once_companions,
+        host_pinning_allowed,
+        streams_companions_unpinned,
+    )
+
+    if (
+        getattr(plan, "offload_policy", None) != OFFLOAD_GROUP
+        or getattr(plan, "secondary_ordinal", None) is not None
+        or getattr(plan, "layer_split", None) is not None
+        or streams_companions_unpinned(plan)
+        or not group_run_once_companions(
+            pipe, stream_transformer = bool(getattr(plan, "stream_transformer", True))
+        )
+        or not host_pinning_allowed(device)
+    ):
+        return plan
+    estimates = {**(getattr(plan, "estimates", None) or {}), STREAM_COMPANIONS_UNPINNED_KEY: 1}
+    encoders = bool(getattr(plan, "stream_text_encoders", False))
+    choices = [encoders]
+    if not encoders and _group_stream_encoder_enabled():
+        choices.append(True)
+    for stream_encoders in choices:
+        streamed = dataclasses.replace(
+            plan, stream_text_encoders = stream_encoders, estimates = estimates
+        )
+        floor = _video_offload_vram_floor_mib(pipe, streamed)
+        if floor is None or refused(floor) is not None:
+            continue
+        what = (
+            "the text encoder and the text connectors stream"
+            if stream_encoders != encoders
+            else "the text connectors stream"
+        )
+        reason = (
+            f"{what} too: on the card they leave no room for the weights ({floor} MiB without them)"
+        )
+        return dataclasses.replace(streamed, reasons = tuple(plan.reasons) + (reason,))
+    return plan
 
 
 def _stream_encoder_for_clip(
@@ -13887,21 +13987,28 @@ class VideoBackend:
                     revision = getattr(info, "sha", None) if fetch_repo == listing else None,
                     checkpoint = True,
                 )
-                if ltx23:
-                    # 2.3 assembly reads these companions at load; unlisted, they'd be pulled outside disk preflight.
-                    from .video_ltx2 import ltx23_extras_files, LTX23_EXTRAS_REPO
+            if ltx23:
+                # 2.3 assembly reads these companions at load; unlisted, they'd be pulled outside disk preflight.
+                from .video_ltx2 import is_ltx23_checkpoint, ltx23_extras_files, LTX23_EXTRAS_REPO
 
-                    # A cached checkpoint's weights name its variant, as at load; else its name decides.
-                    try:
-                        variant_source = _cached_checkpoint_file(repo_id, gguf_filename)
-                    except Exception:  # noqa: BLE001 -- the name decides
-                        variant_source = None
-                    wanted = set(ltx23_extras_files(variant_source or gguf_filename))
-                    extras_info = (
-                        info
-                        if LTX23_EXTRAS_REPO == repo_id
-                        else api.model_info(LTX23_EXTRAS_REPO, files_metadata = True)
-                    )
+                # The file on this disk tells its variant and its parts, as at load; else its name and its Hub header do.
+                local = Path(repo_id).expanduser().exists()
+                names = None
+                try:
+                    on_disk = _cached_checkpoint_file(repo_id, gguf_filename or "")
+                except Exception:  # noqa: BLE001 -- the name decides
+                    on_disk = None
+                if on_disk is None and gguf_filename and kind != "gguf" and not local:
+                    commit = getattr(info, "sha", None) if fetch_repo == listing else None
+                    names = _hub_tensor_names(fetch_repo, sizes, commit, hf_token)
+                # A local path can say 2.3 for another reason.
+                wanted = (
+                    ()
+                    if local and (on_disk is None or not is_ltx23_checkpoint(on_disk))
+                    else ltx23_extras_files(on_disk or gguf_filename or repo_id, names)
+                )
+                if wanted:
+                    extras_info = listings.info(LTX23_EXTRAS_REPO)
                     total += add(
                         LTX23_EXTRAS_REPO,
                         [
@@ -17594,10 +17701,15 @@ class VideoBackend:
                         shortfall = _load_refusal(vram_floor_mib)
                 if shortfall is not None:
                     streamed = _stream_encoder_plan(pipe, plan, target.torch_device, _load_refusal)
+                    if streamed is plan:
+                        streamed = _stream_companions_plan(
+                            pipe, plan, target.torch_device, _load_refusal
+                        )
                     if streamed is not plan:
                         logger.info("video.memory: %s", streamed.reasons[-1])
+                        if streamed.stream_text_encoders != plan.stream_text_encoders:
+                            setattr(pipe, _ENCODER_STREAMED_ATTR, True)
                         plan, shortfall = streamed, None
-                        setattr(pipe, _ENCODER_STREAMED_ATTR, True)
                         vram_floor_mib = _video_offload_vram_floor_mib(pipe, plan)
                 if shortfall is not None:
                     del pipe
@@ -19336,7 +19448,10 @@ class VideoBackend:
                                         denoiser_streamed = "stream"
                                         denoiser_single_host_copy = True
                             # Must run after the top-level pin and before the residency fit.
-                            from .video_minimax_h3_residency import install_h3_stream_prefetch
+                            from .video_minimax_h3_residency import (
+                                finish_block_pins,
+                                install_h3_stream_prefetch,
+                            )
 
                             covered = 0
                             try:
@@ -19347,8 +19462,7 @@ class VideoBackend:
                                 logger.warning("video.h3_stream_prefetch: %s", exc)
                             if block_pinner is not None and not covered:
                                 # Only the prefetcher's onload is sure to wait for a group's pin.
-                                while not block_pinner.join(0.25):
-                                    stop_check()
+                                finish_block_pins(block_pinner, stop_check, logger)
                         if h3_dit_resident_enabled() and denoiser_streamed in (
                             "stream",
                             "stream_lazy",
@@ -19996,8 +20110,8 @@ class VideoBackend:
 
             if h3_te_resident_enabled():
                 if block_pinner is not None:
-                    while not block_pinner.join(0.25):
-                        stop_check()
+                    from .video_minimax_h3_residency import finish_block_pins
+                    finish_block_pins(block_pinner, stop_check, logger)
                 # The pins above freed their pageable sources; untrimmed, that RAM reads as used.
                 freed_mib = trim_host_heap_after_video_load(logger)
                 keep_h3_te_resident(
@@ -21562,7 +21676,10 @@ class VideoBackend:
                 self._state_device_target(state)
                 # A render racing the post-load pinner slows every later render.
                 waited = finish_background_pins(
-                    getattr(state, "pipe", None), cancel, include_late = False
+                    getattr(state, "pipe", None),
+                    cancel,
+                    include_late = False,
+                    limit = pin_pace.wait_limit_s(),
                 )
                 trim_host_heap_after_pins(getattr(state, "pipe", None), logger)
                 numpy_huge_pages.refresh()  # after the pins: they take the RAM
@@ -23293,6 +23410,7 @@ class VideoBackend:
                     video_stream_residency.discard_request(getattr(state, "pipe", None))
                 finally:
                     i2v_swap.close()
+                    resume_background_pins(getattr(state, "pipe", None))
                 if bg_token is not None:
                     bg_compile._FORCE_EAGER.reset(bg_token)
                 with self._lock:

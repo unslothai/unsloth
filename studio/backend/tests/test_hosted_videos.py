@@ -673,7 +673,7 @@ def test_the_seconds_until_a_stop_is_given_up_did_not_shrink(monkeypatch):
 def test_a_clip_stopped_too_late_is_still_known_as_that_after_a_restart(studio, monkeypatch):
     studio.cloud.finish = False
     connect("openrouter")
-    video_id = generate(studio, "openrouter").json()["video_id"]
+    video_id = generate(studio, "openrouter", continued_from = "before").json()["video_id"]
     until(lambda: progress(studio, video_id)["phase"] == "rendering")
     stop(studio, video_id)
     restart(studio, monkeypatch)
@@ -681,7 +681,9 @@ def test_a_clip_stopped_too_late_is_still_known_as_that_after_a_restart(studio, 
         progress(studio)["active"] is False and progress(studio, video_id)["stopped_late"] is True
     )
     studio.cloud.finish = True
-    assert ended(studio, video_id)["phase"] == "completed" and orders(studio) == 1
+    done = ended(studio, video_id)
+    assert done["phase"] == "completed" and orders(studio) == 1
+    assert done["video"]["continued_from"] == "before"
 
 
 def orders(studio) -> int:
@@ -732,6 +734,7 @@ def restart(
     monkeypatch.setattr(hosted_video_jobs, "_jobs", {})
     monkeypatch.setattr(video_routes, "_named_answers", {})
     monkeypatch.setattr(hosted_video_jobs, "_read", set())
+    monkeypatch.setattr(gallery, "_continued", {})
     if resume:
         studio.client.portal.call(video_routes.resume_cloud_videos)
 

@@ -1255,6 +1255,10 @@ export const ja = {
     title: "モデルの速度が低下しています",
     description:
       "別のプログラムがグラフィックカードのメモリを使用しています。そのプログラムを閉じると、元の速度に戻ります。",
+    ownDescription:
+      "音声モデルなど、Unsloth の別のモデルがグラフィックカードのメモリを使用しています。そのモデルをアンロードするか CPU で実行してから、チャットモデルを読み込み直してください。",
+    reloadDescription:
+      "グラフィックカードのメモリは再び空きましたが、モデルの一部がまだシステム RAM に残っています。モデルを読み込み直すと、元の速度に戻ります。",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -7398,6 +7402,7 @@ export const ja = {
     selectItem: "{name} を選択",
     selection: {
       startChat: "チャットを開始",
+      joinClips: "クリップを結合",
       move: "移動",
       selectAll: "すべて選択",
       countOfTotal: "{total} 件中 {count} 件選択中",
@@ -7409,6 +7414,7 @@ export const ja = {
       chatWithModel: "このモデルとチャット",
       editImage: "画像を編集",
       makeVideo: "動画を作成",
+      joinBefore: "前のクリップと結合",
       addToFavorites: "お気に入りに追加",
       regenerateTitle: "タイトルを再生成",
       removeFromFavorites: "お気に入りから削除",

@@ -808,6 +808,7 @@ export interface CachedGgufRepo {
   repo_id: string;
   load_id?: string | null;
   size_bytes: number;
+  total_size_bytes?: number | null;
   cache_path: string;
   last_modified?: number;
   has_vision?: boolean;
@@ -966,6 +967,7 @@ export interface CachedModelRepo {
   repo_id: string;
   load_id?: string | null;
   size_bytes: number;
+  total_size_bytes?: number | null;
   model_format?: string | null;
   opaque?: boolean;
   last_modified?: number;

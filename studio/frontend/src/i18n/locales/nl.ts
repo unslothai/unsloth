@@ -1362,6 +1362,10 @@ export const nl = {
     title: "Het model is vertraagd",
     description:
       "Een ander programma gebruikt het geheugen van de grafische kaart. Sluit het om de volle snelheid terug te krijgen.",
+    ownDescription:
+      "Een ander Unsloth-model, zoals het spraakmodel, gebruikt het geheugen van de videokaart. Haal het uit het geheugen of voer het uit op de CPU en laad daarna het chatmodel opnieuw.",
+    reloadDescription:
+      "Het geheugen van de videokaart is weer vrij, maar een deel van het model staat nog in het werkgeheugen. Laad het model opnieuw om de volle snelheid terug te krijgen.",
   },
   chatMenu: {
     more: "Chatopties",
@@ -7891,6 +7895,7 @@ export const nl = {
     selectItem: "{name} selecteren",
     selection: {
       startChat: "Chat starten",
+      joinClips: "Clips samenvoegen",
       move: "Verplaatsen",
       selectAll: "Alles selecteren",
       countOfTotal: "{count} van {total} geselecteerd",
@@ -7902,6 +7907,7 @@ export const nl = {
       chatWithModel: "Chatten met dit model",
       editImage: "Afbeelding bewerken",
       makeVideo: "Video maken",
+      joinBefore: "Samenvoegen met de vorige clip",
       addToFavorites: "Toevoegen aan favorieten",
       regenerateTitle: "Titel opnieuw genereren",
       removeFromFavorites: "Verwijderen uit favorieten",

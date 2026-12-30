@@ -1300,6 +1300,10 @@ export const zhTW = {
     title: "模型速度變慢了",
     description:
       "另一個程式正在占用顯示卡記憶體。關閉該程式即可恢復全速。",
+    ownDescription:
+      "另一個 Unsloth 模型（例如語音模型）正在使用顯示卡記憶體。請卸載它或讓它在 CPU 上執行，然後重新載入聊天模型。",
+    reloadDescription:
+      "顯示卡記憶體已重新釋出，但模型的一部分仍在系統記憶體中。重新載入模型即可恢復全速。",
   },
   chatMenu: {
     more: "聊天選項",
@@ -7514,6 +7518,7 @@ export const zhTW = {
     selectItem: "選取 {name}",
     selection: {
       startChat: "開始聊天",
+      joinClips: "合併片段",
       move: "移動",
       selectAll: "全選",
       countOfTotal: "已選取 {count} 個（共 {total} 個）",
@@ -7525,6 +7530,7 @@ export const zhTW = {
       chatWithModel: "與此模型聊天",
       editImage: "編輯圖片",
       makeVideo: "製作影片",
+      joinBefore: "與前一個片段合併",
       addToFavorites: "加入我的最愛",
       regenerateTitle: "重新產生標題",
       removeFromFavorites: "從我的最愛移除",

@@ -108,7 +108,7 @@ import {
 } from "@/features/create";
 import type { LibraryItem } from "@/features/library";
 import { useLibraryStore } from "@/features/library/store";
-import { ArrivingNote, openPicture, useArrivingPictures, type PictureSource } from "@/features/create/arriving-pictures";
+import { ArrivingNote, openPicture, usePressWhileArriving, type PictureSource } from "@/features/create/arriving-pictures";
 import { referenceUploadSide } from "@/lib/image-fit";
 import { flushSync } from "react-dom";
 import {
@@ -166,6 +166,7 @@ import {
 } from "./clip-order";
 import { isSecondClick } from "@/lib/second-click";
 import { LoadedModelDetails } from "./loaded-model-details";
+import { JoinBeforeMenuItem } from "./join-clips-menu-item";
 import { useConnectedVideoModels } from "./use-connected-video-models";
 import { CloudVideoPicker, ConnectedVideoChips, ConnectedVideoFields, VideoRunOn, askForCloudVideo } from "./video-run-on";
 import { type MoreClip, clipUnknown, runSeeds, watchForLoss } from "./more-clips";
@@ -1059,11 +1060,13 @@ function RecipePopover({
           ) : null}
           {video.seed != null ? <RecipeRow label="Seed" value={String(video.seed)} mono /> : null}
         </div>
-        <div className="shrink-0 border-t border-border/60 px-3 py-2.5">
-          <Button size="sm" className="w-full gap-1.5" onClick={() => onRestore(video)}>
-            Restore these settings
-          </Button>
-        </div>
+        {!video.joined_from && (
+          <div className="shrink-0 border-t border-border/60 px-3 py-2.5">
+            <Button size="sm" className="w-full gap-1.5" onClick={() => onRestore(video)}>
+              Restore these settings
+            </Button>
+          </div>
+        )}
       </PopoverContent>
     </Popover>
   );
@@ -1098,6 +1101,22 @@ function RecipeRow({
 
 type Busy = "loading" | "unloading" | null;
 type FollowedClip = { provider: string | null };
+type ClipForm = {
+  prompt: string;
+  negativePrompt: string;
+  seed: string;
+  runs: number;
+  steps: number;
+  guidance: number;
+  numFrames: number;
+  fps: number;
+  flowShift: number | null;
+  audioFlowShift: number | null;
+  referenceImageSize: "match" | "max";
+  continuationKeep: VideoContinuationKeep;
+  connectedSettings: ConnectedVideoSettings;
+  livePreview: boolean;
+};
 const CONNECTED_SETTINGS_KEY = "unsloth_video_connected_settings";
 const EMPTY_LORA_CATALOG: DiffusionLoraInfo[] = [];
 type H3Task = NonNullable<VideoLoadRequest["h3_task"]>;
@@ -1386,8 +1405,8 @@ function VideoGenerator({
     resolutionIntentRef.current = resolutionIntent;
   }, [resolutionIntent]);
   const [portrait, setPortrait] = useState(false);
-  const arriving = useArrivingPictures();
-  const { drop: dropArriving } = arriving;
+  const arriving = usePressWhileArriving<{ form: ClipForm; model: string; drawn: boolean }>("Your video is made");
+  const { drop: dropArriving, pressed, press, forget: dropPress } = arriving;
   const [firstFrame, storeFirstFrame] = useState<string | null>(null);
   const [lastFrame, storeLastFrame] = useState<string | null>(null);
   const setFirstFrame = useCallback((next: string | null) => {
@@ -1401,6 +1420,7 @@ function VideoGenerator({
   const [continuationClip, setContinuationClip] = useState<ReferenceMedia | null>(null);
   const [continuationKeep, setContinuationKeep] = useState<VideoContinuationKeep>("last");
   const [keyframeAspect, setKeyframeAspect] = useState<[number, number] | null>(null);
+  const [measuredSource, setMeasuredSource] = useState<string | null>(null);
   // Separate lists keep Ref2VA's request order: image, video, audio.
   const [referenceImages, setReferenceImages] = useState<StagedReferenceImage[]>([]);
   const [cropPictureIndex, setCropPictureIndex] = useState<number | null>(null);
@@ -1671,6 +1691,7 @@ function VideoGenerator({
   }, [canPickReferenceSize]);
 
   const [heldStart, setHeldStart] = useState<VideoStart | null>(null);
+  const continued = useRef<VideoStart | null>(null);
   const offeredStart = useVideoStartHandoffStore((s) => s.pending);
   const [startFrom, setStartFrom] = useState<"animate" | "continue">("animate");
   const [picking, setPicking] = useState<"animate" | "continue" | null>(null);
@@ -1689,6 +1710,7 @@ function VideoGenerator({
   useEffect(() => {
     if (!heldStart || !supportsFirstFrame) return;
     setFirstFrame(heldStart.dataUrl);
+    continued.current = heldStart;
     dropContinuationClip("a start frame replaces it");
     setRestoreGeneration((n) => n + 1);
     setHeldStart(null);
@@ -1710,7 +1732,10 @@ function VideoGenerator({
       try {
         const dataUrl = await galleryVideoFrame(video.id, "last");
         if (claimed !== continueRequest.current || !isMounted.current) return;
-        holdStart({ dataUrl, prompt: video.prompt }, "continue");
+        holdStart(
+          { dataUrl, prompt: video.joined_from ? undefined : video.prompt, clipId: video.id },
+          "continue",
+        );
         toast.success("The clip's last frame is the start of the next one", {
           description: "Describe what happens next, then generate.",
         });
@@ -1729,11 +1754,14 @@ function VideoGenerator({
   useEffect(() => {
     if (!canvasSource) {
       setKeyframeAspect(null);
+      setMeasuredSource(null);
       return;
     }
     let cancelled = false;
     const done = (size: [number, number] | null) => {
-      if (!cancelled) setKeyframeAspect(size && size[0] > 0 && size[1] > 0 ? size : null);
+      if (cancelled) return;
+      setKeyframeAspect(size && size[0] > 0 && size[1] > 0 ? size : null);
+      setMeasuredSource(canvasSource);
     };
     if (canvasKeyframe) {
       const img = new Image();
@@ -2241,6 +2269,7 @@ function VideoGenerator({
   }, [status]);
   const restoreSettings = useCallback(
     (video: VideoFileSettings & Pick<Partial<GalleryVideo>, "generator">) => {
+      dropArriving();
       if (video.conditioning === "restyle") {
         setRestyleRecipe({ prompt: video.prompt ?? "", seed: String(video.seed ?? "") });
         setPageMode("restyle");
@@ -2313,6 +2342,7 @@ function VideoGenerator({
           setNumFrames(clipFrames);
         }
       }
+
       setHeldStart(null);
       setFirstFrame(null);
       setLastFrame(null);
@@ -2339,7 +2369,7 @@ function VideoGenerator({
         });
       }
     },
-    [sizeLimits, durationOptions, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator, localRefusal, showPrecisionOf],
+    [sizeLimits, durationOptions, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator, localRefusal, showPrecisionOf, dropArriving],
   );
 
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -3982,7 +4012,21 @@ function VideoGenerator({
     setPortrait((p) => !p);
   };
 
-  const handleGenerate = useCallback(async (confirmed = false) => {
+  const clipForm = useMemo(
+    () => ({
+      prompt, negativePrompt, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
+      referenceImageSize, continuationKeep, connectedSettings, livePreview,
+    }),
+    [
+      prompt, negativePrompt, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
+      referenceImageSize, continuationKeep, connectedSettings, livePreview,
+    ],
+  );
+  const handleGenerate = useCallback(async (confirmed = false, submitted?: ClipForm) => {
+    const {
+      prompt, negativePrompt, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
+      referenceImageSize, continuationKeep, connectedSettings, livePreview,
+    } = submitted ?? clipForm;
     if (admitting.current || isSecondClick(submittedAt.current, performance.now())) return;
     if (!prompt.trim()) {
       toast.error("Prompt is empty");
@@ -4024,7 +4068,7 @@ function VideoGenerator({
     }
     const summary = hosted && !confirmed ? orderSummary(hosted, connectedSettings, runs) : null;
     if (hosted && summary?.asksFirst) {
-      const order = () => void handleGenerateRef.current(true);
+      const order = () => void handleGenerateRef.current(true, submitted);
       setOrderAsk({ provider: hosted.provider_name, clips: runs, order, ...summary });
       return;
     }
@@ -4093,6 +4137,10 @@ function VideoGenerator({
     const send = async (runSeed: number) => {
       const named = {
         ...request,
+        continued_from:
+          request.first_frame && continued.current?.dataUrl === request.first_frame
+            ? continued.current.clipId
+            : undefined,
         seed: hosted && !hosted.supports_seed ? undefined : runSeed,
         request_id: newRequestId(),
       };
@@ -4208,7 +4256,7 @@ function VideoGenerator({
     if (seeds.length > 1) await (runsQueued.current = queueRuns(seeds.slice(1)));
   }, [
     addMoreClip,
-    connectedSettings,
+    clipForm,
     defaultGuidance,
     defaultSteps,
     fixedNote,
@@ -4216,17 +4264,8 @@ function VideoGenerator({
     heldStart,
     hosted,
     modelKnown,
-    runs,
     setGenStep,
-    livePreview,
-    prompt,
-    negativePrompt,
-    guidance,
-    seed,
     generateCanvas,
-    numFrames,
-    fps,
-    steps,
     status?.supports_cfg,
     status?.model_ref,
     supportsFirstFrame,
@@ -4238,15 +4277,11 @@ function VideoGenerator({
     referenceVideos,
     referenceAudios,
     canPickReferenceSize,
-    referenceImageSize,
-    flowShift,
     defaultFlowShift,
-    audioFlowShift,
     defaultAudioFlowShift,
     canPickAudioFlowShift,
     supportsContinuation,
     continuationClip,
-    continuationKeep,
     startGenPoll,
     startQueuePoll,
     storeVideoJob,
@@ -4284,7 +4319,32 @@ function VideoGenerator({
       emptyNote
     );
   const readyToGenerate =
-    !arriving.busy && (hosted !== null || (status?.loaded === true && statusKnown && pendingPresetFps == null));
+    hosted !== null || (status?.loaded === true && statusKnown && pendingPresetFps == null);
+  const runHeld = recoveringVideo || addingRuns || (!hosted && busy !== null) || !readyToGenerate;
+  const canRun = !runHeld && pressed === null && Boolean(prompt.trim());
+  const pressModel = hosted ? generator : `${status?.model_ref}|${status?.h3_task}`;
+  const runOrRemember = () => {
+    if (!arriving.busy) return void handleGenerate();
+    if (admitting.current || isSecondClick(submittedAt.current, performance.now())) return;
+    press({ form: clipForm, model: pressModel, drawn: false });
+  };
+  const measuringPicture = canvasSource !== null && measuredSource !== canvasSource;
+  const inputCount =
+    [firstFrame ?? heldStart, lastFrame, continuationClip].filter(Boolean).length +
+    referenceImages.length + referenceVideos.length + referenceAudios.length;
+  const inputsBefore = useRef(0);
+  useEffect(() => {
+    const removed = inputCount < inputsBefore.current;
+    inputsBefore.current = inputCount;
+    if (pressed && (removed || pageMode !== "create")) return dropPress();
+    if (!pressed || arriving.busy) return;
+    if (pressed.model !== pressModel) return dropPress();
+    if (runHeld || measuringPicture) return;
+    // The size that follows the picture is set in this drawing and read in the next one.
+    if (!pressed.drawn) return press({ ...pressed, drawn: true });
+    dropPress();
+    void handleGenerate(false, pressed.form);
+  });
 
   const loadControls = (
     <>
@@ -4724,9 +4784,9 @@ function VideoGenerator({
       else setSelectorOpen(true);
       return;
     }
-    if (recoveringVideo || addingRuns || (!hosted && busy !== null) || !prompt.trim() || !readyToGenerate) return;
+    if (!canRun) return;
     if (useCreateView.getState().dictating) return;
-    void handleGenerate();
+    runOrRemember();
   };
   // Enter flushes the typed prompt first; the run starts from the render that has it.
   const [submitAsk, setSubmitAsk] = useState(0);
@@ -5001,6 +5061,7 @@ function VideoGenerator({
                     <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-icon" />
                     Continue this clip
                   </DropdownMenuItem>
+                  <JoinBeforeMenuItem item={item} label="Join with the clip before it" />
                 </>
               )}
               more={(item) => (
@@ -5032,10 +5093,13 @@ function VideoGenerator({
               }
               menuItems={(item) =>
                 wallMedia(item.id) === "video" ? (
-                  <DropdownMenuItem onClick={() => withVideo(item, continueClip)}>
-                    <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-icon" />
-                    Continue this clip
-                  </DropdownMenuItem>
+                  <>
+                    <DropdownMenuItem onClick={() => withVideo(item, continueClip)}>
+                      <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-icon" />
+                      Continue this clip
+                    </DropdownMenuItem>
+                    <JoinBeforeMenuItem item={item} label="Join with the clip before it" />
+                  </>
                 ) : null
               }
               empty={
@@ -5182,8 +5246,8 @@ function VideoGenerator({
                         </Button>
                         <RunArrow
                           label={runs > 1 ? `Queue ${runs} more` : "Queue"}
-                          disabled={recoveringVideo || addingRuns || (!hosted && busy !== null) || !prompt.trim() || ideas.writing || !readyToGenerate}
-                          onClick={() => void handleGenerate()}
+                          disabled={!canRun || ideas.writing}
+                          onClick={runOrRemember}
                         />
                       </>
                     ) : needsModel ? null : (
@@ -5210,7 +5274,7 @@ function VideoGenerator({
                         <RunArrow
                           type="submit"
                           label="Generate"
-                          disabled={recoveringVideo || (!hosted && busy !== null) || !prompt.trim() || ideas.writing || !readyToGenerate}
+                          disabled={!canRun || ideas.writing}
                         />
                       </>
                     )}

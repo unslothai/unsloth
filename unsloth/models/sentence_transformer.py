@@ -651,6 +651,10 @@ def _save_pretrained_torchao(
         FastSentenceTransformer._add_unsloth_branding(save_directory)
     except:
         pass
+    print(
+        "Unsloth: `encode()` of this quantized model needs sentence-transformers 6.2.0 or newer. "
+        "With an older version, put `import unsloth` at the top of your script (needs a GPU)."
+    )
 
 
 def _reads_config_as_complete_model():
@@ -4071,11 +4075,48 @@ def _patch_dense_input_dtype():
     Dense._unsloth_input_dtype = True
 
 
+def _has_torchao_weights(model):
+    # A plain loop: every encode() asks, and parameters() takes six times as long.
+    modules = [model]
+    for module in modules:
+        if module is None:
+            continue
+        if module._parameters:
+            for param in module._parameters.values():
+                if type(param) is not torch.nn.Parameter and type(param).__module__.startswith(
+                    "torchao."
+                ):
+                    return True
+        if module._modules:
+            modules.extend(module._modules.values())
+    return False
+
+
+def _patch_moves_of_torchao_models():
+    """encode() before sentence-transformers 6.2 moves the model in inference mode, where torch cannot swap torchao tensors."""
+    from sentence_transformers import SentenceTransformer
+
+    if getattr(SentenceTransformer.to, "_unsloth_leaves_inference_mode", False):
+        return
+    original = SentenceTransformer.to
+
+    @functools.wraps(original)
+    def to(self, *args, **kwargs):
+        if torch.is_inference_mode_enabled() and _has_torchao_weights(self):
+            with torch.inference_mode(False):
+                return original(self, *args, **kwargs)
+        return original(self, *args, **kwargs)
+
+    to._unsloth_leaves_inference_mode = True
+    SentenceTransformer.to = to
+
+
 def _apply_sentence_transformers_patches():
     _patch_sentence_transformer_trainer()
     _patch_st_trainer_load_from_checkpoint()
     _patch_pooling_float16_accumulation()
     _patch_dense_input_dtype()
+    _patch_moves_of_torchao_models()
 
 
 class _PatchAfterImportLoader(importlib.abc.Loader):

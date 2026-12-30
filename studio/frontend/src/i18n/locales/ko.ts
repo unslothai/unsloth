@@ -1254,6 +1254,10 @@ export const ko = {
     title: "모델이 느려졌습니다",
     description:
       "다른 프로그램이 그래픽 카드의 메모리를 사용하고 있습니다. 해당 프로그램을 닫으면 원래 속도로 돌아옵니다.",
+    ownDescription:
+      "음성 모델 같은 다른 Unsloth 모델이 그래픽 카드 메모리를 사용하고 있습니다. 그 모델을 언로드하거나 CPU에서 실행한 다음 채팅 모델을 다시 로드하세요.",
+    reloadDescription:
+      "그래픽 카드 메모리가 다시 비었지만 모델 일부가 아직 시스템 RAM에 있습니다. 모델을 다시 로드하면 원래 속도로 돌아옵니다.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -7435,6 +7439,7 @@ export const ko = {
     selectItem: "{name} 선택",
     selection: {
       startChat: "채팅 시작",
+      joinClips: "클립 합치기",
       move: "이동",
       selectAll: "모두 선택",
       countOfTotal: "{total}개 중 {count}개 선택됨",
@@ -7446,6 +7451,7 @@ export const ko = {
       chatWithModel: "이 모델과 채팅",
       editImage: "이미지 편집",
       makeVideo: "동영상 만들기",
+      joinBefore: "이전 클립과 합치기",
       addToFavorites: "즐겨찾기에 추가",
       regenerateTitle: "제목 다시 생성",
       removeFromFavorites: "즐겨찾기에서 제거",

@@ -1259,6 +1259,10 @@ export const en = {
     title: "The model is slowed down",
     description:
       "Another program is using the graphics card's memory. Close it to get the full speed back.",
+    ownDescription:
+      "Another Unsloth model, such as the voice model, is using the graphics card's memory. Unload it or run it on the CPU, then load the chat model again.",
+    reloadDescription:
+      "The graphics card's memory is free again, but part of the model is still in system RAM. Load the model again to get the full speed back.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -7520,6 +7524,7 @@ export const en = {
     selectItem: "Select {name}",
     selection: {
       startChat: "Start chat",
+      joinClips: "Join clips",
       move: "Move",
       // The bar's count, with the select all link beside it; {total} is everything currently shown.
       selectAll: "Select all",
@@ -7532,6 +7537,7 @@ export const en = {
       chatWithModel: "Chat with this model",
       editImage: "Edit image",
       makeVideo: "Make a video",
+      joinBefore: "Join with the clip before it",
       addToFavorites: "Add to Favorites",
       regenerateTitle: "Regenerate title",
       removeFromFavorites: "Remove from Favorites",
