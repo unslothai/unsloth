@@ -65,6 +65,12 @@ class _NF4Linear(torch.autograd.Function):
         return torch.matmul(dY, W.to(dY.dtype)), None, None, None
 
 
+def _decode(weight, quant_state, dtype):
+    W = _U.fast_dequantize(weight, quant_state, dtype = dtype)
+    # Loaded in float32 and trained under a bf16 autocast, which rounds this weight too.
+    return W if W.dtype is dtype else W.to(dtype)
+
+
 class _NF4LinearAdd(torch.autograd.Function):
     """delta + x @ W.T for x [M, K], rounded once and written into delta: a LoRA term nothing else reads."""
 
@@ -72,7 +78,7 @@ class _NF4LinearAdd(torch.autograd.Function):
     def forward(ctx, delta, x, weight, quant_state):
         ctx.unsloth_nf4 = (weight, quant_state)
         ctx.mark_dirty(delta)
-        return delta.addmm_(x, _U.fast_dequantize(weight, quant_state, dtype = x.dtype).t())
+        return delta.addmm_(x, _decode(weight, quant_state, x.dtype).t())
 
     @staticmethod
     def backward(ctx, dY):
@@ -225,12 +231,16 @@ def _eligible(
     bias = self.bias
     if bias is not None and bias.requires_grad and torch.is_grad_enabled():
         return False
-    if (
-        torch.is_autocast_enabled(x.device.type)
-        and torch.get_autocast_dtype(x.device.type) is not dtype
-    ):
-        return False
-    return True
+    autocast = torch.is_autocast_enabled(x.device.type)
+    if autocast and torch.get_autocast_dtype(x.device.type) is not dtype:
+        # The LoRA sum decodes a float32 layer to the autocast dtype of its input.
+        return (
+            lora_add
+            and dtype is torch.float32
+            and x.dtype is torch.bfloat16
+            and torch.get_autocast_dtype(x.device.type) is torch.bfloat16
+        )
+    return not lora_add or x.dtype is dtype
 
 
 def _bnb_fused_takes(self, x, quant_state):
@@ -322,7 +332,6 @@ def _nf4_lora_add(self, x):
         or (compiling and not (_TRACE and _CACHEABLE))
         or not _eligible(self, x, weight, quant_state, True)
         or (_ROCM and not _rocm_adds(x.device.index))
-        or quant_state.dtype is not x.dtype
         or (
             _BNB_FUSED
             and not compiling  # compiled blocks never run it (_block_compile.py); a limit would add a guard
@@ -335,10 +344,11 @@ def _nf4_lora_add(self, x):
 
     def add(delta):
         if compiling:
-            return torch.addmm(delta, x, _traced_weight(weight, quant_state, x.dtype).t())
+            W = _traced_weight(weight, quant_state, x.dtype)
+            return torch.addmm(delta, x, (W if W.dtype is x.dtype else W.to(x.dtype)).t())
         if torch.is_grad_enabled() and (x.requires_grad or delta.requires_grad):
             return _apply(_NF4LinearAdd, delta, x, weight, quant_state)
-        return delta.addmm_(x, _U.fast_dequantize(weight, quant_state, dtype = x.dtype).t())
+        return delta.addmm_(x, _decode(weight, quant_state, x.dtype).t())
 
     return add
 
