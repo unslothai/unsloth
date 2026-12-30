@@ -4650,7 +4650,7 @@ def test_a_user_value_keeps_today_s_groups(tmp_path, linux, name):
 
 
 MAPPED = "LLAMA_MOE_PROMPT_CHAIN_MAPPED"
-MAPPED_CARDS = (86, 120)
+MAPPED_CARDS = (86, 89, 120)
 MAPPED_SETS = {CHAIN: "1", MAPPED: "1", EXPERTS_AT: "1", LAYER: "1", WHOLE_MAX: "0.10"}
 SMALL_RAM_CHAT = [
     *("-m", Q4_GGUF, *CACHE, "--ubatch-size", "1536", "--batch-size", "3072"),
@@ -4699,7 +4699,6 @@ def test_a_12_gb_card_reads_prompts_faster_from_a_mapped_file(tmp_path, linux, m
     [
         {"lacks": MAPPED},
         {"cuda_sm": 75},
-        {"cuda_sm": 89},
         {"cuda_sm": None},
         {"link_gbps": 7.88},
         {"link_gbps": None},

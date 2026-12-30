@@ -23080,7 +23080,8 @@ _PIN_OPT_INS = (
             ("LLAMA_MOE_EXPERTS_AT", ("LLAMA_MOE_PROMPT_CHAIN",), ()),
         )[:rows]
     ),
-    # Model file left mapped (about 32 GB of RAM), 2026-12-30, 32K prompts: RTX 5070 1.41x, RTX 3060 1.25x.
+    # Model file left mapped (about 32 GB of RAM), 2026-12-30, 32K prompts: RTX 5070 1.41x, RTX 3060 1.25x,
+    # RTX 4090 held to 12 GB 1.26x.
     *(
         _PinOptIn(
             name,
@@ -23094,7 +23095,7 @@ _PIN_OPT_INS = (
             free_mib = _KV_LEND_FREE_MIB,
             sets = sets,
             markers = (_PROMPT_CHAIN_MAPPED_ENV.encode(),),
-            cuda_sms = frozenset({86, 120}),
+            cuda_sms = frozenset({86, 89, 120}),
             min_link_gbps = _PCIE_4_X8_GBPS,
         )
         for name, value, requires, sets in (
