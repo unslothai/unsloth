@@ -386,7 +386,10 @@ def test_reveal_accepts_inactive_custom_hf_cache_snapshot_while_delete_rejects_i
     }
     assert seen == [snapshot]
 
-    # Delete must still reject inactive hf_cache rows (must go through cache-coordinated delete).
+    # Delete and delete-plan must still reject inactive hf_cache rows (must go through cache-coordinated delete).
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(actions.local_delete_plan_response(str(snapshot), str(snapshot)))
+    assert caught.value.status_code == 404
     with pytest.raises(HTTPException) as caught:
         asyncio.run(actions.delete_local_model_response(str(snapshot), str(snapshot)))
     assert caught.value.status_code == 404
