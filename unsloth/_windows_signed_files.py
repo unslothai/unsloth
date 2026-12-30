@@ -4,10 +4,12 @@
 """Swaps unsigned Windows libraries for Unsloth's signed copies, matched by SHA-256. Stdlib only: loaded by path."""
 
 import encodings.idna  # noqa: F401  a first import during a download can deadlock
+import glob
 import hashlib
 import io
 import json
 import os
+import ssl
 import struct
 import sys
 import threading
@@ -109,15 +111,45 @@ def _offline():
     )
 
 
+def _open(
+    url,
+    seconds,
+    context = None,
+):
+    # Built for each try: urllib rewrites a request that went through a proxy.
+    request = urllib.request.Request(url, headers = {"User-Agent": "unsloth"})
+    try:
+        return urllib.request.urlopen(request, timeout = seconds, context = context)
+    except urllib.error.URLError as error:
+        if context is not None or not isinstance(error.reason, ssl.SSLCertVerificationError):
+            raise
+        context = _windows_check()
+        if context is None:
+            raise
+    return _open(url, seconds, context)
+
+
+def _windows_check():
+    """Python trips over expired certificates left in the store; Windows itself does not."""
+    package = os.path.dirname(os.path.abspath(__file__))
+    vendor = os.path.join(os.path.dirname(package), "studio", "backend", "vendor")
+    try:
+        if vendor not in sys.path:
+            sys.path.append(vendor)
+        import truststore
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception:
+        return None
+
+
 def _fetch(
     url,
     size,
     seconds = 20.0,
 ):
     until = time.monotonic() + max(seconds, size / 200_000)
-    request = urllib.request.Request(url, headers = {"User-Agent": "unsloth"})
     out = io.BytesIO()
-    with urllib.request.urlopen(request, timeout = seconds) as answer:
+    with _open(url, seconds) as answer:
         while True:
             block = answer.read(1 << 18)
             if not block:
@@ -248,6 +280,22 @@ def _stamp(path):
     return stat.st_size, stat.st_mtime_ns
 
 
+def _kept_copy(site, member, new):
+    """The installers set the old environment aside as <name>.rollback.*: its signed copies need no download."""
+    environment = os.path.dirname(os.path.dirname(site))
+    for old in glob.glob(glob.escape(environment) + ".rollback.*"):
+        path = os.path.join(old, os.path.relpath(site, environment), *member.split("/"))
+        try:
+            # Read once: a finished update deletes that environment while the first start runs.
+            with open(path, "rb") as f:
+                raw = f.read()
+        except OSError:
+            continue
+        if hashlib.sha256(raw).hexdigest() == new:
+            return raw
+    return None
+
+
 def _put_pack(site, name, refused):
     changed, files, zipped = [], signed_list()["packs"][name]["files"], None
     for member, (old, new) in files.items():
@@ -256,10 +304,12 @@ def _put_pack(site, name, refused):
             stamp = _stamp(path)
             if not is_unsigned(path) or _sha256(path) != old:
                 continue
-            zipped = zipped or _open_pack(name, refused)
-            if zipped is None:
-                break
-            raw = zipped.read(member)
+            raw = _kept_copy(site, member, new)
+            if raw is None:
+                zipped = zipped or _open_pack(name, refused)
+                if zipped is None:
+                    continue
+                raw = zipped.read(member)
             with open(path, "rb") as f:
                 if hashlib.sha256(raw).hexdigest() != new or not only_signed(f.read(), raw):
                     continue
@@ -347,7 +397,13 @@ def main(places):
         by_name = os.path.basename(place) == place
         files.extend(_files_of(place) if by_name else native_files(place))
     try:
-        packs = {_pack_of(path)[0] for path in files if is_unsigned(path)} - {None}
+        packs = set()
+        for path in files:
+            name, member = _pack_of(path) if is_unsigned(path) else (None, None)
+            if name:
+                new = signed_list()["packs"][name]["files"][member][1]
+                if _kept_copy(path[: -len(member) - 1], member, new) is None:
+                    packs.add(name)
         with ThreadPoolExecutor(6) as pool:
             _ready.update(zip(packs, pool.map(_pack_bytes, packs)))
     except Exception:

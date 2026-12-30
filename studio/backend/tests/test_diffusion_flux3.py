@@ -36,6 +36,11 @@ from core.inference.diffusion_flux3 import (
     is_flux3_family,
 )
 
+try:
+    from ._whole_model_files import write_whole
+except ImportError:
+    from _whole_model_files import write_whole
+
 DISTILLED = "black-forest-labs/flux-3-image-klein"
 BASE = "black-forest-labs/flux-3-image-klein-base"
 
@@ -755,7 +760,7 @@ def test_operator_mirror_serves_the_hosted_name(tmp_path, monkeypatch):
 
     folder = tmp_path / "unsloth" / "flux-3-image-klein-FP8"
     folder.mkdir(parents = True)
-    (folder / "flux-3-image-klein-INT8.safetensors").write_bytes(b"x")
+    write_whole(folder / "flux-3-image-klein-INT8.safetensors")
     monkeypatch.setenv(dp.PREQUANT_MIRROR_ENV, str(tmp_path))
     found = dp.prequant_mirror_path(
         "unsloth/flux-3-image-klein-FP8",
@@ -872,7 +877,7 @@ def test_a_local_modular_base_is_accepted_for_a_gguf_denoiser(tmp_path, monkeypa
     base = _modular_base(tmp_path)
     ggufs = tmp_path / "ggufs"
     ggufs.mkdir()
-    (ggufs / "flux-3-image-klein-Q4_K_M.gguf").write_bytes(b"GGUF")
+    write_whole(ggufs / "flux-3-image-klein-Q4_K_M.gguf")
     fam = DiffusionBackend().validate_load_request(
         str(ggufs),
         gguf_filename = "flux-3-image-klein-Q4_K_M.gguf",
@@ -889,8 +894,8 @@ def test_supplied_encoder_or_vae_files_are_refused_for_flux3(tmp_path, monkeypat
     _flux3_installed(monkeypatch)
     ggufs = tmp_path / "ggufs"
     ggufs.mkdir()
-    (ggufs / "flux-3-image-klein-Q4_K_M.gguf").write_bytes(b"GGUF")
-    (ggufs / "vae.safetensors").write_bytes(b"\0" * 16)
+    write_whole(ggufs / "flux-3-image-klein-Q4_K_M.gguf")
+    write_whole(ggufs / "vae.safetensors")
     for extra in ({"vae_file": "vae.safetensors"}, {"text_encoder_files": ["vae.safetensors"]}):
         with pytest.raises(ValueError, match = "not supported for 'flux.3-klein'"):
             DiffusionBackend().validate_load_request(
@@ -948,7 +953,7 @@ def test_local_flux3_base_needs_the_modular_index(tmp_path, monkeypatch):
     (base / "modular_model_index.json").rename(base / "model_index.json")
     ggufs = tmp_path / "ggufs"
     ggufs.mkdir()
-    (ggufs / "flux-3-image-klein-Q4_K_M.gguf").write_bytes(b"GGUF")
+    write_whole(ggufs / "flux-3-image-klein-Q4_K_M.gguf")
     with pytest.raises(ValueError, match = "no valid modular_model_index.json"):
         DiffusionBackend().validate_load_request(
             str(ggufs),
@@ -981,7 +986,7 @@ def test_local_validation_checks_the_folders_the_flux3_loader_reads(tmp_path, mo
         )
     ggufs = tmp_path / "ggufs"
     ggufs.mkdir()
-    (ggufs / "flux-3-image-klein-Q4_K_M.gguf").write_bytes(b"GGUF")
+    write_whole(ggufs / "flux-3-image-klein-Q4_K_M.gguf")
     with pytest.raises(ValueError, match = "not a diffusers pipeline directory"):
         DiffusionBackend().validate_load_request(
             str(ggufs),
@@ -1225,7 +1230,7 @@ def test_local_validation_ignores_the_optional_prompt_upsampler(
     )
     ggufs = tmp_path / f"ggufs-{variant}-{with_upsampler}"
     ggufs.mkdir()
-    (ggufs / "klein.gguf").write_bytes(b"GGUF")
+    write_whole(ggufs / "klein.gguf")
     DiffusionBackend().validate_load_request(
         str(ggufs),
         gguf_filename = "klein.gguf",
@@ -1455,7 +1460,7 @@ def test_companion_staging_is_scoped_to_the_folders_flux3_loads(tmp_path, monkey
     picks = tmp_path / "picks"
     picks.mkdir()
     if kind == "gguf":
-        (picks / name).write_bytes(b"GGUF")
+        write_whole(picks / name)
     else:
         save_file({"ref_time_in.in_layer.weight": torch.zeros(2, 2)}, str(picks / name))
     plan = d.DiffusionBackend().download_plan(
@@ -1507,7 +1512,7 @@ def test_a_cold_gguf_plan_never_asks_the_gated_vendor_repo(tmp_path, monkeypatch
     monkeypatch.setattr(d, "hub_cache_dir", lambda: str(tmp_path / "cold"))
     picks = tmp_path / "picks"
     picks.mkdir()
-    (picks / "klein.gguf").write_bytes(b"GGUF")
+    write_whole(picks / "klein.gguf")
     plan = d.DiffusionBackend().download_plan(
         str(picks),
         gguf_filename = "klein.gguf",
@@ -1568,7 +1573,7 @@ def test_the_dense_cache_probe_sees_only_the_flux3_transformer_folder(tmp_path, 
     monkeypatch.setattr(d.DiffusionBackend, "_dense_quant_prefetch_needed", _needed)
     picks = tmp_path / "picks"
     picks.mkdir()
-    (picks / "klein.gguf").write_bytes(b"GGUF")
+    write_whole(picks / "klein.gguf")
     d.DiffusionBackend().download_plan(
         str(picks),
         gguf_filename = "klein.gguf",
@@ -2088,7 +2093,7 @@ def test_a_modular_flux3_dir_with_one_root_checkpoint_stays_a_pipeline(tmp_path)
 
     d = tmp_path / "flux3-klein"
     d.mkdir()
-    (d / "model.safetensors").write_bytes(b"w")
+    write_whole(d / "model.safetensors")
     assert resolve_local_single_file(str(d)) == "model.safetensors"
     (d / FLUX3_INDEX).write_text("{}")
     assert resolve_local_single_file(str(d)) is None

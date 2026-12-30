@@ -4882,6 +4882,51 @@ def test_bare_id_of_another_repo_ignores_the_idle_freed_quant(monkeypatch):
     assert reload.max_seq_length == 0
 
 
+_REMEMBERED = {"custom_context_length": 6144, "kv_cache_dtype": "q8_0"}
+
+
+@pytest.mark.parametrize("resident", [None, "/cache/snap/B"])
+@pytest.mark.parametrize(
+    "requested, remembered, expected",
+    [
+        ("org/A-GGUF", ("Q4_K_M",), "Q4_K_M"),
+        ("org/A-GGUF:latest", ("Q4_K_M",), "Q4_K_M"),
+        ("org/A-GGUF:UD-Q4_K_XL", ("Q4_K_M",), "UD-Q4_K_XL"),
+        ("org/A-GGUF", ("Q4_K_M", "UD-Q4_K_XL"), "UD-Q4_K_XL"),
+        ("org/A-GGUF", ("Q4_K_M", "Q8_0"), "UD-Q4_K_XL"),
+        ("org/A-GGUF", ("Q2_K",), "UD-Q4_K_XL"),
+        ("org/A-GGUF", (), "UD-Q4_K_XL"),
+    ],
+)
+def test_bare_id_loads_the_only_quant_with_remembered_settings(
+    override_store, monkeypatch, resident, requested, remembered, expected
+):
+    _reset_keepwarm()
+    resolve = _index_quants(
+        monkeypatch, "/cache/snap/A", "org/A-GGUF", "UD-Q4_K_XL", "Q4_K_M", "Q8_0"
+    )
+    _, rec = _wired(monkeypatch, _FakeBackend(resident, "Q8_0" if resident else None), None)
+    monkeypatch.setattr(resolver, "resolve_local_gguf", resolve)
+    for quant in remembered:
+        _put(f"org/A-GGUF:{quant}", **_REMEMBERED)
+    _run_hook(requested)
+    (load,) = rec.calls
+    assert (load.model_path, load.gguf_variant) == ("/cache/snap/A", expected)
+    applied = expected in remembered
+    assert load.max_seq_length == (6144 if applied else 0)
+    assert load.cache_type_kv == ("q8_0" if applied else None)
+
+
+def test_bare_id_keeps_the_loaded_quant_over_a_remembered_one(override_store, monkeypatch):
+    _reset_keepwarm()
+    resolve = _index_quants(monkeypatch, "/cache/snap/A", "org/A-GGUF", "UD-Q4_K_XL", "Q4_K_M")
+    _, rec = _wired(monkeypatch, _FakeBackend("/cache/snap/A", "UD-Q4_K_XL", "org/A-GGUF"), None)
+    monkeypatch.setattr(resolver, "resolve_local_gguf", resolve)
+    _put("org/A-GGUF:Q4_K_M", **_REMEMBERED)
+    _run_hook("org/A-GGUF")
+    assert rec.calls == []
+
+
 def test_named_request_for_another_model_does_not_take_the_freed_launch(monkeypatch):
     rec = _idle_unload_a_custom_launch(
         monkeypatch, enabled = True, resolves_to = ("/cache/snap/B", "Q4_K_M", "org/B-GGUF")
@@ -14236,8 +14281,8 @@ def test_the_settings_memo_is_cleared_around_every_test():
 
     fixture = next(
         getattr(module, "_drop_the_settings_memo_between_tests")
-        for module in list(sys.modules.values())
-        if module is not None and hasattr(module, "_drop_the_settings_memo_between_tests")
+        for name, module in list(sys.modules.items())
+        if name.endswith("conftest") and hasattr(module, "_drop_the_settings_memo_between_tests")
     )
 
     key = (settings.OWNER.account_id, settings.OPENAI_AUTO_DOWNLOAD_SETTING_KEY)
@@ -14313,8 +14358,9 @@ def test_the_idle_reload_stash_is_cleared_around_every_test(tmp_path):
 
     fixture = next(
         getattr(module, "_drop_the_idle_reload_stash_between_tests")
-        for module in list(sys.modules.values())
-        if module is not None and hasattr(module, "_drop_the_idle_reload_stash_between_tests")
+        for name, module in list(sys.modules.items())
+        if name.endswith("conftest")
+        and hasattr(module, "_drop_the_idle_reload_stash_between_tests")
     )
 
     def _saved(name):

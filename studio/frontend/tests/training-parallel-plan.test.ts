@@ -268,6 +268,28 @@ test("the plan request carries packing, which decides pipeline parallel", () => 
   assert.match(key, /s\.packing/);
 });
 
+test("the plan request carries the VRAM budgets, which keep Auto off expert parallel", () => {
+  const hook = readFileSync(
+    new URL(
+      "../src/features/training/hooks/use-parallel-plan.ts",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const request = hook.slice(
+    hook.indexOf("export function buildParallelPlanRequest"),
+    hook.indexOf("export function useParallelPlan"),
+  );
+  assert.match(request, /trainingGpuIndices\(getCachedSystemInfo\(\)\?\.gpu\)/);
+  assert.match(request, /offload_vram_gb,\s+offload_vram_gb_per_device,\s+\.\.\.fields/);
+  const key = hook.slice(
+    hook.indexOf("const planKey"),
+    hook.indexOf("const override"),
+  );
+  assert.match(key, /s\.offloadVramGb,/);
+  assert.match(key, /s\.offloadVramGbPerDevice,/);
+});
+
 test("the plan request names a GGUF selection, so the backend sizes the GGUF", () => {
   const hook = readFileSync(
     new URL(

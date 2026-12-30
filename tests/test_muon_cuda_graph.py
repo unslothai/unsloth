@@ -7,7 +7,7 @@ import os
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda
+from real_accelerator import has_real_nvidia
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _spec = importlib.util.spec_from_file_location(
@@ -18,7 +18,7 @@ M = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(M)
 
 _skip = pytest.mark.skipif(
-    not has_real_cuda() or torch.version.hip is not None,
+    not has_real_nvidia(),
     reason = "CUDA graphs on NVIDIA GPUs",
 )
 
@@ -184,7 +184,7 @@ def test_graph_recaptures_after_state_reload_and_bumps_versions(monkeypatch):
 
 @pytest.mark.gpu
 @pytest.mark.skipif(
-    not has_real_cuda() or torch.cuda.device_count() < 2 or torch.version.hip is not None,
+    not has_real_nvidia() or torch.cuda.device_count() < 2,
     reason = "two NVIDIA GPUs",
 )
 def test_group_over_two_devices_stays_eager(monkeypatch):
@@ -441,7 +441,7 @@ def test_autocast_steps_match_eager(monkeypatch):
 
 @pytest.mark.gpu
 @pytest.mark.skipif(
-    not has_real_cuda() or torch.cuda.device_count() < 2 or torch.version.hip is not None,
+    not has_real_nvidia() or torch.cuda.device_count() < 2,
     reason = "two NVIDIA GPUs",
 )
 def test_step_inside_a_capture_on_another_device(monkeypatch):

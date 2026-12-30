@@ -333,6 +333,22 @@ def _keep_current_settings(conn: sqlite3.Connection, current: Path, includes_med
     kept = _copy_local_data(conn, current)
     if not conn.execute("PRAGMA main.table_info(app_settings)").fetchone():
         return
+    # Stamp restoreId even for empty backups so browsers reset instead of migrating local prefs.
+    from utils.device_sync_settings import CLIENT_PREFERENCES_KEY
+
+    row = conn.execute(
+        "SELECT value_json FROM main.app_settings WHERE key=?", (CLIENT_PREFERENCES_KEY,)
+    ).fetchone()
+    try:
+        prefs = json.loads(row[0]) if row else {}
+    except ValueError:
+        prefs = {}
+    prefs = {**(prefs if isinstance(prefs, dict) else {}), "restoreId": uuid.uuid4().hex}
+    conn.execute(
+        "INSERT INTO main.app_settings (key, value_json, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)"
+        " ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
+        (CLIENT_PREFERENCES_KEY, json.dumps(prefs)),
+    )
     locations = kept.pop(_LOCATIONS_SETTING, None)
     if locations is not None:
         restored = {"uploads", *(contents.MEDIA_FOLDERS if includes_media else ())}

@@ -574,6 +574,7 @@ from routes.media_catalog_updates import router as media_catalog_updates_router
 from routes.audio_tools import router as audio_tools_router
 from routes.npu import router as npu_router
 from routes.system_live import router as system_live_router
+from routes.monitor_history import router as monitor_history_router
 from routes.preview import router as preview_router
 from routes.editor_preview import (
     FRAME_UPLOAD_PATH,
@@ -609,6 +610,7 @@ from routes.characters import personas_router
 from routes.characters import router as characters_router
 from routes.library import router as library_router
 from routes.profile_stats import router as profile_stats_router
+from routes.usage import router as usage_router
 from auth import policy as auth_policy, storage
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from hub.utils.host_paths import redact_inventory_host_paths
@@ -625,10 +627,12 @@ from utils.torch_warmup import (
     background_media_import,
     gate_torch_stack_import,
     join_background_warm,
+    media_load_started,
     prewarm_diffusers_if_image_models_exist,
     prewarm_quant_probe_if_image_models_exist,
     reset_background_warm,
     start_background_warm,
+    warm_media_imports_while_idle,
     warm_status,
 )
 from utils.cache_cleanup import (
@@ -929,6 +933,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
                     _structlog.get_logger(__name__).debug(
                         "quantised streaming capability skipped: %s", _qs_exc
                     )
+        _measure_media_offers_once()
 
     if _post_warm_retired(generation):
         return
@@ -962,6 +967,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
         return
     if _ml_warmup_enabled("quantization"):
         prewarm_quant_probe_if_image_models_exist()
+    warm_media_imports_while_idle(lambda: _post_warm_retired(generation))
 
 
 def clear_compiled_cache_unless_shared(app: FastAPI) -> None:
@@ -1282,6 +1288,9 @@ async def lifespan(app: FastAPI):
     from utils.hardware.gpu_dropout import start_watch as _start_gpu_dropout_watch
 
     _gpu_dropout_watch = _start_gpu_dropout_watch()
+    from core import monitor_history as _monitor_history
+
+    await asyncio.to_thread(_monitor_history.start, _monitor_history_system)
     from core.inference import hosted_video_jobs as _cloud_clips
     from routes.video import resume_cloud_videos
 
@@ -1310,6 +1319,7 @@ async def lifespan(app: FastAPI):
     await asyncio.to_thread(_claude_desktop, "shutdown")
 
     await asyncio.to_thread(_release_api_usage_writer, _api_usage_writer_lease)
+    await asyncio.to_thread(_monitor_history.shutdown)
 
     from core.inference.openai_codex_auth import shutdown_flows
 
@@ -2445,6 +2455,7 @@ app.include_router(character_chats_router, prefix = "/api/characters/chats", tag
 app.include_router(characters_router, prefix = "/api/characters", tags = ["characters"])
 app.include_router(library_router, prefix = "/api/library", tags = ["library"])
 app.include_router(profile_stats_router, prefix = "/api/profile", tags = ["profile"])
+app.include_router(usage_router, prefix = "/api/usage", tags = ["usage"])
 app.include_router(datasets_router, prefix = "/api/datasets", tags = ["datasets"])
 app.include_router(data_recipe_router, prefix = "/api/data-recipe", tags = ["data-recipe"])
 app.include_router(llama_router, prefix = "/api/llama", tags = ["llama"])
@@ -2452,6 +2463,7 @@ app.include_router(engines_router, prefix = "/api/engines", tags = ["engines"])
 app.include_router(whisper_router, prefix = "/api/whisper", tags = ["whisper"])
 app.include_router(npu_router, prefix = "/api/npu", tags = ["npu"])
 app.include_router(system_live_router, prefix = "/api/system", tags = ["system"])
+app.include_router(monitor_history_router, prefix = "/api/system/history", tags = ["system"])
 app.include_router(export_router, prefix = "/api/export", tags = ["export"])
 app.include_router(external_import_router, prefix = "/api/import", tags = ["import"])
 app.include_router(backup_router, prefix = "/api/backup", tags = ["backup"])
@@ -2674,7 +2686,11 @@ async def _health_subject(request: Request) -> Optional[str]:
 
 
 @app.get("/api/health")
-async def health_check(request: Request, detect_hardware: bool = False):
+async def health_check(
+    request: Request,
+    detect_hardware: bool = False,
+    confirm_torch: bool = False,
+):
     """Liveness plus launcher capability bits; host fingerprint gated on authentication.
 
     Unauthenticated callers get non-sensitive fields (service, studio_root_id,
@@ -2689,6 +2705,8 @@ async def health_check(request: Request, detect_hardware: bool = False):
         if not subject:
             raise HTTPException(status_code = 401, detail = "Authentication required")
         _hardware_detection_requested = True
+        if confirm_torch:
+            _hw_module.confirm_torch_in_background()
     await _await_hardware_detection(_HEALTH_DETECT_BUDGET_S)
     snapshot = _hardware_snapshot()
     mlx_repairing = _superseded_by_mlx_repair(snapshot)
@@ -2738,6 +2756,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         return base
 
     # Re-read: a re-detect can land during bearer await.
+    confirming_torch = _hw_module.confirming_torch()
     snapshot = _hardware_snapshot()
     if _superseded_by_mlx_repair(snapshot):
         mlx_repairing = True
@@ -2763,6 +2782,8 @@ async def health_check(request: Request, detect_hardware: bool = False):
         # A 16 kHz mono WAV recording is read without PyAV, whose native files Windows may refuse.
         "wav_dictation": smart_app_control_is_on(),
     }
+    if confirming_torch:
+        authed["torch_unconfirmed"] = True
     if snapshot is not None:
         # Keep authed: reason fingerprints the host.
         authed["chat_only"] = snapshot[0]
@@ -2925,6 +2946,14 @@ def _flag_rocm_gpus_without_llama_kernels(devices: list) -> None:
             dev["no_llama_kernels"] = True
 
 
+def _flag_nvidia_gpus_without_llama_kernels(devices: list) -> None:
+    from core.inference.llama_cpp import LlamaCppBackend
+    kept = LlamaCppBackend._cuda_sm_survivors()
+    for dev in devices if kept else ():
+        if dev.get("index_kind") == "physical" and dev.get("index") not in kept:
+            dev["no_llama_kernels"] = True
+
+
 _SYSTEM_GPU_MIN_AGE_SECONDS = 1.0
 _SYSTEM_GPU_PROBE_SPACING = 4.0
 
@@ -3068,6 +3097,8 @@ def _get_cached_system_gpu_info(
         llama_uses_vulkan, gpu_ids_supported = _gguf_pin_support(logger, refresh = not within_window)
         if not llama_uses_vulkan and visibility_backend == "rocm":
             _flag_rocm_gpus_without_llama_kernels(enriched_devices)
+        elif not llama_uses_vulkan and visibility_backend == "cuda" and len(enriched_devices) > 1:
+            _flag_nvidia_gpus_without_llama_kernels(enriched_devices)
         gpu_info = {
             **visibility_info,
             "available": visibility_info.get("available", False),
@@ -3108,6 +3139,8 @@ def _get_cached_system_gpu_info(
                     "gguf_gpu_ids_supported": cross_vendor_info.get("gguf_gpu_ids_supported")
                     is True,
                 }
+                if inference_gpu_info.get("backend") == "cuda":
+                    _flag_nvidia_gpus_without_llama_kernels(inference_gpu_info["devices"])
             else:
                 inference_gpu_info = get_apple_metal_inference_gpu_info() or gpu_info
             if vulkan_info is None:
@@ -3208,15 +3241,28 @@ def _probe_slow_media_rows() -> dict[str, bool]:
         return {}
 
 
-def _probe_media_gguf_limits() -> dict[str, float]:
+def _probe_media_offers() -> list[dict]:
     try:
-        from core.inference.mac_native_route import largest_gguf_gib
-        return largest_gguf_gib()
+        from core.inference.diffusion_device import resolve_diffusion_device_target
+        from core.inference.media_offers import media_offers
+        return media_offers(resolve_diffusion_device_target())
+    except Exception:  # noqa: BLE001 -- a capability probe must never fail a status request
+        return []
+
+
+def _probe_media_gguf_limits() -> dict[str, float]:
+    limits: dict[str, float] = {}
+    try:
+        from core.inference.mac_native_route import largest_gguf_gib, largest_video_gguf_gib
+        limits.update(largest_gguf_gib())
+        if _media_stack_ready("core.inference.video"):
+            limits.update(largest_video_gguf_gib())
     except Exception:  # noqa: BLE001 -- must never fail a status request
-        return {}
+        pass
+    return limits
 
 
-def _probe_media_cards() -> dict[str, dict]:
+def _probe_media_cards(with_offers: bool = True) -> dict[str, dict]:
     try:
         from core.inference.diffusion_device import (
             physical_gpu_id_for_ordinal,
@@ -3226,6 +3272,7 @@ def _probe_media_cards() -> dict[str, dict]:
             auto_scheme_candidates_cached,
             dense_quant_host_capable,
         )
+        from core.inference.media_offers import media_offers
         from core.inference.media_row_speed import slow_media_rows
 
         import torch
@@ -3243,6 +3290,8 @@ def _probe_media_cards() -> dict[str, dict]:
                 "dense_quant_schemes": list(auto_scheme_candidates_cached(target)) if dense else [],
                 "slow_media_rows": slow_media_rows(target),
             }
+            if with_offers:
+                cards[str(index)]["media_offers"] = media_offers(target)
         first = next(iter(cards.values()), None)
         return cards if any(card != first for card in cards.values()) else {}
     except Exception:  # noqa: BLE001 -- a capability probe must never fail a status request
@@ -3317,6 +3366,7 @@ _dense_quant_scheme_ladder: list[str] = []
 _slow_media_rows: dict[str, bool] = {}
 _media_cards: dict[str, dict] = {}
 _media_gguf_limits: dict[str, float] = {}
+_media_offers: Optional[list[dict]] = None
 
 
 def _refresh_dense_quant_capability() -> bool:
@@ -3327,9 +3377,47 @@ def _refresh_dense_quant_capability() -> bool:
     _dense_quant_scheme_ladder = _probe_dense_quant_schemes() if _dense_quant_capability else []
     _refresh_image_gguf_vulkan()
     _slow_media_rows = _probe_slow_media_rows()
-    _media_cards = _probe_media_cards()
+    if _media_offers is None:
+        _media_cards = _probe_media_cards(with_offers = False)
     _media_gguf_limits = _probe_media_gguf_limits()
     return _dense_quant_capability
+
+
+def _refresh_media_offers() -> None:
+    """Never inside background_media_import: this imports the MiniMax-H3-Image module, which waits for
+    that window while a download plan imports it, so the two would wait for each other."""
+    global _media_cards, _media_offers
+    _media_cards = _probe_media_cards()
+    _media_offers = _probe_media_offers()
+
+
+_MEDIA_OFFERS_JOIN_S = 0.5
+_media_offers_lock = threading.Lock()
+_media_offers_thread: Optional[threading.Thread] = None
+
+
+def _media_offers_worker() -> None:
+    # A load that has just started imports diffusers itself: never beside it.
+    for _ in range(60):
+        if not media_load_started() or _media_stack_ready():
+            break
+        time.sleep(0.5)
+    _refresh_media_offers()
+
+
+def _measure_media_offers_once() -> None:
+    """On its own thread: the first import of diffusers takes seconds, and the page waits for the hardware
+    in the same answer. Until then the offers are null and the page asks again."""
+    global _media_offers_thread
+    if _media_offers is not None or _media_capabilities_pending():
+        return
+    with _media_offers_lock:
+        thread = _media_offers_thread
+        if thread is None or not thread.is_alive():
+            thread = threading.Thread(target = _media_offers_worker, name = "media-offers", daemon = True)
+            _media_offers_thread = thread
+            thread.start()
+    thread.join(_MEDIA_OFFERS_JOIN_S)
 
 
 _DENSE_QUANT_REPROBE_S = 5.0
@@ -3347,7 +3435,10 @@ def _dense_quant_supported() -> bool:
             or now - _dense_quant_probed_at >= _DENSE_QUANT_REPROBE_S
         ):
             _dense_quant_probed_at = now
-            return _refresh_dense_quant_capability()
+            capable = _refresh_dense_quant_capability()
+            if _media_offers is not None:
+                _refresh_media_offers()
+            return capable
     return bool(_dense_quant_capability)
 
 
@@ -3412,6 +3503,16 @@ def _media_capabilities_pending() -> bool:
     return not _media_probe_failed and (
         _dense_quant_capability is None or _quantised_streaming_capability is None
     )
+
+
+def _current_media_offers() -> Optional[list[dict]]:
+    """Null until this PC has been measured, so a list never sorts by a guess."""
+    from core.inference.torch_free import torch_absent
+
+    if torch_absent():
+        from core.inference.media_offers import media_offers
+        return media_offers(None, native_gpu = _refresh_native_media_gpu())
+    return None if _media_capabilities_pending() else _media_offers
 
 
 def _nvidia_backend() -> bool:
@@ -3554,6 +3655,50 @@ def _dense_quant_schemes() -> list[str]:
     return list(_dense_quant_scheme_ladder)
 
 
+def _host_memory(logger) -> tuple[int, int, float]:
+    import psutil
+
+    memory = psutil.virtual_memory()
+    memory_total = memory.total
+    memory_available = memory.available
+    memory_percent = memory.percent
+    try:
+        from utils import host_memory
+
+        _budgets = host_memory.cgroup_memory_budgets()
+        _headroom_mib = host_memory.cgroup_headroom_mib(_budgets)
+        _limit_mib = host_memory.cgroup_limit_mib(_budgets)
+        if _limit_mib is not None:
+            memory_total = min(memory_total, _limit_mib * 1024**2)
+        if _headroom_mib is not None:
+            memory_available = min(memory_available, _headroom_mib * 1024**2)
+        if _limit_mib is not None or _headroom_mib is not None:
+            memory_available = min(memory_available, memory_total)
+            memory_percent = (
+                round((memory_total - memory_available) / memory_total * 100, 1)
+                if memory_total
+                else memory_percent
+            )
+    except Exception as e:
+        logger.debug(f"Failed to read the cgroup memory limit: {e}")
+    return memory_total, memory_available, memory_percent
+
+
+def _monitor_history_system() -> dict[str, Any]:
+    total, available, _percent = _host_memory(logger)
+    gpu = inference_gpu = None
+    # Can import torch, so only while recording is on.
+    if not _hw_module.DETECTION_COMPLETE.is_set():
+        start_background_detection()
+    else:
+        gpu, inference_gpu = _get_cached_system_gpu_info(logger, max_age_s = 5.0)
+    return {
+        "ram_used_gb": max(0, total - available) / 1024**3,
+        "gpu": gpu,
+        "inference_gpu": inference_gpu,
+    }
+
+
 @app.get("/api/system")
 def get_system_info(
     current_subject: str = Depends(get_current_subject),
@@ -3604,6 +3749,7 @@ def get_system_info(
                 except Exception as exc:
                     _media_probe_failed = True
                     logger.debug("quantised streaming capability unavailable: %s", exc)
+        _measure_media_offers_once()
 
     gpu_info, inference_gpu_info = _get_cached_system_gpu_info(
         logger,
@@ -3611,29 +3757,7 @@ def get_system_info(
         **({} if gpu_max_age is None else {"max_age_s": _system_gpu_max_age_s(gpu_max_age)}),
     )
 
-    memory = psutil.virtual_memory()
-    memory_total = memory.total
-    memory_available = memory.available
-    memory_percent = memory.percent
-    try:
-        from utils import host_memory
-
-        _budgets = host_memory.cgroup_memory_budgets()
-        _headroom_mib = host_memory.cgroup_headroom_mib(_budgets)
-        _limit_mib = host_memory.cgroup_limit_mib(_budgets)
-        if _limit_mib is not None:
-            memory_total = min(memory_total, _limit_mib * 1024**2)
-        if _headroom_mib is not None:
-            memory_available = min(memory_available, _headroom_mib * 1024**2)
-        if _limit_mib is not None or _headroom_mib is not None:
-            memory_available = min(memory_available, memory_total)
-            memory_percent = (
-                round((memory_total - memory_available) / memory_total * 100, 1)
-                if memory_total
-                else memory_percent
-            )
-    except Exception as e:
-        logger.debug(f"Failed to read the cgroup memory limit: {e}")
+    memory_total, memory_available, memory_percent = _host_memory(logger)
 
     from core.inference.gpu_residency import media_load_frees_host_mib
 
@@ -3728,9 +3852,10 @@ def get_system_info(
         "dense_quant_schemes": _dense_quant_schemes(),
         "slow_media_rows": dict(_slow_media_rows),
         "media_cards": dict(_media_cards),
+        "media_offers": (_offers := _current_media_offers()),
         "media_gguf_max_gb": dict(_media_gguf_limits),
         "quantised_streaming": _quantised_streaming(),
-        "media_capabilities_pending": _media_capabilities_pending(),
+        "media_capabilities_pending": _media_capabilities_pending() or _offers is None,
         "diffusers_offload_tiers": _diffusers_offload_tiers(gpu_info),
         "nvfp4_diffusion": _nvfp4_diffusion_enabled(),
         "checkpoint_quant_formats": (_quant_formats := _checkpoint_quant_formats()),

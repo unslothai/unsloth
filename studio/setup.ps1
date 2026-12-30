@@ -6554,6 +6554,11 @@ if ((Test-Path -LiteralPath $VenvDir -PathType Container) -and -not $NoTorchMode
     if (Test-Path -LiteralPath $VenvPyExe) {
         $_verProbe = Invoke-BoundedPythonProbe -PythonExe $VenvPyExe -Code 'import torch; print(torch.__version__)'
         $torchVer = $_verProbe.Output.Trim()
+        # A reinstall brings the same file back, and unsigned again.
+        $_torchRefused = $_verProbe.Error -match 'WinError 4551'
+        if ($_torchRefused) {
+            substep "Windows blocked a PyTorch library for now -- keeping the installed PyTorch." "Yellow"
+        }
         if ($_verProbe.Ok -and $torchVer) {
             if ($torchVer -match '\+(cu\d+)') {
                 $installedTorchTag = $Matches[1]
@@ -6578,14 +6583,18 @@ if ((Test-Path -LiteralPath $VenvDir -PathType Container) -and -not $NoTorchMode
         } elseif (Test-VenvTorchIsCuda -VenvPath $VenvDir) {
             # Keep the CUDA family, or the no-wipe escape has nothing to preserve.
             $installedTorchTag = Get-VenvTorchCudaTag -VenvPath $VenvDir
-            substep "PyTorch did not respond but this venv holds a $installedTorchTag build -- keeping it." "Yellow"
-            substep "If training fails, reboot and update the NVIDIA driver." "Yellow"
+            if (-not $_torchRefused) {
+                substep "PyTorch did not respond but this venv holds a $installedTorchTag build -- keeping it." "Yellow"
+                substep "If training fails, reboot and update the NVIDIA driver." "Yellow"
+            }
             $torchVer = Get-VenvTorchCudaVersion -VenvPath $VenvDir
             # A half-written torch leaves a +cu* version.py too; force the reinstall.
-            if ($_verProbe -and -not $_verProbe.TimedOut) {
+            if ($_verProbe -and -not $_verProbe.TimedOut -and -not $_torchRefused) {
                 $script:TorchImportDefinitivelyFailed = $true
                 substep "PyTorch failed to import rather than timing out -- reinstalling the same family in place." "Yellow"
             }
+        } elseif ($_torchRefused) {
+            $installedTorchTag = "cpu"
         } else {
             $shouldRebuild = $true
         }

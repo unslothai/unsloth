@@ -13,6 +13,7 @@ import {
 import {
   type GgufVariantPresentationGroup,
   groupGgufVariantsForPicker,
+  isUnusableH3Quant,
   preferredGgufVariantByGroup,
 } from "./variant-presentation.ts";
 
@@ -33,6 +34,8 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
     cardGb,
     hostQuantLadder = false,
     vulkanCardGb,
+    largestGb,
+    ladderFitOf = fitOf,
     repoId = null,
     tablesStream = false,
   }: {
@@ -43,6 +46,8 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
     /** CPU-only or Mac image GGUFs start from the accuracy-first ladder. */
     hostQuantLadder?: boolean;
     vulkanCardGb?: number;
+    largestGb?: number;
+    ladderFitOf?: (sizeBytes: number) => GgufFitClass;
     repoId?: string | null;
     tablesStream?: boolean;
   },
@@ -50,14 +55,16 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
   const preferredByGroup = preferredGgufVariantByGroup(groups, defaultVariant);
   const recommended = new Map<string, string>();
   for (const group of groups) {
+    const usable = group.variants.filter((variant) => !isUnusableH3Quant(variant.filename));
+    if (largestGb !== undefined && usable.every((v) => classifyVariantFitOnCard(fitOf, v, cardGb) === "oom")) continue;
     const ladderPick =
-      hostQuantLadder && anyBudget ? hostImageQuantPick(group.variants, fitOf, repoId, vulkanCardGb) : null;
-    const preferred = ladderPick ?? preferredByGroup.get(group.key) ?? null;
+      hostQuantLadder && anyBudget ? hostImageQuantPick(usable, ladderFitOf, repoId, vulkanCardGb, largestGb) : null;
+    const preferred = ladderPick ?? usable.find((variant) => variant === preferredByGroup.get(group.key)) ?? null;
     const pick =
       !anyBudget && !budgetKnown
         ? preferred
         : (recommendedQuantForDevice(
-            group.variants,
+            usable,
             fitOf,
             preferred,
             cardGb,
@@ -70,25 +77,30 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
   return recommended;
 }
 
-/** Downloaded first, then by fit; recommended leads its tier; fits largest first, else smallest. */
+/**
+ * Downloaded first, then by fit; recommended leads its tier; fits largest first, else smallest.
+ * `recommendedLeads`: picture and video models stream what the card cannot hold, so theirs leads whenever it runs.
+ */
 export function orderGgufVariantsForPicker<T extends OrderableVariant>(
   groups: readonly GgufVariantPresentationGroup<T>[],
   fitOfVariant: (variant: T) => GgufFitClass,
   recommendedByGroup: ReadonlyMap<string, string>,
+  recommendedLeads = false,
 ): T[] {
-  const tierOf = (variant: T) => {
+  const tierOf = (variant: T, recommended?: string) => {
     const fit = fitOfVariant(variant);
-    if (fit === "oom") {
+    if (fit === "oom" || (recommendedLeads && isUnusableH3Quant(variant.filename))) {
       return 4;
     }
-    const base = fit === "fits" ? 0 : 1;
+    const leads = recommendedLeads && variant.quant === recommended;
+    const base = fit === "fits" || leads ? 0 : 1;
     return variant.downloaded ? base : base + 2;
   };
   return groups.flatMap((group) => {
     const recommended = recommendedByGroup.get(group.key);
     return [...group.variants].sort((a, b) => {
-      const aTier = tierOf(a);
-      const bTier = tierOf(b);
+      const aTier = tierOf(a, recommended);
+      const bTier = tierOf(b, recommended);
       if (aTier !== bTier) {
         return aTier - bTier;
       }
@@ -115,8 +127,11 @@ export function pickerOrderedGgufVariants<T extends OrderableVariant>(
     cardGb: number;
     hostQuantLadder?: boolean;
     vulkanCardGb?: number;
+    largestGb?: number;
+    ladderFitOf?: (sizeBytes: number) => GgufFitClass;
     repoId?: string | null;
     tablesStream?: boolean;
+    recommendedLeads?: boolean;
   },
 ): { ordered: T[]; recommended: ReadonlySet<string> } {
   const groups = groupGgufVariantsForPicker(variants);
@@ -129,6 +144,7 @@ export function pickerOrderedGgufVariants<T extends OrderableVariant>(
     groups,
     (variant) => classifyVariantFitOnCard(budget.fitOf, variant, budget.cardGb),
     recommendedByGroup,
+    budget.recommendedLeads,
   );
   return { ordered, recommended: new Set(recommendedByGroup.values()) };
 }

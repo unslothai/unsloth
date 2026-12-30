@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import atexit
+import os
 import sys
 import threading
 from typing import Any, Optional
@@ -65,3 +67,19 @@ def drain_gpu_before_exit(status: int = 0, timeout: float = DRAIN_TIMEOUT_S) -> 
                 pass
         _terminate_current_process(status)
     return True
+
+
+def end_child_on_windows_rocm(status: int = 0) -> None:
+    """Last line of a child that used the GPU: a faulted HIP context can hang the ordinary exit. No-op elsewhere."""
+    if sys.platform != "win32" or _hip_torch() is None:
+        return
+    # CPython's exit order; multiprocessing's exit function flushes the child's queues.
+    threading._shutdown()
+    atexit._run_exitfuncs()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:  # noqa: BLE001
+            pass
+    drain_gpu_before_exit(status)
+    os._exit(status)

@@ -7,6 +7,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { type Element, jsxRuntime, open, react, zustandCreate } from "./component-view.ts";
+import { keepUnchanged } from "../../src/lib/keep-unchanged.ts";
+import * as lastPrompt from "../../src/lib/last-prompt.ts";
 import ts from "./typescript.mjs";
 
 const SRC = fileURLToPath(new URL("../../src/", import.meta.url));
@@ -70,6 +72,7 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
     lookup: null as Promise<void> | null,
     openStory: (_way: string) => {},
     notes: [] as string[],
+    actions: [] as { label: string; onClick: () => void }[],
     listening: { here: new Set<string>(), fetching: null as string | null, cancelled: null as string | null, error: null as string | null, open: null as string | null, opening: null as Promise<void> | null, reads: 0, broken: 0 },
     active: true,
     address,
@@ -91,7 +94,10 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
     if (world.hold) await new Promise<void>((done) => (world.release = done));
     world.made.push(made);
   };
-  const note = (text: unknown) => void world.notes.push(String(text));
+  const note = (text: unknown, options?: { action?: (typeof world.actions)[number] }) => {
+    world.notes.push(String(text));
+    if (options?.action) world.actions.push(options.action);
+  };
   const toast = Object.assign(note, { info: note, error: note, success: note, warning: note, loading: note, dismiss: () => {} });
   const chat = withPlain({
     useChatRuntimeStore: create(() => ({ beginModelLoading: () => 1, endModelLoading: () => {}, keepModelsLoaded: false, setCheckpoint: () => {} })),
@@ -190,7 +196,8 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
     "@/features/library/store": withPlain({ useLibraryStore: create(() => ({ items: [], refresh: async () => {} })) }),
     "@/lib/gallery-flags": { subscribeGalleryChanged: () => () => {} },
     "@/lib/model-lifecycle-events": withPlain({ subscribeModelLifecycle: () => () => {}, subscribeModelDeleted: () => () => {} }),
-    "@/lib/last-prompt": { readLastPrompt: () => "", saveLastPrompt: () => {} },
+    "@/lib/keep-unchanged": { keepUnchanged },
+    "@/lib/last-prompt": lastPrompt,
     "@/lib/toast": { toast },
     "@/lib/model-error-message": { modelErrorParts: (summary: string) => ({ summary }) },
     "@/lib/evicted-toast": withPlain({ evictedSlotsFrom: () => [], evictedToastOptions: () => ({}) }),
@@ -296,7 +303,7 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
   const selector = () => (one("ModelSelector") ?? box().frame.picker.props.children).props;
   const act = async (run: () => unknown) => { run(); await settle(); };
   return {
-    world, simple, clones, songs, heard, settle, story: audio("story/story-run.ts"), find: view.find,
+    world, simple, clones, songs, heard, settle, audio, story: audio("story/story-run.ts"), find: view.find,
     picker: () => selector().value as string,
     getting: () => { const now = (box().frame ?? box()).getting; return now && { id: now.id, line: now.line, opening: now.opening, stop: now.onStop }; },
     asked: () => { const now = box().frame ?? box(); return now.getting ? null : now.asked; },

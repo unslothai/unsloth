@@ -11,6 +11,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / ".github" / "workflows" / "studio-windows-installer-smoke.yml"
+BUNDLED_WORKFLOW = REPO / ".github" / "workflows" / "studio-windows-ui-smoke.yml"
 INFERENCE_WORKFLOW = REPO / ".github" / "workflows" / "studio-windows-inference-smoke.yml"
 JOB = "small-checks"
 
@@ -114,8 +115,8 @@ def test_a_failing_phase_still_lets_the_others_on_that_box_report():
     )
 
 
-def test_the_merged_job_did_not_absorb_the_two_long_jobs():
-    jobs = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))["jobs"]
-    assert set(jobs) == {JOB}, sorted(jobs)
-    inference = yaml.safe_load(INFERENCE_WORKFLOW.read_text(encoding = "utf-8"))["jobs"]
-    assert {"inference-smoke", "no-vs-cpu"} <= set(inference), sorted(inference)
+def test_the_long_jobs_keep_their_own_machines():
+    """no-vs-cpu hides Visual Studio and installs cold, so its install cannot be the shared one."""
+    assert set(yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))["jobs"]) == {JOB}
+    for path, job in ((INFERENCE_WORKFLOW, "no-vs-cpu"), (BUNDLED_WORKFLOW, "ui-smoke")):
+        assert set(yaml.safe_load(path.read_text(encoding = "utf-8"))["jobs"]) == {job}, path.name

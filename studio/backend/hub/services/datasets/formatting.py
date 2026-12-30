@@ -56,7 +56,7 @@ from hub.utils.paths import (
 )
 from hub.utils.hf_tokens import cached_read_refused, recording_a_request_token_fetch
 from utils.datasets.audio_decode import ensure_audio_decoding
-from utils.paths.path_utils import drop_shadowed_appledouble_names
+from utils.paths.path_utils import drop_shadowed_appledouble_names, names_own_place
 from utils.upright import turn_upright
 
 logger = get_logger(__name__)
@@ -70,7 +70,7 @@ _MISSING_DATASET_DETAIL = "This dataset is no longer on disk. Add it again or pi
 
 def _is_local_dataset_ref(dataset_name: str) -> bool:
     normalized = normalize_path(str(dataset_name or "").strip())
-    return Path(normalized).expanduser().is_absolute()
+    return names_own_place(Path(normalized).expanduser())
 
 
 def _datasets_reads_locally(dataset_name: str) -> bool:
@@ -233,6 +233,16 @@ class _DecodedPreviewRows:
 def _decode_preview_rows_once(preview_slice):
     from datasets import Dataset
     return _DecodedPreviewRows(preview_slice) if type(preview_slice) is Dataset else preview_slice
+
+
+def _grpo_warning(rows) -> Optional[str]:
+    from datasets import Dataset
+    from core.training.grpo import auto_columns_warning
+    try:
+        return auto_columns_warning(rows) if type(rows) is Dataset else None
+    except Exception as e:
+        logger.warning(f"GRPO column check failed (non-fatal): {e}")
+        return None
 
 
 def _serialize_preview_rows(rows):
@@ -807,7 +817,7 @@ def check_format_response(
         )
         if total_rows is None and hub_rows is not None:
             total_rows = hub_rows()
-        preview_slice = _decode_preview_rows_once(preview_slice)
+        raw_slice, preview_slice = preview_slice, _decode_preview_rows_once(preview_slice)
 
         more_rows = total_rows is None or total_rows > PREVIEW_SIZE
         result = check_dataset_format(preview_slice, is_vlm = request.is_vlm, more_rows = more_rows)
@@ -862,6 +872,9 @@ def check_format_response(
             preview_samples = preview_samples,
             total_rows = total_rows,
             warning = warning,
+            grpo_warning = None
+            if result.get("is_image") or result.get("is_audio")
+            else _grpo_warning(raw_slice),
         )
 
     except HTTPException:

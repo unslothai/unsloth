@@ -279,3 +279,64 @@ def test_the_edit_list_names_models_that_change_pictures(library, monkeypatch):
     ]
     assert listed(chat_models.EDITS) == ["flux1-merge-Q4_K_M.gguf"]
     assert listed(chat_models.DRAWS) == ["sdxl-only.safetensors"]
+
+
+def test_a_model_whose_denoiser_lies_in_its_fp8_repo_is_listed(library, monkeypatch):
+    from core.inference import diffusion_prequant
+
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", "1")
+    repo = "unsloth/Z-Image-Turbo"
+    folder = library("base", "transformer/config.json", repo_id = repo)
+    pipeline = {
+        "_class_name": "ZImagePipeline",
+        "transformer": ["diffusers", "ZImageTransformer2DModel"],
+    }
+    (folder / "model_index.json").write_text(json.dumps(pipeline))
+    assert _files() == []
+    monkeypatch.setattr(diffusion_prequant, "cached_prequant_stands_in", lambda name: name == repo)
+    index.invalidate_index()
+    assert _files() == [(repo, "")]
+
+
+def test_a_folder_of_ones_own_never_becomes_a_repo_id(library, monkeypatch):
+    from core.inference import diffusion_prequant
+
+    folder = library("Z-Image-Turbo", "transformer/config.json")
+    pipeline = {"_class_name": "ZImagePipeline", "transformer": ["diffusers", "X"]}
+    (folder / "model_index.json").write_text(json.dumps(pipeline))
+    monkeypatch.setattr(diffusion_prequant, "cached_prequant_stands_in", lambda name: True)
+    monkeypatch.setattr(chat_models, "_loads_for_chat", lambda pick, workflows: True)
+    index.invalidate_index()
+    assert "Z-Image-Turbo" not in [path for path, _ in _files()]
+
+
+def test_a_failed_engine_probe_hides_no_model(library, monkeypatch):
+    from core.inference import media_locality
+
+    def broken(*args, **kwargs):
+        raise OSError("probe failed")
+
+    folder = library("quants", "flux1-merge-Q4_K_M.gguf")
+    monkeypatch.setattr(media_locality, "predicted_engine", broken)
+    assert _files() == [(str(folder), "flux1-merge-Q4_K_M.gguf")]
+
+
+def test_a_checkpoint_only_pytorch_runs_is_not_listed_without_it(library, monkeypatch):
+    from core.inference import diffusion_engine_router, torch_free
+
+    library("fp8", "flux1-dev-fp8.safetensors")
+    gguf = library("quants", "flux1-merge-Q4_K_M.gguf")
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", raising = False)
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: True)
+    cpu = SimpleNamespace(backend = "cpu", device = "cpu")
+    monkeypatch.setattr(diffusion_engine_router, "resolve_diffusion_device_target", lambda: cpu)
+    assert _files() == [(str(gguf), "flux1-merge-Q4_K_M.gguf")]
+
+
+def test_the_edit_list_leaves_out_models_that_split_a_picture_into_layers(library):
+    library("layers", "Qwen-Image-Layered-Q4_K_M.gguf")
+    listed = lambda workflows: [
+        m.pick.gguf_filename for m in chat_models.chat_image_models(workflows)
+    ]
+    assert listed(chat_models.EDITS) == []
+    assert listed(chat_models.DRAWS | chat_models.EDITS) == ["Qwen-Image-Layered-Q4_K_M.gguf"]

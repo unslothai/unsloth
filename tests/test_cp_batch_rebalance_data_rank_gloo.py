@@ -108,8 +108,7 @@ def _worker(rank, world, port, out_dir, kind):
 
 
 @pytest.mark.skipif(
-    "train_sampling_strategy"
-    not in getattr(transformers.TrainingArguments, "__dataclass_fields__", {}),
+    not hasattr(transformers.trainer_pt_utils, "BatchRebalanceSampler"),
     reason = "this transformers has no train_sampling_strategy = 'batch_rebalance'",
 )
 @pytest.mark.parametrize("kind", ["sft", "dpo"])

@@ -143,7 +143,9 @@ def _answer(app, **body):
 
 
 def _matched(repo, shape = PORTRAIT):
-    """The photo's shape at about 1 MP, on the grid of the model."""
+    small = {"flux.3-klein": (384, 688, 624, 416), "qwen-image-2.1": (384, 672, 640, 416)}
+    if sides := small.get(detect_family(repo).name):
+        return sides[:2] if shape is PORTRAIT else sides[2:]
     if detect_family(repo).dimension_multiple == 32:
         return {PORTRAIT: (768, 1376), LANDSCAPE: (1248, 832)}[shape]
     return {PORTRAIT: (768, 1360), LANDSCAPE: (1248, 832)}[shape]
@@ -163,10 +165,83 @@ def test_pytorch_edit_without_a_size_keeps_the_first_photos_shape(
         assert _answer(app, init_image = _photo(shape), **second, **named) == (expected, "reference")
 
 
+@pytest.mark.parametrize("workflow", ["reference", "edit"])
+@pytest.mark.parametrize("device, expected", [("cpu", (384, 688)), ("vulkan", (768, 1360))])
+def test_a_klein_edit_starts_small_only_on_the_processor(
+    studio, tmp_path, device, expected, workflow
+):
+    backend = _native(tmp_path, NATIVE["flux.3-klein"])
+    backend._state = dataclasses.replace(backend._state, device = device)
+    app = studio(backend)
+    assert _answer(app, init_image = _photo(PORTRAIT), workflow = workflow) == (expected, workflow)
+
+
+@pytest.mark.parametrize("family", ["flux.3-klein", "qwen-image-2.1"])
+def test_a_pytorch_edit_starts_small_unless_a_detail_is_named(
+    studio, fake_runtime, tmp_path, family
+):
+    app = studio(_pytorch(tmp_path, PYTORCH[family]))
+    body = {"init_image": _photo(PORTRAIT), "workflow": "edit"}
+    assert _answer(app, **body) == (_matched(PYTORCH[family]), "edit")
+    if family == "qwen-image-2.1":
+        assert _answer(app, reference_resolution = 1024, **body)[0] == (768, 1376)
+
+
+@pytest.mark.parametrize(
+    "family, on_card",
+    [("flux.3-klein", None), ("qwen-image-2.1", 2048), ("minimax-h3-image", None)],
+)
+def test_the_status_names_the_small_edit_size_on_the_processor(tmp_path, family, on_card):
+    backend = _native(tmp_path, NATIVE[family])
+    small = None if family == "minimax-h3-image" else 512
+    assert backend.status()["conditioning"]["edit_output_resolution"] == small
+    backend._state = dataclasses.replace(backend._state, device = "vulkan")
+    assert backend.status()["conditioning"]["edit_output_resolution"] == on_card
+
+
+def test_the_switch_keeps_the_usual_edit_size(monkeypatch, studio, tmp_path):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CPU_START_SIZE", "0")
+    app = studio(_native(tmp_path, NATIVE["flux.3-klein"]))
+    assert _answer(app, init_image = _photo(PORTRAIT), workflow = "reference")[0] == (768, 1360)
+
+
+def test_an_edit_asked_for_in_chat_starts_small_too():
+    from core.inference.generate_image_tool import _shape_of
+
+    def shape(family, device):
+        return tuple(_shape_of(_photo((1024, 1024)), {"family": family, "device": device}).values())
+
+    assert shape("flux.3-klein", "cpu") == (512, 512)
+    assert shape("flux.3-klein", "cuda") == shape("flux.2-klein", "cpu") == (1024, 1024)
+
+
 def test_ideogram_edit_without_a_size_returns_the_photos_own_size(studio, fake_runtime, tmp_path):
     app = studio(_pytorch(tmp_path, IDEOGRAM))
     assert _answer(app, init_image = _photo(PORTRAIT), workflow = "reference")[0] == PORTRAIT
     assert _answer(app, init_image = _photo(PORTRAIT))[0] == PORTRAIT
+
+
+def test_ideogram_gallery_distinguishes_matching_from_custom(studio, fake_runtime, tmp_path):
+    # The final sizes agree but only the first request denoises at 768 x 416.
+    app = studio(_pytorch(tmp_path, IDEOGRAM))
+    client = TestClient(app)
+    root = "/api/inference/images"
+    for size, matched in (({}, True), ({"width": 768, "height": 432}, None)):
+        response = client.post(
+            f"{root}/generate",
+            json = {
+                "prompt": "make it snow",
+                "init_image": _photo((768, 432)),
+                "workflow": "edit",
+                **size,
+            },
+        )
+        assert response.status_code == 200
+        image = response.json()["images"][0]
+        assert (image["width"], image["height"]) == (768, 432)
+        records = client.get(f"{root}/gallery").json()["images"]
+        saved = next(row for row in records if row["id"] == image["id"])
+        assert saved.get("edit_match_source") is matched
 
 
 def test_a_reference_never_grows_to_the_larger_edit_size(studio, fake_runtime, tmp_path):

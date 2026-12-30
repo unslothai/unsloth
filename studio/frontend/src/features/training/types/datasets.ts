@@ -17,6 +17,7 @@ export type CheckFormatResponse = {
   is_audio?: boolean;
   multimodal_columns?: string[] | null;
   warning?: string | null;
+  grpo_warning?: string | null;
 };
 
 export type UploadDatasetResponse = {

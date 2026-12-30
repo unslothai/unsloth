@@ -415,7 +415,6 @@ def _decode_rows(A, B, quant_state, bias):
         not A.is_cuda
         or A.dtype not in (torch.float16, torch.bfloat16)
         or B.device != A.device
-        or getattr(quant_state, "dtype", None) is not A.dtype
         or getattr(quant_state, "quant_type", None) != "nf4"
         or len(quant_state.shape) != 2
     ):
@@ -435,7 +434,8 @@ def _decode_rows(A, B, quant_state, bias):
     )
     if result is not None:
         return result.reshape(*A.shape[:-1], N)
-    if rows > 16:
+    # Unlike the one launch, these answer in the dtype the weight had before it was quantized.
+    if rows > 16 or quant_state.dtype is not A.dtype:
         return None
     if rows == 1:
         compiling = torch.compiler.is_compiling()
