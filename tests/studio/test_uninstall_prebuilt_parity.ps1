@@ -44,6 +44,8 @@ foreach ($lock in $shLocks) {
 
 Check "uninstall.sh removes the audio.cpp link farm"  ($shText  -match 'unsloth-audiocpp-links')
 Check "uninstall.ps1 removes the audio.cpp link farm" ($ps1Text -match 'unsloth-audiocpp-links')
+Check "uninstall.sh removes the import index"  ($shText  -match 'import_index')
+Check "uninstall.ps1 removes the import index" ($ps1Text -match 'import_index')
 
 Check "uninstall.sh sweeps stale install locks"  ($shText  -match '\.install\.lock\.stale\.')
 Check "uninstall.ps1 sweeps stale install locks" ($ps1Text -match '\.install\.lock\.stale\.')

@@ -10139,6 +10139,8 @@ export const nl = {
       ownParts: "Dit is inclusief de bestanden van dit model in {assets} ({size}).",
       retained: "{size} aan gedeelde onderdelen blijft op schijf: {assets} is nog nodig voor {models}.",
       freeable: "Hierdoor blijft ook {size} aan gedeelde onderdelen ({assets}) achter die nergens anders voor nodig zijn. Verwijder ze met Ruimte vrijmaken op het tabblad Op apparaat.",
+      unread: "Unsloth kan {path} nu niet lezen. Een model daar heeft deze bestanden misschien nodig.",
+      ownFiles: "{names} staat in een van je eigen mappen. Unsloth telt het ook niet meer mee als je die map uit de modelmappen verwijdert.",
     },
     transport: {
       title: "Andere overdrachtsmodus",

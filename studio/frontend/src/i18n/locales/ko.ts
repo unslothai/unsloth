@@ -9598,6 +9598,8 @@ export const ko = {
       ownParts: "{assets}에 있는 이 모델의 파일({size})도 포함됩니다.",
       retained: "공유 자산 {size}은(는) 디스크에 남습니다. {assets}은(는) 여전히 {models}에서 필요합니다.",
       freeable: "다른 곳에서 필요하지 않은 공유 자산 {size}({assets})도 남습니다. 기기 탭의 공간 확보로 제거하세요.",
+      unread: "지금 Unsloth가 {path}을(를) 읽을 수 없습니다. 그곳의 모델에 이 파일이 필요할 수 있습니다.",
+      ownFiles: "{names}은(는) 사용자의 폴더에 있습니다. 모델 폴더에서 해당 폴더를 제거해도 Unsloth가 이 파일을 더 이상 고려하지 않습니다.",
     },
     transport: {
       title: "다른 전송 모드",

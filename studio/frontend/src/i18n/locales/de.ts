@@ -9771,6 +9771,8 @@ export const de = {
       ownParts: "Darin enthalten sind die Dateien dieses Modells in {assets} ({size}).",
       retained: "{size} an gemeinsam genutzten Dateien bleiben auf der Festplatte: {assets} wird noch von {models} benötigt.",
       freeable: "Dabei bleiben außerdem {size} an gemeinsam genutzten Dateien ({assets}) zurück, die nichts anderes mehr benötigt. Entferne sie mit „Speicherplatz freigeben“ im Tab „Auf dem Gerät“.",
+      unread: "Unsloth kann {path} gerade nicht lesen. Ein Modell dort braucht diese Dateien vielleicht.",
+      ownFiles: "{names} liegt in einem deiner eigenen Ordner. Unsloth zählt die Datei auch dann nicht mehr mit, wenn du diesen Ordner aus den Modellordnern entfernst.",
     },
     transport: {
       title: "Anderer Übertragungsmodus",

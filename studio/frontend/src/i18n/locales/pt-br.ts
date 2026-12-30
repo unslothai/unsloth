@@ -9709,6 +9709,8 @@ export const ptBR = {
       ownParts: "Isso inclui os arquivos deste modelo em {assets} ({size}).",
       retained: "{size} de recursos compartilhados continuam no disco: {assets} ainda é necessário para {models}.",
       freeable: "Isso também deixa {size} de recursos compartilhados ({assets}) de que nada mais precisa. Remova-os com Liberar espaço na aba No dispositivo.",
+      unread: "O Unsloth não consegue ler {path} agora. Um modelo que esteja lá pode precisar destes arquivos.",
+      ownFiles: "{names} está em uma das suas próprias pastas. O Unsloth também deixa de contá-lo se você remover essa pasta das pastas de modelos.",
     },
     transport: {
       title: "Modo de transferência diferente",
