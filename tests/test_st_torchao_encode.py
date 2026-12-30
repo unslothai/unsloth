@@ -27,7 +27,7 @@ def model(tmp_path):
     config = transformers.BertConfig(
         vocab_size = 8,
         hidden_size = 16,
-        num_hidden_layers = 1,
+        num_hidden_layers = 3,
         num_attention_heads = 2,
         intermediate_size = 32,
     )
@@ -53,7 +53,32 @@ def test_an_int8_model_encodes(model, device):
     assert not query.weight.is_inference()
 
 
-def test_other_models_move_as_before(model):
+def test_an_int8_model_moves_in_inference_mode(model):
+    # Newer sentence-transformers leave inference mode in encode() themselves, so ask for the move directly.
+    quantization.quantize_(model[0].auto_model, quantization.Int8WeightOnlyConfig())
+    with torch.inference_mode():
+        model.to("cpu")
+    query = model[0].auto_model.encoder.layer[0].attention.self.query
+    assert type(query.weight).__module__.startswith("torchao.")
+    assert not query.weight.is_inference()
+
+
+def test_only_torchao_models_leave_inference_mode(model, monkeypatch):
+    modes = []
+    move = torch.nn.Module._apply
+
+    def record(self, *args, **kwargs):
+        modes.append(torch.is_inference_mode_enabled())
+        return move(self, *args, **kwargs)
+
+    monkeypatch.setattr(torch.nn.Module, "_apply", record)
     weights = list(model.parameters())
-    model.encode(["red"])
+    with torch.inference_mode():
+        model.to("cpu")
+    assert modes and all(modes)
     assert all(new is old for new, old in zip(model.parameters(), weights))
+    quantization.quantize_(model[0].auto_model, quantization.Int8WeightOnlyConfig())
+    modes.clear()
+    with torch.inference_mode():
+        model.to("cpu")
+    assert modes and not any(modes)
