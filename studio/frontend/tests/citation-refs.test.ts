@@ -316,7 +316,7 @@ test("an amount the passage gives to something else is not cited", () => {
   assert.equal(cited(possessive, possessive.replace("$45", "$25") + " " + possessive.replace("Basic", "Family")), "");
   const wage = "Alice earns $45 per hour on weekends.";
   for (const text of ["She earns $45 per hour on weekends.", "Her weekend rate is $45 per hour."])
-    assert.equal(cited(wage, "Alice earns $25 per hour on weekdays. " + text), " [1]");
+    assert.equal(cited(wage, "Alice earns $25 per hour on weekdays. " + text), " 【source:1】");
   assert.equal(cited(wage, "Alice earns $25 per hour on weekdays. Bob earns $45 per hour on weekends."), "");
   const billed = "The Basic plan is billed at a monthly rate of $45.";
   assert.equal(cited(billed, "The Basic plan is billed at a monthly rate of $25 initially. The Basic plan's current rate is $45 per month."), " 【source:1】");
