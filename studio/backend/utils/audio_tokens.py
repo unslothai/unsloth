@@ -99,11 +99,13 @@ def declares_audio_token(tok_config: dict) -> bool:
 def _reset_english_only_whisper_prefix(processor):
     """English-only Whisper (eos 50256) must get no language or task token, or transcripts shift."""
     tokenizer = getattr(processor, "tokenizer", None)
-    if getattr(tokenizer, "eos_token_id", None) != 50256:
-        return False
-    tokenizer.language = tokenizer.task = None
-    tokenizer.set_prefix_tokens()
-    return True
+    english_only = getattr(tokenizer, "eos_token_id", None) == 50256
+    if english_only:
+        tokenizer.language = tokenizer.task = None
+    # Transformers 4.57 ignores the language and task it was loaded with where the repo has a tokenizer.json.
+    if hasattr(tokenizer, "set_prefix_tokens"):
+        tokenizer.set_prefix_tokens()
+    return english_only
 
 
 def _whisper_vocab_size(folder: Path) -> Optional[int]:
