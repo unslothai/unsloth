@@ -32,13 +32,11 @@ import {
   openUsage,
   useUsageDialogStore,
 } from "./usage-dialog-store";
-import { UsageLimits, useFullestLimit } from "./usage-limits";
+import { UsageLimits } from "./usage-limits";
 import { UsageList } from "./usage-list";
 import { UsageModelDialog } from "./usage-model-dialog";
-import { costLabel, formatAmount } from "./usage-parts";
+import { UsageStat, costLabel, formatAmount } from "./usage-parts";
 import {
-  LOCAL_PROVIDER,
-  TOKEN_KINDS,
   USAGE_RANGES,
   USAGE_SOURCES,
   USAGE_VIEWS,
@@ -49,12 +47,13 @@ import {
   type UsageSource,
   type UsageTokens,
   type UsageViewName,
-  amountsByKind,
+  amount,
   byAmount,
   cacheShare,
   cacheUnknownInput,
   chartLines,
   formatCost,
+  newInput,
   oneOf,
   providerColors,
   shareLabel,
@@ -73,6 +72,11 @@ const RANGE_OPTIONS = [
   { value: "7d", label: "7d" },
   { value: "30d", label: "30d" },
   { value: "90d", label: "90d" },
+] as const;
+const VIEW_OPTIONS = [
+  { value: "tokens", label: "Tokens" },
+  { value: "cost", label: "Cost" },
+  { value: "limits", label: "Limits" },
 ] as const;
 const SOURCE_LABELS: Record<UsageSource, string> = {
   chats: "Chats",
@@ -201,13 +205,7 @@ function ActivitySelect({
   );
 }
 
-const CHIP =
-  "flex h-8 max-w-56 cursor-pointer items-center gap-2 rounded-full px-3 text-ui-13 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
-const CHIP_ON = "bg-accent text-foreground";
-const CHIP_OFF =
-  "text-muted-foreground hover:bg-accent/50 hover:text-foreground";
-
-function ProviderChips({
+function ProviderList({
   report,
   metric,
   onChoose,
@@ -218,188 +216,97 @@ function ProviderChips({
 }): ReactElement {
   const locale = useLocale();
   const color = providerColors(report.providers);
-  const known = report.providers.some(({ id }) => id === report.provider);
+  const whole = report.providers.reduce(
+    (sum, row) => sum + amount(row, metric),
+    0,
+  );
   return (
-    <fieldset className="-mx-1 flex flex-wrap gap-1">
-      <legend className="sr-only">Provider</legend>
-      <button
-        type="button"
-        aria-pressed={!report.provider}
-        onClick={() => onChoose(undefined)}
-        className={cn(CHIP, report.provider ? CHIP_OFF : CHIP_ON)}
-      >
-        All
-      </button>
-      {byAmount(report.providers, "tokens").map((provider) => (
-        <button
-          key={provider.id}
-          type="button"
-          aria-pressed={provider.id === report.provider}
-          title={provider.label}
-          onClick={() =>
-            onChoose(provider.id === report.provider ? undefined : provider.id)
-          }
-          className={cn(
-            CHIP,
-            provider.id === report.provider ? CHIP_ON : CHIP_OFF,
-          )}
-        >
-          <span
-            className="size-2 shrink-0 rounded-full"
-            style={{ backgroundColor: color(provider.id) }}
-          />
-          <span className="truncate">{provider.label}</span>
-          <span className="shrink-0 tabular-nums opacity-70">
-            {metric === "cost"
-              ? costLabel(provider, provider.id, locale)
-              : formatAmount(provider.totalTokens, metric, locale)}
-          </span>
-        </button>
-      ))}
-      {report.provider && !known ? (
-        <span className={cn(CHIP, CHIP_ON, "cursor-default")}>No usage</span>
-      ) : null}
-    </fieldset>
+    <ul className="flex flex-col gap-1">
+      {byAmount(report.providers, metric).map((provider) => {
+        const picked = provider.id === report.provider;
+        const part = whole > 0 ? amount(provider, metric) / whole : 0;
+        return (
+          <li key={provider.id}>
+            <button
+              type="button"
+              aria-pressed={picked}
+              title={
+                picked ? "Show all providers" : `Show only ${provider.label}`
+              }
+              onClick={() => onChoose(picked ? undefined : provider.id)}
+              className={cn(
+                "flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-ui-13 transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                picked ? "bg-accent" : "hover:bg-accent/50",
+                report.provider && !picked && "opacity-50 hover:opacity-100",
+              )}
+            >
+              <span
+                className="h-7 w-1 shrink-0 rounded-full"
+                style={{ backgroundColor: color(provider.id) }}
+              />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate font-medium text-foreground">
+                  {provider.label}
+                </span>
+                <span className="truncate text-ui-12 tabular-nums text-muted-foreground">
+                  {metric === "cost" && !provider.cost
+                    ? `${formatAmount(provider.totalTokens, "tokens", locale)} tokens`
+                    : shareLabel(part)}
+                </span>
+              </span>
+              <span className="shrink-0 tabular-nums text-foreground">
+                {metric === "cost"
+                  ? costLabel(provider, provider.id, locale)
+                  : formatAmount(provider.totalTokens, metric, locale)}
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
-function UsageTile({
-  label,
-  value,
-  hint,
-  title,
-  active,
-  onSelect,
-}: {
-  label: string;
-  value: string;
-  hint: string;
-  title?: string;
-  active: boolean;
-  onSelect: () => void;
-}): ReactElement {
-  return (
-    <button
-      type="button"
-      aria-pressed={active}
-      title={title}
-      onClick={onSelect}
-      className={cn(
-        "flex min-w-0 cursor-pointer flex-col gap-1 rounded-2xl px-4 py-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-sm:px-3 max-sm:py-3",
-        active
-          ? "bg-control-accent/12 ring-1 ring-control-accent/50"
-          : "bg-muted/60 hover:bg-muted",
-      )}
-    >
-      <span className="truncate text-ui-13 text-muted-foreground">{label}</span>
-      <span className="truncate font-heading text-[calc(26px*var(--ui-font-scale,1))] font-semibold leading-tight tracking-[-0.02em] tabular-nums text-foreground max-sm:text-ui-21">
-        {value}
-      </span>
-      <span className="truncate text-ui-12 text-muted-foreground max-sm:hidden">
-        {hint}
-      </span>
-    </button>
-  );
-}
-
-function UsageTiles({
-  report,
-  view,
-  onView,
-}: {
-  report: UsageReport | null;
-  view: UsageViewName;
-  onView: (view: UsageViewName) => void;
-}): ReactElement {
-  const locale = useLocale();
-  const limit = useFullestLimit();
-  const totals = report?.totals;
-  const trend = report
-    ? trendPercent(report.totals.totalTokens, report.previousTotalTokens)
-    : null;
-  const local = report?.models.every(
-    ({ provider }) => provider === LOCAL_PROVIDER,
-  );
-  const requests = totals
-    ? `${formatAmount(totals.requests, "tokens", locale)} ${totals.requests === 1 ? "request" : "requests"}`
-    : "";
-  return (
-    <fieldset className="grid grid-cols-3 gap-3 max-sm:gap-2">
-      <legend className="sr-only">Show</legend>
-      <UsageTile
-        label="Tokens"
-        value={
-          totals ? formatAmount(totals.totalTokens, "tokens", locale) : "–"
-        }
-        title={
-          totals && formatAmount(totals.totalTokens, "tokens", locale, true)
-        }
-        hint={
-          report && trend !== null
-            ? `${requests} · ${trend > 0 ? "+" : ""}${trend}% from the ${PERIOD[report.range]} before`
-            : requests
-        }
-        active={view === "tokens"}
-        onSelect={() => onView("tokens")}
-      />
-      <UsageTile
-        label="Cost"
-        value={
-          totals?.requests
-            ? costLabel(totals, local ? LOCAL_PROVIDER : undefined, locale)
-            : "–"
-        }
-        hint="Estimated from API prices"
-        active={view === "cost"}
-        onSelect={() => onView("cost")}
-      />
-      <UsageTile
-        label="Limits"
-        value={limit?.value ?? "None"}
-        hint={limit?.hint ?? "Set how much you can use"}
-        active={view === "limits"}
-        onSelect={() => onView("limits")}
-      />
-    </fieldset>
-  );
-}
-
-function TokenMix({
+function Totals({
   totals,
   metric,
 }: { totals: UsageTokens; metric: UsageMetric }): ReactElement {
   const locale = useLocale();
   const cached = cacheShare(totals);
   const unknown = cacheUnknownInput(totals);
-  const saved = totals.cost?.cacheSavings ?? 0;
-  const parts = amountsByKind(totals, metric).map(({ kind, value }) => {
-    const shown = formatAmount(value, metric, locale);
-    const percent = kind === "cacheRead" && metric === "tokens" ? cached : null;
-    return {
-      label: TOKEN_KINDS[kind].label,
-      value: percent === null ? shown : `${shown} (${shareLabel(percent)})`,
-      title:
-        percent !== null && unknown > 0
-          ? `${formatAmount(unknown, "tokens", locale)} input tokens had no cache figure`
-          : formatAmount(value, metric, locale, true),
-    };
+  const count = (value: number) => ({
+    value: formatAmount(value, "tokens", locale),
+    title: formatAmount(value, "tokens", locale, true),
   });
-  if (metric === "cost" && saved > 0) {
-    parts.push({
-      label: "Saved by caching",
-      value: formatCost(saved, locale),
-      title: "",
-    });
-  }
   return (
-    <dl className="flex flex-wrap gap-x-6 gap-y-1 px-1 text-ui-12">
-      {parts.map(({ label, value, title }) => (
-        <div key={label} className="flex gap-1.5" title={title || undefined}>
-          <dt className="text-muted-foreground">{label}</dt>
-          <dd className="tabular-nums text-foreground">{value}</dd>
-        </div>
-      ))}
-    </dl>
+    <section
+      aria-label="Totals"
+      className="grid grid-cols-2 gap-x-6 gap-y-4 rounded-2xl bg-muted/50 px-5 py-4 sm:grid-cols-4"
+    >
+      <UsageStat label="New input" {...count(newInput(totals))} />
+      <UsageStat
+        label={
+          cached === null
+            ? "Cached input"
+            : `Cached input · ${shareLabel(cached)}`
+        }
+        value={formatAmount(totals.cachedTokens ?? 0, "tokens", locale)}
+        title={
+          unknown > 0
+            ? `${formatAmount(unknown, "tokens", locale)} input tokens had no cache figure`
+            : formatAmount(totals.cachedTokens ?? 0, "tokens", locale, true)
+        }
+      />
+      <UsageStat label="Output" {...count(totals.outputTokens)} />
+      {metric === "cost" && totals.cost ? (
+        <UsageStat
+          label="Saved by caching"
+          value={formatCost(totals.cost.cacheSavings, locale)}
+        />
+      ) : (
+        <UsageStat label="Requests" {...count(totals.requests)} />
+      )}
+    </section>
   );
 }
 
@@ -425,6 +332,7 @@ function UsageReportView({
     () => report.series.map(({ start }) => start),
     [report],
   );
+  const trend = trendPercent(totals.totalTokens, report.previousTotalTokens);
   const cloud = byAmount(report.providers, "tokens").filter(
     (row) =>
       row.kind !== "local" && (!report.provider || row.id === report.provider),
@@ -455,38 +363,62 @@ function UsageReportView({
       )}
       aria-busy={stale}
     >
-      <section
-        aria-label={`${metric === "cost" ? "Cost" : "Tokens"} per ${hourly ? "hour" : "day"}`}
-        className="flex flex-col gap-4"
-      >
-        <ProviderChips report={report} metric={metric} onChoose={onProvider} />
-        {lines.length > 0 ? (
-          <UsageChart
-            starts={starts}
-            lines={lines}
-            metric={metric}
-            timeLabel={timeLabel}
-            className="h-[calc(240px*var(--ui-space-scale,1))]"
-          />
-        ) : (
-          <p className="flex min-h-40 items-center justify-center text-sm text-muted-foreground">
-            None of the models used here has a known price.
-          </p>
-        )}
-        <TokenMix totals={totals} metric={metric} />
-        {metric === "cost" ? (
-          <p className="px-1 text-ui-12 text-muted-foreground">
-            {[
-              "Not a bill: a subscription costs what its plan costs.",
-              unpriced > 0
-                ? `${formatAmount(unpriced, "tokens", locale)} tokens are left out because their price is not known.`
-                : null,
-            ]
-              .filter(Boolean)
-              .join(" ")}
-          </p>
-        ) : null}
-      </section>
+      <div className="flex flex-col gap-1">
+        <p className="flex items-baseline gap-2.5">
+          <span
+            className="font-heading text-[calc(34px*var(--ui-font-scale,1))] font-semibold leading-none tracking-[-0.03em] tabular-nums text-foreground"
+            title={formatAmount(totals.totalTokens, "tokens", locale, true)}
+          >
+            {metric === "cost"
+              ? formatCost(totals.cost?.total ?? 0, locale)
+              : formatAmount(totals.totalTokens, metric, locale)}
+          </span>
+          <span className="text-sm text-muted-foreground">
+            {metric === "cost" ? "estimated" : "tokens"}
+          </span>
+        </p>
+        <p className="text-ui-13 text-muted-foreground">
+          {(metric === "cost"
+            ? [
+                "From API prices, not a bill",
+                unpriced > 0
+                  ? `${formatAmount(unpriced, "tokens", locale)} tokens have no known price`
+                  : null,
+              ]
+            : [
+                trend === null
+                  ? null
+                  : `${trend > 0 ? "+" : ""}${trend}% from the ${period} before`,
+                totals.cost
+                  ? `about ${formatCost(totals.cost.total, locale)}`
+                  : null,
+              ]
+          )
+            .filter(Boolean)
+            .join(" · ")}
+        </p>
+      </div>
+      <div className="grid grid-cols-1 items-start gap-x-8 gap-y-5 md:grid-cols-[minmax(0,1fr)_15rem]">
+        <section
+          aria-label={`${metric === "cost" ? "Cost" : "Tokens"} per ${hourly ? "hour" : "day"}`}
+        >
+          {lines.length > 0 ? (
+            <UsageChart
+              starts={starts}
+              lines={lines}
+              metric={metric}
+              timeLabel={timeLabel}
+              className="h-[calc(240px*var(--ui-space-scale,1))]"
+            />
+          ) : (
+            <p className="flex min-h-40 items-center justify-center text-sm text-muted-foreground">
+              None of the models used here has a known price.
+            </p>
+          )}
+        </section>
+        <ProviderList report={report} metric={metric} onChoose={onProvider} />
+      </div>
+      <Totals totals={totals} metric={metric} />
       <UsageList
         report={report}
         metric={metric}
@@ -572,6 +504,13 @@ export function UsageDialog(): ReactElement {
           <DialogDescription className="sr-only">
             Tokens used by your chats, API requests and Unsloth's own tasks.
           </DialogDescription>
+          <SegmentedControl
+            ariaLabel="Show"
+            value={view}
+            options={VIEW_OPTIONS}
+            onValueChange={setView}
+            className="w-52 sm:ml-4"
+          />
           <div className="flex min-h-9 flex-wrap items-center gap-1.5 sm:ml-auto">
             {limits ? null : (
               <>
@@ -591,7 +530,6 @@ export function UsageDialog(): ReactElement {
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto px-7 pb-7 pt-1 max-sm:px-4">
           <div className="flex flex-col gap-6">
-            <UsageTiles report={report} view={view} onView={setView} />
             {limits ? (
               <UsageLimits />
             ) : (

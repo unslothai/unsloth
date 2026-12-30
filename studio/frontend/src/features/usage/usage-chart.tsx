@@ -4,8 +4,8 @@
 import { ChartContainer, ChartTooltip } from "@/components/ui/chart";
 import { useLocale } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { type ReactElement, useMemo } from "react";
-import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
+import { type ReactElement, useId, useMemo } from "react";
+import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { formatAmount } from "./usage-parts";
 import type { ChartLine, UsageMetric } from "./usage-report";
 
@@ -25,6 +25,7 @@ export function UsageChart({
   className?: string;
 }): ReactElement {
   const locale = useLocale();
+  const gradient = useId();
   const points = useMemo(
     () =>
       starts.map((start, index) => ({
@@ -35,12 +36,26 @@ export function UsageChart({
   );
   return (
     <ChartContainer config={{}} className={cn("w-full", className)}>
-      <BarChart
+      <AreaChart
         data={points}
         margin={{ top: 6, right: 8, bottom: 0, left: 0 }}
         accessibilityLayer={true}
-        barCategoryGap="22%"
       >
+        <defs>
+          {lines.map((line, index) => (
+            <linearGradient
+              key={line.id}
+              id={`${gradient}-${index}`}
+              x1="0"
+              x2="0"
+              y1="0"
+              y2="1"
+            >
+              <stop offset="0%" stopColor={line.color} stopOpacity={0.28} />
+              <stop offset="100%" stopColor={line.color} stopOpacity={0} />
+            </linearGradient>
+          ))}
+        </defs>
         <CartesianGrid vertical={false} strokeOpacity={0.6} />
         <XAxis
           dataKey="start"
@@ -61,7 +76,7 @@ export function UsageChart({
           tickFormatter={(value) => formatAmount(Number(value), metric, locale)}
         />
         <ChartTooltip
-          cursor={{ fill: "var(--muted)", opacity: 0.5, radius: 6 }}
+          cursor={{ stroke: "var(--border)" }}
           content={({ active, payload }) => {
             const point = payload?.[0]?.payload as
               | (typeof points)[number]
@@ -106,20 +121,20 @@ export function UsageChart({
           }}
         />
         {lines.map((line, index) => (
-          <Bar
+          <Area
             key={line.id}
-            stackId="usage"
+            type="monotone"
             dataKey={(point: (typeof points)[number]) => point.values[index]}
             name={line.label}
-            fill={line.color}
-            stroke="var(--card)"
-            strokeWidth={starts.length > 40 ? 0 : 1.5}
-            radius={3}
-            maxBarSize={32}
+            stroke={line.color}
+            strokeWidth={1.75}
+            fill={`url(#${gradient}-${index})`}
+            dot={false}
+            activeDot={{ r: 3.5, strokeWidth: 0 }}
             isAnimationActive={false}
           />
         ))}
-      </BarChart>
+      </AreaChart>
     </ChartContainer>
   );
 }

@@ -90,20 +90,8 @@ function UsageItem({
   const { tokens } = item;
   const content = (
     <>
-      <span
-        aria-hidden={true}
-        className="absolute inset-y-0 left-0 right-49 max-sm:right-37"
-      >
-        <span
-          className="block h-full min-w-1 rounded-xl"
-          style={{
-            width: `${fill * 100}%`,
-            backgroundColor: `color-mix(in oklab, ${item.color} 14%, transparent)`,
-          }}
-        />
-      </span>
-      {item.mark ? <span className="relative flex">{item.mark}</span> : null}
-      <span className="relative flex min-w-0 flex-1 flex-col">
+      {item.mark ? <span className="flex">{item.mark}</span> : null}
+      <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-ui-13 font-medium text-foreground">
           {item.label}
         </span>
@@ -116,11 +104,20 @@ function UsageItem({
             {` · ${count(tokens.inputTokens)} in, ${count(tokens.outputTokens)} out`}
           </span>
         </span>
+        <span
+          aria-hidden={true}
+          className="mt-1.5 h-[3px] rounded-full bg-muted"
+        >
+          <span
+            className="block h-full min-w-1 rounded-full"
+            style={{ width: `${fill * 100}%`, backgroundColor: item.color }}
+          />
+        </span>
       </span>
       <span
         className={cn(
           NUMBER,
-          "relative text-ui-13",
+          "text-ui-13",
           metric === "tokens"
             ? "font-medium text-foreground"
             : "text-muted-foreground",
@@ -132,7 +129,7 @@ function UsageItem({
       <span
         className={cn(
           NUMBER,
-          "relative text-ui-13",
+          "text-ui-13",
           metric === "cost" && tokens.cost
             ? "font-medium text-foreground"
             : "text-muted-foreground",
@@ -143,7 +140,7 @@ function UsageItem({
     </>
   );
   const row =
-    "relative flex w-full min-w-0 items-center gap-3 rounded-xl px-3 py-2 text-left";
+    "flex w-full min-w-0 items-center gap-3 rounded-xl px-2.5 py-2.5 text-left";
   return onOpen ? (
     <button
       type="button"
@@ -206,7 +203,7 @@ export function UsageList({
         />
         <span
           aria-hidden={true}
-          className="ml-auto flex gap-3 pr-3 text-ui-12 text-muted-foreground max-sm:hidden"
+          className="ml-auto flex gap-3 pr-2.5 text-ui-12 text-muted-foreground max-sm:hidden"
         >
           <span className={NUMBER}>Tokens</span>
           <span className={NUMBER}>Cost</span>
@@ -217,7 +214,7 @@ export function UsageList({
           API requests only.
         </p>
       ) : null}
-      <ul className="flex flex-col gap-1">
+      <ul className="flex flex-col">
         {(all ? items : items.slice(0, FIRST_ROWS)).map((item) => (
           <li key={item.id}>
             <UsageItem
