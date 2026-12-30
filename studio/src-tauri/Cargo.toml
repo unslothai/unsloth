@@ -26,7 +26,8 @@ semver = "1"
 hmac = "0.13"
 sha2 = "0.11"
 reqwest = { version = "0.13", features = ["json"] }
-hyper-util = { version = "0.1.20", features = ["client-proxy", "client-proxy-system"] }
+# 0.1.22 speaks TLS to a plain proxy set per protocol in Windows, which breaks the updater.
+hyper-util = { version = "=0.1.21", features = ["client-proxy", "client-proxy-system"] }
 http = "1"
 tokio = { version = "1", features = ["full"] }
 log = "0.4"
