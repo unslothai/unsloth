@@ -52,6 +52,7 @@ class NetworkGate:
         self._closed = threading.Event()
         self._one_question = threading.Lock()
         self.refusals: list[str] = []
+        self._selected: set[str] = set()
         self.waited = 0.0
 
     def _stopped(self) -> bool:
@@ -63,7 +64,11 @@ class NetworkGate:
 
     def _question(self, kind: str, host: str, port: int, **extra) -> str:
         request_id, slot = network_requests.begin_request(
-            self.session_id, self.account_id, host, kind, thread_id = self.thread_id,
+            self.session_id,
+            self.account_id,
+            host,
+            kind,
+            thread_id = self.thread_id,
             user_message_id = self.user_message_id,
         )
         question = {
@@ -119,7 +124,9 @@ class NetworkGate:
                 return declined
             if site_decision(host) == "deny":
                 return _refusal(host)
-            if decision != "selected":
+            if decision == "selected":
+                self._selected.add(host)
+            else:
                 network_requests.grant(self.account_id, self.chat, host)
             return None
 
@@ -141,6 +148,8 @@ class NetworkGate:
             if self._agreed
             else network_requests.granted(self.account_id, self.chat, host)
         ):
+            return None
+        elif not prompt and host in self._selected and not self._stopped():
             return None
         elif self._agreed or not prompt:
             refusal = _refusal(host)

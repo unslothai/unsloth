@@ -450,6 +450,40 @@ def test_an_unknown_website_is_asked_about_once_per_chat(asking):
     assert len(other_chat.questions) == 1
 
 
+def test_a_site_selected_for_one_message_also_covers_its_video_transcript(asking, monkeypatch):
+    from types import SimpleNamespace
+
+    from core import youtube_transcript
+    from core.inference import tools
+
+    video = SimpleNamespace(
+        title = "", author = "", length_seconds = 0, language = "", truncated = False, text = "spoken"
+    )
+
+    async def fetch(_video_id, permitted):
+        return video if permitted(youtube_transcript._PLAYER_URL) else None
+
+    monkeypatch.setattr(youtube_transcript, "fetch_transcript", fetch)
+    chat, cancel = _Chat("selected"), threading.Event()
+    gate = _gate(chat, cancel = cancel)
+    token = tools._PAGE_GATE.set(gate)
+    try:
+        found = tools._youtube_transcript_text("https://youtu.be/dQw4w9WgXcQ", None, None, None)
+    finally:
+        tools._PAGE_GATE.reset(token)
+    assert found and found.endswith("spoken")
+    assert [q["host"] for q in chat.questions] == ["www.youtube.com"]
+    assert gate.check("m.youtube.com", 443, prompt = False)
+    assert _gate(chat).check("www.youtube.com", 443, prompt = False)
+    assert not network_requests.granted(OWNER.account_id, "thread-1", "www.youtube.com")
+    firewall.set_network_firewall(mode = "ask", blocked_sites = ["youtube.com"])
+    assert "blocked website" in gate.check("www.youtube.com", 443, prompt = False)
+    firewall.set_network_firewall(mode = "ask", blocked_sites = [])
+    assert gate.check("www.youtube.com", 443, prompt = False) is None
+    cancel.set()
+    assert gate.check("www.youtube.com", 443, prompt = False)
+
+
 def test_a_declined_website_is_not_asked_about_again_in_that_call_but_is_in_the_next(asking):
     chat = _Chat("deny")
     gate = _gate(chat)
@@ -602,7 +636,9 @@ class TestDecisionRoute:
         saved = {
             "role": "user",
             "content": [{"type": "text", "text": "Open https://example.org"}],
-            "metadata": {"submission": {"text": "Open https://example.org", "sites": ["example.org"]}},
+            "metadata": {
+                "submission": {"text": "Open https://example.org", "sites": ["example.org"]}
+            },
         }
         monkeypatch.setattr(
             studio_db,
