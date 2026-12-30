@@ -1126,7 +1126,7 @@ def _go_template_has_a_prompt(template: Any) -> bool:
 
     blocks: list[str] = []
     starts: list[int] = []
-    aliases: set[str] = set()
+    aliases: dict[str, str] = {}
     end = 0
     while (start := template.find("{{", end)) >= 0 and len(blocks) <= _MAX_GO_BLOCKS:
         close = template.find("}}", start + 2)
@@ -1136,21 +1136,23 @@ def _go_template_has_a_prompt(template: Any) -> bool:
         end = close + 2
         code = code.removeprefix("-").removesuffix("-").strip()
         assignment = re.match(r"(\$\w+)\s*:?=", code)
+        if assignment:
+            code = code[assignment.end() :].strip()
         if aliases:
-            code = re.sub(r"\$\w+", lambda m: ".System" if m[0] in aliases else m[0], code)
-        if assignment and re.search(_GO_SYSTEM, code, re.IGNORECASE):
-            aliases.add(assignment[1])
-        literals = _GO_STRING_RE.findall(code)
-        if (
-            re.search(r"\bor\s", code)
-            and re.search(_GO_SYSTEM, code, re.IGNORECASE)
-            and any(is_prose(part) for part in literals)
-        ):
+            code = re.sub(r"\$\w+", lambda m: aliases.get(m[0], m[0]), code)
+        system = re.search(_GO_SYSTEM, code, re.IGNORECASE)
+        prose = any(is_prose(part) for part in _GO_STRING_RE.findall(code))
+        if assignment and (system or prose):
+            # Never expand the literal itself: a template can repeatedly double a variable.
+            value = ".System" if system else '"prompt"'
+            if aliases.setdefault(assignment[1], value) != value:
+                return True
+        if system and prose and re.search(r"\bor\s", code):
             return True
         if (
             ("none" in blocks or "maybe" in blocks)
             and "tools" not in blocks
-            and (is_prose(text) or any(is_prose(part) for part in literals))
+            and (is_prose(text) or prose)
         ):
             return True
         terms = code.split(maxsplit = 1)

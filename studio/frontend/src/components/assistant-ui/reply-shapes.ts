@@ -162,7 +162,7 @@ export function chartOf(table: Element, locale: string): TableNumbers | null {
   const labels = columns[labelled].map(label);
   const distinct = new Set(labels).size === labels.length;
   const dated = distinct && labels.every(isWrittenDate);
-  const own = distinct ? numbers[labelled]?.values : undefined;
+  const own = distinct && !areDays(labelled) ? numbers[labelled]?.values : undefined;
   const steps = own?.slice(1).map((value, before) => Math.sign(value - own[before]));
   const inOrder = steps?.every((step) => step !== 0 && step === steps[0]) === true;
   const ordered = !areIds(labelled) && inOrder;

@@ -185,6 +185,13 @@ _OWN_PROMPT_TEMPLATE = (
         ("{{ $sys := .System }}{{ if $sys }}{{ $sys }}{{ else }}Use German.{{ end }}", None),
         ("{{ $a := .System }}{{ $b := $a }}{{ if not $b }}Use German.{{ end }}", None),
         ("{{ $sys := .System }}{{ if $sys }}{{ $sys }}{{ end }}", ""),
+        (
+            '{{ $fallback := "Use French." }}{{ if .System }}{{ .System }}{{ else }}{{ $fallback }}{{ end }}',
+            None,
+        ),
+        ('{{ $a := "Use French." }}{{ $b := $a }}{{ or .System $b }}', None),
+        ('{{ $s := "Use French." }}{{ if .System }}{{ $s = .System }}{{ end }}{{ $s }}', None),
+        ('{{ $sep := "<|end|>" }}{{ if not .System }}{{ $sep }}{{ end }}', ""),
         ("{{ if or .System .Tools }}{{ .System }}{{ end }}", ""),
         ("{{ if gt (len .System) 0 }}{{ .System }}{{ end }}", ""),
         ('{{ if ne "" $system }}{{ $system }}{{ else }}Keep it short.{{ end }}', None),
