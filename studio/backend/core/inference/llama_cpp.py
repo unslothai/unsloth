@@ -7621,10 +7621,10 @@ _COMMIT_CUT_CARDS_FOR_S = 3.0
 @dataclass(frozen = True)
 class _CommitCut:
     mib: int
-    first_over: int
-    least: tuple[int, int]
-    low: int = 0
-    fits: Optional[int] = None
+    first_over: int  # what the launch planned without a cut needs too much
+    least: tuple[int, int]  # (needs too much, cut) of the launch that came closest
+    low: int = 0  # largest cut whose launch still needs too much
+    fits: Optional[int] = None  # smallest cut whose launch fits
     tries: int = 1
     settled: bool = False
     unread: bool = False  # the commit reading failed on the way: today's launch, without a refusal
@@ -7653,6 +7653,7 @@ class _CommitCut:
                 return None
         if cut.tries >= _COMMIT_CUT_TRIES or (fits is None and cut.mib >= free_mib):
             if fits is None:
+                # Nothing fits: the closest launch if it may load, else today's.
                 fits = least[1] if least[0] <= _WINDOWS_COMMIT_CLEARLY_OVER_MIB else 0
             return None if fits == cut.mib else replace(cut, mib = fits, settled = True)
         if fits is None:
@@ -37286,6 +37287,10 @@ class LlamaCppBackend:
         beside_others: bool = True,
         cancelled: Callable[[], bool] = lambda: False,
     ) -> tuple[Optional[list[str]], str]:
+        """(argv that fits, notice) or (None, advice); commit_gap_mib: free card memory the rows lack.
+
+        cut_card: a launch that needs too much raises _CommitPlan, or GpuMemoryShortError where the load loop may
+        unload another model for it (not beside_others)."""
         room = self._windows_commit_room_mib()
         raw = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
         if room is None or not str(raw or "").isdigit():
@@ -68707,6 +68712,7 @@ class LlamaCppBackend:
                     _typed_ctx == 0
                     and gpu_memory_mode != "manual"
                     and len(_reachable_gpus) == 1
+                    # Another card beside the picked one: the plan would leave the cut out.
                     and self._commit_cut_card
                     and _commit_cut_allowed(intent.extra_args)
                 )
