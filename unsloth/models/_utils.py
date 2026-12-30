@@ -19035,7 +19035,8 @@ def get_moe_target_modules(model, target_modules = None) -> List[str]:
     want_up = bool(target_set & {"up_proj", "gate_up_proj"})
     want_down = "down_proj" in target_set
 
-    targets = set()
+    others = tuple(tag for tag in ("ffn", "feed_forward") if tag in target_modules)
+    targets, every, asked = set(), [], []
     for name, module in model.named_modules():
         if not isinstance(module, torch.nn.ModuleList) or len(module) == 0:
             continue
@@ -19066,7 +19067,18 @@ def get_moe_target_modules(model, target_modules = None) -> List[str]:
         # One entry per expert index; leaf.<i> matches expert i in every layer.
         for expert_index in range(len(module)):
             targets.add(f"{leaf}.{expert_index}")
+        every.append(name)
+        if isinstance(target_modules, str):
+            leaves = _moe_regex_reachable_mlp_leaves(target_modules, (parent + ".",), others) or ()
+            meant = {"down_proj"} if is_down else {"gate_up_proj"}
+            meant |= {"gate_proj"} if is_gate else set()
+            meant |= {"up_proj"} if is_up else set()
+            if meant & target_set & set(leaves):
+                asked += [f"{name}.{expert_index}" for expert_index in range(len(module))]
 
+    # A regex for some layers names their experts by full path, since a short name reaches every layer.
+    if asked and len({path.rpartition(".")[0] for path in asked}) < len(every):
+        return sorted(asked)
     return sorted(targets)
 
 
@@ -19079,7 +19091,8 @@ def add_moe_target_modules(target_modules, moe_module_targets):
         if target_modules == "all-linear":
             return target_modules
         leaves = sorted({t.rsplit(".", 1)[0] for t in moe_module_targets})
-        expert_alt = r".*\.experts\.(?:" + "|".join(re.escape(leaf) for leaf in leaves) + r")\.\d+"
+        prefix = "" if "." in leaves[0] else r".*\.experts\."
+        expert_alt = prefix + "(?:" + "|".join(re.escape(leaf) for leaf in leaves) + r")\.\d+"
         return f"(?:{target_modules})|(?:{expert_alt})"
     target_modules = list(target_modules)
     return target_modules + [t for t in moe_module_targets if t not in target_modules]
