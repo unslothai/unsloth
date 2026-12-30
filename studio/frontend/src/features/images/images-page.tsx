@@ -5210,7 +5210,7 @@ export function ImagesPage({
             }
           }));
         } else {
-          toast.error(incompatible);
+          reportLoadFailure(new Error(incompatible), incompatible);
         }
         return downloadOnly;
       }
