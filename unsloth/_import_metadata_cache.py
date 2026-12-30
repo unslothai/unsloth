@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Reuse packages_distributions() while `import unsloth` runs. Stdlib only: Studio loads this file by path."""
+"""Make packages_distributions() cheap and reuse it while `import unsloth` runs. Stdlib only: Studio loads this file by path."""
 
+import csv
 import importlib.metadata as _metadata
 import os
+import re
 import sys
 import threading
+import types
 
 __all__ = ["install", "uninstall"]
 
@@ -34,6 +37,58 @@ def _fingerprint():
 
 def _copy(mapping):
     return {name: list(dists) for name, dists in mapping.items()}
+
+
+_NAME = re.compile(r"^name:[ \t]*([\w.-]+)[ \t]*$", re.IGNORECASE)
+
+
+class _Distribution:
+    """A distribution with the two answers packages_distributions() needs, without its stat of every installed file
+    and its email parse of METADATA per package."""
+
+    def __init__(self, dist):
+        self._dist = dist
+
+    def __getattr__(self, name):
+        return getattr(self._dist, name)
+
+    @property
+    def files(self):
+        # Top level names come from the first folder, the file's suffix and, outside folders, the whole name: one
+        # existing file of each kind stands for the rest.
+        record = self._dist.read_text("RECORD")
+        if not record:
+            return self._dist.files
+        seen, files = set(), []
+        for row in csv.reader(record.splitlines()):
+            folder, inside, rest = row[0].partition("/")
+            kind = (folder, os.path.splitext(rest)[1]) if inside else row[0]
+            if kind not in seen:
+                path = _metadata.PackagePath(row[0])
+                if self._dist.locate_file(path).exists():
+                    seen.add(kind)
+                    files.append(path)
+        return files
+
+    @property
+    def metadata(self):
+        if "_named" not in self.__dict__:
+            headers = (self._dist.read_text("METADATA") or "").partition("\n\n")[0]
+            names = [x for x in map(_NAME.match, headers.splitlines()) if x]
+            self._named = {"Name": names[0][1]} if len(names) == 1 else self._dist.metadata
+        return self._named
+
+
+def _scan(original):
+    """original(), run by Python's own code on the cheaper distributions."""
+    if getattr(original, "__module__", None) != _metadata.__name__ or not isinstance(
+        original, types.FunctionType
+    ):
+        return original()
+    names = dict(
+        vars(_metadata), distributions = lambda: map(_Distribution, _metadata.distributions())
+    )
+    return types.FunctionType(original.__code__, names, closure = original.__closure__)()
 
 
 def _live(scope):
@@ -83,7 +138,7 @@ def install(owner = None):
                 hit = cache[0]
             if hit is not None and hit[0] == key:
                 return _copy(hit[1])
-            result = original()
+            result = _scan(original)
             # Keyed on the state before the call: a change while it ran misses next time.
             with _lock:
                 if scope["open"]:
