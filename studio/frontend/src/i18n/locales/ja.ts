@@ -1143,6 +1143,10 @@ export const ja = {
     title: "モデルの速度が低下しています",
     description:
       "別のプログラムがグラフィックカードのメモリを使用しています。そのプログラムを閉じると、元の速度に戻ります。",
+    ownDescription:
+      "音声モデルなど、Unsloth の別のモデルがグラフィックカードのメモリを使用しています。そのモデルをアンロードするか CPU で実行してから、チャットモデルを読み込み直してください。",
+    reloadDescription:
+      "グラフィックカードのメモリは再び空きましたが、モデルの一部がまだシステム RAM に残っています。モデルを読み込み直すと、元の速度に戻ります。",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -3894,6 +3898,8 @@ export const ja = {
         title: "GPU デバイス",
         memory: "GPUメモリ",
         sharedWithSystemRam: "システムRAMと共有",
+        noGgufKernels:
+          "GGUFモデルはこのカードを使用しません。インストール済みのllama.cppエンジンにこのカード用のコードがありません。",
         estimatedAvailable: "推定空き容量: {value}",
         alsoSystemRam: "システムRAMからさらに最大 {value} を借用可能",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} ビルド",

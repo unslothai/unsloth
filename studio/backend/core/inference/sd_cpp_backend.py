@@ -29,6 +29,8 @@ from core.inference.diffusion_auto_policy import build_resolved_record, format_g
 from core.inference.diffusion_compat import flux2_inner_dim_for_pick
 from core.inference.diffusion_device import (
     auto_cuda_ordinal_for_load,
+    cuda_ordinals_older_than_engine,
+    refuse_card_older_than_engine,
     resolve_diffusion_device_target,
     resolve_selected_cuda_ordinal,
     resolve_selected_cuda_ordinals,
@@ -5313,6 +5315,13 @@ class SdCppDiffusionBackend:
                 if resolve_diffusion_device_target().device == "cuda"
                 else None
             )
+            if (
+                _accelerator_class_of(
+                    self._resolved_accelerator(selected_card_identity(gpu_ordinal))
+                )
+                == "cuda"
+            ):
+                refuse_card_older_than_engine(gpu_ordinal)
         if not gguf_filename:
             raise ValueError(
                 "gguf_filename is required: the native engine loads single-file GGUF checkpoints only."
@@ -5609,7 +5618,13 @@ class SdCppDiffusionBackend:
                     and _igpu_reserved_holds_model(files, binary, read)
                 ):
                     return placed, _IGPU_RESIDENT_FLAGS
-                engine_may_choose = unmeasured and klass == "cuda" and not gpu_explicit
+                engine_may_choose = (
+                    unmeasured
+                    and klass == "cuda"
+                    and not gpu_explicit
+                    # It would also take a GTX 900 / 10, which it has no code for.
+                    and not cuda_ordinals_older_than_engine()
+                )
                 if engine_may_choose:
                     selected_ordinal = _roomier_nvidia_card(files, binary, gpu_ordinal)
                 if unmeasured and _offload_would_exhaust_host_ram(

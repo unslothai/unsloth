@@ -66,9 +66,9 @@ def _build_arg(argv: list[str], name: str) -> str:
 LS_REMOTE_STUB = f"""
 if [ "$1" = "ls-remote" ]; then
     case "$2" in
-        *unsloth-zoo*) echo -e "{ZOO_SHA}\\tHEAD" ;;
-        *notebooks*) echo -e "{NB_SHA}\\tHEAD" ;;
-        *) echo -e "{UNSLOTH_SHA}\\tHEAD" ;;
+        *unsloth-zoo*) echo -e "{ZOO_SHA}\\t$3" ;;
+        *notebooks*) echo -e "{NB_SHA}\\t$3" ;;
+        *) echo -e "{UNSLOTH_SHA}\\t$3" ;;
     esac
     exit 0
 fi
@@ -127,11 +127,11 @@ def test_an_annotated_tag_is_frozen_to_its_commit(tmp_path):
         tmp_path,
         'if [ "$1" = "ls-remote" ]; then\n'
         f'    echo -e "{tag_object}\\trefs/tags/v1"\n'
-        '    for a in "$@"; do [ "$a" = "v1^{}" ] && echo -e "'
+        '    for a in "$@"; do [ "$a" = "refs/tags/v1^{}" ] && echo -e "'
         + UNSLOTH_SHA
         + '\\trefs/tags/v1^{}"; done\n'
         "fi\nexit 0\n",
-        {"UNSLOTH_REF": "v1", "UNSLOTH_ZOO_REF": "v1"},
+        {"UNSLOTH_REF": "v1", "UNSLOTH_ZOO_REF": "v1", "UNSLOTH_NOTEBOOKS_REF": "v1"},
     )
     assert _build_arg(argv, "UNSLOTH_REF") == UNSLOTH_SHA
     assert _build_arg(argv, "UNSLOTH_ZOO_REF") == UNSLOTH_SHA

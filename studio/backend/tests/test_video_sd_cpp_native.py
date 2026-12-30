@@ -1207,7 +1207,9 @@ def test_the_slow_notice_counts_the_memory_a_chip_keeps_for_itself(monkeypatch, 
 
 
 @pytest.mark.parametrize("name", [WAN_MOE[1], LOW, LTX25[1]])
-def test_a_release_picked_on_device_loads_the_files_next_to_it(engine, monkeypatch, tmp_path, name):
+def test_a_release_picked_on_device_loads_the_files_next_to_it(
+    engine, monkeypatch, folder_studio_allows, name
+):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from routes import video as routes
@@ -1215,7 +1217,7 @@ def test_a_release_picked_on_device_loads_the_files_next_to_it(engine, monkeypat
     from utils import hf_xet_fallback
 
     pick = LTX25 if name == LTX25[1] else WAN_MOE
-    root = (tmp_path / "release").resolve()
+    root = (folder_studio_allows / "release").resolve()
     own = {
         item.role: root / item.filename
         for item in native.native_files(_fam(pick), *pick)

@@ -1241,6 +1241,10 @@ export const cs = {
     title: "Model je zpomalený",
     description:
       "Paměť grafické karty používá jiný program. Zavřete ho a model poběží zase plnou rychlostí.",
+    ownDescription:
+      "Jiný model Unsloth, například hlasový model, používá paměť grafické karty. Uvolněte ho z paměti nebo ho spusťte na procesoru a pak znovu načtěte model chatu.",
+    reloadDescription:
+      "Paměť grafické karty je opět volná, ale část modelu je stále v paměti RAM. Načtěte model znovu, aby běžel plnou rychlostí.",
   },
   chatMenu: {
     more: "Možnosti chatu",
@@ -4152,6 +4156,8 @@ export const cs = {
         title: "Zařízení GPU",
         memory: "Paměť GPU",
         sharedWithSystemRam: "Sdíleno se systémovou RAM",
+        noGgufKernels:
+          "Modely GGUF tuto kartu nepoužívají: nainstalovaný engine llama.cpp pro ni nemá kód.",
         estimatedAvailable: "Odhadem k dispozici: {value}",
         alsoSystemRam: "Může si navíc půjčit až {value} systémové RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp, sestavení {backend}",
