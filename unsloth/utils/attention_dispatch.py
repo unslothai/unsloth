@@ -1728,6 +1728,7 @@ _OPT_IN_DROPOUT_FORWARDS = (
     "LlamaAttention_fast_forward",
     "MistralAttention_fast_forward",
     "Qwen3Attention_fast_forward",
+    "Gemma2Attention_fast_forward",
 )
 
 
