@@ -7,6 +7,7 @@ import ast
 import collections
 import dataclasses
 import itertools
+import math
 import types
 from typing import NamedTuple
 
@@ -24,7 +25,9 @@ _QUIET_BASES = frozenset({"", "object", "ABC", "Enum", "NamedTuple", "BaseModel"
 _COPIES = frozenset("list tuple set frozenset sorted reversed iter tqdm".split())
 _CHANGES = frozenset("append insert pop remove clear reverse __setitem__".split())
 _MAPS = frozenset({"map", "imap", "imap_unordered", "filter"})
-_TEXT_CHANGES = frozenset("strip lstrip rstrip removeprefix removesuffix lower upper".split())
+_TEXT_CHANGES = frozenset(
+    "replace strip lstrip rstrip removeprefix removesuffix lower upper".split()
+)
 _YES_OR_NO = frozenset(
     "exists lexists isfile isdir islink ismount is_file is_dir is_symlink realpath".split()
 )
@@ -84,10 +87,6 @@ def _name_of(func) -> str:
 
 def _options(value) -> tuple:
     return value if isinstance(value, _OneOf) else (value,)
-
-
-def _rows(columns) -> list:
-    return list(itertools.islice(itertools.product(*columns), _MAX_ROWS))
 
 
 def _mro(cls) -> list:
@@ -258,6 +257,16 @@ class _Walk:
             ranked[self._rank(value)].append(value)
         return [value for values in ranked for value in values[:_MAX_VALUES]]
 
+    def _rows(self, columns) -> list:
+        """Every combination or, if they are too many, some with each value, paths first."""
+        columns = [*map(tuple, columns)]
+        if math.prod(map(len, columns)) <= _MAX_ROWS:
+            return list(itertools.product(*columns))
+        columns = [sorted(column, key = self._rank) for column in columns]
+        longest = min(_MAX_ROWS, max(map(len, columns)))
+        rows = itertools.islice(itertools.product(*columns), _MAX_ROWS)
+        return [tuple(c[i % len(c)] for c in columns) for i in range(longest)] + list(rows)
+
     def _one_of(self, *values):
         found = {(type(v), v): v for value in values for v in _options(value)}
         options = list(found.values())
@@ -269,6 +278,7 @@ class _Walk:
         first, *rest = [s for s in states if s is not None] or [None]
         out = dict(first) if rest else first
         for state in rest:
+            self._step(len(state) // 64)
             for obj, held in state.items():
                 mine = out.setdefault(obj, held)
                 if mine is held or mine == held:
@@ -310,7 +320,7 @@ class _Walk:
 
     def _picked(self, value, at, default):
         if isinstance(value, _OneOf) or isinstance(at, _OneOf):
-            pairs = _rows((_options(value), _options(at)))
+            pairs = self._rows((_options(value), _options(at)))
             return self._one_of(*(self._picked(v, i, default) for v, i in pairs))
         if isinstance(value, _Obj) and value.kind == "dict":
             held = self.state[value]
@@ -318,6 +328,8 @@ class _Walk:
                 return self._one_of(*held.values())
             found = held.get(at, held.get(_OTHERS, _MISSING))
             return self._one_of(*(default if v is _MISSING else v for v in _options(found)))
+        if isinstance(value, str) and isinstance(at, (int, slice)):
+            return value[at]
         items = self._items(value)
         if items is None:
             return _UNKNOWN
@@ -394,6 +406,11 @@ class _Walk:
 
     def _do_Assign(self, node) -> None:
         value = self._value(node.value)
+        if value is _UNKNOWN and not self.now.handed:
+            # `path = clean(path)` may well leave it as it was.
+            used = {part.id for part in ast.walk(node.value) if isinstance(part, ast.Name)}
+            same = [t for t in node.targets if isinstance(t, ast.Name) and t.id in used]
+            value = self._one_of(value, *map(self._value, same))
         for target in node.targets:
             self._bind(target, value)
 
@@ -619,11 +636,13 @@ class _Walk:
         return found
 
     def _guarded_value(self, node):
-        guarded, self.now.guarded = self.now.guarded, True
+        guarded, self.now.guarded, before = self.now.guarded, True, dict(self.state)
         try:
             return self._value(node)
         finally:
             self.now.guarded = guarded
+            if self.state != before:
+                self.state = self._joined([before, self.state])
 
     def _on_Constant(self, node):
         text = node.value
@@ -819,7 +838,7 @@ class _Walk:
             else:
                 stack.extend(ast.iter_child_nodes(part))
         found = []
-        for row in _rows(pieces.values()):
+        for row in self._rows(pieces.values()):
             self._step()
             known = {part: text for part, text in zip(pieces, row) if isinstance(text, str)}
             text = _gate._folded_path(node, None, self.ctors, self.joins, known)
@@ -859,7 +878,7 @@ class _Walk:
             not k.arg for k in node.keywords
         ]
         ways, size = [], len(node.args)
-        for row in _rows([_options(v) if s else (v,) for s, v in zip(spread, given)]):
+        for row in self._rows([_options(v) if s else (v,) for s, v in zip(spread, given)]):
             args, named, opaque = [], {}, False
             for value, star in zip(row[:size], spread):
                 items = self._items(value) if star else _Items((value,))
@@ -965,10 +984,11 @@ class _Walk:
                 self._invoke(callee, following, options, False)
         if name in self.folds:
             return self._text(node)
-        if name in _TEXT_CHANGES and receiver is not _UNKNOWN:
-            known = all(isinstance(value, str) for value in (*_options(receiver), *args))
-            changed = (getattr(text, name)(*args) for text in _options(receiver)) if known else ()
-            return self._one_of(*changed)
+        if name in _TEXT_CHANGES and (name != "replace" or len(args) == 2):
+            texts = [*_options(receiver), *args]
+            if all(isinstance(t, str) for t in texts) and math.prod(map(len, texts)) < 1 << 20:
+                return self._one_of(*(getattr(t, name)(*args) for t in _options(receiver)))
+            return _UNKNOWN
         if name == "shuffle" and args and isinstance(args[0], _Obj):
             return self._method(args[0], name, [], {})
         return self._one_of(*(self._built(name, v, args, named) for v in _options([*args, ()][0])))
@@ -982,6 +1002,8 @@ class _Walk:
                 self._update(made, first)
             self.state[made] = {**self.state[made], **named}
             return made
+        if name == "defaultdict":
+            return self._new("dict", {_OTHERS: self._list((), False, False)})
         if name == "range":
             known = args and all(isinstance(end, int) for end in args)
             return tuple(range(*args)[: _MAX_ROWS * 8]) if known else _UNKNOWN
@@ -1085,7 +1107,7 @@ class _Walk:
             values = [v for pair in self.state[value].items() for v in pair]
             values = [None if v is _OTHERS or v is _MISSING else v for v in values]
         parts = [self._plain(v, depth - 1) for v in values]
-        rows = _rows([found for found, _exact in parts])
+        rows = self._rows([found for found, _exact in parts])
         if isinstance(value, _Obj) and value.kind == "dict":
             rows = [_Pairs(zip(row[::2], row[1::2])) for row in rows]
         return rows, exact and all(e for _f, e in parts)
@@ -1097,7 +1119,7 @@ class _Walk:
         named = sum(isinstance(value, _Named) for value in parts) == 1
         ways = [1 if named and isinstance(v, _Named) else len(_options(v)) for v in parts]
         parts = [self._plain(value, 3) for value in parts]
-        rows = _rows([found for found, _exact in parts])
+        rows = self._rows([found for found, _exact in parts])
         certain = max(ways) == 1 and (named or len(rows) == 1)
         certain = certain and not self.maybe and all(exact for _found, exact in parts)
         links = self.links | {node} if self.now.guarded else self.links

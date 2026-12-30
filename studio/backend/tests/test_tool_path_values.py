@@ -75,6 +75,8 @@ _ASKS = [
     f"for p in ['{_FILE}']:\n    try:\n        if flag: break\n        p = 'a.txt'\n    finally:\n        print(open(p).read())",
     _READ
     + f"p = 'a.txt'\ntry:\n    p = '{_FILE}'\n    work()\n    p = 'b.txt'\nexcept OSError:\n    read(p)",
+    _READ
+    + f"found = defaultdict(list)\nfound['a'].append('{_FILE}')\nfor p in found['a']: read(p)",
     f"last = 'a.txt'\nfor p in {{'{_FILE}', 'b.txt'}}:\n    print(open(last).read())\n    last = p",
     f"names = ['a.txt']\nfor n in names:\n    print(open(n).read())\n    if n == 'a.txt':\n        names.append('{_FILE}')\n        continue",
     f"names = ['{_FILE}', 'a.txt']\nfor n in names: names.reverse()\nprint(open(n).read())",
@@ -84,6 +86,12 @@ _ASKS = [
 ]
 
 _ASKED_BEFORE = [
+    f"paths = ['{_FILE}']\npaths.clear() if flag else None\nfor p in paths: open(p)",
+    f"paths = ['{_FILE}']\nflag and paths.clear()\nfor p in paths: open(p)",
+    f"names = {[f'{i}.txt' for i in range(32)] + [_FILE]}\nopen(names[i], ['r', 'rb', 'w', 'a'][j])",
+    f"p = '{_FILE}'\np = p[:]\nopen(p)",
+    f"p = '{_FILE}'\np = p.replace('x', 'y')\nopen(p)",
+    f"p = '{_FILE}'\np = clean(p)\nopen(p)",
     f"import os\np = '{_FILE}'\nprint(os.path.exists(p))",
     f"import os\np = 'a.txt'\nif flag: p = '{_FILE}'\nprint(os.path.isfile(p))",
     "from pathlib import Path\nhere = Path(__file__).parent\nprint(open(here / 'a.txt').read())",
