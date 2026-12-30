@@ -167,8 +167,10 @@ def _render_dataset_row(row, tokenizer):
                 dict(m, role = roles.get(m["from"], m["from"]), content = m["value"]) for m in value
             ]
         tools = json.loads(tools) if isinstance(tools, str) else tools
+        template_kwargs = dict(row.get("chat_template_kwargs") or {})
+        template_kwargs.setdefault("add_generation_prompt", False)
         text = tokenizer.apply_chat_template(
-            value, tools = tools or None, tokenize = False, add_generation_prompt = False
+            value, tools = tools or None, tokenize = False, **template_kwargs
         )
     except Exception as e:
         raise _MalformedRow(f"chat template failed: {e}") from e

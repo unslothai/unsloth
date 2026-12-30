@@ -193,6 +193,27 @@ def test_row_tools_are_rendered_into_length():
     assert as_list["over_max_seq_length"] == 1
 
 
+def test_row_chat_template_kwargs_affect_lengths_and_response_markers():
+    template = (
+        "{% if enable_thinking is defined and not enable_thinking %}w0 w1 w2 w3 {% endif %}"
+        + TEMPLATE
+    )
+    row = _chat("hi", "hello")
+    rows = [
+        {**row, "chat_template_kwargs": {"enable_thinking": True}},
+        {**row, "chat_template_kwargs": {"enable_thinking": False}},
+        {
+            "prompt": row["messages"][:1],
+            "completion": row["messages"][1:],
+            "chat_template_kwargs": {"enable_thinking": False},
+        },
+    ]
+    report = check_dataset(rows, _tokenizer(template), max_seq_length = 8, response_part = "w0")
+    assert report["lengths"] == [6, 10, 10]
+    assert report["over_max_seq_length"] == 2
+    assert report["response_marker_found"] == 2
+
+
 class _ImagesFirstProcessor(ProcessorMixin):
     def __init__(self, tokenizer):
         self.tokenizer = tokenizer
