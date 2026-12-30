@@ -101,7 +101,6 @@ export async function downloadLibraryItems(
   // Unknown size counts as Infinity so it never goes into an in-memory zip.
   const bytes = items.reduce((sum, item) => sum + (item.sizeBytes ?? Infinity), 0);
   const extraBytes = extras.reduce((sum, extra) => sum + extra.sizeBytes, 0);
-  // Only fold the examples into a browser ZIP that fits the combined budget.
   if (extras.length && (isTauri || count === 1 || bytes + extraBytes > MAX_ZIP_BYTES)) {
     await downloadLibraryItems(items);
     if (getAuthSessionEpoch() === epoch) extras.forEach((extra) => extra.download());
