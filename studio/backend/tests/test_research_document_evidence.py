@@ -143,7 +143,7 @@ def test_web_results_do_not_use_up_the_room_for_document_passages(research_home,
     prompt = _synthesis_prompt(monkeypatch, _knowledge_base_results, max_sources = 40)
 
     assert all(f"manual-fact-{step}" in prompt for step in range(STEPS))
-    assert all(f"Chunk ID: chunk-{step}\n" in prompt for step in range(STEPS))
+    assert all(f"Document: manual.pdf, page {step + 1}\n" in prompt for step in range(STEPS))
     assert len(research_db.get_run("run-1")["sources"]) == 40
 
 
@@ -170,7 +170,7 @@ def test_small_context_keeps_passages_when_both_catalogs_fill(research_home, mon
     assert all(f"web-{step}-0" in prompt for step in range(8))
     assert not any(f"web-{step}-0" in prompt for step in range(8, STEPS))
     assert "https://example.test/0/0" in prompt
-    assert "Chunk ID: 00000000-1111-4222-8333-444455556666" in prompt
+    assert "Document: manual.pdf, page 1\ndddd" in prompt
 
 
 def test_web_results_keep_their_room_when_the_documents_match_nothing(research_home, monkeypatch):
