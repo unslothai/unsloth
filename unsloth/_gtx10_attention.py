@@ -16,6 +16,19 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 
+try:
+    from .out_of_memory import is_out_of_memory
+except ImportError:  # loaded by its path
+
+    def is_out_of_memory(error):
+        text = str(error)
+        return (
+            isinstance(error, torch.OutOfMemoryError)
+            or "ALLOC_FAILED" in text
+            or "out of memory" in text
+        )
+
+
 # GP102 to GP108. The P100 (6.0) and every card from 7.0 on are quick in float16.
 SLOW_HALF = (6, 1)
 SLICE_BYTES = 64 << 20
@@ -82,8 +95,8 @@ class _Float32Attention(torch.autograd.Function):
             )
         try:
             return (None, None, None, *_backward(ctx, many, inputs, grad))
-        except torch.OutOfMemoryError:
-            if len(many) >= len(few):
+        except RuntimeError as error:
+            if len(many) >= len(few) or not is_out_of_memory(error):
                 raise
         torch.cuda.empty_cache()
         return (None, None, None, *_backward(ctx, few, inputs, grad))

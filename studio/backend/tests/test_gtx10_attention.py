@@ -121,3 +121,17 @@ def test_chunked_vae_attention_still_sees_the_call(monkeypatch, half):
         got = F.scaled_dot_product_attention(q, k, v, attn_mask = None, dropout_p = 0.0)
     assert mode.chunked == 1
     assert torch.allclose(got.float(), STOCK(q.float(), k.float(), v.float()), atol = 2e-3)
+
+
+@pytest.mark.parametrize(
+    "error, full",
+    [
+        (torch.OutOfMemoryError("CUDA out of memory"), True),
+        (RuntimeError("CUDA error: out of memory"), True),
+        (RuntimeError("cuBLAS error: CUBLAS_STATUS_ALLOC_FAILED"), True),
+        (RuntimeError("CUDA error: an illegal memory access was encountered"), False),
+    ],
+)
+def test_the_file_knows_a_full_card_without_the_package(error, full):
+    assert G.is_out_of_memory.__module__ == G.__name__
+    assert G.is_out_of_memory(error) is full

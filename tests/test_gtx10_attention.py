@@ -181,7 +181,31 @@ def test_a_full_card_stops_a_forward_as_before(monkeypatch, on_a_gtx10):
         G.wrap(full)(*_qkv())
 
 
-def test_a_full_card_gets_the_small_slices_in_backward(monkeypatch, on_a_gtx10):
+FULL = [
+    torch.OutOfMemoryError("CUDA out of memory"),
+    RuntimeError("CUDA error: out of memory"),
+    RuntimeError("cuBLAS error: CUBLAS_STATUS_ALLOC_FAILED"),
+]
+
+
+def test_another_error_in_backward_is_not_tried_again(monkeypatch, on_a_gtx10):
+    qkv, seen = _qkv(grad = True), []
+    _slices(monkeypatch, qkv, 2)
+    monkeypatch.setattr(G, "BACKWARD_SLICE_BYTES", 1 << 40)
+
+    def stock(q, k, v, **kwargs):
+        seen.append(q.shape[1])
+        if q.shape[1] > 2:
+            raise RuntimeError("CUDA error: an illegal memory access was encountered")
+        return STOCK(q, k, v, **kwargs)
+
+    with pytest.raises(RuntimeError, match = "illegal memory access"):
+        G.wrap(stock)(*qkv).float().sum().backward()
+    assert seen == [2, 2, 2, 6]
+
+
+@pytest.mark.parametrize("error", FULL, ids = ["torch", "driver", "cublas"])
+def test_a_full_card_gets_the_small_slices_in_backward(monkeypatch, on_a_gtx10, error):
     qkv, ref = _qkv(grad = True), _qkv(grad = True)
     _slices(monkeypatch, qkv, 2)
     monkeypatch.setattr(G, "BACKWARD_SLICE_BYTES", 1 << 40)
@@ -190,7 +214,7 @@ def test_a_full_card_gets_the_small_slices_in_backward(monkeypatch, on_a_gtx10):
     def stock(q, k, v, **kwargs):
         seen.append(q.shape[1])
         if q.shape[1] > 2:
-            raise torch.OutOfMemoryError("CUDA out of memory")
+            raise error
         return STOCK(q, k, v, **kwargs)
 
     G.wrap(stock)(*qkv).float().square().sum().backward()
