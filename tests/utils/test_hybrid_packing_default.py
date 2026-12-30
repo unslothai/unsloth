@@ -1106,3 +1106,20 @@ def test_without_sharded_loading_no_rank_votes(ranks):
     whole = _as_fsdp2_sharded_loading_leaves_it(FakeHybrid(ProjectedGatedDeltaNet()), world = 1)
     patch_hybrid_linear_attention_varlen(whole)
     assert ranks.votes == []
+
+
+def test_layer_tag_goes_only_once_its_parameters_are_tagged():
+    from unsloth.models import fsdp2_load
+
+    layer = torch.nn.Linear(4, 8, bias = False)
+    layer.weight = torch.nn.Parameter(torch.zeros(4, 4), requires_grad = False)
+    layer.register_parameter("lost", torch.nn.Parameter(torch.zeros(3)))
+    chunk = {"rows": (0, 4), "world": 2, "rank": 0, "ranks": [0, 1]}
+    layer.__dict__[fsdp2_load._CT_CHUNK] = chunk
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match = "lost the row tag"):
+            fsdp2_load._tag_decompressed_chunks(layer)
+    del layer.lost
+    fsdp2_load._tag_decompressed_chunks(layer)
+    assert layer.weight._unsloth_fsdp2_preload["shape"] == (8, 4)
+    assert fsdp2_load._CT_CHUNK not in layer.__dict__
