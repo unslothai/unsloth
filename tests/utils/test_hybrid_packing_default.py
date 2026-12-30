@@ -900,3 +900,64 @@ def test_checkpoint_replay_keeps_boundaries_across_a_no_grad_forward(
     torch.testing.assert_close(got, expected, rtol = 0, atol = 0)
     model(input_ids = ids[:, :4], use_cache = False)
     assert model.linear_attn._unsloth_varlen is None
+
+
+class ProjectedGatedDeltaNet(FakeGatedDeltaNet):
+    """A gated-delta mixer with projections, as Qwen3.5's."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.in_proj = torch.nn.Linear(8, 8, bias = False)
+        self.out_proj = torch.nn.Linear(8, 8, bias = False)
+
+    def forward(
+        self,
+        hidden_states,
+        cache_params = None,
+        attention_mask = None,
+    ):
+        x = self.in_proj(hidden_states).transpose(1, 2)
+        x = self.causal_conv1d_fn(
+            x = x, weight = self.conv1d.weight.squeeze(1), bias = None, activation = "silu", seq_idx = None
+        )
+        return self.out_proj(self.chunk_gated_delta_rule(x.transpose(1, 2), cu_seqlens = None))
+
+
+def _as_fsdp2_sharded_loading_leaves_it(
+    model,
+    rank = 0,
+    world = 2,
+):
+    from unsloth.models import fsdp2_load
+
+    for module in model.modules():
+        if isinstance(module, torch.nn.Linear):
+            rows = module.weight.shape[0]
+            start, stop = fsdp2_load._chunk_rows(rows, world, rank)
+            weight = torch.nn.Parameter(module.weight.data[start:stop].clone(), requires_grad = False)
+            setattr(weight, fsdp2_load._PRELOAD, {"shape": (rows, 8), "world": world, "rank": rank})
+            module.weight = weight
+            module.register_forward_pre_hook(fsdp2_load._refuse_unsharded_forward)
+    model.register_forward_pre_hook(fsdp2_load._refuse_unsharded_forward)
+    return model
+
+
+def test_model_from_fsdp2_sharded_loading_packs():
+    """Each rank holds only its rows of the projections, so the probe cannot run them."""
+    model = _as_fsdp2_sharded_loading_leaves_it(FakeHybrid(ProjectedGatedDeltaNet()))
+    held = [(m, m.weight, m.training) for m in model.modules() if isinstance(m, torch.nn.Linear)]
+    draws = torch.random.get_rng_state()
+    assert patch_hybrid_linear_attention_varlen(model) is True
+    now = [(m, m.weight, m.training) for m in model.modules() if isinstance(m, torch.nn.Linear)]
+    assert all(
+        a[0] is b[0] and a[1] is b[1] and a[2] == b[2] for a, b in zip(held, now, strict = True)
+    )
+    assert torch.equal(draws, torch.random.get_rng_state())
+
+
+@pytest.mark.parametrize("kernels", [{"conv": conv_leaky}, {"scan": scan_leaky}])
+def test_leaky_kernels_are_still_found_after_fsdp2_sharded_loading(kernels):
+    model = _as_fsdp2_sharded_loading_leaves_it(FakeHybrid(ProjectedGatedDeltaNet(**kernels)))
+    assert patch_hybrid_linear_attention_varlen(model) is False
+    assert type(model.linear_attn.in_proj) is torch.nn.Linear
+    assert model.linear_attn.in_proj.weight.shape[0] == 4

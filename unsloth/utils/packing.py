@@ -2551,6 +2551,29 @@ def _probe_target(modules):
     return None
 
 
+def _swap_sharded_linears(module):
+    """Whole random Linears where native FSDP2 sharded loading holds this rank's rows only; returns the undo list.
+
+    The probe asks whether the kernels keep documents apart, which does not depend on the weights."""
+    conv = _probe_conv_weight(module)
+    swapped = []
+    for parent in list(module.modules()):
+        for name, child in list(parent._modules.items()):
+            weight = child._parameters.get("weight") if isinstance(child, torch.nn.Linear) else None
+            shard = getattr(weight, "_unsloth_fsdp2_preload", None)
+            if shard is None or shard["world"] <= 1:
+                continue
+            swapped.append((parent, name, child))
+            parent._modules[name] = torch.nn.Linear(
+                child.in_features,
+                child.out_features,
+                bias = child.bias is not None,
+                device = conv.device,
+                dtype = conv.dtype,
+            )
+    return swapped
+
+
 def _hybrid_exactness_probe(module) -> Optional[str]:
     """Packed vs per-document mixer output: None if exact, else the reason. Eval mode, forked RNG."""
     weight = _probe_conv_weight(module)
@@ -2577,9 +2600,11 @@ def _hybrid_exactness_probe(module) -> Optional[str]:
     modes = [(m, m.training) for m in module.modules()]
     HYBRID_PACKING_STATS["probe_runs"] += 1
     rng_devices = [device] if device.type == "cuda" else []
+    swapped = []
     try:
-        module.eval()
         with torch.no_grad(), torch.random.fork_rng(devices = rng_devices):
+            swapped = _swap_sharded_linears(module)
+            module.eval()
             for flag in (
                 "_unsloth_varlen_conv_hit",
                 "_unsloth_varlen_scan_hit",
@@ -2595,6 +2620,8 @@ def _hybrid_exactness_probe(module) -> Optional[str]:
     except Exception as exc:
         return f"exactness probe failed to run ({type(exc).__name__}: {str(exc)[:200]})"
     finally:
+        for parent, name, child in swapped:
+            parent._modules[name] = child
         _restore_mixers(saved)
         # train() syncs module state (Int4PackedLinear); flags are then reset for children shared by two parents.
         for m, training in modes:
