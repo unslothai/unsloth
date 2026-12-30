@@ -452,6 +452,31 @@ def test_numeric_match_grades_every_number_of_an_ordered_answer(answer, reply, s
 
 
 @pytest.mark.parametrize(
+    "answer, reply, score",
+    [
+        ("(1e3, 2)", "(200, 2)", 0),
+        ("(1e3, 2)", "2", 0),
+        ("(1000, 2)", r"\boxed{(1E+3, 2)}", 1),
+        ("(.5e-2, 3)", "(0.005, 3)", 1),
+        ("(1, 0.005)", "(1, 5.E−3)", 1),
+        ("x=1e3, y=2", "x=99, y=2", 0),
+        ("x=1000, y=2", "y=2, x=1e3", 1),
+        ("(1.6e-19, 2)", "(0, 2)", 0),
+        ("x=1.6e-19, y=2", "x=0, y=2", 0),
+        ("(1e3, 0.0000001)", "(1000, 0)", 1),
+    ],
+)
+def test_numeric_match_scientific_coordinates(answer, reply, score):
+    assert _score({"type": "numeric_match"}, [_chat(reply)], [answer]) == [score]
+
+
+def test_scientific_coordinates_keep_tolerance_and_last_number():
+    spec = {"type": "numeric_match"}
+    assert _score({**spec, "tolerance": 0.01}, ["(0, 2)"], ["(1e-9, 2)"]) == [1]
+    assert _score({**spec, "extract": "last_number"}, ["2"], ["(1e3, 2)"]) == [1]
+
+
+@pytest.mark.parametrize(
     "reply, tolerance, score",
     [("(2.4, 3)", 0.5, 1), ("(2, 3.4)", 0.5, 1), ("(2.6, 3)", 0.5, 0), ("(2.1, 3)", 0, 0)],
 )
