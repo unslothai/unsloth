@@ -10225,6 +10225,35 @@ def _replay_load_kwargs(launch, override_kwargs) -> dict[str, Any]:
     return kwargs
 
 
+def _cached_file_quant_override(load_path: str, repo: str) -> tuple[Optional[str], dict]:
+    """The picker already chose the weights. Only infer keys for this exact snapshot."""
+    from hub.utils.gguf import gguf_shard_set, gguf_variant_key
+    from utils.models.model_config import (
+        _hf_cache_snapshot,
+        _main_gguf_rel_files,
+        split_set_is_loadable,
+    )
+    from utils.openai_auto_switch_settings import resolve_override_for_load
+
+    snapshot = _hf_cache_snapshot(load_path)
+    if snapshot is None or not split_set_is_loadable(Path(load_path)):
+        return None, {}
+    selected = Path(load_path).relative_to(snapshot).as_posix()
+    quant = gguf_variant_key(selected)
+    # Multiple builds can share a quant. Shards of the same build count once.
+    try:
+        files = _main_gguf_rel_files(snapshot)
+    except OSError:
+        return None, {}
+    family = gguf_shard_set(selected)
+    if selected not in files or any(
+        gguf_variant_key(name).casefold() == quant.casefold() and gguf_shard_set(name) != family
+        for name in files
+    ):
+        return None, {}
+    return resolve_override_for_load(f"{snapshot}:{quant}", f"{repo}:{quant}")
+
+
 async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
     from core.inference.local_model_resolver import (
         local_target_is_gguf,
@@ -10257,6 +10286,20 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
         load_path = local[0]
         alias = local[2] or alias
     key, override = await asyncio.to_thread(resolve_override_for_load, load_path, alias, variant)
+    # Keep direct file and file:quant rows ahead of the snapshot and repo quant.
+    # Only the original cache file is definitive, never a resolver's bare-repo pick.
+    if (
+        not variant
+        and not request._override_alias_id
+        and not local
+        and load_path.lower().endswith(".gguf")
+        and alias != load_path
+        and (key is None or key.casefold() == alias.casefold())
+        and is_owner_context()  # As with folder_quant_fallback_key, this reads the directory.
+    ):
+        quant_key, saved = await asyncio.to_thread(_cached_file_quant_override, load_path, alias)
+        if saved:
+            key, override = quant_key, saved
     if not override:
         return request
     is_gguf = await asyncio.to_thread(local_target_is_gguf, load_path, alias)
