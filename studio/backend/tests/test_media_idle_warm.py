@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
 import types
 
@@ -35,6 +36,7 @@ def idle(monkeypatch, tmp_path):
         ("_media_load_started", False),
         ("_media_page_opened", False),
         ("_media_idle_warmed", False),
+        ("_media_idle_thread", None),
         ("_IDLE_MEDIA_QUIET_S", 0.3),
         ("_media_stack_installed", lambda: True),
         ("_a_local_model_would_load_through_diffusers", lambda: True),
@@ -150,7 +152,6 @@ def test_a_request_between_two_imports_goes_first(idle, monkeypatch):
     def a_chat_message_comes(reason, log = None):
         if not idle.calls:
             busy[0] = 1
-            import threading
             threading.Timer(
                 0.6, lambda: (idle.calls.append("answered"), busy.__setitem__(0, 0))
             ).start()
@@ -216,3 +217,71 @@ def test_an_opened_page_still_does_its_card_checks_after_an_idle_import(idle, mo
     assert torch_warmup.warm_media_imports_on_page_open() is True
     torch_warmup._media_page_warm_thread.join(30)
     assert "card checks" in idle.calls
+
+
+def test_a_page_opened_during_an_idle_import_still_does_its_card_checks_once(idle, monkeypatch):
+    from core.inference import diffusion_rocm_miopen_db, page_checks_ahead
+
+    idle.loaded(0)
+    importing, go_on = threading.Event(), threading.Event()
+    gate = torch_warmup.gate_torch_stack_import
+
+    def slow_import(reason, log = None):
+        if reason == "idle media":
+            importing.set()
+            assert go_on.wait(30)
+        return gate(reason, log)
+
+    monkeypatch.setattr(torch_warmup, "gate_torch_stack_import", slow_import)
+    monkeypatch.setattr(
+        page_checks_ahead, "start_checks", lambda *_a: idle.calls.append("card checks")
+    )
+    monkeypatch.setattr(diffusion_rocm_miopen_db, "warm_ahead", lambda **_k: None)
+    monkeypatch.setattr(page_read_ahead, "last_speed_off", lambda: False)
+    worker = threading.Thread(target = _run)
+    worker.start()
+    assert importing.wait(30)
+    assert torch_warmup.warm_media_imports_on_page_open() is True
+    page = torch_warmup._media_page_warm_thread
+    assert torch_warmup.warm_media_imports_on_page_open() is False
+    assert "card checks" not in idle.calls  # never two importers
+    go_on.set()
+    worker.join(30)
+    page.join(30)
+    assert idle.calls == ["dynamo", "dynamo", "card checks", ("diffusers", False)]
+    assert torch_warmup.warm_media_imports_on_page_open() is False
+
+
+def test_the_page_does_its_card_checks_once_after_an_idle_import(idle, monkeypatch):
+    from core.inference import page_checks_ahead
+
+    idle.loaded(0)
+    assert _run() is True
+    monkeypatch.setattr(page_checks_ahead, "start_checks", lambda *_a: None)
+    assert torch_warmup.warm_media_imports_on_page_open() is True
+    torch_warmup._media_page_warm_thread.join(30)
+    assert torch_warmup.warm_media_imports_on_page_open() is False
+
+
+def test_the_priority_of_a_finished_import_is_not_touched(idle, monkeypatch):
+    idle.loaded(0)
+    undone = []
+    monkeypatch.setattr(
+        page_read_ahead, "low_priority_until_needed", lambda: lambda: undone.append(1)
+    )
+    assert _run() is True
+    torch_warmup._raise_idle_warm_priority()
+    assert undone == []
+
+
+def test_switched_off_during_the_wait_nothing_is_imported(idle, monkeypatch):
+    idle.loaded(0)
+    monkeypatch.setattr(studio_db, "upsert_app_settings", idle.settings.update)
+    done = []
+
+    def stop():
+        if not done:
+            done.append(ml_warmup_settings.set_ml_warmup_features([]))
+        return False
+
+    assert _run(stop) is False and idle.calls == []
