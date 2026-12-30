@@ -3804,8 +3804,8 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
     largest = float(estimates.get("largest_gguf_gib") or 0)
     if largest:
         advice = (
-            "A smaller GGUF file of this model loads on this device: pick one of up to "
-            f"{largest * 1.024**3:.1f} GB."
+            f"A quant whose own GGUF file has at most {largest * 1.024**3:.1f} GB loads on this device; "
+            "if this model has none, use a smaller model."
         )
     elif companions and floor > int(budget):
         advice = (

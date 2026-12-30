@@ -29,6 +29,7 @@ const onMac = (gb: number, largestGb?: number) => {
 test("an 8 GB Mac gets the star on the file that loads", () => {
   assert.deepEqual(onMac(8), { star: ["Q4_K_M"], fits: ["Q8_0", "Q6_K", "Q4_K_M", "Q3_K_M"] });
   assert.deepEqual(onMac(8, 2), { star: ["Q3_K_M"], fits: ["Q3_K_M"] });
+  assert.deepEqual(onMac(8, 1), { star: [], fits: [] });
 });
 
 test("the server's limit does not take the larger file from a Mac that has room for it", () => {

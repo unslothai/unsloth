@@ -19424,7 +19424,7 @@ class DiffusionBackend:
             if kind == "gguf":
                 from .mac_native_route import largest_gguf_gib
 
-                # A smaller file can load on the native engine, whose text encoder is another one.
+                # A smaller file loads on the native engine, which does not hold its text encoder.
                 largest = largest_gguf_gib().get(repo_id.lower(), 0)
                 if largest < int(dict(declared_files).get(gguf_filename) or 0) / 1024**3:
                     plan.estimates["largest_gguf_gib"] = largest

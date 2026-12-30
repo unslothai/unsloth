@@ -55,6 +55,8 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
   const preferredByGroup = preferredGgufVariantByGroup(groups, defaultVariant);
   const recommended = new Map<string, string>();
   for (const group of groups) {
+    // The load would refuse every file, so none is recommended.
+    if (largestGb !== undefined && group.variants.every((v) => classifyVariantFitOnCard(fitOf, v, cardGb) === "oom")) continue;
     const ladderPick =
       hostQuantLadder && anyBudget ? hostImageQuantPick(group.variants, ladderFitOf, repoId, vulkanCardGb, largestGb) : null;
     const preferred = ladderPick ?? preferredByGroup.get(group.key) ?? null;

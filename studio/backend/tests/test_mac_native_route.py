@@ -451,6 +451,9 @@ def test_a_refused_file_names_the_size_that_loads(mac, monkeypatch):
             fam, repo, fam.base_repo, kind = "gguf", declared_files = files, gguf_filename = name
         )
 
-    klein = refused(KLEIN_4B)
-    assert "pick one of up to 2.1 GB" in klein and "lower quant" not in klein
-    assert "Use a smaller model" in refused(KLEIN)
+    for pick in (KLEIN_4B, KLEIN):
+        message = refused(pick)
+        assert "A quant whose own GGUF file has at most 2.1 GB loads on this device" in message
+        assert "lower quant" not in message
+    monkeypatch.setattr(route, "_LARGEST", {(8192, WORKING_SET[8]): {}})
+    assert "a lower quant of the main model will not fit" in refused(KLEIN_4B)
