@@ -3660,6 +3660,31 @@ def test_grpo_does_not_show_reference_solutions_or_warn_about_plain_answers():
         g.build_prompt_dataset(_dataset([{**_WINO, "answer": "1"}]))
 
 
+@pytest.mark.parametrize("cast", [int, str])
+@pytest.mark.parametrize("first", [0, 1])
+@pytest.mark.parametrize("parsed", [1.0, 0.7])
+@pytest.mark.parametrize("end", ["\\boxed{%d}", "it is %d."])
+def test_grpo_never_shows_worked_solutions_of_small_numeric_answers(cast, first, parsed, end):
+    g = _grpo_module()
+    rows = []
+    for i in range(20):
+        answer = first + i % 2
+        last = end % answer if i < 20 * parsed else "the value above."
+        rows.append(
+            {
+                "problem": f"Remainder of {i}?",
+                "solution1": f"Halve it, so {last}",
+                "solution2": f"Look at the last digit, so {last}",
+                "answer": cast(answer),
+            }
+        )
+    rows = _dataset(rows)
+    mapped, selector, answer_col = g.build_prompt_dataset(rows)
+    assert (selector, answer_col) == ("problem", "answer")
+    assert [p[-1]["content"] for p in mapped["prompt"]] == rows["problem"][:]
+    assert g.unseen_options(rows, selector, answer_col) is None
+
+
 def test_grpo_preview_warns_only_about_what_ten_rows_can_show():
     g = _grpo_module()
     assert g.auto_columns_warning(_dataset([{**_COPA, "label": 1}])) is None

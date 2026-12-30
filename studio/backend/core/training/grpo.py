@@ -9,7 +9,7 @@ import json
 import math
 from fractions import Fraction
 from functools import lru_cache
-from itertools import takewhile
+from itertools import islice, takewhile
 from typing import Any, Callable, Iterable, Optional
 
 try:  # `regex` matchers take a timeout; plain `re` is the fallback.
@@ -1735,6 +1735,24 @@ def _choice_labels(
     return kinds[0]
 
 
+def _are_references(dataset, columns: tuple[str, ...], answer_col: str) -> bool:
+    """Whether solution1, solution2, ... mostly work out the answer, so the prompt must not show them."""
+
+    if not _re.match("(?i)ans|sol", columns[0]):
+        return False
+
+    def key(value, mode = "auto"):
+        return _normalize_text(extract_answer(_answer_text(value), mode), False)
+
+    fields = dataset.select_columns([answer_col, *columns])
+    known = ((name, row) for row in fields if (name := key(row[answer_col])))
+    hits = [
+        any(name in (key(row[c]), key(row[c], "last_number")) for c in columns)
+        for name, row in islice(known, 1000)
+    ]
+    return sum(hits) * 2 > len(hits)
+
+
 @lru_cache(maxsize = 64)
 def _choice_prefix(name: str):
     dot = r"\.(?!\d)" if name.isdecimal() else r"\."
@@ -1863,8 +1881,7 @@ def build_prompt_dataset(
                     break
         if options and not choice and answer_col not in options:
             kind = _choice_labels(dataset, options, answer_col, prompt_columns)
-            # An answer that repeats an answer or solution column is a reference, which the prompt must not show.
-            if kind and not (kind == "text" and _re.match("(?i)ans|sol", options[0])):
+            if kind and not _are_references(dataset, options, answer_col):
                 context = [c for c in _OPTION_CONTEXTS[:4] if c in columns and c != answer_col]
                 if pair is None and prompt_col == "question" and len(context) == 1:
                     if isinstance((first_row or {}).get(context[0]), (str, type(None))):
@@ -1961,7 +1978,10 @@ def unseen_options(dataset, prompt_col, answer_col: Optional[str]) -> Optional[s
         cells = [cell.strip() for cell in rows.select_columns([name])[:][name] if cell]
         return min(len(set(cells)), sum(" " in cell for cell in cells)) > len(rows) / 2
 
-    hidden = option_columns(rest) or [name for name in rest if name in _CHOICE_COLUMNS]
+    options = option_columns(rest)
+    if options and _are_references(dataset, options, answer_col):
+        return None
+    hidden = options or [name for name in rest if name in _CHOICE_COLUMNS]
     if not hidden and answer_col == "label":
         hidden = [name for name in rest if is_text(name)]
     if not hidden:
