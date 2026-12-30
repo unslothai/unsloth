@@ -10230,6 +10230,7 @@ export const pl = {
       deleteAll: "Usuń wszystkie ({count})",
       folder: "Folder: {path}",
       reclaimed: "Zwalnia {size} miejsca na dysku.",
+      ownParts: "Obejmuje to pliki tego modelu w {assets} ({size}).",
       retained: "{size} zasobów współdzielonych pozostaje na dysku: {assets} jest nadal potrzebne dla {models}.",
       freeable: "Pozostawia to również {size} zasobów współdzielonych ({assets}), których nic innego nie potrzebuje. Usuń je za pomocą opcji Zwolnij miejsce na karcie Na urządzeniu.",
     },

@@ -10260,6 +10260,7 @@ export const en = {
       deleteAll: "Delete all {count}",
       folder: "Folder: {path}",
       reclaimed: "Frees {size} of disk space.",
+      ownParts: "This includes the files of this model in {assets} ({size}).",
       retained: "{size} of shared assets stay on disk: {assets} is still needed by {models}.",
       freeable: "This also leaves {size} of shared assets ({assets}) that nothing else needs. Remove them with Free up space on the On Device tab.",
     },

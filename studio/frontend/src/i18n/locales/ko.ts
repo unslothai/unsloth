@@ -9704,6 +9704,7 @@ export const ko = {
       deleteAll: "{count}개 모두 삭제",
       folder: "폴더: {path}",
       reclaimed: "디스크 공간 {size}을(를) 확보합니다.",
+      ownParts: "{assets}에 있는 이 모델의 파일({size})도 포함됩니다.",
       retained: "공유 자산 {size}은(는) 디스크에 남습니다. {assets}은(는) 여전히 {models}에서 필요합니다.",
       freeable: "다른 곳에서 필요하지 않은 공유 자산 {size}({assets})도 남습니다. 기기 탭의 공간 확보로 제거하세요.",
     },

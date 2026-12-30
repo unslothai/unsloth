@@ -10245,6 +10245,7 @@ export const nl = {
       deleteAll: "Alle {count} verwijderen",
       folder: "Map: {path}",
       reclaimed: "Maakt {size} schijfruimte vrij.",
+      ownParts: "Dit is inclusief de bestanden van dit model in {assets} ({size}).",
       retained: "{size} aan gedeelde onderdelen blijft op schijf: {assets} is nog nodig voor {models}.",
       freeable: "Hierdoor blijft ook {size} aan gedeelde onderdelen ({assets}) achter die nergens anders voor nodig zijn. Verwijder ze met Ruimte vrijmaken op het tabblad Op apparaat.",
     },

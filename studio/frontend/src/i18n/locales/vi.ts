@@ -10172,6 +10172,7 @@ export const vi = {
       deleteAll: "Xóa tất cả {count}",
       folder: "Thư mục: {path}",
       reclaimed: "Giải phóng {size} dung lượng ổ đĩa.",
+      ownParts: "Bao gồm các tệp của mô hình này trong {assets} ({size}).",
       retained: "{size} tài nguyên dùng chung vẫn ở trên ổ đĩa: {assets} vẫn được {models} cần đến.",
       freeable: "Thao tác này cũng để lại {size} tài nguyên dùng chung ({assets}) không còn gì cần đến. Hãy xóa chúng bằng Giải phóng dung lượng trong thẻ Trên thiết bị.",
     },
