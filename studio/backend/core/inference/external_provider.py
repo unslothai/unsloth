@@ -815,29 +815,6 @@ def openai_compacts_on_demand(base_url: Optional[str]) -> bool:
 _THINKING_REFUSAL = re.compile(
     r"bound to a different conversation|Invalid `\w+` in `(redacted_)?thinking`"
 )
-
-
-def _thinking_refusal(line: str) -> str:
-    """Only a provider's invalid-request event can reject prior thinking."""
-    if '"error"' not in line:
-        return ""
-    try:
-        event = _json.loads(line.removeprefix("data:").strip())
-    except (ValueError, RecursionError):
-        return ""
-    error = event.get("error") if isinstance(event, dict) else None
-    if not isinstance(error, dict) or str(error.get("code")) != "400":
-        return ""
-    if error.get("provider") != "anthropic" or error.get("type") != "provider_error":
-        return ""
-    message = error.get("message")
-    if not isinstance(message, str):
-        return ""
-    if error.get("provider_error_type"):
-        return message if error.get("thinking_refused") is True else ""
-    return message if _THINKING_REFUSAL.search(message) else ""
-
-
 _refused_thinking: OrderedDict[int, None] = OrderedDict()
 _REFUSED_THINKING_MAX = 4096
 
@@ -2561,16 +2538,21 @@ class ExternalProviderClient:
 
             def _refuses_thinking(line: str) -> bool:
                 nonlocal refusal
-                refusal = _thinking_refusal(line)
-                return bool(refusal)
+                refusal = line
+                return '"thinking_refused": true' in line
 
             async def _without_refused_thinking():
                 return _ask_claude if replay.remember(refusal) else None
 
-            # A second refusal belongs to the caller. Never replay a third
-            # time with unrelated reasoning removed.
+            async def _without_thinking():
+                return _ask_claude if replay.remember() else None
+
             async for line in stream_with_overflow_retry(
-                _ask_claude, _without_refused_thinking, _refuses_thinking
+                lambda: stream_with_overflow_retry(
+                    _ask_claude, _without_refused_thinking, _refuses_thinking
+                ),
+                _without_thinking,
+                _refuses_thinking,
             ):
                 yield line
             return
@@ -9594,22 +9576,12 @@ def _error_sse_line(
         "code": str(status_code),
         "provider": provider_type,
     }
-    if provider_type == "anthropic" and status_code == 400:
-        try:
-            raw = json.loads(message)
-        except (ValueError, RecursionError, TypeError):
-            raw = None
-        detail = raw.get("error") if isinstance(raw, dict) else None
-        if isinstance(detail, dict) and isinstance(detail.get("type"), str):
-            error["provider_error_type"] = detail["type"]
-            if detail.get("type") == "invalid_request_error":
-                reason = detail.get("message")
-                if isinstance(reason, str) and _THINKING_REFUSAL.search(reason):
-                    error["thinking_refused"] = True
     if retry_after:
         error["retry_after"] = retry_after
     if sent_block and names_compacted_block(status_code, message):
         error["compaction_refused"] = True
+    if provider_type == "anthropic" and status_code == 400 and _THINKING_REFUSAL.search(message):
+        error["thinking_refused"] = True
     error.update(_stated_overflow_fields(message))
     return f"data: {json.dumps({'error': error})}"
 

@@ -1152,7 +1152,8 @@ function collectTextParts(message: RunMessage): string[] {
     }
   }
 
-  return textParts;
+  // A reload stores a wordless message as one empty text part.
+  return textParts.filter(Boolean);
 }
 
 function collectImageParts(
@@ -6335,13 +6336,17 @@ export function createOpenAIStreamAdapter(
           : { messages: survivingMessages, sandboxAttachments: [] };
       const outboundHistory = characterOutbound(characterRun, renderedMessages);
       const parents = externalProvider?.providerType === "anthropic"
-        ? await claudeParents(outboundHistory, resolvedThreadId ?? undefined, externalProvider.id,
-            externalSelection?.modelId ?? params.checkpoint)
+        ? await claudeParents(
+            outboundHistory.map((message) => toOpenAIMessages(message, replayReasoning)),
+            externalProvider.id,
+            externalSelection?.modelId ?? params.checkpoint,
+          )
         : [];
-      const claudeParent = parents[outboundHistory.length - (carriedTurn ? 1 : 0)];
+      const resumesTurn = carriedTurn && outboundHistory.at(-1)?.role === "assistant";
+      const claudeParent = parents[outboundHistory.length - (resumesTurn ? 1 : 0)];
       let outboundMessages = outboundHistory
         .flatMap((message, index) => {
-          const saved = (message.metadata as {custom?: Record<string, unknown>})?.custom;
+          const saved = (message.metadata as { custom?: Record<string, unknown> } | undefined)?.custom;
           const serialized = toOpenAIMessages(
             message,
             replayReasoning,
@@ -7012,7 +7017,8 @@ export function createOpenAIStreamAdapter(
       };
       let codexRoundToolCallIds: string[] = [];
       let claudeSteps = claudeParent && carriedCustom?.claudeParent === claudeParent
-        ? carriedCustom.claudeSteps as ClaudeSteps | undefined : undefined;
+        ? carriedCustom.claudeSteps as ClaudeSteps | undefined
+        : undefined;
       let contextTruncation: OpenAIChatChunk["context_truncated"];
       let compactionMarkers = carriedCustom?.compactionMarkers as
         | CompactionMarker[]

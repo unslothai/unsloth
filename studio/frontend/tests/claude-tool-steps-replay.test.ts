@@ -226,8 +226,21 @@ test("a durable run sends the hash its recovered tool steps need to replay", asy
 test("the parent hash is the same over plain HTTP, where the browser has no crypto.subtle", async (t) => {
   const { claudeParents } = await import("../src/features/chat/claude-steps.ts");
   const history = [{ id: "a", role: "user", content: "Größe 😀" }, { id: "b", role: "assistant", content: "42" }];
-  const secure = await claudeParents(history, "chat", "claude", "opus");
+  const secure = await claudeParents(history, "claude", "opus");
   assert.equal(secure.length, 3);
   t.mock.getter(globalThis.crypto, "subtle", () => undefined);
-  assert.deepEqual(await claudeParents(history, "chat", "claude", "opus"), secure);
+  assert.deepEqual(await claudeParents(history, "claude", "opus"), secure);
+});
+
+test("a reload or a fork keeps the signed thinking", async () => {
+  const file = { id: "f", type: "document", name: "a.txt", contentType: "text/plain", status: { type: "complete" }, content: [{ type: "text", text: "notes" }] };
+  const live = { ...user(""), content: [], attachments: [{ ...file, file: new File(["notes"], "a.txt") }] };
+  const reply = await ask([live], [...step(1), ...answer]);
+  const reloaded = { ...live, content: [{ type: "text", text: "" }], attachments: [file] };
+  const expected = [{ anthropic: { content: [thought(1), { type: "tool_use", id: "toolu_1" }] } }];
+  await ask([reloaded, reply, user("Thanks.")], answer);
+  assert.deepEqual(signed(), expected);
+  markThreadIncognito("fork");
+  await ask([{ ...reloaded, id: "x" }, { ...reply, id: "y" }, user("Thanks.")], answer, undefined, "", "fork");
+  assert.deepEqual(signed(), expected);
 });

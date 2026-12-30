@@ -119,7 +119,7 @@ class CreateChatGenerationRun(BaseModel):
     stopWhenUnattended: bool = False
     # Stored on the reply at run creation, so it survives stops and reloads.
     assistantRoleplay: Optional[AssistantRoleplay] = None
-    assistantClaudeParent: Optional[str] = Field(default = None, max_length = 1000)
+    assistantClaudeParent: Optional[str] = Field(default = None, pattern = r"^[0-9a-f]{64}$")
 
 
 def _normalized_key(key: object) -> str:

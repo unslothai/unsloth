@@ -825,10 +825,40 @@ def test_a_tool_task_compacted_partway_keeps_its_thinking(monkeypatch):
     assert working[0]["signature"] == "signed" and "row row" in json.dumps(result)
 
 
-def test_thinking_refusal_requires_provider_validation_event():
-    reason = "The block is bound to a different conversation."
-    for code in (401, 403, 429, 500):
-        assert not ep_mod._thinking_refusal(ep_mod._error_sse_line(code, reason, "anthropic"))
-    assert not ep_mod._thinking_refusal(json.dumps({"choices": [{"error": reason}]}))
-    assert not ep_mod._thinking_refusal(ep_mod._error_sse_line(400, "Invalid input", "anthropic"))
-    assert ep_mod._thinking_refusal(ep_mod._error_sse_line(400, reason, "anthropic"))
+@pytest.mark.parametrize("status, asked, reply", [(400, 3, "ok"), (403, 1, "")])
+def test_only_a_400_drops_thinking_and_a_second_one_drops_the_rest(
+    monkeypatch, status, asked, reply
+):
+    monkeypatch.setattr(ep_mod, "_refused_thinking", OrderedDict())
+    chat = [{"role": "user", "content": "q"}]
+    for tool_id in ("t1", "t2"):
+        function = {"name": "look_up", "arguments": "{}"}
+        blocks = [
+            {"type": "thinking", "thinking": "hm", "signature": f"signed-{tool_id}"},
+            {"type": "tool_use", "id": tool_id, "name": "look_up", "input": {}},
+        ]
+        chat += [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": tool_id, "type": "function", "function": function}],
+                "extra_content": {"anthropic": {"content": blocks}},
+            },
+            {"role": "tool", "tool_call_id": tool_id, "content": "found"},
+        ]
+    asks: list[str] = []
+
+    class Picky(_Api):
+        def _claude(self, body: dict, beta: str) -> None:
+            asks.append(json.dumps(body["messages"]))
+            if "signed-t2" in asks[-1]:
+                reason = "messages.3.content.0: Invalid `signature` in `thinking` block."
+                return self._refuse(status, reason)
+            if "signed-t1" in asks[-1]:
+                return self._refuse(status, "The block is bound to a different conversation.")
+            super()._claude(body, beta)
+
+    chunks, _ = _proxy(
+        "anthropic", chat, handler = Picky, model = CLAUDE, tools = [TOOL], thread_id = "twice"
+    )
+    assert (_reply(chunks), len(asks)) == (reply, asked)
