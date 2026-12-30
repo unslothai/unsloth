@@ -143,13 +143,23 @@ def _remembering(module):
 
 
 class _Finder:
+    """Runs after(module) once, right after the module named target is imported."""
+
+    def __init__(
+        self,
+        target = _TARGET,
+        after = _remembering,
+    ):
+        self.target = target
+        self.after = after
+
     def find_spec(
         self,
         name,
         path = None,
         target = None,
     ):
-        if name != _TARGET:
+        if name != self.target:
             return None
         spec = importlib.machinery.PathFinder.find_spec(name, path, target)
         loader = getattr(spec, "loader", None)
@@ -161,7 +171,7 @@ class _Finder:
             run(module)
             try:
                 del loader.exec_module
-                _remembering(module)
+                self.after(module)
             except Exception:
                 pass
 
