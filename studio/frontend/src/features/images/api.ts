@@ -45,6 +45,7 @@ export interface DiffusionStatus {
   loaded: boolean;
   precision_options?: Record<string, string | null> | null;
   text_encoder_options?: Record<string, string | null> | null;
+  native_unused_settings?: Record<string, Record<string, string>> | null;
   precision_options_card?: number | null;
   // False: another account's model; nothing else is sent.
   yours?: boolean;
