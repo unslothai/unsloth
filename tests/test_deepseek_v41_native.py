@@ -711,7 +711,9 @@ def test_a_folder_without_its_engram_tables_never_starts_them_at_random(
     message = str(stopped.value)
     assert str(tmp_path) in message and "tables.1.weight" not in message
     if "copy_missing_tables" not in message:
-        pytest.skip("this unsloth_zoo cannot repair the folder")
+        # an unsloth_zoo without the repair: the short message, not its ImportError
+        assert "update unsloth_zoo" in message and stopped.value.__suppress_context__
+        return
     monkeypatch.undo()
     _parameter_backed_engram(monkeypatch)
     start = tmp_path / "start"
@@ -723,6 +725,26 @@ def test_a_folder_without_its_engram_tables_never_starts_them_at_random(
     )
     again = dsv41.DeepseekV41ForCausalLM.from_pretrained(tmp_path, dtype = torch.float32)
     assert all(torch.equal(v, model.state_dict()[k]) for k, v in again.state_dict().items())
+
+
+def test_only_missing_engram_tables_stop_an_own_layout_load(tmp_path, monkeypatch):
+    class WithScore(dsv41.DeepseekV41ForCausalLM):
+        def __init__(self, config):
+            super().__init__(config)
+            self.score = torch.nn.Linear(config.hidden_size, 2, bias = False)
+            self.post_init()
+
+    _parameter_backed_engram(monkeypatch)
+    model = _tiny_model()
+    model.save_pretrained(tmp_path)
+    for cls, new in ((dsv41.DeepseekV41ForCausalLM, set()), (WithScore, {"score.weight"})):
+        plain = cls.from_pretrained(tmp_path, dtype = torch.float32)
+        pair = cls.from_pretrained(tmp_path, dtype = torch.float32, output_loading_info = True)
+        assert isinstance(plain, cls) and isinstance(pair, tuple) and len(pair) == 2
+        assert set(pair[1]["missing_keys"]) == new
+        for loaded in (plain, pair[0]):
+            state = loaded.state_dict()
+            assert all(torch.equal(v, state[k]) for k, v in model.state_dict().items())
 
 
 def test_parameter_backed_engram_tables_survive_state_dict_and_reload(tmp_path, monkeypatch):

@@ -2117,17 +2117,16 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                     f"Unsloth: {', '.join(tables)} are missing from {folder}. Loading stops here, or these engram "
                     "tables would start with random rows. They are not trained: update unsloth_zoo, load again and "
                     "follow the message to copy them from the checkpoint this model was trained from."
-                )
+                ) from None
             raise missing_tables_error(tables, folder, [single] if os.path.isfile(single) else ())
-        if released:
-            if missing:
-                raise RuntimeError(
-                    f"Unsloth: {len(missing)} weights of {type(model).__name__} were not found in the DeepSeek-V4.1 "
-                    f"checkpoint at {pretrained_model_name_or_path} (e.g. {missing[:3]}); "
-                    f"{len(info.get('unexpected_keys') or [])} checkpoint tensors did not map onto the model. "
-                    "Load it with AutoModelForCausalLM / DeepseekV41ForCausalLM.from_pretrained(path) and the "
-                    "checkpoint's own config, or pass that config (DeepseekV41Config.from_pretrained(path))."
-                )
+        if released and missing:
+            raise RuntimeError(
+                f"Unsloth: {len(missing)} weights of {type(model).__name__} were not found in the DeepSeek-V4.1 "
+                f"checkpoint at {pretrained_model_name_or_path} (e.g. {missing[:3]}); "
+                f"{len(info.get('unexpected_keys') or [])} checkpoint tensors did not map onto the model. "
+                "Load it with AutoModelForCausalLM / DeepseekV41ForCausalLM.from_pretrained(path) and the "
+                "checkpoint's own config, or pass that config (DeepseekV41Config.from_pretrained(path))."
+            )
         if caller_wants_info:
             model = (model, info)
         target = model[0] if isinstance(model, tuple) else model
