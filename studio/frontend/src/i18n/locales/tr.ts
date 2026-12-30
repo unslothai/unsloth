@@ -3174,6 +3174,7 @@ export const tr = {
         datasetsDescription: "Önizleme ve işleme için Datasets'i ve bağımlılıklarını hazırlayın.",
         mediaLabel: "Görüntü ve video modelleri",
         mediaDescription: "Diffusers'ı ve ortak model bağımlılıklarını hazırlayın.",
+        mediaAutomatic: "Son 14 gün içinde bir görüntü veya video modeli yüklendiği için otomatik olarak açık.",
         advanced: "Gelişmiş",
         quantizationLabel: "Görüntü kuantizasyonu ön kontrolleri",
         quantizationDescription: "Kuantize edilmiş bir görüntü modeli ilk kez yüklenmeden önce desteği kontrol edin. RAM kullanımını kısa süreliğine artırabilir.",

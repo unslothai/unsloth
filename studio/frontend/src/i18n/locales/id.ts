@@ -3180,6 +3180,7 @@ export const id = {
         datasetsDescription: "Siapkan Datasets dan dependensinya untuk pratinjau dan pemrosesan.",
         mediaLabel: "Model gambar dan video",
         mediaDescription: "Siapkan Diffusers dan dependensi yang digunakan bersama oleh model.",
+        mediaAutomatic: "Aktif otomatis karena model gambar atau video dimuat dalam 14 hari terakhir.",
         advanced: "Lanjutan",
         quantizationLabel: "Pemeriksaan awal kuantisasi gambar",
         quantizationDescription: "Periksa dukungan sebelum pertama kali memuat model gambar terkuantisasi. Dapat meningkatkan penggunaan RAM untuk sementara.",

@@ -842,25 +842,25 @@ def warm_media_imports_on_page_open(
 
 
 IDLE_MEDIA_WARM_ENV_VAR = "UNSLOTH_STUDIO_IDLE_MEDIA_WARM"
-_IDLE_MEDIA_DAYS = 14
+_IDLE_MEDIA_DAYS = 14  # also named in the settings text (mlWarmup.mediaAutomatic)
 _IDLE_MEDIA_QUIET_S = 3.0
 _IDLE_MEDIA_TRIES = 4
 
 
-def _idle_media_wanted() -> bool:
-    """Only for an install that loads images or video, and only while nobody chose the setting."""
+def media_import_is_automatic() -> bool:
+    """Only for an install that loads images or video, and only while nobody chose that option."""
     raw = os.environ.get(IDLE_MEDIA_WARM_ENV_VAR, "").strip().lower()
     if raw in ("0", "false", "no", "off") or os.environ.get(DISABLE_ENV_VAR) == "1":
         return False
     if os.environ.get(DIFFUSERS_PREWARM_DISABLE_ENV_VAR) == "1":
         return False
     from core.inference import page_read_ahead  # noqa: PLC0415
-    from utils.ml_warmup_settings import ml_warmup_was_chosen  # noqa: PLC0415
+    from utils.ml_warmup_settings import media_warmup_was_chosen  # noqa: PLC0415
 
     return (
         page_read_ahead.enabled()
         and page_read_ahead.loaded_within(_IDLE_MEDIA_DAYS)
-        and not ml_warmup_was_chosen()
+        and not media_warmup_was_chosen()
         and _media_stack_installed()
     )
 
@@ -875,7 +875,7 @@ def warm_media_imports_while_idle(stop: Callable[[], bool]) -> bool:
     """Waits on the caller's thread until the server was quiet for a while; the import has its own thread."""
     global _media_page_warm_thread
     try:
-        if not _idle_media_wanted():
+        if not media_import_is_automatic():
             return False
         # A request between two imports ends the thread; what is left waits for the next quiet moment.
         for _ in range(_IDLE_MEDIA_TRIES):

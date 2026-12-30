@@ -3188,6 +3188,7 @@ export const cs = {
         datasetsDescription: "Připravit Datasets a jeho závislosti pro náhledy a zpracování.",
         mediaLabel: "Obrazové a video modely",
         mediaDescription: "Připravit Diffusers a sdílené závislosti modelů.",
+        mediaAutomatic: "Zapnuto automaticky, protože v posledních 14 dnech byl načten model pro obrázky nebo video.",
         advanced: "Pokročilé",
         quantizationLabel: "Předběžné kontroly kvantizace obrazových modelů",
         quantizationDescription: "Zkontrolovat podporu před prvním načtením kvantizovaného obrazového modelu. Může krátkodobě zvýšit využití RAM.",

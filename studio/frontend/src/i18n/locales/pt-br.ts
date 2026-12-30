@@ -3019,6 +3019,7 @@ export const ptBR = {
         datasetsDescription: "Preparar o Datasets e suas dependências para prévias e processamento.",
         mediaLabel: "Modelos de imagem e vídeo",
         mediaDescription: "Preparar o Diffusers e as dependências compartilhadas dos modelos.",
+        mediaAutomatic: "Ativado automaticamente porque um modelo de imagem ou vídeo foi carregado nos últimos 14 dias.",
         advanced: "Avançado",
         quantizationLabel: "Verificações prévias de quantização de imagem",
         quantizationDescription: "Verificar a compatibilidade antes de carregar um modelo de imagem quantizado pela primeira vez. Pode aumentar brevemente o uso de RAM.",

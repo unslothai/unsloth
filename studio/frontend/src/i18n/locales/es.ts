@@ -3025,6 +3025,7 @@ export const es = {
         datasetsDescription: "Preparar Datasets y sus dependencias para las vistas previas y el procesamiento.",
         mediaLabel: "Modelos de imagen y vídeo",
         mediaDescription: "Preparar Diffusers y las dependencias compartidas de los modelos.",
+        mediaAutomatic: "Activado automáticamente porque se ha cargado un modelo de imagen o vídeo en los últimos 14 días.",
         advanced: "Avanzado",
         quantizationLabel: "Comprobaciones previas de cuantización de imagen",
         quantizationDescription: "Comprobar la compatibilidad antes de cargar por primera vez un modelo de imagen cuantizado. Puede aumentar brevemente el uso de RAM.",

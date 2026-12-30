@@ -2986,6 +2986,7 @@ export const ja = {
         datasetsDescription: "プレビューや処理に使用する Datasets とその依存ライブラリを準備します。",
         mediaLabel: "画像・動画モデル",
         mediaDescription: "Diffusers とモデルで共有する依存ライブラリを準備します。",
+        mediaAutomatic: "過去 14 日以内に画像または動画モデルが読み込まれたため、自動的にオンになっています。",
         advanced: "詳細設定",
         quantizationLabel: "画像量子化の事前チェック",
         quantizationDescription: "量子化された画像モデルを初めて読み込む前に、対応状況を確認します。RAM 使用量が一時的に増える場合があります。",

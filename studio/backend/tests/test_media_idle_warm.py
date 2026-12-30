@@ -103,6 +103,17 @@ def test_a_saved_setting_wins(idle, chosen):
     assert _run() is False and idle.calls == []
 
 
+def test_only_its_own_switch_stops_it(idle, monkeypatch):
+    idle.loaded(0)
+    monkeypatch.setattr(studio_db, "upsert_app_settings", idle.settings.update)
+    ml_warmup_settings.set_ml_warmup_features(["datasets"], keep_media_automatic = True)
+    assert _run() is True
+    torch_warmup._diffusers_prewarmed = torch_warmup._media_idle_warmed = False
+    idle.calls.clear()
+    ml_warmup_settings.set_ml_warmup_features(["datasets"])
+    assert _run() is False and idle.calls == []
+
+
 @pytest.mark.parametrize("env", ["IDLE_MEDIA_WARM_ENV_VAR", "DISABLE_ENV_VAR"])
 def test_the_switches_turn_it_off(idle, monkeypatch, env):
     idle.loaded(0)

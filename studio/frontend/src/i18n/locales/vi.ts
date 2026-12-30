@@ -3184,6 +3184,7 @@ export const vi = {
         datasetsDescription: "Chuẩn bị Datasets và các thư viện phụ thuộc để xem trước và xử lý dữ liệu.",
         mediaLabel: "Mô hình hình ảnh và video",
         mediaDescription: "Chuẩn bị Diffusers và các thư viện phụ thuộc dùng chung của mô hình.",
+        mediaAutomatic: "Tự động bật vì một mô hình hình ảnh hoặc video đã được tải trong 14 ngày qua.",
         advanced: "Nâng cao",
         quantizationLabel: "Kiểm tra trước lượng tử hóa hình ảnh",
         quantizationDescription: "Kiểm tra khả năng hỗ trợ trước lần đầu tải mô hình hình ảnh đã lượng tử hóa. Có thể tạm thời làm tăng mức sử dụng RAM.",

@@ -121,6 +121,7 @@ from utils.ml_warmup_settings import (
     ml_warmup_disabled_by_env,
     set_ml_warmup_features,
 )
+from utils.torch_warmup import media_import_is_automatic
 from utils.helper_precache_settings import (
     DEFAULT_HELPER_PRECACHE_ENABLED,
     get_helper_precache_enabled,
@@ -963,11 +964,15 @@ class SystemOneDownloadPlan(BaseModel):
 
 class MlWarmupPayload(BaseModel):
     features: list[MlWarmupFeature]
+    # Another option changed while media was on by itself: that stays so.
+    keep_media_automatic: bool = False
 
 
 class MlWarmupResponse(BaseModel):
     features: list[MlWarmupFeature]
     effective_features: list[MlWarmupFeature]
+    # On without having been selected; in effective_features too.
+    automatic_features: list[MlWarmupFeature] = []
     disabled_by_env: bool
 
 
@@ -1426,10 +1431,12 @@ def _upload_limit_response(limit_mb: int) -> UploadLimitResponse:
 
 def _ml_warmup_response(features: frozenset[str] | None = None) -> MlWarmupResponse:
     selected = get_ml_warmup_features() if features is None else features
-    effective = effective_ml_warmup_features(selected)
+    automatic = {"media"} if media_import_is_automatic() else set()
+    effective = effective_ml_warmup_features(selected) | automatic
     return MlWarmupResponse(
         features = [feature for feature in ML_WARMUP_FEATURES if feature in selected],
         effective_features = [feature for feature in ML_WARMUP_FEATURES if feature in effective],
+        automatic_features = [feature for feature in ML_WARMUP_FEATURES if feature in automatic],
         disabled_by_env = ml_warmup_disabled_by_env(),
     )
 
@@ -1900,7 +1907,9 @@ def update_ml_warmup(
     payload: MlWarmupPayload, current_subject: str = Depends(get_current_subject)
 ) -> MlWarmupResponse:
     """Save the selected ML warmup features for the next Unsloth startup."""
-    return _ml_warmup_response(set_ml_warmup_features(payload.features))
+    return _ml_warmup_response(
+        set_ml_warmup_features(payload.features, keep_media_automatic = payload.keep_media_automatic)
+    )
 
 
 @_shared_settings_router.get("/helper-precache", response_model = HelperPrecacheResponse)
