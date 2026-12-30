@@ -5580,6 +5580,10 @@ def _sync_rope_section(target, effective, baseline):
         for key in _GGUF_ROPE_DICT_KEYS:
             if key in target or effective.get(key):
                 target[key] = rope
+        # On transformers 4 the base sits beside rope_scaling, not in it.
+        for key in ("rope_theta", "partial_rotary_factor"):
+            if key not in rope and effective.get(key) is not None:
+                target[key] = effective[key]
         changed = True
     return changed
 
@@ -5592,7 +5596,9 @@ def _sync_staged_rope_config(model, staged_directory):
         effective = config.to_dict()
         with open(path, "r", encoding = "utf-8") as file:
             on_disk = json.load(file)
-        baseline = type(config).from_dict(dict(on_disk)).to_dict()
+        # Read as the load did, so another transformers' file is no override.
+        as_loaded = type(config).get_config_dict(staged_directory)[0]
+        baseline = type(config).from_dict(as_loaded).to_dict()
     except Exception:
         return
     changed = _sync_rope_section(on_disk, effective, baseline)
