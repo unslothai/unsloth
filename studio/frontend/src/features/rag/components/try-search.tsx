@@ -124,6 +124,8 @@ export function TrySearch({ kbId }: { kbId: string }) {
 
   async function search(event: FormEvent) {
     event.preventDefault();
+    // The dialog portal still bubbles submit events to the chat composer.
+    event.stopPropagation();
     const question = query.trim();
     if (!question) return;
     running.current?.abort();
