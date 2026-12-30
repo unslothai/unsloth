@@ -3448,6 +3448,7 @@ def _offline_quantize_to_fp8(
         cache_name += "-text-only"
     from ._utils import (
         RaiseUninitialized,
+        _has_split_qwen3_5_experts,
         _nested_qwen3_5_key_mapping,
         _qwen3_5_split_experts,
     )
@@ -3457,7 +3458,7 @@ def _offline_quantize_to_fp8(
     if nested_names:
         # Copies made without the renames hold random weights.
         cache_name += "-renamed"
-    if getattr(config, "model_type", None) == "qwen3_5_moe":
+    if _has_split_qwen3_5_experts(config, model_name, token = token, revision = revision) != False:
         # Copies made without the check below, on Transformers 5.5.2 to 5.6.0, may hold random experts.
         cache_name += "-checked"
     new_model_name = os.path.join(temp_dir, cache_name)
@@ -3537,7 +3538,7 @@ def _offline_quantize_to_fp8(
             split_experts,
         ):
             # The copy is complete by itself, so weights missing here would never be noticed later.
-            check = RaiseUninitialized()
+            check = RaiseUninitialized(unused = False)
             try:
                 model = auto_model.from_pretrained(
                     model_name,
