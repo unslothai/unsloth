@@ -341,6 +341,7 @@ import { looksLikeLocalPath } from "@/features/hub/lib/local-path";
 import { generatePhaseLabel, sameGenerateProgress } from "@/lib/media-generate-phase";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { confirmLinkedModel, modelLinkedFromOutside } from "@/lib/linked-model-arrival";
+import { takeMediaPick, useHandedMediaPick } from "@/lib/media-pick-handoff";
 import { useStagedDownload } from "@/features/hub/download-manager";
 import { isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
@@ -3745,6 +3746,17 @@ function VideoGenerator({
       revertPick,
     ],
   );
+
+  const handedPick = useHandedMediaPick("video");
+  useEffect(() => {
+    if (!(active && videoPresets.hydrated && handedPick)) return;
+    if (!takeMediaPick(handedPick)) return;
+    if (busy !== null) {
+      toast.info("Video is busy", { description: "Wait until it is done, then choose Run again." });
+      return;
+    }
+    handleModelSelect(handedPick.id, handedPick.meta);
+  }, [active, busy, handedPick, handleModelSelect, videoPresets.hydrated]);
 
   const loraCapable = videoLoraCapable(status);
   const loraFamily = loraCapable ? (status?.family ?? null) : null;
