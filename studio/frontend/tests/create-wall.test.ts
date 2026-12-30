@@ -11,7 +11,7 @@ import { readSrc } from "./helpers/kit.ts";
 register("./bundler-resolver.mjs", import.meta.url);
 const { columnCount, columnSpots, nearView, spotBeside, spotInColumn, tabStop, wallHeight } =
   await import("../src/features/create/wall-layout.ts");
-const { finishedItem, originOn, pastPromptItems, starredGroups, tileMembers, tileMoves, wallItems, wallPrompt, wallRatio, wallStacks } =
+const { finishedItem, leaving, originOn, pastPromptItems, starredGroups, tileMembers, tileMoves, wallItems, wallPrompt, wallRatio, wallStacks } =
   await import("../src/features/create/wall-items.ts");
 
 const item = (id: string, extra: Partial<LibraryItem> = {}) =>
@@ -155,15 +155,23 @@ test("up in an empty prompt walks back through what was made, each prompt once",
   );
 });
 
-test("a recording picked in the prompt bar goes to a card that exists", () => {
-  const audio = readSrc("features/audio/audio-page.tsx");
-  const cards = [...audio.matchAll(/addRecording\("(\w+)", "([\w-]+)"/g)];
-  assert.equal(cards.length, 5);
-  for (const [, tool, card] of cards)
-    assert.match(
-      readSrc(`features/audio/pages/${tool}-page.tsx`),
-      new RegExp(`id="${card}"`),
-    );
+test("history keeps distinct endings but only the latest copy of a whole prompt", () => {
+  const prompt = "x".repeat(500);
+  const cut = (id: string, createdAt: number, promptKey?: string) =>
+    item(`image:${id}`, { createdAt, ...media({ prompt, promptCut: true, promptKey }) });
+  const library = [
+    item("image:exact", media({ prompt })),
+    cut("red", 1, "red"),
+    cut("blue", 2, "blue"),
+    cut("new-blue", 3, "blue"),
+    cut("yellow", 4, "yellow"),
+    cut("unknown", 5),
+    item("image:lines", { createdAt: 6, ...media({ prompt: "a fox", promptCut: true }) }),
+    item("image:line", { createdAt: 0, ...media({ prompt: "a fox" }) }),
+  ];
+  assert.deepEqual(ids(pastPromptItems(library, "image")), [
+    "image:lines", "image:unknown", "image:yellow", "image:new-blue", "image:red", "image:exact",
+  ]);
 });
 
 test("a run opened large turns into its own picture, not one that was there, archived or of another kind", () => {
@@ -183,6 +191,25 @@ test("a split song counts as starred when one of its stems is", () => {
   const starred = (...stars: string[]) => [...starredGroups(stems, new Set(stars))];
   assert.deepEqual(starred("audio:voice"), ["song"]);
   assert.deepEqual(starred("audio:other"), []);
+});
+
+test("deleting an open take keeps the other; a split song goes whole", () => {
+  const all = [
+    song("audio:a"),
+    song("audio:b"),
+    song("audio:old", { archived: true }),
+    ...["audio:drums", "audio:voice"].map((id) =>
+      item(id, { audio: { groupId: "split", workflow: "separate" } as LibraryItem["audio"] }),
+    ),
+  ];
+  const left = (index: number) => {
+    const { gone, next } = leaving(all[index], all);
+    return [ids(gone), next];
+  };
+  assert.deepEqual(left(0), [["audio:a"], "audio:b"]);
+  assert.deepEqual(left(1), [["audio:b"], "audio:a"]);
+  assert.deepEqual(left(3), [["audio:drums", "audio:voice"], null]);
+  assert.deepEqual(leaving(item("image:cat"), all).next, null);
 });
 
 test("Audio can show one tool's clips, and another page drops that choice", () => {

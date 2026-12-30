@@ -981,6 +981,7 @@ def plan_precision_options(
     target: Any = None,
     offload: Optional[bool] = None,
     modular: bool = False,
+    refusal: Optional[Callable[[str], Optional[str]]] = None,
 ) -> Optional[dict[str, Optional[str]]]:
     if not family:
         return None
@@ -998,6 +999,7 @@ def plan_precision_options(
             model_kind = model_kind,
             offload = offload,
             modular = modular,
+            refusal = refusal,
         )
     except Exception:  # noqa: BLE001 -- a plan never fails over its precision hints
         return None
@@ -1013,6 +1015,7 @@ def precision_options(
     model_kind: Optional[str] = "pipeline",
     offload: Optional[bool] = None,
     modular: bool = False,
+    refusal: Optional[Callable[[str], Optional[str]]] = None,
 ) -> dict[str, Optional[str]]:
     """Never raises or starts CUDA; None if an explicit request may pass or nvfp4 is only switched off."""
     options: dict[str, Optional[str]] = {scheme: None for scheme in TQ_SCHEMES}
@@ -1048,6 +1051,8 @@ def precision_options(
                 options[scheme] = (
                     f"{scheme.upper()} failed this GPU's kernel probe: the GEMM this scheme needs did not run here"
                 )
+            if options[scheme] is None and refusal is not None:
+                options[scheme] = refusal(scheme)
         except Exception:  # noqa: BLE001 -- an unanswerable lookup rules nothing out
             options[scheme] = None
     return options
@@ -1067,6 +1072,8 @@ def torchao_unavailable_reason() -> Optional[str]:
         reason = "this platform ships a torchao stub whose quantize_ is a no-op"
     else:
         try:
+            from utils.torch_warmup import gate_torchao_import
+            gate_torchao_import()
             from torchao.quantization import quantize_  # noqa: F401
         except Exception as exc:  # noqa: BLE001 - any import failure means the same thing here
             import logging
@@ -1710,7 +1717,7 @@ def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
 _FAMILY_RDNA_EXPLICIT_W8A8: dict[str, str] = _profile_table("rdna_explicit_w8a8", quant = True)
 
 RDNA_EXPLICIT_W8A8_ARCHS = frozenset({"gfx1151"})
-RDNA_EXPLICIT_W8A8_FAMILY_ARCHS = {"krea-2": frozenset({"gfx1201"})}
+RDNA_EXPLICIT_W8A8_FAMILY_ARCHS = {"krea-2": frozenset({"gfx1200", "gfx1201"})}
 RDNA_EXPLICIT_W8A8_COMPILED_ONLY = frozenset({"krea-2", "z-image"})
 # Quantise these on the card from host-resident dense shards: the fp32 rotation is far too slow on the host.
 RDNA_W8A8_QUANT_ON_CARD = frozenset({"krea-2", "z-image"})
@@ -2555,6 +2562,9 @@ def _smoke_probe(
 def _run_smoke_probe(scheme: str, device: str) -> Optional[bool]:
     try:
         import torch
+        from utils.torch_warmup import gate_torchao_import
+
+        gate_torchao_import()
         from torchao.quantization import quantize_
 
         lin = torch.nn.Linear(512, 512, bias = False).to(device = device, dtype = torch.bfloat16)

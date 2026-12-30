@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from loggers import get_logger
-from .torch_free import torch_absent
+from .torch_free import torch_absent, torch_required_for
 from utils.download_capacity import download_free_bytes
 
 logger = get_logger(__name__)
@@ -24,6 +25,7 @@ DIR_ENV = "UNSLOTH_COSMOS3_TRANSFER_DIR"
 SETUP_DIRNAME = "cosmos3_sim_transfer"
 RECORD_NAME = "setup.json"
 RECORD_VERSION = 1
+FETCHED_NAME = "setup.fetched.json"
 TRANSFORMER_INDEX = "transformer/diffusion_pytorch_model.safetensors.index.json"
 # Wan-AI's original Wan2.2 VAE (fp32 state dict, loaded weights-only).
 VAE_REPO = "Wan-AI/Wan2.2-TI2V-5B"
@@ -127,7 +129,7 @@ def hardware_plan(
         return {
             "weights": None,
             "vram_gib": None,
-            "refusal": "Setting up Restyle needs PyTorch, which this install does not have. Upgrade to the full install.",
+            "refusal": torch_required_for("Setting up Restyle"),
         }
     platform = sys.platform if platform is None else platform
     if platform == "darwin":
@@ -354,6 +356,41 @@ def _outputs(root: Path) -> list[Path]:
     return [root / n for n in names] + [root / (n + ".partial") for n in names]
 
 
+def _discard_unrecorded_outputs(root: Path) -> None:
+    if (root / RECORD_NAME).exists():
+        return
+    for path in _outputs(root):
+        # The 8-bit copy is made inside a folder, which stays behind when Studio is closed meanwhile.
+        if path.name == MODEL_Q8 + ".partial" and path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok = True)
+
+
+def _source(repo_dir: Optional[Path], revision: str, filename: str) -> Optional[list[Any]]:
+    """Identifies the cached file; a new download of it, or one by branch name, changes the result."""
+    if repo_dir is None:
+        return None
+    try:
+        st = (repo_dir / "snapshots" / revision / filename).stat()
+        refs = sorted(
+            str(ref)
+            for ref in (repo_dir / "refs").rglob("*")
+            if ref.is_file() and ref.read_text(encoding = "utf-8").strip() == revision
+        )
+    except (OSError, ValueError):
+        return None
+    return [str(repo_dir), revision, filename, st.st_ino, st.st_size, st.st_mtime_ns, refs]
+
+
+def _read_fetched(root: Path) -> list[Any]:
+    try:
+        fetched = json.loads((root / FETCHED_NAME).read_text(encoding = "utf-8"))
+        return [s for s in fetched if s] if isinstance(fetched, list) else []
+    except (OSError, ValueError):
+        return []
+
+
 def _size(path: Path) -> int:
     try:
         return path.stat().st_size
@@ -408,15 +445,23 @@ def _remove_cached(path: str, repo_dir: Optional[Path] = None) -> None:
         return
     try:
         target = p.resolve() if p.is_symlink() else None
+        # The repo's own blob. With huggingface_hub 1.32+ it links on into a store that all repos share.
+        blob = Path(os.path.abspath(p.parent / os.readlink(p))) if target is not None else None
         p.unlink(missing_ok = True)
-        if target is None or not target.is_relative_to(repo_dir.resolve() / "blobs"):
+        if blob is None:
             return
         for other in snapshots.rglob("*"):
             if other.is_symlink() and other.resolve() == target:
                 return
-        target.unlink(missing_ok = True)
-    except OSError as exc:
+        _remove_blob(blob, repo_dir)
+    except (OSError, RuntimeError) as exc:
         logger.info("restyle setup: could not remove %s: %s", path, exc)
+
+
+def _remove_blob(blob: Path, repo_dir: Path) -> None:
+    from hub.services.models.deletion import _is_own_blob, _unlink_variant_blob
+    if _is_own_blob(blob, repo_dir):
+        _unlink_variant_blob(blob, repo_dir.parent)
 
 
 class RestyleSetup:
@@ -558,19 +603,19 @@ class RestyleSetup:
             if size > 0 and _blob_bytes(_hub_blob_dir(repo), f.get("sha256"), final = True) >= size
         )
         # Outputs replace files only once verified, so recorded outputs keep their space and are not counted free.
-        if not (root / RECORD_NAME).exists():
-            for leftover in _outputs(root):
-                leftover.unlink(missing_ok = True)
+        _discard_unrecorded_outputs(root)
         out_bytes = transformer_bytes + sizes[-1] // 2
         if weights == "q8_0":
             out_bytes += int(transformer_bytes * _Q8_RATIO)
         self._check_disk(blobs, total - cached, root, out_bytes)
         # Read the cache once: a cache-home change mid-setup must not make the new cache's files count as ours.
         repo_dirs = {repo: _hub_repo_dir(repo) for repo, _, _ in wanted}
+        fetched = _read_fetched(root)
         ours = {
             (repo, f["name"])
             for repo, rev, f in wanted
-            if not _was_cached(repo, f["name"], rev, repo_dirs[repo])
+            if _source(repo_dirs[repo], rev, f["name"]) in fetched
+            or not _was_cached(repo, f["name"], rev, repo_dirs[repo])
         }
         self._update(bytes_total = total, bytes_done = cached)
         local: dict[str, Path] = {}
@@ -602,20 +647,26 @@ class RestyleSetup:
             finally:
                 stop.set()
                 ticker.join(timeout = 5)
+            source = _source(repo_dirs[repo], rev, entry["name"])
+            if (repo, entry["name"]) in ours and source and source not in fetched:
+                fetched.append(source)
+                tmp = root / (FETCHED_NAME + ".partial")
+                tmp.write_text(json.dumps(fetched), encoding = "utf-8")
+                os.replace(tmp, root / FETCHED_NAME)
             done += size
             self._update(bytes_done = done)
         self._check()
         try:
             self._write_outputs(root, local, shard_names, transformer_bytes, weights, revision)
         except BaseException:
-            # No record means no usable setup: drop the outputs, which would be unreachable.
-            if not (root / RECORD_NAME).exists():
-                for leftover in _outputs(root):
-                    leftover.unlink(missing_ok = True)
+            with contextlib.suppress(OSError):
+                _discard_unrecorded_outputs(root)
             raise
         for repo, _, entry in wanted:
             if (repo, entry["name"]) in ours:
                 _remove_cached(str(local[entry["name"]]), repo_dirs[repo])
+        with contextlib.suppress(OSError):
+            (root / FETCHED_NAME).unlink(missing_ok = True)
 
     def _write_outputs(
         self,
@@ -724,7 +775,11 @@ def install_accelerator() -> str:
 
 def _ensure_engine(cancel: threading.Event) -> str:
     """The installer verifies the release checksum before extraction."""
-    from core.inference.sd_cpp_backend import _install_allowed, ensure_sd_server_binary
+    from core.inference.sd_cpp_backend import (
+        _install_allowed,
+        ensure_sd_server_binary,
+        install_stops_when,
+    )
     from core.inference.video_restyle import binary_supports_cosmos3, engine_problem
 
     if not _install_allowed():
@@ -732,7 +787,8 @@ def _ensure_engine(cancel: threading.Event) -> str:
             "Installing stable-diffusion.cpp is turned off (UNSLOTH_DIFFUSION_SD_CPP_INSTALL). Unset it, or "
             "point SD_SERVER_PATH at a build with Cosmos3 support."
         )
-    binary = ensure_sd_server_binary(allow_install = True, accelerator = install_accelerator())
+    with install_stops_when(cancel.is_set):
+        binary = ensure_sd_server_binary(allow_install = True, accelerator = install_accelerator())
     if not binary:
         raise SetupError(
             "Could not install the stable-diffusion.cpp server. If an image is generating, try again "

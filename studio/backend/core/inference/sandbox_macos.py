@@ -356,6 +356,16 @@ def _trusted_system_dir(path: str) -> bool:
     return info.st_uid == 0 and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
 
 
+def _installed_xcode_dir(path: str) -> bool:
+    """An Xcode downloaded from Apple's site belongs to the user; only an administrator can select it."""
+    real = os.path.realpath(path)
+    return (
+        real.startswith("/Applications/")
+        and real.endswith(".app/Contents/Developer")
+        and os.path.isdir(real)
+    )
+
+
 def _developer_paths() -> tuple[str, ...]:
     global _developer_paths_cache
     with _developer_paths_lock:
@@ -376,7 +386,11 @@ def _developer_paths() -> tuple[str, ...]:
                     env = environment,
                 )
                 candidate = result.stdout.strip()
-                if result.returncode == 0 and candidate and _trusted_system_dir(candidate):
+                if (
+                    result.returncode == 0
+                    and candidate
+                    and (_trusted_system_dir(candidate) or _installed_xcode_dir(candidate))
+                ):
                     for spelling in (os.path.realpath(candidate), candidate):
                         if spelling not in found:
                             found.append(spelling)
@@ -599,6 +613,7 @@ def _build_profile(
     granted_reads = tuple(
         dict.fromkeys(_approved_grants(approved_read_paths, refused = state) + granted_writes)
     )
+    library = model_library_roots()
     readable_paths = (
         *_READ_ROOTS,
         *_TLS_TRUST_PATHS,
@@ -606,7 +621,7 @@ def _build_profile(
         *developer_paths,
         *_DEVICES,
         *runtime_paths,
-        *model_library_roots(),
+        *library,
         workdir,
         private_tmp,
     )
@@ -668,7 +683,7 @@ def _build_profile(
             else []
         ),
         # After the read allowances: Seatbelt is last-match-wins.
-        *_studio_state_rules(runtime_paths, developer_paths, workdir, private_tmp),
+        *_studio_state_rules((*runtime_paths, *library), developer_paths, workdir, private_tmp),
         _rule("allow file-write*", write_filters),
         *(
             [_rule("allow file-write*", approved_write_filters)]
@@ -730,6 +745,21 @@ def _tmpdir(env: dict[str, str], workdir: str, private_tmp: str) -> str:
     return private_tmp
 
 
+def xcode_tools_first(path: str) -> str:
+    """Xcode's own git ahead of Apple's launcher in /usr/bin.
+
+    The launcher cannot save its cache from inside the sandbox, so with a full Xcode it starts
+    xcodebuild on every call: 6 to 8 s for ``git --version`` against 0.1 s.
+    """
+    parts = path.split(os.pathsep)
+    developer_dir = next(iter(_developer_paths()), "")
+    if not developer_dir.endswith(".app/Contents/Developer") or "/usr/bin" not in parts:
+        return path
+    # Directly before /usr/bin: whatever came ahead of it (a venv's python) stays ahead.
+    parts.insert(parts.index("/usr/bin"), posixpath.join(developer_dir, "usr/bin"))
+    return os.pathsep.join(parts)
+
+
 def _sandbox_environment(env: dict[str, str], workdir: str, private_tmp: str) -> dict[str, str]:
     sanitized = {
         key: value
@@ -770,6 +800,7 @@ def _sandbox_environment(env: dict[str, str], workdir: str, private_tmp: str) ->
     developer_paths = _developer_paths()
     if developer_paths and "DEVELOPER_DIR" not in sanitized:
         sanitized["DEVELOPER_DIR"] = developer_paths[0]
+        sanitized["PATH"] = xcode_tools_first(sanitized["PATH"])
     return sanitized
 
 

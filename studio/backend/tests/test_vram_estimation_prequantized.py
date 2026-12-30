@@ -41,6 +41,7 @@ FP8_QUANT = {
     "modules_to_convert": ["ple.ple_embedding.ngram_embedding"],
 }
 MODELOPT_QUANT = {"quant_method": "modelopt", "quant_algo": "NVFP4", "group_size": 16}
+MODELOPT_OLD_QUANT = {"quant_algo": "NVFP4", "producer": {"name": "modelopt", "version": "0.33.0"}}
 MODELOPT_FP8_QUANT = {"quant_method": "modelopt", "quant_algo": "FP8"}
 # Core keeps only ModelOpt NVFP4 or FP8 builds packed, not MIXED_PRECISION.
 MODELOPT_MIXED_QUANT = {
@@ -122,9 +123,12 @@ def test_fp8_lora_sizes_the_stored_fp8_weights(estimate):
     assert weights_gb < 0.6 * bf16_weights_gb
 
 
-def test_modelopt_sizes_the_stored_weights_whatever_the_4bit_toggle(estimate):
+@pytest.mark.parametrize(
+    "quant", [MODELOPT_QUANT, MODELOPT_OLD_QUANT], ids = ["modelopt", "modelopt_0_33"]
+)
+def test_modelopt_sizes_the_stored_weights_whatever_the_4bit_toggle(estimate, quant):
     # Core drops load_in_4bit for ModelOpt and trains LoRA on packed NVFP4.
-    config = _config(MODELOPT_QUANT)
+    config = _config(quant)
     table = frozen_table_params(config)  # width unverified: subtract the fp8 size
     totals = set()
     for load_in_4bit in (False, True):

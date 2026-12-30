@@ -11,15 +11,15 @@ export {
   COMPOSER_QUEUE,
   COMPOSER_ROW,
   COMPOSER_RUN,
+  NARROW_HIDDEN,
+  PHONE_HIDDEN,
+  RUN_AWAY,
   COMPOSER_STOP,
   ComposerChip,
-  ComposerChipsSlot,
   ComposerModel,
   ComposerPopover,
   ComposerPrompt,
-  ComposerSelect,
   ComposerSlot,
-  ComposerToggle,
   RunArrow,
   keepPlace,
   keepQueuePlace,
@@ -34,7 +34,6 @@ export {
   CreatePanel,
   RatioGlyph,
   RatioTiles,
-  TOOL_STAGE_PANE,
   TOOL_STRIP_PANE,
   WallControls,
 } from "./create-layout";
@@ -51,22 +50,24 @@ export {
 } from "./composer-drop";
 export {
   type CreateTool,
-  TOOL_RAIL_OVER,
-  TOOL_RAIL_PANE,
   ToolBar,
   ToolRail,
+  useToolRailPane,
 } from "./create-tools";
 export { keptExamples, useLoadedExampleMarks } from "./example-marks";
-export type { ExampleUse, WallExample } from "./example-viewer";
+export { type ExampleUse, ExampleViewer, type WallExample, exampleKeyOf } from "./example-viewer";
+export { ViewerPlace } from "./viewer-place";
 export { IdeasButton, IdeasLine, usePromptIdeas } from "./ideas";
 export { useOverPictures } from "./over-pictures";
+export { WallDownload } from "./wall-download";
 export { promptKindOf } from "./saved-prompts";
-export { TRAIN_TOOL, useTrainBlocked } from "./create-tools";
+export { SortByMenu } from "./sort-by";
+export { TRAIN_TOOL, useTrainBlocked, useTrainNeedsPyTorch } from "./create-tools";
 export { DictateButton } from "./dictate-button";
 export { CreateNews } from "./create-news";
 export { usePromptHistory } from "./prompt-history";
-export { useCreateView } from "./create-store";
-export { PictureGrid, PictureStrip } from "./picture-thumbs";
+export { panelShown, showComposer, useCreateView, useLeaveFavorites, useOnlyFavorites } from "./create-store";
+export { PictureGrid, PictureStrip, thumbClass } from "./picture-thumbs";
 export {
   type FormSettings,
   ModelSettingsBar,
@@ -85,10 +86,13 @@ export {
 } from "./media-wall";
 export { fileIdOf } from "./wall-actions";
 export { type WallMedia, wallMedia, wallName, wallPrompt } from "./wall-items";
+export { usePictures } from "./use-wall-stacks";
+export { WallTileMenu } from "./wall-tile-menu";
 export { WallViewer } from "./wall-viewer";
 export {
   AdvancedSettings,
   PANEL_SELECT,
+  type PanelOption,
   PanelCount,
   PanelField,
   PanelGroup,

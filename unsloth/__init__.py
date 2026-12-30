@@ -98,12 +98,10 @@ del _apply_nccl_default_env
 # Before CUDA starts, when NVIDIA's driver reads it.
 from ._cuda_build_threads import (
     build_gpu_code_on_several_threads as _build_gpu_code_on_several_threads,
-    patch_gpu_code_instead_of_rebuilding as _patch_gpu_code_instead_of_rebuilding,
 )
 
 _build_gpu_code_on_several_threads()
-_patch_gpu_code_instead_of_rebuilding()
-del _build_gpu_code_on_several_threads, _patch_gpu_code_instead_of_rebuilding
+del _build_gpu_code_on_several_threads
 
 # UNSLOTH_PARALLEL="dp=..,tp=..,pp=..,cp=.." -> UNSLOTH_TP_SIZE / UNSLOTH_PP_SIZE / UNSLOTH_CP_SIZE / UNSLOTH_FSDP2,
 # before anything below reads those. A conflict with a variable set by hand raises here, on every rank.
@@ -401,12 +399,14 @@ if _IS_MLX:
         # MLX can load hub checkpoints through transformers too; a no-op where its quantizers are absent.
         from .import_fixes import (
             fix_transformers_quantizer_unquantized_converters as _fix_unquantized_converters,
+            fix_transformers_4_global_scale_cast as _fix_global_scale_cast,
             fix_transformers_awq_gptqmodel_meta_import as _fix_awq_import,
         )
 
         _fix_unquantized_converters()
+        _fix_global_scale_cast()
         _fix_awq_import()
-        del _fix_unquantized_converters, _fix_awq_import
+        del _fix_unquantized_converters, _fix_global_scale_cast, _fix_awq_import
     except Exception:
         pass
     try:
@@ -588,6 +588,10 @@ if _IS_MLX:
             vllm_utils.attach_vllm_engine(model, engine)
             model.load_lora = _types.MethodType(vllm_utils.load_lora, model)
         return model, tokenizer
+
+    from ._no_network import loads_without_network
+
+    _mlx_from_pretrained = loads_without_network(_mlx_from_pretrained)
 
     class FastLanguageModel:
         @staticmethod
@@ -1605,6 +1609,10 @@ if _IS_MLX:
             if name == "DataCollatorForLanguageModeling":
                 # Plain causal padding is fine; MLM masking changes semantics.
                 return not bool(getattr(collator, "mlm", False))
+            if not klass.__module__.startswith("transformers.") and (
+                {"__call__", "torch_call", "numpy_call"} & set(vars(klass))
+            ):
+                return False
         return False
 
     _MLX_VISION_COLLATOR_FORWARDED_KWARGS = frozenset(
@@ -2292,7 +2300,7 @@ if _IS_MLX:
                 "optimizers",
                 "peft_config",
             ),
-            ("reward_funcs", "reward_processing_classes"),
+            ("reward_funcs", "reward_processing_classes", "teacher_model"),
             True,
         ),
         (

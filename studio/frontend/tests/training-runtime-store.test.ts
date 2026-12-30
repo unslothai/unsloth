@@ -775,3 +775,35 @@ test("a status with only the new steps extends the histories and moves the point
   store.getState().resetRuntime();
   assert.equal(store.getState().historyPolledTo, null);
 });
+
+test("a poll with the last RL steps leaves a long history alone and equals a full merge", () => {
+  let reads = 0;
+  const long = Array.from({ length: 5_000 }, (_, index) =>
+    Object.defineProperty({ reward: index }, "step", {
+      enumerable: true,
+      get: () => {
+        reads += 1;
+        return index + 1;
+      },
+    }) as { step: number; reward: number });
+  const next = mergeRlHistory(long, [
+    { step: 5_002, reward: 2 },
+    { step: 5_000, reward: 4_999, eval_reward: 7 },
+    { step: 5_001, reward: 1 },
+  ]);
+  assert.ok(reads < 50, String(reads));
+  assert.equal(next.length, 5_002);
+  assert.equal(next[4_998], long[4_998]);
+  assert.deepEqual(next.slice(-3), [
+    { step: 5_000, reward: 4_999, eval_reward: 7 },
+    { step: 5_001, reward: 1 },
+    { step: 5_002, reward: 2 },
+  ]);
+  const short = [{ step: 1, reward: 1 }, { step: 3, reward: 3 }, { step: 5, reward: 5 }];
+  assert.deepEqual(
+    mergeRlHistory(short, [{ step: 2, reward: 2 }, { step: 1, kl: 9 }, { step: Number.NaN }]),
+    [{ step: 1, reward: 1, kl: 9 }, { step: 2, reward: 2 }, { step: 3, reward: 3 }, { step: 5, reward: 5 }],
+  );
+  assert.equal(mergeRlHistory(short, [{ step: Number.NaN }]), short);
+  assert.deepEqual(mergeRlHistory([], short), short);
+});

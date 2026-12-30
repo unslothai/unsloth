@@ -55,6 +55,7 @@ model = FastModel.get_peft_model(
     model, r = 4, lora_alpha = 8, lora_dropout = 0.1 if "dropout" in mode else 0, random_state = 0, use_gradient_checkpointing = "gc" in mode,
     target_modules = ["q_proj", "v_proj"] + ([] if "attention" in mode else ["gate_proj", "up_proj", "down_proj"]),
     **(dict(lora_dtype = "bfloat16") if "bf16" in mode else {}),
+    **(dict(target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]) if "experts" in mode else {}),
 )
 from unsloth.models.ep_native import is_expert_parallel
 from unsloth.models.tp_native import is_tensor_parallel
@@ -102,6 +103,7 @@ trainer = trl.SFTTrainer(
         per_device_train_batch_size = 2, gradient_accumulation_steps = accumulate, max_length = 64,
         dataset_num_proc = 1, learning_rate = 1e-2 if fixture == "qwen3_moe" and "qlora" not in mode else 1e-3, report_to = "none", logging_steps = 1, disable_tqdm = True,
         max_grad_norm = 0.0 if "noclip" in mode else 1.0,
+        adam_epsilon = 1e-4 if "fp32" in mode else 1e-8,  # 1e-8 blows rounding of near-zero gradients up to full steps
         save_strategy = "no" if resume != "-" else "steps", save_steps = 2, seed = 425,
         **(dict(router_aux_loss_coef = None if fixture == "gemma4" or "noaux" in mode else 0.05) if hasattr(trl.SFTConfig, "router_aux_loss_coef") else {}),
     ),
@@ -308,6 +310,8 @@ def _launch(out, name, world, layout, args):
         env["UNSLOTH_EP_KEEP_ROWS"] = "1"
     if "bf16" in args[3]:
         env["UNSLOTH_CPU_BF16"] = "1"
+    if "fp32" in args[3]:  # 4-bit experts compute in bfloat16 otherwise
+        env["UNSLOTH_CPU_BF16"] = "0"
     if "vocab" in args[3]:
         env["UNSLOTH_TP_VOCAB_PARALLEL"] = "1"
     if layout:

@@ -12,7 +12,7 @@ registerBundlerResolver();
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
 const { useSelectionQuotes } = await import("../src/features/chat/quotes/selection-quotes-store.ts");
 const { useBrowserStore } = await import("../src/features/browser/store.ts");
-const { askInSideChat, sendToMainChat, setMainChat, takeSideChatQuotes } = await import("../src/features/chat/side-chat-return.ts");
+const { askInSideChat, followMainThread, sendToMainChat, setMainChat, takeSideChatQuotes, threadOfChat } = await import("../src/features/chat/side-chat-return.ts");
 
 test("context is the main chat's text, newest first within its budget, starting on a user turn", () => {
   const all = ["question 1", "answer 1", "question 2", "answer 2"].map((text, index) => ({ role: index % 2 ? "assistant" : "user", content: text.padEnd(300, ".") }));
@@ -299,4 +299,23 @@ test("a quote asked in a side chat goes to the tab it opens, not to a copy of on
   const opened = browser().activeTabId as string;
   assert.ok(opened !== copy && opened !== original);
   assert.deepEqual([takeSideChatQuotes(copy), takeSideChatQuotes(opened), takeSideChatQuotes(opened)], [[], ["third"], []]);
+});
+
+test("the chat beside a side chat is known by the id its files are stored under", () => {
+  const known = () => ["single:new", "single:nonce", "single:saved", "single:other"].map((chat) => threadOfChat(chat));
+  followMainThread("single:new", "item-1", null);
+  assert.deepEqual(known(), [null, "nonce", "saved", "other"]);
+  followMainThread("single:new", "item-1", "first");
+  assert.deepEqual(known(), ["first", "nonce", "saved", "other"]);
+  followMainThread("single:nonce", "item-1", "first");
+  followMainThread("single:nonce", "item-2", null);
+  followMainThread("single:nonce", "item-2", "second");
+  followMainThread("single:other", "item-2", "second");
+  assert.deepEqual(known(), ["first", "second", "saved", "other"]);
+  followMainThread("single:other", "other", "other");
+  assert.deepEqual(known(), ["first", "second", "saved", "other"]);
+  followMainThread("single:saved", "item-3", null);
+  followMainThread("single:saved", "item-3", "saved");
+  followMainThread("single:new", "item-4", null);
+  assert.deepEqual(known(), [null, "second", "saved", "other"]);
 });

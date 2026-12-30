@@ -57,6 +57,8 @@ def _sentencepiece(lines, platform, python):
 @pytest.mark.parametrize("python", ["3.10", "3.11", "3.12", "3.13", "3.14"])
 @pytest.mark.parametrize("platform", sorted(PLATFORMS))
 def test_sentencepiece_resolves_to_a_release_with_a_wheel(source, python, platform):
+    if source == "no-torch-runtime.txt" and not platform.startswith("macos"):
+        pytest.skip("only MLX reads it without PyTorch")
     specifier = _sentencepiece(SOURCES[source], platform, python)
     if platform == "macos_x86_64":
         assert not specifier.contains(

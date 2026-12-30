@@ -200,6 +200,9 @@ def fuse(
             chunks = [torch.empty(n, dtype = torch.uint8, pin_memory = pin) for n in sizes]
     except Exception:  # no room for the backup: stay unfused
         return False
+    from .diffusion_prequant_cache import before_host_weights_change
+
+    before_host_weights_change(logger)
     entries = []
     try:
         names = {

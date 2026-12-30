@@ -297,6 +297,7 @@ function runSelection(variant: GgufVariantDetail): HubModelRunSelection {
   return {
     ggufVariant: variant.quant,
     ggufFilename: variant.filename,
+    audioTools: variant.audio_tools,
     expectedBytes:
       variant.download_size_bytes && variant.download_size_bytes > 0
         ? variant.download_size_bytes
@@ -703,6 +704,8 @@ export function GgufDownloadCard({
   preferredFile = null,
 
   preferredFileIntent = 0,
+  startQuant = null,
+  startTool = null,
   isLoadingThisModel,
   gpuGb,
   gpuCount,
@@ -726,6 +729,8 @@ export function GgufDownloadCard({
   preferredFile?: string | null;
 
   preferredFileIntent?: number;
+  startQuant?: string | null;
+  startTool?: string | null;
   isLoadingThisModel: boolean;
   gpuGb?: number;
   gpuCount?: number;
@@ -749,7 +754,7 @@ export function GgufDownloadCard({
   const online = useOnlineStatus();
   const partialsResumable = useHttpPartialsResumable();
   const localVariantPath = showMemoryBar ? null : cachePath?.trim() || null;
-  const { variants, loading, error, refreshError, refresh } =
+  const { variants, defaultVariant, loading, error, refreshError, refresh } =
     useGgufVariantFetchState({
       repoId,
       hfToken,
@@ -802,9 +807,11 @@ export function GgufDownloadCard({
       systemRamGb,
       budgetFraction,
       unifiedLoadBudgetGb,
+      defaultVariant,
     });
   }, [
     variants,
+    defaultVariant,
     gpuGb,
     gpuCount,
     audioCppCardGb,
@@ -842,17 +849,29 @@ export function GgufDownloadCard({
     overrideFromState &&
     selectedQuantState.adopted === true &&
     sortedVariants?.some((v) => v.downloaded && !v.partial) === true;
-  const selectedQuant =
-    (selectedQuantOverride && !adoptedOverOnDevice
+  const first = sortedVariants?.[0];
+  const start = startQuant
+    ? sortedVariants?.find((v) => ggufVariantsMatch(v.quant, startQuant))
+    : undefined;
+  const downloadedForTool = startTool
+    ? sortedVariants?.find(
+        (v) => v.downloaded && !v.partial && v.audio_tools?.includes(startTool),
+      )
+    : undefined;
+  const override =
+    selectedQuantOverride && !adoptedOverOnDevice
       ? sortedVariants?.find((v) =>
           ggufVariantsMatch(v.quant, selectedQuantOverride),
-        )?.quant
-      : null) ??
-    sortedVariants?.[0]?.quant ??
-    null;
+        )
+      : null;
+  const wrongTool =
+    overrideFromState && selectedQuantState.adopted && startTool &&
+    !override?.audio_tools?.includes(startTool);
   const selected =
-    sortedVariants?.find((v) => ggufVariantsMatch(v.quant, selectedQuant)) ??
-    null;
+    override && !wrongTool
+      ? override
+      : (downloadedForTool ?? start ?? first ?? null);
+  const selectedQuant = selected?.quant ?? null;
   const companionBytesByKey = useMediaCompanionBytes(
     mediaPage,
     repoId,

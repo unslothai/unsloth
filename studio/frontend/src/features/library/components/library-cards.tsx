@@ -3,17 +3,16 @@
 
 import { useTimeFormat } from "@/lib/time-format";
 import { Checkbox } from "@/components/ui/checkbox";
+import { itemTitle } from "@/features/audio/records/use-record";
 import { useLocale, useT } from "@/i18n";
 import { useBuilt } from "@/lib/build-later";
 import { intoColumns, tileRatio } from "@/lib/masonry";
 import { cn } from "@/lib/utils";
 import { FolderClosedIcon } from "@/lib/folder-icons";
-import { PauseIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, type RefObject, memo, useMemo, useRef, useState } from "react";
 import type { LibraryFolder, LibraryItem } from "../api";
 import { audioSummary } from "../audio-items";
-import { toggleLibraryAudio, useLibraryAudioPlaying } from "../audio-playback";
 import {
   KIND_ICONS,
   KIND_ICON_CLASS,
@@ -21,13 +20,17 @@ import {
   hasThumbnail,
 } from "../file-kind";
 import { streamsPreview } from "../file-name";
-import { currentDay, formatCardTime, formatItemCount } from "../format";
+import { currentDay, formatCardTime, formatItemCount, formatSize } from "../format";
 import { useSeen } from "@/hooks/use-seen";
 import { useColumnCount, useLibraryThumbnail } from "../hooks";
 import { type LibraryTarget, useLibraryActions } from "../actions-context";
+import { CARD_WORDS } from "../shown-name";
 import { CARD_COLUMNS, PICTURE_COLUMNS, useLibrarySettingsStore } from "../settings-store";
 import { CARD_MIN_HEIGHT, CARD_SHADOW, GLASS_CONTROL, GLASS_SURFACE, OVERLAY_CONTROL, RAISED_SURFACE, SELECTED_TINT } from "../surface";
 import { useCardSelection } from "./card-selection";
+import { ClipArt } from "@/features/audio/simple/clip-list";
+import { ItemWave } from "@/features/audio/simple/item-wave";
+import { LibraryRecord } from "./library-record";
 import { LibraryActionsMenu } from "./library-actions";
 import { PlayIcon } from "@/lib/play-icon";
 
@@ -48,12 +51,46 @@ export function KindIcon({ item, className }: { item: LibraryItem; className?: s
   );
 }
 
-export const CARD_ICON_CLASS = "size-6.5";
-const LARGE_CARD_ICON_CLASS = "size-7.5";
+export const CARD_ICON_CLASS = "size-5.5";
 
-function cardIconClass(item: LibraryItem): string {
-  const kind = fileKind(item);
-  return kind === "audio" || kind === "code" || kind === "web" ? LARGE_CARD_ICON_CLASS : CARD_ICON_CLASS;
+export function CardTile({ children }: { children: ReactNode }) {
+  return (
+    <span className="grid size-11 shrink-0 place-items-center rounded-[14px] bg-[color-mix(in_oklab,var(--foreground)_5%,transparent)]">
+      {children}
+    </span>
+  );
+}
+
+export function CardBody({
+  tile,
+  middle,
+  title,
+  meta,
+}: {
+  tile: ReactNode;
+  middle?: ReactNode;
+  title: string;
+  meta: readonly ReactNode[];
+}) {
+  return (
+    <div className="flex aspect-square flex-col p-4 pb-3.5" style={{ minHeight: CARD_MIN_HEIGHT }}>
+      {tile}
+      {middle}
+      <span className="min-h-1.5 flex-1" />
+      <p className="line-clamp-2 text-pretty font-medium text-ui-14 leading-snug text-foreground [overflow-wrap:anywhere]">
+        {title}
+      </p>
+      <p className="mt-0.5 flex h-[1lh] flex-wrap overflow-hidden pr-6 text-ui-12 tabular-nums text-muted-foreground pointer-coarse:pr-0">
+        {meta.filter(Boolean).map((part, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: they never change places
+          <span key={index} className="max-w-full truncate">
+            {index > 0 && "\u00a0·\u00a0"}
+            {part}
+          </span>
+        ))}
+      </p>
+    </div>
+  );
 }
 
 const loadedRatios = new Map<string, number>();
@@ -123,7 +160,8 @@ function ImageThumb({
   );
 }
 
-const PLAIN_MENU = "size-7 [&_svg]:size-4";
+const PLAIN_MENU =
+  "size-7 bg-transparent shadow-none hover:bg-wash-10 data-[state=open]:bg-wash-10 dark:bg-transparent dark:text-muted-foreground dark:hover:bg-wash-10 dark:hover:text-foreground [&_svg]:size-4";
 
 function CardFrame({
   selectKey,
@@ -187,35 +225,8 @@ function CardFrame({
         />
       )}
       {control}
-      <div className={cn("absolute", glass ? "right-2 top-2" : "right-2.5 top-2.5")}>{menu}</div>
+      <div className={cn("absolute", glass ? "right-2 top-2" : "right-3 top-3")}>{menu}</div>
     </div>
-  );
-}
-
-function PlayButton({ item }: { item: LibraryItem }) {
-  const t = useT();
-  const playing = useLibraryAudioPlaying(item.id);
-  return (
-    <button
-      type="button"
-      aria-label={t(playing ? "library.audio.pause" : "library.audio.play", { name: item.name })}
-      aria-pressed={playing}
-      onClick={() => void toggleLibraryAudio(item)}
-      className={cn(
-        OVERLAY_CONTROL,
-        "absolute bottom-3 left-4 flex size-7 items-center justify-center rounded-full text-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-neutral-600",
-      )}
-    >
-      {playing ? (
-        <HugeiconsIcon
-          icon={PauseIcon}
-          strokeWidth={2}
-          className="size-3.5 [&_path]:fill-current"
-        />
-      ) : (
-        <PlayIcon strokeWidth={2} className="size-3.5 [&_path]:fill-current" />
-      )}
-    </button>
   );
 }
 
@@ -245,15 +256,20 @@ const BuiltItemCard = memo(function BuiltItemCard({
   const square = squareOverride ?? squareSetting;
   const thumb = hasThumbnail(item);
   const playable = fileKind(item) === "audio" && streamsPreview(item.id, "audio");
-  const summary = audioSummary(item).join(" · ");
-  const caption = [summary, showTime ? formatCardTime(item.updatedAt, locale) : ""].filter(Boolean);
+  const title = itemTitle(item, CARD_WORDS);
+  const meta = [
+    ...(item.audio ? audioSummary(item) : [formatSize(item.sizeBytes, locale, t)]),
+    showTime && formatCardTime(item.updatedAt, locale),
+  ];
   const target = useMemo<LibraryTarget>(() => ({ kind: "item", item }), [item]);
   return (
     <CardFrame
       selectKey={`item:${item.id}`}
-      label={item.name}
+      label={title}
       onOpen={() => actions.openItem(item)}
-      control={playable ? <PlayButton item={item} /> : undefined}
+      control={
+        playable ? <LibraryRecord item={item} className="absolute top-4 left-4" /> : undefined
+      }
       menu={
         menu ? (
           <LibraryActionsMenu
@@ -289,31 +305,20 @@ const BuiltItemCard = memo(function BuiltItemCard({
           )}
         </>
       ) : (
-        <div
-          className="grid aspect-square grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr_auto] px-5 pt-5 pb-3.5"
-          style={{ minHeight: CARD_MIN_HEIGHT }}
-        >
-          <p className="line-clamp-2 min-h-[2.75em] break-all font-medium text-ui-13p5 leading-snug text-foreground">
-            {item.name}
-          </p>
-          <div className="flex flex-col items-center before:flex-5 after:flex-7">
-            <KindIcon item={item} className={cardIconClass(item)} />
-          </div>
-          {/* One line: a date that does not fit wraps onto a hidden second line. */}
-          <p
-            className={cn(
-              "flex h-[1lh] flex-wrap overflow-hidden pr-6 text-ui-12 tabular-nums text-muted-foreground",
-              playable && "pl-8",
-            )}
-          >
-            {caption.map((part, index) => (
-              <span key={part} className="truncate">
-                {index > 0 && "\u00a0·\u00a0"}
-                {part}
-              </span>
-            ))}
-          </p>
-        </div>
+        <CardBody
+          tile={
+            playable ? (
+              <span className="size-11 shrink-0" />
+            ) : (
+              <CardTile>
+                <KindIcon item={item} className={CARD_ICON_CLASS} />
+              </CardTile>
+            )
+          }
+          middle={playable && <ItemWave item={item} height={28} className="mt-3 w-full" />}
+          title={title}
+          meta={meta}
+        />
       )}
     </CardFrame>
   );
@@ -328,37 +333,24 @@ const FolderCard = memo(function FolderCard({
 }) {
   const t = useT();
   const actions = useLibraryActions();
-  const selectKey = `folder:${folder.id}`;
-  const select = useCardSelection(selectKey);
   return (
-    <div>
-      <CardFrame
-        selectKey={selectKey}
-        label={folder.name}
-        onOpen={() => actions.openFolder(folder.id)}
-        menu={<LibraryActionsMenu target={{ kind: "folder", folder }} variant="overlay" className={PLAIN_MENU} />}
-        className={CARD_SURFACE}
-      >
-        <div
-          className="flex aspect-square items-center justify-center"
-          style={{ minHeight: CARD_MIN_HEIGHT }}
-        >
-          {/* 4.4's folder draws smaller: 28px matches 4.1's at 26px. */}
-          <HugeiconsIcon icon={FolderClosedIcon} strokeWidth={1.5} className="size-7" />
-        </div>
-      </CardFrame>
-      <button
-        type="button"
-        // While selecting, the caption selects like the card above it rather than opening the folder.
-        onClick={(event) =>
-          select?.selecting ? select.toggle(event.shiftKey) : actions.openFolder(folder.id)
+    <CardFrame
+      selectKey={`folder:${folder.id}`}
+      label={folder.name}
+      onOpen={() => actions.openFolder(folder.id)}
+      menu={<LibraryActionsMenu target={{ kind: "folder", folder }} variant="overlay" className={PLAIN_MENU} />}
+      className={CARD_SURFACE}
+    >
+      <CardBody
+        tile={
+          <CardTile>
+            <HugeiconsIcon icon={FolderClosedIcon} strokeWidth={1.5} className="size-6" />
+          </CardTile>
         }
-        className="mt-2 block w-full px-1 text-left"
-      >
-        <p className="truncate font-medium text-ui-14 text-foreground">{folder.name}</p>
-        <p className="text-ui-13 text-muted-foreground">{formatItemCount(itemCount, t)}</p>
-      </button>
-    </div>
+        title={folder.name}
+        meta={[formatItemCount(itemCount, t)]}
+      />
+    </CardFrame>
   );
 });
 
@@ -462,6 +454,13 @@ export function ItemTile({ item }: { item: LibraryItem }) {
     return (
       <div className="size-9 shrink-0 overflow-hidden rounded-md border border-border/60 bg-muted [&_img]:size-9 [&_img]:object-cover [&_img]:object-top">
         <ImageThumb item={item} square={true} />
+      </div>
+    );
+  }
+  if (item.audio) {
+    return (
+      <div className="flex size-9 shrink-0 items-center justify-center">
+        <ClipArt item={item} size={34} />
       </div>
     );
   }

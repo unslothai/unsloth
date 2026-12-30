@@ -275,7 +275,7 @@ test("Vary runs the selected image's recipe, not the current form", async () => 
   assert.equal(canVaryImage({ model: "sdxl", workflow: "controlnet" }, "sdxl"), false);
   const src = readSrc("features/images/images-page.tsx");
   const vary = src.slice(src.indexOf("const handleVary = useCallback("));
-  assert.match(vary, /^[\s\S]*?restoreSettings\(image, true, "vary"\);\n\s+setViewing\(null\);\n\s+setVaryQueued\(true\);/);
+  assert.match(vary, /^[\s\S]*?restoreSettings\(image, true, "vary"\);\n\s+setViewing\(null\);\n\s+startRun\("image"\);\n\s+setVaryQueued\(true\);/);
   assert.doesNotMatch(vary.slice(0, vary.indexOf("[busy, lora")), /void handleGenerate\(\)/);
   assert.match(src, /if \(!varyQueued \|\| busy !== null\) return;\n\s+setVaryQueued\(false\);\n\s+void handleGenerate\(\);/);
   assert.match(src, /canVaryImage\(image, status\?\.display_repo_id \?\? status\?\.repo_id \?\? null\)/);
@@ -412,7 +412,11 @@ test("Create with an SDXL ControlNet engaged sends no CFG rescale, and the contr
   const src = readSrc("features/images/images-page.tsx");
   assert.match(
     src,
-    /const controlnetEngaged =\n\s+controlnetCapable && Boolean\(controlnetId && controlImage\) && workflow === "create" && controlStrength > 0;/,
+    /controlnetCapable && Boolean\(form\.controlnetId && form\.controlImage\) && form\.workflow === "create" && form\.controlStrength > 0,/,
+  );
+  assert.match(
+    src,
+    /const controlnetEngaged = controlnetRuns\(form\);/,
   );
   assert.match(src, /varying,\n\s+!controlnetEngaged,\n\s+\),/);
   assert.match(src, /disabled=\{controlnetEngaged\}/);

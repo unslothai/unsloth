@@ -217,6 +217,7 @@ function generalTab(initialToken: string) {
       LIBRARY_SETTINGS_STORAGE_KEY: "library-settings",
       LIBRARY_VIEW_STORAGE_KEY: "library-view",
     },
+    "../api/device-sync": { loadClientPreferences: async () => ({}) },
     "../lib/client-prefs-pending": {
       readPending: () => ({ scale: false, browser: false }),
       writePending: () => undefined,
@@ -266,6 +267,11 @@ function generalTab(initialToken: string) {
     },
     "../stores/interface-scale-store": {
       INTERFACE_SCALE_STORAGE_KEY: "scale",
+    },
+    "../stores/mini-player-store": {
+      MINI_PLAYER_KEY: "unsloth_mini_player",
+      useMiniPlayerStore: (pick: (state: object) => unknown) =>
+        pick({ shown: true, setShown: noop }),
     },
     "../stores/settings-panel-prefs-store": {
       SETTINGS_PANEL_PREFS_STORAGE_KEY: "panel-prefs",

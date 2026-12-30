@@ -19,6 +19,29 @@
 		@slot;
 	}
 }
+@custom-variant beside {
+	@container (width >= 44rem) {
+		@slot;
+	}
+	@media (max-height: 30rem) {
+		@container (36rem <= width < 44rem) {
+			@slot;
+		}
+	}
+}
+@custom-variant under {
+	@media (min-height: 30.01rem) {
+		@container (width < 44rem) {
+			@slot;
+		}
+	}
+	@media (max-height: 30rem) {
+		@container (width < 36rem) {
+			@slot;
+		}
+	}
+}
+@custom-variant low (@media (max-height: 30rem));
 @custom-variant phone (&:is([data-mobile-shell] *));
 /* Disabled controls keep pointer events so clicks don't select text behind; hover skips them. */
 @custom-variant hover {
@@ -468,6 +491,9 @@
 }
 :root:not([data-palette], .dark) .announcement-surface {
 	--composer-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.16);
+}
+.announcement-surface {
+	--font-heading: var(--custom-heading-font, "Hellix", "Space Grotesk Variable", var(--font-sans));
 }
 
 html.client-mac {
@@ -2394,6 +2420,22 @@ html[data-chat-font] .aui-root {
 			pointer-events: none;
 		}
 	}
+	/* The Library holds thousands of cards: inheriting the lock would restyle them all, so a cover blocks them. */
+	:where(.modal-lock-apart) {
+		pointer-events: auto;
+	}
+	.modal-lock-cover {
+		position: fixed;
+		inset: 0;
+		z-index: 39;
+		pointer-events: none;
+		/* Else a press that moves a little selects the whole rest of the page in Firefox. */
+		user-select: none;
+	}
+	[data-modal-lock-region] .modal-lock-cover,
+	.modal-lock-cover[data-modal-lock-region] {
+		pointer-events: auto;
+	}
 	/* Side pane sets pointer-events: auto, so this own-layer cover blocks wheel and touch under modals. */
 	[data-modal-lock-region] .chat-artifact-pop-surface .side-pane-lock-cover::after,
 	[data-modal-lock-region].chat-artifact-pop-surface .side-pane-lock-cover::after {
@@ -3444,7 +3486,7 @@ html[data-chat-font] .aui-root {
 		width: calc(100% + 0.375rem * var(--ui-space-scale, 1));
 	}
 
-	.unsloth-composer-input:not(:placeholder-shown) {
+	:is(.unsloth-composer-input, .composer-text-fade):not(:placeholder-shown) {
 		mask-image:
 			linear-gradient(
 				to bottom,
@@ -3459,11 +3501,11 @@ html[data-chat-font] .aui-root {
 		mask-repeat: no-repeat;
 	}
 
-	.unsloth-composer-input[data-fade-top] {
+	:is(.unsloth-composer-input, .composer-text-fade)[data-fade-top] {
 		--composer-fade-top: calc(1.5rem * var(--ui-space-scale, 1));
 	}
 
-	.unsloth-composer-input[data-fade-bottom] {
+	:is(.unsloth-composer-input, .composer-text-fade)[data-fade-bottom] {
 		--composer-fade-bottom: calc(1rem * var(--ui-space-scale, 1));
 	}
 
@@ -5556,6 +5598,26 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	background: oklch(0.67 0 0 / 0.5);
 }
 
+[data-slot="dropdown-menu-viewport"]::-webkit-scrollbar {
+	width: 8px;
+}
+[data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
+	margin-block: 12px;
+}
+[data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
+	border: 2px solid transparent;
+	background: rgb(99 99 99 / calc(0.3 * var(--contrast-wash-gain, 1))) padding-box;
+}
+.dark [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
+	background: rgb(164 164 164 / calc(0.36 * var(--contrast-wash-gain, 1))) padding-box;
+}
+@supports selector(::-webkit-scrollbar) {
+	[data-slot="dropdown-menu-viewport"] {
+		scrollbar-width: auto;
+		scrollbar-color: auto;
+	}
+}
+
 /* Unlayered, so the global 8px rule cannot win. */
 .system-prompt-box {
 	scrollbar-width: thin;
@@ -6402,6 +6464,12 @@ body[data-edit-bar-open] [data-overlay-rail] {
 .sidebar-scroll-fade::-webkit-scrollbar-thumb {
 	border-inline: 2px solid transparent;
 	border-inline-end-width: 1px;
+	background-clip: padding-box;
+}
+
+/* Inset, not narrower: --classic-scrollbar-width measures the lane. */
+:root.client-windows [data-media-rail-root] :not(.image-prompt-box)::-webkit-scrollbar-thumb {
+	border: 1px solid transparent;
 	background-clip: padding-box;
 }
 
@@ -8740,6 +8808,9 @@ html[data-glass][data-glass-menus][data-glass-plain]:not(.dark) :is([data-slot$=
   box-shadow: inset 0 1px 0 rgb(255 255 255 / .665), inset 0 -1px 0 color-mix(in srgb, var(--foreground) 8%, transparent), var(--glass-lift, 0 0 #0000) !important;
 }
 }
+html[data-flow-open] .toast-surface {
+  display: none;
+}
 /* !important because Sonner injects its base rules at runtime. */
 html[data-glass][data-glass-menus] :is([data-sonner-toast][data-styled="true"], .toast-surface, .glass-card) {
   --accent: var(--glass-hover);
@@ -9156,6 +9227,13 @@ html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-
   mask-position: 0 0, right;
   -webkit-mask-repeat: no-repeat;
   mask-repeat: no-repeat;
+}
+/* Centres the turn rail in the part of the panel above the mask's fade. */
+.character-novel-dialogue .aui-turn-navigator-anchor {
+  top: calc(50% - (var(--thread-header-offset, 1rem) + var(--novel-dock)) / 2);
+}
+.character-novel-dialogue .aui-turn-navigator-gutter {
+  height: var(--novel-dock);
 }
 .character-novel-dialogue .thread-bottom-fade {
   display: none;

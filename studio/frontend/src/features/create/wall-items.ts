@@ -34,14 +34,11 @@ export const wallMedia = (id: string): WallMedia | null => {
   return kind === "image" || kind === "video" || kind === "audio" ? kind : null;
 };
 
-const AUDIO_RATIO = 1.7;
-
 export function wallRatio(item: LibraryItem): number {
   const kind = wallMedia(item.id);
-  if (kind === "audio") return AUDIO_RATIO;
   const { width, height } = item.media ?? {};
   if (width && height) return width / height;
-  return kind === "video" ? 16 / 9 : 1;
+  return kind === "video" ? 16 / 9 : kind === "audio" ? 4 / 3 : 1;
 }
 
 export const finishedItem = (
@@ -62,6 +59,15 @@ const withoutExtension = (name: string) =>
 export const wallPrompt = (item: LibraryItem): string =>
   item.media?.prompt || withoutExtension(item.fileName ?? item.name);
 
+const CUT_LENGTH = 500;
+
+// A cut prompt without a key must not match another.
+export function promptIdentity({ media }: LibraryItem): string | undefined {
+  if (media?.promptKey) return media.promptKey;
+  if (media?.promptCut && [...media.prompt].length >= CUT_LENGTH) return undefined;
+  return media?.prompt?.trim() || undefined;
+}
+
 export function wallName(item: LibraryItem): string {
   const own = item.fileName ?? item.name;
   if (item.name === own) return wallPrompt(item);
@@ -72,12 +78,12 @@ export function wallName(item: LibraryItem): string {
     : item.name;
 }
 
-export const hasFavoriteImages = (
+export const hasFavorites = (
   items: readonly LibraryItem[],
   favorites: ReadonlySet<string>,
 ): boolean =>
   favorites.size > 0 &&
-  wallItems(items, { kind: "image", starred: favorites }).length > 0;
+  wallItems(items, { starred: favorites }).length > 0;
 
 export function pastPromptItems(
   items: readonly LibraryItem[],
@@ -90,11 +96,13 @@ export function pastPromptItems(
         wallMedia(item.id) === kind &&
         item.source === "generated" &&
         !item.archived &&
+        !item.media?.joined &&
         Boolean(item.media?.prompt?.trim()),
     )
     .sort((a, b) => b.createdAt - a.createdAt)
     .filter((item) => {
-      const prompt = wallPrompt(item).trim();
+      const prompt = promptIdentity(item);
+      if (!prompt) return true;
       if (seen.has(prompt)) return false;
       seen.add(prompt);
       return true;
@@ -102,7 +110,7 @@ export function pastPromptItems(
 }
 
 const NOUNS: Record<WallMedia, [one: string, many: string]> = {
-  image: ["picture", "pictures"],
+  image: ["image", "images"],
   video: ["video", "videos"],
   audio: ["clip", "clips"],
 };
@@ -197,6 +205,30 @@ export const tileMembers = (
     ? items.filter((other) => other.audio?.groupId === group && !other.archived)
     : [item];
 };
+
+export function leaving(item: LibraryItem, items: readonly LibraryItem[]) {
+  const members = tileMembers(item, items);
+  if (item.audio?.workflow === "separate") return { gone: members, next: null };
+  const next = members.find(({ id }) => id !== item.id)?.id ?? null;
+  return { gone: [item], next };
+}
+
+export function beside(
+  open: LibraryItem | null,
+  listed: readonly LibraryItem[],
+  before: readonly LibraryItem[],
+  items: readonly LibraryItem[],
+): readonly LibraryItem[] {
+  if (!open || listed.some(({ id }) => id === open.id)) return listed;
+  const now = new Map(items.map((item) => [item.id, item]));
+  const kept = before.flatMap(({ id }) => {
+    const item = now.get(id);
+    return item && !item.archived ? [item] : [];
+  });
+  return kept.length === 0 || kept.some(({ id }) => id === open.id)
+    ? kept
+    : [open, ...kept];
+}
 
 export const starredGroups = (
   items: readonly LibraryItem[],

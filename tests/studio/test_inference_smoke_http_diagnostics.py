@@ -16,7 +16,7 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 SMOKE_WORKFLOWS = (
     "studio-inference-smoke.yml",
     "studio-mac-ui-smoke.yml",
-    "studio-windows-inference-smoke.yml",
+    "studio-windows-ui-smoke.yml",
 )
 
 _HEREDOC_START = re.compile(r"^(\s*)python3? - <<'PY'\s*$")

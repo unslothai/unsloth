@@ -16,7 +16,6 @@ from typing import Annotated, Any, Dict, Literal, Optional, List, Union
 
 from pydantic import (
     AfterValidator,
-    BaseModel,
     ConfigDict,
     Discriminator,
     Field,
@@ -42,6 +41,7 @@ from core.inference.llama_server_args import (
     PARALLEL_MIN,
 )
 from core.inference.runtime_context import MAX_REQUESTABLE_CONTEXT
+from utils.lazy_model import BaseModel
 from utils.upload_limits import VIDEO_INPUT_REFERENCE_JSON_MAX_BYTES
 from utils.valid_unicode import valid_unicode
 from core.inference.video_families import MAX_VIDEO_NUM_FRAMES
@@ -90,6 +90,32 @@ def resolve_inventory_handle(value: str) -> str:
     return resolved
 
 
+def fp8_repo_as_its_model(request: Any) -> Any:
+    if request.gguf_filename or request.model_kind not in (None, "pipeline"):
+        return request
+    if not request.model_path.strip().lower().endswith("-fp8"):
+        return request
+    if isinstance(request, VideoLoadRequest):
+        from core.inference.video_families import fp8_repo_model
+        found = fp8_repo_model(request.model_path)
+        if (
+            found
+            and found[1]
+            and (request.transformer_quant or "").strip().lower() in ("none", "off")
+        ):
+            found = "Lightricks/LTX-2.3", found[1]
+    else:
+        from core.inference.diffusion_families import fp8_repo_model
+        base = fp8_repo_model(request.model_path)
+        found = (base, None) if base else None
+    if found:
+        request.display_repo_id = request.display_repo_id or request.model_path.strip()
+        request.model_path, filename = found
+        if filename:
+            request.gguf_filename, request.model_kind = filename, "single_file"
+    return request
+
+
 MlxOffload = Optional[Union[Literal["auto", "off"], float]]
 
 
@@ -122,6 +148,9 @@ class LoadRequest(BaseModel):
     )
     engine_mtp: Literal["auto", "on", "off"] = Field(
         "auto", description = "Strata's draft layer (strata launch --mtp)."
+    )
+    strata_local_only: bool = Field(
+        False, description = "Use only local model weights for a Strata catalog load."
     )
     engine_parallel_requests: Optional[int] = Field(
         None,
@@ -484,6 +513,15 @@ class LoadRequest(BaseModel):
             "ignores it. Ignored for non-GGUF models."
         ),
     )
+    open_chat_tokens: Optional[int] = Field(
+        None,
+        ge = 0,
+        description = (
+            "Tokens the open chat already holds. With an automatic context, a launch that would "
+            "trade context for a faster drafter is skipped when the chat would not fit. Ignored for "
+            "non-GGUF models."
+        ),
+    )
     cache_ram: Optional[int] = Field(
         None,
         ge = -1,
@@ -837,6 +875,7 @@ class ValidateModelRequest(BaseModel):
     load_in_4bit: bool = Field(True)
     mlx_preserve_dtype: bool = False
     cache_type_kv: Optional[str] = Field(None)
+    chat_template_override: Optional[str] = None
     tensor_parallel: bool = Field(False)
     # Follow-up /load opens no projector when set, so do not charge for one.
     disable_vision: bool = Field(False)
@@ -1163,6 +1202,10 @@ class ValidateModelResponse(BaseModel):
         False,
         description = "Whether Hugging Face's security scan flagged unsafe files (e.g. a "
         "malicious pickle), so the load is hard-blocked pending review.",
+    )
+    gguf_review: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "What the GGUF file check flagged in a downloaded file, so the UI can ask before the load.",
     )
     context_length: Optional[int] = Field(
         None,
@@ -1898,6 +1941,13 @@ class _InferenceRuntimeFields(BaseModel):
             "not given."
         ),
     )
+    audio_tools: Optional[List[str]] = Field(
+        None,
+        description = (
+            "Audio page tools (speak, clone, design, edit, convert, music, sounds, separate, clean) "
+            "the loaded audio.cpp model runs; None for other engines, whose workflows name them."
+        ),
+    )
     audio_reference_text: Optional[Literal["required", "optional", "unused"]] = Field(
         None,
         description = (
@@ -2059,6 +2109,11 @@ class _InferenceRuntimeFields(BaseModel):
     )
     requested_reasoning_budget_message: str = Field(
         "", description = "Reasoning-budget message this load requested, before the environment."
+    )
+    reasoning_budget_without_reload: bool = Field(
+        False,
+        description = "Whether a load changing only the reasoning budget or its message keeps "
+        "the loaded model.",
     )
     supports_preserve_thinking: bool = Field(
         False,
@@ -2259,6 +2314,8 @@ class _InferenceRuntimeFields(BaseModel):
             "MTP in Settings to force it. "
             "'mtp_not_in_model' -> MTP was chosen for a GGUF with neither an MTP head nor "
             "an MTP drafter. "
+            "'mtp_head_no_room' -> MTP was chosen for Qwen3.5 on a Mac whose memory has no "
+            "room for the draft head beside the model and this context. "
             "MLX loads report 'drafter_not_found' (no drafter of the requested kind "
             "is cached), 'drafter_incompatible' (the named or found drafter does not "
             "fit this model), 'drafter_no_memory' (a drafter whose weights and cache "
@@ -2539,6 +2596,9 @@ class LoadResponse(_InferenceRuntimeFields):
     is_lora: bool = Field(False, description = "Whether model is a LoRA adapter")
     is_gguf: bool = Field(False, description = "Whether model is a GGUF model (llama.cpp)")
     gguf_variant: Optional[str] = Field(None, description = "Loaded GGUF quantization")
+    native_load_id: Optional[str] = Field(
+        None, description = "Opaque identity of a native GGUF load whose path cannot be published."
+    )
     is_local_model: bool = Field(
         False, description = "Whether the loaded model came from a local filesystem path"
     )
@@ -2690,6 +2750,10 @@ class LlamaFlagCatalogResponse(BaseModel):
 class InferenceStatusResponse(_InferenceRuntimeFields):
     """Current inference backend status"""
 
+    model_ref: Optional[str] = Field(
+        None,
+        description = "Stands for the loaded model; POST audio/generate or audio/run with expect_model set to it never runs on another.",
+    )
     kv_cache_context_total: Optional[int] = Field(
         None, description = "GGUF KV capacity across all slots, in tokens. May include padding."
     )
@@ -2736,6 +2800,7 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
         False, description = "Whether the active model came from a local filesystem path"
     )
     gguf_variant: Optional[str] = Field(None, description = "GGUF quantization variant (e.g. Q4_K_M)")
+    audio_gguf_file: Optional[str] = Field(None, description = "Repo-relative audio.cpp file")
     memory_warning: Optional[str] = Field(
         None,
         description = "Non-blocking advisory about the active load, or null: the "
@@ -2746,6 +2811,11 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
         description = "True while another program holds graphics memory a loaded model needs, so Windows keeps "
         "a part of the model in system RAM; null where this is not watched. Covers every loaded model "
         "unless one is named.",
+    )
+    gpu_memory_squeeze_cause: Optional[Literal["other", "own", "left_over"]] = Field(
+        None,
+        description = "Who took the graphics memory: another program, another model of Unsloth (for example the "
+        "voice model), or left_over: it is free again, but only a reload brings the model back.",
     )
     loading: List[str] = Field(default_factory = list, description = "Models currently being loaded")
     loaded: List[str] = Field(default_factory = list, description = "Models currently loaded")
@@ -3736,10 +3806,10 @@ class ChatCompletionRequest(BaseModel):
         None,
         description = (
             "[x-unsloth] Hidden RAG retrieval scope for the search_knowledge_base "
-            "tool: {kb_id?, kb_ids?, thread_id?, default_top_k?, mode?, autoinject?, "
-            "autoinject_min_score?}. Candidate pools and the RRF constant come from "
-            "server config. The model never sees this; the server resolves which "
-            "documents to search."
+            "tool: {kb_id?, kb_ids?, thread_id?, main_thread_id?, default_top_k?, mode?, "
+            "autoinject?, autoinject_min_score?}. main_thread_id is the chat a side chat is "
+            "beside. Candidate pools and the RRF constant come from server config. The model "
+            "never sees this; the server resolves which documents to search."
         ),
     )
     cancel_id: Optional[str] = Field(
@@ -4274,6 +4344,12 @@ class NetworkDecisionRequest(BaseModel):
     session_id: Optional[str] = None
     request_id: str = Field(min_length = 1, max_length = 64)
     decision: Literal["allow", "always", "deny"]
+    clicked: bool = False
+    source_message_id: Optional[str] = Field(default = None, max_length = 512)
+
+
+class NetworkSitesRequest(BaseModel):
+    hosts: list[Annotated[str, Field(max_length = 253)]] = Field(max_length = 8)
 
 
 class ToolApprovalStatusRequest(BaseModel):
@@ -5331,6 +5407,12 @@ class DiffusionLoadRequest(BaseModel):
     model_path: str = Field(..., description = "Diffusion repo id or local path")
     display_repo_id: Optional[str] = Field(None, description = "Logical Hub id of a local snapshot")
     _blank_display_id = field_validator("display_repo_id")(lambda v: (v or "").strip() or None)
+    pinned_path: Optional[str] = Field(
+        None,
+        description = "Download plans only: the cached snapshot that the load will name in place of model_path, so "
+        "that no hosted file is planned which such a load does not read.",
+    )
+    _resolve_the_pinned_handle = field_validator("pinned_path")(resolve_inventory_handle)
     # The same inventory handle the picker was shown; see `resolve_inventory_handle`.
     _resolve_the_handle = field_validator("model_path")(resolve_inventory_handle)
     gguf_filename: Optional[str] = Field(
@@ -5352,6 +5434,7 @@ class DiffusionLoadRequest(BaseModel):
     )
     # Referenced out, so resolved back in, or a caller handed a `ref:` base cannot load it.
     _resolve_the_base_handle = field_validator("base_repo")(resolve_inventory_handle)
+    _fp8_repo_as_its_model = model_validator(mode = "after")(fp8_repo_as_its_model)
     text_encoder_file: Optional[Union[str, List[str]]] = Field(
         None,
         description = "Separate text-encoder file(s) to use instead of the base repo's, e.g. a ComfyUI "
@@ -5948,13 +6031,15 @@ class DiffusionGenerateRequest(BaseModel):
         1024,
         ge = 256,
         le = MAX_REQUEST_SIDE,
-        description = "Image width in pixels (multiple of 16; the loaded model may require more)",
+        description = "Image width in pixels (multiple of 16; the loaded model may require more). "
+        "Without width and height an edit or reference keeps the shape of init_image.",
     )
     height: int = Field(
         1024,
         ge = 256,
         le = MAX_REQUEST_SIDE,
-        description = "Image height in pixels (multiple of 16; the loaded model may require more)",
+        description = "Image height in pixels (multiple of 16; the loaded model may require more). "
+        "Without width and height an edit or reference keeps the shape of init_image.",
     )
     steps: int = Field(
         9,
@@ -6547,6 +6632,9 @@ class GalleryImage(BaseModel):
     reference_resolution: Optional[int] = Field(
         None, description = "Condition-image preprocessing resolution, when the model has one"
     )
+    edit_match_source: Optional[bool] = Field(
+        None, description = "The edit took its size from Image 1, not an explicit width and height"
+    )
     localized_edit: Optional[str] = Field(
         None, description = "Localized edit convention used: annotate, paint or mask"
     )
@@ -7041,7 +7129,8 @@ class DiffusionDownloadPlanResponse(BaseModel):
         None,
         description = "Stable code for incompatible_reason: 'unified-memory-load' when the unified-memory "
         "check refused the pick (send allow_oversized_load to attempt it anyway), 'no-engine-package' when "
-        "stable-diffusion.cpp has no build for this system and accelerator; null otherwise.",
+        "stable-diffusion.cpp has no build for this system and accelerator, 'needs_pytorch' when the pick needs "
+        "PyTorch and this install has none; null otherwise.",
     )
     precision_options: Optional[Dict[str, Optional[str]]] = Field(
         None,
@@ -7049,6 +7138,12 @@ class DiffusionDownloadPlanResponse(BaseModel):
         "refused for the planned family on the selected card (the family deny list, a measured NVFP4 gate failure, or a recorded kernel-probe failure on "
         "the card), or null when nothing known rules it out. Null as a whole when no family was resolved. The global NVFP4 switch is "
         "reported separately.",
+    )
+    text_encoder_options: Optional[Dict[str, Optional[str]]] = Field(
+        None,
+        description = "Explicit text encoder precision (fp8, fp8_dynamic, int8, nvfp4) -> why it is not offered for the "
+        "planned model (the model has no such encoder file and no way to make it, or the card cannot run it), or null when it "
+        "can be asked for. Null as a whole when no family was resolved.",
     )
 
 
@@ -7175,6 +7270,61 @@ class ConnectedImageModelsResponse(BaseModel):
     )
 
 
+class PeerImageModel(BaseModel):
+    id: str = Field(..., min_length = 1, max_length = 300)
+    label: str = Field(..., min_length = 1, max_length = 300)
+
+
+class ReplacedModel(BaseModel):
+    # Not a Literal: an unknown kind of a newer Unsloth must not hide its whole list.
+    kind: str = Field(..., max_length = 20)
+    model: str = Field("", max_length = 300)
+
+
+class PeerImageModelsResponse(BaseModel):
+    """The downloaded image models another Unsloth may load here."""
+
+    models: list[PeerImageModel] = Field(default_factory = list, max_length = 500)
+    may_unload: list[ReplacedModel] = Field(
+        default_factory = list,
+        max_length = 16,
+        description = "Loaded models that such a load may take out of memory",
+    )
+    problem: Optional[str] = Field(
+        None, max_length = 500, description = "Why its models are not listed, as a code or in words"
+    )
+
+
+class PeerImageLoadRequest(BaseModel):
+    model: str = Field(..., min_length = 1, max_length = 300, description = "An id from peer-models")
+    load_token: str = Field(..., pattern = r"^[A-Za-z0-9_-]{8,128}$")
+
+
+class ComputerImageModels(PeerImageModelsResponse):
+    provider_id: str
+    provider_name: str
+
+
+class ComputerImageModelsResponse(BaseModel):
+    computers: list[ComputerImageModels] = Field(default_factory = list)
+
+
+class ComputerImageLoadRequest(BaseModel):
+    provider_id: str = Field(..., max_length = 200)
+    model: str = Field(..., min_length = 1, max_length = 300)
+
+
+class ComputerImageLoadResponse(BaseModel):
+    load_id: str
+    provider_id: str
+    model: str
+    label: str
+    phase: Literal["loading", "ready", "error", "cancelled"]
+    fraction: Optional[float] = None
+    message: Optional[str] = None
+    error: Optional[str] = None
+
+
 class ChatImageModelsResponse(BaseModel):
     models: List[ChatImageModelRow] = Field(default_factory = list)
 
@@ -7199,6 +7349,10 @@ class DiffusionStatusResponse(BaseModel):
         description = "The load_token of the model resident in the slot, also while another load is "
         "in flight over it (equal to load_id when none is); a failed replacement leaves this model loaded.",
     )
+    model_ref: Optional[str] = Field(
+        None,
+        description = "Names the loaded model; POST generate or queue with expect_model set to it never runs on another.",
+    )
     resident_mib: Optional[int] = Field(
         None,
         description = "Best-effort memory the resident model holds, in MiB; null when unknown.",
@@ -7209,6 +7363,12 @@ class DiffusionStatusResponse(BaseModel):
         "refused for the loaded family on its card (the family deny list, a measured NVFP4 gate failure, or a recorded kernel-probe failure on "
         "the card), or null when nothing known rules it out. Null as a whole when nothing is loaded. The global NVFP4 switch is "
         "reported separately.",
+    )
+    text_encoder_options: Optional[Dict[str, Optional[str]]] = Field(
+        None,
+        description = "Explicit text encoder precision (fp8, fp8_dynamic, int8, nvfp4) -> why it is not offered for the "
+        "loaded model (the model has no such encoder file and no way to make it, or the card cannot run it), or null when it "
+        "can be asked for. Null as a whole when nothing is loaded.",
     )
     precision_options_card: Optional[int] = Field(
         None,
@@ -7426,6 +7586,11 @@ class DiffusionStatusResponse(BaseModel):
         description = "Engine UNSLOTH_DIFFUSION_ENGINE pins (diffusers | sd_cpp); a load's own engine pick "
         "is ignored while set. Null when unset.",
     )
+    native_unused_settings: Optional[Dict[str, Dict[str, str]]] = Field(
+        None,
+        description = "Load setting -> value -> why it does nothing on the native engine (stable-diffusion.cpp). Sent when the "
+        "loaded pick runs or can run on it, and always on an install without PyTorch.",
+    )
     native_engine_eligible: bool = Field(
         False,
         description = "Whether the loaded pick is a GGUF of a family the native sd.cpp engine can run "
@@ -7440,11 +7605,6 @@ class DiffusionStatusResponse(BaseModel):
         False,
         description = "LoRA is unavailable on the current engine for this GGUF, but reloading it on the "
         "native sd.cpp engine would apply LoRAs.",
-    )
-    lora_after_reload: bool = Field(
-        False,
-        description = "LoRA is off only because Speed=Auto compiled the model on its 3rd image; "
-        "reloading it (still Speed=Auto) brings LoRAs back until then.",
     )
     supports_lora: bool = Field(
         False,
@@ -7549,6 +7709,14 @@ class DiffusionStatusResponse(BaseModel):
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
     )
+    processor_notice: Optional[str] = Field(
+        None,
+        description = "Why the loaded model runs on the processor of a computer with a graphics card (null when it does not)",
+    )
+    engine_build: Optional[Dict[str, str]] = Field(
+        None,
+        description = "{name, reason} of the native engine's build when it is not the usual one for the card, else null",
+    )
     # declare provenance explicitly because Pydantic extra="ignore" would otherwise discard it.
     resolved: Optional[Dict[str, DiffusionResolvedControl]] = Field(
         None,
@@ -7559,6 +7727,10 @@ class DiffusionStatusResponse(BaseModel):
         None,
         description = "Default steps and guidance for the loaded model (file header before base repo); "
         "null when unloaded or on an engine that does not report it.",
+    )
+    generation_defaults_from_header: bool = Field(
+        False,
+        description = "The loaded file's header names its model, so its file name does not decide the defaults",
     )
 
 
@@ -7909,6 +8081,15 @@ class AudioSpeechVoice(BaseModel):
     id: str = Field(..., pattern = _AUDIO_ID_PATTERN)
 
 
+class AudioPronunciation(BaseModel):
+    """Say ``word`` as ``say``: the model reads the respelling, history keeps the word."""
+
+    model_config = ConfigDict(extra = "forbid", str_strip_whitespace = True)
+
+    word: str = Field(..., min_length = 1, max_length = 80)
+    say: str = Field(..., min_length = 1, max_length = 200)
+
+
 class AudioGenerateRequest(ChatCompletionRequest):
     """``POST /audio/generate``: speak the last user message, as chat's read aloud does."""
 
@@ -7926,6 +8107,34 @@ class AudioGenerateRequest(ChatCompletionRequest):
     voice: Optional[str] = Field(
         None, max_length = 200, description = "[x-unsloth] A built-in speaker from audio_voices."
     )
+    take: Optional[int] = Field(
+        None,
+        ge = 1,
+        le = 4,
+        description = "[x-unsloth] One of several takes of a text; its clips share group_id.",
+    )
+    group_id: Optional[str] = Field(None, pattern = r"^[0-9a-f]{32}$")
+    part: bool = Field(
+        False,
+        description = "[x-unsloth] One line of a story: reachable by id, never listed in history, "
+        "deleted once joined or after 7 days.",
+    )
+    pronunciations: Optional[List[AudioPronunciation]] = Field(
+        None,
+        max_length = 200,
+        description = "[x-unsloth] How to say words in this clip, over the saved pronunciations.",
+    )
+    use_pronunciations: bool = Field(
+        True, description = "[x-unsloth] False reads the text exactly as written."
+    )
+
+    @model_validator(mode = "after")
+    def _take_fields(self):
+        if (self.take is None) != (self.group_id is None):
+            raise ValueError("take and group_id go together.")
+        if self.part and self.take is not None:
+            raise ValueError("A part is not a take: send part without take and group_id.")
+        return self
 
 
 class AudioRunInputs(BaseModel):
@@ -8007,7 +8216,13 @@ class AudioRunRequest(BaseModel):
     mode: Optional[Literal["song", "sfx", "edit"]] = None
     lyrics: Optional[str] = Field(None, max_length = 20000)
     instrumental: bool = False
-    duration_s: Optional[float] = Field(None, ge = 0.5, le = 600)
+    duration_s: Optional[float] = Field(
+        None,
+        ge = 0.5,
+        allow_inf_nan = False,
+        description = "Length wanted. More than the model can make becomes its longest; "
+        "see applied and warnings.",
+    )
     variations: int = Field(1, ge = 1, le = 4)
     # Music edits carry an action; speech edits (workflow edit) never do.
     edit: Optional[Union[AudioMusicEdit, AudioRunEdit]] = None
@@ -8018,9 +8233,13 @@ class AudioRunRequest(BaseModel):
     seed: Optional[int] = Field(None, ge = -(2**63), le = 2**64 - 1)
     max_tokens: Optional[int] = Field(None, ge = 1)
     convert: Optional[AudioConvertParams] = None
-    # One take of a music run the page sends take by take; its clips share group_id.
     take: Optional[int] = Field(None, ge = 1, le = 4)
     group_id: Optional[str] = Field(None, pattern = r"^[0-9a-f]{32}$")
+    part: bool = Field(
+        False,
+        description = "One line of a story, for speak and clone: reachable by id, never listed in "
+        "history, deleted once joined or after 7 days",
+    )
     cancel_id: Optional[str] = Field(
         None,
         min_length = 8,
@@ -8036,13 +8255,25 @@ class AudioRunRequest(BaseModel):
     voice: Optional[str] = Field(
         None, max_length = 256, description = "Voice on the connection named by `provider_id`."
     )
+    pronunciations: Optional[List[AudioPronunciation]] = Field(
+        None,
+        max_length = 200,
+        description = "How speak and clone say words in this run, over the saved pronunciations",
+    )
+    use_pronunciations: bool = Field(True, description = "False reads the text exactly as written")
 
     @model_validator(mode = "after")
     def _take_fields(self):
         if (self.take, self.group_id) != (None, None) and (
-            self.workflow != "music" or self.variations != 1 or None in (self.take, self.group_id)
+            self.workflow not in ("music", "speak", "clone")
+            or self.variations != 1
+            or None in (self.take, self.group_id)
         ):
-            raise ValueError("take and group_id go together, for music with variations 1.")
+            raise ValueError(
+                "take and group_id go together, for music, speak or clone with variations 1."
+            )
+        if self.part and (self.take is not None or self.workflow not in ("speak", "clone")):
+            raise ValueError("part is for speak or clone, without take and group_id.")
         return self
 
     @model_validator(mode = "after")
@@ -8211,6 +8442,17 @@ class TranscribeSourceRequest(SttContextSettings):
             "spoken language."
         ),
     )
+    vocabulary: Optional[str] = Field(
+        None,
+        max_length = 2000,
+        description = (
+            "Optional names and unusual words to listen for. Sent as a text hint to models that take "
+            "one (stt capabilities 'vocabulary')."
+        ),
+    )
+    translate: bool = Field(
+        False, description = "Write the speech in English (stt capabilities 'translate')"
+    )
     title: Optional[str] = Field(None, max_length = 255, description = "Defaults to the source's name")
     persist: bool = Field(True, description = "Save the transcript to history")
     provider_id: Optional[str] = Field(
@@ -8255,13 +8497,16 @@ class AudioCancelRequest(BaseModel):
 
 
 class TranscriptPatch(BaseModel):
-    """``PATCH /audio/transcripts/{id}``: archive or restore, and name speakers (None clears)."""
+    """``PATCH /audio/transcripts/{id}``: archive or restore, name speakers (None clears), fix words."""
 
     model_config = ConfigDict(extra = "forbid")
 
     archived: Optional[bool] = None
     # transcript_gallery.set_speaker_names validates ids and lengths against the record.
     speaker_names: Optional[Dict[str, Optional[str]]] = None
+    text: Optional[str] = Field(None, min_length = 1, max_length = 4_000_000)
+    segments: Optional[List[Dict[str, Any]]] = None
+    words: Optional[List[Dict[str, Any]]] = None
 
 
 class AudioVoice(BaseModel):
@@ -8269,10 +8514,15 @@ class AudioVoice(BaseModel):
     name: str
     transcript: Optional[str] = None
     language: Optional[str] = None
+    description: Optional[str] = None
+    tags: List[str] = Field(default_factory = list)
     duration_s: float
     sample_rate: int
     created_at: str
     url: str
+
+
+AudioVoiceTags = Annotated[List[Annotated[str, Field(max_length = 32)]], Field(max_length = 8)]
 
 
 class AudioVoiceCreate(BaseModel):
@@ -8282,6 +8532,8 @@ class AudioVoiceCreate(BaseModel):
     name: str = Field(..., min_length = 1, max_length = 80)
     transcript: Optional[str] = Field(None, max_length = 4000)
     language: Optional[str] = Field(None, max_length = 64)
+    description: Optional[str] = Field(None, max_length = 160)
+    tags: Optional[AudioVoiceTags] = None
 
     @model_validator(mode = "after")
     def _from_input_or_clip(self):
@@ -8296,6 +8548,8 @@ class AudioVoicePatch(BaseModel):
     name: Optional[str] = Field(None, min_length = 1, max_length = 80)
     transcript: Optional[str] = Field(None, max_length = 4000)
     language: Optional[str] = Field(None, max_length = 64)
+    description: Optional[str] = Field(None, max_length = 160)
+    tags: Optional[AudioVoiceTags] = None
 
 
 class AudioVoiceListResponse(BaseModel):
@@ -8316,6 +8570,7 @@ class AudioCatalogModel(BaseModel):
     workflows: List[
         Literal["speak", "clone", "edit", "convert", "music", "separate", "transcribe"]
     ] = Field(default_factory = list)
+    tools: Dict[str, str] = Field(default_factory = dict)
     description: Optional[str] = None
     languages: Optional[List[str]] = None
     status: Optional[Literal["supported", "community", "experimental", "testing", "wip"]] = None
@@ -8325,8 +8580,14 @@ class AudioCatalogModel(BaseModel):
     # The smallest variant a GPU runs: a row fits a card when that variant does.
     smallest_size_bytes: Optional[int] = None
     smallest_estimated_resident_gb: Optional[float] = None
+    sings: Optional[bool] = None
     downloaded: bool = False
+    downloaded_tools: List[str] = Field(default_factory = list)
     unsupported_reason: Optional[str] = None
+    downloads: Optional[int] = None
+    likes: Optional[int] = None
+    last_modified: Optional[str] = None
+    gated: bool = False
 
 
 class AudioCatalogResponse(BaseModel):
@@ -8336,6 +8597,14 @@ class AudioCatalogResponse(BaseModel):
     fetched_at: float
     runtime_specs: bool = False
     models: List[AudioCatalogModel] = Field(default_factory = list)
+
+
+class AudioSearchResponse(BaseModel):
+    """Community audio.cpp models found on the Hub, beyond the catalog's."""
+
+    models: List[AudioCatalogModel] = Field(default_factory = list)
+    pending: int = 0
+    complete: bool = True
 
 
 class AudioGalleryListResponse(BaseModel):
@@ -8385,6 +8654,11 @@ class VideoJobCreateRequest(BaseModel):
     )
     fps: Optional[int] = Field(
         None, ge = 1, le = 120, description = "Playback frame rate (default per model)."
+    )
+    input_reference_is_first_frame: Optional[bool] = Field(
+        None,
+        description = "The clip must start on input_reference. MiniMax-H3 loaded for references is then "
+        "refused; left out, that load takes the picture as a subject.",
     )
     last_frame: Optional[str] = Field(
         None,
@@ -8523,6 +8797,12 @@ class VideoLoadRequest(BaseModel):
     model_path: str = Field(..., description = "Video repo id or local path")
     display_repo_id: Optional[str] = Field(None, description = "Logical Hub id of a local snapshot")
     _blank_display_id = field_validator("display_repo_id")(lambda v: (v or "").strip() or None)
+    pinned_path: Optional[str] = Field(
+        None,
+        description = "Download plans only: the cached snapshot that the load will name in place of model_path, so "
+        "that no hosted file is planned which such a load does not read.",
+    )
+    _resolve_the_pinned_handle = field_validator("pinned_path")(resolve_inventory_handle)
     # The same inventory handle the picker was shown; see `resolve_inventory_handle`.
     _resolve_the_handle = field_validator("model_path")(resolve_inventory_handle)
     gguf_filename: Optional[str] = Field(
@@ -8544,6 +8824,7 @@ class VideoLoadRequest(BaseModel):
     )
     # As on the diffusion request above: referenced out, so resolved back in.
     _resolve_the_base_handle = field_validator("base_repo")(resolve_inventory_handle)
+    _fp8_repo_as_its_model = model_validator(mode = "after")(fp8_repo_as_its_model)
     family_override: Optional[str] = Field(
         None, description = "Force a family when it can't be inferred from the repo id"
     )
@@ -8880,6 +9161,13 @@ class VideoGenerateRequest(BaseModel):
         "clip from its final frames; first keeps its opening frames and generates on from there.",
     )
 
+    continued_from: Optional[str] = Field(
+        None,
+        pattern = r"^[A-Za-z0-9_-]{1,128}$",
+        description = "Id of the saved clip whose last frame is first_frame. Only kept with the new "
+        "clip, so that both can be joined later.",
+    )
+
     # Separate lists preserve the model's image, video, then audio packing order.
     reference_images: Optional[list[str]] = Field(
         None,
@@ -9056,6 +9344,12 @@ class GalleryVideo(BaseModel):
         default_factory = list,
         description = "Adapters baked into the denoiser at load time (VideoLoadRequest.loras); empty when "
         "the load baked none or the clip predates the field",
+    )
+    continued_from: Optional[str] = Field(
+        None, description = "Id of the clip whose last frame this one starts with"
+    )
+    joined_from: Optional[list[str]] = Field(
+        None, description = "Ids of the clips this one was joined from, in order"
     )
     created_at: str = Field(..., description = "Creation time (ISO 8601 timestamp)")
     # Library state, not recipe: stored beside the clip, so older sidecars simply read as unset.
@@ -9264,6 +9558,11 @@ class VideoGenerationDefaults(BaseModel):
 
     steps: int = Field(..., description = "Default denoising steps")
     guidance: float = Field(..., description = "Default guidance scale")
+    fixed_recipe: bool = Field(
+        False,
+        description = "Whether every clip runs at these steps and guidance, whatever a request asks",
+    )
+    from_lora: bool = Field(False, description = "Steps and guidance are those of an active LoRA")
     num_frames: int = Field(..., description = "Default frame count")
     fps: int = Field(..., description = "Default playback frame rate")
     fps_range: Optional[list[int]] = Field(
@@ -9358,6 +9657,10 @@ class VideoStatusResponse(BaseModel):
         description = "The load_token of the model resident in the slot, also while another load is "
         "in flight over it (equal to load_id when none is); a failed replacement leaves this model loaded.",
     )
+    model_ref: Optional[str] = Field(
+        None,
+        description = "Names the loaded model; POST generate with expect_model set to it never runs on another.",
+    )
     resident_mib: Optional[int] = Field(
         None,
         description = "Best-effort memory the resident model holds, in MiB; null when unknown.",
@@ -9368,6 +9671,17 @@ class VideoStatusResponse(BaseModel):
         "refused for the loaded family on its card (the family deny list, a measured NVFP4 gate failure, or a recorded kernel-probe failure on "
         "the card), or null when nothing known rules it out. Null as a whole when nothing is loaded. The global NVFP4 switch is "
         "reported separately.",
+    )
+    text_encoder_options: Optional[Dict[str, Optional[str]]] = Field(
+        None,
+        description = "Explicit text encoder precision (fp8, fp8_dynamic, int8, nvfp4) -> why it is not offered for the "
+        "loaded model (the model has no such encoder file and no way to make it, or the card cannot run it), or null when it "
+        "can be asked for. Null as a whole when nothing is loaded.",
+    )
+    native_unused_settings: Optional[Dict[str, Dict[str, str]]] = Field(
+        None,
+        description = "Load setting -> value -> why it does nothing on the native engine (stable-diffusion.cpp). Null when the "
+        "loaded model runs on PyTorch.",
     )
     precision_options_card: Optional[int] = Field(
         None,
@@ -9579,6 +9893,14 @@ class VideoStatusResponse(BaseModel):
     load_notice: Optional[str] = Field(
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
+    )
+    processor_notice: Optional[str] = Field(
+        None,
+        description = "Why the loaded model runs on the processor of a computer with a graphics card (null when it does not)",
+    )
+    engine_build: Optional[Dict[str, str]] = Field(
+        None,
+        description = "{name, reason} of the native engine's build when it is not the usual one for the card, else null",
     )
     # Additive per-control provenance, same shape as the diffusion status; null when nothing is loaded.
     resolved: Optional[Dict[str, DiffusionResolvedControl]] = Field(

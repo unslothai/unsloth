@@ -66,10 +66,6 @@ _npl = _types.ModuleType("utils.native_path_leases")
 _npl.native_path_secret_removed_for_child_start = lambda: contextlib.nullcontext()
 _npl.run_without_native_path_secret = lambda fn: fn
 _stub("utils.native_path_leases", _npl)
-_pth = _types.ModuleType("utils.paths")
-_pth.is_local_path = lambda *a, **k: False
-_pth.outputs_root = lambda *a, **k: "/tmp/outputs"
-_stub("utils.paths", _pth)
 
 _TRAINING_PRE_IMPORTED = "core.training.training" in sys.modules
 
@@ -84,7 +80,6 @@ for _name in (
     "structlog",
     "utils.hardware",
     "utils.native_path_leases",
-    "utils.paths",
 ):
     _prev = _SAVED.get(_name)
     if _prev is None:

@@ -120,9 +120,8 @@ export function ResearchMessage(): ReactElement | null {
             )}
           </span>
           <span>
-            {failed
-              ? `Deep research failed · ${sourceCount} sources`
-              : `Deep research completed · ${sourceCount} sources`}
+            {failed ? "Deep research failed" : "Deep research completed"}
+            {` · ${sourceCount} ${sourceCount === 1 ? "source" : "sources"}`}
           </span>
           <span className="text-primary">View activity</span>
         </button>
@@ -134,7 +133,7 @@ export function ResearchMessage(): ReactElement | null {
           remarkPlugins={REPLY_REMARK_PLUGINS}
         />
         <SourcesGroup sources={sources} allowRemoteIcons={false} />
-        <DocumentSourcesGroup sources={documentSources} />
+        <DocumentSourcesGroup sources={documentSources} showPages />
         <DocumentSourcesGroup sources={mcpSources} label="MCP Sources" />
       </div>
     );

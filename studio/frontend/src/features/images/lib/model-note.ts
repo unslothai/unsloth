@@ -14,6 +14,13 @@ export interface ModelNote {
   steps?: number;
 }
 
+const groupEdits = ({ description }: CatalogGroup) => /editing/i.test(description);
+
+export function modelEdits(repoId: string, catalog: CatalogGroup[]): boolean {
+  const group = artifactForRepoId(repoId, catalog)?.group;
+  return group !== undefined && groupEdits(group);
+}
+
 export function imageModelNote(
   repoId: string,
   catalog: CatalogGroup[] = IMAGE_CATALOG,
@@ -22,11 +29,10 @@ export function imageModelNote(
   const group = artifactForRepoId(repoId, catalog)?.group;
   if (!group) return undefined;
   if (published?.note) return published.note;
-  const about = group.description.toLowerCase();
+  const edits = groupEdits(group);
   const recipe = published ?? defaultsFor(repoId);
-  const edits = about.includes("editing");
   return {
-    creates: !edits || about.startsWith("text-to-image"),
+    creates: !edits || /^text-to-image/i.test(group.description),
     edits,
     steps: recipe === DEFAULT_GEN ? undefined : recipe.steps,
   };

@@ -156,6 +156,7 @@ function thinkOnAutoLoad(
         modelPath: loadPath,
         candidate: { id: catalogId },
         DEFAULT_CHAT_MODEL_REPO: modelId,
+        options: undefined,
         autoLoadReasoningEnabled,
       }) as boolean,
   );
@@ -394,6 +395,7 @@ function queuedRuntimeFromStore(): { sampling?: Record<string, number> } {
       RECOMMENDED_SAMPLING_KEYS: policy.RECOMMENDED_SAMPLING_KEYS,
       recommendedValuesForPick: policy.recommendedValuesForPick,
       chatOwnedSamplingKeys,
+      loadedModelParams: runtimeStore.loadedModelParams,
     },
   ) as { sampling?: Record<string, number> };
 }

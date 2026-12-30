@@ -56,6 +56,22 @@ TRL_TAGS = [
     "v1.9.0",
     "v1.9.1",
     "v1.9.2",
+    "v1.10.0",
+    "v1.11.0",
+    "v1.12.0",
+    "v1.13.0",
+    "v1.14.0",
+    "v1.14.1",
+    "v1.14.2",
+    "v1.15.0",
+    "v1.16.0",
+    "v1.17.0",
+    "v1.17.1",
+    "v1.18.0",
+    "v1.18.1",
+    "v1.18.2",
+    "v1.19.0",
+    "v1.20.0",
     "main",
 ]
 
@@ -528,3 +544,47 @@ def test_trl_grpo_per_token_logps_aux_arity_contract(tag: str):
             f"{tag}: TRL >=1.7.0 dropped `compute_aux_loss`; the 3-tuple "
             f"injection gate in unsloth/models/rl_replacements.py must be revisited"
         )
+
+
+@pytest.mark.parametrize("trainer", ["grpo", "rloo"])
+def test_trl_tensor_parallel_shuffle_contract(tag: str, trainer: str):
+    """Tensor parallel peers shuffle from the random state they shared before the rewards."""
+    if not _tag_ge(tag, "0.22.2"):
+        pytest.skip(f"{tag}: below the supported TRL floor")
+    src = fetch_text("huggingface/trl", tag, f"trl/trainer/{trainer}_trainer.py")
+    assert src is not None
+    edit = _rl_replacements_function("grpo_trainer_tp_rollout_statistics")
+    for method, call, before, after in (
+        (
+            "_prepare_inputs",
+            "shuffle_sequence_dict(",
+            "_unsloth_own_rng = _unsloth_shuffle_like_peers(self)",
+            "if _unsloth_own_rng is not None: torch.set_rng_state(_unsloth_own_rng)",
+        ),
+        (
+            "_generate_and_score_completions",
+            "self._calculate_rewards(",
+            "_unsloth_keep_shared_rng(self)",
+            None,
+        ),
+    ):
+        node = next(
+            n
+            for n in ast.walk(ast.parse(src))
+            if isinstance(n, ast.FunctionDef) and n.name == method
+        )
+        body = "\n".join(src.splitlines()[node.lineno - 1 : node.end_lineno]) + "\n"
+        patched = edit(method, body)
+        ast.parse(textwrap.dedent(patched))
+        lines = [line.strip() for line in patched.splitlines()]
+        calls = [i for i, line in enumerate(lines) if call in line]
+        assert calls, f"{tag}: {trainer} {method} no longer calls {call}"
+        for i in calls:
+            assert (
+                lines[i - 1] == before
+            ), f"{tag}: {trainer} {method}: {lines[i]!r} is not rewritten"
+            assert (
+                after is None or lines[i + 1] == after
+            ), f"{tag}: {trainer} {method}: {lines[i + 1]!r}"
+    rewards = edit("_calculate_rewards", src)
+    assert "_unsloth_rollout_share(self, gather(rewards_per_func))" in rewards, f"{tag}: {trainer}"

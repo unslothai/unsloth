@@ -111,7 +111,7 @@ def _case(
         ]
     )
     real = dict(split.owned_layers or {i: layers[i] for i in own})
-    planner = _AutoCheckpointSkip(model, layers, None)
+    planner = _AutoCheckpointSkip(model, layers)
     state = {
         "profile": None,
         "marked": None,
@@ -362,7 +362,7 @@ def test_step_with_more_rows_keeps_fewer_layers_of_every_local_stage():
         )
 
 
-def test_stage_counts_fit_the_joint_peak():
+def test_stage_counts_fit_the_joint_peak(own_unsloth_import):
     error = _import_checkout_unsloth()
     if error is not None:
         pytest.skip(f"import unsloth failed on this host: {error}")

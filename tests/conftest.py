@@ -310,6 +310,14 @@ def _a_test_leaves_no_unsloth_env(request):
         warnings.warn(f"{request.node.nodeid} left {left} (restored)", stacklevel = 1)
 
 
+@pytest.fixture
+def own_unsloth_import():
+    """For a test that imports unsloth again."""
+    from module_identity_guard import kept_unsloth_modules
+    with kept_unsloth_modules():
+        yield
+
+
 _DEVICE_ROUTE_ENV = (
     "UNSLOTH_FORCE_CPU",
     "UNSLOTH_ALLOW_CPU",
@@ -371,6 +379,29 @@ def pytest_collection_modifyitems(config, items):
 
     select(config, items)
     check(config, items)
+
+
+class _ScansEachFolderOnce:
+    """pytest scans a folder again for each file named in it: 426 names out of 2,700 files took minutes."""
+
+    @pytest.hookimpl(wrapper = True, optionalhook = True)
+    def pytest_collect_directory(self, path, parent):
+        folder = yield
+        if folder is not None:
+            scan, found = folder.collect, []
+
+            def collect():
+                if not found:
+                    found.append(list(scan()))
+                return found[0]
+
+            folder.collect = collect
+        return folder
+
+
+def pytest_configure(config):
+    # A conftest.py's own hook is not called for the folder it is in.
+    config.pluginmanager.register(_ScansEachFolderOnce(), "scans_each_folder_once")
 
 
 def _has_real_accelerator() -> bool:
@@ -506,10 +537,25 @@ def _apply_upstream_import_fixes_for_tests() -> None:
 _apply_upstream_import_fixes_for_tests()
 
 
-def _spawned_processes_get_the_stand_in() -> None:
-    """`import unsloth` adds its bitsandbytes stand-in to this process only."""
+def _torchao_lost_a_class_of_peft() -> bool:
+    if "unsloth.import_fixes" not in sys.modules or not importlib.util.find_spec("torchao"):
+        return False
+    try:
+        return bool(sys.modules["unsloth.import_fixes"]._peft_torchao_tensor_subclasses()[1])
+    except Exception:
+        return False
+
+
+def _spawned_processes_get_the_fixes() -> None:
+    """`import unsloth` repairs this process only, and many spawned ranks load single files of it."""
+    fixes = []
     shim = sys.modules.get("unsloth.bnb_shim")
     if shim is not None and shim.is_active():
+        fixes.append("bitsandbytes")
+    if _torchao_lost_a_class_of_peft():
+        fixes.append("peft_torchao")
+    if fixes:
+        os.environ["TEST_RANK_FIXES"] = ",".join(fixes)
         path = [
             str(_pathlib.Path(__file__).resolve().parent / "_spawned_ranks"),
             os.environ.get("PYTHONPATH"),
@@ -517,7 +563,7 @@ def _spawned_processes_get_the_stand_in() -> None:
         os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, path))
 
 
-_spawned_processes_get_the_stand_in()
+_spawned_processes_get_the_fixes()
 
 
 @pytest.fixture(scope = "session")

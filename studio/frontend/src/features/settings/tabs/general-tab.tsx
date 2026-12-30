@@ -78,7 +78,8 @@ import {
   LIBRARY_SETTINGS_STORAGE_KEY,
   LIBRARY_VIEW_STORAGE_KEY,
 } from "@/features/library";
-import { readPending, writePending } from "../lib/client-prefs-pending";
+import { loadClientPreferences } from "../api/device-sync";
+import { readPending, RESET_PREFS, writePending } from "../lib/client-prefs-pending";
 import { DesktopInstallTypeControl } from "../components/full-install-dialog";
 import { ChangePasswordDialog } from "../components/change-password-dialog";
 import { DesktopRepairControl } from "../components/desktop-repair-control";
@@ -107,6 +108,7 @@ import { useDesktopBooleanSetting } from "../hooks/use-desktop-boolean-setting";
 import { useServerSetting } from "../hooks/use-server-setting";
 import { KEYBOARD_SHORTCUTS_STORAGE_KEY } from "../stores/keyboard-shortcuts-store";
 import { INTERFACE_SCALE_STORAGE_KEY } from "../stores/interface-scale-store";
+import { MINI_PLAYER_KEY, useMiniPlayerStore } from "../stores/mini-player-store";
 import { SETTINGS_PANEL_PREFS_STORAGE_KEY } from "../stores/settings-panel-prefs-store";
 import { CHAT_PROJECT_ATTACHMENT_TARGET_KEY } from "@/features/chat/utils/project-attachment-target";
 import { UNSLOTH_LLAMA_CPP_NAME } from "@/lib/llama-cpp-name";
@@ -209,6 +211,7 @@ const PREFS_KEYS: string[] = [
   ...NOTIFICATION_PREF_KEYS,
   "unsloth_llama_update_offer_suppression",
   "unsloth_monitor_overlay",
+  MINI_PLAYER_KEY,
   LOADED_MODELS_PREFERENCE_KEYS.show,
   LOADED_MODELS_PREFERENCE_KEYS.collapsed,
   LOADED_MODELS_PREFERENCE_KEYS.position,
@@ -223,7 +226,11 @@ const PREFS_KEYS: string[] = [
 let resetInProgress = false;
 
 async function resetAllPrefs() {
-  if (!(await resetChatBackground())) {
+  const [backgroundReset, resetRestoreId] = await Promise.all([
+    resetChatBackground(),
+    loadClientPreferences().then((prefs) => prefs.restoreId ?? undefined, () => undefined),
+  ]);
+  if (!backgroundReset) {
     toast.error(translate("chatBackground.storageError", {}, getLocale()));
     return;
   }
@@ -239,12 +246,10 @@ async function resetAllPrefs() {
   // Unsent, so the defaults beat the account's saved copy after the reload.
   writePending({
     ...readPending(),
-    scale: true,
-    chat: true,
-    timeFormat: true,
-    spellcheck: true,
-    material: true,
-    globalSystemPrompt: true,
+    ...RESET_PREFS,
+    promptMigration: false,
+    resetAt: Date.now(),
+    resetRestoreId,
   });
   window.location.reload();
 }
@@ -261,6 +266,8 @@ export function GeneralTab() {
   );
   const hfTokenIsPersisting = useHfTokenStore((s) => s.isPersisting);
   const showLoadedModels = useShowLoadedModels();
+  const miniPlayer = useMiniPlayerStore((state) => state.shown);
+  const setMiniPlayer = useMiniPlayerStore((state) => state.setShown);
   const temperatureUnit = useTemperatureUnit();
   const spellCheck = useSpellCheck();
 
@@ -606,6 +613,12 @@ export function GeneralTab() {
             checked={showLoadedModels}
             onCheckedChange={setShowLoadedModels}
           />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.general.notifications.showMiniPlayer")}
+          description={t("settings.general.notifications.showMiniPlayerDescription")}
+        >
+          <Switch checked={miniPlayer} onCheckedChange={setMiniPlayer} />
         </SettingsRow>
       </SettingsSection>
 

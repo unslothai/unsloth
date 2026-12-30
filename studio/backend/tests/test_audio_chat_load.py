@@ -151,3 +151,51 @@ def test_an_unavailable_multimodal_api_keeps_the_fallback(monkeypatch):
     import transformers
     monkeypatch.setattr(transformers, "AutoModelForMultimodalLM", None, raising = False)
     assert inf._audio_chat_auto_model(_config()) is None
+
+
+def test_chat_names_what_voxtral_misses_before_it_loads(monkeypatch):
+    from utils.datasets import audio_chat
+
+    backend = inf.InferenceBackend()
+    monkeypatch.setattr(inf, "is_voxtral_model", lambda *a: True)
+    monkeypatch.setattr(audio_chat, "voxtral_problem", lambda: "install mistral-common")
+    monkeypatch.setattr(inf, "get_device_map", lambda *a: pytest.fail("the load went on"))
+    config = types.SimpleNamespace(
+        identifier = "org/vox", path = "org/vox", audio_type = "audio_vlm", is_lora = False
+    )
+    with pytest.raises(Exception, match = "install mistral-common"):
+        backend.load_model(config)
+    assert not backend.models and not backend.loading_models
+
+
+def test_voxtral_chat_drops_the_tool_turns_of_another_model(monkeypatch):
+    from utils.datasets import audio_chat
+
+    pytest.importorskip("soundfile")
+    from test_audio_chat_prompts import VoxtralProcessor
+
+    backend = inf.InferenceBackend()
+    processor = VoxtralProcessor()
+    backend.models = {"vox": {"model": types.SimpleNamespace(device = "cpu"), "processor": processor}}
+    backend.active_model_name = "vox"
+    seen = []
+
+    def inputs(processor, conversations, clips):
+        seen.extend(audio_chat._voxtral_turns(conversations[0], clips[0]))
+        raise StopAsyncIteration
+
+    monkeypatch.setattr(audio_chat, "audio_prompt_inputs", inputs)
+    messages = [
+        {"role": "user", "content": "Weather?"},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "1", "type": "function"}]},
+        {"role": "tool", "tool_call_id": "1", "content": "sunny"},
+        {"role": "assistant", "content": "Sunny."},
+        {"role": "user", "content": "And here?"},
+    ]
+    with pytest.raises(StopAsyncIteration):
+        list(
+            backend.generate_audio_input_response(
+                messages, "", [0.0] * 160, 0, 1, 0, 0, 4, 1.0, tools = []
+            )
+        )
+    assert [turn["role"] for turn in seen] == ["user", "assistant", "user"]

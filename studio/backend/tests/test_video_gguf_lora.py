@@ -28,6 +28,7 @@ _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
+from _whole_model_files import write_whole  # noqa: E402
 import test_video_batch_ltx25 as ltx  # noqa: E402
 from test_video_backend import (  # noqa: E402, F401 - fixtures by name
     _FakePipe,
@@ -421,7 +422,7 @@ def test_a_real_gguf_load_attaches_them(fake_runtime, monkeypatch, tmp_path, lor
         return 1
 
     monkeypatch.setattr(video_lora, "bake_into_module_", attach)
-    (tmp_path / "ltx-2.5-22b-distilled-Q4_K_M.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "ltx-2.5-22b-distilled-Q4_K_M.gguf")
     backend = video_mod.VideoBackend()
     status = backend.load_pipeline(
         str(tmp_path),
@@ -795,10 +796,8 @@ def test_a_two_expert_wan_gguf_load_attaches_and_prices_both_experts(
 
     high_gguf = tmp_path / "HighNoise" / "Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf"
     low_gguf = tmp_path / "LowNoise" / "Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf"
-    high_gguf.parent.mkdir()
-    low_gguf.parent.mkdir()
-    high_gguf.write_bytes(b"h" * (2 * 1024 * 1024))
-    low_gguf.write_bytes(b"l" * (2 * 1024 * 1024))
+    write_whole(high_gguf, size = 2 * 1024 * 1024)
+    write_whole(low_gguf, size = 2 * 1024 * 1024)
 
     plain_backend = video_mod.VideoBackend()
     plain_backend.load_pipeline(
@@ -1000,9 +999,10 @@ def test_a_clip_after_a_new_strength_is_the_fresh_loads_clip(monkeypatch, saved,
 
     monkeypatch.setattr(ltx, "_ltx2_modules", modules)
 
-    path = _ltx_lora(tmp_path, ltx._backend(monkeypatch, [])._state.pipe.transformer, 0.2)
+    dit = ltx._backend(monkeypatch, [])._state.pipe.transformer
+    path = _ltx_lora(tmp_path, dit, 0.2)
 
-    def loaded(strength):
+    def loaded(strength, path = path):
         backend = ltx._backend(monkeypatch, [])
         pipe = backend._state.pipe
         _pack(pipe.transformer.transformer_blocks)
@@ -1038,6 +1038,17 @@ def test_a_clip_after_a_new_strength_is_the_fresh_loads_clip(monkeypatch, saved,
         m.lora_A, m.lora_B = a, b
     assert _change(monkeypatch, backend, [(path, 1.0)])
     assert same(clip(backend, "back"), first)
+    vars(backend._state).update(kind = "gguf", offload_policy = "streaming")
+    monkeypatch.setattr(video_lora, "refuse_unusable_loras", lambda *a, **k: None)
+    layers = [
+        n for n, m in dit.named_modules() if isinstance(m, torch.nn.Linear) and ".attn1." in n
+    ]
+    other = _factor_file(tmp_path, dit, "other", 6, torch.float16, None, layers)
+    assert _change(monkeypatch, backend, [(other, 0.1)])
+    got = clip(backend, "another LoRA")
+    assert same(got, clip(loaded(0.1, other), "loaded with it")) and not same(got, first)
+    assert _change(monkeypatch, backend, [(path, 1.0)])
+    assert same(clip(backend, "back again"), first)
 
 
 def test_strengths_that_also_sit_elsewhere_still_load_the_model(monkeypatch, tmp_path):

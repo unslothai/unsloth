@@ -207,6 +207,24 @@ def test_mps_decodes_a_wan_vae_untiled_when_it_fits(monkeypatch, build):
     assert vae.__dict__[W.STATS_ATTR]["mps_untiled"] == 1
 
 
+def test_mps_gives_cached_blocks_back_before_it_settles_for_tiles(monkeypatch):
+    from core.inference import diffusion_vae_oom
+
+    vae = _wan21()
+    vae.enable_tiling()
+    z = _latent(vae)
+    untiled = _decode(vae, z, tiled = False)
+    assert W.install(vae)
+    _on_mps(monkeypatch, 0)
+    monkeypatch.setattr(
+        diffusion_vae_oom,
+        "_empty_cache",
+        lambda device: monkeypatch.setattr(W, "_mps_free_bytes", lambda: 1 << 40),
+    )
+    assert torch.equal(_decode(vae, z, tiled = True), untiled)
+    assert vae.__dict__[W.STATS_ATTR]["mps_untiled"] == 1
+
+
 def test_mps_keeps_the_seam_free_tiles_when_untiled_does_not_fit_or_ooms(monkeypatch):
     vae = _wan21()
     vae.enable_tiling()

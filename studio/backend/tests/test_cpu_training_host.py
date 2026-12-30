@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import os
 import sys
@@ -119,15 +120,51 @@ def test_health_reports_mlx_inference_from_the_detected_backend(monkeypatch, dev
     ],
 )
 def test_the_start_route_refuses_training_on_a_chat_only_mac(monkeypatch, device, reason):
+    from core.inference import torch_free
+
     monkeypatch.setattr(hw, "DEVICE", device)
     monkeypatch.setattr(hw, "CHAT_ONLY", True)
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", reason)
     monkeypatch.setattr(hw, "is_apple_silicon", lambda: True)
     monkeypatch.setattr(hw, "_installed_without_torch", lambda: True)
+    # Its record decides: MLX training is what a full Mac install has, with or without a torch.
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: False)
     with pytest.raises(HTTPException) as exc_info:
-        _route()._validate_training_platform(_request())
+        asyncio.run(_route()._prepare_training_request(_request(), False))
     assert exc_info.value.status_code == 400
-    assert "Chat only" in exc_info.value.detail
+    assert exc_info.value.detail == torch_free.torch_required_for("Training")
+
+
+@pytest.mark.parametrize("image_lora", [False, True])
+def test_training_without_torch_is_refused_before_anything_is_prepared(monkeypatch, image_lora):
+    from core.inference import torch_free
+    from models.training import DiffusionTrainingStartRequest
+
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: True)
+    monkeypatch.setattr(hw, "is_apple_silicon", lambda: False)
+    monkeypatch.setattr(hw, "ensure_hardware_detected", lambda: pytest.fail("detected first"))
+    route = _route()
+    monkeypatch.setattr(route, "get_training_backend", lambda: pytest.fail("went on"))
+    body = DiffusionTrainingStartRequest.model_construct()
+    start = (
+        route.start_diffusion_training(body, "t", False)
+        if image_lora
+        else route.start_training(_request(), "t", False)
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(start)
+    assert exc_info.value.status_code == 400
+    assert "needs PyTorch, which this install does not have" in exc_info.value.detail
+    assert "Upgrade to the full install" in exc_info.value.detail
+
+
+def test_a_mac_without_torch_that_is_no_light_install_is_left_to_the_mlx_repair(monkeypatch):
+    from core.inference import torch_free
+
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: True)
+    monkeypatch.setattr(hw, "is_apple_silicon", lambda: True)
+    monkeypatch.setattr(hw, "_installed_without_torch", lambda: False)
+    _route()._refuse_training_without_torch()
 
 
 def _route():

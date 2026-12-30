@@ -23,6 +23,8 @@ export function DownloadSection({
   preferredGgufFile = null,
 
   preferredGgufFileIntent = 0,
+  startQuant = null,
+  startTool = null,
   isLoadingThisModel,
   gpuGb,
   gpuCount,
@@ -31,10 +33,12 @@ export function DownloadSection({
   unifiedLoadBudgetGb,
   cachePath,
   knownBytes,
+  knownTotalBytes,
   onRun,
   onConfigure,
   configureIntent,
   onRunCheckpoint,
+  onRunPlanned,
   runPending = false,
   onChange,
   showMemoryBar = true,
@@ -59,6 +63,8 @@ export function DownloadSection({
   preferredGgufFile?: string | null;
 
   preferredGgufFileIntent?: number;
+  startQuant?: string | null;
+  startTool?: string | null;
   isLoadingThisModel: boolean;
   gpuGb?: number;
   gpuCount?: number;
@@ -67,10 +73,13 @@ export function DownloadSection({
   unifiedLoadBudgetGb?: number | null;
   cachePath?: string | null;
   knownBytes?: number | null;
+  knownTotalBytes?: number | null;
   onRun?: (selection: HubModelRunSelection) => void;
   onConfigure?: (selection: HubModelRunSelection) => void;
   configureIntent?: number;
   onRunCheckpoint?: (filename: string) => void;
+  /** Run for a model whose download plan has nothing left. */
+  onRunPlanned?: () => void;
   runPending?: boolean;
   onChange?: () => void;
   /** False for diffusion/audio/video GGUFs, which don't load through llama.cpp. */
@@ -93,6 +102,8 @@ export function DownloadSection({
         activeQuant={activeQuant}
         preferredFile={preferredGgufFile}
         preferredFileIntent={preferredGgufFileIntent}
+        startQuant={startQuant}
+        startTool={startTool}
         isLoadingThisModel={isLoadingThisModel}
         gpuGb={gpuGb}
         gpuCount={gpuCount}
@@ -126,12 +137,14 @@ export function DownloadSection({
       isLoadingThisModel={isLoadingThisModel}
       cachePath={cachePath}
       knownBytes={knownBytes}
+      knownTotalBytes={knownTotalBytes}
       onRun={onRun && !foldersOnly ? () => onRun({}) : undefined}
       onConfigure={
         onConfigure && !foldersOnly ? () => onConfigure({}) : undefined
       }
       configureIntent={configureIntent}
       onRunCheckpoint={onRunCheckpoint}
+      onRunPlanned={onRunPlanned}
       runPending={runPending}
       onChange={onChange}
       checkMlxUpdate={isMlx}

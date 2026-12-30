@@ -14,6 +14,8 @@ import {
   abortError,
   combineAbortSignals,
   disposableTimeoutSignal,
+  pollSignal,
+  withAbort,
 } from "@/features/hub/lib/abort-signals";
 // eslint-disable-next-line no-restricted-imports
 import { hubTokenHeader } from "@/features/hub/lib/hub-token-header";
@@ -24,12 +26,14 @@ import { dismissCarveoutAdviceForModel, showCarveoutAdvice } from "@/features/ig
 import { consumeNativePathToken } from "@/features/native-intents/api";
 // eslint-disable-next-line no-restricted-imports
 import { checkDiskSpace } from "@/features/settings/low-disk-check";
+import type { GgufReviewResponse } from "@/features/security";
 import { formatApiErrorBody, readFastApiError } from "@/lib/format-fastapi-error";
 import {
   type ModelRuntime,
   withModelLoadNotice,
 } from "@/lib/model-lifecycle-events";
 import { takeSseFrame } from "@/lib/sse-framing";
+import type { EditedFile, NetChange } from "../lib/chat-edits";
 import type { AgentsMdRecord } from "../utils/agents-md";
 import { showLoadWarning } from "../utils/load-warning-toast";
 import { readAdvertisedPatchGuards } from "../utils/openapi-support";
@@ -93,6 +97,8 @@ export type OwnChatHistoryWrite = {
 };
 
 const CHAT_REVISION_HEADER = "X-Unsloth-Chat-Revision";
+const CHAT_SOURCE_HEADER = "X-Unsloth-Chat-Source";
+const CHAT_AFTER_HEADER = "X-Unsloth-Chat-After";
 const ownChatHistoryWriteListeners = new Set<
   (write: OwnChatHistoryWrite) => void
 >();
@@ -401,6 +407,19 @@ export class LoadModelError extends Error {
   }
 }
 
+function ggufReviewOf(detail: unknown): GgufReviewResponse | null {
+  const review = detail as Partial<GgufReviewResponse> | null | undefined;
+  return (review?.error_kind === "gguf_review_required" ||
+    review?.error_kind === "gguf_blocked") &&
+    Array.isArray(review.findings)
+    ? (review as GgufReviewResponse)
+    : null;
+}
+
+export const isChatNotArchived = (error: unknown): boolean =>
+  error instanceof LoadModelError &&
+  (error.detail as { code?: unknown } | null)?.code === "chat_not_archived";
+
 /** Only the two padded routes may pass `paddedLabel`: elsewhere truncation is valid. */
 async function parseJsonOrThrow<T>(
   response: Response,
@@ -452,8 +471,16 @@ function isApiMonitorEntry(
 }
 
 // Reject truncated 2xx here: callers merge in a React state updater, where a throw replaces the page.
-export async function getApiMonitor(): Promise<ApiMonitorResponse> {
-  const response = await authFetch("/api/inference/monitor");
+export async function getApiMonitor(
+  windowSeconds?: number,
+  since?: number,
+): Promise<ApiMonitorResponse> {
+  const params = new URLSearchParams();
+  if (windowSeconds) params.set("window_seconds", String(windowSeconds));
+  if (since != null) params.set("since", String(since));
+  const response = await authFetch(
+    `/api/inference/monitor${params.size ? `?${params}` : ""}`,
+  );
   const snapshot = await parseJsonOrThrow<ApiMonitorResponse | null>(response);
   if (!Array.isArray(snapshot?.entries) || !snapshot.entries.every(isApiMonitorEntry)) {
     throw new Error("Invalid API monitor response");
@@ -535,13 +562,26 @@ export async function loadModel(
       // the download manager's disk check, so check here (throttled).
       void checkDiskSpace();
       try {
-        const response = await authFetch("/api/inference/load", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(wireLoadRequest(payload, preparedToken.token)),
-          signal: options?.signal,
+        const load = async () => {
+          const response = await authFetch("/api/inference/load", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(wireLoadRequest(payload, preparedToken.token)),
+            signal: options?.signal,
+          });
+          return parseJsonOrThrow<LoadModelResponse>(response, "Model load");
+        };
+        const loaded = await load().catch(async (error: unknown) => {
+          const review = error instanceof LoadModelError ? ggufReviewOf(error.detail) : null;
+          if (!review) throw error;
+          const { confirmGgufReview, ggufNotLoadedMessage } = await import("@/features/security");
+          if (await confirmGgufReview(review)) return load();
+          throw new LoadModelError(
+            ggufNotLoadedMessage(review.model_name),
+            (error as LoadModelError).status,
+            review,
+          );
         });
-        const loaded = await parseJsonOrThrow<LoadModelResponse>(response, "Model load");
         showCarveoutAdvice(loaded.carveout_advice, loaded.model, payload.model_path);
         showLoadWarning(loaded.memory_warning);
         return loaded;
@@ -709,15 +749,32 @@ export async function resolveToolConfirmation(
     (!fullAccess || parsed.full_access_granted === true);
 }
 
+export async function sitesToAsk(hosts: string[]): Promise<string[]> {
+  const response = await authFetch("/api/inference/network-sites", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ hosts }),
+  });
+  return (await parseJsonOrThrow<{ sites: string[] }>(response)).sites;
+}
+
 export async function resolveNetworkRequest(
   sessionId: string,
   requestId: string,
   decision: "allow" | "always" | "deny",
+  clicked = false,
+  sourceMessageId?: string,
 ): Promise<boolean> {
   const response = await authFetch("/api/inference/network-decision", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: sessionId, request_id: requestId, decision }),
+    body: JSON.stringify({
+      session_id: sessionId,
+      request_id: requestId,
+      decision,
+      clicked,
+      source_message_id: sourceMessageId,
+    }),
   });
   if (response.status === 404) throw new ToolApprovalGoneError();
   return (await parseJsonOrThrow<{ resolved?: boolean }>(response)).resolved === true;
@@ -727,12 +784,14 @@ export interface CachedGgufRepo {
   repo_id: string;
   load_id?: string | null;
   size_bytes: number;
+  total_size_bytes?: number | null;
   cache_path: string;
   last_modified?: number;
   has_vision?: boolean;
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
   umbrella_folder?: boolean;
   has_variant_state?: boolean;
   partial?: boolean;
@@ -827,6 +886,8 @@ export async function getLoadProgress(): Promise<LoadProgressResponse> {
 export interface LocalModelInfo {
   is_strata_ple?: boolean;
   id: string;
+  /** Tells the rows of a folder with two formats apart; they share path and id. */
+  inventory_id?: string | null;
   display_name: string;
   path: string;
   source: "models_dir" | "hf_cache" | "lmstudio" | "omlx" | "ollama" | "hermes" | "custom";
@@ -838,6 +899,7 @@ export interface LocalModelInfo {
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
 }
 
 interface LocalModelListResponse {
@@ -862,16 +924,33 @@ export async function listCachedGguf(
   return data.cached;
 }
 
+export async function listCachedStrataModels(
+  signal?: AbortSignal,
+): Promise<{ repo_id: string; quant: string }[]> {
+  const request = signal ? pollSignal(signal, 5000) : disposableTimeoutSignal(5000);
+  try {
+    return await withAbort(
+      authFetch("/api/engines/strata/cached-models", { signal: request.signal })
+        .then(parseJsonOrThrow<{ repo_id: string; quant: string }[]>),
+      request.signal,
+    );
+  } finally {
+    request.dispose();
+  }
+}
+
 export interface CachedModelRepo {
   repo_id: string;
   load_id?: string | null;
   size_bytes: number;
+  total_size_bytes?: number | null;
   model_format?: string | null;
   opaque?: boolean;
   last_modified?: number;
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
   /** Incomplete: if treated as downloaded, a click re-downloads it all. */
   partial?: boolean;
   partial_resumable?: boolean;
@@ -1257,6 +1336,7 @@ export async function getChatThread(
 }
 
 export type ChatHistoryRevision = {
+  source?: string;
   revision: number;
   threads: Record<string, number>;
 };
@@ -1273,7 +1353,8 @@ export async function getChatHistoryRevision(
     { signal },
   );
   if (response.status === 404 || response.status === 405) return null;
-  return parseJsonOrThrow<ChatHistoryRevision>(response);
+  const data = await parseJsonOrThrow<ChatHistoryRevision>(response);
+  return { ...data, source: response.headers?.get(CHAT_SOURCE_HEADER) ?? undefined };
 }
 
 export class ChatThreadDeletedError extends Error {
@@ -1418,7 +1499,7 @@ export async function getThreadForkCounts(
 /** Returns thread ids whose sandbox still holds files. */
 export async function deleteChatThreads(
   threadIds: string[],
-  args: { deleteFiles?: boolean } = {},
+  args: { deleteFiles?: boolean; archivedOnly?: boolean } = {},
 ): Promise<string[]> {
   if (threadIds.length === 0) return [];
   const response = await threadWriteFetch(
@@ -1426,11 +1507,16 @@ export async function deleteChatThreads(
     {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids: threadIds, delete_files: !!args.deleteFiles }),
+      body: JSON.stringify({
+        ids: threadIds,
+        delete_files: !!args.deleteFiles,
+        archived_only: !!args.archivedOnly,
+      }),
     },
     threadIds,
   );
   const data = await parseJsonOrThrow<{ sandboxes_kept?: string[] }>(response);
+  for (const threadId of threadIds) heldByThread.delete(threadId);
   notifyChatHistoryUpdated();
   return Array.isArray(data?.sandboxes_kept) ? data.sandboxes_kept : [];
 }
@@ -1581,6 +1667,7 @@ export async function readProjectFile(
   if (!response.ok) {
     throw new Error(
       response.status === 413 ? "The file is too large to open here." : `Could not open ${path}`,
+      { cause: response.status },
     );
   }
   return response.blob();
@@ -1631,8 +1718,28 @@ export async function getProjectFileDiff(
   return parseJsonOrThrow<ProjectFileDiff>(response);
 }
 
+export async function getNetChanges(
+  threadId: string,
+  files: readonly EditedFile[],
+  latestReply: { turn_id: string; ids: string[] },
+): Promise<{ files: NetChange[]; latest: NetChange[] }> {
+  const edits = files.flatMap(({ path, edits }) =>
+    edits.map((edit) => ({ turn_id: edit.turnId, path })),
+  );
+  const response = await authFetch(
+    `/api/chat/threads/${encodeURIComponent(threadId)}/net-changes`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ edits, latest_reply: latestReply }),
+    },
+  );
+  return parseJsonOrThrow(response);
+}
+
 export type SaveChatProjectOptions = {
   reuseExisting?: boolean;
+  serverPath?: string;
 };
 
 export async function saveChatProject(
@@ -1646,7 +1753,8 @@ export async function saveChatProject(
     body: JSON.stringify({
       ...project,
       ...(nativePathLease ? { nativePathLease } : {}),
-      ...(nativePathLease && options.reuseExisting ? { reuseExisting: true } : {}),
+      ...(options.reuseExisting ? { reuseExisting: true } : {}),
+      ...(options.serverPath ? { serverPath: options.serverPath } : {}),
     }),
   });
   const saved = await parseJsonOrThrow<ProjectRecord>(response);
@@ -1761,26 +1869,172 @@ export function confirmedChatMessageIds(threadId: string): Set<string> {
   return new Set(confirmedMessageIdsByThread.get(threadId));
 }
 
+// WebKit takes seconds to receive one very large answer, and the page stands still meanwhile.
+const MESSAGES_PAGE_BYTES = 4_000_000;
+
+type MessagesPage = {
+  messages: MessageRecord[];
+  digests?: string[];
+  more?: boolean;
+  at?: { revision: number; source: string };
+};
+type MessagesRead = Pick<MessagesPage, "messages" | "at">;
+
+type HeldMessages = Map<string, { digest: string; message: MessageRecord }>;
+
+const heldByThread = new Map<string, HeldMessages>();
+let heldInSession = 0;
+// An export reads every chat, which would otherwise all stay in memory.
+const MAX_HELD_CHATS = 4;
+
+/** Read in pages, so its server is not an older one. */
+export function isLongChat(threadId: string): boolean {
+  return heldByThread.has(threadId);
+}
+
+function hold(messages: HeldMessages, page: MessagesPage): void {
+  page.messages.forEach((message, i) => {
+    messages.set(message.id, { digest: page.digests?.[i] ?? "", message });
+  });
+}
+
+function keepHeld(threadId: string, messages: HeldMessages, session: number): void {
+  if (session !== getAuthSessionEpoch()) return;
+  heldByThread.delete(threadId);
+  heldByThread.set(threadId, messages);
+  if (heldByThread.size > MAX_HELD_CHATS) heldByThread.delete(heldByThread.keys().next().value!);
+}
+
+async function parseMessagesPage<T extends MessagesPage>(response: Response): Promise<T> {
+  const page = await parseJsonOrThrow<T>(response);
+  if (page == null) {
+    throw Object.assign(new Error("The chat history response was incomplete."), {
+      unslothTransportFailure: true,
+    });
+  }
+  const revision = response.headers?.get(CHAT_REVISION_HEADER);
+  const source = response.headers?.get(CHAT_SOURCE_HEADER);
+  if (source && revision && Number.isSafeInteger(Number(revision))) {
+    page.at = { revision: Number(revision), source };
+  }
+  return page;
+}
+
+async function fetchAllMessages(threadId: string): Promise<MessagesPage | null> {
+  const response = await authFetch(`/api/chat/threads/${encodeURIComponent(threadId)}/messages`);
+  return response.status === 404 ? null : parseMessagesPage<MessagesPage>(response);
+}
+
+/** Null: no such chat, or not on this server. */
+async function* messagePages(threadId: string): AsyncGenerator<MessagesPage | null> {
+  const url = `/api/chat/threads/${encodeURIComponent(threadId)}/messages`;
+  const askAfter = (after: string) =>
+    authFetch(`${url}:after`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ after, pageBytes: MESSAGES_PAGE_BYTES }),
+    });
+  let asked = authFetch(`${url}?pageBytes=${MESSAGES_PAGE_BYTES}`);
+  for (;;) {
+    const response = await asked;
+    // 405: the page's own catch-all GET route matches the address.
+    if (response.status === 404 || response.status === 405) {
+      yield null;
+      return;
+    }
+    const after = response.headers?.get(CHAT_AFTER_HEADER);
+    const next = after ? askAfter(decodeURIComponent(after)) : undefined;
+    // This page may fail before anyone waits for the next one.
+    next?.catch(() => undefined);
+    const page = await parseMessagesPage<MessagesPage>(response);
+    yield page;
+    const last = page.messages.at(-1);
+    if (!page.more || !last) return;
+    asked = next ?? askAfter(last.id);
+  }
+}
+
+async function readChangedMessages(threadId: string, messages: HeldMessages): Promise<MessagesRead | null> {
+  for (;;) {
+    const known = Object.fromEntries(Array.from(messages, ([id, { digest }]) => [id, digest]));
+    const response = await authFetch(
+      `/api/chat/threads/${encodeURIComponent(threadId)}/messages:changed`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ known, pageBytes: MESSAGES_PAGE_BYTES }),
+      },
+    );
+    if (!response.ok) return null;
+    const page = await parseMessagesPage<MessagesPage & { ids: string[] }>(response);
+    hold(messages, page);
+    if (page.more) continue;
+    const order = new Set(page.ids);
+    for (const id of [...messages.keys()]) if (!order.has(id)) messages.delete(id);
+    const found = page.ids.flatMap((id) => messages.get(id)?.message ?? []);
+    return found.length === page.ids.length ? { messages: found, at: page.at } : null;
+  }
+}
+
+async function readMessages(threadId: string): Promise<MessagesRead> {
+  const session = getAuthSessionEpoch();
+  if (heldInSession !== session) heldByThread.clear();
+  heldInSession = session;
+  const held = heldByThread.get(threadId);
+  if (held) {
+    // Its own copy: the late answer of another read must not land in this one.
+    const messages = new Map(held);
+    const changed = await readChangedMessages(threadId, messages);
+    if (changed) {
+      keepHeld(threadId, messages, session);
+      return changed;
+    }
+  }
+  heldByThread.delete(threadId);
+  const messages: HeldMessages = new Map();
+  let first: MessagesPage | undefined;
+  let same = true;
+  for await (const page of messagePages(threadId)) {
+    if (!page) return (first && (await fetchAllMessages(threadId))) ?? { messages: [] };
+    // An older server ignores the query and sends everything, without `more`.
+    if (!first && !page.more) return page;
+    first ??= page;
+    hold(messages, page);
+    same &&= first.at !== undefined && page.at?.revision === first.at.revision;
+  }
+  const read = same
+    ? { messages: Array.from(messages.values(), ({ message }) => message), at: first?.at }
+    : await readChangedMessages(threadId, messages);
+  if (read) keepHeld(threadId, messages, session);
+  return read ?? (await fetchAllMessages(threadId)) ?? { messages: [] };
+}
+
 export async function listChatMessages(
   threadId: string,
+  options: { onRevision?: (revision: number, source: string) => void } = {},
 ): Promise<MessageRecord[]> {
-  const response = await authFetch(
-    `/api/chat/threads/${encodeURIComponent(threadId)}/messages`,
-  );
-  if (response.status === 404) return [];
-  const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
-  confirmChatMessages(threadId, data.messages);
-  return data.messages;
+  const { messages, at } = await readMessages(threadId);
+  confirmChatMessages(threadId, messages);
+  if (at) options.onRevision?.(at.revision, at.source);
+  // Callers reorder the list and set fields on its records.
+  return messages.map((message) => ({ ...message }));
 }
 
 type MessagesBatch = {
   messagesByThreadId: Record<string, MessageRecord[]>;
   revisions?: Record<string, string> | null;
+  rest?: string[];
+  after?: string | null;
 };
 
 async function fetchMessagesBatch(
   threadIds: string[],
-  options: { view?: "search"; knownRevisions?: Record<string, string> },
+  options: {
+    view?: "search";
+    knownRevisions?: Record<string, string>;
+    pageBytes?: number;
+    after?: string | null;
+  },
 ): Promise<MessagesBatch> {
   const response = await authFetch("/api/chat/messages:batch", {
     method: "POST",
@@ -1818,6 +2072,7 @@ export interface ChatSearchMessages {
 export async function batchListChatSearchMessages(
   threadIds: string[],
   known: ReadonlyMap<string, string>,
+  obsolete = () => false,
 ): Promise<ChatSearchMessages> {
   const messages = new Map<string, MessageRecord[]>();
   const revisions = new Map<string, string>();
@@ -1827,21 +2082,69 @@ export async function batchListChatSearchMessages(
     const revision = known.get(id);
     if (revision !== undefined) knownRevisions.push([id, revision]);
   }
-  const data = await fetchMessagesBatch(threadIds, {
-    view: "search",
-    knownRevisions: Object.fromEntries(knownRevisions),
-  });
-  for (const id of threadIds) {
-    const revision = data.revisions?.[id];
-    if (typeof revision === "string") revisions.set(id, revision);
-    const list = data.messagesByThreadId[id];
-    if (!list && typeof revision === "string" && revision === known.get(id)) {
-      continue;
+  const knownThreads = Object.fromEntries(knownRevisions);
+  let asked = threadIds;
+  let after: string | null | undefined;
+  while (asked.length > 0 && !obsolete()) {
+    const data = await fetchMessagesBatch(asked, {
+      view: "search",
+      knownRevisions: knownThreads,
+      pageBytes: MESSAGES_PAGE_BYTES,
+      after,
+    });
+    const rest = data.rest ?? [];
+    for (const id of asked) {
+      const list = data.messagesByThreadId[id];
+      if (!list && rest.includes(id)) continue;
+      const revision = data.revisions?.[id];
+      const goesOn = Boolean(after) && id === asked[0];
+      const begun = goesOn ? messages.get(id) : undefined;
+      if (goesOn && revision !== revisions.get(id)) {
+        // Written to between its pages: left out, the caller reads it on its own.
+        messages.delete(id);
+        revisions.delete(id);
+        continue;
+      }
+      if (typeof revision === "string") revisions.set(id, revision);
+      if (!list && typeof revision === "string" && revision === known.get(id)) {
+        continue;
+      }
+      messages.set(id, begun ? begun.concat(list ?? []) : list ?? []);
+      confirmChatMessages(id, list ?? []);
     }
-    messages.set(id, list ?? []);
-    confirmChatMessages(id, list ?? []);
+    asked = rest;
+    after = data.after;
+    if (after && !messages.has(asked[0])) {
+      asked = asked.slice(1);
+      after = undefined;
+    }
   }
   return { messages, revisions };
+}
+
+interface TermMatches {
+  userThreadIds: string[];
+  otherThreadIds: string[];
+}
+
+export async function searchChatMessages(
+  terms: string[],
+  signal: AbortSignal,
+  threadIds?: string[],
+): Promise<TermMatches[]> {
+  const matches: TermMatches[] = [];
+  const batchSize = 64;
+  for (let i = 0; i < terms.length; i += batchSize) {
+    signal.throwIfAborted();
+    const response = await authFetch("/api/chat/messages:search", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ terms: terms.slice(i, i + batchSize), threadIds }),
+      signal,
+    });
+    matches.push(...(await parseJsonOrThrow<{ matches: TermMatches[] }>(response)).matches);
+  }
+  return matches;
 }
 
 export async function batchCountChatMessages(
@@ -1946,11 +2249,10 @@ export async function syncChatMessages(
     storedMessageIds?: string[];
   } = {},
 ): Promise<MessageRecord[]> {
-  // Deletes always echo: publishForkBoundary rereads stored rows.
-  const skipEcho =
-    options.echo === false &&
-    options.pruneMissing !== true &&
-    (options.deletedMessageIds?.length ?? 0) === 0;
+  const deletes =
+    options.pruneMissing === true || (options.deletedMessageIds?.length ?? 0) > 0;
+  const readBack = deletes && isLongChat(threadId);
+  const skipEcho = readBack || (options.echo === false && !deletes);
   const response = await threadWriteFetch(
     `/api/chat/threads/${encodeURIComponent(threadId)}/messages${skipEcho ? "?echoMessages=false" : ""}`,
     {
@@ -1972,12 +2274,16 @@ export async function syncChatMessages(
     throw new ChatMessagesMissingError(threadId);
   }
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
-  confirmChatMessages(threadId, skipEcho ? messages : data.messages);
+  // The delete is stored: a failed read must not report it as failed.
+  const stored = readBack
+    ? await listChatMessages(threadId).catch(() => messages)
+    : skipEcho ? messages : data.messages;
+  confirmChatMessages(threadId, stored);
   notifyChatHistoryUpdated({
-    savedMessageThreadId: (skipEcho ? messages : data.messages).length ? threadId : undefined,
+    savedMessageThreadId: stored.length ? threadId : undefined,
     coalesce: options.pruneMissing !== true,
   });
-  return skipEcho ? messages : data.messages;
+  return stored;
 }
 
 export async function clearBackendChats(
@@ -2004,6 +2310,7 @@ export async function clearBackendChats(
     deletedThreadIds?: string[];
     sandboxes_kept?: string[];
   }>(response);
+  heldByThread.clear();
   if (options.notify !== false) {
     notifyChatHistoryUpdated();
   }

@@ -10,6 +10,14 @@ import weakref
 
 import torch
 
+try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
 __all__ = [
     "flat_adamw8bit_enabled",
     "install_flat_adamw8bit",
@@ -27,7 +35,6 @@ _STATE_ALLOWED = frozenset(("step",) + _TRACKED_KEYS)
 _PLANS = "_unsloth_flat_plans"
 _FUSED_STEPS = "_unsloth_flat_fused_steps"
 _DEVICE_TYPE = "cuda"  # tests on bitsandbytes >= 0.50 (CPU kernels) switch this to "cpu"
-_OOM = getattr(torch, "OutOfMemoryError", None) or torch.cuda.OutOfMemoryError
 _PROFILE_STEP_CODE = torch.optim.Optimizer.profile_hook_step(lambda self: None).__code__
 _CLASSES = {}
 
@@ -300,7 +307,7 @@ def _pack_segment(optimizer, plan, si):
             "absmax1": torch.empty(total // _BLOCK, dtype = torch.float32, device = device),
             "absmax2": torch.empty(total // _BLOCK, dtype = torch.float32, device = device),
         }
-    except _OOM:
+    except out_of_memory_errors():
         return False
     views, offset = [], 0
     for p, state in zip(seg, states):
@@ -359,7 +366,7 @@ def _scratch(ready):
             )
             for dtype, n in sizes.items()
         }
-    except _OOM:
+    except out_of_memory_errors():
         return None
 
 

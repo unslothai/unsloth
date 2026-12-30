@@ -26,6 +26,7 @@ import {
   updateLibraryItem,
   uploadLibraryFiles,
 } from "./api";
+import { stopLibraryAudio, stopLibraryAudioOf } from "./audio-playback";
 import { useLibraryFavoritesStore } from "./favorites-store";
 import { clearCachedObjectUrls } from "@/lib/object-url-cache";
 
@@ -199,6 +200,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
     },
     patchMedia: (ids, { archived, ...media }, request) => {
       const changed = new Set(ids);
+      if (archived) stopLibraryAudioOf(ids);
       return optimistic(
         (state) => ({
           items: state.items.map((item) =>
@@ -224,6 +226,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
     removeItem: (id, fingerprint) => {
       const model = get().items.find((item) => item.id === id)?.model;
       const star = useLibraryFavoritesStore.getState().mark(id, false);
+      stopLibraryAudioOf([id]);
       return optimistic(
         (state) => ({ items: state.items.filter((item) => item.id !== id) }),
         async () => {
@@ -326,6 +329,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
 // Module state: a sign-out must drop it or the next account sees these files.
 if (typeof window !== "undefined") {
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
+    stopLibraryAudio();
     refreshGeneration += 1;
     session += 1;
     inFlight = 0;

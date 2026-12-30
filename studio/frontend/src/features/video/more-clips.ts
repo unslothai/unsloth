@@ -23,6 +23,27 @@ export type ClipReading =
 
 // Between leaving the queue and its first progress record, a clip is in neither for a moment.
 const MISSED_POLLS = 5;
+const MISSED_FOR_MS = 10_000;
+
+export function clipUnknown(progress: VideoGenerateProgress, videoId: string): boolean {
+  const id = progress.video_id ?? progress.video?.id;
+  return (id != null && id !== videoId) || (!progress.active && !progress.phase);
+}
+
+export function watchForLoss(now: () => number = () => performance.now()): (unknown: boolean) => boolean {
+  let since: number | null = null;
+  let answers = 0;
+  return (unknown) => {
+    if (!unknown) {
+      since = null;
+      answers = 0;
+      return false;
+    }
+    since ??= now();
+    answers += 1;
+    return answers >= MISSED_POLLS && now() - since >= MISSED_FOR_MS;
+  };
+}
 
 export function newClip(videoId: string, prompt: string | null, known: Partial<MoreClip> = {}): MoreClip {
   return {
@@ -60,7 +81,7 @@ export function progressReading(clip: MoreClip, progress: VideoGenerateProgress)
   const own = (progress.video_id ?? progress.video?.id) === clip.videoId;
   if (own && progress.phase === "completed") return { kind: "completed", progress };
   if (own && progress.phase === "failed") return { kind: "failed", error: progress.error ?? null, progress };
-  if (own) {
+  if (own && !clipUnknown(progress, clip.videoId)) {
     return {
       kind: "keep",
       clip: {

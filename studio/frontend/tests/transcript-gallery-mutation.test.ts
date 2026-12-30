@@ -6,6 +6,15 @@ import test from "node:test";
 import ts from "./helpers/typescript.mjs";
 import { readSrc } from "./helpers/kit.ts";
 
+const filterStore = () => {
+  let view = { archived: false };
+  return Object.assign((select: (state: typeof view) => unknown) => select(view), {
+    setState: (next: typeof view) => {
+      view = { ...view, ...next };
+    },
+  });
+};
+
 test("pending transcript mutations use the current view and deletion callback", async () => {
   const source = readSrc("features/audio/transcript-gallery.tsx");
   const tree = ts.createSourceFile(
@@ -26,7 +35,7 @@ test("pending transcript mutations use the current view and deletion callback", 
     statements.push(statement.getText(tree));
   }
   const { outputText } = ts.transpileModule(
-    statements.join("\n") + "\nreturn { mutate, refresh, setArchived };",
+    statements.join("\n") + "\nreturn { mutate, refresh };",
     { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } },
   );
   for (const { initialView, nextView, removed } of [
@@ -43,8 +52,11 @@ test("pending transcript mutations use the current view and deletion callback", 
     let refIndex = 0;
     const scope = {
       active: true,
+      useSimpleFilter: filterStore(),
+      useCreateView: () => "",
       currentId: "deleted",
       top: () => null,
+      listed: false,
       latest: null,
       autoSelect: false,
       onSelect: () => {},
@@ -76,14 +88,14 @@ test("pending transcript mutations use the current view and deletion callback", 
         ...Object.values(scope),
       );
     };
-    render().setArchived(initialView);
+    scope.useSimpleFilter.setState({ archived: initialView });
     const before = render();
     let finish!: () => void;
     const request = new Promise<void>((resolve) => {
       finish = resolve;
     });
     const mutation = before.mutate(() => request, removed);
-    before.setArchived(nextView);
+    scope.useSimpleFilter.setState({ archived: nextView });
     scope.onDelete = (ids: unknown) => deletions.push(["current", ids]);
     if (removed === null) scope.currentId = "retained-archived";
     const after = render();
@@ -117,7 +129,7 @@ test("a failed view switch does not leave the other view's rows on screen", asyn
     statements.push(statement.getText(tree));
   }
   const { outputText } = ts.transpileModule(
-    statements.join("\n") + "\nreturn { refresh, setArchived };",
+    statements.join("\n") + "\nreturn { refresh };",
     { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } },
   );
 
@@ -129,8 +141,11 @@ test("a failed view switch does not leave the other view's rows on screen", asyn
   const errors: string[] = [];
   const scope = {
     active: true,
+    useSimpleFilter: filterStore(),
+      useCreateView: () => "",
     currentId: null,
     top: () => null,
+      listed: false,
     latest: null,
     autoSelect: false,
     onSelect: () => {},
@@ -166,13 +181,13 @@ test("a failed view switch does not leave the other view's rows on screen", asyn
     );
   };
 
-  render().setArchived(false);
+  scope.useSimpleFilter.setState({ archived: false });
   await render().refresh();
   assert.deepEqual(state[0], [{ id: "false" }], "History rows should be loaded");
-  assert.equal(state[2], "cursor-false");
+  assert.equal(state[1], "cursor-false");
 
   failNext = true;
-  render().setArchived(true);
+  scope.useSimpleFilter.setState({ archived: true });
   await render().refresh();
 
   assert.deepEqual(errors, ["Could not load transcripts."]);
@@ -182,7 +197,7 @@ test("a failed view switch does not leave the other view's rows on screen", asyn
     "the Archived view must not render the History rows it failed to replace",
   );
   assert.equal(
-    state[2],
+    state[1],
     null,
     "the History cursor must not survive into the Archived view, or Load more mixes them",
   );

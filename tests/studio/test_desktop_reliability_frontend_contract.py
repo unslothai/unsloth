@@ -292,7 +292,7 @@ def test_audio_clips_and_stems_save_natively():
     assert "savedFileName = await downloadUrl(url, filename);" in save_audio
     assert 'toast.success("Audio saved", { description: savedFileName });' in save_audio
     assert "if (isDownloadCancelled(error)) return;" in save_audio
-    for page in ("hooks/use-audio-gallery.tsx", "pages/separate-page.tsx"):
+    for page in ("hooks/use-audio-gallery.tsx", "records/record-download.ts"):
         assert "saveAudio(" in _ui_source(FRONTEND / "features/audio" / page)
 
     streaming = helper[helper.index("export async function downloadBlobStreaming") :]
@@ -1968,7 +1968,7 @@ def test_image_train_rail_matches_create_and_header():
     # Canonical Tailwind v4 spacing steps only: `8.0` or `08` emit no pr- rule.
     step = r"(?:0|[1-9]\d*)(?:\.(?:25|5|75))?"
     rail = re.search(
-        r"(?<=[\s\"])pl-10 max-sm:pl-5 @\[50rem\]:w-\[min\(var\(--media-rail-width,376px\),"
+        r"(?<=[\s\"])pl-10 max-sm:pl-5 @\[50rem\]:w-\[min\(var\(--media-rail-width,336px\),"
         rf"calc\(100%-var\(--media-header-min-width,13rem\)\+--spacing\(({step})\)\)\)\](?=[\s\"])",
         layout,
     )
@@ -2190,13 +2190,23 @@ def test_the_top_bar_height_follows_the_ui_scale():
     assert re.search(r"6px \*\s+var\(--ui-space-scale, 1\)", create_top)
 
 
-def test_the_media_rail_fallback_is_the_width_hook_fallback():
+def test_every_media_page_sets_the_rail_width_its_panels_read():
     hook = (FRONTEND / "hooks/use-media-rail-width.ts").read_text(encoding = "utf-8")
-    for kind, page in (("images", IMAGES_PAGE), ("audio", AUDIO_PAGE)):
+    assert re.search(r'rootStyle: \{ "--media-rail-width": `\$\{rail\.width \* scale\}px` \}', hook)
+    fallbacks = {}
+    for path in sorted(FRONTEND.rglob("*.tsx")):
+        for width in re.findall(r"var\(--media-rail-width,(?:calc\()?(\d+)px", _ui_source(path)):
+            fallbacks.setdefault(width, []).append(path.name)
+    assert len(fallbacks) == 1, fallbacks
+    readers = {name for names in fallbacks.values() for name in names}
+    assert {CREATE_LAYOUT.name, DIFFUSION_TRAIN_PANEL.name} <= readers
+    shares = set()
+    for kind, page in (("images", IMAGES_PAGE), ("video", VIDEO_PAGE), ("audio", AUDIO_PAGE)):
         block = hook.split(f"  {kind}: createPanelWidthStore(", 1)[1].split("}),", 1)[0]
-        assert re.search(r"fallback: 376,", block), (kind, block)
+        shares.add(re.search(r"share: ([\d.]+),", block).group(1))
         source = page.read_text(encoding = "utf-8")
         assert f'useMediaRailWidth("{kind}")' in source, page
         root = source.split('{...{ [MEDIA_RAIL_ROOT_ATTR]: "" }}', 1)
         assert len(root) == 2, page
         assert "style={railRootStyle}" in root[1].split(">", 1)[0], page
+    assert len(shares) == 1, shares

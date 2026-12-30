@@ -1336,6 +1336,7 @@ class TestHealthAuthGate:
         "supports_desktop_auth",
         "supports_desktop_backend_ownership",
         "native_path_leases_supported",
+        "project_folder_paths_supported",
     )
     FINGERPRINT_FIELDS = ("version", "studio_version", "device_type")
 

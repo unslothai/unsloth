@@ -11,6 +11,7 @@ import { useT } from "@/i18n";
 import {
   ArtifactCard,
   readIncompleteInfo,
+  useChatActive,
   useChatProjectScope,
   useChatRuntimeStore,
 } from "@/features/chat";
@@ -210,6 +211,8 @@ const { withSmoothContextProvider } = INTERNAL;
 
 const STREAMING_RENDER_DUTY = 3;
 const STREAMING_INPUT_YIELDS = 3;
+// Behind another page nobody reads along, but coming back should not wait for a whole reply.
+const HIDDEN_RENDER_MS = 1000;
 
 type InputPendingNavigator = Navigator & {
   scheduling?: {
@@ -1484,6 +1487,13 @@ function useCoalescedStreamingText(
   const costRef = useRef(0);
   const yieldsRef = useRef(0);
   const activeMessageIdRef = useRef(messageId);
+  const shown = useChatActive();
+  const [wasShown, setWasShown] = useState(shown);
+  if (shown !== wasShown) {
+    setWasShown(shown);
+    // The first frame on the way back holds the newest text.
+    if (shown) setDisplayed({ messageId, text });
+  }
 
   const cancelScheduledRender = useCallback(() => {
     if (rafRef.current !== null) {
@@ -1503,7 +1513,10 @@ function useCoalescedStreamingText(
       return;
     }
 
-    if (rafRef.current !== null) {
+    if (
+      rafRef.current !== null ||
+      (!shown && performance.now() - renderedAtRef.current < HIDDEN_RENDER_MS)
+    ) {
       return;
     }
 
@@ -1540,7 +1553,7 @@ function useCoalescedStreamingText(
       });
     };
     rafRef.current = requestAnimationFrame(render);
-  }, [cancelScheduledRender, messageId, text, isStreaming]);
+  }, [cancelScheduledRender, messageId, text, isStreaming, shown]);
 
   useEffect(() => {
     return cancelScheduledRender;

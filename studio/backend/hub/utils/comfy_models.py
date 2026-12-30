@@ -299,7 +299,12 @@ def is_loose_checkpoint_candidate(path: Path) -> bool:
     return True
 
 
-def loose_diffusion_checkpoints(folder: Path, *, entry_limit: Optional[int] = None) -> list[Path]:
+def loose_diffusion_checkpoints(
+    folder: Path,
+    *,
+    entry_limit: Optional[int] = None,
+    unsupported: bool = False,
+) -> list[Path]:
     try:
         for marker in (
             "config.json",
@@ -333,11 +338,17 @@ def loose_diffusion_checkpoints(folder: Path, *, entry_limit: Optional[int] = No
     offered = []
     for path in sorted(files):
         try:
-            if _offer_loose_checkpoint(path):
+            if _offer_loose_checkpoint(path) or (unsupported and is_unsupported_checkpoint(path)):
                 offered.append(path)
         except Exception:  # noqa: BLE001 - an unreadable header is not a listing failure
             continue
     return offered
+
+
+def is_unsupported_checkpoint(path: Path) -> bool:
+    from core.inference import diffusion_content
+    info = diffusion_content.inspect_checkpoint(str(path))
+    return info.role == diffusion_content.ROLE_DIT and not info.family
 
 
 def _single_file_loadable(image_fam, video_fam, filename: str) -> bool:
@@ -391,6 +402,10 @@ def _offer_loose_checkpoint(path: Path) -> bool:
                 return False
             return _single_file_loadable(None, detect_video_family("", override = family), path.name)
         return _single_file_loadable(detect_family("", override = info.family), None, path.name)
-    return _single_file_loadable(
-        detect_family(path.name), detect_video_family(path.name), path.name
-    )
+    image_fam, video_fam = detect_family(path.name), detect_video_family(path.name)
+    if image_fam is None and video_fam is None:
+        from core.inference.diffusion_own_files import own_prequant_file
+        own = own_prequant_file(str(path.parent), path.name)
+        if own is not None:
+            image_fam = detect_family(own.base)
+    return _single_file_loadable(image_fam, video_fam, path.name)

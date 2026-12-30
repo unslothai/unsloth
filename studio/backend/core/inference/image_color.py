@@ -24,6 +24,7 @@ def condition_srgb(
         converted = ImageCms.profileToProfile(
             image, io.BytesIO(profile), ImageCms.createProfile("sRGB"), inPlace = in_place
         )
-    except (ImageCms.PyCMSError, OSError, TypeError, ValueError):
+    # Pillow without LittleCMS imports ImageCms, then fails on first use.
+    except (ImageCms.PyCMSError, ImportError, OSError, TypeError, ValueError):
         return image
     return image if in_place else converted

@@ -28,6 +28,7 @@ import {
   type SidebarItem,
   archiveChatItems,
   compareModelDisplayName,
+  deleteArchivedChatItems,
   deleteChatItems,
   deleteChatProject,
   exportThreads,
@@ -779,14 +780,17 @@ export function ChatsLibrary({
     if (target.kind === "chats") {
       await run(
         async () => {
-          await deleteChatItems(target.chats, activeChatId(), () => {}, {
-            deleteFiles: target.deleteFiles,
-          });
-          const ids = target.chats.map((chat) => chat.id);
+          const args = { deleteFiles: target.deleteFiles };
+          let { chats } = target;
+          if (archived)
+            chats = await deleteArchivedChatItems(chats, activeChatId(), () => {}, args);
+          else await deleteChatItems(chats, activeChatId(), () => {}, args);
+          const ids = chats.map((chat) => chat.id);
           setFavoriteChats(ids, false);
           setPinned(ids, false);
+          toast.success(t("settings.data.library.deletedChats", { count: ids.length }));
         },
-        t("settings.data.library.deletedChats", { count: target.chats.length }),
+        null,
         t("settings.data.library.deleteFailed"),
       );
       return;
@@ -1437,7 +1441,7 @@ export function ChatsLibrary({
       {embedded ? (
         embedded.render(favoriteEntries())
       ) : (
-        <main className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] 4xl:page-wide page-top px-6 pb-24 font-heading max-sm:px-4 sm:px-10">
+        <main className="modal-lock-apart relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] 4xl:page-wide page-top px-6 pb-24 font-heading max-sm:px-4 sm:px-10">
           <LibraryHeader
             title={title}
             controls={
@@ -1494,6 +1498,7 @@ export function ChatsLibrary({
 
           {selectedChats.length > 0 && (
             <div
+              data-bottom-bar=""
               role="toolbar"
               aria-label={t("shell.selection.countSelected", { count: selectedChats.length })}
               className="glass-card fixed bottom-8 left-1/2 z-30 flex font-sans -translate-x-1/2 items-center gap-2 rounded-full bg-sidebar py-2 pl-6 pr-2 text-sidebar-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:shadow-[0_8px_28px_-6px_var(--background)]"

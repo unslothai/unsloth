@@ -10,7 +10,7 @@ import sys
 
 import torch
 
-from ._windows_commit import _charged_to_windows
+from ._windows_commit import _charged_to_windows, ask_windows_early
 from .rocm_build import is_rocm_torch
 
 __all__ = ["before_load", "plan_margin", "warn_if_too_large"]
@@ -53,6 +53,8 @@ def before_load():
             free, total = torch.cuda.mem_get_info(card)
             # Below 0 when an earlier model of this process is already past the card.
             _OTHERS[card] = max(0, total - free - torch.cuda.memory_reserved(card))
+        elif _spills() and torch.cuda.is_available():
+            ask_windows_early()
     except Exception as error:
         logger.debug("Unsloth: free GPU memory was not read: %r", error)
 

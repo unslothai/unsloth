@@ -21,6 +21,10 @@ _spoof.apply()
 
 def _classes(name):
     import trl
+    from packaging.version import Version
+
+    if name == "GRPO" and Version(trl.__version__) < Version("0.20.0"):
+        pytest.skip(f"unsloth refuses GRPO on trl {trl.__version__} (< 0.20.0)")
     try:
         return getattr(trl, name + "Trainer"), getattr(trl, name + "Config")
     except AttributeError:
@@ -142,8 +146,11 @@ _ROLLOUT = dict(num_generations = 2, max_completion_length = 4, beta = 0.1)
     ],
 )
 def test_only_the_trained_forward_reads_noise(name, options, scored, tmp_path):
-    _, seen = _train(name, tmp_path, **options)
+    trainer, seen = _train(name, tmp_path, **options)
     assert seen == {("default", True, True)} | {(adapters, False, False) for adapters in scored}
+    if name == "RLOO":
+        # Clean old scores and a noisy trained forward are not interchangeable.
+        assert getattr(trainer.state, "_unsloth_rloo_scored_at", None) is None
 
 
 def test_kto_reference_reads_no_noise(tmp_path):

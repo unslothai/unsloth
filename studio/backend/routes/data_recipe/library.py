@@ -8,13 +8,14 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from auth.authentication import (
     authenticated_via_api_key,
     require_ui_session_for_local_commands,
 )
 from storage import data_recipes_db as db
+from utils.lazy_model import BaseModel
 
 router = APIRouter(prefix = "/recipes")
 ViaApiKey = Annotated[bool, Depends(authenticated_via_api_key)]

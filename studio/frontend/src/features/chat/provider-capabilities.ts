@@ -122,6 +122,19 @@ export function researchReasoningRequested(
   );
 }
 
+export function thinkingIsOff(state: RuntimeReasoningFields): boolean {
+  if (!state.supportsReasoning || state.reasoningAlwaysOn) return false;
+  if (state.supportsReasoningOff && !state.reasoningEnabled) return true;
+  return (
+    state.reasoningStyle === "reasoning_effort" &&
+    clampReasoningEffortToLevels(
+      state.reasoningEffort,
+      state.reasoningEffortLevels,
+      state.reasoningEffortDefault,
+    ) === "none"
+  );
+}
+
 export function externalReasoningTakesEffort(
   caps: ExternalReasoningCapabilities,
 ): boolean {

@@ -187,26 +187,19 @@ def test_an_embedding_upload_merges_on_the_disk(folders, monkeypatch):
         def create_repo(self, **kwargs):
             pass
 
-    def merge(save_directory, **kwargs):
+    def merge(save_directory, *args, **kwargs):
         seen.append(save_directory)
         raise KeyboardInterrupt
 
     monkeypatch.setattr("huggingface_hub.HfApi", Api)
     monkeypatch.setattr(st, "HfApi", Api)
     monkeypatch.setattr(S, "_refuse_private_push_to_public_repo", lambda *a, **k: None)
-    tree = ast.parse(inspect.getsource(st))
-    pushes = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "_push_to_hub_merged"
-    ]
-    assert len(pushes) == 2
     model = types.SimpleNamespace(save_pretrained_merged = merge, tokenizer = None)
-    for push in pushes:
-        scope = dict(vars(st))
-        exec(compile(ast.Module([push], []), st.__file__, "exec"), scope)
-        with pytest.raises(KeyboardInterrupt):
-            scope["_push_to_hub_merged"](model, "me/model", token = "x")
+    model.save_pretrained_torchao = merge
+    with pytest.raises(KeyboardInterrupt):
+        st._push_to_hub_merged(model, "me/model", token = "x")
+    with pytest.raises(KeyboardInterrupt):
+        st._save_pretrained_torchao(model, "me/model", push_to_hub = True, token = "x")
 
     monkeypatch.setattr(st, "_save_pretrained_gguf", lambda model, **kwargs: merge(**kwargs))
     with pytest.raises(KeyboardInterrupt):

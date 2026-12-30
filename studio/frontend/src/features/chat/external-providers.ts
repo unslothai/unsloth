@@ -34,6 +34,7 @@ export interface ExternalProviderConfig {
   reasoningConfig?: CustomReasoningConfig;
   requestUsage?: boolean;
   remoteToolsOnly?: boolean;
+  holdMcpTools?: boolean;
   decisionsOnly?: boolean;
   models: string[];
   availableModels?: string[];
@@ -177,6 +178,7 @@ export function savedConnectionFields(row: ProviderConfig) {
     requestUsage:
       row.provider_type === "custom" ? row.request_usage === true : undefined,
     remoteToolsOnly: row.remote_tools_only === true,
+    holdMcpTools: row.hold_mcp_tools === true,
     hasApiKey: row.has_api_key,
     shared: row.shared === true,
     updatedAt: parseServerTime(row.updated_at),

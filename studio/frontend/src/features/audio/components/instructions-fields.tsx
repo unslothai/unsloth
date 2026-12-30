@@ -3,8 +3,9 @@
 
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { PanelField } from "@/features/create";
 import type { NativeAudioInstructionsKind } from "../audio-page-policy";
-import { COMPOSER_FIELD_INPUT, ComposerField } from "./composer-parts";
+
 
 export function InstructionsField({
   instructionsKind,
@@ -24,20 +25,17 @@ export function InstructionsField({
   audioInstructions: string;
   setAudioInstructions: (value: string) => void;
 }) {
-  const required = musicNeedsDescription || voiceRequired;
+  const label =
+    instructionsKind === "music"
+      ? "Music description"
+      : instructionsKind === "scene"
+        ? "Scene"
+        : instructionsKind === "voice"
+          ? "Voice and style"
+          : "Style";
   return (
-    <ComposerField
-      htmlFor="audio-instructions"
-      tag={required ? "Required" : "Optional"}
-      label={
-        instructionsKind === "music"
-          ? "Music description"
-          : instructionsKind === "scene"
-            ? "Scene"
-            : instructionsKind === "voice"
-              ? "Voice and style"
-              : "Style"
-      }
+    <PanelField
+      label={label}
       hint={
         instructionsKind === "music"
           ? musicNeedsDescription
@@ -56,7 +54,8 @@ export function InstructionsField({
     >
       <Textarea
         id="audio-instructions"
-        rows={1}
+        aria-label={label}
+        rows={2}
         value={audioInstructions}
         disabled={disabled}
         onChange={(event) => setAudioInstructions(event.target.value)}
@@ -71,9 +70,8 @@ export function InstructionsField({
                   : "A warm, low female voice, speaking slowly and calmly"
                 : "Warm, measured delivery with a calm, conversational tone"
         }
-        className={COMPOSER_FIELD_INPUT}
       />
-    </ComposerField>
+    </PanelField>
   );
 }
 
@@ -85,19 +83,17 @@ export function MossLanguageField({
   setAudioLanguage: (value: string) => void;
 }) {
   return (
-    <ComposerField
+    <PanelField
       label="Language"
-      tag="Optional"
-      htmlFor="audio-language"
       hint="A language tag helps this model, such as English, Arabic or French."
     >
       <Input
         id="audio-language"
+        aria-label="Language"
         value={audioLanguage}
         onChange={(event) => setAudioLanguage(event.target.value)}
         placeholder="English"
-        className="h-6 rounded-none border-0 !bg-transparent px-0 text-ui-14 shadow-none focus-visible:ring-0"
       />
-    </ComposerField>
+    </PanelField>
   );
 }

@@ -25,6 +25,7 @@ from hub.utils import inventory_scan as hf_cache_scan
 from hub.utils import download_manifest, download_registry
 from hub.utils.hf_cache_state import iter_repo_cache_dirs, snapshot_selection_key
 from hub.utils.host_paths import scrub_paths
+from hub.utils.model_files_here import ModelFilesHere
 from hub.utils.snapshot_filters import (
     snapshot_download_blob_hashes,
     snapshot_download_size,
@@ -104,9 +105,9 @@ _last_confirmed_inventory: dict[str, list[dict]] = {}
 _LOCAL_SIZE_IDENTITY_PREFIX = "size:"
 
 
-def _prequant_stands_in(repo_id: str) -> bool:
-    from core.inference.diffusion_prequant import cached_prequant_stands_in
-    return cached_prequant_stands_in(repo_id)
+def _prequant_stands_in(repo_id: str, snapshot: Optional[Path]) -> bool:
+    from core.inference.diffusion_prequant import cached_hosted_files_are_the_model
+    return cached_hosted_files_are_the_model(repo_id, snapshot)
 
 
 def _account_access():
@@ -257,6 +258,32 @@ def repo_unique_size_bytes(repo_info) -> int:
         for f in cached_repo_files(revision):
             unique[_blob_key(f, f"{rev_id}:{f.file_name}")] = int(f.size_on_disk or 0)
     return sum(unique.values())
+
+
+def _total_size_fields(
+    files_here,
+    repo_id: str,
+    repo_info,
+    row_size: int,
+    *,
+    task: Optional[str],
+    gguf: bool,
+    audio_type: Optional[str] = None,
+    snapshot = None,
+) -> dict:
+    from hub.services.models.catalog_classification import _LOADABLE_MEDIA_GGUF_TASKS
+
+    if audio_type:
+        elsewhere = files_here.audio_bytes(audio_type, snapshot)
+        own = max(0, row_size - files_here.older_bytes(repo_info, snapshot))
+    elif task in _LOADABLE_MEDIA_GGUF_TASKS:
+        own, elsewhere = files_here.sizes(repo_id, repo_info, gguf = gguf, snapshot = snapshot)
+    else:
+        return {}
+    total = own + elsewhere
+    if total <= 0 or not (total > row_size or files_here.older_bytes(repo_info, snapshot)):
+        return {}
+    return {"total_size_bytes": total, "elsewhere_size_bytes": elsewhere}
 
 
 def _repo_gguf_size_bytes(repo_info) -> int:
@@ -658,6 +685,7 @@ def _scan_cached_gguf(
         variant_states = None
 
     seen_lower: dict[str, dict] = {}
+    files_here = ModelFilesHere(cache_scans)
     repo_cache_roots: dict[str, set[Path]] = {}
     for hf_cache in cache_scans:
         for repo_info in hf_cache.repos:
@@ -759,6 +787,15 @@ def _scan_cached_gguf(
                 row = {
                     "repo_id": repo_id,
                     "size_bytes": row_size,
+                    **_total_size_fields(
+                        files_here,
+                        repo_id,
+                        repo_info,
+                        row_size,
+                        task = row_task,
+                        gguf = True,
+                        snapshot = gguf_identity.load_snapshot or gguf_snapshot,
+                    ),
                     "cache_path": str(repo_info.repo_path),
                     "task": row_task,
                     "audio_type": row_audio_type,
@@ -811,16 +848,63 @@ def _scan_cached_gguf(
         ):
             row["load_id"] = row["repo_id"]
     rows = list(seen_lower.values())
+    _apply_audio_cpp_models(seen_lower)
     umbrella = next((row for row in rows if is_audio_cpp_repo_id(row["repo_id"])), None)
     if umbrella is not None:
         rows.extend(_umbrella_folder_rows(umbrella, cache_scans, active_hub_cache))
     return sorted(rows, key = lambda c: c["repo_id"])
 
 
+def _apply_audio_cpp_models(rows: dict[str, dict]) -> None:
+    try:
+        from core.inference import audio_cpp_models as acm
+        from core.inference.audio_cpp_files import downloaded_tools
+        from core.inference.audio_workflows import AUDIO_WORKFLOW_IDS
+
+        whole = acm.downloaded_models()
+        for key in rows.keys() - {model.id.lower() for model in whole}:
+            row = rows[key]
+            model = acm.resolve(key, network = False) if acm.is_audio_cpp_repo(key) else None
+            if model is not None and model.spec_packaged and not model.others:
+                row.update(
+                    task = model.hub_task,
+                    audio_type = model.audio_type,
+                    partial = True,
+                    capabilities = {**row["capabilities"], "can_chat": False},
+                )
+        for model in whole:
+            row = rows.get(model.id.lower())
+            if row is None:
+                continue
+            if not model.workflows:
+                if not model.others:
+                    row["capabilities"] = {**row["capabilities"], "can_chat": False}
+                continue
+            row["audio_tools"] = list(downloaded_tools(model))
+            if model.others:
+                continue
+            runs = {
+                w
+                for v in model.variants
+                for w in model.with_variant(v).workflows
+                if not v.facts["unsupported"]
+            }
+            row.update(
+                load_id = model.id,
+                task = model.hub_task,
+                audio_type = model.audio_type,
+                audio_workflows = [w for w in AUDIO_WORKFLOW_IDS if w in runs],
+                capabilities = {**row["capabilities"], "can_chat": False},
+            )
+    except Exception as e:  # noqa: BLE001 - the header's own answer stays
+        logger.warning("Could not read audio.cpp models on this computer: %s", scrub_paths(e))
+
+
 def _umbrella_folder_rows(umbrella: dict, cache_scans, active_hub_cache) -> list[dict]:
     """umbrella_folder rows are per downloaded folder; the Model Hub still manages one repo row."""
     try:
         from core.inference import audio_cpp_models as acm
+        from core.inference.audio_cpp_files import downloaded_tools
 
         active = Path(active_hub_cache).resolve(strict = False)
         repo_info = next(
@@ -836,6 +920,11 @@ def _umbrella_folder_rows(umbrella: dict, cache_scans, active_hub_cache) -> list
         )
         if repo_info is None:
             return []
+        from hub.utils.download_manifest import iter_variant_markers
+
+        umbrella["has_unfinished_variant"] = any(
+            True for _ in iter_variant_markers("model", repo_info.repo_id, hub_cache = active)
+        )
         sizes: dict[str, int] = {}
         seen_blobs: set[str] = set()
         for rev in repo_info.revisions:
@@ -864,8 +953,10 @@ def _umbrella_folder_rows(umbrella: dict, cache_scans, active_hub_cache) -> list
                 "task": model.hub_task,
                 "audio_type": model.audio_type,
                 "audio_workflows": list(model.workflows),
+                "audio_tools": list(downloaded_tools(model)),
                 "partial": False,
                 "has_variant_state": False,
+                "has_unfinished_variant": False,
                 "capabilities": {**umbrella["capabilities"], "can_chat": False},
                 "umbrella_folder": True,
             }
@@ -1328,6 +1419,22 @@ def _cached_model_local_metadata(repo_path: Path, snapshot: Optional[Path] = Non
     return result
 
 
+def _hosted_files_payload(repo_info, snapshot: Optional[Path]) -> Optional[_CachedNonGgufPayload]:
+    """A pipeline whose folder holds only settings, because every weight comes from its FP8 / INT8 repo."""
+    if not hf_cache_scan.snapshot_has_pipeline_index(snapshot):
+        return None
+    if not _prequant_stands_in(repo_info.repo_id, snapshot):
+        return None
+    return _CachedNonGgufPayload(
+        size_bytes = repo_unique_size_bytes(repo_info),
+        has_runnable_weights = True,
+        model_format = "safetensors",
+        last_modified = float(getattr(repo_info, "last_modified", 0.0) or 0.0),
+        payload_snapshot = snapshot,
+        payload_snapshots = _resolved_snapshot_ids([snapshot]),
+    )
+
+
 def _scan_cached_models(
     *, cache_scans: Optional[list] = None, active_hub_cache: Optional[Path] = None
 ) -> list[dict]:
@@ -1346,6 +1453,7 @@ def _scan_cached_models(
         variant_states = None
 
     seen_lower: dict[str, dict] = {}
+    files_here = ModelFilesHere(cache_scans)
     # Across every root: the GGUF and its mirror's diffusers folders can sit in different caches.
     artifact_gguf_keys = _artifact_gguf_repo_ids(cache_scans)
     inspected = 0
@@ -1378,6 +1486,8 @@ def _scan_cached_models(
                     continue
                 has_main_gguf = _repo_has_gguf_files(repo_info)
                 payload = _repo_non_gguf_model_payload(repo_info)
+                if not has_main_gguf and not payload.has_runnable_weights:
+                    payload = _hosted_files_payload(repo_info, snapshot_path) or payload
                 if payload.size_bytes == 0:
                     if has_main_gguf:
                         skipped_gguf += 1
@@ -1402,13 +1512,21 @@ def _scan_cached_models(
                     payload_snapshots = payload.payload_snapshots,
                 )
                 load_snapshot = identity.load_snapshot
+                cached_id = repo_id
+                missing_denoiser = (
+                    hf_cache_scan.snapshot_pipeline_missing_denoiser(load_snapshot)
+                    # A cached FP8/INT8 prequant supplies the denoiser only for loads by repo id, not by path.
+                    and not (
+                        identity.load_id == cached_id
+                        and _prequant_stands_in(cached_id, load_snapshot)
+                    )
+                )
                 # With the whole base pipeline cached, the row is listed and loaded by the base id.
                 base_pipeline = (
                     artifact_checkpoint
                     and hf_cache_scan.snapshot_has_pipeline_index(load_snapshot)
-                    and not hf_cache_scan.snapshot_pipeline_missing_denoiser(load_snapshot)
+                    and not missing_denoiser
                 )
-                cached_id = repo_id
                 if base_pipeline:
                     from core.inference.diffusion_families import canonical_base
 
@@ -1443,10 +1561,7 @@ def _scan_cached_models(
                 )
                 # A companion-only prefetch passes the download check but cannot from_pretrained.
                 companion_only = (
-                    not artifact_checkpoint
-                    and hf_cache_scan.snapshot_pipeline_missing_denoiser(load_snapshot)
-                    # A cached FP8/INT8 prequant supplies the denoiser only for loads by repo id, not by path.
-                    and not (identity.load_id == cached_id and _prequant_stands_in(cached_id))
+                    not artifact_checkpoint and missing_denoiser
                 ) or hf_cache_scan.snapshot_is_encoder_companion(
                     cached_id, repo_path, load_snapshot
                 )
@@ -1504,6 +1619,16 @@ def _scan_cached_models(
                 row = {
                     "repo_id": repo_id,
                     "size_bytes": payload.size_bytes,
+                    **_total_size_fields(
+                        files_here,
+                        repo_id,
+                        repo_info,
+                        payload.size_bytes,
+                        task = row_task,
+                        gguf = False,
+                        audio_type = native_audio_type,
+                        snapshot = load_snapshot,
+                    ),
                     "cache_path": str(repo_info.repo_path),
                     "artifact_kind": pipeline_artifact_kind or "unknown",
                     "task": row_task,

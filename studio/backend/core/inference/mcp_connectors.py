@@ -306,6 +306,20 @@ CONNECTORS: tuple[Connector, ...] = (
         "https://docs.stripe.com/mcp",
     ),
     _work(
+        "sentry",
+        "Sentry",
+        "Look into errors, traces and releases.",
+        "https://mcp.sentry.dev/mcp",
+        "https://docs.sentry.io/product/sentry-mcp/",
+    ),
+    _work(
+        "cloudflare",
+        "Cloudflare",
+        "Manage Workers, storage and DNS.",
+        "https://mcp.cloudflare.com/mcp",
+        "https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/",
+    ),
+    _work(
         "supabase",
         "Supabase",
         "Query and manage databases.",
