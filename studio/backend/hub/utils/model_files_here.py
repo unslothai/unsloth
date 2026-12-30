@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+import functools
 import os
 from pathlib import Path
 import re
@@ -21,7 +22,15 @@ _Files = dict[str, tuple[str, int]]
 _DENOISER = re.compile(r"^(transformer(_\d)?|unet(_\d)?)/")
 _SCHEMES = ("int8", "fp8", "nvfp4")
 _ADD_ON = re.compile(r"lora|control|adapter|lightning|upscal")
-_SHARD = re.compile(r"-\d{5}-of-\d{5}$")
+_QUANTIZED = re.compile(r"fp8|int8|nvfp4|nf4|[48]bit")
+_LTX2_BASE_SETTINGS = {
+    "model_index.json",
+    "scheduler/scheduler_config.json",
+    "text_encoder/config.json",
+    "tokenizer/tokenizer.json",
+    "tokenizer/tokenizer_config.json",
+}
+_SHARD = re.compile(r"-\d{5}-of-(\d{5})$")
 
 
 def _is_weight(name: str) -> bool:
@@ -77,16 +86,41 @@ def _current_files(
     return found
 
 
+@functools.lru_cache(maxsize = 64)
+def _ltx23_parts_lacking(path: str, blob: str, size: int, name: str) -> tuple[str, ...]:
+    """``blob`` and ``size`` are not read here; they only key the cache."""
+    from core.inference.diffusion_component_sizes import read_safetensors_header, tensor_entries
+    from core.inference.video_ltx2 import ltx23_extras_files
+
+    header = read_safetensors_header(path)
+    if header is None:
+        raise OSError(path)
+    return ltx23_extras_files(name, [tensor for tensor, _meta in tensor_entries(header)])
+
+
 def _denoiser_only_files(own: _Files) -> list[str]:
     if any(name.endswith("model_index.json") for name in own):
         return []
     return [
-        name for name in own if "/" not in name and _is_weight(name) and not _ADD_ON.search(name)
+        name
+        for name in own
+        if "/" not in name.removeprefix("diffusion_models/")
+        and _is_weight(name)
+        and not _ADD_ON.search(name)
     ]
 
 
 def _weight_folders(names: Iterable[str]) -> set[str]:
     return {name.partition("/")[0] for name in names if "/" in name and _is_weight(name)}
+
+
+def _whole_weights(names: Iterable[str]) -> bool:
+    counts: dict[tuple[str, int], int] = {}
+    for stem in (name.rpartition(".")[0] for name in names):
+        shard = _SHARD.search(stem)
+        key = (_SHARD.sub("", stem), int(shard[1]) if shard else 1)
+        counts[key] = counts.get(key, 0) + 1
+    return any(count >= total for (_stem, total), count in counts.items())
 
 
 def _families(repo_id: str, names: Iterable[str]) -> list[tuple[str, Any]]:
@@ -172,7 +206,11 @@ def _native_files(kind: str, fam: Any, repo_id: str, name: str) -> list[list[_Fi
         if not fam.name.startswith(("ltx", "wan")):
             return []
         try:
-            return [[_file(item.repo, item.filename)] for item in native_files(fam, repo_id, name)]
+            return [
+                [_file(item.repo, item.filename)]
+                for item in native_files(fam, repo_id, name)
+                if not item.role.endswith("diffusion_model")
+            ]
         except ValueError:
             return []
     from core.inference.diffusion_families import (
@@ -219,6 +257,14 @@ class ModelFilesHere:
             self._listed[key] = _current_files(self._repos.get(key, ()))
         return self._listed[key]
 
+    def holds(self, repo_id: str, path: str) -> Any:
+        # The scan resolves links, the list does not: a cache is often a link to another disk.
+        wanted = Path(os.path.realpath(path))
+        for repo in self._repos.get(assets._normalise(repo_id), ()):
+            if wanted.is_relative_to(os.path.realpath(repo.repo_path)):
+                return repo
+        return None
+
     def _first(self, files: Iterable[_File]) -> _Blobs:
         for repo, name in files:
             blob = self.files(repo).get(name)
@@ -241,10 +287,10 @@ class ModelFilesHere:
         for kind, fam in _families(repo_id, names):
             whole = getattr(fam, "single_file_is_pipeline", False) or not (names or singles)
             for name in names or ([] if whole else singles):
-                found.update(self._beside_denoiser(kind, fam, repo_id, name, parts))
+                found.update(self._beside_denoiser(kind, fam, repo_id, name, set(parts)))
             if whole and not names:
                 found.update(self._of_pipeline(fam, repo_id, parts))
-            found.update(self._separate_parts(fam, repo_id, names or singles, found))
+            found.update(self._separate_parts(fam, repo_id, names or singles, found, own))
         blobs = {blob for blob, _size in own.values()}
         return {blob: size for blob, size in found.items() if blob not in blobs}
 
@@ -269,6 +315,67 @@ class ModelFilesHere:
         except Exception as exc:  # noqa: BLE001
             logger.debug("Could not size the other files of %s: %s", repo_id, exc)
             return 0, 0
+
+    def one_file_model(
+        self, repo_id: str, repo_info: Any
+    ) -> tuple[int, int, Optional[tuple[str, ...]]]:
+        """Own bytes, bytes elsewhere, and the parts not here; None if Studio does not load it by its repo id."""
+        try:
+            own = _current_files([repo_info], loaded = True)
+            names = [name for name in _denoiser_only_files(own) if not _QUANTIZED.search(name)]
+            if not names:
+                return 0, 0, None
+            missing = self._ltx_missing(repo_id, own) if _families(repo_id, ()) else None
+            return *self.sizes(repo_id, repo_info, gguf = False), missing
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Could not size the single file of %s: %s", repo_id, exc)
+            return 0, 0, None
+
+    def _ltx_missing(self, repo_id: str, own: _Files) -> Optional[tuple[str, ...]]:
+        from core.inference.video_ltx2 import (
+            LTX23_EXTRAS_REPO,
+            LTX23_PREQUANT_SOURCE_FILES,
+            LTX23_PREQUANT_SOURCE_REPOS,
+        )
+        from core.inference.video_ltx25 import LTX25_SINGLE_DIT, LTX25_SINGLE_FILE_REPO
+
+        loaded: Iterable[str] = ()
+        if assets._normalise(repo_id) == LTX25_SINGLE_FILE_REPO.lower():
+            loaded = (LTX25_SINGLE_DIT,)
+        elif assets._normalise(repo_id) in LTX23_PREQUANT_SOURCE_REPOS:
+            loaded = LTX23_PREQUANT_SOURCE_FILES
+        name = next((name for name in loaded if name in own), None)
+        if name is None:
+            return None
+        ((kind, fam),) = _families(repo_id, ())
+        if name == LTX25_SINGLE_DIT:
+            files = [file for (file,) in _native_files(kind, fam, repo_id, name)]
+            lacking = [
+                part for repo, part in files if not (part in own or self._first([(repo, part)]))
+            ]
+        else:
+            filled = _weight_folders(own)
+            found = self._beside_denoiser(kind, fam, repo_id, name, filled)
+            for base in _bases(kind, fam, repo_id, name):
+                shards = [
+                    file
+                    for file, (blob, _size) in self.files(base).items()
+                    if file.startswith("text_encoder/") and _is_weight(file) and blob in found
+                ]
+                if shards and not _whole_weights(shards):
+                    filled.discard("text_encoder")
+            if not any(
+                _LTX2_BASE_SETTINGS <= self.files(base).keys()
+                for base in _bases(kind, fam, repo_id, name)
+            ):
+                filled.discard("text_encoder")
+            extras = self.files(LTX23_EXTRAS_REPO)
+            parts = self._ltx23_parts(repo_id, name, own)
+            lacking = [part for part in parts if part not in extras]
+            if "text_encoder" not in filled:
+                lacking.append("text_encoder")
+        kinds = ("text_encoder" if part.startswith("text_encoder") else "vae" for part in lacking)
+        return tuple(sorted(set(kinds)))
 
     @staticmethod
     def older_bytes(repo_info: Any, snapshot: Any = None) -> int:
@@ -306,12 +413,16 @@ class ModelFilesHere:
         return found
 
     def _beside_denoiser(
-        self, kind: str, fam: Any, repo_id: str, name: str, own: set[str]
+        self, kind: str, fam: Any, repo_id: str, name: str, filled: set[str]
     ) -> _Blobs:
+        """``filled`` is the parts of its own, and gets the parts found elsewhere."""
         if str(fam.name) == "minimax-h3":
             return {}  # Its text encoder and VAEs lie beside the GGUF files.
         found: _Blobs = {}
-        filled = set(own)
+        if str(fam.name) == "ltx-2.5" and not name.endswith(".gguf"):
+            for files in _native_files(kind, fam, repo_id, name):
+                found.update(self._first(files))
+            return found
         native_only = getattr(fam, "gguf_loadable", True) is False
         encoder_is_gguf = native_only or str(fam.name) == "minimax-h3-image"
         bases = [
@@ -358,7 +469,9 @@ class ModelFilesHere:
                 found.update(self._first(files))
         return found
 
-    def _separate_parts(self, fam: Any, repo_id: str, names: list[str], found: _Blobs) -> _Blobs:
+    def _separate_parts(
+        self, fam: Any, repo_id: str, names: list[str], found: _Blobs, own: _Files
+    ) -> _Blobs:
         from core.inference.diffusion_hidream import HIDREAM_FAMILY_NAME, HIDREAM_LLAMA_REPO
         from core.inference.video_ltx2 import LTX23_EXTRAS_REPO
 
@@ -374,5 +487,28 @@ class ModelFilesHere:
             for name, blob in self.files(LTX23_EXTRAS_REPO).items()
             if "/" in name and name.endswith(".safetensors")
         }
-        variant = "dev" if "dev" in " ".join(names).lower() else "distilled"
-        return dict(blob for name, blob in extras.items() if variant in name)
+        if not extras:
+            return {}
+        hosted = {assets._normalise(str(row[2])) for row in fam.prequant_variant_repos}
+        if assets._normalise(repo_id) in hosted:
+            return {}  # Its 16-bit files are full, and its FP8 file is read beside one of them.
+        needed = {part for name in names for part in self._ltx23_parts(repo_id, name, own)}
+        return dict(blob for name, blob in extras.items() if name in needed)
+
+    def _ltx23_parts(self, repo_id: str, name: str, own: _Files) -> tuple[str, ...]:
+        from core.inference.video_ltx2 import ltx23_extras_files
+        from hub.services.models.cache_inventory import _blob_key, _cached_repo_file_name
+
+        blob, size = own.get(name, ("", 0))
+        for repo in self._repos.get(assets._normalise(repo_id), ()):
+            for file in (file for revision in repo.revisions for file in revision.files):
+                if (
+                    name.endswith(".safetensors")
+                    and _cached_repo_file_name(file).lower() == name
+                    and _blob_key(file, "") == blob
+                ):
+                    try:
+                        return _ltx23_parts_lacking(str(file.file_path), blob, size, name)
+                    except OSError:
+                        break
+        return ltx23_extras_files(name, ())

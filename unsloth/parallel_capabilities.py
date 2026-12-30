@@ -761,7 +761,7 @@ _CP_TP_RL_MATCH = {
 }
 # (mode, data parallel sizes a test ran it with)
 _CP_TP_RL_FORMATS = ((("lora",), (1, 2)), (("qlora", "full"), (1,)))
-_CP_TP_MODES = "tests/test_cp_tp_rl_gloo.py::test_cp_x_tp_training_modes_match_one_process"
+_CP_TP_MODES = "tests/test_cp_tp_rl_modes*_gloo.py::test_cp_x_tp_training_modes_match_one_process"
 _PARITY = _GLOO + "test_cp_x_tp_from_unsloth_parallel_matches_one_process"
 _CP_TP_CUDA = "tests/test_cp_tp_cuda.py::test_cp_x_tp_fast_model_matches_one_gpu"
 _CP_TP_CUDA_RUNS = (
@@ -771,7 +771,7 @@ _CP_FP8 = (
     "tests/test_cp_low_precision_gloo.py::test_fp8_lora_with_per_token_scales_matches_one_process"
 )
 _CP_RL_FAMILIES = (
-    "tests/test_cp_tp_rl_gloo.py::"
+    "tests/test_cp_tp_rl_hf_attention_gloo.py::"
     "test_rl_context_parallel_on_other_hf_attention_matches_one_process"
 )
 _CP_TP_RUNS = _GLOO + "test_cp_x_tp_packed_rows_and_full_finetuning_match_one_process"
@@ -2111,7 +2111,7 @@ SWAP_AXES = {
 }
 # First match wins, so these come before the per-family rows.
 _CP_MOE_DEFAULTS = (
-    "tests/test_cp_tp_rl_gloo.py::"
+    "tests/test_cp_tp_rl_*_gloo.py::"
     "test_context_parallel_on_vision_language_and_moe_models_matches_one_process"
 )
 _CP_MOE_ROUTER_LOSS = ("qwen3_moe", "qwen3_5_moe", "qwen4_moe", "qwen4_exp")
@@ -2282,10 +2282,58 @@ _PP_MOE_CELLS = tuple(
         ("qlora", ("dpo",), _CP_MOE_ROUTER_LOSS, True, "*-dpo-qlora-router_loss"),
     )
 )
+_PP_MOE_SHARED = "tests/test_moe_pp_composed_trainers_gloo.py::test_pp2_shared_with_tp_or_fsdp2_matches_one_process"
+_PP_MOE_SHARED_CELLS = tuple(
+    Cell(
+        f"MoE x pp x {axes}, two stages, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}",
+        {
+            **_MOE_COMMON,
+            **_MOE_MODES["pp"],
+            **({"tp": (2,)} if axes == "tp" else {"dp": (2,), "fsdp2": (True,)}),
+            "trainer": trainers,
+            "family": families,
+            "multimodal": (False, True),
+            "mode": (mode,),
+            "expert_lora": (False, True),
+            "router_aux_loss": (aux,),
+            "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+            "loss": ("standard", "fused_rl"),
+            "block_swap": (False,),
+            "compile": ("eager",),
+            "pp": (2,),
+        },
+        parity = f"{_PP_MOE_SHARED}[{case}]",
+        engagement = f"{_PP_MOE_SHARED}[{case}] (each stage trains its own layers)",
+        compile = "eager: no compiled region",
+    )
+    for axes, layout, kinds in (
+        ("tp", "tp2_pp2", ("sft", "dpo", "grpo")),
+        ("fsdp2", "fsdp2_pp2", ("sft",)),
+    )
+    for mode, trainers, families, aux, case in (
+        ("lora", kinds, ("gemma4",), False, f"{layout}-mm:gemma4_moe-*-lora"),
+        ("qlora", kinds, (*_CP_MOE_ROUTER_LOSS, "gemma4"), False, f"{layout}-*-qlora"),
+        (
+            "lora",
+            tuple(k for k in kinds if k != "grpo"),
+            _CP_MOE_ROUTER_LOSS,
+            True,
+            f"{layout}-*-lora-router_loss",
+        ),
+        (
+            "qlora",
+            tuple(k for k in kinds if k != "grpo"),
+            _CP_MOE_ROUTER_LOSS,
+            True,
+            f"{layout}-*-qlora-router_loss",
+        ),
+    )
+)
 CELLS = (
     CELLS
     + _CP_MOE_CELLS
     + _PP_MOE_CELLS
+    + _PP_MOE_SHARED_CELLS
     + _moe_cells()
     + (
         # Inkling-2-Mini's looped layers stay on one stage (Inkling2PipelineAdapter in models/inkling2.py).

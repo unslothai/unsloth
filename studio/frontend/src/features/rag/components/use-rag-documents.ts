@@ -18,6 +18,7 @@ import {
   PROJECT_SOURCES_CHANGED_EVENT,
   PROJECT_WORK_CHANGED_EVENT,
   deleteDocument,
+  deleteDocuments,
   getJob,
   knowledgeBaseUploadCount,
   noteKnowledgeBaseUpload,
@@ -175,6 +176,8 @@ export function useRagDocuments(
     return docs.some((d) => d.status !== "completed" || (d.numChunks ?? 0) > 0);
   }, []);
   const replacing = useRef<Map<string, string>>(new Map());
+  // A list read while a delete runs still has these rows.
+  const removing = useRef<Set<string>>(new Set());
   const uploadInFlightRef = useRef(false);
   const materializedKeyRef = useRef<string | null>(null);
   const uploadGenerationRef = useRef(0);
@@ -372,6 +375,7 @@ export function useRagDocuments(
         const rows = listed.filter(
           (row) =>
             !superseded.has(row.id) &&
+            !removing.current.has(row.id) &&
             (row.status !== "failed" ||
               retryItems.current.has(row.id) ||
               (keepFailed && !isLinkedFolderManaged(row))),
@@ -817,17 +821,18 @@ export function useRagDocuments(
     [scope, uploadOne, sigBlocksReupload],
   );
 
-  const remove = useCallback(
-    async (documentId: string): Promise<boolean> => {
+  const removeRows = useCallback(
+    async (documentIds: string[]): Promise<boolean> => {
       const prev = documents;
-      setDocuments((rows) => rows.filter((row) => row.id !== documentId));
-      const prevRetry = retryItems.current.get(documentId);
-      retryItems.current.delete(documentId);
-      if (documentId.startsWith("pending_")) return true;
-      const prevSig = sigByDocId.current.get(documentId);
-      sigByDocId.current.delete(documentId);
+      const going = new Set(documentIds);
+      setDocuments((rows) => rows.filter((row) => !going.has(row.id)));
+      const prevRetries = new Map(retryItems.current);
+      const prevSigs = new Map(sigByDocId.current);
+      for (const id of documentIds) retryItems.current.delete(id);
+      const stored = documentIds.filter((id) => !id.startsWith("pending_"));
+      if (stored.length === 0) return true;
       const removingProjectId =
-        scope?.type === "project" ? scope.projectId : null;
+        scope?.type === "project" ? scope.projectId : undefined;
       if (removingProjectId) {
         noteProjectWork(removingProjectId, 1);
       }
@@ -835,21 +840,37 @@ export function useRagDocuments(
       if (removingThreadId) {
         noteKnowledgeBaseUpload(removingThreadId, 1);
       }
-      try {
-        await deleteDocument(
-          documentId,
-          scope?.type === "project" ? scope.projectId : undefined,
-        );
-        return true;
-      } catch (err) {
-        setDocuments(prev);
-        if (prevSig !== undefined) sigByDocId.current.set(documentId, prevSig);
-        if (prevRetry !== undefined) retryItems.current.set(documentId, prevRetry);
-        toast.error("Delete failed", {
-          description: err instanceof Error ? err.message : String(err),
-        });
+      for (const id of stored) {
+        sigByDocId.current.delete(id);
+        removing.current.add(id);
+      }
+      const putBack = (ids: string[], description: string) => {
+        for (const id of ids) {
+          going.delete(id);
+          const sig = prevSigs.get(id);
+          if (sig !== undefined) sigByDocId.current.set(id, sig);
+          const item = prevRetries.get(id);
+          if (item !== undefined) retryItems.current.set(id, item);
+        }
+        setDocuments(prev.filter((row) => !going.has(row.id)));
+        toast.error("Delete failed", { description });
         return false;
+      };
+      try {
+        if (stored.length === 1) {
+          await deleteDocument(stored[0], removingProjectId);
+          return true;
+        }
+        // One that is already gone is what the user asked for.
+        const refused = (
+          await deleteDocuments(stored, removingProjectId)
+        ).filter(({ status }) => status !== 404);
+        if (refused.length === 0) return true;
+        return putBack(refused.map(({ id }) => id), refused[0].detail);
+      } catch (err) {
+        return putBack(stored, err instanceof Error ? err.message : String(err));
       } finally {
+        for (const id of stored) removing.current.delete(id);
         if (removingProjectId) {
           noteProjectWork(removingProjectId, -1);
         }
@@ -861,14 +882,17 @@ export function useRagDocuments(
     [documents, scope],
   );
 
+  const remove = useCallback(
+    (documentId: string) => removeRows([documentId]),
+    [removeRows],
+  );
+
   const removeMany = useCallback(
     async (documentIds: string[]): Promise<void> => {
-      for (const id of documentIds) {
-        if (!(await remove(id))) break;
-      }
+      await removeRows(documentIds);
       await refresh({ quiet: true });
     },
-    [remove, refresh],
+    [removeRows, refresh],
   );
 
   const canRetry = useCallback(
