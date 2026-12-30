@@ -251,12 +251,12 @@ function givesAnotherNumber(
   const [number] = numbers;
   if (numbers.length !== 1 || !QUANTITY.test(number!) || !passage.terms.has(number!))
     return false;
+  if (!ENGLISH.test(claim)) return false;
   const [unit] = units(claim);
   // A year places a claim in time, as a heading does.
   if (/^(?:19|20)\d\d$/.test(number!) && !/\p{Sc}/u.test(unit!)) return false;
   const words = wanted.filter((term) => term !== number);
   const sentences = passage.sentences();
-  if (!sentences.some(({ sentence }) => ENGLISH.test(sentence))) return false;
   const other = sentences.find(
     ({ sentence, found }) =>
       !found.has(number!) &&
