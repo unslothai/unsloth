@@ -17,8 +17,10 @@ export async function readPicture(
   if (!file.type.startsWith("image/")) return null;
   try {
     return await fitImageDataUrl(await blobToDataUrl(file), maxSide);
-  } catch {
-    toast.error("Could not read the image");
+  } catch (error) {
+    toast.error("Could not read the image", {
+      description: error instanceof Error ? error.message : undefined,
+    });
     return null;
   }
 }

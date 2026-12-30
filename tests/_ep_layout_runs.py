@@ -55,6 +55,7 @@ model = FastModel.get_peft_model(
     model, r = 4, lora_alpha = 8, lora_dropout = 0.1 if "dropout" in mode else 0, random_state = 0, use_gradient_checkpointing = "gc" in mode,
     target_modules = ["q_proj", "v_proj"] + ([] if "attention" in mode else ["gate_proj", "up_proj", "down_proj"]),
     **(dict(lora_dtype = "bfloat16") if "bf16" in mode else {}),
+    **(dict(target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]) if "experts" in mode else {}),
 )
 from unsloth.models.ep_native import is_expert_parallel
 from unsloth.models.tp_native import is_tensor_parallel

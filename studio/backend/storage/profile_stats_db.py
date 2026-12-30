@@ -9,7 +9,6 @@ import json
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
-from itertools import pairwise
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Any, Callable, Optional
 
@@ -397,7 +396,20 @@ def _usage_owner(conn, source: str):
     ).fetchone()
 
 
-def _usage_json(raw: Optional[str]) -> Optional[str]:
+def _reply_finish(metadata: Any, created_at: int) -> int:
+    details = metadata.get("responseDetails") if isinstance(metadata, dict) else None
+    if not isinstance(details, dict) or created_at <= 0:
+        return 0
+    finish = _as_int(details.get("finishedAt"))
+    # A resumed reply can span an idle break. startedAt can predate a continued reply's row.
+    valid = (
+        0 < finish - created_at <= SESSION_GAP_SECONDS * 1000
+        and _as_int(details.get("startedAt")) <= finish
+    )
+    return finish if valid else 0
+
+
+def _usage_json(raw: Optional[str], created_at: int) -> Optional[str]:
     try:
         metadata = json.loads(raw) if raw else None
     except (ValueError, TypeError, RecursionError):
@@ -405,6 +417,8 @@ def _usage_json(raw: Optional[str]) -> Optional[str]:
     if not isinstance(metadata, dict):
         return None
     usage = {}
+    if finish := _reply_finish(metadata, created_at):
+        usage["responseDetails"] = {"finishedAt": finish}
     for name, fields in _USAGE_FIELDS.items():
         data = metadata.get(name)
         if isinstance(data, dict):
@@ -461,8 +475,7 @@ def _better_usage(first, second):
     if not first or not second or first == second:
         return first or second
 
-    def rank(raw):
-        data = json.loads(raw)
+    def rank(data):
         usage = data.get("contextUsage", {})
         server = data.get("serverTimings", {})
         timing = data.get("timing", {})
@@ -481,7 +494,13 @@ def _better_usage(first, second):
             len(timing),
         )
 
-    return max(first, second, key = rank)
+    # A partial backup may have the finish but lack the best token counters.
+    a, b = json.loads(first), json.loads(second)
+    best = max(a, b, key = rank)
+    finish = max(data.get("responseDetails", {}).get("finishedAt", 0) for data in (a, b))
+    if finish:
+        best["responseDetails"] = {"finishedAt": finish}
+    return json.dumps(best, separators = (",", ":"))
 
 
 def archive_chat_usage(conn, thread_ids: set[str]) -> None:
@@ -514,7 +533,7 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                     continue
                 source = _restored_source(conn, raw, clones)
                 timeline = timelines.get(tid) if timelines else None
-                usage = _usage_json(raw) if role == "assistant" else None
+                usage = _usage_json(raw, stamp) if role == "assistant" else None
                 if source and source != mid:
                     if timelines is None:
                         timelines, _, _, owners = _restored_usage(conn, clones, kept)
@@ -528,7 +547,7 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                         current = conn.execute(
                             "SELECT metadata_json FROM chat_messages WHERE id = ?", (keeper,)
                         ).fetchone()[0]
-                        usage = _better_usage(_usage_json(current), usage)
+                        usage = _better_usage(_usage_json(current, stamp), usage)
                     if owner := _usage_owner(conn, keeper or source) or owners.get(source):
                         timeline = timelines.get(owner[0], owner[:2])
                         stamp = owner[2]
@@ -577,7 +596,7 @@ def _restored_usage(conn, clones, kept):
         if mid in clones or not (source := _restored_source(conn, raw, clones)) or source == mid:
             continue
         if role == "assistant":
-            snapshots[source] = _better_usage(snapshots.get(source), _usage_json(raw))
+            snapshots[source] = _better_usage(snapshots.get(source), _usage_json(raw, stamp))
         if source in kept and kept[source] != mid:
             duplicates.add(mid)
             continue
@@ -594,6 +613,22 @@ def _restored_usage(conn, clones, kept):
     for tid in timelines:
         timelines[tid] = root(tid, None)
     return timelines, duplicates, snapshots, seen
+
+
+class _ChatDuration:
+    def __init__(self) -> None:
+        self.previous: Optional[int] = None
+        self.covered_until = 0
+        self.milliseconds = 0
+
+    def add(self, created_at: int, finish: int) -> None:
+        # Sessions still split on creation gaps, even after a long reply.
+        if self.previous is None or created_at - self.previous > SESSION_GAP_SECONDS * 1000:
+            self.covered_until = created_at
+        self.previous = created_at
+        end = max(created_at, finish, self.covered_until)
+        self.milliseconds += end - self.covered_until
+        self.covered_until = end
 
 
 def _fold_messages(
@@ -623,15 +658,16 @@ def _fold_messages(
 
     current_thread: Optional[str] = None
     thread_title: Optional[str] = None
-    thread_seconds = 0.0
     thread_messages = 0
-    previous_created: Optional[int] = None
-    previous_live: Optional[int] = None
+    live = _ChatDuration()
+    lifetime = _ChatDuration()
     merged = {owner: [] for owner, _ in timelines.values()}
 
     def close_thread() -> None:
         if current_thread is None:
             return
+        fold.session_seconds += lifetime.milliseconds / 1000
+        thread_seconds = live.milliseconds / 1000
         if thread_seconds > fold.longest_chat["seconds"]:
             fold.longest_chat = {
                 "threadId": current_thread,
@@ -646,10 +682,9 @@ def _fold_messages(
         if thread_id != current_thread:
             close_thread()
             current_thread = thread_id
-            thread_seconds = 0.0
             thread_messages = 0
-            previous_created = None
-            previous_live = None
+            live = _ChatDuration()
+            lifetime = _ChatDuration()
 
         # Compare-mode panes share a pair_id and show as one conversation.
         owner, pair = timelines.get(thread_id, (thread_id, row["pair_id"]))
@@ -662,51 +697,46 @@ def _fold_messages(
         if row["role"] is None or row["id"] in clones:
             continue
 
-        archived = row["id"] is None
-        if not archived:
-            thread_title = row["title"]
-            thread_messages += 1
-            if previous_live is not None:
-                gap = (created_at - previous_live) / 1000
-                if 0 < gap <= SESSION_GAP_SECONDS:
-                    thread_seconds += gap
-            previous_live = created_at
-        if duplicate:
-            continue
-        if owner in merged:
-            merged[owner].append(created_at)
-        elif previous_created is not None:
-            gap = (created_at - previous_created) / 1000
-            if 0 < gap <= SESSION_GAP_SECONDS:
-                fold.session_seconds += gap
-        previous_created = created_at
-        fold.messages += 1
-
-        stamp = _local_stamp(created_at, zone)
         role = row["role"]
-        if role == "user":
-            fold.user_messages += 1
-
-        fold.attachments += row["attachments"] if archived else attachments.get(row["id"], 0)
-
-        message_tokens = 0
         metadata: Any = None
         if role == "assistant":
-            fold.assistant_messages += 1
             raw_metadata = row["metadata_json"]
-            if row["prior"] or snapshots:
+            if not duplicate and (row["prior"] or snapshots):
                 source = _restored_source(conn, raw_metadata, clones) or sources.get(
                     row["id"], row["usage_id"]
                 )
                 alternative = _better_usage(row["prior"], snapshots.get(source))
                 if alternative:
-                    raw_metadata = _better_usage(_usage_json(raw_metadata), alternative)
+                    raw_metadata = _better_usage(_usage_json(raw_metadata, created_at), alternative)
             if raw_metadata:
                 try:
                     metadata = json.loads(raw_metadata)
-                except (json.JSONDecodeError, TypeError):
+                except (ValueError, TypeError, RecursionError):
                     metadata = None
 
+        finish = _reply_finish(metadata, created_at)
+        archived = row["id"] is None
+        if not archived:
+            thread_title = row["title"]
+            thread_messages += 1
+            live.add(created_at, finish)
+        if duplicate:
+            continue
+        if owner in merged:
+            merged[owner].append((created_at, finish))
+        else:
+            lifetime.add(created_at, finish)
+        fold.messages += 1
+
+        stamp = _local_stamp(created_at, zone)
+        if role == "user":
+            fold.user_messages += 1
+        elif role == "assistant":
+            fold.assistant_messages += 1
+
+        fold.attachments += row["attachments"] if archived else attachments.get(row["id"], 0)
+
+        message_tokens = 0
         if isinstance(metadata, dict):
             timing = metadata.get("timing")
             timing = timing if isinstance(timing, dict) else {}
@@ -745,11 +775,11 @@ def _fold_messages(
 
     close_thread()
     for stamps in merged.values():
+        duration = _ChatDuration()
         stamps.sort()
-        for start, end in pairwise(stamps):
-            gap = (end - start) / 1000
-            if 0 < gap <= SESSION_GAP_SECONDS:
-                fold.session_seconds += gap
+        for created_at, finish in stamps:
+            duration.add(created_at, finish)
+        fold.session_seconds += duration.milliseconds / 1000
     return fold
 
 

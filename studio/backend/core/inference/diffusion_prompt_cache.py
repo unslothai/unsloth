@@ -596,6 +596,62 @@ def _embedding_state(pipe: Any) -> Any:
         return None
 
 
+_LOAD_ATTR = "_unsloth_prompt_cache_load"
+# First pipeline -> workflow pipelines whose encode_prompt gives the same result; a test compares their code.
+_SAME_ENCODE = {
+    "FluxPipeline": ("FluxImg2ImgPipeline", "FluxInpaintPipeline"),
+    "Flux2KleinPipeline": ("Flux2KleinInpaintPipeline",),
+    "QwenImagePipeline": (
+        "QwenImageImg2ImgPipeline",
+        "QwenImageInpaintPipeline",
+        "QwenImageControlNetPipeline",
+    ),
+    "StableDiffusionXLPipeline": (
+        "StableDiffusionXLImg2ImgPipeline",
+        "StableDiffusionXLInpaintPipeline",
+        "StableDiffusionXLControlNetPipeline",
+    ),
+    "ZImagePipeline": ("ZImageImg2ImgPipeline", "ZImageInpaintPipeline"),
+}
+_SAME_ENCODE_DIFFUSERS = ("0.39.0", "0.41.0", "0.42.1", "0.43.0")
+_ENCODE_METHODS = (
+    "encode_prompt",
+    "_encode_prompt",
+    "_get_clip_prompt_embeds",
+    "_get_qwen3_prompt_embeds",
+    "_get_qwen_prompt_embeds",
+    "_get_t5_prompt_embeds",
+)
+
+
+def _wrappers(pipe: Any, name: str) -> Any:
+    """Code of the wrappers between this cache and the class's own method; unequal to all when that is not under them."""
+    fn, out = getattr(pipe, name, None), []
+    while hasattr(fn, "__wrapped__"):
+        ours = fn.__code__.co_filename == _wrappers.__code__.co_filename
+        out = [] if ours else [*out, fn.__code__]
+        fn = fn.__wrapped__
+    stock = inspect.getattr_static(type(pipe), name, None)
+    return out if getattr(fn, "__func__", fn) is getattr(stock, "__func__", stock) else object()
+
+
+def _encodes_like(pipe: Any, owner: Any) -> bool:
+    """``pipe`` gets the result ``owner`` gets for the same arguments, encoders and LoRAs (both are in the key)."""
+    first, workflow = type(owner).__name__, type(pipe).__name__
+    if workflow not in _SAME_ENCODE.get(first, ()):
+        return False
+    import diffusers
+
+    return (
+        diffusers.__version__ in _SAME_ENCODE_DIFFUSERS
+        and all(isinstance(p, getattr(diffusers, n)) for p, n in ((owner, first), (pipe, workflow)))
+        and all(
+            getattr(pipe, a, None) is getattr(owner, a, None) for a in ("tokenizer", "tokenizer_2")
+        )
+        and all(_wrappers(pipe, n) == _wrappers(owner, n) for n in _ENCODE_METHODS)
+    )
+
+
 def _hash(payload: dict) -> str:
     raw = json.dumps(payload, sort_keys = True, separators = (",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -636,6 +692,7 @@ def install(
         return False
     try:
         pipe._unsloth_prompt_cache = cache
+        setattr(pipe, _LOAD_ATTR, load_fp)
     except Exception as exc:  # noqa: BLE001
         _warn(logger, "attach", exc)
         return False
@@ -715,6 +772,8 @@ def _wrap_encode_prompt(
         embeddings = _embedding_state(pipe)
         if embeddings:
             payload["embeddings"] = embeddings
+        elif pipe is not lora_owner and _encodes_like(pipe, lora_owner):
+            payload["load"] = getattr(lora_owner, _LOAD_ATTR, load_fp)
         return _hash(payload), bound.arguments.get("device")
 
     def encode_rows(whole: str, args: tuple, kwargs: dict, prompts: list) -> Any:

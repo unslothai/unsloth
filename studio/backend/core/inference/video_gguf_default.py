@@ -156,6 +156,11 @@ def _h3_task_of(name: str) -> Optional[str]:
     return next((task for task in _H3_DEFAULT_FILES if leaf.startswith(f"minimax_h3_{task}")), None)
 
 
+def _h3_unusable(name: str) -> bool:
+    """Plain Q2_K breaks the picture, and the sound with references; UD-Q2_K_XL is fine."""
+    return name.lower().endswith("-q2_k.gguf")
+
+
 def _h3_pick(pool: list[str], task: str) -> Optional[str]:
     from hub.utils.gguf import pick_best_gguf
 
@@ -183,6 +188,7 @@ def h3_default_file(
     names = _first_split_shard_only(n for n in names if _h3_task_of(n) == task)
     if not names:
         return None
+    names = [n for n in names if not _h3_unusable(n)] or names
     if repo_id and Path(repo_id).expanduser().is_dir():
         held = list(names)
     else:
