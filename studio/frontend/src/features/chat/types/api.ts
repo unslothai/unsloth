@@ -354,6 +354,7 @@ export interface UnloadModelRequest {
 }
 
 export interface InferenceStatusResponse {
+  yours?: boolean;
   load_in_4bit?: boolean | null;
   engine_parallelism?: "tensor" | "pipeline" | "data";
   engine_precision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
