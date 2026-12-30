@@ -7602,7 +7602,11 @@ _COMMIT_PLAN = threading.local()
 
 
 class _LentContextPlan(Exception):
-    """Plan again with a context that leaves the memory of other programs free."""
+    """Plan again with a context, or first a micro-batch, that leaves room for the expert cache."""
+
+    def __init__(self, ubatch: bool = False):
+        super().__init__(ubatch)
+        self.ubatch = ubatch
 
 
 _LENT_CONTEXT_PLAN = threading.local()
@@ -7619,17 +7623,18 @@ def _plan_again_for_lent_context(load: Callable):
     ):
         with self._serial_load_lock:
             try:
-                return load(self, intent, load_cancel_event = load_cancel_event)
-            except _LentContextPlan:
-                if self._cancel_event.is_set() or (
-                    load_cancel_event is not None and load_cancel_event.is_set()
-                ):
-                    logger.info("Load cancelled while Auto planned a shorter context")
-                    return False
-                _LENT_CONTEXT_PLAN.off = True
-                return load(self, intent, load_cancel_event = load_cancel_event)
+                while True:
+                    try:
+                        return load(self, intent, load_cancel_event = load_cancel_event)
+                    except _LentContextPlan as again:
+                        if self._cancel_event.is_set() or (
+                            load_cancel_event is not None and load_cancel_event.is_set()
+                        ):
+                            logger.info("Load cancelled while Auto planned for the expert cache")
+                            return False
+                        setattr(_LENT_CONTEXT_PLAN, "no_ubatch" if again.ubatch else "off", True)
             finally:
-                _LENT_CONTEXT_PLAN.off = False
+                _LENT_CONTEXT_PLAN.off = _LENT_CONTEXT_PLAN.no_ubatch = False
 
     return wrapped
 
@@ -19751,7 +19756,7 @@ _WINDOWS_RADEON_ROOMS = {
         24: _WindowsRadeonRoom(),
     },
     "qwen4-35b-a3b-ud-q4_k_m": {
-        16: _WindowsRadeonRoom(grow_floor_mib = 352),
+        16: _WindowsRadeonRoom(544, 352),
     },
     "qwen4-35b-a3b-ud-iq3_xxs": {
         8: _WindowsRadeonRoom(784, 400),
@@ -51660,7 +51665,7 @@ class LlamaCppBackend:
                 _windows_commit_gap_mib = 0
                 _amd_others_mib = self._amd_others_fit_mib = self._amd_others_ctx_mib = 0
                 _desktop_mib = _ctx_others_mib = 0
-                _ctx_lent = False
+                _ctx_lent = _lent_ubatch = False
                 _commit_fit_left_mib = 0
                 # {physical id: (commit gap MiB, commit free MiB)} this launch's --fit-target carries.
                 self._windows_commit_gap_plan = {}
@@ -59013,6 +59018,28 @@ class LlamaCppBackend:
                         _cache_switch_now = _moe_switch(_MOE_CACHE_ENV)
 
                         def _room_keeps(after: Optional[float], ub: int) -> bool:
+                            nonlocal _lent_ubatch
+                            if _share_room_keeps(_share_before, after, ub):
+                                return True
+                            if (
+                                after is None
+                                or not _ctx_lent
+                                or effective_ctx < 2 * _KV_LEND_CELLS
+                                or getattr(_LENT_CONTEXT_PLAN, "no_ubatch", False)
+                                or not _model_file_name(model_path).startswith(_QWEN4_Q4_K_M)
+                            ):
+                                return False
+                            # The lent K/V pays for the context of an empty card, so it also pays for its micro-batch.
+                            _experts = (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
+                            more = _ctx_others_mib * 1024**2 / _experts if _experts else 0.0
+                            if not _share_room_keeps(_share_before + more, after + more, ub):
+                                return False
+                            _lent_ubatch = True
+                            return True
+
+                        def _share_room_keeps(
+                            before: Optional[float], after: Optional[float], ub: int
+                        ) -> bool:
                             # MTP is worth more decode than the raise, so never take it below its floor.
                             if after is None:
                                 return False
@@ -59045,11 +59072,11 @@ class LlamaCppBackend:
                                 )
                                 else _MOE_SPILL_CACHE_MIN_KEPT
                             )
-                            return after >= kept * _share_before and not (
+                            return after >= kept * before and not (
                                 _mtp_will_engage
                                 and _spill_mtp_below_floor(after, cached = True)
                                 and not _spill_mtp_below_floor(
-                                    _share_before, cached = True, two_chats = _two_chats_draft()
+                                    before, cached = True, two_chats = _two_chats_draft()
                                 )
                                 and not (
                                     ub == _QWEN4_MTP_LINK_FLOOR_UBATCH
@@ -63201,16 +63228,16 @@ class LlamaCppBackend:
 
                 if (
                     _ctx_lent
-                    and not explicit_ctx
+                    and (_lent_ubatch or not explicit_ctx)
                     and _model_file_name(model_path).startswith(_QWEN4_Q4_K_M)
                     and not (_moe_cache_candidate and _moe_cache_ram_ok)
                 ):
                     logger.info(
-                        "Auto context: planning again beside the %d MiB of other programs; without "
-                        "the expert cache the K/V cache cannot lend its memory.",
-                        _ctx_others_mib,
+                        "Planning again with a smaller %s: this one left no RAM for the expert cache, "
+                        "and without it the K/V cache cannot lend its memory.",
+                        "micro-batch" if _lent_ubatch else "context",
                     )
-                    raise _LentContextPlan
+                    raise _LentContextPlan(ubatch = _lent_ubatch)
                 # Outside placement catch (falls back to --fit on); route evicts and retries.
                 if _metal_alongside_shortfall is not None:
                     need_mib, budget_mib = _metal_alongside_shortfall

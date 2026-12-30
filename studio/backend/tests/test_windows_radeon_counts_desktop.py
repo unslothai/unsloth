@@ -170,8 +170,10 @@ def test_ud_q4_k_m_gets_the_launch_of_ud_q4_k_xl(plans, held):
     # #23388: it kept 1,024 MiB of freed memory, and lost context beside other programs.
     row, same = plans[_cid(QWEN, held, 32, "q4_k_m")], plans[_cid(QWEN, held, 32)]
     assert "UD-Q4_K_M" in _flag(row, "-m")
-    names = "-c", "--fit-target", "--cache-type-k", "--parallel", "--moe-cache-mib", "--ubatch-size"
+    names = "-c", "--cache-type-k", "--parallel", "--moe-cache-mib"
     assert [_flag(row, name) for name in names] == [_flag(same, name) for name in names]
+    # Without these 128 MiB every group of four prompt batches was split in two.
+    assert int(_flag(row, "--fit-target")) == int(_flag(same, "--fit-target")) + 128
     assert _drafts(row) == _drafts(same)
     names = KEPT, "LLAMA_KV_LEND", L._KV_LEND_STEP_ENV, L._LM_POOL_ENV
     env, want = row[0]["env_added"], same[0]["env_added"]
@@ -203,6 +205,29 @@ def test_a_longer_context_never_costs_ud_q4_k_m_its_expert_cache(tmp_path):
     assert "--moe-cache-mib" in now[short][0]["argv"]
     assert int(_flag(now[enough], "-c")) > int(_flag(before[enough], "-c"))
     assert "--moe-cache-mib" in now[enough][0]["argv"]
+
+
+def test_other_programs_leave_the_prompt_batch_of_ud_q4_k_m_alone(tmp_path):
+    settings = {"auto": {}, "np4": {"n_parallel": 4}, "q4": {"kv": "q4_0"}, "c32k": {"ctx": 32768}}
+    profiles = {}
+    for held in (0, 1536, 2560):
+        counters = dict.fromkeys(("Dedicated Usage", "Total Committed"), held)
+        wddm = {"own": TOTAL, "Shared Usage": 0, **counters}
+        for name, own in settings.items():
+            profiles[f"{name}{held}"] = {**Q4_K_M, "wddm": wddm, "avail_mib": 28000, **own}
+    # Little RAM: the larger batch would leave none of it for the experts.
+    typed = {"ctx": 143616, "kv": "q8_0", "avail_mib": 22000}
+    profiles["short"] = {**profiles["auto2560"], **typed}
+    cid = f"rocm-win|{QWEN}|v16|g4|r32|{{}}".format
+    runs = [([*map(cid, profiles)], {}, {"LAUNCH_PLAN_RELEASE": "1"})]
+    now = H.plan_variants(tmp_path, runs, profiles)[0]
+    batch = {name: _flag(now[cid(name)], "--ubatch-size") for name in profiles}
+    for name in ("auto", "np4", "q4"):
+        assert {batch[f"{name}{held}"] for held in (0, 1536, 2560)} == {"1024"}, name
+    # Too short to lend: it keeps the smaller batch that main starts here.
+    assert batch["c32k2560"] == "1536"
+    short = now[cid("short")][0]
+    assert "--moe-cache-mib" in short["argv"] and "LLAMA_KV_LEND" in short["env_added"]
 
 
 def test_ud_q4_k_m_lends_only_with_the_room_for_it(tmp_path):
