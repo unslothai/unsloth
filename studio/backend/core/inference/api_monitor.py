@@ -582,6 +582,17 @@ class ApiMonitor:
                 if entry is not None:
                     entry.terminal_only = True
 
+    def set_server(
+        self, entry_id: Optional[str], server_model: Optional[str], context_length: Optional[int]
+    ) -> None:
+        with self._lock:
+            entry = self._find_locked(entry_id)
+            if entry is not None and entry.status == "running":
+                entry.server_model = server_model
+                if context_length:
+                    entry.context_length = context_length
+                _advance_updated_at(entry)
+
     def set_running_phase(self, entry_id: Optional[str], phase: Optional[str]) -> None:
         if not entry_id or phase not in ("prompt_processing", "token_generation"):
             return

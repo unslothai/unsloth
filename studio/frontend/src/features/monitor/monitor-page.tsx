@@ -1211,7 +1211,7 @@ function ContextRing({
       aria-label="Context window"
       className={cn(
         SURFACE,
-        "flex flex-col gap-4 p-5 @max-5xl/monitor:gap-2.5 @max-5xl/monitor:p-3",
+        "flex min-w-0 flex-col gap-4 p-5 @max-5xl/monitor:gap-2.5 @max-5xl/monitor:p-3",
       )}
     >
       <div className="flex items-baseline justify-between gap-3">

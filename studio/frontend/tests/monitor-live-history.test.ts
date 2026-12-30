@@ -1250,7 +1250,13 @@ test("short replies use engine decode time, excluding queue and the first token"
   const totals = requestTotals([short, long, single, missing]);
   assert.equal(totals.outputTokens, 153);
   assert.equal(totals.outputRate, 91);
-  assert.equal(requestTotals([single, missing]).outputRate, null);
+  assert.equal(requestTotals([single]).outputRate, null);
+  // Without any engine span, the reported rates still give an average.
+  const reported = { ...missing, duration_ms: 300 };
+  assert.equal(
+    Math.round(requestTotals([single, reported]).outputRate ?? 0),
+    409,
+  );
 });
 
 test("secondary-only context and slots survive filtering and copying", () => {

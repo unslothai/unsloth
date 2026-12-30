@@ -26940,6 +26940,14 @@ def _monitor_serving_model() -> Optional[str]:
     return model
 
 
+def _bind_monitor_owner() -> None:
+    """A wrapper opens its row before the model switch: name the server once it is known."""
+    sink = _monitor_perf_sink.get() or {}
+    if sink.get("monitor_id"):
+        sink["context_length"] = _monitor_context_length()
+        api_monitor.set_server(sink["monitor_id"], _monitor_serving_model(), sink["context_length"])
+
+
 def _monitor_additional_models() -> list[dict]:
     def describe() -> Optional[dict]:
         model = _monitor_active_model()
@@ -39699,6 +39707,7 @@ async def produce_openai_chat_completions(
         npu_request_check = _npu_switch_check,
         cancel_id = payload.cancel_id,
     )
+    _bind_monitor_owner()
     if _audio_preflight is not None:
         _predecoded_audio = _audio_preflight.get("decoded")
         _preprepared_audio = _audio_preflight.get("prepared")
@@ -49533,7 +49542,6 @@ async def _responses_non_streaming(
             prompt = _monitor_prompt_from_messages(messages),
             context_length = _monitor_context_length(),
             subject = current_subject,
-            server_model = _monitor_serving_model(),
         )
     if request_state is not None:
         request_state.skip_api_monitor = True

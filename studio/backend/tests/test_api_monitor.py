@@ -2148,3 +2148,45 @@ def test_a_request_that_fails_before_any_output_does_not_blank_the_generation_ra
     clock[0] += 2
     monitor.finish(lost, "cancelled")
     assert monitor.activity("u", 60, 10003.0)["models"][0]["unmeasured"]
+
+
+def test_a_responses_row_names_the_server_after_the_model_switch(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi.responses import JSONResponse
+    from models.inference import ChatMessage, ResponsesRequest
+
+    inf = inference_route
+    monitor = ApiMonitor()
+    monkeypatch.setattr(inf, "api_monitor", monitor)
+    monkeypatch.setattr(inf, "_monitor_serving_model", lambda: "org/A:Q8")
+    monkeypatch.setattr(inf, "_monitor_context_length", lambda: 4096)
+    seen = []
+
+    async def switches(*_args):
+        [row] = monitor.snapshot(subject = "u")
+        seen.append(row["server_model"])
+        monkeypatch.setattr(inf, "_monitor_serving_model", lambda: "org/B:Q4")
+        monkeypatch.setattr(inf, "_monitor_context_length", lambda: 8192)
+        inf._bind_monitor_owner()
+        return JSONResponse(
+            {"choices": [{"message": {"content": "hi"}}], "usage": {"completion_tokens": 7}}
+        )
+
+    monkeypatch.setattr(inf, "openai_chat_completions", switches)
+
+    async def connected():
+        return False
+
+    request = SimpleNamespace(state = SimpleNamespace(), is_disconnected = connected)
+    messages = [ChatMessage(role = "user", content = "hi")]
+    asyncio.run(
+        inf._responses_non_streaming(
+            ResponsesRequest(input = "hi", model = "org/B"), messages, request, "u"
+        )
+    )
+    [row] = monitor.snapshot(subject = "u")
+    assert (seen, row["server_model"], row["context_length"]) == ([None], "org/B:Q4", 8192)
+    [activity] = monitor.activity("u", 60, None)["models"]
+    assert (activity["model"], activity["output_tokens"]) == ("org/B:Q4", 7)

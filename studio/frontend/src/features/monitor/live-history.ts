@@ -821,6 +821,15 @@ export interface RequestTotals {
   reusedRequests: number;
 }
 
+/** Connected models and Transformers report a rate without an engine decode span. */
+function withReportedDecode(entry: ApiMonitorEntry): ApiMonitorEntry {
+  const tokens = entry.completion_tokens ?? 0;
+  const rate = entry.tok_per_sec ?? 0;
+  return entry.decode_ms == null && tokens > 1 && rate > 0
+    ? { ...entry, decode_ms: ((tokens - 1) / rate) * 1000 }
+    : entry;
+}
+
 export function requestTotals(
   entries: readonly ApiMonitorEntry[],
 ): RequestTotals {
@@ -862,7 +871,9 @@ export function requestTotals(
     requests: requests.length,
     finished,
     outputTokens,
-    outputRate: computeStats(requests).tokensPerSecond,
+    outputRate:
+      computeStats(requests).tokensPerSecond ??
+      computeStats(requests.map(withReportedDecode)).tokensPerSecond,
     promptRate: promptSeconds > 0 ? promptTokens / promptSeconds : null,
     reusedTokens,
     reusedRequests,
