@@ -1703,7 +1703,8 @@ _XFORMERS_DROPOUT_NOTED = [False]
 
 
 def _note_xformers_dropout_once():
-    if _XFORMERS_DROPOUT_NOTED[0] or _compiling():
+    # _compiling() first: a traced read of the flag would recompile every layer once it flips.
+    if _compiling() or _XFORMERS_DROPOUT_NOTED[0]:
         return
     _XFORMERS_DROPOUT_NOTED[0] = True
     print(
@@ -1911,6 +1912,17 @@ def _sdpa_replaces_xformers(config, context) -> bool:
             or context.seq_info is not None
             or type(context.causal_mask).__name__ == "LowerTriangularMask"
         )
+    )
+
+
+def _sdpa_builds_window_bias(context) -> bool:
+    """The caller's xformers bias is Mistral's own: one block per row, windowed by sliding_window."""
+    bias = context.causal_mask
+    return (
+        context.sliding_window is not None
+        and type(bias).__name__ == "BlockDiagonalCausalLocalAttentionMask"
+        and bias._window_size == context.sliding_window
+        and len(bias.q_seqinfo.seqstart_py) - 1 == context.bsz
     )
 
 
@@ -3028,18 +3040,13 @@ def _run_attention(
         backend = SDPA
 
     # xformers' backward draws another dropout mask than its forward, and one mask for all heads and rows.
-    if (
-        backend == XFORMERS
-        and (config.xformers_kwargs or {}).get("p")
-        and (
-            _sdpa_replaces_xformers(config, context)
-            # Mistral's own window mask: SDPA builds the same window from sliding_window.
-            or (
-                context.sliding_window is not None
-                and type(context.causal_mask).__name__ == "BlockDiagonalCausalLocalAttentionMask"
+    if backend == XFORMERS and (config.xformers_kwargs or {}).get("p"):
+        if not (_sdpa_replaces_xformers(config, context) or _sdpa_builds_window_bias(context)):
+            raise RuntimeError(
+                "Unsloth: Attention dropout has wrong gradients on xFormers, and PyTorch attention cannot "
+                "run this call: it has a custom xFormers causal_mask, attention softcapping or its own "
+                "scale. Set attention_dropout to 0, or pass packed_seq_lengths instead of a causal_mask."
             )
-        )
-    ):
         _note_xformers_dropout_once()
         backend = SDPA
 

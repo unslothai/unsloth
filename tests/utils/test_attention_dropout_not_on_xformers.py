@@ -3,6 +3,9 @@
 
 """xformers draws one dropout mask in the forward and another one in the backward, so dropout goes to SDPA."""
 
+import itertools
+from types import SimpleNamespace
+
 import pytest
 import torch
 import unsloth  # noqa: F401
@@ -17,6 +20,17 @@ class LowerTriangularMask:
 
 
 class BlockDiagonalCausalLocalAttentionMask:
+    def __init__(
+        self,
+        seqlens = (24,),
+        window = 8,
+    ):
+        starts = [0, *itertools.accumulate(seqlens)]
+        self.q_seqinfo = SimpleNamespace(seqstart_py = starts)
+        self._window_size = window
+
+
+class BlockDiagonalCausalMask:
     pass
 
 
@@ -97,10 +111,27 @@ def test_no_dropout_keeps_xformers(monkeypatch, case):
         assert len(_run(monkeypatch, 4, kwargs, **case)[0]) == 1
 
 
-def test_attention_that_sdpa_cannot_do_keeps_xformers(monkeypatch):
-    for extra in ({"softcap": 50.0}, {"scale": 0.5}):
-        kwargs = dict(xformers_kwargs = {"p": 0.1, **extra}, sdpa_kwargs = {"dropout_p": 0.1})
-        assert _run(monkeypatch, 4, kwargs)[0] == [0.1]
+@pytest.mark.parametrize(
+    "extra, case",
+    [
+        ({"softcap": 50.0}, {}),
+        ({"scale": 0.5}, {}),
+        ({}, dict(causal_mask = BlockDiagonalCausalMask())),
+        ({}, dict(causal_mask = BlockDiagonalCausalLocalAttentionMask(), sliding_window = None)),
+        (
+            {},
+            dict(causal_mask = BlockDiagonalCausalLocalAttentionMask((10, 14)), sliding_window = 8),
+        ),
+        ({}, dict(causal_mask = BlockDiagonalCausalLocalAttentionMask(), sliding_window = 4)),
+    ],
+    ids = ["softcap", "scale", "documents", "window", "windowed documents", "other window"],
+)
+def test_dropout_that_sdpa_cannot_do_stops(monkeypatch, extra, case):
+    kwargs = dict(xformers_kwargs = {"p": 0.1, **extra}, sdpa_kwargs = {"dropout_p": 0.1})
+    with pytest.raises(RuntimeError, match = "Attention dropout has wrong gradients on xFormers"):
+        _run(monkeypatch, 4, kwargs, **case)
+    # Without dropout the same call keeps xformers.
+    assert len(_run(monkeypatch, 4, dict(xformers_kwargs = {"p": 0.0, **extra}), **case)[0]) == 1
 
 
 def test_it_is_said_once(monkeypatch, capsys):
@@ -111,3 +142,43 @@ def test_it_is_said_once(monkeypatch, capsys):
     for _ in range(3):
         _run(monkeypatch, 4, kwargs)
     assert capsys.readouterr().out.count("Attention dropout runs on PyTorch attention") == 1
+
+
+@pytest.mark.parametrize("noted", [False, True])
+def test_a_compiled_layer_keeps_its_graph_after_the_note(monkeypatch, noted):
+    flag = [noted]
+    monkeypatch.setattr(ad, "_XFORMERS_DROPOUT_NOTED", flag)
+    config = ad.AttentionConfig(
+        backend = ad.XFORMERS, n_kv_heads = 2, n_groups = 1, sdpa_kwargs = {}
+    ).with_dropout(0.3)
+
+    def layer(q):
+        context = ad.AttentionContext(
+            bsz = 1,
+            q_len = 8,
+            kv_seq_len = 8,
+            n_heads = 2,
+            head_dim = 8,
+            requires_grad = True,
+            seq_info = None,
+            attention_mask = None,
+            causal_mask = None,
+            training = True,
+        )
+        return ad.run_attention(config = config, context = context, Q = q, K = q, V = q)
+
+    graphs = []
+
+    def backend(graph, inputs):
+        graphs.append(graph)
+        return graph.forward
+
+    torch._dynamo.reset()
+    compiled = torch.compile(layer, backend = backend)
+    q = torch.randn(1, 2, 8, 8, requires_grad = True)
+    compiled(q).sum().backward()
+    first = len(graphs)
+    assert first == 1
+    flag[0] = not noted
+    compiled(q)
+    assert len(graphs) == first
