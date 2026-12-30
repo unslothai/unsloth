@@ -117,6 +117,21 @@ def test_qlora_base_stays_4bit_elsewhere(geforce, change, said):
     assert getattr(model, "_unsloth_int8_lora_nf4", None) is None
 
 
+def test_asking_for_int8_keeps_the_automatic_switch_of_a_4bit_base(geforce, monkeypatch, capsys):
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
+    model = _qlora_model()
+    assert f8t.int8_lora_from_env(model) == f8t.INT8_LORA_RECIPE
+    assert model._unsloth_int8_lora_auto is True
+    assert model._unsloth_int8_lora_nf4 == f8t.INT8_LORA_NF4_PENDING
+    assert "ignored" not in capsys.readouterr().out
+    # Where the automatic switch says no, the reason is printed.
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8_FROM_4BIT", "0")
+    model = _qlora_model()
+    assert f8t.int8_lora_from_env(model) is None
+    assert getattr(model, "_unsloth_int8_lora_nf4", None) is None
+    assert "stays 4-bit (UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0)" in capsys.readouterr().out
+
+
 def test_l4_keeps_the_16bit_family_and_hidden_rules(geforce):
     geforce.update(name = "NVIDIA L4", cap = (8, 9))
     model = _qlora_model(hidden = 1536)
