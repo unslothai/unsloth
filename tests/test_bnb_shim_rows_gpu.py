@@ -344,7 +344,7 @@ def test_two_to_four_answers_take_the_faster_kernel_of_the_card():
         import types
         X = lambda rows: torch.empty(rows, 1, 1, device = "cuda")
         asked = lambda rows, *shape: U._one_launch_first(X(rows), types.SimpleNamespace(shape = shape))
-        U.shim_most_rows(X(2)); sizes = ((2560, 2560), (9728, 2560), (4096, 4096), (14336, 4096), (4096, 14336))
+        U.shim_most_rows(X(2)); sizes = ((2560, 2560), (9728, 2560), (4096, 4096), (14336, 4096), (4096, 14336), (1024, 4096))
         U._DRIVER["helper"] = None
         res = {}
         for card in (75, 80, 86, 89, 120):
@@ -355,13 +355,13 @@ def test_two_to_four_answers_take_the_faster_kernel_of_the_card():
         print("OUT " + json.dumps(res))
         """
     )
-    today, all_new = ["....."] * 3, ["xxxxx"] * 3
+    today, all_new = ["......"] * 3, ["xxxxxx"] * 3
     assert out == {
-        "75": ["xx...", "xxxxx", "xxxxx"],
+        "75": ["xx...x", "xxxxxx", "xxxxxx"],
         "80": today,
         "86": all_new,
         "89": today,
-        "120": ["xx...", "xxx.x", "xxxxx"],
+        "120": ["xx....", "xxx.xx", "xxxxxx"],
         "python helper": True,
         "bitsandbytes": False,
     }
