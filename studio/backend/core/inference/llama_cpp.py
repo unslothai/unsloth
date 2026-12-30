@@ -36504,7 +36504,9 @@ class LlamaCppBackend:
             private = spill if reserves_ram else 0
             if private and price_displaced and _moe_cache_on(argv, _env):
                 # An expert cache keeps every expert in locked RAM and copies of some on the card.
-                private = max(private, (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2])
+                arch, named, expert_bytes = self._gguf_tensor_scan(model_path) or (None, {}, 0)
+                table = max(0, _lazy_read_bytes(arch, named, "auto") - max(0, lazy))
+                private = max(private, min(resident, expert_bytes + table))
             # argv wins over LLAMA_ARG_*, as in llama.cpp.
             ctx_raw = _extra_args_device(argv, frozenset({"-c", "--ctx-size"}))
             if ctx_raw is None:

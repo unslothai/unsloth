@@ -511,3 +511,12 @@ def test_experts_in_ram_are_counted_in_full(monkeypatch):
     assert in_ram("--load-mode", "none", *cache) >= 18 * gib
     assert in_ram("--load-mode", "none") < 12 * gib
     assert in_ram(*cache) == 0
+
+    # A lookup table in RAM lies there beside all experts, one that is read from its file does not.
+    scan = ("qwen4exp", {"per_layer_token_embd.weight": 10 * gib}, 18 * gib)
+    monkeypatch.setattr(backend, "_gguf_read_bytes", lambda *a, **k: 32 * gib)
+    monkeypatch.setattr(backend, "_gguf_tensor_scan", lambda *a, **k: scan)
+    caps = {"found": True, "supports_lazy_mode": True, "lazy_mode_flag": "--lazy-mode"}
+    monkeypatch.setattr(backend, "probe_server_capabilities", lambda binary: caps)
+    assert in_ram("--load-mode", "none", "--lazy-mode", "off", *cache) == 28 * gib
+    assert in_ram("--load-mode", "none", *cache) == 18 * gib
