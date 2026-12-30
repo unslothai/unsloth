@@ -59247,6 +59247,7 @@ async def _selected_gpu_ordinal(
         resolve_selected_cuda_ordinal,
     )
     from core.inference.diffusion_memory import snapshot_upcoming_load_budget
+    from core.inference.torch_free import torch_absent
 
     snapshot_upcoming_load_budget()
     if not gpu_ids:
@@ -59271,7 +59272,7 @@ async def _selected_gpu_ordinal(
                 diffusion_device._PLANNED_ORDINAL.set(ordinal)
             return ordinal
         device = await asyncio.to_thread(lambda: resolve_diffusion_device_target().device)
-        if device != "cuda":
+        if device != "cuda" and not torch_absent():
             return None
         # The auto-picked ordinal is pinned for this request, so begin_load's fallback reuses it, even None (#8235).
         rule = {}
@@ -59694,6 +59695,7 @@ async def diffusion_download_plan(
             # Forced accumulate the checkpoint cannot bake declines the seed, else the plan stages a refused file
             transformer_quant_fast_accum = request.transformer_quant_fast_accum,
             loras = request.loras,
+            **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
             **_component_file_kwargs(request),
             # The probe only reads capability, never allocates; without it a GGUF pick's plan reports 21 GB short.
             memory_verdict = not training,
@@ -63474,7 +63476,9 @@ def _may_offer_peer_models() -> bool:
 async def peer_image_model_list(current_subject: str = Depends(get_current_subject)):
     """For another Unsloth holding a key of this one: the downloaded image models it may load here."""
     if not _may_offer_peer_models():
-        return PeerImageModelsResponse()
+        several = account_access.account_scope() is not None and _loads_anything()
+        problem = remote_unsloth_images.SEVERAL_ACCOUNTS if several else None
+        return PeerImageModelsResponse(problem = problem)
     from core.inference import peer_image_models
 
     def read() -> dict:
@@ -63498,7 +63502,6 @@ async def load_peer_image_model(
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.media_auto_switch import _start_load
     from core.inference.media_locality import cached_build
-    from core.inference.media_switch_errors import incomplete_message
 
     def refuse_if_busy() -> None:
         why = peer_image_models.in_use(body.load_token, _image_queue)
@@ -63512,7 +63515,7 @@ async def load_peer_image_model(
             raise HTTPException(status_code = 404, detail = "That model is no longer there.")
         missing, build = await asyncio.to_thread(cached_build, DIFFUSION, pick)
         if missing:
-            detail = incomplete_message(body.model, missing, "image")
+            detail = await asyncio.to_thread(peer_image_models.files_missing, pick)
             raise HTTPException(status_code = 409, detail = detail)
         await _start_load(
             DIFFUSION,
@@ -63559,8 +63562,10 @@ async def computer_image_models(
         found = await remote_unsloth_images.read_peer_models(
             _external_http_client(), base_url, headers
         )
-        if found is None or not found.models:
+        if found is None or not (found.models or found.problem):
             return None
+        if found.problem:
+            found.problem = remote_unsloth_images.problem_text(found.problem)
         return ComputerImageModels(
             provider_id = row["id"],
             provider_name = row.get("display_name") or row["provider_type"],

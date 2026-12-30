@@ -2732,7 +2732,7 @@ from utils.models.drafters import (  # noqa: E402
 from utils.models.drafters import (  # noqa: E402
     dspark_preference_key as _drafters_dspark_preference_key,
 )
-from utils.paths.path_utils import is_appledouble_metadata
+from utils.paths.path_utils import is_appledouble_metadata, names_own_place
 from utils.scan_listing import folder_entries, relative_name, scan_is_dir, scan_stat, tree_entries  # noqa: E402
 
 
@@ -4100,7 +4100,7 @@ def decision_layout(
         folder = Path(normalize_path(model_name))
         # Subfolder first, as on the Hub; request validation later refuses an escaping one.
         nested = None
-        if subfolder and not Path(subfolder).is_absolute() and ".." not in Path(subfolder).parts:
+        if subfolder and not names_own_place(subfolder) and ".." not in Path(subfolder).parts:
             nested = _folder_decision_layout(folder / subfolder)
         return nested or _folder_decision_layout(folder)
     from utils.utils import hf_cache_snapshot_dir, hf_env_offline

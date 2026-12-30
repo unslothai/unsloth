@@ -629,7 +629,7 @@ test("Unsloth Studio is the first preset, any loopback port, and never a custom 
 
 test("an older Decision API settings response cannot replace a newer one", () => {
   const refresh = MCP_COMPOSER_BUTTON.match(
-    /const refresh = useCallback\(([\s\S]*?)\n    \},\n    \[threadId, projectId\],\n  \);/,
+    /const refresh = useCallback\(([\s\S]*?)\n    \},\n    \[threadId, projectId, projectApps\],\n  \);/,
   )?.[1];
   assert.ok(refresh);
   const settingsRequest = refresh.match(

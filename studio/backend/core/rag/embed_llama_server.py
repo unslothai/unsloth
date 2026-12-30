@@ -39,7 +39,7 @@ from utils.process_lifetime import (
 )
 
 from . import config
-from utils.paths.path_utils import is_appledouble_metadata
+from utils.paths.path_utils import is_appledouble_metadata, names_own_place
 from utils.rocm_blas_env import strip_torch_blas_env
 from utils.rocm_pal_env import limit_llama_resource_cache, strip_copy_serialize_default
 
@@ -509,7 +509,7 @@ class LlamaServerBackend:
             paths = []
             for name in planned:
                 relative = PurePosixPath(name)
-                if relative.is_absolute() or ".." in relative.parts:
+                if names_own_place(name) or ".." in relative.parts:
                     return None
                 path = snapshot.joinpath(*relative.parts)
                 if not path.is_file():

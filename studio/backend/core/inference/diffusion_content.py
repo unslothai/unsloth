@@ -593,13 +593,14 @@ def whole_pipeline_gguf_family(path: Optional[str]) -> Optional[str]:
 
 
 def local_pick_file(repo_id: Optional[str], filename: Optional[str]) -> Optional[str]:
+    from utils.paths.path_utils import names_own_place
     try:
         if not repo_id:
             return None
         root = Path(str(repo_id)).expanduser()
         if filename:
             name = str(filename)
-            if os.path.isabs(name) or ".." in Path(name).parts:
+            if names_own_place(name) or ".." in Path(name).parts:
                 return None
             candidate = root / name
             return str(candidate) if root.is_dir() and candidate.is_file() else None

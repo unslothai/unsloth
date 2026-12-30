@@ -178,7 +178,7 @@ export function WallViewer({
   const media = item && wallMedia(item.id);
   const own = media === kind;
   return (
-    <ViewerPlace open={viewing !== null}>
+    <ViewerPlace>
       <LibraryItemViewer
         onDownload={download && ((shown) => download([shown]))}
         onArchive={(shown) =>

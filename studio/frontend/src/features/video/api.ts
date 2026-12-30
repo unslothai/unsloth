@@ -156,6 +156,7 @@ export interface VideoLoadProgress {
 export interface VideoLoadRequest {
   model_path: string;
   display_repo_id?: string;
+  pinned_path?: string;
   gguf_filename?: string;
   model_kind?: "gguf" | "single_file" | "pipeline";
   base_repo?: string;

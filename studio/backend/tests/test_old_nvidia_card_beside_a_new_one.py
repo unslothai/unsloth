@@ -207,7 +207,8 @@ def media(pc, monkeypatch):
         monkeypatch.setattr(hw, "_smi_visible_utilization", lambda _s: {"devices": rows})
         monkeypatch.setattr(dd, "_outgoing_vram_bytes", dict)
         monkeypatch.setattr(dd, "torchless_cuda_cards", lambda: None if torch else rows)
-        monkeypatch.setattr(dd, "auto_cuda_ranking_possible", lambda: torch)
+        monkeypatch.setattr(dd, "auto_cuda_ranking_possible", lambda: len(cards) > 1)
+        monkeypatch.setattr(dd, "_torch_absent", lambda: not torch)
         monkeypatch.setattr(
             dd, "resolve_diffusion_device_target", lambda **_k: types.SimpleNamespace(device = "cuda")
         )
@@ -235,8 +236,6 @@ def test_pictures_on_other_pcs_leave_out_no_card(media, torch, cards):
     media(*cards, torch = torch)
     assert dd.cuda_ordinals_older_than_engine() == set()
     dd.refuse_card_older_than_engine(0)
-    if not torch:
-        assert dd.auto_cuda_ordinal_for_load() is None
 
 
 @pytest.mark.parametrize(

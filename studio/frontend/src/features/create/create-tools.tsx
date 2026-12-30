@@ -62,12 +62,10 @@ const RAIL_NAMES =
   "has-[>[data-tool-menu=open]]:[--rail-names:calc(100px*var(--ui-space-scale,1))]";
 const RAIL_END =
   "beside:tool-rail:[--rail-end:calc(var(--tool-rail)+12px*var(--ui-space-scale,1))]";
-const RAIL_HIDDEN =
-  "has-[>[data-tool-menu=hidden]]:[--tool-rail:0px]! has-[>[data-tool-menu=hidden]]:[--rail-end:0px]!";
 const SINGLE_PANE =
   "in-data-single:[--dock-rail:0px] beside:in-data-single:[--tool-strip:max(calc(80px*var(--ui-space-scale,1)+var(--rail-names,0px)),calc(50%-55rem*var(--ui-space-scale,1)))]";
-const TOOL_RAIL_PANE = `${SINGLE_PANE} -mt-(--create-top) beside:tool-rail:[--tool-rail:calc(64px*var(--ui-space-scale,1)+var(--rail-names,0px))] ${RAIL_END} ${RAIL_NAMES} ${RAIL_HIDDEN}`;
-const TOOL_RAIL_OVER = `${SINGLE_PANE} -mt-(--create-top) [--wall-rail:0px] beside:tool-rail:[--tool-rail:calc(76px*var(--ui-space-scale,1)+var(--rail-names,0px))] ${RAIL_NAMES} ${RAIL_HIDDEN}`;
+const TOOL_RAIL_PANE = `${SINGLE_PANE} -mt-(--create-top) beside:tool-rail:[--tool-rail:calc(64px*var(--ui-space-scale,1)+var(--rail-names,0px))] ${RAIL_END} ${RAIL_NAMES}`;
+const TOOL_RAIL_OVER = `${SINGLE_PANE} -mt-(--create-top) [--wall-rail:0px] beside:tool-rail:[--tool-rail:calc(76px*var(--ui-space-scale,1)+var(--rail-names,0px))] ${RAIL_NAMES}`;
 
 export function useToolRailPane(over = false): string {
   if (useOnlyFavorites()) return "-mt-(--create-top)";
@@ -183,7 +181,6 @@ function ToolButtons({
 const RAIL_NAME: Record<ToolMenu, string> = {
   open: "whitespace-nowrap pr-4",
   closed: "sr-only",
-  hidden: "sr-only",
   hover:
     "max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-[max-width,padding,opacity] duration-200 ease-out group-hover/rail:max-w-32 group-hover/rail:pr-4 group-hover/rail:opacity-100 group-hover/rail:delay-75 group-focus-visible/tool:max-w-32 group-focus-visible/tool:pr-4 group-focus-visible/tool:opacity-100 motion-reduce:transition-none",
 };
@@ -203,7 +200,6 @@ export function ToolRail({
   const menu = useCreateView((s) => s[menuKey]);
   const none = useOnlyFavorites();
   if (none) return null;
-  if (menu === "hidden") return <span data-tool-menu={menu} hidden={true} />;
   return (
     <div
       data-tool-menu={menu}

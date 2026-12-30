@@ -4740,8 +4740,8 @@ def _byte_tokenizer(kind):
 def test_mlx_logprob_bytes_rebuild_a_split_character(monkeypatch, kind):
     from core.inference import mlx_inference
 
+    tokenizer = _byte_tokenizer(kind)  # Transformers looks for mlx while it loads
     _install_fake_mlx(monkeypatch)
-    tokenizer = _byte_tokenizer(kind)
     text = "x\U0001f60d\u00e9x"
     ids = tokenizer.encode(text, add_special_tokens = False)
     pieces = [mlx_inference._token_bytes_text(tokenizer, i) for i in ids]

@@ -25,14 +25,13 @@ test("a running picture says its step and the time left, and no time before ther
   assert.equal(runText({ label: "OpenAI is making the clip…", progress: 0.4 }), "OpenAI is making the clip… · 40%");
 });
 
-test("Images and Video hand the server's time left to the picture and to the prompt bar", () => {
-  for (const [page, part] of [["images/images-page", "images"], ["video/video-page", "video"]]) {
+test("Images and Video hand the server's time left to the picture, and the prompt bar does not repeat it", () => {
+  for (const page of ["images/images-page", "video/video-page"]) {
     const text = readSrc(`features/${page}.tsx`);
     assert.match(text, /const timeLeft = [\s\S]{0,90}eta_seconds \?/);
     assert.match(text, /left: [^\n]*timeLeft\(step\) \?\? undefined/);
-    assert.match(text, new RegExp(`data-testid="${part}-time-left"`));
+    assert.equal(text.match(/\btimeLeft\b/g)?.length, 2);
   }
-  assert.doesNotMatch(readSrc("features/create/create.css"), /data-count/);
 });
 
 test("Images, Video and Audio carry the same way to each other", () => {

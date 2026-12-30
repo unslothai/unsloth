@@ -29,19 +29,7 @@ function clamp(value: number, limit: number): number {
   return Math.max(-limit, Math.min(limit, value));
 }
 
-export type MediaInset = {
-  top: number;
-  right: number;
-  bottom: number;
-  left: number;
-  middle?: number;
-};
-
-export function placedLeft(width: number, stage: number, { left, right, middle }: MediaInset): number {
-  const end = stage - right - width;
-  const at = middle === undefined ? (left + end) / 2 : middle - width / 2;
-  return Math.max(left, Math.min(end, at));
-}
+export type MediaInset = { top: number; right: number; bottom: number; left: number };
 
 const NO_INSET: MediaInset = { top: 0, right: 0, bottom: 0, left: 0 };
 
@@ -98,21 +86,6 @@ export function MediaZoomStage({
       ? Math.min(room.width / natural.width, room.height / natural.height)
       : null;
   useEffect(() => onFitScale(fit), [fit, onFitScale]);
-
-  const half =
-    stage && inset.middle !== undefined
-      ? Math.min(
-          inset.middle - inset.left,
-          stage.width - inset.right - inset.middle,
-        )
-      : 0;
-  const clear =
-    stage && inset.middle !== undefined && half > 0
-      ? {
-          left: inset.middle - half,
-          right: stage.width - inset.middle - half,
-        }
-      : inset;
 
   const scale = zoom === "fit" ? fit : zoom;
   const box =
@@ -248,7 +221,7 @@ export function MediaZoomStage({
                 height: box.height,
                 left:
                   room && box.width <= room.width
-                    ? placedLeft(box.width, stage.width, inset)
+                    ? inset.left + (room.width - box.width) / 2
                     : (stage.width - box.width) / 2,
                 top:
                   room && box.height <= room.height
@@ -259,9 +232,9 @@ export function MediaZoomStage({
             : // Until measured, the clear area already matches fit, so nothing moves on load.
               // Longhands, not `inset`: React clears a removed shorthand after setting `left`.
               {
-                left: clear.left,
+                left: inset.left,
                 top: inset.top,
-                width: `calc(100% - ${clear.left + clear.right}px)`,
+                width: `calc(100% - ${inset.left + inset.right}px)`,
                 height: `calc(100% - ${inset.top + inset.bottom}px)`,
               }
         }

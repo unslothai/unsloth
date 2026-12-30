@@ -658,6 +658,24 @@ def test_load_refuses_a_tier_whose_weights_cannot_fit(fake_runtime, monkeypatch)
     assert spy.plans
 
 
+def test_load_reads_the_card_again_before_it_refuses(fake_runtime, monkeypatch):
+    import core.inference.video as V
+
+    spy = _spoof(monkeypatch, tier_gib = 24)
+    full = V.settled_snapshot_device_memory()
+    busy = dataclasses.replace(full, free_mib = 3800)
+    monkeypatch.setattr(V, "settled_snapshot_device_memory", lambda *a, **k: busy)
+    monkeypatch.setattr(V, "_video_offload_vram_floor_mib", lambda pipe, plan, **k: 12000)
+    now = [busy]
+    monkeypatch.setattr(V, "snapshot_device_memory", lambda *a, **k: now[0])
+    with pytest.raises(RuntimeError, match = "3.7 GiB is available"):
+        VideoBackend().load_pipeline(FAMILIES["wan2.2-t2v-a14b"])
+    assert not spy.plans
+    now[0] = full
+    VideoBackend().load_pipeline(FAMILIES["wan2.2-t2v-a14b"])
+    assert spy.plans
+
+
 def test_generate_refuses_below_the_offload_floor(fake_runtime, monkeypatch, tmp_path):
     backend = VideoBackend()
     _load_gguf(backend, tmp_path)
