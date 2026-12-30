@@ -30,6 +30,7 @@ _WHOLE_BATCH = (
     "synced_gpus", "prompt_lookup_num_tokens", "assistant_early_exit", "use_mtp", "token_healing", "max_time",
     "stop_strings",
 )  # fmt: skip
+_PEFT_REFUSALS = ("Length of `adapter_names`", "does not support mixed adapter batches")
 _LOCKS, _NEW_LOCK = weakref.WeakKeyDictionary(), threading.Lock()
 
 
@@ -132,6 +133,17 @@ def _language_layers(model):
     return ()
 
 
+def _routed_lora(model):
+    """Whether LoRA sits on MoE experts. They see tokens, not rows, so PEFT refuses a mixed batch there."""
+    from peft.tuners.lora import LoraLayer
+    return any(
+        isinstance(module, LoraLayer)
+        # Fused experts are wrapped parameters; others are layers in a list of experts.
+        and (type(module).__name__ == "ParamWrapper" or "experts" in name.split("."))
+        for name, module in model.named_modules()
+    )
+
+
 def _covers_the_model(model, names):
     """Whether these adapters have LoRA on nearly all linear layers of the language model, as when timed."""
     from peft.tuners.lora import LoraLayer
@@ -160,7 +172,12 @@ def _covers_the_model(model, names):
     return layers_with >= least * layers > 0 and size_with >= WEIGHT_SHARE * size
 
 
-def _rows_per_adapter(model, args, kwargs):
+def _rows_per_adapter(
+    model,
+    args,
+    kwargs,
+    only_if_faster = True,
+):
     """{adapter: its rows} if one generate() per adapter gives what the mixed batch would, else None."""
     from peft import PeftModel
     from peft.tuners.lora import LoraLayer
@@ -213,6 +230,8 @@ def _rows_per_adapter(model, args, kwargs):
             if "__base__" in module.active_adapters:
                 return None  # called from inside a mixed batch, whose hooks would route these rows
             layers.append(module.get_base_layer())
+    if not only_if_faster or _routed_lora(model):
+        return rows
     if len(rows) > _most_adapters(model, layers, ids, args, kwargs):
         return None
     return rows if len(rows) == 1 or _covers_the_model(model, set(rows)) else None
@@ -310,7 +329,16 @@ def _generate_per_adapter(generate):
             rows = _rows_per_adapter(self, args, kwargs)
             STATS["mixed" if rows is None else "split"] += 1
             if rows is None:
-                return generate(self, *args, **kwargs)
+                try:
+                    return generate(self, *args, **kwargs)
+                except ValueError as error:
+                    # Some shared experts and routers see tokens instead of rows too: found out in the first step.
+                    if not any(text in str(error) for text in _PEFT_REFUSALS):
+                        raise
+                    rows = _rows_per_adapter(self, args, kwargs, only_if_faster = False)
+                    if rows is None:
+                        raise
+                STATS["split"] += 1
             return _generate_split(generate, self, rows, args, kwargs)
 
     return wrapped
