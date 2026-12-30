@@ -2539,3 +2539,31 @@ def test_the_reference_tells_two_audio_cpp_files_of_one_folder_apart(stub):
     assert first != ref(gguf_variant = "se-48k/F32", gguf_file = "mossformer2-se-48k-f32.gguf")
     assert first == ref(gguf_variant = "F16", gguf_file = "mossformer2-sr-48k-f16.gguf")
     assert ref(gguf_variant = "sr-48k/F16") != ref(gguf_variant = "se-48k/F32")
+
+
+def test_the_status_names_the_model_it_describes(stub, monkeypatch):
+    stub["use"]("org/one", _speak_info())
+    shown = inference._loaded_model_ref()
+
+    def other_device_loads(*_args):
+        stub["use"]("org/two", _speak_info())
+        return False
+
+    monkeypatch.setattr(inference, "_stored_trust_remote_code", lambda *_a: None)
+    monkeypatch.setattr(inference, "_offline_guarded", other_device_loads)
+    status = asyncio.run(inference.get_status(current_subject = "s"))
+    assert (status.active_model, status.model_ref) == ("org/one", shown)
+    assert inference._loaded_model_ref() != shown
+
+
+def test_a_status_poll_never_builds_the_backend(monkeypatch):
+    from core.inference import orchestrator
+
+    def built():
+        raise AssertionError("built")
+
+    monkeypatch.setattr(orchestrator, "_inference_backend", None)
+    monkeypatch.setattr(orchestrator, "get_inference_backend", built)
+    monkeypatch.setattr(inference, "get_inference_backend", built)
+    status = asyncio.run(inference.get_status(current_subject = "s"))
+    assert (status.active_model, status.model_ref) == (None, None)

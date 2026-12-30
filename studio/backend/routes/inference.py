@@ -27466,8 +27466,6 @@ async def inference_status(
 async def get_status(current_subject: str, model: Optional[str] = None):
     slot = await _route_to_extra_slot(model, touch = False)
     response = await _slot_status(current_subject)
-    if isinstance(response, InferenceStatusResponse):
-        response.model_ref = await asyncio.to_thread(_loaded_model_ref)
     if isinstance(response, InferenceStatusResponse) and response.is_gguf:
         (
             response.resident_mib,
@@ -27511,21 +27509,31 @@ async def get_status(current_subject: str, model: Optional[str] = None):
     return response
 
 
-def _loaded_model_ref() -> Optional[str]:
+def _opaque_model_ref(*parts) -> str:
     """Opaque: a local model's identity is a path on this computer."""
+    return _hashlib.sha256(json.dumps(parts, default = str).encode()).hexdigest()[:16]
+
+
+def _gguf_model_ref(llama) -> str:
+    fields = ("model_identifier", "hf_variant", "_gguf_path")
+    return _opaque_model_ref("gguf", *(getattr(llama, field, None) for field in fields))
+
+
+def _active_model_ref(name: Optional[str], entry: Optional[dict]) -> Optional[str]:
+    if not name:
+        return None
+    entry = entry or {}
+    # One audio.cpp folder holds files for different work; a key shifts when a file is downloaded.
+    return _opaque_model_ref("model", name, entry.get("gguf_file") or entry.get("gguf_variant"))
+
+
+def _loaded_model_ref() -> Optional[str]:
     llama = get_llama_cpp_backend()
     if getattr(llama, "is_loaded", False):
-        fields = ("model_identifier", "hf_variant", "_gguf_path")
-        parts = ("gguf", *(getattr(llama, field, None) for field in fields))
-    else:
-        backend = get_inference_backend()
-        name = getattr(backend, "active_model_name", None)
-        if not name:
-            return None
-        entry = (getattr(backend, "models", None) or {}).get(name) or {}
-        # One audio.cpp folder holds files for different work; a key shifts when a file is downloaded.
-        parts = ("model", name, entry.get("gguf_file") or entry.get("gguf_variant"))
-    return _hashlib.sha256(json.dumps(parts, default = str).encode()).hexdigest()[:16]
+        return _gguf_model_ref(llama)
+    backend = _peek_inference_backend()
+    name = getattr(backend, "active_model_name", None)
+    return _active_model_ref(name, (getattr(backend, "models", None) or {}).get(name))
 
 
 # Set by the audio routes; read once the request's model, kept models included, is settled.
@@ -27534,11 +27542,11 @@ _EXPECTED_AUDIO_MODEL: "contextvars.ContextVar[Optional[str]]" = contextvars.Con
 )
 
 
-async def _require_expected_audio_model() -> None:
+def _require_expected_audio_model() -> None:
     expected = _EXPECTED_AUDIO_MODEL.get()
     if expected is None:
         return
-    loaded = await asyncio.to_thread(_loaded_model_ref)
+    loaded = _loaded_model_ref()
     if loaded is not None and loaded != expected:
         raise HTTPException(status_code = 409, detail = model_changed_msg("audio"))
 
@@ -27792,6 +27800,7 @@ async def _slot_status(current_subject: str):
             return InferenceStatusResponse(
                 active_model = _display_model_id,
                 model_identifier = _reported_model_identifier,
+                model_ref = _gguf_model_ref(llama_backend),
                 native_load_id = getattr(llama_backend, "_native_load_id", None)
                 if _native_grant_backed
                 else None,
@@ -27892,6 +27901,7 @@ async def _slot_status(current_subject: str):
             tensor_parallel = bool(model_info.get("tensor_parallel", False)),
             active_model = _active,
             model_identifier = _active,
+            model_ref = _active_model_ref(_active, model_info),
             is_vision = is_vision,
             is_gguf = False,
             is_local_model = bool(_active and is_local_path(_active)),
@@ -28255,7 +28265,7 @@ async def _generate_tts_wav(
     )
     if requested_model == _RELOAD_ONLY_MODEL:
         await _route_to_kept_audio_model(workflow or "speak")
-    await _require_expected_audio_model()
+    _require_expected_audio_model()
     # Recheck after loading: with nothing loaded, the earlier check passes everything.
     _raise_if_prompt_leaves_no_speech_budget(text)
 
@@ -29147,7 +29157,7 @@ async def _run_music_workflow(
     )
     if not body.model:
         await _route_to_kept_audio_model("music")
-    await _require_expected_audio_model()
+    _require_expected_audio_model()
     backend = await asyncio.to_thread(get_inference_backend)
     if not backend.active_model_name:
         raise HTTPException(
@@ -29844,7 +29854,7 @@ async def _run_separation(
     )
     if not body.model:
         await _route_to_kept_audio_model("separate")
-    await _require_expected_audio_model()
+    _require_expected_audio_model()
     backend = await asyncio.to_thread(get_inference_backend)
     model_info = (
         backend.models.get(backend.active_model_name, {}) if backend.active_model_name else {}
