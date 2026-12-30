@@ -3578,6 +3578,10 @@ class ChatCompletionRequest(BaseModel):
     image_generator: Optional[str] = Field(
         None, min_length = 1, description = "Downloaded image generator for this local chat request."
     )
+    image_generator_build: Optional[Literal["full", "diffusers", "sd_cpp"]] = Field(
+        None,
+        description = "Build of image_generator to load: the 16-bit model, or its GGUF on one engine. Unset: Auto.",
+    )
     confirm_paid_images: Optional[bool] = Field(
         None,
         description = "[x-unsloth] False: image_generator may order pictures that a provider charges for without "
@@ -7132,6 +7136,9 @@ class DiffusionDownloadPlanResponse(BaseModel):
         "check refused the pick (send allow_oversized_load to attempt it anyway), 'no-engine-package' when "
         "stable-diffusion.cpp has no build for this system and accelerator, 'needs_pytorch' when the pick needs "
         "PyTorch and this install has none; null otherwise.",
+    )
+    engine: Optional[Literal["diffusers", "sd_cpp", "mlx"]] = Field(
+        None, description = "Engine the files are planned for; null when no family was resolved."
     )
     precision_options: Optional[Dict[str, Optional[str]]] = Field(
         None,
