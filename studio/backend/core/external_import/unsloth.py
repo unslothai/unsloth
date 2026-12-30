@@ -393,44 +393,80 @@ def copy_documents(
 
 
 def _copy_chat_files(
-    db: Path,
-    session_id: str,
-    thread_id: str,
-    project_id: Optional[str],
-    messages: list[dict],
-    summary: ImportSummary,
+    db: Path, sessions: dict[str, str], thread_id: str, messages: list[dict], summary: ImportSummary
 ) -> None:
     from core.inference import tools
 
-    project_session = tools.project_session_id(project_id) if project_id else None
+    projects = {}
+    prefix = tools.project_session_id("")
     files: dict[str, set[str]] = {}
+
+    def remap(record: dict, fallback = None) -> Optional[str]:
+        old = record.get("sessionId")
+        if not isinstance(old, str):
+            return None
+        if old in sessions:
+            record["sessionId"] = sessions[old]
+            record.pop("folder", None)
+            return old
+        if not old.startswith(prefix):
+            return None
+        if old not in projects:
+            with read_only_db(db) as conn:
+                row = conn.execute(
+                    "SELECT * FROM chat_projects WHERE id=?", (old[len(prefix) :],)
+                ).fetchone()
+            projects[old] = studio_db._chat_project_from_row(row) if row else None
+        project = projects[old]
+        slot = record.pop("folder", fallback)
+        if project:
+            if slot is None:
+                slot = project["unmarkedFolder"]
+            folders = project["folders"]
+            entry = folders[slot] if type(slot) is int and 0 <= slot < len(folders) else None
+            if entry and not entry.get("unsure") and not entry.get("workingFolder"):
+                record["sessionId"] = thread_id
+                return old
+        record.pop("sessionId")
+        return None
+
     for message in messages:
+        metadata = message.get("metadata")
+        if isinstance(metadata, dict) and isinstance(metadata.get("custom"), dict):
+            metadata = metadata["custom"]
+        details = metadata.get("responseDetails") if isinstance(metadata, dict) else None
+        fallback = details.get("folder") if isinstance(details, dict) else None
+        if isinstance(details, dict):
+            remap(details)
         for part in message["content"] or []:
             if not isinstance(part, dict) or part.get("type") != "tool-call":
                 continue
             result = part.get("result")
             if not isinstance(result, dict) or not isinstance(result.get("sessionId"), str):
                 continue
-            old = result["sessionId"]
-            if old in (session_id, project_session) and isinstance(result.get("files"), list):
-                result["sessionId"] = thread_id
-                result.pop("folder", None)
-                files.setdefault(old, set()).update(
-                    file["name"]
-                    for file in result["files"]
-                    if isinstance(file, dict) and isinstance(file.get("name"), str)
-                )
+            old = remap(result, fallback)
+            if not isinstance(result.get("files"), list):
+                continue
+            names = {
+                file["name"]
+                for file in result["files"]
+                if isinstance(file, dict) and isinstance(file.get("name"), str)
+            }
+            if old:
+                files.setdefault(old, set()).update(names)
+            elif "sessionId" not in result:
+                summary.missing_documents.extend(sorted(names))
     for old, names in files.items():
         if names:
             _copy_downloads(
-                db, old, project_id if old == project_session else None, thread_id, names, summary
+                db, old, projects.get(old), sessions.get(old, thread_id), names, summary
             )
 
 
 def _copy_downloads(
     db: Path,
     session_id: str,
-    project_id: Optional[str],
+    project: Optional[dict],
     thread_id: str,
     files: set[str],
     summary: ImportSummary,
@@ -444,13 +480,9 @@ def _copy_downloads(
     try:
         home = db.parent.resolve()
         folder = home / contents.CHAT_FILES / tools._sandbox_name(session_id)
-        if project_id:
-            with read_only_db(db) as conn:
-                row = conn.execute(
-                    "SELECT * FROM chat_projects WHERE id=?", (project_id,)
-                ).fetchone()
+        if project:
             # A copied install may include Projects. Never follow paths supplied by its database.
-            root = dict(row).get("root_path") if row else None
+            root = project["rootPath"]
             leaf = PureWindowsPath(root).name if isinstance(root, str) else ""
             if contents.is_plain_name(leaf):
                 managed = home / "Projects" / leaf / "sandbox"
@@ -499,6 +531,14 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         if row is None:
             raise OSError(f"chat {session_id} is gone")
         thread = studio_db._chat_thread_from_row(row)
+        sessions = {session_id: thread_id}
+        ancestor = thread["forkedFromThreadId"]
+        while ancestor and ancestor not in sessions:
+            sessions[ancestor] = thread_id_for(SOURCE, ancestor)
+            parent = conn.execute(
+                "SELECT forked_from_thread_id FROM chat_threads WHERE id=?", (ancestor,)
+            ).fetchone()
+            ancestor = parent[0] if parent else None
         rows = conn.execute(
             "SELECT * FROM chat_messages WHERE thread_id = ? ORDER BY created_at, id", (session_id,)
         ).fetchall()
@@ -536,7 +576,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         thread = _thread_fields(thread, tools_off = scene is not None),
         by_time = True,
         on_new = partial(_save_scene, db, thread_id, scene) if scene else None,
-        on_messages = partial(_copy_chat_files, db, session_id, thread_id, thread["projectId"]),
+        on_messages = partial(_copy_chat_files, db, sessions, thread_id),
     )
 
 

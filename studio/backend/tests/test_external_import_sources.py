@@ -1439,13 +1439,19 @@ def test_unsloth_import_keeps_chat_downloads(other, monkeypatch, reimport):
     }
     with monkeypatch.context() as m:
         m.setenv("UNSLOTH_STUDIO_HOME", str(other))
-        message = _msg("t2", 3, "t2-m2", "assistant", [call])
+        details = {"sessionId": "t2", "folder": 0, "tokens": 12}
+        message = _msg("t2", 3, "t2-m2", "assistant", [call], metadata = {"responseDetails": details})
         studio_db.sync_chat_messages("t2", [message], prune_missing = False)
+        if not reimport:
+            ids = iter(["fork-1", "fork-2", "fork-3"])
+            studio_db.fork_chat_thread("t2", "t2-m3", "fork", 40, lambda: next(ids))
     summary = run_import(unsloth.SOURCE, home = other)
-    assert summary.missing_documents == ["missing.txt"]
+    assert set(summary.missing_documents) == {"missing.txt"}
     tid = _thread(unsloth.SOURCE, "t2")["id"]
-    saved = studio_db.list_chat_messages(tid)[-1]["content"][0]["result"]
-    assert saved["sessionId"] == tid
+    for sid in ["t2"] if reimport else ["fork", "t2"]:
+        saved = studio_db.list_chat_messages(thread_id_for(unsloth.SOURCE, sid))[-1]
+        assert saved["content"][0]["result"]["sessionId"] == tid
+        assert saved["metadata"]["responseDetails"] == {"sessionId": tid, "tokens": 12}
     local = Path(tools.managed_workdir(tid))
     assert {item["id"] for item in library._sandbox_items()} == {
         f"sandbox:{tid}:{name}" for name in originals
@@ -1460,8 +1466,10 @@ def test_unsloth_import_keeps_chat_downloads(other, monkeypatch, reimport):
     assert (folder / "March.csv").read_bytes() == originals["March.csv"]
 
 
-@pytest.mark.parametrize("included", [True, False])
-def test_unsloth_project_downloads_only_from_the_selected_install(other, monkeypatch, included):
+@pytest.mark.parametrize("included,linked", [(True, False), (False, False), (True, True)])
+def test_unsloth_project_downloads_only_from_the_selected_install(
+    other, monkeypatch, included, linked
+):
     from core.inference import tools
 
     with monkeypatch.context() as m:
@@ -1476,16 +1484,27 @@ def test_unsloth_project_downloads_only_from_the_selected_install(other, monkeyp
         folder = Path(tools.managed_workdir(session))
         assert folder == Path(project["sandboxPath"])
         (folder / "plan.csv").write_bytes(b"one")
-        result = {"sessionId": session, "folder": 0, "files": [{"name": "plan.csv"}]}
+        chosen = other.parent / "chosen"
+        chosen.mkdir()
+        (chosen / "plan.csv").write_bytes(b"two")
+        stat = chosen.stat()
+        current = studio_db.set_chat_project_working_folder(
+            "p3", str(chosen), (stat.st_dev, stat.st_ino)
+        )
+        result = {
+            "sessionId": session,
+            "folder": current["folder"] if linked else 0,
+            "files": [{"name": "plan.csv"}],
+        }
         call = {"type": "tool-call", "toolCallId": "a", "toolName": "python", "result": result}
         _add_source_reply(other, monkeypatch, "t1-m2", [call])
     summary = run_import(unsloth.SOURCE, home = other)
-    assert summary.missing_documents == ([] if included else ["plan.csv"])
+    assert summary.missing_documents == ([] if included and not linked else ["plan.csv"])
     tid = _thread(unsloth.SOURCE, "t1")["id"]
     saved = studio_db.list_chat_messages(tid)[-1]["content"][0]["result"]
-    assert saved["sessionId"] == tid and "folder" not in saved
+    assert saved.get("sessionId") == (None if linked else tid) and "folder" not in saved
     local = Path(tools.managed_workdir(tid)) / "plan.csv"
-    if included:
+    if included and not linked:
         assert local.read_bytes() == b"one"
     else:
         assert not local.exists()
