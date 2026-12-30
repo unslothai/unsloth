@@ -4,7 +4,6 @@
 // The setup column of Config sweeps: what to vary, which rows to run, and the Run button.
 
 import { SegmentedTabsList } from "@/components/segmented-tabs";
-import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
