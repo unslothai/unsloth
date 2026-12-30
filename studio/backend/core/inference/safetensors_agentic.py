@@ -709,15 +709,20 @@ def run_safetensors_tool_loop(
         compaction_receipt_field,
         prompt_budget,
     )
-    from core.inference.studio_tool_loop import _WEB_FETCH_CONCURRENCY, _web_fetch_host
+    from core.inference.studio_tool_loop import (
+        _WEB_FETCH_CONCURRENCY,
+        _web_fetch_host,
+        _web_host_is_free,
+    )
     from core.inference.tool_stream_exec import stream_tool_execution
     from core.inference.tools import (
         _PAGE_CONTEXT_SHARE,
         ROOM_FOR_MOST,
         LaterRoom,
         PythonCallAnalyses,
-        StartedUrlRead,
-        is_own_file_url,
+        StartedWebCall,
+        names_own_file,
+        on_web_call,
     )
     from state.tool_policy import (
         account_tool_stream,
@@ -1819,10 +1824,12 @@ def run_safetensors_tool_loop(
         # Fixed for the turn: the first executed call releases a forced choice mid-batch.
         _forced_turn = not forced_resolved and forced_tool_name(tool_choice) is not None
 
-        def _start_following_reads(_call_index, _host, _key):
-            _hosts = {_host, *(_started[1] for _started in _started_reads.values())}
+        def _start_following_reads(_call_index, _host, _key, _begun):
+            _hosts = [_host, *(_started[1] for _started in _started_reads.values())]
             _keys = {_key, *(_started[0].key for _started in _started_reads.values())}
             _next = max(_started_reads, default = _call_index) + 1
+            if _started_reads:
+                _begun = _started_reads[_next - 1][2].begun
             while _next < len(tool_calls) and len(_hosts) < _WEB_FETCH_CONCURRENCY:
                 _function = tool_calls[_next].get("function") or {}
                 # By raw name first: preparing an MCP call can load tools.
@@ -1832,10 +1839,9 @@ def run_safetensors_tool_loop(
                 _next_host = _web_fetch_host(_spec.tool_name, _spec.arguments)
                 if (
                     not _spec.should_execute
-                    or _next_host is None
-                    or _next_host in _hosts
+                    or not _web_host_is_free(_next_host, _hosts)
                     or _spec.key in _keys
-                    or is_own_file_url(_spec.arguments["url"], session_id)
+                    or names_own_file(_spec.arguments, session_id)
                     or compaction_receipt_field(_spec.arguments) is not None
                 ):
                     return
@@ -1866,14 +1872,17 @@ def run_safetensors_tool_loop(
                 _started_reads[_next] = (
                     _spec,
                     _next_host,
-                    StartedUrlRead(
-                        _spec.arguments["url"].strip(),
+                    StartedWebCall(
+                        _spec.arguments,
                         None if tool_call_timeout >= 9999 else tool_call_timeout,
                         cancel_event,
                         website_policy,
+                        previous = _begun,
+                        **_search_images_kwargs(execute_tool, _spec.tool_name),
                     ),
                 )
-                _hosts.add(_next_host)
+                _begun = _started_reads[_next][2].begun
+                _hosts.append(_next_host)
                 _keys.add(_spec.key)
                 _next += 1
 
@@ -1985,6 +1994,7 @@ def run_safetensors_tool_loop(
                 arguments = decision.arguments,
                 prompted = needs_confirm,
                 sandbox_level = sandbox_level,
+                session_id = session_id,
                 python_analyses = python_analyses,
             )
             approval_id = new_approval_id() if needs_confirm else ""
@@ -2079,15 +2089,24 @@ def run_safetensors_tool_loop(
                 or strict_isolation
             ):
                 _started_read = None
+            _call_begun = None
             _read_host = _web_fetch_host(decision.tool_name, decision.arguments)
             if (
                 _read_host is not None
+                and _call_index + 1 < len(tool_calls)
                 and not _forced_turn
                 and mcp_image is None
                 and not (cancel_event is not None and cancel_event.is_set())
                 and _accepts_kwarg(execute_tool, "started_read")
             ):
-                _start_following_reads(_call_index, _read_host, decision.key)
+                if _started_read is None:
+                    _call_begun = threading.Event()
+                _start_following_reads(
+                    _call_index,
+                    _read_host,
+                    decision.key,
+                    _started_read.begun if _started_read else _call_begun,
+                )
 
             def _invoke_tool(
                 _output_callback,
@@ -2097,6 +2116,7 @@ def run_safetensors_tool_loop(
                 _strict = strict_isolation,
                 _analyses = python_analyses,
                 _read = _started_read,
+                _begun = _call_begun,
             ):
                 tool_controller.before_tool(_decision)
                 kwargs = dict(
@@ -2254,6 +2274,8 @@ def run_safetensors_tool_loop(
                     kwargs["background_tasks"] = True
                 if _read is not None:
                     kwargs["started_read"] = _read
+                if _begun is not None:
+                    on_web_call(_begun.set)
                 return _decision.run(execute_tool, **kwargs)
 
             try:
@@ -2266,6 +2288,9 @@ def run_safetensors_tool_loop(
             except Exception as exc:
                 logger.exception("Tool %s raised: %s", decision.tool_name, exc)
                 result = f"Error: tool raised an exception: {exc}"
+            finally:
+                if _call_begun is not None:
+                    _call_begun.set()
 
             result = rag_progress.annotate(decision.tool_name, result)
             completion = tool_controller.record_result(decision, result)

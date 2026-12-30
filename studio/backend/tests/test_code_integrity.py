@@ -258,6 +258,21 @@ def test_windows_own_text_is_recognised():
     assert code_integrity_block_reason(error) is not None
 
 
+@pytest.mark.parametrize("absent", [True, False])
+def test_a_failed_import_of_a_missing_torch_names_the_full_install(monkeypatch, absent):
+    from core.inference import torch_free
+
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: absent)
+    missing = ModuleNotFoundError("No module named 'torch'", name = "torch")
+    wrapped = RuntimeError("diffusers could not import")
+    wrapped.__cause__ = missing
+    for error in (missing, wrapped):
+        said = failed_import_message(error, "Training", "own")
+        assert said == (torch_free.torch_required_for("Training") if absent else "own")
+    other = ModuleNotFoundError("No module named 'numpy'", name = "numpy")
+    assert failed_import_message(other, "This model") == f"Failed to import ML libraries: {other}"
+
+
 def test_a_failed_import_names_a_library_that_was_refused_before_it(monkeypatch):
     late = ImportError("cannot import name 'NP_SUPPORTED_MODULES' from 'torch._dynamo.utils'")
     plain = f"Failed to import ML libraries: {late}"

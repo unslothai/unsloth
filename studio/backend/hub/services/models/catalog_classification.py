@@ -16,6 +16,7 @@ from hub.services.models.common import (
     _local_path_can_chat,
     _read_local_json_object,
 )
+from utils.scan_memo import memoized
 from utils import gguf_archs as _gguf_archs
 from utils.gguf_archs import (
     SPEECH_GGUF_ARCHS,
@@ -96,7 +97,7 @@ def _gguf_architecture(path: str) -> Optional[str]:
     if not file_contents_available_locally(path):
         return None
     from utils.models.gguf_metadata import read_gguf_architecture
-    return read_gguf_architecture(path)
+    return memoized(("gguf_architecture", str(path)), lambda: read_gguf_architecture(path))
 
 
 def _family_buildable_for_listing(family, *, model_kind: str) -> bool:
@@ -685,6 +686,23 @@ def local_audio_workflows(model, audio_type: Optional[str]) -> Optional[list[str
         return None
     model = _local_probe_model(model)
     return _gguf_path_audio_workflows(model.path, (model.model_id, model.display_name, model.id))
+
+
+def local_audio_tools(model, task: Optional[str]) -> Optional[list[str]]:
+    from core.inference import audio_cpp_models as acm
+
+    if task not in acm.HUB_TASKS.values():
+        return None
+    found: set[str] = set()
+    try:
+        path = Path(_local_probe_model(model).path)
+        for gguf in [path] if path.is_file() else _iter_gguf_paths(path):
+            if is_audio_cpp_gguf_architecture(_gguf_architecture(str(gguf))):
+                resolved = acm.resolve(str(gguf), network = False)
+                found.update(resolved.tools if resolved is not None else ())
+    except Exception:  # noqa: BLE001 - an unreadable file names no tool
+        return None
+    return [tool for tool in acm.AUDIO_TOOL_IDS if tool in found] or None
 
 
 def _local_model_classification(model) -> tuple[Optional[str], Optional[str]]:

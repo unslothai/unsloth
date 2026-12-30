@@ -3,6 +3,8 @@
 
 import { Spinner } from "@/components/ui/spinner";
 import { createElement } from "react";
+import { toast as sonner } from "sonner";
+import { saysPyTorchIsMissing, upgradeAction } from "./full-install-prompt";
 
 function createLoadingToastIcon() {
   return createElement(Spinner, {
@@ -10,6 +12,18 @@ function createLoadingToastIcon() {
   });
 }
 
-export { toast } from "sonner";
+const error: typeof sonner.error = (message, options) =>
+  sonner.error(
+    message,
+    !options?.action && [message, options?.description].some(saysPyTorchIsMissing)
+      ? { ...options, action: upgradeAction() }
+      : options,
+  );
+
+export const toast: typeof sonner = Object.assign(
+  ((message, options) => sonner(message, options)) as typeof sonner,
+  sonner,
+  { error },
+);
 export type { ExternalToast } from "sonner";
 export { createLoadingToastIcon };

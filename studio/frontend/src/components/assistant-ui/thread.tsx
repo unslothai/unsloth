@@ -45,6 +45,12 @@ import {
   GeneratedImageOverlayProvider,
   useGeneratedImageOverlay,
 } from "@/components/assistant-ui/generated-image-overlay-context";
+import { withoutSourceMarks } from "@/components/assistant-ui/citation-refs";
+import {
+  type MessageParts,
+  citationsByNumber,
+  numberedCitations,
+} from "@/components/assistant-ui/citation-utils";
 import { AutoReadAloud } from "@/components/assistant-ui/auto-read-aloud";
 import { VoiceShortcuts } from "@/components/assistant-ui/voice-shortcuts";
 import { SelectionQuoteLayer } from "@/components/assistant-ui/selection-quote-layer";
@@ -410,7 +416,7 @@ import {
   PROMPT_QUEUE_STOP_EVENT,
 } from "@/features/chat/utils/prompt-queue-events";
 import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
-import { saveMarkdownAsProjectSource } from "@/features/rag";
+import { filesOutsideProject, saveMarkdownAsProjectSource } from "@/features/rag";
 import {
   CONVERSATION_MARKDOWN_LABEL,
   CONVERSATION_HTML_LABEL,
@@ -427,6 +433,7 @@ import {
   discardQueuedChatRunSettings,
   discardQueuedChatRunSettingsForThread,
   hasPreStreamRunReservation,
+  ownsLocalPick,
   localPromptQueueModelBoundary,
   notifyPromptQueueRunFailed,
   planLocalPromptQueueStop,
@@ -541,7 +548,7 @@ import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { useChatShortcutClaims } from "@/features/chat/side-chat-focus";
-import { SideChatOriginContext, sendToMainChat } from "@/features/chat/side-chat-return";
+import { SideChatOriginContext, sendToMainChat, threadOfChat, useThreadOfChat } from "@/features/chat/side-chat-return";
 import { useBrowserStore } from "@/features/browser";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
 import { CreateImageMenuItem, CreateImagePill } from "@/features/chat/create-image-toggle";
@@ -655,6 +662,7 @@ import { projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/proj
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
 import { draftPasteOf, noteComposerCopy, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
+import { noteSentMessage } from "@/features/chat/utils/typed-sites";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
 import { keepDraftFiles } from "@/features/chat/utils/draft-files";
 import { isToolOnlyFile, temporaryChatRefusal } from "@/features/chat/open-document-accept";
@@ -700,6 +708,7 @@ import {
 } from "@/hooks/use-composer-rows";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { useExpandedComposerFill } from "./use-expanded-composer-fill";
+import { WritingSizeIcon } from "./writing-size-icon";
 import { nativeAttachmentOwner, useNativeAttachmentDrain } from "./use-native-attachment-drain";
 import { watchComposerClearance } from "@/lib/toast-offset";
 
@@ -734,6 +743,7 @@ function followUpShortcutBehavior(event: {
 // module scope and runningByThreadId let queues survive Composer remounts and advance off-screen.
 type PromptQueueTarget = {
   getDocumentThreadId: () => string | null;
+  getBesideThreadId?: () => string | null;
   getQueueProjectId: () => string | null;
   getRunningThreadIds: () => string[];
   awaitingAnswer: () => boolean;
@@ -976,13 +986,16 @@ async function targetHasIndexingDocuments(item: PromptQueueItem) {
   }
   const threadId = item.target.getDocumentThreadId();
   try {
-    if (threadId && item.target.usesThreadDocuments) {
-      if (knowledgeBaseUploadCount(threadId) > 0) {
-        return true;
-      }
-      const documents = await listThreadDocuments(threadId);
-      if (documents.some(indexingDocument)) {
-        return true;
+    if (item.target.usesThreadDocuments) {
+      for (const id of [threadId, item.target.getBesideThreadId?.()]) {
+        if (!id) continue;
+        if (knowledgeBaseUploadCount(id) > 0) {
+          return true;
+        }
+        const documents = await listThreadDocuments(id);
+        if (documents.some(indexingDocument)) {
+          return true;
+        }
       }
     }
     for (const kbId of item.target.knowledgeBaseIds) {
@@ -3908,6 +3921,7 @@ const Composer: FC<{
     ({ composer }) => composer.attachments.length > 0,
   );
   const failedFile = useAuiState(({ composer }) => firstFailedFile(composer.attachments));
+  const photoEditFailed = useAuiState(({ composer }) => composer.attachments.some((attachment) => "editFailed" in attachment));
   const failedImageId = useAuiState(({ composer }) =>
     composer.attachments.find(
       (attachment) =>
@@ -3936,7 +3950,7 @@ const Composer: FC<{
       ),
   );
   const composerAttachmentSignature = useAuiState(({ composer }) =>
-    composer.attachments.map((attachment) => attachment.id).join(","),
+    composer.attachments.map(({ id, file }) => `${id}:${file?.size}`).join(","),
   );
   const composerHasFiles = useAuiState(({ composer }) =>
     composer.attachments.some(({ file }) => draftPasteOf(file) === undefined),
@@ -4108,6 +4122,8 @@ const Composer: FC<{
   }, [canOpenRecording, openRecording]);
   // Read at Send time so a send materializing after a project switch is filed where made.
   const projectScope = useChatProjectScope();
+  const sideOrigin = useContext(SideChatOriginContext);
+  const besideThreadId = useThreadOfChat(sideOrigin());
   const promptQueueThreadIds = useMemo(
     () => compactIds([threadListItemId, threadListItemRemoteId, threadId]),
     [threadListItemId, threadListItemRemoteId, threadId],
@@ -4682,19 +4698,24 @@ const Composer: FC<{
       ? pickedKbIds(chatStateAtQueueStart.ragSource)
       : [];
     let deferModelResolution =
-      chatStateAtQueueStart.modelLoading &&
-      parseExternalModelId(
-        chatStateAtQueueStart.loadingModelPick &&
-        !chatStateAtQueueStart.loadingModelPick.selectionSuperseded
-          ? chatStateAtQueueStart.loadingModelPick.id
-          : chatStateAtQueueStart.params.checkpoint,
-      ) === null;
+      (chatStateAtQueueStart.localPick?.state === "loading" &&
+        ownsLocalPick(chatStateAtQueueStart.localPick, initialRunningThreadIds, chatStateAtQueueStart.activeThreadId) &&
+        parseExternalModelId(chatStateAtQueueStart.params.checkpoint) !== null) ||
+      (chatStateAtQueueStart.modelLoading &&
+        parseExternalModelId(
+          chatStateAtQueueStart.loadingModelPick &&
+          !chatStateAtQueueStart.loadingModelPick.selectionSuperseded
+            ? chatStateAtQueueStart.loadingModelPick.id
+            : chatStateAtQueueStart.params.checkpoint,
+        ) === null);
+    const chatOwned = withChatOwnedSettings(chatStateAtQueueStart);
     const runSettingsAtQueueStart = snapshotQueuedChatRunSettings(
       withChatMaxTokens(chatStateAtQueueStart, currentState.remoteId ?? currentState.id),
       {
         deferModelResolution,
         chatOwnedSamplingKeys: chatOwnedSamplingKeys(),
-        chatThinking: withChatOwnedSettings(chatStateAtQueueStart).reasoningEnabled,
+        chatThinking: chatOwned.reasoningEnabled,
+        chatOwned,
         modelIntent: persistChatModelSelection.intent(),
       },
     );
@@ -4786,6 +4807,7 @@ const Composer: FC<{
         const state = getThreadListItemState();
         return state?.remoteId ?? referenceThreadId ?? initialDocumentThreadId;
       },
+      getBesideThreadId: () => threadOfChat(sideOrigin()),
       getRunningThreadIds: () => {
         return getQueueThreadIds();
       },
@@ -4998,7 +5020,7 @@ const Composer: FC<{
       },
     };
     return target;
-  }, [aui, detached, referenceThreadId]);
+  }, [aui, detached, referenceThreadId, sideOrigin]);
   useEffect(() => {
     promptQueueCaptures.set(composerIdentity, createPromptQueueTarget);
     return () => {
@@ -5071,8 +5093,14 @@ const Composer: FC<{
       void createPromptQueueTarget()
         .then((target) => {
           const currentQueueSettings = useChatRuntimeStore.getState();
+          const pickBeingChecked =
+            currentQueueSettings.localPick?.state === "loading" &&
+            !currentQueueSettings.modelLoading &&
+            parseExternalModelId(currentQueueSettings.params.checkpoint) !== null &&
+            target && ownsLocalPick(currentQueueSettings.localPick, target.getRunningThreadIds(), currentQueueSettings.activeThreadId);
           const modelBoundaryInvalidated = target
-            ? shouldAbortPendingQueueForModelBoundary({
+            ? pickBeingChecked ||
+              shouldAbortPendingQueueForModelBoundary({
                 capturedGeneration:
                   reservation.localModelBoundaryGeneration,
                 usesLocalModel: target.usesLocalModel,
@@ -5427,8 +5455,8 @@ const Composer: FC<{
   }, [aui, cancelQueuedSend, failedImageId]);
 
   useEffect(() => {
-    if (failedFile && (pendingSendRef.current || sendAfterDictationRef.current)) cancelQueuedSend();
-  }, [cancelQueuedSend, failedFile]);
+    if ((failedFile || photoEditFailed) && (pendingSendRef.current || sendAfterDictationRef.current)) cancelQueuedSend();
+  }, [cancelQueuedSend, failedFile, photoEditFailed]);
   const failuresSeenRef = useRef({ chat: browserChat, failed: projectFilesFailed });
   useEffect(() => {
     const seen = failuresSeenRef.current;
@@ -5441,6 +5469,7 @@ const Composer: FC<{
     (
       waitingOn:
         | "files"
+        | "photo"
         | "indexing"
         | "images"
         | "audio"
@@ -5454,6 +5483,8 @@ const Composer: FC<{
       const title =
         waitingOn === "running"
           ? translate("chatComposer.toast.waitingForResponse")
+          : waitingOn === "photo"
+            ? translate("chatComposer.toast.waitingForPhoto")
           : waitingOn === "files"
             ? translate("chatComposer.waitingForDocuments")
           : waitingOn === "images"
@@ -5517,7 +5548,8 @@ const Composer: FC<{
       return;
     }
     if (hasRunningAttachments) {
-      enqueueSend("files");
+      const running = aui.composer().getState().attachments.filter(({ status }) => status.type === "running");
+      enqueueSend(running.length > 0 && running.every(({ type }) => type === "image") ? "photo" : "files");
       return;
     }
     if (
@@ -5548,6 +5580,7 @@ const Composer: FC<{
     sendWithoutFailedFiles,
     isComposingRef,
     enqueueSend,
+    aui,
   ]);
 
   const shouldBlockSend = useCallback(
@@ -5572,12 +5605,12 @@ const Composer: FC<{
     const assistantRuntime =
       aui.threads().__internal_getAssistantRuntime?.();
     let reservationToken: symbol | null = null;
+    const chatStateAtSend = useChatRuntimeStore.getState();
+    const { localPick, activeThreadId, activeThreadEpoch } = chatStateAtSend;
     reservationToken = reservePreStreamRun(preStreamThreadIds, {
       failed: captureUnsent(),
-      usesLocalModel:
-        parseExternalModelId(
-          useChatRuntimeStore.getState().params.checkpoint,
-        ) === null,
+      usesLocalModel: parseExternalModelId(chatStateAtSend.params.checkpoint) === null,
+      picker: { localPick, activeThreadId, activeThreadEpoch },
       cancel: (reservedThreadIds) => {
         if (preStreamRunReservationRef.current === reservationToken) {
           preStreamRunReservationRef.current = null;
@@ -5602,13 +5635,16 @@ const Composer: FC<{
       cancelAudioUpload();
       const sentText = aui.composer().getState().text;
       // Stamp before send() awaits attachments; see utils/chat-thread-creation-claim.ts.
-      const chatStateAtSend = useChatRuntimeStore.getState();
+      // Saved with the model selected before the pick, a new chat would open on that one again.
+      const pickedHere =
+        localPick?.state === "loading" &&
+        (localPick.threadId === null || preStreamThreadIds.includes(localPick.threadId));
       claimThreadCreation(preStreamThreadIds, {
         projectId: projectScope,
         incognito: chatStateAtSend.incognito,
         memoryOff: chatStateAtSend.draftMemoryOff.includes(""),
-        modelId: chatStateAtSend.params.checkpoint ?? "",
-        modelGgufVariant: chatStateAtSend.activeGgufVariant,
+        modelId: pickedHere ? localPick.id : (chatStateAtSend.params.checkpoint ?? ""),
+        modelGgufVariant: pickedHere ? localPick.ggufVariant : chatStateAtSend.activeGgufVariant,
         createdAt: Date.now(),
       });
       const form = formRef.current;
@@ -6617,10 +6653,11 @@ const Composer: FC<{
       <ThreadDocumentsBar
         threadId={referenceThreadId}
         besideProjectId={detached ? projectScope : undefined}
+        besideThreadId={besideThreadId}
         onIndexingChange={handleIndexingChange}
       />
     ),
-    [referenceThreadId, detached, projectScope, handleIndexingChange],
+    [referenceThreadId, detached, projectScope, besideThreadId, handleIndexingChange],
   );
   const researchWebsiteAccessDialog = useMemo(
     () => (
@@ -6720,24 +6757,7 @@ const Composer: FC<{
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={toggleWritingExpanded}
                 >
-                  <svg
-                    viewBox="0 0 20 20"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth={2.25}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    className="size-4"
-                    aria-hidden={true}
-                  >
-                    <path
-                      d={
-                        isWritingExpanded
-                          ? "M13 2v5h5M2 13h5v5"
-                          : "M11 4h5v5M4 11v5h5"
-                      }
-                    />
-                  </svg>
+                  <WritingSizeIcon expanded={isWritingExpanded} />
                 </TooltipIconButton>
               )}
             </div>
@@ -9630,6 +9650,18 @@ const RewindMessageButton: FC = () => {
   );
 };
 
+function replyText(
+  message: ReturnType<ReturnType<typeof useAui>["message"]>,
+): string {
+  const cited = citationsByNumber(
+    numberedCitations(message.getState().parts as MessageParts),
+  );
+  return withoutSourceMarks(
+    stripSearchImageTokens(message.getCopyText()),
+    [...cited].map(([number, { text }]) => ({ number, text })),
+  );
+}
+
 const CopyButton: FC = () => {
   const t = useT();
   const aui = useAui();
@@ -9637,7 +9669,7 @@ const CopyButton: FC = () => {
 
   const handleCopy = () => {
     const pasted = attachmentsPastedText(aui.message().getState().attachments);
-    const text = [stripSearchImageTokens(aui.message().getCopyText()), pasted]
+    const text = [replyText(aui.message()), pasted]
       .filter((part) => part.length > 0)
       .join("\n\n");
     void copy(text);
@@ -9664,7 +9696,7 @@ const SendToMainChatButton: FC = () => {
     if (resetTimeoutRef.current) clearTimeout(resetTimeoutRef.current);
   }, []);
   const send = () => {
-    const text = stripSearchImageTokens(aui.message().getCopyText());
+    const text = replyText(aui.message());
     if (!sendToMainChat(origin(), text)) {
       toast.info(t("messageActions.mainChatGone"));
       return;
@@ -9907,17 +9939,7 @@ const AssistantActionBar: FC = () => {
               {activeProjectId && (
                 <ActionBarMorePrimitive.Item
                   onSelect={() => {
-                    // Not getCopyText, which drops reasoning, tools and citations.
-                    const text = stripSearchImageTokens(
-                      replySourceMarkdown(
-                        aui.message().getState().content,
-                        toolResultModelText,
-                      ),
-                    );
-                    if (!text.trim()) {
-                      toast.info(translate("messageActions.toast.noContent"));
-                      return;
-                    }
+                    const { content } = aui.message().getState();
                     const state = aui.threadListItem().getState();
                     const title = state.title ? `${state.title} - reply` : "reply";
                     // activeProjectId can lag a thread switch, so resolve the destination from this thread.
@@ -9932,6 +9954,17 @@ const AssistantActionBar: FC = () => {
                           : null;
                       if (!thread?.projectId) {
                         toast.info(translate("messageActions.toast.notInProject"));
+                        return;
+                      }
+                      const text = stripSearchImageTokens(
+                        replySourceMarkdown(
+                          content,
+                          toolResultModelText,
+                          await filesOutsideProject(thread.projectId, [{ content }]),
+                        ),
+                      );
+                      if (!text.trim()) {
+                        toast.info(translate("messageActions.toast.noContent"));
                         return;
                       }
                       await saveMarkdownAsProjectSource(
@@ -10230,7 +10263,13 @@ const EditComposer: FC = () => {
   const resendAfterCancelRef = useRef(false);
   const researchActive = useThreadResearchActive();
   const editEmpty = useAuiState(({ composer }) => composer.isEmpty);
+  const savingPhoto = useAuiState(({ composer }) => composer.attachments.some(({ status }) => status.type === "running"));
+  const photoEditFailed = useAuiState(({ composer }) => composer.attachments.some((attachment) => "editFailed" in attachment));
+  const [sendWhenReady, setSendWhenReady] = useState(false);
+  if (sendWhenReady && photoEditFailed) setSendWhenReady(false);
   const inCharacterChat = useInCharacterChat();
+
+  useEffect(() => noteSentMessage(aui.message().getState()), [aui]);
 
   useAuiEvent("thread.runEnd", () => {
     if (!resendAfterCancelRef.current) {
@@ -10250,6 +10289,9 @@ const EditComposer: FC = () => {
     }
     aui.composer().send({ startRun: true });
   }, [aui, isComposingRef]);
+  useEffect(() => {
+    if (sendWhenReady && !savingPhoto && !photoEditFailed) submitEdit();
+  }, [sendWhenReady, savingPhoto, photoEditFailed, submitEdit]);
 
   return (
     <MessagePrimitive.Root
@@ -10263,7 +10305,8 @@ const EditComposer: FC = () => {
         className="aui-edit-composer-root flex w-full flex-col rounded-xl bg-muted"
         onSubmit={(event) => {
           event.preventDefault();
-          submitEdit();
+          if (savingPhoto) setSendWhenReady(true);
+          else submitEdit();
         }}
       >
         <ComposerAttachments className="mb-0 px-4 pt-4" />
@@ -10289,8 +10332,9 @@ const EditComposer: FC = () => {
           <Button
             type="submit"
             variant="dark"
-            disabled={researchActive || editEmpty}
+            disabled={researchActive || editEmpty || (savingPhoto && photoEditFailed)}
           >
+            {sendWhenReady && <Spinner />}
             {t("messageActions.send")}
           </Button>
         </div>

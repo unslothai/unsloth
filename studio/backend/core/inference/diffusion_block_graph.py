@@ -1773,13 +1773,14 @@ def drop_late_hook_layers(transformer: Any) -> None:
         if state is None:
             continue
         below, call, own, compiled = state
-        if vars(block).get("forward") is not below or block._compiled_call_impl is not call:
+        if vars(block).get("forward") is not below:
             continue
         if _is_original_forward(own, block):
             del block.__dict__["forward"]
         else:
             block.__dict__["forward"] = own
-        block._compiled_call_impl = compiled
+        if block._compiled_call_impl is call:  # None: a compile failed while the hooks were on
+            block._compiled_call_impl = compiled
         del block._unsloth_late_hook
 
 

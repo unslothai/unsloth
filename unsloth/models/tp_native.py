@@ -6746,6 +6746,40 @@ def _full_many(entries):
     return gathered
 
 
+_CPU_PART_BYTES = 128 * 2**20
+
+
+def _full_to_cpu(entries, keep = True):
+    entries = list(entries)
+    sharded = [t for t, _, _ in entries if _is_dtensor(t)]
+    coalesced = _coalesce_agreed(sharded)
+    out, part, size = [], [], 0
+
+    def flush():
+        nonlocal part, size
+        if coalesced:
+            from .coalesced_gather import coalesced_full_tensors
+            fulls = coalesced_full_tensors([t for t, _, _ in part], fallback = _full)
+            fulls = [
+                _full_layout(full, t, p, l) if _is_dtensor(t) else full
+                for full, (t, p, l) in zip(fulls, part)
+            ]
+        else:
+            fulls = [_full(*entry) for entry in part]
+        out.extend(full.detach().cpu() if keep else None for full in fulls)
+        part, size = [], 0
+
+    for entry in entries:
+        # Whole-tensor size, known to every rank: all ranks cut the same parts.
+        n = entry[0].numel() * entry[0].element_size() if coalesced else _CPU_PART_BYTES
+        if part and size + n > _CPU_PART_BYTES:
+            flush()
+        part.append(entry)
+        size += n
+    flush()
+    return out
+
+
 def tp_full_state_dict(
     model,
     adapters_only = False,
@@ -6788,7 +6822,11 @@ def tp_full_state_dict(
     return {key: full.detach() for key, full in zip(entries, fulls)}
 
 
-def _peft_state_dict(model, **kwargs):
+def _peft_state_dict(
+    model,
+    _keep = True,
+    **kwargs,
+):
     """Local tensors stay by reference: PEFT reruns its selection in save_pretrained and must see the same model."""
     import inspect
 
@@ -6822,9 +6860,11 @@ def _peft_state_dict(model, **kwargs):
         )
     layouts = _param_layouts(model)
     keys = [key for key, value in raw.items() if not _is_dtensor(value) or key in wanted]
+    shards = [key for key in keys if _is_dtensor(raw[key])]
     with torch.no_grad():
-        fulls = _full_many((raw[key], raw[key], layouts.get(id(raw[key]))) for key in keys)
-    return {key: full.detach() for key, full in zip(keys, fulls)}
+        fulls = _full_to_cpu([(raw[k], raw[k], layouts.get(id(raw[k]))) for k in shards], _keep)
+    whole = dict(zip(shards, fulls))
+    return {key: whole[key] if key in whole else raw[key].detach() for key in keys}
 
 
 def save_tp_adapter(model, save_directory, **kwargs):
@@ -6855,9 +6895,9 @@ def save_tp_adapter(model, save_directory, **kwargs):
     from .frozen_table_provenance import install as _install_table_provenance
 
     _install_table_provenance()
-    state = _peft_state_dict(model, **kwargs)
     rank = dist.get_rank() if dist.is_initialized() else 0
     kwargs.setdefault("is_main_process", rank == 0)
+    state = _peft_state_dict(model, _keep = kwargs["is_main_process"], **kwargs)
 
     def write():
         if kwargs["is_main_process"]:
@@ -7171,16 +7211,18 @@ def _checkpoint_index(name, kwargs):
         with safe_open(path, framework = "pt", device = "cpu") as f:
             return {key: path for key in f.keys()}
 
+    from ._weight_file import checkpoint_file_taken
+
     if os.path.isdir(name):
         root = os.path.join(name, sub)
-        index = os.path.join(root, "model.safetensors.index.json")
-        if os.path.isfile(index):
-            with open(index, encoding = "utf-8") as f:
+        file = checkpoint_file_taken(root, kwargs.get("config"))
+        path = os.path.join(root, file or "")
+        if os.path.isfile(path):
+            if not file.endswith(".index.json"):
+                return keys_of(path)
+            with open(path, encoding = "utf-8") as f:
                 weight_map = json.load(f)["weight_map"]
             return {k: os.path.join(root, v) for k, v in weight_map.items()}
-        single = os.path.join(root, "model.safetensors")
-        if os.path.isfile(single):
-            return keys_of(single)
         raise ValueError(
             f"Unsloth: tensor parallel sharded loading needs a safetensors checkpoint; none in {root}."
         )
@@ -7197,9 +7239,13 @@ def _checkpoint_index(name, kwargs):
         index = hf_hub_download(name, "model.safetensors.index.json", **hub)
     except Exception:
         index = None
-    if index is None:
-        return keys_of(hf_hub_download(name, "model.safetensors", **hub))
-    with open(index, encoding = "utf-8") as f:
+    path = index or hf_hub_download(name, "model.safetensors", **hub)
+    file = checkpoint_file_taken(os.path.dirname(path), kwargs.get("config"))
+    if file != os.path.basename(path):
+        path = hf_hub_download(name, file, **hub)
+    if not file.endswith(".index.json"):
+        return keys_of(path)
+    with open(path, encoding = "utf-8") as f:
         weight_map = json.load(f)["weight_map"]
     paths = {v: hf_hub_download(name, v, **hub) for v in sorted(set(weight_map.values()))}
     return {k: paths[v] for k, v in weight_map.items()}
@@ -9170,7 +9216,7 @@ def _tp_grpo_independent_rollout(trainer):
 def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
     """Resize TRL's GRPO / RLOO RepeatSampler, which counts each tp rank as a data rank."""
     args = trainer.args
-    num_generations = getattr(args, "num_generations", None)
+    num_generations = getattr(trainer, "num_generations", getattr(args, "num_generations", None))
     steps = getattr(args, "steps_per_generation", None)
     # Group-advantage trainers only: SDFT shares the sampler, not the group mean.
     if (
@@ -9217,8 +9263,10 @@ def _tp_grpo_eval_batch(trainer, dp_size):
         or _env_data_layout() is not None
     ):
         return
-    generations = getattr(args, "num_generations_eval", None) or getattr(
-        args, "num_generations", None
+    generations = (
+        getattr(trainer, "num_generations_eval", None)
+        or getattr(args, "num_generations_eval", None)
+        or getattr(trainer, "num_generations", getattr(args, "num_generations", None))
     )
     if not generations:
         return

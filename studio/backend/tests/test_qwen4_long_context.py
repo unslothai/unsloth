@@ -136,6 +136,121 @@ def test_a_card_other_programs_fill_keeps_its_plan():
             assert _plan(_cmd(65536, *MTP), explicit = explicit, free = free) is None
 
 
+@pytest.mark.parametrize(
+    "kv, more, free, ram, want",
+    [
+        (Q8, ("--spec-type", "none"), 10239, 48, 131072),
+        (Q8, ("--spec-type", "none"), 8193, 48, 131072),
+        (Q8, ("--spec-type", "none"), 8192, 48, None),
+        (Q8, MTP, 8193, 48, 131072),
+        ((), MTP, 10239, 48, 98304),
+        ((), MTP, 8650, 48, 65536),
+        ((), ("--spec-type", "none"), 9600, 48, 131072),
+        ((), MTP, 11000, 47, 131072),
+        ((), MTP, 11000, 31, None),
+        ((), ("--spec-type", "draft-dflash"), 9600, 48, None),
+        (Q8, MTP, 10239, None, None),
+    ],
+)
+def test_a_fuller_card_or_less_ram_steps_down(monkeypatch, kv, more, free, ram, want):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+
+    def plan(ctx = 32768, **kw):
+        have = {"explicit_ctx": False, "total_mib": 11264, "host_peak_bytes": 24 * 1024**3}
+        return lc._qwen4_long_context(
+            _cmd(ctx, *more, *kv, "-m", Q4),
+            {},
+            free_mib = free,
+            available_mib = ram and ram * 1024,
+            **{**have, **kw},
+        )
+
+    assert plan() == (want and (want, 20480))
+    assert plan(want or 32768) is None
+    assert plan(host_peak_bytes = None) is None and plan(total_mib = 12282) is None
+    if free < 10240:
+        assert plan(ctx = 65536, explicit_ctx = True) is None
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert plan() is None
+
+
+def test_the_step_down_matches_a_growth_that_failed(monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_QWEN4_LEND_STEP_MIN_FREE_MIB", 0)
+    monkeypatch.setattr(lc, "_QWEN4_LEND_STEPS", tuple(range(131072, 65536, -4096)))
+    cmd = _cmd(32768, "--spec-type", "none", "-m", Q4)
+    fits = lc._qwen4_lend_step_ctx(
+        cmd,
+        {},
+        total_mib = 8192,
+        free_mib = 7704,
+        available_mib = 57 * 1024,
+        host_peak_bytes = 24 * 1024**3,
+    )
+    assert fits in (90112, 94208)
+
+
+def test_the_step_down_needs_room_for_a_long_saved_chat(monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    cmd = _cmd(32768, *MTP, "-m", Q4)
+    got = [
+        lc._qwen4_lend_step_ctx(
+            cmd,
+            {},
+            total_mib = 11264,
+            free_mib = 11000,
+            available_mib = 40 * 1024,
+            host_peak_bytes = gib * 1024**3,
+        )
+        for gib in (32, 33, 34, 36)
+    ]
+    assert got == [131072, 98304, 65536, None]
+
+
+def test_an_11gb_card_keeps_a_long_context_when_other_programs_use_it(tmp_path):
+    card = {
+        "cuda_card": ("NVIDIA GeForce RTX 2080 Ti", "7.5"),
+        "total_mib": 11264,
+        "width": 16,
+        "avail_mib": 57 * 1024,
+    }
+    q4, iq3 = (f"cuda-linux|qwen4_35b_a3b_{q}|v11|g3|r64|" for q in ("q4kxl", "iq3xxs"))
+    profiles = {
+        "roomy": {**card, "free_mib": 10240},
+        "busy": {**card, "free_mib": 10239},
+        "fuller": {**card, "free_mib": 8900},
+        "full": {**card, "free_mib": 8192},
+        "ram": {**card, "free_mib": 10500, "avail_mib": 36 * 1024},
+        "less_ram": {**card, "free_mib": 10500, "avail_mib": 31 * 1024},
+        "slots": {**card, "free_mib": 10239, "n_parallel": 2},
+    }
+    want = {
+        q4: ("131072", "131072", "131072", "32768", "131072", "32768"),
+        iq3: ("131072", "98304", "131072", "32768", "131072", "32768"),
+    }
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    cells = [quant + p for quant in (q4, iq3) for p in profiles]
+    on, off = H.plan_variants(
+        tmp_path, [(cells, {}, release), (cells, {ENV: "0"}, release)], profiles
+    )
+    for quant, contexts in want.items():
+        for name, ctx in zip(profiles, contexts):
+            row, _, argv = on[quant + name]
+            assert _flag(argv, "-c") == ctx, quant + name
+            assert ("LLAMA_KV_LEND" in row["env_added"]) == (ctx != "32768"), quant + name
+        assert on[quant + "slots"][2] == off[quant + "slots"][2]
+        for name in profiles:
+            # 16-bit K/V (more than 10 GiB free here) kept 299 MiB without it.
+            env = on[quant + name][0]["env_added"]
+            floor = env.get("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB")
+            step = name in ("fuller", "slots") or quant == q4
+            assert floor == ("344" if step else None), quant + name
+            if step and quant == iq3:
+                assert env["LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX"] == "0.10", quant + name
+    assert _flag(on[q4 + "busy"][2], "--fit-target") == "768"
+    assert _flag(on[iq3 + "busy"][2], "--fit-target") == "1104"
+
+
 @pytest.mark.parametrize("quant", ["q4kxl", "iq3xxs"])
 def test_a_failed_launch_starts_again_without_lending(tmp_path, quant):
     profiles = {
@@ -183,7 +298,17 @@ def test_iq3_on_a_12gb_card_with_more_free_keeps_its_settings_at_2048(tmp_path, 
     empty, more, rtx40 = (rows[cell] for cell in cells)
     assert [H.flag(r[2], "--ubatch-size") for r in (empty, more, rtx40)] == ["1536", "2048", "2048"]
     assert {H.flag(r[2], "-c") for r in (empty, more, rtx40)} == {"131072"}
-    assert more[0]["env_added"] == empty[0]["env_added"]
+    # Reading ahead is measured at 1536 only.
+    ahead = {
+        "LLAMA_MOE_PROMPT_CHAIN",
+        "LLAMA_MOE_EXPERTS_AT",
+        "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
+        "GGML_CUDA_GRAPH_RESERVE_MIB",
+    }
+    at_1536 = empty[0]["env_added"]
+    assert ahead <= at_1536.keys()
+    assert more[0]["env_added"] == {k: v for k, v in at_1536.items() if k not in ahead}
     for name in ("GGML_CUDA_CACHE_ASSIGN_QUICK", "LLAMA_KV_LEND_KEEP", "LLAMA_KV_LEND_STEP"):
         assert name in more[0]["env_added"], name
         assert name not in rtx40[0]["env_added"], name
@@ -656,3 +781,36 @@ def test_only_builds_with_the_growth_fix_lend(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(sys, "platform", "win32")
     assert not lc._qwen4_lends(binary, 12288, Q4)
+
+
+def test_a_saved_thread_count_of_the_older_auto_keeps_the_long_context(tmp_path):
+    base = "cuda-linux|qwen4_35b_a3b_q4kxl_v35|v12|g4|r64|"
+    profiles = {
+        name: {
+            "cpus": 20,
+            "phys": 8,
+            "halves": 4,
+            "width": 8,
+            "avail_mib": 58368,
+            "extra_args": args,
+        }
+        for name, args in (
+            ("prompt", ["-tb", "4"]),
+            ("draft", ["-td", "4"]),
+            ("mixed", ["-t", "4", "--fit-target", "2048"]),
+        )
+    }
+    cells = [base + name for name in profiles]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    on, off = H.plan_variants(
+        tmp_path,
+        [(cells, {}, release), (cells, {"UNSLOTH_QWEN4_LEND_THREADS": "0"}, release)],
+        profiles,
+    )
+    for name in ("prompt", "draft"):
+        cmd = on[base + name][2]
+        assert _flag(cmd, profiles[name]["extra_args"][0]) == "4"
+        assert _flag(cmd, "-c") == "131072"
+        assert _flag(cmd, "--batch-size") == "3072"
+        assert _flag(off[base + name][2], "-c") == "32768"
+    assert on[base + "mixed"][2] == off[base + "mixed"][2]

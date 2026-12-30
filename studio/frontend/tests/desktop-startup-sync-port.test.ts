@@ -15,7 +15,7 @@ test("the startup pin and override sync waits for the Desktop shell", async () =
   assert.ok(start > 0, "root no longer starts the override backfill");
   const effectStart = root.lastIndexOf("useEffect(() => {", start);
   const effect = root.slice(effectStart, root.indexOf("]);", start) + 3);
-  assert.match(effect, /void hydratePins\(\);/);
+  assert.match(effect, /return startPinsSync\(\);/);
   assert.match(effect, /if \(isAuthFlowRoute \|\| !desktopShellReady\) \{\s*return;\s*\}/);
   assert.match(effect, /\}, \[isAuthFlowRoute, desktopShellReady\]\);$/);
   assert.ok(root.indexOf("const desktopShellReady = useDesktopShellReady();") < effectStart);

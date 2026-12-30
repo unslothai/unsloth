@@ -10,6 +10,8 @@ import os
 import re
 from typing import Any, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 _CONTAINER_PREFIXES = ("model.diffusion_model.", "model.model.", "diffusion_model.")
 
 
@@ -734,6 +736,7 @@ def _load_original_layout(
     modules = dict(model.named_modules()) if fp8_storage else {}
     stored: list = []
     for key, value in list(converted.items()):
+        raise_if_load_stopped()
         want = torch.float32 if any(m in key.split(".") for m in keep) else dtype
         if not value.is_floating_point():
             continue

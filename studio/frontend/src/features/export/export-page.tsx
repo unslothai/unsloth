@@ -1708,7 +1708,7 @@ export function ExportPage() {
                           <FullInstallDialog
                             open={fullInstallOpen}
                             onOpenChange={setFullInstallOpen}
-                            onConfirm={() => void fullInstall.repairInstall()}
+                            onConfirm={() => void fullInstall.upgradeToFull()}
                           />
                         )}
 

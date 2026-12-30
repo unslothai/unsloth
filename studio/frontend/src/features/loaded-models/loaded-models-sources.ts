@@ -12,6 +12,7 @@ import {
   audioWorkflowForAudioType,
   isAudioWorkflowId,
 } from "../audio/workflows.ts";
+import { loadedMediaName } from "../../lib/loaded-media-name.ts";
 import type { InferenceStatusResponse } from "@/features/chat/types/api";
 import type { DiffusionStatus } from "@/features/images/api";
 import type { VideoStatus } from "@/features/video/api";
@@ -39,6 +40,8 @@ export type LoadedModelEntry = {
   source: LoadedModelSource;
   name: string;
   label?: string;
+  quant?: string | null;
+  full?: string;
   servingCheckpoint?: string;
   residentLoadId?: string;
   residentMib?: number;
@@ -333,6 +336,13 @@ export function quantBackendLabel(
   return known[value.toLowerCase()] ?? value;
 }
 
+function mediaLabel(status: DiffusionStatus | VideoStatus) {
+  const named = loadedMediaName(status);
+  if (!named) return {};
+  const { name, quant, full } = named;
+  return { label: name, full, ...(quant ? { quant } : {}) };
+}
+
 export function describeDiffusionStatus(
   status: DiffusionStatus | null,
 ): LoadedModelEntry[] {
@@ -348,7 +358,7 @@ export function describeDiffusionStatus(
       source: "image",
       name: status.repo_id,
       ...(status.resident_load_id ? { residentLoadId: status.resident_load_id } : {}),
-      ...(status.display_repo_id ? { label: status.display_repo_id } : {}),
+      ...mediaLabel(status),
       ...residentMib(status.resident_mib),
       ...(status.device ? { residentOnGpu: status.device !== "cpu" } : {}),
       detail: joinDetail(
@@ -377,7 +387,7 @@ export function describeVideoStatus(
       source: "video",
       name: status.repo_id,
       ...(status.resident_load_id ? { residentLoadId: status.resident_load_id } : {}),
-      ...(status.display_repo_id ? { label: status.display_repo_id } : {}),
+      ...mediaLabel(status),
       ...residentMib(status.resident_mib),
       ...(status.device ? { residentOnGpu: status.device !== "cpu" } : {}),
       detail: joinDetail(
@@ -558,6 +568,8 @@ export function sameLoadedModels(
       entry.source === other.source &&
       entry.name === other.name &&
       entry.label === other.label &&
+      entry.quant === other.quant &&
+      entry.full === other.full &&
       entry.detail === other.detail &&
       entry.inactive === other.inactive &&
       entry.loading === other.loading &&

@@ -714,7 +714,9 @@ class PipelineDriver:
             "training": self.model.training,
             "adapters": self._adapters(),
             "autocast": self._autocast(),
-            "attrs": {k: getattr(decoder, k) for k in _DECODER_ATTRS if hasattr(decoder, k)},
+            # Always sent: a scoring scope takes this flag back, and a serving stage would keep it.
+            "attrs": {"_unsloth_allow_packed_overlength": False}
+            | {k: getattr(decoder, k) for k in _DECODER_ATTRS if hasattr(decoder, k)},
             "cache": None if cache is None else (cache.number, cache.length),
             "routers": routers,
         }
@@ -1241,6 +1243,7 @@ class PipelineDriver:
 
     def generate(self, *args, **kwargs):
         from transformers import GenerationMixin
+        from ..utils.packing import allow_overlength
 
         inner, model = self.parts.inner, self.model
         fast = self.fast_decoder
@@ -1264,6 +1267,7 @@ class PipelineDriver:
         kind, dtype = self.stage.device.type, self.stage.activation_dtype
         try:
             with (
+                allow_overlength(inner),
                 torch.no_grad(),
                 torch.autocast(
                     kind,
