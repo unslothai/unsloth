@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Float32 attention for GTX 10 chips. Studio loads this file by path, so it imports nothing from the package."""
+"""Float32 attention for GTX 10 chips, whose float16 maths is slow; cuBLAS already does matrix products in float32.
+
+Studio loads this file by path, so it imports nothing from the package.
+"""
 
 from __future__ import annotations
 
@@ -136,6 +139,7 @@ def wrap(stock: Any) -> Any:
         is_causal: bool = False,
         **kwargs: Any,
     ) -> Any:
+        # By name: Studio's chunked VAE attention leaves a call with a positional dropout alone.
         kwargs.update(attn_mask = attn_mask, dropout_p = dropout_p, is_causal = is_causal)
         if torch.compiler.is_dynamo_compiling() or not _in_half(query, key, value):
             return stock(query, key, value, **kwargs)
