@@ -4756,6 +4756,10 @@ def _rocm_fp32_fault_devices():
         return frozenset()
 
 
+# UNSLOTH_GDN_AUTOCAST=0 keeps float32 linear attention in float32 under bf16 autocast.
+_GDN_AUTOCAST = [os.environ.get("UNSLOTH_GDN_AUTOCAST", "1") != "0"]
+
+
 def _gdn_fp32_faults(q):
     return (
         q.dtype == torch.float32
@@ -4845,6 +4849,17 @@ def _gdn_fp32_fn_id(original):
         return None
 
 
+def _gdn_autocast_bf16(q):
+    """True for float32 inputs under bf16 autocast, where the float32 kernels are about 100 times slower."""
+    return (
+        q.dtype == torch.float32
+        and q.device.type == "cuda"
+        and torch.is_autocast_enabled("cuda")
+        and torch.get_autocast_dtype("cuda") == torch.bfloat16
+        and _GDN_AUTOCAST[0]
+    )
+
+
 def _gdn_chunk_adapter(original):
     forwarded = _hub_forwarded_params(original)
     fp32_id = _gdn_fp32_fn_id(original)
@@ -4862,13 +4877,14 @@ def _gdn_chunk_adapter(original):
         cu_seqlens = (
             kwargs.get("cu_seqlens") if forwarded is None or "cu_seqlens" in forwarded else None
         )
+        lowered = _gdn_autocast_bf16(q)
         if (
             _GDN_OP[0]
             and torch.compiler.is_compiling()
             # A prefix-trie row (TRL AsyncGRPO) scans along each sample's path, not the packed order.
             and "tree_segment_parents" not in kwargs
             and kwargs.get("use_qk_l2norm_in_kernel") is True
-            and not _gdn_fp32_faults(q)
+            and (lowered or not _gdn_fp32_faults(q))
             and (_GDN_DENSE[0] if cu_seqlens is None else (_GDN_VARLEN[0] and q.shape[0] == 1))
             and all(
                 value is None or value is False
@@ -4877,6 +4893,9 @@ def _gdn_chunk_adapter(original):
                 and (forwarded is None or key in forwarded)
             )
         ):
+            if lowered:
+                # The gate g stays float32, as in a bf16 model.
+                q, k, v, beta = (t.to(torch.bfloat16) for t in (q, k, v, beta))
             # Inductor pins a custom op's input strides; a sliced input fails at the next length.
             q, k, v, g, beta = (t.contiguous() for t in (q, k, v, g, beta))
             scale = q.shape[-1] ** -0.5
@@ -4887,7 +4906,7 @@ def _gdn_chunk_adapter(original):
                 out = torch.ops.unsloth.qwen3_5_gdn_chunk_v2(
                     q, k, v, g, beta, scale, cu_seqlens.contiguous()
                 )
-            return out[0], None
+            return (out[0].to(torch.float32) if lowered else out[0]), None
         if _GDN_OP[0] and torch.compiler.is_compiling():
             if (
                 fp32_id is not None
