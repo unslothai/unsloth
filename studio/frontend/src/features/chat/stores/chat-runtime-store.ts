@@ -1150,9 +1150,11 @@ function temporaryChatHoldsPill(state: ChatRuntimeStore, key: string): boolean {
   return state.incognito && temporaryPillEdits.has(key);
 }
 
+/** Waits for the project's app list: with one, the pick stays in its chat. */
+let heldAppsDefault: (() => void) | null = null;
+
 function saveDefaultChatApps(enabled: boolean, ids?: string[]): void {
-  const { incognito, mcpEnabledForChat, deepResearchEnabled, params, projectMcpServerIds } =
-    useChatRuntimeStore.getState();
+  const { incognito, activeProjectId, projectMcpServerIds } = useChatRuntimeStore.getState();
   const defaults = changedPills("mcpEnabledForChat", enabled);
   if (incognito) {
     for (const key of Object.keys(defaults)) temporaryPillEdits.add(key);
@@ -1160,23 +1162,32 @@ function saveDefaultChatApps(enabled: boolean, ids?: string[]): void {
   }
   // New chats here start with the project's apps, so a pick here is not the default elsewhere.
   if (projectMcpServerIds) return;
-  const raw = ids && MCP_SERVER_IDS_SETTING.encode(ids);
-  const idsChanged = raw !== undefined && raw !== readStorageValue(CHAT_MCP_SERVER_IDS_KEY);
-  // First: other windows read the list when the switch below publishes.
-  if (raw !== undefined) persistGlobalSetting(CHAT_MCP_SERVER_IDS_KEY, raw);
-  rememberModelPill(CHAT_MCP_ENABLED_KEY, enabled);
-  const changed = idsChanged || mcpEnabledForChat !== enabled;
-  persistGlobalSetting(CHAT_MCP_ENABLED_KEY, String(enabled), changed, true, params.checkpoint);
-  // Research left on as the default would pause MCP in the next new chat.
-  if (enabled) {
-    rememberModelPill(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
-    persistGlobalSetting(CHAT_DEEP_RESEARCH_ENABLED_KEY, "false", deepResearchEnabled, false);
-  }
-  if (globalThreadScopedDefaults) globalThreadScopedDefaults = { ...globalThreadScopedDefaults, ...defaults };
-  if (pairingWindowDefaults) pairingWindowDefaults = { ...pairingWindowDefaults, ...defaults };
-  for (const [key, value] of Object.entries(defaults)) {
-    if (isHeldThreadScopedField(key)) hydratedDefaultsByHeldField.set(key, value);
-  }
+  const save = appsDefaultSave(enabled, ids, defaults);
+  if (activeProjectId && projectMcpServerIds === undefined) heldAppsDefault = save;
+  else save();
+}
+
+function appsDefaultSave(enabled: boolean, ids: string[] | undefined, defaults: ModelPills): () => void {
+  const { mcpEnabledForChat, deepResearchEnabled, params } = useChatRuntimeStore.getState();
+  return () => {
+    const raw = ids && MCP_SERVER_IDS_SETTING.encode(ids);
+    const idsChanged = raw !== undefined && raw !== readStorageValue(CHAT_MCP_SERVER_IDS_KEY);
+    // First: other windows read the list when the switch below publishes.
+    if (raw !== undefined) persistGlobalSetting(CHAT_MCP_SERVER_IDS_KEY, raw);
+    rememberModelPill(CHAT_MCP_ENABLED_KEY, enabled);
+    const changed = idsChanged || mcpEnabledForChat !== enabled;
+    persistGlobalSetting(CHAT_MCP_ENABLED_KEY, String(enabled), changed, true, params.checkpoint);
+    // Research left on as the default would pause MCP in the next new chat.
+    if (enabled) {
+      rememberModelPill(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
+      persistGlobalSetting(CHAT_DEEP_RESEARCH_ENABLED_KEY, "false", deepResearchEnabled, false);
+    }
+    if (globalThreadScopedDefaults) globalThreadScopedDefaults = { ...globalThreadScopedDefaults, ...defaults };
+    if (pairingWindowDefaults) pairingWindowDefaults = { ...pairingWindowDefaults, ...defaults };
+    for (const [key, value] of Object.entries(defaults)) {
+      if (isHeldThreadScopedField(key)) hydratedDefaultsByHeldField.set(key, value);
+    }
+  };
 }
 
 function appSelectionOwnsPill(state: ChatRuntimeStore, key: string): boolean {
@@ -7263,17 +7274,18 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     set((state) => {
       if (state.activeProjectId === activeProjectId) return { activeProjectId };
       draftAppsEdited = false;
+      heldAppsDefault = null;
       const next = { activeProjectId, projectMcpServerIds: undefined };
       return state.activeThreadId === null && holdsProjectApps(state)
         ? { ...clearDraftChatSettings({ ...state, ...next }, true), ...next }
         : next;
     }),
-  setProjectMcpServers: (projectId, ids, draftEpoch) =>
+  setProjectMcpServers: (projectId, ids, draftEpoch) => {
     set((state) => {
       if (state.activeProjectId !== projectId || JSON.stringify(ids) === JSON.stringify(state.projectMcpServerIds)) return state;
       const next = { projectMcpServerIds: ids };
       const picked = hasPickedApps(state) && !holdsProjectApps(state);
-      if (draftEpoch !== state.mcpChatEpoch || picked || draftAppsEdited) return next;
+      if (draftEpoch !== state.mcpChatEpoch || picked) return next;
       if (!ids) {
         return state.activeThreadId === null && holdsProjectApps(state)
           ? { ...clearDraftChatSettings({ ...state, ...next }, true), ...next }
@@ -7281,10 +7293,15 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       }
       const start = projectAppsStart(ids);
       captureThreadScopedEdit("mcpChatServerIds", null, start.mcpChatServerIds);
+      if (draftAppsEdited) return { ...next, mcpChatServerIds: start.mcpChatServerIds };
       captureThreadScopedEdit("mcpEnabledForChat", null, start.mcpEnabledForChat);
       if (start.mcpEnabledForChat) captureThreadScopedEdit("deepResearchEnabled", null, false);
       return { ...next, ...start, queuedSettingsEpoch: state.queuedSettingsEpoch + 1 };
-    }),
+    });
+    if (get().activeProjectId !== projectId) return;
+    if (!ids) heldAppsDefault?.();
+    heldAppsDefault = null;
+  },
   setDraftMemoryOff: (off, pairId = "") =>
     set((state) => ({
       draftMemoryOff: [

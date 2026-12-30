@@ -861,3 +861,24 @@ test("MCP or Research set while the project is still being read is kept", async 
   await during(() => {});
   assert.deepEqual(chatApps(store), [true, ["github"]]);
 });
+
+test("MCP set while the project is being read becomes the default only if the project has no apps of its own", async (t) => {
+  const { useChatRuntimeStore: store, flushPendingChatSettings } = await boot(t);
+  const { gate, settle } = await projectApps(t, store, { code: ["github"], plain: null });
+  const state = store.getState;
+  for (const [project, on] of [["code", true], ["plain", false]] as const) {
+    state().setMcpEnabledForChat(true);
+    let release = () => {};
+    gate.hold = new Promise((resolve) => (release = resolve));
+    state().setActiveProjectId(project);
+    state().resetDraftChatSettings();
+    state().setMcpEnabledForChat(false);
+    release();
+    await settle();
+    state().setActiveProjectId(null);
+    state().resetDraftChatSettings();
+    await flushPendingChatSettings();
+    assert.equal(state().mcpEnabledForChat, on, project);
+    assert.equal(storage.get("unsloth_chat_mcp_enabled"), String(on), project);
+  }
+});
