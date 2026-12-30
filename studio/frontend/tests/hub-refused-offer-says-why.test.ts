@@ -11,7 +11,7 @@ register("./helpers/settings-api-resolver.mjs", import.meta.url);
 const jsx = await import("react/jsx-runtime");
 
 const FAST = { kind: "fast_fp8", repoId: "org/model", loadKind: "pipeline", note: "8 bits." };
-const FULL = { kind: "full", repoId: "org/model", loadKind: "pipeline", note: "16 bits." };
+const FULL = { kind: "full", precision: "none", repoId: "org/model", loadKind: "pipeline", note: "16 bits." };
 const REASON = "Not enough system RAM to load this model";
 const RUNS = { entries: [{ repo_id: "org/model", files: ["a"], bytes: 5 }], total_bytes: 5, required_bytes: 5 };
 
