@@ -6317,9 +6317,8 @@ def _temporary_offload_folder(parent, modules):
                 if mine and old.is_dir(follow_symlinks = False):
                     _fp8_copies.remove(old.path)
     folder = tempfile.mkdtemp(prefix = prefix, dir = parent)
-    while not _fp8_copies.hold(
-        folder
-    ):  # another process took the still empty folder for an old one
+    # False: another load took the still empty folder for an old one.
+    while not _fp8_copies.hold(folder):
         folder = tempfile.mkdtemp(prefix = prefix, dir = parent)
     left, owner = list(range(len(modules))), os.getpid()
 
