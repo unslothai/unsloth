@@ -167,7 +167,7 @@ export const dayOf = (ts: number) => {
 
 const plain = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
 
-/** What a search looks through, per item. The library lists only the start of a long script. */
+/** The library lists only the start of a long script. */
 export function clipTexts(
   items: readonly LibraryItem[],
   clips: readonly Pick<AudioGalleryClip, "id" | "prompt">[],
