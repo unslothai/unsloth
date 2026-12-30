@@ -3097,7 +3097,10 @@ async def delete_finetuned_model(
                 )
             if any(
                 _loading_model_matches_deleted_path(lid, target_path)
-                for lid in getattr(backend, "loading_repo_ids", tuple)()
+                for lid in (
+                    *getattr(backend, "loading_repo_ids", tuple)(),
+                    *getattr(backend, "loading_files", tuple)(),
+                )
             ):
                 raise HTTPException(
                     status_code = 409,

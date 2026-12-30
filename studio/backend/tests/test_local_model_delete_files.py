@@ -225,6 +225,78 @@ CASES = {
 }
 
 
+def _records(names, commit = COMMIT):
+    return {f".cache/huggingface/download/{name}.metadata": commit for name in names}
+
+
+# Files of a person whose names resemble a model's, beside a chat model; all of them stay.
+LOOKALIKES = {
+    "papers": ("license_keys.txt", "License renewal 2026.docx", "security_camera.mp4"),
+    "scripts": ("processing_dataset.py", "modeling_notes.py"),
+    "json": ("docs.index.json", "test_results.json", "vocab_french.txt"),
+    "folders": ("original/train.json", "onnx/my_results.json", "10_cat/README.md", "10_cat/1.png"),
+    "sidecars of other files": ("backup.zip", "backup.zip.sha256", "movie.mkv.incomplete"),
+}
+CASES |= {
+    f"lookalike {name}": ({**CHAT, **dict.fromkeys(files, "{}")}, "m", tuple(sorted(files)))
+    for name, files in LOOKALIKES.items()
+}
+CASES |= {
+    "a LoRA keeps its preview": (
+        {
+            **CHAT,
+            "s.safetensors": LORA,
+            "s.json": '{"kind": "diffusion-lora"}',
+            "s.preview.png": "x",
+            "s.civitai.info": "x",
+        },
+        "m",
+        ("s.civitai.info", "s.json", "s.preview.png", "s.safetensors"),
+    ),
+    "my picture beside one the card shows": (
+        {**CHAT, "README.md": "![](img/logo.png)", "img/logo.png": "x", "img/me.png": "mine"},
+        "m",
+        ("img/me.png",),
+    ),
+    "code a config names": (
+        {
+            **CHAT,
+            "config.json": '{"auto_map": {"AutoModel": "modeling_x.X"}}',
+            "modeling_x.py": "from .helper_x import y",
+            "helper_x.py": "y = 1",
+        },
+        "m",
+        (),
+    ),
+    "a dataset downloaded into the model's folder": (
+        {**CHAT, "data/train.json": "[]", "a.csv": "x", **_records(["data/train.json", "a.csv"])},
+        "m",
+        ("a.csv", "data/train.json"),
+    ),
+    "an adapter trained into its base model": ({**CHAT, **ADAPTER}, "m", None),
+    "checkpoints trained into their base model": (
+        {**CHAT, **{f"checkpoint-30/{k}": v for k, v in CHECKPOINT.items()}},
+        "m",
+        None,
+    ),
+    "full checkpoints trained into a downloaded model": (
+        {**CHAT, **_records(CHAT), **{f"checkpoint-30/{k}": v for k, v in CHAT.items()}},
+        "m",
+        None,
+    ),
+    "a LoRA trained into a pipeline": (
+        {**DIFFUSERS, "pytorch_lora_weights.safetensors": LORA},
+        "m",
+        None,
+    ),
+    "a voice added to a download": (
+        {**CHAT, "voices/a.pt": "x", "voices/me.pt": "x", **_records([*CHAT, "voices/a.pt"])},
+        "m",
+        None,
+    ),
+}
+
+
 @pytest.fixture
 def shelf(tmp_path, monkeypatch):
     """my-models is an added folder; nothing on this PC is scanned beside it."""
@@ -416,10 +488,25 @@ def test_long_and_differently_cased_windows_paths(shelf):
     assert not (shelf / "m").exists()
 
 
+def test_no_empty_folder_stays_beside_a_kept_file(shelf):
+    _write(shelf / "m", {**CHAT, "notes.txt": "mine", **_records(CHAT)})
+    _delete(shelf / "m")
+    assert os.listdir(shelf / "m") == ["notes.txt"]
+
+
+HUB = "https://huggingface.co/a/b"
+
+
 @pytest.mark.parametrize(
-    "remote, stays", [("https://huggingface.co/a/b", ()), ("https://example.com/me/project", None)]
+    "remotes, stays",
+    [
+        ((HUB,), ()),
+        (("https://example.com/me/project",), None),
+        (("https://github.com/me/project", HUB), None),
+        (("https://huggingface.co/datasets/a/b",), None),
+    ],
 )
-def test_a_git_clone_from_the_hub_goes_whole(shelf, remote, stays):
+def test_a_git_clone_from_the_hub_goes_whole(shelf, remotes, stays):
     files = {**CHAT, "extra.bin": "x", "voices/anna.pt": "x", "notes about it.md": "x"}
     _write(shelf / "m", files)
 
@@ -427,7 +514,8 @@ def test_a_git_clone_from_the_hub_goes_whole(shelf, remote, stays):
         subprocess.run(["git", "-C", str(shelf / "m"), *args], check = True, capture_output = True)
 
     git("init")
-    git("remote", "add", "origin", remote)
+    for number, remote in enumerate(remotes):
+        git("remote", "add", f"r{number}", remote)
     git("add", ".")
     if stays is None:
         with pytest.raises(HTTPException) as caught:
@@ -551,6 +639,38 @@ def test_both_files_of_a_loaded_video_model_stay_until_it_is_unloaded(shelf, med
     videos._state = None
     _delete(shelf / names[1])
     assert _left(shelf) == (names[0], names[3])
+
+
+def test_a_picked_text_encoder_or_vae_waits_for_the_diffusers_engine(shelf, media, monkeypatch):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion, media_keepwarm
+    from core.inference.diffusion_comfy_components import ComponentFileRef, ComponentOverrides
+    from core.inference.gpu_arbiter import DIFFUSION
+
+    engine = diffusion.DiffusionBackend()
+    monkeypatch.setitem(media_keepwarm._ENGINES, DIFFUSION, lambda: engine)
+    picked = shelf / "models" / "diffusion_models" / "z_image_turbo.safetensors"
+    _write(shelf, {"models/diffusion_models/z_image_turbo.safetensors": DIT})
+    (shelf / "models" / "vae").mkdir()
+    files = diffusion._local_component_files(
+        ComponentOverrides(
+            files = {
+                "text_encoder": ComponentFileRef(spec = "x", local_path = str(picked)),
+                "vae": ComponentFileRef(spec = "a/b/c.safetensors", repo_id = "a/b"),
+            }
+        )
+    )
+    assert files == (str(picked),)
+    engine._loading = diffusion._LoadingState(repo_id = "a/b", base_repo = "a/b", local_files = files)
+    assert "An Images model load" in _refused(picked)
+    engine._loading = None
+    monkeypatch.setattr(engine, "status", lambda: {"loaded": True, "repo_id": "a/b"})
+    engine._state = SimpleNamespace(local_files = files)
+    assert _refused(picked) == "Unload the model before deleting"
+    engine._state = None
+    _delete(picked)
+    assert not picked.exists()
 
 
 def test_a_file_waits_for_a_load_from_its_folder(shelf, media, monkeypatch):

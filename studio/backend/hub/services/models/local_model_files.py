@@ -11,6 +11,7 @@ import re
 import stat
 import struct
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Collection, Iterable, Optional
 from urllib.parse import unquote
@@ -26,9 +27,12 @@ _WEIGHTS = re.compile(
 _LIBRARY_WEIGHTS = re.compile(
     r"(?:(?:diffusion_|open_clip_)?(?:pytorch|flax)_model(?:_fsdp)?|(?:tf|rust|open_clip|adapter)_model|model|consolidated"
     r"|weights|(?:\d+_)?adapters|pytorch_lora_weights)"
-    r"(?:\.(?:safetensors|fp16|fp32|bf16|fp8|int8|int4|non_ema|ema))*(?:[-_.]\d+(?:-of-\d+)?)?(?:\.\d+)?"
+    r"(?:\.(?:safetensors|fp16|fp32|bf16|fp8|int8|int4|non_ema|ema))*(?:[-_.](?:\d+-of-\d+|\d{2,3}|\d{5}))?(?:\.\d+)?"
     r"\.(?:safetensors|bin|pt|pth|h5|msgpack|npz|ot|onnx|onnx_data|q4nx)",
     re.IGNORECASE,
+)
+_ADAPTER_WEIGHTS = re.compile(
+    r"(?:adapter_model|(?:\d+_)?adapters|pytorch_lora_weights)\b.*", re.IGNORECASE
 )
 _TRAINER_STATE = re.compile(
     r"(?:optimizer|scheduler|scaler|training_args|trainer_state|rng_state|random_states|custom_checkpoint)"
@@ -39,35 +43,48 @@ _MODEL_FILES = re.compile(
     r"(?:config(?:_sentence_transformers)?|configuration|params|modules|model_index|modular_model_index|tekken|normalizer"
     r"|(?:generation|adapter|tokenizer|processor|preprocessor|image_processor|video_processor|video_preprocessor"
     r"|feature_extractor|quant|quantize|quantization|hf_quant|model|vision|text|audio|scheduler|sentence_bert"
-    r"|sentence_[a-z]+)_config|added_tokens|special_tokens_map|export_metadata|unsloth_base_precision"
-    r"|(?:all|train|eval|test)_results)\.json"
-    r"|.+\.index(?:\.[a-z0-9]+)?\.json|tokenizer(?:\.[a-z0-9]+)*\.(?:json|model|vocab|txt)(?:\.v\d+)?|system_prompt\.txt|.+\.tiktoken"
-    r"|(?:spiece|sentencepiece(?:\.bpe)?|source|target)\.(?:model|spm)|vocab(?:_[a-z]+)?\.(?:json|txt)|merges\.txt"
-    r"|chat_template\.(?:jinja|json|txt)|template|system|params|modelfile|recipe\.yaml|events\.out\.tfevents\..+"
-    r"|(?:configuration|modeling|modelling|modular|tokenization|processing|image_processing|video_processing"
-    r"|feature_extraction)_\w+\.py",
+    r"|sentence_[a-z]+)_config|added_tokens|special_tokens_map|export_metadata|unsloth_base_precision|dtypes)\.json"
+    r"|tokenizer(?:\.[a-z0-9]+)*\.(?:json|model|vocab|txt)(?:\.v\d+)?|system_prompt\.txt|.+\.tiktoken"
+    r"|(?:spiece|sentencepiece(?:\.bpe)?|source|target)\.(?:model|spm)|vocab(?:-(?:src|tgt))?\.(?:json|txt)|merges\.txt"
+    r"|chat_template\.(?:jinja|json|txt)|template|system|params|modelfile|recipe\.yaml|events\.out\.tfevents\..+",
     re.IGNORECASE,
 )
+_INDEX = re.compile(r"(.+)\.index(?:\.[a-z0-9]+)?\.json", re.IGNORECASE)
+_TRAINER_REPORTS = re.compile(r"(?:all|train|eval|test)_results\.json", re.IGNORECASE)
 _MODEL_FOLDERS = re.compile(
-    r"checkpoint-\d+|chat_templates|speech_tokenizer|\d+_[a-z]+|(?:speech|vision|audio)-lora",
+    r"checkpoint-\d+|chat_templates|speech_tokenizer|original|metal|(?:speech|vision|audio)-lora"
+    r"|\d+_(?:pooling|dense|normalize|layernorm|dropout|lstm|cnn|spladepooling|weightedlayerpooling)",
     re.IGNORECASE,
 )
-# Exports and voices of the same model, under any file name.
-_EXPORT_FOLDERS = re.compile(
-    r"onnx|openvino|coreml|metal|original|voices|speaker_embeddings", re.IGNORECASE
-)
-_EXPORT_FILES = re.compile(r"\.(json|xml|npy|mlmodel|plist)$", re.IGNORECASE)
+# Exports and voices of the same model carry any file name, but only of their own kind.
+_EXPORTS = {
+    "onnx": re.compile(r".+\.onnx(?:[._]data(?:_\d+)?)?", re.IGNORECASE),
+    "openvino": re.compile(r"openvino_.+\.(?:xml|bin|json)", re.IGNORECASE),
+    "coreml": re.compile(r".+\.mlmodel|.+\.ml(?:package|modelc)/.+", re.IGNORECASE),
+    "voices": re.compile(r".+\.(?:pt|bin|npy|npz|safetensors)", re.IGNORECASE),
+    "speaker_embeddings": re.compile(r".+\.(?:pt|npy|npz)", re.IGNORECASE),
+}
 # Written by torch and DeepSpeed for a resume; every file inside is theirs.
 _STATE_FOLDERS = re.compile(r"global_step\d+|(?:pytorch_model_fsdp|optimizer)_\d+", re.IGNORECASE)
 _PAPERS = re.compile(
-    r"(?:readme|licen[cs]e|notice|copying|use_policy|usage_policy|model_card|third_party|code_of_conduct|security)[\w. -]*"
-    r"|\.gitattributes|\.gitignore|model\.sig|.+\.incomplete"
-    r"|.+\.(?:civitai\.info|preview\.(?:png|jpe?g|webp)|cm-info\.json|sha256)",
+    r"(?:readme[\w.-]*?|model_card|code_of_conduct|security|(?:(?:third[-_]party|acceptable)[-_])?"
+    r"(?:licen[cs]es?|notices?|copying|use_policy|usage_policy)"
+    r"(?:[-_. ](?:apache|mit|bsd|gpl|cc|by|nc|sa|nd|openrail|rail|m|llama|gemma|qwen|mistral|nvidia|stability|community"
+    r"|research|models?|code|weights|agreement|terms|software|commercial|non|v?\d{1,2}(?:\.\d)*))*)(?:\.(?:md|txt|rst|pdf|html))?"
+    r"|\.gitattributes|\.gitignore|\.msc|\.mv|\.mdl|model\.sig",
     re.IGNORECASE,
+)
+# These belong to the file whose name they repeat.
+_SIDECAR = re.compile(
+    r"(.+)\.(?:civitai\.info|preview\.(?:png|jpe?g|webp)|cm-info\.json|sha256|incomplete)",
+    re.IGNORECASE,
+)
+_HUB_MODEL_URL = re.compile(
+    r"(?:\w+://(?:[^/\s@]*@)?|git@)(?:www\.)?(?:huggingface\.co|hf\.co|hf-mirror\.com|modelscope\.c(?:n|om))"
+    r"[/:](?!datasets/|spaces/)\S+"
 )
 # What a file manager leaves behind; never worth keeping a folder for.
 _LITTER = re.compile(r"\.ds_store|thumbs\.db|desktop\.ini|\._.*", re.IGNORECASE)
-_MEDIA = re.compile(r"\.(png|jpe?g|gif|webp|svg|mp4|webm|wav|mp3|flac|ogg|pdf)$", re.IGNORECASE)
 _CARD_LINK = re.compile(
     r"""(?:\]\(|(?:src|href)\s*=\s*["'])(?:https?://[^/\s]+/[^/\s]+/[^/\s]+/(?:resolve|blob|raw)/[^/\s]+/)?([^\s"')?#]+)"""
 )
@@ -164,6 +181,10 @@ def _names(entries: Iterable[_Entry] | Iterable[str], limit: int = 3) -> str:
     return " and ".join(filter(None, (", ".join(names[:-1]), names[-1])))
 
 
+def _stems(name: str) -> tuple[str, str]:
+    return name.lower(), os.path.splitext(name)[0].lower()
+
+
 class _Folder:
     def __init__(
         self,
@@ -183,6 +204,7 @@ class _Folder:
         self.papers = {e.path for e in self.entries if self._is_paper(e)}
         self.listed = {self._parts_of(path) for path in listed} - {None, ()}
         self.records = self._hub_records() | (self._git_files() if self._git_from_hub else set())
+        self.has_git = any(e.parts[0] == ".git" and e.path in self.papers for e in self.entries)
 
     def _parts_of(self, path: Path) -> Optional[tuple[str, ...]]:
         try:
@@ -194,7 +216,7 @@ class _Folder:
 
     def _is_listed(self, entry: _Entry) -> bool:
         parts = tuple(map(os.path.normcase, entry.parts))
-        return any(parts[: len(other)] == other for other in self.listed)
+        return any(parts[:n] in self.listed for n in range(1, len(parts) + 1))
 
     def _is_paper(self, entry: _Entry) -> bool:
         if entry.folder_link:
@@ -207,15 +229,15 @@ class _Folder:
             return self._git_from_hub
         return bool(_PAPERS.fullmatch(entry.name))
 
-    @property
+    @cached_property
     def _git_from_hub(self) -> bool:
         try:
             config = (self.root / ".git" / "config").read_text(encoding = "utf-8", errors = "replace")
         except OSError:
             return False
-        return any(
-            host in config for host in ("huggingface.co", "hf.co", "hf-mirror.com", "modelscope.c")
-        )
+        # A second remote makes it the person's own project.
+        remotes = re.findall(r"^\s*url\s*=\s*(\S+)", config, re.MULTILINE)
+        return bool(remotes) and all(map(_HUB_MODEL_URL.fullmatch, remotes))
 
     def _hub_records(self) -> set[tuple[str, ...]]:
         """The files `hf download --local-dir` wrote here from the repo the model itself came from."""
@@ -232,16 +254,26 @@ class _Folder:
                     )
             except (OSError, UnicodeError):
                 continue
-        anchors = (
+        source = None
+        anchor = self._anchor()
+        if anchor:
+            source = commits.get(anchor)
+        elif len(set(commits.values())) == 1 and any(
+            _WEIGHTS.search(e.name) and e.parts in commits for e in self.entries
+        ):
+            source = next(iter(commits.values()))
+        return {parts for parts, commit in commits.items() if commit == source}
+
+    def _anchor(self) -> Optional[tuple[str, ...]]:
+        """The file that says what the model is; a download without it brought something else, such as a dataset."""
+        found = {e.parts for e in self.entries if len(e.parts) == 1}
+        names = (
             "model_index.json",
             "modular_model_index.json",
             "adapter_config.json",
             "config.json",
         )
-        source = next((commits[(name,)] for name in anchors if (name,) in commits), None)
-        if source is None and len(set(commits.values())) == 1:
-            source = next(iter(commits.values()))
-        return {parts for parts, commit in commits.items() if commit == source}
+        return next(((name,) for name in names if (name,) in found), None)
 
     def _git_files(self) -> set[tuple[str, ...]]:
         """The tracked files of a clone, from versions 2 and 3 of git's index; version 4 is not read."""
@@ -262,7 +294,7 @@ class _Folder:
             names.add(tuple(data[start:end].decode("utf-8", "replace").split("/")))
             # Entries are padded with 1 to 8 zero bytes to a multiple of 8.
             at += (end - at + 8) & ~7
-        return names
+        return names if (self._anchor() or ()) in names | {()} else set()
 
     # GGUF ------------------------------------------------------------------------------------------------------------
 
@@ -336,35 +368,80 @@ class _Folder:
 
     def take_model_folder(self) -> None:
         self._take_folder((), self.entries)
-        self._take_imported_code()
-        self._take_shown_media()
+        self._take_named_code()
+        self._question_foreign_weights()
 
-    def _take_imported_code(self) -> None:
-        """modeling_x.py brings the modules it imports from its own folder."""
+    def _take_named_code(self) -> None:
+        """Code a config names ("modeling_x.Class"), then the modules that code imports."""
         code = {
-            e.name[:-3]: e for e in self.entries if len(e.parts) == 1 and e.name.endswith(".py")
-        }
-        todo = [e for e in code.values() if e.path in self.own]
-        while todo:
-            for name in re.findall(
-                r"^\s*from\s+\.(\w+)\s+import", self._text(todo.pop().path), re.MULTILINE
-            ):
-                found = code.get(name)
-                if found and found.path not in self.own:
-                    self.own.add(found.path)
-                    todo.append(found)
-
-    def _take_shown_media(self) -> None:
-        """Pictures beside one the model card shows."""
-        shown = {e.parts[:-1] for e in self.entries if e.path in self.own and _MEDIA.search(e.name)}
-        self.own |= {
-            e.path
+            (*e.parts[:-1], e.name[:-3]): e
             for e in self.entries
-            if len(e.parts) > 1
-            and e.parts[:-1] in shown
-            and _MEDIA.search(e.name)
-            and not e.folder_link
+            if len(e.parts) <= 2 and e.name.endswith(".py") and not e.folder_link
         }
+        if not code:
+            return
+        texts = {
+            e.name: self._text(e.path)
+            for e in self.entries
+            if len(e.parts) == 1 and e.path in self.own and e.name.endswith(".json")
+            if e.name in ("model_index.json", "modules.json") or e.name.endswith("config.json")
+        }
+        named = set(re.findall(r'"(\w+)\.\w+"', "\n".join(texts.values())))
+        named |= set(re.findall(r'"(\w+)"', texts.get("model_index.json", "")))
+        components = self._components(())
+        todo = [
+            key
+            for key in code
+            if key[-1] in named and (len(key) == 1 or key[0].lower() in components)
+        ]
+        todo += [key for key, e in code.items() if e.path in self.own]
+        seen: set[tuple[str, ...]] = set()
+        while todo:
+            key = todo.pop()
+            if key in seen or key not in code:
+                continue
+            seen.add(key)
+            self.own.add(code[key].path)
+            imports = re.findall(
+                r"^\s*from\s+\.(\w+)\s+import", self._text(code[key].path), re.MULTILINE
+            )
+            todo += [(*key[:-1], name) for name in imports]
+
+    def _question_foreign_weights(self) -> None:
+        """A training run into a model's folder: weights the download did not bring, or an adapter beside full weights."""
+        whole = bool(self._components(())) or any(
+            len(e.parts) == 1
+            and e.path in self.own
+            and _WEIGHTS.search(e.name)
+            and not _TRAINER_STATE.fullmatch(e.name)
+            and not _ADAPTER_WEIGHTS.fullmatch(e.name)
+            for e in self.entries
+        )
+        for entry in self.entries:
+            if (
+                entry.path not in self.own
+                or entry.parts in self.records
+                or entry.name.lower().endswith(".gguf")
+                or not _WEIGHTS.search(entry.name)
+            ):
+                continue
+            trained_here = len(entry.parts) == 1 or entry.parts[0].lower().startswith("checkpoint-")
+            if self.records or whole and trained_here and _ADAPTER_WEIGHTS.fullmatch(entry.name):
+                self.own.discard(entry.path)
+                self.unclear.append(entry)
+
+    def _take_sidecars(self) -> None:
+        own = {
+            (e.parts[:-1], n) for e in self.entries if e.path in self.own for n in _stems(e.name)
+        }
+        for entry in self.entries:
+            found = _SIDECAR.fullmatch(entry.name)
+            if not found or entry.folder_link:
+                continue
+            name = found[1].lower()
+            partial = entry.name.lower().endswith(".incomplete") and len(entry.parts) == 1
+            if (entry.parts[:-1], name) in own or partial and _LIBRARY_WEIGHTS.fullmatch(name):
+                self.own.add(entry.path)
 
     @staticmethod
     def _text(path: Path) -> str:
@@ -407,15 +484,16 @@ class _Folder:
                 self.own |= {e.path for e in inside if e.path in self.papers}
             elif _STATE_FOLDERS.fullmatch(name):
                 self.own |= {e.path for e in inside if not e.folder_link}
-            elif _EXPORT_FOLDERS.fullmatch(name):
+            elif name.lower() in _EXPORTS:
+                kind = _EXPORTS[name.lower()]
                 self.own |= {
                     e.path
                     for e in inside
                     if not e.folder_link
                     and (
-                        _WEIGHTS.search(e.name)
-                        or _EXPORT_FILES.search(e.name)
+                        kind.fullmatch("/".join(e.parts[depth + 1 :]))
                         or _MODEL_FILES.fullmatch(e.name)
+                        or e.parts in self.records
                     )
                 }
             elif name.lower() in components or _MODEL_FOLDERS.fullmatch(name):
@@ -425,14 +503,20 @@ class _Folder:
 
     def _take_files(self, parts: tuple[str, ...], here: list[_Entry], components: set[str]) -> None:
         indexed: set[str] = set()
+        indexes: set[Path] = set()
         for entry in here:
-            if entry.name.lower().endswith(".index.json") or ".index." in entry.name.lower():
-                weights = _read_json(entry.path).get("weight_map")
-                indexed |= (
-                    {str(v).lower() for v in weights.values()}
-                    if isinstance(weights, dict)
-                    else set()
-                )
+            found = _INDEX.fullmatch(entry.name)
+            if not found:
+                continue
+            weights = _read_json(entry.path).get("weight_map")
+            if isinstance(weights, dict):
+                indexed |= {str(v).lower() for v in weights.values()}
+            elif not _LIBRARY_WEIGHTS.fullmatch(found[1]):
+                continue
+            indexes.add(entry.path)
+        trained = any(
+            _TRAINER_STATE.fullmatch(e.name) or e.name == "all_results.json" for e in here
+        )
         others: list[_Entry] = []
         # A pipeline keeps its weights in its components, so none at the top is its own by default.
         named = bool(components)
@@ -449,6 +533,8 @@ class _Folder:
                 entry.parts in self.records
                 or _MODEL_FILES.fullmatch(name)
                 or _TRAINER_STATE.fullmatch(name)
+                or entry.path in indexes
+                or (trained and _TRAINER_REPORTS.fullmatch(name))
             ):
                 self.own.add(entry.path)
                 named = named or bool(_WEIGHTS.search(name) and not _TRAINER_STATE.fullmatch(name))
@@ -527,6 +613,7 @@ class _Folder:
 
     def plan(self) -> DeletePlan:
         plan = DeletePlan(self.root)
+        self._take_sidecars()
         if self.unclear:
             plan.refusal = (
                 f"This folder also holds {_names(self.unclear)}, which may belong to another model; move what you "
@@ -546,10 +633,15 @@ class _Folder:
         plan.size_bytes = sum(_size(path) for path in plan.files)
         left = [e for e in self.entries if e.path not in going]
         plan.kept = ["/".join(e.parts) for e in sorted(left, key = lambda e: e.path in companions)]
-        emptied = {path.parent for path in going}
-        plan.folders = (
-            [f for f in self.folders if f in emptied] if rest else [self.root, *self.folders]
-        )
+        emptied = {e.parts[:n] for e in gone for n in range(1, len(e.parts))}
+        if rest:
+            within = len(self.root.parts)
+            for folder in self.folders:
+                parts = folder.parts[within:]
+                if parts in emptied or self.has_git and parts[0] == ".git":
+                    plan.folders.append(folder)
+        else:
+            plan.folders = [self.root, *self.folders]
         return plan
 
 

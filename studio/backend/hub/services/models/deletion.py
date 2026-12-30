@@ -1129,7 +1129,9 @@ def _diffusion_blocks_delete(repo_id: str) -> Optional[str]:
     for lid in getattr(engine, "loading_repo_ids", tuple)():
         if _loaded_id_matches_repo(str(lid), repo_id):
             return "An Images model load is using this repo; wait for it to finish"
-    if _loads_from_folder_of(getattr(engine, "loading_repo_ids", tuple)(), repo_id):
+    if _loads_from_folder_of(
+        getattr(engine, "loading_repo_ids", tuple)(), repo_id
+    ) or _reads_file_under(getattr(engine, "loading_files", tuple)(), repo_id):
         return "An Images model load is using this folder; wait for it to finish"
     for lid in getattr(engine, "draining_repo_ids", tuple)():
         if _loaded_id_matches_repo(str(lid), repo_id):
