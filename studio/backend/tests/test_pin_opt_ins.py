@@ -5935,6 +5935,7 @@ def test_q4_k_m_reads_prompts_with_the_chain_on_an_rtx4090(tmp_path, linux, monk
             "libggml-cuda.so": [x for x in ("GGML_CUDA_HC_STEP_FUSE",) if x != without],
         }
         card = {"arch": "qwen4exp", "gpu_free_mib": [23200], "cuda_sm": 89, "link_gbps": 31.504}
+        card["cuda_name"] = "NVIDIA GeForce RTX 4090"
         _, env = _run(
             _build(at, libs),
             [*Q4_K_M_24, *extra],
@@ -5964,8 +5965,20 @@ def test_q4_k_m_reads_prompts_with_the_chain_on_an_rtx4090(tmp_path, linux, monk
         {"link_gbps": 15.752},
         {"link_gbps": None},
         {"table_in_ram": False},
+        {"cuda_name": "NVIDIA GeForce RTX 4090 D"},
+        {"cuda_name": "NVIDIA RTX 4500 Ada Generation"},
+        {"cuda_name": None},
     ):
         assert chain(**change) == no, change
+    # The name is asked for this launch only: it runs nvidia-smi.
+    asked = []
+
+    def name():
+        asked.append(1)
+        return "NVIDIA GeForce RTX 4090"
+
+    assert chain(cuda_name = name) == on and asked == [1]
+    assert chain(["--parallel", "4"], cuda_name = name) == no and asked == [1]
     # Without the drafts or their kernels the launch keeps less video memory free.
     for name in (COPY_DRAFTS, "GGML_CUDA_HC_STEP_FUSE", *PROMPT_CHAIN):
         assert chain(without = name) == no, name
