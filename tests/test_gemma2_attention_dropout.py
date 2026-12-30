@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fast Gemma 2 training uses the attention_dropout the caller passes, on the mask Transformers draws."""
-
 from types import SimpleNamespace
 
 import pytest

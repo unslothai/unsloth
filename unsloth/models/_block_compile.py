@@ -6858,7 +6858,6 @@ _SOFTCAP_DROPOUT_CAUSE = "Gemma 2 attention dropout runs uncompiled"
 
 
 def _softcap_dropout_stays_eager(layer):
-    """The block would compile the dropout that slow_attention_softcapping keeps eager for checkpoint replays."""
     return bool(getattr(getattr(layer, "self_attn", None), "attention_dropout", None))
 
 
