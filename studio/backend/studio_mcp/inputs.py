@@ -69,7 +69,6 @@ class ImageInput(BaseModel):
         return self
 
 
-# These have no blank value, so filled in at their default they mean nothing. "last" without a source is a mistake.
 _DETAILS = {"frame", "start_s", "end_s"}
 
 

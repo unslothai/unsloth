@@ -41,12 +41,11 @@ def overlay_with_mask(image: Any, source: Any, mask: Any) -> Any:
 
 
 def _with_lost_strokes(mask: Any, small: Any) -> Any:
-    """NEAREST can step over a thin stroke: adds what has no pixel of small next to it, other edges stay as they are."""
+    """Adds back the thin strokes NEAREST stepped over; binarized at half, as the pipeline does."""
     from PIL import Image, ImageChops, ImageFilter
 
     if small.mode != "L":
         return small
-    # The pipeline binarizes at half: JPEG noise and faint edges below it must not turn into strokes.
     hard = [255 if v >= 128 else 0 for v in range(256)]
     covered = mask.point(hard).resize(small.size, Image.BOX).point(lambda v: 255 if v else 0)
     near = small.point(hard).filter(ImageFilter.MaxFilter(3))

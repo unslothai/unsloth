@@ -142,7 +142,6 @@ def install(
     }
     vae.__dict__[_ATTR] = state
     stock = _stock_tiled_decode(vae)
-    # The seam-free tiles installed before this one: a decode that stays on one card keeps them.
     state["own"] = own = vae.__dict__.get("tiled_decode")
 
     @functools.wraps(stock)

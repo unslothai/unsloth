@@ -24,7 +24,7 @@ NOT_LOADED_MSG = (
 )
 BUSY_MSG = "Error: another video is rendering in Unsloth Studio; try again when it finishes."
 STOPPED_MSG = "Error: video generation was stopped."
-# Not an "Error: ..." text: two of them would end the reply as if both clips had failed.
+# Not "Error: ...": two of these would end the reply as if both clips had failed.
 STILL_RENDERING_MSG = "The video is still rendering. Do not order it again; tell the user to find it on the Video page when it finishes."
 STILL_RENDERING_TEMPORARY_MSG = (
     "The video is still rendering. Do not order it again. This chat is temporary, so the Video page lists the clip "

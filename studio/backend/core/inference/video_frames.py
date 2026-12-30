@@ -149,7 +149,7 @@ def default_video_track(container: Any, switch: str) -> int:
 
 
 def frame_rotation(frame: Any, stream: Any) -> int:
-    """PyAV's counterclockwise degrees. It reads a left-right mirror alone as 180, which would turn the clip upside down."""
+    """PyAV's counterclockwise degrees. A bare left-right mirror reads as 180, turning the clip upside down."""
     rotation = int(getattr(frame, "rotation", 0) or 0) % 360
     if rotation != 180:
         return rotation

@@ -15,7 +15,6 @@ from core.inference import diffusion_mask, mcp_images  # noqa: E402
 
 
 def _clip(matrix, frames = 30):
-    """24 fps, dark, with a light mark in the stored top left corner."""
     av = pytest.importorskip("av")
     picture = np.full((352, 640, 3), 20, np.uint8)
     picture[:96, :96] = 230
@@ -97,7 +96,6 @@ def test_the_backdrop_does_not_depend_on_the_colour_profile():
         linear = ImageCms.createProfile("sRGB")
     except ImportError:
         pytest.skip("Pillow without LittleCMS")
-    # Swapping the red and blue primaries turns this blue into red, which is lighter.
     data = bytearray(ImageCms.ImageCmsProfile(linear).tobytes())
     tags = {}
     for i in range(struct.unpack_from(">I", data, 128)[0]):

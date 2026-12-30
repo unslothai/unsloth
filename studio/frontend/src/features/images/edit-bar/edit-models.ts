@@ -39,7 +39,6 @@ export function editWorkflow(workflows: readonly string[] | null | undefined): E
   return workflows?.includes("edit") ? "edit" : workflows?.includes("reference") ? "reference" : null;
 }
 
-/** Qwen-Image-Layered takes a picture apart: its first layer is not the edited picture. */
 const splitsIntoLayers = (family: string | null | undefined) => family === "qwen-image-layered";
 
 function loadedModel(status: DiffusionStatus | null): EditModel | null {

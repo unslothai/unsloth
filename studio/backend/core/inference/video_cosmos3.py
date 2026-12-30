@@ -398,8 +398,6 @@ CONTINUATION_MAX_SIDE = 4096
 
 def _upright(image: Any, frame: Any, stream: Any) -> Any:
     from .video_frames import frame_rotation
-
-    # counterclockwise degrees, the same sense as PIL's rotate
     rotation = frame_rotation(frame, stream)
     return image.rotate(rotation, expand = True) if rotation else image
 

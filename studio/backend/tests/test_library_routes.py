@@ -718,7 +718,6 @@ def test_a_picture_says_what_it_was_made_from(client, monkeypatch):
     media = {key: item["media"] for key, item in _items(client)[0].items()}
     assert not media[f"image:{first}"]["edited"]
     assert (media[f"image:{edit}"]["edited"], media[f"image:{edit}"]["sourceId"]) == (True, first)
-    # Extend of a picture from the disk records no source.
     assert media[f"image:{extended}"]["edited"] and not media[f"image:{extended}"]["sourceId"]
 
 

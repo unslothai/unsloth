@@ -31,7 +31,6 @@ export const savedAs = (
   // Only a text as long as a tile's (one less where the cut fell on a space) may be a shortened one.
   const length = [...wanted].length;
   if (same || length < TILE_LENGTH - 1 || length > TILE_LENGTH) return same;
-  // Prompts that differ only after the cut look the same here: the one saved from this item wins.
   const alike = entries.filter((entry) => asListed(entry.text) === wanted);
   return alike.find((entry) => itemId && entry.itemId === itemId) ?? alike[0];
 };

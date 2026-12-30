@@ -858,7 +858,6 @@ def serve_when_idle(
 ) -> Optional[threading.Thread]:
     """Thread that rewrites the weights only while nobody renders; ``renders`` gives None once the load is gone."""
     index = card_index(target)
-    # SDXL's UNet has no layer for this, and the card check would hold up its next picture.
     if index is None or verdict(index) is False or not denoisers(pipe):
         return None
     held = weakref.ref(pipe)

@@ -614,7 +614,6 @@ def test_a_header_that_cannot_be_read_names_no_model(monkeypatch, tmp_path, erro
 
 
 def test_the_model_list_offers_a_renamed_flux3_file(tmp_path):
-    """The loader takes it by its header, so the list has to show it."""
     from hub.services.models.local_inventory import loose_diffusion_checkpoint_rows
 
     base = "black-forest-labs/flux-3-image-klein-base"
