@@ -161,13 +161,13 @@ def apply_file_recipe(
 _RELEASED_OWNERS = frozenset({"unsloth"})
 _PACKAGING = re.compile(
     r"(?<![a-z0-9])(?:"
-    r"(?:ud[-_])?[it]?q\d+(?:[-_](?:k|xxs|xs|s|m|l|xl|nl|cr|[0-9]))*|"
+    r"(?:[au]d[-_])?[it]?q\d+(?:[-_](?:k|xxs|xs|s|m|l|xl|nl|cr|[0-9]))*|"
     r"b?f16|f32|fp(?:4|8|16|32)|int[48]|nvfp4|mxfp4|\d+(?:\.\d+)?bpw|\d{5}-of-\d{5}"
     r")(?![a-z0-9])"
 )
 _NEUTRAL_WORDS = frozenset(
     # "base" is safe here: transformer_variant_differs_from_base tells a base model from its distilled one.
-    "base gguf ggufs diffusion model models transformer unet dit imatrix quant quants quantized sd sdcpp cpp comfy comfyui".split()
+    "base gguf ggufs diffusion model models transformer unet dit imatrix quant quants quantized sd sdcpp cpp split comfy comfyui".split()
 )
 # A base with one of these in its name is not the family's plain model: the file must say it too.
 _VARIANT_WORDS = frozenset("base flash hd sft turbo".split())

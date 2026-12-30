@@ -237,6 +237,8 @@ qwen-image Qwen/Qwen-Image QuantStack/Qwen-Image-GGUF Qwen_Image-Q2_K.gguf
 qwen-image Qwen/Qwen-Image-2512 byteshape/Qwen-Image-2512-GGUF Qwen-Image-2512-Q3_K_M-3.46bpw.gguf
 qwen-image-edit Qwen/Qwen-Image-Edit-2511 w3ss/Qwen-Image-Edit-2511-GGUF qwen-image-edit-2511-Q8_0.gguf
 qwen-image-2.1 Qwen/Qwen-Image-2.1 leejet/Qwen-Image-2.1-GGUF qwen_image_2.1-Q2_K.gguf
+qwen-image-2.1-turbo Qwen/Qwen-Image-2.1-Turbo AtomicChat/Qwen-Image-2.1-Turbo-GGUF Qwen-Image-2.1-Turbo-AD-Q4_K.gguf
+flux.2-klein black-forest-labs/FLUX.2-klein-9B ChrisColeTech/flux2-klein-GGUF split/flux-2-klein-9b-Q4_K_M.gguf
 qwen-image-2.1 Qwen/Qwen-Image-2.1 vantagewithai/Qwen-Image-2.1-ComfyUI-GGUF qwen_image_2.1-Q3_K_M.gguf
 qwen-image-2.1 Qwen/Qwen-Image-2.1-Turbo unsloth/Qwen-Image-2.1-Turbo-GGUF qwen-image-2.1-turbo-Q4_K_M.gguf
 moss-image OpenMOSS-Team/MOSS-Image-Base PALLER-NOVUS/MOSS-Image-GGUF MOSS-Image-BASE-TQ1_0.gguf
