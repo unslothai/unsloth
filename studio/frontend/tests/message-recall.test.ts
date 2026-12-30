@@ -4,10 +4,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { annotationsContentText, annotationsOfFile } from "../src/features/chat/utils/document-annotations.ts";
-import { recallMessage, sentMessageTexts } from "../src/features/chat/utils/message-recall.ts";
+import * as documentAnnotations from "../src/features/chat/utils/document-annotations.ts";
+import * as messageRecall from "../src/features/chat/utils/message-recall.ts";
 import { completeTextAttachment } from "../src/features/chat/utils/queued-text-attachments.ts";
-import { attachmentContentText, pastedTextOf } from "../src/features/chat/utils/pasted-text.ts";
+import * as pastedText from "../src/features/chat/utils/pasted-text.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
+
+const { annotationsContentText, annotationsOfFile } = documentAnnotations;
+const { recallMessage, sentMessageTexts } = messageRecall;
+const { attachmentContentText, pastedTextOf } = pastedText;
 
 const user = (text: string, ...cards: string[]) => ({
   role: "user",
@@ -102,4 +107,59 @@ test("resending a recalled paste preserves its marker and exact body after reloa
   assert.deepEqual(resent.content, [
     { type: "text", text: attachmentContentText(file.name, long, true, file.size) },
   ]);
+});
+
+function recallBox(turns: ReturnType<typeof user>[], files: File[], lagging = false) {
+  let text = "";
+  let items = files.map((file, i) => ({ id: `${i}`, file }));
+  let visible = items;
+  const composer = {
+    getState: () => ({ attachments: lagging ? visible : items }),
+    setText: (next: string) => void (text = next),
+    addAttachment: async (file: File) => void (items = [...items, { id: `card-${items.length}`, file }]),
+    attachment: ({ id }: { id: string }) => ({ remove: async () => void (items = items.filter((item) => item.id !== id)) }),
+    clearAttachments: async () => void (items = []),
+  };
+  const aui = {
+    composer: () => composer,
+    thread: () => ({ getState: () => ({ messages: turns }) }),
+    threadListItem: () => ({ getState: () => ({ id: "chat" }) }),
+  };
+  const render = (run: () => void) => setTimeout(() => ((visible = items), run()));
+  Object.assign(globalThis, { requestAnimationFrame: render });
+  const { useMessageRecall } = loadWithStubs<{ useMessageRecall: (enabled: boolean) => (event: unknown) => Promise<void> }>(
+    new URL("../src/components/assistant-ui/use-message-recall.ts", import.meta.url),
+    {
+      "@/features/chat/utils/document-annotations": documentAnnotations,
+      "@/features/chat/utils/message-recall": messageRecall,
+      "@/features/chat/utils/pasted-text": pastedText,
+      "@/features/chat/draft-attachment-adapter": { wasAttachmentAddCancelled: () => false },
+      "@/i18n": {},
+      "@/lib/toast": {},
+      "@assistant-ui/react": { useAui: () => aui },
+      "@assistant-ui/tap": { flushResourcesSync: (run: () => void) => run() },
+      react: { useCallback: (run: unknown) => run, useRef: (current: unknown) => ({ current }) },
+    },
+  );
+  const onKey = useMessageRecall(true);
+  return async (key: string) => {
+    const box = { value: text, selectionStart: text.length, selectionEnd: text.length, setSelectionRange() {} };
+    await onKey({ key, currentTarget: box, preventDefault() {} });
+    return [text, ...items.map(({ file }) => pastedTextOf(file) ?? file.name)];
+  };
+}
+
+test("Up and Down keep a file waiting in the box and swap only the recalled cards", async () => {
+  const press = recallBox([user("Earlier"), user("Read it", paste(long))], [new File(["brief"], "brief.txt")]);
+  assert.deepEqual(await press("ArrowUp"), ["Read it", "brief.txt", long]);
+  assert.deepEqual(await press("ArrowUp"), ["Earlier", "brief.txt"]);
+  assert.deepEqual(await press("ArrowDown"), ["Read it", "brief.txt", long]);
+  assert.deepEqual(await press("ArrowDown"), ["", "brief.txt"]);
+});
+
+test("a quick second Up moves on from a pasted question whose card is not drawn yet", async () => {
+  const press = recallBox([user("Earlier"), user("", paste(long)), user("Newest")], [], true);
+  assert.deepEqual(await press("ArrowUp"), ["Newest"]);
+  assert.deepEqual(await press("ArrowUp"), ["", long]);
+  assert.deepEqual(await press("ArrowUp"), ["Earlier"]);
 });
