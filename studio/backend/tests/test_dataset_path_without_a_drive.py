@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows reads "\\dir" and "D:name" as places of their own, yet pathlib calls neither absolute."""
-
 import json
 import os
 import shutil
@@ -42,7 +40,6 @@ def studio(tmp_path, monkeypatch):
 
 @pytest.fixture
 def elsewhere(tmp_path):
-    """A data file next to the Studio folder, not in a dataset folder."""
     return _write_rows(tmp_path / "elsewhere" / "rows.jsonl")
 
 

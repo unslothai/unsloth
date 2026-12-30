@@ -1343,7 +1343,7 @@ def resolve_dataset_path(path_value: str) -> Path:
     if ".." in path.parts:
         raise ValueError(f"dataset path may not contain '..' segments: {raw!r}")
     if names_own_place(path):
-        # "\\dir" takes the drive of each root; "D:name" depends on the working directory, so none.
+        # "D:name" depends on the working directory, so no root applies.
         for root_fn in (datasets_root, dataset_uploads_root, recipe_datasets_root):
             if not path.root:
                 break
