@@ -349,7 +349,7 @@ def test_name_veto_is_not_revived_by_content(tmp_path):
 
 
 def test_unreadable_or_unknown_header_keeps_the_name_verdict(tmp_path):
-    (tmp_path / "flux1-dev-broken.safetensors").write_bytes(b"\x00" * 400)
+    (tmp_path / "flux1-dev-broken.safetensors").write_bytes(b"\x00" * 4)
     _write_safetensors(tmp_path / "flux1-dev-odd.safetensors", {"foo.weight": [4, 4]})
     assert (
         dc.inspect_checkpoint(str(tmp_path / "flux1-dev-broken.safetensors")).role

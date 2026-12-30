@@ -15,7 +15,6 @@ from typing import Iterable, Optional
 _SAFETENSORS_ERROR = "deserializing header"
 _MAX_HEADER = 128 * 1024 * 1024
 _MAX_FILES_CHECKED = 256
-_SMALLEST_REFUSED = 64
 _SUFFIXES = (".safetensors", ".sft", ".gguf")
 _AGAIN = "Download or copy the file again, then load it."
 
@@ -108,7 +107,8 @@ def _gguf_bytes(path: str) -> int:
         except (ValueError, struct.error) as exc:
             raise _Unreadable from exc
         start = f.tell()
-    return -(-start // alignment) * alignment + end
+    # A file without tensor data needs no filling up to where it would start.
+    return -(-start // alignment) * alignment + end if end else start
 
 
 def _damage(path: str, size: int) -> Optional[str]:
@@ -155,16 +155,6 @@ def damaged_file_reason(path: Optional[str]) -> Optional[str]:
             _CACHE.clear()
         _CACHE[key] = reason
     return reason
-
-
-def refuse_damaged_pick(path: str) -> Optional[str]:
-    """Before a load. A file of a few bytes is no model of any kind: its load fails at once and says the same."""
-    try:
-        if os.path.getsize(path) < _SMALLEST_REFUSED:
-            return None
-    except OSError:
-        return None
-    return damaged_file_reason(path)
 
 
 def _model_files(place: str) -> Iterable[str]:

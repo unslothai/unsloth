@@ -1908,10 +1908,3 @@ def _fresh_remote_image_cache(monkeypatch):
     if route is not None and hasattr(route, "_REMOTE_IMAGE_CACHE"):
         monkeypatch.setattr(route, "_REMOTE_IMAGE_CACHE", collections.OrderedDict())
         monkeypatch.setattr(route, "_remote_image_cache_chars", 0)
-
-
-@pytest.fixture
-def stand_in_model_files(monkeypatch):
-    """For tests whose model files are a header or a few bytes, which a load refuses as cut off."""
-    from core.inference import damaged_files
-    monkeypatch.setattr(damaged_files, "damaged_file_reason", lambda path: None)
