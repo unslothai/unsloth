@@ -42,6 +42,8 @@ export interface CachedInventoryRow {
   formatVariant?: string | null;
   capabilities: ModelInventoryCapabilities;
   bytes: number;
+  totalBytes?: number;
+  elsewhereBytes?: number;
   cachePath?: string | null;
   loadCachePath?: string | null;
   lastModified?: number | null;
@@ -98,6 +100,8 @@ export interface LocalInventoryRow {
   audioType?: string | null;
   audioWorkflows?: string[] | null;
   audioTools?: string[] | null;
+  mediaFamily?: string | null;
+  problem?: string | null;
   updatedAt: number | null;
   partial?: boolean;
   partialTransport?: string | null;

@@ -1,0 +1,178 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A GTX 10 or older gets the native engine's Vulkan build: the released CUDA build has no code for it."""
+
+from __future__ import annotations
+
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from core.inference import diffusion_engine_router as r
+from core.inference import sd_cpp_backend as bk
+from core.inference import video, video_sd_cpp
+from core.inference.diffusion_families import detect_family
+from core.inference.sd_cpp_engine import find_sd_cpp_binary
+from models.inference import DiffusionStatusResponse, VideoStatusResponse
+
+from .test_sd_cpp_refused_build import _refused_binary, host, sdmod  # noqa: F401
+
+GTX = {"vendor": "nvidia", "index": 0, "name": "NVIDIA GeForce GTX 1080 Ti"}
+PLATFORMS = [("linux", "x86_64"), ("win32", "AMD64")]
+
+
+@pytest.fixture(params = PLATFORMS, ids = ["linux", "windows"])
+def old_card(host, monkeypatch, request):  # noqa: F811
+    system, machine = request.param
+    monkeypatch.setattr(sdmod, "DEFAULT_TAG", "build-1")
+    monkeypatch.setenv("UNSLOTH_SD_CPP_CUDA_SMS", "61")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    monkeypatch.setattr(r, "sys", SimpleNamespace(platform = system, modules = sys.modules))
+    monkeypatch.setattr(r, "platform", SimpleNamespace(machine = lambda: machine))
+    monkeypatch.setattr(r, "_physical_inventory", lambda: {"devices": [GTX]})
+    monkeypatch.setattr(r, "_vulkan_loader_loads", lambda: True)
+    monkeypatch.setattr(r, "_hardware_vulkan_driver", lambda vendors: vendors == {"nvidia"})
+    return host
+
+
+def _torch(host, monkeypatch, backend):  # noqa: F811
+    host.torch(backend)
+    monkeypatch.setattr(r, "_cuda_gpu_for_cpu_torch", lambda: backend == "cpu")
+
+
+def _installed():
+    return bk._installed_accelerator_of(find_sd_cpp_binary())
+
+
+@pytest.mark.parametrize("backend", ["cuda", "cpu"])
+@pytest.mark.parametrize("sm", ["52", "61"])
+def test_an_old_card_gets_the_vulkan_build(old_card, monkeypatch, backend, sm):
+    monkeypatch.setenv("UNSLOTH_SD_CPP_CUDA_SMS", sm)
+    _torch(old_card, monkeypatch, backend)
+    assert old_card.image() == "sd_cpp"
+    assert old_card.downloads == ["vulkan"]
+
+
+def test_a_cuda_build_installed_before_is_replaced(old_card, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_SD_CPP_CUDA_SMS", "86")
+    old_card.image()
+    assert _installed() == "cuda"
+    monkeypatch.setenv("UNSLOTH_SD_CPP_CUDA_SMS", "61")
+    old_card.restart()
+    old_card.image()
+    assert _installed() == "vulkan"
+
+
+def test_video_takes_the_same_build(old_card):
+    old_card.video()
+    old_card.image()
+    assert old_card.downloads == ["vulkan"]
+
+
+@pytest.mark.parametrize("sm, device", [("61", "vulkan"), ("86", "cpu")])
+def test_h3_clips_without_a_cuda_torch_use_the_old_card(old_card, monkeypatch, sm, device):
+    monkeypatch.setenv("UNSLOTH_SD_CPP_CUDA_SMS", sm)
+    _torch(old_card, monkeypatch, "cpu")
+    old_card.image()
+    assert video.h3_gguf_engine("a/b", "h3-Q4_K_M.gguf")[0] == device
+    build = video_sd_cpp.engine_build(find_sd_cpp_binary())
+    assert (build or {}).get("name") == ("Vulkan" if device == "vulkan" else None)
+
+
+@pytest.mark.parametrize("sm, build", [("61", "vulkan"), ("86", "cuda")])
+def test_a_picked_nvidia_card_still_draws(old_card, monkeypatch, sm, build):
+    monkeypatch.setenv("UNSLOTH_SD_CPP_CUDA_SMS", sm)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_DEVICE", "nvidia")
+    _torch(old_card, monkeypatch, "cpu")
+    assert old_card.image() == "sd_cpp"
+    assert old_card.downloads == [build]
+
+
+@pytest.mark.parametrize("backend", ["cuda", "cpu"])
+def test_without_a_vulkan_driver_the_processor_draws_and_the_page_says_why(
+    old_card, monkeypatch, backend
+):
+    monkeypatch.setattr(r, "_hardware_vulkan_driver", lambda vendors: False)
+    _torch(old_card, monkeypatch, backend)
+    old_card.image()
+    assert old_card.downloads == ["cpu"]
+    notice = bk.processor_notice("cuda", find_sd_cpp_binary())
+    assert "has no code for this graphics card" in notice and "driver" in notice
+
+
+def test_a_vulkan_build_that_cannot_start_steps_down_to_the_processor(old_card, monkeypatch):
+    _torch(old_card, monkeypatch, "cpu")
+    old_card.payload["vulkan"] = _refused_binary()
+    assert old_card.image() == "sd_cpp"
+    assert old_card.downloads == ["vulkan", "cpu"]
+
+
+@pytest.mark.parametrize("sms", ["70", "75", "86", "120", "61,86"])
+def test_other_cards_keep_the_cuda_build(old_card, monkeypatch, sms):
+    monkeypatch.setenv("UNSLOTH_SD_CPP_CUDA_SMS", sms)
+    assert bk.preferred_accelerator("cuda") == "cuda"
+
+
+def test_the_cuda13_build_starts_one_generation_later(old_card, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_SD_CPP_CUDA_SMS", "70")
+    assert not sdmod.pinned_cuda_lacks_host("12")
+    assert sdmod.pinned_cuda_lacks_host("13")
+
+
+def test_an_unread_card_or_another_release_keeps_the_cuda_build(old_card, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_SD_CPP_TAG", "their-own-build")
+    assert bk.preferred_accelerator("cuda") == "cuda"
+    monkeypatch.setenv("UNSLOTH_SD_CPP_TAG", "build-1")
+    monkeypatch.delenv("UNSLOTH_SD_CPP_CUDA_SMS")
+    monkeypatch.setattr(sdmod, "host_cuda_sms", lambda: ([], []))
+    assert bk.preferred_accelerator("cuda") == "cuda"
+
+
+@pytest.mark.parametrize("cards, build", [(1, "vulkan"), (2, "cpu")])
+def test_a_card_hidden_from_cuda_is_never_drawn_on(old_card, monkeypatch, cards, build):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    devices = [{**GTX, "index": i} for i in range(cards)]
+    monkeypatch.setattr(r, "_physical_inventory", lambda: {"devices": devices})
+    assert bk.preferred_accelerator("cuda") == build
+
+
+@pytest.mark.parametrize("sm, name", [("61", "Vulkan"), ("86", None)])
+def test_the_status_names_the_build(old_card, monkeypatch, sm, name):
+    monkeypatch.setenv("UNSLOTH_SD_CPP_CUDA_SMS", sm)
+    old_card.image()
+    binary = find_sd_cpp_binary()
+    sd = SimpleNamespace(binary = binary, version = lambda **_: "x")
+    backend = bk.SdCppDiffusionBackend(engine = sd)
+    for attribute, answer in (
+        ("_resolve_engine", sd),
+        ("_asset_specs", []),
+        ("_set_expected_bytes", None),
+        ("_fetch_assets", {"diffusion_model": "/m/z.gguf"}),
+    ):
+        monkeypatch.setattr(backend, attribute, lambda *_a, _answer = answer, **_k: _answer)
+    fam = detect_family("z-image")
+    backend._load_token = 1
+    backend._run_load(
+        repo_id = "unsloth/Z-Image-Turbo-GGUF",
+        gguf_filename = "z-image-turbo-Q4_K_S.gguf",
+        base = fam.base_repo,
+        fam = fam,
+        hf_token = None,
+        _load_token = 1,
+    )
+    build = DiffusionStatusResponse(**backend.status()).engine_build
+    assert (build or {}).get("name") == name
+    assert VideoStatusResponse(loaded = True, engine_build = build).engine_build == build
+
+
+def test_the_pinned_floors_match_the_release():
+    """Checked with the pin: every bundle's oldest compute capability in the release manifest."""
+    assert sdmod.PINNED_CUDA_MIN_SM == {"12": 70, "13": 75}
+    assert {
+        line
+        for name in sdmod.PINNED_RELEASE_ASSETS[sdmod.DEFAULT_TAG]
+        for line in ("12", "13")
+        if f"cuda{line}" in name
+    } == set(sdmod.PINNED_CUDA_MIN_SM)

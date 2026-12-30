@@ -26,6 +26,8 @@ export interface VideoResolvedControl {
 export interface VideoGenerationDefaults {
   steps: number;
   guidance: number;
+  /** Every clip runs at steps and guidance above, whatever is asked. */
+  fixed_recipe?: boolean;
   from_lora?: boolean;
   num_frames: number;
   fps: number;
@@ -106,6 +108,7 @@ export interface VideoStatus {
   resolved?: Record<string, VideoResolvedControl> | null;
   load_notice?: string | null;
   processor_notice?: string | null;
+  engine_build?: { name: string; reason: string } | null;
   baked_loras?: string[];
   baked_lora_specs?: LoraSpecInput[];
   baked_lora_files?: Record<string, string>;
@@ -228,6 +231,7 @@ export interface VideoGenerateRequest {
   audio_flow_shift?: number;
   continuation_video?: string;
   continuation_keep?: VideoContinuationKeep;
+  continued_from?: string;
 }
 
 export type VideoContinuationKeep = "last" | "first";
@@ -262,6 +266,7 @@ export interface GalleryVideo {
   memory_mode?: string | null;
   offload_policy?: string | null;
   baked_loras?: string[];
+  joined_from?: string[] | null;
   created_at: string;
   archived?: boolean;
   order_at?: number | null;

@@ -408,7 +408,7 @@ def test_an_image_arch_this_host_cannot_build_promises_no_page(tmp_path, monkeyp
     # The catalog hides an unbuildable family, so the refusal must not name the Images page.
     import core.inference.diffusion_engine_router as router
 
-    monkeypatch.setattr(router, "family_buildable_here", lambda fam, *, model_kind: False)
+    monkeypatch.setattr(router, "family_buildable_here", lambda fam, *, model_kind, **_: False)
     _, message = _refusal(
         tmp_path,
         arch = "qwen_image21",
@@ -419,7 +419,7 @@ def test_an_image_arch_this_host_cannot_build_promises_no_page(tmp_path, monkeyp
     assert "cannot run as a chat model" in message
     assert "Open it from the Images page" not in message
 
-    monkeypatch.setattr(router, "family_buildable_here", lambda fam, *, model_kind: True)
+    monkeypatch.setattr(router, "family_buildable_here", lambda fam, *, model_kind, **_: True)
     _, message = _refusal(
         tmp_path,
         arch = "qwen_image21",
@@ -441,7 +441,7 @@ def test_a_krea2_gguf_this_host_cannot_build_promises_no_page(tmp_path, monkeypa
     import core.inference.diffusion_engine_router as router
 
     monkeypatch.setattr(
-        router, "family_buildable_here", lambda fam, *, model_kind: fam.name != "krea-2"
+        router, "family_buildable_here", lambda fam, *, model_kind, **_: fam.name != "krea-2"
     )
     _, message = _refusal(tmp_path, arch = "krea2", name = "my-custom-mix-Q8_0.gguf")
     assert message is not None

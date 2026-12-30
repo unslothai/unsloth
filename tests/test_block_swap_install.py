@@ -5,6 +5,7 @@
 
 import ast, os, types
 import pytest
+from source_segments import top_level_code
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
@@ -42,8 +43,7 @@ def _load(
     auto_pick = ([], 0),
 ):
     src = open(UTILS, encoding = "utf-8").read()
-    mod = ast.parse(src)
-    nodes = {n.name: n for n in mod.body if isinstance(n, ast.FunctionDef) and n.name in NAMES}
+    nodes = dict(top_level_code(src, NAMES))
     assert set(nodes) == set(NAMES), f"missing from _utils.py: {set(NAMES) - set(nodes)}"
 
     calls = []
@@ -79,7 +79,7 @@ def _load(
         "torch": types.SimpleNamespace(cuda = types.SimpleNamespace(is_available = lambda: cuda)),
     }
     for name in NAMES:
-        exec(ast.get_source_segment(src, nodes[name]), ns)
+        exec(nodes[name], ns)
     return ns, calls
 
 

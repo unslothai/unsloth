@@ -213,8 +213,8 @@ def test_an_nvfp4_layer_left_in_16_bit_can_lose_its_offloading(tmp_path):
 
 
 @pytest.mark.skipif(
-    not _converts_offloading("int4") or version("compressed-tensors").startswith("0.19"),
-    reason = "LoRA cannot train on accelerate's own offloading, nor on that of compressed-tensors 0.19",
+    not _converts_offloading("int4"),
+    reason = "LoRA cannot train on accelerate's own offloading",
 )
 def test_lora_trains_on_a_layer_on_disk_as_on_one_in_memory(tmp_path):
     peft = pytest.importorskip("peft")
@@ -239,6 +239,33 @@ def test_lora_trains_on_a_layer_on_disk_as_on_one_in_memory(tmp_path):
     want = losses()
     assert want[2] < want[0]
     assert losses(device_map = ONE_LAYER, offload_folder = str(tmp_path / "offload")) == want
+
+
+def _trainable(model):
+    """The marks on the tensors themselves: a layer on disk hands out copies."""
+    for name, module in model.named_modules():
+        tensors = getattr(module._parameters, "offloaded_values", module._parameters)
+        yield from (
+            f"{name}.{key}" for key, t in tensors.items() if t is not None and t.requires_grad
+        )
+
+
+@pytest.mark.skipif(not _converts_offloading("int4"), reason = "needs layers on disk to be DiskCache")
+@pytest.mark.parametrize("full_finetuning", [False, True], ids = ["lora", "full"])
+def test_only_lora_on_019_freezes_and_only_layers_on_disk(tmp_path, full_finetuning):
+    path = _checkpoint(tmp_path, "int4")
+    in_memory = _load(path, torch.bfloat16)
+    _prepare_compressed_tensors_model(in_memory, full_finetuning = full_finetuning)
+    want = set(_trainable(in_memory))
+    on_disk = {name for name in want if name.startswith("model.layers.1.")}
+    assert on_disk and want - on_disk
+    model = _load(
+        path, torch.bfloat16, device_map = ONE_LAYER, offload_folder = str(tmp_path / "offload")
+    )
+    _prepare_compressed_tensors_model(model, full_finetuning = full_finetuning)
+    if version("compressed-tensors").startswith("0.19.") and not full_finetuning:
+        want -= on_disk
+    assert set(_trainable(model)) == want
 
 
 @pytest.mark.parametrize("wrapped", [False, True], ids = ["one_hook", "two_hooks"])
