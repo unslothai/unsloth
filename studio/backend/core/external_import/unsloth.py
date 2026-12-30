@@ -476,6 +476,21 @@ def _retained_project(db, project_id):
     return None
 
 
+def _add_response_details(message, session):
+    metadata = message.get("metadata")
+    if metadata is None:
+        metadata = message["metadata"] = {}
+    if isinstance(metadata, dict) and isinstance(metadata.get("custom"), dict):
+        metadata = metadata["custom"]
+    if not isinstance(metadata, dict):
+        return None
+    details = metadata.get("responseDetails")
+    if details is not None and not isinstance(details, dict):
+        return None
+    details = metadata["responseDetails"] = {**(details or {}), "sessionId": session}
+    return details
+
+
 def _file_refs(message, session = None):
     metadata = message.get("metadata")
     if isinstance(metadata, dict) and isinstance(metadata.get("custom"), dict):
@@ -522,10 +537,7 @@ def _file_refs(message, session = None):
                         names.add(receipt[1])
                 yield index, result, names, fallback
     if links and (names := set(_reply_links(message, session, native_only = True))):
-        if metadata is None:
-            metadata = message["metadata"] = {}
-        if isinstance(metadata, dict) and (details is None or isinstance(details, dict)):
-            details = metadata["responseDetails"] = {**(details or {}), "sessionId": session}
+        if details := _add_response_details(message, session):
             yield None, details, names, fallback
 
 
@@ -625,10 +637,11 @@ def _copy_chat_files(
         return None
 
     for message in messages:
-        late_details = None
+        late_details, settled = None, False
         for index, result, names, fallback in _file_refs(message, session_id):
             # Late tool results share completed cards and metadata with the stored row.
             if id(result) in local_refs:
+                settled = True
                 if index is None:
                     late_details = result
                 continue
@@ -636,8 +649,11 @@ def _copy_chat_files(
             if old:
                 if index is None:
                     names -= used.get(old, set())
-                elif late_details is not None and names:
-                    refs[old].append(late_details)
+                elif settled and names:
+                    # Without details, the reply's links open the first card's older file.
+                    late_details = late_details or _add_response_details(message, old)
+                    if late_details:
+                        refs[old].append(late_details)
                 files.setdefault(old, set()).update(names)
             elif "sessionId" not in result:
                 summary.missing_documents.extend(sorted(names))
@@ -757,7 +773,7 @@ def _copy_downloads(
         names = {name for name, digest in versions.items() if isinstance(digest, str)}
         if files - names:
             names.update(_sandbox_listing_names(str(folder)))
-        include = contents.chat_file_filter(include_media = False)
+        include = contents.chat_file_filter(include_media = True)
         owner, workspace = studio_db.split_import_session(thread_id)
         destination = restore._chat_folder(owner) / workspace
     except (OSError, RuntimeError):

@@ -1533,6 +1533,29 @@ def test_unsloth_import_keeps_plots_beyond_the_file_card_limit(other, monkeypatc
     assert (Path(tools.reply_workdir(session)) / "plot.png").read_bytes() == b"plot"
 
 
+@pytest.mark.parametrize("kind", ["image", "video"])
+def test_unsloth_import_keeps_generated_media(other, monkeypatch, kind):
+    from core import library
+    from core.inference import tools
+
+    name = library.chat_copy_name(kind, "0123abcd99")
+    folder = other / "sandbox" / "t1"
+    folder.mkdir(parents = True)
+    (folder / name).write_bytes(b"media")
+    result = {"sessionId": "t1", "files": [{"name": name}]}
+    call = {
+        "type": "tool-call",
+        "toolCallId": "g",
+        "toolName": f"generate_{kind}",
+        "result": result,
+    }
+    _add_source_reply(other, monkeypatch, "t1-m2", [call])
+    assert run_import(unsloth.SOURCE, home = other).missing_documents == []
+    tid = thread_id_for(unsloth.SOURCE, "t1")
+    session = studio_db.list_chat_messages(tid)[-1]["content"][0]["result"]["sessionId"]
+    assert (Path(tools.reply_workdir(session)) / name).read_bytes() == b"media"
+
+
 @pytest.mark.parametrize("kind", ["relative", "route", "query"])
 def test_unsloth_import_keeps_a_link_without_its_original_tool_call(other, monkeypatch, kind):
     from core.inference import tools
@@ -1583,7 +1606,7 @@ def test_unsloth_import_keeps_a_link_without_its_original_tool_call(other, monke
     assert studio_db.sandbox_is_referenced_elsewhere(tid)
 
 
-@pytest.mark.parametrize("case", ["same", "cleared", "parent", "directory"])
+@pytest.mark.parametrize("case", ["same", "cleared", "parent", "directory", "streaming"])
 def test_unsloth_sync_separates_a_local_file_of_the_same_name(other, monkeypatch, case):
     from core.inference import tools
 
@@ -1611,7 +1634,7 @@ def test_unsloth_sync_separates_a_local_file_of_the_same_name(other, monkeypatch
             "t2-m2",
             "assistant",
             [call, late, *_text(f"[report]({name})")],
-            metadata = {"responseDetails": {"sessionId": "t2"}},
+            metadata = None if case == "streaming" else {"responseDetails": {"sessionId": "t2"}},
         )
         studio_db.sync_chat_messages("t2", [message], prune_missing = False)
     run_import(unsloth.SOURCE, home = other)
