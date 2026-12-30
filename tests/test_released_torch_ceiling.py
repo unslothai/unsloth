@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
 tomllib = pytest.importorskip("tomllib" if sys.version_info >= (3, 11) else "tomli")
@@ -35,7 +36,8 @@ def _base_torch(system = SYSTEMS[0]) -> Requirement:
     env = {"sys_platform": system[0], "platform_machine": system[1]}
     reqs = [Requirement(r) for r in _PYPROJECT["project"]["dependencies"]]
     torch = [r for r in reqs if r.name == "torch" and (not r.marker or r.marker.evaluate(env))]
-    assert len(torch) == 1, torch
+    assert torch
+    torch[0].specifier = SpecifierSet(",".join(str(r.specifier) for r in torch))
     return torch[0]
 
 

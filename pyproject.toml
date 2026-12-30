@@ -36,9 +36,9 @@ dependencies = [
     # Ceiling = unsloth_zoo's: a lower one makes `pip install unsloth torch==X` step back to a
     # release from before the ceiling instead of failing. It must also admit every torch an extra
     # pins and Studio installs, or the next `unsloth studio update` downgrades it.
-    "torch>=2.4.0,<2.17.0 ; sys_platform != 'win32' or platform_machine == 'ARM64'",
+    "torch>=2.4.0,<2.17.0",
     # Windows x64: Smart App Control refuses the libraries of torch 2.15 and 2.16, and then `import unsloth` fails.
-    "torch>=2.4.0,<2.15.0 ; sys_platform == 'win32' and platform_machine != 'ARM64'",
+    "torch[pyyaml]<2.15.0 ; sys_platform == 'win32' and platform_machine != 'ARM64'",
     "torchvision",
     "numpy",
     "tqdm",
@@ -47,6 +47,7 @@ dependencies = [
     "xformers>=0.0.27.post2 ; ('linux' in sys_platform or sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
     "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "triton>=3.0.0 ; ('linux' in sys_platform)",
+    "setuptools<82 ; ('linux' in sys_platform) and platform_machine == 'x86_64' and python_version < '3.12'",
     "triton-windows ; (sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
     # Without bitsandbytes the 4-bit and 8-bit layers of Windows need Triton. Its ARM64 wheels start at Python 3.11.
     "triton-windows>=3.8.0.post28 ; sys_platform == 'win32' and platform_machine == 'ARM64' and python_version >= '3.11'",
