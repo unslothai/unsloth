@@ -728,7 +728,8 @@ def test_a_folder_without_its_engram_tables_never_starts_them_at_random(
 
 
 def test_only_missing_engram_tables_stop_an_own_layout_load(tmp_path, monkeypatch):
-    class WithScore(dsv41.DeepseekV41ForCausalLM):
+    # transformers 5 finds this model's weight renames by class name
+    class DeepseekV41ForCausalLM(dsv41.DeepseekV41ForCausalLM):
         def __init__(self, config):
             super().__init__(config)
             self.score = torch.nn.Linear(config.hidden_size, 2, bias = False)
@@ -737,7 +738,10 @@ def test_only_missing_engram_tables_stop_an_own_layout_load(tmp_path, monkeypatc
     _parameter_backed_engram(monkeypatch)
     model = _tiny_model()
     model.save_pretrained(tmp_path)
-    for cls, new in ((dsv41.DeepseekV41ForCausalLM, set()), (WithScore, {"score.weight"})):
+    for cls, new in (
+        (dsv41.DeepseekV41ForCausalLM, set()),
+        (DeepseekV41ForCausalLM, {"score.weight"}),
+    ):
         plain = cls.from_pretrained(tmp_path, dtype = torch.float32)
         pair = cls.from_pretrained(tmp_path, dtype = torch.float32, output_loading_info = True)
         assert isinstance(plain, cls) and isinstance(pair, tuple) and len(pair) == 2
