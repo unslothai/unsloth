@@ -589,6 +589,13 @@ test("Enter waits for the card to stay uncovered the whole time", (t) => {
     assert.equal(armedFor, null, "seen for less than the delay");
     pass(400);
     assert.equal(armedFor, "call");
+    covered = true;
+    pass(200);
+    covered = false;
+    pass(600);
+    assert.equal(armedFor, null, "covered later, it starts over");
+    pass(400);
+    assert.equal(armedFor, "call");
   } finally {
     for (const [key, value] of before) if (value) Object.defineProperty(globalThis, key, value); else Reflect.deleteProperty(globalThis, key);
   }

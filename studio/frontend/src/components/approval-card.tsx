@@ -315,11 +315,11 @@ export function useArmedApproval(
     if (request === null || !el) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let looks = 0;
-    // No event tells when a toast or dialog covers the card, so look several times.
+    // No event tells when a toast or dialog covers the card, so keep looking.
     const look = () => {
       looks = onScreen(card.current) ? looks + 1 : 0;
-      if (looks > ARM_LOOKS) setArmedFor(request);
-      else timer = setTimeout(look, ARM_DELAY_MS / ARM_LOOKS);
+      setArmedFor(looks > ARM_LOOKS ? request : null);
+      timer = setTimeout(look, ARM_DELAY_MS / ARM_LOOKS);
     };
     const rearm = () => {
       clearTimeout(timer);
