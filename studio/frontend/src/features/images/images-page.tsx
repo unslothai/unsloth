@@ -253,7 +253,9 @@ import { type ImageEditTool, useImageEditHandoffStore } from "@/stores/image-edi
 import { isWorkflowEnabled, useImageWorkflowStore } from "./stores/image-workflow-store";
 import { useVideoDeployStore } from "@/features/video/video-deploy-store";
 import {
+  PICTURE_TOOLS,
   offeredWorkflows,
+  toolForPicture,
   WORKFLOW_PLACEHOLDERS,
   EXAMPLE_SLOTS,
   WORKFLOW_SLOTS,
@@ -4593,7 +4595,7 @@ export function ImagesPage({
         toast.info("The loaded model cannot do this. Pick another model.");
         return false;
       }
-      const target = tool ?? (["edit", "transform", "reference"] as const).find((id) => isWorkflowEnabled(id, supported));
+      const target = tool ?? PICTURE_TOOLS.find((id) => isWorkflowEnabled(id, supported));
       if (target) setWorkflow(target);
       if (instruction?.trim()) {
         const next = target ?? "edit";
@@ -6921,14 +6923,11 @@ export function ImagesPage({
     }
     pendingRecalledGeneration.current = null;
     if (externalModelId !== null) return;
-    const submitted = submittedForm(pending.form, generateForm);
-    const tab = WORKFLOW_TABS.find(
-      (candidate) => candidate.id === submitted.workflow,
-    );
-    if (
-      !tab ||
-      !(status.workflows ?? []).includes(tab.requires ?? "txt2img")
-    ) {
+    const asked = submittedForm(pending.form, generateForm);
+    const offered = offeredWorkflows(null, status.workflows ?? []) ?? [];
+    const tool = asked.initImage ? toolForPicture(asked.workflow, offered) : offered.find((id) => id === asked.workflow);
+    const submitted = tool && { ...asked, workflow: tool };
+    if (!submitted) {
       toast.info(
         "Choose a workflow supported by the loaded model before generating.",
       );
@@ -6952,10 +6951,11 @@ export function ImagesPage({
 
   useEffect(() => {
     if (supported === null || pageMode !== "create") return;
-    if (!supported.includes(workflow) && supported[0]) {
-      setWorkflow(supported[0]);
-    }
-  }, [supported, workflow, setWorkflow, pageMode]);
+    if (supported.includes(workflow)) return;
+    const tool = initImage ? toolForPicture(workflow, supported) : undefined;
+    if (tool) setPrompts((now) => (now[workflow].trim() ? { ...now, [workflow]: "", [tool]: now[workflow] } : now));
+    if (tool ?? supported[0]) setWorkflow(tool ?? supported[0]);
+  }, [supported, workflow, setWorkflow, pageMode, initImage]);
 
   const activeWorkflowTab =
     WORKFLOW_TABS.find((t) => t.id === workflow) ?? WORKFLOW_TABS[0];

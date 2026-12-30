@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { handler, passed } from "./helpers/page-code.ts";
+import { PICTURE_TOOLS, toolForPicture } from "../src/features/images/workflows.ts";
+import { effect, handler, passed } from "./helpers/page-code.ts";
 
 const OLD = "turn it into a pencil drawing";
 const TYPED = "make the sky purple";
@@ -168,6 +169,7 @@ test("a viewer edit follows the picture into the supported workflow and offers g
     const undo: (() => void)[] = [];
     const apply = handler<Run>("features/images/images-page.tsx", "applyEditSource", {
       isWorkflowEnabled: (id: string) => id === tool,
+      PICTURE_TOOLS,
       latestPrompts: { current: { [tool]: OLD } },
       setPromptFor: (id: string, value: string | ((before: string) => string)) => {
         assert.equal(id, tool);
@@ -198,4 +200,25 @@ test("a viewer edit follows the picture into the supported workflow and offers g
     select();
     assert.equal(text, draft);
   }
+});
+
+test("a picture and its words follow to a tool that the loaded model has", () => {
+  const run = (workflow: string, initImage: string | null, supported: string[]) => {
+    let tool = workflow;
+    let words: Words = { create: "", edit: "wear a hat", reference: OLD };
+    effect("features/images/images-page.tsx", "if (supported.includes(workflow)) return;", {
+      workflow,
+      initImage,
+      supported,
+      pageMode: "create",
+      toolForPicture,
+      setWorkflow: (next: string) => (tool = next),
+      setPrompts: (next: (now: Words) => Words) => (words = next(words)),
+    })();
+    return [tool, words.edit, words.reference];
+  };
+  assert.deepEqual(run("edit", "photo", ["create", "inpaint", "reference"]), ["reference", "", "wear a hat"]);
+  assert.deepEqual(run("edit", null, ["create", "reference"]), ["create", "wear a hat", OLD]);
+  assert.deepEqual(run("upscale", "photo", ["create", "reference"]), ["create", "wear a hat", OLD]);
+  assert.deepEqual(run("edit", "photo", ["create", "edit"]), ["edit", "wear a hat", OLD]);
 });
