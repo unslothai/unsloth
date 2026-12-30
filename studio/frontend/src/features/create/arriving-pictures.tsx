@@ -7,6 +7,7 @@ import type { LibraryItem } from "@/features/library";
 import { openLibraryImage } from "@/features/library/actions";
 import { MAX_UPLOAD_IMAGE_SIDE } from "@/lib/image-fit";
 import { toast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
 
 import { COMPOSER_NOTE } from "./composer";
 import { readPicture } from "./composer-pictures";
@@ -119,7 +120,7 @@ export function usePressWhileArriving<Form>(made: string) {
 export function ArrivingNote({ note, onCancel }: { note: string | null; onCancel: () => void }) {
   if (note === null) return null;
   return (
-    <p className={COMPOSER_NOTE} role="status">
+    <p className={cn(COMPOSER_NOTE, "min-w-60")} role="status">
       {note}{" "}
       <button type="button" className="underline" onClick={onCancel}>
         Cancel

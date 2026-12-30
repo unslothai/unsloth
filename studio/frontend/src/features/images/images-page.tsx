@@ -7824,7 +7824,12 @@ export function ImagesPage({
     if (generateButton.action === "queue") return void handleQueue();
     startGenerate();
   };
+  const inputCount = [initImage, ...referenceImages].filter(Boolean).length;
+  const inputsBefore = useRef(0);
   useEffect(() => {
+    const removed = inputCount < inputsBefore.current;
+    inputsBefore.current = inputCount;
+    if (pressed && removed) return dropPress();
     if (!pressed || pictureComing) return;
     const queues = pressed.toQueue && canQueue && (busy === "generating" ? compareRun === null : queueWaiting);
     if (busy !== null && !(queues && busy === "generating")) return;

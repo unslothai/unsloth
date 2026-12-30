@@ -310,6 +310,8 @@ function imagesPress(toQueue: boolean) {
     maskImage: null,
     localizedLayer: null,
     referenceImages: ["second"],
+    inputCount: 1,
+    inputsBefore: { current: 0 },
     dropPress: () => (pressed = null),
     startGenerate: (form: unknown) => runs.push(["generate", form]),
     handleQueue: (form: unknown) => runs.push(["queue", form]),
@@ -319,7 +321,7 @@ function imagesPress(toQueue: boolean) {
     Object.assign(page, next, { pressed });
     effect(IMAGES, "if (!pressed || pictureComing", page)();
   };
-  return { runs, draw };
+  return { runs, draw, held: () => pressed };
 }
 
 const pressedImage = {
@@ -386,6 +388,8 @@ function videoPage() {
     pressModel: "wan",
     runHeld: false,
     measuringPicture: false,
+    inputCount: 0,
+    inputsBefore: { current: 0 },
     clipForm: { prompt: "a red kite" },
     admitting: { current: false },
     submittedAt: { current: 0 },
@@ -423,4 +427,32 @@ test("Video: a press is forgotten with its picture or when another model is load
   assert.deepEqual([held(), runs], [null, []]);
   press();
   assert.deepEqual([held(), runs.length], [null, 1]);
+});
+
+test("removing a picture that is already there forgets the press, another one landing keeps it", () => {
+  const video = videoPage();
+  video.press();
+  video.draw({ inputCount: 1 });
+  assert.notEqual(video.held(), null);
+  video.draw({ inputCount: 0 });
+  assert.equal(video.held(), null);
+  video.draw({ inputCount: 1, arriving: { busy: false } });
+  video.draw();
+  assert.deepEqual(video.runs, []);
+
+  const images = imagesPress(true);
+  images.draw({ inputCount: 2 });
+  assert.notEqual(images.held(), null);
+  images.draw({ inputCount: 1 });
+  images.draw({ inputCount: 2, pictureComing: false });
+  assert.deepEqual([images.held(), images.runs], [null, []]);
+});
+
+test("a picture removed while it is measured does not run the press", () => {
+  const { runs, draw, press, held } = videoPage();
+  press();
+  draw({ arriving: { busy: false }, inputCount: 1, measuringPicture: true });
+  draw({ inputCount: 0, measuringPicture: false });
+  draw();
+  assert.deepEqual([held(), runs], [null, []]);
 });

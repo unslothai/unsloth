@@ -4283,7 +4283,14 @@ function VideoGenerator({
     press({ form: clipForm, model: pressModel, drawn: false });
   };
   const measuringPicture = canvasSource !== null && measuredSource !== canvasSource;
+  const inputCount =
+    [firstFrame ?? heldStart, lastFrame, continuationClip].filter(Boolean).length +
+    referenceImages.length + referenceVideos.length + referenceAudios.length;
+  const inputsBefore = useRef(0);
   useEffect(() => {
+    const removed = inputCount < inputsBefore.current;
+    inputsBefore.current = inputCount;
+    if (pressed && removed) return dropPress();
     if (!pressed || arriving.busy) return;
     if (pressed.model !== pressModel) return dropPress();
     if (runHeld || measuringPicture) return;
