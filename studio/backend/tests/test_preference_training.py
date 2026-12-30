@@ -138,7 +138,6 @@ def test_prompt_chosen_rejected_text_columns_become_chat_pairs():
 
 @pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
 def test_preference_reads_the_better_reply_from_accepted(method):
-    # reciperesearch/dolphin-sft-v0.1-preference, on Studio's own dataset list.
     rows = _dataset(
         [
             {"instruction": "Translate.", "input": "Hello", "accepted": "Salut", "rejected": "Bye"},
@@ -164,7 +163,6 @@ def test_preference_accepted_without_replies_is_not_the_better_reply(value, meth
     rows = _dataset([{"prompt": "q", "completion": "a", "accepted": value, "rejected": "no"}])
     if value == "label":
         rows = rows.cast_column("accepted", ClassLabel(names = ["other", "label"]))
-    # The same advice as for a dataset with no better reply at all.
     wanted = "label_column" if method == "kto" else "chosen_column"
     with pytest.raises(pref.PreferenceConfigError, match = wanted):
         build(rows, method)
@@ -1619,7 +1617,6 @@ def test_empty_rows_are_left_out_of_a_local_file_with_chosen_columns(tmp_path):
 
 
 def _prepare_for_training(dataset, settings):
-    """The step of the training worker: (what it hands to the trainer, warnings, errors)."""
     pref = _pref()
     method = _function(_tree(_TRAINER), "_prepare_preference_dataset")
     namespace = {
