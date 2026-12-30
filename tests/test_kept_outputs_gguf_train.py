@@ -309,12 +309,19 @@ def test_the_trial_decides_for_a_chain_of_packed_layers(monkeypatch, faster, off
     n = len(model.layers)
     assert step() == (0, 2 * n)
     trainer = types.SimpleNamespace(model = model, args = None)
+    counted = 0
     for _ in range(40):
         dequant_cache.KEEPING[0] = _utils._kept_outputs_step(
             trainer, {"input_ids": torch.zeros(1, 8)}
         )
-        ran = step()
+        ran, phase = step(), KO._STATE.phase
+        if phase in ("warmup", "plain", "off"):
+            # As without the feature, but for the untimed steps that count the outputs.
+            assert ran == ((0, 3 * n) if dequant_cache.KEEPING[0] else (0, 2 * n))
+            assert not dequant_cache.KEEPING[0] or phase == "plain" and KO._STATE.last is None
+            counted += dequant_cache.KEEPING[0]
         now[0] += 1.0 if not ran[0] else 0.8 if faster else 1.2
+    assert counted == 2 and len(KO._STATE.plain_s) == 3
     assert KO._STATE.phase == ("on" if faster else "off")
     assert dequant_cache.KEEPING == [faster]
     assert ran == ((n, 2 * n) if faster else (0, 2 * n))
