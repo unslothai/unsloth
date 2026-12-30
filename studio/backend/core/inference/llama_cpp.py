@@ -4493,11 +4493,13 @@ _MEASURED_FILES = {
 
 
 def _measured_file_name(path: str, size: int) -> Optional[str]:
-    from utils.models.gguf_metadata import read_gguf_architecture
+    from utils.models.gguf_metadata import _read_gguf_string, read_gguf_architecture
     for name, (arch, sizes) in _MEASURED_FILES.items():
         # 512 KB leaves room for a chat template; Inkling 2 Mini IQ4_NL and NVFP4 sit 1.8 MB from UD-Q4_K_XL.
         if any(abs(size - s) <= 512 * 1024 for s in sizes) and read_gguf_architecture(path) == arch:
-            return name
+            # Qwen3.5-35B-A3B UD-Q4_K_XL (MTP upload) is 128 bytes from the Qwen3.6 file.
+            base = (_read_gguf_string(path, "general.basename") or "").lower()
+            return None if base.startswith("qwen3.5-35b-a3b") else name
     return None
 
 

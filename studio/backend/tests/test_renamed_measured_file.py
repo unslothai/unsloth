@@ -8,11 +8,18 @@ from _sparse_file import extend_sparse
 from core.inference import llama_cpp as L
 
 
-def _gguf(path, arch, size):
-    key, arch = b"general.architecture", arch.encode()
+def _gguf(
+    path,
+    arch,
+    size,
+    basename = None,
+):
+    pairs = {"general.architecture": arch, **({"general.basename": basename} if basename else {})}
     with open(path, "wb") as f:
-        f.write(struct.pack("<4sIQQ", b"GGUF", 3, 0, 1))
-        f.write(struct.pack("<Q", len(key)) + key + struct.pack("<IQ", 8, len(arch)) + arch)
+        f.write(struct.pack("<4sIQQ", b"GGUF", 3, 0, len(pairs)))
+        for key, value in pairs.items():
+            key, value = key.encode(), value.encode()
+            f.write(struct.pack("<Q", len(key)) + key + struct.pack("<IQ", 8, len(value)) + value)
         extend_sparse(f, size)
     return str(path)
 
@@ -36,6 +43,13 @@ def test_a_measured_file_is_known_by_its_size_and_architecture(tmp_path):
         ("Qwen4-35B-A3B-Uncensored-v6-Q4_K_M-GSQ.gguf", "qwen4exp", 36241797696),
     ):
         assert L._model_file_name(_gguf(tmp_path / name, arch, size)) == name.lower()
+    for base, name in (
+        ("Qwen3.5-35B-A3B", None),
+        ("Qwen3.6-35B-A3B", "qwen3.6-35b-a3b-ud-q4_k_xl"),
+    ):
+        for file in ("Qwen3.5-35B-A3B-UD-Q4_K_XL.gguf", "copy.gguf"):
+            path = _gguf(tmp_path / file, "qwen35moe", 22853662880, base)
+            assert L._model_file_name(path) == (name or file.lower())
     assert L._model_file_name("/gone/Qwen4-35B-A3B-UD-IQ3_XXS.gguf").startswith(iq3)
     assert L._model_file_name("/gone/Mine.gguf") == "mine.gguf"
     assert L._model_file_name(None) == ""
