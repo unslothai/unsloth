@@ -291,3 +291,36 @@ def test_event_stream_verbs_do_not_share_one_operation_id():
     assert not [w for w in caught if "Duplicate Operation ID" in str(w.message)]
     operations = spec["paths"]["/api/chat/research-runs/{run_id}/events"]
     assert list(operations) == ["post"]
+
+
+def test_report_usage_names_the_model_that_answered_a_routed_request(research_home, monkeypatch):
+    from core import research_runs as worker
+
+    _create()
+    _stub_transport(monkeypatch, worker, "")
+    supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))
+    run = research_db.claim_next(supervisor.worker_id)
+
+    async def lines(self):
+        yield 'data: {"model":"vendor/real","choices":[{"delta":{"content":"report"}}]}'
+        yield 'data: {"model":"vendor/real","choices":[],"usage":{"prompt_tokens":8}}'
+        yield "data: [DONE]"
+
+    def usage(inference):
+        run["config"]["inferenceRequest"] = inference
+        response = asyncio.run(worker.httpx.AsyncClient().send(None, stream = True))
+        monkeypatch.setattr(type(response), "aiter_lines", lines)
+        return asyncio.run(
+            supervisor._stream_completion(
+                run, [{"role": "user", "content": "q"}], phase = "synthesis", report_progress = False
+            )
+        )[3]
+
+    routed = {
+        "model": "openrouter/auto",
+        "providerId": "p1",
+        "providerType": "openrouter",
+        "externalModel": "openrouter/auto",
+    }
+    assert usage(routed) == {"prompt_tokens": 8, "model": "vendor/real"}
+    assert usage({"model": "local-model"}) == {"prompt_tokens": 8}

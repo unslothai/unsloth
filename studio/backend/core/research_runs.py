@@ -1945,7 +1945,7 @@ def _update_assistant(
     sources: list[dict] | None = None,
     reasoning: str = "",
     completion_worker_id: str | None = None,
-    synthesis_usage: dict[str, int] | None = None,
+    synthesis_usage: dict[str, Any] | None = None,
 ) -> None:
     if account_is_retired():
         return
@@ -1996,7 +1996,7 @@ def _update_assistant(
     # handoff's usage intact and remove provisional counts if cancellation wins.
     if status == "completed" and synthesis_usage:
         metadata["researchUsage"] = {
-            "modelId": _report_model_id(run),
+            "modelId": synthesis_usage.get("model") or _report_model_id(run),
             "promptTokens": synthesis_usage.get("prompt_tokens"),
             "completionTokens": synthesis_usage.get("completion_tokens"),
             "totalTokens": synthesis_usage.get("total_tokens"),
@@ -2560,7 +2560,7 @@ class ResearchSupervisor:
         enable_thinking: bool | None = None,
         preview_labels: bool = False,
         on_partial: Callable[[str, str, str | None], None] | None = None,
-    ) -> tuple[str, str, str | None, dict[str, int] | None]:
+    ) -> tuple[str, str, str | None, dict[str, Any] | None]:
         config = run["config"]
         inference = config.get("inferenceRequest") or {}
         model = inference.get("model") or config.get("model") or ""
@@ -2675,7 +2675,8 @@ class ResearchSupervisor:
         pending_reasoning_offset = 0
         last_progress_flush = asyncio.get_running_loop().time()
         finish_reason: str | None = None
-        usage: dict[str, int] | None = None
+        usage: dict[str, Any] | None = None
+        response_model = ""
         semantic_output_at: float | None = None
         first_output_deadline: float | None = None
         emitted_labels = 0
@@ -2951,6 +2952,8 @@ class ResearchSupervisor:
                             )
                             if normalized_usage is not None:
                                 usage = normalized_usage
+                            if isinstance(chunk.get("model"), str) and chunk["model"]:
+                                response_model = chunk["model"]
                             choice = chunk.get("choices", [{}])[0]
                             delta = choice.get("delta", {})
                             if isinstance(choice.get("finish_reason"), str):
@@ -3016,6 +3019,8 @@ class ResearchSupervisor:
                                 exc_info = True,
                             )
             await flush_progress()
+            if usage and response_model and _external_provider_run(inference):
+                usage = {**usage, "model": response_model}
             return report, reasoning, finish_reason, usage
         # The flush below would fail without writing for these.
         except (RunCancelled, LeaseLost):

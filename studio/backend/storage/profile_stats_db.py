@@ -414,6 +414,8 @@ def _usage_json(raw: Optional[str]) -> Optional[str]:
         if isinstance(data, dict) and (model := _clean_str(data.get(key))):
             usage.setdefault("contextUsage", {})["modelId"] = model
             break
+    if "timing" in usage and (model := _clean_str(metadata["timing"].get("modelId"))):
+        usage["timing"]["modelId"] = model
     return json.dumps(usage, separators = (",", ":"))
 
 
@@ -446,8 +448,12 @@ def _profile_metadata(metadata: dict) -> dict:
         fields("contextUsage"), fields("serverTimings"), fields("timing")
     )
     report_prompt, report_completion, report_total, _ = _token_counts(report, {}, {})
+    handoff_model = fields("responseDetails").get("responseModelId") or fields("contextUsage").get(
+        "modelId"
+    )
     return {
         **metadata,
+        "timing": {**fields("timing"), "modelId": handoff_model},
         # responseDetails belongs to the handoff. Attribute this row to the delivered answer.
         "responseDetails": {**fields("responseDetails"), "responseModelId": report.get("modelId")},
         "contextUsage": {
@@ -752,7 +758,8 @@ def _fold_messages(
                 fold.speed_samples.append(speed)
                 if speed > fold.best_speed:
                     fold.best_speed = speed
-                    fold.best_speed_model = _model_label(model_id) if model_id else None
+                    speed_model = _clean_str(timing.get("modelId")) or model_id
+                    fold.best_speed_model = _model_label(speed_model) if speed_model else None
 
             stream_ms = _as_float(timing.get("totalStreamTime"))
             if stream_ms is not None and stream_ms > 0:

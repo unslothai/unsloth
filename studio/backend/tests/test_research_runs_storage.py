@@ -3472,6 +3472,31 @@ def test_report_usage_replaces_only_the_synthesis_on_a_handoff(research_home):
     assert row.endswith(",chat,qa/Alpha-GGUF,10,2,12,0")
 
 
+def test_report_model_does_not_claim_the_handoff_speed(research_home):
+    from core.research_runs import _update_assistant
+    from storage.profile_stats_db import compute_profile_stats
+
+    run = _hand_off_from_generation("completed")
+    message = studio_db.get_chat_message("thread-1", "assistant-1")
+    message["metadata"].update(
+        contextUsage = {"modelId": "qa/Alpha", "promptTokens": 10, "completionTokens": 2},
+        responseDetails = {"responseModelId": "qa/Alpha"},
+        timing = {"tokensPerSecond": 50},
+    )
+    studio_db.upsert_chat_message(message, allow_research_update = True)
+    usage = {"prompt_tokens": 90, "completion_tokens": 8, "model": "qa/Beta"}
+    _update_assistant(run, "final report", "completed", synthesis_usage = usage)
+
+    def check():
+        stats = compute_profile_stats(days = 1)
+        assert stats["speed"]["bestTokensPerSecondModel"] == "Alpha"
+        assert [(model["id"], model["tokens"]) for model in stats["models"]] == [("qa/Beta", 110)]
+
+    check()
+    studio_db.delete_chat_threads(["thread-1"])
+    check()
+
+
 def test_update_assistant_replaces_report_parts_without_duplication(research_home):
     from core.research_runs import _update_assistant
 
