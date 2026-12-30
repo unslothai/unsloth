@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1] / "tests" / "_shared")]
 import file_processes  # noqa: E402
 import pytest_file_shard  # noqa: E402
+from zoo_ci_plan import SERIAL  # noqa: E402
 
 ARGS = ["-q", "-rs", "--tb=short"]
 # Needs a GPU; the full suite leaves it out too.
@@ -50,7 +51,13 @@ def main(argv: list) -> int:
         return 2
     file_processes._warm, file_processes.tempfile = _warm, _FOLDERS
     file_processes.CONFTEST = str(Path("tests", "conftest.py").resolve())
-    return file_processes.main([*files, "--", *ARGS])
+    alone = [f for f in files if SERIAL.fullmatch(f)]
+    codes = [
+        file_processes.main(["-n", str(workers), *some, "--", *ARGS])
+        for workers, some in ((4, [f for f in files if f not in alone]), (1, alone))
+        if some
+    ]
+    return max(codes)
 
 
 if __name__ == "__main__":

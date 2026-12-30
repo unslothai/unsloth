@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -249,6 +250,26 @@ def test_the_split_keeps_every_file_once_and_never_adds_shards():
     jobs = plan.split(set(seconds), seconds)
     assert len(jobs) == plan.SHARDS and sorted(sum(jobs, [])) == sorted(seconds)
     assert len(plan.split({"tests/test_1.py"}, seconds)) == 1
+
+
+@pytest.mark.parametrize("codes, code", [((0, 1), 1), ((1, 0), 1), ((0, 0), 0)])
+def test_a_file_that_measures_times_runs_after_the_others_alone(tmp_path, monkeypatch, codes, code):
+    monkeypatch.setattr(sys, "path", [*sys.path])
+    import zoo_files
+
+    for name in ("tests/test_a.py", "tests/test_b.py", "tests/test_hf_xet_fallback.py"):
+        (tmp_path / name).parent.mkdir(exist_ok = True)
+        (tmp_path / name).write_text("")
+    calls, left = [], list(codes)
+    runner = types.SimpleNamespace(main = lambda argv: calls.append(argv) or left.pop(0))
+    monkeypatch.setattr(zoo_files, "file_processes", runner)
+    monkeypatch.chdir(tmp_path)
+    assert zoo_files.main(["x", "--shard", "1/1"]) == code
+    runs = [argv[: argv.index("--")] for argv in calls]
+    assert runs == [
+        ["-n", "4", "tests/test_a.py", "tests/test_b.py"],
+        ["-n", "1", "tests/test_hf_xet_fallback.py"],
+    ]
 
 
 def _setup(ran, programs = ()):
