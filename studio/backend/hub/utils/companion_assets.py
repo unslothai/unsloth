@@ -9,7 +9,6 @@ import threading
 import uuid
 from functools import lru_cache
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Iterable, Optional
 
 from loggers import get_logger
@@ -836,24 +835,13 @@ def repo_is_install(repo, cache_scans) -> bool:
 
 
 def _has_whole_vae(repo) -> bool:
-    """One snapshot must hold every shard, as the loader wants them."""
-    from hub.utils.inventory_scan import _WEIGHT_SHARD_RE
-
-    for revision in getattr(repo, "revisions", ()) or ():
-        names = {n.lower() for n in _snapshot_relative_names(SimpleNamespace(revisions = [revision]))}
-        for name in names:
-            if not name.startswith("vae/") or not name.endswith(_WEIGHT_SUFFIXES):
-                continue
-            shard = _WEIGHT_SHARD_RE.search(name)
-            if shard is None:
-                return True
-            head, tail = name[: shard.start(1)], name[shard.end(1) :]
-            width = len(shard.group(1))
-            if all(
-                f"{head}{i:0{width}d}{tail}" in names for i in range(1, int(shard.group(2)) + 1)
-            ):
-                return True
-    return False
+    """The loader's own check, or a VAE it rejects would free the hosted one."""
+    from core.inference.media_locality import _component_present
+    return any(
+        _component_present(Path(revision.snapshot_path) / "vae")
+        for revision in getattr(repo, "revisions", ()) or ()
+        if getattr(revision, "snapshot_path", None)
+    )
 
 
 def _add_hosted_dependents(required, cache_scans, checkpoints, pick_names, ignored) -> None:

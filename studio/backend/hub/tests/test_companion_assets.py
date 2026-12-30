@@ -1165,29 +1165,45 @@ def test_an_h3_image_gguf_does_not_hold_the_encoder_only_the_pipeline_reads(monk
     assert set(_offered()) == {H3_QUANT}
 
 
+def _h3_on_disk(cache, repo_id, files):
+    """The loader's VAE check reads the folder, so these files exist."""
+    repo = _repo(repo_id, files, cache = str(cache))
+    index = {"weight_map": {str(i): Path(name).name for i, (name, _size) in enumerate(H3_SHARDS)}}
+    for file in repo.revisions[0].files:
+        path = Path(file.file_path)
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_text(json.dumps(index) if path.name.endswith(".index.json") else "{}")
+    return repo
+
+
+_META = [("vae/config.json", 1), ("vae/diffusion_pytorch_model.safetensors.index.json", 1)]
+
+
 @pytest.mark.parametrize("denoiser", [[], [_DENOISER]], ids = ["int8", "bf16"])
 @pytest.mark.parametrize(
     "vae, elsewhere, held",
     [
-        ([], [], True),
-        (H3_SHARDS, [], False),
-        (H3_SHARDS[:2], [], True),
-        ([], H3_SHARDS, False),
-        (H3_SHARDS[:2], H3_SHARDS[2:], True),
+        (_META[:1], [], True),
+        ([*_META, *H3_SHARDS], [], False),
+        ([*_META, *H3_SHARDS[:2]], [], True),
+        (H3_SHARDS, [], True),
+        ([], [*_META, *H3_SHARDS], False),
+        ([*_META, *H3_SHARDS[:2]], [*_META, *H3_SHARDS[2:]], True),
     ],
-    ids = ["none", "whole", "half", "other-cache", "split-over-caches"],
+    ids = ["config-only", "whole", "half", "no-config", "other-cache", "split-over-caches"],
 )
 @pytest.mark.parametrize("other", [H3_BASE, "MiniMaxAI/MiniMax-H3"])
 def test_the_h3_pipeline_keeps_the_hosted_vae_only_without_the_released_one(
-    monkeypatch, denoiser, vae, elsewhere, held, other
+    monkeypatch, tmp_path, denoiser, vae, elsewhere, held, other
 ):
+    audio = ("audio_vae/diffusion_pytorch_model.safetensors", 700)
     repos = [
-        _repo(H3_BASE, [("audio_vae/diffusion_pytorch_model.safetensors", 700), *denoiser, *vae]),
+        _h3_on_disk(tmp_path / "a", H3_BASE, [audio, *denoiser, *vae]),
         _repo(H3_QUANT, H3_ASSETS),
         _repo(H3_GGUF, [H3_QUANT_GGUF, H3_VAE, H3_AUDIO]),
     ]
     if elsewhere:
-        repos.append(_repo(other, elsewhere, cache = "/other-cache"))
+        repos.append(_h3_on_disk(tmp_path / "b", other, elsewhere))
     _install(monkeypatch, *repos)
     dependents = companion_cleanup.companion_dependents(H3_GGUF)
     assert (H3_BASE in dependents) is held
@@ -1201,12 +1217,12 @@ def test_the_h3_pipeline_keeps_the_hosted_vae_only_without_the_released_one(
     assert impact["blocked_by"] == []
 
 
-def test_another_h3_gguf_keeps_the_hosted_vaes(monkeypatch):
+def test_another_h3_gguf_keeps_the_hosted_vaes(monkeypatch, tmp_path):
     other = "leejet/MiniMax-H3-GGUF"
     _install(
         monkeypatch,
         _repo(other, [("minimax_h3_fl2va-Q4_K_M.gguf", 99_000)]),
-        _repo(H3_BASE, [_DENOISER, *H3_SHARDS]),
+        _h3_on_disk(tmp_path, H3_BASE, [_DENOISER, *_META, *H3_SHARDS]),
         _repo(H3_GGUF, [H3_VAE, H3_AUDIO]),
     )
     assert companion_cleanup.companion_dependents(H3_GGUF) == [other]
