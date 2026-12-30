@@ -19,7 +19,7 @@ _CALLS = {"x86_64": (314, 315), "aarch64": (274, 275)}  # sched_setattr, sched_g
 _ATTR = struct.Struct("=IIQiIQQQII")  # struct sched_attr with util_min and util_max
 _KEEP_ALL_CLAMP_MIN = 0x8 | 0x10 | 0x20  # keep policy, keep parameters, set util_min
 _FULL = 1024
-_DEFAULT = "1"  # "0": only with UNSLOTH_FULL_CLOCK=1
+_DEFAULT = "0"  # "1": in every training run
 
 
 def _wanted():

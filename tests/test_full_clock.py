@@ -105,3 +105,8 @@ def test_off_switch(monkeypatch):
     assert Trainer.train is before
     with clock.full_clock() as changed:
         assert not changed
+
+
+def test_only_on_request(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_FULL_CLOCK", raising = False)
+    assert not clock._wanted()
