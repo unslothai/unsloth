@@ -156,3 +156,23 @@ def test_speech_and_chat_use_the_chat_residents_status_and_tools(doctor, monkeyp
     monkeypatch.setattr(start, "_http_json", request)
     assert run("pi", "--check-tools", code = 1)["error"]
     assert [method for method, _ in requests].count("POST") == 1
+
+
+@pytest.mark.parametrize("active", ["/models/gemma", "ref:0123456789abcdef"])
+def test_speech_and_a_local_chat_model_use_the_chat_residents_status(doctor, monkeypatch, active):
+    run, status, _ = doctor
+    status.update(active_model = "voice", is_audio = True)
+    rows = [{"id": "voice", "task": "text-to-speech"}, {"id": "gemma", "loaded": True}]
+    monkeypatch.setattr(start, "_loaded_models_response", lambda *_: {"data": rows})
+    request = start._http_json
+
+    def serve(method, url, *args, **kwargs):
+        if url.endswith("/status?model=gemma"):
+            return {"active_model": active, "is_local_model": True, "context_length": 8192}
+        return request(method, url, *args, **kwargs)
+
+    monkeypatch.setattr(start, "_http_json", serve)
+    report = run("pi", "--check-tools")
+    assert report["model"] == "gemma"
+    assert report["runtime"]["context_length"] == 8192
+    assert report["tool_check"] == "passed"

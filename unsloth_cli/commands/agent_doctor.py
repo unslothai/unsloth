@@ -130,7 +130,11 @@ def inspect_agent(agent, as_json, check_tools):
                 if not resident or not resident.get("id"):
                     status = {}
                 elif resident["id"] != status.get("active_model"):
-                    status = start._resident_status(base, key, resident)
+                    # A local model's status names its path or a reference, not the listed id.
+                    # An older server answers with the speech model.
+                    status = start._inference_status(base, key, resident["id"])
+                    named = status.get("active_model") and not status.get("is_audio")
+                    status = {**status, "active_model": resident["id"]} if named else {}
             model = status.get("active_model")
             if not key:
                 report["error"] = "Set UNSLOTH_API_KEY for this Studio server."
