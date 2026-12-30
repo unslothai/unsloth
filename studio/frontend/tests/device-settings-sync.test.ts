@@ -883,6 +883,41 @@ test("a late migration cannot acknowledge another window's pending reset", async
   }
 });
 
+test("a save in another window during a migration does not block later refreshes", async () => {
+  freshBrowser();
+  const { refreshGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
+  useGlobalSystemPromptStore.setState(original);
+  const realFetch = globalThis.fetch;
+  let release!: () => void;
+  const reply = new Promise<void>((resolve) => (release = resolve));
+  let server: typeof original | null = null;
+  globalThis.fetch = async (_url, init) => {
+    if (init?.method === "PUT") {
+      await reply;
+      return Response.json({ ...empty, globalSystemPrompt: original });
+    }
+    return Response.json({ ...empty, globalSystemPrompt: server });
+  };
+  const stop = startClientPreferencesSync();
+  try {
+    await settle();
+    store.set(GLOBAL_SYSTEM_PROMPT_KEY, JSON.stringify({ state: updated, version: 0 }));
+    fireWindowEvent("storage", { key: GLOBAL_SYSTEM_PROMPT_KEY });
+    await elapse(1);
+    release();
+    await settle();
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "After");
+    assert.equal(readPending().globalSystemPrompt, false);
+    server = { ...original, systemPrompt: "Later" };
+    await refreshGlobalPrompt();
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "Later");
+  } finally {
+    release();
+    globalThis.fetch = realFetch;
+    stop();
+  }
+});
+
 test("a migration discovered mid-save cannot mask the confirmed prompt", async () => {
   freshBrowser();
   const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");

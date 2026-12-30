@@ -375,9 +375,10 @@ export function startClientPreferencesSync(): () => void {
             : await saveClientPreferences(changes);
           if (edits === sent && !switched()) {
             if (snapshot) {
-              if (!snapshot.current() || !!readPending().promptMigration !== !!migrate)
+              const current = snapshot.current();
+              if ((!current && !migrate) || !!readPending().promptMigration !== !!migrate)
                 delete masks.globalSystemPrompt;
-              else if (migrate && saved.globalSystemPrompt)
+              else if (current && migrate && saved.globalSystemPrompt)
                 useGlobalSystemPromptStore.setState(savedPrompt(saved.globalSystemPrompt));
             }
             promptEdited = false;
