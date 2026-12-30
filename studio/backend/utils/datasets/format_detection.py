@@ -228,6 +228,52 @@ def detect_dataset_format(dataset):
     }
 
 
+_OPTION_COLUMN = re.compile(
+    r"(?i)(?:(choice|option|opt|op|alternative|candidate|ending|answer|ans|solution|sol)s?[ _-]?(\d|[a-z])|([a-z]))"
+)
+_OPTION_ANSWERS = ("label", "answer", "target", "correct", "correct_answer", "answerkey", "gold")
+
+
+def option_columns(columns) -> tuple[str, ...]:
+    """The columns that hold one answer option each (choice1 and choice2, answerA to answerC, A to D), else ()."""
+    groups = {}
+    for column in columns:
+        if match := _OPTION_COLUMN.fullmatch(column):
+            stem, end, letter = match.groups()
+            mark = end or letter
+            index = int(mark) if mark.isdecimal() else ord(mark.lower()) - ord("a")
+            groups.setdefault(((stem or "").lower(), mark.isdecimal()), []).append((index, column))
+    found = []
+    for (_, numbered), group in groups.items():
+        indices = sorted(index for index, _ in group)
+        start = indices[0]
+        if (
+            len(group) > 1
+            and start <= numbered
+            and indices == list(range(start, start + len(group)))
+        ):
+            found.append(tuple(column for _, column in sorted(group)))
+    return found[0] if len(found) == 1 else ()
+
+
+def _answer_names_option(row, options) -> bool:
+    """An answer such as 0, "2" or "B" in a row means nothing without the options."""
+    for column, value in row.items():
+        if column.lower() in _OPTION_ANSWERS and column not in options:
+            name = str(value).strip().upper()
+            if name.isdecimal():
+                return int(name) <= len(options)
+            return len(name) == 1 and 0 <= ord(name) - ord("A") < len(options)
+    return False
+
+
+def hidden_option_columns(row, mapping) -> tuple[str, ...]:
+    options = option_columns(row)
+    if options and not set(options) <= set(mapping) and _answer_names_option(row, options):
+        return options
+    return ()
+
+
 def detect_custom_format_heuristic(dataset):
     """Assistant first, then strong user words, then system (including "task"); "task" as user is last."""
     try:
@@ -609,9 +655,14 @@ def detect_custom_format_heuristic(dataset):
                 mapping[passages[0]] = "system"
                 mapping[choices[0]] = "user"
 
-    if has_user and has_assistant:
+    if (
+        has_user
+        and has_assistant
+        and not set(hidden_option_columns(sample, mapping)) & set(mapping)
+    ):
         return mapping
 
+    # One option alone is neither the question nor the answer, so the user assigns the roles.
     return None
 
 
