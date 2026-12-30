@@ -1546,15 +1546,17 @@ _INTERNAL_MTP_SAVE = contextvars.ContextVar("unsloth_internal_mtp_save", default
 
 @contextmanager
 def _dtensor_state_dict_outside_inference_mode(model):
-    """Inference mode breaks state_dict() on DTensor params left by an adapter-only gather."""
-    sharded = False
+    """Inference mode breaks state_dict() on DTensor params left by an adapter-only gather and on torchao weights."""
+    wrapped = False
     if torch.is_inference_mode_enabled() and isinstance(model, torch.nn.Module):
         try:
             from torch.distributed.tensor import DTensor
         except Exception:
             DTensor = None
-        sharded = DTensor is not None and any(isinstance(p, DTensor) for p in model.parameters())
-    if not sharded:
+        torchao = getattr(sys.modules.get("torchao.utils"), "TorchAOBaseTensor", None)
+        kinds = tuple(cls for cls in (DTensor, torchao) if isinstance(cls, type))
+        wrapped = bool(kinds) and any(isinstance(p, kinds) for p in model.parameters())
+    if not wrapped:
         yield
         return
     with torch.inference_mode(False), torch.no_grad():
@@ -2150,7 +2152,8 @@ def unsloth_save_model(
             tags = tags,
         )
         _model_push = getattr(model, "original_push_to_hub", model.push_to_hub)
-        _model_push(**_filter_push_to_hub_kwargs(_model_push, _push_kwargs))
+        with _dtensor_state_dict_outside_inference_mode(model):
+            _model_push(**_filter_push_to_hub_kwargs(_model_push, _push_kwargs))
         if tokenizer is not None:
             with _left_padding_side(tokenizer, model):
                 _tokenizer_push = getattr(tokenizer, "original_push_to_hub", tokenizer.push_to_hub)

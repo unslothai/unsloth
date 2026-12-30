@@ -361,8 +361,23 @@ if importlib.util.find_spec("torchao") is not None:
                 f"Unsloth: `from torchao.quantization import Float8Tensor` failed on version={torchao.__version__}"
             )
         Float8Tensor = type(None)
+    try:
+        from torchao.utils import TorchAOBaseTensor
+    except Exception:
+        TorchAOBaseTensor = ()
 else:
     Float8Tensor = type(None)
+    TorchAOBaseTensor = ()
+
+
+def _torchao_weight_without_transpose(weight):
+    """torchao weights (except Float8) must run through their layer: the fused kernels would transpose them."""
+    return (
+        type(weight)
+        is not torch.nn.Parameter  # fast exit: isinstance() is slow on this per-token path
+        and isinstance(weight, TorchAOBaseTensor)
+        and not isinstance(weight, Float8Tensor)
+    )
 
 
 def float8_block_linear(
@@ -589,9 +604,10 @@ def _has_packed_qweight(proj):
     base_layer = proj._modules.get("base_layer", proj)
     if is_llm_int8_linear(base_layer):
         return True
-    return _packed_base(base_layer) is None and not isinstance(
-        getattr(base_layer, "weight", None), torch_Tensor
-    )
+    if _packed_base(base_layer) is not None:
+        return False
+    weight = getattr(base_layer, "weight", None)
+    return not isinstance(weight, torch_Tensor) or _torchao_weight_without_transpose(weight)
 
 
 def _fp8_lora_state(base_layer, W):

@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 from .._lora_init_seed import seed_default_lora_init
+from .._frame_block import in_one_block
 from .._no_network import loads_without_network
 import torch
 from transformers import (
@@ -7351,10 +7352,12 @@ class FastBaseModel:
                 model._old_generate = model.generate
                 unsloth_base_fast_generate.__doc__ = model._old_generate.__doc__
                 model.generate = types.MethodType(
-                    keep_processor_padding_side(
-                        _generate_restoring_training_mode(
-                            with_generation_blas(
-                                generate_with_decode_promote(unsloth_base_fast_generate)
+                    in_one_block(
+                        keep_processor_padding_side(
+                            _generate_restoring_training_mode(
+                                with_generation_blas(
+                                    generate_with_decode_promote(unsloth_base_fast_generate)
+                                )
                             )
                         )
                     ),

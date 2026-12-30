@@ -1111,6 +1111,15 @@ _KIND_LABELS = {
 }
 
 
+def _too_old_for_the_vae(ordinal: int) -> bool:
+    if _rocm_torch():
+        return False
+    from .._triton_guard import TRITON_MIN_CAPABILITY, triton_off_reason
+
+    have = _capability(int(ordinal))
+    return have is not None and have < TRITON_MIN_CAPABILITY and triton_off_reason() is None
+
+
 def placement_refusal(pipe: Any, names: Sequence[str], primary: int, ordinal: int) -> Optional[str]:
     """Only a CUDA card of lower capability than the primary is checked; unknown capabilities and ROCm pass."""
     if _rocm_torch():
@@ -1129,7 +1138,10 @@ def placement_refusal(pipe: Any, names: Sequence[str], primary: int, ordinal: in
                     f"verified for cuda:{int(primary)}'s architecture only"
                 )
     floors = _kernel_floors()
+    no_vae = _too_old_for_the_vae(ordinal)
     for name in names:
+        if no_vae and str(name).startswith("vae"):
+            return f"{name} cannot run on cuda:{int(ordinal)} ({_sm(have)}): its Triton kernels need sm 7.0"
         kinds = _weight_kernels(getattr(pipe, str(name), None))
         if "unknown" in kinds:
             # unreadable weights run the load's dtype: bf16 on an Ampere or newer primary
@@ -2931,7 +2943,7 @@ def refine_plan_for_multigpu(
             encoders_limit_mib = (
                 None if enc_limit is None else int(enc_limit) - reserve.get(int(secondary), 0)
             ),
-            resident_limit_mib = sec_limit,
+            resident_limit_mib = None if _too_old_for_the_vae(secondary) else sec_limit,
             headroom_mib = headroom,
             overhead_mib = overhead,
         )

@@ -574,7 +574,7 @@ import {
   withWebpExif,
 } from "./lib/image-metadata";
 import { useLibrarySettingsStore } from "@/features/library/settings-store";
-import { ArrivingNote, openPicture, useArrivingPictures, type PictureSource } from "@/features/create/arriving-pictures";
+import { ArrivingNote, openPicture, usePressWhileArriving, type PictureSource } from "@/features/create/arriving-pictures";
 import { downloadLibraryItems, galleryIdOf } from "@/features/library/actions";
 import { useLibraryStore } from "@/features/library/store";
 import { useVideoStartHandoffStore } from "@/stores/video-start-handoff";
@@ -714,6 +714,7 @@ import {
 } from "./lib/sd-controls";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { confirmLinkedModel, modelLinkedFromOutside } from "@/lib/linked-model-arrival";
+import { takeMediaPick, useHandedMediaPick } from "@/lib/media-pick-handoff";
 import { useStagedDownload, type StagedDownloadEntry } from "@/features/hub/download-manager";
 import { DiffusionTrainPanel } from "./train/diffusion-train-panel";
 import { FIRST_FAMILY } from "./train/train-families";
@@ -2701,8 +2702,11 @@ export function ImagesPage({
       const applied = pickRecipe(recommended, lorasRef.current, sortedLorasRef.current);
       setSteps(applied.steps);
       setGuidance(applied.guidance);
-      const nativeSize =
-        published?.width && published.height
+      // Only settings saved for this model replace a size chosen by hand.
+      const keepsSize = sizeChosen.current && !(saved?.width && saved.height);
+      const nativeSize = keepsSize
+        ? null
+        : published?.width && published.height
           ? { width: published.width, height: published.height }
           : defaultSizeFor(recipeKey);
       if (nativeSize) {
@@ -3064,11 +3068,8 @@ export function ImagesPage({
       },
     [selected, selectedThumb],
   );
-  // Generate pressed while a picture is still read: drawn as pressed, with that picture.
-  const [pressedForm, setPressedForm] = useState<GenerateForm | null>(null);
-  const dropPress = useCallback(() => setPressedForm(null), []);
-  const arriving = useArrivingPictures(dropPress);
-  const { drop: dropArriving } = arriving;
+  const arriving = usePressWhileArriving<{ form: GenerateForm; toQueue: boolean }>("Your image is made");
+  const { drop: dropArriving, pressed, press, forget: dropPress } = arriving;
   const pictureComing = arriving.busy;
   // An added picture lands after the one added before it and after the newest picture to work on.
   const addedLanding = useRef<Promise<unknown>>(Promise.resolve());
@@ -3961,6 +3962,9 @@ export function ImagesPage({
             setPageSize(start);
             setWidth(start.width);
             setHeight(start.height);
+            const matched = matchAspect(start.width, start.height);
+            setAspect(matched.key);
+            setPortrait(matched.portrait);
             toast.info(`Picture size set to ${start.width}x${start.height}`, {
               description: start.fromLoad
                 ? "This model runs on the processor here, so it starts small: 1024x1024 takes more than three times as long. You can choose a larger size at any time."
@@ -5681,6 +5685,21 @@ export function ImagesPage({
     ],
   );
 
+  const handedPick = useHandedMediaPick("images");
+  useEffect(() => {
+    if (!(active && imagePresets.hydrated && handedPick)) return;
+    if (busy === null && modelSelectionAction === "download") {
+      setModelSelectionAction("load");
+      return;
+    }
+    if (!takeMediaPick(handedPick)) return;
+    if (busy !== null) {
+      toast.info("Images is busy", { description: "Wait until it is done, then choose Run again." });
+      return;
+    }
+    handleModelSelect(handedPick.id, handedPick.meta);
+  }, [active, busy, handedPick, handleModelSelect, imagePresets.hydrated, modelSelectionAction]);
+
   const handleDeployAdapter = useCallback(
     (args: {
       baseRepo: string;
@@ -6718,14 +6737,14 @@ export function ImagesPage({
     }
   }, [watchArriving]);
 
-  const handleQueue = useCallback(async () => {
+  const handleQueue = useCallback(async (submitted?: GenerateForm) => {
     if (isSecondClick(startedAt.current, performance.now())) return;
     if (!imagePresets.hydrated) return;
     if (tryLoras) {
       offerLoraReload(loraReloadReason(status, loras) ?? "");
       return;
     }
-    await handleGenerate(true);
+    await handleGenerate(true, submitted);
     await imageQueue.refresh();
   }, [handleGenerate, imagePresets.hydrated, imageQueue.refresh, tryLoras, offerLoraReload, status, loras]);
   const queueAction = useCallback(
@@ -6798,7 +6817,7 @@ export function ImagesPage({
   };
   const generateButton = generateGate(gateInput);
   const pressGate = generateGate({ ...gateInput, missing: prompt.trim() ? null : "" });
-  const canPress = pictureComing && pressedForm === null && !pressGate.disabled && pressGate.action === "generate";
+  const canPress = pictureComing && pressed === null && !pressGate.disabled && pressGate.action !== "reload";
   const estimate = useMemo(() => {
     if (detailerOn || controlnetEngaged || workflow === "upscale" || workflow === "extend") return null;
     if (hiresRequest(hires, hiresCapability, workflow) !== undefined) return null;
@@ -7803,9 +7822,11 @@ export function ImagesPage({
       : generateButton.label;
   const shownEstimate = busy === null && !generateButton.disabled && !ideas.writing ? estimate : null;
   const starting = useRef(false);
+  const canQueueNow = imagePresets.hydrated && Boolean(prompt.trim()) && !(pictureComing && pressed);
   const queueAnother = () => {
-    const doubled = isSecondClick(startedAt.current, performance.now());
-    if (!doubled && !pictureComing && imagePresets.hydrated && prompt.trim()) void handleQueue();
+    if (isSecondClick(startedAt.current, performance.now()) || !canQueueNow) return;
+    if (pictureComing) press({ form: generateForm, toQueue: true });
+    else void handleQueue();
   };
   const startGenerate = (submitted?: GenerateForm) => {
     if (starting.current) return;
@@ -7829,15 +7850,24 @@ export function ImagesPage({
         toast.info("One run at a time with this model. Start the next when this one is ready.", { id: "one-run" });
       return;
     }
-    if (canPress) return setPressedForm(generateForm);
+    if (canPress) return press({ form: generateForm, toQueue: pressGate.action === "queue" });
     if (generateButton.disabled || pictureComing) return;
     if (generateButton.action === "queue") return void handleQueue();
     startGenerate();
   };
+  const inputCount = [initImage, ...referenceImages].filter(Boolean).length;
+  const inputsBefore = useRef(0);
   useEffect(() => {
-    if (!pressedForm || pictureComing || busy !== null) return;
-    setPressedForm(null);
-    startGenerate({ ...pressedForm, workflow, initImage, initSourceId, maskImage, localizedLayer, referenceImages });
+    const removed = inputCount < inputsBefore.current;
+    inputsBefore.current = inputCount;
+    if (pressed && (removed || pageMode !== "create")) return dropPress();
+    if (!pressed || pictureComing) return;
+    const queues = pressed.toQueue && canQueue && (busy === "generating" ? compareRun === null : queueWaiting);
+    if (busy !== null && !(queues && busy === "generating")) return;
+    dropPress();
+    const form = { ...pressed.form, workflow, initImage, initSourceId, maskImage, localizedLayer, referenceImages };
+    if (queues) void handleQueue(form);
+    else startGenerate(form);
   });
   const canEnhance = !external && busy === null && Boolean(status?.loaded) && isWorkflowEnabled("upscale", supported);
   const [enhanceQueued, setEnhanceQueued] = useState<{ count: number; batchSize: number } | null>(null);
@@ -8538,7 +8568,7 @@ export function ImagesPage({
                     />
                   </div>
                   <ArrivingNote
-                    note={arriving.note && pressedForm ? `${arriving.note} Your image is made after that.` : arriving.note}
+                    note={arriving.note}
                     onCancel={() => {
                       arriving.drop();
                       sourceLanding.current = Promise.resolve();
@@ -8579,7 +8609,7 @@ export function ImagesPage({
                           {stopButtonLabel({ stopping, done: genDone, count })}
                         </Button>
                         {canQueue && compareRun === null && (
-                          <RunArrow label="Queue" onClick={queueAnother} disabled={!imagePresets.hydrated || !prompt.trim() || pictureComing} />
+                          <RunArrow label="Queue" onClick={queueAnother} disabled={!canQueueNow} />
                         )}
                       </>
                     ) : choosing ? null : (

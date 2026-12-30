@@ -1145,6 +1145,10 @@ export const es = {
     title: "El modelo va más lento",
     description:
       "Otro programa está usando la memoria de la tarjeta gráfica. Ciérralo para recuperar toda la velocidad.",
+    ownDescription:
+      "Otro modelo de Unsloth, por ejemplo el de voz, está usando la memoria de la tarjeta gráfica. Descárgalo de la memoria o ejecútalo en la CPU y vuelve a cargar el modelo de chat.",
+    reloadDescription:
+      "La memoria de la tarjeta gráfica vuelve a estar libre, pero parte del modelo sigue en la RAM del sistema. Vuelve a cargar el modelo para recuperar toda la velocidad.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -3969,6 +3973,8 @@ export const es = {
         title: "Dispositivos GPU",
         memory: "Memoria GPU",
         sharedWithSystemRam: "Compartida con la RAM del sistema",
+        noGgufKernels:
+          "Los modelos GGUF no usan esta tarjeta: el motor llama.cpp instalado no tiene código para ella.",
         estimatedAvailable: "Disponible estimado: {value}",
         alsoSystemRam: "Puede usar además hasta {value} de RAM del sistema",
         llamaCppBuild: "Unsloth optimized llama.cpp, compilación {backend}",
@@ -7441,6 +7447,7 @@ export const es = {
     selectItem: "Seleccionar {name}",
     selection: {
       startChat: "Iniciar chat",
+      joinClips: "Unir clips",
       move: "Mover",
       selectAll: "Seleccionar todo",
       countOfTotal: "{count} de {total} seleccionados",
@@ -7452,6 +7459,7 @@ export const es = {
       chatWithModel: "Chatear con este modelo",
       editImage: "Editar imagen",
       makeVideo: "Crear un vídeo",
+      joinBefore: "Unir con el clip anterior",
       addToFavorites: "Añadir a Favoritos",
       regenerateTitle: "Regenerar título",
       removeFromFavorites: "Quitar de Favoritos",

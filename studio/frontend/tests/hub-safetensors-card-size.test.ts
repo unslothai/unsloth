@@ -164,10 +164,11 @@ test("a model with nothing left to download has no Download button", () => {
 
 test("a model on this PC shows all it has here, also the weights from another repository", () => {
   const plan = { required_bytes: 17.3e9, total_bytes: 0 };
-  assert.match(card({ assetRuntime: "images", isDownloaded: true, knownBytes: 14e6 }, plan).text, /On device Safetensors 17\.3 GB/);
-  // More of the repository than the plan needs is here.
-  assert.match(card({ assetRuntime: "images", isDownloaded: true, knownBytes: 33e9 }, plan).text, /33\.0 GB/);
-  assert.match(card({ assetRuntime: "images", isDownloaded: true, knownBytes: 14e6 }, null).text, /14 MB/);
+  const here = { assetRuntime: "images", isDownloaded: true, knownBytes: 14e6 };
+  for (const asked of [plan, null, undefined]) {
+    assert.match(card({ ...here, knownTotalBytes: 17.31e9 }, asked).text, /On device Safetensors 17\.3 GB/);
+  }
+  assert.match(card(here, plan).text, /14\.0 MB/);
 });
 
 test("with an empty plan, and for a chat model, the repository is what Download fetches", () => {

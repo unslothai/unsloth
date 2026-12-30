@@ -22,7 +22,7 @@ def own():
 
 @pytest.fixture
 def supported(monkeypatch):
-    monkeypatch.delenv("UNSLOTH_FULL_CLOCK", raising = False)
+    monkeypatch.setenv("UNSLOTH_FULL_CLOCK", "1")
     if not clock._wanted():
         pytest.skip("Linux on x86-64 or ARM only")
     before = clock._clamp(own())
