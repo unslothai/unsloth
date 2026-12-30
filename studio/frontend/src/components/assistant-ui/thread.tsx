@@ -779,7 +779,6 @@ type PromptQueueItem = QueuedPrompt & {
   held?: boolean;
   editDraft?: string;
   awaitedDocuments?: Set<string>;
-  /** A document this waited for failed, so it must not go out on its own. */
   failedDocument?: string;
   /** Sent by the queue, not a click: must not scroll the reader. */
   automatic: boolean;
