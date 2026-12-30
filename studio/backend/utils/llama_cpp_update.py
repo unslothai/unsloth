@@ -1268,11 +1268,12 @@ def _reload_after_update(
     async def _go():
         await StudioChat(OWNER.username).reload(snap, None)
 
+    reload = None
     try:
         reload = asyncio.run_coroutine_threadsafe(arun_as(OWNER, _go()), loop)
         reload.result(timeout = _RELOAD_TIMEOUT_SECONDS)
     except Exception as exc:
-        if still_running is not None and not reload.done():
+        if still_running is not None and reload is not None and not reload.done():
             still_running(reload)
         return str(exc) or exc.__class__.__name__
     return None

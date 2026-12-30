@@ -398,6 +398,18 @@ def test_the_reload_is_handed_over_only_while_it_still_runs(monkeypatch):
         loop.close()
 
 
+@pytest.mark.filterwarnings("ignore:coroutine .* was never awaited")
+def test_a_reload_the_closing_server_never_started_says_why(monkeypatch):
+    def closed(*_):
+        raise RuntimeError("Event loop is closed")
+
+    loop = SimpleNamespace(is_closed = lambda: False, call_soon_threadsafe = closed)
+    monkeypatch.setattr(llama_cpp_update, "_reload_loop", loop)
+    left = []
+    assert llama_cpp_update._reload_after_update(None, left.append) == "Event loop is closed"
+    assert left == []
+
+
 def test_each_account_keeps_its_own_runs(monkeypatch, tmp_path):
     from storage import benchmark_runs_db
     from utils.account_context import AccountContext, run_as
