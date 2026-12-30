@@ -171,6 +171,15 @@ for name, case in cases.items():
     )
     if name == "grpo_vllm":
         trainer.use_vllm, trainer.vllm_generation, trainer._last_loaded_step = True, Engine(), 0
+        if layout == "tp=2":
+            # Half a group per rank would be two copies of one answer.
+            trainer.args.per_device_eval_batch_size = 1
+            try:
+                trainer.evaluate(Dataset.from_list(rows[:2]))
+                refused = ""
+            except ValueError as error:
+                refused = str(error)
+            assert "keep whole prompt groups" in refused, refused
     trained, answers = {}, []
     prepare = trainer._prepare_inputs
 

@@ -9325,8 +9325,7 @@ def _tp_grpo_eval_batch(trainer, dp_size):
         or not any(
             c.__name__.endswith(("GRPOTrainer", "RLOOTrainer")) for c in type(trainer).__mro__
         )
-        or getattr(trainer, "use_vllm", False)
-        or _tp_own_rollouts(trainer)
+        or _tp_own_rollouts(trainer)  # also vLLM's, until _tp_share_vllm ran
         or _env_data_layout() is not None
     ):
         return
@@ -9386,6 +9385,34 @@ def _tp_grpo_eval_batch(trainer, dp_size):
         return sampler
 
     trainer.__dict__["_get_eval_sampler"] = _get_eval_sampler
+
+
+def _tp_before_loaders(trainer, dp_size, share_vllm):
+    """TRL makes its engine after Trainer.__init__, so vLLM is looked at when train() or evaluate() asks for rows."""
+
+    def before():
+        share_vllm()
+        if trainer.__dict__.get("_unsloth_tp_shared_vllm") and not trainer.__dict__.get(
+            "_unsloth_tp_vllm_eval_checked"
+        ):
+            trainer.__dict__["_unsloth_tp_vllm_eval_checked"] = True
+            _tp_grpo_eval_batch(trainer, dp_size)
+
+    for name in ("get_eval_dataloader", "get_test_dataloader"):
+        get_loader = getattr(trainer, name, None)
+        if get_loader is None:
+            continue
+
+        def loader(
+            *args,
+            _get_loader = get_loader,
+            **kwargs,
+        ):
+            before()
+            return _get_loader(*args, **kwargs)
+
+        trainer.__dict__[name] = functools.wraps(get_loader)(loader)
+    return before
 
 
 def _tp_train_sampler(
@@ -9467,7 +9494,7 @@ def tp_trainer_setup(
     cp_data = _env_data_layout()
     data_size, data_rank = cp_data or (dp_size, dp_rank)
     trainer.accelerator.__dict__[_TP_DATA] = (data_size, data_rank)
-    share_vllm = None  # TRL makes its engine after Trainer.__init__: shared when training starts
+    share_vllm = None  # TRL makes its engine after Trainer.__init__: shared when train() or evaluate() asks for rows
     if not pipeline and cp_data is None:
         copies = _tp_rollout_copies(data_size, data_rank)
         share_vllm = functools.partial(_tp_share_vllm, trainer, tp_mesh, copies)
@@ -9495,6 +9522,8 @@ def tp_trainer_setup(
                 return result
 
             trainer.__dict__["_track_num_input_tokens"] = track_tokens
+    if share_vllm is not None:
+        share_vllm = _tp_before_loaders(trainer, data_size, share_vllm)
     _tp_train_sampler(trainer, data_size, data_rank, share_vllm)
     _tp_grpo_eval_batch(trainer, data_size)
     trainer.__dict__["_unsloth_tensor_parallel"] = (
