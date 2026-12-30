@@ -243,6 +243,7 @@ import {
   subscribeGenerationRecoveryTriggers,
   appendRecoveredDelta,
 } from "./utils/chat-generation-recovery";
+import { readUntilAnswered } from "./utils/read-until-answered";
 import { createAppliedHistory } from "./utils/applied-history";
 import { copyJson } from "./utils/json-values";
 import {
@@ -341,7 +342,7 @@ import {
   attachmentsSample,
   pastedTextOf,
 } from "./utils/pasted-text";
-import { markTypedSites, watchPastes } from "./utils/typed-sites";
+import { attachSubmission } from "./utils/typed-sites";
 import { annotationsOfFile } from "./utils/document-annotations";
 import { projectPlaceOf, withProjectPlace } from "./utils/project-files";
 import { completeTextAttachment } from "./utils/queued-text-attachments";
@@ -397,7 +398,6 @@ async function readThreadOpening(threadId: string, view: "display" | undefined) 
 }
 // Only the agent's page reads ahead.
 setThreadOpenReader((threadId) => readThreadOpening(threadId, "display"));
-watchPastes();
 
 const pendingHistoryAppendByMessageId = new Map<string, Promise<void>>();
 const unsettledHistoryAppendIds = new Set<string>();
@@ -1383,7 +1383,7 @@ function toThreadMessage(m: MessageRecord): ThreadMessage {
           ...((m.metadata as Record<string, unknown> | undefined)?.claw
             ? { claw: (m.metadata as Record<string, unknown>).claw }
             : {}),
-          ...(m.metadata?.typedSites ? { typedSites: m.metadata.typedSites } : {}),
+          ...(m.metadata?.submission ? { submission: m.metadata.submission } : {}),
         },
       },
     };
@@ -2785,6 +2785,13 @@ function useStudioRuntimeAdapters(
   const aui = useAui();
 
   useEffect(() => registerLiveThreadView(aui), [aui]);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [appliedHistory] = useState(() =>
     createAppliedHistory(getChatHistoryRevision, () => aui.thread().export().messages),
   );
@@ -3144,22 +3151,40 @@ function useStudioRuntimeAdapters(
         let loaded: StoredRead | undefined;
         let activeGenerationRuns: ChatGenerationRun[];
         let activeGenerationRunsLoaded: boolean;
+        let retryToast: string | number | undefined;
+        const reportFailedLoad = (error: unknown) =>
+          toast.error(translate("chatComposer.toast.loadChatFailed"), {
+            id: `load-chat-${remoteId}`,
+            description: error instanceof Error ? error.message : undefined,
+            duration: 20_000,
+          });
         try {
-          const started = (await (
-            takeThreadOpen(remoteId) as ReturnType<typeof readThreadOpening> | null
-          )?.catch(() => null)) ?? null;
-          const snapshot = started ?? (await readThreadOpening(remoteId, agentView(remoteId)));
+          const snapshot = await readUntilAnswered(
+            async () => {
+              const started = (await (
+                takeThreadOpen(remoteId) as ReturnType<typeof readThreadOpening> | null
+              )?.catch(() => null)) ?? null;
+              return started ?? readThreadOpening(remoteId, agentView(remoteId));
+            },
+            () => mountedRef.current && !isChatThreadDeleted(remoteId),
+            (error) => {
+              if (retryToast !== undefined) return;
+              completeLoad(undefined, remoteId);
+              retryToast = reportFailedLoad(error);
+            },
+          );
+          if (retryToast !== undefined) toast.dismiss(retryToast);
           loaded = snapshot.read;
           msgs = snapshot.messages;
           activeGenerationRuns = snapshot.activeRuns;
           activeGenerationRunsLoaded = snapshot.activeRunsLoaded;
         } catch (error) {
+          if (!mountedRef.current || isChatThreadDeleted(remoteId)) {
+            if (retryToast !== undefined) toast.dismiss(retryToast);
+            return { messages: [] };
+          }
           if (!isExpectedBackgroundChatStorageError(error)) {
-            toast.error(translate("chatComposer.toast.loadChatFailed"), {
-              id: `load-chat-${remoteId}`,
-              description: error instanceof Error ? error.message : undefined,
-              duration: 20_000,
-            });
+            reportFailedLoad(error);
             throw error;
           }
           msgs = [];
@@ -3347,8 +3372,8 @@ function useStudioRuntimeAdapters(
       },
 
       append({ parentId, message }: ExportedMessageRepositoryItem) {
-        markTypedSites(message);
         const localThreadId = aui.threadListItem().getState().id;
+        attachSubmission(message, localThreadId);
         const historyClearGeneration = chatHistoryClearBoundary.capture();
         const throwIfHistoryWasCleared = async (remoteId: string) => {
           if (chatHistoryClearBoundary.capture() === historyClearGeneration) {
@@ -3457,20 +3482,23 @@ function useStudioRuntimeAdapters(
             await throwIfHistoryWasCleared(remoteId);
             return;
           }
-          await saveStoredChatMessage(
-            {
-              id: message.id,
-              threadId: remoteId,
-              parentId: parentId ?? null,
-              role: message.role,
-              content,
-              ...(attachments.length > 0 && { attachments }),
-              ...(incomingMetadata && { metadata: incomingMetadata }),
-              createdAt,
-            },
-            thread,
-          );
+          const record: MessageRecord = {
+            id: message.id,
+            threadId: remoteId,
+            parentId: parentId ?? null,
+            role: message.role,
+            content,
+            ...(attachments.length > 0 && { attachments }),
+            ...(incomingMetadata && { metadata: incomingMetadata }),
+            createdAt,
+          };
+          const stored = await saveStoredChatMessage(record, thread);
           await throwIfHistoryWasCleared(remoteId);
+          // Pictures go up once: the autosave that follows leaves this message out. A record handed back was not stored.
+          if (message.role === "user" && stored !== record)
+            noteMessagesStored(remoteId, [
+              { parentId: parentId ?? null, message },
+            ]);
         })();
         return trackHistoryAppend(message.id, write);
       },
@@ -3488,7 +3516,14 @@ function useStudioRuntimeAdapters(
     ],
   );
 
-  const dictation = useMemo(() => new StudioDictationAdapter(), []);
+  const dictation = useMemo(
+    () =>
+      new StudioDictationAdapter({
+        unlinkHistory: detached,
+        getThreadId: () => aui.threadListItem().getState().id,
+      }),
+    [aui, detached],
+  );
   const temporaryEnds = useTemporaryEnds(aui);
   const speech = useMemo(
     () =>
@@ -3506,7 +3541,7 @@ function useStudioRuntimeAdapters(
       new PreStreamAwareAttachmentAdapter(
         new CompositeAttachmentAdapter([
           new VisionImageAdapter(),
-          new AudioAttachmentAdapter(),
+          new AudioAttachmentAdapter(() => aui.threadListItem().getState().id),
           // Before document adapters, or first match lets .mkv/.mov fall through.
           new VideoAttachmentAdapter(),
           // Before text (claims .mht) and tool-only (lists .epub/.docm/.odp).
@@ -4390,7 +4425,7 @@ function ThreadContextUsageRecount({
   const loadedContextLength = useChatRuntimeStore((s) => s.loadedContextLength);
   const modelLoading = useChatRuntimeStore((s) => s.modelLoading);
   const reasoningSettings = useChatRuntimeStore(currentContextUsageReasoningKey);
-  const browserTools = useBrowserAgentStore(() => browserAgentToolsForTurn().join(","));
+  const browserTools = useBrowserAgentStore(() => browserAgentToolsForTurn(activeThreadId).join(","));
   const globalSystemPromptKey = useGlobalSystemPromptStore((s) =>
     JSON.stringify([s.systemPrompt, s.systemVariables]),
   );
@@ -4807,6 +4842,13 @@ function ThreadBackendAutosave({
         return;
       }
       await ensureStoredChatThread(remoteId);
+      // A message on its way up is left out below, once it has arrived.
+      if (!replyOnly)
+        await Promise.allSettled(
+          exported.messages.map(({ message }) =>
+            pendingHistoryAppendByMessageId.get(message.id),
+          ),
+        );
       const partial = replyOnly && !fullSaveDueRef.current.has(threadId);
       if (!partial) fullSaveDueRef.current.add(threadId);
       await syncExportedRepositoryToBackend(remoteId, exported, {
@@ -5011,7 +5053,9 @@ export function useInDetachedChat(): boolean {
 }
 
 export function useChatShortcutsActive(): boolean {
-  return useContext(ChatActiveContext) && !useContext(DetachedChatContext);
+  const active = useChatActive();
+  const detached = useInDetachedChat();
+  return active && !detached;
 }
 
 export function ChatRuntimeProvider({

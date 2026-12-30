@@ -63,9 +63,12 @@ import { confirmExternalLink } from "../stores/external-link-confirm";
 import { useHfTokenStore } from "../stores/hf-token-store";
 import {
   DeleteImpactSummary,
+  LocalDeletePlanSummary,
   deleteConfirmGate,
   listedDependents,
+  localKeptLine,
   useDeleteImpact,
+  useLocalDeletePlan,
 } from "./delete-impact";
 import { DotTag } from "./dot-tag";
 import { CHIP_BASE, CHIP_DEFAULT, QuantBadge } from "./gguf-download-card";
@@ -88,11 +91,14 @@ import {
 
 interface LocalOnDeviceCardProps {
   modelId: string;
+  inventoryId?: string;
   displayName: string;
   repoId: string | null;
   sourceLabel: string;
   source: LocalModelInfo["source"];
   path: string;
+  sizeBytes?: number | null;
+  problem?: string | null;
   isStrataPle?: boolean;
   /** False for media GGUFs: they run through the media planner, so the KV estimate is wrong. */
   showMemoryBar?: boolean;
@@ -242,11 +248,14 @@ function CardRevealButton({ onReveal }: { onReveal: () => Promise<unknown> }) {
 
 export function LocalOnDeviceCard({
   modelId,
+  inventoryId,
   displayName,
   repoId,
   sourceLabel,
   source,
   path,
+  sizeBytes,
+  problem,
   isStrataPle,
   showMemoryBar = true,
   isGguf,
@@ -307,11 +316,15 @@ export function LocalOnDeviceCard({
     deleteOpen && isCacheRow && Boolean(repoId),
     repoId ?? "",
   );
+  const localPlan = useLocalDeletePlan(
+    deleteOpen && !isCacheRow,
+    path,
+    inventoryId ?? modelId,
+  );
   const { deleting, runDelete } = useCardDelete({
     action: async () => {
       if (!isCacheRow) {
-        await deleteLocalModel(path, modelId);
-        return;
+        return localKeptLine(await deleteLocalModel(path, inventoryId ?? modelId));
       }
       if (!repoId) return;
       // Pass the cache snapshot path so delete targets this card's cache, not the active one.
@@ -506,7 +519,8 @@ export function LocalOnDeviceCard({
         ? formatAdapterLabel(adapterType, trainingMethod)
         : modelFormat === "checkpoint"
           ? "Checkpoint"
-          : modelFormat === "safetensors"
+          : modelFormat === "safetensors" ||
+              path.toLowerCase().endsWith(".safetensors")
             ? "Safetensors"
             : "Model";
   const formatTone =
@@ -550,6 +564,16 @@ export function LocalOnDeviceCard({
             no longer loads (missing config or unsupported quantization). You
             can still keep it on disk, or delete it to free space.
           </span>
+        </div>
+      )}
+      {problem && (
+        <div className="flex items-start gap-2 rounded-lg border border-amber-500/20 bg-amber-500/8 px-3 py-2 text-ui-12 leading-5 text-amber-700 dark:text-amber-300">
+          <HugeiconsIcon
+            icon={Alert02Icon}
+            strokeWidth={1.75}
+            className="mt-[1px] size-3.5 shrink-0"
+          />
+          <span className="min-w-0 break-words">{problem}</span>
         </div>
       )}
       <div className="hub-download-card">
@@ -786,6 +810,11 @@ export function LocalOnDeviceCard({
                     </PopoverContent>
                   </Popover>
                 )}
+                {!needsVariantSelection && Boolean(sizeBytes) && (
+                  <span className="shrink-0 tabular-nums">
+                    {formatBytes(sizeBytes ?? 0)}
+                  </span>
+                )}
                 {source !== "hf_cache" && (
                   <span className="truncate text-muted-foreground/85">
                     {sourceLabel}
@@ -867,6 +896,7 @@ export function LocalOnDeviceCard({
         deleting={deleting}
         // Same gate as the row menu: blocked deletes would otherwise just return a 400.
         {...deleteConfirmGate(deleteImpact)}
+        {...(localPlan.blocked ? { blocked: true } : {})}
         onConfirm={() => void runDelete()}
         description={
           isCacheRow ? (
@@ -882,6 +912,7 @@ export function LocalOnDeviceCard({
               <span className="font-medium text-foreground">{displayName}</span>{" "}
               from{" "}
               <span className="break-all font-mono text-xs">{path}</span>.
+              <LocalDeletePlanSummary {...localPlan} />
             </>
           )
         }

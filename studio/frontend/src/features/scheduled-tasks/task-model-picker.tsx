@@ -171,7 +171,7 @@ export const TaskModelPicker = steady(function TaskModelPicker({
   const eject = ejects?.eject;
   const ejectAll = ejects?.ejectAll;
 
-  const source = useMemo<ComposerModelPickerSource>(
+  const closedSource = useMemo<ComposerModelPickerSource>(
     () => ({
       models,
       loraModels,
@@ -189,7 +189,7 @@ export const TaskModelPicker = steady(function TaskModelPicker({
       },
       eject: eject ?? (() => undefined),
       ejectAll: ejectAll ?? (() => undefined),
-      open: open && !disabled,
+      open: false,
       onOpenChange: (next) => setOpen(next && !disabled),
       configRequest: null,
       onConfigRequestAdopted: () => undefined,
@@ -217,7 +217,6 @@ export const TaskModelPicker = steady(function TaskModelPicker({
       loraModels,
       externalModels,
       externalConnections,
-      open,
       disabled,
       refreshLocal,
       value,
@@ -232,6 +231,10 @@ export const TaskModelPicker = steady(function TaskModelPicker({
       connectedSettings,
       t,
     ],
+  );
+  const source = useMemo(
+    () => ({ ...closedSource, open: open && !disabled }),
+    [closedSource, open, disabled],
   );
 
   return (

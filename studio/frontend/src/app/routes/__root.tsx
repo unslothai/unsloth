@@ -15,6 +15,7 @@ import {
 import { AppSidebar } from "@/components/app-sidebar";
 import { CommandPalette } from "@/components/command-palette";
 import { HolidaySnow } from "@/features/holiday";
+import { useJoinClips } from "@/features/video/join-clips";
 import { NowPlayingMount } from "@/features/library/now-playing-mount";
 import { useEditDownload } from "@/features/images/edit-bar/edit-download";
 import { hasUnfinishedEdits } from "@/features/images/edit-bar/edit-unfinished";
@@ -55,6 +56,7 @@ import {
   newChatsStartTemporary,
 } from "@/features/chat/utils/temporary-chat-default";
 import { newChatAsDefaultAssistant } from "@/lib/default-assistant";
+import { useDesktopFolderPick } from "@/features/chat/hooks/use-desktop-folder-pick";
 import { useGpuMemoryNotice } from "@/features/chat/hooks/use-gpu-memory-notice";
 import { useSidebarSectionsSync } from "@/features/chat/hooks/use-sidebar-sections-sync";
 import { usePinnedChatsSync } from "@/features/chat/hooks/use-pinned-chats-sync";
@@ -70,7 +72,7 @@ import {
 import { ManagedEngineOfferDialog } from "@/features/model-picker/components/managed-engine-offer-dialog";
 import { SharedRunConfigLinkHandler } from "@/features/model-picker/sharing/link-handler";
 import { backfillModelOverrides } from "@/features/model-picker/api/migrate-model-overrides";
-import { hydratePins } from "@/lib/pins-mirror";
+import { startPinsSync } from "@/lib/pins-mirror";
 import { usePersonalizationSync } from "@/features/profile";
 import { useDeviceSettingsSync } from "@/features/settings/hooks/use-device-settings-sync";
 import { ScheduledTaskRunNotifier } from "@/features/scheduled-tasks/run-notifier";
@@ -80,6 +82,8 @@ import {
   useSettingsDialogStore,
 } from "@/features/settings/stores/settings-dialog-store";
 import { SettingsDialogMount } from "@/features/settings/settings-dialog-mount";
+import { UsageDialogMount } from "@/features/usage/usage-dialog-mount";
+import { useUsageDialogStore } from "@/features/usage/usage-dialog-store";
 import { settingsTabVisible } from "@/features/settings/settings-tab-visibility";
 import {
   triggerShortcut,
@@ -94,7 +98,6 @@ import { useTrainingTaskbarProgress } from "@/features/training/hooks/use-traini
 import { useTrainingUnloadGuard } from "@/features/training/hooks/use-training-unload-guard";
 import { TransformersUpgradeDialog } from "@/features/transformers-upgrade";
 import { LlmCompressorConsentDialog } from "@/features/export/components/llm-compressor-consent-dialog";
-import { useNativePathLeasesSupported } from "@/features/native-intents";
 import { useIsMobileShell } from "@/hooks/use-mobile";
 import { useSidebarPin } from "@/hooks/use-sidebar-pin";
 import { useTypeToActivate } from "@/hooks/use-type-to-activate";
@@ -295,6 +298,19 @@ function EditDownloadMount() {
   ) : null;
 }
 
+const JoinClipsDialog = lazy(() => import("@/features/video/join-clips-dialog"));
+
+function JoinClipsMount() {
+  const asked = useJoinClips((state) => state.asked);
+  return asked ? (
+    <LazyImportBoundary fallback={null}>
+      <Suspense fallback={null}>
+        <JoinClipsDialog key={asked.clipIds.join()} asked={asked} />
+      </Suspense>
+    </LazyImportBoundary>
+  ) : null;
+}
+
 const ImagesPage = lazy(() =>
   loadImagesPage().then((m) => ({ default: m.ImagesPage })),
 );
@@ -412,6 +428,7 @@ function CredentialBootstrapGate({
   return (
     <>
       <SettingsDialogMount active={active && ready} />
+      <UsageDialogMount active={active && ready} />
       {active && !ready ? <RouteFallback /> : children}
     </>
   );
@@ -432,6 +449,7 @@ const CHAT_ONLY_ALLOWED = new Set([
   "/export",
   "/api-monitor",
   "/monitor",
+  "/usage",
 ]);
 
 // Redirecting these pages on an unmeasured guess strands healthy hosts on /chat.
@@ -463,6 +481,7 @@ export const Route = createRootRoute({
     const verdictRead = fetchDeviceType({
       // Hover preloads must leave an idle session cold.
       detectHardware: !preload && routeNeedsHardware(location.pathname),
+      confirmTorch: true,
     });
     // Cold checks take seconds, so these pages open at once and wait for the check themselves.
     const opensCold =
@@ -613,6 +632,7 @@ function RootLayout() {
   });
 
   const settingsDialogOpen = useSettingsDialogStore((s) => s.open);
+  const usageDialogOpen = useUsageDialogStore((s) => s.open);
   const documentTitle =
     settingsDialogOpen && !isAuthFlowRoute ? t("settings.title") : matchedTitle;
 
@@ -631,8 +651,8 @@ function RootLayout() {
       return;
     }
     void backfillModelOverrides();
-    void hydratePins();
     if (hasUnfinishedEdits()) void import("@/features/images/edit-bar/edit-finish").then((m) => m.finishEarlierEdits());
+    return startPinsSync();
   }, [isAuthFlowRoute, desktopShellReady]);
 
   useEffect(() => {
@@ -684,7 +704,7 @@ function RootLayout() {
     plain();
   };
 
-  const routeShortcutEnabled = !isAuthFlowRoute && !settingsDialogOpen;
+  const routeShortcutEnabled = !isAuthFlowRoute && !settingsDialogOpen && !usageDialogOpen;
   useShortcut("newChat", () => startNewChat(), {
     enabled: routeShortcutEnabled,
   });
@@ -697,7 +717,7 @@ function RootLayout() {
     enabled: routeShortcutEnabled,
   });
 
-  const pathLeasesSupported = useNativePathLeasesSupported();
+  const pickFolder = useDesktopFolderPick();
   const openingFolder = useOpeningFolder();
   const sidebarMounted = useShortcutAvailable("toggleSidebar", hasAppMenus);
   const findMounted = useShortcutAvailable("findInPage", hasAppMenus);
@@ -724,9 +744,9 @@ function RootLayout() {
       ? () => startNewChat({ incognito: true, standalone: true })
       : null,
     "open-folder":
-      routeShortcutEnabled && pathLeasesSupported && !openingFolder
+      routeShortcutEnabled && pickFolder && !openingFolder
         ? () =>
-            void openFolderAsProject().then((project) => {
+            void openFolderAsProject(pickFolder).then((project) => {
               if (!project) return;
               const chatRuntime = useChatRuntimeStore.getState();
               chatRuntime.setActiveThreadId(null);
@@ -969,6 +989,17 @@ function RootLayout() {
               )}
             </div>
           </SidebarInset>
+          {/* Beside the scroller, or the wheel would scroll the page under a menu. */}
+          {isLibraryRoute && (
+            <div
+              aria-hidden="true"
+              className="modal-lock-cover"
+              // A press on the page clears the selection, but not Firefox's right button.
+              onPointerDown={({ button }) => {
+                if (button !== 2 || !CSS.supports("-moz-appearance", "none")) getSelection()?.removeAllRanges();
+              }}
+            />
+          )}
         </SidebarProvider>
       )}
       {/* Keep these mounts last so existing React useId paths do not shift. */}
@@ -986,6 +1017,7 @@ function RootLayout() {
         </LazyImportBoundary>
       )}
       {!isAuthFlowRoute && <EditDownloadMount />}
+      {!isAuthFlowRoute && <JoinClipsMount />}
     </>
   );
 

@@ -569,6 +569,7 @@ def create_run(
     assistant_message_id: str,
     request_payload: dict[str, Any],
     roleplay: Optional[dict[str, Any]] = None,
+    claude_parent: Optional[str] = None,
 ) -> tuple[dict[str, Any], bool]:
     request_json, request_hash = canonical_request(
         thread_id = thread_id,
@@ -624,6 +625,7 @@ def create_run(
 
         metadata = {
             **({"roleplay": roleplay} if roleplay else {}),
+            **({"claudeParent": claude_parent} if claude_parent else {}),
             "generationRunId": run_id,
             "generationSeq": 0,
             "generationStatus": "queued",

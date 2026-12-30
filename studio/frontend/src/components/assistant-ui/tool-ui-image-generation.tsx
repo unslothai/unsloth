@@ -93,7 +93,9 @@ const toolErrorText = (result: unknown): string =>
 const notGeneratedLabel = (kind: "Image" | "Video", text: string): string =>
   text.startsWith("Error:")
     ? `${kind} generation failed`
-    : `${kind} not generated`;
+    : text.startsWith("The video is still rendering")
+      ? "Video still rendering"
+      : `${kind} not generated`;
 
 const baseName = (name: string): string => name.split("/").pop() || name;
 

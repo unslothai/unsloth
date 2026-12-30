@@ -138,13 +138,9 @@ def test_prompts_leave_the_memory_of_other_programs_alone(plans, model, held):
     names = L._LM_POOL_ENV, L._CUDA_GRAPH_RESERVE_ENV, L._LM_GROW_FLOOR_ENV
     limits = [env.get(name) for name in names]
     _, _, total, free = H.fake_gpu(H.cell_from_id(f"rocm-win|{model}|v16|g4|r64|auto"))
-    others = free - (total - held) if held else 0
-    grow = 512
-    if model == QWEN:
-        others += L._WINDOWS_RADEON_UNSEEN_MIB
-        grow += L._WINDOWS_RADEON_GROW_FLOOR_MIB
-    want = [str(others + mib) for mib in (384, 384, grow)]
-    assert limits == (want if others else [None] * 3)
+    others = L._WINDOWS_RADEON_UNSEEN_MIB + (free - (total - held) if held else 0)
+    grow = 512 + (160 if model == QWEN else 256)
+    assert limits == [str(others + mib) for mib in (384, 384, grow)]
 
 
 @pytest.mark.parametrize("held", HELD)
@@ -166,12 +162,26 @@ def test_a_prompt_buffer_made_on_a_full_card_stays_in_video_memory(plans, held):
     assert row[0]["env_added"][KEPT] == "64"
 
 
-@pytest.mark.parametrize("model", [*NO_LEND, *KEEPS_CTX, DENSE])
-def test_a_launch_that_makes_its_prompt_buffer_once_keeps_its_plan(plans, model):
-    for held in HELD:
-        row = plans[_cid(model, held)]
-        assert row[0]["env_added"][KEPT] == "1024"
+@pytest.mark.parametrize("model", [*NO_LEND, *KEEPS_CTX])
+@pytest.mark.parametrize("held", HELD)
+def test_every_expert_cache_leaves_room_for_what_the_driver_hides(plans, model, held):
+    # #27950: buffers in system RAM, or less than 256 MiB left.
+    _, _, total, free = H.fake_gpu(H.cell_from_id(f"rocm-win|{model}|v16|g4|r64|auto"))
+    others = free - (total - held) if held else 0
+    row = plans[_cid(model, held)]
+    want = {
+        GEMMA: 768 + 608,
+        NO_LEND[1]: 992 + 608,
+        KEEPS_CTX[0]: 1024 + 416,
+        KEEPS_CTX[1]: 512 + 608,
+    }
+    assert int(_flag(row, "--fit-target")) == want[model] + others
+    assert row[0]["env_added"][KEPT] == "64"
     assert "LLAMA_KV_LEND" not in row[0]["env_added"]
+
+
+def test_a_dense_model_keeps_the_usual_limit_for_freed_memory(plans):
+    assert {plans[_cid(DENSE, held)][0]["env_added"][KEPT] for held in HELD} == {"1024"}
 
 
 @pytest.mark.parametrize("own", [None, "2048"])
@@ -185,32 +195,80 @@ def test_less_freed_memory_is_kept_only_over_studios_own_limit(monkeypatch, own)
     assert not rocm_pal_env.keep_less_freed_vram({})
 
 
-def test_only_the_measured_launch_gets_the_extra_reserve(monkeypatch):
-    arch, name = sorted(L._QWEN4_ARCHS)[0], "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
-    lending = {"LLAMA_KV_LEND": "32768"}
+def test_only_the_measured_launches_get_the_extra_reserve(monkeypatch):
+    lending, rooms = {"LLAMA_KV_LEND": "32768"}, L._WINDOWS_RADEON_ROOMS
+    qwen, iq3 = L._QWEN4_LONG_CTX_QUANTS
 
-    def lends(
-        env = lending,
-        arch = arch,
-        name = name,
-        free = (16239,),
+    def room(
+        name = iq3,
+        gb = 12,
+        env = {},
+        held = 137,
+        cache = "auto",
     ):
-        return L._windows_radeon_lends_kv(["llama-server", "-m", f"/m/{name}"], env, arch, free)
+        cmd = ["llama-server", "-m", f"/m/{name}-00001-of-00002.gguf", "--moe-cache-mib", cache]
+        return L._windows_radeon_room(cmd, env, (gb * 1022,), (gb * 1022 - held,))
 
-    monkeypatch.delenv(L._WINDOWS_AMD_COUNTS_OTHERS_ENV, raising = False)
+    for name in (L._WINDOWS_AMD_COUNTS_OTHERS_ENV, "LLAMA_KV_LEND"):
+        monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(L.sys, "platform", "win32")
-    assert lends()
-    assert not lends(arch = "gemma4")
-    assert not any(lends(env) for env in ({}, {"LLAMA_KV_LEND": "0"}, {"LLAMA_KV_LEND": "x"}))
-    for other in (name.replace("Q4_K_XL", "Q4_K_M"), "Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf"):
-        assert not lends(name = other)
-    for free in (None, (), (12 * 1024,), (20 * 1024,), (24 * 1024,), (16239, 16239)):
-        assert not lends(free = free)
+    for name, sizes in rooms.items():
+        for gb in (6, 8, 10, 12, 16, 20, 24, 32, 48):
+            assert room(name, gb, lending) == sizes.get(gb)
+    # UD-Q4_K_XL at 8 GB is not measured with enough room yet.
+    assert room(iq3, 8) == (784, 400, None) and room(qwen, 8) is None
+    others = (
+        "qwen4-35b-a3b-ud-q4_k_m",
+        "qwen3.8-flash-next-ud-q4_k_xl",
+        "gemma-4-31b-it-ud-q4_k_xl",
+    )
+    assert not any(room(name, gb, lending) for name in others for gb in (8, 12, 16, 20, 24))
+    assert room() and not room(cache = "0")
+    assert not room(qwen, 16) and not room(qwen, 16, lending, held = 1700)
+    cmd = ["-m", f"/m/{iq3}.gguf", "--moe-cache-mib", "auto"]
+    for totals in (None, (), (12272, 12272)):
+        assert not L._windows_radeon_room(cmd, {}, totals, (12135,))
+    with monkeypatch.context() as typed:
+        typed.setenv("LLAMA_KV_LEND", "8192")
+        assert not room() and room(qwen, 16, lending)
     with monkeypatch.context() as off:
         off.setenv(L._WINDOWS_AMD_COUNTS_OTHERS_ENV, "0")
-        assert not lends()
+        assert not room()
     monkeypatch.setattr(L.sys, "platform", "linux")
-    assert not lends()
+    assert not room()
+
+
+def test_the_reserve_is_added_to_the_fit_target_that_counts():
+    more = L._raise_fit_target_argv
+    assert more(["-c", "8"], 416) == ["-c", "8", "--fit-target", "1440"]
+    assert more(["--fit-target", "512", "-fitt", "992"], 416)[-1] == "1408"
+    assert more(["--fit-target", "1,2"], 416) == ["--fit-target", "1,2"]
+
+
+def test_a_small_card_pays_for_the_reserve_with_unused_kv(monkeypatch):
+    names = ("LLAMA_KV_LEND", L._KV_LEND_STEP_ENV, L._LM_WHOLE_MAX_ENV, L._HIP_FREE_WAIT_ENV)
+    for name in (*names, "UNSLOTH_KV_LEND"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(L, "_lib_reads_env", lambda *a: True)
+    monkeypatch.setattr(L, "_lib_has_bytes", lambda *a: True)
+    room = L._qwen4_windows_radeon_small_card_env
+    whole = {L._LM_WHOLE_MAX_ENV: "0.10"}
+    lends = {"LLAMA_KV_LEND": "16384", L._KV_LEND_STEP_ENV: "8192"}
+    one = ["-c", "32768", "--parallel", "1"]
+    assert room(one, {}, None) == {**whole, **lends}
+    assert room(["-c", "32512", "--parallel", "1"], {}, None) == whole
+    assert room(["-c", "32768", "--parallel", "2"], {}, None) == whole
+    assert room(one, whole, None) == lends
+    for env in (
+        {"LLAMA_KV_LEND": "0"},
+        {L._SHARE_COMPUTE_BUFFERS_ENV: "1"},
+        {L._HIP_FREE_WAIT_ENV: "0"},
+    ):
+        assert room(one, env, None) == whole
+    monkeypatch.setenv("UNSLOTH_KV_LEND", "off")
+    assert room(one, {}, None) == whole
+    monkeypatch.setattr(L, "_lib_reads_env", lambda *a: False)
+    assert room(one, {}, None) == {}
 
 
 @pytest.mark.parametrize("held", HELD)
@@ -271,6 +329,7 @@ def test_prompt_limits_keep_what_a_launch_or_the_user_asks_for(monkeypatch):
     room = L._prompt_room_beside_others_env
     assert room({}, 1500, 16304, None) == {pool: "1884", floor: "2012", **graphs}
     assert room({}, 1500, 12272, None) == {pool: "1884", **graphs}
+    assert room({}, 1500, 12272, None, floor = True) == {pool: "1884", floor: "2012", **graphs}
     assert room({pool: "1884", floor: "2012", **graphs}, 1500, 16304, None) == {}
     assert room({pool: "320", **graphs}, 1500, 12272, None) == {pool: "1884"}
     monkeypatch.setenv(pool, "64")

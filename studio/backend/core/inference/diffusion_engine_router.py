@@ -40,6 +40,7 @@ from core.inference.sd_cpp_backend import (
     NATIVE_FAILURE_INSTALL,
     NATIVE_FAILURE_EXEC,
     clear_native_start_failure,
+    cuda_build_lacks_card,
     ensure_sd_cpp_binary,
     last_native_start_failure,
     native_host_label,
@@ -149,6 +150,14 @@ def off_torch_sd_cpp_device(backend: Optional[str] = None) -> Optional[OffTorchD
                 raw,
             )
             return None
+    if cuda_build_lacks_card(accelerator):
+        _warn_off_torch_once(
+            raw,
+            "UNSLOTH_DIFFUSION_SD_CPP_DEVICE=%s: the CUDA stable-diffusion.cpp build has no code for "
+            "this graphics card; ignoring it",
+            raw,
+        )
+        return None
     return OffTorchDevice(vendor = vendor, index = index, accelerator = accelerator)
 
 
@@ -323,6 +332,21 @@ def _hardware_vulkan_driver(vendors) -> bool:
         return False
 
 
+def nvidia_runs_vulkan_build() -> bool:
+    """Whether our Vulkan sd.cpp build can draw on this PC's NVIDIA card."""
+    if (sys.platform, platform.machine().lower()) not in _VULKAN_SD_CPP_PLATFORMS:
+        return False
+    if "nvidia" in _masked_vendors():
+        cards = [
+            d
+            for d in _physical_inventory().get("devices") or ()
+            if isinstance(d, dict) and d.get("vendor") == "nvidia"
+        ]
+        if len(cards) != 1:
+            return False
+    return _hardware_vulkan_driver({"nvidia"}) and _vulkan_loader_loads()
+
+
 def _nvidia_adapter_present() -> bool:
     """Hidden NVIDIA cards still count as Vulkan devices; unanswerable counts as present."""
     if sys.platform == "win32":
@@ -354,7 +378,7 @@ def _nvidia_adapter_present() -> bool:
     return False
 
 
-_CUDA_SD_CPP_PLATFORMS = frozenset({("linux", "x86_64"), ("win32", "amd64")})
+_CUDA_SD_CPP_PLATFORMS = frozenset({("linux", "x86_64"), ("win32", "amd64"), ("linux", "aarch64")})
 
 
 def _cuda_gpu_for_cpu_torch() -> bool:
@@ -367,8 +391,20 @@ def _cuda_gpu_for_cpu_torch() -> bool:
         return False
     from core.inference.sd_cpp_engine import llama_cpp_cuda_major
 
-    if not llama_cpp_cuda_major():
+    cuda_major = llama_cpp_cuda_major()
+    if not cuda_major:
         return False
+    if platform.machine().lower() == "aarch64":
+        # The arm64 build needs a newer CUDA and glibc than the others.
+        try:
+            from core.inference.sd_cpp_backend import _installer_module
+            ships = _installer_module().pinned_release_ships(
+                system = "Linux", machine = "aarch64", accelerator = "cuda", cuda_major = cuda_major
+            )
+        except Exception:  # noqa: BLE001
+            ships = None
+        if ships is not True:
+            return False
     inventory = _physical_inventory()
     return any(
         isinstance(device, dict) and device.get("vendor") == "nvidia"
@@ -424,6 +460,23 @@ def image_install_accelerator(backend: str) -> str:
     return _install_accelerator_for(backend)
 
 
+def native_engine_on_gpu_beside_cpu_torch(*, settled: bool = False) -> bool:
+    """``settled``: the sd.cpp build is installed, so read its binaries."""
+    from core.inference import sd_cpp_backend
+    from core.inference.sd_cpp_args import metal_without_torch
+
+    # The Mac build is recorded as "cpu" and runs on Metal.
+    if metal_without_torch():
+        return True
+    if settled:
+        return not sd_cpp_backend.sd_cpp_binaries_all_cpu()
+    builds = ("vulkan", "cuda", "rocm")
+    return (
+        sd_cpp_backend.preferred_accelerator(image_install_accelerator("cpu"), None) in builds
+        or sd_cpp_backend.managed_sd_cpp_accelerator() in builds
+    )
+
+
 def image_gguf_vulkan_only(backend: Optional[str]) -> bool:
     from core.inference.sd_cpp_backend import preferred_accelerator
     return (
@@ -432,7 +485,7 @@ def image_gguf_vulkan_only(backend: Optional[str]) -> bool:
 
 
 def h3_video_install_accelerator(backend: str) -> str:
-    if backend == "cpu" and image_install_accelerator(backend) == "vulkan":
+    if image_gguf_vulkan_only(backend):
         return "vulkan"
     return _install_accelerator_for(backend)
 

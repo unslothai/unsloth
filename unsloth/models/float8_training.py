@@ -19,6 +19,14 @@ from functools import lru_cache
 import torch
 
 try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
     from .._module_walk import walk_modules
 except ImportError:  # loaded by its path, without the package
 
@@ -1199,6 +1207,8 @@ def _int8_masters_to_device(bases):
             state = module.__dict__.get("_unsloth_fp8_lora")
             if state is None or not getattr(state, "offloaded", False):
                 continue
+            if getattr(type(state), "_unsloth_int8_streamed", False):
+                continue  # its 16-bit copy already has a place on the card
             # Registered before the copy: an interrupt inside restore() still rolls this layer back.
             moved.append((module, state, module.weight.data))
             state.restore(module)
@@ -1220,6 +1230,34 @@ def _int8_masters_back_to_host(moved):
     moved.clear()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
+
+
+_STREAMED_INT8_OFF = "_unsloth_int8_lora_streamed_off"
+_STREAMED_INT8_RUN = "_unsloth_int8_lora_micro_batches"
+# Measured (RTX 3060, Qwen4-35B-A3B, 28 of 40 layers offloaded): 11 to 32 s more compiles, 0.07 s a step won at 1,024 tokens, 0.19 s at 2,048.
+_STREAMED_INT8_RUN_TOKENS = 1 << 19
+
+
+def _settle_streamed_int8(owner, bases, tokens, hidden, device):
+    streamed = [
+        module
+        for module in bases
+        if getattr(type(module.__dict__.get("_unsloth_fp8_lora")), "_unsloth_int8_streamed", False)
+    ]
+    left = owner.__dict__.get(_STREAMED_INT8_RUN)
+    if not streamed or (
+        tokens >= int8_lora_auto_min_tokens(hidden, None, device)
+        and (left is None or left * tokens >= _STREAMED_INT8_RUN_TOKENS)
+    ):
+        return
+    kernels = _load_fp8_lora_kernels()
+    for module in streamed:
+        kernels.detach_fp8_lora_base(module)
+        module.__dict__.pop("_unsloth_fused_lora_forward", None)
+    gone = {id(module) for module in streamed}
+    owner.__dict__["_unsloth_fp8_lora_bases"] = tuple(m for m in bases if id(m) not in gone)
+    # enable_fp8_lora must not convert them again.
+    owner.__dict__[_STREAMED_INT8_OFF] = True
 
 
 def settle_int8_lora_auto(model, inputs):
@@ -1247,6 +1285,7 @@ def settle_int8_lora_auto(model, inputs):
     sms = _multiprocessor_count(device) if is_cuda else None
     floor = int8_lora_auto_min_tokens(hidden, sms, device if is_cuda else None)
     if tokens >= floor:
+        _settle_streamed_int8(owner, bases, tokens, hidden, device if is_cuda else None)
         return "int8"
     reserve = _int8_revert_reserve_bytes(model, inputs) if is_cuda else 0
     if not _int8_masters_fit_on_device(bases, device, reserve = reserve):
@@ -1258,7 +1297,7 @@ def settle_int8_lora_auto(model, inputs):
     dtype = getattr(getattr(bases[0], "weight", None), "dtype", None)
     try:
         moved = _int8_masters_to_device(bases)
-    except torch.cuda.OutOfMemoryError as error:
+    except out_of_memory_errors() as error:
         # Rolled back: every layer is int8 again with its master in host RAM, as before the attempt.
         print(
             f"Unsloth: moving the 16-bit weights back to the GPU ran out of memory ({error}); "
@@ -1644,6 +1683,13 @@ def note_longest_int8_batch(trainer):
     from ._utils import _trainer_batch, _trainer_generates_or_teaches
 
     model = getattr(trainer, "model", None)
+    if _model_attr(model, "_unsloth_int8_lora_auto", bool) is True:
+        state = getattr(trainer, "state", None)
+        total, done = getattr(state, "max_steps", None), getattr(state, "global_step", 0)
+        if isinstance(total, int) and isinstance(done, int) and total > done:
+            per_step = getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", 1)
+            left = (total - done) * max(int(per_step or 1), 1)
+            _fp8_lora_owner(model).__dict__[_STREAMED_INT8_RUN] = left
     if _model_attr(model, "_unsloth_int8_lora_nf4", str) != INT8_LORA_NF4_PENDING:
         return
     if _trainer_generates_or_teaches(trainer):
@@ -1805,7 +1851,7 @@ def _settle_int8_lora_nf4(
     _mark(INT8_LORA_NF4_ON)
     try:
         converted = enable_fp8_lora(model, INT8_LORA_RECIPE)
-    except torch.cuda.OutOfMemoryError as error:
+    except out_of_memory_errors() as error:
         failure = f"converting ran out of GPU memory: {error}"
     except Exception as error:
         failure = f"converting failed: {type(error).__name__}: {error}"
@@ -2615,6 +2661,31 @@ def _block_swapped_modules(model, modules = None) -> set:
     return out
 
 
+def _streamed_int8_enabled() -> bool:
+    # Off unless asked for: against float32 the LoRA gradients are 1.4 to 3.2 times as far off as with the 16-bit base.
+    return os.environ.get("UNSLOTH_INT8_LORA_STREAMED", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _streamed_layers(model) -> dict:
+    out = {}
+    for module in walk_modules(model):
+        swapper = module.__dict__.get("_unsloth_block_swap")
+        if not isinstance(module, torch.nn.ModuleList) or not callable(
+            getattr(swapper, "host_copy", None)
+        ):
+            continue
+        for block, index in zip(swapper.blocks, swapper.indices):
+            if 0 <= index < len(module) and block.home is not None:
+                home = torch.device(block.home)
+                out.update((id(m), (swapper, index, home)) for m in module[index].modules())
+    return out
+
+
 def _fp8_lora_owner(model):
     getter = getattr(model, "get_base_model", None)
     return getter() if getattr(model, "peft_config", None) and callable(getter) else model
@@ -3114,7 +3185,7 @@ def restore_fp8_lora_for_inference(model, keep_if_short = False):
     try:
         from .gguf_packed import drop_gguf_int8_codes
         drop_gguf_int8_codes(model)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         # GGUF blocks left in host RAM: decode must not start half switched (the next call retries).
         raise
     except Exception:
@@ -3160,7 +3231,7 @@ def restore_fp8_lora_for_inference(model, keep_if_short = False):
             kernels.detach_fp8_lora_base(left[0], **how)
             left.pop(0)
             continue
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             if rollout or (freed and not keep_if_short):
                 raise
         if freed:
@@ -3225,7 +3296,7 @@ def _reattach_fp8_lora(model):
     try:
         enable_fp8_lora(model)
         return
-    except torch.cuda.OutOfMemoryError as error:
+    except out_of_memory_errors() as error:
         failure = f"reattaching ran out of GPU memory: {error}"
     except Exception as error:
         failure = f"reattaching failed: {type(error).__name__}: {error}"
@@ -3249,7 +3320,7 @@ def enable_fp8_lora_for_training(model):
     try:
         enable_fp8_lora(model)
         return
-    except torch.cuda.OutOfMemoryError as error:
+    except out_of_memory_errors() as error:
         failure = f"attaching ran out of GPU memory: {error}"
     _int8_lora_off(model, _fp8_lora_owner(model), True, failure)
 
@@ -3555,6 +3626,15 @@ def _enable_fp8_lora(
     for _, p in model.named_parameters(remove_duplicate = False):
         uses[id(p)] = uses.get(id(p), 0) + 1
     swapped = _block_swapped_modules(model)
+    streams = {}
+    if (
+        int8
+        and swapped
+        and _streamed_int8_enabled()
+        and not _fp8_lora_owner(model).__dict__.get(_STREAMED_INT8_OFF)
+    ):
+        streams = _streamed_layers(model)
+    followers = {}
     offload = _masters_may_offload(fp8_kernels, int8 and int8_lora_ddp.mode(model) is not None)
     tracked_bases = _fp8_lora_owner(model).__dict__
     auto = int8 and _model_attr(model, "_unsloth_int8_lora_auto", bool) is True
@@ -3586,8 +3666,31 @@ def _enable_fp8_lora(
         if base_nf4:
             attached = "_unsloth_fp8_lora" in base.__dict__
             why = None if attached else kernels.nf4_eligible_base(base)
+        elif id(base) in streams:
+            why = kernels.eligible_base(base, streamed = True)
         else:
             why = kernels.eligible_base(base)
+        if why is None and not base_nf4 and id(base) in streams:
+            swapper, index, card = streams[id(base)]
+            if not allow_cpu:
+                why = f"weight for {card}" if card.type != "cuda" else kernels._device_refusal(card)
+            if why is None and uses.get(id(base.weight), 0) > 1:
+                why = "weight shared with another module"
+            if why is None and (_has_variant(module) or _mamba_raw_weight_leaf(model, name)):
+                why = "its 16-bit weight is read directly"  # and is in host RAM while the codes are there
+            if why is not None:
+                skipped[name] = why
+                continue
+            kernels.attach_int8_streamed_base(base, card)
+            fused = _frozen_base_lora_forward()
+            if fused is not None:
+                base.__dict__["_unsloth_fused_lora_forward"] = fused
+            else:
+                base.__dict__.pop("_unsloth_fused_lora_forward", None)
+            followers.setdefault((id(swapper), index), (swapper, []))[1].append(base)
+            _restore_master_before_merge(module)
+            converted.append(name)
+            continue
         if why is None and not allow_cpu:
             state = base.__dict__.get("_unsloth_fp8_lora")
             device = state.device if state is not None and state.offloaded else base.weight.device
@@ -3638,6 +3741,8 @@ def _enable_fp8_lora(
         offloaded += int(state.offloaded)
         _restore_master_before_merge(module)
         converted.append(name)
+    for (_, index), (swapper, bases) in followers.items():
+        swapper.follow(index, kernels.StreamedCodes(bases, swapper, index))
     if from_fp8:
         _drop_fp8_quantization_config(model)
     if offloaded and torch.cuda.is_available():
@@ -3649,6 +3754,8 @@ def _enable_fp8_lora(
     detail = {"skipped": len(skipped)} if skipped else {}
     if offloaded:
         detail["master_offloaded"] = offloaded
+    if followers:
+        detail["streamed"] = sum(len(bases) for _, bases in followers.values())
     if nf4 is not None:
         nvfp4 = any(
             getattr(type(m.__dict__.get("_unsloth_fp8_lora")), "_unsloth_int8_nvfp4", False)

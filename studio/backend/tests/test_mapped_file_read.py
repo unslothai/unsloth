@@ -566,11 +566,11 @@ def test_the_resident_ltx25_encoder_goes_up_through_the_ring_on_an_rtx_spark(
         "core.inference.tokenizer_hub_probe.install",
     ):
         monkeypatch.setattr(install, lambda: None)
-    monkeypatch.setattr(
-        transformers, "Gemma4UnifiedForConditionalGeneration", object(), raising = False
-    )
+    # Through vars(): looking them up would import both here, where sys.platform says Windows.
+    tokenizer = SimpleNamespace(from_pretrained = lambda *_a, **_k: object())
+    monkeypatch.setitem(vars(transformers), "Gemma4UnifiedForConditionalGeneration", object())
+    monkeypatch.setitem(vars(transformers), "AutoTokenizer", tokenizer)
     monkeypatch.setattr(worker, "_cached_tokenizer_dir", lambda *_a: "tokenizer")
-    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *_a, **_k: object())
     monkeypatch.setattr(worker, "_load_dense", lambda *_a: module)
     monkeypatch.setattr(worker, "_truncate_dead_tail", lambda *_a: None)
     monkeypatch.setattr(worker, "_widen_shared_table", lambda *_a: None)

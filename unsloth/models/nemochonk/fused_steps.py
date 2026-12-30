@@ -13,6 +13,7 @@ from torch.autograd import Function
 from torch.autograd.function import once_differentiable
 
 from .frozen_experts import clamped_relu2_bwd, clamped_relu2_fwd, kernels_fit
+from ...out_of_memory import out_of_memory_errors
 
 __all__ = [
     "fused",
@@ -685,7 +686,7 @@ def _kernels_ok(index, dtype):
             pairs.append(([_norm(*args)], [_gated_norm_reference(*args)]))
             pairs.append((_norm_backward(gate, *args), _gated_norm_backward_reference(gate, *args)))
         return all(_close(got, want, dtype) for got, want in pairs)
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception:
         return False

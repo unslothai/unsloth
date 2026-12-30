@@ -51,6 +51,7 @@ from unsloth.models._utils import TorchAOConfig
 from ..import_fixes import torchao_install_hint, unsloth_logging_enabled
 from unsloth_zoo.utils import Version, get_quant_type
 from .packed_expert_loader import quantize_moe_experts_if_requested  # noqa: F401  (re-exported)
+from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 import gc
 import traceback as _traceback
 
@@ -4313,6 +4314,7 @@ def backfill_fp8_modules_to_convert(
             cache_dir,
             variant = variant,
             index_only = True,  # runs before the guarded weight download: never fetch the weights here
+            config = config,
         )
     except Exception:
         return None
@@ -4337,6 +4339,7 @@ def _load_fp8_weight_map(
     cache_dir = None,
     variant = None,
     index_only = False,
+    config = None,
 ):
     """`index_only` never downloads a remote single file just to list its keys."""
 
@@ -4389,6 +4392,20 @@ def _load_fp8_weight_map(
             index_path = None
     else:
         index_path = None
+    if index_path is not None:
+        from ._weight_file import checkpoint_file_taken
+
+        folder = os.path.dirname(index_path)
+        file = checkpoint_file_taken(folder, config, variant)
+        if file not in (None, index_file):
+            index_path = os.path.join(folder, file)
+        if index_path.endswith(".safetensors"):
+            from safetensors import safe_open
+            try:
+                with safe_open(index_path, framework = "pt") as f:
+                    return dict.fromkeys(f.keys(), file)
+            except Exception:
+                return None
     if index_path is not None:
         import json
 
@@ -4874,8 +4891,15 @@ def _decompress_like_a_full_load(module, dense = None):
         else:
             # decompress_module skips modules with no quantization_scheme (and may be absent), so decode them here.
             _dequantize_in_place_without_compressed_tensors(module)
+    _leave_compressed_tensors_out(module)
+
+
+def _leave_compressed_tensors_out(module):
+    hook = _accelerate_offload_hook(module)
     for name in _CT_QUANT_PARAMS:
         module._parameters.pop(name, None)
+        if hook is not None:
+            hook.original_devices.pop(name, None)  # Else taking the hook off fails.
     for attr in ("quantization_scheme", "quantization_status"):
         module.__dict__.pop(attr, None)
     for p in module.parameters(recurse = False):
@@ -4934,7 +4958,7 @@ def _decode_packed_int8_embedding(module):
             clean_gpu_cache()
     try:
         weight = torch.empty((rows, columns), dtype = dtype, device = device)
-    except torch.cuda.OutOfMemoryError as error:
+    except out_of_memory_errors() as error:
         name = getattr(module, "_unsloth_ct_name", None) or "an embedding table"
         size = rows * columns * dtype.itemsize / 2**30
         raise torch.cuda.OutOfMemoryError(
@@ -4951,7 +4975,7 @@ def _decode_packed_int8_embedding(module):
 
 def _raise_out_of_memory(error):
     """A layer decoded halfway leaves a model that fails later and elsewhere: stop at the cause."""
-    if isinstance(error, torch.cuda.OutOfMemoryError):
+    if is_out_of_memory(error):
         raise torch.cuda.OutOfMemoryError(
             "Unsloth: not enough GPU memory to decode the quantized layers of this checkpoint after loading it. "
             f"Free GPU memory or use a card with more. {error}"
@@ -5173,6 +5197,46 @@ def _dequantize_bnb_linear_(module):
     _keep_input_dtype(module)
 
 
+def _decode_expert_stacks_(module):
+    """Decode the FP8 and bnb 4-bit expert stacks a module holds itself, not in a linear layer."""
+    from .lora_merge import _FP8_STACKS, _densify_fp8_stack
+
+    dtype = getattr(getattr(module, "config", None), "dtype", None)
+    if dtype not in (torch.float16, torch.float32):
+        dtype = torch.bfloat16
+    count = 0
+    for name, param in list(module._parameters.items()):
+        if param is None or name == "weight":
+            continue
+        fp8 = param.element_size() == 1 and f"{name}_scale_inv" in module._parameters
+        state = getattr(param, "quant_state", None)
+        shape = getattr(param, "_original_shape", None) or getattr(state, "shape", None) or ()
+        if not fp8 and not (type(param).__name__ == "Params4bit" and len(shape) == 3):
+            continue
+        # An evicted layer holds a placeholder, a sharded load only this rank's part.
+        if (
+            param.numel() == 0
+            or param.untyped_storage().nbytes() < param.numel() * param.element_size()
+            or any("preload" in key for key in param.__dict__)
+        ):
+            raise ValueError(
+                f"Unsloth: modules_to_save needs the whole `{name}` of {type(module).__name__}, but offload_layers "
+                "or a sharded load keeps it elsewhere. Load the model without them."
+            )
+        if fp8:
+            if not _densify_fp8_stack(module, name, dtype):
+                raise ValueError(f"Unsloth: modules_to_save cannot decode the FP8 weight `{name}`.")
+            module.__dict__.pop(_FP8_STACKS)
+        else:
+            from unsloth_zoo.temporary_patches.moe_utils_bnb4bit import (
+                _dequantize_bnb4bit_expert_weights,
+            )
+            dense = _dequantize_bnb4bit_expert_weights(param, state.dtype)
+            module._parameters[name] = torch.nn.Parameter(dense, requires_grad = False)
+        count += 1
+    return count
+
+
 def _densify_packed_for_modules_to_save(module):
     """Decode packed weights under `module` in place: PEFT's modules_to_save copies and unfreezes the module."""
     if not isinstance(module, torch.nn.Module):
@@ -5215,6 +5279,7 @@ def _densify_packed_for_modules_to_save(module):
             _dequantize_bnb_linear_(sub)
             count += 1
             continue
+        count += _decode_expert_stacks_(sub)
         for name, param in list(sub._parameters.items()):
             if getattr(param, "packed_format", None) in ("nvfp4", "mxfp8", "fp8_block"):
                 dtype = param.packed_dtype
@@ -5574,7 +5639,13 @@ def _restore_dropped_fp8_scales(
         if not any(p.dtype in _FP8_DTYPES for p in model.parameters()):
             return (0, 0)
         weight_map = _load_fp8_weight_map(
-            model_name, local_files_only, token, revision, subfolder, cache_dir
+            model_name,
+            local_files_only,
+            token,
+            revision,
+            subfolder,
+            cache_dir,
+            config = getattr(model, "config", None),
         )
         if not weight_map:
             return (0, 0)
@@ -5899,7 +5970,9 @@ def _remove_same_device_compressed_tensors_offload(model):
         offload = getattr(cache, "offload_device", None)
         if onload is not None:
             onload_devices.add(torch.device(onload))
-        if onload is None or offload is None or torch.device(onload) != torch.device(offload):
+        if onload is None or offload is None or str(offload) == "disk":
+            continue
+        if torch.device(onload) != torch.device(offload):
             continue
         same_device.append(module)
     split = len(onload_devices) > 1
@@ -5990,6 +6063,14 @@ def unpack_compressed_tensors_while_loading(state):
         state.evict = unpack_and_evict
 
 
+def _has_decompress_module():
+    try:
+        from compressed_tensors.compressors import decompress_module  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
 def _decompress_compressed_tensors_model(model):
     """Decompress at load: PEFT skips the first-forward hook, and in `generate` it yields inference tensors."""
     if getattr(model, "_unsloth_compressed_tensors_fp8", 0) or getattr(
@@ -6007,17 +6088,29 @@ def _decompress_compressed_tensors_model(model):
     if any(getattr(module, "_unsloth_mxfp4_packed_linear", False) for module in model.modules()):
         return False
     unpacked = [m for m in model.modules() if m.__dict__.pop("_unsloth_ct_unpacked", False)]
+    offloaded = any(_accelerate_offload_hook(module) is not None for module in model.modules())
     if not unpacked and not any(
         str(getattr(getattr(module, "quantization_status", None), "value", "")) == "compressed"
         for module in model.modules()
     ):
+        if offloaded:
+            # Newer compressed-tensors would take away accelerate's hooks in the middle of the first forward.
+            _remove_compressed_tensors_decompress_hook(model)
         return False
     compressor = getattr(getattr(model, "hf_quantizer", None), "compressor", None)
     if compressor is None or not hasattr(compressor, "decompress_model"):
         return False
     # fsdp2_load._PRELOAD: a rank's rows from native FSDP2 sharded loading (attribute read, no import).
-    if any(getattr(p, "_unsloth_fsdp2_preload", None) is not None for p in model.parameters()):
-        # Not decompress_model under torch.distributed: it broadcasts rank 0's tensors, not each rank's rows.
+    preloaded = any(
+        getattr(p, "_unsloth_fsdp2_preload", None) is not None for p in model.parameters()
+    )
+    if preloaded or (
+        offloaded
+        and _has_decompress_module()
+        and not _compressed_tensors_converts_offloading(model)
+    ):
+        # Not decompress_model: under torch.distributed it broadcasts rank 0's tensors, not each rank's rows, and it
+        # replaces accelerate's offloading.
         try:
             from compressed_tensors.compressors import decompress_module
             from compressed_tensors.quantization import QuantizationStatus
@@ -6029,6 +6122,11 @@ def _decompress_compressed_tensors_model(model):
             return False
         with torch.inference_mode(False), torch.no_grad():
             for module in [m for m in model.modules() if is_module_quantized(m)]:
+                if not _is_compressed(module):
+                    continue
+                if _is_packed_int8_embedding(module):
+                    _decompress_like_a_full_load(module)
+                    continue
                 decompress_module(module, getattr(compressor, "force_compression_format", None))
         if getattr(compressor, "quantization_config", None) is not None:
             compressor.quantization_config.quantization_status = QuantizationStatus.DECOMPRESSED
@@ -6164,7 +6262,133 @@ def _prepare_compressed_tensors_full_finetuning(model):
     return moved
 
 
+def _accelerate_offload_hook(module):
+    hook = getattr(module, "_hf_hook", None)
+    for part in getattr(hook, "hooks", None) or (hook,):
+        if getattr(part, "offload", False) and getattr(part, "weights_map", None) is not None:
+            return part
+    return None
+
+
+def _offload_store(hook):
+    store, prefix = hook.weights_map, ""
+    while hasattr(store, "prefix") and hasattr(store, "dataset"):
+        store, prefix = store.dataset, store.prefix + prefix
+    return store, prefix
+
+
+def _read_packed_layers_in_their_own_dtype(model):
+    """Transformers 5.0 to 5.12 has accelerate cast every on-disk tensor to the model dtype: packed INT4 turns to
+    garbage, an NVFP4 scale to infinity in fp16."""
+    for name, module in model.named_modules():
+        hook = _accelerate_offload_hook(module) if _is_compressed(module) else None
+        if hook is None:
+            continue
+        store, prefix = _offload_store(hook)
+        on_disk = getattr(store, "index", None) or {}
+        for key, tensor in (*module._parameters.items(), *module._buffers.items()):
+            entry = on_disk.get(prefix + key)
+            dtype = None if tensor is None else str(tensor.dtype).removeprefix("torch.")
+            if not entry or dtype is None or entry.get("dtype", dtype) == dtype:
+                continue
+            if "safetensors_file" not in entry:
+                raise RuntimeError(
+                    f"Unsloth: `{name}.{key}` of this quantized checkpoint is on disk as {entry['dtype']} instead of "
+                    f"{dtype}, so its values are lost. Load the model with more GPU or CPU memory, so that no layer "
+                    "goes to disk, or load the 16-bit model with `load_in_4bit = True`."
+                )
+            on_disk[prefix + key] = {**entry, "dtype": dtype}
+
+
+def _store_offloaded_tensors(module, hook, old_names):
+    """Swap an offloaded layer's tensors for its current ones, in the CPU or disk store that accelerate reads."""
+    from accelerate.utils import named_module_tensors, offload_weight, set_module_tensor_to_device
+
+    store, prefix = _offload_store(hook)
+    in_memory = getattr(store, "state_dict", store)
+    on_disk = getattr(store, "index", None) or {}
+    to_disk = getattr(store, "save_folder", None) is not None and any(
+        prefix + name in on_disk and prefix + name not in in_memory for name in old_names
+    )
+    for name in old_names:
+        in_memory.pop(prefix + name, None)
+        on_disk.pop(prefix + name, None)
+    tensors = dict(
+        named_module_tensors(
+            module, include_buffers = hook.offload_buffers, remove_non_persistent = True
+        )
+    )
+    for name, value in tensors.items():
+        value = value.detach().cpu()
+        if to_disk:
+            offload_weight(value, prefix + name, store.save_folder, index = on_disk)
+        else:
+            in_memory[prefix + name] = value
+        set_module_tensor_to_device(module, name, "meta")
+    home = next(iter(getattr(hook, "original_devices", {}).values()), torch.device("meta"))
+    hook.original_devices = dict.fromkeys(tensors, home)
+    return store
+
+
+def _compressed_tensors_converts_offloading(model):
+    """compressed-tensors >= 0.19 takes over accelerate's offloading, and LoRA trains only on that. Its NVFP4 layers
+    cannot use it: the ones on the card stay packed, so the whole model is never decompressed."""
+    compressor = getattr(getattr(model, "hf_quantizer", None), "compressor", None)
+    decompress = inspect.unwrap(getattr(type(compressor), "decompress_model", len))
+    if "from_accelerate" not in getattr(getattr(decompress, "__code__", None), "co_names", ()):
+        return False
+    return os.environ.get("UNSLOTH_COMPRESSED_TENSORS_NVFP4_KERNELS", "1") == "0" or not any(
+        _nvfp4_scheme_supported(module.__dict__.get("quantization_scheme"))
+        for module in model.modules()
+    )
+
+
+def _unpack_offloaded_compressed_tensors(model):
+    """compressed-tensors 0.15 to 0.18 reads an offloaded layer as garbage. Unpacked here, it stays an ordinary
+    offloaded 16-bit layer."""
+    # Packed MXFP4 layers run from their bytes and have no weight to unpack into.
+    hooks = {
+        module: _accelerate_offload_hook(module)
+        for module in model.modules()
+        if _is_compressed(module) and not getattr(module, "_unsloth_mxfp4_packed_linear", False)
+    }
+    hooks = {module: hook for module, hook in hooks.items() if hook is not None}
+    if not hooks or _compressed_tensors_converts_offloading(model):
+        return ()
+    try:
+        from accelerate.utils import named_module_tensors
+        from compressed_tensors.compressors import decompress_module
+    except ImportError:
+        return ()  # compressed-tensors < 0.15 reads offloaded layers itself.
+    compressor = getattr(getattr(model, "hf_quantizer", None), "compressor", None)
+    force = getattr(compressor, "force_compression_format", None)
+    dtype = _fp8_dequant_target_dtype(model)
+    stores = {}
+    with torch.inference_mode(False), torch.no_grad():
+        for module, hook in hooks.items():
+            old_names = [name for name, _ in named_module_tensors(module)]
+            hook.pre_forward(module)
+            # Else accelerate hands the packed copy of a tied weight to whatever reuses its address.
+            for pointer, device in getattr(hook, "tied_pointers_to_remove", ()):
+                hook.tied_params_map[pointer].pop(device, None)
+            if _is_packed_int8_embedding(module):
+                _decompress_like_a_full_load(module)
+            else:
+                decompress_module(module, force)
+            weight = module._parameters.get("weight")
+            if weight is not None and weight.is_floating_point() and weight.dtype != dtype:
+                module.weight = torch.nn.Parameter(weight.to(dtype), requires_grad = False)
+            store = _store_offloaded_tensors(module, hook, old_names)
+            stores[id(store)] = store
+    for store in stores.values():
+        if hasattr(store, "all_keys"):
+            store.all_keys = list({**store.state_dict, **store.index})
+    return tuple(hooks)
+
+
 def _prepare_compressed_tensors_model(model, full_finetuning = False):
+    _read_packed_layers_in_their_own_dtype(model)
+    offloaded = _unpack_offloaded_compressed_tensors(model)
     # Routed FP8 / NVFP4 weights are frozen, so full finetuning always takes the decompressed bf16 weights.
     if full_finetuning:
         _decompress_compressed_tensors_model(model)
@@ -6172,6 +6396,9 @@ def _prepare_compressed_tensors_model(model, full_finetuning = False):
         return
     _tag_compressed_tensors_modules(model)
     if _route_compressed_tensors_nvfp4_to_unsloth(model):
+        # The layers on the card stay packed; the offloaded ones run and save as plain 16-bit layers.
+        for module in offloaded:
+            _leave_compressed_tensors_out(module)
         return
     if not _route_compressed_tensors_fp8_to_unsloth(model):
         if _decompress_compressed_tensors_model(model):
@@ -6355,6 +6582,7 @@ def _dequantize_leftover_fp8_params(
             subfolder,
             cache_dir,
             variant = variant,
+            config = getattr(model, "config", None),
         )
         if not weight_map:
             return (0, 0)
@@ -6409,12 +6637,6 @@ def _dequantize_leftover_fp8_params(
                 shard_cache[shard] = safe_open(shard_path, framework = "pt")
             return shard_cache[shard].get_tensor(scale_key).to(device)
 
-        def _is_oom(error):
-            # Some backends raise a plain RuntimeError for OOM.
-            return (
-                hasattr(torch, "OutOfMemoryError") and isinstance(error, torch.OutOfMemoryError)
-            ) or (isinstance(error, RuntimeError) and "out of memory" in str(error).lower())
-
         deferred = []
         converted = set()
         for weight_key, (module, live_name, attr) in target_of_ckpt.items():
@@ -6449,7 +6671,7 @@ def _dequantize_leftover_fp8_params(
                 converted.add((module, attr))
                 dequantized += 1
             except Exception as e:
-                if _is_oom(e):
+                if is_out_of_memory(e):
                     device = param.device
                     quantized = param.data.to("cpu")
                     module._parameters[attr] = torch.nn.Parameter(
@@ -6684,6 +6906,15 @@ def refuse_fast_inference_use_async(use_async):
         "this engine, or load with fast_inference = False and point AsyncGRPOTrainer at a "
         "separate vLLM server."
     )
+
+
+def refuse_fast_inference_subfolder(kwargs):
+    subfolder = _checkpoint_subfolder(kwargs)
+    if subfolder:
+        raise NotImplementedError(
+            f"Unsloth: vLLM reads the weights at the top of a repository, not those in `{subfolder}`. "
+            "Load that folder itself as the model_name, or set fast_inference = False."
+        )
 
 
 def warn_if_bitsandbytes_quantized_nothing(
@@ -7993,6 +8224,103 @@ def _offline_aware_load(fn):
     return _wrapper
 
 
+def _checkpoint_subfolder(kwargs):
+    """The subfolder of a full checkpoint, or None for a GGUF file or a path outside of the repo."""
+    value = kwargs.get("subfolder")
+    if not value or kwargs.get("gguf_file"):
+        return None
+    parts = str(value).replace("\\", "/").split("/")
+    if not parts[0] or ".." in parts or os.path.splitdrive(value)[0]:
+        return None
+    return "/".join(part for part in parts if part not in ("", ".")) or None
+
+
+def _checkpoint_config_kwargs(model_name, kwargs, token, revision):
+    """Where AutoConfig reads the config beside the chosen weights; the root when there is none."""
+    subfolder = _checkpoint_subfolder(kwargs)
+    if not subfolder:
+        return {}
+    from transformers.utils import cached_file
+
+    offline = kwargs.get("local_files_only", False)
+    cache_dir = kwargs.get("cache_dir")
+    path = cached_file(
+        model_name,
+        "config.json",
+        subfolder = subfolder,
+        token = token,
+        revision = _resolved_revision(model_name, revision, token, offline, cache_dir),
+        local_files_only = offline,
+        cache_dir = cache_dir,
+        _raise_exceptions_for_missing_entries = False,
+        _raise_exceptions_for_connection_errors = False,
+    )
+    return dict(subfolder = subfolder, cache_dir = cache_dir) if path else {}
+
+
+def _checkpoint_tokenizer_dir(
+    model_name,
+    kwargs,
+    token,
+    revision,
+    require_processor = False,
+):
+    """The folder of the chosen weights when it holds a whole tokenizer, else model_name."""
+    subfolder = _checkpoint_subfolder(kwargs)
+    if not subfolder:
+        return model_name
+
+    def roots():
+        if os.path.isdir(model_name):
+            yield model_name
+            return
+        from huggingface_hub import snapshot_download
+        from ._utils import _ROOT_AUX_PREFETCH_PATTERNS
+
+        cache_dir = kwargs.get("cache_dir")
+        offline = _get_effective_local_files_only(kwargs)
+        resolved = _resolved_revision(model_name, revision, token, offline, cache_dir)
+        # The weights were usually fetched with their whole folder, so the cache is asked first.
+        for local_files_only in (True,) if offline else (True, False):
+            try:
+                root = snapshot_download(
+                    model_name,
+                    token = token,
+                    revision = _pinned_commit(resolved) or revision,
+                    cache_dir = cache_dir,
+                    local_files_only = local_files_only,
+                    allow_patterns = [
+                        *_PROCESSOR_FILES,
+                        *(f"{subfolder}/{name}" for name in _ROOT_AUX_PREFETCH_PATTERNS),
+                    ],
+                )
+            except Exception as error:
+                if not local_files_only:
+                    print(
+                        f"Unsloth: could not look for a tokenizer in `{subfolder}` of {model_name}, "
+                        f"so the one above it is used: {error}"
+                    )
+            else:
+                yield root
+
+    folder = None
+    for root in roots():
+        folder = os.path.join(root, *subfolder.split("/"))
+        has_tokenizer = os.path.isfile(
+            os.path.join(folder, "tokenizer_config.json")
+        ) and _has_local_tokenizer_files(folder)
+        if has_tokenizer and (not require_processor or _has_local_processor_files(folder)):
+            return folder
+    if folder is not None and has_tokenizer:
+        if not _has_local_processor_files(root):
+            return folder
+        print(
+            f"Unsloth: `{subfolder}` has a tokenizer but no processor, so the processor and the chat "
+            f"template of {model_name} above it are used."
+        )
+    return model_name
+
+
 def _has_tokenizer_files(has):
     """BPE vocab.json needs merges.txt; special_tokens_map.json is not required."""
     return (
@@ -8264,6 +8592,8 @@ def _resolve_checkpoint_tokenizer_name(
     explicit = kwargs.pop("tokenizer_name", None)
     if explicit is not None:
         return explicit
+    if not is_peft and _checkpoint_subfolder(kwargs):
+        return None  # from_pretrained looks beside the weights first
     if hub_adapter is not None and not os.path.isdir(old_model_name):
         name = _hub_adapter_tokenizer_name(old_model_name, require_processor, **hub_adapter)
     else:

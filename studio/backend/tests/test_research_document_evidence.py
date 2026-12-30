@@ -143,7 +143,7 @@ def test_web_results_do_not_use_up_the_room_for_document_passages(research_home,
     prompt = _synthesis_prompt(monkeypatch, _knowledge_base_results, max_sources = 40)
 
     assert all(f"manual-fact-{step}" in prompt for step in range(STEPS))
-    assert all(f"Chunk ID: chunk-{step}\n" in prompt for step in range(STEPS))
+    assert all(f"Document: manual.pdf, page {step + 1}\n" in prompt for step in range(STEPS))
     assert len(research_db.get_run("run-1")["sources"]) == 40
 
 
@@ -170,7 +170,7 @@ def test_small_context_keeps_passages_when_both_catalogs_fill(research_home, mon
     assert all(f"web-{step}-0" in prompt for step in range(8))
     assert not any(f"web-{step}-0" in prompt for step in range(8, STEPS))
     assert "https://example.test/0/0" in prompt
-    assert "Chunk ID: 00000000-1111-4222-8333-444455556666" in prompt
+    assert "Document: manual.pdf, page 1\ndddd" in prompt
 
 
 def test_web_results_keep_their_room_when_the_documents_match_nothing(research_home, monkeypatch):
@@ -331,3 +331,41 @@ def test_app_results_stay_beside_the_passages():
 
     assert "app result" in evidence.split("### Passages found")[0]
     assert "</shared-4>" in evidence.split("### Passages found")[1]
+
+
+def test_same_words_and_chunk_number_in_different_documents_keep_both_identities():
+    from core.research_runs import _best_passages
+
+    hits = [
+        {"chunkId": "1", "documentId": name, "filename": name, "snippet": "Same terms"}
+        for name in ("lease", "annex")
+    ]
+    fitted = _best_passages([hits, hits], 500)
+    assert fitted.complete == {("lease", "1"), ("annex", "1")}
+    assert fitted.count("Same terms") == 2
+    assert not _best_passages([hits], 45).complete
+
+
+def test_overlapping_passages_of_a_page_are_sent_once_and_both_count_as_read():
+    from core.research_runs import _best_passages
+
+    page = "".join(f"w{n:03} " for n in range(200))
+    hits = [
+        {
+            "chunkId": str(start),
+            "documentId": "d",
+            "filename": "a.pdf",
+            "page": 1,
+            "sourcePage": 0,
+            "start": start,
+            "end": start + 500,
+            "snippet": page[start : start + 500],
+        }
+        for start in (0, 400)
+    ]
+    fitted = _best_passages([hits], 5_000)
+    assert all(fitted.count(word) == 1 for word in page[:900].split())
+    assert fitted.complete == {("d", "0"), ("d", "400")}
+
+    moved = [hits[0], {**hits[1], "snippet": "z" * 500}]
+    assert "z" * 500 in _best_passages([moved], 5_000)

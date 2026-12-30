@@ -164,8 +164,8 @@ def saving(monkeypatch, tmp_path):
             float16 = "float16",
             bfloat16 = "bfloat16",
             float32 = "float32",
-            cuda = SimpleNamespace(is_bf16_supported = lambda: False),
         ),
+        _device_supports_bf16 = lambda: False,
         get_token = lambda: "cached-fixture",
         _defer_to_main_process = lambda is_main_process, model = None: not is_main_process,
         _determine_username = lambda repo, old, token: (repo, repo.split("/")[0]),
@@ -194,6 +194,7 @@ def saving(monkeypatch, tmp_path):
         is_lora_server = lambda save_method: save_method == "lora_server",
         lora_relative_to_original_base = lambda model: contextlib.nullcontext(),
         _unmerge_flags_on_error = lambda streamed: contextlib.nullcontext(),
+        _zoo_merges_a_subfolder = lambda resolver: contextlib.nullcontext(),
         nullcontext = contextlib.nullcontext,
         ExitStack = contextlib.ExitStack,
         logger = SimpleNamespace(warning_once = lambda *args: None),
@@ -230,6 +231,7 @@ def saving(monkeypatch, tmp_path):
         "_write_trained_gemma_rope",
         "_is_main_rank",
         "_merge_base_resolver",
+        "_subfolder_merge_base",
         "_merge_reads_live_4bit_base",
         "_inkling2_writer_saves",
     }
@@ -731,7 +733,7 @@ def test_default_full_finetune_push_uploads_16bit_safetensors(monkeypatch):
     )
     assert len(commits) == 1
     assert {"config.json", "model.safetensors", "README.md"} <= set(commits[0])
-    target = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    target = torch.bfloat16 if save._device_supports_bf16() else torch.float16
     assert {tensor.dtype for tensor in commits[0]["model.safetensors"].values()} == {target}
     assert next(model.parameters()).dtype == torch.float32
 

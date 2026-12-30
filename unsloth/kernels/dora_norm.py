@@ -151,9 +151,9 @@ def _config(N, K, blocksize):
 
 @functools.lru_cache(maxsize = None)
 def _rows_per_program(index):
-    """64 rows ran up to 3x slower than the factored norm on a T4, 32 faster; 0: a V100 was never timed."""
+    """64 rows ran up to 6x slower than the factored norm on a V100 (T4: 3x), 32 faster; 0: never timed."""
     capability = torch.cuda.get_device_capability(index)
-    return 64 if capability[0] >= 8 else 32 if capability == (7, 5) else 0
+    return 64 if capability[0] >= 8 else 32 if capability in ((7, 0), (7, 5)) else 0
 
 
 @functools.lru_cache(maxsize = None)

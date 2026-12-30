@@ -127,6 +127,19 @@ def test_only_a_radeon_that_shares_the_ram(pc, monkeypatch):
     assert W.make_room_for_load(types.SimpleNamespace(), "cuda:0", ()) is None
 
 
+def test_what_the_gpus_own_memory_holds_needs_no_ram(pc, monkeypatch):
+    """48 GB for the GPU, 80 for Windows: a 56 GB model takes 8 GB of RAM, and its files 14."""
+    import utils.hardware as hardware
+    from core.inference import host_pinning
+
+    monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device: True)
+    monkeypatch.setattr(hardware, "rocm_windows_apu_own_memory", lambda device: None)
+    monkeypatch.setattr(hardware, "rocm_windows_apu_own_free_bytes", lambda device: 48_000 << 20)
+    assert W.make_room_for_load(56_000, "cuda:0", ())["want_mib"] == 22_000
+    pc.free = 100
+    assert W.make_room_for_load(40_000, "cuda:0", ()) is None
+
+
 def test_files_of_a_model_in_use_stay_cached(pc, monkeypatch):
     ns = types.SimpleNamespace
     llama = ns(is_active = True, gguf_path = "C:\\hub\\models--Chat--GGUF\\snapshots\\1\\m-Q4.gguf")

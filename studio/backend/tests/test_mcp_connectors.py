@@ -440,20 +440,37 @@ def test_a_server_without_registration_signs_in_with_studios_address(studio, add
 
 
 def test_a_local_callback_sign_in_uses_its_own_address(studio, address_server, monkeypatch):
+    url = f"{address_server}/mcp"
+
     async def run():
         opened = asyncio.Queue()
         monkeypatch.setattr("webbrowser.open", opened.put_nowait)
-        connect = partial(
-            mcp_client.list_tools_async, f"{address_server}/mcp", use_oauth = True, timeout = 30
-        )
-        task = asyncio.create_task(connect())
-        link = await asyncio.wait_for(opened.get(), 20)
-        query = parse_qs(urlsplit(link).query)
-        assert query["client_id"][0] + "callback" == query["redirect_uri"][0]
-        location = await asyncio.to_thread(_consent_redirect, link, address_server)
-        async with httpx.AsyncClient(transport = httpx.AsyncHTTPTransport(retries = 5)) as client:
-            (await client.get(location)).raise_for_status()
-        assert len(await task) == 3
+        connect = partial(mcp_client.list_tools_async, url, use_oauth = True, timeout = 30)
+
+        async def sign_in():
+            task = asyncio.create_task(connect())
+            link = await asyncio.wait_for(opened.get(), 20)
+            query = parse_qs(urlsplit(link).query)
+            assert query["client_id"][0] + "callback" == query["redirect_uri"][0]
+            location = await asyncio.to_thread(_consent_redirect, link, address_server)
+            async with httpx.AsyncClient(transport = httpx.AsyncHTTPTransport(retries = 5)) as client:
+                (await client.get(location)).raise_for_status()
+            assert len(await task) == 3
+            return urlsplit(location).port
+
+        async def expire(**changes):
+            adapter = mcp_client._oauth(url).token_storage_adapter
+            tokens = await adapter.get_tokens()
+            await adapter.set_tokens(tokens.model_copy(update = {"expires_in": -60, **changes}))
+
+        port = await sign_in()
+        await expire()
+        assert len(await connect()) == 3 and opened.empty()
+
+        await expire(refresh_token = "revoked")
+        with socket.create_server(("127.0.0.1", port)):
+            assert await sign_in() != port
+        await expire()
         assert len(await connect()) == 3 and opened.empty()
 
     asyncio.run(run())

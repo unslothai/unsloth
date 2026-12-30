@@ -169,7 +169,7 @@ export const id = {
     sizeUnknown: "Tidak dapat memeriksa unduhan. Periksa koneksi Anda, lalu buka lagi.",
     downloaded: "Sudah diunduh",
     fits: "Cocok untuk komputer ini",
-    fitsWithMemory: "Berjalan di sini, juga memakai memori sistem",
+    fitsWithMemory: "Cocok, tetapi sedikit lebih lambat",
     download: "Unduh",
     load: "Muat",
     downloading: "Mengunduh {model}",
@@ -888,6 +888,7 @@ export const id = {
     ask: "{tool} ingin terhubung ke {host}.",
     upload: "{tool} telah mengirim {size} ke {host} dan ingin mengirim lagi.",
     page: "Model ingin membuka {host}.",
+    pickSites: "Izinkan untuk pesan ini:",
     allow: "Izinkan di obrolan ini",
     always: "Selalu izinkan",
     deny: "Tolak",
@@ -1239,6 +1240,10 @@ export const id = {
     title: "Model melambat",
     description:
       "Program lain sedang memakai memori kartu grafis. Tutup program itu agar kecepatan penuh kembali.",
+    ownDescription:
+      "Model Unsloth lain, misalnya model suara, sedang memakai memori kartu grafis. Keluarkan model itu dari memori atau jalankan di CPU, lalu muat ulang model obrolan.",
+    reloadDescription:
+      "Memori kartu grafis sudah kosong lagi, tetapi sebagian model masih berada di RAM sistem. Muat ulang model untuk mendapatkan kembali kecepatan penuh.",
   },
   chatMenu: {
     more: "Opsi chat",
@@ -1500,6 +1505,8 @@ export const id = {
       translate: "Terjemahkan",
       characters: "Karakter",
       monitor: "Monitor",
+      usage: "Penggunaan",
+      usageDetails: "Lihat detail penggunaan",
       assistants: "Asisten",
       claw: "Agent",
       clawDescription: "Agen pribadi Anda: chat, tugas terjadwal, Telegram",
@@ -2456,6 +2463,10 @@ export const id = {
           label: "Cari chat",
           description: "Buka dialog pencarian chat",
         },
+        openAudioTools: {
+          label: "Alat audio",
+          description: "Buka daftar semua alat audio",
+        },
         openMcpServers: {
           label: "Server MCP",
           description: "Konfigurasikan server MCP untuk chat ini",
@@ -2955,8 +2966,16 @@ export const id = {
           "Batas yang lebih kecil menggunakan lebih sedikit memori. Rekaman yang tidak muat memerlukan batas lebih tinggi atau Otomatis. Berlaku untuk Qwen3-ASR di Suara dan Transkripsikan.",
         sttContextTokens: "{count} token",
         sttDeviceAuto: "GPU jika tersedia",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM CPU",
-        sttDeviceAutoDescription: "Gunakan GPU jika ada, dan CPU jika tidak.",
+        sttDeviceAutoDescription:
+          "Gunakan GPU jika masih ada ruang di samping model obrolan, dan CPU jika tidak.",
+        sttDeviceGpuDescription:
+          "Selalu gunakan GPU. Jika model obrolan sudah memenuhinya, obrolan menjadi jauh lebih lambat.",
+        sttDeviceBesideChat:
+          "Untuk saat ini berjalan di CPU karena model obrolan memakai memori GPU. Pilih GPU untuk mengubahnya.",
+        sttDeviceSlowOnCpu:
+          "Model ini lambat di CPU dan bisa memakan waktu beberapa kali durasi rekaman. Model yang lebih kecil jauh lebih cepat.",
         sttDeviceCpuDescription:
           "Simpan model di RAM sistem. Transkripsi lebih lambat, tetapi memori GPU tidak digunakan.",
         sttModelSearchPlaceholder: "Cari model apa pun di HF",
@@ -3183,6 +3202,7 @@ export const id = {
         datasetsDescription: "Siapkan Datasets dan dependensinya untuk pratinjau dan pemrosesan.",
         mediaLabel: "Model gambar dan video",
         mediaDescription: "Siapkan Diffusers dan dependensi yang digunakan bersama oleh model.",
+        mediaAutomatic: "Aktif otomatis karena model gambar atau video dimuat dalam 14 hari terakhir.",
         advanced: "Lanjutan",
         quantizationLabel: "Pemeriksaan awal kuantisasi gambar",
         quantizationDescription: "Periksa dukungan sebelum pertama kali memuat model gambar terkuantisasi. Dapat meningkatkan penggunaan RAM untuk sementara.",
@@ -3261,7 +3281,7 @@ export const id = {
         idleUnsaved: "Belum disimpan.",
         keepKv: "Pertahankan konteks chat saat model dilepas",
         keepKvDescription:
-          "Simpan cache KV sebelum pelepasan karena tidak aktif, atau sebelum model gambar atau video mengambil alih GPU, agar chat yang dilanjutkan tidak perlu membaca ulang riwayat. Hingga 10 GB di disk.",
+          "Simpan cache KV sebelum pelepasan karena tidak aktif, atau sebelum model gambar atau video mengambil alih GPU, agar chat yang dilanjutkan tidak perlu membaca ulang riwayat. Hingga 32 GB di disk.",
         keepKvKeywords:
           "kv cache context swap resume image video konteks lanjutkan gambar",
         apiOnly: "Hanya lepas model yang dimuat oleh API",
@@ -3592,15 +3612,18 @@ export const id = {
         descriptionCpu:
           "Instalasi ringan (GGUF). Tidak ditemukan GPU yang didukung, jadi instalasi lengkap menambahkan pelatihan di CPU.",
         action: "Tingkatkan ke instalasi lengkap",
-        confirmTitle: "Tingkatkan ke instalasi lengkap?",
+        confirmTitle: "PyTorch perlu dipasang",
         confirmDescription:
-          "Instalasi ringan ini menjalankan model GGUF. Instalasi lengkap menambahkan PyTorch untuk GPU mesin ini, yang mengaktifkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan. Proses ini mengunduh beberapa gigabyte (minimal 5 GB ruang disk) dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
-        confirmDescriptionMlx:
-          "Instalasi ringan ini menjalankan model GGUF/MLX. Instalasi lengkap menambahkan PyTorch untuk GPU mesin ini, yang mengaktifkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan. Proses ini mengunduh beberapa gigabyte (minimal 5 GB ruang disk) dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
+          "Pelatihan, ekspor, video, dan pembuatan gambar cepat memerlukan PyTorch, yang membutuhkan ruang disk 5 GB.",
         confirmDescriptionCpu:
-          "Instalasi ringan ini menjalankan model GGUF. Tidak ditemukan GPU yang didukung di mesin ini, jadi instalasi lengkap menambahkan PyTorch untuk CPU, yang mengaktifkan pelatihan di CPU. Pelatihan di CPU jauh lebih lambat daripada di GPU. Proses ini memerlukan ruang disk minimal 5 GB dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
+          "Pelatihan di CPU komputer ini memerlukan PyTorch, yang membutuhkan ruang disk 5 GB. Jauh lebih lambat daripada di kartu grafis.",
         runCommand: "Tutup Unsloth, lalu jalankan ini di komputer tempat Unsloth terinstal:",
-        confirmAction: "Tingkatkan",
+        modelTitle: "Model ini memerlukan PyTorch",
+        modelDescription: "PyTorch memakai ruang disk 5 GB. Versi GGUF berjalan tanpa PyTorch.",
+        modelDescriptionNoGguf:
+          "PyTorch memakai ruang disk 5 GB. Model ini tidak punya versi GGUF.",
+        useGguf: "Gunakan GGUF",
+        installPyTorch: "Pasang PyTorch",
         keywords:
           "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors instalasi lengkap tingkatkan pelatihan latih ekspor gambar",
       },
@@ -4049,6 +4072,15 @@ export const id = {
       monitorWindowOff: "Mati",
       monitorRefresh: "Laju penyegaran",
       monitorRefreshDescription: "Laju yang lebih lambat memakai lebih sedikit CPU dan jaringan melalui koneksi jarak jauh.",
+      monitorHistoryShort: "Rekam riwayat",
+      monitorHistory: "Rekam riwayat di latar belakang",
+      monitorHistoryDescription: "Mengambil pembacaan setiap {seconds} detik selama Unsloth berjalan, meski tidak ada monitor yang terbuka, dan menyimpannya {days} hari. Memakai sedikit CPU dan dapat membuat GPU sebagian laptop tetap aktif.",
+      monitorHistorySaved: "Riwayat tersimpan",
+      monitorHistorySavedDescription: "{size} sejak {date}",
+      monitorHistoryClear: "Hapus",
+      monitorHistoryClearTitle: "Hapus riwayat tersimpan?",
+      monitorHistoryClearDescription: "Semua pembacaan yang direkam akan dihapus. Tindakan ini tidak dapat dibatalkan.",
+      monitorHistoryError: "Riwayat monitor tidak dapat diperbarui",
       monitorWindowUnit: "mnt",
       showFloatingWindow: "Tampilkan jendela mengambang",
       showFloatingWindowDescription:
@@ -7702,6 +7734,7 @@ export const id = {
     selectItem: "Pilih {name}",
     selection: {
       startChat: "Mulai chat",
+      joinClips: "Gabungkan klip",
       move: "Pindahkan",
       selectAll: "Pilih semua",
       countOfTotal: "{count} dari {total} dipilih",
@@ -7713,6 +7746,7 @@ export const id = {
       chatWithModel: "Chat dengan model ini",
       editImage: "Edit gambar",
       makeVideo: "Buat video",
+      joinBefore: "Gabungkan dengan klip sebelumnya",
       addToFavorites: "Tambahkan ke Favorit",
       regenerateTitle: "Buat ulang judul",
       removeFromFavorites: "Hapus dari Favorit",
@@ -8252,6 +8286,11 @@ export const id = {
     notOnModelScopeBody: "{model} tidak tersedia di ModelScope, sehingga pemeriksaan keamanannya tidak dapat dijalankan dan tidak dapat dimuat dari sana. Ubah sumber model ke Hugging Face di Pengaturan untuk menggunakannya.",
     checksFailedTitle: "Pemeriksaan keamanan tidak dapat dijalankan",
     checksFailedBody: "{model} tidak dapat dibaca dari {source}, sehingga pemeriksaan keamanannya tidak dapat diselesaikan dan tidak dapat dimuat. Periksa koneksi dan token Anda, lalu coba lagi. {note}",
+    ggufTitle: "File model ini ditandai",
+    ggufBlockedTitle: "File model diblokir",
+    ggufBody: "{model} berisi sesuatu yang tidak ada di file model biasa. {note}",
+    ggufBlockedNote: "File ini dapat membuat model memberi Anda perintah yang mengunduh atau menjalankan program berbahaya, sehingga tidak dapat dimuat. Untuk memakai model ini, atur templat obrolan Anda sendiri.",
+    loadAnyway: "Tetap muat",
     enableAndContinue: "Aktifkan dan lanjutkan",
   },
   tour: {
@@ -8751,6 +8790,8 @@ export const id = {
         "Satu langkah perbandingan gagal; prompt yang tersisa tidak dikirim.",
       queueProgress: "Prompt {current} / {total}",
       queuePausedDescription: "Prompt berikutnya tidak dapat dikirim. Lanjutkan antrean untuk mencoba lagi.",
+      messageNotSent: "Pesan tidak terkirim",
+      documentFailedDescription: "{name} tidak dapat diproses. Anda tetap dapat mengirim tanpanya.",
       messageNotQueued: "Pesan tidak dimasukkan ke antrean",
       messageNotQueuedDescription: "Obrolan atau pengaturan berubah. Kirim lagi.",
       queueStartFailed: "Tidak dapat memulai antrean prompt",
@@ -9977,7 +10018,7 @@ export const id = {
     },
     announcement: {
       title: "Kenali panel samping baru",
-      createTitle: "Gambar, audio, dan video, dengan wajah baru",
+      createTitle: "Kenali Unsloth Creative Studio",
       learnMore: "Pelajari lebih lanjut",
       description: "Jelajahi web, buka file, dan ikuti setiap langkah, tepat di samping chat Anda.",
       editsTitle: "Tinjau, commit, dan push",
@@ -10014,6 +10055,9 @@ export const id = {
       updating: "Memperbarui…",
     },
     deleteImpact: {
+      localCounting: "Memeriksa file yang termasuk model ini…",
+      localFiles: "File yang akan dihapus: {count} ({size})",
+      localKept: "Bukan bagian dari model ini, tetap di folder: {names}",
       namesPair: "{first} dan {second}",
       namesMore: "{first}, {second}, dan {count} lainnya",
       blocked: "Ini adalah aset bersama yang masih diperlukan oleh {models}, sehingga belum dapat dihapus. Hapus model tersebut terlebih dahulu.",
@@ -10653,6 +10697,8 @@ export const id = {
       memoryOffHint: "Mengaktifkannya berlaku untuk semua chat Anda.",
       apps: "Aplikasi dan server MCP",
       appsHint: "Pilih apa yang boleh dipakai chat di proyek ini.",
+      appsOwn: "Gunakan aplikasi khusus proyek ini",
+      appsOwnHint: "Chat baru di sini dimulai dengan aplikasi yang dipilih di bawah. Chat lain tidak terpengaruh.",
       appsNone: "Belum ada aplikasi atau server MCP yang aktif.",
       useMemory: "Gunakan memori",
       useMemoryHint: "Chat di sini mengingat detail berguna untuk lain kali.",

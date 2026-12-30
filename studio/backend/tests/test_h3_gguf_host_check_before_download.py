@@ -114,7 +114,7 @@ def _plan(name = Q3, **kwargs):
 def test_the_plan_names_the_quant_that_fits_and_keeps_its_sizes(host):
     plan = _plan()
     reason = plan["incompatible_reason"]
-    assert "34.3 GiB" in reason and "Q2_K" in reason and "26.9 GiB" in reason
+    assert "34.3 GiB" in reason and "UD-Q2_K_XL" in reason and "28.1 GiB" in reason
     assert plan["total_bytes"] == sum(
         FILES[n] for n in (Q3, h3.H3_QWEN_Q4, h3.H3_VIDEO_VAE, h3.H3_AUDIO_VAE)
     )
@@ -231,7 +231,7 @@ def test_a_radeon_without_pytorch_is_not_refused_as_a_processor(no_torch, monkey
     monkeypatch.setattr(v, "h3_gguf_takes_vulkan_card", lambda *a, **_k: takes.append(a) or True)
     assert _refused_for_the_processor() is None and takes == [(REPO, Q3)]
     monkeypatch.setattr(v, "h3_gguf_takes_vulkan_card", lambda *_a, **_k: False)
-    assert "runs on the CPU" in _refused_for_the_processor()
+    assert "renders on the processor" in _refused_for_the_processor()
 
 
 def test_without_pytorch_a_card_that_holds_the_model_or_cannot_be_read_goes_on(no_torch):
@@ -242,10 +242,128 @@ def test_without_pytorch_a_card_that_holds_the_model_or_cannot_be_read_goes_on(n
     assert v.h3_gguf_host_shortfall(REPO, Q3)
 
 
-def test_a_pc_without_a_card_is_still_priced_for_the_processor(no_torch):
+def test_a_pc_without_a_card_is_still_priced_for_the_processor(no_torch, monkeypatch):
+    monkeypatch.setattr("sys.platform", "linux")
     no_torch("cpu", ram = 3.0)
-    assert "no GPU PyTorch can use" in _refused_for_the_processor()
+    said = _refused_for_the_processor()
+    assert "renders on the processor" in said and "PyTorch" not in said
     assert v.h3_gguf_host_shortfall(REPO, Q3) is None
+    no_torch("cpu")
+    assert _refused_for_the_processor() is None
+    assert "renders on the processor" in _plan()["memory_notice"]
+    monkeypatch.setattr("sys.platform", "darwin")
+    assert v.h3_gguf_host_fit(REPO, Q3) is None
+
+
+def _vulkan_card(monkeypatch, name, gb, shares_ram):
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    monkeypatch.setattr(v, "_h3_vulkan_rows_read", None)
+    row = dict(name = name, total_mib = gb * 1024, is_igpu = shares_ram, type_known = True)
+    monkeypatch.setattr(LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda: [row]))
+    monkeypatch.delenv(SD_CPP_MMAP_ENV)
+    monkeypatch.setattr("sys.platform", "linux")
+
+
+CARD, CHIP, MEASURED = "AMD Radeon RX 7600", "AMD Radeon 780M Graphics", "AMD Radeon 8060S Graphics"
+ARC = "Intel(R) Arc(TM) B580 Graphics"
+
+
+@pytest.mark.parametrize(
+    "name, shares_ram, ram, mode, answer",
+    [
+        (CARD, False, 27.0, None, "from the disk"),
+        (CARD, False, 4.0, None, "from the disk"),
+        (CARD, False, 2.0, None, "refused"),
+        (CARD, False, 11.0, "low_vram", "processor, Auto"),
+        (CARD, False, 4.0, "low_vram", "refused, Auto"),
+        (MEASURED, True, 11.0, None, "from the disk"),
+        (MEASURED, True, 7.0, None, None),  # memory set aside for the chip may hold its copy
+        (MEASURED, True, 2.0, None, "refused"),
+        (CHIP, True, 27.0, None, "processor"),  # no clip was measured on it
+        (CHIP, True, 4.0, None, "refused"),
+        (ARC, False, 27.0, None, "processor"),
+        (ARC, False, 4.0, None, "refused"),
+    ],
+)
+def test_a_vulkan_card_is_told_what_its_load_does(
+    no_torch, monkeypatch, name, shares_ram, ram, mode, answer
+):
+    no_torch("vulkan", ram = ram)
+    monkeypatch.setattr(v, "h3_gguf_takes_vulkan_card", lambda *_a, **_k: True)
+    _vulkan_card(monkeypatch, name, 8, shares_ram)
+    plan = _plan(memory_mode = mode)
+    refused, notice = plan.get("incompatible_reason", ""), plan.get("memory_notice", "")
+    assert v.h3_gguf_host_shortfall(REPO, Q3, memory_mode = mode) == (refused or None)
+    if answer is None:
+        assert not refused and not notice
+        return
+    said = refused if answer.startswith("refused") else notice
+    assert ("from the disk" if answer == "from the disk" else "on the processor") in said
+    assert ("Memory mode to Auto" in said) == answer.endswith("Auto") and not (refused and notice)
+
+
+def test_a_vulkan_card_that_cannot_be_read_or_holds_the_model_is_told_nothing(
+    no_torch, host, monkeypatch
+):
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    no_torch("vulkan")
+    monkeypatch.setattr(v, "h3_gguf_takes_vulkan_card", lambda *_a, **_k: True)
+    monkeypatch.setattr(v, "_h3_vulkan_rows_read", None)
+    monkeypatch.setattr(LlamaCppBackend, "_run_vulkan_probe", staticmethod(list))
+    assert v.h3_gguf_host_fit(REPO, Q3) is None
+    _vulkan_card(monkeypatch, CARD, 8, False)
+    monkeypatch.setattr(host_memory, "host_ram_capacity_mib", lambda: 64 * 1024)
+    monkeypatch.setattr(h3, "h3_native_host_budgets", lambda: (60 * GIB, 0))
+    assert v.h3_gguf_host_fit(REPO, Q3) is None
+
+
+def test_the_card_is_probed_once_and_a_failed_probe_is_asked_again(host, monkeypatch):
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    _vulkan_card(monkeypatch, CARD, 8, False)
+    row, answers, asked = LlamaCppBackend._run_vulkan_probe(), [[]], []
+
+    def probe():
+        asked.append(1)
+        return answers.pop() if answers else row
+
+    monkeypatch.setattr(LlamaCppBackend, "_run_vulkan_probe", staticmethod(probe))
+    assert v._h3_vulkan_rows() == [] and v._h3_vulkan_rows() == row == v._h3_vulkan_rows()
+    assert len(asked) == 2
+
+
+@pytest.mark.parametrize(
+    "name, gb, shares_ram, ram, larger",
+    [
+        ("AMD Radeon RX 7800 XT", 16, False, 47, True),
+        ("AMD Radeon RX 7800 XT", 16, False, 31, True),  # its files stay on the disk
+        ("AMD Radeon RX 7800 XT", 16, False, 15, False),
+        (CARD, 8, False, 63, False),
+        (MEASURED, 8, True, 62, True),
+        (MEASURED, 8, True, 47, False),
+        (CHIP, 4, True, 62, False),
+        (ARC, 12, False, 62, False),
+    ],
+)
+def test_a_radeon_without_pytorch_starts_from_the_same_file_as_with_it(
+    no_torch, monkeypatch, name, gb, shares_ram, ram, larger
+):
+    from core.inference import diffusion_device
+    from core.inference import video_gguf_default as gd
+
+    no_torch("vulkan")
+    cpu = v.resolve_diffusion_device_target()
+    monkeypatch.setattr(diffusion_device, "resolve_diffusion_device_target", lambda *a, **k: cpu)
+    monkeypatch.setattr(v, "h3_gguf_takes_vulkan_card", lambda *_a, **_k: True)
+    monkeypatch.setattr(host_memory, "host_ram_capacity_mib", lambda: ram * 1024)
+    monkeypatch.setattr(gd, "_cached_names", lambda _repo: [])
+    _vulkan_card(monkeypatch, name, gb, shares_ram)
+    q4 = "minimax_h3_fl2va_pruned-Q4_K.gguf"
+    assert gd.pick_default_denoiser(REPO, [Q3, q4]) == (q4 if larger else Q3)
+    monkeypatch.setattr(v, "h3_gguf_takes_vulkan_card", lambda *_a, **_k: False)
+    assert gd.pick_default_denoiser(REPO, [Q3, q4]) == Q3
 
 
 def test_the_kill_switch_and_a_failed_reading_let_the_load_go_on(host, monkeypatch):
@@ -366,17 +484,20 @@ def test_a_radeon_that_reads_from_the_disk_is_not_refused(
 
 
 @pytest.mark.parametrize(
-    "available, maps, told", [(27, True, True), (8, True, False), (27, False, False)]
+    "available, maps, told", [(27, True, "from the disk"), (8, True, ""), (27, False, "processor")]
 )
-def test_a_radeon_under_a_processor_only_torch_is_told_and_never_refused(
+def test_a_radeon_under_a_processor_only_torch_is_told_and_not_refused(
     host, monkeypatch, available, maps, told
 ):
     monkeypatch.delenv(SD_CPP_MMAP_ENV)
     monkeypatch.setattr(v, "h3_gguf_takes_vulkan_card", lambda *a, **k: True)
-    monkeypatch.setattr(v, "_h3_radeon_maps_from_disk", lambda: maps)
+    card = v._H3VulkanCard(True, True, True, maps, 0)
+    monkeypatch.setattr(v, "_h3_vulkan_card", lambda: card)
+    monkeypatch.setattr(v, "_h3_processor_refusal", lambda *a, **k: None)  # reads the real RAM
     host(backend = "cpu", total = 31.2, available = available)
     plan = _plan()
-    assert ("can take very long" in plan.get("memory_notice", "")) == told
+    said = plan.get("memory_notice", "")
+    assert told in said if told else not said
     assert "incompatible_reason" not in plan and v.h3_gguf_host_shortfall(REPO, Q3) is None
     host(backend = "cpu", total = 63.0, available = 60.0)
     assert "memory_notice" not in _plan()
@@ -469,12 +590,14 @@ def test_a_mac_short_of_ram_reads_the_weights_from_disk(host, mac, total, availa
     for mode in (None, "balanced"):
         plan = _plan(memory_mode = mode)
         assert "incompatible_reason" not in plan
-        assert f"{available + 1:.1f} GiB of RAM is available" in plan["memory_notice"]
+        assert f"{available:.1f} GiB of RAM is available" in plan["memory_notice"]
         assert v.h3_gguf_host_shortfall(REPO, Q3, memory_mode = mode) is None
 
 
-def test_a_mac_below_the_floor_is_refused_before_the_download(host, mac, monkeypatch):
-    _mac(host, 16, 8.5)
+@pytest.mark.parametrize("available", [8.5, 9.5])
+def test_a_mac_below_the_floor_is_refused_before_the_download(host, mac, monkeypatch, available):
+    # Studio's own 1 GiB does not come back: the load would refuse 9.5 too.
+    _mac(host, 16, available)
     assert "needs about 10.0 GiB of free memory on a Mac" in _plan()["incompatible_reason"]
     assert v.h3_gguf_host_shortfall(REPO, Q3)
     monkeypatch.setenv(SD_CPP_MMAP_ENV, "0")
@@ -507,3 +630,61 @@ def test_a_slow_mac_is_told_before_the_download_how_long_a_clip_takes(host, mac,
         staticmethod(lambda *a, **k: True),
     )
     assert "memory_notice" not in _plan()
+
+
+@pytest.mark.parametrize(
+    "place, held, want",
+    [
+        ("cache", ("Q8_0", "Q2_K"), "UD-Q3_K_XL"),
+        ("folder", ("Q8_0", "Q2_K"), "Q8_0"),
+        ("folder", ("Q2_K",), "Q2_K"),
+        ("cache", ("Q8_0", "Q2_K", "UD-Q2_K_XL"), "UD-Q2_K_XL"),
+        ("folder", ("Q8_0", "Q2_K", "UD-Q2_K_XL"), "UD-Q2_K_XL"),
+        ("cache", ("UD-Q2_K_XL", "Q3_K"), "Q3_K"),
+        ("cache", ("Q6_K", "Q5_0", "Q3_K"), "Q3_K"),
+        ("folder", ("Q6_K", "Q5_0", "Q3_K"), "Q3_K"),
+        ("cache", ("Q2_K", "Q4_K"), "Q4_K"),
+        ("cache", ("Q2_K", "Q3_K"), "Q3_K"),
+        ("cache", ("Q8_0",), "UD-Q3_K_XL"),
+    ],
+)
+def test_the_default_is_a_file_on_disk_that_this_pc_can_load(
+    host, monkeypatch, tmp_path, place, held, want
+):
+    from core.inference import video_gguf_default as gd
+
+    gib = {
+        "Q2_K": 6.3,
+        "UD-Q2_K_XL": 7.5,
+        "Q3_K": 8.2,
+        "UD-Q3_K_XL": 8.9,
+        "Q4_K": 10.6,
+        "Q5_0": 13,
+        "Q6_K": 15.5,
+        "Q8_0": 20,
+    }
+    name = "minimax_h3_fl2va_pruned-{}.gguf".format
+    sizes = {**FILES, **{name(quant): int(size * GIB) for quant, size in gib.items()}}
+    on_disk = [name(quant) for quant in held]
+    for file in (*on_disk, h3.H3_QWEN_Q4, h3.H3_QWEN_Q2, h3.H3_VIDEO_VAE, h3.H3_AUDIO_VAE):
+        path = tmp_path / file
+        path.parent.mkdir(parents = True, exist_ok = True)
+        with open(path, "wb") as f:
+            extend_sparse(f, sizes[file])
+
+    def cached(_repo, file):
+        return str(tmp_path / file) if (tmp_path / file).is_file() else None
+
+    monkeypatch.setattr(gpu_residency, "_cached_pick", cached)
+    monkeypatch.setattr(gd, "_cached_names", lambda _repo: on_disk)
+    repo, offered = (
+        (REPO, [name(quant) for quant in gib]) if place == "cache" else (str(tmp_path), on_disk)
+    )
+    for loaded in (True, False):
+        host(total = 40.0, available = 36.0, loaded = loaded)
+        assert gd.h3_default_file(offered, "fl2va", repo) == name(want)
+    refusal = v.h3_gguf_host_shortfall(repo, name(want), local_files_only = True)
+    if want == "Q8_0":
+        assert "choose UD-Q2_K_XL" in refusal
+    else:
+        assert refusal is None

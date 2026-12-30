@@ -2184,7 +2184,11 @@ class TestNoDeadMemoryBookkeeping:
         read: set[str] = set()
         for path in backend.rglob("*.py"):
             try:
-                tree = ast.parse(path.read_text(encoding = "utf-8"))
+                source = path.read_text(encoding = "utf-8")
+                # Parsing all of the backend took over a minute; a file without a name cannot read it.
+                if not any(name in source for name in written - read):
+                    continue
+                tree = ast.parse(source)
             except (SyntaxError, UnicodeDecodeError, OSError):
                 continue
             read |= attrs(tree, ast.Load)

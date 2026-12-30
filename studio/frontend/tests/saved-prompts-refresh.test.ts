@@ -33,11 +33,11 @@ test("a list read around a save never drops the prompt being saved", async () =>
         savePromptEntry: async (entry: PromptEntry) => {
           await new Promise<void>((resolve) => (finishSave = resolve));
           server.unshift(entry);
+          return entry;
         },
       },
       "@/features/library/api": {},
       "@/features/library/audio-items": {},
-      "@/features/library/store": { useLibraryStore: { getState: () => ({ items: [] }) } },
       "@/lib/toast": { toast: { error: () => undefined } },
       "./saved-prompt-list": { nameFor: (text: string) => text },
       "./wall-items": {},
@@ -69,19 +69,27 @@ test("loading a full prompt reads it once and discards a save after sign-out", a
       "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: "signed-out" },
       "@/features/chat/api/prompts-api": {
         listPromptEntries: async () => [],
-        savePromptEntry: async (entry: PromptEntry) => writes.push(entry.text),
+        savePromptEntry: async (entry: PromptEntry) => {
+          writes.push(entry.text);
+          return { ...entry, promptKey: "full" };
+        },
       },
-      "@/features/library/api": { fullPrompt: async () => { reads++; return "a fox in snow"; } },
+      "@/features/library/api": {
+        fullPrompt: async ({ id }: typeof item) => {
+          reads++;
+          if (id !== item.id) throw new Error("Item not found");
+          return "a fox in snow";
+        },
+      },
       "@/features/library/audio-items": {},
-      "@/features/library/store": { useLibraryStore: { getState: () => ({ items: [item] }) } },
-      "@/lib/toast": { toast: () => {} },
+      "@/lib/toast": { toast: Object.assign(() => {}, { error: () => {} }) },
       "./saved-prompt-list": { nameFor: String, savedAs: () => undefined },
       "./wall-items": { wallMedia: () => "image" },
     },
   );
   const { save, load } = useSavedPrompts.getState();
   await load();
-  const pending = [save("a fox", "image", item.id), savePromptOf(item)];
+  const pending = [save("a fox", "image", item), savePromptOf(item)];
   fireWindowEvent("signed-out", {});
   await Promise.all(pending);
   assert.deepEqual(writes, []);
@@ -89,5 +97,10 @@ test("loading a full prompt reads it once and discards a save after sign-out", a
   reads = 0;
   await savePromptOf(item);
   assert.equal(reads, 1);
+  assert.deepEqual(writes, ["a fox in snow"]);
+  const saved = useSavedPrompts.getState().entries;
+  assert.equal(saved[0].promptKey, "full");
+  assert.equal(await save("a fox", "image", { ...item, id: "image:gone" }), false);
+  assert.deepEqual(useSavedPrompts.getState().entries, saved);
   assert.deepEqual(writes, ["a fox in snow"]);
 });

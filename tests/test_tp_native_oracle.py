@@ -463,7 +463,7 @@ def test_attention_dropout_needs_the_eager_attention():
 
 def test_refuses_dora_and_lora_bias():
     for kwargs, match in (
-        ({"use_dora": True}, "DoRA"),
+        ({"use_dora": True, "lora_dropout": 0.1}, "DoRA without lora_dropout"),
         ({"lora_bias": True}, "lora_bias"),
     ):
         model = build(LLAMA, **kwargs)

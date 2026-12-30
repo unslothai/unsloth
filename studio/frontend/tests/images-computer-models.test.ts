@@ -9,7 +9,7 @@ import { installLocalStorageFake, registerBundlerResolver } from "./helpers/kit.
 
 registerBundlerResolver();
 installLocalStorageFake();
-const { isLoadPick, loadChoice, loadingLine, mayUnloadNote, parseLoadChoice } = await import(
+const { computerRows, findOffer, isLoadPick, loadChoice, loadingLine, mayUnloadNote, parseLoadChoice } = await import(
   "../src/features/images/lib/computer-models.ts"
 );
 const { buildExternalModelId } = await import("../src/features/chat/external-providers.ts");
@@ -60,4 +60,35 @@ test("while its model loads, the page neither draws nor switches the pick by its
   assert.match(page, /const computerProblem = loadsPick\s*\?/);
   assert.match(page, /busy === null && loadKnown && !loadsPick \? replacedOnComputer/);
   assert.match(page, /externalModelId !== null &&\s*loadKnown &&\s*!loadsPick &&/);
+});
+
+const office = { provider_id: "p3", provider_name: "Office PC" };
+const downloaded = [{ ...office, models: [{ id: load.model, label: load.label }, { id: "b", label: "B" }], may_unload: [{ kind: "chat", model: "Qwen3-8B" }] }];
+
+test("the model list offers what Run on offers, under the name of the computer", () => {
+  const off = { ...office, problem: "No image model is loaded there." };
+  const [note, ...rows] = computerRows([off], downloaded);
+  assert.equal(note.text, "Loading a model there can unload the chat model Qwen3-8B.");
+  assert.deepEqual(rows.map((row) => [row.name, row.providerName, row.mark]), [
+    [load.label, "Office PC", "Load there"],
+    ["B", "Office PC", "Load there"],
+  ]);
+  const choice = parseLoadChoice(rows[0].id);
+  assert.ok(choice);
+  assert.deepEqual(findOffer(downloaded, choice), { id: load.model, label: load.label });
+  assert.equal(findOffer(null, choice), undefined);
+});
+
+test("a computer that offers nothing says why, in its own words when it has some", () => {
+  const off = { ...office, problem: "It is off." };
+  assert.deepEqual(computerRows([off], null).map((row) => row.text), ["It is off."]);
+  const several = [{ ...office, models: [], may_unload: [], problem: "Several accounts use Unsloth there." }];
+  assert.deepEqual(computerRows([off], several).map((row) => row.text), ["Several accounts use Unsloth there."]);
+  assert.deepEqual(computerRows([], several), []);
+});
+
+test("a row that is only text is neither picked nor reached by the keyboard", () => {
+  const pickers = readFileSync(new URL("../src/features/model-picker/components/model-selector/pickers.tsx", import.meta.url), "utf8");
+  assert.match(pickers, /if \(model\.text\) \{\s*return \(\s*<p /);
+  assert.match(pickers, /\.filter\(\(model\) => !model\.text\)/);
 });

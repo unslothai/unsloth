@@ -13,6 +13,32 @@ from typing import Any
 CITE_REMINDER = "\n\n(End each sentence that uses a passage with that passage's id in square brackets, like [{example}].)"
 
 _HEADER = re.compile(r'^<chunk id="(\d{1,6})" source=', re.MULTILINE)
+_REMOVED = re.compile(r"(?:\A|\n</chunk>\n\n)Passage (\d{1,6}) was removed\.")
+
+
+def without_removed_passages(text: str, removed: set[int]) -> str:
+    from core.inference.tool_call_parser import RAG_STALE_SEARCH_NUDGE
+
+    headers = list(_HEADER.finditer(text))
+    if not any(int(h[1]) in removed for h in headers):
+        return text
+    body = text.removesuffix(RAG_STALE_SEARCH_NUDGE)
+    reminder = CITE_REMINDER.format(example = headers[0][1])
+    passages = body.removesuffix(reminder)
+    # A result clipped to the remaining context can lack the final closing tag.
+    ends = [h.start() for h in headers[1:]] + [len(passages)]
+    kept = [
+        passages[h.start() : end].rstrip()
+        for h, end in zip(headers, ends)
+        if int(h[1]) not in removed
+    ]
+    highest = max(int(h[1]) for h in headers)
+    if highest in removed:
+        kept.append(f"Passage {highest} was removed.")
+    result = text[: headers[0].start()] + "\n\n".join(kept)
+    if body.endswith(reminder) and (first := _HEADER.search(result)):
+        result += CITE_REMINDER.format(example = first[1])
+    return result + text[len(body) :]
 
 
 def last_citation(conversation: Sequence[Mapping[str, Any]]) -> int:
@@ -28,6 +54,8 @@ def last_citation(conversation: Sequence[Mapping[str, Any]]) -> int:
         if message.get("role") == "tool" and isinstance(content, str):
             if _HEADER.match(content) or content.startswith(_DOCUMENT_MOVED_NOTE):
                 highest = max([highest, *(int(n) for n in _HEADER.findall(content))])
+            if " was removed." in content and (removed := _REMOVED.search(content)):
+                highest = max(highest, int(removed[1]))
     return highest
 
 

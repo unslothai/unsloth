@@ -1505,20 +1505,33 @@ def _reuse_registered_redirect_port(auth, host: str) -> None:
     if authorize is None or host not in OAUTH_CALLBACK_HOSTS:
         return
 
+    async def authorize_on_fresh_port(saved):
+        context = auth.context
+        client, uris = context.client_info, context.client_metadata.redirect_uris
+        if not saved or client.client_id != urljoin(str(saved[0]), "/"):
+            return await authorize()
+        # Home Assistant refuses a callback outside the client ID's address, but only after the login.
+        context.client_info = client.model_copy(
+            update = {"client_id": urljoin(str(uris[0]), "/"), "redirect_uris": uris}
+        )
+        request = await authorize()
+        await context.storage.set_client_info(context.client_info)
+        return request
+
     @wraps(authorize)
     async def _perform_authorization():
         # Some servers match the entire registered URI, including the loopback port.
         saved = getattr(auth.context.client_info, "redirect_uris", None)
         port = saved[0].port if saved else None
         if not port or str(saved[0]) != f"http://{host}:{port}/callback":
-            return await authorize()
+            return await authorize_on_fresh_port(saved)
         # FastMCP awaits the authorization server before starting its own listener.
         with _oauth_refresh_locks_guard:
             claimed = port not in _oauth_callback_ports
             if claimed:
                 _oauth_callback_ports.add(port)
         if not claimed:
-            return await authorize()
+            return await authorize_on_fresh_port(saved)
         metadata = auth.context.client_metadata
         fresh_port, fresh_uris = auth.redirect_port, metadata.redirect_uris
         try:
@@ -1527,7 +1540,7 @@ def _reuse_registered_redirect_port(auth, host: str) -> None:
                     asyncio.Protocol, host, port, start_serving = False
                 )
             except OSError:
-                return await authorize()
+                return await authorize_on_fresh_port(saved)
             probe.close()
             metadata.redirect_uris = [saved[0]]
             auth.redirect_port = port

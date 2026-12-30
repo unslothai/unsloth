@@ -13,6 +13,7 @@ import torch
 from torch import nn
 
 from .packed_weight_metadata import weight_metadata
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = [
     "Mxfp4PackedLinear",
@@ -269,7 +270,7 @@ def _bounded_dense_matmul_eager(
         try:
             weight = torch.empty((N, K), dtype = dtype, device = device)
             return _linear(x, dequantize_mxfp4_packed(packed, scale, dtype, out = weight), out, bias)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             weight = None
         state = _DENSE_BUDGET[key] = [_free_bytes(device) // 2, _DENSE_RETRY_CALLS]
     lead = x.shape[:-1]
@@ -309,7 +310,7 @@ def _bounded_dense_matmul_eager(
                 )
                 y[:, r0:r1] = torch.nn.functional.linear(x2, weight, bias_chunk)
             return y.view(*lead, N)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             # Chunks are rewritten whole, so a retry with half the rows restarts cleanly.
             buffer = weight = None
         state[0] = step * row_bytes // 2
@@ -338,7 +339,7 @@ def _bounded_dense_matmul_t_eager(
             weight = torch.empty((N, K), dtype = dtype, device = device)
             weight = dequantize_mxfp4_packed(packed, scale, dtype, out = weight)
             return torch.matmul(x, weight, out = out)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             weight = None
         state = _DENSE_BUDGET[key] = [_free_bytes(device) // 2, _DENSE_RETRY_CALLS]
     lead = x.shape[:-1]
@@ -362,7 +363,7 @@ def _bounded_dense_matmul_t_eager(
                 acc.addmm_(x2[:, r0:r1].float(), weight.float())
             y = acc.to(dtype).view(*lead, K)
             return y if out is None else out.copy_(y)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             buffer = weight = acc = None
         state[0] = step * chunk_row_bytes // 2
 
@@ -607,7 +608,7 @@ class Mxfp4PackedState:
             try:
                 weight = dequantize_mxfp4_packed(self.packed, self.scale, X.dtype)
                 return addmm_(delta, X, weight.t() if forward else weight)
-            except torch.cuda.OutOfMemoryError:
+            except out_of_memory_errors():
                 if torch.compiler.is_compiling():
                     raise
                 weight = None

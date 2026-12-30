@@ -18,10 +18,26 @@ import pytest
 
 pytest.importorskip("av")
 
-from core.inference import sd_cpp_args, torch_free, video as v, video_sd_cpp as native
-from core.inference.sd_cpp_args import SdCppModelFiles, build_sd_cpp_clip_command
+from core.inference import (
+    sd_cpp_args,
+    torch_free,
+    video as v,
+    video_cpu_host,
+    video_sd_cpp as native,
+)
+from core.inference.sd_cpp_args import (
+    SdCppClipParams,
+    SdCppModelFiles,
+    build_clip_request,
+    build_sd_cpp_clip_command,
+)
 from core.inference.torch_free import TorchRequiredError
 from core.inference.video_families import detect_video_family
+
+try:
+    from ._whole_model_files import write_whole
+except ImportError:
+    from _whole_model_files import write_whole
 
 WAN5B = ("unsloth/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q4_K_M.gguf")
 WAN_MOE = (
@@ -196,10 +212,13 @@ def test_the_file_set_of_each_family(pick, companions):
 
 
 @pytest.mark.parametrize("low", [LOW, LOW.replace("LowNoise/", "HighNoise/")])
-def test_a_local_expert_finds_its_partner_in_either_folder_layout(tmp_path, low):
+def test_a_local_expert_finds_its_partner_in_either_folder_layout(tmp_path, monkeypatch, low):
     for name in (WAN_MOE[1], low):
         (tmp_path / name).parent.mkdir(exist_ok = True)
-        (tmp_path / name).write_bytes(b"x")
+        write_whole(tmp_path / name)
+    monkeypatch.setattr(
+        "utils.models.model_config._registered_custom_model_root", lambda _path: tmp_path
+    )
     files = native.native_files(_fam(WAN_MOE), str(tmp_path / WAN_MOE[1]), None)
     found = {f.role: f.repo for f in files}
     assert found["diffusion_model"] == str(tmp_path / low)
@@ -300,6 +319,36 @@ def test_wan_commands():
     scales = ("--high-noise-cfg-scale", "--cfg-scale")
     assert _opts(cmd, *scales, "--moe-boundary", "--flow-shift") == ["4", "3", "0.875", "5"]
     assert _opts(_argv(WAN_MOE, guidance = 3.5)[0], *scales) == ["3.5", "3.5"]
+
+
+@pytest.mark.parametrize(
+    "pick, steps, guidance", [(WAN5B, 20, 5.0), (WAN_MOE, 20, 3.5), (WAN5B, 4, 1.0)]
+)
+def test_wan_takes_the_step_grid_of_its_makers(monkeypatch, pick, steps, guidance):
+    cmd = _argv(pick, steps = steps, guidance = guidance)[0]
+    assert _opts(cmd, "--sampling-method", "--scheduler") == ["euler", "simple"]
+    monkeypatch.setenv("UNSLOTH_SD_CPP_FAMILY_SCHEDULER", "0")
+    assert "--scheduler" not in _argv(pick, steps = steps, guidance = guidance)[0]
+
+
+def test_ltx_keeps_its_own_step_grid():
+    for pick in (LTX23, LTX25):
+        assert "--scheduler" not in _argv(pick, steps = 8, guidance = 1.0)[0]
+
+
+def test_the_engine_server_gets_the_step_grid_too():
+    files = SdCppModelFiles(
+        diffusion_model = "/m/low.gguf", high_noise_diffusion_model = "/m/high.gguf"
+    )
+    params = SdCppClipParams(
+        "a cat", 832, 480, 33, steps = 20, moe_boundary = 0.875, scheduler = "simple"
+    )
+    request = build_clip_request(files, params)
+    assert request["sample_params"]["scheduler"] == "simple" and request["moe_boundary"] == 0.875
+    assert (
+        "scheduler"
+        not in build_clip_request(files, replace(params, scheduler = None))["sample_params"]
+    )
 
 
 def test_ltx_commands():
@@ -474,11 +523,12 @@ def engine(monkeypatch, tmp_path):
     monkeypatch.setattr(native, "_native_accelerator", lambda: "auto")
     monkeypatch.setattr(sd_cpp_backend, "ensure_sd_cpp_binary", lambda **_: str(cli))
     monkeypatch.setattr(native, "_publish_expected_bytes", lambda *_a: None)
+    monkeypatch.setattr(video_cpu_host, "cpu_video_host_capacity_mib", lambda *_a: 64 * 1024)
 
     def fetch(_repo, filename, *_a, **_k):
         path = tmp_path / "models" / filename
         path.parent.mkdir(parents = True, exist_ok = True)
-        path.write_bytes(b"GGUF")
+        write_whole(path)
         return str(path)
 
     monkeypatch.setattr(hf_xet_fallback, "hf_hub_download_with_xet_fallback", fetch)
@@ -535,6 +585,53 @@ def test_clips_render_to_mp4_with_their_frame_size_and_sound(engine):
     clip = engine.backend.generate(prompt = "x", width = 768, height = 512, num_frames = 9)
     assert (clip["width"], clip["height"]) == (768, 512)
     assert clip["has_audio"] is True and clip["steps"] == 8 and clip["guidance"] == 1.0
+
+
+def test_the_fastwan_student_takes_its_own_sampler_and_noise_levels():
+    pick = ("PatiPix/FastWan2.2-TI2V-5B-GGUF", "FastWan2.2-TI2V-5B-Q6_K.gguf")
+    cmd = _argv(pick, steps = 3, guidance = 1.0, dmd_timesteps = (1000, 757, 522))[0]
+    assert _opts(cmd, "--sampling-method", "--steps", "--cfg-scale") == ["lcm", "3", "1"]
+    assert "--scheduler" not in cmd
+    levels = [float(s) for s in _opts(cmd, "--sigmas")[0].split(",")]
+    assert levels == pytest.approx([1.0, 28 / 37, 12 / 23, 0.0])
+
+
+@pytest.mark.parametrize(
+    "pick",
+    [
+        ("Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF", "FastWan2.2-TI2V-5B-q6_k.gguf"),
+        ("PatiPix/FastWan2.2-TI2V-5B-GGUF", "FastWan2.2-TI2V-5B-Q6_K.gguf"),
+    ],
+)
+def test_a_fastwan_file_renders_with_its_three_trained_steps(engine, pick):
+    assert engine.load(pick)["loaded"]
+    size = dict(width = 64, height = 64, num_frames = 5)
+    for asked in ({}, dict(steps = 20, guidance = 5.0, negative_prompt = "blurry", first_frame = _png())):
+        clip = engine.backend.generate(prompt = "x", **size, **asked)
+        assert (clip["steps"], clip["guidance"], clip["applied_flow_shift"]) == (3, 1.0, None)
+        sent = engine.argv()[-1]
+        assert _opts(sent, "--sampling-method", "--steps", "--cfg-scale") == ["lcm", "3", "1"]
+        assert "--negative-prompt" not in sent and ("--init-img" in sent) is bool(asked)
+
+
+def test_a_renamed_fastwan_file_is_known_by_its_weights(engine, monkeypatch):
+    from core.inference import video_dmd
+
+    assert engine.load(WAN5B)["defaults"]["fixed_recipe"] is False
+    read = []
+    monkeypatch.setattr(
+        video_dmd,
+        "gguf_student_identifier",
+        lambda path: read.append(os.path.basename(path)) or "fastwan2.2-ti2v-5b",
+    )
+    defaults = engine.load(WAN5B)["defaults"]
+    assert read == [WAN5B[1]]
+    assert (defaults["steps"], defaults["guidance"], defaults["fixed_recipe"]) == (3, 1.0, True)
+    clip = engine.backend.generate(
+        prompt = "x", width = 64, height = 64, num_frames = 5, steps = 20, guidance = 5.0
+    )
+    assert (clip["steps"], clip["guidance"]) == (3, 1.0)
+    assert _opts(engine.argv()[-1], "--sampling-method", "--steps") == ["lcm", "3"]
 
 
 def test_the_picked_gpu_renders(engine, monkeypatch):
@@ -1054,6 +1151,40 @@ def test_a_clip_left_to_the_processor_keeps_the_engine_of_the_card(h3_on, served
     assert flags[-len(sd_cpp_args.CPU_BACKEND_FLAGS) :] == tuple(sd_cpp_args.CPU_BACKEND_FLAGS)
 
 
+def test_a_lora_on_minimax_h3_names_the_full_install(monkeypatch):
+    from core.inference import video_lora
+
+    engine = v.VideoBackend()
+    call = dict(gguf_filename = H3[1], loras = [("someone/h3-lora", 1.0)])
+    with pytest.raises(
+        ValueError, match = "A LoRA on .*H3.* needs PyTorch, which this install does not have"
+    ):
+        engine.begin_load(H3[0], **call)
+    assert "full install" in video_lora.load_refusal(_fam(H3), "gguf", None)
+    monkeypatch.setattr(native, "torch_absent", lambda: False)
+    assert "Load the base repo" in video_lora.load_refusal(_fam(H3), "gguf", None)
+
+
+def test_a_clip_the_processor_has_no_room_for_ends_the_load(h3_on, served, monkeypatch):
+    monkeypatch.setattr(v, "_h3_vulkan_card_declined", False)
+    monkeypatch.setattr(v, "_h3_vulkan_card_unproven", lambda _b: True)
+    monkeypatch.setattr(
+        video_cpu_host, "cpu_video_host_capacity_mib", lambda gb = 0.0: int((4 + gb) * 1000)
+    )
+    assert h3_on("linux", RADEON)[0] is None
+    assert "Not enough system RAM" in served.backend._loading.error
+
+
+def test_the_memory_of_the_replaced_model_counts_for_the_processor(h3_on, served, monkeypatch):
+    monkeypatch.setattr(v, "_h3_vulkan_card_declined", False)
+    monkeypatch.setattr(v, "_h3_vulkan_card_unproven", lambda _b: True)
+    monkeypatch.setattr(
+        video_cpu_host, "cpu_video_host_capacity_mib", lambda gb = 0.0: int((4 + gb) * 1000)
+    )
+    monkeypatch.setattr(v, "_resident_video_cpu_release_gb", lambda: 3.0)
+    assert h3_on("linux", RADEON)[0] == "cpu"
+
+
 def test_with_pytorch_minimax_h3_keeps_the_device_pytorch_names(monkeypatch):
     monkeypatch.setattr(native, "torch_absent", lambda: False)
     target = SimpleNamespace(device = "cpu")
@@ -1073,3 +1204,55 @@ def test_the_slow_notice_counts_the_memory_a_chip_keeps_for_itself(monkeypatch, 
     assert (notice is not None) is slow
     if own_gib == 4:
         assert "36 GB of memory" in notice
+
+
+@pytest.mark.parametrize("name", [WAN_MOE[1], LOW, LTX25[1]])
+def test_a_release_picked_on_device_loads_the_files_next_to_it(engine, monkeypatch, tmp_path, name):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routes import video as routes
+    from storage import studio_db
+    from utils import hf_xet_fallback
+
+    pick = LTX25 if name == LTX25[1] else WAN_MOE
+    root = (tmp_path / "release").resolve()
+    own = {
+        item.role: root / item.filename
+        for item in native.native_files(_fam(pick), *pick)
+        if item.repo == pick[0]
+    }
+    for path in own.values():
+        path.parent.mkdir(parents = True, exist_ok = True)
+        write_whole(path)
+    hub, fetch = [], hf_xet_fallback.hf_hub_download_with_xet_fallback
+    monkeypatch.setattr(
+        hf_xet_fallback,
+        "hf_hub_download_with_xet_fallback",
+        lambda repo, filename, *a, **k: hub.append(filename) or fetch(repo, filename, *a, **k),
+    )
+    monkeypatch.setattr(native, "host_device", lambda: "cpu")
+    monkeypatch.setattr(v, "get_video_backend", lambda: engine.backend)
+    row, _ = studio_db.add_scan_folder_with_status(str(root))
+    app = FastAPI()
+    app.include_router(routes.router, prefix = "/api/inference")
+    app.dependency_overrides[routes.get_current_subject] = lambda: "owner"
+    app.dependency_overrides[routes.authenticated_via_api_key] = lambda: False
+    try:
+        with TestClient(app) as client:
+            chosen = root / name
+            answer = client.post(
+                "/api/inference/video/load",
+                json = dict(
+                    model_path = str(chosen.parent), gguf_filename = chosen.name, model_kind = "gguf"
+                ),
+            )
+        assert answer.status_code == 200, answer.text
+        _wait(lambda: engine.backend._loading is None or engine.backend._loading.error)
+    finally:
+        studio_db.remove_scan_folder(row["id"])
+    assert engine.backend.status()["loaded"]
+    runtime = engine.backend._state.pipe
+    for role, path in own.items():
+        owner = runtime if role == "hires_upscaler" else runtime.files
+        assert getattr(owner, role) == str(path)
+    assert not hub if pick is LTX25 else len(hub) == 2

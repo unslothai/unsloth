@@ -6,20 +6,25 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 
 OUT = None
 ROOT = None
+SOURCES = ("unsloth/",)
+CALLED = False
 TOOL = 3
 _out = None
 _key = None
 _collecting = None
 _parent = None
+_first = False
 _outer = None  # for a test's own pytest run: that test's file
 _import = None  # run by import unsloth
 _imported = None
 _paths = {}
 _noted = set()
+_at_load = set()
 _busy = False
 _SKIP = (".git/", "unsloth_compiled_cache/__pycache__")
 _TRACER = "InstructionTranslatorBase.__init__"
@@ -72,6 +77,10 @@ def _rel(path: str):
     return found
 
 
+def _source(rel: str) -> bool:
+    return rel.startswith(SOURCES) and "/tests/" not in rel
+
+
 def _switch() -> None:
     global _key
     who = _who()
@@ -86,7 +95,7 @@ def _loading() -> str:
         code = frame.f_code
         if code.co_name == "<module>":
             rel = _rel(code.co_filename)
-            if rel is not None and rel.startswith("unsloth/"):
+            if rel is not None and _source(rel):
                 return rel
         frame = frame.f_back
     return ""
@@ -116,12 +125,18 @@ def _on_start(code, offset):
             else:
                 _switch()
                 _write(f"M\t{rel}\n")
-        elif rel.startswith(("unsloth/", "unsloth_compiled_cache/")):
+        elif _source(rel) or rel.startswith("unsloth_compiled_cache/"):
             if _import is not None:
                 _import.add(f"{rel}:{name}")
             else:
                 _switch()
-                _write(f"F\t{rel}:{name}\t{_loading()}\n")
+                loading = _loading()
+                if loading and CALLED:
+                    if (rel, name) not in _at_load:
+                        _at_load.add((rel, name))
+                        _write(f"F\t{rel}:{name}\t{loading}\n")
+                    return None  # noted again when something calls it later
+                _write(f"F\t{rel}:{name}\t{loading}\n")
     except Exception as e:  # noqa: BLE001 - a recorder must not fail a test
         _failed(e)
     return None if traced else M.DISABLE
@@ -151,19 +166,30 @@ def _import_ended() -> None:
     M.restart_events()
 
 
+def only(path: str) -> None:
+    """The process runs one test file: what it does before collecting (a folder's conftest) is that file's."""
+    global _first, _parent
+    if OUT and CALLED:
+        _first, _parent = True, _rel(path)
+        with open(os.path.join(OUT, f"now-{os.getpid()}"), "w", encoding = "utf-8") as f:
+            f.write(_parent)
+
+
 def _forked() -> None:
     global _key, _out, _parent
     _key = _out = _parent = None
     _noted.clear()
+    _at_load.clear()
     try:
         M.restart_events()
     except Exception:  # noqa: BLE001
         pass
 
 
-def _failed(e: Exception) -> None:
+def _failed(e: Exception, when: str = "") -> None:
     try:
-        _write(f"E\t{type(e).__name__} {e}".replace("\n", " ") + "\n")
+        _switch()
+        _write(f"E\t{when}{type(e).__name__} {e}".replace("\n", " ") + "\n")
     except Exception:  # noqa: BLE001
         pass
 
@@ -245,7 +271,11 @@ def _on_program(executable, args, cwd) -> None:
     words = [args] if isinstance(args, (str, bytes)) else list(args or ())
     words = [os.fsdecode(w) if isinstance(w, (str, bytes, os.PathLike)) else str(w) for w in words]
     program = os.path.basename((words or [os.fsdecode(executable or "")])[0].split(" ")[0])
-    if program.startswith(("python", *_SYSTEM)):
+    if program.startswith("python") and any(
+        re.fullmatch("-[A-Za-z]*S[A-Za-z]*", w) for w in words[1:4]
+    ):
+        program = "python -S"  # loads no .pth, so nothing is noted in it
+    elif program.startswith(("python", *_SYSTEM)):
         return
     where = os.path.realpath(os.fsdecode(cwd) if cwd else os.getcwd()) + "/"
     inside = where.startswith(ROOT)
@@ -253,14 +283,29 @@ def _on_program(executable, args, cwd) -> None:
         ROOT[:-1] in w or inside and w[:1] != "-" and os.path.exists(os.path.join(where, w))
         for w in words[1:]
     )
-    if named or inside and not program.startswith(_COMPILERS):
+    if program == "python -S":
+        noted = any(os.path.join(where, w).startswith(ROOT) for w in words[1:] if "/" in w) or any(
+            ROOT[:-1] in w for w in words[1:]
+        )
+    else:
+        noted = named or inside and not program.startswith(_COMPILERS)
+    if noted:
+        if program == "git":
+            program = " ".join(
+                ["git", *(w for w in words[1:] if re.fullmatch("[a-z][a-z-]+", w))][:2]
+            )
         _switch()
         _write(f"X\t{program}\n")
 
 
 def _watch_getsource() -> None:
-    import inspect
-
+    # The process may start in a folder with an ast.py of a test: only the standard library here.
+    path, home = sys.path[:], os.path.dirname(os.__file__)
+    sys.path[:] = [p for p in path if p.startswith(home) and "site-packages" not in p]
+    try:
+        import inspect
+    finally:
+        sys.path[:] = path
     real = inspect.findsource
 
     def findsource(object):
@@ -275,7 +320,7 @@ def _watch_getsource() -> None:
                 path = inspect.getsourcefile(of) or ""
                 name = "*" if inspect.ismodule(of) else getattr(of, "__qualname__", "*")
             rel = _rel(path)
-            if rel is not None and rel.startswith("unsloth/") and _import is None:
+            if rel is not None and _source(rel) and _import is None:
                 note = (_who(), rel, name)
                 if note not in _noted:
                     _noted.add(note)
@@ -288,11 +333,16 @@ def _watch_getsource() -> None:
     inspect.findsource = findsource
 
 
-def start(out: str, root: str) -> None:
-    global OUT, ROOT, M
+def start(
+    out: str,
+    root: str,
+    sources: tuple = SOURCES,
+) -> None:
+    global CALLED, OUT, ROOT, SOURCES, M
     if sys.version_info < (3, 12) or OUT:
         return
-    OUT, ROOT, M = out, root.rstrip("/") + "/", sys.monitoring
+    OUT, ROOT, SOURCES, M = out, root.rstrip("/") + "/", sources, sys.monitoring
+    CALLED = sources != ("unsloth/",)
     try:
         os.makedirs(OUT, exist_ok = True)
         _watch_getsource()
@@ -303,12 +353,14 @@ def start(out: str, root: str) -> None:
         os.register_at_fork(after_in_child = _forked)
         sys.addaudithook(_on_audit)
     except Exception as e:  # noqa: BLE001
-        _failed(e)
+        _failed(e, "start: ")
 
 
 def pytest_configure(config):
-    global _outer
-    if OUT:
+    global _first, _outer
+    if _first:
+        _first = False
+    elif OUT:
         test = _who()
         _outer = test if test != "-" else None
 
@@ -393,7 +445,18 @@ def pack(raw: str, leg: str, part: str) -> dict:
 
     def of(path):
         empty = {kind: set() for kind in kinds.values()}
-        return files.setdefault(path, {**empty, "tests": 0, "done": 0, "failed": 0, "seconds": 0.0})
+        return files.setdefault(
+            path,
+            {
+                **empty,
+                "called": set(),
+                "errors": set(),
+                "tests": 0,
+                "done": 0,
+                "failed": 0,
+                "seconds": 0.0,
+            },
+        )
 
     for name in sorted(os.listdir(raw)):
         if name.startswith("now-"):
@@ -419,10 +482,13 @@ def pack(raw: str, leg: str, part: str) -> dict:
                 test["seconds"] += float(row[3])
             elif kind == "E":
                 errors += 1
+                record["errors"].add(row[0])
             elif kind in kinds:
                 record[kinds[kind]].add(row[0])
                 if kind == "F" and row[1]:
                     loads.setdefault(row[1], set()).add(row[0])
+                elif kind == "F":
+                    record["called"].add(row[0])
     return _plain(
         {
             "leg": leg,
@@ -452,3 +518,6 @@ if __name__ == "__main__":
     with gzip.open(sys.argv[5], "wt", encoding = "utf-8") as f:
         json.dump(packed, f, separators = (",", ":"))
     print(len(packed["files"]), "test files,", packed["errors"], "recorder errors")
+    for path, record in packed["files"].items():
+        for error in record["errors"]:
+            print(f"  {path}: {error}")

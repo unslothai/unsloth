@@ -27,6 +27,7 @@ import { toast } from "@/lib/toast";
 import {
   AiMagicIcon,
   Cancel01Icon,
+  FilmRoll01Icon,
   FlimSlateIcon,
   Download01Icon,
   ImageIcon,
@@ -66,9 +67,9 @@ import { useFavoriteChatMatches } from "./chats/favorites";
 import { useChatFavoritesStore } from "./chats/favorites-store";
 import { CardSelectionProvider } from "./components/card-selection";
 import { removeExamples } from "@/features/create/example-marks";
-import { downloadExample } from "@/features/create/example-viewer";
 import { LibraryExamples, exampleSelectKey, useLibraryExamples } from "@/features/create/library-examples";
 import { FolderGrid, ItemCard, Masonry, cardRatio } from "./components/library-cards";
+import { canJoin, joinItems } from "@/features/video/join-clips";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { NameDialog } from "./components/library-dialogs";
 import { LibraryList } from "./components/library-list";
@@ -520,8 +521,21 @@ function LibraryView({
     const folder = destination
       ? (folderById.get(destination)?.name ?? t("library.toast.folderFallback"))
       : null;
+    // Contents move with their folder; updating them too would pull them out of it.
+    const movingFolders = new Set<string>();
+    for (const target of targets) {
+      if (target.kind === "folder") movingFolders.add(target.folder.id);
+    }
+    const roots = targets.filter((target) => {
+      let parent = target.kind === "item" ? target.item.folderId : target.folder.parentId;
+      for (let depth = 0; parent && depth < folderById.size; depth++) {
+        if (movingFolders.has(parent)) return false;
+        parent = folderById.get(parent)?.parentId ?? null;
+      }
+      return true;
+    });
     const results = await Promise.allSettled(
-      targets.map((target) =>
+      roots.map((target) =>
         target.kind === "item"
           ? patchItem(target.item.id, { folderId: destination })
           : patchFolder(target.folder.id, { parentId: destination }),
@@ -1060,11 +1074,14 @@ function LibraryView({
     setSelection(new Set());
   };
   const selectedExamples = examples.filter(({ id }) => selection.has(exampleSelectKey(id)));
+  const bulkJoin = () => {
+    joinItems(selectedFiles());
+    setSelection(new Set());
+  };
   const bulkDownload = () => {
     const files = selectedFiles();
     setSelection(new Set());
-    if (files.length > 0) void downloadLibraryItems(files);
-    selectedExamples.forEach(downloadExample);
+    void downloadLibraryItems(files, selectedExamples);
   };
   const bulkMove = (destination: string | null) => {
     void moveAll(selectedTargets(), destination);
@@ -1089,7 +1106,7 @@ function LibraryView({
       <main
         ref={dropRef}
         {...dragHandlers}
-        className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] 4xl:page-wide page-top px-6 pb-24 font-heading max-sm:px-4 sm:px-10"
+        className="modal-lock-apart relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] 4xl:page-wide page-top px-6 pb-24 font-heading max-sm:px-4 sm:px-10"
       >
         <input
           ref={fileInput}
@@ -1197,6 +1214,16 @@ function LibraryView({
               <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} className="size-4" />
               {t("library.menu.download")}
             </button>
+            {selectedExamples.length === 0 && canJoin(selectedFiles()) && (
+              <button
+                type="button"
+                onClick={bulkJoin}
+                className={cn(BAR_PILL, "btn-fill transition-colors")}
+              >
+                <HugeiconsIcon icon={FilmRoll01Icon} strokeWidth={1.75} className="size-4" />
+                {t("library.selection.joinClips")}
+              </button>
+            )}
             <button
               type="button"
               disabled={deletableSelection().length === 0 && selectedExamples.length === 0}

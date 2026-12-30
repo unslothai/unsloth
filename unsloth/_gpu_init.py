@@ -487,6 +487,7 @@ from .import_fixes import (
     fix_transformers_fp8_unscaled_checkpoint_linears,
     fix_transformers_bnb_dense_checkpoint_linears,
     fix_transformers_quantizer_unquantized_converters,
+    fix_transformers_4_global_scale_cast,
     fix_transformers_awq_gptqmodel_meta_import,
     fix_transformers_validate_rope_ignore_keys,
     fix_transformers5_remote_code_legacy_defaults,
@@ -503,6 +504,7 @@ from .import_fixes import (
     fix_torchao_nf4tensor_move,
     fix_compressed_tensors_activation_quant_gradient,
     fix_compressed_tensors_kv_cache_in_training,
+    fix_transformers_init_of_integer_weights,
     fix_compressed_tensors_model_setup,
     fix_torchao_safe_int_mm_repr_probe,
     check_vllm_torch_sm100_compatibility,
@@ -584,6 +586,7 @@ fix_transformers_fp8_modulelist_experts()
 fix_transformers_fp8_unscaled_checkpoint_linears()
 fix_transformers_bnb_dense_checkpoint_linears()
 fix_transformers_quantizer_unquantized_converters()
+fix_transformers_4_global_scale_cast()
 fix_transformers_awq_gptqmodel_meta_import()
 fix_transformers_validate_rope_ignore_keys()
 fix_transformers5_remote_code_legacy_defaults()
@@ -605,6 +608,7 @@ fix_vllm_weight_transfer_module()
 fix_torchao_nf4tensor_move()
 fix_compressed_tensors_activation_quant_gradient()
 fix_compressed_tensors_kv_cache_in_training()
+fix_transformers_init_of_integer_weights()
 fix_compressed_tensors_model_setup()
 fix_torchao_safe_int_mm_repr_probe()
 # Must run before vLLM is imported.
@@ -622,6 +626,9 @@ fix_rocm_windows_fused_sdpa()
 fix_rocm_wide_head_sdpa()
 raise_open_file_limit()
 fix_triton_compiled_kernel_missing_attrs()
+from .out_of_memory import load_triton_kernels_on_a_full_card
+
+load_triton_kernels_on_a_full_card()
 from .torch_native_fallback import fix_torch_native_triton_fallback
 
 fix_torch_native_triton_fallback()
@@ -686,6 +693,7 @@ del fix_transformers_fp8_modulelist_experts
 del fix_transformers_fp8_unscaled_checkpoint_linears
 del fix_transformers_bnb_dense_checkpoint_linears
 del fix_transformers_quantizer_unquantized_converters
+del fix_transformers_4_global_scale_cast
 del fix_transformers_awq_gptqmodel_meta_import
 del fix_transformers_validate_rope_ignore_keys
 del fix_transformers_longcat_lsa_config
@@ -701,6 +709,7 @@ del fix_vllm_weight_transfer_module
 del fix_torchao_nf4tensor_move
 del fix_compressed_tensors_activation_quant_gradient
 del fix_compressed_tensors_kv_cache_in_training
+del fix_transformers_init_of_integer_weights
 del fix_compressed_tensors_model_setup
 del fix_torchao_safe_int_mm_repr_probe
 del check_vllm_torch_sm100_compatibility
@@ -714,6 +723,7 @@ del fix_rocm_windows_fused_sdpa
 del fix_rocm_wide_head_sdpa
 del raise_open_file_limit
 del fix_triton_compiled_kernel_missing_attrs
+del load_triton_kernels_on_a_full_card
 del fix_dynamo_config_thread_visibility
 del fix_inductor_reduction_readback_race
 del fix_inductor_triton_wrapper_eager_vals

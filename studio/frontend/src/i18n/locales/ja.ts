@@ -170,7 +170,7 @@ export const ja = {
     sizeUnknown: "ダウンロードを確認できませんでした。接続を確認してから開き直してください。",
     downloaded: "ダウンロード済み",
     fits: "このコンピューターで動作します",
-    fitsWithMemory: "システムメモリも使ってここで動作します",
+    fitsWithMemory: "動作しますが、少し遅めです",
     download: "ダウンロード",
     load: "読み込む",
     downloading: "{model} をダウンロード中",
@@ -827,6 +827,7 @@ export const ja = {
     ask: "{tool} が {host} に接続しようとしています。",
     upload: "{tool} は {host} に {size} を送信済みで、さらに送信しようとしています。",
     page: "モデルが {host} を開こうとしています。",
+    pickSites: "このメッセージで許可:",
     allow: "このチャットで許可",
     always: "常に許可",
     deny: "拒否",
@@ -1142,6 +1143,10 @@ export const ja = {
     title: "モデルの速度が低下しています",
     description:
       "別のプログラムがグラフィックカードのメモリを使用しています。そのプログラムを閉じると、元の速度に戻ります。",
+    ownDescription:
+      "音声モデルなど、Unsloth の別のモデルがグラフィックカードのメモリを使用しています。そのモデルをアンロードするか CPU で実行してから、チャットモデルを読み込み直してください。",
+    reloadDescription:
+      "グラフィックカードのメモリは再び空きましたが、モデルの一部がまだシステム RAM に残っています。モデルを読み込み直すと、元の速度に戻ります。",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1399,6 +1404,8 @@ export const ja = {
       translate: "翻訳",
       characters: "キャラクター",
       monitor: "モニター",
+      usage: "使用量",
+      usageDetails: "使用量の詳細を見る",
       assistants: "アシスタント",
       claw: "Agent",
       clawDescription: "パーソナルエージェント: チャット、スケジュールされたタスク、Telegram",
@@ -2306,6 +2313,10 @@ export const ja = {
           label: "チャットを検索",
           description: "チャット検索ダイアログを開きます",
         },
+        openAudioTools: {
+          label: "オーディオツール",
+          description: "すべてのオーディオツールの一覧を開く",
+        },
         openMcpServers: {
           label: "MCP サーバー",
           description: "このチャットの MCP サーバーを設定します",
@@ -2769,9 +2780,15 @@ export const ja = {
           "上限が小さいほどメモリ使用量を抑えられます。録音が上限に収まらない場合は、上限を増やすか「自動」を選択してください。「音声」と「文字起こし」の Qwen3-ASR に適用されます。",
         sttContextTokens: "{count} トークン",
         sttDeviceAuto: "GPU（利用できる場合）",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU メモリ",
-        sttDeviceAutoDescription:
-          "GPU があれば GPU を、なければ CPU を使用します。",
+        sttDeviceAutoDescription: "チャットモデルのほかに空きがあれば GPU を、なければ CPU を使用します。",
+        sttDeviceGpuDescription:
+          "常に GPU を使用します。チャットモデルが GPU メモリをすでに使い切っている場合、チャットが大幅に遅くなります。",
+        sttDeviceBesideChat:
+          "チャットモデルが GPU メモリを使用しているため、現在は CPU で動作しています。変更するには GPU を選択してください。",
+        sttDeviceSlowOnCpu:
+          "このモデルは CPU では遅く、録音の長さの数倍かかることがあります。小さいモデルのほうがはるかに高速です。",
         sttDeviceCpuDescription:
           "モデルをシステムメモリに保持します。文字起こしは遅くなりますが、GPU メモリを使いません。",
         sttModelSearchPlaceholder: "モデルを検索",
@@ -2989,6 +3006,7 @@ export const ja = {
         datasetsDescription: "プレビューや処理に使用する Datasets とその依存ライブラリを準備します。",
         mediaLabel: "画像・動画モデル",
         mediaDescription: "Diffusers とモデルで共有する依存ライブラリを準備します。",
+        mediaAutomatic: "過去 14 日以内に画像または動画モデルが読み込まれたため、自動的にオンになっています。",
         advanced: "詳細設定",
         quantizationLabel: "画像量子化の事前チェック",
         quantizationDescription: "量子化された画像モデルを初めて読み込む前に、対応状況を確認します。RAM 使用量が一時的に増える場合があります。",
@@ -3055,7 +3073,7 @@ export const ja = {
           "API リクエストで指定された未ダウンロードの GGUF を取得します。API キーを持つ人なら誰でもディスクと帯域を消費できるようになります。",
         keepKv: "アンロードをまたいでチャットのコンテキストを保持",
         keepKvDescription:
-          "アイドル時の自動アンロードの前、または画像や動画のモデルが GPU を使う前に KV キャッシュを保存し、再開したチャットが履歴を読み直さずに済むようにします。ディスク使用量は最大 10 GB です。",
+          "アイドル時の自動アンロードの前、または画像や動画のモデルが GPU を使う前に KV キャッシュを保存し、再開したチャットが履歴を読み直さずに済むようにします。ディスク使用量は最大 32 GB です。",
         keepKvKeywords: "kv キャッシュ コンテキスト 切り替え 再開 画像 動画",
         apiOnly: "API が読み込んだモデルのみアンロード",
         apiOnlyDescription:
@@ -3349,15 +3367,17 @@ export const ja = {
         descriptionCpu:
           "軽量インストール (GGUF)。対応 GPU が見つからないため、フルインストールでは CPU でのトレーニングが追加されます。",
         action: "フルインストールにアップグレード",
-        confirmTitle: "フルインストールにアップグレードしますか？",
+        confirmTitle: "PyTorch のインストールが必要です",
         confirmDescription:
-          "この軽量インストールは GGUF モデルを実行します。フルインストールでは、このマシンの GPU 向けの PyTorch が追加され、トレーニング、エクスポート、動画、safetensors モデル、その他の画像生成機能が使えるようになります。数 GB（5 GB 以上のディスク容量）をダウンロードしてサーバーを再起動します。チャット、モデル、設定は保持されます。数分かかる場合があります。",
-        confirmDescriptionMlx:
-          "この軽量インストールは GGUF/MLX モデルを実行します。フルインストールでは、このマシンの GPU 向けの PyTorch が追加され、トレーニング、エクスポート、動画、safetensors モデル、その他の画像生成機能が使えるようになります。数 GB（5 GB 以上のディスク容量）をダウンロードしてサーバーを再起動します。チャット、モデル、設定は保持されます。数分かかる場合があります。",
+          "トレーニング、エクスポート、動画、高速な画像生成には PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。",
         confirmDescriptionCpu:
-          "この軽量インストールは GGUF モデルを実行します。このマシンには対応 GPU が見つからないため、フルインストールでは CPU 向けの PyTorch が追加され、CPU でのトレーニングが使えるようになります。CPU でのトレーニングは GPU よりも大幅に遅くなります。5 GB 以上のディスク容量が必要で、サーバーを再起動します。チャット、モデル、設定は保持されます。数分かかる場合があります。",
+          "このコンピュータの CPU でのトレーニングには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。グラフィックカードよりもかなり遅くなります。",
         runCommand: "Unsloth を終了し、インストール先のコンピューターで次のコマンドを実行してください:",
-        confirmAction: "アップグレード",
+        modelTitle: "このモデルには PyTorch が必要です",
+        modelDescription: "PyTorch は 5 GB のディスク容量を使います。GGUF 版は PyTorch なしで動作します。",
+        modelDescriptionNoGguf: "PyTorch は 5 GB のディスク容量を使います。このモデルに GGUF 版はありません。",
+        useGguf: "GGUF を使う",
+        installPyTorch: "PyTorch をインストール",
         keywords:
           "full install upgrade インストールの種類 フルインストール アップグレード チャット専用 chat only gguf add training トレーニング 学習 train fine-tune pytorch torch エクスポート 動画 画像生成 safetensors",
       },
@@ -3809,6 +3829,15 @@ export const ja = {
       monitorWindowOff: "オフ",
       monitorRefresh: "更新間隔",
       monitorRefreshDescription: "間隔を長くすると、リモート接続での CPU とネットワークの使用量が減ります。",
+      monitorHistoryShort: "履歴を記録",
+      monitorHistory: "バックグラウンドで履歴を記録",
+      monitorHistoryDescription: "Unsloth の実行中は、モニターを開いていなくても {seconds} 秒ごとに計測し、{days} 日間保存します。CPU をわずかに使用し、一部のノート PC では GPU がスリープしなくなることがあります。",
+      monitorHistorySaved: "保存済みの履歴",
+      monitorHistorySavedDescription: "{date} から {size}",
+      monitorHistoryClear: "消去",
+      monitorHistoryClearTitle: "保存済みの履歴を消去しますか?",
+      monitorHistoryClearDescription: "記録した計測値がすべて削除されます。この操作は元に戻せません。",
+      monitorHistoryError: "モニターの履歴を更新できませんでした",
       monitorWindowUnit: "分",
       showFloatingWindow: "フローティングウィンドウを表示",
       showFloatingWindowDescription: "CPU・RAM・GPU の使用状況を Unsloth の上に表示し続けます。",
@@ -7262,6 +7291,7 @@ export const ja = {
     selectItem: "{name} を選択",
     selection: {
       startChat: "チャットを開始",
+      joinClips: "クリップを結合",
       move: "移動",
       selectAll: "すべて選択",
       countOfTotal: "{total} 件中 {count} 件選択中",
@@ -7273,6 +7303,7 @@ export const ja = {
       chatWithModel: "このモデルとチャット",
       editImage: "画像を編集",
       makeVideo: "動画を作成",
+      joinBefore: "前のクリップと結合",
       addToFavorites: "お気に入りに追加",
       regenerateTitle: "タイトルを再生成",
       removeFromFavorites: "お気に入りから削除",
@@ -7784,6 +7815,11 @@ export const ja = {
     notOnModelScopeBody: "{model} は ModelScope で利用できないため、セキュリティチェックを実行できず、そこから読み込むこともできません。設定でモデルソースを Hugging Face に切り替えてください。",
     checksFailedTitle: "セキュリティチェックを実行できませんでした",
     checksFailedBody: "{source} から {model} を読み取れなかったため、セキュリティチェックを完了できず、読み込めません。接続とトークンを確認して、もう一度お試しください。{note}",
+    ggufTitle: "このモデルファイルに問題が見つかりました",
+    ggufBlockedTitle: "モデルファイルをブロックしました",
+    ggufBody: "{model} には、通常のモデルファイルにはない内容が含まれています。{note}",
+    ggufBlockedNote: "有害なプログラムをダウンロードまたは起動するコマンドをモデルに出力させる可能性があるため、読み込めません。このモデルを使うには、独自のチャットテンプレートを設定してください。",
+    loadAnyway: "それでも読み込む",
     enableAndContinue: "有効にして続行",
   },
   tour: {
@@ -8270,6 +8306,8 @@ export const ja = {
       queueStoppedDescription: "比較のステップが失敗したため、残りのプロンプトは送信されませんでした。",
       queueProgress: "プロンプト {current} / {total}",
       queuePausedDescription: "次のメッセージを送信できませんでした。キューを再開してもう一度お試しください。",
+      messageNotSent: "メッセージは送信されていません",
+      documentFailedDescription: "{name} を処理できませんでした。このファイルなしでも送信できます。",
       messageNotQueued: "メッセージをキューに追加できませんでした",
       messageNotQueuedDescription: "チャットまたは設定が変更されました。もう一度送信してください。",
       queueStartFailed: "メッセージキューを開始できませんでした",
@@ -9468,7 +9506,7 @@ export const ja = {
     },
     announcement: {
       title: "新しいサイドパネルのご紹介",
-      createTitle: "生まれ変わった画像・音声・動画",
+      createTitle: "Unsloth Creative Studioのご紹介",
       learnMore: "詳細",
       description: "チャットのすぐ横で、ウェブの閲覧、ファイルの表示、各ステップの確認ができます。",
       editsTitle: "確認、コミット、プッシュ",
@@ -9505,6 +9543,9 @@ export const ja = {
       updating: "更新中…",
     },
     deleteImpact: {
+      localCounting: "このモデルのファイルを確認しています…",
+      localFiles: "削除されるファイル: {count} ({size})",
+      localKept: "このモデルのものではないため、フォルダーに残ります: {names}",
       namesPair: "{first} と {second}",
       namesMore: "{first}、{second} ほか {count} 件",
       blocked: "これらは {models} がまだ必要とする共有アセットのため、まだ削除できません。先にそれらのモデルを削除してください。",
@@ -10144,6 +10185,8 @@ export const ja = {
       memoryOffHint: "オンにすると、すべてのチャットに適用されます。",
       apps: "アプリと MCP サーバー",
       appsHint: "このプロジェクトのチャットで使えるものを選びます。",
+      appsOwn: "このプロジェクト専用のアプリを使う",
+      appsOwnHint: "ここの新しいチャットは、下で選んだアプリがオンの状態で始まります。他のチャットには影響しません。",
       appsNone: "有効なアプリや MCP サーバーはまだありません。",
       useMemory: "メモリを使用",
       useMemoryHint: "このプロジェクトのチャットは、役立つ情報を次回のために記憶します。",
