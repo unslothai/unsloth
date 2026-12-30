@@ -763,7 +763,7 @@ export interface OpenAIChatCompletionsRequest {
   max_tool_calls_per_message?: number;
   tool_call_timeout?: number;
   background_tool_calls?: boolean;
-  no_questions?: "skipped" | "queued";
+  no_questions?: "skipped" | "queued" | "off";
   session_id?: string;
   user_message_id?: string;
   cancel_id?: string;

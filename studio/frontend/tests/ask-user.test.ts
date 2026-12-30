@@ -89,23 +89,27 @@ test("only interactive chats can opt into follow-up questions", () => {
     "utf8",
   );
   assert.equal(
-    adapter.match(/\.\.\.askUserTool\(\),/g)?.length,
+    adapter.match(/\.\.\.askUserTool\(true, \{ threadId, messages, remember: false \}\),/g)?.length,
     1,
   );
   assert.equal(
     adapter.match(
-      /\.\.\.askUserTool\(!options\.pairId\),/g,
+      /\.\.\.askUserTool\(!options\.pairId, \{ threadId: resolvedThreadId, messages \}\),/g,
     )?.length,
     2,
   );
   assert.match(
     adapter,
-    /interactive && useChatPreferencesStore\.getState\(\)\.followUpQuestions \?/,
+    /const wanted = useChatPreferencesStore\.getState\(\)\.followUpQuestions;/,
   );
+  assert.match(adapter, /if \(!interactive\) return \{ listed: false, off: false \};/);
   assert.doesNotMatch(adapter, /^\s+ASK_USER_TOOL_NAME,$/m);
-  assert.match(adapter, /if \(!askUserTool\(interactive\)\.length\) return \{\};/);
+  assert.match(adapter, /if \(!turn\.listed\) return \{\};/);
+  assert.match(adapter, /if \(turn\.off\) return \{ no_questions: "off" \};/);
   assert.equal(
-    adapter.match(/\.\.\.noQuestionsField\(messages, !!queuedRunSettings, !options\.pairId\),/g)?.length,
+    adapter.match(
+      /\.\.\.noQuestionsField\(messages, !!queuedRunSettings, !options\.pairId, resolvedThreadId\),/g,
+    )?.length,
     2,
   );
 });
