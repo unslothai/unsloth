@@ -38,10 +38,11 @@ def test_the_prompt_is_the_start_of_the_training_text(name):
 
 
 def test_no_ollama_prompt_ends_in_a_space():
-    # Ollama cuts the template at .Response and sends all text before it.
+    # Ollama up to 0.2.1 cuts only at a .Response outside of any block: inside one, the end token joins the prompt.
+    space = "{{ if .Response }} {{ end }}{{ .Response }}"
     wrong = [
         name
         for name, text in OLLAMA_TEMPLATES.items()
-        if re.search(r" \{\{-? *\.Response", text.replace("{{ if .Response }} {{ .Response }}", ""))
+        if re.search(r" \{\{-? *\.Response", text) or text.count("{{ if .Response }} ") != text.count(space)
     ]
     assert wrong == []
