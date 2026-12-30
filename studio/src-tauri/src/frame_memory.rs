@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! GTK 3 makes a new paint buffer for every frame the GPU draws. glibc keeps a freed block for reuse only below
-//! 32 MiB, so a 4K window at 150% scaling, 56 MiB per frame, faulted all of it in again each time (#28484).
+//! GTK allocates a new buffer per frame; glibc reuses freed blocks only under 32 MiB, so bigger ones page-fault (#28484).
 
 use gtk::prelude::*;
 use log::info;
@@ -10,18 +9,15 @@ use std::cell::Cell;
 use std::os::raw::c_int;
 use std::rc::Rc;
 
-/// `DEFAULT_MMAP_THRESHOLD_MAX` of 64-bit glibc.
 const GLIBC_REUSES: usize = 32 << 20;
-/// 8K at 150% scaling is 225 MiB.
 const LARGEST_FRAME: usize = 256 << 20;
 
-/// None where glibc reuses this window's frames by itself.
 fn mmap_threshold(width: i32, height: i32, scale: i32) -> Option<c_int> {
     let pixels = |points: i32| usize::try_from(points.checked_mul(scale)?).ok();
     let frame = pixels(width)?
         .checked_mul(pixels(height)?)?
         .checked_mul(4)?;
-    // The page holds malloc's own header.
+    // One page of slack for malloc's own header.
     if frame + 4096 <= GLIBC_REUSES || frame > LARGEST_FRAME {
         return None;
     }
@@ -40,7 +36,6 @@ pub fn reuse_frames(window: &gtk::ApplicationWindow) {
             return;
         }
         raised.set(threshold);
-        // Twice, as glibc sets it below 32 MiB. Before 2.35 the first call is refused and nothing changes.
         let set = unsafe {
             libc::mallopt(libc::M_MMAP_THRESHOLD, threshold) == 1
                 && libc::mallopt(libc::M_TRIM_THRESHOLD, threshold * 2) == 1
@@ -64,7 +59,6 @@ mod tests {
 
     #[test]
     fn frames_glibc_reuses_by_itself_change_nothing() {
-        // 4K at 100% and at 200% scaling come first.
         for (width, height, scale) in [
             (3840, 2160, 1),
             (1920, 1080, 2),
@@ -82,7 +76,6 @@ mod tests {
 
     #[test]
     fn larger_frames_fit_below_the_threshold() {
-        // 4K at 150% (as 5K at 200%) and 125%, 5K at 100%, 8K at 150%.
         for (width, height, scale) in [
             (2560, 1440, 2),
             (3072, 1728, 2),
@@ -94,7 +87,6 @@ mod tests {
             assert!(threshold > frame + 4096, "{threshold} for {frame}");
             assert!(threshold.checked_mul(2).is_some());
         }
-        // Exactly 32 MiB: malloc's header makes it too large.
         assert!(mmap_threshold(4096, 2048, 1).is_some());
     }
 
@@ -120,10 +112,10 @@ mod tests {
         let draw = || std::hint::black_box(vec![1u8; frame]);
         let threshold = mmap_threshold(2560, 1440, 2).unwrap();
         if unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, threshold) } != 1 {
-            return; // glibc before 2.35
+            return;
         }
         unsafe { libc::mallopt(libc::M_TRIM_THRESHOLD, threshold * 2) };
-        // Test threads have arenas of their own, which cannot hold a frame: malloc falls back to the main one.
+        // Thread arenas cannot hold a frame, so malloc falls back to the main arena.
         draw();
         draw();
         let before = faults();
