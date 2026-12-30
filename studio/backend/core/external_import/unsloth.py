@@ -396,6 +396,66 @@ def _copy_memory(db: Path, slug: str, project_id: str, summary: ImportSummary) -
         summary.warnings.append("Could not import the saved memories of a project.")
 
 
+def _managed_sandbox(home: Path, root: object) -> Optional[Path]:
+    from core.backup.contents import is_plain_name
+
+    # Only the folder name travels with an install. Its old absolute path may be on another computer.
+    leaf = PureWindowsPath(root).name if isinstance(root, str) else ""
+    if not is_plain_name(leaf):
+        return None
+    return home / "Projects" / leaf / "sandbox"
+
+
+def _copy_instructions(db: Path, slug: str, project_id: str, summary: ImportSummary) -> None:
+    from core import project_files, project_instructions
+
+    project = studio_db.get_chat_project(project_id)
+    if not project:
+        return
+    try:
+        with read_only_db(db) as conn:
+            row = conn.execute("SELECT * FROM chat_projects WHERE id = ?", (slug,)).fetchone()
+        old = dict(row) if row else {}
+        # Older installs only saved typed instructions.
+        if not old.get("instructions_file"):
+            return
+        if not isinstance(old["instructions_file"], str):
+            raise ValueError("Invalid instructions file")
+        relative = project_instructions.normalize_instructions_file(old["instructions_file"])
+        folder = _managed_sandbox(db.parent.resolve(), old.get("root_path"))
+        if not relative or not folder or old.get("working_folder") or project.get("workingFolder"):
+            raise ValueError("No managed instructions file")
+        target = Path(project["sandboxPath"]) / relative
+        source = folder / relative
+        if source.resolve() != source or target.parent.resolve() != target.parent:
+            raise OSError("Linked instructions path")
+        fd, _ = project_files.open_file(str(folder), relative)
+        with os.fdopen(fd, "rb") as handle:
+            if os.fstat(fd).st_nlink > 1:
+                raise ValueError("Linked instructions file")
+            # Preserve the original bytes, including placeholders and text beyond the prompt limit.
+            head = handle.read(project_instructions.MAX_INSTRUCTIONS_FILE_BYTES)
+            if not head.decode("utf-8-sig", errors = "ignore").strip():
+                raise ValueError("Empty instructions")
+            target.parent.mkdir(parents = True, exist_ok = True)
+            output = target.open("xb")
+            try:
+                with output:
+                    output.write(head)
+                    shutil.copyfileobj(handle, output)
+                studio_db.update_chat_project(
+                    project_id, {"instructionsFile": relative, "instructionsFileFor": None}
+                )
+            except (OSError, studio_db.ProjectWorkingFolderConflictError):
+                target.unlink(missing_ok = True)
+                raise
+    except (OSError, RuntimeError, TypeError, ValueError):
+        summary.warnings.append(
+            f"{project['name']}: Could not import the instructions file. "
+            "Choose it again in the project settings."
+        )
+
+
 def copy_documents(
     project: SourceProject,
     new_project: bool,
@@ -407,7 +467,9 @@ def copy_documents(
 
     db = project.studio_db or next(iter(chats)).parent
     if new_project and project.slug is not None:
-        _copy_memory(db, project.slug, project_id_for(SOURCE, project.slug), summary)
+        project_id = project_id_for(SOURCE, project.slug)
+        _copy_memory(db, project.slug, project_id, summary)
+        _copy_instructions(db, project.slug, project_id, summary)
     rag = db.parent / "rag"
     if not (rag / "rag.db").is_file():
         return
@@ -848,13 +910,9 @@ def _download_folder(db: Path, session_id: str, project: Optional[dict]) -> tupl
     owner, workspace = studio_db.split_import_session(session_id)
     folder = home / contents.CHAT_FILES / tools._sandbox_name(owner) / workspace
     if project:
-        # Never follow paths supplied by its database.
-        root = project["rootPath"]
-        leaf = PureWindowsPath(root).name if isinstance(root, str) else ""
-        if contents.is_plain_name(leaf):
-            managed = home / "Projects" / leaf / "sandbox"
-            if managed.is_dir():
-                folder = managed
+        managed = _managed_sandbox(home, project["rootPath"])
+        if managed and managed.is_dir():
+            folder = managed
     if folder.resolve() != folder:
         raise OSError("Linked chat directory")
     return home, folder
