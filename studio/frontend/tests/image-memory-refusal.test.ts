@@ -82,6 +82,6 @@ test("Generate anyway on an unloaded model keeps the override for the recalled g
   assert.match(page, /load: loadSeq\.current \+ 1,[\s\S]*?allowOversized: oversizedOnce\.current,/);
   assert.match(
     page,
-    /oversizedOnce\.current = pending\.allowOversized === true;\s*void handleGenerate\(\)/,
+    /oversizedOnce\.current = pending\.allowOversized === true;\s*void handleGenerate\(false, submitted\)/,
   );
 });

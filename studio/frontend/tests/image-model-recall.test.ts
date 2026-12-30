@@ -13,6 +13,7 @@ import {
   recalledComponentFiles,
   rememberImageModel,
 } from "../src/features/images/image-model-recall.ts";
+import { submittedForm } from "../src/features/images/lib/submitted-form.ts";
 import { splitComponentFileList } from "../src/features/images/component-files.ts";
 import { restoredPrecisionOver } from "./helpers/restored-precision.ts";
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
@@ -34,7 +35,11 @@ test("recalling a quantized model carries the selected adapters into its load", 
     "handleGenerateWithRecall",
   ]);
   const declarations: string[] = [];
+  let resume = "";
   function visit(node: ts.Node) {
+    if (ts.isCallExpression(node) && node.expression.getText(tree) === "useEffect" &&
+        node.getText(tree).includes("const pending = pendingRecalledGeneration.current;"))
+      resume = node.getText(tree);
     if (ts.isVariableDeclaration(node) && names.has(node.name.getText(tree)))
       declarations.push(`const ${node.getText(tree)};`);
     ts.forEachChild(node, visit);
@@ -75,6 +80,7 @@ test("recalling a quantized model carries the selected adapters into its load", 
       external: null,
       imagePresets: { hydrated: true },
       prompt: "a teapot",
+      generateForm: { workflow: "create", prompt: "a teapot", negativePrompt: "letters", steps: 9, seed: "47", loras: [] },
       pendingRecalledGeneration: { current: null },
       oversizedOnce: { current: false },
       loadSeq: { current: 3 },
@@ -121,6 +127,33 @@ test("recalling a quantized model carries the selected adapters into its load", 
     await callbacks.handleGenerateWithRecall();
     const pending = scope.pendingRecalledGeneration.current as { allowOversized?: boolean } | null;
     assert.equal(pending?.allowOversized, false);
+
+    // While the model loads, the form goes on to the next picture; the loaded model then sets its own steps.
+    const sent: unknown[] = [];
+    const next = { ...scope.generateForm, workflow: "edit", prompt: "a lighthouse", negativePrompt: "", seed: "" };
+    const render = (over: Record<string, unknown>) => {
+      const page: Record<string, unknown> = {
+        ...scope,
+        loadSeq: { current: scope.loadSeq.current + 1 },
+        WORKFLOW_TABS: [{ id: "create" }, { id: "edit", requires: "edit" }],
+        matchesRememberedModel,
+        submittedForm,
+        useEffect: (run: () => void) => run(),
+        handleGenerate: async (...args: unknown[]) => { sent.push(args); },
+        ...over,
+      };
+      const code = ts.transpileModule(resume, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
+      new Function(...Object.keys(page), code.outputText)(...Object.values(page));
+    };
+    render({ busy: "loading", generateForm: next });
+    assert.deepEqual(sent, []);
+    render({
+      generateForm: { ...next, steps: 4 },
+      status: { loaded: true, repo_id: model.repoId, model_kind: model.kind, gguf_filename: model.filename, workflows: ["txt2img"] },
+    });
+    assert.deepEqual(sent, [
+      [false, { workflow: "create", prompt: "a teapot", negativePrompt: "letters", steps: 4, seed: "47", loras: [] }],
+    ]);
     assert.equal(loads.length, 1);
     assert.equal(loads[0][0], model.repoId);
     assert.deepEqual(loads[0][1], {

@@ -313,7 +313,7 @@ test("the Detailer's own CFG sends the main negative prompt it inherits", () => 
   assert.equal(detailerEngagesNegative(true, true, { ...cfg, negativePrompt: " [SEP] bad teeth" }, 1), true);
   assert.equal(detailerEngagesNegative(true, true, { ...cfg, negativePrompt: "bad teeth [SEP] [SKIP]" }, 1), false);
   const page = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
-  const gate = page.indexOf("const negativeEngaged =");
+  const gate = page.indexOf("const negativeEngagedFor =");
   assert.ok(gate > page.indexOf("const detailerReady ="));
   assert.match(
     page.slice(gate, gate + 600),
