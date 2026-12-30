@@ -4240,7 +4240,7 @@ class _TorchaoLinearAdd(torch.autograd.Function):
 def _torchao_decode(weight, dtype):
     codes, scale = getattr(weight, "qdata", None), getattr(weight, "scale", None)
     if type(weight).__name__ == "Int8Tensor" and scale.numel() == codes.shape[0]:
-        # One scale per row: torchao's linear ignores the zero point here too.
+        # torchao's linear ignores the zero point here too.
         return codes.to(dtype).mul_(scale.reshape(-1, 1).to(dtype))
     return weight.dequantize().to(dtype)
 

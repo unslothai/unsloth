@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed INT4 / INT8 checkpoints and torchao integer weights: base + LoRA is rounded once."""
-
 import pytest
 import torch
 from torch import nn
@@ -26,7 +24,6 @@ def _patched_peft(monkeypatch):
     before = LoraLinear.forward
     patch_lora_forwards({})
     assert "lora_first_forward" in LoraLinear.forward.__code__.co_names
-    # The decode is a CUDA kernel: here the layer brings its dense weight.
     monkeypatch.setattr(
         int4_packed, "int4_dequantize", lambda packed, qs, dtype = None: DENSE[0].to(dtype)
     )
@@ -141,7 +138,7 @@ def test_a_compiled_layer_is_the_same(kind):
     with torch.autograd.graph.saved_tensors_hooks(lambda t: saved.append(t) or t, lambda t: t):
         got, grads = _step(torch.compile(layer, backend = "aot_eager", fullgraph = True), x, dy)
     assert torch.equal(got, want)
-    if kind == "int4_packed":  # no 16-bit weight
+    if kind == "int4_packed":
         assert not any(t.dtype is BF16 and t.numel() == N * K and t is not dense for t in saved)
     for a, b in zip(grads, want_grads):
         torch.testing.assert_close(a, b, rtol = 2e-2, atol = 1e-2 * float(b.abs().max()))
