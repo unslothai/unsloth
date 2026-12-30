@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import os
 from pathlib import Path
 
 import pytest
@@ -126,6 +127,103 @@ def test_server_path_accepts_an_unrelated_sibling_in_a_saved_project_home(
 
     assert saved.workingFolder == str(candidate)
     assert saved.workingFolderStatus == "ok"
+
+
+def _create(
+    project_id,
+    folder = None,
+    **fields,
+):
+    body = {"id": project_id, "name": "New", "createdAt": 1, "updatedAt": 1, **fields}
+    if folder is not None:
+        body["serverPath"] = str(folder)
+    return chat_history.save_project(chat_history.ChatProjectCreate(**body), current_subject = "u")
+
+
+def test_create_saves_the_project_with_its_folder_or_not_at_all(saved_project_home, monkeypatch):
+    repo = saved_project_home / "repo"
+    repo.mkdir()
+    with pytest.raises(HTTPException) as missing:
+        _create("new", saved_project_home / "gone")
+    assert missing.value.status_code == 404
+    monkeypatch.setattr(host_policy, "_lan_connector_active", True)
+    with pytest.raises(HTTPException) as published:
+        _create("new", repo)
+    assert published.value.status_code == 403
+    assert "Turn off LAN" in published.value.detail
+    monkeypatch.setattr(host_policy, "_lan_connector_active", False)
+    monkeypatch.setattr(chat_history, "is_owner_context", lambda: False)
+    with pytest.raises(HTTPException) as other_account:
+        _create("new", repo)
+    assert other_account.value.status_code == 403
+    assert studio_db.get_chat_project("new") is None
+
+
+@pytest.mark.parametrize("refusal", ["missing folder", "LAN access on"])
+def test_a_refused_repeat_changes_nothing_in_the_saved_project(
+    saved_project_home, monkeypatch, refusal
+):
+    repo = saved_project_home / "repo"
+    repo.mkdir()
+    _create("new", repo, instructions = "Keep me")
+    studio_db.update_chat_project("new", {"archived": True})
+    before = studio_db.get_chat_project("new")
+    if refusal == "missing folder":
+        repo = saved_project_home / "gone"
+    else:
+        monkeypatch.setattr(host_policy, "_lan_connector_active", True)
+    with pytest.raises(HTTPException):
+        _create("new", repo, name = "Renamed", createdAt = 9, updatedAt = 9)
+    assert studio_db.get_chat_project("new") == before
+
+
+def test_a_create_repeated_after_a_lost_reply_ends_on_the_last_choice(saved_project_home):
+    for name in ("repo", "other"):
+        (saved_project_home / name).mkdir()
+    for name in ("repo", "repo", "other"):
+        saved = _create("new", saved_project_home / name)
+        assert saved.workingFolder == str(saved_project_home / name)
+    with pytest.raises(HTTPException):
+        _create("new", saved_project_home / "gone")
+    assert studio_db.get_chat_project("new")["workingFolder"] == str(saved_project_home / "other")
+    assert _create("again", saved_project_home / "other", reuseExisting = True).id == "new"
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "Windows drops trailing spaces from folder names")
+def test_a_folder_name_with_a_trailing_space_is_not_mistaken_for_its_sibling(saved_project_home):
+    name = "sample "
+    for folder in ("sample", name):
+        (saved_project_home / folder).mkdir()
+
+    saved = chat_history.set_project_working_folder(
+        "p1",
+        chat_history.ChatProjectWorkingFolder(serverPath = str(saved_project_home / name)),
+        current_subject = "u",
+    )
+
+    assert saved.workingFolder == str(saved_project_home / name)
+
+
+@pytest.mark.parametrize("ignores_case", [False, True])
+def test_a_renamed_folder_is_not_replaced_by_a_sibling_that_differs_in_case(
+    saved_project_home, monkeypatch, ignores_case
+):
+    (saved_project_home / "app").mkdir()
+    picked = saved_project_home / "App"
+    real_exists = os.path.exists
+    monkeypatch.setattr(
+        os.path, "exists", lambda p: ignores_case if Path(p).name == "App" else real_exists(p)
+    )
+    folder = chat_history.ChatProjectWorkingFolder(serverPath = str(picked))
+
+    if ignores_case:
+        saved = chat_history.set_project_working_folder("p1", folder, current_subject = "u")
+        assert saved.workingFolder == str(saved_project_home / "app")
+        return
+    with pytest.raises(chat_history.HTTPException) as refused:
+        chat_history.set_project_working_folder("p1", folder, current_subject = "u")
+    assert refused.value.status_code == 404
+    assert chat_history.get_chat_project("p1").get("workingFolder") is None
 
 
 @pytest.mark.parametrize("reset", [False, True], ids = ["current", "former"])

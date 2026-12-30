@@ -4328,7 +4328,7 @@ function ThreadContextUsageRecount({
   const loadedContextLength = useChatRuntimeStore((s) => s.loadedContextLength);
   const modelLoading = useChatRuntimeStore((s) => s.modelLoading);
   const reasoningSettings = useChatRuntimeStore(currentContextUsageReasoningKey);
-  const browserTools = useBrowserAgentStore(() => browserAgentToolsForTurn().join(","));
+  const browserTools = useBrowserAgentStore(() => browserAgentToolsForTurn(activeThreadId).join(","));
   const globalSystemPromptKey = useGlobalSystemPromptStore((s) =>
     JSON.stringify([s.systemPrompt, s.systemVariables]),
   );

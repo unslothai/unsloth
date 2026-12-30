@@ -73,6 +73,8 @@ __all__ = [
     "check_mixed_gpu_placement",
     "resolve_encoder_attention_implementation",
     "_set_attn_impl",
+    "explain_router_option_error",
+    "move_router_options_onto_config",
     "set_task_config_attr",
     "patch_fast_lora",
     "validate_loftq_config",
@@ -118,6 +120,7 @@ __all__ = [
     "mark_auto_offload_for_ddp",
     "remember_offload_max_memory",
     "skip_swapped_checkpoint_keys",
+    "record_checkpoint_files",
     "get_moe_target_parameters",
     "get_moe_target_modules",
     "add_moe_target_modules",
@@ -313,6 +316,28 @@ def _set_generate_param(
         setattr(config, name, value)
 
 
+def _own_pad_token_id(model, eos_token_id):
+    """Mask-less pad id: the tokenizer's first, as generation_config may name an ordinary token."""
+    config = model.config
+    if getattr(config, "is_encoder_decoder", False):
+        return eos_token_id
+    generation = getattr(model, "generation_config", None)
+    tokenizer = getattr(model, "_saved_temp_tokenizer", None)
+    tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    pad = getattr(tokenizer, "pad_token_id", None)
+    if pad is None:
+        pad = getattr(generation, "pad_token_id", None)
+    if type(pad) is not int or pad < 0:
+        return eos_token_id
+    for source in (generation, tokenizer):
+        for name in ("bos_token_id", "eos_token_id"):
+            ids = getattr(source, name, None)
+            if pad in (ids if isinstance(ids, (list, tuple)) else (ids,)):
+                return eos_token_id
+    rows = getattr(getattr(config, "text_config", None) or config, "vocab_size", None)
+    return eos_token_id if isinstance(rows, int) and pad >= rows else pad
+
+
 def _iter_wrapped_models(model):
     seen = set()
     current = model
@@ -471,7 +496,8 @@ def _unsloth_install_pretrain_detector(model):
 
 def _unsloth_dataset_column_names(dataset):
     columns = getattr(dataset, "column_names", None)
-    if columns is not None:
+    # A transform can add or remove labels: collators see its rows, not the stored columns.
+    if columns is not None and getattr(dataset, "_format_type", None) != "custom":
         return columns
     try:
         row = dataset[0] if isinstance(dataset, (list, tuple)) else next(iter(dataset))
@@ -2465,6 +2491,40 @@ def set_task_config_attr(config, field_name, value):
         and (isinstance(text_config, dict) or hasattr(text_config, "__dict__"))
     ):
         _config_set(text_config, field_name, value)
+
+
+_ROUTER_OPTIONS = ("output_router_logits", "router_aux_loss_coef")
+
+
+def move_router_options_onto_config(config, kwargs):
+    """With `config` given, transformers would pass these to the model's __init__, which refuses them."""
+    try:
+        text_config = config.get_text_config()
+    except Exception:
+        text_config = getattr(config, "text_config", None)
+    for name in _ROUTER_OPTIONS:
+        if kwargs.get(name) is None:
+            kwargs.pop(name, None)
+            continue
+        owners = [c for c in (config, text_config) if hasattr(c, name)]
+        if owners:
+            value = kwargs.pop(name)
+            if name == "router_aux_loss_coef":
+                value = float(value)  # transformers 5 configs refuse an int 0.
+            for owner in owners:
+                setattr(owner, name, value)
+
+
+def explain_router_option_error(error, config):
+    name = next(
+        (n for n in _ROUTER_OPTIONS if f"unexpected keyword argument '{n}'" in str(error)), None
+    )
+    if name is None:
+        return None
+    return TypeError(
+        f"Unsloth: `{name}` cannot be set for {getattr(config, 'model_type', None) or 'this'} models: "
+        f"their config has no such setting in this transformers version. Load without `{name}`."
+    )
 
 
 def _iter_attention_configs(config, seen = None):
@@ -5211,6 +5271,9 @@ def _trainer_marking_wrapper(original, when):
     def wrapper(self, *args, **kwargs):
         if when == "before":
             _mark_trainer_models(self)
+            if isinstance(getattr(self, "model", None), torch.nn.Module):
+                from ._accelerate_onload import refuse_training_offloaded_weights
+                refuse_training_offloaded_weights(self.model, getattr(self, "optimizer", None))
         output = original(self, *args, **kwargs)
         if when == "after":
             _mark_trainer_models(self)
@@ -9516,6 +9579,25 @@ def _call_forwards_count(node, call):
     )
 
 
+def _head_forward(head):
+    """Innermost forward, following unsloth's wrapper marks, which accelerate does not peel."""
+    forward = getattr(head, "forward", None)
+    for _ in range(16):
+        if forward is None:
+            return None
+        forward = inspect.unwrap(forward)
+        inner = getattr(forward, "_unsloth_wrapped_forward", None)
+        if (
+            inner is None
+            and getattr(forward, "__name__", None) == "_bf16_autocast_instance_forward"
+        ):
+            inner = getattr(head, "__dict__", {}).get("_unsloth_autocast_orig_forward")
+        if inner is None:
+            return forward
+        forward = inner
+    raise ValueError("wrapper loop")
+
+
 def _forward_function_node(forward, depth = 0):
     try:
         forward = inspect.unwrap(forward)
@@ -9748,7 +9830,10 @@ def _forward_consumes_num_items_in_batch(head):
     """True: every loss call gets the count. False: micro-batch mean. None: mixed or cannot tell."""
     if head is None:
         return None
-    forward = getattr(head, "forward", None)
+    try:
+        forward = _head_forward(head)
+    except ValueError:
+        return None
     resolved = _forward_function_node(forward) if forward is not None else None
     if resolved is None:
         return None
@@ -10376,9 +10461,8 @@ def _forward_ignores_num_items_in_batch(model):
     if m is None:
         return None
     # Trainer inspects and calls the instance forward, which accelerate hooks and loaders replace.
-    forward = getattr(m, "forward", None)
     try:
-        forward = inspect.unwrap(forward) if forward is not None else None
+        forward = _head_forward(m)
     except ValueError:
         return None
     try:
@@ -13585,7 +13669,27 @@ def planned_prefetch_depth(device_map_planner_kwargs, auto_depth = None):
     return depth if depth == "auto" else int(depth)
 
 
-def _block_swap_targets(model, lora_config, swapped):
+def _holds_swapped(
+    module,
+    swapped,
+    wrapped = True,
+):
+    tensors = list(module.parameters())
+    while tensors:
+        t = tensors.pop()
+        if id(t) in swapped:
+            return True
+        if wrapped and hasattr(type(t), "__tensor_flatten__"):
+            tensors += [getattr(t, name) for name in t.__tensor_flatten__()[0]]
+    return False
+
+
+def _block_swap_targets(
+    model,
+    lora_config,
+    swapped,
+    wrapped = True,
+):
     if lora_config is None:
         return True
     from copy import copy
@@ -13596,10 +13700,37 @@ def _block_swap_targets(model, lora_config, swapped):
 
     config = _maybe_include_all_linear_layers(copy(lora_config), model)
     return any(
-        check_target_module_exists(config, name)
-        and any(id(param) in swapped for param in module.parameters())
+        check_target_module_exists(config, name) and _holds_swapped(module, swapped, wrapped)
         for name, module in model.named_modules()
     )
+
+
+def _dora_reads_offloaded_weights(swapper):
+    try:
+        from peft.tuners.lora.dora import DoraLinearLayer
+        from unsloth_zoo.block_swap import _LIVE_SWAPS
+    except ImportError:
+        return False
+    return getattr(DoraLinearLayer.update_layer, "_unsloth_block_swap", False) and any(
+        live is swapper for live in list(_LIVE_SWAPS)
+    )
+
+
+@contextlib.contextmanager
+def _shaped_between_reads(swapper, shaped):
+    """A DoRA read ends by emptying its layer, but PEFT sizes the next Conv1D there by its weight."""
+    with shaped:
+        kept = [(b, b.empties) for b in swapper.blocks]
+        try:
+            for b, empties in kept:
+                b.empties = [e.new_zeros(()).expand(sig[0]) for e, sig in zip(empties, b.sig)]
+            yield
+        finally:
+            for b, empties in kept:
+                b.empties = empties
+                if not b.resident:
+                    for p, e in zip(b.params, empties):
+                        p.data = e
 
 
 def block_swap_shaped(
@@ -13634,6 +13765,9 @@ def block_swap_shaped(
                 "moved them to host memory. Load without offload_layers and pass "
                 "get_peft_model(offload_layers = ...) instead, which swaps the layers after the init."
             )
+    reads = bool(use_dora) and _dora_reads_offloaded_weights(swapper)
+    if reads:
+        use_dora = False
     if use_dora or use_kasa or modules_to_save:
         evicted = {
             id(param)
@@ -13642,7 +13776,8 @@ def block_swap_shaped(
             for param in block.params
         }
         if evicted and (use_dora or use_kasa):
-            if _block_swap_targets(model, lora_config, evicted):
+            # A saved DoRA adapter brings its own magnitudes.
+            if _block_swap_targets(model, lora_config, evicted, wrapped = not loading_adapter):
                 variant = "DoRA" if use_dora else "KaSA"
                 raise ValueError(
                     f"Unsloth: {variant} needs real base weights to initialize, "
@@ -13650,8 +13785,8 @@ def block_swap_shaped(
                 )
         if evicted and modules_to_save and not loading_adapter:
             for name, module in model.named_modules():
-                if any(name.endswith(target) for target in modules_to_save) and any(
-                    id(param) in evicted for param in module.parameters()
+                if any(name.endswith(target) for target in modules_to_save) and _holds_swapped(
+                    module, evicted
                 ):
                     raise ValueError(
                         f"Unsloth: modules_to_save needs the real weights of '{name}', "
@@ -13661,7 +13796,8 @@ def block_swap_shaped(
     if swapper is None or init_lora_weights not in (True, False, "gaussian", "eva"):
         return contextlib.nullcontext()
     shaped = getattr(swapper, "shaped", None)
-    return shaped() if shaped is not None else _block_swap_shaped_fallback(swapper)
+    context = shaped() if shaped is not None else _block_swap_shaped_fallback(swapper)
+    return _shaped_between_reads(swapper, context) if reads else context
 
 
 @contextlib.contextmanager
@@ -17764,6 +17900,48 @@ def _host_first_picks(
     return sorted(picks)
 
 
+_TRAINING_SIDE = "_unsloth_training_padding_side"
+
+
+def set_processor_padding_side(tokenizer, side):
+    """A processor pads by its text tokenizer. `side` = None puts back the training side that for_inference replaced."""
+    inner = getattr(tokenizer, "tokenizer", None)
+    if not hasattr(inner, "padding_side") or getattr(inner, "_unsloth_keep_padding_side", False):
+        return
+    if side is None:
+        inner.padding_side = vars(inner).pop(_TRAINING_SIDE, inner.padding_side)
+    elif inner.padding_side != side:
+        setattr(inner, _TRAINING_SIDE, inner.padding_side)
+        inner.padding_side = side
+
+
+def keep_processor_padding_side(generate):
+    """generate() runs for_inference, but the batches after it (a callback inside of training) keep their side."""
+
+    @functools.wraps(generate)
+    def keeping(self, *args, **kwargs):
+        found, m = {}, self
+        while m is not None and id(m) not in found:
+            inner = getattr(m.__dict__.get("_saved_temp_tokenizer"), "tokenizer", None)
+            found[id(m)] = inner if hasattr(inner, "padding_side") else None
+            m = getattr(m, "model", None)
+        before = [
+            (t, t.padding_side, vars(t).get(_TRAINING_SIDE))
+            for t in found.values()
+            if t is not None
+        ]
+        try:
+            return generate(self, *args, **kwargs)
+        finally:
+            for t, side, training_side in before:
+                t.padding_side = side
+                vars(t).pop(_TRAINING_SIDE, None)
+                if training_side is not None:
+                    setattr(t, _TRAINING_SIDE, training_side)
+
+    return keeping
+
+
 def eval_generate_state(model):
     """State to restore after an eval generate(), or None if only for_training can restore it (e.g. fp8 LoRA bases)."""
     if _is_unsloth_pipeline_parallel(model) or _is_unsloth_tensor_parallel(model):
@@ -18110,6 +18288,7 @@ def _checkpoint_tensors(
     local_files_only = False,
     subfolder = None,
     variant = None,
+    files = None,
 ):
     from safetensors import safe_open
     import json
@@ -18138,15 +18317,19 @@ def _checkpoint_tensors(
         except Exception:
             return None
 
-    index = _get(_named("model.safetensors.index.json"))
+    index = None if files else _get(_named("model.safetensors.index.json"))
     if index is not None:
         with open(index, "r", encoding = "utf-8") as f:
             shards = sorted(set(json.load(f)["weight_map"].values()))
     else:
-        shards = [_named("model.safetensors")]
+        shards = files or [_named("model.safetensors")]
+    if not all(str(shard).endswith(".safetensors") for shard in shards):
+        raise RuntimeError(
+            f"Unsloth: offload_layers needs safetensors files, but {model_name} loaded {shards[0]}."
+        )
     handles, tensors = [], {}
     for shard in shards:
-        path = _get(shard)
+        path = shard if files else _get(shard)
         if path is None:
             raise RuntimeError(f"Unsloth: offload_layers could not find {shard} for {model_name}.")
         h = safe_open(path, framework = "pt", device = "cpu")
@@ -18202,6 +18385,30 @@ def skip_swapped_checkpoint_keys(saved, kept):
         PreTrainedModel._get_key_renaming_mapping = original
 
     return undo
+
+
+def record_checkpoint_files(saved, model_name):
+    import transformers.modeling_utils as hf
+
+    files, original = [], getattr(hf, "_get_resolved_checkpoint_files", None)
+    if saved is None or original is None:
+        return files, lambda: None
+
+    @functools.wraps(original)
+    def _get_resolved_checkpoint_files(*args, **kwargs):
+        found = original(*args, **kwargs)
+        name = kwargs.get("pretrained_model_name_or_path", args[0] if args else None)
+        # A model can load a part of itself from another repo.
+        if not files and str(name) == str(model_name):
+            files.extend(found[0] or ())
+        return found
+
+    hf._get_resolved_checkpoint_files = _get_resolved_checkpoint_files
+
+    def undo():
+        hf._get_resolved_checkpoint_files = original
+
+    return files, undo
 
 
 def attach_offload_layers(
@@ -18333,6 +18540,92 @@ def _resolve_moe_parameter_name(
 
 
 _MOE_BROAD_MLP_TARGETS = frozenset(("gate_proj", "up_proj", "down_proj", "gate_up_proj"))
+
+
+_STANDARD_LORA_TARGETS = frozenset(
+    ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
+)
+_FAMILY_LORA_TARGETS = frozenset(
+    (
+        "gate_up_proj",
+        "in_proj",
+        "out_proj",
+        "in_proj_qkv",
+        "in_proj_z",
+        "fc1",
+        "fc2",
+        "linear_1",
+        "linear_2",
+        "shared_mlp.input_linear",
+        "shared_mlp.output_linear",
+    )
+)
+
+
+def _renamed_expert_leaves(model) -> set:
+    from .remote_moe_shims import _is_packed_experts
+
+    names = set()
+    if any(_is_packed_experts(module) for module in model.modules()):
+        names |= {"w1", "w2", "w3"}
+    try:
+        from peft.utils import transformers_weight_conversion as conversion
+    except ImportError:  # PEFT < 0.19, or transformers 4 where nothing is renamed
+        return names
+    kind = getattr(getattr(model, "config", None), "model_type", None)
+    family = getattr(conversion, "_MODEL_TO_CONVERSION_PATTERN", {}).get(kind)
+    return names | set(getattr(conversion, "_MOE_TARGET_MODULE_MAPPING", {}).get(family, ()))
+
+
+def warn_unmatched_lora_targets(model, target_modules) -> list:
+    """A misspelt name beside right ones trains nothing, and PEFT says so only when no name matches at all."""
+    if type(target_modules) not in (list, tuple, set, frozenset):
+        return []
+    left = {x for x in target_modules if isinstance(x, str) and _embedding_leaf(x) is None}
+    # The list of our notebooks also goes to models without some of its names.
+    if left >= _STANDARD_LORA_TARGETS:
+        left -= _STANDARD_LORA_TARGETS | _FAMILY_LORA_TARGETS
+    if is_moe_model(model):
+        left -= _MOE_BROAD_MLP_TARGETS
+    if not left or callable(getattr(model, "unsloth_lora_target_modules", None)):
+        return []
+
+    def found(names):
+        for name in names:
+            left.discard(name)
+            dot = name.find(".")
+            while dot >= 0:
+                left.discard(name[dot + 1 :])
+                dot = name.find(".", dot + 1)
+            if not left:
+                return True
+        return False
+
+    if found(name for name, _ in model.named_modules()):
+        return []
+    # An expert stack is a Parameter, with no module of its name.
+    if found(name for name, _ in model.named_parameters()):
+        return []
+    left -= _renamed_expert_leaves(model)
+    if not left:
+        return []
+    from difflib import get_close_matches
+
+    real = {
+        name.rpartition(".")[-1] for name, module in model.named_modules() if not module._modules
+    }
+    if is_moe_model(model):
+        real |= _MOE_BROAD_MLP_TARGETS
+    parts = []
+    for name in dict.fromkeys(x for x in target_modules if x in left):
+        leaf = name.rpartition(".")[-1]
+        close = [leaf] if leaf in real else get_close_matches(leaf, sorted(real), n = 2, cutoff = 0.8)
+        parts.append(f"'{name}'" + (f" (close: {', '.join(close)})" if close else ""))
+    logger.warning(
+        "Unsloth: These `target_modules` match nothing in the model, so they are not trained: "
+        + ", ".join(parts)
+    )
+    return parts
 
 
 # Fallback expert paths (decoder, VLM text cores) when the model cannot be walked.

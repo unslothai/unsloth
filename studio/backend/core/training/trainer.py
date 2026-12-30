@@ -74,6 +74,7 @@ from core.training.low_precision import (
     low_precision_module_counts,
     write_base_precision_note,
 )
+from utils.audio_tokens import _reset_english_only_whisper_prefix
 from utils.datasets.audio_decode import ensure_audio_decoding
 from utils.datasets.audio_rows import (
     ArrowRows,
@@ -353,14 +354,17 @@ def _drop_hf_stdout_callbacks(trainer) -> None:
 _FORCED_16BIT_AUDIO_TYPES = frozenset({"csm", "whisper", "bicodec", "dac"})
 
 
-def _reset_english_only_whisper_prefix(processor):
-    """English-only Whisper (eos 50256) must get no language or task token, or transcripts shift."""
-    tokenizer = getattr(processor, "tokenizer", None)
-    if getattr(tokenizer, "eos_token_id", None) != 50256:
-        return False
-    tokenizer.language = tokenizer.task = None
-    tokenizer.set_prefix_tokens()
-    return True
+def _save_whole_processor(trainer, processor):
+    """A full checkpoint has no base model to take its tokenizer from. As `processing_class` it would make
+    Trainer rewrite the special tokens in the model's config."""
+    save = trainer._save
+
+    def save_with_processor(output_dir = None, state_dict = None):
+        save(output_dir, state_dict)
+        if trainer.args.should_save:
+            processor.save_pretrained(output_dir or trainer.args.output_dir)
+
+    trainer._save = save_with_processor
 
 
 def _audio_vlm_auto_model_kwargs(multimodal: bool) -> dict:
@@ -2785,6 +2789,9 @@ class UnslothTrainer:
                     **self._offload_peft_kwargs(),
                     **self._qat_peft_kwargs(),
                 )
+                if not finetune_language_layers and not use_gradient_checkpointing:
+                    # A batch without pictures reaches no trained layer; without this its backward raises.
+                    self.model.enable_input_require_grads()
             else:
                 logger.info(f"Text model LoRA configuration:")
                 logger.info(f"  - Target modules: {target_modules}\n")
@@ -5104,6 +5111,8 @@ class UnslothTrainer:
                     trainer_kwargs["eval_dataset"] = eval_dataset
 
                 self.trainer = Seq2SeqTrainer(**trainer_kwargs)
+                if getattr(self, "_full_finetuning", False):
+                    _save_whole_processor(self.trainer, self.tokenizer)
                 _route_loraplus(self.trainer, training_args.get("loraplus_lr_ratio"))
                 self.trainer.add_callback(self._create_progress_callback())
                 self._attach_early_stopping(training_args)
@@ -5286,13 +5295,17 @@ class UnslothTrainer:
                                 ]
                             )
 
-                    image_kwargs = {"images": images} if any(images) else {}
+                    processor_kwargs = {"images": images} if any(images) else {}
+                    # Gemma 3n's template writes the BOS token: the processor must not add a second one.
+                    bos = getattr(getattr(processor, "tokenizer", None), "bos_token", None)
+                    if bos and all(text.startswith(bos) for text in texts):
+                        processor_kwargs["add_special_tokens"] = False
                     batch = processor(
                         text = texts,
                         audio = audios,
                         return_tensors = "pt",
                         padding = True,
-                        **image_kwargs,
+                        **processor_kwargs,
                     )
 
                     batch["labels"] = mask_padding_labels(
@@ -6041,11 +6054,14 @@ class UnslothTrainer:
                         f"GRPO evaluation enabled: eval_steps={eval_steps}, {len(eval_dataset):,} eval prompts\n"
                     )
 
+                grpo_args = build_training_args(GRPOConfig, **config_args)
+                # Studio, not the user, sized this eval batch; Unsloth may shrink it to save memory.
+                grpo_args._unsloth_eval_batch_is_chosen = False
                 self.trainer = GRPOTrainer(
                     model = self.model,
                     processing_class = self.tokenizer,
                     reward_funcs = reward_funcs,
-                    args = build_training_args(GRPOConfig, **config_args),
+                    args = grpo_args,
                     train_dataset = train_dataset,
                     eval_dataset = eval_dataset,
                 )

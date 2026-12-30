@@ -15,12 +15,12 @@ N_LAYERS = 4
 
 
 class _WindowLayer(torch.nn.Module):
-    def __init__(self, idx, seen):
+    def __init__(self, idx, seen, dropout):
         super().__init__()
         self.idx = idx
         self.seen = seen
         self.weight = torch.nn.Parameter(torch.full((1,), 1.0 + 0.1 * idx))
-        self.self_attn = types.SimpleNamespace(rotary_emb = None)
+        self.self_attn = types.SimpleNamespace(rotary_emb = None, attention_dropout = dropout)
 
     def forward(
         self,
@@ -32,10 +32,11 @@ class _WindowLayer(torch.nn.Module):
         sliding = kwargs.get("use_sliding_window")
         self.seen.append((self.idx, sliding))
         scale = 2.0 if sliding else 3.0
-        return (hidden_states + torch.sin(hidden_states * self.weight * scale),)
+        update = torch.sin(hidden_states * self.weight * scale)
+        return (hidden_states + torch.dropout(update, self.self_attn.attention_dropout, True),)
 
 
-def _run(gradient_checkpointing, monkeypatch):
+def _run(gradient_checkpointing, monkeypatch, dropout):
     # transformers >= 4.53 Gemma2 layers take the other branch, so force this one.
     monkeypatch.setattr(llama_module, "GradientCheckpointingLayer", type(None))
     monkeypatch.setattr(llama_module, "fast_rms_layernorm", lambda norm, X, **_: norm(X))
@@ -54,7 +55,7 @@ def _run(gradient_checkpointing, monkeypatch):
     model.train()
     del model.rotary_emb
     seen = []
-    model.layers = torch.nn.ModuleList([_WindowLayer(i, seen) for i in range(N_LAYERS)])
+    model.layers = torch.nn.ModuleList([_WindowLayer(i, seen, dropout) for i in range(N_LAYERS)])
     model.max_seq_length = 64
     model.gradient_checkpointing = gradient_checkpointing
     input_ids = torch.randint(1, 32, (1, 6))
@@ -66,9 +67,10 @@ def _run(gradient_checkpointing, monkeypatch):
     return seen, grads
 
 
-def test_replay_uses_each_layers_sliding_window(monkeypatch):
-    seen, grads = _run(True, monkeypatch)
-    _, eager = _run(False, monkeypatch)
+@pytest.mark.parametrize("dropout", (0.0, 0.25))
+def test_replay_uses_each_layers_sliding_window_and_dropout(monkeypatch, dropout):
+    seen, grads = _run(True, monkeypatch, dropout)
+    _, eager = _run(False, monkeypatch, dropout)
     torch.testing.assert_close(torch.cat(grads), torch.cat(eager))
     forward, replay = seen[:N_LAYERS], seen[N_LAYERS:]
     assert forward == [(i, i % 2 == 0) for i in range(N_LAYERS)]

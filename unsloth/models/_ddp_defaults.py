@@ -132,6 +132,25 @@ def _trainable_lora_config(model):
     return peft_config.get(active)
 
 
+def _token_row_ids(base):
+    """Active adapter's token rows: PEFT adds them on every forward, even without those tokens."""
+    try:
+        from peft.utils.other import TrainableTokensWrapper
+    except ImportError:
+        return set()
+
+    ids = set()
+    for module in (base.get_input_embeddings(), base.get_output_embeddings()):
+        if not isinstance(module, TrainableTokensWrapper) or module.disable_adapters:
+            continue
+        rows = module.token_adapter
+        active = rows.active_adapters
+        if not (rows.disable_adapters or rows.merged) and len(active) == 1:
+            if active == module.active_adapters:
+                ids.add(id(rows.trainable_tokens_delta[active[0]]))
+    return ids
+
+
 def _lora_uses_every_trainable_param(model):
     """True only when we can show every trainable tensor is a LoRA weight run on each forward."""
     from transformers import PreTrainedModel
@@ -152,7 +171,7 @@ def _lora_uses_every_trainable_param(model):
     # modules_to_save that run every forward: a classifier head, or embed_tokens / lm_head.
     always_run = set(_CLASSIFIER_HEADS) if classifier else set()
     always_run |= _embedding_leaf_names(base)
-    for attr in ("modules_to_save", "target_parameters", "trainable_token_indices"):
+    for attr in ("modules_to_save", "target_parameters"):
         value = getattr(cfg, attr, None)
         if attr == "modules_to_save" and value and set(value) <= always_run:
             continue
@@ -171,6 +190,11 @@ def _lora_uses_every_trainable_param(model):
     embedding_copies = _modules_to_save_copy_ids(
         base, ("get_input_embeddings", "get_output_embeddings")
     )
+    if getattr(cfg, "trainable_token_indices", None):
+        token_rows = _token_row_ids(base)
+        if not token_rows:
+            return False
+        embedding_copies |= token_rows
     n_trainable = 0
     for name, param in model.named_parameters():
         if not param.requires_grad:
@@ -420,6 +444,19 @@ def _token_selector_params(model):
     return [name for name, _ in named], [p for _, p in named]
 
 
+def _only_towers_train(model):
+    """Then a batch without a picture or sound reaches no weight of DDP: even its unused-parameter search hangs."""
+    towers, _ = _tower_params(model)
+    if not towers:
+        return False
+    skipped = {*towers, *_token_selector_params(model)[0]}
+    skipped.update(getattr(model, "_ddp_params_and_buffers_to_ignore", None) or ())
+    return all(n in skipped for n, p in model.named_parameters() if p.requires_grad)
+
+
+_DDP_PLACEHOLDER = "_unsloth_ddp_placeholder"
+
+
 def _exclude_towers_from_ddp(model):
     """Reentrant checkpointing rules out unused-parameter search, so skipped towers and indexers stay out of DDP."""
     if os.environ.get("UNSLOTH_DDP_TOWER_SYNC", "1") == "0":
@@ -438,6 +475,12 @@ def _exclude_towers_from_ddp(model):
     DistributedDataParallel._set_params_and_buffers_to_ignore_for_model(model, ignored + added)
     vars(model).setdefault("_unsloth_ddp_excluded_names", set()).update(added)
     model._unsloth_ddp_tower_params = params
+    seen.update(added)
+    if not any(p.requires_grad and n not in seen for n, p in model.named_parameters()):
+        # DDP refuses a model with nothing to reduce; this unused weight never starts a reduction.
+        model.register_parameter(
+            _DDP_PLACEHOLDER, torch.nn.Parameter(torch.zeros(1, device = params[0].device))
+        )
     if n_towers:
         _note(
             "tower",
@@ -819,7 +862,7 @@ def _prepare_ddp_handler(
     if not isinstance(handler, DistributedDataParallelKwargs):
         return
     _restore_trainable_ddp_params(model)
-    if not handler.find_unused_parameters:
+    if not handler.find_unused_parameters or _only_towers_train(model):
         _exclude_towers_from_ddp(model)
     _exclude_frozen_from_ddp(model)
     _no_dynamo_ddp_graph_split()
@@ -945,7 +988,10 @@ def install_unsloth_ddp_comm_defaults(trainer):
                     )
                 except Exception as e:
                     _note("err_pre", f"Unsloth: DDP defaults skipped ({e}).")
-            out = prepare_model(*args, **kwargs)
+            try:
+                out = prepare_model(*args, **kwargs)
+            finally:
+                getattr(model, "_parameters", {}).pop(_DDP_PLACEHOLDER, None)
             ddp = getattr(out, "_orig_mod", out)
             try:
                 install_ddp_skip_anchor(getattr(ddp, "module", None))

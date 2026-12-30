@@ -244,3 +244,92 @@ def test_messages_are_dropped_when_a_reward_raises(think_format_reward):
     with pytest.raises(RuntimeError, match = "broken"):
         _score(trainer)
     assert trainer._unsloth_reward_messages is None
+
+
+class _JudgeRead(Exception):
+    pass
+
+
+class _JudgeTokenizer:
+    def __init__(self):
+        self.messages, self.texts = [], None
+
+    def apply_chat_template(self, messages, **kwargs):
+        self.messages.append(messages)
+        return "judge text"
+
+    def __call__(self, text, **kwargs):
+        self.texts = text
+        raise _JudgeRead
+
+
+@pytest.mark.parametrize("images", [(["img"], ["img"]), None])
+@pytest.mark.parametrize("mixed", [False, True])
+def test_reward_model_reads_the_messages(think_format_reward, mixed, images):
+    import torch
+
+    judge, seen = torch.nn.Identity(), []
+    judge.__name__ = "judge"
+    trainer = _real_trainer([_recorder(seen), think_format_reward, judge] if mixed else [judge])
+    tokenizer = trainer.reward_processing_classes[-1] = _JudgeTokenizer()
+    trainer.chat_template_kwargs = {}
+    with pytest.raises(_JudgeRead):
+        _score(trainer, images = images)
+    assert tokenizer.messages == [[{"role": "user", "content": "q"}, *m] for m in MESSAGES]
+    assert tokenizer.texts == ["judge text"] * 2
+    if mixed:
+        assert seen == [["cc", "ccc"] if images else MESSAGES]
+    assert getattr(trainer, "_unsloth_reward_messages", None) is None
+
+
+def test_reward_model_joins_plain_strings(think_format_reward):
+    import torch
+
+    judge = torch.nn.Identity()
+    judge.__name__ = "judge"
+    trainer = _real_trainer([judge])
+    tokenizer = trainer.reward_processing_classes[-1] = _JudgeTokenizer()
+    f = _run("prompts_text = ['rendered', 'rendered']\ncompletions_text = ['a', 'b']\n")
+    with pytest.raises(_JudgeRead):
+        f(
+            trainer,
+            [{"prompt": "q"}] * 2,
+            ["q", "q"],
+            ["a", "b"],
+            [[1], [2]],
+            [[1], [2]],
+            [["i"]] * 2,
+        )
+    assert tokenizer.texts == ["qa", "qb"] and tokenizer.messages == []
+
+
+def test_reward_model_in_a_real_run():
+    import re
+    import subprocess
+    import sys
+
+    for name in ("trl", "torchvision", "datasets"):
+        pytest.importorskip(name)
+    # A real load patches Trainer for the whole process, so it gets its own.
+    command = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-q",
+        "-rs",
+        "-p",
+        "no:cacheprovider",
+        "-o",
+        "addopts=",
+    ]
+    done = subprocess.run(
+        command + [os.path.join(REPO_ROOT, "tests", "_grpo_picture_judge_worker.py")],
+        cwd = REPO_ROOT,
+        capture_output = True,
+        text = True,
+        timeout = 900,
+    )
+    output = done.stdout + done.stderr
+    assert done.returncode == 0, output[-6000:]
+    if not re.search(r"\b[1-9]\d* passed", output):
+        pytest.skip(reason = output[-500:])

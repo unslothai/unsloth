@@ -1,10 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-import ast, contextlib, os, types
+import ast, contextlib, os, sys, types
+
+import pytest
 import torch
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
-NAMES = ("block_swap_shaped", "_block_swap_shaped_fallback", "_block_swap_targets")
+NAMES = (
+    "_block_swap_targets",
+    "_dora_reads_offloaded_weights",
+    "_holds_swapped",
+    "_shaped_between_reads",
+    "block_swap_shaped",
+    "_block_swap_shaped_fallback",
+)
 
 
 def _load():
@@ -21,7 +30,8 @@ def _load():
             exec(ast.get_source_segment(src, node), ns)
     for name in NAMES:
         exec(ast.get_source_segment(src, nodes[name]), ns)
-    ns["_block_swap_shaped_fallback"] = contextlib.contextmanager(ns["_block_swap_shaped_fallback"])
+    for name in ("_block_swap_shaped_fallback", "_shaped_between_reads"):
+        ns[name] = contextlib.contextmanager(ns[name])
     return ns
 
 
@@ -113,6 +123,109 @@ def test_dora_rejects_evicted_weights_before_initializing_magnitudes():
         with shaped(model, **options):
             get_peft_model(model, config)
     assert weight.numel() == 0
+
+
+def _zoo_brings_layers_back(monkeypatch, block, real):
+    import functools
+    from peft.tuners.lora.dora import DoraLinearLayer
+
+    update_layer = DoraLinearLayer.update_layer
+
+    @functools.wraps(update_layer)
+    def there(*args, **kwargs):
+        for param, value in zip(block.params, real):
+            param.data = value
+        try:
+            return update_layer(*args, **kwargs)
+        finally:
+            for param, empty in zip(block.params, block.empties):
+                param.data = empty
+
+    there._unsloth_block_swap = True
+    monkeypatch.setattr(DoraLinearLayer, "update_layer", there)
+    zoo = types.ModuleType("unsloth_zoo.block_swap")
+    monkeypatch.setitem(sys.modules, "unsloth_zoo", types.ModuleType("unsloth_zoo"))
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.block_swap", zoo)
+    return zoo
+
+
+def test_dora_reads_an_offloaded_layer_where_the_zoo_brings_it_back(monkeypatch):
+    from peft import LoraConfig, get_peft_model
+
+    model = torch.nn.Sequential(
+        torch.nn.Linear(8, 4, bias = False), torch.nn.Linear(4, 4, bias = False)
+    ).requires_grad_(False)
+    swapper, weight = _evicted_swapper((4, 8))
+    real = torch.randn(4, 8)
+    model[0].weight = weight
+    model._unsloth_block_swap = swapper
+    zoo = _zoo_brings_layers_back(monkeypatch, swapper.blocks[0], [real])
+    shaped = _load()["block_swap_shaped"]
+
+    def config(**options):
+        return LoraConfig(r = 2, target_modules = ["0"], use_dora = True, **options)
+
+    zoo._LIVE_SWAPS = [object()]
+    with pytest.raises(ValueError, match = "DoRA"):
+        shaped(model, lora_config = config())
+    zoo._LIVE_SWAPS = [swapper]
+    with pytest.raises(ValueError, match = "modules_to_save"):
+        shaped(model, lora_config = config(modules_to_save = ["0"]))
+    with shaped(model, lora_config = config()):
+        layer = get_peft_model(model, config()).base_model.model[0]
+    magnitude = layer.lora_magnitude_vector["default"].weight
+    torch.testing.assert_close(magnitude, real.norm(dim = 1))
+    assert weight.numel() == 0
+
+
+def test_dora_sizes_every_conv1d_of_an_offloaded_layer(monkeypatch):
+    from peft import LoraConfig, get_peft_model
+    from transformers.pytorch_utils import Conv1D
+
+    model = torch.nn.Sequential(Conv1D(4, 8), Conv1D(6, 4)).requires_grad_(False)
+    params = [model[0].weight, model[1].weight]
+    real = [p.data.clone() for p in params]
+    block = types.SimpleNamespace(
+        resident = False,
+        params = params,
+        empties = [torch.empty(0), torch.empty(0)],
+        sig = [(tuple(r.shape),) for r in real],
+    )
+    for param, empty in zip(params, block.empties):
+        param.data = empty
+    empties = block.empties
+    model._unsloth_block_swap = swapper = types.SimpleNamespace(blocks = [block])
+    _zoo_brings_layers_back(monkeypatch, block, real)._LIVE_SWAPS = [swapper]
+    config = LoraConfig(r = 2, target_modules = ["0", "1"], use_dora = True, fan_in_fan_out = True)
+    with _load()["block_swap_shaped"](model, lora_config = config):
+        model = get_peft_model(model, config).base_model.model
+    for layer, value in zip(model, real):
+        magnitude = layer.lora_magnitude_vector["default"].weight
+        torch.testing.assert_close(magnitude.flatten(), value.norm(dim = 0))
+    assert block.empties is empties and all(p.numel() == 0 for p in params)
+
+
+class _Wrapper(torch.nn.Parameter):
+    def __tensor_flatten__(self):
+        return ["inner"], None
+
+
+def test_a_wrapped_offloaded_weight_is_refused_too():
+    from peft import LoraConfig
+
+    model = torch.nn.Sequential(torch.nn.Linear(8, 4, bias = False)).requires_grad_(False)
+    swapper, inner = _evicted_swapper((4, 8))
+    model[0].weight = _Wrapper(torch.zeros(4, 8), requires_grad = False)
+    model[0].weight.inner = inner
+    model._unsloth_block_swap = swapper
+    shaped = _load()["block_swap_shaped"]
+    dora = LoraConfig(r = 2, target_modules = ["0"], use_dora = True)
+    with pytest.raises(ValueError, match = "DoRA"):
+        shaped(model, lora_config = dora)
+    with shaped(model, lora_config = dora, loading_adapter = True):
+        pass
+    with pytest.raises(ValueError, match = "modules_to_save"):
+        shaped(model, lora_config = LoraConfig(target_modules = ["1"], modules_to_save = ["0"]))
 
 
 def test_dora_without_block_swap_keeps_real_magnitudes():

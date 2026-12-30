@@ -47,6 +47,7 @@ import {
   newChatsStartTemporary,
 } from "@/features/chat/utils/temporary-chat-default";
 import { newChatAsDefaultAssistant } from "@/lib/default-assistant";
+import { useDesktopFolderPick } from "@/features/chat/hooks/use-desktop-folder-pick";
 import { useGpuMemoryNotice } from "@/features/chat/hooks/use-gpu-memory-notice";
 import { useSidebarSectionsSync } from "@/features/chat/hooks/use-sidebar-sections-sync";
 import { usePinnedChatsSync } from "@/features/chat/hooks/use-pinned-chats-sync";
@@ -62,7 +63,7 @@ import {
 import { ManagedEngineOfferDialog } from "@/features/model-picker/components/managed-engine-offer-dialog";
 import { SharedRunConfigLinkHandler } from "@/features/model-picker/sharing/link-handler";
 import { backfillModelOverrides } from "@/features/model-picker/api/migrate-model-overrides";
-import { hydratePins } from "@/lib/pins-mirror";
+import { startPinsSync } from "@/lib/pins-mirror";
 import { usePersonalizationSync } from "@/features/profile";
 import { useDeviceSettingsSync } from "@/features/settings/hooks/use-device-settings-sync";
 import { ScheduledTaskRunNotifier } from "@/features/scheduled-tasks/run-notifier";
@@ -86,7 +87,6 @@ import { useTrainingTaskbarProgress } from "@/features/training/hooks/use-traini
 import { useTrainingUnloadGuard } from "@/features/training/hooks/use-training-unload-guard";
 import { TransformersUpgradeDialog } from "@/features/transformers-upgrade";
 import { LlmCompressorConsentDialog } from "@/features/export/components/llm-compressor-consent-dialog";
-import { useNativePathLeasesSupported } from "@/features/native-intents";
 import { useIsMobileShell } from "@/hooks/use-mobile";
 import { useSidebarPin } from "@/hooks/use-sidebar-pin";
 import { useTypeToActivate } from "@/hooks/use-type-to-activate";
@@ -449,6 +449,7 @@ export const Route = createRootRoute({
     const verdictRead = fetchDeviceType({
       // Hover preloads must leave an idle session cold.
       detectHardware: !preload && routeNeedsHardware(location.pathname),
+      confirmTorch: true,
     });
     // Cold checks take seconds, so these pages open at once and wait for the check themselves.
     const opensCold =
@@ -602,8 +603,8 @@ function RootLayout() {
       return;
     }
     void backfillModelOverrides();
-    void hydratePins();
     if (hasUnfinishedEdits()) void import("@/features/images/edit-bar/edit-finish").then((m) => m.finishEarlierEdits());
+    return startPinsSync();
   }, [isAuthFlowRoute, desktopShellReady]);
 
   useEffect(() => {
@@ -668,7 +669,7 @@ function RootLayout() {
     enabled: routeShortcutEnabled,
   });
 
-  const pathLeasesSupported = useNativePathLeasesSupported();
+  const pickFolder = useDesktopFolderPick();
   const openingFolder = useOpeningFolder();
   const sidebarMounted = useShortcutAvailable("toggleSidebar", hasAppMenus);
   const findMounted = useShortcutAvailable("findInPage", hasAppMenus);
@@ -695,9 +696,9 @@ function RootLayout() {
       ? () => startNewChat({ incognito: true, standalone: true })
       : null,
     "open-folder":
-      routeShortcutEnabled && pathLeasesSupported && !openingFolder
+      routeShortcutEnabled && pickFolder && !openingFolder
         ? () =>
-            void openFolderAsProject().then((project) => {
+            void openFolderAsProject(pickFolder).then((project) => {
               if (!project) return;
               const chatRuntime = useChatRuntimeStore.getState();
               chatRuntime.setActiveThreadId(null);
