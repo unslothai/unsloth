@@ -289,6 +289,40 @@ def test_planner_keeps_the_dense_shards_when_the_plan_offloads(planner_host):
     assert _seed(planner) is None
 
 
+@pytest.mark.parametrize(
+    "free_mib, loaded, on_disk, integrated, seeded",
+    [
+        (13_033, False, False, False, True),
+        (13_032, False, False, False, False),
+        (13_032, True, False, False, True),  # Studio's own model goes before the load
+        (13_032, False, True, False, True),  # nothing to download
+        (13_032, False, False, True, True),
+    ],
+)
+def test_the_file_is_not_fetched_for_a_card_that_other_programs_fill(
+    planner_host, monkeypatch, free_mib, loaded, on_disk, integrated, seeded
+):
+    from core.inference import gpu_arbiter, host_pinning
+
+    memory = D.DeviceMemory("rocm", "cuda", "discrete_vram", free_mib = free_mib, total_mib = 16_304)
+    monkeypatch.setattr(D, "snapshot_device_memory", lambda target: memory)
+    monkeypatch.setattr(D, "denoiser_prequant_cached", lambda *a, **k: on_disk)
+    monkeypatch.setattr(host_pinning, "device_integrated_status", lambda *a: integrated)
+    monkeypatch.setattr(gpu_arbiter, "residents", lambda: {})
+    monkeypatch.setattr(gpu_arbiter, "_chat_occupied", lambda: loaded)
+    monkeypatch.setattr(gpu_arbiter, "_media_occupied", lambda owner: False)
+    monkeypatch.setattr(gpu_arbiter, "_media_status", lambda owner: None)
+
+    class Planner:
+        def _seeded_pipeline_plan(self, scheme, *a, device_memory_override, **k):
+            fits = device_memory_override.free_mib >= 13_033
+            return types.SimpleNamespace(
+                offload_policy = OFFLOAD_NONE if fits else OFFLOAD_GROUP, stream_transformer = not fits
+            )
+
+    assert (_seed(Planner()) == tq.TQ_INT8) is seeded
+
+
 def test_planner_never_seeds_a_local_override(planner_host, monkeypatch):
     local = types.SimpleNamespace(kind = "path", location = "/models/flux3-int8.safetensors")
     monkeypatch.setattr(D, "denoiser_prequant_source", lambda *a, **k: local)

@@ -5638,6 +5638,33 @@ def _native_resident_cache_act(
 
 def _rocm_hosted_int8_route_reason(
     fam: Any,
+def _memory_beside_other_programs(
+    target: Any, memory: DeviceMemory, backend: Any
+) -> Optional[DeviceMemory]:
+    """The free memory a load will meet, or None while a model of Studio's is loaded that it would release first."""
+    try:
+        from . import gpu_arbiter as arbiter
+        from .host_pinning import device_integrated_status
+
+        if memory.free_mib is None or memory.memory_kind != "discrete_vram":
+            return None
+        if device_integrated_status(getattr(target, "ordinal", None)) is not False:
+            return None
+        if (
+            getattr(backend, "_state", None) is not None
+            or set(arbiter.residents()) - {arbiter.DIFFUSION}
+            or arbiter._chat_occupied()
+            or arbiter._media_occupied(arbiter.VIDEO)
+            # Not _media_occupied: the load that asks counts as loading.
+            or arbiter._media_status(arbiter.DIFFUSION) is not None
+        ):
+            return None
+        return memory
+    except Exception as exc:  # noqa: BLE001 -- unreadable: planned on the whole card, as before
+        logger.debug("diffusion.memory_beside_other_programs: not read: %s", exc)
+        return None
+
+
     target: Any,
     transformer_quant: Optional[str],
     *,
@@ -11161,6 +11188,41 @@ class DiffusionBackend:
             return TQ_INT8
         except Exception as exc:  # noqa: BLE001 -- an unanswerable probe keeps the released shards
             logger.warning("diffusion.rocm_hosted_int8_plan_failed: %s", exc)
+            free_now = _memory_beside_other_programs(target, memory, self)
+            if free_now is not None:
+                with rocm_native_read_scope(target, TQ_INT8):
+                    on_disk = denoiser_prequant_cached(
+                        fam,
+                        TQ_INT8,
+                        base_repo = base,
+                        path_override = transformer_prequant_path,
+                        cache_dir = hub_cache_dir(),
+                    )
+                live = (
+                    None
+                    if on_disk
+                    else self._seeded_pipeline_plan(
+                        TQ_INT8,
+                        target,
+                        base or repo_id or "",
+                        fam,
+                        memory_mode,
+                        cpu_offload,
+                        repo_id = repo_id or "",
+                        base_local_dir = None,
+                        fetch_base = fetch_base,
+                        device_memory_override = free_now,
+                        text_encoder_quant = text_encoder_quant,
+                    )
+                )
+                if live is not None and not plan_keeps_transformer_resident(live):
+                    logger.info(
+                        "diffusion.denoiser_prequant: the hosted int8 file is not downloaded: other programs use the "
+                        "card (%s of %s MiB free) and the load would decline it",
+                        free_now.free_mib,
+                        free_now.total_mib,
+                    )
+                    return None
             return None
 
     def _fp16_hosted_int8_plan_entry(
