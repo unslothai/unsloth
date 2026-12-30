@@ -16252,7 +16252,6 @@ class VideoBackend:
                     pipe,
                     cast_missed,
                     logger = logger,
-                    # The first clip releases the held write, so without a turn it copies beside the second one.
                     device_turn = render_turn(
                         self._generate_lock,
                         wait = self._gc_settle_busy,
