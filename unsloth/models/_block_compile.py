@@ -4849,11 +4849,11 @@ def _gdn_fp32_fn_id(original):
         return None
 
 
-def _gdn_autocast_bf16(q):
+def _gdn_autocast_bf16(dtype, device):
     """True for float32 inputs under bf16 autocast, where the float32 kernels are about 100 times slower."""
     return (
-        q.dtype == torch.float32
-        and q.device.type == "cuda"
+        dtype == torch.float32
+        and device.type == "cuda"
         and torch.is_autocast_enabled("cuda")
         and torch.get_autocast_dtype("cuda") == torch.bfloat16
         and _GDN_AUTOCAST[0]
@@ -4877,7 +4877,7 @@ def _gdn_chunk_adapter(original):
         cu_seqlens = (
             kwargs.get("cu_seqlens") if forwarded is None or "cu_seqlens" in forwarded else None
         )
-        lowered = _gdn_autocast_bf16(q)
+        lowered = _gdn_autocast_bf16(q.dtype, q.device)
         if (
             _GDN_OP[0]
             and torch.compiler.is_compiling()
@@ -5359,6 +5359,9 @@ def _gdn_check_inputs(
     dev, dt = hidden_states.device, hidden_states.dtype
     # fla's float32 kernels fault on gfx11, where a float32 check would leave the op off.
     if dt == torch.float32 and dev.type == "cuda" and dev.index in _GDN_FP32_FAULTS[0]:
+        dt = torch.bfloat16
+    # Check what the op will get: unsloth_zoo runs fla's own kernel in bf16 here too, so float32 would not compare equal.
+    elif _gdn_autocast_bf16(dt, dev):
         dt = torch.bfloat16
 
     def make_inputs():

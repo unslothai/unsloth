@@ -119,9 +119,27 @@ def test_other_calls_stay_as_they_are(run, monkeypatch):
 
 def test_the_autocast_check_does_not_break_the_graph():
     def block(x):
-        return x * 2 if B._gdn_autocast_bf16(x) else x * 3
+        return x * 2 if B._gdn_autocast_bf16(x.dtype, x.device) else x * 3
 
     compiled = torch.compile(block, backend = "eager", fullgraph = True)
     x = torch.ones(2, 2)
     with _autocast(bf16):
         assert torch.equal(compiled(x), x * 3), "not on a card"
+
+
+def test_the_self_check_gets_what_the_op_gets(monkeypatch):
+    monkeypatch.setattr(B, "_GDN_FP32_FAULTS", [frozenset()])
+    monkeypatch.setattr(
+        torch, "Generator", lambda device = None: types.SimpleNamespace(manual_seed = lambda seed: None)
+    )
+    for name in ("randn", "rand"):
+        real = getattr(torch, name)
+        monkeypatch.setattr(
+            torch, name, lambda *s, real = real, dtype = fp32, **k: real(*s, dtype = dtype)
+        )
+    gdn = types.SimpleNamespace(num_v_heads = 2, head_k_dim = 4, head_v_dim = 4)
+    hidden = types.SimpleNamespace(shape = (1, 6, 8), dtype = fp32, device = torch.device("cuda", 0))
+    dtypes = lambda: tuple(t.dtype for t in B._gdn_check_inputs(gdn, hidden)())
+    assert dtypes() == EXACT
+    with _autocast(bf16):
+        assert dtypes() == LOWERED
