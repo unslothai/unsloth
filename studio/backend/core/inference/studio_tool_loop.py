@@ -65,6 +65,7 @@ def _append_mcp_images_owned(
     )
 
 
+from core.inference.repeat_gate import RepeatGate
 from core.inference.usage_cap import TokenLimitReached
 from core.inference.tool_facts import ASK_USER_TOOL_NAME
 from core.inference.tool_loop_controller import (
@@ -1757,6 +1758,9 @@ async def _stream_with_studio_tools(
             tool_choice = turn_tool_choice,
             cancel_event = cancel_event,
         )
+        repeat_gate = RepeatGate(nudged_reply) if nudged_reply else None
+        if repeat_gate is not None:
+            generator = repeat_gate.stream(generator)
         limit_reached: TokenLimitReached | None = None
         try:
             async for line in generator:
@@ -2091,6 +2095,8 @@ async def _stream_with_studio_tools(
                 yield _status_sse("")
             if provider_error_line is not None:
                 yield provider_error_line
+                break
+            if repeat_gate is not None and repeat_gate.repeated:
                 break
             visible_answer = "".join(turn.text)
             # A turn that only thought leaves a blank reply (#23890).
