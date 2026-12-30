@@ -983,7 +983,7 @@ def _check_loss_normalization(inner):
             return
         shifted = "shift_labels" in source and "CrossEntropyLoss()" in source
         if shifted or re.search(r"self\.loss_function\(\s*logits\s*=[^*]*?labels\s*=", source):
-            # Gemma 3 / 4 and Qwen3.5 up to Transformers 5.5
+            # Gemma 4 on Transformers 5.5, Gemma 3, Qwen3-VL and Qwen3.5 before 5.17, unless a GPU load rewrote them
             inner.__dict__[_MEAN_LOSS] = "shift_attention_mask" in source
             return
         if _is_unsloth_function(fn) and not hasattr(fn, "__wrapped__"):

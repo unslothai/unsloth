@@ -1,35 +1,71 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Forwards that average the loss over one micro-batch (Gemma 3 / 4, Qwen3.5 up to Transformers 5.5) under pipeline parallel."""
+"""Forwards that average the loss over one micro-batch under pipeline parallel: Gemma 4 on Transformers 5.5, Gemma 3, Qwen3-VL and Qwen3.5 before 5.17."""
 
 from types import SimpleNamespace
 
 import pytest
 import torch
 
-from tests._cp_tp_rl_runs import close, reference, run_worker  # noqa: F401
+from tests._cp_tp_rl_runs import (  # noqa: F401
+    close,
+    reference,
+    run_worker,
+    skip_grpo_below_trl_0_24,
+)
 
 pytestmark = pytest.mark.timeout(900)
 
 
-@pytest.mark.parametrize(
-    "arch", ["mm:gemma3", "mm:gemma4", "mm:gemma4_moe", "mm:qwen3_5", "mm:qwen3_5_moe"]
-)
-def test_two_stages_match_one_process(reference, arch):  # noqa: F811
+CONFIGS = {
+    "mm:gemma3": "Gemma3Config",
+    "mm:gemma4": "Gemma4Config",
+    "mm:gemma4_e2b": "Gemma4Config",
+    "mm:gemma4_moe": "Gemma4Config",
+    "mm:qwen3_vl": "Qwen3VLConfig",
+    "mm:qwen3_5": "Qwen3_5Config",
+    "mm:qwen3_5_moe": "Qwen3_5MoeConfig",
+}
+
+
+def _two_stages_match_one_process(reference, kind, arch, args, **rewritten):
     pytest.importorskip("torch.distributed.pipelining")
-    transformers = pytest.importorskip("transformers")
-    config = {"mm:gemma3": "Gemma3Config", "mm:qwen3_5": "Qwen3_5Config"}
-    config["mm:qwen3_5_moe"] = "Qwen3_5MoeConfig"
-    if not hasattr(transformers, config.get(arch, "Gemma4Config")):
+    if not hasattr(pytest.importorskip("transformers"), CONFIGS[arch]):
         pytest.skip(reason = f"{arch} needs a newer transformers")
-    tmp, one = reference("sft", arch, 4, four = False, gc = "unsloth", args = {})
-    ranks = run_worker(tmp, "sft", 4, arch, 2, "pp=2", four = False, gc = "unsloth", args = {})
+    run = dict(four = False, gc = "unsloth", args = args)
+    tmp, one = reference(kind, arch, 4, **run)
+    ranks = run_worker(tmp, kind, 4, arch, 2, "pp=2", **run, **rewritten)
     whole = dict(ranks[-1], grads = {}, state = {})
     for res in ranks:
         for name, grad in res["grads"].items():
             whole["grads"][name], whole["state"][name] = grad, res["state"][name]
-    close(whole, one, arch)
+    close(whole, one, (kind, arch))
+    return ranks[-1]["forwards"]
+
+
+@pytest.mark.parametrize("arch", CONFIGS)
+def test_two_stages_match_one_process(reference, arch):  # noqa: F811
+    _two_stages_match_one_process(reference, "sft", arch, {})
+
+
+def test_accumulated_steps_match_one_process(reference):  # noqa: F811
+    args = {"gradient_accumulation_steps": 2}
+    _two_stages_match_one_process(reference, "sft", "mm:gemma4", args)
+
+
+@pytest.mark.parametrize("arch", ["mm:gemma3", "mm:gemma4", "mm:gemma4_moe", "mm:qwen3_5_moe"])
+def test_the_forward_a_gpu_load_rewrites_is_not_scaled_again(reference, arch):  # noqa: F811
+    module = "gemma4" if "gemma4" in arch else arch[3:]
+    forwards = _two_stages_match_one_process(reference, "sft", arch, {}, rewritten = module)
+    assert f"unsloth_compiled_module_{module}.py" in forwards, forwards
+
+
+@pytest.mark.parametrize("kind", ["dpo", "grpo"])
+def test_losses_the_trainer_computes_are_not_scaled(reference, kind):  # noqa: F811
+    if kind == "grpo":
+        skip_grpo_below_trl_0_24()
+    _two_stages_match_one_process(reference, kind, "mm:gemma4", {})
 
 
 def test_micro_batches_of_unequal_length_add_up_to_the_mean():
