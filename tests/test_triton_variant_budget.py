@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-# Row counts are runtime arguments that Triton would otherwise specialize
-# (== 1, divisible by 16): every new token count could compile another copy of the same kernel.
+# Triton specializes row counts, so new token counts may recompile.
 
 import pytest
 import torch
@@ -16,7 +15,6 @@ import unsloth  # noqa: F401  (patches first)
 from unsloth.kernels import rms_layernorm
 from unsloth.kernels.rms_layernorm import fast_rms_layernorm
 
-# Varied lengths: odd, divisible by 16, a single token.
 _SHAPES = ((1, 100), (1, 511), (1, 512), (2, 2048), (4, 333), (3, 1))
 
 

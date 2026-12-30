@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Nemotron-H with fast_inference = True falls back to Unsloth inference when the installed unsloth_zoo cannot rebuild it from vLLM (unslothai/unsloth-zoo#565)."""
+"""Fallback when unsloth_zoo cannot rebuild Nemotron-H from vLLM (unslothai/unsloth-zoo#565)."""
 
 import importlib.util
 
 import pytest
 from real_accelerator import (
     has_real_accelerator,
-)  # tests/_shared, on sys.path via tests/conftest.py
+)
 
 pytestmark = pytest.mark.gpu
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unbuildable MLX architectures are refused from config.json before the weights download (#18972)."""
-
 from __future__ import annotations
 
 import sys
@@ -13,12 +11,10 @@ import pytest
 
 try:
     from core.inference import mlx_model_support as support
-except (
-    ImportError
-):  # a tree predating it: the load and route tests below still show what it changes
+except ImportError:  # A tree predating model support lacks this module.
     support = None
 
-# mlx-community/Inkling-2-Mini-4bit's config.json, trimmed to the routing keys. Its mtp_config ships no weights.
+# From mlx-community/Inkling-2-Mini-4bit's config.json; its mtp_config ships no weights.
 _INKLING2_MINI = {
     "architectures": ["Inkling2LoopForConditionalGeneration"],
     "model_type": "inkling2_loop",
@@ -31,7 +27,7 @@ _INKLING2_MINI = {
 _VLM_0_8_0 = {"mlx_vlm.models.inkling", "mlx_vlm.models.inkling2", "mlx_vlm.models.qwen3_5"}
 _VLM_0_8_0_DRAFTERS = {"mlx_vlm.speculative.drafters.inkling2_dspark"}
 _LM_0_32_2 = {"mlx_lm.models.llama", "mlx_lm.models.qwen3"}
-# mlx-vlm 0.8.0's MODEL_REMAPPING has no inkling2_loop; main (Blaizzy/mlx-vlm#2778) maps it to inkling2.
+# mlx-vlm 0.8.0 cannot remap inkling2_loop; main can (Blaizzy/mlx-vlm#2778).
 _REMAP_0_8_0 = {"inkling_mm_model": "inkling"}
 _REMAP_MAIN = {**_REMAP_0_8_0, "inkling2_loop": "inkling2"}
 
@@ -42,7 +38,6 @@ def _libraries(
     modules = (),
     resolvers = True,
 ):
-    """Fake mlx_vlm.utils / mlx_lm.utils and the modules find_spec locates."""
     vlm = types.ModuleType("mlx_vlm.utils")
     vlm.MODEL_REMAPPING = dict(remap)
     lm = types.ModuleType("mlx_lm.utils")
@@ -80,8 +75,8 @@ def test_inkling2_mini_loads_once_mlx_vlm_maps_it(monkeypatch):
 @pytest.mark.parametrize(
     "config",
     [
-        {"model_type": "inkling2"},  # Inkling 2 Small: mlx-vlm 0.8.0 builds it
-        {"model_type": "mistral"},  # mlx-lm, through its remapping
+        {"model_type": "inkling2"},
+        {"model_type": "mistral"},
         {"model_type": "qwen3"},
     ],
 )
@@ -107,7 +102,7 @@ def test_a_config_it_cannot_judge_is_never_refused(monkeypatch, config):
 
 def test_a_library_that_will_not_import_never_refuses(monkeypatch):
     _libraries(monkeypatch)
-    monkeypatch.setitem(sys.modules, "mlx_vlm.utils", None)  # import raises ImportError
+    monkeypatch.setitem(sys.modules, "mlx_vlm.utils", None)
     assert support.unsupported_model_type(_INKLING2_MINI) is None
     _libraries(monkeypatch)
 
@@ -152,7 +147,6 @@ def test_the_route_rewrites_the_libraries_own_refusal(raw):
 
 
 def _backend(monkeypatch, config):
-    """An MLX backend over fake mlx.core / unsloth-zoo whose loader records the loads it was asked for."""
     from core.inference import mlx_inference
     from utils.models import model_config
 

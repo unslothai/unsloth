@@ -14,6 +14,7 @@ import type {
   ToolProfileConfig,
   ValidatorConfig,
 } from "../../types";
+import { savedSourceName } from "../naming";
 import { buildEdges } from "./edges";
 import { isRecord, parseJson, readString } from "./helpers";
 import { parseColumn, parseModelConfig, parseModelProvider } from "./parsers";
@@ -51,6 +52,7 @@ type UiInput = {
 
 type ImportRecipePayloadOptions = {
   preserveUnstructuredUploads?: boolean;
+  saved?: boolean;
 };
 
 type UiMarkdownNoteNode = {
@@ -137,7 +139,10 @@ function parseSeedDropColumns(input: unknown): string[] {
   return Array.from(values);
 }
 
-function parseMcpProviders(input: unknown): Map<string, LlmMcpProviderConfig> {
+function parseMcpProviders(
+  input: unknown,
+  saved: boolean,
+): Map<string, LlmMcpProviderConfig> {
   const providers = new Map<string, LlmMcpProviderConfig>();
   if (!Array.isArray(input)) {
     return providers;
@@ -169,6 +174,9 @@ function parseMcpProviders(input: unknown): Map<string, LlmMcpProviderConfig> {
       name,
       // biome-ignore lint/style/useNamingConvention: ui schema
       provider_type: providerType,
+      ...(providerType === "stdio" && (!saved || item.imported === true)
+        ? { imported: true }
+        : {}),
       command: readString(item.command) ?? "",
       args,
       env: envPairs,
@@ -395,7 +403,10 @@ export function importRecipePayload(
   const errors: string[] = [];
   const configs: NodeConfig[] = [];
   const processors = parseProcessors(recipe.processors);
-  const mcpProvidersByName = parseMcpProviders(recipe.mcp_providers);
+  const mcpProvidersByName = parseMcpProviders(
+    recipe.mcp_providers,
+    options.saved === true,
+  );
   const toolConfigsByAlias = parseToolConfigs(recipe.tool_configs);
   const nameToId = new Map<string, string>();
 
@@ -484,10 +495,11 @@ export function importRecipePayload(
     configs.push(config);
   }
 
+  let seedConfig: SeedConfig | null = null;
   if (recipe.seed_config) {
     const id = `n${nextId}`;
     nextId += 1;
-    const seedConfig = parseSeedConfig(recipe.seed_config, id, {
+    seedConfig = parseSeedConfig(recipe.seed_config, id, {
       preferredSourceType: uiSeedSourceType,
       drop:
         payloadSeedSourceIsUnstructured && payloadSeedDropColumns.length > 0,
@@ -514,12 +526,6 @@ export function importRecipePayload(
       preserveUnstructuredUploads,
     });
     if (seedConfig) {
-      applyAdvancedOpen(seedConfig, uiAdvancedOpenByNode);
-      if (nameToId.has(seedConfig.name)) {
-        errors.push(`Duplicate column name: ${seedConfig.name}.`);
-      } else {
-        nameToId.set(seedConfig.name, seedConfig.id);
-      }
       configs.push(seedConfig);
     }
   }
@@ -610,6 +616,12 @@ export function importRecipePayload(
 
   if (errors.length > 0) {
     return { errors, snapshot: null };
+  }
+
+  if (seedConfig) {
+    seedConfig.name = savedSourceName(configs);
+    applyAdvancedOpen(seedConfig, uiAdvancedOpenByNode);
+    nameToId.set(seedConfig.name, seedConfig.id);
   }
 
   const { layouts, auxNodes, edges: uiEdges, layoutDirection } = parseUi(ui);

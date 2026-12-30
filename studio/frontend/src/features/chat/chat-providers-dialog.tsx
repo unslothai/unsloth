@@ -12,19 +12,14 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { visibleInterval } from "@/lib/visible-interval";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { CustomIconPicker } from "@/components/custom-icon-picker";
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { Label } from "@/components/ui/label";
@@ -51,12 +46,19 @@ import {
   ViewOffSlashIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
+import {
+  type ProviderIconShape,
+  useProviderIcon,
+  useProviderIconShape,
+  useProviderIconsStore,
+} from "./stores/provider-icons-store";
 import { useIsAccountOwner, useLoginMode } from "@/features/auth";
 import { useSettingsDialogStore } from "@/features/settings";
 import { useT } from "@/i18n";
@@ -78,7 +80,10 @@ import {
   subscribeModelCatalog,
 } from "./model-catalog";
 
+import { connectionModelLabel, useClaudeAgentModelNames } from "./claude-agent";
+import { ClaudeAgentSetup, ClaudeExperimentalBadge } from "./claude-agent-status";
 import { ManagedEngineHint, isManagedEngineType } from "./managed-engine-hint";
+import { GitHubCopilotConnect } from "./github-copilot-connect";
 import { OpenAICodexConnect } from "./openai-codex-connect";
 import {
   type CodexSubscriptionModels,
@@ -99,25 +104,33 @@ import {
   normalizeCustomReasoningConfig,
 } from "./custom-reasoning";
 import { normalizeProviderBaseUrl } from "./provider-base-url";
-import { resolveProviderCredentialEdit } from "./provider-credential-edit";
+import {
+  OTHER_SERVER_MESSAGE,
+  pointsToAnotherServer,
+  resolveProviderCredentialEdit,
+} from "./provider-credential-edit";
 import {
   externalMaxTokensUnboundedAtMax,
   getExternalMinOutputTokens,
 } from "./provider-capabilities";
 import type { ExternalProviderConfig } from "./external-providers";
 import {
+  CLAUDE_AGENT_PROVIDER_TYPE,
   CUSTOM_PROVIDER_PRESETS,
   allowsManualModelIdsWithCatalog,
+  buildExternalModelId,
   customProviderBaseUrlPlaceholder,
   customProviderDisplayName,
   customProviderModelIdsPlaceholder,
-  customPresetSkipsApiKeyField,
   customProviderApiKeyUrl,
   customProviderDefaultBaseUrl,
   connectionCheckNeedsModel,
   isCloudPresetProviderType,
+  FIRST_TOKEN_TIMEOUT_MAX_MINUTES,
   PROVIDER_MAX_OUTPUT_TOKENS_MIN,
   connectionApiFields,
+  parseServerTime,
+  savedConnectionFields,
   getExternalProviderApiKey,
   connectionPickerValue,
   isCustomProviderType,
@@ -125,6 +138,7 @@ import {
   OPENCODE_PLANS,
   isDecisionConnection,
   LEGACY_CUSTOM_PROVIDER_TYPE,
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
   newConnectionRequestType,
   CUSTOM_PROVIDER_DISPLAY_NAME,
   getProviderModelCapabilities,
@@ -141,7 +155,9 @@ import {
   supportsRemoteModelCatalog,
   toExternalBackendProviderType,
 } from "./external-providers";
+import { clearDeletedProviderSelection } from "./stores/chat-runtime-store";
 import { useConnectionChecksStore } from "./stores/connection-checks-store";
+import { learnServedWindows } from "./served-windows";
 import {
   providerSavesInFlight,
   useExternalProvidersStore,
@@ -165,14 +181,19 @@ import {
   AUTO_COMPACT_PERCENT_MIN,
   AUTO_COMPACT_PERCENT_STEP,
   formatAutoCompactPercent,
-  normalizeAutoCompactPercent,
-  normalizeAutoCompactPercentByModel,
+  compactingProviderName,
   normalizeCompactionMode,
   parseAutoCompactPercent,
   parseAutoCompactPercentByModel,
   type ProviderCompactionMode,
 } from "./utils/auto-compaction";
+import { applyTemporaryChatDefault } from "./utils/temporary-chat-default";
 import { SettingsSection } from "@/features/settings/components/settings-section";
+import {
+  compactHaystackHasTerms,
+  compactSearchHaystack,
+  compactSearchTerms,
+} from "@/lib/search-match";
 import {
   learnModelDisplayNames,
   providerModelDisplayName,
@@ -190,10 +211,9 @@ const NEW_MODEL_CHECK_LABELS: Record<NewModelCheckInterval, string> = {
   off: "Off",
 };
 const CUSTOM_PROVIDER_MISSING_KEY_MESSAGE =
-  "No API key found. Add a valid API key for this connection.";
+  "No API key found. Add a valid API key for this provider.";
 const HIDDEN_PROVIDER_TYPES = new Set(["qwen", "opencode_go"]);
 
-// Ends the open provider menu just above this item so the rows from it on need a scroll.
 function capProviderMenuAtItem(item: HTMLElement | null) {
   const content = item?.closest<HTMLElement>("[data-slot=select-content]");
   if (!item || !content) return;
@@ -210,7 +230,6 @@ function capProviderMenuAtItem(item: HTMLElement | null) {
   content.style.maxHeight = `min(var(--radix-select-content-available-height), ${top}px)`;
 }
 
-/** Fades the picker's top or bottom edge while more rows lie beyond it. */
 function fadeProviderMenuEdges(content: HTMLElement | null) {
   const viewport = content?.querySelector<HTMLElement>("[data-radix-select-viewport]");
   if (!viewport) return;
@@ -222,7 +241,6 @@ function fadeProviderMenuEdges(content: HTMLElement | null) {
     viewport.style.setProperty("-webkit-mask-image", mask);
   };
   update();
-  // The menu is capped after mount, so measure again once that lands.
   const frame = requestAnimationFrame(update);
   viewport.addEventListener("scroll", update, { passive: true });
   return () => {
@@ -235,7 +253,6 @@ function hasPublicModelCatalog(providerType: string | null | undefined): boolean
   return providerType === "openrouter";
 }
 
-/** Once a provider has listed its models, the registry's suggestions only order that list. */
 export function liveModelSeeds(seeds: string[], live: string[]): string[] {
   if (live.length === 0) return seeds;
   return seeds.filter((id) => live.includes(id));
@@ -243,6 +260,29 @@ export function liveModelSeeds(seeds: string[], live: string[]): string[] {
 
 export function withSavedModelIds(catalog: string[], saved: string[]): string[] {
   return [...catalog, ...saved.filter((id) => !catalog.includes(id))];
+}
+
+/** Listed ids stay ticked; typed ids also stay in the manual box, so an endpoint that lists only loaded models cannot drop them. */
+export function splitSavedModelIds(
+  models: string[],
+  catalog: string[],
+  typed: string[],
+): { selected: string[]; manual: string[] } {
+  const listed = new Set(catalog);
+  const manual = new Set(typed);
+  return {
+    selected: models.filter((id) => listed.has(id)),
+    manual: models.filter((id) => !listed.has(id) || manual.has(id)),
+  };
+}
+
+export function probeModelId(
+  selected: string[],
+  manualText: string,
+  catalog: string[],
+): string | null {
+  const typed = parseManualModelIds(manualText);
+  return selected[0] ?? typed.find((id) => catalog.includes(id)) ?? typed[0] ?? null;
 }
 
 function parseManualModelIds(text: string): string[] {
@@ -255,6 +295,20 @@ function parseManualModelIds(text: string): string[] {
     out.push(id);
   }
   return out;
+}
+
+export function uncheckModelIds(
+  selected: string[],
+  manualText: string,
+  drop: ReadonlySet<string>,
+): { selected: string[]; manualText: string } {
+  const typed = parseManualModelIds(manualText);
+  return {
+    selected: selected.filter((id) => !drop.has(id)),
+    manualText: typed.some((id) => drop.has(id))
+      ? typed.filter((id) => !drop.has(id)).join("\n")
+      : manualText,
+  };
 }
 
 const EMPTY_CATALOG_HINTS: Record<string, { title: string; description: string }> =
@@ -279,6 +333,10 @@ const EMPTY_CATALOG_HINTS: Record<string, { title: string; description: string }
       description:
         "Ensure the vLLM server is running and models are loaded, then reload — or enter model IDs manually below.",
     },
+    [REMOTE_UNSLOTH_PROVIDER_TYPE]: {
+      title: "No chat models there yet.",
+      description: "The image model loaded on that computer can still be used in Images.",
+    },
   };
 
 const SYSTEM_ONE_EMPTY_CATALOG_HINT = {
@@ -293,7 +351,7 @@ function emptyCatalogHint(providerType: string): {
 } {
   return (
     EMPTY_CATALOG_HINTS[providerType] ?? {
-      title: "No models returned by this connection.",
+      title: "No models returned by this provider.",
       description: "Enter model IDs manually below, or check the server.",
     }
   );
@@ -305,6 +363,7 @@ function shouldAppendOpenAiVersionPath(providerType: string): boolean {
     providerType === "llama_cpp" ||
     providerType === "vllm" ||
     providerType === "sglang" ||
+    providerType === REMOTE_UNSLOTH_PROVIDER_TYPE ||
     providerType === LEGACY_CUSTOM_PROVIDER_TYPE
   );
 }
@@ -313,22 +372,22 @@ function shouldShowProviderApiType(providerType: string): boolean {
   return providerType === LEGACY_CUSTOM_PROVIDER_TYPE;
 }
 
+const PROVIDERS_INTRO =
+  "Use cloud providers, your own servers or other computers running Unsloth in chat, Images and Video.";
+
 type FormCheck =
   | { state: "checking" }
   | { state: "ok"; message: string }
   | { state: "error"; message: string; auth: boolean };
 
-// Shorter than this is still being typed, not pasted.
 const MIN_AUTO_CHECK_KEY_LENGTH = 16;
 const AUTO_CHECK_DELAY_MS = 700;
-// Not a model ID any provider uses; Radix Select needs a non-empty value.
 const AUTO_COMPACT_ALL_MODELS = "\u0000all-models";
 const CONNECTION_CHECK_TTL_MS = 10 * 60 * 1000;
 const KEY_REJECTED_PATTERN = /rejected the API key|refused the API key/i;
 // Their /models answers without auth (backend _KEY_CHECKED_PROVIDERS), so listing proves nothing about a key.
 const KEY_CHECKED_SEPARATELY = new Set(["openrouter", "huggingface", "vercel"]);
 
-/** The backend's list order: own connections by age, then the ones the owner shared. */
 function byListOrder(a: ExternalProviderConfig, b: ExternalProviderConfig): number {
   return (
     Number(a.sharedByOwner === true) - Number(b.sharedByOwner === true) || a.createdAt - b.createdAt
@@ -343,13 +402,17 @@ function endpointHost(baseUrl: string): string {
   }
 }
 
-function formatModelSummary(providerType: string, models: string[]): string {
+function formatModelSummary(
+  providerType: string,
+  models: string[],
+  claudeAgentNames: Record<string, string>,
+): string {
   if (models.length === 0) {
     return "No models enabled";
   }
   const visible = models
     .slice(0, 4)
-    .map((model) => providerModelDisplayName(providerType, model));
+    .map((model) => connectionModelLabel(providerType, model, claudeAgentNames));
   const remaining = models.length - visible.length;
   return `${visible.join(", ")}${remaining > 0 ? ` +${remaining}` : ""}`;
 }
@@ -357,9 +420,9 @@ function formatModelSummary(providerType: string, models: string[]): string {
 interface ChatProvidersSettingsProps {
   providers: ExternalProviderConfig[];
   onProvidersChange: (providers: ExternalProviderConfig[]) => void;
-  /** Open this connection's edit form on arrival; ignored until `providers` has the id. */
   openProviderId?: string | null;
   onOpenProviderConsumed?: () => void;
+  onClose?: () => void;
 }
 
 export { codexCapabilitiesWithPlanModels };
@@ -383,22 +446,23 @@ export function resolveCodexPickerModels(
   return { catalog, selected };
 }
 
+type FirstTokenMode = "settings" | "custom" | "unlimited";
 
 export function ChatProvidersSettings({
   providers,
   onProvidersChange,
   openProviderId = null,
   onOpenProviderConsumed,
+  onClose,
 }: ChatProvidersSettingsProps) {
   const providersRef = useRef(providers);
-  // Re-render when a listing learns model names.
   useModelDisplayNamesVersion();
   const seededProviderTypeRef = useRef<string | null>(null);
   const seededModelsRef = useRef<string[]>([]);
-  // One object per automatic load: a reopened form reuses the key, never the request.
   const autoLoadedCatalogRef = useRef<{ key: string } | null>(null);
   const [page, setPage] = useState<"list" | "form">("list");
   const t = useT();
+  const navigate = useNavigate();
   const [providerType, setProviderType] = useState<string>("");
   const [apiKey, setApiKey] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
@@ -407,7 +471,9 @@ export function ChatProvidersSettings({
   const [baseUrlDraft, setBaseUrlDraft] = useState("");
   const [apiType, setApiType] = useState<ConnectionApiType>("chat_completions");
   const [maxOutputTokensDraft, setMaxOutputTokensDraft] = useState("");
-  // A pre-percent token limit, kept until a percent replaces it.
+  const [firstTokenModeDraft, setFirstTokenModeDraft] =
+    useState<FirstTokenMode>("settings");
+  const [firstTokenMinutesDraft, setFirstTokenMinutesDraft] = useState("");
   const [legacyAutoCompactTokens, setLegacyAutoCompactTokens] = useState<
     number | null
   >(null);
@@ -415,9 +481,8 @@ export function ChatProvidersSettings({
   const [autoCompactByModelDraft, setAutoCompactByModelDraft] = useState<
     Record<string, string>
   >({});
-  // Which model the slider edits; "" is the setting for all models.
   const [autoCompactScope, setAutoCompactScope] = useState("");
-  const [compactionModeDraft, setCompactionModeDraft] =
+  const [chosenCompactionMode, setCompactionModeDraft] =
     useState<ProviderCompactionMode>("summary");
   const [extraHeadersDraft, setExtraHeadersDraft] = useState("");
   const [editingBackendProviderType, setEditingBackendProviderType] = useState<
@@ -447,7 +512,6 @@ export function ChatProvidersSettings({
   const [testingDraft, setTestingDraft] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
-  // Re-render when a catalog refresh lands, so the freshness line follows it.
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
   const [pendingDeleteProvider, setPendingDeleteProvider] =
     useState<ExternalProviderConfig | null>(null);
@@ -460,16 +524,27 @@ export function ChatProvidersSettings({
   const [reasoningConfig, setReasoningConfig] = useState<CustomReasoningConfig | null>(null);
   const [autoReloadModels, setAutoReloadModels] = useState(false);
   const [sharedDraft, setSharedDraft] = useState(false);
+  const [requestUsage, setRequestUsage] = useState(false);
+  const [remoteToolsOnly, setRemoteToolsOnly] = useState(false);
+  const [holdMcpTools, setHoldMcpTools] = useState(false);
+  const isRemoteUnsloth = providerType === REMOTE_UNSLOTH_PROVIDER_TYPE;
+  const remoteToolsRef = useRef<HTMLButtonElement | null>(null);
+  const showRemoteTools = useSettingsDialogStore(
+    (s) => s.scrollTarget === "connections-remote-tools",
+  );
+  useEffect(() => {
+    if (!showRemoteTools || page !== "form" || !isRemoteUnsloth || !advancedOpen) return;
+    const frame = window.requestAnimationFrame(() => {
+      remoteToolsRef.current?.scrollIntoView({ block: "center" });
+      remoteToolsRef.current?.focus({ preventScroll: true });
+      useSettingsDialogStore.getState().consumeScrollTarget("connections-remote-tools");
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [showRemoteTools, page, isRemoteUnsloth, advancedOpen]);
   const isAccountOwner = useIsAccountOwner();
   const loginMode = useLoginMode();
   const modelFieldsAtOpenRef = useRef<string | null>(null);
   const reduceMotion = useReducedMotion();
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
-  const setConnectionsEnabled = useExternalProvidersStore(
-    (s) => s.setConnectionsEnabled,
-  );
   const [newModelCheckDraft, setNewModelCheckDraft] =
     useState<NewModelCheckInterval>("daily");
   const isCustomProvider = isCustomProviderType(providerType);
@@ -477,14 +552,21 @@ export function ChatProvidersSettings({
     providerType,
     decisionsOnly: apiType === "systemone",
   });
-  // a connection being created has no stored type yet, so only the UI type can decide
   const supportsMaxOutputTokens = supportsProviderMaxOutputTokens(
     providerType,
     editingProviderId ? editingBackendProviderType : null,
   ) && !decisionsOnly;
-  // ChatGPT sign-in runs through the Codex route, which has no compaction of its own.
   const supportsAutoCompactTokens =
-    Boolean(providerType) && providerType !== "openai_codex" && !decisionsOnly;
+    Boolean(providerType) && providerType !== "github_copilot" && !decisionsOnly;
+  const compactingProvider = compactingProviderName(providerType);
+  const compactionModeDraft =
+    chosenCompactionMode === "provider" && !compactingProvider
+      ? "summary"
+      : chosenCompactionMode;
+  const supportsFirstTokenWait =
+    supportsAutoCompactTokens &&
+    providerType !== "openai_codex" &&
+    providerType !== REMOTE_UNSLOTH_PROVIDER_TYPE;
   const autoCompactModels = useMemo(
     () => [...new Set([...selectedModelIds, ...parseManualModelIds(manualModelIds)])],
     [selectedModelIds, manualModelIds],
@@ -526,9 +608,8 @@ export function ChatProvidersSettings({
     (!editingProviderId || editingBackendProviderType === "custom");
   const showCustomReasoning =
     isCustomReasoningConnection && apiType === "chat_completions";
-  // Unsloth runs Search, Tools, MCP and RAG on this machine for any provider advertising the
-  // capability, with no extra opt-in. Say so where the connection is created: tool results
-  // also travel back to the provider as the next turn's input.
+  const showHoldMcpTools =
+    showCustomReasoning || ["vllm", "sglang", "ollama"].includes(providerType);
   const runsStudioToolsLocally =
     !decisionsOnly &&
     providerModelSupportsStudioTools(
@@ -542,7 +623,6 @@ export function ChatProvidersSettings({
       setApiKey("");
     }
     formCheckRequestRef.current += 1;
-    // The retired load no longer owns the form, so it will not clear this itself.
     setModelsLoading(false);
     checkedKeyRef.current = "";
     setFormCheck(null);
@@ -562,7 +642,6 @@ export function ChatProvidersSettings({
     () => new Map(registry.map((entry) => [entry.provider_type, entry])),
     [registry],
   );
-  // Decision-only connections (TypeSafe, Liquid AI) sit last, below the menu's fold.
   const menuRegistry = useMemo(() => {
     const visible = registry.filter(
       (entry) => !HIDDEN_PROVIDER_TYPES.has(entry.provider_type),
@@ -574,7 +653,6 @@ export function ChatProvidersSettings({
       ...visible.filter(isDecision),
     ];
   }, [registry]);
-  // The form's picker lists what the gallery lists, in the same groups.
   const pickerGroups = useMemo(
     () => buildConnectionGallery(menuRegistry),
     [menuRegistry],
@@ -582,13 +660,16 @@ export function ChatProvidersSettings({
   const selectedProviderContract = registryByType.get(
     toExternalBackendProviderType(providerType),
   );
-  const usesOAuth = selectedProviderContract?.auth_kind === "chatgpt_oauth";
-
-  const isCodexSubscription = usesOAuth;
+  const isCodexSubscription = selectedProviderContract?.auth_kind === "chatgpt_oauth";
+  const isCopilotSubscription = selectedProviderContract?.auth_kind === "github_oauth";
+  const usesOAuth = isCodexSubscription || isCopilotSubscription;
+  const isClaudeAgent = providerType === CLAUDE_AGENT_PROVIDER_TYPE;
+  const claudeAgentOff =
+    registryByType.get(CLAUDE_AGENT_PROVIDER_TYPE)?.available_but_off === true;
+  const claudeAgentNames = useClaudeAgentModelNames((state) => state.names);
   const modelIdsEditable =
     selectedProviderContract?.model_ids_editable !== false;
-  const showApiKeyField =
-    !usesOAuth && !customPresetSkipsApiKeyField(providerType);
+  const showApiKeyField = !usesOAuth && !isClaudeAgent;
   const isCuratedModelList = useMemo(() => {
     return registryByType.get(providerType)?.model_list_mode === "curated";
   }, [registryByType, providerType]);
@@ -602,6 +683,14 @@ export function ChatProvidersSettings({
       ? "curated"
       : "remote";
   const remoteAllowsManual = allowsManualModelIdsWithCatalog(providerType);
+  const typedModelIds = useMemo(
+    () => (remoteAllowsManual ? parseManualModelIds(manualModelIds) : []),
+    [remoteAllowsManual, manualModelIds],
+  );
+  const checkedModelIds = useMemo(
+    () => [...new Set([...selectedModelIds, ...typedModelIds])],
+    [selectedModelIds, typedModelIds],
+  );
   const formModelCount =
     isManualModelList || remoteAllowsManual
       ? new Set([...selectedModelIds, ...parseManualModelIds(manualModelIds)])
@@ -619,15 +708,25 @@ export function ChatProvidersSettings({
     availableModels.length > 0;
   const missingModelCatalogBaseUrl =
     supportsRemoteModelCatalog(providerType) && baseUrlDraft.trim().length === 0;
-  // A switched-off connection is still editable, so lookups cover both lists.
   const allProviders = useMemo(
     () => [...providers, ...disabledProviders],
     [providers, disabledProviders],
   );
+  const storedIcon = useProviderIcon(editingProviderId);
+  // undefined = unchanged, null = default; written on save.
+  const [iconDraft, setIconDraft] = useState<string | null | undefined>(undefined);
+  const shownIcon = iconDraft === undefined ? (storedIcon ?? null) : iconDraft;
+  const storedShape = useProviderIconShape(editingProviderId);
+  const [shapeDraft, setShapeDraft] = useState<ProviderIconShape | undefined>(undefined);
+  const shownShape = shapeDraft ?? storedShape;
   const editingProvider = editingProviderId
     ? allProviders.find((provider) => provider.id === editingProviderId)
     : undefined;
   const editingProviderHasSavedKey = Boolean(editingProvider?.hasApiKey);
+  const copilotModel = editingProvider?.models[0];
+  const copilotNeedsSignIn = isCopilotSubscription && editingProvider?.authStatus !== "connected";
+  const copilotChatEnabled = Boolean(copilotModel) &&
+    providers.some((provider) => provider.id === editingProviderId);
   const showShareToggle =
     isAccountOwner &&
     !usesOAuth &&
@@ -635,13 +734,13 @@ export function ChatProvidersSettings({
   const selectedProviderLabel = isCustomProviderType(providerType)
     ? customProviderDisplayName(providerType)
     : selectedProviderContract?.display_name;
-  // A saved connection reads as its name; only an unsaved draft is "New".
   const formTitle = editingProviderId
     ? editingProvider?.name || selectedProviderLabel || "Edit"
     : selectedProviderLabel
       ? `New ${selectedProviderLabel}`
       : "New";
   const missingModelCatalogApiKey =
+    !usesOAuth &&
     !isCustomProvider &&
     !isCuratedModelList &&
     !hasPublicModelCatalog(providerType) &&
@@ -659,47 +758,49 @@ export function ChatProvidersSettings({
     mutatingProvider ||
     isManualModelList ||
     missingModelCatalogBaseUrl ||
-    missingModelCatalogApiKey;
+    missingModelCatalogApiKey ||
+    copilotNeedsSignIn;
   const loadModelsTitle =
     isManualModelList && isCustomProvider
-      ? "This connection uses manual model IDs"
+      ? "This provider uses manual model IDs"
       : providerType === "openai_codex"
         ? "Load the models this ChatGPT plan can reach"
         : isCuratedModelList
-          ? "Full catalog is not fetched for this connection"
+          ? "Full catalog is not fetched for this provider"
         : missingModelCatalogBaseUrl
           ? "Enter a Base URL before loading models"
           : missingModelCatalogApiKey
             ? "Enter an API key before loading models"
-            : undefined;
+            : copilotNeedsSignIn
+              ? "Connect with GitHub before loading models"
+              : undefined;
   const [showOlderModels, setShowOlderModels] = useState(false);
   const catalogVersion = useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
   const filteredAvailableModels = useMemo(() => {
-    const query = modelSearchQuery.trim().toLowerCase();
-    if (query) {
-      // A search reaches the folded older models too.
-      return availableModels.filter(
-        (model) =>
-          model.toLowerCase().includes(query) ||
-          providerModelDisplayName(providerType, model).toLowerCase().includes(query),
+    const terms = compactSearchTerms(modelSearchQuery);
+    if (terms.length > 0) {
+      return availableModels.filter((model) =>
+        compactHaystackHasTerms(
+          compactSearchHaystack(model, providerModelDisplayName(providerType, model)),
+          terms,
+        ),
       );
     }
     if (showOlderModels) return availableModels;
-    const selected = new Set(selectedModelIds);
+    const selected = new Set(checkedModelIds);
     return availableModels.filter(
       (model) => selected.has(model) || !isOlderModel(providerType, model),
     );
-  }, [availableModels, modelSearchQuery, providerType, showOlderModels, selectedModelIds, catalogVersion]);
+  }, [availableModels, modelSearchQuery, providerType, showOlderModels, checkedModelIds, catalogVersion]);
   const olderModelCount = useMemo(() => {
-    const selected = new Set(selectedModelIds);
+    const selected = new Set(checkedModelIds);
     return availableModels.filter(
       (model) => !selected.has(model) && isOlderModel(providerType, model),
     ).length;
-  }, [availableModels, providerType, selectedModelIds, catalogVersion]);
+  }, [availableModels, providerType, checkedModelIds, catalogVersion]);
   const keyOptional = isCustomProvider && !isCloudPresetProviderType(providerType);
   const apiKeyUrl =
     customProviderApiKeyUrl(providerType) ?? selectedProviderContract?.api_key_url ?? null;
-  // Without a key field the rejection has nowhere to show but the Models strip.
   const keyRejected = formCheck?.state === "error" && formCheck.auth && showApiKeyField;
   const canTestDraft =
     !usesOAuth &&
@@ -717,7 +818,6 @@ export function ChatProvidersSettings({
     const autoLoad = { key: autoLoadCatalogKey };
     autoLoadedCatalogRef.current = autoLoad;
     void loadModels({ autoLoad });
-    // Leaving the form or unmounting retires the request, so its response cannot write stale state.
     return () => {
       if (autoLoadedCatalogRef.current === autoLoad) autoLoadedCatalogRef.current = null;
     };
@@ -743,7 +843,6 @@ export function ChatProvidersSettings({
     return () => window.clearTimeout(timer);
   }, [apiKey, page, providerType]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The list and the form share one scroller; each opens at its top, not where the other was left.
   const pageTopRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     pageTopRef.current?.scrollIntoView({ block: "start" });
@@ -752,19 +851,18 @@ export function ChatProvidersSettings({
   useEffect(() => {
     if (page !== "list") return;
     setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
+    return visibleInterval(() => setNow(Date.now()), 30_000);
   }, [page]);
 
   useEffect(() => {
-    if (page !== "list" || !providersReady || !connectionsEnabled) return;
+    if (page !== "list" || !providersReady) return;
     const { checks: known } = useConnectionChecksStore.getState();
     for (const provider of providers) {
       const last = known[provider.id];
       if (last && Date.now() - last.checkedAt < CONNECTION_CHECK_TTL_MS) continue;
       void checkConnection(provider, { interactive: false });
     }
-  }, [page, providersReady, connectionsEnabled, providers]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [page, providersReady, providers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     let active = true;
@@ -782,7 +880,6 @@ export function ChatProvidersSettings({
 
   useEffect(() => {
     const entry = registryByType.get(providerType);
-    // A refreshed registry replaces only a list still showing its suggestions.
     if (entry && availableModels === seededModelsRef.current) seedModels(entry);
   }, [registryByType]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -791,6 +888,8 @@ export function ChatProvidersSettings({
     if (seededProviderTypeRef.current === providerType) return;
     seededProviderTypeRef.current = providerType;
     setMaxOutputTokensDraft("");
+    setFirstTokenModeDraft("settings");
+    setFirstTokenMinutesDraft("");
     setLegacyAutoCompactTokens(null);
     setAutoCompactPercentDraft("");
     setAutoCompactByModelDraft({});
@@ -799,6 +898,8 @@ export function ChatProvidersSettings({
     setExtraHeadersDraft("");
     setApiType("chat_completions");
     setReasoningConfig(null);
+    setRequestUsage(false);
+    setHoldMcpTools(false);
     setEditingBackendProviderType(null);
     const entry = registryByType.get(providerType);
     if (!entry) {
@@ -857,7 +958,7 @@ export function ChatProvidersSettings({
         if (showSpinner) {
           const message =
             error instanceof Error ? error.message : "Unknown error";
-          toast.error(`Failed to load connections: ${message}`);
+          toast.error(`Failed to load providers: ${message}`);
         }
         // Ready even on failure, or the deep link stays dead offline.
         if (isMounted) setProvidersReady(true);
@@ -897,12 +998,16 @@ export function ChatProvidersSettings({
     codexCatalogRequestRef.current += 1;
     setModelsLoading(false);
     setEditingProviderId(null);
+    setIconDraft(undefined);
+    setShapeDraft(undefined);
     setApiKey("");
 
     setClearApiKeyRequested(false);
     setShowApiKey(false);
     setBaseUrlDraft("");
     setMaxOutputTokensDraft("");
+    setFirstTokenModeDraft("settings");
+    setFirstTokenMinutesDraft("");
     setLegacyAutoCompactTokens(null);
     setAutoCompactPercentDraft("");
     setAutoCompactByModelDraft({});
@@ -922,6 +1027,9 @@ export function ChatProvidersSettings({
     setAutoReloadModels(false);
     setNewModelCheckDraft("daily");
     setSharedDraft(false);
+    setRequestUsage(false);
+    setRemoteToolsOnly(false);
+    setHoldMcpTools(false);
     modelFieldsAtOpenRef.current = null;
     formCheckRequestRef.current += 1;
     checkedKeyRef.current = "";
@@ -943,17 +1051,40 @@ export function ChatProvidersSettings({
     setPage("form");
   }
 
+  async function startCopilotChat() {
+    if (!editingProviderId || !copilotModel || !copilotChatEnabled) return;
+    const newChat = crypto.randomUUID();
+    useExternalProvidersStore.getState().setChatModelRequest({
+      checkpoint: buildExternalModelId(editingProviderId, copilotModel),
+      newChat,
+    });
+    applyTemporaryChatDefault();
+    await navigate({ to: "/chat", search: { new: newChat } });
+    if (onClose) onClose();
+    else useSettingsDialogStore.getState().closeDialog();
+  }
+
   function closeForm() {
     resetForm();
     setPage("list");
   }
 
-  function toggleModel(modelId: string) {
-    setSelectedModelIds((prev) =>
-      prev.includes(modelId)
-        ? prev.filter((id) => id !== modelId)
-        : [...prev, modelId],
+  function uncheckModels(drop: ReadonlySet<string>) {
+    const next = uncheckModelIds(
+      selectedModelIds,
+      remoteAllowsManual ? manualModelIds : "",
+      drop,
     );
+    setSelectedModelIds(next.selected);
+    if (remoteAllowsManual) setManualModelIds(next.manualText);
+  }
+
+  function toggleModel(modelId: string) {
+    if (checkedModelIds.includes(modelId)) {
+      uncheckModels(new Set([modelId]));
+    } else {
+      setSelectedModelIds((prev) => [...prev, modelId]);
+    }
   }
 
   function selectAllModels() {
@@ -963,8 +1094,7 @@ export function ChatProvidersSettings({
   }
 
   function clearModelSelection() {
-    const visible = new Set(filteredAvailableModels);
-    setSelectedModelIds((prev) => prev.filter((id) => !visible.has(id)));
+    uncheckModels(new Set(filteredAvailableModels));
   }
 
   function parseBaseUrlForProvider(
@@ -975,7 +1105,7 @@ export function ChatProvidersSettings({
     const trimmed = input.trim();
     if (!trimmed) {
       if (required) {
-        throw new Error("Base URL is required for this connection.");
+        throw new Error("Base URL is required for this provider.");
       }
       return null;
     }
@@ -985,6 +1115,33 @@ export function ChatProvidersSettings({
     return apiType === "systemone"
       ? (baseUrl?.replace(/\/systemone$/, "") ?? null)
       : baseUrl;
+  }
+
+  function savedServerUrl(provider: ExternalProviderConfig): string {
+    const entry = registryByType.get(toExternalBackendProviderType(provider.providerType));
+    return provider.baseUrl || entry?.base_url || "";
+  }
+
+  function savedKeyStaysBehind(): boolean {
+    if (!editingProvider || clearApiKeyRequested) return false;
+    try {
+      return pointsToAnotherServer(
+        savedServerUrl(editingProvider),
+        parseBaseUrlForProvider(baseUrlDraft, false, providerType),
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function parseFirstTokenMinutes(): number | null {
+    if (firstTokenModeDraft !== "custom") return firstTokenModeDraft === "unlimited" ? 0 : null;
+    const trimmed = firstTokenMinutesDraft.trim();
+    const value = Number(trimmed);
+    if (!/^\d+$/.test(trimmed) || value < 1 || value > FIRST_TOKEN_TIMEOUT_MAX_MINUTES) {
+      throw new Error(t("settings.chat.firstTokenRange"));
+    }
+    return value;
   }
 
   function parseMaxOutputTokens(input: string): number | null {
@@ -997,7 +1154,6 @@ export function ChatProvidersSettings({
     if (!Number.isSafeInteger(value)) {
       throw new Error("Max Tokens limit must be a safe integer.");
     }
-    // getExternalMaxOutputTokens raises a sub-floor cap anyway, so say so instead of storing it
     const floor = Math.max(
       PROVIDER_MAX_OUTPUT_TOKENS_MIN,
       getExternalMinOutputTokens(providerType),
@@ -1015,16 +1171,15 @@ export function ChatProvidersSettings({
     keepSelection = false,
   }: {
     autoLoad?: { key: string };
-    /** Nobody asked for this load, so it must not untick an id the fresh list happens to lack. */
     keepSelection?: boolean;
   } = {}): Promise<{ listed: string[]; ticked: string[] } | null> {
     const silent = autoLoad !== undefined;
     if (!providerType) {
-      toast.error("Choose a connection first.");
+      toast.error("Choose a provider first.");
       return null;
     }
     if (isCustomProvider && !supportsRemoteModelCatalog(providerType)) {
-      toast.info("This connection uses manual model IDs.");
+      toast.info("This provider uses manual model IDs.");
       return null;
     }
     if (providerType === "openai_codex") {
@@ -1036,20 +1191,22 @@ export function ChatProvidersSettings({
         (candidate) => candidate.id === editingProviderId,
       );
       setModelsLoading(true);
-      // Live checkboxes: a reload re-reads the catalog without reverting unsaved edits.
       const applied = await applyCodexSubscriptionModels(
         editingProviderId,
         selectedModelIds,
         provider?.authStatus,
         true,
       ).catch(() => true);
-      // Only the request that still owns the form clears the shared flag.
       if (applied) setModelsLoading(false);
+      return null;
+    }
+    if (copilotNeedsSignIn) {
+      toast.info("Sign in with GitHub first.");
       return null;
     }
     if (isCuratedModelList) {
       toast.info(
-        "This connection has a very large model catalog. Use the suggestions and add model IDs manually — full list is not fetched.",
+        "This provider has a very large model catalog. Use the suggestions and add model IDs manually — full list is not fetched.",
       );
       return null;
     }
@@ -1063,12 +1220,13 @@ export function ChatProvidersSettings({
       return null;
     }
     if (
+      !usesOAuth &&
       editingProvider?.hasApiKey &&
       !apiKey.trim() &&
       baseUrlDraft.trim() !== editingProvider.baseUrl
     ) {
       // The saved key only goes to the saved server, so the backend would list that server's models.
-      toast.info("Save the new Base URL first, then load its models.");
+      toast.info(savedKeyStaysBehind() ? OTHER_SERVER_MESSAGE : "Save the new Base URL first, then load its models.");
       return null;
     }
     const typedKey = apiKey.trim();
@@ -1107,7 +1265,6 @@ export function ChatProvidersSettings({
       }
       const models = await listProviderModels({
         providerType: backendProviderType,
-
         providerId: editingProviderId,
         apiKey: silent ? "" : typedKey,
         baseUrl,
@@ -1116,9 +1273,9 @@ export function ChatProvidersSettings({
       });
       if (silent && autoLoadedCatalogRef.current !== autoLoad) return null;
       if (!owned()) return null;
-      // The picker keeps only ids, so per-model capabilities are learned here or lost.
-      learnCatalogModelCapabilities(providerType, models);
+      learnCatalogModelCapabilities(providerType, models, baseUrl);
       learnModelDisplayNames(providerType, models);
+      if (editingProviderId) learnServedWindows({ id: editingProviderId, baseUrl }, models);
       const registryDefaults = supportsRemoteModelCatalog(providerType)
         ? []
         : liveModelSeeds(
@@ -1144,7 +1301,6 @@ export function ChatProvidersSettings({
         const kept = keepSelection
           ? selectedModelIds
           : selectedModelIds.filter((id) => modelIds.includes(id));
-        // A new connection starts with the provider's newest models ticked. Gateways list too many to guess.
         if (
           !editingProviderId &&
           kept.length === 0 &&
@@ -1171,7 +1327,7 @@ export function ChatProvidersSettings({
         setFormCheck({
           state: "ok",
           message: [
-            sendsKey ? "Key accepted" : "Connected",
+            sendsKey && !usesOAuth ? "Key accepted" : "Connected",
             count,
             ticked.length > 0 ? `${ticked.length} suggested ticked` : "",
           ]
@@ -1183,7 +1339,6 @@ export function ChatProvidersSettings({
         const record = providersRef.current.find(
           (provider) => provider.id === editingProviderId,
         );
-        // Only the saved key and endpoint list the saved connection.
         const listedSavedConnection =
           silent || (!apiKey.trim() && baseUrlDraft.trim() === (record?.baseUrl ?? ""));
         const fresh =
@@ -1239,8 +1394,7 @@ export function ChatProvidersSettings({
       !apiKey.trim() &&
       baseUrlDraft.trim() !== editingProvider.baseUrl
     ) {
-      // The saved key only goes to the saved server, so the check would answer for that one.
-      toast.info("Save the new Base URL first, then test it.");
+      toast.info(savedKeyStaysBehind() ? OTHER_SERVER_MESSAGE : "Save the new Base URL first, then test it.");
       return;
     }
     const request = ++formCheckRequestRef.current;
@@ -1261,7 +1415,7 @@ export function ChatProvidersSettings({
             providerType,
             parseBaseUrlForProvider(baseUrlDraft, isCustomProvider, providerType),
           )
-            ? (selectedModelIds[0] ?? parseManualModelIds(manualModelIds)[0] ?? null)
+            ? probeModelId(selectedModelIds, manualModelIds, availableModels)
             : null,
       });
       if (request !== formCheckRequestRef.current) return;
@@ -1288,7 +1442,7 @@ export function ChatProvidersSettings({
     const backendProviderType = toExternalBackendProviderType(providerType);
     const entry = registryByType.get(backendProviderType);
     if (entry?.auth_kind !== "chatgpt_oauth") {
-      throw new Error("This connection does not support ChatGPT authorization.");
+      throw new Error("This provider does not support subscription authorization.");
     }
 
     setMutatingProvider(true);
@@ -1309,12 +1463,8 @@ export function ChatProvidersSettings({
         hasApiKey: created.has_api_key,
         authKind: created.auth_kind,
         authStatus: created.auth_status,
-        createdAt: Number.isFinite(Date.parse(created.created_at))
-          ? Date.parse(created.created_at)
-          : Date.now(),
-        updatedAt: Number.isFinite(Date.parse(created.updated_at))
-          ? Date.parse(created.updated_at)
-          : Date.now(),
+        createdAt: parseServerTime(created.created_at),
+        updatedAt: parseServerTime(created.updated_at),
       };
       const nextProviders = [
         ...providersRef.current.filter((current) => current.id !== created.id),
@@ -1333,7 +1483,7 @@ export function ChatProvidersSettings({
 
   async function addProvider() {
     if (!providerType) {
-      toast.error("Choose a connection first.");
+      toast.error("Choose a provider first.");
       return;
     }
     const backendProviderType = toExternalBackendProviderType(providerType);
@@ -1344,6 +1494,8 @@ export function ChatProvidersSettings({
     if (
       !keyOptional &&
       selectedRegistryEntry?.auth_kind !== "chatgpt_oauth" &&
+      selectedRegistryEntry?.auth_kind !== "github_oauth" &&
+      !isClaudeAgent &&
       !apiKey.trim()
     ) {
       toast.error("API key is required.");
@@ -1367,23 +1519,26 @@ export function ChatProvidersSettings({
         ]
       : [...selectedModelIds],
     );
+    const manualModelsToSave = remoteAllowsManual
+      ? manualIds.filter((id) => modelsToSave.includes(id))
+      : [];
     if (manualOnly) {
       if (modelsToSave.length === 0) {
         toast.error("Add at least one model ID.");
         return;
       }
     } else if (modelsToSave.length === 0) {
-      // Nothing chosen yet: list what the key or server offers and tick the suggestions, so one more click adds it.
       const canList =
         !isCuratedModelList &&
         (!supportsRemoteModelCatalog(providerType) || baseUrlDraft.trim().length > 0);
       const loaded = canList ? await loadModels() : null;
+      const imagesOnly = isRemoteUnsloth && loaded !== null && loaded.listed.length === 0;
       if (loaded && loaded.ticked.length > 0) {
-        toast.info("Review the ticked models, then add the connection.");
-      } else if (loaded || !canList) {
+        toast.info("Review the ticked models, then add the provider.");
+      } else if (!imagesOnly && (loaded || !canList)) {
         toast.error(remoteAllowsManual ? "Add at least one model ID." : "Select at least one model.");
       }
-      return;
+      if (!imagesOnly) return;
     }
     setMutatingProvider(true);
     try {
@@ -1394,6 +1549,9 @@ export function ChatProvidersSettings({
       );
       const maxOutputTokens = supportsMaxOutputTokens
         ? parseMaxOutputTokens(maxOutputTokensDraft)
+        : undefined;
+      const firstTokenTimeoutMinutes = supportsFirstTokenWait
+        ? (parseFirstTokenMinutes() ?? undefined)
         : undefined;
       const autoCompactPercent = supportsAutoCompactTokens
         ? parseAutoCompactPercent(autoCompactPercentDraft)
@@ -1408,10 +1566,12 @@ export function ChatProvidersSettings({
         baseUrl,
         apiType: providerType === LEGACY_CUSTOM_PROVIDER_TYPE ? apiType : undefined,
         models: modelsToSave,
+        manualModels: manualModelsToSave,
         availableModels: manualOnly
           ? []
           : pruneProviderModelIds(providerType, availableModels),
         maxOutputTokens,
+        firstTokenTimeoutMinutes,
         autoCompactPercent: autoCompactPercent ?? undefined,
         ...(Object.keys(autoCompactPercentByModel).length > 0
           ? { autoCompactPercentByModel }
@@ -1424,44 +1584,28 @@ export function ChatProvidersSettings({
           : undefined,
         extraHeaders,
         ...(showShareToggle && sharedDraft ? { shared: true } : {}),
+        ...(showCustomReasoning && requestUsage ? { requestUsage: true } : {}),
+        ...(isRemoteUnsloth && remoteToolsOnly ? { remoteToolsOnly: true } : {}),
+        ...(showHoldMcpTools && holdMcpTools ? { holdMcpTools: true } : {}),
         apiKey: apiKey.trim(),
 
       });
-      const createdAt = Number.isFinite(Date.parse(created.created_at))
-        ? Date.parse(created.created_at)
-        : Date.now();
-      const updatedAt = Number.isFinite(Date.parse(created.updated_at))
-        ? Date.parse(created.updated_at)
-        : Date.now();
       const uiProviderType = isCustomProvider
         ? providerType
         : created.provider_type;
       const provider: ExternalProviderConfig = {
         id: created.id,
         providerType: uiProviderType,
-        backendProviderType: created.provider_type,
-        name: created.display_name,
-        baseUrl: created.base_url ?? "",
-        ...connectionApiFields(created.api_type),
+        ...savedConnectionFields(created),
         models: modelsToSave,
+        manualModels: manualModelsToSave,
         availableModels: manualOnly
           ? []
           : pruneProviderModelIds(providerType, availableModels),
-        maxOutputTokens: created.max_output_tokens ?? undefined,
-        autoCompactTokens: created.auto_compact_tokens ?? undefined,
-        autoCompactPercent: normalizeAutoCompactPercent(created.auto_compact_percent),
-        autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
-          created.auto_compact_percent_by_model,
-        ),
-        compactionMode: normalizeCompactionMode(created.compaction_mode),
         extraHeaders: created.extra_headers ?? extraHeaders,
         reasoningConfig: created.provider_type === "custom"
           ? normalizeCustomReasoningConfig(created.reasoning_config)
           : undefined,
-
-        hasApiKey: created.has_api_key,
-        shared: created.shared === true,
-
         authKind: created.auth_kind,
         authStatus: created.auth_status,
         autoReloadModels:
@@ -1470,18 +1614,19 @@ export function ChatProvidersSettings({
         isReasoningModel: supportsProviderReasoningToggle(uiProviderType)
           ? isReasoningModel
           : undefined,
-        createdAt,
-        updatedAt,
+        createdAt: parseServerTime(created.created_at),
       };
       onProvidersChange([
         ...useExternalProvidersStore.getState().providers.filter((p) => p.id !== created.id),
         provider,
       ]);
       void refreshProviderModelCatalogs([provider]);
+      if (iconDraft) useProviderIconsStore.getState().setIcon(created.id, iconDraft);
+      if (shapeDraft) useProviderIconsStore.getState().setShape(created.id, shapeDraft);
       resetForm();
         setPage("list");
       toast.success(
-        "Connection added.",
+        "Provider added.",
         isDecisionConnection(provider)
           ? {
               action: {
@@ -1496,7 +1641,7 @@ export function ChatProvidersSettings({
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
-      toast.error(`Failed to add connection: ${message}`);
+      toast.error(`Failed to add provider: ${message}`);
     } finally {
       setMutatingProvider(false);
     }
@@ -1508,7 +1653,7 @@ export function ChatProvidersSettings({
       (provider) => provider.id === editingProviderId,
     );
     if (!existing) {
-      toast.error("Connection not found.");
+      toast.error("Provider not found.");
       return;
     }
     const isEditingCustomProvider =
@@ -1524,7 +1669,7 @@ export function ChatProvidersSettings({
     const editingContract = registryByType.get(
       toExternalBackendProviderType(existing.providerType),
     );
-    const isEditingOAuthProvider = existing.authKind === "chatgpt_oauth";
+    const isEditingOAuthProvider = existing.authKind === "chatgpt_oauth" || existing.authKind === "github_oauth";
     if (
       (!isEditingCustomProvider || isCloudPresetProviderType(existing.providerType)) &&
       !isEditingOAuthProvider &&
@@ -1561,7 +1706,7 @@ export function ChatProvidersSettings({
         return;
       }
     } else if (remoteAllowsManual) {
-      if (modelsToSave.length === 0) {
+      if (modelsToSave.length === 0 && !(isRemoteUnsloth && existing.models.length === 0)) {
         toast.error("Add at least one model ID.");
         return;
       }
@@ -1585,6 +1730,9 @@ export function ChatProvidersSettings({
     const availableModelsToSave = manualOnly
       ? []
       : pruneProviderModelIds(existing.providerType, availableModels);
+    const manualModelsToSave = remoteAllowsManual
+      ? manualIds.filter((id) => modelsToSave.includes(id))
+      : [];
     setMutatingProvider(true);
     providerSavesInFlight.add(editingProviderId);
     try {
@@ -1593,8 +1741,14 @@ export function ChatProvidersSettings({
         isEditingCustomProvider,
         existing.providerType,
       );
+      if (credentialEdit.action === "keep" && pointsToAnotherServer(savedServerUrl(existing), baseUrl)) {
+        throw new Error(OTHER_SERVER_MESSAGE);
+      }
       const maxOutputTokens = supportsMaxOutputTokens
         ? parseMaxOutputTokens(maxOutputTokensDraft)
+        : undefined;
+      const firstTokenTimeoutMinutes = supportsFirstTokenWait
+        ? parseFirstTokenMinutes()
         : undefined;
       const autoCompactPercent = supportsAutoCompactTokens
         ? parseAutoCompactPercent(autoCompactPercentDraft)
@@ -1615,11 +1769,12 @@ export function ChatProvidersSettings({
         apiType: providerType === LEGACY_CUSTOM_PROVIDER_TYPE ? apiType : undefined,
         models: keepSavedModels ? undefined : modelsToSave,
         availableModels: keepSavedModels ? undefined : availableModelsToSave,
+        manualModels: keepSavedModels ? undefined : manualModelsToSave,
         maxOutputTokens,
+        firstTokenTimeoutMinutes,
         autoCompactPercent,
         autoCompactPercentByModel,
         ...(autoCompactPercent != null ? { autoCompactTokens: null } : {}),
-        // null clears the column back to the default summary.
         compactionMode: supportsAutoCompactTokens
           ? (compactionModeDraft === "summary" ? null : compactionModeDraft)
           : undefined,
@@ -1629,6 +1784,15 @@ export function ChatProvidersSettings({
         extraHeaders,
         ...(showShareToggle && sharedDraft !== (existing.shared === true)
           ? { shared: sharedDraft }
+          : {}),
+        ...(showCustomReasoning && requestUsage !== (existing.requestUsage === true)
+          ? { requestUsage }
+          : {}),
+        ...(isRemoteUnsloth && remoteToolsOnly !== (existing.remoteToolsOnly === true)
+          ? { remoteToolsOnly }
+          : {}),
+        ...(showHoldMcpTools && holdMcpTools !== (existing.holdMcpTools === true)
+          ? { holdMcpTools }
           : {}),
         ...(credentialEdit.action === "replace"
           ? { apiKey: credentialEdit.apiKey }
@@ -1643,35 +1807,20 @@ export function ChatProvidersSettings({
       ) {
         removeExternalProviderApiKey(editingProviderId);
       }
-      const updatedAt = Number.isFinite(Date.parse(updated.updated_at))
-        ? Date.parse(updated.updated_at)
-        : Date.now();
       const editedProvider: ExternalProviderConfig = {
         ...existing,
-        backendProviderType: updated.provider_type,
-        name: updated.display_name,
-        baseUrl: updated.base_url ?? "",
-        ...connectionApiFields(updated.api_type),
+        ...savedConnectionFields(updated),
         models: keepSavedModels
           ? (updated.models?.length ? updated.models : existing.models)
           : modelsToSave,
         availableModels: keepSavedModels
           ? (updated.available_models?.length ? updated.available_models : existing.availableModels)
           : availableModelsToSave,
-        maxOutputTokens: updated.max_output_tokens ?? undefined,
-        autoCompactTokens: updated.auto_compact_tokens ?? undefined,
-        autoCompactPercent: normalizeAutoCompactPercent(updated.auto_compact_percent),
-        autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
-          updated.auto_compact_percent_by_model,
-        ),
-        compactionMode: normalizeCompactionMode(updated.compaction_mode),
+        manualModels: updated.manual_models ?? manualModelsToSave,
         extraHeaders: updated.extra_headers ?? extraHeaders,
         reasoningConfig: updated.provider_type === "custom"
           ? normalizeCustomReasoningConfig(updated.reasoning_config)
           : undefined,
-
-        hasApiKey: updated.has_api_key,
-        shared: updated.shared === true,
         autoReloadModels:
           existing.providerType === "llama_cpp" ? autoReloadModels : undefined,
         newModelCheck: newModelCheckDraft,
@@ -1680,7 +1829,6 @@ export function ChatProvidersSettings({
         )
           ? isReasoningModel
           : undefined,
-        updatedAt,
       };
       // Live store, not the render snapshot: auto reload may have written during the await.
       const store = useExternalProvidersStore.getState();
@@ -1692,14 +1840,17 @@ export function ChatProvidersSettings({
         onProvidersChange(withEdit(store.providers));
       }
       void refreshProviderModelCatalogs([editedProvider]);
-      // The key or endpoint may have changed, so the old answer no longer stands.
       useConnectionChecksStore.getState().clearCheck(editingProviderId);
-      toast.success("Connection updated.");
+      if (iconDraft !== undefined) {
+        useProviderIconsStore.getState().setIcon(editingProviderId, iconDraft);
+      }
+      if (shapeDraft) useProviderIconsStore.getState().setShape(editingProviderId, shapeDraft);
+      toast.success("Provider updated.");
       resetForm();
         setPage("list");
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
-      toast.error(`Failed to update connection: ${message}`);
+      toast.error(`Failed to update provider: ${message}`);
     } finally {
       providerSavesInFlight.delete(editingProviderId);
       setMutatingProvider(false);
@@ -1792,14 +1943,14 @@ export function ChatProvidersSettings({
 
   async function editProvider(provider: ExternalProviderConfig) {
     if (provider.sharedByOwner) {
-      toast.info("This connection is shared by the owner. Only they can change it.");
+      toast.info("This provider is shared by the owner. Only they can change it.");
       return;
     }
-    // Switching connections retires an in-flight catalog request, including on the branches
-    // below that never reach applyCodexSubscriptionModels.
     codexCatalogRequestRef.current += 1;
     setModelsLoading(false);
     setEditingProviderId(provider.id);
+    setIconDraft(undefined);
+    setShapeDraft(undefined);
     setPage("form");
     setProviderType(provider.providerType);
     setCustomProviderName(
@@ -1814,17 +1965,23 @@ export function ChatProvidersSettings({
     setAutoReloadModels(provider.autoReloadModels === true);
     setNewModelCheckDraft(newModelCheckOf(provider));
     setSharedDraft(provider.shared === true);
+    setRequestUsage(provider.requestUsage === true);
+    setRemoteToolsOnly(provider.remoteToolsOnly === true);
+    setHoldMcpTools(provider.holdMcpTools === true);
     modelFieldsAtOpenRef.current = null;
     formCheckRequestRef.current += 1;
     // A browser-held key prefilled into the field was not typed, so opening the form does not check it.
     checkedKeyRef.current = legacyKey.trim();
     setFormCheck(null);
-    // Folded settings that are in use must not hide behind the fold.
     setAdvancedOpen(
       provider.maxOutputTokens != null ||
+        provider.firstTokenTimeoutMinutes != null ||
         Object.keys(provider.extraHeaders ?? {}).length > 0 ||
         provider.reasoningConfig?.enabled === true ||
         provider.isReasoningModel === true ||
+        provider.requestUsage === true ||
+        provider.remoteToolsOnly === true ||
+        provider.holdMcpTools === true ||
         provider.autoReloadModels === true ||
         newModelCheckOf(provider) !== "daily",
     );
@@ -1839,8 +1996,7 @@ export function ChatProvidersSettings({
         ? (normalizeCustomReasoningConfig(provider.reasoningConfig) ?? null)
         : null,
     );
-    // Seeded at the floor: parseMaxOutputTokens throws below it, so a row stored under one would
-    // fail every unrelated edit. The resolver already reads it as the floor.
+    // Clamp to the floor, or parseMaxOutputTokens throws on unrelated edits.
     setMaxOutputTokensDraft(
       provider.maxOutputTokens == null
         ? ""
@@ -1850,6 +2006,11 @@ export function ChatProvidersSettings({
           ).toString(),
     );
     setLegacyAutoCompactTokens(provider.autoCompactTokens ?? null);
+    const firstTokenMinutes = provider.firstTokenTimeoutMinutes;
+    setFirstTokenModeDraft(
+      firstTokenMinutes == null ? "settings" : firstTokenMinutes === 0 ? "unlimited" : "custom",
+    );
+    setFirstTokenMinutesDraft(firstTokenMinutes ? String(firstTokenMinutes) : "");
     setAutoCompactPercentDraft(
       provider.autoCompactPercent == null
         ? ""
@@ -1895,9 +2056,11 @@ export function ChatProvidersSettings({
         ),
       ]);
       setAvailableModels(catalogModels);
-      const catalogSet = new Set(catalogModels);
-      const selected = provider.models.filter((model) => catalogSet.has(model));
-      const manual = provider.models.filter((model) => !catalogSet.has(model));
+      const { selected, manual } = splitSavedModelIds(
+        provider.models,
+        catalogModels,
+        provider.manualModels ?? [],
+      );
       setSelectedModelIds(selected);
       setManualModelIds(manual.join("\n"));
       modelFieldsAtOpenRef.current = JSON.stringify([selected, manual, catalogModels]);
@@ -1942,7 +2105,6 @@ export function ChatProvidersSettings({
     }
   }
 
-  // Wait for backend data before opening a connection's form.
   const openedProviderRef = useRef<string | null>(null);
   useEffect(() => {
     if (!openProviderId) {
@@ -1955,7 +2117,6 @@ export function ChatProvidersSettings({
     if (newType !== null) {
       if (newType && registry.length === 0) return;
       openedProviderRef.current = openProviderId;
-      // No provider named: the list page is where the gallery of them is.
       if (registryByType.has(newType) || isCustomProviderType(newType)) openAddProvider(newType);
       else closeForm();
       onOpenProviderConsumed?.();
@@ -1972,11 +2133,106 @@ export function ChatProvidersSettings({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openProviderId, providers, providersReady, onOpenProviderConsumed, registry]);
 
+  async function refreshAfterClaudeAgentTurnedOn() {
+    const [registryRows, synced] = await Promise.all([
+      listProviderRegistry(),
+      syncExternalProvidersFromBackend(providersRef.current),
+    ]);
+    setRegistry(registryRows.filter((entry) => !entry.hidden));
+    providersRef.current = synced;
+    onProvidersChange(synced);
+  }
+
+  async function saveClaudeAgent(models: string[], maxTokensDraft: string) {
+    setMutatingProvider(true);
+    try {
+      const maxOutputTokens = parseMaxOutputTokens(maxTokensDraft);
+      const store = useExternalProvidersStore.getState();
+      const existingDisabled = editingProviderId
+        ? store.disabledProviders.find((provider) => provider.id === editingProviderId)
+        : undefined;
+      const existing = editingProviderId
+        ? (store.providers.find((provider) => provider.id === editingProviderId) ??
+          existingDisabled)
+        : undefined;
+      if (editingProviderId && !existing) throw new Error("Provider not found.");
+      let saved: ExternalProviderConfig;
+      if (existing) {
+        const updated = await updateProviderConfig(existing.id, {
+          models,
+          availableModels: [],
+          maxOutputTokens,
+        });
+        saved = {
+          ...existing,
+          models,
+          availableModels: [],
+          maxOutputTokens: updated.max_output_tokens ?? undefined,
+          updatedAt: parseServerTime(updated.updated_at),
+        };
+      } else {
+        const created = await createProviderConfig({
+          providerType: CLAUDE_AGENT_PROVIDER_TYPE,
+          displayName:
+            registryByType.get(CLAUDE_AGENT_PROVIDER_TYPE)?.display_name ??
+            t("claudeAgent.title"),
+          baseUrl: null,
+          models,
+          availableModels: [],
+          maxOutputTokens,
+          apiKey: "",
+        });
+        saved = {
+          id: created.id,
+          providerType: CLAUDE_AGENT_PROVIDER_TYPE,
+          backendProviderType: created.provider_type,
+          name: created.display_name,
+          baseUrl: "",
+          ...connectionApiFields(created.api_type),
+          models,
+          availableModels: [],
+          maxOutputTokens: created.max_output_tokens ?? undefined,
+          extraHeaders: created.extra_headers ?? {},
+          hasApiKey: created.has_api_key,
+          shared: false,
+          authKind: created.auth_kind,
+          authStatus: created.auth_status,
+          createdAt: parseServerTime(created.created_at),
+          updatedAt: parseServerTime(created.updated_at),
+        };
+      }
+      const after = useExternalProvidersStore.getState();
+      if (existingDisabled) {
+        setDisabledProviders(
+          after.disabledProviders.map((provider) =>
+            provider.id === saved.id ? saved : provider,
+          ),
+        );
+      } else {
+        const current = after.providers;
+        onProvidersChange(
+          existing
+            ? current.map((provider) => (provider.id === saved.id ? saved : provider))
+            : [...current.filter((provider) => provider.id !== saved.id), saved],
+        );
+      }
+      toast.success(existing ? "Provider updated." : "Claude Agent connected.");
+      resetForm();
+      setPage("list");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown error";
+      toast.error(`Failed to save provider: ${message}`);
+    } finally {
+      setMutatingProvider(false);
+    }
+  }
+
   async function deleteProvider(providerId: string) {
     setMutatingProvider(true);
     try {
       await deleteProviderConfig(providerId);
       removeExternalProviderApiKey(providerId);
+      useProviderIconsStore.getState().forget(providerId);
       useConnectionChecksStore.getState().clearCheck(providerId);
       const store = useExternalProvidersStore.getState();
       if (store.disabledProviders.some((provider) => provider.id === providerId)) {
@@ -1986,9 +2242,10 @@ export function ChatProvidersSettings({
       } else {
         onProvidersChange(store.providers.filter((provider) => provider.id !== providerId));
       }
+      clearDeletedProviderSelection(providerId);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
-      toast.error(`Failed to delete connection: ${message}`);
+      toast.error(`Failed to delete provider: ${message}`);
     } finally {
       setMutatingProvider(false);
     }
@@ -2009,8 +2266,12 @@ export function ChatProvidersSettings({
         });
       } else if (interactive) {
         await editProvider(provider);
-        toast.info("Authorize this ChatGPT subscription connection.");
+        toast.info("Authorize this ChatGPT subscription.");
       }
+      return;
+    }
+    if (provider.authKind === "github_oauth" && provider.authStatus !== "connected") {
+      if (interactive) await editProvider(provider);
       return;
     }
     const savedKey = provider.hasApiKey
@@ -2019,6 +2280,7 @@ export function ChatProvidersSettings({
     if (
       !savedKey &&
       !provider.hasApiKey &&
+      provider.providerType !== CLAUDE_AGENT_PROVIDER_TYPE &&
       !supportsRemoteModelCatalog(provider.providerType)
     ) {
       if (!interactive) return;
@@ -2026,7 +2288,7 @@ export function ChatProvidersSettings({
       toast.info(
         isCustomProviderType(provider.providerType)
           ? CUSTOM_PROVIDER_MISSING_KEY_MESSAGE
-          : `No API key for ${provider.name}. Add one in Connections and save.`,
+          : `No API key for ${provider.name}. Add one in Model providers and save.`,
       );
       return;
     }
@@ -2036,7 +2298,6 @@ export function ChatProvidersSettings({
         providerType:
           toExternalBackendProviderType(provider.providerType) ??
           provider.providerType,
-
         providerId: provider.id,
         apiKey: savedKey,
         baseUrl: provider.baseUrl || null,
@@ -2103,7 +2364,7 @@ export function ChatProvidersSettings({
       panelKey={modelsPanelKey}
       models={filteredAvailableModels}
       totalCount={availableModels.length}
-      selectedIds={selectedModelIds}
+      selectedIds={checkedModelIds}
       query={modelSearchQuery}
       onQueryChange={setModelSearchQuery}
       olderCount={olderModelCount}
@@ -2119,23 +2380,417 @@ export function ChatProvidersSettings({
   );
 
   if (page === "form") {
+    const advancedSettings = !isCopilotSubscription && (
+      <Collapsible
+        open={advancedOpen}
+        onOpenChange={setAdvancedOpen}
+        className="overflow-hidden"
+      >
+        <CollapsibleTrigger className="group/advanced flex items-center gap-1 rounded-md py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
+          Advanced settings
+          <HugeiconsIcon
+            icon={ChevronDownStandardIcon}
+            className="size-3.5 -rotate-90 transition-transform group-data-[state=open]/advanced:rotate-0"
+          />
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+        <div>
+          {isRemoteUnsloth ? (
+            <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-[minmax(0,1fr)_auto]">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <Label
+                  htmlFor="provider-remote-tools-only"
+                  className="text-sm font-medium"
+                >
+                  {t("settings.apiKeys.remoteToolsOnly.label")}
+                </Label>
+                <p
+                  id="provider-remote-tools-only-help"
+                  className="text-xs leading-snug text-muted-foreground"
+                >
+                  {t("settings.apiKeys.remoteToolsOnly.description")}
+                </p>
+              </div>
+              <Switch
+                className="mt-[var(--ui-title-cap-inset)] justify-self-end"
+                ref={remoteToolsRef}
+                id="provider-remote-tools-only"
+                checked={remoteToolsOnly}
+                onCheckedChange={setRemoteToolsOnly}
+                aria-describedby="provider-remote-tools-only-help"
+              />
+            </div>
+          ) : null}
+          {supportsMaxOutputTokens ? (
+            <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <Label
+                  htmlFor="provider-max-output-tokens"
+                  className="text-sm font-medium"
+                >
+                  Max Tokens limit
+                </Label>
+                <p
+                  id="provider-max-output-tokens-help"
+                  className="text-xs leading-snug text-muted-foreground"
+                >
+                  {externalMaxTokensUnboundedAtMax(providerType, null)
+                    ? "Caps Max Tokens for this provider. Blank lets Max use whatever the model's context window leaves after the prompt."
+                    : "Caps Max Tokens for this provider. Blank uses the model's published output limit, or 32,768 when it has none."}
+                </p>
+              </div>
+              <div className="mt-[var(--ui-title-cap-inset)] flex min-w-0 flex-col gap-1.5 @max-[520px]:mt-0">
+                {/* Text, not type=number: that blanks "131,072" and silently clears the override. */}
+                <Input
+                  id="provider-max-output-tokens"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={maxOutputTokensDraft}
+                  onChange={(event) =>
+                    setMaxOutputTokensDraft(event.target.value)
+                  }
+                  placeholder="Model's limit"
+                  aria-describedby="provider-max-output-tokens-help provider-max-output-tokens-warning"
+                  className="h-9 text-sm"
+                />
+                <p
+                  id="provider-max-output-tokens-warning"
+                  className="text-xs leading-snug text-amber-700 dark:text-amber-400"
+                >
+                  Requests may fail if the provider rejects this value.
+                </p>
+              </div>
+            </div>
+          ) : null}
+          {supportsFirstTokenWait ? (
+            <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <Label
+                  htmlFor="provider-first-token-wait"
+                  className="text-sm font-medium"
+                >
+                  {t("settings.chat.firstTokenLabel")}
+                </Label>
+                <p
+                  id="provider-first-token-wait-help"
+                  className="text-xs leading-snug text-muted-foreground"
+                >
+                  {t("settings.apiKeys.firstTokenWait.description")}
+                </p>
+              </div>
+              <div className="mt-[var(--ui-title-cap-inset)] flex min-w-0 flex-wrap items-center gap-2 @max-[520px]:mt-0">
+                <Select
+                  value={firstTokenModeDraft}
+                  onValueChange={(value) =>
+                    setFirstTokenModeDraft(value as FirstTokenMode)
+                  }
+                >
+                  <SelectTrigger
+                    id="provider-first-token-wait"
+                    aria-describedby="provider-first-token-wait-help"
+                    className="h-9 min-w-0 flex-1 text-sm"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="settings">
+                      {t("settings.apiKeys.firstTokenWait.useSettings")}
+                    </SelectItem>
+                    <SelectItem value="custom">
+                      {t("settings.chat.firstTokenCustom")}
+                    </SelectItem>
+                    <SelectItem value="unlimited">
+                      {t("settings.chat.firstTokenUnlimited")}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+                {firstTokenModeDraft === "custom" ? (
+                  <>
+                    <Input
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      value={firstTokenMinutesDraft}
+                      onChange={(event) => setFirstTokenMinutesDraft(event.target.value)}
+                      aria-label={t("settings.chat.firstTokenMinutes")}
+                      placeholder="60"
+                      className="h-9 w-24 text-sm"
+                    />
+                    <p className="basis-full text-xs text-muted-foreground">
+                      {t("settings.chat.firstTokenRange")}
+                    </p>
+                  </>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          {providerType !== "openai_codex" ? (
+            <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <Label
+                  htmlFor="provider-extra-headers"
+                  className="text-sm font-medium"
+                >
+                  Extra headers
+                </Label>
+                <p
+                  id="provider-extra-headers-help"
+                  className="text-xs leading-snug text-muted-foreground"
+                >
+                  One per line, as Name: value. {"{{CHAT_SESSION_ID}}"} is the open chat.
+                </p>
+              </div>
+              <Textarea
+                id="provider-extra-headers"
+                value={extraHeadersDraft}
+                onChange={(event) => setExtraHeadersDraft(event.target.value)}
+                placeholder={"X-Title: Unsloth\nX-Session-Id: {{CHAT_SESSION_ID}}"}
+                aria-describedby="provider-extra-headers-help"
+                className="min-h-20 font-mono text-xs md:text-xs"
+              />
+            </div>
+          ) : null}
+
+          {providerType === "llama_cpp" ? (
+            <div className="flex items-start justify-between gap-4 py-3">
+              <div className="space-y-1">
+                <Label
+                  htmlFor="provider-auto-reload-models"
+                  className="text-sm font-medium"
+                >
+                  Reload models automatically on connect
+                </Label>
+                <p
+                  id="provider-auto-reload-models-help"
+                  className="text-xs text-muted-foreground"
+                >
+                  Refresh once on connect and after a disconnect while Unsloth is open.
+                  New model IDs are enabled automatically. Saved in this browser.
+                </p>
+              </div>
+              <Switch
+                className="mt-[var(--ui-title-cap-inset)]"
+                id="provider-auto-reload-models"
+                checked={autoReloadModels}
+                onCheckedChange={setAutoReloadModels}
+                aria-describedby="provider-auto-reload-models-help"
+              />
+            </div>
+          ) : null}
+          {providerType === "openai_codex" ||
+          autoTicksNewlyListedModels({ providerType }) ? (
+            <div className="flex items-start justify-between gap-4 py-3">
+              <div className="space-y-1">
+                <Label
+                  htmlFor="provider-new-model-check"
+                  className="text-sm font-medium"
+                >
+                  Check for new models
+                </Label>
+                <p
+                  id="provider-new-model-check-help"
+                  className="text-xs text-muted-foreground"
+                >
+                  {newModelCheckDraft === "off"
+                    ? "New models stay unticked."
+                    : "New models are ticked for you. Saved in this browser."}
+                </p>
+              </div>
+              <Select
+                value={newModelCheckDraft}
+                onValueChange={(value) => {
+                  if (isNewModelCheckInterval(value)) setNewModelCheckDraft(value);
+                }}
+              >
+                <SelectTrigger
+                  id="provider-new-model-check"
+                  className="mt-[var(--ui-title-cap-inset)] w-36 shrink-0"
+                  aria-describedby="provider-new-model-check-help"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {NEW_MODEL_CHECK_INTERVALS.map((interval) => (
+                    <SelectItem key={interval} value={interval}>
+                      {NEW_MODEL_CHECK_LABELS[interval]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : null}
+
+          {showCustomReasoning ? (
+            <>
+              <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
+                <div className="flex min-w-0 flex-col gap-0.5">
+                  <Label htmlFor="provider-reasoning-support" className="text-sm font-medium">
+                    Reasoning support
+                  </Label>
+                  <p id="provider-reasoning-support-help" className="text-xs leading-snug text-muted-foreground">
+                    Turn on only if this endpoint accepts reasoning controls.
+                  </p>
+                </div>
+                <label htmlFor="provider-reasoning-support" className="flex cursor-pointer items-center gap-2 text-sm">
+                  <Checkbox
+                    id="provider-reasoning-support"
+                    checked={reasoningConfig?.enabled === true}
+                    aria-describedby="provider-reasoning-support-help"
+                    onCheckedChange={(checked) => setReasoningConfig({
+                      enabled: checked === true,
+                      style: reasoningConfig?.style ?? "reasoning_effort",
+                    })}
+                  />
+                  Enable reasoning controls
+                </label>
+              </div>
+              {reasoningConfig?.enabled ? (
+                <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <Label htmlFor="provider-reasoning-style" className="text-sm font-medium">
+                      Reasoning parameter style
+                    </Label>
+                    <p className="text-xs leading-snug text-muted-foreground">
+                      The request format your endpoint supports.
+                    </p>
+                  </div>
+                  <div className="mt-[var(--ui-title-cap-inset)] flex min-w-0 flex-col gap-1.5 @max-[520px]:mt-0">
+                    <Select
+                      value={reasoningConfig.style}
+                      onValueChange={(style) => setReasoningConfig({
+                        enabled: true,
+                        style: style as CustomReasoningConfig["style"],
+                      })}
+                    >
+                      <SelectTrigger id="provider-reasoning-style" className="h-9 w-full text-sm" aria-describedby="provider-reasoning-style-help">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="reasoning_effort">reasoning_effort</SelectItem>
+                        <SelectItem value="reasoning">reasoning (enabled / effort)</SelectItem>
+                        <SelectItem value="thinking">thinking (enabled / disabled)</SelectItem>
+                        <SelectItem value="chat_template_kwargs.enable_thinking">chat_template_kwargs.enable_thinking</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p id="provider-reasoning-style-help" className="text-xs leading-snug text-muted-foreground">
+                      {reasoningConfig.style === "reasoning_effort"
+                        ? 'Thinking off sends reasoning_effort: "none".'
+                        : reasoningConfig.style === "reasoning"
+                          ? "Thinking off sends reasoning: { enabled: false }."
+                          : reasoningConfig.style === "thinking"
+                            ? 'Thinking off sends thinking: { type: "disabled" }.'
+                            : "Thinking off sends chat_template_kwargs: { enable_thinking: false }."}
+                    </p>
+                  </div>
+                </div>
+              ) : null}
+            </>
+          ) : null}
+          {showCustomReasoning ? (
+            <div className="flex items-start justify-between gap-4 py-3">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <Label
+                  htmlFor="provider-request-usage"
+                  className="text-sm font-medium"
+                >
+                  {t("settings.apiKeys.requestUsage.label")}
+                </Label>
+                <p
+                  id="provider-request-usage-help"
+                  className="text-xs leading-snug text-muted-foreground"
+                >
+                  {t("settings.apiKeys.requestUsage.description")}
+                </p>
+              </div>
+              <Switch
+                className="mt-[var(--ui-title-cap-inset)]"
+                id="provider-request-usage"
+                checked={requestUsage}
+                onCheckedChange={setRequestUsage}
+                aria-describedby="provider-request-usage-help"
+              />
+            </div>
+          ) : null}
+          {showHoldMcpTools ? (
+            <div className="flex items-start justify-between gap-4 py-3">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <Label
+                  htmlFor="provider-hold-mcp-tools"
+                  className="text-sm font-medium"
+                >
+                  {t("settings.apiKeys.holdMcpTools.label")}
+                </Label>
+                <p
+                  id="provider-hold-mcp-tools-help"
+                  className="text-xs leading-snug text-muted-foreground"
+                >
+                  {t("settings.apiKeys.holdMcpTools.description")}
+                </p>
+              </div>
+              <Switch
+                className="mt-[var(--ui-title-cap-inset)]"
+                id="provider-hold-mcp-tools"
+                checked={holdMcpTools}
+                onCheckedChange={setHoldMcpTools}
+                aria-describedby="provider-hold-mcp-tools-help"
+              />
+            </div>
+          ) : null}
+          {showReasoningToggle ? (
+            <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-center gap-4 py-3 @max-[520px]:grid-cols-1">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <Label
+                  htmlFor="provider-is-reasoning"
+                  className="text-sm font-medium"
+                >
+                  Unrecognized reasoning model
+                </Label>
+                <p className="text-xs leading-snug text-muted-foreground">
+                  Known models like Qwen3 and gpt-oss are detected
+                  automatically. Turn on to show a Thinking switch for any
+                  other model.
+                </p>
+              </div>
+              <label
+                htmlFor="provider-is-reasoning"
+                className="flex cursor-pointer items-center gap-2 text-sm"
+              >
+                <Checkbox
+                  id="provider-is-reasoning"
+                  checked={isReasoningModel}
+                  onCheckedChange={(checked) =>
+                    setIsReasoningModel(checked === true)
+                  }
+                />
+                Show a Thinking switch
+              </label>
+            </div>
+          ) : null}
+        </div>
+        </CollapsibleContent>
+      </Collapsible>
+    );
+
     return (
       <div ref={pageTopRef} className="@container -mt-3 flex shrink-0 flex-col gap-2">
-        <header className="flex items-center gap-2 pr-8">
+        <header className="flex items-center gap-2 pr-8 group-data-stacked/settings:pr-0">
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
             className="-ml-2 size-8"
             onClick={closeForm}
-            aria-label="Back to connections"
-            title="Back to connections"
+            aria-label="Back to providers"
+            title="Back to providers"
           >
             <ArrowLeftIcon className="size-4" />
           </Button>
           <div className="flex min-w-0 items-center gap-2 leading-none">
             <span className="text-xs font-medium text-muted-foreground">
-              Connections
+              Model providers
             </span>
             <span className="size-1 rounded-full bg-muted-foreground/35" />
             <span
@@ -2150,7 +2805,25 @@ export function ChatProvidersSettings({
         <div className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-3">
           <section>
             <div>
-              <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
+              <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-center gap-4 pt-3 pb-4 @max-[520px]:grid-cols-1">
+                <div className="flex min-w-0 items-center gap-4">
+                  {providerType ? (
+                    <CustomIconPicker
+                      src={shownIcon}
+                      shape={shownShape}
+                      onSrc={setIconDraft}
+                      onShape={setShapeDraft}
+                      label="Change provider icon"
+                      fallback={
+                        <ApiProviderLogo
+                          providerType={providerType}
+                          name={customProviderName || editingProvider?.name || selectedProviderLabel || undefined}
+                          customSrc={null}
+                          className="size-10"
+                        />
+                      }
+                    />
+                  ) : null}
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <Label
                     htmlFor="provider-preset"
@@ -2159,8 +2832,11 @@ export function ChatProvidersSettings({
                     Connection
                   </Label>
                   <p className="text-xs leading-snug text-muted-foreground">
-                    A provider or your own server.
+                    {isClaudeAgent
+                      ? t("claudeAgent.intro")
+                      : "A provider or your own server."}
                   </p>
+                </div>
                 </div>
                 <Select
                   value={connectionPickerValue(providerType)}
@@ -2168,12 +2844,11 @@ export function ChatProvidersSettings({
                 >
                   <SelectTrigger
                     id="provider-preset"
-                    className="mt-[var(--ui-title-cap-inset)] h-9 w-full text-sm @max-[520px]:mt-0"
+                    className="h-9 w-full text-sm"
                     disabled={editingProviderId != null}
                   >
-                    <SelectValue placeholder="Choose a connection" />
+                    <SelectValue placeholder="Choose a provider" />
                   </SelectTrigger>
-                  {/* No scroll chevrons: the list scrolls by wheel, trackpad and keyboard. */}
                   <SelectContent
                     ref={fadeProviderMenuEdges}
                     className="[&_[data-slot=select-scroll-down-button]]:hidden [&_[data-slot=select-scroll-up-button]]:hidden"
@@ -2203,6 +2878,9 @@ export function ChatProvidersSettings({
                                   title={item.name}
                                 />
                                 <span className="truncate">{item.name}</span>
+                                {item.providerType === CLAUDE_AGENT_PROVIDER_TYPE ? (
+                                  <ClaudeExperimentalBadge />
+                                ) : null}
                               </span>
                             </SelectItem>
                           ))}
@@ -2215,7 +2893,15 @@ export function ChatProvidersSettings({
               {editingProviderId == null && isManagedEngineType(providerType) ? (
                 <ManagedEngineHint engine={providerType} />
               ) : null}
+              {editingProviderId == null && isRemoteUnsloth ? (
+                <p className="pb-3 text-xs leading-snug text-muted-foreground">
+                  On the other computer, open Unsloth and press Start under LAN access in Settings &gt; Remote &amp; LAN,
+                  then create a Full access token in Settings &gt; API &amp; Deploy. Paste its address and the token
+                  here. Its chat models then work in chat, and the image model loaded there in Images.
+                </p>
+              ) : null}
 
+              {isClaudeAgent ? null : (<>
               {isOpenCodeProviderType(providerType) ? (
                 <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
                   <div className="flex min-w-0 flex-col gap-0.5">
@@ -2271,11 +2957,11 @@ export function ChatProvidersSettings({
                     ) : null}
                   </div>
                   <div className="mt-[var(--ui-title-cap-inset)] min-w-0 @max-[520px]:mt-0">
-                    {/* Own box, so the eye stays centred on the input when messages render below it. */}
                     <div className="relative">
                     <Input
                       id="provider-api-key"
                       type={showApiKey ? "text" : "password"}
+                      data-own-reveal
                       data-reload-snapshot-sensitive
                       value={apiKey}
                       onChange={(event) => {
@@ -2321,7 +3007,7 @@ export function ChatProvidersSettings({
                     ) : null}
                     {clearApiKeyRequested ? (
                       <p className="mt-1 text-xs text-destructive">
-                        The saved key will be removed when you save this connection.
+                        The saved key will be removed when you save this provider.
                       </p>
                     ) : null}
                     {keyRejected ? (
@@ -2404,7 +3090,9 @@ export function ChatProvidersSettings({
                     <p className="text-xs leading-snug text-muted-foreground">
                       {decisionsOnly
                         ? "Up to the version, such as /v1. Unsloth adds /systemone."
-                        : "OpenAI-compatible endpoint."}
+                        : isRemoteUnsloth
+                          ? "The other computer's address, with its port."
+                          : "OpenAI-compatible endpoint."}
                     </p>
                   </div>
                   <Input
@@ -2446,9 +3134,22 @@ export function ChatProvidersSettings({
                   />
                 </div>
               ) : null}
+              </>)}
             </div>
           </section>
 
+          {isClaudeAgent ? (
+            <ClaudeAgentSetup
+              key={editingProviderId ?? "new"}
+              savedModels={editingProvider ? editingProvider.models : null}
+              savedMaxOutputTokens={maxOutputTokensDraft}
+              off={claudeAgentOff}
+              saving={mutatingProvider}
+              onTurnedOn={refreshAfterClaudeAgentTurnedOn}
+              onSave={(models, maxTokens) => void saveClaudeAgent(models, maxTokens)}
+              onCancel={closeForm}
+            />
+          ) : (<>
           {supportsAutoCompactTokens ? (
             <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
               <div className="flex min-w-0 flex-col gap-0.5">
@@ -2462,14 +3163,11 @@ export function ChatProvidersSettings({
                   id="provider-auto-compact-tokens-help"
                   className="text-xs leading-snug text-muted-foreground"
                 >
-                  {compactionModeDraft !== "summary"
+                  {compactionModeDraft === "rolling" ||
+                  compactionModeDraft === "checkpoint"
                     ? "How full the model's context window gets before the oldest messages are dropped."
                     : "How full the model's context window gets before older messages are summarized."}{" "}
-                  Default {AUTO_COMPACT_PERCENT_DEFAULT}%
-                  {providerType === "anthropic" || providerType === "openai"
-                    ? ", up to 200,000 tokens"
-                    : ""}
-                  .
+                  Default {AUTO_COMPACT_PERCENT_DEFAULT}%.
                 </p>
                 <p
                   id="provider-auto-compact-tokens-note"
@@ -2585,10 +3283,11 @@ export function ChatProvidersSettings({
                     ? "Just enough of the oldest turns leave the model's context on each message, with no summary call. Search conversation brings them back word for word."
                     : compactionModeDraft === "checkpoint"
                       ? "Everything before the latest turn leaves the model's context at once, as on a local model, with no summary call. Search conversation brings it back word for word."
-                      : "The same model writes a summary of the older turns; the recent ones stay as they are."}
-                  {providerType === "anthropic" || providerType === "openai"
-                    ? " Models that compact on the provider's side keep doing so."
-                    : ""}
+                      : compactionModeDraft === "provider"
+                        ? compactingProvider === "OpenAI"
+                          ? "OpenAI compacts older turns for this model and connection. If you switch, Studio uses the saved chat to start again. If compaction fails, Unsloth writes a summary."
+                          : "Claude compacts the older turns itself. Unsloth writes a summary instead if this fails or the model can't do it."
+                        : "The same model writes a summary of the older turns; the recent ones stay as they are."}
                 </p>
               </div>
               <Select
@@ -2608,6 +3307,11 @@ export function ChatProvidersSettings({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="summary">Summarize older turns</SelectItem>
+                  {compactingProvider ? (
+                    <SelectItem value="provider">
+                      {`Use ${compactingProvider}'s compaction (beta)`}
+                    </SelectItem>
+                  ) : null}
                   <SelectItem value="rolling">Drop oldest turns</SelectItem>
                   <SelectItem value="checkpoint">Reset to latest turn</SelectItem>
                 </SelectContent>
@@ -2615,272 +3319,76 @@ export function ChatProvidersSettings({
             </div>
           ) : null}
 
-          <Collapsible
-            open={advancedOpen}
-            onOpenChange={setAdvancedOpen}
-            className="overflow-hidden"
-          >
-            <CollapsibleTrigger className="group/advanced flex items-center gap-1 rounded-md py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
-              Advanced settings
-              <HugeiconsIcon
-                icon={ChevronDownStandardIcon}
-                className="size-3.5 -rotate-90 transition-transform group-data-[state=open]/advanced:rotate-0"
-              />
-            </CollapsibleTrigger>
-            <CollapsibleContent>
-            <div>
-              {supportsMaxOutputTokens ? (
-                <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    <Label
-                      htmlFor="provider-max-output-tokens"
-                      className="text-sm font-medium"
-                    >
-                      Max Tokens limit
-                    </Label>
-                    <p
-                      id="provider-max-output-tokens-help"
-                      className="text-xs leading-snug text-muted-foreground"
-                    >
-                      {externalMaxTokensUnboundedAtMax(providerType, null)
-                        ? "Caps Max Tokens for this connection. Blank lets Max use whatever the model's context window leaves after the prompt."
-                        : "Caps Max Tokens for this connection. Blank uses the model's published output limit, or 32,768 when it has none."}
-                    </p>
-                  </div>
-                  <div className="mt-[var(--ui-title-cap-inset)] flex min-w-0 flex-col gap-1.5 @max-[520px]:mt-0">
-                    {/* Text, not type=number: that blanks "131,072" and silently clears the override. */}
-                    <Input
-                      id="provider-max-output-tokens"
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={maxOutputTokensDraft}
-                      onChange={(event) =>
-                        setMaxOutputTokensDraft(event.target.value)
-                      }
-                      placeholder="Model's limit"
-                      aria-describedby="provider-max-output-tokens-help provider-max-output-tokens-warning"
-                      className="h-9 text-sm"
-                    />
-                    <p
-                      id="provider-max-output-tokens-warning"
-                      className="text-xs leading-snug text-amber-700 dark:text-amber-400"
-                    >
-                      Requests may fail if the provider rejects this value.
-                    </p>
-                  </div>
-                </div>
-              ) : null}
+          {!isCodexSubscription && advancedSettings}
 
-              {providerType !== "openai_codex" ? (
-                <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    <Label
-                      htmlFor="provider-extra-headers"
-                      className="text-sm font-medium"
-                    >
-                      Extra headers
-                    </Label>
-                    <p
-                      id="provider-extra-headers-help"
-                      className="text-xs leading-snug text-muted-foreground"
-                    >
-                      One per line, as Name: value. {"{{CHAT_SESSION_ID}}"} is the open chat.
-                    </p>
-                  </div>
-                  <Textarea
-                    id="provider-extra-headers"
-                    value={extraHeadersDraft}
-                    onChange={(event) => setExtraHeadersDraft(event.target.value)}
-                    placeholder={"X-Title: Unsloth\nX-Session-Id: {{CHAT_SESSION_ID}}"}
-                    aria-describedby="provider-extra-headers-help"
-                    className="min-h-20 font-mono text-xs md:text-xs"
-                  />
-                </div>
-              ) : null}
+          {isCopilotSubscription ? (
+            <GitHubCopilotConnect
+              providerId={editingProviderId}
+              authStatus={editingProvider?.authStatus}
+              chatEnabled={copilotChatEnabled}
+              onStartChat={startCopilotChat}
+              onChanged={async (id, connected) => {
+                const request = ++codexCatalogRequestRef.current;
+                formCheckRequestRef.current += 1;
+                setFormCheck(null);
+                useConnectionChecksStore.getState().clearCheck(id);
+                setModelsLoading(true);
+                try {
+                  const synced = await syncExternalProvidersFromBackend(providersRef.current);
+                  providersRef.current = synced;
+                  onProvidersChange(synced);
+                  if (request !== codexCatalogRequestRef.current) return;
+                  if (!connected) {
+                    setAvailableModels([]);
+                    setSelectedModelIds([]);
+                    return;
+                  }
 
-              {providerType === "llama_cpp" ? (
-                <div className="flex items-start justify-between gap-4 py-3">
-                  <div className="space-y-1">
-                    <Label
-                      htmlFor="provider-auto-reload-models"
-                      className="text-sm font-medium"
-                    >
-                      Reload models automatically on connect
-                    </Label>
-                    <p
-                      id="provider-auto-reload-models-help"
-                      className="text-xs text-muted-foreground"
-                    >
-                      Refresh once on connect and after a disconnect while Unsloth is open.
-                      New model IDs are enabled automatically. Saved in this browser.
-                    </p>
-                  </div>
-                  <Switch
-                    className="mt-[var(--ui-title-cap-inset)]"
-                    id="provider-auto-reload-models"
-                    checked={autoReloadModels}
-                    onCheckedChange={setAutoReloadModels}
-                    aria-describedby="provider-auto-reload-models-help"
-                  />
-                </div>
-              ) : null}
-              {providerType === "openai_codex" ||
-              autoTicksNewlyListedModels({ providerType }) ? (
-                <div className="flex items-start justify-between gap-4 py-3">
-                  <div className="space-y-1">
-                    <Label
-                      htmlFor="provider-new-model-check"
-                      className="text-sm font-medium"
-                    >
-                      Check for new models
-                    </Label>
-                    <p
-                      id="provider-new-model-check-help"
-                      className="text-xs text-muted-foreground"
-                    >
-                      {newModelCheckDraft === "off"
-                        ? "New models stay unticked."
-                        : "New models are ticked for you. Saved in this browser."}
-                    </p>
-                  </div>
-                  <Select
-                    value={newModelCheckDraft}
-                    onValueChange={(value) => {
-                      if (isNewModelCheckInterval(value)) setNewModelCheckDraft(value);
-                    }}
-                  >
-                    <SelectTrigger
-                      id="provider-new-model-check"
-                      className="mt-[var(--ui-title-cap-inset)] w-36 shrink-0"
-                      aria-describedby="provider-new-model-check-help"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {NEW_MODEL_CHECK_INTERVALS.map((interval) => (
-                        <SelectItem key={interval} value={interval}>
-                          {NEW_MODEL_CHECK_LABELS[interval]}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              ) : null}
-
-              {showCustomReasoning ? (
-                <>
-                  <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <Label htmlFor="provider-reasoning-support" className="text-sm font-medium">
-                        Reasoning support
-                      </Label>
-                      <p id="provider-reasoning-support-help" className="text-xs leading-snug text-muted-foreground">
-                        Turn on only if this endpoint accepts reasoning controls.
-                      </p>
-                    </div>
-                    <label htmlFor="provider-reasoning-support" className="flex cursor-pointer items-center gap-2 text-sm">
-                      <Checkbox
-                        id="provider-reasoning-support"
-                        checked={reasoningConfig?.enabled === true}
-                        aria-describedby="provider-reasoning-support-help"
-                        onCheckedChange={(checked) => setReasoningConfig({
-                          enabled: checked === true,
-                          style: reasoningConfig?.style ?? "reasoning_effort",
-                        })}
-                      />
-                      Enable reasoning controls
-                    </label>
-                  </div>
-                  {reasoningConfig?.enabled ? (
-                    <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
-                      <div className="flex min-w-0 flex-col gap-0.5">
-                        <Label htmlFor="provider-reasoning-style" className="text-sm font-medium">
-                          Reasoning parameter style
-                        </Label>
-                        <p className="text-xs leading-snug text-muted-foreground">
-                          The request format your endpoint supports.
-                        </p>
-                      </div>
-                      <div className="mt-[var(--ui-title-cap-inset)] flex min-w-0 flex-col gap-1.5 @max-[520px]:mt-0">
-                        <Select
-                          value={reasoningConfig.style}
-                          onValueChange={(style) => setReasoningConfig({
-                            enabled: true,
-                            style: style as CustomReasoningConfig["style"],
-                          })}
-                        >
-                          <SelectTrigger id="provider-reasoning-style" className="h-9 w-full text-sm" aria-describedby="provider-reasoning-style-help">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="reasoning_effort">reasoning_effort</SelectItem>
-                            <SelectItem value="reasoning">reasoning (enabled / effort)</SelectItem>
-                            <SelectItem value="thinking">thinking (enabled / disabled)</SelectItem>
-                            <SelectItem value="chat_template_kwargs.enable_thinking">chat_template_kwargs.enable_thinking</SelectItem>
-                          </SelectContent>
-                        </Select>
-                        <p id="provider-reasoning-style-help" className="text-xs leading-snug text-muted-foreground">
-                          {reasoningConfig.style === "reasoning_effort"
-                            ? 'Thinking off sends reasoning_effort: "none".'
-                            : reasoningConfig.style === "reasoning"
-                              ? "Thinking off sends reasoning: { enabled: false }."
-                              : reasoningConfig.style === "thinking"
-                                ? 'Thinking off sends thinking: { type: "disabled" }.'
-                                : "Thinking off sends chat_template_kwargs: { enable_thinking: false }."}
-                        </p>
-                      </div>
-                    </div>
-                  ) : null}
-                </>
-              ) : null}
-              {showReasoningToggle ? (
-                <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-center gap-4 py-3 @max-[520px]:grid-cols-1">
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    <Label
-                      htmlFor="provider-is-reasoning"
-                      className="text-sm font-medium"
-                    >
-                      Unrecognized reasoning model
-                    </Label>
-                    <p className="text-xs leading-snug text-muted-foreground">
-                      Known models like Qwen3 and gpt-oss are detected
-                      automatically. Turn on to show a Thinking switch for any
-                      other model.
-                    </p>
-                  </div>
-                  <label
-                    htmlFor="provider-is-reasoning"
-                    className="flex cursor-pointer items-center gap-2 text-sm"
-                  >
-                    <Checkbox
-                      id="provider-is-reasoning"
-                      checked={isReasoningModel}
-                      onCheckedChange={(checked) =>
-                        setIsReasoningModel(checked === true)
-                      }
-                    />
-                    Show a Thinking switch
-                  </label>
-                </div>
-              ) : null}
-            </div>
-            </CollapsibleContent>
-          </Collapsible>
-
-
+                  setEditingProviderId(id);
+                  const disabled = useExternalProvidersStore
+                    .getState()
+                    .disabledProviders.find((provider) => provider.id === id);
+                  if (disabled) {
+                    setAvailableModels(
+                      withSavedModelIds(disabled.availableModels ?? [], disabled.models),
+                    );
+                    setSelectedModelIds(disabled.models);
+                    return;
+                  }
+                  const models = await listProviderModels({
+                    providerType: "github_copilot",
+                    providerId: id,
+                    apiKey: "",
+                  });
+                  if (request !== codexCatalogRequestRef.current) return;
+                  const ids = [...new Set(models.map((model) => model.id))];
+                  if (ids.length === 0) {
+                    throw new Error("GitHub Copilot returned no models for this account.");
+                  }
+                  const saved = providersRef.current.find((provider) => provider.id === id);
+                  const selected = saved?.models.filter((model) => ids.includes(model)) ?? [];
+                  const enabled = selected.length ? selected : [ids[0]];
+                  await updateProviderConfig(id, { models: enabled, availableModels: ids });
+                  const refreshed = await syncExternalProvidersFromBackend(providersRef.current);
+                  providersRef.current = refreshed;
+                  onProvidersChange(refreshed);
+                  if (request !== codexCatalogRequestRef.current) return;
+                  setAvailableModels(ids);
+                  setSelectedModelIds(enabled);
+                } finally {
+                  if (request === codexCatalogRequestRef.current) setModelsLoading(false);
+                }
+              }}
+            />
+          ) : null}
           {isCodexSubscription ? (
             <OpenAICodexConnect
               providerId={editingProviderId}
               authStatus={editingProvider?.authStatus}
               ensureProvider={ensureCodexProvider}
               onChanged={async () => {
-                // Take a fresh generation: sharing one let an in-flight catalog request clear
-                // the loading flag and re-enable Save mid-sync.
                 const request = ++codexCatalogRequestRef.current;
                 const changedProviderId = editingProviderId;
-                // Save is gated on this, so nothing is saved before the plan's list is read.
                 setModelsLoading(true);
                 let owned = true;
                 try {
@@ -2979,6 +3487,7 @@ export function ChatProvidersSettings({
                     )}
                   </div>
                 </div>
+                {isCodexSubscription && advancedSettings}
                 {formCheck && !keyRejected ? (
                   <div
                     role={formCheck.state === "error" ? "alert" : "status"}
@@ -3075,7 +3584,6 @@ export function ChatProvidersSettings({
             </AnimatePresence>
           </section>
 
-          {/* -mb-3 trims the settings pane's p-6 so the gap below the last row matches the gap-3 above. */}
           <div
             className={cn(
               "flex flex-wrap items-center justify-end gap-3",
@@ -3108,7 +3616,8 @@ export function ChatProvidersSettings({
                   registryLoading ||
                   syncingProviders ||
                   modelsLoading ||
-                  mutatingProvider
+                  mutatingProvider ||
+                  copilotNeedsSignIn
                 }
                 onClick={() =>
                   editingProviderId
@@ -3116,7 +3625,7 @@ export function ChatProvidersSettings({
                     : void addProvider()
                 }
               >
-                {editingProviderId ? "Save connection" : "Add connection"}
+                {editingProviderId ? "Save provider" : "Add provider"}
               </Button>
               <Button
                 type="button"
@@ -3130,10 +3639,15 @@ export function ChatProvidersSettings({
           </div>
           {runsStudioToolsLocally ? (
             <p className="-mb-1 px-1 pt-1.5 text-xs leading-snug text-muted-foreground">
-              Search, Tools and MCP run on this machine and send results to the
-              provider. Risky calls still ask first.
+              {!isRemoteUnsloth
+                ? "Search, Tools and MCP run on this machine and send results to the provider."
+                : remoteToolsOnly
+                  ? "Search, Tools and MCP only run on the remote Unsloth."
+                  : "Search, Tools and MCP run on the remote Unsloth when it allows them, otherwise on this machine. Change this in Advanced settings."}{" "}
+              Risky calls still ask first.
             </p>
           ) : null}
+          </>)}
         </div>
       </div>
     );
@@ -3143,6 +3657,7 @@ export function ChatProvidersSettings({
     ...providers.map((provider) => ({ provider, enabled: true })),
     ...disabledProviders.map((provider) => ({ provider, enabled: false })),
   ].sort((a, b) => byListOrder(a.provider, b.provider));
+  const connectionCount = listedProviders.length;
   const connectedTypes = new Set(
     allProviders.map((provider) => connectionPickerValue(provider.providerType)),
   );
@@ -3154,32 +3669,35 @@ export function ChatProvidersSettings({
 
   return (
     <div ref={pageTopRef} className="settings-page min-h-0">
-      <header className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-wrap items-start justify-between gap-3 pe-10">
-        <div className="flex min-w-0 flex-col gap-1">
-          <h1 className="text-xl font-semibold font-heading">Connections</h1>
-          <p className="text-xs text-muted-foreground">
-            Use cloud providers and your own servers in chat.
-          </p>
-        </div>
-        {/* Top edge on the h1's cap top (text-xl at leading 1.4; Hellix: 0.322em). */}
-        <div className="mt-[calc(var(--text-xl)*0.322)] flex min-w-0 flex-wrap items-center gap-2">
-          <label className="flex h-9 shrink-0 items-center gap-4 rounded-full border border-border/60 px-3.5 text-xs font-medium text-foreground">
-            <span>Enable connections</span>
-            <Switch
-              className="scale-[0.88]"
-              checked={connectionsEnabled}
-              onCheckedChange={setConnectionsEnabled}
-              aria-label="Enable connections"
-              title="When off, all connections are disabled."
-            />
-          </label>
-        </div>
+      <header className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-1">
+        <h1 className="text-xl font-semibold font-heading">Model providers</h1>
+        <p className="text-xs text-muted-foreground">
+          {PROVIDERS_INTRO}{" "}
+          {isAccountOwner && (
+            <button
+              type="button"
+              className="underline underline-offset-2 hover:text-foreground"
+              onClick={() => {
+                if (onClose) onClose();
+                else useSettingsDialogStore.getState().closeDialog();
+                void navigate({ to: "/api-monitor", hash: "connected-models" });
+              }}
+            >
+              Manage API access
+            </button>
+          )}
+        </p>
       </header>
 
       <div className="max-w-[calc(760px*var(--ui-space-scale,1))]">
         <SettingsSection
-          title="Your connections"
-          description={`${listedProviders.length} connections · ${totalModels} models`}
+          title="Your providers"
+          description={
+            connectionCount > 0
+              ? `${connectionCount} ${connectionCount === 1 ? "provider" : "providers"} · ${totalModels} ${totalModels === 1 ? "model" : "models"}`
+              : undefined
+          }
+          actionAlign="center"
           action={
             providers.length > 0 ? (
               <Button
@@ -3187,9 +3705,9 @@ export function ChatProvidersSettings({
                 variant="ghost"
                 size="sm"
                 className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
-                disabled={checkingAny || !connectionsEnabled}
+                disabled={checkingAny}
                 onClick={checkAllConnections}
-                title="Check every connection now"
+                title="Check every provider now"
               >
                 {checkingAny ? (
                   <Spinner className="size-3.5" data-icon="inline-start" />
@@ -3206,18 +3724,11 @@ export function ChatProvidersSettings({
           }
         >
           {listedProviders.length === 0 ? (
-            <div className="py-3">
-              <div className="flex min-w-0 flex-col gap-0.5">
-                <span className="text-sm font-medium text-foreground">
-                  No connections yet
-                </span>
-                <span className="text-xs leading-snug text-muted-foreground">
-                  {syncingProviders
-                    ? "Loading your connections"
-                    : "Pick a provider below."}
-                </span>
-              </div>
-            </div>
+            <p className="py-1 text-sm text-muted-foreground">
+              {syncingProviders
+                ? "Loading your providers"
+                : "No providers yet. Pick one below."}
+            </p>
           ) : (
             listedProviders.map(({ provider, enabled }) => {
               const registryEntry = registryByType.get(provider.providerType);
@@ -3240,8 +3751,9 @@ export function ChatProvidersSettings({
                   provider={provider}
                   enabled={enabled}
                   status={connectionStatus(provider, {
-                    enabled: enabled && connectionsEnabled,
+                    enabled,
                     keyOptional:
+                      provider.providerType === CLAUDE_AGENT_PROVIDER_TYPE ||
                       (isCustomProviderType(provider.providerType) &&
                         !isCloudPresetProviderType(provider.providerType)) ||
                       getExternalProviderApiKey(provider.id).trim().length > 0,
@@ -3250,7 +3762,11 @@ export function ChatProvidersSettings({
                     now,
                   })}
                   source={source}
-                  modelSummary={formatModelSummary(provider.providerType, provider.models)}
+                  modelSummary={formatModelSummary(
+                    provider.providerType,
+                    provider.models,
+                    claudeAgentNames,
+                  )}
                   badges={
                     <>
                       <span className="shrink-0 rounded-full border border-control-accent/15 bg-control-accent/8 px-1.5 py-0.5 text-ui-10 leading-none text-control-accent">
@@ -3299,7 +3815,7 @@ export function ChatProvidersSettings({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              Delete {pendingDeleteProvider?.name ?? "connection"}?
+              Delete {pendingDeleteProvider?.name ?? "provider"}?
             </AlertDialogTitle>
             <AlertDialogDescription>
               This removes the connection and its saved API key.
@@ -3321,37 +3837,5 @@ export function ChatProvidersSettings({
         </AlertDialogContent>
       </AlertDialog>
     </div>
-  );
-}
-
-interface ChatProvidersDialogProps extends ChatProvidersSettingsProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}
-
-export function ChatProvidersDialog({
-  open,
-  onOpenChange,
-  providers,
-  onProvidersChange,
-}: ChatProvidersDialogProps) {
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        overlayClassName="bg-black/50"
-        className="flex max-h-[90dvh] w-[96vw] flex-col gap-0 overflow-y-auto p-8 sm:max-w-none md:max-w-[calc(44rem*var(--ui-space-scale,1))]"
-      >
-        <DialogHeader className="sr-only">
-          <DialogTitle>Connections</DialogTitle>
-          <DialogDescription>
-            Use cloud providers and your own servers in chat.
-          </DialogDescription>
-        </DialogHeader>
-        <ChatProvidersSettings
-          providers={providers}
-          onProvidersChange={onProvidersChange}
-        />
-      </DialogContent>
-    </Dialog>
   );
 }

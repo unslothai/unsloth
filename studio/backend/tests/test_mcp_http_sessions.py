@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""HTTP MCP session routing, identity, timeouts and races; races use explicit barriers, not sleeps."""
-
 from __future__ import annotations
 
 import asyncio
@@ -32,7 +30,7 @@ SCOPE_B = "s=sess1:t=threadB"
 
 
 def _protocol_error(code: int, message: str) -> Exception:
-    """JSON-RPC error helper; mcp 2 renamed McpError to MCPError."""
+    """mcp 2 renamed McpError to MCPError."""
     import mcp.shared.exceptions as mcp_exceptions
     from mcp.types import ErrorData
 
@@ -48,7 +46,7 @@ def _settled(
     expected: int = 1,
     timeout: float = 10.0,
 ) -> int:
-    """Discarded sessions close on the cleanup worker, so a check must wait for the close to land."""
+    """Discarded sessions close on the cleanup worker, so wait for the close to land."""
     deadline = time.monotonic() + timeout
     while client.exited < expected and time.monotonic() < deadline:
         time.sleep(0.005)
@@ -64,8 +62,6 @@ def _result(text: str) -> SimpleNamespace:
 
 
 class RecordingClient:
-    """Records _client() args; stdio fixtures drop headers and use_oauth, a credential risk."""
-
     instances: list["RecordingClient"] = []
 
     # Class-level: two chats mean two clients, and no single instance sees their overlap.
@@ -236,14 +232,11 @@ def test_oauth_http_stays_one_shot(clients):
 
 
 def test_a_shared_session_is_never_built_for_an_oauth_server():
-    """Defence in depth: routing keeps OAuth out of the cache, so if that slips the session must
-    refuse rather than contact an OAuth server without credentials."""
     with pytest.raises(ValueError):
         mcp_client._McpSession(HTTP_URL, None, use_oauth = True)
 
 
 def test_http_connect_uses_the_whole_caller_budget(monkeypatch, clients):
-    """HTTP connect must use the whole caller budget, not stdio's cold-start connect cap."""
     monkeypatch.setattr(mcp_client, "_STDIO_CONNECT_TIMEOUT", 0.3)
     monkeypatch.setattr(
         mcp_client,
@@ -272,7 +265,6 @@ def test_stdio_connect_keeps_its_cold_start_cap(monkeypatch, clients):
 
 
 def test_connect_timeout_reports_the_window_that_expired(monkeypatch, clients):
-    """The connect timeout error must name the window that expired, not the caller's timeout."""
     monkeypatch.setattr(mcp_client, "_STDIO_CONNECT_TIMEOUT", 0.3)
     monkeypatch.setattr(
         mcp_client,
@@ -284,7 +276,6 @@ def test_connect_timeout_reports_the_window_that_expired(monkeypatch, clients):
 
 
 def test_total_deadline_still_bounds_a_slow_http_connect(clients):
-    """The complement: giving HTTP the full budget must not remove the budget."""
     mcp_client._client = lambda url, headers, use_oauth = False: _slow_connect(
         url, headers, use_oauth, 1.0
     )
@@ -340,8 +331,7 @@ def _parallel(
 
 
 def test_two_http_calls_in_one_chat_run_concurrently(monkeypatch, clients):
-    """Regression: the shared session must not serialize HTTP, or a parallel tool batch takes twice
-    as long; each JSON-RPC message is its own POST with request ids."""
+    """Regression: the shared session must not serialize HTTP calls."""
 
     def _client(
         url,
@@ -361,8 +351,6 @@ def test_two_http_calls_in_one_chat_run_concurrently(monkeypatch, clients):
 
 
 def test_two_stdio_calls_in_one_chat_stay_serialized(monkeypatch, clients):
-    """Stdio must stay serialized, since one subprocess is one ordered byte stream."""
-
     def _client(
         url,
         headers,
@@ -413,8 +401,7 @@ def test_concurrent_first_calls_publish_one_session(monkeypatch, clients):
 
 
 def test_oauth_flip_before_connect_blocks_dispatch(clients):
-    """The window: the call read a non-OAuth row, the row flipped, and close found nothing cached or
-    connecting, so no generation was bumped; only the config snapshot can reject it."""
+    """No generation is bumped here, so only the config snapshot can reject the call."""
     row = {"is_enabled": 1, "url": HTTP_URL, "headers": None, "use_oauth": 0}
 
     def config_check() -> bool:
@@ -429,10 +416,14 @@ def test_oauth_flip_before_connect_blocks_dispatch(clients):
     release = threading.Event()
     real_slot = mcp_client._connect_slot
 
-    def paused_slot(url, headers):
+    def paused_slot(
+        url,
+        headers,
+        session = None,
+    ):
         reached.set()
         release.wait(10)
-        return real_slot(url, headers)
+        return real_slot(url, headers, session)
 
     mcp_client._connect_slot = paused_slot
     try:
@@ -482,7 +473,6 @@ def test_a_raising_config_check_fails_closed(clients):
 
 
 def test_a_transport_failure_is_never_replayed(clients):
-    """The tool may already have run, so a transport failure must never be retried."""
     _call(HTTP_URL, scope = SCOPE)
     attempts = []
 
@@ -522,7 +512,6 @@ def test_a_tool_error_keeps_the_session(clients):
 
 
 def test_an_expired_idle_http_session_is_replaced_before_dispatch(monkeypatch, clients):
-    """No HTTP transport has a liveness probe, so the only honest check is to ask the server."""
     monkeypatch.setattr(mcp_client, "_HTTP_IDLE_RECHECK", 0.0)
     _call(HTTP_URL, scope = SCOPE)
     clients[0].probe_error = True
@@ -532,7 +521,6 @@ def test_an_expired_idle_http_session_is_replaced_before_dispatch(monkeypatch, c
 
 
 def test_a_concurrent_checkout_cannot_cancel_another_borrowers_recheck(monkeypatch, clients):
-    """Idle gap is per borrower, not per session, so a concurrent checkout cannot hide a stale session."""
     monkeypatch.setattr(mcp_client, "_HTTP_IDLE_RECHECK", 0.0)
 
     def _client(
@@ -552,7 +540,7 @@ def test_a_concurrent_checkout_cannot_cancel_another_borrowers_recheck(monkeypat
 
 
 def test_a_second_borrower_still_proves_a_session_that_went_idle(monkeypatch, clients):
-    """A second borrower must still probe an idle session; checkout refreshes last_used, hiding the gap."""
+    """Checkout refreshes last_used, which could hide the idle gap from a second borrower."""
     monkeypatch.setattr(mcp_client, "_HTTP_IDLE_RECHECK", 0.2)
     _call(HTTP_URL, scope = SCOPE)
     client = clients[0]
@@ -580,7 +568,6 @@ def test_a_second_borrower_still_proves_a_session_that_went_idle(monkeypatch, cl
 
 
 def test_closing_many_sessions_does_not_run_serially(monkeypatch, clients):
-    """Close runs on the request thread during an edit; many sessions must not close serially."""
     closes = []
     # _close_all batches at _MAX_CLOSE_THREADS, so size the barrier to one batch or it deadlocks.
     together = min(mcp_client._MAX_CLOSE_THREADS, 6)
@@ -609,8 +596,6 @@ def test_closing_many_sessions_does_not_run_serially(monkeypatch, clients):
 
 
 def test_a_slow_but_live_idle_session_survives_the_recheck(monkeypatch, clients):
-    """The idle recheck catches only dropped sessions; a server merely slow to answer tools/list has
-    not dropped anything, and retiring it would discard the cached state."""
     monkeypatch.setattr(mcp_client, "_HTTP_IDLE_RECHECK", 0.0)
     monkeypatch.setattr(mcp_client, "_SESSION_LIVENESS_TIMEOUT", 0.2)
     _call(HTTP_URL, scope = SCOPE)
@@ -620,8 +605,6 @@ def test_a_slow_but_live_idle_session_survives_the_recheck(monkeypatch, clients)
 
 
 def test_a_tight_deadline_skips_the_probe_and_still_runs_the_tool(monkeypatch, clients):
-    """The recheck must not cause a failed call: at a 1s tool_call_timeout a probe eating the budget
-    leaves nothing to dispatch with, so a tight deadline skips it."""
     monkeypatch.setattr(mcp_client, "_HTTP_IDLE_RECHECK", 0.0)
     monkeypatch.setattr(mcp_client, "_SESSION_LIVENESS_TIMEOUT", 0.5)
     _call(HTTP_URL, scope = SCOPE)
@@ -632,8 +615,6 @@ def test_a_tight_deadline_skips_the_probe_and_still_runs_the_tool(monkeypatch, c
 
 
 def test_evicting_another_scope_does_not_run_on_the_callers_deadline(monkeypatch, clients):
-    """The caller that trips the cap is mid tool call, but the evicted victim belongs to another
-    chat, so its teardown must not be charged to the caller's deadline."""
     tearing_down = threading.Event()
     release = threading.Event()
     closed = threading.Event()
@@ -695,8 +676,6 @@ def test_evicting_another_scope_does_not_run_on_the_callers_deadline(monkeypatch
 
 
 def test_a_json_rpc_error_keeps_the_chats_session(monkeypatch, clients):
-    """A JSON-RPC error proves the transport works, so an unknown tool name must not drop the session."""
-
     class ProtocolError(RecordingClient):
         async def call_tool(
             self,
@@ -721,7 +700,6 @@ def test_a_json_rpc_error_keeps_the_chats_session(monkeypatch, clients):
 
 
 def test_a_failed_session_is_not_closed_on_the_retry_budget(monkeypatch, clients):
-    """A failed session's close must not spend the retry budget, or a hanging teardown leaves no retry."""
     monkeypatch.setattr(mcp_client, "_HTTP_IDLE_RECHECK", 0.0)
 
     class HangingExit(RecordingClient):
@@ -746,8 +724,6 @@ def test_a_failed_session_is_not_closed_on_the_retry_budget(monkeypatch, clients
 
 
 def test_a_synchronous_close_waits_for_work_already_started(monkeypatch, clients):
-    """close_mcp_sessions promises that teardown has happened for server edits and atexit; draining
-    the queue cannot recall a session the worker already picked up."""
     monkeypatch.setattr(mcp_client, "_MAX_SESSIONS", 1)
     gate = threading.Event()
 
@@ -775,7 +751,6 @@ def test_a_synchronous_close_waits_for_work_already_started(monkeypatch, clients
 
 
 def test_a_surviving_call_does_not_pay_for_the_retirement(monkeypatch, clients):
-    """A surviving call must not wait on the close of a session retired by another borrower's failure."""
     closing = threading.Event()
 
     class SlowExit(RecordingClient):
@@ -809,7 +784,6 @@ def test_a_surviving_call_does_not_pay_for_the_retirement(monkeypatch, clients):
 
 
 def test_evictions_do_not_spawn_a_thread_each(monkeypatch, clients):
-    """Evictions must not spawn a cleanup thread each, even when a server hangs on shutdown."""
     monkeypatch.setattr(mcp_client, "_MAX_SESSIONS", 1)
     release = threading.Event()
 
@@ -836,7 +810,6 @@ def test_evictions_do_not_spawn_a_thread_each(monkeypatch, clients):
 
 
 def test_a_json_rpc_error_from_the_probe_keeps_the_session(monkeypatch, clients):
-    """A JSON-RPC error from the probe proves the server is alive, so the session is kept."""
     monkeypatch.setattr(mcp_client, "_HTTP_IDLE_RECHECK", 0.0)
 
     class ProbeRefused(RecordingClient):
@@ -853,6 +826,55 @@ def test_a_json_rpc_error_from_the_probe_keeps_the_session(monkeypatch, clients)
     assert _call(HTTP_URL, scope = SCOPE) == "call-2"
     assert len(clients) == 1, "a protocol error on the probe replaced the session"
     assert clients[0].probes == 1
+
+
+def test_a_closed_connection_is_not_replayed_and_the_next_call_reconnects(clients):
+    _call(HTTP_URL, scope = SCOPE)
+    attempts = []
+
+    async def _closed(
+        name,
+        args,
+        raise_on_error = True,
+    ):
+        attempts.append(name)
+        raise _protocol_error(-32000, "Connection closed")
+
+    clients[0].call_tool = _closed
+    assert _call(HTTP_URL, scope = SCOPE).startswith("Error:")
+    assert len(attempts) == 1, f"the failed tool was dispatched {len(attempts)} times"
+    assert mcp_client._mcp_sessions == {}
+    assert _call(HTTP_URL, scope = SCOPE) == "call-1"
+    assert len(clients) == 2
+
+
+def test_a_probe_that_finds_the_connection_closed_replaces_the_session(monkeypatch, clients):
+    monkeypatch.setattr(mcp_client, "_HTTP_IDLE_RECHECK", 0.0)
+
+    class Dropped(RecordingClient):
+        async def list_tools_mcp(self):
+            self.probes += 1
+            if self is clients[0]:
+                raise _protocol_error(-32000, "Connection closed")
+            return SimpleNamespace(tools = [])
+
+    monkeypatch.setattr(
+        mcp_client,
+        "_client",
+        lambda url, headers, use_oauth = False: Dropped(url, headers, use_oauth),
+    )
+    _call(SSE_URL, scope = SCOPE)
+    assert _call(SSE_URL, scope = SCOPE) == "call-1"
+    assert len(clients) == 2 and len(clients[0].calls) == 1
+    assert _settled(clients[0]) == 1
+
+
+def test_a_stream_that_already_closed_is_replaced_before_dispatch(clients):
+    _call(SSE_URL, scope = SCOPE)
+    clients[0].session = SimpleNamespace(_dispatcher = SimpleNamespace(_closed = True))
+    assert _call(SSE_URL, scope = SCOPE) == "call-1"
+    assert len(clients) == 2 and len(clients[0].calls) == 1
+    assert _settled(clients[0]) == 1
 
 
 class RestartedServer(RecordingClient):
@@ -926,7 +948,12 @@ def test_a_terminated_session_is_replayed_only_once(monkeypatch, restarted):
 
 @pytest.mark.parametrize(
     "code, message",
-    [(-32602, "Unknown tool: t"), (-32600, "Invalid Request"), (32600, "Session expired soon")],
+    [
+        (-32602, "Unknown tool: t"),
+        (-32600, "Invalid Request"),
+        (32600, "Session expired soon"),
+        (-32000, "Server error"),
+    ],
 )
 def test_other_json_rpc_errors_still_keep_the_session(monkeypatch, clients, code, message):
     class ProtocolError(RecordingClient):
@@ -956,8 +983,6 @@ def test_other_json_rpc_errors_still_keep_the_session(monkeypatch, clients, code
 
 
 def test_the_queue_of_pending_closes_is_bounded(monkeypatch, clients):
-    """One worker bounds cleanup threads, not the queue; a server hanging on shutdown closes slower
-    than chats evict, and each queued session holds a loop thread and connection."""
     monkeypatch.setattr(mcp_client, "_MAX_SESSIONS", 1)
     monkeypatch.setattr(mcp_client, "_MAX_PENDING_CLOSES", 2)
     release = threading.Event()
@@ -989,8 +1014,7 @@ def test_the_queue_of_pending_closes_is_bounded(monkeypatch, clients):
 
 
 def test_closing_many_sessions_does_not_spawn_a_thread_each(monkeypatch, clients):
-    """The cache may overshoot _MAX_SESSIONS while sessions are busy, so the list close_mcp_sessions
-    receives has no fixed length; shutdown must not spawn unbounded close threads."""
+    """The cache may overshoot _MAX_SESSIONS while busy, so the list to close has no fixed length."""
     monkeypatch.setattr(mcp_client, "_MAX_CLOSE_THREADS", 3)
     release = threading.Event()
     live = []
@@ -1024,7 +1048,6 @@ def test_closing_many_sessions_does_not_spawn_a_thread_each(monkeypatch, clients
 
 
 def test_a_slow_probe_still_condemns_a_dirty_session(monkeypatch, clients):
-    """An abandoned call makes a session suspect, so silence within the window condemns it."""
     monkeypatch.setattr(mcp_client, "_SESSION_LIVENESS_TIMEOUT", 0.2)
     _call(HTTP_URL, scope = SCOPE)
     clients[0].probe_delay = 0.6
@@ -1034,8 +1057,7 @@ def test_a_slow_probe_still_condemns_a_dirty_session(monkeypatch, clients):
 
 
 def test_a_failed_session_is_uncached_before_the_borrow_is_released(clients):
-    """HTTP callers do not queue on call_lock, so between releasing the borrow and dropping the key
-    another same-scope call could check out the broken transport."""
+    """HTTP callers skip call_lock, so a broken session must be uncached before the borrow is released."""
     _call(HTTP_URL, scope = SCOPE)
     key = next(iter(mcp_client._mcp_sessions))
     seen = {}
@@ -1096,8 +1118,6 @@ def test_closing_sessions_works_during_interpreter_exit():
 
 
 def test_a_fork_resets_the_inherited_cache(clients):
-    """After a fork only the forking thread survives, so inherited sessions lose their loop thread
-    while the client still reports connected; a child would wait on a dead loop."""
     if not hasattr(mcp_client.os, "register_at_fork"):
         pytest.skip("no register_at_fork on this platform")
     _call(HTTP_URL, scope = SCOPE)
@@ -1119,9 +1139,7 @@ def test_a_fork_resets_the_inherited_cache(clients):
 
 
 def test_transport_dead_is_unknown_for_http():
-    """Documents why the idle recheck exists at all: _is_session_dead and
-    _connect_task are StdioTransport internals, absent from both HTTP transports
-    on every fastmcp this repo supports."""
+    """_is_session_dead and _connect_task are StdioTransport internals, absent from HTTP transports."""
     from fastmcp.client.transports import SSETransport, StreamableHttpTransport
     for cls in (StreamableHttpTransport, SSETransport):
         transport = cls(url = "https://x.test/mcp")

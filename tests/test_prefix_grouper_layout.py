@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""PrefixGrouper layout: the single-copy builder matches the token-by-token reference, and its
-host / device traffic does not grow with the number of groups or segments."""
-
 import importlib.util
 import random
 import sys
@@ -69,8 +66,7 @@ def _batch(
     pad = 0,
     left_packed = True,
 ):
-    """GRPO-shaped rows: G completions per prompt, left pad in the prompt, right pad after
-    each completion; left_packed shifts every real run to column 0 like the de-padded input."""
+    """GRPO rows: left-padded prompt, right pad per completion; left_packed shifts runs to column 0."""
     L = P + C
     ids = torch.randint(1, 50, (num_groups * G, L), generator = rng)
     ids[ids == pad] = pad + 1
@@ -107,7 +103,7 @@ def _cases(n = 120):
         if kind == "shuffle":  # TRL's shuffled micro-batch: a prompt's rows in any order
             perm = torch.randperm(ids.shape[0], generator = rng)
             ids, lp = ids[perm].contiguous(), lp[perm].contiguous()
-        elif kind == "hole":  # a pad token inside a real run: not one contiguous run
+        elif kind == "hole":  # a pad inside a real run breaks contiguity
             ids[pick.randrange(ids.shape[0]), pick.randrange(ids.shape[1])] = pad
         elif kind == "other_prompt" and ids.shape[0] > 1:
             ids[1, 0] = (int(ids[1, 0]) % 40) + 3
@@ -163,8 +159,7 @@ def test_seg_info_matches_per_segment_build():
 
 
 class _CountFactories(torch.overrides.TorchFunctionMode):
-    """Counts tensor creations that name a device (each one a fill kernel or a host to
-    device copy when that device is an accelerator)."""
+    """Counts tensor creations that name a device (a fill or host-to-device copy on GPU)."""
 
     def __init__(self):
         super().__init__()
@@ -198,11 +193,10 @@ def _factory_calls(num_groups, G):
 
 
 def test_device_tensor_creations_do_not_grow_with_groups():
-    # The per-segment build made three device tensors per prefix and per completion.
     assert _factory_calls(1, 8) == _factory_calls(6, 8) == _factory_calls(6, 2)
 
 
-# Not torch.cuda.is_available(): the CUDA spoof makes it answer True on CPU runners.
+# Not torch.cuda.is_available(): the CUDA spoof makes it True on CPU runners.
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 def test_cuda_layout_reads_the_device_once_and_copies_once():
     import warnings
@@ -223,12 +217,11 @@ def test_cuda_layout_reads_the_device_once_and_copies_once():
                 fn(ids, 128, 0, 8, lp)
             finally:
                 torch.cuda.set_sync_debug_mode(0)
-        # Count the per-operation reports, not set_sync_debug_mode's "prototype feature" notice.
+        # Excludes set_sync_debug_mode's "prototype feature" notice.
         return [str(w.message) for w in caught if "called a synchronizing" in str(w.message)]
 
-    # The counter sees the token-by-token build's reads (cstart, ids, contiguity, ...).
     assert len(syncs(pg._build_group_layout_reference)) > 2
-    # One device to host read of the ids + one host to device copy of the index tables.
+    # One device-to-host read of ids plus one host-to-device copy of index tables.
     got_syncs = syncs(pg.build_group_layout)
     assert len(got_syncs) <= 2, got_syncs
 
@@ -241,8 +234,7 @@ def _outcome(fn, *args, **kwargs):
 
 
 def test_unusual_arguments_take_the_reference_decision():
-    # A float num_generations must raise the reference's error, a numpy one must keep a
-    # plain int signature, and a pad id outside the ids dtype must compare like the reference.
+    # Float num_generations, numpy ints and out-of-dtype pad ids must behave like the reference.
     np = pytest.importorskip("numpy")
     rng = torch.Generator().manual_seed(0)
     ids, lp = _batch(rng, 2, 4, 32, 16)
@@ -276,8 +268,6 @@ def test_host_tables_ignore_the_default_device():
 
 
 def _check_layout_semantics(layout, ids, lp, logits_to_keep, pad):
-    """Every target reads its own row's token, is predicted by that row's previous real token,
-    and sits at that row's RoPE position; every row's completion is covered exactly once."""
     flat = layout.flat_ids[0]
     pos = layout.position_ids[0]
     L = ids.shape[1]
@@ -305,7 +295,6 @@ def _check_layout_semantics(layout, ids, lp, logits_to_keep, pad):
 
 
 def test_shuffled_micro_batch_still_groups_by_prompt():
-    # TRL shuffles the generation batch (shuffle_sequence_dict) at Unsloth's default GA=2.
     rng = torch.Generator().manual_seed(0)
     G, P, C = 4, 200, 8
     ids, lp = _batch(rng, 2, G, P, C)
@@ -337,7 +326,6 @@ def test_layout_semantics_on_random_cases():
 
 
 def test_shuffled_group_mixes_share_one_verify_signature():
-    # Shuffled mixes ((2, 6), (3, 5), ...) share one verify class; a singleton group is its own.
     rng = torch.Generator().manual_seed(1)
     G, P, C = 8, 64, 8
     ids, lp = _batch(rng, 2, G, P, C)
@@ -374,7 +362,7 @@ def _full_prompt_batch(
 
 
 def test_cost_gate_declines_short_prompts_even_when_reuse_is_high():
-    # Default GSM8K shape: reuse 1.6 passes TOKR but 408 saved tokens is under the cost gate.
+    # Reuse 1.6 passes TOKR, but 408 saved tokens is under the cost gate.
     ids, lp = _full_prompt_batch(1, 4, 136, 90)
     assert pg.build_group_layout(ids, 90, 0, 4, lp, apply_tokr_gate = False).tok_r > 1.3
     for fn in (pg.build_group_layout, pg._build_group_layout_reference):
@@ -386,3 +374,42 @@ def test_cost_gate_engages_long_prompts():
     for fn in (pg.build_group_layout, pg._build_group_layout_reference):
         assert fn(ids, 64, 0, 4, lp) is not None
     assert pg.min_saved() == 1024
+
+
+def test_real_mask_keeps_tokens_that_share_the_pad_id():
+    assert getattr(pg.build_group_layout, "_unsloth_real_mask", False)
+    built = differs = 0
+    for i, (ids, ltk, pad, num_gen, lp), kwargs in _cases():
+        keep = ids != pad
+        real = ids[keep]
+        if real.numel() == 0:
+            continue
+        shared = int(real[i % real.numel()])
+        ids2 = torch.where(ids == shared, torch.full_like(ids, pad), ids)
+        want = pg._build_group_layout_reference(ids, ltk, pad, num_gen, lp, **kwargs)
+        for builder in (pg._build_group_layout_reference, pg.build_group_layout):
+            got = builder(ids2, ltk, pad, num_gen, lp, real_mask = keep, **kwargs)
+            if want is None:
+                assert got is None
+                continue
+            assert torch.equal(
+                got.flat_ids, torch.where(want.flat_ids == shared, pad, want.flat_ids).to(ids.dtype)
+            )
+            for name in _LAYOUT_TENSORS[1:]:
+                assert torch.equal(getattr(want, name), getattr(got, name)), (i, name)
+            for name in ("total_rows", "L", "W", "tok_r", "signature", "group_sizes"):
+                assert getattr(want, name) == getattr(got, name), (i, name)
+        built += want is not None
+        plain = pg.build_group_layout(ids2, ltk, pad, num_gen, lp, **kwargs)
+        differs += want is not None and (
+            plain is None
+            or plain.flat_ids.shape != want.flat_ids.shape
+            or not torch.equal(plain.tgt_cols, want.tgt_cols)
+        )
+    assert built >= 30 and differs >= 10, (built, differs)
+
+
+def test_real_mask_must_match_input_ids():
+    ids, lp = _batch(torch.Generator().manual_seed(0), 2, 4, 8, 8)
+    with pytest.raises(ValueError):
+        pg.build_group_layout(ids, 8, 0, 4, lp, apply_tokr_gate = False, real_mask = (ids != 0)[:, 1:])

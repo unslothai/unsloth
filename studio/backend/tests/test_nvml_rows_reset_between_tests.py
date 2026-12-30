@@ -1,14 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""The NVML inventory a probe test leaves behind does not pin the next test's launch.
-
-``LlamaCppBackend._NVML_ROWS`` is the last NVML inventory, class state that
-``_child_visibility_for`` maps indices through. A MIG probe test in
-test_gpu_memory_nvml_fallback.py left its slices there, and placement tests that later ran on
-the same xdist worker with CUDA_VISIBLE_DEVICES unset launched on ``MIG-dddd4444-0`` instead
-of ``0``. The two tests below run in order on one worker: the first leaves rows behind the way
-a real probe does, the second fails unless conftest forgot them in between.
-"""
 
 from __future__ import annotations
 
@@ -31,7 +22,7 @@ def _mig_row(uuid, free):
 
 def test_a_probe_leaves_its_mig_inventory_behind(monkeypatch):
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
-    # Assigned, not monkeypatched: _get_gpu_memory writes the class attribute the same way.
+    # Assigned like _get_gpu_memory does, not monkeypatched.
     LlamaCppBackend._NVML_ROWS = [
         {
             "index": "0",

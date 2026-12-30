@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 streamed text encode: one-layer upload lookahead and one denoiser lease per request."""
-
 import weakref
 from types import SimpleNamespace
 
@@ -14,8 +12,6 @@ from core.inference import video_ltx25_te_worker as worker
 
 
 def _three_layer_model(width = 8):
-    """Gemma 4 layout in miniature: embeddings, three decoder layers (one with a buffer), a norm, a vision tower."""
-
     class Layer(torch.nn.Module):
         def __init__(self, scaled):
             super().__init__()
@@ -61,7 +57,7 @@ def _three_layer_model(width = 8):
 
 
 class _SimUploads:
-    """Simulated copy engine: uploads hold NaN until compute waits on their event. Logs every call."""
+    """Simulated copy engine: uploads hold NaN until compute waits on their event."""
 
     def __init__(
         self,
@@ -164,15 +160,13 @@ def test_lookahead_uploads_the_next_layer_before_this_one_finishes_and_matches(m
     assert stats["prefetched_layers"] == 3 and sim.uploads == 3
     at = {entry: k for k, entry in enumerate(log)}
     for i in range(3):
-        # compute i is ordered after its own upload landed
         assert at[("upload", i)] < at[("wait", i)] < at[("start", i)]
     for i in range(2):
         # copy i+1 is issued before compute i ends (it runs under compute i)
         assert at[("start", i)] > at[("upload", i + 1)] and at[("upload", i + 1)] < at[("end", i)]
-    # layer i's buffers are released only behind a fence on layer i's compute, before the upload that reuses them
+    # Layer i's buffers are released only behind a fence on its compute, before their reuse.
     assert at[("done", 0)] < at[("fence", 0)] < at[("upload", 2)]
     assert ("fence", 1) not in at and log[-1] == ("drain",)
-    # bounded: never more than two layers' uploads alive
     assert sim.max_live == 2 and sim.live_uploads() == 0
     assert all(
         t.data_ptr() == host[id(t)] for t in list(model.parameters()) + list(model.buffers())
@@ -182,7 +176,6 @@ def test_lookahead_uploads_the_next_layer_before_this_one_finishes_and_matches(m
 
 
 def test_negative_control_without_the_readiness_wait_the_encode_reads_unlanded_weights(monkeypatch):
-    """Drop the wait (the simulated copy never lands for compute): the parity check must catch it."""
     model = _three_layer_model()
     reference = _reference(model)
     sim = _SimUploads([], land = False)
@@ -228,7 +221,7 @@ def test_kill_switch_restores_the_synchronous_upload_bit_for_bit(monkeypatch):
         out = worker._pack_hidden_states(model, ids, mask)
     assert torch.equal(out, reference)
     assert log == [] and "prefetched_layers" not in stats
-    # resident + containers, then one plain onload per layer: the pre-lookahead sequence
+    # Resident and containers, then one plain onload per layer.
     assert len(onloads) == 2 + 3 and all(not ready for ready in onloads)
 
 
@@ -250,7 +243,6 @@ def test_lookahead_is_cuda_only(device, hip, available, monkeypatch):
 
 
 def test_an_out_of_order_layer_falls_back_and_stays_bounded(monkeypatch):
-    """A layer that runs out of order uses the plain upload; the stale upload is dropped, never read."""
     model = _three_layer_model()
     language = model.model.language_model
     sim = _SimUploads([])
@@ -417,7 +409,7 @@ def test_one_lease_refuses_a_mismatched_negative_batch_before_encoding(monkeypat
 
 
 def test_an_encode_with_no_pinned_layer_never_creates_the_copy_stream(monkeypatch):
-    """The lookahead's stream is made on the first upload, so a pageable host copy costs no stream-pool memory."""
+    """The stream is made on the first upload, so a pageable host copy costs no stream-pool memory."""
     made = []
     monkeypatch.setattr(torch.cuda, "Stream", lambda *a, **k: made.append(1) or object())
     monkeypatch.setattr(torch.Tensor, "is_pinned", lambda self: False)

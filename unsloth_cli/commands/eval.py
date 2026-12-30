@@ -4,6 +4,7 @@
 import contextlib
 import functools
 import json
+import math
 import os
 import re
 import shutil
@@ -11,7 +12,7 @@ import sys
 import tempfile
 import time
 from importlib.metadata import PackageNotFoundError, version
-from importlib.util import find_spec
+from importlib.util import find_spec, module_from_spec, spec_from_file_location
 from pathlib import Path, PureWindowsPath
 from typing import Dict, List, Optional, Tuple
 
@@ -86,8 +87,7 @@ _LOCAL_SHARE_HOSTS = ("", ".", "?", "localhost", "127.0.0.1", "wsl$", "wsl.local
 
 
 def _is_network_share(path: str) -> bool:
-    """Same rule as unsloth_zoo.vision_utils._is_network_share, kept import-free: the hf and vllm
-    backends never import unsloth. On Windows a UNC path opens an SMB connection (NTLM leak)."""
+    """Same rule as unsloth_zoo.vision_utils._is_network_share, kept import-free."""
     if not _WINDOWS or not isinstance(path, str):
         return False
     p = path.replace("\\", "/")
@@ -101,13 +101,50 @@ def _is_network_share(path: str) -> bool:
 
 
 def _refuse_network_share_adapter_base(model: str, base: Optional[str]) -> None:
-    """A Hub adapter's base_model_name_or_path is chosen by the repo; never let it reach a share.
-    Local adapter folders and an explicit --base-model are the user's own and are left alone."""
+    """A Hub repo chooses this base model; never let it reach a network share."""
     if base and not Path(model).is_dir() and _is_network_share(base):
         _fail(
             f"The adapter {model} names a base model on a network share ({base!r}). Refusing to "
             "load it: download the base model and pass it with --base-model."
         )
+
+
+def _keep_onednn_off_broken_amx() -> None:
+    """Load by path: importing unsloth here would change the hf-backend evaluation."""
+    path = Path(__file__).resolve().parents[2] / "unsloth" / "_onednn_amx_env.py"
+    if sys.platform != "win32" or not path.is_file():
+        return
+    spec = spec_from_file_location("_unsloth_onednn_amx_env", path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.install()
+
+
+def _guard_peft_bin_on_old_torch() -> None:
+    """PEFT loads adapter_model.bin with weights_only=True, which can still run code on torch < 2.6."""
+    try:
+        import torch
+        from packaging.version import Version
+
+        if Version(torch.__version__.split("+")[0]) >= Version("2.6"):
+            return
+        import peft.utils.save_and_load as peft_save_and_load
+    except Exception:
+        return
+    torch_load = getattr(peft_save_and_load, "torch_load", None)
+    if torch_load is None or getattr(torch_load, "_unsloth_old_torch_guard", False):
+        return
+    version = torch.__version__
+
+    def _guarded(f, *args, **kwargs):
+        raise RuntimeError(
+            f"Refusing to load `{os.path.basename(str(f))}` with torch {version}: torch < 2.6 can run "
+            "code hidden in .bin files even with weights_only=True. Upgrade to "
+            "torch >= 2.6, or use an adapter saved as adapter_model.safetensors."
+        )
+
+    _guarded._unsloth_old_torch_guard = True
+    peft_save_and_load.torch_load = _guarded
 
 
 def _is_studio_output(path: Path) -> bool:
@@ -151,6 +188,21 @@ def _trained_in_4bit(model: str) -> bool:
     if isinstance(recorded, bool):
         return recorded
     return config.get("unsloth_training_method") != "lora"
+
+
+def _trained_base_kwargs(model: str) -> dict:
+    """from_pretrained kwargs of the low-bit base a Studio LoRA was trained on, else {}; on Mac/CPU Core reads "nvfp4" as plain 4-bit."""
+    if not (Path(model) / "adapter_config.json").is_file():
+        return {}
+    from unsloth_cli._inference import ensure_studio_backend_path
+
+    ensure_studio_backend_path(seed_cache_env = False)
+    from types import SimpleNamespace
+    from core.training.low_precision import base_precision_for_chat, base_precision_load_kwargs
+
+    adapter = SimpleNamespace(is_lora = True, path = Path(model).absolute())
+    precision = base_precision_for_chat(adapter, load_in_4bit = True)
+    return (base_precision_load_kwargs(precision) if precision else None) or {}
 
 
 def _has_tokenizer_files(model: str) -> bool:
@@ -200,6 +252,11 @@ def _hf_device_error(device: str) -> Optional[str]:
         if int(index) >= count:
             return f"--device {device} requested but only {count} {kind.upper()} device(s) are available."
     return None
+
+
+def _four_bit_runs_here() -> bool:
+    from studio.backend.utils.bnb_stand_in import low_bit_support
+    return low_bit_support().four_bit
 
 
 def _hflm_4bit(HFLM):
@@ -272,10 +329,100 @@ def _local_adapter(model: str) -> str:
     return snapshot_download(model)
 
 
+def _adapter_header(adapter_dir: str) -> dict:
+    """The adapter_model.safetensors header (names, shapes; no tensor reads), {} if unreadable."""
+    file = Path(adapter_dir) / "adapter_model.safetensors"
+    try:
+        with open(file, "rb") as f:
+            header = json.loads(f.read(int.from_bytes(f.read(8), "little")))
+    except (OSError, ValueError):
+        return {}
+    return header if isinstance(header, dict) else {}
+
+
 def _adapter_rank(adapter_dir: str) -> int:
     config = _read_config(Path(adapter_dir) / "adapter_config.json") or {}
-    ranks = [config.get("r")] + list((config.get("rank_pattern") or {}).values())
-    return max((r for r in ranks if isinstance(r, int)), default = 0)
+    r = config.get("r")
+    patterns = config.get("rank_pattern") or {}
+    if not isinstance(patterns, dict):
+        patterns = {}
+    names = _adapter_module_names(adapter_dir)
+    if names:
+        # Fused-expert A stacks have E * r rows, so shapes are not read as rank.
+        ranks = [_pattern_value(patterns, name, r) for name in names]
+    else:
+        # Without a readable header, keep every pattern that may match an adapted module.
+        targets = config.get("target_modules")
+        targets = [t for t in targets if isinstance(t, str)] if isinstance(targets, list) else None
+        ranks = [
+            rank
+            for key, rank in patterns.items()
+            if targets is None
+            or re.escape(key) != key.replace(".", r"\.")
+            or any(_pattern_value({key: rank}, t, None) is not None for t in targets)
+            or key.rsplit(".", 1)[-1] in {t.rsplit(".", 1)[-1] for t in targets}
+        ]
+    ranks.append(r)
+    return max((x for x in ranks if isinstance(x, int) and not isinstance(x, bool)), default = 0)
+
+
+def _adapter_module_names(adapter_dir: str) -> List[str]:
+    """LoRA module names from the adapter_model.safetensors header (no tensor reads)."""
+    header = _adapter_header(adapter_dir)
+    names = set()
+    for key in header:
+        name, sep, _ = key.partition(".lora_")
+        if sep:
+            prefix = "base_model.model."
+            names.add(name[len(prefix) :] if name.startswith(prefix) else name)
+    return sorted(names)
+
+
+def _pattern_value(patterns: dict, module: str, default):
+    # PEFT get_pattern_key: first key matching the module name as a dotted suffix (regex allowed)
+    for key in patterns:
+        try:
+            if re.match(rf"(.*\.)?({key})$", module):
+                return patterns[key]
+        except re.error:
+            continue
+    return default
+
+
+def _vllm_scales_lora_per_module() -> bool:
+    try:
+        installed = tuple(int(n) for n in re.findall(r"\d+", version("vllm") or "")[:2])
+    except PackageNotFoundError:
+        return False
+    return installed >= (0, 32)
+
+
+def _mixed_lora_scale(adapter_dir: str) -> bool:
+    """vLLM before 0.32 applies one lora_alpha / r scale to every module."""
+    config = _read_config(Path(adapter_dir) / "adapter_config.json") or {}
+    ranks, alphas = config.get("rank_pattern") or {}, config.get("alpha_pattern") or {}
+    if not isinstance(ranks, dict) or not isinstance(alphas, dict):
+        return False
+    if not ranks and not alphas:
+        return False
+    norm = math.sqrt if config.get("use_rslora") else float
+
+    def scale(rank, alpha):
+        ok = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (rank, alpha))
+        return alpha / norm(rank) if ok and rank > 0 else None
+
+    default = scale(config.get("r"), config.get("lora_alpha"))
+    if default is None:
+        return False
+    modules = _adapter_module_names(adapter_dir) or list(dict.fromkeys([*ranks, *alphas]))
+    for name in modules:
+        module = scale(
+            _pattern_value(ranks, name, config["r"]),
+            _pattern_value(alphas, name, config["lora_alpha"]),
+        )
+        if module is not None and not math.isclose(module, default):
+            return True
+    return False
 
 
 def _base_vocab_size(model: str) -> int:
@@ -305,37 +452,190 @@ def _doc_column(key: str) -> str:
     return key
 
 
+def _gold_options(value, top = True):
+    # None alternates drop, an option-less list matches its literal text; rstrip: responses are stripped
+    if value is None:
+        # an absent answer, not the word "None"
+        return []
+    if isinstance(value, list):
+        options = [o for item in value if item is not None for o in _gold_options(item, False)]
+        return options or ([str(value)] if top else [])
+    return [str(value).rstrip()]
+
+
+# the task's scorer; doc_to_target is a callable because lm-eval parses bracketed template results as lists
+_TASK_MODULE = """
+GOLD_OPTIONS
+
+def doc_to_target(row):
+    value = row[TARGET_KEY]
+    return value if isinstance(value, list) else str(value)
+
+
+def process_results(doc, results):
+    # few-shot examples still show gold as written
+    golds = [gold.replace("\\r\\n", "\\n") for gold in _gold_options(doc[TARGET_KEY])]
+    response = results[0].replace("\\r\\n", "\\n")
+    # a single-line option ends at the first newline, where a single-line dataset's stop ends it
+    first_line = response.split("\\n")[0]
+    for gold in golds:
+        candidate = (response if "\\n" in gold else first_line).rstrip()
+        if candidate == gold or candidate.lstrip() == gold:
+            return {"exact_match": 1.0}
+    return {"exact_match": 0.0}
+"""
+
+
+def _csv_text(value):
+    import pyarrow as pa
+
+    # a typed scalar survives pandas' NA pass ("NA" stays text) and keeps all-empty columns string
+    return pa.scalar(value or None, type = pa.string())
+
+
+def _dataset_builder(data_file: Path) -> str:
+    return "json" if data_file.suffix.lower() in {".json", ".jsonl"} else "csv"
+
+
+def _dataset_rows(data_file: Path, builder: Optional[str] = None) -> list:
+    text = data_file.read_text(encoding = "utf-8-sig")
+    if (builder or _dataset_builder(data_file)) == "csv":
+        import csv
+        import io
+
+        limit = csv.field_size_limit(2**31 - 1)
+        try:
+            rows = list(csv.DictReader(io.StringIO(text)))
+        finally:
+            csv.field_size_limit(limit)
+    else:
+        try:
+            rows = json.loads(text)
+        except json.JSONDecodeError:
+            rows = []
+            for number, line in enumerate(text.split("\n"), 1):
+                try:
+                    rows += [json.loads(line)] if line.strip() else []
+                except json.JSONDecodeError as e:
+                    raise ValueError(
+                        f"Dataset file '{data_file}' line {number} is not valid JSON: {e.msg}"
+                    ) from None
+    rows = rows if isinstance(rows, list) else [rows]
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def _stop_sequence(
+    data_file: Path,
+    target_key: str,
+    builder: Optional[str] = None,
+) -> str:
+    # a newline run longer than any answer holds, so multi-line answers are generated whole
+    values = [row.get(target_key) for row in _dataset_rows(data_file, builder)]
+    # CRLF normalised here only: the generation budget sizes raw answers
+    targets = [o.replace("\r\n", "\n") for value in values for o in _gold_options(value)]
+    longest = max((len(run) for t in targets for run in re.findall(r"\n+", t)), default = 0)
+    return "\n" * (longest + 1)
+
+
+def _completion_budget(
+    data_file: Path,
+    input_key: str,
+    target_key: str,
+    tokenizer,
+    max_length: int,
+    limit: Optional[float] = None,
+    chat_kwargs: Optional[dict] = None,
+    seq2seq: bool = False,
+    builder: Optional[str] = None,
+) -> int:
+    # sized from zero-shot prompts: lm-eval trims few-shot context from the left, oldest shot first
+    def count(text, special = False):
+        return len(tokenizer.encode(text, add_special_tokens = special))
+
+    def prompt_size(question):
+        if chat_kwargs is None:
+            return count(question, True)
+        rendered = tokenizer.apply_chat_template(
+            [{"role": "user", "content": question}],
+            tokenize = False,
+            add_generation_prompt = True,
+            **chat_kwargs,
+        )
+        return count(rendered)
+
+    rows = _dataset_rows(data_file, builder)
+    if limit is not None:
+        rows = rows[: math.ceil(len(rows) * limit) if limit < 1 else int(limit)]
+    # headroom for an answer tokenizing differently after the prompt
+    sizes = [
+        (
+            prompt_size("" if row.get(input_key) is None else str(row.get(input_key))),
+            # a row with no answer reserves nothing
+            sorted(count(o) + 16 for o in _gold_options(row.get(target_key))) or [0],
+        )
+        for row in rows
+    ]
+    longest_answer = max((answers[-1] for _, answers in sizes), default = 0)
+    if seq2seq:
+        return max(256, longest_answer)
+    longest_prompt = shortest_need = 0
+    for number, (prompt, answers) in enumerate(sizes, 1):
+        # a row is scoreable while its shortest gold fits
+        if prompt + answers[0] >= max_length:
+            raise ValueError(
+                f"Example {number} of '{data_file.name}' needs about {prompt + answers[0]} tokens "
+                f"for its prompt and answer, more than --max-seq-length {max_length}. "
+                "Raise --max-seq-length so the full answer can be generated."
+            )
+        longest_prompt = max(longest_prompt, prompt)
+        shortest_need = max(shortest_need, answers[0])
+    # lm-eval reserves one budget for every example and left-truncates prompts that do not fit
+    if longest_prompt + shortest_need >= max_length:
+        raise ValueError(
+            f"'{data_file.name}' needs about {longest_prompt + shortest_need} tokens for its "
+            f"longest prompt plus the longest answer it must fit, more than --max-seq-length {max_length}. "
+            "Raise --max-seq-length so no prompt is cut to make room for the answers."
+        )
+    # lm-eval requires a non-empty context window
+    return min(max(256, longest_answer), max_length - max(longest_prompt, 1))
+
+
 def make_dataset_task(
-    data_file: Path, input_key: str, target_key: str, out_dir: Path, name: str
+    data_file: Path,
+    input_key: str,
+    target_key: str,
+    out_dir: Path,
+    name: str,
+    max_gen_toks: Optional[int] = None,
+    builder: Optional[str] = None,
 ) -> None:
     """Write an exact-match generate_until task over a .jsonl/.json/.csv file."""
-    builder = "json" if data_file.suffix.lower() in {".json", ".jsonl"} else "csv"
+    import inspect
+
+    builder = builder or _dataset_builder(data_file)
+    stop = _stop_sequence(data_file, target_key, builder)
     spec = {
         "task": name,
         "dataset_path": builder,
         "dataset_kwargs": {"data_files": str(data_file.resolve())},
         "test_split": "train",
         "fewshot_split": "train",
+        "fewshot_delimiter": max(stop, "\n\n", key = len),
         "output_type": "generate_until",
         "doc_to_text": _doc_column(input_key),
-        "generation_kwargs": {"until": ["\n"]},
-        # strip so " 2" matches gold "2"; with one capture group re.findall yields the group text
-        "filter_list": [
-            {
-                "name": "strip",
-                "filter": [
-                    {"function": "regex", "regex_pattern": r"^\s*(.*?)\s*$", "group_select": 0},
-                    {"function": "take_first"},
-                ],
-            },
-        ],
+        # few-shot shows CRLF golds as written, so a model may answer with CRLF runs
+        "generation_kwargs": {
+            "until": [stop] if stop == "\n" else [stop, stop.replace("\n", "\r\n")]
+        },
+        # process_results strips and compares; the filter keeps its name for the exact_match,strip key
+        "filter_list": [{"name": "strip", "filter": [{"function": "take_first"}]}],
         "metric_list": [{"metric": "exact_match", "aggregation": "mean", "higher_is_better": True}],
     }
+    if max_gen_toks:
+        spec["generation_kwargs"]["max_gen_toks"] = max_gen_toks
     import yaml
 
     out_dir.mkdir(parents = True, exist_ok = True)
-    # lm-eval parses bracketed template results as lists. Use a callable to keep
-    # literal strings, preserve list-valued references and stringify scalars for few-shot prompts.
     with tempfile.NamedTemporaryFile(
         mode = "w",
         prefix = "_target_",
@@ -345,13 +645,31 @@ def make_dataset_task(
         delete = False,
     ) as target:
         target.write(
-            "def doc_to_target(row):\n"
-            f"    value = row[{target_key!r}]\n"
-            "    return value if isinstance(value, list) else str(value)\n"
+            _TASK_MODULE.replace("GOLD_OPTIONS", inspect.getsource(_gold_options)).replace(
+                "TARGET_KEY", repr(target_key)
+            )
         )
+        if builder == "csv":
+            # Datasets fingerprints the converter; a stable import lets repeated runs reuse the cache.
+            target.write("\nfrom unsloth_cli.commands.eval import _csv_text\n")
+    module = Path(target.name).stem
+    dumper = yaml.SafeDumper
+    if builder == "csv":
+        spec["dataset_kwargs"]["converters"] = dict.fromkeys((input_key, target_key), _csv_text)
+
+        class CsvTaskDumper(yaml.SafeDumper):
+            def ignore_aliases(self, data):
+                return True
+
+        CsvTaskDumper.add_representer(
+            type(_csv_text),
+            lambda dumper, fn: dumper.represent_scalar("!function", f"{module}.{fn.__name__}"),
+        )
+        dumper = CsvTaskDumper
     (out_dir / f"{name}.yaml").write_text(
-        yaml.safe_dump(spec, sort_keys = False)
-        + f"doc_to_target: !function {Path(target.name).stem}.doc_to_target\n",
+        yaml.dump(spec, Dumper = dumper, sort_keys = False)
+        + f"doc_to_target: !function {module}.doc_to_target\n"
+        + f"process_results: !function {module}.process_results\n",
         encoding = "utf-8",
     )
 
@@ -482,18 +800,11 @@ def _json_default(value):
         return str(value)
 
 
-def _render_results(results: dict) -> None:
-    from rich.console import Console
-    from rich.table import Table
-
-    table = Table(title = "Evaluation results")
-    table.add_column("Task", style = "cyan")
-    table.add_column("Metric")
-    table.add_column("Value", justify = "right")
-    table.add_column("± stderr", justify = "right")
+def _metric_rows(results: dict) -> Dict[Tuple[str, str], Tuple[float, Optional[float]]]:
     rows = dict(results.get("results") or {})
     for task, metrics in (results.get("groups") or {}).items():
         rows.setdefault(task, metrics)
+    out: Dict[Tuple[str, str], Tuple[float, Optional[float]]] = {}
     for task, metrics in rows.items():
         for key, raw_value in metrics.items():
             value = _metric_number(raw_value)
@@ -503,8 +814,97 @@ def _render_results(results: dict) -> None:
             stderr = _metric_number(
                 metrics.get(f"{metric}_stderr,{flt}" if flt else f"{metric}_stderr")
             )
-            table.add_row(task, key, f"{value:.4f}", f"{stderr:.4f}" if stderr is not None else "—")
+            out[(task, key)] = (value, stderr)
+    return out
+
+
+def _render_results(results: dict) -> None:
+    from rich.console import Console
+    from rich.table import Table
+
+    table = Table(title = "Evaluation results")
+    table.add_column("Task", style = "cyan")
+    table.add_column("Metric")
+    table.add_column("Value", justify = "right")
+    table.add_column("± stderr", justify = "right")
+    for (task, key), (value, stderr) in _metric_rows(results).items():
+        table.add_row(task, key, f"{value:.4f}", f"{stderr:.4f}" if stderr is not None else "—")
     Console().print(table)
+
+
+_COMPARISON_COLUMNS = (
+    "task",
+    "metric",
+    "base",
+    "base_stderr",
+    "fine_tuned",
+    "fine_tuned_stderr",
+    "delta",
+)
+
+
+def compare_results(base: dict, tuned: dict) -> List[dict]:
+    base_rows, tuned_rows = _metric_rows(base), _metric_rows(tuned)
+    rows = []
+    for task, metric in tuned_rows | base_rows:
+        if metric == "sample_len":
+            continue
+        b, b_err = base_rows.get((task, metric), (None, None))
+        t, t_err = tuned_rows.get((task, metric), (None, None))
+        rows.append(
+            {
+                "task": task,
+                "metric": metric,
+                "base": b,
+                "base_stderr": b_err,
+                "fine_tuned": t,
+                "fine_tuned_stderr": t_err,
+                "delta": t - b if t is not None and b is not None else None,
+            }
+        )
+    return rows
+
+
+def _render_comparison(rows: List[dict], directions: dict) -> None:
+    from rich.console import Console
+    from rich.table import Table
+
+    def fmt(value, signed = False):
+        return "—" if value is None else (f"{value:+.4f}" if signed else f"{value:.4f}")
+
+    table = Table(title = "Base vs fine-tuned")
+    table.add_column("Task", style = "cyan")
+    table.add_column("Metric")
+    table.add_column("Base", justify = "right")
+    table.add_column("Fine-tuned", justify = "right")
+    table.add_column("Delta", justify = "right")
+    for row in rows:
+        delta = row["delta"]
+        higher = (directions.get(row["task"]) or {}).get(row["metric"].partition(",")[0])
+        style = None
+        if delta and higher is not None:
+            style = "green" if (delta > 0) == higher else "red"
+        table.add_row(
+            row["task"],
+            row["metric"],
+            fmt(row["base"]),
+            fmt(row["fine_tuned"]),
+            fmt(delta, signed = True),
+            style = style,
+        )
+    Console().print(table)
+
+
+def _write_comparison(rows: List[dict], output_dir: Path) -> Tuple[Path, Path]:
+    import csv
+
+    json_path, csv_path = output_dir / "comparison.json", output_dir / "comparison.csv"
+    json_path.write_text(json.dumps(rows, indent = 2), encoding = "utf-8")
+    with csv_path.open("w", newline = "", encoding = "utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames = _COMPARISON_COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)
+    return json_path, csv_path
 
 
 def _run_dir_name(model: str) -> str:
@@ -515,6 +915,52 @@ def _run_dir_name(model: str) -> str:
     )
     base = PureWindowsPath(raw).name if is_path else raw.replace("/", "_")
     return re.sub(r"[^A-Za-z0-9._-]+", "_", base)[:200].strip("._-") or "model"
+
+
+def _backend_tokenizer(eval_kwargs: dict):
+    model = eval_kwargs["model"]
+    if not isinstance(model, str):
+        return getattr(model, "tokenizer", None)
+    if model == "vllm":
+        # vLLM may pick Mistral's own tokenizer, which cannot re-encode a rendered template's control tokens
+        from lm_eval.models.vllm_causallms import get_tokenizer as load
+    else:
+        from transformers import AutoTokenizer
+        load = functools.partial(AutoTokenizer.from_pretrained, trust_remote_code = False)
+    args = eval_kwargs["model_args"]
+    with _silence():
+        return load(args.get("tokenizer") or args["pretrained"])
+
+
+def _is_seq2seq(eval_kwargs: dict) -> bool:
+    model = eval_kwargs["model"]
+    if model == "vllm":
+        return False
+    if isinstance(model, str):
+        from transformers import AutoConfig
+        with _silence():
+            config = AutoConfig.from_pretrained(
+                eval_kwargs["model_args"]["pretrained"], trust_remote_code = False
+            )
+    else:
+        # lm-eval 0.4.4's HFLM has no .backend
+        config = getattr(model, "config", None)
+    model_type = getattr(config, "model_type", None)
+    if model_type is None:
+        return False
+    from transformers.models.auto.modeling_auto import MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES
+
+    return model_type in MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES
+
+
+def _thinking_off(model_cls) -> dict:
+    # Qwen3-style templates otherwise open a <think> block, which the dataset task's newline stop cuts mid-thought
+    import inspect
+    return (
+        {"enable_thinking": False}
+        if "enable_thinking" in inspect.signature(model_cls).parameters
+        else {}
+    )
 
 
 def _fail(message: str, code: int = 2):
@@ -586,7 +1032,8 @@ def evaluate(
         None,
         "--output-dir",
         "-o",
-        help = "Directory for results.json. Default: a new eval_results/<model>_<time> folder per run.",
+        help = "Directory for results.json. Uses a new subfolder if it already contains a "
+        "comparison. Default: a new eval_results/<model>_<time> folder per run.",
     ),
     confirm_run_unsafe_code: bool = typer.Option(
         False,
@@ -594,8 +1041,20 @@ def evaluate(
         help = "Allow tasks that lm-eval marks unsafe (e.g. humaneval): they execute "
         "model-generated code on this machine. Off by default.",
     ),
+    chat_template: Optional[bool] = typer.Option(
+        None,
+        "--chat-template/--no-chat-template",
+        help = "Prompt through the model's chat template. Default: on when every task is a "
+        ".jsonl/.json/.csv dataset, the tokenizer has a chat template and lm-eval is 0.4.10+.",
+    ),
     hf_token: Optional[str] = typer.Option(
         None, "--hf-token", envvar = "HF_TOKEN", help = "HuggingFace token if needed."
+    ),
+    compare_base: bool = typer.Option(
+        False,
+        "--compare-base",
+        help = "Also evaluate the adapter's base model on the same tasks and save a "
+        "side-by-side comparison (comparison.json/.csv) next to results.json.",
     ),
 ):
     """Evaluate a checkpoint or LoRA adapter using lm-eval-harness."""
@@ -617,6 +1076,11 @@ def evaluate(
         limit = int(limit) if limit >= 1 else limit
     if max_seq_length <= 0:
         _fail("--max-seq-length must be a positive integer.")
+    if compare_base and backend == "vllm":
+        _fail(
+            "--compare-base is not supported with --backend vllm. Use --backend unsloth or hf, "
+            "or run unsloth eval once on the adapter and once on its base model."
+        )
     if output_dir is None:
         run_name, stamp = _run_dir_name(model), int(time.time())
     # find_spec, not import: lm_eval imports transformers, which must come after unsloth
@@ -644,54 +1108,59 @@ def evaluate(
             f"--backend {backend}. Use --backend hf for multi-GPU evaluation."
         )
 
+    _keep_onednn_off_broken_amx()
+
     import inspect
 
     import lm_eval
     from lm_eval.models.huggingface import HFLM
     from lm_eval.tasks import TaskManager
 
+    is_dataset = [
+        Path(e.strip()).suffix.lower() in _DATASET_SUFFIXES for e in tasks.split(",") if e.strip()
+    ]
+
     if hf_token:
         os.environ["HF_TOKEN"] = hf_token
     effective_base = base_model or resolve_base_model(model)
     if not base_model:
         _refuse_network_share_adapter_base(model, effective_base)
+    if compare_base and (not isinstance(effective_base, str) or not effective_base.strip()):
+        _fail(
+            "--compare-base needs a LoRA adapter (its adapter_config.json names the base "
+            "model) or --base-model."
+        )
     if backend == "vllm":
         if load_in_4bit:
             typer.echo("Note: --backend vllm loads 16-bit weights; --load-in-4bit has no effect.")
         load_in_4bit = False
+    base_kwargs = {}
     if load_in_4bit is None:
         load_in_4bit = _trained_in_4bit(model)
-        if not load_in_4bit:
+        if not load_in_4bit and backend == "unsloth":
+            base_kwargs = _trained_base_kwargs(model)
+        if base_kwargs:
+            typer.echo(
+                "Note: loading the base in the low-bit format this LoRA was trained on "
+                "(pass --no-load-in-4bit for 16-bit)."
+            )
+        elif not load_in_4bit:
             typer.echo(
                 "Note: loading in 16-bit, the precision this checkpoint was trained in "
                 "(pass --load-in-4bit to override)."
             )
 
-    tmp_dir = Path(tempfile.mkdtemp(prefix = "unsloth_eval_"))
-    try:
-        try:
-            task_names, include_paths = resolve_tasks(tasks, input_key, target_key, tmp_dir)
-            task_manager = TaskManager(include_path = include_paths or None)
-            task_names = _expand_tasks(task_manager, task_names)
-        except (FileNotFoundError, ValueError) as e:
-            _fail(str(e))
-
-        typer.echo(f"Running tasks: {', '.join(task_names)} (backend: {backend})")
-        eval_kwargs = dict(
-            tasks = task_names,
-            num_fewshot = num_fewshot,
-            limit = limit,
-            task_manager = task_manager,
-            log_samples = False,
-        )
-        # lm-eval < 0.4.8 has no unsafe-code gate
-        if "confirm_run_unsafe_code" in inspect.signature(lm_eval.simple_evaluate).parameters:
-            eval_kwargs["confirm_run_unsafe_code"] = confirm_run_unsafe_code
-        elif confirm_run_unsafe_code:
-            typer.echo(
-                "Note: this lm-eval version has no unsafe-code gate; the flag has no effect."
-            )
-
+    def score(
+        model,
+        effective_base = None,
+        *,
+        device = device,
+        bs = bs,
+        load_in_4bit = load_in_4bit,
+        chat_template = chat_template,
+    ):
+        eval_kwargs = common.copy()
+        thinking_off = _thinking_off(HFLM) if all(is_dataset) else {}
         if backend == "hf":
             import torch
 
@@ -714,12 +1183,14 @@ def evaluate(
             model_args = {"pretrained": model}
             if effective_base:
                 model_args = {"pretrained": effective_base, "peft": model}
+                _guard_peft_bin_on_old_torch()
                 if _has_tokenizer_files(model):
                     model_args["tokenizer"] = model
                 typer.echo(f"Evaluating adapter '{model}' on base '{effective_base}'.")
             model_args["max_length"] = max_seq_length
+            model_args.update(thinking_off)
             if load_in_4bit and device.startswith("cuda"):
-                if find_spec("bitsandbytes") is not None:
+                if _four_bit_runs_here():
                     model_args["load_in_4bit"] = True
                 else:
                     typer.echo("Note: bitsandbytes is not installed, loading in full precision.")
@@ -736,10 +1207,40 @@ def evaluate(
                 model_args["pretrained"] = _vllm_base(effective_base)
                 model_args["lora_local_path"] = _local_adapter(model)
                 rank = _adapter_rank(model_args["lora_local_path"])
-                if rank > 16:
-                    model_args["max_lora_rank"] = next(
-                        (r for r in _VLLM_LORA_RANKS if r >= rank), _VLLM_LORA_RANKS[-1]
+                per_module = _vllm_scales_lora_per_module()
+                if per_module:
+                    # vLLM 0.32+ PEFTHelper.validate_legal checks max_lora_rank against every rank_pattern value
+                    patterns = (
+                        _read_config(Path(model_args["lora_local_path"]) / "adapter_config.json")
+                        or {}
+                    ).get("rank_pattern")
+                    if isinstance(patterns, dict):
+                        rank = max(
+                            [rank]
+                            + [
+                                v
+                                for v in patterns.values()
+                                if isinstance(v, int) and not isinstance(v, bool)
+                            ]
+                        )
+                merge_hint = (
+                    "Use --backend unsloth or --backend hf to evaluate it, or merge it with "
+                    "`unsloth export <adapter> <output_dir> --format merged-16bit` "
+                    "and evaluate the merged model with --backend vllm."
+                )
+                if rank > _VLLM_LORA_RANKS[-1]:
+                    _fail(
+                        f"--backend vllm supports LoRA ranks up to {_VLLM_LORA_RANKS[-1]}, "
+                        f"but this adapter was trained with rank {rank}. {merge_hint}"
                     )
+                if not per_module and _mixed_lora_scale(model_args["lora_local_path"]):
+                    _fail(
+                        "--backend vllm before 0.32 scales every LoRA module by lora_alpha / r and "
+                        "ignores rank_pattern / alpha_pattern, so this adapter would be scored with "
+                        f"the wrong weights. Upgrade vLLM to 0.32 or newer. {merge_hint}"
+                    )
+                if rank > 16:
+                    model_args["max_lora_rank"] = next(r for r in _VLLM_LORA_RANKS if r >= rank)
                 if _has_tokenizer_files(model):
                     model_args["tokenizer"] = model_args["lora_local_path"]
                 typer.echo(
@@ -749,16 +1250,21 @@ def evaluate(
                 model_args["pretrained"] = _vllm_base(model)
             if gpu_memory_utilization is not None:
                 model_args["gpu_memory_utilization"] = gpu_memory_utilization
+            with _silence():
+                from lm_eval.models.vllm_causallms import VLLM
+            thinking_off = _thinking_off(VLLM) if all(is_dataset) else {}
+            model_args.update(thinking_off)
             eval_kwargs.update(model = "vllm", model_args = model_args, batch_size = bs)
         else:
             from unsloth import FastLanguageModel
 
-            if load_in_4bit and find_spec("bitsandbytes") is None:
+            if load_in_4bit and not _four_bit_runs_here():
                 typer.echo("Note: bitsandbytes is not installed, loading in full precision.")
                 load_in_4bit = False
             load_kwargs = dict(
                 max_seq_length = max_seq_length, load_in_4bit = load_in_4bit, token = hf_token or None
             )
+            load_kwargs.update(base_kwargs)
             adapter_vocab = None
             if effective_base and _has_tokenizer_files(model):
                 from transformers import AutoTokenizer
@@ -776,6 +1282,15 @@ def evaluate(
                     lmodel, tokenizer = FastLanguageModel.from_pretrained(
                         model_name = model, **load_kwargs
                     )
+                    if compare_base:
+                        source = getattr(lmodel, "_unsloth_fp8_source", None) or {}
+                        if source.get("model_name") == effective_base and source.get("revision"):
+                            base_kwargs["revision"] = source["revision"]
+                        gguf = getattr(lmodel, "_unsloth_gguf_load_args", None)
+                        if gguf:
+                            base_kwargs.update(
+                                gguf_file = gguf["gguf_file"], gguf_packed = gguf["gguf_packed"]
+                            )
                 else:
                     lmodel, tokenizer = FastLanguageModel.from_pretrained(
                         model_name = effective_base or model, **load_kwargs
@@ -792,8 +1307,77 @@ def evaluate(
                     lmodel = PeftModel.from_pretrained(lmodel, model)
                 FastLanguageModel.for_inference(lmodel)
                 eval_kwargs["model"] = HFLM(
-                    pretrained = lmodel, tokenizer = tokenizer, batch_size = bs, max_length = max_seq_length
+                    pretrained = lmodel,
+                    tokenizer = tokenizer,
+                    batch_size = bs,
+                    max_length = max_seq_length,
+                    **thinking_off,
                 )
+
+        tokenizer = _backend_tokenizer(eval_kwargs) if any(is_dataset) or chat_template else None
+        if chat_template is None:
+            # lm-eval < 0.4.10 has no enable_thinking and doubles the BOS of templates that render one
+            chat_template = (
+                all(is_dataset)
+                and bool(thinking_off)
+                and bool(getattr(tokenizer, "chat_template", None))
+            )
+            if all(is_dataset) and not thinking_off:
+                typer.echo(
+                    "Note: dataset tasks run without the chat template on this lm-eval. "
+                    "Upgrade to lm-eval 0.4.10 or newer (`pip install -U lm-eval`) to use it."
+                )
+            elif chat_template:
+                typer.echo(
+                    "Note: prompting with the model's chat template (pass --no-chat-template to turn off)."
+                )
+            elif any(is_dataset) and not all(is_dataset):
+                typer.echo(
+                    "Note: dataset tasks run without the chat template alongside other tasks. "
+                    "Run them on their own to use the model's chat template, if it has one."
+                )
+        elif chat_template:
+            # vLLM renders any HF tokenizer through its own fallback templates; its Mistral tokenizer has none
+            if backend == "vllm":
+                usable = hasattr(tokenizer, "chat_template")
+            else:
+                usable = bool(getattr(tokenizer, "chat_template", None))
+            if not usable:
+                _fail(
+                    f"--chat-template: the tokenizer --backend {backend} loads has no chat template."
+                )
+        eval_kwargs["apply_chat_template"] = chat_template
+        import yaml
+
+        spec_files = sorted((tmp_dir / "generated").glob("*.yaml"))
+        seq2seq = bool(spec_files) and _is_seq2seq(eval_kwargs)
+        for spec_file in spec_files:
+            spec = yaml.load(spec_file.read_text(encoding = "utf-8"), Loader = _task_yaml_loader())
+            # the resolved path may have lost the suffix the builder was chosen from (HF cache blobs)
+            data_file, builder = Path(spec["dataset_kwargs"]["data_files"]), spec["dataset_path"]
+            try:
+                budget = _completion_budget(
+                    data_file,
+                    input_key,
+                    target_key,
+                    tokenizer,
+                    max_seq_length,
+                    limit,
+                    thinking_off
+                    if chat_template and getattr(tokenizer, "chat_template", None)
+                    else None,
+                    seq2seq,
+                    builder,
+                )
+            except ValueError as e:
+                _fail(str(e))
+            if budget > 256:
+                typer.echo(
+                    f"Note: generating up to {budget} tokens per answer for '{spec['task']}'."
+                )
+            make_dataset_task(
+                data_file, input_key, target_key, spec_file.parent, spec["task"], budget, builder
+            )
 
         engine_log = tmp_dir / "vllm.log" if backend == "vllm" else None
         try:
@@ -807,28 +1391,95 @@ def evaluate(
                 lines = engine_log.read_text(encoding = "utf-8", errors = "replace").splitlines()
                 typer.echo("\n".join(line.rsplit("\r", 1)[-1] for line in lines[-40:]), err = True)
             raise
+        if results is not None:
+            results.setdefault("config", {})["apply_chat_template"] = bool(chat_template)
+        elif os.environ.get("RANK", "0") == "0" and os.environ.get("LOCAL_RANK", "0") == "0":
+            _fail("evaluation returned no results.", code = 1)
+        return results
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix = "unsloth_eval_"))
+    try:
+        try:
+            task_names, include_paths = resolve_tasks(tasks, input_key, target_key, tmp_dir)
+            tm_kwargs = {}
+            # Older lm-eval can prefer a same-name built-in over a local dataset.
+            if all(is_dataset) and "include_defaults" in inspect.signature(TaskManager).parameters:
+                tm_kwargs["include_defaults"] = False
+            task_manager = TaskManager(include_path = include_paths or None, **tm_kwargs)
+            task_names = _expand_tasks(task_manager, task_names)
+        except (FileNotFoundError, ValueError) as e:
+            _fail(str(e))
+
+        typer.echo(f"Running tasks: {', '.join(task_names)} (backend: {backend})")
+        common = dict(
+            tasks = task_names,
+            num_fewshot = num_fewshot,
+            limit = limit,
+            task_manager = task_manager,
+            log_samples = False,
+        )
+        if "confirm_run_unsafe_code" in inspect.signature(lm_eval.simple_evaluate).parameters:
+            common["confirm_run_unsafe_code"] = confirm_run_unsafe_code
+        elif confirm_run_unsafe_code:
+            typer.echo(
+                "Note: this lm-eval version has no unsafe-code gate; the flag has no effect."
+            )
+
+        results = score(model, effective_base)
+        if results is not None:
+            _render_results(results)
+            if output_dir is None:
+                # Avoid retrying forever if eval_results is a file on Windows.
+                Path("eval_results").mkdir(exist_ok = True)
+                while True:
+                    output_dir = Path("eval_results") / f"{run_name}_{stamp}"
+                    try:
+                        output_dir.mkdir()
+                        break
+                    except FileExistsError:
+                        stamp += 1
+            else:
+                output_dir.mkdir(parents = True, exist_ok = True)
+                artifacts = ("base_results.json", "comparison.json", "comparison.csv")
+                if any((output_dir / name).exists() for name in artifacts):
+                    output_dir = Path(tempfile.mkdtemp(prefix = "run_", dir = output_dir))
+                    typer.echo(f"Keeping the previous comparison. Saving this run in {output_dir}.")
+            results_path = output_dir / "results.json"
+            results_path.write_text(
+                json.dumps(results, indent = 2, default = _json_default), encoding = "utf-8"
+            )
+            typer.echo(f"Saved results to: {results_path}")
+
+        if not compare_base:
+            return
+        import gc
+        import torch
+
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        if backend == "unsloth" and not base_model and Path(effective_base).is_dir():
+            # Legacy adapters can name the FP8 conversion directory, not the base Unsloth loaded.
+            from unsloth._fp8_adapter import fp8_copy_source
+            source = fp8_copy_source(effective_base)
+            if source:
+                effective_base = source["model_name"]
+                _refuse_network_share_adapter_base(model, effective_base)
+                if source["revision"]:
+                    base_kwargs["revision"] = source["revision"]
+        typer.echo(f"Evaluating base model '{effective_base}' for comparison.")
+        # Nonzero ranks get no results but must participate in both evaluations.
+        base_results = score(effective_base)
+        if results is None or base_results is None:
+            return
+        base_path = output_dir / "base_results.json"
+        base_path.write_text(
+            json.dumps(base_results, indent = 2, default = _json_default), encoding = "utf-8"
+        )
+        rows = compare_results(base_results, results)
+        _render_comparison(rows, results.get("higher_is_better") or {})
+        json_path, csv_path = _write_comparison(rows, output_dir)
+        typer.echo(f"Saved base model results to: {base_path}")
+        typer.echo(f"Saved comparison to: {json_path} and {csv_path}")
     finally:
         shutil.rmtree(tmp_dir, ignore_errors = True)
-
-    if results is None:
-        # lm-eval returns None on non-zero ranks
-        if os.environ.get("RANK", "0") != "0" or os.environ.get("LOCAL_RANK", "0") != "0":
-            return
-        _fail("evaluation returned no results.", code = 1)
-
-    _render_results(results)
-    if output_dir is None:
-        # Parent first: on Windows a leaf mkdir under a stray eval_results file raises FileExistsError too.
-        Path("eval_results").mkdir(exist_ok = True)
-        while True:
-            output_dir = Path("eval_results") / f"{run_name}_{stamp}"
-            try:
-                output_dir.mkdir()
-                break
-            except FileExistsError:
-                stamp += 1
-    else:
-        output_dir.mkdir(parents = True, exist_ok = True)
-    results_path = output_dir / "results.json"
-    results_path.write_text(json.dumps(results, indent = 2, default = _json_default), encoding = "utf-8")
-    typer.echo(f"Saved results to: {results_path}")

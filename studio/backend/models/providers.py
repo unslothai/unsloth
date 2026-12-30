@@ -9,10 +9,13 @@ import re
 from typing import Literal, Optional
 from urllib.parse import quote
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
+from pydantic import ConfigDict, Field, StrictBool, ValidationError, field_validator
+
+from utils.first_token_timeout import MAX_MINUTES as FIRST_TOKEN_MAX_MINUTES
+from utils.lazy_model import BaseModel
 
 ProviderApiType = Literal["chat_completions", "responses", "systemone"]
-ProviderCompactionMode = Literal["summary", "rolling", "checkpoint"]
+ProviderCompactionMode = Literal["summary", "provider", "rolling", "checkpoint"]
 
 
 class ProviderReasoningConfig(BaseModel):
@@ -209,7 +212,7 @@ class ProviderRegistryEntry(BaseModel):
         description = "Backend-only entry; the UI surfaces it via a custom preset, not the dropdown",
     )
 
-    auth_kind: Literal["api_key", "chatgpt_oauth"] = "api_key"
+    auth_kind: Literal["api_key", "chatgpt_oauth", "github_oauth"] = "api_key"
     api_key_url: Optional[str] = Field(
         None, description = "Provider console page where an API key is created"
     )
@@ -218,6 +221,9 @@ class ProviderRegistryEntry(BaseModel):
     model_list_mode: Literal["remote", "curated"] = Field(
         "remote",
         description = "remote = fetch /models; curated = huge catalogs — UI uses defaults + manual IDs only",
+    )
+    available_but_off: bool = Field(
+        False, description = "Listed for the owner to turn on; it cannot be connected or used yet"
     )
 
 
@@ -235,7 +241,20 @@ class ExtraHeadersMixin(BaseModel):
         return normalize_provider_extra_headers(value)
 
 
-class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin):
+class FirstTokenTimeoutMixin(BaseModel):
+    first_token_timeout_minutes: Optional[int] = Field(
+        None,
+        strict = True,
+        ge = 0,
+        le = FIRST_TOKEN_MAX_MINUTES,
+        description = (
+            "How long this connection may wait for its first token, in minutes (0 = Unlimited); "
+            "null uses Settings → Chat → First-token waiting limit"
+        ),
+    )
+
+
+class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeoutMixin):
     """Request to create a saved provider configuration."""
 
     api_type: ProviderApiType = "chat_completions"
@@ -255,6 +274,10 @@ class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin):
         default_factory = list,
         description = "Discovered catalog model IDs last fetched for this connection",
     )
+    manual_models: list[str] = Field(
+        default_factory = list,
+        description = "Enabled model IDs the user typed by hand rather than picked from the catalog",
+    )
     max_output_tokens: Optional[int] = Field(
         None,
         strict = True,
@@ -277,8 +300,9 @@ class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin):
         description = (
             "What chats on this connection do once they pass the auto-compact trigger: "
             "'summary' (the default) asks the same model to summarise the older turns; "
+            "'provider' has Claude or OpenAI compact them itself, else is 'summary'; "
             "'rolling' drops just enough whole oldest turns on each request; 'checkpoint' "
-            "resets to the latest turn. Neither makes a summary call, and dropped turns go "
+            "resets to the latest turn. These two make no summary call, and dropped turns go "
             "to the thread's archive, where search_conversation finds them"
         ),
     )
@@ -291,9 +315,21 @@ class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin):
         False,
         description = "Let every account on this installation use this connection (owner only)",
     )
+    request_usage: bool = Field(
+        False,
+        description = "Ask this Custom connection for exact streamed token usage (stream_options.include_usage)",
+    )
+    remote_tools_only: bool = Field(
+        False,
+        description = "Remote Unsloth only: never run this connection's tools on this machine; refuse the chat instead",
+    )
+    hold_mcp_tools: bool = Field(
+        False,
+        description = "Keep this connection's MCP tool list fixed and add new matches after the message",
+    )
 
 
-class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin):
+class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeoutMixin):
     """Request to update a saved provider configuration."""
 
     api_type: Optional[ProviderApiType] = None
@@ -307,6 +343,10 @@ class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin):
         None,
         description = "Discovered catalog model IDs last fetched for this connection",
     )
+    manual_models: Optional[list[str]] = Field(
+        None,
+        description = "Enabled model IDs the user typed by hand rather than picked from the catalog",
+    )
     max_output_tokens: Optional[int] = Field(
         None,
         strict = True,
@@ -329,8 +369,9 @@ class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin):
         description = (
             "What chats on this connection do once they pass the auto-compact trigger: "
             "'summary' (the default) asks the same model to summarise the older turns; "
+            "'provider' has Claude or OpenAI compact them itself, else is 'summary'; "
             "'rolling' drops just enough whole oldest turns on each request; 'checkpoint' "
-            "resets to the latest turn. Neither makes a summary call, and dropped turns go "
+            "resets to the latest turn. These two make no summary call, and dropped turns go "
             "to the thread's archive, where search_conversation finds them"
         ),
     )
@@ -346,6 +387,18 @@ class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin):
     shared: Optional[bool] = Field(
         None,
         description = "Let every account on this installation use this connection (owner only)",
+    )
+    request_usage: Optional[bool] = Field(
+        None,
+        description = "Ask this Custom connection for exact streamed token usage (stream_options.include_usage)",
+    )
+    remote_tools_only: Optional[bool] = Field(
+        None,
+        description = "Remote Unsloth only: never run this connection's tools on this machine; refuse the chat instead",
+    )
+    hold_mcp_tools: Optional[bool] = Field(
+        None,
+        description = "Keep this connection's MCP tool list fixed and add new matches after the message",
     )
 
 
@@ -373,7 +426,7 @@ class ProviderResponse(BaseModel):
 
     has_api_key: bool = Field(False, description = "Whether this caller has a saved API key")
 
-    auth_kind: Literal["api_key", "chatgpt_oauth"] = "api_key"
+    auth_kind: Literal["api_key", "chatgpt_oauth", "github_oauth"] = "api_key"
     auth_status: Literal["disconnected", "connected", "reauthorization_required"] = "disconnected"
     models: list[str] = Field(
         default_factory = list,
@@ -383,6 +436,10 @@ class ProviderResponse(BaseModel):
         default_factory = list,
         description = "Discovered catalog model IDs last fetched for this connection",
     )
+    manual_models: list[str] = Field(
+        default_factory = list,
+        description = "Enabled model IDs the user typed by hand rather than picked from the catalog",
+    )
     max_output_tokens: Optional[int] = Field(
         None,
         description = "Configured maximum Max Tokens cap for this connection",
@@ -390,6 +447,10 @@ class ProviderResponse(BaseModel):
     auto_compact_tokens: Optional[int] = Field(
         None,
         description = "Configured auto-compact trigger for this connection, in tokens",
+    )
+    first_token_timeout_minutes: Optional[int] = Field(
+        None,
+        description = "Configured first-token waiting limit for this connection, in minutes",
     )
     auto_compact_percent: Optional[int] = Field(
         None,
@@ -408,6 +469,18 @@ class ProviderResponse(BaseModel):
         description = "Optional request headers. Values may include {{CHAT_SESSION_ID}}.",
     )
     shared: bool = Field(False, description = "Whether every account on this installation can use it")
+    request_usage: bool = Field(
+        False,
+        description = "Ask this Custom connection for exact streamed token usage (stream_options.include_usage)",
+    )
+    remote_tools_only: bool = Field(
+        False,
+        description = "Remote Unsloth only: never run this connection's tools on this machine; refuse the chat instead",
+    )
+    hold_mcp_tools: bool = Field(
+        False,
+        description = "Keep this connection's MCP tool list fixed and add new matches after the message",
+    )
     shared_by_owner: bool = Field(
         False,
         description = "The installation owner shared this connection; this account can use but not edit it",
@@ -434,6 +507,18 @@ class ProviderModelReasoningInfo(BaseModel):
     mandatory: bool = False
     default_effort: Optional[str] = None
     default_enabled: Optional[bool] = None
+    preserve_thinking_default: Optional[bool] = None
+
+
+class ProviderSpeechModelInfo(BaseModel):
+    id: str
+    max_speed: float
+    shutdown_date: Optional[str] = None
+
+
+class ProviderVoiceInfo(BaseModel):
+    id: str = Field(..., description = "What to send as `voice` in /audio/speech")
+    name: str = Field(..., description = "How the connection names the voice")
 
 
 class ProviderModelCapabilityInfo(BaseModel):

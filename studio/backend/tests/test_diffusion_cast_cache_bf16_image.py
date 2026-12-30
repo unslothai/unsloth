@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cast cache beyond video float16: bfloat16 targets, the image pipeline wiring, the per-load budget, live-module
-tolerances (a compiled wrapper, tensors added after the load) and the per-dtype / per-path switches."""
-
 from __future__ import annotations
 
 import json
@@ -238,12 +235,72 @@ def test_image_helpers_inject_hits_and_skip_the_prefetch(image_dir, monkeypatch)
     missed = CC.inject(pipe_kwargs, cands)
     assert sorted(c.component for c in missed) == ["text_encoder", "vae"]
     _identical(pipe_kwargs["transformer"], pipe.transformer)
-    # the per-path switch, and families assembled per component, are never wired
     monkeypatch.setenv(IMAGE_ENV, "0")
     assert D._image_cast_candidates(fam, str(image_dir), dtype = BF16, base = None) == []
     monkeypatch.delenv(IMAGE_ENV)
     for name in (D.KREA2_FAMILY_NAME, D.MOSS_IMAGE_FAMILY_NAME, "flux.3-klein"):
         assert D._image_cast_candidates(fams[name], str(image_dir), dtype = BF16, base = None) == []
+
+
+@pytest.mark.parametrize(
+    "case", ["cold", "disk_short", "rejected", "cancelled", "no_room", "fits", "fp16"]
+)
+def test_rocm_zimage_cold_cast(image_dir, monkeypatch, case):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion as D, diffusion_small_host as sh
+
+    # Tiny real shards priced like a 15 GiB-host RX 7900 XTX; real refusal, writer and reader.
+    host = {"fits": (32768, 20000), "no_room": (15360, 3300)}.get(case, (15360, 13256))
+    monkeypatch.setattr(D, "host_ram_mib", lambda: host)
+    monkeypatch.setattr(
+        D,
+        "stored_components",
+        lambda path: {"transformer": sh.StoredComponent("transformer", 23480, "float32")},
+    )
+    monkeypatch.setattr(D, "rocm_is_integrated", lambda device: False)
+    monkeypatch.setattr(sh, "spill_capacity_mib", lambda path: 1 if case == "disk_short" else 20000)
+    if case == "rejected":
+        monkeypatch.setattr(C, "verify_entry", lambda *args: False)
+    fam = next(f for f in D._IMAGE_REGISTRY if f.name == "z-image")
+    dtype = torch.float16 if case == "fp16" else BF16
+    cands = D._image_cast_candidates(fam, str(image_dir), dtype = dtype, base = None)
+    target = SimpleNamespace(device = "cuda", backend = "rocm", torch_device = "cuda")
+    kwargs = {"torch_dtype": dtype}
+    checks = 0
+
+    def check():
+        nonlocal checks
+        checks += 1
+        if case == "cancelled" and checks >= 4:
+            raise RuntimeError("Diffusion load was cancelled.")
+
+    def decide():
+        return D.DiffusionBackend()._small_host_decision(
+            str(image_dir),
+            kwargs,
+            target,
+            dtype,
+            lora_active = False,
+            cast_candidates = cands,
+            cancel_check = check,
+        )
+
+    if case == "cold":
+        assert decide().dense_host_mib == 0
+        assert CC.cached_components(cands) == ["transformer"]
+        _identical(kwargs["transformer"], _dense(_by_name(cands)["transformer"]))
+        assert {c.component for c in CC.inject(kwargs, cands)} == {"vae", "text_encoder"}
+    else:
+        if case == "fits":
+            assert decide().refuse is None
+        else:
+            error = "cancelled" if case == "cancelled" else "Not enough system RAM"
+            with pytest.raises(RuntimeError, match = error):
+                decide()
+        assert "transformer" not in kwargs
+        if case != "rejected":
+            assert CC.cached_components(cands) == []
 
 
 def test_video_reader_serves_bf16(image_dir):
@@ -260,7 +317,6 @@ def test_video_reader_serves_bf16(image_dir):
 
 
 def test_pipeline_from_injected_components_matches_the_dense_load(image_dir):
-    """The whole assembly: a pipeline loaded with the hits equals the dense bf16 pipeline load bit for bit."""
     cands = CC.candidates(image_dir, torch_dtype = BF16)
     dense = {c.component: _dense(c) for c in cands}
     pipe = _Pipe()

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Import-free so node:test can load it.
+// Import-free for node:test.
 
 export const ONBOARDING_PAGES = ["welcome", "look", "done"] as const;
 
@@ -38,7 +38,7 @@ export function decideOnboarding(record: OnboardingRecord): OnboardingDecision {
   return { kind: "show", pages: [...pages, ...unseen, "done"] };
 }
 
-// Playwright and WebDriver test fresh accounts; an auto-opened modal would cover every page they drive.
+// An auto-opened modal would cover pages automated tests drive.
 export function isAutomated(nav: { webdriver?: boolean } | undefined): boolean {
   return nav?.webdriver === true;
 }
@@ -49,7 +49,6 @@ export function greetingName(displayName: string): string {
   return displayName.trim().split(/\s+/)[0] ?? "";
 }
 
-/** Video is gated on its own verdict, which a CPU host can pass (experimental CPU video) while chat-only. */
 export function videoAvailable(
   chatOnly: boolean,
   videoSupported: boolean | null,
@@ -59,4 +58,14 @@ export function videoAvailable(
 
 export function stepIndex(target: number, total: number): number {
   return Math.min(Math.max(target, 0), Math.max(total - 1, 0));
+}
+
+export const OUTSIDE_DISMISS_WINDOW_MS = 3000;
+
+export function outsideClickCloses(
+  armedAt: number | null,
+  now: number,
+  windowMs = OUTSIDE_DISMISS_WINDOW_MS,
+): boolean {
+  return armedAt !== null && now - armedAt <= windowMs;
 }

@@ -21,7 +21,7 @@ test("the whole-pixel label spacer skips flex and grid labels", () => {
 });
 
 test("labels that pin a chip right carry a literal flex class the spacer skips", () => {
-  // As a flex item the spacer pulled each chip or link off the right edge (#15232).
+  // The spacer pulled flex chips off the right edge (#15232).
   const labels = [
     [
       "features/chat/permission-mode-select.tsx",

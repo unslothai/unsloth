@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import sys
 import types
 from pathlib import Path
@@ -44,9 +45,6 @@ def test_multi_gpu_host_gets_balanced(monkeypatch):
 
 
 def test_multi_gpu_cuda_host_passes_the_unsloth_planner_through(monkeypatch):
-    """CUDA multi-GPU now resolves to "unsloth". A whitelist of just "balanced"
-    dropped the map and left the export on the loader default, which is the
-    single-GPU stacking this file exists to prevent."""
     mod = _export_mod(monkeypatch)
     monkeypatch.setattr(mod, "_IS_MLX", False)
     _stub_hardware(monkeypatch, [0, 1, 2], "unsloth_balanced")
@@ -269,10 +267,23 @@ def test_load_checkpoint_omits_fixed_offload_on_balanced_map(monkeypatch, tmp_pa
     assert _RecordingLoader.calls[0]["device_map"] == "balanced"
 
 
-def test_whisper_checkpoint_loads_with_its_processor_like_training(monkeypatch, tmp_path):
+@pytest.mark.parametrize("end, language", [(50256, None), (50257, "english")])
+def test_whisper_checkpoint_loads_with_its_processor_like_training(
+    monkeypatch, tmp_path, end, language
+):
     mod = _export_mod(monkeypatch)
     _RecordingLoader.calls = []
-    monkeypatch.setattr(sys.modules["unsloth"], "FastModel", _RecordingLoader, raising = False)
+    tokenizer = types.SimpleNamespace(
+        eos_token_id = end, language = "english", task = "transcribe", set_prefix_tokens = lambda: None
+    )
+    processor = types.SimpleNamespace(tokenizer = tokenizer)
+
+    class _WhisperLoader(_RecordingLoader):
+        @classmethod
+        def from_pretrained(cls, **kwargs):
+            return super().from_pretrained(**kwargs)[0], processor
+
+    monkeypatch.setattr(sys.modules["unsloth"], "FastModel", _WhisperLoader, raising = False)
     transformers = types.ModuleType("transformers")
     transformers.WhisperForConditionalGeneration = object
     monkeypatch.setitem(sys.modules, "transformers", transformers)
@@ -291,6 +302,56 @@ def test_whisper_checkpoint_loads_with_its_processor_like_training(monkeypatch, 
     assert len(_RecordingLoader.calls) == 1
     assert _RecordingLoader.calls[0]["whisper_language"] == "English"
     assert _RecordingLoader.calls[0]["whisper_task"] == "transcribe"
+    assert backend.current_tokenizer is processor
+    assert tokenizer.language == language
+
+
+@pytest.mark.parametrize(
+    "run_vocab, name, found",
+    [(51864, "checkpoint-1", True), (51865, "checkpoint-1", False), (None, "checkpoint-1", False)]
+    + [(51864, "other", False)],
+)
+def test_an_older_full_whisper_checkpoint_takes_the_tokenizer_of_its_run(
+    monkeypatch, tmp_path, run_vocab, name, found
+):
+    mod, backend = _offload_backend(monkeypatch, _RecordingLoader)
+    _RecordingLoader.calls = []
+    probed = []
+    monkeypatch.setattr(sys.modules["unsloth"], "FastModel", _RecordingLoader, raising = False)
+    transformers = types.ModuleType("transformers")
+    transformers.WhisperForConditionalGeneration = object
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    monkeypatch.setattr(
+        mod, "detect_audio_type", lambda model, **k: probed.append(model) or "whisper"
+    )
+    checkpoint = tmp_path / name
+    checkpoint.mkdir()
+
+    def write_config(folder, vocab_size):
+        config = {"model_type": "whisper", "vocab_size": vocab_size}
+        (folder / "config.json").write_text(json.dumps(config))
+
+    write_config(checkpoint, 51864)
+    if run_vocab:
+        write_config(tmp_path, run_vocab)
+        (tmp_path / "tokenizer_config.json").write_text("{}")
+
+    ok, message = backend.load_checkpoint(str(checkpoint), trust_remote_code = True)
+    assert ok is found, message
+    if found:
+        assert probed == [str(tmp_path)]
+        assert _RecordingLoader.calls[0]["model_name"] == str(checkpoint)
+        assert _RecordingLoader.calls[0]["tokenizer_name"] == str(tmp_path)
+        assert _RecordingLoader.calls[0]["trust_remote_code"] is False
+    else:
+        assert "without its tokenizer" in message
+        assert not _RecordingLoader.calls
+
+    (checkpoint / "tokenizer_config.json").write_text("{}")
+    ok, message = backend.load_checkpoint(str(checkpoint), trust_remote_code = True)
+    assert ok, message
+    assert "tokenizer_name" not in _RecordingLoader.calls[-1]
+    assert _RecordingLoader.calls[-1]["trust_remote_code"] is True
 
 
 def test_load_checkpoint_repairs_legacy_cache_identity_without_rewriting_adapter(
@@ -305,6 +366,10 @@ def test_load_checkpoint_repairs_legacy_cache_identity_without_rewriting_adapter
         / "0123456789abcdef"
     )
     snapshot.mkdir(parents = True)
+    # The repo id is restored only for a base that is in a Hub cache, not one merely named like a snapshot.
+    hf_cache_settings = types.ModuleType("utils.hf_cache_settings")
+    hf_cache_settings.known_hf_hub_caches = lambda: [tmp_path / "cache"]
+    monkeypatch.setitem(sys.modules, "utils.hf_cache_settings", hf_cache_settings)
     checkpoint = tmp_path / "checkpoint-100"
     checkpoint.mkdir()
     adapter_path = checkpoint / "adapter_config.json"
@@ -444,8 +509,7 @@ def test_is_device_map_infeasible_matches_by_class_name(monkeypatch):
 
 
 def test_planner_refusal_retries_on_the_single_device_loader(monkeypatch, tmp_path):
-    """The planner budgets from memory read before this process opens a context, so other jobs on
-    the cards can make it refuse a model the single-device load fits."""
+    """The planner reads memory before this process opens a context, so it may refuse a model that fits."""
     mod = _export_mod(monkeypatch)
 
     class DeviceMapInfeasible(RuntimeError):

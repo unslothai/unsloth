@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""For one generate() call, fold each 16-bit LoRA delta into its base weight in place (unsloth_zoo
-merged_rollout_exact: bit-exact restore, checksummed), so decode runs one GEMM per projection; undone in a
-finally block. fold_refusal() lists when it stays off. UNSLOTH_LORA_FOLD_GENERATE=0 disables it."""
+"""Folds 16-bit LoRA deltas into the base weights for one generate() call, then restores them bit for bit."""
 
 import contextlib
 import functools
+import gc
 import os
 import threading
 import time
@@ -53,19 +52,42 @@ def _refuse(reason):
     return None
 
 
-# Break-even on L4 1B LoRA: 5-16 tokens eager, 43-216 with decode CUDA graphs.
+# Decode CUDA graphs raise the break-even token count.
 _DEFAULT_MIN_TOKENS = 128
 _DEFAULT_MIN_TOKENS_GRAPHS = 512
+# Caller code running inside the fold could disable the adapter or wait on another generate().
+_CALLBACKS = ("streamer", "logits_processor", "stopping_criteria", "prefix_allowed_tokens_fn")
 
 
-def _min_tokens():
+def _has_callbacks(kwargs):
+    for name in _CALLBACKS:
+        value = (kwargs or {}).get(name, None)
+        if isinstance(value, (list, tuple)):
+            if all(getattr(c, "_unsloth_restartable", False) for c in value):
+                continue
+            return True
+        if value is not None:
+            return True
+    return False
+
+
+def _min_tokens(kwargs = None):
     value = os.environ.get("UNSLOTH_LORA_FOLD_GENERATE_MIN_TOKENS")
     if value is not None:
         try:
             return int(value)
         except ValueError:
             pass
+    if _rl_generating() and not _has_callbacks(kwargs):
+        return _DEFAULT_MIN_TOKENS
     return _DEFAULT_MIN_TOKENS_GRAPHS if _graphs_enabled() else _DEFAULT_MIN_TOKENS
+
+
+def _rl_generating():
+    try:
+        return bool(_decode_graphs().rl_generating())
+    except Exception:
+        return False
 
 
 def _decode_graphs():
@@ -74,8 +96,7 @@ def _decode_graphs():
 
 
 def _graphs_enabled():
-    # The call's own plan first: inside generate_scope() enabled() is True even when this call decodes
-    # eagerly (FastModel's ineligible / short calls), which would hold the fold to the graphs threshold.
+    # Inside generate_scope() enabled() is True even when this call decodes eagerly, so ask its plan first.
     try:
         G = _decode_graphs()
         call_plan = getattr(G, "call_plan", None)
@@ -150,6 +171,14 @@ def _distributed(model):
     return False
 
 
+def _modules_in_ram(model):
+    # Not _model_chain: PEFT's `.base_model` steps over the top model class, which holds the towers.
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    keeper = getattr(base, "__dict__", {}).get("_unsloth_media_towers")  # media_towers.py
+    towers = () if keeper is None else keeper.towers
+    return {id(module) for tower in towers for module in tower.modules()}
+
+
 def fold_refusal(model):
     """(None, targets) when the model can be folded, else (reason, None). targets: (module, adapter, W)."""
     if _POISONED is not None:
@@ -178,7 +207,14 @@ def fold_refusal(model):
         if isinstance(device_map, dict) and len(set(map(str, device_map.values()))) > 1:
             return "multi_device", None
     targets = []
+    # Towers in RAM stay unfolded: text never runs them, and an image runs their LoRA as usual.
+    in_ram = _modules_in_ram(model)
     for module in model.modules():
+        if id(module) in in_ram:
+            continue
+        # Its layers can go back to host RAM during the generate, where the weights are not folded.
+        if getattr(module.__dict__.get("_unsloth_block_swap"), "lifted", False) is True:
+            return "offload_layers", None
         if not isinstance(module, BaseTunerLayer):
             continue
         if not isinstance(module, LoraLayer):
@@ -216,11 +252,11 @@ def fold_refusal(model):
         if isinstance(scale, bool) or not isinstance(scale, (int, float)):
             return "scaling", None
         base = module.get_base_layer()
-        W = getattr(base, "weight", None)
         A = module.lora_A[adapter]
         B = module.lora_B[adapter]
         if any(type(m) is not torch.nn.Linear for m in (base, A, B)):
             return "unsupported_layer", None
+        W = getattr(base, "weight", None)
         if A.bias is not None or B.bias is not None:
             return "lora_bias", None
         # QAT computes fake_quant(W) + B @ A; a fold would give fake_quant(W + B @ A).
@@ -230,6 +266,11 @@ def fold_refusal(model):
             for m in (base, A, B)
         ):
             return "qat", None
+        # Only the base weight reads the rounded input, not B @ A.
+        if "quantization_scheme" in base.__dict__:
+            from ..kernels.input_rounding import input_rounding
+            if input_rounding(base) is not None:
+                return "activation_rounding", None
         # PEFT generate(adapter_names=...) hooks: PEFT refuses them on merged layers.
         if any(
             isinstance(h, functools.partial)
@@ -250,7 +291,7 @@ def fold_refusal(model):
                 "quantized" if not W.is_floating_point() or W.element_size() < 2 else "not_16bit",
                 None,
             )
-        # bf16 W + B @ A drifts further from fp32 than unfolded (measured L4 / A100); =1 opts in.
+        # bf16 W + B @ A drifts further from fp32 than unfolded; =1 opts in.
         if W.dtype == torch.bfloat16 and os.environ.get("UNSLOTH_LORA_FOLD_GENERATE") != "1":
             return "bf16", None
         if any(type(t) is not torch.nn.Parameter for t in (A.weight, B.weight)):
@@ -322,8 +363,9 @@ def lora_fold_generate(
     model,
     args = (),
     kwargs = None,
+    retry = False,
 ):
-    """Fold every LoRA adapter into its 16-bit base weight for the body, then restore it bit for bit."""
+    """retry: the eager redo after an out-of-memory graphed attempt, which runs unfolded."""
     global _ACTIVE
     me = threading.get_ident()
     with _RESTORED:
@@ -343,11 +385,13 @@ def lora_fold_generate(
         reason, targets = None, None
         if os.environ.get("UNSLOTH_LORA_FOLD_GENERATE", "1") == "0":
             reason = "kill_switch"
+        elif retry:
+            reason = "oom_retry"
         elif not first:
             reason = "nested"
         elif torch.is_grad_enabled():
             reason = "grad_enabled"
-        elif requested_new_tokens(model, args, kwargs) < _min_tokens():
+        elif requested_new_tokens(model, args, kwargs) < _min_tokens(kwargs):
             reason = "short"
         elif (kwargs or {}).get("adapter_names", None) is not None:
             reason = "mixed_adapters"
@@ -386,10 +430,18 @@ def _release(me):
             _RESTORED.notify_all()
 
 
+# Larger folded fp16 weights are refused: under 16x headroom to 65504 for the activation.
+_FP16_FOLD_LIMIT = 2.0**12
+
+
 def _folded_finite(entries, device):
-    """Every folded weight finite: one reduction per weight, one host sync (after the fold's stream)."""
+    """aminmax needs no weight-sized temporary; NaN fails every comparison."""
     _sync(device)
-    flags = [torch.isfinite(W).all() for _, _, W in entries]
+    flags = []
+    for _, _, W in entries:
+        lo, hi = torch.aminmax(W)
+        limit = _FP16_FOLD_LIMIT if W.dtype == torch.float16 else float("inf")
+        flags.append((hi < limit) & (lo > -limit))
     return bool(torch.stack(flags).all()) if flags else True
 
 
@@ -401,8 +453,7 @@ def _scope(model, entries):
     t0 = time.perf_counter()
     try:
         stream = _side_stream(device)
-        # A / B cast once and held, so the unfold recomputes the same delta. W.data: no version bump,
-        # so an autograd graph saved before the call still backpropagates through the restored bits.
+        # A / B casts are held so the unfold recomputes the same delta; W.data avoids an autograd version bump.
         for module, adapter, W in entries:
             targets.append(
                 api.ExactFoldTarget(
@@ -455,7 +506,7 @@ def _scope(model, entries):
                 STATS["last"]["unfold_s"] = time.perf_counter() - t2
 
 
-# Fix-up store host tensors: positions + originals (older zoo) or correction stream + escapes (newer).
+# Fix-up store host tensors; the names differ between older and newer unsloth_zoo.
 _STORE_NAMES = ("host_words", "host_wcnt", "host_idx", "host_val")
 
 
@@ -494,8 +545,7 @@ def _record_fold(info, targets, fold_s):
         }
 
 
-# exact_fold keeps one fix-up store per call and device, and exact_unfold uploads a store whole: folding in
-# weight-bounded groups is what bounds the store each restore uploads while the KV cache is live.
+# Weight-bounded groups bound each store upload during restore, while the KV cache is live.
 _FOLD_GROUP_BYTES = 256 << 20
 
 
@@ -521,7 +571,7 @@ def _restore(model, api, groups, flagged, stream):
     try:
         # One fold group (one store) at a time: the KV cache is still live.
         for group in groups:
-            api.exact_unfold(group, stream = stream)
+            _unfold(model, api, group, stream)
     except BaseException as error:
         # No more folds; this model refuses to generate on its unknown weights.
         _POISONED = repr(error)
@@ -533,3 +583,27 @@ def _restore(model, api, groups, flagged, stream):
             "Unsloth: restoring the base weights after a LoRA-folded generate() failed; the weights may "
             "still hold the folded adapter. Reload the model. Set UNSLOTH_LORA_FOLD_GENERATE=0 to avoid it."
         ) from error
+
+
+def _unfold(model, api, group, stream):
+    try:
+        api.exact_unfold(group, stream = stream)
+        return
+    except torch.cuda.OutOfMemoryError:
+        # Retry only while no target is restoring: a second pass would subtract the delta twice.
+        if not all(hasattr(t, "restoring") and not t.restoring for t in group):
+            raise
+    _free_for_restore(model)
+    api.exact_unfold(group, stream = stream)
+
+
+def _free_for_restore(model):
+    # Decode graphs and their buffers are rebuilt by the next generate(); the base weights are not.
+    try:
+        _decode_graphs().release(model)
+        model.__dict__.pop("_unsloth_generic_call_cache", None)
+    except Exception:
+        pass
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()

@@ -1,18 +1,32 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# Decode linears on RDNA3.5 (gfx1151) ROCm: out[M, N] = X @ W.T + s * (X @ A.T) @ B.T for
-# M <= 16 rows of a 16-bit W, in one Triton pass over W. rocBLAS runs these skinny GEMMs with a 128x128
-# macro tile on gfx1151, so the base GEMM, X @ A.T and the LoRA addmm each cost a full tile pass;
-# here W is streamed once and the rank-r term is accumulated in fp32 beside it (one rounding to
-# W's dtype at the end instead of three). When K is split (SPLIT_K > 1, the default for K >= 384), the
-# fp32 partials go to a [SPLIT_K, 16, N] scratch buffer and a second small launch sums them in a fixed
-# order, so the result is deterministic. On by default only where measured (gfx1151, Radeon 8060S / Strix Halo); UNSLOTH_ROCM_SKINNY_LINEAR=all
-# enables it on every gfx11 part, =0 disables it.
+# Streams W once and sums base and LoRA in fp32, so it rounds to W's dtype once.
 
 import os
+import re
 
 import torch
+
+try:
+    from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_depth
+    from ..rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
+
+    def _load_sibling(name):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        spec = _importlib_util.spec_from_file_location(
+            "_unsloth_" + name, os.path.join(root, name + ".py")
+        )
+        module = _importlib_util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    is_rocm_torch = _load_sibling("rocm_build").is_rocm_torch
+    _fake_tensors = _load_sibling("fake_tensors")
+    cpp_is_fake = _fake_tensors.cpp_is_fake
+    _dispatch_depth = _fake_tensors.dispatch_modes_active
 
 __all__ = [
     "skinny_linear",
@@ -26,19 +40,25 @@ __all__ = [
 MAX_ROWS = 16
 STATS = {"calls": 0}
 _SUPPORTED = {}
+_RDNA4 = {}
 _ENV = os.environ.get("UNSLOTH_ROCM_SKINNY_LINEAR", "1")
 _CONFIG_ENV = os.environ.get("UNSLOTH_ROCM_SKINNY_LINEAR_CONFIG", "")
+_CUDA_ENV = os.environ.get("UNSLOTH_CUDA_SKINNY_LINEAR", "1")
+_HIP = is_rocm_torch(torch)
 triton = None
-if _ENV != "0" and torch.version.hip is not None:
+if (_ENV != "0") if _HIP else (_CUDA_ENV != "0" and torch.version.cuda is not None):
     try:
         import triton
         import triton.language as tl
+
+        # Without Triton, `import unsloth` binds unsloth_zoo's triton_stub here, which cannot launch.
+        if getattr(triton, "__name__", None) != "triton":
+            triton = None
     except Exception:
         triton = None
 
 if triton is not None:
-    # M (rows, 1 to MAX_ROWS) is not specialized: Triton would otherwise compile M == 1 and M % 16 == 0 as their
-    # own variants, three per call site instead of one.
+    # M is not specialized, else Triton compiles extra variants for M == 1 and M % 16 == 0.
     @triton.jit(do_not_specialize = ["M"])
     def _skinny_linear_kernel(
         X,
@@ -65,6 +85,7 @@ if triton is not None:
         scale,
         HAS_LORA: tl.constexpr,  # add scale * (X @ A^T) @ B^T
         SPLIT_K: tl.constexpr,  # K splits; > 1 writes fp32 partials for the reduce kernel
+        LORA_IN_REDUCE: tl.constexpr,  # split K: store X @ A^T partials, the reduce kernel adds the LoRA term
         BLOCK_M: tl.constexpr,  # all decode rows (MAX_ROWS) in one tile
         BLOCK_N: tl.constexpr,  # output columns per program
         BLOCK_K: tl.constexpr,  # reduction step
@@ -102,7 +123,18 @@ if triton is not None:
                     other = 0.0,
                 )
                 xa = tl.dot(x, a, xa)
-        if HAS_LORA:
+        if LORA_IN_REDUCE:
+            # Every N tile computes the same X @ A^T slice, so only the first stores it.
+            tl.store(
+                P
+                + SPLIT_K * (BLOCK_M * N)
+                + pid_k * (BLOCK_M * BLOCK_R)
+                + rm[:, None] * BLOCK_R
+                + rr[None, :],
+                xa,
+                mask = (rm[:, None] + pid_n * BLOCK_M < BLOCK_M) & (rr[None, :] < BLOCK_R),
+            )
+        elif HAS_LORA:
             b = tl.load(
                 B + rn[None, :] * stride_bn + rr[:, None] * stride_br,
                 mask = n_mask[None, :] & r_mask[:, None],
@@ -125,14 +157,21 @@ if triton is not None:
     @triton.jit(do_not_specialize = ["M"])
     def _splitk_reduce_kernel(
         P,
+        B,
         Y,
         M,
         N,
+        R,
+        stride_bn,
+        stride_br,
         stride_ym,
         stride_yn,
+        scale,
+        LORA_IN_REDUCE: tl.constexpr,  # add scale * (sum of the X @ A^T partials) @ B^T once, in fp32
         SPLIT_K: tl.constexpr,  # partial slices to sum
         BLOCK_M: tl.constexpr,  # rows per partial slice (MAX_ROWS)
         BLOCK_N: tl.constexpr,  # output columns per program
+        BLOCK_R: tl.constexpr,  # LoRA rank padded as in the main kernel
     ):
         pid_n = tl.program_id(0)
         rm = tl.arange(0, BLOCK_M)
@@ -143,6 +182,19 @@ if triton is not None:
         acc = tl.load(P + offs, mask = mask, other = 0.0)
         for s in tl.static_range(1, SPLIT_K):
             acc += tl.load(P + s * (BLOCK_M * N) + offs, mask = mask, other = 0.0)
+        if LORA_IN_REDUCE:
+            # Sum base partials first: large ones that cancel would round away a small LoRA term.
+            rr = tl.arange(0, BLOCK_R)
+            xa_ptr = P + SPLIT_K * (BLOCK_M * N) + rm[:, None] * BLOCK_R + rr[None, :]
+            xa = tl.load(xa_ptr)
+            for s in tl.static_range(1, SPLIT_K):
+                xa += tl.load(xa_ptr + s * (BLOCK_M * BLOCK_R))
+            b = tl.load(
+                B + rn[None, :] * stride_bn + rr[:, None] * stride_br,
+                mask = n_mask[None, :] & (rr[:, None] < R),
+                other = 0.0,
+            ).to(tl.float32)
+            acc += scale * tl.dot(xa, b, input_precision = "ieee")
         tl.store(
             Y + rm[:, None] * stride_ym + rn[None, :] * stride_yn,
             acc.to(Y.dtype.element_ty),
@@ -170,45 +222,99 @@ def _parse_config(text):
     return values
 
 
-_FORCED = _parse_config(_CONFIG_ENV) if _CONFIG_ENV else None
+# ROCm tuning only: the CUDA schedule ignores the forced config.
+_FORCED = _parse_config(_CONFIG_ENV) if _HIP and _CONFIG_ENV else None
 
 
-def pick_config(N, K):
-    """(BLOCK_N, BLOCK_K, num_warps, SPLIT_K, num_stages) for an [M <= 16, K] x [N, K]^T decode linear.
-    Measured on gfx1151 (Radeon 8060S): 64 x 64 tiles, 2 warps and about 256 of K per split were the best or
-    within 5% of it for every Qwen3-0.6B projection; the split is capped so wide outputs keep one pass."""
+def _rdna4(device):
+    if device.type != "cuda":
+        return False
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    if index not in _RDNA4:
+        _RDNA4[index] = torch.cuda.get_device_properties(index).gcnArchName.startswith("gfx120")
+    return _RDNA4[index]
+
+
+def pick_config(
+    N,
+    K,
+    rdna4 = False,
+):
+    """(BLOCK_N, BLOCK_K, num_warps, SPLIT_K, num_stages), tuned on gfx1151 and RDNA 4."""
     if _FORCED is not None:
         return _FORCED
+    if not _HIP:
+        # Tuned on L4 with weights streamed from DRAM.
+        return 64, 128, 4, 2, 2
     split = max(1, min(8, round(K / 256)))
     tiles = -(-N // 64)
     while split > 1 and tiles * split > 512:
         split //= 2
+    if rdna4 and N * K > 2**22:
+        split = 1 if N >= 8192 else min(split, 4)
+    elif not rdna4 and N * K >= 2**22:
+        return 16, 256, 2, 2 if K > N else 1, 2
     return 64, 64, 2, split, 2
 
 
-def routed(N, K):
-    """Shapes the kernel takes. Measured on gfx1151 (Linux and Windows, M = 1 to 16, LoRA r32): faster than
-    rocBLAS for every Qwen3-0.6B / Qwen3-4B projection with K <= 3072 and for Llama-3-8B k / v (N = 1024);
-    slower for K = 4096 with N >= 2560 (Qwen3-4B o_proj, Llama-3-8B q / gate_up), which keep rocBLAS."""
-    return K <= 3072 or N <= 1024
+def routed(
+    N,
+    K,
+    rdna4 = False,
+):
+    """Shapes the kernel takes: all on ROCm; on NVIDIA, cuBLAS keeps weights from 48M elements on."""
+    if not _HIP:
+        return N * K < 48 * 2**20
+    return True
 
 
-# Archs with a measured decode win; others keep rocBLAS / hipBLASLt unless UNSLOTH_ROCM_SKINNY_LINEAR=all.
-_ARCHS = ("gfx1151",)
+# On L4, one row gains little for small weights and is slower for 8B ones, so cuBLAS keeps it.
+CUDA_MIN_ROWS = 2
+
+
+# Archs with a measured decode win; others need UNSLOTH_ROCM_SKINNY_LINEAR=all.
+_ARCHS = ("gfx1151", "gfx1200", "gfx1201")
+_ALL_ARCHS = ("gfx103", "gfx11", "gfx120")
+
+
+def _triton_version():
+    m = re.match(
+        r"(\d+)\.(\d+)(?:\.(\d+))?",
+        getattr(triton, "__version__", "") if triton is not None else "",
+    )
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)) if m else (0, 0, 0)
+
+
+def _blackwell_triton_floor(cc):
+    """Oldest Triton building tl.dot for sm_10x+: < 3.3 aborts the process, 3.3.0 fails sm_110 / sm_12x."""
+    return (3, 3) if cc[0] == 10 else (3, 3, 1)
+
+
+# Compute capabilities with a measured decode win (L4, A100); other sm80+ need =all.
+_CUDA_ARCHS = ((8, 9), (8, 0))
 
 
 def skinny_linear_supported(device):
-    """Triton on a measured gfx11 ROCm device (any gfx11 with UNSLOTH_ROCM_SKINNY_LINEAR=all)."""
     if triton is None or device.type != "cuda":
         return False
     index = device.index if device.index is not None else torch.cuda.current_device()
     ok = _SUPPORTED.get(index)
+    if ok is None and not _HIP:
+        try:
+            cc = tuple(torch.cuda.get_device_capability(index))
+        except Exception:
+            cc = (0, 0)
+        ok = _SUPPORTED[index] = cc in _CUDA_ARCHS or (
+            _CUDA_ENV == "all"
+            and cc[0] >= 8
+            and (cc[0] < 10 or _triton_version() >= _blackwell_triton_floor(cc))
+        )
     if ok is None:
         try:
             arch = torch.cuda.get_device_properties(index).gcnArchName.split(":")[0]
         except Exception:
             arch = ""
-        ok = _SUPPORTED[index] = arch in _ARCHS or (_ENV == "all" and arch.startswith("gfx11"))
+        ok = _SUPPORTED[index] = arch in _ARCHS or (_ENV == "all" and arch.startswith(_ALL_ARCHS))
     return ok
 
 
@@ -221,8 +327,11 @@ def skinny_linear(
     out = None,
     config = None,
 ):
-    """X [M, K] @ W[N, K].T (+ scale * (X @ A[R, K].T) @ B[N, R].T) into out [M, N] (strided ok).
-    Raw pointers: plain dense tensors on one device only (skinny_decode_linear checks the rest)."""
+    """X @ W.T + scale * (X @ A.T) @ B.T through raw pointers: plain dense tensors on one device only."""
+    if triton is None:
+        raise RuntimeError(
+            "skinny_linear needs Triton (missing, or disabled by the backend's kill switch)"
+        )
     M, K = X.shape
     N = W.shape[0]
     if not (1 <= M <= MAX_ROWS) or K < 1 or N < 1 or W.shape[1] != K:
@@ -235,6 +344,18 @@ def skinny_linear(
         raise ValueError("skinny_linear: A must be [R, K] and B [N, R]")
     if out is not None and tuple(out.shape) != (M, N):
         raise ValueError(f"skinny_linear: out must be [{M}, {N}]")
+    if A is not None and out is not None and out.numel() and B.numel():
+        # The reduce launch reads B while writing out, so copy B if their bytes overlap.
+        b_start, o_start = B.data_ptr(), out.data_ptr()
+        b_end = (
+            b_start
+            + ((N - 1) * B.stride(0) + (B.shape[1] - 1) * B.stride(1) + 1) * B.element_size()
+        )
+        o_end = (
+            o_start + ((M - 1) * out.stride(0) + (N - 1) * out.stride(1) + 1) * out.element_size()
+        )
+        if b_start < o_end and o_start < b_end:
+            B = B.clone()
     return _launch(X, W, A, B, scale, out, config)
 
 
@@ -251,7 +372,7 @@ def _launch(
     N = W.shape[0]
     if out is None:
         out = torch.empty((M, N), dtype = X.dtype, device = X.device)
-    config = config or pick_config(N, K)
+    config = config or pick_config(N, K, _HIP and _rdna4(X.device))
     bn, bk, nw, sk = config[:4]
     stages = config[4] if len(config) > 4 else 2
     has_lora = A is not None
@@ -259,11 +380,19 @@ def _launch(
     block_r = max(16, triton.next_power_of_2(R)) if has_lora else 16
     if not has_lora:
         A = B = W
-    # Every split covers whole BLOCK_K steps; the last split's tail is masked.
+    # Splits cover whole BLOCK_K steps; the last one's tail is masked.
     k_per_split = triton.cdiv(triton.cdiv(K, sk), bk) * bk
     sk = triton.cdiv(K, k_per_split)
+    # On gfx1151, adding the LoRA term in the reduce kernel is slower below padded rank 64.
+    lora_in_reduce = has_lora and sk > 1 and (not _HIP or block_r >= 64)
     partials = (
-        torch.empty((sk, MAX_ROWS, N), dtype = torch.float32, device = X.device) if sk > 1 else out
+        torch.empty(
+            sk * MAX_ROWS * (N + (block_r if lora_in_reduce else 0)),
+            dtype = torch.float32,
+            device = X.device,
+        )
+        if sk > 1
+        else out
     )
     grid = (triton.cdiv(N, bn), sk)
     _skinny_linear_kernel[grid](
@@ -291,6 +420,7 @@ def _launch(
         float(scale),
         HAS_LORA = has_lora,
         SPLIT_K = sk,
+        LORA_IN_REDUCE = lora_in_reduce,
         BLOCK_M = MAX_ROWS,
         BLOCK_N = bn,
         BLOCK_K = bk,
@@ -300,16 +430,25 @@ def _launch(
         enable_fp_fusion = True,
     )
     if sk > 1:
-        _splitk_reduce_kernel[(triton.cdiv(N, 128),)](
+        reduce_n = 32 if lora_in_reduce else 128
+        # A sum-only reduce gets fixed LoRA arguments, so ranks and B layouts share one variant.
+        _splitk_reduce_kernel[(triton.cdiv(N, reduce_n),)](
             partials,
+            B if lora_in_reduce else partials,
             out,
             M,
             N,
+            R if lora_in_reduce else 0,
+            B.stride(0) if lora_in_reduce else 0,
+            B.stride(1) if lora_in_reduce else 0,
             out.stride(0),
             out.stride(1),
+            float(scale) if lora_in_reduce else 0.0,
+            LORA_IN_REDUCE = lora_in_reduce,
             SPLIT_K = sk,
             BLOCK_M = MAX_ROWS,
-            BLOCK_N = 128,
+            BLOCK_N = reduce_n,
+            BLOCK_R = block_r if lora_in_reduce else 16,
             num_warps = 4,
             enable_fp_fusion = True,
         )
@@ -317,12 +456,11 @@ def _launch(
 
 
 _INT32 = 2**31
-# Device indexes whose kernel failed to compile: they keep the rocBLAS path.
+# Devices whose kernel failed to compile: they use BLAS.
 _BROKEN = set()
 _DEVICE_ERRORS = tuple(
     e for e in (torch.OutOfMemoryError, getattr(torch, "AcceleratorError", None)) if e is not None
 )
-# Runtime errors from the HIP driver (Triton's launcher, torch) rather than from compiling the kernel.
 _DEVICE_ERROR_TEXT = ("Triton Error [", "HIP error", "hipError", "CUDA error", "cudaError")
 _TritonError = None
 if triton is not None:
@@ -333,7 +471,7 @@ if triton is not None:
 
 
 def _compile_failure(error):
-    """Whether a launch error came from building the kernel (safe to fall back: nothing ran), not the device."""
+    """True if the kernel failed to build: nothing ran, so fallback is safe."""
     if isinstance(error, _DEVICE_ERRORS):
         return False
     if _TritonError is not None and isinstance(error, _TritonError):
@@ -344,9 +482,14 @@ def _compile_failure(error):
 
 def _warn_broken(error):
     import warnings
+    backend, blas, flag = (
+        ("ROCm", "rocBLAS", "UNSLOTH_ROCM_SKINNY_LINEAR")
+        if _HIP
+        else ("CUDA", "cuBLAS", "UNSLOTH_CUDA_SKINNY_LINEAR")
+    )
     warnings.warn(
-        f"Unsloth: the ROCm skinny decode linear failed to compile ({type(error).__name__}: {error}); "
-        "decode uses rocBLAS on this device (UNSLOTH_ROCM_SKINNY_LINEAR=0 skips the kernel).",
+        f"Unsloth: the {backend} skinny decode linear failed to compile ({type(error).__name__}: {error}); "
+        f"decode uses {blas} on this device ({flag}=0 skips the kernel).",
         stacklevel = 3,
     )
 
@@ -356,10 +499,12 @@ _STRIDED = torch.strided
 _functorch_active = getattr(torch._C, "_are_functorch_transforms_active", lambda: False)
 _forward_ad = torch.autograd.forward_ad
 _increment_version = torch.autograd.graph.increment_version
+_function_mode_on = getattr(torch._C, "_is_torch_function_mode_enabled", lambda: False)
+_jit_tracing = torch.jit.is_tracing
 
 
 def _autocast_changes(dtype):
-    # The rocBLAS path's matmul / mm follow a different autocast dtype; this kernel would not.
+    # The BLAS path's matmul / mm follow a different autocast dtype; this kernel would not.
     try:
         return torch.is_autocast_enabled("cuda") and torch.get_autocast_dtype("cuda") != dtype
     except Exception:
@@ -367,17 +512,7 @@ def _autocast_changes(dtype):
 
 
 def skinny_decode_linear(X, W, A, B, scale, out):
-    """fast_linear_forward's 16-bit decode step (X [bsz, 1, K]) through skinny_linear, or None when
-    it does not apply: the caller then runs the rocBLAS path. Never raises for a rejected call.
-
-    The kernel reads X / W / A / B through raw pointers with int32 offsets, so every operand must be a plain
-    dense tensor (the exact type: a wrapper subclass such as TorchAO's NF4Tensor reports a float dtype and a
-    2D shape over packed storage and only dequantizes through its own dispatch), and out must not overlap
-    itself or any operand. Lazily negated views (is_neg) keep the dispatched ops: the raw storage holds the
-    un-negated values. Forward-mode AD, torch.func transforms and a different autocast dtype need the
-    dispatched ops. A supplied out gets its version counter bumped like an out= op, so a tensor autograd saved
-    for backward still raises when backward reads it. This runs per projection per token in eager decode, so
-    the checks stay arithmetic."""
+    """Returns None when the kernel does not apply: the caller must then run the BLAS path."""
     if triton is None:
         return None
     if type(X) is not torch.Tensor or X.dim() != 3 or X.shape[1] != 1:
@@ -389,14 +524,15 @@ def skinny_decode_linear(X, W, A, B, scale, out):
     if dtype not in (torch.bfloat16, torch.float16) or type(W) not in _PLAIN or W.dim() != 2:
         return None
     N = W.shape[0]
-    if W.dtype != dtype or K < 1 or N < 1 or W.shape[1] != K or N * MAX_ROWS * 64 >= _INT32:
+    # int32 scratch offsets: up to 64 splits of [16, N] base partials plus [16, <= 128] rank partials.
+    if W.dtype != dtype or K < 1 or N < 1 or W.shape[1] != K or (N + 128) * MAX_ROWS * 64 >= _INT32:
         return None
     if X.layout != _STRIDED or W.layout != _STRIDED or X.is_neg() or W.is_neg():
         return None
-    if not routed(N, K):
-        return None
     device = X.device
     if W.device != device or not skinny_linear_supported(device):
+        return None
+    if not routed(N, K, _HIP and _rdna4(device)) or (not _HIP and bsz < CUDA_MIN_ROWS):
         return None
     if device.index is not None and device.index != torch.cuda.current_device():
         return None
@@ -405,9 +541,14 @@ def skinny_decode_linear(X, W, A, B, scale, out):
     grad = torch.is_grad_enabled()
     if grad and (X.requires_grad or W.requires_grad):
         return None
+    # Function / dispatch modes and JIT traces cannot see the raw-pointer write.
     if (
         getattr(_forward_ad, "_current_level", -1) >= 0
         or _functorch_active()
+        or _function_mode_on()
+        or _dispatch_depth() != 0
+        or (cpp_is_fake is not None and cpp_is_fake(X))
+        or _jit_tracing()
         or _autocast_changes(dtype)
     ):
         return None
@@ -416,13 +557,17 @@ def skinny_decode_linear(X, W, A, B, scale, out):
     # [first, last + 1) element spans; strides are never negative.
     spans = [(X, (bsz - 1) * xs0 + (K - 1) * xs1 + 1), (W, (N - 1) * ws0 + (K - 1) * ws1 + 1)]
     if A is None:
-        # No active LoRA (a base layer, or an adapter folded for this generate()): lora_S is None.
+        if not _HIP:
+            # NVIDIA was measured against cuBLAS base + LoRA only, so a plain GEMM keeps cuBLAS.
+            return None
         B, scale = None, 1.0
     else:
         if (
             type(A) not in _PLAIN
             or type(B) not in _PLAIN
             or type(scale) not in (int, float)
+            # BLAS never reads the adapters at alpha = 0; here 0 * NaN or inf would give NaN.
+            or scale == 0
             or A.dtype != dtype
             or B.dtype != dtype
             or A.dim() != 2
@@ -468,7 +613,7 @@ def skinny_decode_linear(X, W, A, B, scale, out):
         o_span = (bsz - 1) * os0 + (N - 1) * os1 + 1
         if o_span >= _INT32:
             return None
-        # Byte ranges, conservative for interleaved views: the kernel reads the operands while it writes out.
+        # The kernel reads operands while it writes out, so reject any byte overlap.
         size = X.element_size()
         o_start = out.data_ptr()
         o_end = o_start + o_span * size
@@ -486,16 +631,14 @@ def skinny_decode_linear(X, W, A, B, scale, out):
         _launch(X[:, 0, :], W, A, B, scale, out[:, 0, :])
     except Exception as error:
         if not _compile_failure(error):
-            # OOM goes to the caller's recovery (generate()'s eager redo frees the decode graphs); a HIP launch
-            # or capture error means the device state is not known to be good, so it is not hidden either.
+            # OOM goes to the caller's recovery; after other device errors the device state may be bad.
             raise
-        # A kernel that cannot compile (an unusual UNSLOTH_ROCM_SKINNY_LINEAR_CONFIG, a Triton change) fails
-        # before it writes out: the rocBLAS path takes this and every later call on this device.
+        # A compile failure happens before out is written, so BLAS fallback is safe.
         _BROKEN.add(device.index)
         _warn_broken(error)
         return None
     if supplied:
-        # The raw-pointer write is invisible to autograd: bump the version as torch.matmul(out = out) does.
+        # Autograd cannot see the raw-pointer write: bump the version as torch.matmul(out = out) does.
         _increment_version(out)
     STATS["calls"] += 1
     return out

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { MEDIA_GO_BUTTON, MEDIA_STOP_BUTTON } from "@/components/media-generate-bar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -67,13 +68,19 @@ function useObjectUrl(blob: Blob | null): string | null {
   return url;
 }
 
-export function VideoRestylePanel({ active }: { active: boolean }) {
+export interface RestyleRecipe {
+  prompt: string;
+  seed: string;
+}
+
+export function VideoRestylePanel({ active, restore }: { active: boolean; restore: RestyleRecipe | null }) {
   const [video, setVideo] = useState<File | null>(null);
   const [frames, setFrames] = useState<File[]>([]);
   const [prompt, setPrompt] = useState("");
   const [seed, setSeed] = useState("");
   const [progress, setProgress] = useState<VideoRestyleProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [status, setStatus] = useState<VideoRestyleStatus | null>(null);
   const [preview, setPreview] = useState<VideoRestylePreview | null>(null);
   const [previewing, setPreviewing] = useState(false);
@@ -91,7 +98,7 @@ export function VideoRestylePanel({ active }: { active: boolean }) {
   };
   const players = useRef<Record<string, HTMLVideoElement | null>>({});
   const loadedFor = useRef<string | null>(null);
-  // The newest job progress named; a clip chosen after it marks that job's result as discarded.
+  // Newest job named by progress; a clip chosen after it marks that job's result discarded.
   const lastJob = useRef<string | null>(null);
   const previewFor = useRef(0);
   // Bumped whenever the shown clips are cleared, so an older download cannot repopulate them.
@@ -103,7 +110,6 @@ export function VideoRestylePanel({ active }: { active: boolean }) {
   const setupView = restyleSetupView(status);
   const settingUp = setupView?.kind === "running";
   const [setupError, setSetupError] = useState<string | null>(null);
-  // An error from an earlier start or cancel is stale once a setup runs or Restyle is ready.
   if (setupError && (settingUp || status?.available)) setSetupError(null);
   const [setupStarting, setSetupStarting] = useState(false);
 
@@ -157,7 +163,6 @@ export function VideoRestylePanel({ active }: { active: boolean }) {
       .catch(() => setStatus(null));
   }, [active]);
 
-  // Setup runs on the server; the status carries its progress until it ends.
   useEffect(() => {
     if (!active || !settingUp) return;
     const timer = window.setInterval(() => {
@@ -176,7 +181,7 @@ export function VideoRestylePanel({ active }: { active: boolean }) {
       setStatus(await startVideoRestyleSetup(hfApiToken(getHfToken())));
     } catch (err) {
       setSetupError(err instanceof Error ? err.message : String(err));
-      // A setup already running (another tab) answers 409: pick up its progress instead of a dead button.
+      // A 409 means setup already runs (another tab): fetch its progress.
       fetchVideoRestyleStatus().then(setStatus).catch(() => undefined);
     } finally {
       setSetupStarting(false);
@@ -199,6 +204,7 @@ export function VideoRestylePanel({ active }: { active: boolean }) {
     setFrames(next.frames);
     setPreview(null);
     setError(null);
+    setPreviewError(null);
     setOutcomeStale(true);
     clipsFor.current += 1;
     loadedFor.current = lastJob.current;
@@ -214,11 +220,27 @@ export function VideoRestylePanel({ active }: { active: boolean }) {
       const result = await previewVideoRestyle(next);
       if (ticket === previewFor.current) setPreview(result);
     } catch (err) {
-      if (ticket === previewFor.current) setError(err instanceof Error ? err.message : String(err));
+      if (ticket === previewFor.current) setPreviewError(err instanceof Error ? err.message : String(err));
     } finally {
       if (ticket === previewFor.current) setPreviewing(false);
     }
   };
+
+  // A restore drops the staged clip (unsaved source) but keeps the shown outcome.
+  const applyRestore = useEffectEvent((recipe: RestyleRecipe) => {
+    setPrompt(recipe.prompt);
+    setSeed(recipe.seed);
+    setVideo(null);
+    setFrames([]);
+    setPreview(null);
+    previewFor.current += 1;
+    setPreviewing(false);
+    setPreviewError(null);
+  });
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- each restore applies once, on mount or when replaced.
+    if (restore) applyRestore(restore);
+  }, [restore]);
 
   useEffect(() => {
     if (!active) {
@@ -238,6 +260,7 @@ export function VideoRestylePanel({ active }: { active: boolean }) {
     setSubmitting(true);
     setOutcomeStale(false);
     setError(null);
+    setPreviewError(null);
     clipsFor.current += 1;
     setInputClip(null);
     setControlClip(null);
@@ -283,7 +306,7 @@ export function VideoRestylePanel({ active }: { active: boolean }) {
 
   return (
     <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-y-auto @[50rem]:flex-row @[50rem]:overflow-hidden">
-      <div className="flex w-full shrink-0 flex-col gap-4 border-b border-border/60 px-10 pt-9 pb-6 max-sm:px-5 @[50rem]:w-[min(var(--media-rail-width,calc(408px*var(--ui-space-scale,1))),calc(100%-var(--media-header-min-width)))] @[50rem]:overflow-y-auto @[50rem]:border-r @[50rem]:border-b-0">
+      <div className="flex w-full shrink-0 flex-col gap-4 border-b border-border/60 px-10 pt-9 pb-6 max-sm:px-5 @[50rem]:w-[min(var(--media-rail-width,calc(336px*var(--ui-space-scale,1))),calc(100%-var(--media-header-min-width)))] @[50rem]:overflow-y-auto @[50rem]:border-r @[50rem]:border-b-0">
         <div className="grid gap-1.5">
           <h2 className="font-heading text-xl font-medium leading-none text-foreground">
             Restyle a video
@@ -443,7 +466,7 @@ export function VideoRestylePanel({ active }: { active: boolean }) {
         {running ? (
           <Button
             variant="outline"
-            className="h-11 text-ui-14"
+            className={MEDIA_STOP_BUTTON}
             disabled={cancelling}
             onClick={() => {
               setCancelling(true);
@@ -455,13 +478,13 @@ export function VideoRestylePanel({ active }: { active: boolean }) {
                 .catch(() => setCancelling(false));
             }}
           >
-            <Spinner className="mr-2 size-4" />
+            <Spinner className="size-4" />
             {cancelling ? "Stopping..." : "Cancel"}
           </Button>
         ) : (
           <Button
             variant="primary"
-            className="h-11 text-ui-14 bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
+            className={MEDIA_GO_BUTTON}
             disabled={!source || !prompt.trim() || submitting || previewing || unavailable}
             onClick={() => void submit()}
           >
@@ -498,10 +521,10 @@ export function VideoRestylePanel({ active }: { active: boolean }) {
           <p className="text-xs text-muted-foreground">Cancelled.</p>
         )}
         {error && <p className="text-xs text-destructive">{error}</p>}
+        {previewError && <p className="text-xs text-destructive">{previewError}</p>}
       </div>
 
-      {/* justify-center-safe: three stacked players can be taller than the pane; plain centering would
-          push them up over the form. */}
+      {/* justify-center-safe: plain centering would push tall players up over the form. */}
       <div className="flex min-h-[60dvh] min-w-0 flex-1 flex-col items-center justify-center-safe gap-4 p-6 @[50rem]:min-h-0 @[50rem]:overflow-y-auto">
         {urls.input && urls.control && urls.output ? (
           <>
@@ -517,7 +540,7 @@ export function VideoRestylePanel({ active }: { active: boolean }) {
                     loop={true}
                     playsInline={true}
                     controls={true}
-                    className="w-full rounded-lg bg-black"
+                    className="w-full bg-black"
                   />
                   <figcaption className="text-xs text-muted-foreground">{clip.label}</figcaption>
                 </figure>

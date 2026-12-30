@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""S3 dataset download to a local temp dir; boto3 is optional and installed on first S3 load if
-missing; audio paths in JSON/JSONL/CSV/Parquet manifests rewritten to local; credentials never
-logged or persisted"""
+"""boto3 is optional and installed on first S3 load; credentials must never be logged or persisted."""
 
 from __future__ import annotations
 
@@ -20,6 +18,7 @@ import os
 import shutil
 import tempfile
 import unicodedata
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from importlib.util import find_spec
 from typing import Callable, Optional
 from utils.datasets.format_detection import _AUDIO_EXTENSIONS
@@ -38,6 +37,9 @@ _IGNORED_METADATA_FILENAMES = {
     "state.json",
 }
 _REWRITABLE_MANIFEST_EXTENSIONS = (".json", ".jsonl", ".csv", ".parquet")
+_HELD_OUT_SPLIT_DIRS = {"test", "validation", "valid", "val", "eval", "dev"}
+# Must stay below botocore's default pool of 10 connections per client.
+_AUDIO_DOWNLOAD_WORKERS = 8
 
 
 class S3DownloadCancelled(RuntimeError):
@@ -49,9 +51,11 @@ class S3DatasetDownload:
         self,
         files: list[str],
         temp_dir: Optional[str] = None,
+        audio_paths: frozenset[str] = frozenset(),
     ):
         self.files = files
         self.temp_dir = temp_dir
+        self.audio_paths = audio_paths
 
     def cleanup(self) -> None:
         if not self.temp_dir:
@@ -61,7 +65,6 @@ class S3DatasetDownload:
 
 
 def boto3_available() -> bool:
-    """True if boto3 can be imported (without importing it)."""
     return find_spec("boto3") is not None
 
 
@@ -82,12 +85,10 @@ def _build_s3_client(s3_config: dict):
             aws_access_key_id = access_key_id,
             aws_secret_access_key = secret_access_key,
         )
-    # IAM role / instance profile / ambient credentials
     return boto3.client("s3", region_name = region)
 
 
 def _list_dataset_keys(client, bucket: str, prefix: Optional[str]) -> list[str]:
-    """Supported dataset keys under ``prefix``: manifests and the audio files beside them."""
     paginator = client.get_paginator("list_objects_v2")
     list_kwargs = {"Bucket": bucket}
     if prefix:
@@ -139,7 +140,7 @@ def _contained_local_path(
     parts: list[str],
     pathmod = os.path,
 ) -> str:
-    """Join S3 key ``parts`` under ``target_dir``; refuse absolute, drive or escaping keys (Windows joins honour them)."""
+    """Refuse absolute, drive or escaping keys, which Windows path joins honour."""
     if any(pathmod.isabs(part) or pathmod.splitdrive(part)[0] for part in parts):
         raise ValueError(
             "S3 key is an absolute path and cannot be downloaded into the dataset directory."
@@ -164,7 +165,6 @@ def _local_path_key(path: str) -> str:
 
 
 def _unique_local_path(target_dir: str, filename: str, used_paths: set[str]) -> str:
-    """Return an unused local path for an S3 object basename."""
     stem, ext = os.path.splitext(filename)
     candidate = _contained_local_path(target_dir, [filename])
     suffix = 1
@@ -180,8 +180,17 @@ def _raise_if_cancelled(cancel_callback: Optional[Callable[[], bool]]) -> None:
         raise S3DownloadCancelled("S3 dataset download cancelled")
 
 
-def _download_one(client, bucket, key, local_path, cancel_callback) -> None:
+def _download_one(
+    client,
+    bucket,
+    key,
+    local_path,
+    cancel_callback,
+    transfer_config = None,
+) -> None:
     download_kwargs = {}
+    if transfer_config is not None:
+        download_kwargs["Config"] = transfer_config
     if cancel_callback is not None:
         download_kwargs["Callback"] = lambda _bytes: _raise_if_cancelled(cancel_callback)
     client.download_file(bucket, key, local_path, **download_kwargs)
@@ -194,10 +203,40 @@ def _key_relative_to_prefix(key: str, prefix: Optional[str]) -> str:
     return key.lstrip("/")
 
 
+def _keep_train_split(
+    keys: list[str], audio_keys: list[str], prefix: Optional[str], where: str
+) -> tuple[list[str], list[str]]:
+    root = prefix or ""
+    if root and not root.endswith("/"):
+        root += "/"
+
+    def folder(key):
+        if not key.startswith(root):
+            return None
+        return key[len(root) :].partition("/")[0].lower()
+
+    # A single manifest can reference clips in both train/ and test/.
+    splits = (_HELD_OUT_SPLIT_DIRS | {"train"}).intersection(map(folder, keys))
+    held_out = sorted(splits - {"train"})
+    if not held_out or ("train" not in splits and len(held_out) == 1):
+        return keys, []
+    if "train" not in splits:
+        raise ValueError(
+            f"{where} holds the splits {', '.join(held_out)} and no train/ folder. "
+            "Point the prefix at the one split to train on."
+        )
+    logger.info(
+        "S3 prefix %s has split folders; training on train/ only, skipping %s", where, held_out
+    )
+    return (
+        [key for key in keys if folder(key) in (None, "train")],
+        [key for key in audio_keys if folder(key) in held_out],
+    )
+
+
 def _structured_local_paths(
     prefix: Optional[str], keys: list[str], target_dir: str
 ) -> dict[str, str]:
-    """Map keys to distinct local paths under their prefix-relative directories."""
     local_by_key: dict[str, str] = {}
     used_paths: set[str] = set()
     for key in keys:
@@ -216,11 +255,56 @@ def _structured_local_paths(
     return local_by_key
 
 
-def _download_structured(client, bucket: str, local_by_key: dict[str, str], cancel_callback):
-    for key, local_path in local_by_key.items():
-        _raise_if_cancelled(cancel_callback)
-        os.makedirs(os.path.dirname(local_path), exist_ok = True)
-        _download_one(client, bucket, key, local_path, cancel_callback)
+def _download_structured(
+    client,
+    bucket: str,
+    local_by_key: dict[str, str],
+    cancel_callback,
+    max_workers: int = 1,
+):
+    if max_workers <= 1 or len(local_by_key) <= 1:
+        for key, local_path in local_by_key.items():
+            _raise_if_cancelled(cancel_callback)
+            os.makedirs(os.path.dirname(local_path), exist_ok = True)
+            _download_one(client, bucket, key, local_path, cancel_callback)
+        return
+    workers = min(max_workers, len(local_by_key))
+    # CRT ignores use_threads, which bounds ranged GETs to one per worker.
+    try:
+        from boto3.s3.transfer import TransferConfig
+        transfer_config = TransferConfig(use_threads = False, preferred_transfer_client = "classic")
+    except ImportError:
+        transfer_config = None
+    items = enumerate(local_by_key.items())
+    errors: list[tuple[int, Exception]] = []
+    in_flight: dict = {}
+    with ThreadPoolExecutor(max_workers = workers) as pool:
+        while True:
+            while not errors and len(in_flight) < workers:
+                item = next(items, None)
+                if item is None:
+                    break
+                position, (key, local_path) = item
+                try:
+                    _raise_if_cancelled(cancel_callback)
+                    os.makedirs(os.path.dirname(local_path), exist_ok = True)
+                except Exception as exc:
+                    errors.append((position, exc))
+                    break
+                future = pool.submit(
+                    _download_one, client, bucket, key, local_path, cancel_callback, transfer_config
+                )
+                in_flight[future] = position
+            if not in_flight:
+                break
+            done, _ = wait(in_flight, return_when = FIRST_COMPLETED)
+            for future in done:
+                position = in_flight.pop(future)
+                error = future.exception()
+                if error is not None:
+                    errors.append((position, error))
+    if errors:
+        raise min(errors, key = lambda error: error[0])[1]
 
 
 def _rewrite_audio_references(
@@ -228,9 +312,9 @@ def _rewrite_audio_references(
     audio_local_by_key: dict[str, str],
     bucket: str,
     prefix: Optional[str],
+    unused_paths: Optional[dict[str, str]] = None,
 ) -> None:
-    """Rewrite audio values naming a key (prefix-relative, s3:// URI, manifest-relative) to local
-    paths; others left as written; a value whose prefix and manifest readings differ is refused."""
+    """Rewrite audio values naming a key to local paths; refuse one whose prefix and manifest readings differ."""
     lookup: dict[str, str] = {}
     for key, local_path in audio_local_by_key.items():
         lookup[_key_relative_to_prefix(key, prefix)] = local_path
@@ -253,7 +337,10 @@ def _rewrite_audio_references(
                     "it matches different prefix-relative and manifest-relative files. "
                     "Use './' for a manifest-relative path or a full 's3://' URI."
                 )
-            return direct if direct is not None else relative
+            path = direct if direct is not None else relative
+            if path is not None and unused_paths:
+                unused_paths.pop(path, None)
+            return path
 
         if manifest_path.lower().endswith(".csv"):
             _rewrite_csv_manifest(manifest_path, resolve)
@@ -300,8 +387,7 @@ def _rewrite_json_manifest(manifest_path: str, resolve) -> None:
             for row in rows:
                 f.write(json.dumps(row, ensure_ascii = False) + "\n")
         return
-    # A single JSON Lines record also parses as a complete JSON object.
-    # Keep its object shape while applying the same rewrite as multi-row manifests.
+    # A single JSON Lines record also parses as a complete JSON object, so keep its object shape.
     if not isinstance(data, (dict, list)):
         return
     for row in [data] if isinstance(data, dict) else data:
@@ -419,14 +505,7 @@ def prepare_s3_dataset_download(
     dest_dir: Optional[str] = None,
     cancel_callback: Optional[Callable[[], bool]] = None,
 ) -> S3DatasetDownload:
-    """Download supported dataset files from S3 to a local directory.
-
-    Returns the local files plus the owned temporary directory, when one was
-    created. Call ``cleanup()`` after the dataset loader has materialized data.
-
-    Raises ``RuntimeError`` if boto3 cannot be installed, and ``ValueError`` if the
-    bucket/prefix contains no supported dataset files.
-    """
+    """Call ``cleanup()`` on the result after the dataset loader has materialized the data."""
     bucket = s3_config.get("bucket")
     if not bucket:
         raise ValueError("s3_config.bucket is required")
@@ -437,11 +516,12 @@ def prepare_s3_dataset_download(
         ensure_boto3()
     client = _build_s3_client(s3_config)
 
-    listed = _list_dataset_keys(client, bucket, prefix)
-    keys = [key for key in listed if not _is_audio_key(key)]
-    audio_keys = [key for key in listed if _is_audio_key(key)]
+    keys, audio_keys = [], []
+    for key in _list_dataset_keys(client, bucket, prefix):
+        (audio_keys if _is_audio_key(key) else keys).append(key)
     _raise_if_cancelled(cancel_callback)
     where = f"s3://{bucket}/{prefix}" if prefix else f"s3://{bucket}"
+    keys, held_out_audio = _keep_train_split(keys, audio_keys, prefix, where)
     if not keys:
         if audio_keys:
             raise ValueError(
@@ -464,16 +544,27 @@ def prepare_s3_dataset_download(
     )
     try:
         os.makedirs(target_dir, exist_ok = True)
+        if owns_temp_dir:
+            from core.export.reap import _register_staging
+            _register_staging(target_dir)
 
         local_files: list[str] = []
+        audio_local_by_key: dict[str, str] = {}
         if audio_keys:
             local_by_key = _structured_local_paths(prefix, keys + audio_keys, target_dir)
             manifest_local_by_key = {key: local_by_key[key] for key in keys}
             audio_local_by_key = {key: local_by_key[key] for key in audio_keys}
             _download_structured(client, bucket, manifest_local_by_key, cancel_callback)
             # Rewrite before the audio download so a bad manifest fails without fetching it.
-            _rewrite_audio_references(manifest_local_by_key, audio_local_by_key, bucket, prefix)
-            _download_structured(client, bucket, audio_local_by_key, cancel_callback)
+            unused_paths = {local_by_key[key]: key for key in held_out_audio}
+            _rewrite_audio_references(
+                manifest_local_by_key, audio_local_by_key, bucket, prefix, unused_paths
+            )
+            for key in unused_paths.values():
+                del audio_local_by_key[key]
+            _download_structured(
+                client, bucket, audio_local_by_key, cancel_callback, _AUDIO_DOWNLOAD_WORKERS
+            )
             local_files = list(manifest_local_by_key.values())
         else:
             used_paths: set[str] = set()
@@ -498,6 +589,7 @@ def prepare_s3_dataset_download(
     return S3DatasetDownload(
         files = local_files,
         temp_dir = target_dir if owns_temp_dir else None,
+        audio_paths = frozenset(audio_local_by_key.values()),
     )
 
 

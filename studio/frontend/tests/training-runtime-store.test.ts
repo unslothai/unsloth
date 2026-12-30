@@ -6,6 +6,7 @@ import test from "node:test";
 
 import {
   isTrainingStartPending,
+  mergeRlHistory,
   useTrainingRuntimeStore,
 } from "../src/features/training/stores/training-runtime-store.ts";
 import { trainingStopScope } from "../src/features/training/lib/training-stop-scope.ts";
@@ -375,6 +376,28 @@ test("accepting a job already adopted from status preserves live progress", () =
   assert.equal(current.resetGeneration, generation);
 });
 
+test("reopening a very long run takes its whole history in one merge", () => {
+  const steps = Array.from({ length: 200_000 }, (_, index) => index + 1);
+  const values = steps.map(() => 1);
+  useTrainingRuntimeStore.setState({
+    jobId: "job-long",
+    lossHistory: [{ step: 1, value: 1 }],
+  });
+  useTrainingRuntimeStore.getState().applyMetrics({
+    job_id: "job-long",
+    step_history: steps,
+    loss_history: values,
+    lr_history: values,
+    grad_norm_step_history: steps,
+    grad_norm_history: values,
+    current_step: 200_000,
+    current_loss: 1,
+    current_lr: 1,
+  });
+  assert.equal(useTrainingRuntimeStore.getState().lossHistory.length, 200_000);
+  useTrainingRuntimeStore.getState().resetRuntime();
+});
+
 test("same-job updates cannot roll live progress backward", () => {
   useTrainingRuntimeStore.getState().resetRuntime();
   useTrainingRuntimeStore.getState().setStartPending("job-current", "Starting");
@@ -657,4 +680,98 @@ test("resolved download repo follows status and clears between loads and jobs", 
   runtime.applyStatus(status);
   runtime.resetRuntime();
   assert.equal(useTrainingRuntimeStore.getState().modelDownloadRepoId, null);
+});
+
+test("a status poll that repeats the RL history keeps the same array", () => {
+  const current = [
+    { step: 1, reward: 0.5, rewards: { format: 1, correct: 0 } },
+    { step: 2, reward: 0.7, rewards: { format: 1, correct: 1 }, eval_reward: 2 },
+  ];
+  const poll = () => JSON.parse(JSON.stringify(current)) as typeof current;
+  assert.equal(mergeRlHistory(current, poll()), current);
+  assert.equal(mergeRlHistory(current, poll().slice(0, 1)), current);
+  assert.equal(
+    mergeRlHistory(current, [{ step: 2, reward: 0.7 }]),
+    current,
+  );
+});
+
+test("a changed or new RL point still merges and leaves the others alone", () => {
+  const current = [
+    { step: 1, reward: 0.5, rewards: { format: 1 } },
+    { step: 3, reward: 0.7, rewards: { format: 1 } },
+  ];
+  const merged = mergeRlHistory(current, [
+    { step: 1, reward: 0.5, rewards: { format: 1 } },
+    { step: 3, eval_reward: 2, rewards: { format: 1, correct: 0 } },
+    { step: 2, reward: 0.6 },
+  ]);
+  assert.deepEqual(merged, [
+    { step: 1, reward: 0.5, rewards: { format: 1 } },
+    { step: 2, reward: 0.6 },
+    { step: 3, reward: 0.7, eval_reward: 2, rewards: { format: 1, correct: 0 } },
+  ]);
+  assert.equal(merged[0], current[0]);
+  assert.notEqual(
+    mergeRlHistory(current, [{ step: 1, reward: 0.5, rewards: {} }]),
+    current,
+  );
+});
+
+test("a status with only the new steps extends the histories and moves the point asked from", () => {
+  const store = useTrainingRuntimeStore;
+  store.getState().resetRuntime();
+  const status = (
+    job: string,
+    steps: number[],
+    evaluated: number[] = [],
+  ): Parameters<ReturnType<typeof store.getState>["applyStatus"]>[0] => ({
+    job_id: job,
+    phase: "training",
+    is_training_running: true,
+    eval_enabled: true,
+    message: "Training",
+    error: null,
+    metric_history: {
+      steps,
+      loss: steps.map((step) => step / 10),
+      eval_steps: evaluated,
+      eval_loss: evaluated.map(() => 1),
+    },
+  });
+  const seen = () => store.getState().lossHistory.map((point) => point.step);
+
+  assert.equal(store.getState().historyPolledTo, null);
+  store.getState().applyStatus(status("job-a", [1, 2, 3]));
+  assert.equal(store.getState().historyPolledTo, 3);
+
+  store.getState().applyProgress({
+    job_id: "job-a",
+    step: 6,
+    total_steps: 10,
+    loss: 0.6,
+    learning_rate: 1,
+    progress_percent: 60,
+    epoch: null,
+    elapsed_seconds: 1,
+    eta_seconds: 1,
+    grad_norm: null,
+    num_tokens: null,
+    eval_loss: null,
+  });
+  assert.equal(store.getState().historyPolledTo, 3);
+  store.getState().applyStatus(status("job-a", [3, 4, 5, 6], [3]));
+  assert.deepEqual(seen(), [1, 2, 3, 4, 5, 6]);
+  assert.equal(store.getState().evalLossHistory[0]?.step, 3);
+  assert.equal(store.getState().historyPolledTo, 6);
+
+  store.getState().applyStatus({ ...status("job-b", []), metric_history: null });
+  assert.equal(store.getState().historyPolledTo, null);
+  store.getState().applyStatus(status("job-b", [1]));
+  assert.deepEqual(seen(), [1]);
+  store.getState().setStartPending("job-c", "Starting");
+  assert.equal(store.getState().historyPolledTo, null);
+  store.getState().applyStatus(status("job-c", [1]));
+  store.getState().resetRuntime();
+  assert.equal(store.getState().historyPolledTo, null);
 });

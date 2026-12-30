@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""openssh-server's postinst writes host keys at build time; the published image must not carry them."""
-
 from __future__ import annotations
 
 import re
@@ -94,3 +92,16 @@ def test_each_container_gets_its_own_host_key(tmp_path: Path, cleanup: bool):
         assert len({built, a, b}) == 3
     else:
         assert a == b == built
+
+
+def test_a_directly_started_sshd_mints_keys_first():
+    runs = _runs(STUDIO)
+    (divert,) = [r for r in runs if "dpkg-divert" in r]
+    assert "--rename --divert /usr/sbin/sshd.real --add /usr/sbin/sshd" in divert
+    assert "/usr/local/lib/unsloth/sshd_host_keys.sh /usr/sbin/sshd" in divert
+    assert runs.index(_sshd_run()) < runs.index(divert)
+    shim = (DOCKER / "sshd_host_keys.sh").read_text(encoding = "utf-8")
+    assert shim.index("ssh-keygen -A") < shim.index('exec /usr/sbin/sshd.real "$@"')
+    assert (
+        "!sshd_host_keys.sh" in (DOCKER / ".dockerignore").read_text(encoding = "utf-8").splitlines()
+    )

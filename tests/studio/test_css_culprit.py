@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The long-chat gate's source hints: selector text -> CSS rule, and the :has() shape check."""
-
+import pytest
 import sys
 from pathlib import Path
 
@@ -10,7 +9,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _css_culprit as culprit  # noqa: E402
 
-# Chromium's serialization of the #16603 rule, as its selector statistics report it.
 REPORTED = (
     ":is([data-wallpaper-workspace], [data-chat-content-root]):has(> .chat-wallpaper[data-ready] "
     '.chat-wallpaper-image[data-fade="false"]) .thread-bottom-fade'
@@ -25,6 +23,13 @@ SOURCE = """\
   .aui-thread-viewport:has(.aui-thread-welcome-center) { gap: 0; }
 }
 """
+
+
+@pytest.fixture(autouse = True)
+def _forget_the_synthetic_tree():
+    """css_rules() is cached per process, so clear the synthetic tree after the test."""
+    yield
+    culprit.css_rules.cache_clear()
 
 
 def _use(tmp_path, monkeypatch):

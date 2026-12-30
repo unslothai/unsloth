@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""assistant_only_loss on a chat template TRL has no training template for, through the real UnslothSFTTrainer.
-
-TRL raises "not training-compatible" for such templates (every Unsloth-edited one). Unsloth swaps in Zoo's
-train_on_responses_only masks instead. TRL 1.18 changed the call it patches to pass require_prefix_preservation=False.
-"""
 
 from __future__ import annotations
 
@@ -29,7 +24,9 @@ if importlib.util.find_spec("trl") is None or importlib.util.find_spec("unsloth"
     pytest.skip("trl or unsloth not installed", allow_module_level = True)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "_shared"))
 import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
+from hub_once import from_hub  # noqa: E402
 
 _spoof.apply()
 
@@ -96,13 +93,13 @@ def _build(tmp_path):
 
     assert SFTTrainer.__name__ == "UnslothSFTTrainer", "SFT patch did not apply"
     try:
-        tok = AutoTokenizer.from_pretrained(_MODEL)
-        model = AutoModelForCausalLM.from_pretrained(_MODEL).to(torch.float32)
+        tok = from_hub(AutoTokenizer, _MODEL)
+        model = from_hub(AutoModelForCausalLM, _MODEL).to(torch.float32)
     except OSError as error:
         pytest.skip(f"could not fetch {_MODEL}: {str(error)[:150]}")
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
-    # Plain ChatML without {% generation %} markers, rendered unlike any TRL family: TRL has no training template.
+    # No {% generation %} markers and no TRL family match, so TRL has no training template.
     tok.chat_template = _TEMPLATE
     model.max_seq_length = 128
     rows = [

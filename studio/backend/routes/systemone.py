@@ -19,16 +19,19 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from auth.authentication import get_current_subject, security
+from core.inference import usage_cap
 from core.inference.external_provider import ExternalProviderClient
+from core.inference.photo_details import drop_photo_details
 from core.inference.providers import answers_decisions_only, validate_provider_base_url
 from core.systemone import catalog, laya_runtime
 from routes.provider_credentials import provider_config_guard, resolve_provider_api_key_or_400
 from storage import providers_db
 from utils import systemone_settings
 from utils.account_context import OWNER, arun_as, is_owner_context, run_as
+from utils.lazy_model import BaseModel
 
 MAX_QUESTIONS = 64
 MAX_CHOICES = 255
@@ -151,8 +154,7 @@ async def system_one(
     checkpoint = await asyncio.to_thread(catalog.resolve, payload.model)
     from auth.authentication import request_admitted_without_credential
 
-    # Same rule as the OpenAI routes: a keyless caller never downloads or swaps in another model.
-    # Checked before the unknown-model answer, so it cannot tell which owner fine-tunes exist.
+    # Keyless callers never swap models; checked before unknown-model so owner fine-tunes stay hidden.
     if checkpoint != await asyncio.to_thread(catalog.default_checkpoint):
         if await asyncio.to_thread(request_admitted_without_credential, request):
             raise _error(
@@ -168,8 +170,7 @@ async def system_one(
                 "permission_error",
                 "Inference only API keys can only use the configured Decision API model.",
             )
-        # Another checkpoint downloads into the shared cache and evicts the owner's resident model,
-        # which the owner-only settings, unload and resolve routes already keep from other accounts.
+        # Owner only: another checkpoint evicts the owner's resident model.
         if not is_owner_context():
             raise _error(
                 403,
@@ -178,9 +179,13 @@ async def system_one(
             )
     if checkpoint is None:
         raise _error(400, "api_usage_error", f"Unknown model: {payload.model}")
-    result = await _decide(
-        checkpoint, payload.state, payload.questions, payload.images, payload.audio
-    )
+    try:
+        result = await _decide(
+            checkpoint, payload.state, payload.questions, payload.images, payload.audio
+        )
+    except usage_cap.TokenLimitReached as exc:
+        exc.detail = {"error_type": "api_usage_error", "message": str(exc)}
+        raise
     headers = {"x-typesafe-request-id": str(uuid4())}
     if isinstance(checkpoint, catalog.Checkpoint):
         headers["x-unsloth-decision-backend"] = result.pop("_backend", "pytorch")
@@ -254,11 +259,55 @@ def _validate_audio(audio: list[str]) -> None:
                 f"All audio clips together must be at most {MAX_AUDIO_BYTES // 1024**2} MiB",
             )
         try:
-            base64.b64decode(data, validate = True)
+            raw = base64.b64decode(data, validate = True)
         except (binascii.Error, ValueError):
             raise _error(
                 422, "invalid_request_error", f"audio[{index}] is not valid base64"
             ) from None
+        if _is_playlist(raw):
+            raise _error(422, "invalid_request_error", f"audio[{index}] is a playlist")
+
+
+_STATE_MEDIA_PARTS = ("image_url", "input_image", "input_audio", "audio_url", "video_url")
+
+
+def _is_playlist(raw: bytes) -> bool:
+    from utils.media_playlist import PlaylistRefused, refuse_playlist
+    try:
+        refuse_playlist(raw)
+    except PlaylistRefused:
+        return True
+    return False
+
+
+def _state_media(value: Any, depth: int = 0):
+    """Media payloads in a chat-message state: llama.cpp loads these like the images field."""
+    if depth > 32:
+        return
+    if isinstance(value, list):
+        for item in value:
+            yield from _state_media(item, depth + 1)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if key in _STATE_MEDIA_PARTS:
+                inner = item.get("url", item.get("data")) if isinstance(item, dict) else item
+                if isinstance(inner, str):
+                    yield inner
+            else:
+                yield from _state_media(item, depth + 1)
+
+
+def _refuse_state_playlists(state: JSONContent) -> None:
+    # The images and audio fields are checked above; FFmpeg would open the files a playlist in the state names.
+    for url in _state_media(state):
+        data = url.partition(",")[2] if url.startswith("data:") else url
+        cleaned = "".join(ch for ch in data if ch.isalnum() or ch in "+/")
+        try:
+            raw = base64.b64decode(cleaned + "=" * (-len(cleaned) % 4))
+        except (binascii.Error, ValueError):
+            continue
+        if _is_playlist(raw):
+            raise _error(422, "invalid_request_error", "Media in the state must not be a playlist")
 
 
 MAX_IMAGE_PIXELS = 4096 * 4096
@@ -283,6 +332,21 @@ def _decodes(raw: bytes) -> bool:
     return True
 
 
+def _decision_call(
+    source,
+    state,
+    questions,
+    images,
+    audio = None,
+):
+    prompt = []
+    if usage_cap.enabled():
+        prompt.append(json.dumps({"state": state, "questions": questions}, ensure_ascii = False))
+        prompt.extend(images or ())
+        prompt.extend(audio or ())
+    return usage_cap.ModelCall(source, {"prompt": prompt})
+
+
 async def _decide(
     checkpoint: catalog.Checkpoint | catalog.Connection,
     state: JSONContent,
@@ -303,11 +367,18 @@ async def _decide(
         raise _error(422, "invalid_request_error", f"At most {MAX_QUESTIONS} questions per request")
     for name, question in questions.items():
         _validate(name, question)
+    if not isinstance(state, str):
+        _refuse_state_playlists(state)
     if images:
         _validate_images(images)
-        if isinstance(checkpoint, catalog.Connection):
+        if isinstance(checkpoint, catalog.Connection) and "image" not in (
+            await asyncio.to_thread(laya_runtime.input_modalities, checkpoint)
+        ):
             raise _error(
-                400, "api_usage_error", "Images are not forwarded to Decision API connections"
+                400,
+                "api_usage_error",
+                "This Decision API connection is not declared to read images. "
+                "Turn on Send images for it in Settings > API if the remote model reads them.",
             )
     if audio:
         _validate_audio(audio)
@@ -321,30 +392,32 @@ async def _decide(
             checkpoint,
             state,
             {name: q.model_dump(exclude_unset = True) for name, q in questions.items()},
+            images or None,
         )
     try:
-        result = await run_in_threadpool(
-            laya_runtime.decide,
-            checkpoint,
-            state,
-            {name: q.model_dump() for name, q in questions.items()},
-            images or None,
-            audio or None,
-        )
+        asked = {name: q.model_dump() for name, q in questions.items()}
+        async with _decision_call(usage_cap.LOCAL, state, asked, images, audio) as metered:
+            result = await run_in_threadpool(
+                laya_runtime.decide, checkpoint, state, asked, images or None, audio or None
+            )
+            if result.pop("truncated"):
+                raise _error(
+                    422,
+                    "invalid_request_error",
+                    "State and questions exceed the Laya context window. "
+                    "Shorten the state or use fewer/shorter criteria.",
+                )
+            metered.read(result)
     except laya_runtime.Unavailable as exc:
         raise _error(exc.status, exc.error_type, exc.message, exc.retry_after) from None
-    if result.pop("truncated"):
-        raise _error(
-            422,
-            "invalid_request_error",
-            "State and questions exceed the Laya context window. "
-            "Shorten the state or use fewer/shorter criteria.",
-        )
     return result
 
 
 async def _connection_decide(
-    connection: catalog.Connection, state: JSONContent, questions: dict[str, dict[str, Any]]
+    connection: catalog.Connection,
+    state: JSONContent,
+    questions: dict[str, dict[str, Any]],
+    images: list[str] | None = None,
 ) -> dict:
     # Connection and key are the owner's; the URL check and request run as the caller (egress policy).
     provider_id = connection.provider_id
@@ -366,7 +439,7 @@ async def _connection_decide(
             f"'{connection.model}' is no longer enabled on '{config['display_name']}'. Pick another model in Settings > API.",
         )
     if not config["is_enabled"]:
-        raise _error(503, "api_usage_error", f"Connection '{config['display_name']}' is disabled.")
+        raise _error(503, "api_usage_error", f"Provider '{config['display_name']}' is turned off.")
     try:
         base_url = await asyncio.to_thread(validate_provider_base_url, config["base_url"])
     except ValueError as exc:
@@ -379,18 +452,23 @@ async def _connection_decide(
         api_key,
         **({"extra_headers": headers} if headers else {}),
     )
+    await asyncio.to_thread(drop_photo_details, {"state": state, "images": images})
     try:
-        result = await client.create_decision(connection.model, state, questions)
+        async with _decision_call(client.token_source(), state, questions, images) as metered:
+            result = await client.create_decision(connection.model, state, questions, images)
+            if not isinstance(result, dict) or not isinstance(result.get("answers"), dict):
+                raise _error(
+                    502,
+                    "api_error",
+                    f"'{config['display_name']}' did not answer in the System One format.",
+                )
+            metered.read(result)
     except httpx.HTTPStatusError as exc:
         raise _upstream_error(config["display_name"], exc.response) from None
     except (httpx.HTTPError, ValueError) as exc:
         raise _error(
             502, "api_error", f"Couldn't reach '{config['display_name']}': {type(exc).__name__}"
         ) from None
-    if not isinstance(result, dict) or not isinstance(result.get("answers"), dict):
-        raise _error(
-            502, "api_error", f"'{config['display_name']}' did not answer in the System One format."
-        )
     return result
 
 
@@ -399,7 +477,7 @@ async def _connection_key(provider_id: str, config: dict) -> str:
     async with provider_config_guard(provider_id):
         current = await asyncio.to_thread(providers_db.get_provider, provider_id)
         if current is None or any(current.get(f) != config.get(f) for f in routing_fields):
-            raise _error(409, "api_usage_error", "The connection changed while starting; retry.")
+            raise _error(409, "api_usage_error", "The provider changed while starting; retry.")
         try:
             api_key = await asyncio.to_thread(
                 resolve_provider_api_key_or_400, provider_id, None, prefer_saved_key = True
@@ -408,7 +486,7 @@ async def _connection_key(provider_id: str, config: dict) -> str:
             raise _error(500, "api_error", exc.detail) from None
         latest = await asyncio.to_thread(providers_db.get_provider, provider_id)
         if latest is None or any(latest.get(f) != current.get(f) for f in routing_fields):
-            raise _error(409, "api_usage_error", "The connection changed while starting; retry.")
+            raise _error(409, "api_usage_error", "The provider changed while starting; retry.")
     return api_key
 
 
@@ -490,11 +568,7 @@ def _upstream_error(name: str, response: httpx.Response) -> HTTPException:
 
 
 async def decide(state: JSONContent, questions: dict[str, QuestionIn]) -> dict[str, Any]:
-    """Ask Unsloth's decision model typed questions about a state (text or JSON).
-    questions maps a name you pick to {"type", "instructions", "criteria"}, for example
-    {"urgent": {"type": "noul", "instructions": "Does this need a reply within the hour?"}}.
-    "noul" is yes/no and answers a probability; "choice" needs criteria mapping each option name
-    to a description; "score" needs criteria listing 1 to 10 levels, lowest first."""
+    """name->{type,instructions,criteria}; noul: yes/no odds; choice: {option: desc}; score: 1-10 levels, low first"""
     try:
         await asyncio.to_thread(_require_enabled)
         checkpoint = await asyncio.to_thread(catalog.default_checkpoint)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unset generation limit resolves to the context left free; no flat default fits all prompts."""
-
 import sys
 import threading
 from pathlib import Path
@@ -50,7 +48,7 @@ def test_a_prompt_with_no_room_left_gets_the_default_not_a_token():
 
 
 def test_the_selected_window_wins_over_a_wider_checkpoint():
-    # from_pretrained sets max_position_embeddings to max(requested, native), so config overstates it.
+    # from_pretrained sets max_position_embeddings to max(requested, native), overstating it.
     model = SimpleNamespace(
         max_seq_length = 1024,
         config = SimpleNamespace(max_position_embeddings = 32768),
@@ -122,8 +120,6 @@ class _StockDecoder:
 
 
 class _FakeModel:
-    """Carries the one guard unsloth_fast_generate applies before generating."""
-
     def __init__(
         self,
         window,
@@ -171,7 +167,6 @@ def _streaming_backend(
     try:
         from core.inference.inference import InferenceBackend
     except (ImportError, RuntimeError) as exc:  # pragma: no cover - env-dependent
-        # CPU job has no unsloth; the helper tests above still cover the bound.
         pytest.skip(f"full inference backend unavailable ({type(exc).__name__}: {exc})")
 
     backend = InferenceBackend.__new__(InferenceBackend)
@@ -211,6 +206,43 @@ def test_generate_stream_resolves_an_unset_budget(monkeypatch):
 
     assert model.calls, "generate was never reached"
     assert model.calls[0]["max_new_tokens"] == _WINDOW - _PROMPT_LEN
+
+
+def _run_prompt(
+    monkeypatch,
+    prompt,
+    begin_suppress = None,
+):
+    backend, model = _streaming_backend(monkeypatch)
+    model.generation_config = SimpleNamespace(begin_suppress_tokens = begin_suppress)
+    info = backend.models[backend.active_model_name]
+    info["chat_turn_end_eos_ids"] = [1, 50, 106]
+    info["tokenizer"].convert_tokens_to_ids = {"<|tool_response>": 50}.get
+    list(backend.generate_stream(prompt, temperature = 0.0, repetition_penalty = 1.0))
+    return model.calls[0]
+
+
+def test_generate_stream_blocks_a_second_handoff_after_a_tool_result(monkeypatch):
+    call = _run_prompt(monkeypatch, "response:f{}<tool_response|>")
+
+    assert call["eos_token_id"] == [1, 50, 106]
+    assert call["begin_suppress_tokens"] == [50]
+
+
+def test_generate_stream_keeps_the_checkpoints_own_first_token_suppression(monkeypatch):
+    # The explicit kwarg replaces the checkpoint's list, so it has to carry it.
+    call = _run_prompt(monkeypatch, "response:f{}<tool_response|>", begin_suppress = [7])
+    assert call["begin_suppress_tokens"] == [7, 50]
+
+    other = _run_prompt(monkeypatch, "<|turn>model\n", begin_suppress = [7])
+    assert "begin_suppress_tokens" not in other
+
+
+def test_generate_stream_leaves_other_turns_free_to_hand_off(monkeypatch):
+    call = _run_prompt(monkeypatch, "<|turn>user\nhi<turn|>\n<|turn>model\n")
+
+    assert call["eos_token_id"] == [1, 50, 106]
+    assert "begin_suppress_tokens" not in call
 
 
 def test_generate_stream_passes_a_fitting_budget_through(monkeypatch):
@@ -275,8 +307,7 @@ def _vision_backend(monkeypatch, window = _WINDOW):
 
 
 def test_the_vision_path_resolves_an_unset_budget(monkeypatch):
-    """Without this, a VLM turn reaches generate() with max_new_tokens=None, which
-    transformers reads as its own tiny max_length default rather than no limit."""
+    """transformers reads max_new_tokens=None as its own tiny max_length default."""
     backend, model = _vision_backend(monkeypatch)
 
     list(
@@ -346,8 +377,6 @@ def _run_audio(backend, max_new_tokens):
 
 
 def test_the_audio_input_path_resolves_an_unset_budget(monkeypatch):
-    """The OpenAI route sends no cap when the client sent none, on the audio branch as on
-    the text one. Reaching generate() with None would take transformers' own tiny default."""
     backend, model = _audio_backend(monkeypatch)
 
     _run_audio(backend, None)
@@ -376,7 +405,7 @@ def test_the_audio_input_path_stops_when_cancelled(monkeypatch):
         )
     )
 
-    # The stream's own finally sets the event, so clear it to see the criteria follow it.
+    # The stream's own finally sets the event, so clear it first.
     criteria = model.calls[0]["stopping_criteria"]
     cancel.clear()
     assert not any(c(None, None) for c in criteria)

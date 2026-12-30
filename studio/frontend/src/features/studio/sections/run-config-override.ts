@@ -19,7 +19,7 @@ export interface RunConfigOverride {
   loraVariant?: string;
 }
 
-/** Shared by History and Current Run so both read the saved snapshot, not the form store. */
+/** History and Current Run read the saved snapshot, not the form store. */
 export function mapRunConfigToOverride(
   config: Record<string, unknown> | null | undefined,
 ): RunConfigOverride | undefined {
@@ -30,6 +30,7 @@ export function mapRunConfigToOverride(
     trainingMethod: parseBackendTrainingMethod(
       config.training_type,
       config.load_in_4bit,
+      config.rl_method,
     ),
     isDecision: config.is_decision === true,
     epochs: config.num_epochs as number | undefined,
@@ -48,6 +49,8 @@ export function mapRunConfigToOverride(
         ? "loftq"
         : config.use_dora
           ? "dora"
-          : "lora",
+          : config.use_pissa
+            ? "pissa"
+            : "lora",
   };
 }

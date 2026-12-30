@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""A torchao stub (unsloth_zoo's Windows ROCm sentinel classes) is not a blockwise FP8 GEMM."""
+"""A torchao stub (unsloth_zoo's Windows ROCm sentinels) is not a blockwise FP8 GEMM."""
 
 import sys
 import types
@@ -15,7 +15,6 @@ def _install(
     attr,
     kernel_attr = None,
 ):
-    """``attr`` under the prototype path, ``kernel_attr`` (default: the same) under torchao.kernel."""
     kernel_attr = attr if kernel_attr is None else kernel_attr
     for name in (
         "torchao",

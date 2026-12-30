@@ -1,21 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""Loads Mistral-format checkpoints as transformers mistral4 (text decoder only); conversions apply
-to one load only; unrecognised checkpoints return None."""
 
 import contextlib
 import functools
@@ -390,13 +374,11 @@ def prepare_mistral_format_checkpoint(
         if os.path.isabs(norm) or os.path.splitdrive(norm)[0] or norm.split(os.sep)[0] == os.pardir:
             return None
 
-    shard_paths = {}
     if os.path.isdir(model_name):
-        for shard in shards:
-            shard_paths[shard] = os.path.abspath(os.path.join(model_name, shard))
+        checkpoint_root = os.path.abspath(model_name)
     else:
         from huggingface_hub import snapshot_download
-        snapshot = snapshot_download(
+        checkpoint_root = snapshot_download(
             model_name,
             revision = revision,
             token = token,
@@ -404,23 +386,31 @@ def prepare_mistral_format_checkpoint(
             cache_dir = cache_dir,
             allow_patterns = shards + ["params.json", *list(_TOKENIZER_FILES)],
         )
-        for shard in shards:
-            shard_paths[shard] = os.path.join(snapshot, shard)
+    shard_paths = {shard: os.path.join(checkpoint_root, shard) for shard in shards}
     if not all(os.path.isfile(p) for p in shard_paths.values()):
         return None
 
     source_dir = os.path.dirname(shard_paths[shards[0]])
+
+    def find(name):
+        paths = (os.path.join(folder, name) for folder in (source_dir, checkpoint_root))
+        return next(filter(os.path.isfile, paths), None)
+
     # Key on what the view copies or points at, so a checkpoint edited in place gets a fresh view.
     source_files = {}
     for name in _TOKENIZER_FILES + ("params.json",):
         try:
-            stat = os.stat(os.path.join(source_dir, name))
-            source_files[name] = [stat.st_size, stat.st_mtime_ns]
+            path = find(name)
+            if path:
+                stat = os.stat(path)
+                source_files[name] = [stat.st_size, stat.st_mtime_ns]
         except OSError:
             pass
     digest = hashlib.sha256(
         json.dumps(
-            [os.path.realpath(source_dir), config, weight_map, source_files], sort_keys = True
+            # "linked" stops reuse of older views: their absolute shard paths are refused by transformers >= 5.27.
+            ["linked", os.path.realpath(source_dir), config, weight_map, source_files],
+            sort_keys = True,
         ).encode()
     ).hexdigest()[:16]
     safe_name = re.sub(r"[\\/:]+", "--", str(model_name).strip("/\\"))[-80:]
@@ -435,18 +425,29 @@ def prepare_mistral_format_checkpoint(
     tmp = lambda name: os.path.join(view, name + suffix)
     with open(tmp("config.json"), "w", encoding = "utf-8") as f:
         json.dump(config, f, indent = 2)
+    # transformers >= 5.27 refuses shard names that are absolute or leave the model dir.
+    view_names = {shard: _link_shard_into_view(view, shard, shard_paths[shard]) for shard in shards}
     with open(tmp("model.safetensors.index.json"), "w", encoding = "utf-8") as f:
         json.dump(
-            {"metadata": {}, "weight_map": {k: shard_paths[v] for k, v in weight_map.items()}},
+            {"metadata": {}, "weight_map": {k: view_names[v] for k, v in weight_map.items()}},
             f,
         )
     for name in ("config.json", "model.safetensors.index.json"):
         os.replace(tmp(name), os.path.join(view, name))
-    for name in _TOKENIZER_FILES:
-        src = os.path.join(source_dir, name)
-        if not os.path.isfile(src):
-            src = _fetch(model_name, name, token, revision, local_files_only, cache_dir)
-        if src and os.path.isfile(src):
+    sources = {name: find(name) for name in _TOKENIZER_FILES}
+    missing = [name for name, src in sources.items() if src is None]
+    if missing and not local_files_only and not os.path.isdir(model_name):
+        # snapshot_download silently returns a partial cached folder when the Hub API fails (429, 5xx).
+        from huggingface_hub import model_info
+        try:
+            info = model_info(model_name, revision = revision, token = token)
+            listed = [file.rfilename for file in info.siblings]
+        except Exception:
+            listed = missing
+        for name in set(missing).intersection(listed):
+            sources[name] = _fetch(model_name, name, token, revision, local_files_only, cache_dir)
+    for name, src in sources.items():
+        if src is not None:
             import shutil
             shutil.copyfile(src, tmp(name))
             os.replace(tmp(name), os.path.join(view, name))
@@ -458,6 +459,54 @@ def prepare_mistral_format_checkpoint(
         json.dump({"source": str(model_name), "revision": revision}, f)
     os.replace(tmp(_VIEW_MARKER), marker)
     return view
+
+
+def _link_shard_into_view(view, shard, source):
+    """Expose `source` inside `view` as `shard` (relative); return the name the index should list."""
+    name = os.path.normpath(str(shard)).replace(os.sep, "/")
+    target = os.path.join(view, *name.split("/"))
+    # Check again: this function removes whatever sits at `target`.
+    root = os.path.abspath(view)
+    if (
+        os.path.isabs(name)
+        or os.path.splitdrive(name)[0]
+        or name.split("/")[0] in ("", ".", "..")
+        or os.path.commonpath([root, os.path.abspath(target)]) != root
+    ):
+        raise ValueError(f"Unsloth: shard name {shard!r} leaves the checkpoint view")
+    # A relative symlink resolves against the view, not the CWD (relative cache_dir).
+    source = os.path.abspath(source)
+    try:
+        # samefile also matches the hard-link fallback, which realpath equality never does.
+        if os.path.samefile(target, source):
+            return name
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(target), exist_ok = True)
+    link = f"{target}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    # os.replace swaps a stale entry atomically: ranks building one view never see the shard missing.
+    for make, link_source in ((os.symlink, source), (os.link, os.path.realpath(source))):
+        try:
+            make(link_source, link)
+            os.replace(link, target)
+        except OSError:
+            pass
+        else:
+            # rename(2) onto a hard link of the same file is a no-op that leaves `link` behind.
+            if os.path.lexists(link):
+                os.remove(link)
+            return name
+        try:
+            os.remove(link)
+        except OSError:
+            pass
+    try:
+        # Another rank may hold the target open (Windows refuses the replace) after linking it.
+        if os.path.samefile(target, source):
+            return name
+    except OSError:
+        pass
+    return source
 
 
 def _bytes_to_unicode():
@@ -476,12 +525,10 @@ def _bytes_to_unicode():
 
 
 def _write_tokenizer_from_tekken(tekken_path, view, tmp):
-    """tokenizer.json (+ tokenizer_config.json) from tekken.json, as tiktoken-style byte-level BPE:
-    ids match mistral-common's Tekkenizer, and the tokenizer.json Mistral ships beside it."""
+    """Token ids must match mistral-common's Tekkenizer."""
     import base64
 
-    from tokenizers import Regex, Tokenizer, decoders, pre_tokenizers, processors
-    from tokenizers.models import BPE
+    from tokenizers import Tokenizer
 
     with open(tekken_path, encoding = "utf-8") as f:
         tekken = json.load(f)
@@ -505,18 +552,69 @@ def _write_tokenizer_from_tekken(tekken_path, view, tmp):
     merges.sort(key = lambda merge: merge[2])
     vocab = {token: i for i, token in enumerate(special_strs)}
     vocab.update({token: rank + n_special for token, rank in ranks.items()})
-    tokenizer = Tokenizer(BPE(vocab, [(a, b) for a, b, _ in merges], ignore_merges = True))
-    tokenizer.pre_tokenizer = pre_tokenizers.Sequence(
-        [
-            pre_tokenizers.Split(Regex(config["pattern"]), behavior = "isolated", invert = False),
-            pre_tokenizers.ByteLevel(add_prefix_space = False, use_regex = False),
-        ]
-    )
-    tokenizer.decoder = decoders.ByteLevel()
-    tokenizer.add_special_tokens(special_strs)
     bos = special_strs[1]
-    tokenizer.post_processor = processors.TemplateProcessing(
-        single = f"{bos} $A", pair = f"{bos} $A $B", special_tokens = [(bos, 1)]
+    # tokenizer.json 1.0: 0.x loads it as is; 1.x converts on load (no ByteLevel, ids in TemplateProcessing).
+    added = dict(single_word = False, lstrip = False, rstrip = False, normalized = False, special = True)
+    tokenizer = Tokenizer.from_str(
+        json.dumps(
+            {
+                "version": "1.0",
+                "truncation": None,
+                "padding": None,
+                "added_tokens": [
+                    {"id": i, "content": token, **added} for i, token in enumerate(special_strs)
+                ],
+                "normalizer": None,
+                "pre_tokenizer": {
+                    "type": "Sequence",
+                    "pretokenizers": [
+                        {
+                            "type": "Split",
+                            "pattern": {"Regex": config["pattern"]},
+                            "behavior": "Isolated",
+                            "invert": False,
+                        },
+                        {
+                            "type": "ByteLevel",
+                            "add_prefix_space": False,
+                            "trim_offsets": True,
+                            "use_regex": False,
+                        },
+                    ],
+                },
+                "post_processor": {
+                    "type": "TemplateProcessing",
+                    "single": [
+                        {"SpecialToken": {"id": bos, "type_id": 0}},
+                        {"Sequence": {"id": "A", "type_id": 0}},
+                    ],
+                    "pair": [
+                        {"SpecialToken": {"id": bos, "type_id": 0}},
+                        {"Sequence": {"id": "A", "type_id": 0}},
+                        {"Sequence": {"id": "B", "type_id": 0}},
+                    ],
+                    "special_tokens": {bos: {"id": bos, "ids": [1], "tokens": [bos]}},
+                },
+                "decoder": {
+                    "type": "ByteLevel",
+                    "add_prefix_space": True,
+                    "trim_offsets": True,
+                    "use_regex": True,
+                },
+                "model": {
+                    "type": "BPE",
+                    "dropout": None,
+                    "unk_token": None,
+                    "continuing_subword_prefix": None,
+                    "end_of_word_suffix": None,
+                    "fuse_unk": False,
+                    "byte_fallback": False,
+                    "ignore_merges": True,
+                    "vocab": vocab,
+                    "merges": [[a, b] for a, b, _ in merges],
+                },
+            }
+        )
     )
     tokenizer.save(tmp("tokenizer.json"))
     os.replace(tmp("tokenizer.json"), os.path.join(view, "tokenizer.json"))
@@ -608,8 +706,7 @@ def _mistral_format_conversions():
 
     _register_mistral4_causal_lm()
     cm.get_checkpoint_conversion_mapping("mistral4")
-    # Class-name lookup arrived with USER_REGISTERED_MAPPINGS; older releases look up model_type only.
-    # Never both: 5.17 would also apply a "mistral4" entry to the inner Mistral4Model.
+    # Never both keys: transformers 5.17 would also apply "mistral4" to the inner Mistral4Model.
     user_registered = getattr(cm, "USER_REGISTERED_MAPPINGS", None)
     keys = ("Mistral4ForCausalLM",) if user_registered is not None else ("mistral4",)
     cache = cm._checkpoint_conversion_mapping_cache

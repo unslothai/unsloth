@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Multi-GPU DiT LoRA: the ranks agree on a base precision up front, but the fp8 / W8A8 conversion fallbacks run per
-rank. After converting, every rank compares the base it actually trains (one int64 all_gather) and all of them refuse
-when they differ. Mocked process group: each rank sees the codes the other ranks would send."""
-
 from __future__ import annotations
 
 import ast
@@ -19,7 +15,6 @@ from core.training import diffusion_dit_trainer as dit
 
 
 def _with_peers(monkeypatch, peers):
-    """all_gather fills rank r's slot with peers[r] (the caller's own slot comes from its tensor)."""
     names = diffusion_ddp.DistContext._EFFECTIVE_PRECISIONS
     calls = []
 
@@ -68,7 +63,7 @@ def test_trainer_checks_after_the_conversions_and_before_the_broadcast():
         for n in ast.walk(tree)
         if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "check_effective_precision"
     )
-    # Every conversion with a rank-local fallback sits before the check, in the same trainer function.
+    # Each rank-local conversion must come before the check in the trainer function.
     for conv in (
         "_apply_fp8_training",
         "_apply_int8_w8a8",
@@ -114,8 +109,7 @@ os._exit(0)
 """
 
 
-@pytest.mark.parametrize("picks, verdict", [("fp8,fp8", "SAME"), ("fp8,bf16", "REFUSED")])
-def test_real_gloo_two_ranks(tmp_path, picks, verdict):
+def _run_two_gloo_ranks(tmp_path, child, arg):
     import os
     import subprocess
     import sys
@@ -128,15 +122,14 @@ def test_real_gloo_two_ranks(tmp_path, picks, verdict):
         "PYTHONPATH": os.pathsep.join([str(backend), os.environ.get("PYTHONPATH", "")]),
     }
     store = str(tmp_path / "store")
-    # Each rank writes to files, not pipes: a rank cannot block on a full pipe while the other is waited on,
-    # and its stderr is kept for the failure message.
+    # Use files, not pipes: a rank blocked on a full pipe would stall the other.
     logs = [(tmp_path / f"rank{r}.out", tmp_path / f"rank{r}.err") for r in range(2)]
     procs = []
     for r, (out_path, err_path) in enumerate(logs):
         with open(out_path, "w") as out_f, open(err_path, "w") as err_f:
             procs.append(
                 subprocess.Popen(
-                    [sys.executable, "-c", _CHILD, str(r), "2", store, picks],
+                    [sys.executable, "-c", child, str(r), "2", store, arg],
                     cwd = str(backend),
                     env = env,
                     stdout = out_f,
@@ -161,14 +154,18 @@ def test_real_gloo_two_ranks(tmp_path, picks, verdict):
         for p in procs:
             p.wait()
         pytest.fail(f"the two Gloo ranks did not finish within 180 s:\n{report()}")
-    outs = [o.read_text() for o, _ in logs]
     assert [p.returncode for p in procs] == [0, 0], report()
-    # Gloo may print its own connection banner on stdout first; the verdict is the child's last line.
+    return [o.read_text() for o, _ in logs]
+
+
+@pytest.mark.parametrize("picks, verdict", [("fp8,fp8", "SAME"), ("fp8,bf16", "REFUSED")])
+def test_real_gloo_two_ranks(tmp_path, picks, verdict):
+    outs = _run_two_gloo_ranks(tmp_path, _CHILD, picks)
+    # Gloo may print a banner first, so the verdict is the last stdout line.
     assert all(o.strip().splitlines()[-1].startswith(verdict) for o in outs), outs
 
 
 def test_same_label_with_different_converted_layers_is_refused(monkeypatch):
-    """Both ranks report fp8, but a per-layer fallback left a different layer bf16 on each."""
     a = torch.nn.Sequential(torch.nn.Linear(16, 16), torch.nn.Linear(16, 16))
     b = torch.nn.Sequential(torch.nn.Linear(16, 16), torch.nn.Linear(16, 16))
     a[0]._studio_lowp = "fp8"
@@ -185,7 +182,6 @@ def test_same_label_with_different_converted_layers_is_refused(monkeypatch):
     ctx = diffusion_ddp.DistContext(0, 2, backend = "gloo")
     with pytest.raises(RuntimeError, match = "different layers"):
         ctx.check_effective_precision("fp8", layers = mine)
-    # Same converted set: goes on.
     peer = torch.tensor([diffusion_ddp.DistContext._EFFECTIVE_PRECISIONS.index("fp8"), *mine])
     ctx.check_effective_precision("fp8", layers = mine)
 
@@ -197,6 +193,7 @@ def test_trainer_passes_the_converted_layer_digest():
 
 
 _CHILD_LAYERS = """
+import os
 import sys
 from datetime import timedelta
 from unittest.mock import patch
@@ -207,7 +204,9 @@ from core.training import diffusion_frozen_fp8 as f8
 rank, world, store_file, fail = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4] == "1"
 store = dist.FileStore(store_file, world)
 store.set_timeout(timedelta(seconds = 120))
-dist.init_process_group("gloo", store = store, rank = rank, world_size = world)
+dist.init_process_group(
+    "gloo", store = store, rank = rank, world_size = world, timeout = timedelta(seconds = 60)
+)
 ctx = diffusion_ddp.activate_for_tests(rank, world, store)
 torch.manual_seed(0)
 model = torch.nn.Sequential(*[torch.nn.Linear(32, 32, bias = False).bfloat16() for _ in range(2)]).requires_grad_(False)
@@ -223,35 +222,20 @@ try:
     print("SAME", done, failed)
 except RuntimeError as exc:
     print("REFUSED", done, failed, exc)
+sys.stdout.flush()
+# Same exit as _CHILD: leave together and skip the Gloo group's destructor, which can hang once the peer is gone.
+dist.barrier()
+dist.destroy_process_group()
+sys.stdout.flush()
+sys.stderr.flush()
+os._exit(0)
 """
 
 
 @pytest.mark.parametrize("fail, verdict", [("0", "SAME"), ("1", "REFUSED")])
 def test_real_gloo_rank_local_layer_failure(tmp_path, fail, verdict):
-    """Real two-rank Gloo run through the production fp8 converter: rank 1 keeps one layer bf16."""
-    import os
-    import subprocess
-    import sys
-    from pathlib import Path
-
-    backend = Path(__file__).resolve().parents[1]
-    env = {
-        **os.environ,
-        "PYTHONPATH": os.pathsep.join([str(backend), os.environ.get("PYTHONPATH", "")]),
-    }
-    store = str(tmp_path / "store")
-    procs = [
-        subprocess.Popen(
-            [sys.executable, "-c", _CHILD_LAYERS, str(r), "2", store, fail],
-            cwd = str(backend),
-            env = env,
-            stdout = subprocess.PIPE,
-            text = True,
-        )
-        for r in range(2)
-    ]
-    outs = [p.communicate(timeout = 180)[0] for p in procs]
-    assert [p.returncode for p in procs] == [0, 0], outs
+    """Rank 1 keeps one layer bf16 when fail is 1."""
+    outs = _run_two_gloo_ranks(tmp_path, _CHILD_LAYERS, fail)
     last = [o.strip().splitlines()[-1] for o in outs]
     assert all(line.startswith(verdict) for line in last), outs
     if fail == "1":

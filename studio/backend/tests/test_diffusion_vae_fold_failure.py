@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Portable whole-map VAE decode (diffusion_vae_strips.full_map_decode, torch ops): a non-OOM failure inside the
-upsample fold marks the decoder, so this decode retries once without the fold and later decodes skip it, as the
-kernels path does after a strip failure. An OOM still goes to the tiles unmarked. CPU, tiny random VAE."""
-
 from __future__ import annotations
 
 import pytest
@@ -33,7 +29,6 @@ def _latent():
 
 @pytest.fixture
 def failing_fold(monkeypatch):
-    """The fold forced on (CPU) and raising ``error``; returns the attempt log."""
     monkeypatch.setenv(strips.UPSAMPLE_FOLD_ENV, "1")
     attempts = []
     state = {"error": RuntimeError("injected fold failure")}
@@ -65,7 +60,6 @@ def test_a_failed_portable_fold_is_marked_and_not_retried(failing_fold, monkeypa
     # one fold attempt in all: this decode retried without it, the later ones skipped it
     assert len(attempts) == 1
     assert vae.decoder.__dict__.get("_unsloth_vae_fold_failed") is True
-    # the portable path never marks the kernels as failed
     assert "_unsloth_vae_strips_failed" not in vae.decoder.__dict__
 
 

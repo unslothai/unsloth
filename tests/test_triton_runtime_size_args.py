@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Per-call sizes stay do_not_specialize (no recompile per shape); every tl.constexpr says why it is static."""
-
 import ast
 import pathlib
 
@@ -15,15 +13,54 @@ CASES = {
         "layernorm_backward_dw": ("n_rows", "rows_per_program"),
         "_layernorm_sum_partials": ("n_programs",),
     },
-    "fp8.py": {"_w8a8_block_fp8_matmul": ("M",)},
+    "fp8.py": {"_w8a8_block_fp8_matmul": ("M",), "_w8a8_block_fp8_matmul_tma": ("M",)},
+    "nvfp4.py": {"_nvfp4_matmul_fwd_kernel": ("M",), "_nvfp4_matmul_dx_kernel": ("M",)},
+    # S only bounds rows and offsets; head_dim is the contiguous axis.
+    "large_head_attention.py": {
+        name: ("S",)
+        for name in (
+            "_lh_fwd",
+            "_lh_bwd_pre",
+            "_lh_bwd_dq",
+            "_lh_bwd_dkdv",
+            "_lh_fwd_tma",
+            "_lh_bwd_dq_tma",
+            "_lh_bwd_dkdv_tma",
+        )
+    },
+    "moe/grouped_gemm/kernels/forward.py": {"_grouped_gemm_forward_kernel": ("NUM_TOKENS",)},
+    "moe/grouped_gemm/kernels/backward.py": {
+        "_grouped_gemm_dX_kernel": ("NUM_TOKENS",),
+        "_grouped_gemm_dW_kernel": ("NUM_TOKENS",),
+        "_grouped_gemm_dW_per_expert_kernel": ("NUM_TOKENS",),
+    },
     "rope_embedding.py": {"_rope_embedding_QK": ("seqlen",)},
+    # N is the contiguous axis; token rows only mask.
+    "dora.py": {
+        name: ("M",)
+        for name in (
+            "_dora_scale_backward_kernel",
+            "_dora_scale_forward_kernel",
+            "_dora_glu_forward_kernel",
+            "_dora_glu_backward_kernel",
+        )
+    },
+    "nf4_quantize.py": {
+        "_quant4_kernel": ("n", "n_bytes", "n_blocks"),
+        "_quant8_kernel": ("n", "n_blocks"),
+    },
+    "nf4_gemv.py": {"_gemv_nf4_kernel": ("N_ROWS",), "_gemv_nf4_words_kernel": ("N_ROWS",)},
+    "nf4_gemm_rows.py": {
+        "_nf4_gemm_rows_kernel": ("M", "N", "K", "k_per_split"),
+        "_splitk_sum_kernel": ("M", "N"),
+    },
     "qk_norm_rope.py": {
         "_qk_norm_rope_forward": ("seqlen",),
         "_qk_norm_rope_backward": ("seqlen",),
     },
 }
 
-# Must stay specialized: % 16 hint on masked/vector loads; NF4 GEMV M == 1 folds the row split.
+# Stay specialized: % 16 load hint; NF4 GEMV folds M_GROUPS == 1.
 KEEP_SPECIALIZED = {
     "swiglu.py": {"_fg_kernel": ("n_elements",), "_DWf_DW_dfg_kernel": ("n_elements",)},
     "geglu.py": {
@@ -32,13 +69,27 @@ KEEP_SPECIALIZED = {
     },
     "nf4.py": {"_nf4_dequant_kernel": ("n_elements", "n_bytes")},
     "nf4_gemv.py": {
-        "_gemv_nf4_kernel": ("OUT_STRIDE", "K", "M"),
-        "_gemv_nf4_words_kernel": ("OUT_STRIDE", "K", "M"),
+        "_gemv_nf4_kernel": ("OUT_STRIDE", "K", "M_GROUPS"),
+        "_gemv_nf4_words_kernel": ("OUT_STRIDE", "K", "M_GROUPS"),
     },
     "fp8_lora.py": {"_fp8_tensorwise_cast_kernel": ("numel",)},
 }
 
-COMMENTED = ("nf4.py", "nf4_gemv.py", "fp8_lora.py", "multi_lora.py")
+COMMENTED = (
+    "nf4.py",
+    "nf4_quantize.py",
+    "nf4_gemv.py",
+    "nf4_gemm_rows.py",
+    "fp8_lora.py",
+    "multi_lora.py",
+    "fp8.py",
+    "nvfp4.py",
+    "int4_packed.py",
+    "dora.py",
+    "large_head_attention.py",
+    "moe/grouped_gemm/kernels/forward.py",
+    "moe/grouped_gemm/kernels/backward.py",
+)
 
 
 def _tree(rel):

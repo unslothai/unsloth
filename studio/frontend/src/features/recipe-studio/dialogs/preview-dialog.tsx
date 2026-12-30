@@ -17,6 +17,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { normalizeTypedNumber } from "@/lib/typed-number";
 import { cn } from "@/lib/utils";
 import {
   Alert02Icon,
@@ -102,7 +103,7 @@ function commitInt(
     setDraft(String(current));
     return;
   }
-  const parsed = Number(trimmed);
+  const parsed = Number(normalizeTypedNumber(trimmed, true));
   if (!Number.isFinite(parsed)) {
     setDraft(String(current));
     return;
@@ -125,7 +126,7 @@ function commitFloat(
     setDraft(String(current));
     return;
   }
-  const parsed = Number(trimmed);
+  const parsed = Number(normalizeTypedNumber(trimmed));
   if (!Number.isFinite(parsed)) {
     setDraft(String(current));
     return;
@@ -471,7 +472,7 @@ function RunDialogBody({
                     setLlmParallelDraft("");
                     return;
                   }
-                  const parsed = Number(trimmed);
+                  const parsed = Number(normalizeTypedNumber(trimmed, true));
                   if (!Number.isFinite(parsed)) {
                     setLlmParallelDraft(
                       settings.llmParallelRequests === null
@@ -648,8 +649,7 @@ function RunDialogBody({
       </Collapsible>
 
       {errors.length > 0 && (
-        // Scrolls an inner viewport: the shadow would not survive the clip .scroll-rounded takes in
-        // Firefox. The surface padding keeps the scrollbar clear of the curve. 11rem in all, as before.
+        // An inner viewport scrolls, or Firefox clips the shadow.
         <div className="overflow-hidden rounded-lg border border-destructive/30 bg-destructive/5 py-3 shadow-border">
           <div className="max-h-38 space-y-2 overflow-y-auto px-4 py-1">
             <div className="flex items-center gap-2">

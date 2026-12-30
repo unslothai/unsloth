@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cancel must recheck the account it was authorized for, as begin_generate can hand off mid-read."""
+"""begin_generate can hand off mid-read, so cancel rechecks the authorized account."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ BOB = AccountContext("b" * 32, "bob")
 
 
 class HandoffVideoBackend:
-    """Hand the reservation to BOB right after its first read, the earliest race a worker thread allows."""
+    """Hands off right after the first read, the earliest race a worker thread allows."""
 
     def __init__(self, hand_off: bool = True):
         self._hand_off = hand_off
@@ -88,7 +88,6 @@ def _install(monkeypatch, backend):
 
 
 def test_cancel_does_not_follow_a_reservation_that_changed_hands(monkeypatch):
-    """BOB reserves after ALICE's cancel passed authorization; BOB's render must survive."""
     backend = HandoffVideoBackend(hand_off = True)
     _install(monkeypatch, backend)
 
@@ -101,7 +100,6 @@ def test_cancel_does_not_follow_a_reservation_that_changed_hands(monkeypatch):
 
 
 def test_cancel_still_stops_the_requesting_accounts_own_job(monkeypatch):
-    """No handoff: the ordinary cancel keeps working."""
     backend = HandoffVideoBackend(hand_off = False)
     _install(monkeypatch, backend)
 

@@ -34,8 +34,6 @@ def _write_model_dir(
     cfg,
     with_evil_module = False,
 ):
-    """Write a local model dir, optionally with an auto_map module that writes a sentinel
-    on import so accidental code execution during detection shows up on disk."""
     (tmp_path / "config.json").write_text(json.dumps(cfg))
     if with_evil_module:
         sentinel = tmp_path / "PWNED_SENTINEL"
@@ -245,8 +243,7 @@ def test_gpu_estimate_probe_is_code_free():
 
 
 def test_models_route_source_has_no_remote_code_probe():
-    # The metadata probe must never build a trust_remote_code=True loader; referencing
-    # the static consent scanner or the requires_trust_remote_code flag is fine.
+    # The metadata probe must never build a trust_remote_code=True loader.
     import inspect
     import routes.models as models_route
 
@@ -313,6 +310,43 @@ def test_no_code_execution_on_detection(tmp_path):
             True,
         ),
         ({"model_type": "glm4_moe_lite", "architectures": ["Glm4MoeLiteForCausalLM"]}, False),
+        (
+            {
+                "model_type": "lfm3",
+                "architectures": ["Lfm3ForCausalLM"],
+                "vision_config": {},
+            },
+            False,
+        ),
+        (
+            {
+                "model_type": "unlisted_text",
+                "architectures": ["UnlistedForCausalLM"],
+                "vision_config": None,
+                "img_processor": {},
+                "projector_config": {},
+                "image_token_index": None,
+            },
+            False,
+        ),
+        (
+            {
+                "model_type": "unlisted_vision",
+                "architectures": ["UnlistedForCausalLM"],
+                "vision_config": {"image_size": 224},
+            },
+            True,
+        ),
+        (
+            {
+                "model_type": "unlisted_omni",
+                "architectures": ["UnlistedOmniForConditionalGeneration"],
+                "vision_config": {},
+            },
+            True,
+        ),
+        ({"model_type": "unlisted_vision", "vision_config": {"image_size": 224}}, True),
+        ({"model_type": "unlisted_vision", "image_token_index": 0}, True),
         ({"model_type": "t5", "architectures": ["T5ForConditionalGeneration"]}, False),
         ({"model_type": "bart", "architectures": ["BartForConditionalGeneration"]}, False),
         ({"model_type": "whisper", "architectures": ["WhisperForConditionalGeneration"]}, False),

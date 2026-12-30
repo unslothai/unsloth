@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { register } from "node:module";
@@ -145,6 +146,11 @@ test("the non-GGUF context and MLX cache width reach the backend", async () => {
   });
   assert.equal(sent!.max_seq_length, 4096);
   assert.equal(sent!.mlx_kv_quant, "tq-4");
+});
+
+test("a saved-precision selection disables runtime 4-bit in the estimate", async () => {
+  await fetchMemoryEstimate({ modelPath: "/models/export", loadIn4bit: false });
+  assert.equal(sent!.load_in_4bit, false);
 });
 
 test("every field sent is also a field the hook re-fetches for", () => {

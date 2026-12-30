@@ -139,3 +139,40 @@ def test_a_resident_quant_is_advertised_without_letting_the_probe_scan(
         entry = client.get("/api/inference/loaded-models").json()["data"][0]
     assert entry["quant"] == "Q4_K_M"
     assert seen == [("Local-Q4:Q4_K_M", False)]
+
+
+def test_loaded_tts_models_list_their_builtin_voices(resident_backends):
+    from core.inference.chat_template_helpers import ORPHEUS_VOICES
+
+    llama, backend = resident_backends
+    llama._is_audio = True
+    llama._audio_type = "snac"
+    backend.active_model_name = "org/Qwen3-TTS-CustomVoice-GGUF"
+    backend.models = {
+        "org/Qwen3-TTS-CustomVoice-GGUF": {
+            "is_audio": True,
+            "audio_type": "audiocpp_tts",
+            "audio_family": "qwen3_tts",
+            "audio_workflows": ["speak"],
+            "audio_options": [
+                {"name": "voice", "type": "enum", "values": ["vivian", "ryan"]},
+                {"name": "speed", "type": "float"},
+            ],
+        }
+    }
+    with TestClient(_app()) as client:
+        models = {e["id"]: e for e in client.get("/api/inference/loaded-models").json()["data"]}
+    assert models["org/Qwen3-TTS-CustomVoice-GGUF"]["audio_voices"] == ["vivian", "ryan"]
+    assert models["org/Qwen3-TTS-CustomVoice-GGUF"]["audio_family"] == "qwen3_tts"
+    assert models["Local-Q4"]["audio_voices"] == list(ORPHEUS_VOICES)
+    assert "audio_family" not in models["Local-Q4"]
+
+    backend.models["org/Qwen3-TTS-CustomVoice-GGUF"]["audio_options"] = [
+        {"name": "voice", "type": "enum", "values": ["only"]}
+    ]
+    llama._is_audio = False
+    with TestClient(_app()) as client:
+        models = {e["id"]: e for e in client.get("/api/inference/loaded-models").json()["data"]}
+    assert "audio_voices" not in models["org/Qwen3-TTS-CustomVoice-GGUF"]
+    assert "audio_family" not in models["org/Qwen3-TTS-CustomVoice-GGUF"]
+    assert "audio_voices" not in models["Local-Q4"]

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ablation arms turn a correlation into a cause; calibration decides which batches may be quoted."""
-
-from .batch import (  # noqa: F401
+from .batch import (
     BatchPlanError,
     BatchResult,
     PlannedCell,
@@ -12,7 +10,7 @@ from .batch import (  # noqa: F401
     missing_cells,
     plan_batch,
 )
-from .bundle import (  # noqa: F401
+from .bundle import (
     BANNER,
     BUNDLE_ARMS,
     ArmpackManifest,
@@ -20,7 +18,7 @@ from .bundle import (  # noqa: F401
     ArmpackUnavailable,
     discover_armpack,
 )
-from .calibration import (  # noqa: F401
+from .calibration import (
     CALIBRATION_ARM_IDS,
     CalibrationMissing,
     CalibrationVerdict,
@@ -34,8 +32,8 @@ from .calibration import (  # noqa: F401
     spike_arm,
     spike_init_script,
 )
-from .dose import DOSES, DoseFit, DosePoint, fit_dose_response  # noqa: F401
-from .knobs import (  # noqa: F401
+from .dose import DOSES, DoseFit, DosePoint, fit_dose_response
+from .knobs import (
     ARM_BY_ID,
     PREBOOT_ARM_IDS,
     RUNTIME_ARM_IDS,
@@ -48,7 +46,7 @@ from .knobs import (  # noqa: F401
     render_decision_table,
     split_arms,
 )
-from .ladder import (  # noqa: F401
+from .ladder import (
     DECLARED_ROUTES,
     MECHANISMS,
     MECHANISM_FIX,
@@ -63,7 +61,7 @@ from .ladder import (  # noqa: F401
     interaction_terms,
     required_rungs,
 )
-from .manifest import (  # noqa: F401
+from .manifest import (
     Arm,
     ArmOutcome,
     ArmStatus,
@@ -72,4 +70,4 @@ from .manifest import (  # noqa: F401
     PotencyCounter,
     judge,
 )
-from .recovery import RECOVERY_TURNS, RecoveryResult, classify_recovery  # noqa: F401
+from .recovery import RECOVERY_TURNS, RecoveryResult, classify_recovery

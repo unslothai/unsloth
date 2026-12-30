@@ -1,38 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Gate: typing in a long chat must not cost more as the chat grows.
-
-The production build of smoke-thread-weight.html (vite.long-thread.config.ts) is seeded with an
-agent-style history (open reasoning, tool cards, web sources, compaction markers, code, KaTeX,
-tables) inside the app's own ancestors (`?shell=1`). While keys are typed, Chromium's selector
-statistics give the time spent matching each selector. Two checks, both blind to how fast the
-runner is:
-
-  1. `:has()` matching per keystroke in the large chat stays under MAX_HAS_MS. A descendant
-     `:has()` on an element that holds the thread (#16603) walks every message on every key:
-     74-84 ms per key at 200 turns, against 0.2 ms once fixed.
-  2. Total selector matching per keystroke does not grow with the chat: large / small at most
-     MAX_MATCH_RATIO for LARGE / SMALL times the turns (healthy: 1.00x).
-
-Fails fast: the large chat is measured first and a blown `:has()` budget stops the run there; an
-untraced pre-check shortens the traced window to 2 keys on a slow page; a second repeat runs only
-when the ratio is close to its limit. A failure prints the measured numbers, how far over budget
-they are, and the selectors responsible with their cost per key; selectors tried on most of the
-DOM are marked as likely victims of a whole-page restyle. It then pins the trigger down by
-removing :has() rules from the stylesheet before fresh page loads (a bisection, time-boxed) and
-names the rule whose removal makes typing cheap, with the CSS file and line it probably comes from.
-
-Then, on Linux, the area matrix (_area_matrix.py): the real chat page from the same build, its API
-answered in-process, a SHORT and a LONG agent chat, and every interactive area (typing, scrolling,
-each menu, dialog, picker and pane, the sidebar, the message controls) run under the default
-appearance and every appearance mode enumerated from the app (each window material incl.
-Transparent, lens modes, glass menus off, dark). Chromium trace counters per area. It fails when an
-area costs more as the chat grows (elements restyled / layout objects) or when a mode makes an area
-cost more than LONG_THREAD_AREAS_MAX_RATIO times the default (CPU of all browser threads), and when
-a popup trigger on the chat page belongs to no area.
-"""
-
 from __future__ import annotations
 
 import functools
@@ -60,38 +28,25 @@ FRONTEND = REPO / "studio" / "frontend"
 DIST = Path(os.environ.get("LONG_THREAD_DIST", REPO / ".playwright-cli" / "long-thread-production"))
 SMALL = int(os.environ.get("LONG_THREAD_SMALL", "40"))
 LARGE = int(os.environ.get("LONG_THREAD_LARGE", "200"))
-# Measured (40 -> 200 turns, per keystroke): with the #16603 rule, selector matching 79-80 ->
-# 423-472 ms (5.3-6.0x) and :has() 74-84 ms; healthy, 0.7-0.9 -> 0.7-1.0 ms (1.00x) and 0.2 ms.
 MAX_MATCH_RATIO = float(os.environ.get("LONG_THREAD_MAX_MATCH_RATIO", "2.0"))
 MAX_HAS_MS = float(os.environ.get("LONG_THREAD_MAX_HAS_MS", "5.0"))
-# Style recalc for one open or close of a modal layer (Radix writes pointer-events: none on <body>,
-# an inherited property). Healthy: 1-5 ms at 200 turns; when the thread inherits it, every message
-# restyles and this is hundreds of ms in Chromium and seconds in WebKit.
+# Radix sets body pointer-events: none on modal toggle; inheriting threads restyle per message.
 MAX_LOCK_MS = float(os.environ.get("LONG_THREAD_MAX_LOCK_MS", "30.0"))
 LOCK_TOGGLES = 4
-# A ratio inside this band gets a second interleaved repeat before the verdict; outside it, one
-# measurement is decisive (healthy runs read 1.00x, the regression 5.3-6.0x).
 RECHECK_BAND = (1.5, 3.0)
 # Keeps sub-millisecond noise from becoming a large ratio.
 MATCH_FLOOR_MS = 2.0
-# Area matrix (tests/studio/_area_matrix.py). "auto" runs it on Linux: the Windows and macOS lanes
-# keep the quick long-chat checks.
+# "auto" runs the area matrix only on Linux.
 AREAS = os.environ.get("LONG_THREAD_AREAS", "auto")
-# Skip the long-chat checks and run only the area matrix (local A/A and noise studies).
 ONLY_AREAS = os.environ.get("LONG_THREAD_ONLY_AREAS") == "1"
-# Static lint of the built CSS for new non-subject :has() rules (tests/studio/_has_lint.py).
 HAS_LINT = os.environ.get("LONG_THREAD_HAS_LINT", "1") != "0"
-# WebKit leg (_webkit_leg.py): opt-in via LONG_THREAD_WEBKIT, since it needs WebKit installed.
 WEBKIT = os.environ.get("LONG_THREAD_WEBKIT", "0") == "1"
 HEALTHY = "healthy reference: 0.7-1.0 ms/key selector matching, 1.00x, 0.2 ms/key :has()"
 KEYS = "the quick "
 PRECHECK_KEYS = "ab"
-# Untraced style recalc per key above this on the large chat means a regressed build (healthy:
-# 1-15 ms; #16603: 140-1000 ms); its traced window is then 2 keys, not 10. Above EXTREME the
-# page is hundreds of times a healthy one and fails on the untraced number alone.
+# Untraced ms per key: SLOW shortens the traced window, EXTREME fails outright.
 SLOW_STYLE_MS = 60.0
 EXTREME_STYLE_MS = 300.0
-# Rule bisection on a failure: a smaller chat, 3 keys per probe, a time budget.
 PIN_TURNS = 60
 PIN_KEYS = "abc"
 PIN_BUDGET_S = 240.0
@@ -120,7 +75,7 @@ def build() -> None:
 
 def serve(root: Path) -> tuple[http.server.ThreadingHTTPServer, str]:
     handler = functools.partial(_QuietHandler, directory = str(root))
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server = areas.AppServer(("127.0.0.1", 0), handler)
     threading.Thread(target = server.serve_forever, daemon = True).start()
     return server, f"http://127.0.0.1:{server.server_address[1]}"
 
@@ -134,8 +89,7 @@ def metrics(cdp) -> dict:
     return {m["name"]: m["value"] for m in cdp.send("Performance.getMetrics")["metrics"]}
 
 
-# The stylesheet is edited as text before the page loads: rules switched off in a page that has
-# already rendered leave Chromium's :has() flags on its elements, so the cost stays (measured).
+# Edit stylesheet text before load: rules disabled after render leave :has() flags set.
 SHEET_RULES_JS = """(text) => {
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(text);
@@ -164,7 +118,6 @@ SHEET_WITHOUT_JS = """([text, paths]) => {
 
 
 def main_stylesheet(dist: Path) -> tuple[str, str] | None:
-    """(URL path, text) of the built stylesheet that carries the :has() rules."""
     best = None
     for css in (dist / "assets").glob("*.css"):
         text = css.read_text(encoding = "utf-8", errors = "replace")
@@ -199,8 +152,7 @@ def open_thread(
     cdp.send("Performance.enable")
     box = page.locator(".aui-composer-input").first
     box.click()
-    # Focusing the composer restyles focus-dependent rules once, across the thread; that one-off
-    # is not a per-keystroke cost, so let it and a warm-up key land before the window opens.
+    # Focus restyles once, so a warm-up key lands before the window opens.
     page.wait_for_timeout(800)
     page.keyboard.press("x")
     page.keyboard.press("Backspace")
@@ -218,7 +170,6 @@ def style_per_key(cdp, page, keys: str) -> float:
 
 
 def lock_style_ms(cdp, page) -> float:
-    """Untraced style recalc per open/close of a modal layer's body pointer-events lock."""
     m0 = metrics(cdp)
     for _ in range(LOCK_TOGGLES):
         for value in ("none", ""):
@@ -246,12 +197,10 @@ def measure(browser, base: str, turns: int) -> dict:
       tables: document.querySelectorAll('table').length,
       workspace: !!document.querySelector('[data-wallpaper-workspace] .thread-bottom-fade'),
     })""")
-    # Untraced pre-check: selector statistics slow a regressed build ~50x, so a slow page gets a
-    # short traced window; the verdict still comes from the traced numbers.
+    # The untraced pre-check only sizes the traced window; the verdict uses traced numbers.
     pre = style_per_key(cdp, page, PRECHECK_KEYS)
     if pre >= EXTREME_STYLE_MS:
-        # Hundreds of times a healthy keystroke: one traced key would take minutes and could not
-        # change the verdict, so skip tracing and let the pin-down find the rule.
+        # A traced key takes minutes here and cannot change the verdict.
         typed_ok = page.evaluate("() => window.__threadWeight.composerText()") == PRECHECK_KEYS
         ctx.close()
         return {
@@ -324,9 +273,7 @@ def pin_down(
     base: str,
     budget_s: float = PIN_BUDGET_S,
 ) -> list[str]:
-    """Finds :has() rules whose removal makes a keystroke cheap, one fresh page per probe; costs
-    often not additive, so it bisects removal sets toward rules-off, narrows to single rules,
-    reports each (page without it; rule alone); at most three, time-boxed."""
+    """Rule costs are often not additive, so this bisects removal sets."""
     started = time.time()
     sheet = main_stylesheet(DIST)
     if sheet is None:
@@ -371,7 +318,6 @@ def pin_down(
         found: list[int] = []
 
         def search(cands: list[int], also_removed: list[int]) -> int | None:
-            """One rule in `cands` whose removal (with `also_removed`) fixes the page."""
             extra = list(also_removed)
             while len(cands) > 1:
                 if time.time() - started > budget_s:
@@ -382,13 +328,12 @@ def pin_down(
                 elif fixed(without(found + extra + second)):
                     cands = second
                 else:
-                    # needs something from both halves: keep the second out, find the first's part
+                    # The fix needs both halves: keep the second removed, find the first's part.
                     extra += second
                     cands = first
             return cands[0] if cands else None
 
-        # Rules that search all descendants of an element holding the thread go first: when
-        # removing them fixes the page, the bisection only has to look among them.
+        # Thread-descendant rules go first; if removing them fixes the page, bisect only them.
         likely = [
             i
             for i, r in enumerate(rules)
@@ -479,7 +424,7 @@ def suspects_for(selector: str) -> list[str]:
 
 
 def suspects(selectors: list[str]) -> list[str]:
-    """Where the slowest selectors probably come from: a text match, so a hint, never a verdict."""
+    """A text match, so a hint, never a verdict."""
     out = []
     for s in selectors:
         out.append(f"  where `{short(s, 120)}` may come from:")
@@ -566,7 +511,7 @@ def main() -> int:
             if ONLY_AREAS:
                 browser.close()
                 return finish_areas(runs, failures, details, started)
-            # Large first: a blown :has() budget is decisive on its own and stops the run here.
+            # Large first: a blown :has() budget is decisive and stops the run here.
             large = measure(browser, base, LARGE)
             runs[LARGE].append(large)
             failures += shape_problems(large)
@@ -595,8 +540,7 @@ def main() -> int:
                 details += pin_down(browser, base)
                 details.append("  " + HINT)
             if not failures and large.get("lock_ms", 0.0) > MAX_LOCK_MS:
-                # One reading on a shared runner can catch the page mid-settle (a Windows leg read 125 ms
-                # where the same build reads 14 ms on every other leg); a real regression reads high twice.
+                # Shared runners can read mid-settle; a real regression reads high twice.
                 again = measure(browser, base, LARGE)
                 print(
                     f"  dialog/menu lock {large['lock_ms']:.0f} ms is over budget; measured again on a fresh "
@@ -653,17 +597,18 @@ def main() -> int:
 
 
 def lint_has(browser, failures: list[str], details: list[str]) -> None:
-    """Static: no non-subject :has() rule in the built CSS beyond the allowlisted ones (_has_lint.py)."""
     scratch = browser.new_context()
     try:
         page = scratch.new_page()
         selectors: list[str] = []
         for css in sorted((DIST / "assets").glob("*.css")):
             text = css.read_text(encoding = "utf-8", errors = "replace")
-            if ":has(" in text:
+            if ":has(" in text or "[class" in text:
                 selectors += page.evaluate(has_lint.SELECTORS_JS, text)
     finally:
         scratch.close()
+    by_class = has_lint.class_attribute_offenders(selectors)
+    selectors = [s for s in selectors if ":has(" in s]
     found = has_lint.offenders(selectors)
     if os.environ.get("LONG_THREAD_HAS_LINT_WRITE") == "1":
         has_lint.write_allowlist(found)
@@ -680,6 +625,14 @@ def lint_has(browser, failures: list[str], details: list[str]) -> None:
         ),
         flush = True,
     )
+    if by_class:
+        failures.append(
+            f"{len(by_class)} CSS rule(s) put a [class*=...] attribute selector before a combinator "
+            '(`[class*="x"] Y`). Any class added to or removed from any element then restyles everything '
+            "inside it that Y could match, even where the rule never applies. Spell the classes out "
+            "(`.x Y`) or keep the attribute selector in the last compound"
+        )
+        details += [f"  non-subject [class*=]: {short(sel, 200)}" for sel in by_class[:8]]
     if new:
         failures.append(
             f"{len(new)} new CSS rule(s) put :has() before a combinator (`X:has(...) Y` / `X:has(...) > Y`). "
@@ -701,7 +654,6 @@ def areas_enabled() -> bool:
 
 
 def finish_areas(runs, failures, details, started) -> int:
-    """Run the area matrix after the long-chat checks; independent of their verdict."""
     extra: list[str] = []
     if not areas_enabled():
         extra.append(f"  area matrix: off (LONG_THREAD_AREAS={AREAS})")

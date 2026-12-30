@@ -45,6 +45,7 @@ import {
   revealLocalModel,
 } from "../inventory";
 import { formatBytes } from "../lib/format";
+import { useHubPageUrl } from "../lib/hub-page-url";
 import type { HubModelRunSelection } from "../lib/model-run-selection";
 
 import {
@@ -60,7 +61,15 @@ import {
 import { ggufVariantsMatch } from "../lib/model-identity";
 import { confirmExternalLink } from "../stores/external-link-confirm";
 import { useHfTokenStore } from "../stores/hf-token-store";
-import { DeleteImpactSummary, useDeleteImpact } from "./delete-impact";
+import {
+  DeleteImpactSummary,
+  LocalDeletePlanSummary,
+  deleteConfirmGate,
+  listedDependents,
+  localKeptLine,
+  useDeleteImpact,
+  useLocalDeletePlan,
+} from "./delete-impact";
 import { DotTag } from "./dot-tag";
 import { CHIP_BASE, CHIP_DEFAULT, QuantBadge } from "./gguf-download-card";
 import {
@@ -68,6 +77,7 @@ import {
   CardUpdateButton,
   DeleteConfirmDialog,
   ModelRunActionButton,
+  useConfigureIntent,
   UpdateConfirmDialog,
 } from "./download-card";
 import { PathInfoButton } from "./path-info-button";
@@ -81,11 +91,13 @@ import {
 
 interface LocalOnDeviceCardProps {
   modelId: string;
+  inventoryId?: string;
   displayName: string;
   repoId: string | null;
   sourceLabel: string;
   source: LocalModelInfo["source"];
   path: string;
+  isStrataPle?: boolean;
   /** False for media GGUFs: they run through the media planner, so the KV estimate is wrong. */
   showMemoryBar?: boolean;
   isGguf: boolean;
@@ -109,6 +121,8 @@ interface LocalOnDeviceCardProps {
   systemRamGb?: number;
   unsupportedReason?: string | null;
   onRun?: (selection: HubModelRunSelection) => void;
+  onConfigure?: (selection: HubModelRunSelection) => void;
+  configureIntent?: number;
   runPending?: boolean;
   onChange?: () => void;
 }
@@ -143,7 +157,7 @@ function BaseModelReference({
 }) {
   const canOpenHub = baseModelSource === "huggingface" && !!baseModelHubId;
   const hfEndpoint = useHfEndpoint();
-  const hubUrl = `${hfEndpoint}/${baseModelHubId}`;
+  const hubUrl = useHubPageUrl(`${hfEndpoint}/${baseModelHubId}`);
   return (
     <div className="flex min-w-0 items-center gap-2 rounded-lg border border-border/55 bg-muted/35 px-3 py-2">
       <div className="flex size-7 shrink-0 items-center justify-center rounded-sm bg-background/70 text-muted-foreground">
@@ -218,7 +232,7 @@ function CardRevealButton({ onReveal }: { onReveal: () => Promise<unknown> }) {
               );
             });
           }}
-          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/dl:opacity-100"
+          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/dl:opacity-100 pointer-coarse:opacity-100"
         >
           <HugeiconsIcon icon={Folder01Icon} strokeWidth={1.75} className="size-4" />
         </button>
@@ -232,11 +246,13 @@ function CardRevealButton({ onReveal }: { onReveal: () => Promise<unknown> }) {
 
 export function LocalOnDeviceCard({
   modelId,
+  inventoryId,
   displayName,
   repoId,
   sourceLabel,
   source,
   path,
+  isStrataPle,
   showMemoryBar = true,
   isGguf,
   requiresVariant = false,
@@ -259,6 +275,8 @@ export function LocalOnDeviceCard({
   systemRamGb,
   unsupportedReason,
   onRun,
+  onConfigure,
+  configureIntent,
   runPending = false,
   onChange,
 }: LocalOnDeviceCardProps) {
@@ -294,15 +312,26 @@ export function LocalOnDeviceCard({
     deleteOpen && isCacheRow && Boolean(repoId),
     repoId ?? "",
   );
+  const localPlan = useLocalDeletePlan(
+    deleteOpen && !isCacheRow,
+    path,
+    inventoryId ?? modelId,
+  );
   const { deleting, runDelete } = useCardDelete({
     action: async () => {
       if (!isCacheRow) {
-        await deleteLocalModel(path, modelId);
-        return;
+        return localKeptLine(await deleteLocalModel(path, inventoryId ?? modelId));
       }
       if (!repoId) return;
       // Pass the cache snapshot path so delete targets this card's cache, not the active one.
-      await deleteCachedModel(repoId, undefined, hfToken || undefined, path);
+      await deleteCachedModel(
+        repoId,
+        undefined,
+        hfToken || undefined,
+        path,
+        false,
+        listedDependents(deleteImpact),
+      );
     },
     resourceName: "model",
     successMessage: () => `Deleted ${isCacheRow ? repoId : displayName}`,
@@ -461,12 +490,15 @@ export function LocalOnDeviceCard({
   const handleConfirmUpdate = () => {
     if (!repoId || !updateTargetVariant) return;
     setUpdateOpen(false);
+    const updateCachePath =
+      selectedVariant?.cache_ref ?? selectedVariant?.cache_path ?? path;
     void downloadManager
       .requestStart({
         kind: "model",
         repoId,
         variant: updateTargetVariant,
         expectedBytes: updateExpectedBytes,
+        ...(updateCachePath ? { updateCachePath } : { downloadDir: null }),
       })
       .then((outcome) => {
         if (outcome === "conflict") {
@@ -492,8 +524,26 @@ export function LocalOnDeviceCard({
   const selectedVariantReady =
     !needsVariantSelection ||
     (selectedVariant?.downloaded === true && selectedVariant.partial !== true);
+  const pleTable = selectedVariant?.is_strata_ple ?? isStrataPle;
   const showRunAction =
-    Boolean(onRun) && selectedVariantReady && !updateJobActive && !isLoading;
+    !pleTable && Boolean(onRun) && selectedVariantReady && !updateJobActive && !isLoading;
+  const runSelection = (): HubModelRunSelection =>
+    needsVariantSelection && selectedVariant
+      ? {
+          ggufVariant: selectedVariant.quant,
+          ggufFilename: selectedVariant.filename,
+          audioTools: selectedVariant.audio_tools,
+          expectedBytes:
+            selectedVariant.download_size_bytes &&
+            selectedVariant.download_size_bytes > 0
+              ? selectedVariant.download_size_bytes
+              : selectedVariant.size_bytes,
+        }
+      : {};
+  useConfigureIntent(
+    configureIntent,
+    showRunAction && onConfigure ? () => onConfigure(runSelection()) : null,
+  );
 
   return (
     <div className="flex w-full flex-col gap-2">
@@ -552,8 +602,8 @@ export function LocalOnDeviceCard({
                         </span>
                       )}
                       <DotTag
-                        tone="success"
-                        label="On device"
+                        tone={selectedVariant?.partial ? "warning" : "success"}
+                        label={selectedVariant?.partial ? "Partial" : "On device"}
                         className="max-sm:border-0 max-sm:px-0"
                         labelClassName="max-sm:sr-only"
                       />
@@ -619,7 +669,7 @@ export function LocalOnDeviceCard({
                               variant="menu"
                               tooltipMode="lazy"
                             />
-                            <DotTag tone="success" label="On device" />
+                            <DotTag tone={variant.partial ? "warning" : "success"} label={variant.partial ? "Partial" : "On device"} />
                           </span>
                           <span className="ml-auto flex shrink-0 items-center gap-1.5">
                             <span className={cn(CHIP_BASE, CHIP_DEFAULT)}>
@@ -770,7 +820,7 @@ export function LocalOnDeviceCard({
                 <CardRevealButton
                   onReveal={() =>
                     isCacheRow && repoId
-                      ? revealCachedModel(repoId)
+                      ? revealCachedModel(repoId, undefined, path)
                       : revealLocalModel(path, modelId)
                   }
                 />
@@ -782,28 +832,14 @@ export function LocalOnDeviceCard({
             <ModelRunActionButton
               label={`Configure and run ${displayName.trim() || "this model"}`}
               loading={runPending}
-              onClick={() =>
-                onRun(
-                  needsVariantSelection && selectedVariant
-                    ? {
-                        ggufVariant: selectedVariant.quant,
-                        ggufFilename: selectedVariant.filename,
-                        expectedBytes:
-                          selectedVariant.download_size_bytes &&
-                          selectedVariant.download_size_bytes > 0
-                            ? selectedVariant.download_size_bytes
-                            : selectedVariant.size_bytes,
-                      }
-                    : {},
-                )
+              onClick={() => onRun(runSelection())}
+              onConfigure={
+                onConfigure ? () => onConfigure(runSelection()) : undefined
               }
             />
           )}
         </div>
-        {/* Render the full-width memory bar below the horizontal card row so it
-            does not compete with row controls for width. */}
-        {/* A direct .gguf path skips variant selection, so selectedQuant is null.
-            The path itself still supplies the local artifact identity. */}
+        {/* A direct .gguf path has no selectedQuant; the path identifies the artifact. */}
         {showMemoryBar &&
         (repoId || localGgufPath) &&
         (selectedQuant || localGgufPath.toLowerCase().endsWith(".gguf")) ? (
@@ -839,7 +875,8 @@ export function LocalOnDeviceCard({
         title={isCacheRow ? "Delete cached model?" : "Delete local model?"}
         deleting={deleting}
         // Same gate as the row menu: blocked deletes would otherwise just return a 400.
-        blocked={(deleteImpact?.blocked_by.length ?? 0) > 0}
+        {...deleteConfirmGate(deleteImpact)}
+        {...(localPlan.blocked ? { blocked: true } : {})}
         onConfirm={() => void runDelete()}
         description={
           isCacheRow ? (
@@ -855,6 +892,7 @@ export function LocalOnDeviceCard({
               <span className="font-medium text-foreground">{displayName}</span>{" "}
               from{" "}
               <span className="break-all font-mono text-xs">{path}</span>.
+              <LocalDeletePlanSummary {...localPlan} />
             </>
           )
         }

@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-// npm overrides win silently even over a dependent pinning a newer version: none may be downgraded.
+// npm overrides silently downgrade dependents pinning newer versions.
 const HELPERS = ["@radix-ui/react-primitive", "@radix-ui/react-slot", "@radix-ui/react-context"];
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");

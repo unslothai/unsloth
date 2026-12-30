@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`unsloth train --config cfg.yaml --dry-run` dumped the resolved config straight to stdout,
-so `logging.hf_token` and `logging.wandb_token` printed in cleartext into CI logs and notebooks."""
-
 from __future__ import annotations
 
 import sys
@@ -24,8 +21,7 @@ _FAKE_WANDB_TOKEN = "not-a-real-wandb-token-1111"
 
 @pytest.fixture(autouse = True)
 def _no_ambient_tokens(monkeypatch):
-    """HF_TOKEN/WANDB_API_KEY are envvars on --hf-token/--wandb-token, and the generated
-    options feed them into cfg.logging, so a developer who exports one fails the unset cases."""
+    """An exported HF_TOKEN or WANDB_API_KEY would fill cfg.logging."""
     for var in ("HF_TOKEN", "WANDB_API_KEY"):
         monkeypatch.delenv(var, raising = False)
 
@@ -98,7 +94,7 @@ def test_dry_run_masks_one_token_without_inventing_the_other(tmp_path, name):
 
 
 def test_dry_run_does_not_mutate_the_loaded_config(tmp_path):
-    """The masking has to happen on the dumped dict: training reads cfg.logging afterwards."""
+    """Mask the dumped dict only: training reads cfg.logging afterwards."""
     from unsloth_cli.config import load_config
 
     path = _write(

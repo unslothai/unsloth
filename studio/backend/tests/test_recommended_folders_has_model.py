@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Recommended folders must show only dirs with real weights, not empty LM Studio or Ollama scaffolds."""
-
 import ast
 import json
 import os
@@ -16,9 +14,6 @@ _models_src = _backend_root / "routes" / "models.py"
 
 
 def _load_has_downloaded_model():
-    """Return the real ``_dir_has_downloaded_model`` (plus its ``_safe_is_dir``
-    and ``_is_weight_bin`` deps, and the ``_WEIGHT_BIN_PREFIXES`` constant the
-    latter reads) without importing the heavy module."""
     tree = ast.parse(_models_src.read_text(encoding = "utf-8"))
     wanted = {"_safe_is_dir", "_dir_has_downloaded_model", "_is_weight_bin"}
     body = []
@@ -54,7 +49,7 @@ def test_empty_scaffold_is_false(tmp_path):
 
 
 def test_lmstudio_gguf_is_true(tmp_path):
-    # models/publisher/repo/file.gguf (LM Studio's nested layout).
+    # LM Studio's nested layout.
     repo = tmp_path / "models" / "bartowski" / "Qwen3-4B-GGUF"
     repo.mkdir(parents = True)
     (repo / "q4.gguf").write_bytes(b"x")
@@ -97,7 +92,6 @@ def test_ollama_with_manifest_is_true(tmp_path):
 
 
 def test_ollama_manifest_without_blob_is_false(tmp_path):
-    # A pruned pull leaves a manifest with no blob; the chip must not lead to an empty picker.
     models = tmp_path / "ollama" / "models"
     manifest = models / "manifests" / "registry.ollama.ai" / "library" / "llama3"
     manifest.mkdir(parents = True)
@@ -140,7 +134,7 @@ def test_non_weight_bin_is_false(tmp_path):
 
 
 def test_hidden_subtree_does_not_starve_the_budget(tmp_path):
-    # Hidden subtrees (.git, .cache) must not exhaust max_entries before the weights.
+    # Hidden subtrees must not exhaust max_entries before the weights.
     models = tmp_path / "models"
     git = models / ".git" / "objects"
     git.mkdir(parents = True)

@@ -14,10 +14,20 @@ import {
   useState,
 } from "react";
 import {
+  discoverDetailSelectionId,
   resolveDiscoverSelection,
   resolveDownloadedSelection,
 } from "../lib/selection-resolution";
+import { isAudioCppFolderId } from "../../audio/audio-cpp-catalog";
+import { useAudioModelLookup } from "../../audio/hooks/use-audio-catalog";
+import { type AudioTool, catalogKey } from "../../audio/model-tools";
 import { ownerOf, repoOf } from "@/features/hub/lib/format";
+import {
+  type AudioCppCatalog,
+  audioCppResult,
+  audioCppUnknown,
+  withAudioFacts,
+} from "../lib/audio-cpp-models";
 import { buildDiscoverRows, isGgufLike } from "../lib/view-models";
 import type {
   CachedInventoryRow,
@@ -72,6 +82,8 @@ export function useModelsSelection({
   filteredLocalRows,
   downloadedReady,
   results,
+  audioCatalog,
+  audioTool,
   accessToken,
   online,
 }: {
@@ -85,6 +97,8 @@ export function useModelsSelection({
   filteredLocalRows: LocalInventoryRow[];
   downloadedReady: boolean;
   results: HfModelResult[];
+  audioCatalog: AudioCppCatalog;
+  audioTool: AudioTool | null;
   accessToken: string | undefined;
   online: boolean;
 }): ModelsSelection {
@@ -102,6 +116,15 @@ export function useModelsSelection({
     setPrevDatasetMode(isDatasetMode);
     setDiscoverSelectedId(null);
     setDiscoverSelectedSnapshot(null);
+  }
+  // Cleared so returning cannot replay the old pick.
+  const [prevIsDiscoverTab, setPrevIsDiscoverTab] = useState(isDiscoverTab);
+  if (prevIsDiscoverTab !== isDiscoverTab) {
+    setPrevIsDiscoverTab(isDiscoverTab);
+    if (!isDiscoverTab) {
+      setDiscoverSelectedId(null);
+      setDiscoverSelectedSnapshot(null);
+    }
   }
 
   const discoverRowById = useMemo(
@@ -180,8 +203,15 @@ export function useModelsSelection({
   const selectionHiddenByFilters = isDiscoverTab
     ? discoverResolution.hiddenByFilters
     : downloadedResolution.hiddenByFilters;
-  const deferredSelectedId = useDeferredValue(selectedId);
-  const detailSelectedId = isDiscoverTab ? deferredSelectedId : selectedId;
+  const deferredDiscoverDetailId = useDeferredValue(
+    discoverDetailSelectionId(
+      discoverSelectedId,
+      discoverResolution.selectedId,
+    ),
+  );
+  const detailSelectedId = isDiscoverTab
+    ? deferredDiscoverDetailId
+    : selectedId;
   const setSelected = useCallback(
     (id: string | null) => {
       if (isDiscoverTab) {
@@ -270,17 +300,21 @@ export function useModelsSelection({
   const selectedMetadataRepoId =
     selectedHubRepoId ?? selectedLocalRow?.baseModelHubId ?? null;
 
-  const selectedResultFromFeed = useMemo(
-    () =>
-      selectedMetadataRepoId
-        ? (resultByRepo.get(selectedMetadataRepoId.toLowerCase()) ?? null)
-        : null,
-    [resultByRepo, selectedMetadataRepoId],
-  );
+  const selectedFolder = isAudioCppFolderId(selectedMetadataRepoId);
+  const selectedResultFromFeed = useMemo(() => {
+    if (!selectedMetadataRepoId) return null;
+    const entry = selectedFolder
+      ? audioCatalog.get(catalogKey(selectedMetadataRepoId))
+      : undefined;
+    return (
+      resultByRepo.get(selectedMetadataRepoId.toLowerCase()) ??
+      (entry ? audioCppResult(entry) : null)
+    );
+  }, [audioCatalog, resultByRepo, selectedFolder, selectedMetadataRepoId]);
 
   const selectedRepoMetadata = useSelectedModelMetadata(selectedMetadataRepoId, {
     accessToken,
-    enabled: !isDatasetMode && !selectedResultFromFeed,
+    enabled: !isDatasetMode && !selectedResultFromFeed && !selectedFolder,
     online,
   });
   const selectedHfResult = selectedResultFromFeed ?? selectedRepoMetadata.result;
@@ -313,13 +347,22 @@ export function useModelsSelection({
     localRows,
   ]);
 
-  const selectedModel = useSelectedModelView({
+  const view = useSelectedModelView({
     selectedDiscoverRow: selectedDiscoverRowForView,
     selectedCachedRow,
     selectedLocalRow,
     selectedHfResult,
     isDatasetMode,
   });
+  const onDeviceTools = (selectedCachedRow ?? selectedLocalRow)?.audioTools;
+  const selectedModel = useMemo(
+    () =>
+      view && !isDatasetMode ? withAudioFacts(view, onDeviceTools, audioCatalog, audioTool) : view,
+    [view, isDatasetMode, onDeviceTools, audioCatalog, audioTool],
+  );
+  useAudioModelLookup(
+    view && !isDatasetMode && online ? audioCppUnknown(view, audioCatalog) : null,
+  );
 
   return {
     selectedId,

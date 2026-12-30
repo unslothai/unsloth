@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An overridden sandbox home is a private root: retirement renames it aside too."""
-
 from pathlib import Path
 
 import pytest
@@ -16,7 +14,7 @@ from .test_account_lifecycle import auth_env, matrix  # noqa: F401
 
 @pytest.fixture
 def sandbox_home(tmp_path, monkeypatch, matrix):  # noqa: F811
-    """UNSLOTH_STUDIO_SANDBOX_HOME puts the account sandbox outside workspace_root()."""
+    """UNSLOTH_STUDIO_SANDBOX_HOME puts sandboxes outside workspace_root()."""
     monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(tmp_path / "sandboxes"))
     return matrix
 
@@ -50,7 +48,6 @@ def test_delete_retires_an_overridden_sandbox_root(sandbox_home):
 
 
 def test_the_retirement_fence_covers_an_overridden_sandbox_root(sandbox_home):
-    """A finalizer outliving the delete must not recreate the sandbox either."""
     _, _, accounts = sandbox_home
     from core.inference import tools
 

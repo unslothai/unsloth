@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Native DeepSeek-V4.1 for transformers without it; on v5 the checkpoint renames are registered too."""
 
@@ -33,8 +23,7 @@ def transformers_has_deepseek_v41():
 
 
 def _conversion_rules():
-    """Released checkpoint names -> this module tree. No ``$`` anchors: the table also runs in reverse on save,
-    and a reversed ``$`` would be written into the key."""
+    """Released checkpoint key rules; no $ anchors: the table also runs in reverse when saving."""
     from transformers.core_model_loading import (
         Concatenate,
         MergeModulelist,
@@ -92,8 +81,7 @@ def _conversion_rules():
 
 
 def _register_conversions():
-    """Register the renames once per scope. transformers collects them per submodule and scopes a copy per
-    match, so text rules go under ``deepseek_v41_text`` and only the head rename under the causal-LM classes."""
+    """transformers applies rules per submodule, so register each rule once."""
     try:
         from transformers.conversion_mapping import register_checkpoint_conversion_mapping
     except Exception:
@@ -121,8 +109,7 @@ def _conversion_rules_head():
 
 
 def register_deepseek_v41():
-    """Register the native classes with the Auto factories; returns (config_class, model_class) or None when
-    transformers ships its own deepseek_v41."""
+    """Register with Auto factories; returns (config, model) or None if transformers has it."""
     global _REGISTERED
     if transformers_has_deepseek_v41():
         return None

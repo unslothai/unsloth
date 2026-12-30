@@ -10,6 +10,7 @@ export interface SizeLimits {
   multiple: number;
   maxSide: number;
   maxPixels: number;
+  minPixels?: number;
 }
 
 export const DEFAULT_SIZE_LIMITS: SizeLimits = {
@@ -26,6 +27,7 @@ export function sizeLimitsFrom(
     multiple: conditioning.dimension_multiple || DEFAULT_SIZE_LIMITS.multiple,
     maxSide: conditioning.max_output_side || DEFAULT_SIZE_LIMITS.maxSide,
     maxPixels: conditioning.max_output_pixels || DEFAULT_SIZE_LIMITS.maxPixels,
+    ...(conditioning.min_output_pixels ? { minPixels: conditioning.min_output_pixels } : {}),
   };
 }
 
@@ -40,6 +42,20 @@ export function snapDim(
   return Math.min(top, Math.max(bottom, Math.round(value / m) * m));
 }
 
+function grownTo(
+  area: number,
+  width: number,
+  height: number,
+  limits: SizeLimits,
+): { width: number; height: number } {
+  let scale = Math.sqrt(area / (width * height));
+  for (let i = 0; i < 64; i++, scale *= 1.01) {
+    const grown = { width: snapDim(width * scale, limits), height: snapDim(height * scale, limits) };
+    if (grown.width * grown.height >= area) return grown;
+  }
+  return { width, height };
+}
+
 export function fitSize(
   width: number,
   height: number,
@@ -47,6 +63,7 @@ export function fitSize(
 ): { width: number; height: number } {
   let w = snapDim(width, limits);
   let h = snapDim(height, limits);
+  if (limits.minPixels && w * h < limits.minPixels) return grownTo(limits.minPixels, w, h, limits);
   if (w * h <= limits.maxPixels) return { width: w, height: h };
   const scale = Math.sqrt(limits.maxPixels / (w * h));
   const m = limits.multiple;
@@ -87,10 +104,7 @@ export function matchSourceSize(
   return { width: w, height: h };
 }
 
-/**
- * Scaled as a pair to keep the aspect ratio. Transform clamps only the offending side, since
- * img2img treats the size as a fit-within box and growing it changes the output.
- */
+/** img2img clamps only the offending side; growing its fit box changes output. */
 export function restorableSize(
   width: number,
   height: number,
@@ -118,7 +132,7 @@ export function restorableSize(
   return fitSize(width * scale, height * scale, limits);
 }
 
-// A server X/Y grid's width / height are the grid's pixels; its recipe is the first cell's, at the cell size.
+// An X/Y grid's width/height are grid pixels; recipes use cell size.
 export function xyGridCellSize(image: {
   xy_grid?: { cell_width?: number; cell_height?: number } | null;
 }): { width: number; height: number } | null {

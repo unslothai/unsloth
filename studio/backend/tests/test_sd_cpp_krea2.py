@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Native (sd.cpp) Krea 2: assets, guidance mapping, companion repos, and the pre-master-721 build gate."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -29,7 +27,7 @@ from .test_sd_cpp_backend import _FakeEngine
 
 _TE = ("unsloth/Qwen3-VL-4B-Instruct-GGUF", "Qwen3-VL-4B-Instruct-Q8_0.gguf", "llm")
 _VAE = ("unsloth/Krea-2-Turbo", "vae/diffusion_pytorch_model.safetensors")
-# Third-party Krea 2 GGUF repos (Turbo and Raw); no unsloth GGUF exists yet.
+# Third-party Krea 2 GGUF repos; no unsloth GGUF exists yet.
 _GGUFS = (
     ("realrebelai/KREA-2_GGUFs", "TURBO/Krea-2-Turbo-Q4_K_M.gguf"),
     ("realrebelai/KREA-2_GGUFs", "BASE/Krea-2-Base-Q4_K_M.gguf"),
@@ -57,7 +55,7 @@ def test_the_gguf_repo_maps_to_its_native_assets(repo, gguf):
 
 def test_the_vae_mirror_stays_a_loadable_pipeline():
     companions = sd_cpp_companion_only_repo_ids()
-    # unsloth/Krea-2-Turbo is the full ungated mirror of the base, not a VAE-only repack.
+    # This is the full ungated mirror of the base, not a VAE-only repack.
     assert "unsloth/krea-2-turbo" not in companions
     assert "unsloth/qwen3-vl-4b-instruct-gguf" in companions
 
@@ -128,7 +126,7 @@ def test_no_gpu_host_routes_krea2_gguf_to_sd_cpp_only_on_a_capable_build(
     monkeypatch.setattr(
         r, "ensure_sd_cpp_binary", lambda **_: _binary(tmp_path, "sd-cli-old", marker = False)
     )
-    # A CPU GGUF is refused rather than swapped for a diffusers load the plan never staged.
+    # A CPU GGUF is refused, not swapped for a diffusers load the plan never staged.
     monkeypatch.delenv(r.CPU_GGUF_DIFFUSERS_FALLBACK_ENV, raising = False)
     with pytest.raises(ValueError, match = "the installed sd.cpp build predates 'krea-2' support"):
         r.select_and_activate_engine(fam, model_kind = "gguf")
@@ -195,7 +193,6 @@ def test_raw_and_base_named_checkpoints_get_raw_defaults(ids):
 def test_turbo_checkpoints_keep_turbo_defaults(ids):
     from core.inference.diffusion_families import default_generation_params
     assert default_generation_params(*ids) == (8, 0.0)
-    # FLUX.1 Krea dev is not a Krea 2.
     assert default_generation_params("flux1-krea-dev-Q4_K_M.gguf") == (20, 3.5)
 
 
@@ -223,7 +220,7 @@ def test_raw_passes_the_resolution_derived_mu(ids):
 def test_turbo_keeps_sd_cpp_fixed_mu(ids):
     from core.inference.sd_cpp_backend import _request_flow_shift
 
-    # None omits --flow-shift, so sd.cpp applies its Krea2 default mu = 1.15, which is what Turbo uses.
+    # None omits --flow-shift, so sd.cpp applies its Krea2 default mu = 1.15.
     assert _request_flow_shift(_state(*ids), 1024, 1024) is None
 
 

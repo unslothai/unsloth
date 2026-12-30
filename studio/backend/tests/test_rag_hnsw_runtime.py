@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""On-demand HNSW: a scope that needs the pair while it is missing keeps the exact / vec0 answers, asks for one
-background fetch, and moves to HNSW once the fetch lands; failures back off and never break search."""
-
 import importlib.abc
 import json
 import os

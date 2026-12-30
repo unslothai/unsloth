@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""The drafterless retry locates the spec block by content, since the arch gate shifts it left."""
 
 from core.inference.llama_cpp import _subsequence_index, LlamaCppBackend
 
@@ -30,7 +29,6 @@ _HINT = _CMD.index("--spec-type")
 
 
 def _fallback(cmd, hint = _HINT):
-    """The shipped reconstruction, verbatim, so a drift here fails loudly."""
     at = _subsequence_index(cmd, _SPEC_FLAGS, hint)
     return cmd[:at] + ["--spec-default"] + cmd[at + len(_SPEC_FLAGS) :]
 
@@ -63,15 +61,13 @@ def test_the_hint_still_works_when_nothing_narrowed():
 
 
 def test_the_api_key_survives_the_four_token_narrowing():
-    """The 4-token drop must keep --api-key, or the retry serves an unauthenticated server."""
     fb = _fallback(_narrowed("--split-mode", "-sm", "--tensor-split", "-ts"))
     assert fb[fb.index("--api-key") + 1] == "SECRET"
     assert "--chat-template-file" in fb and "t.jinja" in fb
 
 
 def test_the_failed_drafter_is_not_re_run_after_narrowing():
-    """llama.cpp accumulates spec types, so a surviving --spec-type would retry
-    the very mode that just failed and --spec-default could not undo it."""
+    """llama.cpp accumulates spec types: --spec-default can't undo --spec-type."""
     for flags in (
         ("--tensor-split", "-ts"),
         ("--split-mode", "-sm"),
@@ -96,10 +92,9 @@ def test_no_token_is_lost_by_any_narrowing():
 
 
 def test_the_block_is_found_even_if_it_moved_right():
-    """The index is only a hint; the block must still be found if an insert moves it right."""
     padded = ["--threads", "8", *_CMD]
     fb = _fallback(padded)
-    # Compare the whole list: a slice cut two tokens early would eat --split-mode.
+    # Compare the whole list: an early cut would eat --split-mode.
     assert [t for t in fb if t != "--spec-default"] == [t for t in padded if t not in _SPEC_FLAGS]
     assert fb.count("--spec-default") == 1
     assert fb[fb.index("--api-key") + 1] == "SECRET"

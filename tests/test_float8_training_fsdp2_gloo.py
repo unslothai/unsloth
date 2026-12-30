@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""float8_training under native FSDP2 (UNSLOTH_FSDP2=1), gloo world of 2 on the CPU with torchao's
-emulated fp8: the converted Float8Linear layers survive shard_model, their weights become DTensors,
-and four AdamW steps give exactly the losses of the same fp8 model trained unsharded."""
-
 import importlib.util
 import json
 import multiprocessing
@@ -124,8 +120,7 @@ def test_float8_linear_trains_under_native_fsdp2(tmp_path):
     import torch.multiprocessing as mp
     from test_fsdp2_frozen_dtypes_gloo import _free_port
 
-    # The unsharded reference runs in a fresh process: inside the pytest worker it inherited earlier
-    # tests' state and gave step-4 loss 5.603441 instead of 5.603824 from a clean process.
+    # The reference runs in a fresh process: the pytest worker's inherited state shifts the loss.
     ref_out = str(tmp_path / "unsharded_fp8.json")
     mp.spawn(_reference_worker, args = (ref_out,), nprocs = 1, join = True)
     reference = json.load(open(ref_out, encoding = "utf-8"))

@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type {
+  ImageConfig,
   LlmConfig,
   ModelConfig,
   NodeConfig,
@@ -30,11 +31,15 @@ function updateTemplateFields(
     return {
       ...config,
       prompt: nextPrompt,
-      // biome-ignore lint/style/useNamingConvention: api schema
       system_prompt: nextSystem,
-      // biome-ignore lint/style/useNamingConvention: api schema
       output_format: nextOutput,
     };
+  }
+  if (config.kind === "image") {
+    const nextPrompt = updater(config.prompt);
+    return nextPrompt === config.prompt
+      ? config
+      : { ...config, prompt: nextPrompt };
   }
   if (config.kind === "expression") {
     const nextExpr = updater(config.expr);
@@ -62,7 +67,6 @@ export function applyRenameToConfig(
     const base = next as SamplerConfig;
     next = {
       ...base,
-      // biome-ignore lint/style/useNamingConvention: api schema
       subcategory_parent: to,
     };
   }
@@ -74,7 +78,6 @@ export function applyRenameToConfig(
     const base = next as SamplerConfig;
     next = {
       ...base,
-      // biome-ignore lint/style/useNamingConvention: api schema
       reference_column_name: to,
     };
   }
@@ -84,6 +87,10 @@ export function applyRenameToConfig(
   }
   if (config.kind === "llm" && config.model_alias === from) {
     const base = next as LlmConfig;
+    next = { ...base, model_alias: to };
+  }
+  if (config.kind === "image" && config.model_alias === from) {
+    const base = next as ImageConfig;
     next = { ...base, model_alias: to };
   }
   if (config.kind === "llm" && config.tool_alias === from) {
@@ -96,7 +103,6 @@ export function applyRenameToConfig(
       const base = next as typeof config;
       next = {
         ...base,
-        // biome-ignore lint/style/useNamingConvention: api schema
         target_columns: targets.map((target) =>
           target === from ? to : target,
         ),
@@ -119,9 +125,7 @@ export function applyRemovalToConfig(
     const base = next as SamplerConfig;
     next = {
       ...base,
-      // biome-ignore lint/style/useNamingConvention: api schema
       subcategory_parent: "",
-      // biome-ignore lint/style/useNamingConvention: api schema
       subcategory_mapping: {},
     };
   }
@@ -133,7 +137,6 @@ export function applyRemovalToConfig(
     const base = next as SamplerConfig;
     next = {
       ...base,
-      // biome-ignore lint/style/useNamingConvention: api schema
       reference_column_name: "",
     };
   }
@@ -143,12 +146,15 @@ export function applyRemovalToConfig(
       ...base,
       provider: "",
       model: "",
-      // biome-ignore lint/style/useNamingConvention: api schema
       gguf_variant: undefined,
     };
   }
   if (config.kind === "llm" && config.model_alias === ref) {
     const base = next as LlmConfig;
+    next = { ...base, model_alias: "" };
+  }
+  if (config.kind === "image" && config.model_alias === ref) {
+    const base = next as ImageConfig;
     next = { ...base, model_alias: "" };
   }
   if (config.kind === "llm" && config.tool_alias === ref) {
@@ -163,7 +169,6 @@ export function applyRemovalToConfig(
       const base = next as typeof config;
       next = {
         ...base,
-        // biome-ignore lint/style/useNamingConvention: api schema
         target_columns: targets,
       };
     }

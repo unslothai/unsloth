@@ -28,6 +28,25 @@ export interface TranscriptProgress {
   phase?: "loading" | "downloading_aligner" | "transcribing";
 }
 
+// Floor so a running job never reads 100% before its last window.
+export function transcriptProgressPercent(
+  progress: TranscriptProgress | null | undefined,
+): number | null {
+  const processed = progress?.processed_seconds;
+  const duration = progress?.duration;
+  if (
+    typeof processed !== "number" ||
+    !Number.isFinite(processed) ||
+    typeof duration !== "number" ||
+    !Number.isFinite(duration) ||
+    duration <= 0 ||
+    processed < 0
+  ) {
+    return null;
+  }
+  return Math.floor(Math.min(1, processed / duration) * 100);
+}
+
 export interface TranscriptResult extends TranscriptTiming {
   text: string;
   model: string;

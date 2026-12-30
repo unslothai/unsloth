@@ -34,11 +34,7 @@ function params(overrides: Record<string, unknown>) {
 
 async function run(overrides: Record<string, unknown>, details: unknown) {
   stub.resetStub();
-  stub.responses.set("exportGGUF", {
-    success: true,
-    message: "ok",
-    details,
-  });
+  stub.responses.set("startExportRun", [details]);
   await useExportRuntimeStore.getState().runExport(params(overrides));
   return useExportRuntimeStore.getState().result;
 }
@@ -53,10 +49,9 @@ test("a decision export lists the quantizations the run folder now holds", async
   assert.deepEqual(result?.outputPaths, [
     { label: "Decision GGUF (Q8_0, Q4_K_M, F16)", path: "/runs/clef/gguf" },
   ]);
-  const body = stub.calls.find((c) => c.name === "exportGGUF")?.args[0] as
-    | Record<string, unknown>
-    | undefined;
-  assert.deepEqual(body?.quantization_method, ["q8_0", "q4_k_m"]);
+  const request = stub.calls.find((c) => c.name === "startExportRun")
+    ?.args[0] as { gguf?: Record<string, unknown> } | undefined;
+  assert.deepEqual(request?.gguf?.quantization_method, ["q8_0", "q4_k_m"]);
 });
 
 test("a decision export without export.json details falls back to the requested quants", async () => {

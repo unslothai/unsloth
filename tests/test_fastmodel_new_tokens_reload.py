@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""FastModel trains and saves the rows add_new_tokens adds, so a reload keeps them (#1343)."""
 
 import pytest
 
-# Padded vocab (151936 rows, 151669 tokens): new tokens fit without a resize, so PEFT saves no embedding by itself.
+# Padded vocab: new tokens fit without a resize, so PEFT saves no embedding by itself.
 TINY = "trl-internal-testing/tiny-Qwen3ForCausalLM"
 NEW_TOKENS = ["<|tok_a|>", "<|tok_b|>", "<|tok_c|>"]
 
