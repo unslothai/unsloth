@@ -67,7 +67,13 @@ def _spawn(code, **extra_env):
         [sys.executable, "-c", code],
         capture_output = True,
         text = True,
-        env = dict(os.environ, PYTHONPATH = os.pathsep.join(path), **extra_env),
+        # Patches of a model run when it is imported; here all of them have to run.
+        env = dict(
+            os.environ,
+            PYTHONPATH = os.pathsep.join(path),
+            UNSLOTH_LAZY_MODEL_PATCHES = "0",
+            **extra_env,
+        ),
         timeout = 1800,
     )
 
