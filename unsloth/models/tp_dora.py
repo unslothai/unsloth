@@ -161,7 +161,7 @@ def _local_norm(
         if W is None:
             from peft.utils.integrations import dequantize_bnb_weight
 
-            # Not dequantize_module_weight: on the CPU it replaces the parameter, and the layout on it is lost.
+            # Not dequantize_module_weight: on CPU it replaces the parameter and loses its layout.
             W = dequantize_bnb_weight(weight)
         if W.dtype in dora._HALF:
             W = W.to(dtype) if half is not None else W
@@ -171,7 +171,7 @@ def _local_norm(
         W = W if rows is None else _tpn()._kv_rows(W, rows)
         if W.dtype in dora._HALF:
             W = W.to(dtype) if dtype in dora._HALF else W
-            # No base layer: its weight is a DTensor, so the cache is keyed on the local tensor.
+            # No base layer: its weight is a DTensor.
             return dora._dora_weight_norm(W, A, B, None, scaling, dtype)
     update = B.float() @ A.float()
     return torch.linalg.vector_norm(W.float() + scaling * update, dim = 1).to(dtype)
@@ -200,7 +200,7 @@ def _norm(
 
 
 def add(proj, adapter, out, x, A, B, scaling, bias):
-    """PEFT's DoRA update on this rank's part; `bias` is the part of `out` left unscaled."""
+    """`bias` is the part of `out` left unscaled."""
     from ..kernels.dora import _pad_mm_copy
 
     style = proj._unsloth_tp_style

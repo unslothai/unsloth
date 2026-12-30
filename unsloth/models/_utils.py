@@ -9182,7 +9182,7 @@ def _unsloth_tp_skip_ref_adapter(model, trainer = "DPOTrainer"):
     if not (_is_unsloth_tensor_parallel(model) or _unsloth_env_size("UNSLOTH_TP_SIZE") > 1):
         return _unsloth_fresh_adapter_is_reference(model, trainer)
     if any("lora_magnitude_vector" in name for name, _ in model.named_parameters()):
-        # A fresh DoRA adapter is not checked against the base model, and tp shards cannot seed a "ref" copy.
+        # A fresh DoRA adapter is not checked against the base model.
         raise ValueError(
             f"Unsloth: {trainer} under tensor parallelism does not support DoRA (use_dora = True): its frozen "
             "reference cannot be copied from the shards. Use plain LoRA (use_dora = False), or train DoRA with DDP "

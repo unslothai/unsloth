@@ -263,7 +263,6 @@ def test_dora_on_4bit_weights_matches_one_process(dtype, kv_heads):
             torch.testing.assert_close(grads[name], ref_grads[name], rtol = 1e-3, atol = 1e-5, msg = name)
         assert losses == pytest.approx(ref_losses, rel = 1e-4)
         assert norms == pytest.approx(ref_norms, rel = 1e-3)
-        # One small sum per o / down projection in every pass, whatever a rank has cached.
         assert res["trained"] == res["evaluated"] == 3 * 2 * res["layers"]
         if dtype is torch.bfloat16 and kv_heads == 2:
             # The costly row norms are read once per adapter change, not per pass.
