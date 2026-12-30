@@ -31,13 +31,22 @@ CONFIGS = {
 }
 
 
-def _two_stages_match_one_process(reference, kind, arch, args, **rewritten):
+def _two_stages_match_one_process(
+    reference,
+    kind,
+    arch,
+    args,
+    steps = 1,
+    **rewritten,
+):
     pytest.importorskip("torch.distributed.pipelining")
     if not hasattr(pytest.importorskip("transformers"), CONFIGS[arch]):
         pytest.skip(reason = f"{arch} needs a newer transformers")
     run = dict(four = False, gc = "unsloth", args = args)
     tmp, one = reference(kind, arch, 4, **run)
-    ranks = run_worker(tmp, kind, 4, arch, 2, "pp=2", **run, **rewritten)
+    if steps > 1:
+        run["args"] = dict(args, gradient_accumulation_steps = steps)
+    ranks = run_worker(tmp, kind, 4 // steps, arch, 2, "pp=2", **run, **rewritten)
     whole = dict(ranks[-1], grads = {}, state = {})
     for res in ranks:
         for name, grad in res["grads"].items():
@@ -51,9 +60,10 @@ def test_two_stages_match_one_process(reference, arch):  # noqa: F811
     _two_stages_match_one_process(reference, "sft", arch, {})
 
 
-def test_accumulated_steps_match_one_process(reference):  # noqa: F811
-    args = {"gradient_accumulation_steps": 2}
-    _two_stages_match_one_process(reference, "sft", "mm:gemma4", args)
+@pytest.mark.parametrize("arch", ["mm:gemma3", "mm:gemma4", "mm:qwen3_vl"])
+def test_accumulated_steps_match_one_batch(reference, arch):  # noqa: F811
+    """One process may weigh the steps equally: the whole batch at once is what they have to add up to."""
+    _two_stages_match_one_process(reference, "sft", arch, {}, steps = 2)
 
 
 @pytest.mark.parametrize("arch", ["mm:gemma3", "mm:gemma4", "mm:gemma4_moe", "mm:qwen3_5_moe"])
