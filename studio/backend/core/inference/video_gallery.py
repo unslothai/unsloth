@@ -44,6 +44,8 @@ logger = get_logger(__name__)
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _JOB_OUTCOME_KEY = "_worker_outcome"
 _job_lock = threading.Lock()
+# New clip id -> the clip it continues, until save() writes it down.
+_continued: dict[str, str] = {}
 _THUMBNAIL_WIDTH = 192
 # A frame PNG is decoded and encoded whole, so refuse anything past 8K square.
 _FRAME_MAX_PIXELS = 8192 * 8192
@@ -171,6 +173,13 @@ def _write_mp4(dest: Path, mp4: Union[bytes, Path], meta: dict[str, Any]) -> Non
         shutil.copyfileobj(src, out, 1024 * 1024)
 
 
+def note_continued(video_id: str, before: Optional[str]) -> None:
+    if before:
+        while len(_continued) >= 1024:  # renders that failed or were stopped
+            _continued.pop(next(iter(_continued)), None)
+        _continued[video_id] = before
+
+
 def save(
     mp4_bytes: Union[bytes, Path],
     meta: dict[str, Any],
@@ -180,6 +189,8 @@ def save(
         video_id = uuid.uuid4().hex
     elif not _ID_RE.match(video_id):
         raise ValueError("Invalid video id.")
+    if before := _continued.pop(video_id, None):
+        meta = {**meta, "continued_from": before}
     directory = gallery_dir()
     mp4_path = directory / f"{video_id}.mp4"
     mp4_tmp = directory / f".{video_id}.mp4.tmp"

@@ -7365,6 +7365,7 @@ export const ru = {
     selectItem: "Выбрать «{name}»",
     selection: {
       startChat: "Начать чат",
+      joinClips: "Объединить клипы",
       move: "Переместить",
       selectAll: "Выбрать все",
       countOfTotal: "Выбрано: {count} из {total}",
@@ -7376,6 +7377,7 @@ export const ru = {
       chatWithModel: "Чат с этой моделью",
       editImage: "Редактировать изображение",
       makeVideo: "Создать видео",
+      joinBefore: "Объединить с предыдущим клипом",
       addToFavorites: "Добавить в избранное",
       regenerateTitle: "Создать название заново",
       removeFromFavorites: "Удалить из избранного",

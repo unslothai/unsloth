@@ -53,6 +53,8 @@ export interface LibraryMedia {
   edited?: boolean;
   workflow?: string | null;
   sourceId?: string | null;
+  continuedFrom?: string | null;
+  joined?: boolean;
 }
 
 export interface LibraryAudio {

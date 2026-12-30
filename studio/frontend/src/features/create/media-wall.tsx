@@ -56,6 +56,7 @@ import { LibraryRecordPlay } from "@/features/library/components/library-record"
 import { useLibraryThumbnail } from "@/features/library/hooks";
 import { useLibraryStore } from "@/features/library/store";
 import { useSettingsDialogStore } from "@/features/settings";
+import { canJoin, joinItems } from "@/features/video/join-clips";
 import { useT } from "@/i18n";
 import { useGalleryKeys } from "@/hooks/use-gallery-keys";
 import { GALLERY_ITEM_DRAG_TYPE } from "@/hooks/use-strip-reorder";
@@ -1621,6 +1622,14 @@ export function MediaWall({
                 );
             }}
             onDownload={() => void downloadLibraryItems(pickedItems, pickedExamples)}
+            onJoin={
+              pickedExamples.length === 0 && canJoin(pickedItems)
+                ? () => {
+                    joinItems(pickedItems);
+                    setPicked(NO_SELECTION);
+                  }
+                : undefined
+            }
             onArchive={
               pickedItems.length > 0
                 ? () =>

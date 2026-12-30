@@ -7698,6 +7698,7 @@ export const tr = {
     selectItem: "Seç: {name}",
     selection: {
       startChat: "Sohbet başlat",
+      joinClips: "Klipleri birleştir",
       move: "Taşı",
       selectAll: "Tümünü seç",
       countOfTotal: "{total} öğeden {count} tanesi seçildi",
@@ -7709,6 +7710,7 @@ export const tr = {
       chatWithModel: "Bu modelle sohbet et",
       editImage: "Görseli düzenle",
       makeVideo: "Video oluştur",
+      joinBefore: "Önceki kliple birleştir",
       addToFavorites: "Sık Kullanılanlara ekle",
       regenerateTitle: "Başlığı yeniden oluştur",
       removeFromFavorites: "Sık Kullanılanlardan kaldır",

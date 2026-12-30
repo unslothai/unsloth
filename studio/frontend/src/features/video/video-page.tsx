@@ -168,6 +168,7 @@ import {
 } from "./clip-order";
 import { isSecondClick } from "@/lib/second-click";
 import { LoadedModelDetails } from "./loaded-model-details";
+import { JoinBeforeMenuItem } from "./join-clips-menu-item";
 import { NativeVideoNotice } from "./native-video-notice";
 import { useConnectedVideoModels } from "./use-connected-video-models";
 import { CloudVideoPicker, ConnectedVideoChips, ConnectedVideoFields, VideoRunOn, askForCloudVideo } from "./video-run-on";
@@ -1046,11 +1047,13 @@ function RecipePopover({
           ) : null}
           {video.seed != null ? <RecipeRow label="Seed" value={String(video.seed)} mono /> : null}
         </div>
-        <div className="shrink-0 border-t border-border/60 px-3 py-2.5">
-          <Button size="sm" className="w-full gap-1.5" onClick={() => onRestore(video)}>
-            Restore these settings
-          </Button>
-        </div>
+        {!video.joined_from && (
+          <div className="shrink-0 border-t border-border/60 px-3 py-2.5">
+            <Button size="sm" className="w-full gap-1.5" onClick={() => onRestore(video)}>
+              Restore these settings
+            </Button>
+          </div>
+        )}
       </PopoverContent>
     </Popover>
   );
@@ -1655,6 +1658,7 @@ function VideoGenerator({
   }, [canPickReferenceSize]);
 
   const [heldStart, setHeldStart] = useState<VideoStart | null>(null);
+  const continued = useRef<VideoStart | null>(null);
   const offeredStart = useVideoStartHandoffStore((s) => s.pending);
   const [startFrom, setStartFrom] = useState<"animate" | "continue">("animate");
   const [picking, setPicking] = useState<"animate" | "continue" | null>(null);
@@ -1673,6 +1677,7 @@ function VideoGenerator({
   useEffect(() => {
     if (!heldStart || !supportsFirstFrame) return;
     setFirstFrame(heldStart.dataUrl);
+    continued.current = heldStart;
     dropContinuationClip("a start frame replaces it");
     setRestoreGeneration((n) => n + 1);
     setHeldStart(null);
@@ -1684,7 +1689,10 @@ function VideoGenerator({
       try {
         const dataUrl = await galleryVideoFrame(video.id, "last");
         if (claimed !== continueRequest.current || !isMounted.current) return;
-        holdStart({ dataUrl, prompt: video.prompt }, "continue");
+        holdStart(
+          { dataUrl, prompt: video.joined_from ? undefined : video.prompt, clipId: video.id },
+          "continue",
+        );
         toast.success("The clip's last frame is the start of the next one", {
           description: "Describe what happens next, then generate.",
         });
@@ -4007,6 +4015,7 @@ function VideoGenerator({
               ? audioFlowShift
               : undefined,
           ...continuationRequest(supportsContinuation, stagedClip?.dataUrl, continuationKeep),
+          continued_from: continued.current?.dataUrl === firstFrame ? continued.current?.clipId : undefined,
           live_preview: livePreview,
         };
     const seeds = runSeeds(resolvedSeed, runs);
@@ -4906,6 +4915,7 @@ function VideoGenerator({
                     <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-icon" />
                     Continue this clip
                   </DropdownMenuItem>
+                  <JoinBeforeMenuItem item={item} label="Join with the clip before it" />
                 </>
               )}
               more={(item) => (
@@ -4937,10 +4947,13 @@ function VideoGenerator({
               }
               menuItems={(item) =>
                 wallMedia(item.id) === "video" ? (
-                  <DropdownMenuItem onClick={() => withVideo(item, continueClip)}>
-                    <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-icon" />
-                    Continue this clip
-                  </DropdownMenuItem>
+                  <>
+                    <DropdownMenuItem onClick={() => withVideo(item, continueClip)}>
+                      <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-icon" />
+                      Continue this clip
+                    </DropdownMenuItem>
+                    <JoinBeforeMenuItem item={item} label="Join with the clip before it" />
+                  </>
                 ) : null
               }
               empty={

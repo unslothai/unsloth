@@ -7298,6 +7298,7 @@ export const ko = {
     selectItem: "{name} 선택",
     selection: {
       startChat: "채팅 시작",
+      joinClips: "클립 합치기",
       move: "이동",
       selectAll: "모두 선택",
       countOfTotal: "{total}개 중 {count}개 선택됨",
@@ -7309,6 +7310,7 @@ export const ko = {
       chatWithModel: "이 모델과 채팅",
       editImage: "이미지 편집",
       makeVideo: "동영상 만들기",
+      joinBefore: "이전 클립과 합치기",
       addToFavorites: "즐겨찾기에 추가",
       regenerateTitle: "제목 다시 생성",
       removeFromFavorites: "즐겨찾기에서 제거",

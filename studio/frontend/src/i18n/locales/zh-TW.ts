@@ -7380,6 +7380,7 @@ export const zhTW = {
     selectItem: "選取 {name}",
     selection: {
       startChat: "開始聊天",
+      joinClips: "合併片段",
       move: "移動",
       selectAll: "全選",
       countOfTotal: "已選取 {count} 個（共 {total} 個）",
@@ -7391,6 +7392,7 @@ export const zhTW = {
       chatWithModel: "與此模型聊天",
       editImage: "編輯圖片",
       makeVideo: "製作影片",
+      joinBefore: "與前一個片段合併",
       addToFavorites: "加入我的最愛",
       regenerateTitle: "重新產生標題",
       removeFromFavorites: "從我的最愛移除",

@@ -7207,6 +7207,7 @@ export const zhCN = {
     selectItem: "选择 {name}",
     selection: {
       startChat: "开始聊天",
+      joinClips: "拼接片段",
       move: "移动",
       selectAll: "全选",
       countOfTotal: "已选择 {count} 个，共 {total} 个",
@@ -7218,6 +7219,7 @@ export const zhCN = {
       chatWithModel: "与此模型聊天",
       editImage: "编辑图片",
       makeVideo: "制作视频",
+      joinBefore: "与前一个片段拼接",
       addToFavorites: "加入收藏",
       regenerateTitle: "重新生成标题",
       removeFromFavorites: "取消收藏",

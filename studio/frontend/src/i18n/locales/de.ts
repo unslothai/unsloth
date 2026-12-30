@@ -7417,6 +7417,7 @@ export const de = {
     selectItem: "{name} auswählen",
     selection: {
       startChat: "Chat starten",
+      joinClips: "Clips verbinden",
       move: "Verschieben",
       selectAll: "Alle auswählen",
       countOfTotal: "{count} von {total} ausgewählt",
@@ -7428,6 +7429,7 @@ export const de = {
       chatWithModel: "Mit diesem Modell chatten",
       editImage: "Bild bearbeiten",
       makeVideo: "Video erstellen",
+      joinBefore: "Mit dem Clip davor verbinden",
       addToFavorites: "Zu Favoriten hinzufügen",
       regenerateTitle: "Titel neu generieren",
       removeFromFavorites: "Aus Favoriten entfernen",

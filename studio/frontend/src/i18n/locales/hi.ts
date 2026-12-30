@@ -7347,6 +7347,7 @@ export const hi = {
     selectItem: "{name} चुनें",
     selection: {
       startChat: "चैट शुरू करें",
+      joinClips: "क्लिप जोड़ें",
       move: "ले जाएँ",
       selectAll: "सभी चुनें",
       countOfTotal: "{total} में से {count} चुने गए",
@@ -7358,6 +7359,7 @@ export const hi = {
       chatWithModel: "इस मॉडल से चैट करें",
       editImage: "छवि संपादित करें",
       makeVideo: "वीडियो बनाएँ",
+      joinBefore: "पिछली क्लिप के साथ जोड़ें",
       addToFavorites: "पसंदीदा में जोड़ें",
       regenerateTitle: "शीर्षक फिर से बनाएं",
       removeFromFavorites: "पसंदीदा से हटाएँ",

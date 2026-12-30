@@ -7675,6 +7675,7 @@ export const fa = {
     selectItem: "انتخاب {name}",
     selection: {
       startChat: "شروع گفتگو",
+      joinClips: "پیوستن کلیپ‌ها",
       move: "انتقال",
       selectAll: "انتخاب همه",
       countOfTotal: "{count} از {total} انتخاب شده",
@@ -7686,6 +7687,7 @@ export const fa = {
       chatWithModel: "گفتگو با این مدل",
       editImage: "ویرایش تصویر",
       makeVideo: "ساخت ویدیو",
+      joinBefore: "پیوستن به کلیپ قبلی",
       addToFavorites: "افزودن به موردعلاقه‌ها",
       regenerateTitle: "تولید دوبارهٔ عنوان",
       removeFromFavorites: "برداشتن از موردعلاقه‌ها",

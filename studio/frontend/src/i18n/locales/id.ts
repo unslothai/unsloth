@@ -7701,6 +7701,7 @@ export const id = {
     selectItem: "Pilih {name}",
     selection: {
       startChat: "Mulai chat",
+      joinClips: "Gabungkan klip",
       move: "Pindahkan",
       selectAll: "Pilih semua",
       countOfTotal: "{count} dari {total} dipilih",
@@ -7712,6 +7713,7 @@ export const id = {
       chatWithModel: "Chat dengan model ini",
       editImage: "Edit gambar",
       makeVideo: "Buat video",
+      joinBefore: "Gabungkan dengan klip sebelumnya",
       addToFavorites: "Tambahkan ke Favorit",
       regenerateTitle: "Buat ulang judul",
       removeFromFavorites: "Hapus dari Favorit",
