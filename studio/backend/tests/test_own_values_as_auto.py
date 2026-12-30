@@ -16,6 +16,7 @@ import _launch_plan_harness as H  # noqa: E402
 
 from core.inference import llama_cpp as L  # noqa: E402
 from core.inference.llama_server_args import (  # noqa: E402
+    args_are_server_defaults,
     args_beside_auto,
     args_repeat,
     args_set_by_hand,
@@ -999,6 +1000,56 @@ COMMAND = (
 )
 def test_an_argument_repeats_autos_command(args, want):
     assert args_repeat(args.split(), COMMAND) is want
+
+
+def test_values_that_llama_server_uses_anyway_repeat_auto():
+    server = ["llama-server", "--flash-attn", "on", "--load-mode", "none"]
+    for args in ("--no-mmap", "-no-mmap", "-b 2048", "-ub 512", "--batch-size 2048 --no-mmap"):
+        assert args_repeat(args.split(), server), args
+        assert args_are_server_defaults(args.split(), 6, "none"), args
+    for args in ("--mmap", "-dio", "-b 1024", "-ub 1024", "-fa off"):
+        assert not args_repeat(args.split(), server), args
+    assert not args_repeat(["-ub", "512"], [*server, "--ubatch-size", "1024"])
+    assert not args_repeat(["-b", "2048"], [*server, "--batch-size", "3072"])
+    assert args_repeat(["-fa", "auto"], server, None, True)
+    assert not args_repeat(["-fa", "auto"], server), "a card where llama-server may choose off"
+    assert not args_repeat(["-fa", "off"], server, None, True)
+    prio = ["--prio", "2", "--poll", "0", "--prio-batch", "1", "--poll-batch", "0"]
+    assert args_that_plan(prio) == args_set_by_hand(prio) == []
+
+
+DEFAULTS = {
+    "fa": ("-fa", "auto"),
+    "no_mmap": ("--no-mmap",),
+    "batch": ("-b", "2048"),
+    "prio": ("--prio", "2"),
+}
+
+
+def test_defaults_typed_by_hand_leave_autos_launch(tmp_path):
+    cards = (
+        "cuda-linux|gemma4_26b_a4b_q4kxl|v12",
+        "cuda-win|qwen36_35b_a3b_q4kxl|v08",
+        "cpu-linux|gemma4_26b_a4b_q4kxl|v08",
+    )
+    radeon = "vulkan-linux|qwen36_35b_a3b_q4kxl|v16|g4|r64|"
+    profiles = {n: {**AUTO, "extra_args": list(a)} for n, a in DEFAULTS.items()}
+    cells = [f"{card}|g4|r64|{n}" for card in cards for n in (*DEFAULTS, "auto")]
+    on, off = H.plan_variants(
+        tmp_path,
+        [([*cells, radeon + "fa"], {}, RELEASE), ([radeon + "fa"], {SWITCH: "0"}, RELEASE)],
+        profiles,
+    )
+    for card in cards:
+        auto = on[f"{card}|g4|r64|auto"]
+        for name in DEFAULTS:
+            argv = on[f"{card}|g4|r64|{name}"][2]
+            if name == "prio":
+                at = argv.index("--prio")
+                assert argv[at + 1] == "2"
+                argv = argv[:at] + argv[at + 2 :]
+            assert argv == auto[2], (card, name)
+    assert on[radeon + "fa"][2] == off[radeon + "fa"][2], "llama-server decides there"
 
 
 def test_the_arguments_that_stay_beside_autos_plan():
