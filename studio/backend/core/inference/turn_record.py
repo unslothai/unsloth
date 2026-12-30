@@ -55,7 +55,6 @@ _LIST_PARTS = (1, 0.5, 0.25)
 _QUOTES_SHARE = 0.4
 _CHANGES_SHARE = 0.15
 _CHANGE_NOTE_CHARS = 160
-# Of a run cut after its end.
 _RUN_TOKENS = 12 * 1024
 _RECENT_SHARE = float(os.environ.get("UNSLOTH_TURN_RECORD_RECENT_SHARE", "0.4"))
 _RECENT_MIN_CHARS = 240
@@ -1198,7 +1197,7 @@ class _Notes:
         self.changed: list[str] = []
 
     def name_changes(self, chars: float) -> None:
-        """Each file that a removed call changed, with what the model said of it: no search finds them all."""
+        """No search finds them all, so each file that a removed call changed is named."""
         said: dict[str, list[str]] = {}
         for exchange in self.dropped[: self.older]:
             path = str(exchange.arguments.get("path") or "")
@@ -1321,9 +1320,7 @@ class _Sent(NamedTuple):
     # The chat is longer than this many tokens.
     over: int
     settings: Optional[str]
-    # For a cut made after the run: the rows from there to the message that made it.
     settled: int = 0
-    # Those rows were sent without their thoughts.
     bare: bool = False
 
 
@@ -1359,12 +1356,9 @@ class TurnRecord:
         self.look_up_room = 0
         self._made: dict[int, dict] = {}
         self._current: Optional[dict] = None
-        # While a finished run is cut: the message after it, and what was said since.
         self.finished: Optional[dict] = None
         self._since: list[str] = []
-        # Whether such a cut was made for this message.
         self.kept_run = False
-        # The prompt of the run is known, but this message no longer fits behind it.
         self.outgrown = False
         # Each compaction reads all removed results again; what they say stays.
         self.once = {
@@ -1613,7 +1607,6 @@ class TurnRecord:
         after = messages[last + 1 :]
         system = takewhile(lambda m: m.get("role") in ("system", "developer"), messages)
         answer = next((text for m in messages[last + 1 : end] if (text := _text_of(m)).strip()), "")
-        # What was planned and asked since tells best which results still count.
         self._since = [_text_of(messages[asked])[:2000], answer[-2000:]]
         self.finished = source_of(messages[end])
         try:

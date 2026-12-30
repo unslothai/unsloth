@@ -1326,7 +1326,6 @@ def fit_checkpoint_context(
     replay_only: bool = False,
     on_evict: Optional[Callable[[], None]] = None,
     turn_record: Optional["TurnRecord"] = None,
-    # A reset leaves no more than this.
     most_kept: Optional[int] = None,
 ) -> tuple[list[dict], Optional[dict[str, Any]]]:
     """can_reset=False blocks new epochs but replays one in force; on_evict skips replays."""

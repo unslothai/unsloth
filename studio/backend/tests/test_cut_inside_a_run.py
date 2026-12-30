@@ -442,7 +442,6 @@ def test_a_message_that_compacts_in_its_middle_is_read_once(chat, fits):
         _, report = chat.say(text)
         assert chat.payloads[first]["messages"][: len(before)] == before
         assert (report["boundary_messages"], report["boundary_exchanges"]) == saved
-    # Without the memory of this process the chat is cut once more.
     turn_record._SENT.clear()
     llama_cpp._LIVE_TOOL_TURNS.clear()
     for again in (True, False):
@@ -460,7 +459,6 @@ def test_a_run_that_fitted_is_cut_as_inside_it(chat, saved, template, thought, c
     assert report["dropped_messages"]
     kept = _results(_own(sent[-1]))
     assert kept[0].startswith(COMPACTED) and "step 0-19 line" in "".join(kept) and len(kept) > 8
-    # Later ones are read behind it.
     for text in ("Thanks.", "Bye."):
         before = _own(sent[-1])
         sent, report = chat.say(text)
@@ -497,7 +495,6 @@ def test_a_finished_run_leaves_little_to_read_in_a_large_window(chat, monkeypatc
     chat.say("Read all files.", calls = 180)
     sent, report = chat.say("Make a commit. " + "x " * 9000)
     assert report["checkpoint_started"] and _results(_own(sent[0]))[0].startswith(COMPACTED)
-    # The record of what left comes on top.
     assert 0 < report["prompt_tokens_after"] - 18000 // 3 - turn_record._RUN_TOKENS < 4096
 
 
@@ -808,7 +805,6 @@ def test_a_cut_that_no_longer_fits_the_chat_is_made_anew(chat, change):
                 message["tool_call_id"] = "new-" + message["tool_call_id"]
     sent, report = chat.say("Make a commit.")
     assert report["checkpoint_started"]
-    # Cut anew, not dropped whole.
     assert _results(_own(sent[0]))[0].startswith(COMPACTED)
     before = _own(sent[-1])
     sent, report = chat.say("Thanks.")
