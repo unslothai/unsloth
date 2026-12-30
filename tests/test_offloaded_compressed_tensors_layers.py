@@ -261,3 +261,23 @@ def test_an_offloaded_packed_mxfp4_layer_stays_packed(wrapped):
         assert type(layer) is Mxfp4PackedLinear
         assert layer._parameters["weight_packed"].device.type == "meta"
         assert torch.equal(model(x), want)
+
+
+@pytest.mark.parametrize("kind", ["nvfp4", "int4"])
+def test_a_packed_layer_that_disk_would_cast_is_refused(tmp_path, kind):
+    if int(transformers.__version__.split(".")[0]) < 5:
+        pytest.skip("transformers 4 cannot load a packed layer to disk")
+    model = _load(
+        _checkpoint(tmp_path, kind),
+        torch.bfloat16,
+        device_map = ONE_LAYER,
+        offload_folder = str(tmp_path / "offload"),
+    )
+    store = model.model.layers[1].self_attn.q_proj._hf_hook.weights_map
+    while hasattr(store, "dataset"):
+        store = store.dataset
+    # What Transformers 5.5 writes.
+    for entry in store.index.values():
+        entry["dtype"] = "bfloat16"
+    with pytest.raises(RuntimeError, match = "load_in_4bit"):
+        _prepare_compressed_tensors_model(model)

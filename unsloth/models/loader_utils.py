@@ -6270,6 +6270,31 @@ def _accelerate_offload_hook(module):
     return None
 
 
+def _refuse_packed_layers_cast_on_disk(model):
+    """Some Transformers 5 releases read every tensor on disk in the dtype of the model, which destroys packed weights
+    and their scales without an error."""
+    for name, module in model.named_modules():
+        hook = _accelerate_offload_hook(module) if _is_compressed(module) else None
+        if hook is None:
+            continue
+        store, prefix = hook.weights_map, ""
+        while hasattr(store, "prefix") and hasattr(store, "dataset"):
+            store, prefix = store.dataset, store.prefix + prefix
+        on_disk = getattr(store, "index", None) or {}
+        for key, tensor in module._parameters.items():
+            read_as = (on_disk.get(prefix + key) or {}).get("dtype")
+            # One-byte codes keep their value in bf16 and fp16.
+            if tensor is None or read_as is None or tensor.element_size() == 1:
+                continue
+            if read_as != str(tensor.dtype).removeprefix("torch."):
+                raise RuntimeError(
+                    f"Unsloth: `{name}` of this quantized checkpoint does not fit into the memory of the GPU and CPU, "
+                    f"and Transformers {transformers_version} would read its weights from disk wrongly. Use a GPU or "
+                    "a machine with more memory, load the 16-bit model with `load_in_4bit = True`, or update "
+                    "Transformers."
+                )
+
+
 def _store_offloaded_tensors(module, hook, old_names):
     """Swap an offloaded layer's tensors for its current ones, in the CPU or disk store that accelerate reads."""
     from accelerate.utils import named_module_tensors, offload_weight, set_module_tensor_to_device
@@ -6359,6 +6384,7 @@ def _unpack_offloaded_compressed_tensors(model):
 
 
 def _prepare_compressed_tensors_model(model, full_finetuning = False):
+    _refuse_packed_layers_cast_on_disk(model)
     offloaded = _unpack_offloaded_compressed_tensors(model)
     # Routed FP8 / NVFP4 weights are frozen, so full finetuning always takes the decompressed bf16 weights.
     if full_finetuning:
