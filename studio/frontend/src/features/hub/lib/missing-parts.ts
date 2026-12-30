@@ -27,3 +27,14 @@ export function missingPartsHint(row: PartRow): string | null {
   const other = row.partOf && row.partOf.toLowerCase() !== row.repoId?.toLowerCase();
   return `${other ? `Files of ${row.partOf}. ` : ""}${missing}. Open it to download the rest.`;
 }
+
+const OWN_FILES_INCOMPLETE =
+  "Some files of this model are missing or not complete. Copy or download it again.";
+
+/** Why a person's own file or folder cannot run, for its row and its page. */
+export function ownFileRowProblem(
+  row: CachedInventoryRow | LocalInventoryRow,
+): string | null {
+  if (row.kind !== "local" || row.source === "hf_cache") return null;
+  return row.problem ?? (row.partial ? OWN_FILES_INCOMPLETE : null);
+}

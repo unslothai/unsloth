@@ -14,6 +14,7 @@ from hub.utils import companion_assets as assets
 from hub.utils.model_files_here import (
     ModelFilesHere,
     _encoder_files,
+    _is_weight,
     _vae_files,
     _weight_folders,
 )
@@ -111,6 +112,9 @@ class PartRepos:
         return assets._HOSTED_DENOISER not in self._kinds.get(key, ()) and self._is_read_by(
             key, models if media is None else media
         )
+
+    def has_weights(self, repo_id: str) -> bool:
+        return any(map(_is_weight, self._here.files(repo_id)))
 
     def alone(self, repo_id: str) -> PartRepo:
         key = assets._normalise(repo_id)

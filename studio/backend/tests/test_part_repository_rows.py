@@ -79,6 +79,14 @@ def test_alone_the_row_says_what_is_missing(pc, files, missing):
     assert row.partial and (row.part_of, row.missing_parts) == (QWEN, missing)
 
 
+def test_only_the_tensor_lists_read_for_a_download_size_are_no_row(pc):
+    lists = {"transformer/diffusion_pytorch_model.safetensors.index.json": '{"weight_map": {}}'}
+    pc.add(QWEN_FP8, lists)
+    assert pc.rows() == {}
+    pc.add(WAN_FP8, lists | {"Wan2.1-T2V-1.3B-FP8.safetensors": 900})
+    assert set(pc.rows()) == {WAN_FP8}
+
+
 def test_a_text_encoder_alone_stays_a_shared_asset(pc):
     pc.add(QWEN_FP8, ENCODER)
     row = pc.rows()[QWEN_FP8]

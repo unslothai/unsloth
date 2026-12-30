@@ -4,6 +4,7 @@
 import { useMemo } from "react";
 import { useHubName } from "@/lib/hf-endpoint";
 import { detectCapabilities, detectLicense } from "../lib/model-capabilities";
+import { ownFileRowProblem } from "../lib/missing-parts.ts";
 import { shownTaskTag } from "../lib/own-media-model.ts";
 import {
   buildSummary,
@@ -39,11 +40,7 @@ function ownFileFields(row: LocalInventoryRow) {
     audioType: row.audioType ?? null,
     audioTools: row.audioTools ?? null,
     mediaFamily: row.mediaFamily ?? null,
-    problem:
-      row.problem ??
-      (row.partial && row.source !== "hf_cache"
-        ? "Some files of this model are missing or not complete. Copy or download it again."
-        : null),
+    problem: ownFileRowProblem(row),
     cachedBytes: row.bytes ?? undefined,
   };
 }

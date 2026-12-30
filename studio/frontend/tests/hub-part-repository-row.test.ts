@@ -15,7 +15,7 @@ const { dedupeSameSourceHubCacheRows } = await import(
 const { buildCachedInventoryRow, buildLocalInventoryRows } = await import(
   "../src/features/hub/inventory/view-models.ts"
 );
-const { missingPartsHint, missingPartsLabel } = await import(
+const { missingPartsHint, missingPartsLabel, ownFileRowProblem } = await import(
   "../src/features/hub/lib/missing-parts.ts"
 );
 
@@ -76,6 +76,18 @@ test("on hover the row says whose files these are", () => {
     "Missing: VAE. Open it to download the rest.",
   );
   assert.equal(missingPartsHint(partRow(LTX, LTX, [])), null);
+});
+
+test("an own file that cannot run says why on its row", () => {
+  const own = (extra: object) =>
+    buildLocalInventoryRows([
+      { id: "/m/q", display_name: "q", path: "/m/q", source: "custom", ...extra } as never,
+    ])[0];
+  assert.equal(ownFileRowProblem(own({ problem: "This file is cut off." })), "This file is cut off.");
+  assert.match(ownFileRowProblem(own({ partial: true })) ?? "", /missing or not complete/);
+  assert.equal(ownFileRowProblem(own({})), null);
+  assert.equal(ownFileRowProblem(partRow(LTX, LTX, ["vae"])), null);
+  assert.equal(ownFileRowProblem(cached(LTX, true)), null);
 });
 
 test("Delete names the repositories whose files go with the model", () => {

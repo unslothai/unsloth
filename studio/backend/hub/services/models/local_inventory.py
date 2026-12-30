@@ -2231,6 +2231,8 @@ def _parts_with_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo
                 if parts.belongs_to(row.model_id, names, media = media):
                     continue
                 if not row.companion_prefetch:
+                    if not parts.has_weights(row.model_id):
+                        continue  # Only its lists of tensors, read for the download size.
                     alone = parts.alone(row.model_id)
                     row = row.model_copy(
                         update = {
