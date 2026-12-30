@@ -1021,7 +1021,9 @@ def test_text_features_end_at_the_text_and_render_the_same_image(with_references
     def pad_to_the_sequence(module, args, kwargs):
         features, total = kwargs["encoder_hidden_states"], kwargs["hidden_states"].shape[1]
         lengths.append((features.shape[1], total))
-        padding = features.new_zeros(features.shape[0], total - features.shape[1], features.shape[2])
+        padding = features.new_zeros(
+            features.shape[0], total - features.shape[1], features.shape[2]
+        )
         return args, {**kwargs, "encoder_hidden_states": torch.cat([features, padding], dim = 1)}
 
     short = _render(pipe, prompts, **extra)

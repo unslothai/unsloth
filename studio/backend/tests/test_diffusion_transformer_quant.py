@@ -2677,7 +2677,9 @@ def test_a_prequantized_transformer_reports_the_precision_it_is_stored_in():
     from core.inference.diffusion_transformer_quant import stored_transformer_precision
 
     def stored(**attrs):
-        return stored_transformer_precision(types.SimpleNamespace(transformer = types.SimpleNamespace(**attrs)))
+        return stored_transformer_precision(
+            types.SimpleNamespace(transformer = types.SimpleNamespace(**attrs))
+        )
 
     assert stored(is_loaded_in_4bit = True) == "bnb-4bit"
     assert stored(is_loaded_in_8bit = True) == "bnb-8bit"
