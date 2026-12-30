@@ -23,7 +23,7 @@ import { SelectedClips, resetSimpleFilter, useSimpleFilter } from "./filter";
 import { toolOf } from "./jobs";
 import { LINK, LoadFailed, PAGE_TITLE, SOFT } from "./look";
 import { Player } from "./player";
-import { type PageTool, clipGroupOf } from "./tools";
+import { type PageTool, clipGroupOf, tabOf } from "./tools";
 import "./simple.css";
 
 const HEADS: Record<
@@ -223,7 +223,7 @@ export function SimplePage({
         )}
       >
         <div
-          key={changing ? "change" : place}
+          key={tabOf(tool)}
           className={cn(
             "simple-in @container/list mx-auto grid w-full max-w-[calc(47rem*var(--ui-space-scale,1))] content-start gap-7 px-5 pb-36 md:max-w-[calc(48.5rem*var(--ui-space-scale,1))] md:px-8 pt-[clamp(1.25rem,5.5vh,3.75rem)]",
           )}
@@ -242,9 +242,10 @@ export function SimplePage({
               )}
             </p>
           </header>
-          <div className="grid gap-3">
-            {intent}
+          <div className="grid gap-3.5">
+            {tool === "voices" && intent}
             {box}
+            {tool !== "voices" && intent}
           </div>
           {below}
           {open && !rowOf && details}

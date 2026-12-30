@@ -566,9 +566,6 @@ export function StoryStage({
               )}
             >
               <p className="font-heading text-ui-21 font-medium">{says.name}</p>
-              {intent && !narrow && (
-                <div className="@container/list min-w-0 flex-1">{intent}</div>
-              )}
               <SmallButton icon={Cancel01Icon} label="Close" onClick={onClose} className="size-10 [&_svg]:size-5" />
               {intent && narrow && (
                 <div className="@container/list w-full min-w-0 pr-2">{intent}</div>
@@ -594,7 +591,10 @@ export function StoryStage({
             </section>
             <section
               aria-label={title}
-              className={cn("relative flex min-h-0 flex-col", narrow && "flex-auto")}
+              className={cn(
+                "relative flex min-h-0 flex-col",
+                narrow ? "flex-auto" : "gap-3.5",
+              )}
             >
               <div className={cn("relative flex min-h-0 flex-col", narrow ? "flex-auto" : "flex-[0_1_auto]")}>
             <div
@@ -711,6 +711,9 @@ export function StoryStage({
               </footer>
             </div>
             </div>
+            {intent && !narrow && (
+              <div className="@container/list shrink-0">{intent}</div>
+            )}
             </section>
             </div>
           </>
