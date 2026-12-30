@@ -4178,6 +4178,8 @@ def _fetch_installer(installer_name: str, *, verbose: bool = False) -> Optional[
     if not _is_allowed_installer_url(url):
         typer.echo(f"  refresh-launcher  refusing to fetch {installer_name} from {url}")
         return None
+    with contextlib.suppress(Exception):
+        import studio.prebuilt_core  # noqa: F401  its import lets Windows and macOS check certificates
     try:
         opener = _build_installer_opener()
         request = urllib.request.Request(url, headers = {"User-Agent": "unsloth-studio-update"})
@@ -5075,7 +5077,7 @@ def _managed_llama_dir_ignoring_the_override() -> Path:
     """The desktop scrubs the studio home variables, so restore the inferred root or the legacy tree is graded."""
     from studio.install_llama_prebuilt import default_managed_llama_dir
 
-    # Master root first: runtimes sit beside studio/, which default_managed_llama_dir does not see.
+    # Master root first: runtimes sit beside studio/.
     master_dir = _master_root_llama_dir()
     if master_dir is not None:
         return master_dir

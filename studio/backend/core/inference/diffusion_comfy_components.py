@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 COMPONENT_VAE = "vae"
 TEXT_ENCODER_COMPONENTS = ("text_encoder", "text_encoder_2", "text_encoder_3", "text_encoder_4")
 MAX_TEXT_ENCODER_FILES = len(TEXT_ENCODER_COMPONENTS)
@@ -73,6 +75,11 @@ _DEAD_UNEXPECTED = (
     re.compile(r"^lm_head\.weight$"),  # class without (or a trimmed) lm_head
     re.compile(r"(^|\.)num_batches_tracked$"),
 )
+_UNREAD_BRANCH = {
+    "Qwen3_5Model": re.compile(
+        r"^mtp\."
+    ),  # Qwen3.5's next-token predictor; transformers skips it too
+}
 _DEAD_MISSING = (
     re.compile(r"(^|\.)position_ids$"),
     re.compile(r"^encoder\.embed_tokens\.weight$"),  # T5 / UMT5: tied to shared.weight
@@ -240,7 +247,9 @@ def classify_text_encoder(
             for k in keyset
         )
         return "umt5" if umt5 else "t5"
-    lm_prefix = "model.language_model." if has("model.language_model.layers.") else "model."
+    lm_prefix = next(
+        (p for p in ("model.language_model.", "language_model.") if has(p + "layers.")), "model."
+    )
     if not has(lm_prefix + "layers."):
         return None
     if has(lm_prefix + "layers.0.linear_attn."):
@@ -322,9 +331,14 @@ def _rule_nest_language_model(key: str) -> str:
     return key
 
 
+def _rule_strip_text_model(key: str) -> str:
+    return key.removeprefix("text_model.")
+
+
 KEY_RULES: tuple[tuple[str, Callable[[str], Optional[str]]], ...] = (
     ("identity", _rule_identity),
     ("strip_model_prefix", _rule_strip_model),
+    ("strip_text_model_prefix", _rule_strip_text_model),
     ("nest_language_model", _rule_nest_language_model),
     ("nest_language_model_headless", lambda k: _rule_strip_model(_rule_nest_language_model(k))),
 )
@@ -348,8 +362,9 @@ def match_keys(
     *,
     tied_missing: Iterable[str] = (),
     rules: Sequence[tuple[str, Callable[[str], Optional[str]]]] = KEY_RULES,
+    unread: Optional[re.Pattern] = None,
 ) -> KeyMapping:
-    """First rename rule that loads strictly wins; tied_missing tensors must be re-tied after loading."""
+    """tied_missing tensors must be re-tied after loading."""
     tied = set(tied_missing)
     best: Optional[tuple[int, str, list, list, list]] = None
     for name, rule in rules:
@@ -372,7 +387,11 @@ def match_keys(
             if k not in reverse and k not in tied and not _is_dead(k, _DEAD_MISSING)
         ]
         unexpected = [
-            k for k, v in mapping.items() if v not in expected and not _is_dead(v, _DEAD_UNEXPECTED)
+            k
+            for k, v in mapping.items()
+            if v not in expected
+            and not _is_dead(v, _DEAD_UNEXPECTED)
+            and not (unread is not None and unread.search(k))
         ]
         mismatched = [
             f"{k} {list(file_shapes[k])} != {list(expected[v])}"
@@ -528,15 +547,64 @@ def _strip_meta(module: Any) -> list[str]:
     return stranded
 
 
+# Deepest layer output Flux2Pipeline reads: it stacks those after layers 10, 20 and 30.
+_FAMILY_TEXT_LAYERS = {"flux.2-dev": 30}
+_TEXT_LAYER = re.compile(r"^(?:model\.)?(?:language_model\.)?(?:model\.)?layers\.(\d+)\.")
+_TEXT_NORM = re.compile(r"^(?:model\.)?(?:language_model\.)?(?:model\.)?norm\.weight$")
+_VISION_PARTS = ("vision_tower", "multi_modal_projector")
+
+
+def _config_of_short_file(keys: Iterable[str], config: Any, family: Optional[str]) -> Any:
+    import copy
+
+    text = getattr(config, "text_config", None)
+    layers = {int(m.group(1)) for m in map(_TEXT_LAYER.match, keys) if m is not None}
+    wanted = _FAMILY_TEXT_LAYERS.get(family or "")
+    if wanted is None or text is None or layers != set(range(len(layers))):
+        return None
+    if not wanted <= len(layers) < int(text.num_hidden_layers):
+        return None
+    short = copy.deepcopy(config)
+    short.text_config.num_hidden_layers = len(layers)
+    if getattr(short.text_config, "layer_types", None):
+        short.text_config.layer_types = list(short.text_config.layer_types)[: len(layers)]
+    return short
+
+
+def _drop_parts_not_read(
+    encoder: Any, keys: Iterable[str], family: Optional[str], short: bool
+) -> None:
+    from torch import nn
+
+    if family not in _FAMILY_TEXT_LAYERS:
+        return
+    inner = getattr(encoder, "model", encoder)
+    if short:
+        # The full model hands out this layer's output pre-norm; as the last layer it would get the norm.
+        inner.language_model.norm = nn.Identity()
+    if not any(part in key for key in keys for part in _VISION_PARTS):
+        for part in _VISION_PARTS:
+            if getattr(inner, part, None) is not None:
+                setattr(inner, part, None)
+
+
 def _fit_text_encoder(
-    path: str, header: dict, encoder_cls: Any, config: Any, trim_lm_head: bool
+    path: str,
+    header: dict,
+    encoder_cls: Any,
+    config: Any,
+    trim_lm_head: bool,
+    family: Optional[str] = None,
 ) -> tuple[Any, KeyMapping, tuple]:
     from accelerate import init_empty_weights
 
     from .diffusion_text_encoder_trim import config_ties_lm_head, trim_text_encoder
 
+    keys = weight_keys(header)
+    short = _config_of_short_file(keys, config, family)
     with init_empty_weights(include_buffers = False):
-        encoder = encoder_cls(config)
+        encoder = encoder_cls(config if short is None else short)
+    _drop_parts_not_read(encoder, keys, family, short is not None)
     if trim_lm_head:
         trim_text_encoder(encoder)
     expected = _expected_shapes(encoder)
@@ -545,7 +613,12 @@ def _fit_text_encoder(
     if config_ties_lm_head(config) and "lm_head.weight" in expected:
         tied = ("lm_head.weight",)
     try:
-        mapping = match_keys(_file_logical_shapes(header, layers), expected, tied_missing = tied)
+        mapping = match_keys(
+            _file_logical_shapes(header, layers),
+            expected,
+            tied_missing = tied,
+            unread = _UNREAD_BRANCH.get(encoder_cls.__name__) if short is None else _TEXT_NORM,
+        )
     except ComponentFileError as exc:
         raise ComponentFileError(
             f"'{os.path.basename(path)}' does not fit this pipeline's {encoder_cls.__name__}: {exc}"
@@ -560,6 +633,7 @@ def build_text_encoder(
     config: Any,
     dtype: Any,
     trim_lm_head: bool = False,
+    family: Optional[str] = None,
     logger: Any = None,
 ) -> Any:
     """Build encoder_cls from config and load the ComfyUI file strictly on CPU; pipeline assembly places it."""
@@ -571,7 +645,9 @@ def build_text_encoder(
     name = os.path.basename(path)
     header, _ = read_safetensors_header(path)
     layers = quant_layers(path)
-    encoder, mapping, tied = _fit_text_encoder(path, header, encoder_cls, config, trim_lm_head)
+    encoder, mapping, tied = _fit_text_encoder(
+        path, header, encoder_cls, config, trim_lm_head, family
+    )
 
     from .diffusion_comfy_block import BLOCK_SIZES, decode_layer, dequant_block
     from .diffusion_comfy_quant import _dequant
@@ -581,6 +657,7 @@ def build_text_encoder(
     kept_int8 = 0
     with safe_open(path, framework = "pt", device = "cpu") as handle:
         for src, dst in mapping.mapping.items():
+            raise_if_load_stopped()
             layer = layers.get(src[: -len(".weight")]) if src.endswith(".weight") else None
             if layer is None:
                 tensor = handle.get_tensor(src)
@@ -720,6 +797,26 @@ def build_text_encoder(
             kept_int8,
             len(mapping.dead_unexpected),
         )
+        full = getattr(getattr(config, "text_config", None), "num_hidden_layers", None)
+        kept = getattr(getattr(encoder.config, "text_config", None), "num_hidden_layers", None)
+        if kept != full:
+            logger.info(
+                "diffusion.comfy_components: %s holds the first %s of %s text layers, all that %s reads",
+                name,
+                kept,
+                full,
+                family,
+            )
+        branch = _UNREAD_BRANCH.get(encoder_cls.__name__)
+        left_out = [k for k in mapping.dead_unexpected if branch is not None and branch.search(k)]
+        if left_out:
+            logger.info(
+                "diffusion.comfy_components: %s: left out %d weights that %s does not use, e.g. %s",
+                name,
+                len(left_out),
+                encoder_cls.__name__,
+                left_out[0],
+            )
     return encoder
 
 
@@ -825,6 +922,14 @@ def _fit_vae(name: str, raw: dict, kind: str, vae_cls: Any, config: dict) -> tup
     with init_empty_weights():
         vae = vae_cls.from_config(config)
     expected = _expected_shapes(vae)
+    if kind == "ldm_kl":
+        # Published flux2-vae.safetensors nests these; diffusers' converter reads top-level names only.
+        for nested in ("encoder.quant_conv", "decoder.post_quant_conv"):
+            for part in ("weight", "bias"):
+                source = f"{nested}.{part}"
+                target = source.partition(".")[2]
+                if source in raw and target in expected and target not in converted:
+                    converted[target] = raw[source]
     converted = fit_conv_shapes(converted, expected)
     try:
         match_keys(
@@ -866,6 +971,7 @@ def build_vae(
     for key, tensor in converted.items():
         if key not in expected:
             continue
+        raise_if_load_stopped()
         if tensor.is_floating_point() and dtype is not None and tensor.dtype != dtype:
             tensor = tensor.to(dtype)
         state[key] = tensor.contiguous()
@@ -1186,7 +1292,7 @@ def verify_override_fit(
             )
             continue
         trim = component == "text_encoder" and family_trims_lm_head(family)
-        _fit_text_encoder(path, header, cls, config, trim)
+        _fit_text_encoder(path, header, cls, config, trim, family)
         if requested not in (None, TE_QUANT_INT8) and any(
             layer.convrot and layer.format == "int8_tensorwise"
             for layer in quant_layers(path).values()
@@ -1238,6 +1344,7 @@ def load_override_modules(
             config = config,
             dtype = dtype,
             trim_lm_head = trim,
+            family = family,
             logger = logger,
         )
     return dict(overrides.modules)

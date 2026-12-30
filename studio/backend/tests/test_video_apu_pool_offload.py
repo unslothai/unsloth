@@ -12,7 +12,7 @@ import core.inference.diffusion_memory as dm
 import core.inference.video as V
 from core.inference.diffusion_device import DiffusionDeviceTarget
 from core.inference.diffusion_memory import DeviceMemory, UnifiedMemoryShortfallError
-from .test_diffusion_apu_pool_offload import OVERRIDE, SWITCH, _pc
+from .test_diffusion_apu_pool_offload import OVERRIDE, SWITCH, _busy_gpu, _pc
 from .test_diffusion_apu_pool_windows import _windows_pc
 from .test_video_backend import fake_runtime  # noqa: F401 - fixture
 
@@ -20,6 +20,7 @@ GIB = 1024
 GB = 1000**3
 WAN_5B = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
 LTX_25 = "Lightricks/LTX-2.5-Diffusers"
+LTX_23 = "unsloth/LTX-2.3-GGUF"
 
 
 def _target(
@@ -316,6 +317,38 @@ def test_ram_the_app_holds_counts_with_no_model_listed(monkeypatch, sizes):
     monkeypatch.setattr(gpu_arbiter, "residents", dict)
     monkeypatch.setattr(V, "replaceable_ram_mib", lambda _now: 20 * GIB)
     assert _before_download("ltx-2.5", LTX_25, kind = "gguf", file_gb = 16.0) is None
+
+
+@pytest.mark.parametrize("ram_free_gib, refused", [(54, False), (48, True)])
+def test_a_container_with_a_busy_gpu_is_asked_what_the_load_asks(
+    monkeypatch, sizes, ram_free_gib, refused
+):
+    _pc(monkeypatch, ram_gib = 56, pool_gib = 47, ram_free_gib = ram_free_gib)
+    _busy_gpu(monkeypatch, 34, 47)
+    _target(monkeypatch)
+    monkeypatch.setattr(V, "replaceable_ram_mib", lambda _now: 0)
+    message = _before_download("ltx-2", LTX_23, kind = "gguf", file_gb = 22.0)
+    assert (message is not None) is refused
+
+
+def test_room_the_outgoing_model_leaves_on_the_gpu_is_not_room_beside_it(monkeypatch, sizes):
+    from core.inference import gpu_residency
+
+    _pc(monkeypatch, ram_gib = 56, pool_gib = 47, ram_free_gib = 54)
+    _busy_gpu(monkeypatch, 34, 47)
+    _target(monkeypatch)
+    monkeypatch.setattr(V, "replaceable_ram_mib", lambda _now: 0)
+    monkeypatch.setattr(gpu_residency, "media_load_frees_vram_mib", lambda: {0: 13 * GIB})
+    assert _before_download("ltx-2", LTX_23, kind = "gguf", file_gb = 22.0) is not None
+
+
+def test_memory_the_outgoing_model_holds_on_the_gpu_is_not_free_ram(monkeypatch, sizes):
+    _pc(monkeypatch, ram_gib = 56, pool_gib = 47, ram_free_gib = 48)
+    _busy_gpu(monkeypatch, 34, 47)
+    _target(monkeypatch)
+    monkeypatch.setattr(V, "replaceable_ram_mib", lambda _now: 0)
+    monkeypatch.setattr(V.VideoBackend, "_outgoing_device_mib", lambda *_a: 6 * GIB)
+    assert _before_download("ltx-2", LTX_23, kind = "gguf", file_gb = 22.0) is not None
 
 
 def test_the_answer_before_a_download_is_never_stricter_than_the_load(

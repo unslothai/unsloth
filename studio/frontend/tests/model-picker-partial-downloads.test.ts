@@ -426,7 +426,7 @@ test("a partial pick carries no load identity", () => {
     /isDownloaded: routeSearch\.loadId\n?\s*\? true/,
     "a routed loadId is still read as downloaded",
   );
-  assert.ok(PICKERS.includes("audioPickSearch(id, { ...meta, task: pickedTask })"));
+  assert.match(PICKERS, /audioPickSearch\(id, \{\s*\.\.\.meta,\s*task: pickedTask,/);
   assert.match(
     read("../src/features/audio/route-search.ts"),
     /loadId: pick\.loadId \?\? undefined,/,

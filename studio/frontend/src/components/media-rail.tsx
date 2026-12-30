@@ -78,12 +78,14 @@ export function MediaRail({
   current,
   onPick,
   onMore,
+  place,
 }: {
   label: string;
   items: readonly MediaRailItem[];
   current: string | undefined;
   onPick: (id: string) => void;
   onMore?: () => void;
+  place?: { right: number; bottom: number };
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const at = items.findIndex((item) => item.id === current);
@@ -152,14 +154,17 @@ export function MediaRail({
 
   return (
     <>
-      <div
-        aria-hidden="true"
-        className="media-rail-scrim pointer-events-none absolute inset-y-0 left-0 w-32 max-sm:inset-x-0 max-sm:top-auto max-sm:h-32 max-sm:w-auto"
-      />
+      {!place && (
+        <div
+          aria-hidden="true"
+          className="media-rail-scrim pointer-events-none absolute inset-y-0 left-0 w-32 max-sm:inset-x-0 max-sm:top-auto max-sm:h-32 max-sm:w-auto"
+        />
+      )}
       <div
         ref={scroller}
         role="group"
         aria-label={label}
+        style={place && { left: "auto", ...place }}
         onScroll={onScroll}
         className="edge-fade-scroll absolute inset-y-0 left-0 z-10 overflow-x-hidden overflow-y-auto overscroll-contain sm:[--fade-start:2.5rem] [overflow-anchor:none] max-sm:inset-x-0 max-sm:top-auto max-sm:overflow-x-auto max-sm:overflow-y-hidden"
       >

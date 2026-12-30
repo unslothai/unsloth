@@ -122,11 +122,12 @@ test("marks reach the model as notes, plain words untouched", () => {
   assert.match(edit.describePrompt("", { drawn: false, pins }), /^At pin 1: red\nAt pin 2: blue\n/);
 });
 
-const precisionTrigger = await import("../src/features/model-picker/components/model-selector/loaded-precision-trigger.ts");
+const mediaNames = await import("../src/lib/loaded-media-name.ts");
 type Model = { kind: string; id: string; label: string };
 const models = loadWithStubs<{
-  chosenModel: (models: Model[], picked: string | null, known: boolean) => Model | null;
-  editModels: (status: object | null, downloaded: object[], connected: object[], nameOf: (repo: string) => string) => Model[];
+  chosenModel: (models: Model[], picked: { id: string; over: string | null } | null, known: boolean) => Model | null;
+  storedPick: (text: string | null) => { id: string; over: string | null } | null;
+  editModels: (status: object | null, downloaded: object[], connected: object[]) => Model[];
   editRequest: (model: Model, ask: object) => Record<string, unknown>;
   maxReferences: (model: object) => number;
 }>(new URL("../src/features/images/edit-bar/edit-models.ts", import.meta.url), {
@@ -137,16 +138,10 @@ const models = loadWithStubs<{
   "../image-size": sizes,
   "../lib/connected-models": connected,
   "./edit-download": {},
-  "@/features/media-catalog/use-media-catalog": {},
-  "@/features/model-picker": {},
-  "@/features/model-picker/components/model-selector/model-catalog": {},
-  "@/features/model-picker/components/model-selector/loaded-precision-trigger": precisionTrigger,
-  "@/hooks/use-host-class": {},
-  "@/lib/resolved-precision": { loadedTransformerPrecisionLabel: () => "FP8" },
+  "@/i18n": { translate: (key: string) => key },
+  "@/lib/loaded-media-name": mediaNames,
 });
-const { editModels: modelsNamed, editRequest, maxReferences } = models;
-const editModels = (now: object | null, onDisk: object[], linked: object[]) =>
-  modelsNamed(now, onDisk, linked, (repo) => `named ${repo} (Fast FP8)`);
+const { editModels, editRequest, maxReferences } = models;
 const status = { loaded: true, repo_id: "u/klein", gguf_filename: "q4.gguf", family: "flux.3-klein", workflows: ["txt2img", "edit"] };
 const onDisk = { name: "u/klein", model_path: "u/klein", gguf_filename: "q4.gguf", loaded: true };
 const hosted = { provider_id: "p1", provider_name: "OpenAI", id: "gpt-image", label: "GPT Image", max_inputs: 16, choices: [] };
@@ -154,7 +149,7 @@ const hosted = { provider_id: "p1", provider_name: "OpenAI", id: "gpt-image", la
 test("only models that can edit are offered, and a pick survives its load", () => {
   assert.deepEqual(editModels(status, [onDisk], [hosted]).map((model) => model.kind), ["loaded", "connected"]);
   assert.equal(editModels(null, [onDisk], [])[0].id, editModels(status, [onDisk], [])[0].id);
-  assert.deepEqual(editModels(status, [], [hosted]).map(({ label }) => label), ["named u/klein", "GPT Image"], "as the prompt bar names a loaded one");
+  assert.deepEqual(editModels(status, [], [hosted]).map(({ label }) => label), ["klein", "GPT Image"], "as the prompt bar names a loaded one");
   assert.deepEqual(editModels({ ...status, workflows: ["txt2img"] }, [], [{ ...hosted, remote: { workflows: ["txt2img"] } }]), []);
 });
 
@@ -168,6 +163,19 @@ test("an edit goes to the picked model at the picture's size, saved under the us
   assert.equal(send(editModels({ ...status, workflows: ["reference"] }, [], [])[0])[0], "reference");
   const remote = { workflows: ["edit"], defaults: { steps: 4, guidance: 1 }, conditioning: {} };
   assert.deepEqual(send(editModels(null, [], [{ ...hosted, remote }])[0]).slice(3), ["add a hat", "p1", 4]);
+});
+
+test("the loaded model must accept all the references in an edit", () => {
+  const request = (limit: number, references: string[]) => {
+    const conditioning = { multi_image_edit: true, max_condition_images: limit + 1 };
+    const [model] = editModels({ ...status, conditioning }, [], []);
+    return editRequest(model, { prompt: "Edit", title: "Edit", image: "data:", width: 768, height: 512, references });
+  };
+  assert.throws(() => request(0, ["a"]), /noReferences/);
+  assert.throws(() => request(2, ["a", "b", "c"]), /referenceLimit/);
+  assert.equal(request(0, []).reference_images, undefined);
+  assert.deepEqual(request(2, ["a", "b"]).reference_images, ["a", "b"]);
+  assert.deepEqual(request(3, ["a", "b", "c"]).reference_images, ["a", "b", "c"]);
 });
 
 test("every edit reaches a model that rewrites prompts as it was sent", () => {
@@ -196,7 +204,7 @@ const connectionRun = loadWithStubs(new URL("../src/features/images/connection-r
 const editJob = (stubs: Record<string, unknown>) =>
   loadWithStubs<Job>(new URL("../src/features/images/edit-bar/edit-job.ts", import.meta.url), {
     zustand,
-    "@/components/image-viewer": {},
+    "@/components/image-viewer": { placeEdit: async () => {}, retainPhoto: () => {} },
     "@/features/auth": { getAuthSessionEpoch: () => 1, authFetch: async () => ({}) },
     "@/i18n": { translate: (key: string) => key },
     "../connection-cancel": {},
@@ -302,15 +310,47 @@ test("an edit finished after moving to another picture lands beside its own orig
 });
 
 test("a picture never goes to a connected model the user did not pick", () => {
-  const { chosenModel } = models;
+  const chosenModel = (offered: Model[], id: string | null, listed: boolean) =>
+    models.chosenModel(offered, models.storedPick(id), listed);
   const [cloud] = editModels(null, [], [hosted]);
   const local = editModels(status, [onDisk], [])[0];
   assert.equal(chosenModel([cloud], local.id, false), null, "the local models are not listed yet");
   assert.equal(chosenModel([cloud], null, false), null);
   assert.equal(chosenModel([cloud], local.id, true), null, "the picked local model is gone");
   assert.equal(chosenModel([cloud], null, true), cloud);
-  assert.equal(chosenModel([local, cloud], cloud.id, false), cloud);
+  assert.equal(models.chosenModel([local, cloud], { id: cloud.id, over: local.id }, false), cloud);
   assert.equal(chosenModel([local, cloud], "local:gone:", true), local);
+});
+
+test("the loaded model edits, unless another one was picked while it was loaded", () => {
+  const { chosenModel, storedPick } = models;
+  const other = { name: "u/other", model_path: "u/other", repo_id: "u/other", gguf_filename: null };
+  const offered = editModels(status, [onDisk, other], [hosted]);
+  const [loaded, second, cloud] = offered;
+  assert.equal(second.label, "other");
+  assert.equal(chosenModel(offered, { id: second.id, over: null }, true), loaded, "a pick of an earlier day");
+  assert.equal(chosenModel(offered, { id: cloud.id, over: "local:gone:" }, true), loaded);
+  assert.equal(chosenModel(offered, { id: second.id, over: loaded.id }, true), second);
+  assert.equal(chosenModel(editModels(null, [onDisk, other], []), { id: second.id, over: loaded.id }, true)?.id, second.id);
+  assert.deepEqual(storedPick('{"id":"a","over":"b"}'), { id: "a", over: "b" });
+  assert.deepEqual([storedPick("{broken"), storedPick(null)], [null, null]);
+});
+
+const offerStubs = Object.fromEntries(
+  ["@hugeicons/core-free-icons", "@hugeicons/react", "react", "@/components/ui/button", "@/components/ui/dropdown-menu", "@/components/ui/info-hint", "@/features/hub/download-manager", "@/features/hub/stores/hf-token-store", "@/features/media-catalog/use-media-catalog", "@/features/media-catalog/use-starter-cards", "@/features/model-picker/components/model-selector/model-catalog", "@/hooks/use-host-class", "@/i18n", "@/lib/loaded-media-name", "@/lib/diffusion-pipeline-load-target", "../api", "../examples/fox-watercolor.webp", "../examples/fox.webp", "../lib/model-note", "./edit-offer.css", "react/jsx-runtime"].map((name) => [name, {}]),
+);
+
+test("other models are offered beside the listed ones, but not while one is arriving", () => {
+  const { editOffers } = loadWithStubs<{
+    editOffers: (cards: object[], models: Model[], edits: (id: string) => boolean) => { option: { id: string } }[];
+  }>(new URL("../src/features/images/edit-bar/edit-offer.tsx", import.meta.url), offerStubs);
+  const card = (id: string, workflow = "create") => ({ entry: { id, workflow }, option: { id, meta: {} } });
+  const cards = [card("u/klein"), card("u/both"), card("u/draws"), card("u/edits", "edit")];
+  const offered = (models: Model[]) => editOffers(cards, models, (id) => id !== "u/draws" && id !== "u/edits").map(({ option }) => option.id);
+  const listed = editModels(status, [onDisk], []);
+  assert.deepEqual(offered(listed), ["u/both", "u/edits"]);
+  assert.deepEqual(offered([]), ["u/klein", "u/both", "u/edits"]);
+  assert.deepEqual(offered([{ kind: "arriving", id: "local:u/both:", label: "both" }, ...listed]), []);
 });
 
 test("an edit says where its picture came from, and which unsaved chat it belongs to", () => {

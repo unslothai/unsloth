@@ -1461,6 +1461,8 @@ class BackgroundCompile:
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
         self._closed = threading.Event()
+        # Ended early for a LoRA: the caller arms a new compile once no LoRA is on.
+        self.stopped = False
         # recording -> compiling -> done | failed
         self.state = "recording"
         self.error: Optional[str] = None
@@ -1787,6 +1789,10 @@ class BackgroundCompile:
                 self._last_yield = end
 
     def _yield_point(self) -> None:
+        if self.stopped:
+            raise _Closed()
+        if not self.yields():
+            return  # a transformer never parks between its blocks, it is frozen instead
         self.yield_points += 1
         if self._closed.is_set():
             raise _Closed()
@@ -1951,6 +1957,14 @@ class BackgroundCompile:
             thread.join(poll_s)
         return time.perf_counter() - t0
 
+    def stop(self, cancel: Any = None) -> float:
+        """Ends the compile at its next block, as close() does, but leaves the module and can be cancelled."""
+        self.stopped = True
+        self._closed.set()
+        with self._cv:
+            self._cv.notify_all()
+        return self.wait(cancel)
+
     def kick(self) -> bool:
         with self._lock:
             if self.state == "compiling":
@@ -2001,7 +2015,7 @@ class BackgroundCompile:
     def _run(self) -> None:
         t0 = time.perf_counter()
         token = _NO_CAPTURE.set(True)
-        _ACTIVE.set(self if self.yields() else None)
+        _ACTIVE.set(self)
         self._tid = threading.get_ident()
         try:
             import torch

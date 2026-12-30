@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
 
+/* As in tailwindcss: a page can load this file before index.css, and the first mention sets the order. */
+@layer theme, base, components, utilities;
+
 /* The panel row recolours descendants with !important; base-layer !important wins. */
 @layer base {
 	.unsloth-plus-menu .create-image-eject,

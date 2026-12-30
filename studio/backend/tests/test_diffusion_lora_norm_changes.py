@@ -551,3 +551,54 @@ def test_two_cards_running_one_model_refuse_the_file(tmp_path):
     from core.inference.diffusion_tp2 import adapter_file_refusal
     state, _changes, _deltas = _state(krea2(), "krea-2")
     assert "norms or biases" in adapter_file_refusal(_save(tmp_path, state))
+
+
+def test_a_first_loads_cache_never_keeps_the_changes_of_a_lora(tmp_path, monkeypatch):
+    """The cache is written from the live weights while the first pictures run."""
+    import json
+    import threading
+
+    import test_diffusion_cast_cache as cast
+    from core.inference import diffusion as D
+    from core.inference import diffusion_cast_cache as CC
+
+    cast.cache_root.__wrapped__(tmp_path, monkeypatch)
+    family = "qwen-image-2.1"
+    pipe = qwen21()
+    pipe.transformer.float().save_pretrained(tmp_path / "transformer")
+    index = {"transformer": ["diffusers", type(pipe.transformer).__name__]}
+    (tmp_path / "model_index.json").write_text(json.dumps(index))
+    (cand,) = D._image_cast_candidates(
+        types.SimpleNamespace(name = family), str(tmp_path), dtype = torch.bfloat16, base = None
+    )
+    pipe.transformer = cast._dense(cand)
+    state, changes, _deltas = _state(pipe, family)
+    # layers the writer has not reached stop it by their new names, so take the ones it is past or never reads
+    late = {k: v for k, v in state.items() if "img_in." in k or lc.is_change(k)}
+    plain = {k: v.clone() for k, v in pipe.transformer.state_dict().items()}
+    name = next(iter(changes))
+    reached, go_on, real = threading.Event(), threading.Event(), CC._write
+
+    def slow(path, cand, metadata, hasher, reader):
+        read = reader.tensor
+
+        def tensor(key):
+            if key == name:
+                reached.set()
+                assert go_on.wait(60)
+            return read(key)
+
+        reader.tensor = tensor
+        return real(path, cand, metadata, hasher, reader)
+
+    monkeypatch.setattr(CC, "_write", slow)
+    writes = CC.defer_writes(pipe, [cand])
+    assert writes.start() and reached.wait(60)
+    # the change waits for the writer to stop, so let it run on once it was told to
+    threading.Thread(target = lambda: (writes._cancel.wait(5), go_on.set()), daemon = True).start()
+    lf.load_adapter(pipe, _save(tmp_path, late), "x", family)
+    lf.set_adapter_weights(pipe, ["x"], [1.0])
+    assert writes.wait(60)
+    assert not torch.equal(_params(pipe, family)[name], plain[name])
+    kept = CC.read(cand)
+    assert kept is None or torch.equal(kept.state_dict()[name], plain[name])

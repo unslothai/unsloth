@@ -115,5 +115,6 @@ def test_the_stamp_reads_an_object_config_too():
 
 def test_the_stamp_is_applied_at_every_site_that_writes_a_synthetic_config():
     source = open(LOADER, encoding = "utf-8").read()
-    assert source.count('"llm_int8_skip_modules": _loaded_skip_modules(model.config)') == 2
+    assert source.count("quantization_config = _bnb_config_for_saves(model.config)") == 2
+    assert source.count("quantization_config = _asked_config_for_saves(model.config, ") == 2
     assert '"llm_int8_skip_modules": None' not in source

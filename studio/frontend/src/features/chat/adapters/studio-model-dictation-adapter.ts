@@ -10,6 +10,7 @@ import {
   type AudioCppRuntimeStatus,
   isAudioCppFolderId,
 } from "../../audio/audio-cpp-catalog";
+import { usePlatformStore } from "@/config/env";
 import { authFetch } from "@/features/auth";
 import { listGgufVariants } from "@/features/hub/inventory/api";
 import { hubTokenHeader } from "@/features/hub/lib/hub-token-header";
@@ -319,11 +320,25 @@ function queueSttLifecycle<T>(operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
+/** Skips the Transformers check (imports PyTorch) when another engine serves the model. */
 export async function fetchSttStatus(
   refreshKey?: number,
   model?: string,
   signal?: AbortSignal,
-  checkTransformers = true,
+  engine?: SttEngine,
+): Promise<SttStatus> {
+  if (model) {
+    const light = await requestSttStatus(refreshKey, model, signal, false);
+    if (sttEngineStatusFor(light, model, engine) !== light.transformers) return light;
+  }
+  return requestSttStatus(refreshKey, model, signal, true);
+}
+
+async function requestSttStatus(
+  refreshKey: number | undefined,
+  model: string | undefined,
+  signal: AbortSignal | undefined,
+  checkTransformers: boolean,
 ): Promise<SttStatus> {
   const params = new URLSearchParams();
   if (refreshKey !== undefined) params.set("refresh", String(refreshKey));
@@ -341,7 +356,7 @@ export async function fetchSttStatus(
 
 /** Residency only: skips the Transformers check, which imports PyTorch and Transformers. */
 export function fetchSttStatusLight(model?: string): Promise<SttStatus> {
-  return fetchSttStatus(undefined, model, undefined, false);
+  return requestSttStatus(undefined, model, undefined, false);
 }
 
 /** Without whisper-server a curated Whisper is served by Transformers, so fall back to it. */
@@ -576,6 +591,7 @@ export function unloadSttModel(
 
 export class StudioModelDictationAdapter implements DictationAdapter {
   private readonly chatId: string | null | undefined;
+  private readonly hasRecordingBar: boolean;
   private readonly language: string | undefined;
   private readonly detectLanguage: boolean;
   private readonly microphone: MediaStream | null | undefined;
@@ -583,6 +599,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
   constructor(
     options: {
       chatId?: string | null;
+      hasRecordingBar?: boolean;
       language?: string;
       detectLanguage?: boolean;
       /** Pre-opened stream from system-wide voice typing's warm microphone. */
@@ -590,6 +607,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
     } = {},
   ) {
     this.chatId = options.chatId;
+    this.hasRecordingBar = options.hasRecordingBar ?? options.chatId !== null;
     this.language = options.language;
     this.detectLanguage = options.detectLanguage === true;
     this.microphone = options.microphone;
@@ -656,7 +674,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       ? null
       : sttModelVariant(sessionModel, settings.sttGgufVariant);
     const sessionChatId = resolveDictationChatId(this.chatId);
-    const hasRecordingBar = this.chatId !== null;
+    const hasRecordingBar = this.hasRecordingBar;
     const sessionVocabulary = settings.dictionary;
     const progress = createDictationProgress();
     const events = createDictationEvents();
@@ -849,7 +867,11 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         chunks: [],
         startedAt: performance.now(),
         voiced: false,
-        recorder: createAudioRecorder(stream, mimeType),
+        recorder: createAudioRecorder(
+          stream,
+          mimeType,
+          !usesExternalEndpoint && usePlatformStore.getState().wavDictation,
+        ),
       };
       currentSeg = seg;
       silenceMs = 0;

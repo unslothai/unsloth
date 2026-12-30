@@ -1683,9 +1683,10 @@ def _family_from_content(
 ) -> Optional[DiffusionFamily]:
     from .diffusion_content import local_pick_file, resolve_family_with_content
     from .diffusion_own_files import own_prequant_file
+    from utils.models.gguf_metadata import is_tokenized_llama_gguf
 
     path = local_pick_file(repo_id, gguf_filename)
-    if not path:
+    if not path or (fam is None and is_tokenized_llama_gguf(path)):
         return fam
     needles = [repo_id] + ([f"{repo_id}/{gguf_filename}"] if gguf_filename else [])
     vetoed = fam is None and any(
@@ -2126,6 +2127,7 @@ _GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     ("mossimage", 25, 2.5),
     ("kromoss", 25, 2.5),
     ("sdxl-turbo", 1, 0.0),
+    ("sd_xl_turbo", 1, 0.0),
     ("stable-diffusion-xl", 25, 7.0),
     ("sdxl", 25, 7.0),
     # Must precede the base repo key.
@@ -2141,6 +2143,7 @@ _GENERATION_DEFAULT_FALLBACK = (9, 0.0)
 _NATIVE_SIZES: tuple[tuple[str, int, int], ...] = (
     ("minimax-h3-image", 2048, 2048),
     ("sdxl-turbo", 512, 512),
+    ("sd_xl_turbo", 512, 512),
 )
 # These embed guidance rather than run CFG, so a fast build keeps the row's value.
 _EMBEDDED_GUIDANCE_KEYS = ("flux.1", "flux1", "kontext", "flux.2-dev", "hunyuanimage")
@@ -2219,6 +2222,10 @@ def transformer_variant_differs_from_base(
     fam: Any, base: Optional[str], *identifiers: Optional[str]
 ) -> bool:
     """A checkpoint with its own pipeline class must never be replaced by the base's DiT."""
+    from .diffusion_file_recipe import sibling_companions
+
+    if sibling_companions(fam, base, *identifiers) is not None:
+        return True
     if getattr(fam, "pipeline_class_variants", ()) and family_pipeline_class(
         fam, *identifiers
     ) != family_pipeline_class(fam, base):
@@ -3155,11 +3162,15 @@ def sd_cpp_text_encoder_cached_alternatives(repo: str, filename: str, kind: str)
     match = _SD_CPP_LLM_GGUF_QUANT_RE.search(filename)
     if match is None:
         return ()
+    order = _SD_CPP_TEXT_ENCODER_CACHED_ORDER
+    if sd_cpp_text_encoder_quant() is not None:
+        # BF16 does not fit a small Windows PC; without PyTorch it loaded there from the disk, so it stays the last.
+        from .diffusion_memory import vulkan_radeon_chip_dedicated_mib
+        order = order[1:] + (order[:1] if vulkan_radeon_chip_dedicated_mib() is not None else ())
     return tuple(
         _SD_CPP_LLM_GGUF_QUANT_RE.sub(f"-{tag}.gguf", filename)
-        for tag in _SD_CPP_TEXT_ENCODER_CACHED_ORDER
-        # A small Windows PC picked Q4_K_M because BF16 does not fit there.
-        if tag != match.group(1) and not (tag == "BF16" and sd_cpp_text_encoder_quant() is not None)
+        for tag in order
+        if tag != match.group(1)
     )
 
 

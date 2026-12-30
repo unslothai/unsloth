@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -301,19 +302,10 @@ def test_a_prompt_becomes_qwen3_asr_context_in_the_system_turn():
 
 
 def test_the_engine_is_unavailable_without_pyav(monkeypatch):
-    import builtins
-
     monkeypatch.setattr(mtmd_mod, "find_llama_server_binary", lambda: "/bin/llama-server")
     assert mtmd_mod.is_available() is True
 
-    real_import = builtins.__import__
-
-    def no_av(name, *args, **kwargs):
-        if name == "av":
-            raise ImportError("No module named 'av'")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", no_av)
+    monkeypatch.setitem(sys.modules, "av", None)
     assert mtmd_mod.is_available() is False
 
 

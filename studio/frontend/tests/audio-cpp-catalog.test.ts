@@ -19,6 +19,7 @@ import {
   audioCppModelFor,
   audioCppWorkflowsFor,
   isAudioCppFolderId,
+  listingForTool,
 } from "../src/features/audio/audio-cpp-catalog.ts";
 import { formatBytes } from "../src/features/hub/lib/format.ts";
 import {
@@ -89,6 +90,7 @@ import { readAudioWorkspaceSource } from "./helpers/audio-workspace.ts";
 
 registerBundlerResolver();
 installLocalStorageFake();
+const { toolsOf } = await import("../src/features/audio/model-tools.ts");
 const {
   ENGLISH_ONLY_STT_MODELS,
   isSttModelId,
@@ -112,6 +114,22 @@ const MINIMAX_GGUF = "audio-cpp/MiniMax-Music3-GGUF";
 const YUE2 = "audio-cpp/Yue2-3B-GGUF";
 
 const BRAND = /audio\.cpp|audiocpp/i;
+
+test("mixed listings select only compatible files and keep legacy listings intact", () => {
+  const chat = { quant: "chat", audio_tools: null };
+  const voice = { quant: "voice", audio_tools: ["speak"] };
+  const mixed = { default_variant: "chat", variants: [chat, voice] };
+  assert.deepEqual(listingForTool(mixed, "speak"), {
+    default_variant: "voice",
+    variants: [voice],
+  });
+  assert.deepEqual(listingForTool(mixed, "transcribe"), {
+    default_variant: null,
+    variants: [],
+  });
+  const legacy = { variants: [chat, { quant: "other" }] };
+  assert.equal(listingForTool(legacy, "speak"), legacy);
+});
 
 test("recommended ids are unique and name their Hub repo or package folder", () => {
   const ids = new Set(AUDIO_CPP_MODELS.map((model) => model.id.toLowerCase()));
@@ -450,9 +468,9 @@ const STT_PICKER_EXCLUDED: Readonly<Record<string, string>> = {};
 
 test("Settings > Voice lists every ASR model the Transcribe page offers", () => {
   const transcribe = new Set(
-    AUDIO_CATALOG.filter((group) => group.task === "stt").map((group) =>
-      group.canonicalId.toLowerCase(),
-    ),
+    AUDIO_CATALOG.filter((group) =>
+      toolsOf({ id: group.canonicalId })?.includes("transcribe"),
+    ).map((group) => group.canonicalId.toLowerCase()),
   );
   const settings = new Set(
     STT_PICKER_MODELS.map((model) => {
@@ -480,13 +498,13 @@ test("Settings > Voice lists every ASR model the Transcribe page offers", () => 
 });
 
 test("Transcribe's other ASR folders are listed by id, after the keyed models", () => {
-  assert.equal(AUDIO_CPP_STT_FOLDER_IDS.length, 17);
+  assert.equal(AUDIO_CPP_STT_FOLDER_IDS.length, 18);
   const keyedFolders = new Set(
     AUDIO_CPP_DICTATION_MODELS.map((model) => model.id),
   );
   for (const id of AUDIO_CPP_STT_FOLDER_IDS) {
     assert.ok(isAudioCppFolderId(id), id);
-    assert.equal(audioCppModelFor(id)?.task, "asr", id);
+    assert.ok(toolsOf({ id })?.includes("transcribe"), id);
     assert.ok(!keyedFolders.has(id), `${id} is listed twice`);
     assert.equal(sttEngineForRepoId(id), "audiocpp", id);
     assert.ok(isSttModelId(id), id);

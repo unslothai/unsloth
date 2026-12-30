@@ -8,6 +8,7 @@ import errno
 import functools
 import hashlib
 import http.client
+import importlib.util
 import json
 import os
 import stat
@@ -64,7 +65,11 @@ if _flag in ("1", "true", "yes") or (
         if _TRUSTSTORE_VENDOR not in sys.path:
             sys.path.append(_TRUSTSTORE_VENDOR)
         import truststore
-        truststore.inject_into_ssl()
+        if "urllib3" in sys.modules or "requests" in sys.modules:
+            truststore.inject_into_ssl()
+        else:
+            import ssl
+            ssl.SSLContext = truststore.SSLContext
     except Exception:
         pass
 del _flag, _owned
@@ -2036,6 +2041,19 @@ class CudaRuntimePreference:
     selection_log: list[str]
 
 
+def _cuda_version_of_unloaded_torch(host: Any, gpu_hidden_by_mask: bool) -> str | None:
+    try:
+        spec = None if "torch" in sys.modules else importlib.util.find_spec("torch")
+        text = Path(spec.origin).with_name("version.py").read_text("utf-8") if spec else ""
+    except (OSError, TypeError, ValueError):
+        return None
+    found = re.search(r"^cuda\b[^=]*=\s*['\"]((\d+)[\d.]*)['\"]", text, re.MULTILINE)
+    driver = host.driver_cuda_version
+    if found and (gpu_hidden_by_mask or (driver and driver[0] >= int(found[2]))):
+        return found[1]
+    return None
+
+
 def detect_torch_cuda_runtime_preference(
     host: Any, *, gpu_hidden_by_mask: bool = False
 ) -> CudaRuntimePreference:
@@ -2050,13 +2068,16 @@ def detect_torch_cuda_runtime_preference(
         )
         return CudaRuntimePreference(runtime_line = None, selection_log = selection_log)
 
+    unloaded = _cuda_version_of_unloaded_torch(host, gpu_hidden_by_mask)
+    torch = None
     try:
-        import torch
+        if unloaded is None:
+            import torch
     except Exception as exc:
         selection_log.append(f"torch_cuda_preference: import failed: {exc}")
         return CudaRuntimePreference(runtime_line = None, selection_log = selection_log)
 
-    cuda_version = getattr(getattr(torch, "version", None), "cuda", None)
+    cuda_version = unloaded or getattr(getattr(torch, "version", None), "cuda", None)
     if not isinstance(cuda_version, str) or not cuda_version.strip():
         selection_log.append(
             "torch_cuda_preference: torch.version.cuda missing; skipping Torch shortcut"
@@ -2071,7 +2092,7 @@ def detect_torch_cuda_runtime_preference(
         )
     else:
         try:
-            cuda_available = bool(torch.cuda.is_available())
+            cuda_available = unloaded is not None or bool(torch.cuda.is_available())
         except Exception as exc:
             selection_log.append(f"torch_cuda_preference: torch.cuda.is_available() failed: {exc}")
             return CudaRuntimePreference(runtime_line = None, selection_log = selection_log)

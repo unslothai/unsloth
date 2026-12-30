@@ -221,9 +221,9 @@ import {
 } from "./lib/apply-inference-status-to-store";
 import {
   type ComparePaneKey,
-  useCompareReasoningStore,
   withComparePaneReasoning,
 } from "./stores/compare-reasoning-store";
+import { setCompareThinking } from "./stores/compare-settings-store";
 import {
   resyncInferenceStatusAfterServerModelChange,
   syncModelCapabilities,
@@ -732,6 +732,7 @@ export function SharedComposer({
   model1ThreadId,
   model2ThreadId,
   sendUnavailableReason,
+  historyLoading = false,
   requireStableCheckpoint = false,
 }: {
   draftId: string;
@@ -746,6 +747,7 @@ export function SharedComposer({
   model1ThreadId?: string;
   model2ThreadId?: string;
   sendUnavailableReason?: string;
+  historyLoading?: boolean;
   requireStableCheckpoint?: boolean;
 }): ReactElement {
   const t = useT();
@@ -853,8 +855,6 @@ export function SharedComposer({
       setCurrentText(next);
     });
   }, [syncDraft, draftSource, setCurrentText]);
-  // Count of attachments still classifying or converting; a ref so runPromptList reads it synchronously.
-  const attachingRef = useRef(0);
   useEffect(() => {
     textRef.current = text;
     pendingImagesRef.current = pendingImages;
@@ -900,13 +900,15 @@ export function SharedComposer({
   const queueRef = useRef<string[]>([]);
   const queueIndexRef = useRef(0);
   const isQueueRunningRef = useRef(false);
+  const compareQueueRef = useRef(false);
+  const [pendingIndex, schedulePrompt] = useState<number | null>(null);
   const prevRunningRef = useRef(false);
   const prevComparingRef = useRef(false);
   const compareStepSucceededRef = useRef(false);
   const compareRunsRef = useRef(
     new CompareRunOwnership<{ modelPath: string; requestId: string }>(),
   );
-  const sendRef = useRef<(() => void) | null>(null);
+  const sendRef = useRef<((queuedPrompt?: string) => void) | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composerSurfaceRef = useSurfaceRef(COMPOSER_INPUT_SELECTOR, textareaRef);
   const pendingFixPrompt = useChatArtifactsStore(
@@ -1030,7 +1032,7 @@ export function SharedComposer({
         ? externalProviders.find((p) => p.id === ext.providerId)
         : undefined;
       if (ext && kimiSearchExcludesThinking(provider?.providerType, ext.modelId)) {
-        useCompareReasoningStore.getState().setChoice(pane, { enabled: !searchOn });
+        setCompareThinking(draftId, pane, { enabled: !searchOn });
       }
     }
   };
@@ -1106,7 +1108,8 @@ export function SharedComposer({
   );
   const mirroredAudioRef = useRef(false);
   useEffect(() => {
-    const [first] = pendingAudio;
+    // The adapter falls back to the mirrored clip on a text-only turn.
+    const first = isQueueRunning ? undefined : pendingAudio[0];
     if (first) {
       setPendingAudioStore(first.base64, first.name);
       mirroredAudioRef.current = true;
@@ -1114,7 +1117,7 @@ export function SharedComposer({
       clearPendingAudioStore();
       mirroredAudioRef.current = false;
     }
-  }, [pendingAudio, setPendingAudioStore, clearPendingAudioStore]);
+  }, [isQueueRunning, pendingAudio, setPendingAudioStore, clearPendingAudioStore]);
 
   const {
     isDictating,
@@ -1164,11 +1167,19 @@ export function SharedComposer({
       return;
     }
     isQueueRunningRef.current = false;
+    schedulePrompt(null);
     setIsQueueRunning(false);
     queueRef.current = [];
     queueIndexRef.current = 0;
     setQueueProgress({ current: 0, total: 0 });
   }
+
+  useEffect(() => {
+    if (pendingIndex === null || historyLoading || !isQueueRunningRef.current) return;
+    schedulePrompt(null);
+    sendRef.current?.(queueRef.current[pendingIndex]);
+  }, [pendingIndex, historyLoading]);
+  useEffect(() => () => { isQueueRunningRef.current = false; }, []);
 
   function advanceQueue() {
     const nextIndex = queueIndexRef.current + 1;
@@ -1183,8 +1194,7 @@ export function SharedComposer({
     toast(translate("chatComposer.toast.queueProgress", { current: nextIndex + 1, total: queueRef.current.length }), {
       description: next.length > 80 ? next.slice(0, 80) + "…" : next,
     });
-    setCurrentText(next);
-    setTimeout(() => { sendRef.current?.(); }, 100);
+    schedulePrompt(nextIndex);
   }
 
   // Stop on a failed step so queued prompts are not burned on incomplete results.
@@ -1199,14 +1209,14 @@ export function SharedComposer({
       });
       return;
     }
-    prevRunningRef.current = false;
     advanceQueue();
   }, [comparing]);
 
   useEffect(() => {
     const wasRunning = prevRunningRef.current;
     prevRunningRef.current = running;
-    if (!isQueueRunningRef.current || !wasRunning || running || comparing) return;
+    // A stale busy poll can fall idle after the Compare effect already advanced.
+    if (compareQueueRef.current || !isQueueRunningRef.current || !wasRunning || running || comparing) return;
     advanceQueue();
   }, [running, comparing]);
 
@@ -1387,12 +1397,10 @@ export function SharedComposer({
 
   const [addingFiles, setAddingFiles] = useState(0);
   const trackAttaching = useCallback(async (work: () => Promise<void>) => {
-    attachingRef.current += 1;
     setAddingFiles((count) => count + 1);
     try {
       await work();
     } finally {
-      attachingRef.current -= 1;
       setAddingFiles((count) => count - 1);
     }
   }, []);
@@ -1480,14 +1488,15 @@ export function SharedComposer({
 
   useEffect(() => () => clearStuckImeTimer(), []);
 
-  async function send() {
-    if (composingRef.current || convertingImages > 0 || addingFiles > 0) {
-      resetPromptQueue();
-      return;
-    }
-    const submittedText = text;
-    const submittedImages = pendingImages;
-    const submittedAudio = pendingAudio;
+  async function send(queuedPrompt?: string) {
+    const queued = queuedPrompt !== undefined;
+    if (
+      !queued &&
+      (isQueueRunningRef.current || composingRef.current || convertingImages > 0 || addingFiles > 0)
+    ) return;
+    const submittedText = queuedPrompt ?? text;
+    const submittedImages = queued ? [] : pendingImages;
+    const submittedAudio = queued ? [] : pendingAudio;
     const msg = submittedText.trim();
     if (!msg && submittedImages.length === 0 && submittedAudio.length === 0) {
       resetPromptQueue();
@@ -1581,9 +1590,11 @@ export function SharedComposer({
       }
     };
     const submittedDraftIsCurrent = () =>
-      textRef.current === submittedText &&
-      pendingImagesRef.current === submittedImages &&
-      pendingAudioRef.current === submittedAudio;
+      queued
+        ? isQueueRunningRef.current
+        : textRef.current === submittedText &&
+          pendingImagesRef.current === submittedImages &&
+          pendingAudioRef.current === submittedAudio;
     const keepChangedDraft = () => {
       releaseCompareModelLifecycle();
       resetPromptQueue();
@@ -1592,11 +1603,13 @@ export function SharedComposer({
       });
     };
     const clearSubmittedDraft = () => {
+      onPairSubmitted();
+      if (queued) return;
+      audioUpload.cancel();
       if (unsentPair) {
         unsavedDraftRef.current = null;
         if (!shareDraft) writeComposerDraft(draftKey, "");
       }
-      onPairSubmitted();
       setCurrentText("");
       setIsWritingExpanded(false);
       setPendingImages([]);
@@ -1668,7 +1681,6 @@ export function SharedComposer({
         keepChangedDraft();
         return;
       }
-      audioUpload.cancel();
       clearSubmittedDraft();
       const run = compareRunsRef.current.begin();
       const compareSignal = run.controller.signal;
@@ -2096,6 +2108,7 @@ export function SharedComposer({
                       ...reasoningCapsFromLoad(resp),
                     },
                     pane,
+                    draftId,
                   ).reasoningEnabled,
                 resp.gguf_variant ?? sel.ggufVariant,
               ),
@@ -2362,7 +2375,6 @@ export function SharedComposer({
           reservations.push(token);
         }
       }
-      audioUpload.cancel();
       clearSubmittedDraft();
       for (const handle of handles) {
         handle.append(content);
@@ -2558,19 +2570,8 @@ export function SharedComposer({
         toast.error(translate("chatComposer.toast.finishDictatingBeforeList"));
         return;
       }
-      // send() cancels an in-flight transcription, which would discard it.
       if (audioUpload.busy) {
         toast.error(translate("chatComposer.toast.waitForTranscriptionBeforeList"));
-        return;
-      }
-      if (
-        pendingImagesRef.current.length > 0 ||
-        pendingAudioRef.current.length > 0 ||
-        attachingRef.current > 0
-      ) {
-        toast.error(translate("chatComposer.toast.removeAttachmentBeforeList"), {
-          description: translate("chatComposer.toast.removeAttachmentBeforeListDescription"),
-        });
         return;
       }
       const hasCompareHandles = Boolean(
@@ -2587,6 +2588,7 @@ export function SharedComposer({
       }
       setPromptStorageOpen(false);
       queueRef.current = filtered;
+      compareQueueRef.current = isGeneralizedCompare;
       queueIndexRef.current = 0;
       isQueueRunningRef.current = true;
       setIsQueueRunning(true);
@@ -2595,12 +2597,9 @@ export function SharedComposer({
         description:
           filtered[0].length > 80 ? `${filtered[0].slice(0, 80)}…` : filtered[0],
       });
-      setCurrentText(filtered[0]);
-      setTimeout(() => {
-        sendRef.current?.();
-      }, 100);
+      schedulePrompt(0);
     },
-    [busy, isDictating, audioUpload.busy, handlesRef, model1?.id, model2?.id, setCurrentText],
+    [busy, isDictating, audioUpload.busy, handlesRef, model1?.id, model2?.id, schedulePrompt],
   );
 
   const plusMenuNodes: Partial<Record<PlusMenuItemId, ReactNode>> = {
@@ -3357,7 +3356,7 @@ export function SharedComposer({
                 variant="primary"
                 size="icon"
                 className="aui-composer-send ml-1.5 size-9 rounded-full"
-                onClick={send}
+                onClick={() => void send()}
                 disabled={!canSend}
                 aria-label={t("promptQueue.sendLabel")}
               >

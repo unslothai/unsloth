@@ -28,6 +28,7 @@ from typing import Any
 
 logger = get_logger(__name__)
 
+from utils.code_integrity import failed_import_message
 from utils.native_tls import activate_native_tls
 from utils.happy_eyeballs import activate_happy_eyeballs
 
@@ -865,7 +866,7 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
             resp_queue,
             {
                 "type": "error",
-                "error": f"Failed to import ML libraries: {exc}",
+                "error": failed_import_message(exc, "Export"),
                 "stack": traceback.format_exc(limit = 20),
                 "ts": time.time(),
             },

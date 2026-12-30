@@ -16,7 +16,7 @@ import {
 import { Folder01Icon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type ComponentProps, type KeyboardEventHandler, type ReactNode, Suspense, lazy, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type ComponentProps, type KeyboardEventHandler, type ReactNode, Suspense, lazy, useContext, useEffect, useRef, useState } from "react";
 
 import { ClearCornerCards } from "@/components/clear-corner-cards";
 import {
@@ -44,12 +44,13 @@ import { cn } from "@/lib/utils";
 import { type MediaInset, type MediaZoom, MediaZoomStage } from "./media-zoom";
 import { MediaRail, type MediaRailItem } from "./media-rail";
 import { MediaTitle } from "./media-title";
+import { MediaViewerPlaceContext, ViewerEditPrompt } from "./media-viewer-place";
 import { type MediaNoun, useProjectSubmenu } from "./project-submenu";
 import "@/features/create/create.css";
 
 export interface MediaViewerActions {
   primary?: { label: string; icon: IconSvgElement; onClick: () => void; disabled?: boolean };
-  onEdit?: () => void;
+  onEdit?: (prompt?: string) => void;
   onDownload?: () => void;
   viewOriginal?: { label: string; onClick: () => void };
   reveal?: { label: string; onClick: () => void };
@@ -64,6 +65,7 @@ export interface MediaViewerActions {
 export interface ViewerEditor {
   read: () => Promise<Blob>;
   galleryId?: string;
+  unsent?: boolean;
   temporaryChat?: string;
   before?: () => Promise<Blob>;
   onEdited: (image: GalleryImage, show: boolean, from: string) => void;
@@ -175,11 +177,13 @@ function GalleryArrow({
   icon,
   onClick,
   className,
+  style,
 }: {
   label: string;
   icon: IconSvgElement;
   onClick?: () => void;
-  className: string;
+  className?: string;
+  style?: CSSProperties;
 }) {
   return (
     <button
@@ -188,6 +192,7 @@ function GalleryArrow({
       title={label}
       disabled={!onClick}
       onClick={onClick}
+      style={style}
       className={cn(
         "absolute top-1/2 z-10 flex size-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full outline-none transition-[background-color,opacity] focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-35",
         FLOATING,
@@ -243,7 +248,7 @@ export function MediaViewer({
   media,
   noun,
   actions,
-  tools,
+  tools: viewerTools,
   extra,
   moreItems,
   onKeyDown,
@@ -308,6 +313,11 @@ export function MediaViewer({
   const returnFocus = useRef<{ element: HTMLElement; ring: boolean } | null>(null);
   const project = useProjectSubmenu({ noun, onAddToProject: actions.onAddToProject });
   const lightbox = variant === "lightbox";
+  const asked = useContext(MediaViewerPlaceContext);
+  const place = lightbox ? asked : null;
+  const barStyle: CSSProperties | undefined = place
+    ? { ...place.bar, right: "auto", maxWidth: "none", margin: 0, padding: 0 }
+    : undefined;
   const iconButton = lightbox
     ? cn(
         "flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
@@ -355,7 +365,7 @@ export function MediaViewer({
     });
   }, [canZoom]);
   const editing = lightbox && media && noun === "image" && itemKey !== undefined ? editor : undefined;
-  const editKey = editing?.galleryId ?? itemKey;
+  const editKey = editing?.unsent ? itemKey : (editing?.galleryId ?? itemKey);
   const tool = useEditSession((state) => (editing ? state.mode : null));
   const shrink = useEditSession((state) => (editing ? state.shrink : 1));
   const rail = lightbox && gallery?.onPick && (gallery.items?.length ?? 0) > 1 ? gallery.items : undefined;
@@ -370,12 +380,15 @@ export function MediaViewer({
       className={lightbox ? "max-[359px]:hidden" : undefined}
     />
   );
+  const editPrompt = useRef<string | null>(null);
+  const tools = viewerTools && <ViewerEditPrompt value={editPrompt}>{viewerTools}</ViewerEditPrompt>;
+  const openEditor = () => actions.onEdit?.(editPrompt.current ?? undefined);
   const editButton = actions.onEdit && (
     <ViewerPill
       icon={Edit03Icon}
       label={t("library.viewer.edit")}
       floating={lightbox}
-      onClick={actions.onEdit}
+      onClick={openEditor}
     />
   );
   const controls = (
@@ -505,7 +518,7 @@ export function MediaViewer({
                     label={t("imageViewer.previous")}
                     icon={ArrowLeft02Icon}
                     onClick={gallery.onPrevious}
-                    className={rail ? "left-3 sm:left-23" : "left-3"}
+                    className={rail && !place ? "left-3 sm:left-23" : "left-3"}
                   />
                 ) : null}
                 {gallery.onNext ? (
@@ -513,7 +526,8 @@ export function MediaViewer({
                     label={t("imageViewer.next")}
                     icon={ArrowRight02Icon}
                     onClick={gallery.onNext}
-                    className="right-3"
+                    className={place ? undefined : "right-3"}
+                    style={place ? { right: place.rail + (rail ? 80 : 0) } : undefined}
                   />
                 ) : null}
               </>
@@ -611,7 +625,10 @@ export function MediaViewer({
                 <MediaZoomStage
                   zoom={shrink < 1 && fitScale !== null ? fitScale * shrink : zoom}
                   onFitScale={setFitScale}
-                  inset={lightboxInset(rail !== undefined || keepRailRoom, editing !== undefined || Boolean(footer))}
+                  inset={{
+                    ...lightboxInset(rail !== undefined || keepRailRoom, editing !== undefined || Boolean(footer)),
+                    ...(place && { left: place.left, right: place.right, middle: place.middle }),
+                  }}
                 >
                   {editing && fitScale !== null && (
                     <span aria-hidden="true" className="transparency-checker absolute inset-px -z-10" />
@@ -634,6 +651,7 @@ export function MediaViewer({
                 current={itemKey}
                 onPick={gallery.onPick}
                 onMore={gallery.onMore}
+                place={place ? { right: place.rail, bottom: place.railBottom } : undefined}
               />
             )}
             {galleryArrows}
@@ -643,7 +661,9 @@ export function MediaViewer({
                   itemKey={editKey}
                   title={title}
                   editor={editing}
-                  onOpenEditor={actions.onEdit}
+                  promptRef={editPrompt}
+                  onOpenEditor={actions.onEdit && openEditor}
+                  style={barStyle}
                   className={
                     rail ? "bottom-4 max-sm:bottom-24 sm:left-12 sm:max-lg:pl-14" : "bottom-4"
                   }
@@ -652,6 +672,7 @@ export function MediaViewer({
             )}
             {footer && (
               <div
+                style={barStyle}
                 className={cn(
                   "pointer-events-none absolute inset-x-0 z-20 mx-auto max-w-172 px-3",
                   rail ? "bottom-4 max-sm:bottom-24 sm:left-12 sm:max-lg:pl-14" : "bottom-4",
