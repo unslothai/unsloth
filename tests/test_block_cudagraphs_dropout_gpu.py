@@ -11,6 +11,7 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a
 
 import unsloth  # noqa: F401, E402
 import unsloth.models._block_compile as bc  # noqa: E402
+from unsloth.utils import attention_dispatch as ad  # noqa: E402
 
 H, HEADS, LENGTH, LAYERS, STEPS = 256, 4, 64, 3, 10
 
@@ -33,28 +34,95 @@ def _forward(
     bsz, length, _ = hidden_states.shape
     qkv = self.qkv(self.norm(hidden_states)).view(bsz, length, 3, HEADS, H // HEADS)
     q, k, v = qkv.permute(2, 0, 3, 1, 4).unbind(0)
-    x = F.scaled_dot_product_attention(
+    x = self.attend(q, k, v, attention_mask)
+    return hidden_states + self.hidden(self.out(x.reshape(bsz, length, H)))
+
+
+def _sdpa(self, q, k, v, mask):
+    return F.scaled_dot_product_attention(
         q,
         k,
         v,
-        attn_mask = attention_mask,
+        attn_mask = mask,
         dropout_p = self.attention_dropout if self.training else 0.0,
-        is_causal = attention_mask is None,
+        is_causal = mask is None,
+    ).transpose(1, 2)
+
+
+def _routed(self, q, k, v, mask):
+    """The attention call of the fast forwards where xFormers is the backend."""
+    dropout = ad.training_dropout(self)
+    config = ad.AttentionConfig(backend = ad.XFORMERS, n_kv_heads = HEADS, n_groups = 1).with_dropout(
+        dropout
     )
-    return hidden_states + self.hidden(self.out(x.transpose(1, 2).reshape(bsz, length, H)))
+    context = ad.AttentionContext(
+        bsz = q.shape[0],
+        q_len = q.shape[2],
+        kv_seq_len = q.shape[2],
+        n_heads = HEADS,
+        head_dim = H // HEADS,
+        requires_grad = q.requires_grad or bool(dropout),
+        seq_info = None,
+        attention_mask = mask,
+        causal_mask = None,
+        training = self.training,
+    )
+    return ad.run_attention(config = config, context = context, Q = q, K = k, V = v)
+
+
+class RedrawnDropout(torch.autograd.Function):
+    """xFormers' attention dropout: backward draws a mask of its own."""
+
+    @staticmethod
+    def attention(q, k, v, p):
+        q, k, v = (t.transpose(1, 2) for t in (q, k, v))
+        return F.scaled_dot_product_attention(q, k, v, dropout_p = p, is_causal = True).transpose(1, 2)
+
+    @staticmethod
+    def forward(ctx, q, k, v, p):
+        ctx.save_for_backward(q, k, v)
+        ctx.p = p
+        return RedrawnDropout.attention(q, k, v, p)
+
+    @staticmethod
+    def backward(ctx, grad):
+        with torch.enable_grad():
+            qkv = [t.detach().requires_grad_() for t in ctx.saved_tensors]
+            out = RedrawnDropout.attention(*qkv, ctx.p)
+        return *torch.autograd.grad(out, qkv, grad), None
+
+
+@torch.compiler.disable
+def _xformers_attention(
+    q,
+    k,
+    v,
+    attn_bias = None,
+    p = 0.0,
+):
+    return RedrawnDropout.apply(q, k, v, p)
 
 
 class EagerDropoutBlock(torch.nn.Module):
     __init__ = _init
     forward = _forward
+    attend = _sdpa
 
 
 class GpuDropoutDecoderLayer(torch.nn.Module):
     __init__ = _init
     forward = _forward
+    attend = _sdpa
 
 
-bc._wrap(GpuDropoutDecoderLayer, {**bc._COMPILE_OPTIONS, "triton.cudagraphs": True})
+class RoutedDropoutDecoderLayer(torch.nn.Module):
+    __init__ = _init
+    forward = _forward
+    attend = _routed
+
+
+for _cls in (GpuDropoutDecoderLayer, RoutedDropoutDecoderLayer):
+    bc._wrap(_cls, {**bc._COMPILE_OPTIONS, "triton.cudagraphs": True})
 
 
 @pytest.fixture(autouse = True)
@@ -139,6 +207,18 @@ def test_attention_dropout_has_the_gradients_of_eager_code(side, gc, monkeypatch
     assert graphed == pytest.approx(losses, rel = 1e-4)
     # The test can fail: another mask is far away.
     assert all(d > 0.05 for d in _differences(want[1:], want[:-1]))
+
+
+@pytest.mark.parametrize("gc", [None, "reentrant"])
+def test_dropout_of_a_layer_routed_to_xformers_has_the_gradients_of_eager_code(gc, monkeypatch):
+    monkeypatch.setattr(ad, "xformers_attention", _xformers_attention, raising = False)
+    monkeypatch.setattr(ad, "build_xformers_block_causal_mask", lambda *a, **k: None)
+    monkeypatch.setattr(ad, "move_xformers_attention_bias", lambda bias, device: bias)
+    want, losses, _ = _run(EagerDropoutBlock, 0.1, 0.0, None, None, monkeypatch)
+    got, graphed, replays = _run(RoutedDropoutDecoderLayer, 0.1, 0.0, None, gc, monkeypatch)
+    assert all(d < 2e-3 for d in _differences(got, want))
+    assert graphed == pytest.approx(losses, rel = 1e-4)
+    assert replays
 
 
 @pytest.mark.parametrize("attention, hidden", [(0.0, 0.1), (0.1, 0.1)])
