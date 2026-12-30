@@ -396,13 +396,18 @@ def test_trainer_scope_hooks(monkeypatch):
     monkeypatch.setattr(dc, "_ACTIVE", 0)
     callback.on_train_begin(None, None, SimpleNamespace())
     assert dc._ACTIVE == 1
-    # A user callback may allocate anything between steps, so auto mode turns off.
+    # A user callback may allocate anything between steps: auto mode needs the handler that makes room before it.
     UserCallback = type(
         "UserCallback", (transformers_trainer.TrainerCallback,), {"__module__": "__main__"}
     )
     handler.add_callback(UserCallback)
     callback.on_train_begin(None, None, SimpleNamespace())
-    assert dc._ACTIVE == 0 and dc.STATS["user_callbacks_off"] == 1
+    assert dc._ACTIVE == 1 and dc.STATS["user_callbacks_off"] == 0
+    with monkeypatch.context() as patch:
+        call_event = transformers_trainer.CallbackHandler.call_event.__wrapped__
+        patch.setattr(transformers_trainer.CallbackHandler, "call_event", call_event)
+        callback.on_train_begin(None, None, SimpleNamespace())
+        assert dc._ACTIVE == 0 and dc.STATS["user_callbacks_off"] == 1
     monkeypatch.setattr(dc, "_MODE", float(GiB))
     callback.on_train_begin(None, None, SimpleNamespace())
     assert dc._ACTIVE == 1
@@ -413,6 +418,45 @@ def test_trainer_scope_hooks(monkeypatch):
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     callback.on_train_end(None, None, SimpleNamespace())
     assert dc._ACTIVE == 0
+
+
+def test_own_callbacks_find_the_memory_free_and_the_cache_fills_again(monkeypatch):
+    transformers_trainer = pytest.importorskip("transformers.trainer")
+    from types import SimpleNamespace
+
+    assert dc.install_trainer_scope()
+    seen = []
+
+    class Watch(transformers_trainer.TrainerCallback):
+        def on_step_end(self, args, state, control, **kwargs):
+            seen.append(dc.cached_count())
+
+    Watch.__module__ = "__main__"
+    handler = transformers_trainer.CallbackHandler([Watch()], None, None, None, None)
+    control = SimpleNamespace(should_evaluate = False)
+    W, absmax = _admit_at_safe_point(monkeypatch, rows = 64)
+    budget = dc._BUDGET[None]
+    # Only an event that the callback handles needs the room.
+    handler.call_event("on_step_begin", None, None, control)
+    handler.call_event("on_log", None, None, control)
+    assert dc.cached_count() == 1 and dc.STATS["callback_drops"] == 0
+    handler.call_event("on_step_end", None, None, control)
+    assert seen == [0] and dc.STATS["callback_drops"] == 1
+    # The budget stays, so the next forward caches the weight again.
+    assert dc._BUDGET[None] == budget
+    calls = []
+    dc._lookup(W, absmax, _decoder(calls), torch.bfloat16, 64)
+    dc._lookup(W, absmax, _decoder(calls), torch.bfloat16, 64)
+    assert calls == [True] and dc.cached_count() == 1
+    # Callbacks of the known libraries keep the cache, as before.
+    Watch.__module__ = "trl.trainer.callbacks"
+    handler.call_event("on_step_end", None, None, control)
+    assert seen == [0, 1]
+    # An explicit size is the user's choice.
+    Watch.__module__ = "__main__"
+    monkeypatch.setattr(dc, "_MODE", float(GiB))
+    handler.call_event("on_step_end", None, None, control)
+    assert seen == [0, 1, 1]
 
 
 def test_admission_keeps_the_transient_reserve(monkeypatch):

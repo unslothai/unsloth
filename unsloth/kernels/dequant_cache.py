@@ -1237,6 +1237,27 @@ def _user_callbacks(callbacks):
     ]
 
 
+def _event_of_user(callbacks, event):
+    """Does a callback outside the known libraries do something at `event`?"""
+    from transformers.trainer_callback import TrainerCallback
+
+    base = getattr(TrainerCallback, event, None)
+    for callback in _user_callbacks(callbacks):
+        method = getattr(callback, event, None)
+        if method is not None and getattr(method, "__func__", method) is not base:
+            return True
+    return False
+
+
+def _make_room_for_event(callbacks, event):
+    """A user's callback may need GPU memory: it finds the memory free, and the next forward fills it again."""
+    if not _CACHE or _MODE != "auto" or not _event_of_user(callbacks, event):
+        return
+    with _lock:
+        for index in [index for index, size in _HELD.items() if size > 0]:
+            _evict(index, 0, stat = "callback_drops", kind = "budget")
+
+
 def _has_nf4_weights(model):
     try:
         for module in model.modules():
@@ -1264,8 +1285,12 @@ def _make_callback():
             handler = self.handler() if self.handler is not None else None
             if handler is None:
                 _ACTIVE = 0  # cannot see the other callbacks
-            elif _MODE == "auto" and _user_callbacks(handler.callbacks):
-                _ACTIVE = 0
+            elif (
+                _MODE == "auto"
+                and not getattr(type(handler).call_event, "_unsloth_dq_scope", False)
+                and _user_callbacks(handler.callbacks)
+            ):
+                _ACTIVE = 0  # nothing makes room before their events
                 STATS["user_callbacks_off"] += 1
             else:
                 _ACTIVE = 1
@@ -1325,6 +1350,18 @@ def install_trainer_scope():
 
         scoped_add_callback._unsloth_dq_scope = True
         CallbackHandler.add_callback = scoped_add_callback
+
+    call_event = CallbackHandler.call_event
+    if not getattr(call_event, "_unsloth_dq_scope", False):
+
+        @functools.wraps(call_event)
+        def scoped_call_event(self, event, *args, **kwargs):
+            if _CACHE:
+                _make_room_for_event(self.callbacks, event)
+            return call_event(self, event, *args, **kwargs)
+
+        scoped_call_event._unsloth_dq_scope = True
+        CallbackHandler.call_event = scoped_call_event
 
     train = Trainer.train
     if not getattr(train, "_unsloth_dq_scope", False):
