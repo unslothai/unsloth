@@ -73,16 +73,16 @@ test("closing Images at download consent keeps the recipe of the model Generate 
   assert.match(IMAGES, /planningPick && !pickRecipeSuperseded\.current\?\.\(\)/);
   assert.match(IMAGES, /useMediaGenerationPresets\(\{\s*deferRecipeSave,/);
   assert.match(VIDEO, /useMediaGenerationPresets\(\{\s*deferRecipeSave,/);
-  const video = VIDEO.match(/const deferRecipeSave = useCallback\(\s*(\(\) => [^\n]*),\s*\[busy\]/)?.[1];
+  const video = VIDEO.match(/const deferRecipeSave = useCallback\(\s*(\(\) => [^\n]*),\s*\[busy, pickOnTrial\]/)?.[1];
   assert.ok(video);
-  const deferred = (picked: object | null, busy: string | null, superseded: boolean) =>
-    new Function("quantRevert", "busy", "pickRecipeSuperseded", `return (${video})()`)(
-      { current: picked }, busy, { current: () => superseded },
+  const deferred = (pickOnTrial: boolean, busy: string | null, superseded: boolean) =>
+    new Function("pickOnTrial", "busy", "pickRecipeSuperseded", `return (${video})()`)(
+      pickOnTrial, busy, { current: () => superseded },
     );
-  assert.equal(deferred({}, null, false), true);
-  assert.equal(deferred({}, "loading", false), false, "a started load saves its settings");
-  assert.equal(deferred({}, null, true), false, "a preset chosen after the pick is the user's own");
-  assert.equal(deferred(null, null, false), false);
+  assert.equal(deferred(true, null, false), true);
+  assert.equal(deferred(true, "loading", false), false, "a started load saves its settings");
+  assert.equal(deferred(true, null, true), false, "a preset chosen after the pick is the user's own");
+  assert.equal(deferred(false, null, false), false);
   // Both the 400 ms timer and the beforeunload flush write currentParams.
   assert.match(HOOK, /if \(!deferRecipeSave\?\.\(\)\) latestSettingsRef\.current = settings;/);
   assert.match(HOOK, /if \(!presetsReady \|\| deferRecipeSave\?\.\(\)\) \{\s*return;\s*\}\s*const timer/);
