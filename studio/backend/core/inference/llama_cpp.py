@@ -21157,8 +21157,7 @@ def _qwen4_iq3_12gb_mtp_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     )
 
 
-# 8-bit K/V of the user on an RTX 30 with 12 GB: with Auto's batch and switches it reads prompts 1.30x as fast as typed
-# and 1.10x as fast as chosen on the page, with as many right answers on texts of up to 118,000 tokens.
+# RTX 30, 12 GB: Auto's 8-bit K/V reads prompts faster than typed or page-chosen, with equal answers up to 118k tokens.
 _IQ3_Q8_AS_AUTO_SWITCH = "UNSLOTH_QWEN4_IQ3_Q8_AS_AUTO"
 
 
