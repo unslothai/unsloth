@@ -55,6 +55,7 @@ INT8_LORA_STATS = {
     "fwd_16bit": 0,
     "dgrad_16bit": 0,
     "quantize": 0,
+    "quantize_streamed": 0,  # layers whose codes were made on arrival (offload_layers)
     "x_quant": 0,
     "x_quant_shared": 0,
     "x_quant_kernel": 0,
@@ -1830,7 +1831,10 @@ class StreamedCodes:
     """A streamed layer's int8 bases (BlockSwap.follow): one kernel makes each one's codes when the layer arrives."""
 
     def __init__(self, bases):
-        self.bases, self.buffer = [(module, module.__dict__["_unsloth_fp8_lora"]) for module in bases], None
+        self.bases, self.buffer = (
+            [(module, module.__dict__["_unsloth_fp8_lora"]) for module in bases],
+            None,
+        )
         self.layout, self.nbytes = [], 0
         for _, state in self.bases:
             rows, cols = state.shape
@@ -1840,8 +1844,11 @@ class StreamedCodes:
     def arrived(self):
         if self.buffer is not None:
             return
-        live = [(m, s, at) for (m, s), at in zip(self.bases, self.layout)
-                if m.__dict__.get("_unsloth_fp8_lora") is s]
+        live = [
+            (m, s, at)
+            for (m, s), at in zip(self.bases, self.layout)
+            if m.__dict__.get("_unsloth_fp8_lora") is s
+        ]
         if not live:
             return
         device = live[0][1].device

@@ -2616,7 +2616,12 @@ def _block_swapped_modules(model, modules = None) -> set:
 
 
 def _streamed_int8_enabled() -> bool:
-    return os.environ.get("UNSLOTH_INT8_LORA_STREAMED", "1").strip().lower() not in ("0", "false", "no", "off")
+    return os.environ.get("UNSLOTH_INT8_LORA_STREAMED", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
 
 
 def _streamed_layers(model) -> dict:
@@ -2624,7 +2629,9 @@ def _streamed_layers(model) -> dict:
     out = {}
     for module in walk_modules(model):
         swapper = module.__dict__.get("_unsloth_block_swap")
-        if not isinstance(module, torch.nn.ModuleList) or not callable(getattr(swapper, "follow", None)):
+        if not isinstance(module, torch.nn.ModuleList) or not callable(
+            getattr(swapper, "follow", None)
+        ):
             continue
         for block, index in zip(swapper.blocks, swapper.indices):
             if 0 <= index < len(module) and block.home is not None:
