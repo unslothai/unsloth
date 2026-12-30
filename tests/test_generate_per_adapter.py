@@ -8,6 +8,7 @@ import threading
 import types
 
 import unsloth  # noqa: F401
+import peft
 import pytest
 import torch
 import transformers
@@ -111,6 +112,8 @@ def test_every_row_is_the_answer_of_its_adapter(model, split, monkeypatch, names
     # Behind the end of a row there is only filler, as long as the longest row.
     assert all(tuple(row[: len(o)]) == o for row, o in zip(out.tolist(), own))
     assert out.shape[1] == max(map(len, own))
+    if "num_beams" in kwargs and peft.__version__.startswith("0.18."):
+        return  # refuses beams in a mixed batch on transformers 5
     monkeypatch.setenv("UNSLOTH_SPLIT_ADAPTER_ROWS", "0")
     assert torch.equal(out, model.generate(**inputs, adapter_names = names, **kwargs))
     assert split() == {"split": 1, "mixed": 1}
