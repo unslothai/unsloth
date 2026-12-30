@@ -17862,7 +17862,6 @@ def set_processor_padding_side(tokenizer, side):
 
 
 def padding_sides(model, processors_only = False):
-    """The tokenizers that for_inference and for_training switch: (tokenizer, side, side for training) of each."""
     found, m = {}, model
     while m is not None and id(m) not in found:
         found[id(m)] = m.__dict__.get("_saved_temp_tokenizer")

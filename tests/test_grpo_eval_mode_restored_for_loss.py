@@ -46,7 +46,6 @@ def _load_generate_wrapper():
 
 @pytest.fixture(autouse = True)
 def put_back(monkeypatch):
-    """The wrapper's padding helpers, without an import of unsloth."""
     calls = []
     helpers = types.SimpleNamespace(
         padding_sides = lambda model: "sides", put_back_padding_sides = calls.append

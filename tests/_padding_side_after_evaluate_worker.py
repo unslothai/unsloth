@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Trains with GRPO or RLOO, evaluates once more, then generates for a batch of prompts."""
-
 import sys
 from pathlib import Path
 
@@ -17,7 +15,7 @@ import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
 _spoof.apply()
 
 QWEN = "trl-internal-testing/tiny-Qwen3ForCausalLM"
-GEMMA = "trl-internal-testing/tiny-Gemma3ForConditionalGeneration"  # its tokenizer is inside of a processor
+GEMMA = "trl-internal-testing/tiny-Gemma3ForConditionalGeneration"
 
 
 @pytest.mark.parametrize("name, repo", [("GRPO", QWEN), ("RLOO", QWEN), ("GRPO", GEMMA)])
@@ -70,7 +68,6 @@ def test_evaluate_keeps_the_padding_side(tmp_path, name, repo):
 
     trainer.training_step = training_step
     trainer.train()
-    # The evaluation after step 1 changes nothing for step 2.
     assert len(set(trained_with)) == 1 and trained_with[0][1], trained_with
 
     def answers():
