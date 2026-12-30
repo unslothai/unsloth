@@ -83,3 +83,34 @@ test("a name that ends like a verb is still a name, and told speech is still tol
   assert.deepEqual(cast("ورد: مرحبا.\nسارة: أهلا.\nورد: هيا.\nسارة: حسنا."), ["ورد", "سارة"]);
   assert.ok(!cast("小明道：“你好。”\n小红道：“很好。”\n小明道：“走吧。”").some((name) => name.endsWith("道")));
 });
+
+test("the saved label follows a speaker correction without changing the words or directions", () => {
+  for (const name of ["Walter", "Narrator"]) {
+    const source = "Iris: Hello.\nWalter: Thanks.\nIris： (quietly) Tell Iris the news.";
+    const key = readStory(source).chapters[0].paragraphs.at(-1)!.spans.at(-1)!.key;
+    const choices = { [key]: name };
+    const [{ prompt }] = partsOf(readStory(source, choices));
+    assert.equal(prompt, `Iris: Hello.\n\nWalter: Thanks.\n\n${name}： (quietly) Tell Iris the news.`);
+    assert.deepEqual(spoken(prompt), spoken(source, choices));
+    assert.ok(partsOf(readStory(source))[0].prompt.endsWith("Iris： (quietly) Tell Iris the news."));
+  }
+});
+
+test("a stage direction does not carry a speaker correction into the next line", () => {
+  const source = "Iris: Hello.\n(He sits.)\nAre you well?\nWalter: Fine.\nIris: Good.";
+  const said = readStory(source).chapters[0].paragraphs.flatMap((p) => p.spans.filter((s) => s.said));
+  for (const { key } of said.slice(0, 2)) {
+    const choices = { [key]: "Walter" };
+    const [{ prompt }] = partsOf(readStory(source, choices));
+    assert.deepEqual(spoken(prompt), spoken(source, choices));
+  }
+});
+
+test("the corrected label survives splitting a long script into parts", () => {
+  const source = Array.from({ length: 1200 }, (_, i) => `${i % 2 ? "Mina" : "Sam"}: Line ${i}.`).join("\n");
+  const key = readStory(source).chapters[0].paragraphs.at(-1)!.spans.at(-1)!.key;
+  const choices = { [key]: "Sam" };
+  const parts = partsOf(readStory(source, choices));
+  assert.equal(parts.length, 2);
+  assert.deepEqual(parts.flatMap(({ prompt }) => spoken(prompt)), spoken(source, choices));
+});

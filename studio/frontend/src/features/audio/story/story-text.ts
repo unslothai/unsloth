@@ -755,6 +755,7 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
 
   const lines = new Map<string, number>();
   let at = 0;
+  let changedCue = false;
   const built = chapters.map(
     (chapter, c): StoryChapter => ({
       title: chapter.title,
@@ -765,6 +766,21 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
           if (speaker && LETTER.test(piece.text)) lines.set(speaker, (lines.get(speaker) ?? 0) + 1);
           return { id: `${id}:${i}`, text: piece.text, speaker, said: piece.said, key: piece.key ?? "" };
         });
+        // A script label is silent, but the saved script and Copy text include it.
+        if (block.label !== undefined && block.name) {
+          const line = spans.find((span) => span.said);
+          const changed = Boolean(line && chosenFor(line.key));
+          if (line?.speaker && (changed || (!block.label && changedCue))) {
+            const name = people.get(line.speaker)?.name ?? "Narrator";
+            if (block.label) {
+              spans[0].text = spans[0].text.replace(block.name, () => name);
+            } else {
+              // After a stage direction, an unlabelled line inherits the last written cue.
+              spans.unshift({ id: `${id}:cue`, text: `${name}: `, speaker: null, said: false, key: "" });
+            }
+          }
+          changedCue = changed;
+        }
         at += 1;
         return { id, kind: block.kind, spans, ...(block.runsOn && { runsOn: true }) };
       }),
