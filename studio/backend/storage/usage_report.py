@@ -188,7 +188,7 @@ class _Reply(NamedTuple):
     cache_written: int
     hour_writes: int
     fast: bool
-    context: int
+    largest_prompt: int
 
 
 _replies_lock = threading.Lock()
@@ -257,7 +257,9 @@ def _read_replies(conn) -> list[_Reply]:
                     min(_as_int(usage.get("cacheWriteTokens")), prompt),
                     _as_int(usage.get("cacheWriteHourTokens")),
                     usage.get("speed") == "fast",
-                    _as_int(usage.get("contextTokens")) or prompt,
+                    # Older tool replies saved only the summed prompt and the last context.
+                    _as_int(usage.get("largestPromptTokens"))
+                    or min(prompt, _as_int(usage.get("contextTokens")) or prompt),
                 )
             )
 
@@ -343,7 +345,7 @@ class _Reader:
             tokens.price(
                 provider.kind,
                 reply.model,
-                reply.context > _LONG_CONTEXT,
+                reply.largest_prompt > _LONG_CONTEXT,
                 hour_writes = reply.hour_writes,
                 fast = reply.fast,
             )
@@ -356,7 +358,7 @@ class _Reader:
             f"""
             SELECT model, api_key_id, endpoint, origin, provider_id, provider_model,
                    provider_name, provider_type, COALESCE(fast, 0) AS fast,
-                   prompt_tokens > ? AS long_request,
+                   COALESCE(largest_prompt_tokens, prompt_tokens) > ? AS long_request,
                    COUNT(*) AS requests, SUM(prompt_tokens) AS input,
                    SUM(completion_tokens) AS output, SUM(total_tokens) AS total,
                    SUM(cached_tokens) AS cached,

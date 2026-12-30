@@ -8991,6 +8991,7 @@ def _monitor_usage(
             included_cache_hits = details.get("cached_tokens") if isinstance(details, dict) else None,
             included_cache_writes = cache_writes(usage),
             included_hour_cache_writes = hour_cache_writes(usage),
+            largest_prompt_tokens = usage.get("largest_prompt_tokens"),
             fast = usage.get("speed") == "fast",
             completion_tokens = usage.get("completion_tokens") or usage.get("output_tokens"),
             total_tokens = usage.get("total_tokens"),

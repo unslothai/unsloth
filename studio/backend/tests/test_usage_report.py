@@ -430,6 +430,66 @@ def test_an_api_requests_cache_writes_are_priced():
     assert _report()["totals"]["cost"]["total"] == 6.25
 
 
+def _looped(*turns: dict) -> dict:
+    from core.inference import studio_tool_loop as loop
+
+    totals: dict = {}
+    for usage in turns:
+        turn: dict = {}
+        loop._update_usage_snapshot(turn, usage)
+        loop._merge_usage(totals, turn)
+        totals["context_tokens"] = loop._pass_context_tokens(turn)
+    return totals
+
+
+def _turn(
+    prompt,
+    output = 0,
+    **extra,
+) -> dict:
+    return {"prompt_tokens": prompt, "completion_tokens": output, **extra}
+
+
+@pytest.mark.parametrize(
+    ("turns", "cost"),
+    [([_turn(50_000)] * 6, 1.5), ([_turn(300_000)] * 2, 6.0), ([_turn(270_000, 4_000)], 1.47)],
+    ids = ["many short", "long", "output is not input"],
+)
+def test_a_tool_loop_is_long_only_when_one_of_its_prompts_is(turns, cost):
+    from routes import inference
+
+    providers_db.create_provider("p1", "openai", "OpenAI", "https://api.openai.com/v1")
+    usage, receipts = _looped(*turns), []
+    monitor = ApiMonitor(terminal_callback = receipts.append)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(inference, "api_monitor", monitor)
+        entry = monitor.start(
+            endpoint = "/v1/chat/completions",
+            method = "POST",
+            model = "gpt-5.5",
+            prompt = "",
+            subject = "me",
+            via_api_key = True,
+            provider_id = "p1",
+            provider_model = "gpt-5.5",
+        )
+        inference._monitor_usage(entry, usage)
+        monitor.finish(entry)
+    assert record_api_usage(replace(receipts[0], created_at = int(NOW.timestamp() * 1000)))
+    prompt, output = usage["prompt_tokens"], usage["completion_tokens"]
+    saved = _spent(prompt, output, contextTokens = usage["context_tokens"])
+    if "largest_prompt_tokens" in usage:
+        saved["largestPromptTokens"] = usage["largest_prompt_tokens"]
+    _reply(NOW, saved, _claude("gpt-5.5", providerType = "openai"))
+    for source in ("api", "chats"):
+        assert _report(source = source)["totals"]["cost"]["total"] == pytest.approx(cost)
+
+
+def test_a_tool_loop_keeps_fast_mode():
+    assert _looped(_turn(5, speed = "fast"), _turn(6, speed = "fast"))["speed"] == "fast"
+    assert "speed" not in _looped(_turn(5, speed = "standard"))
+
+
 def test_an_api_request_keeps_its_billing_modifiers():
     providers_db.create_provider("p1", "anthropic", "Claude", "https://api.anthropic.com/v1")
     receipts, million = [], 1_000_000

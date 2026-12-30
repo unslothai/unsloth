@@ -61,6 +61,7 @@ class ApiUsageReceipt:
     provider_id: Optional[str] = None
     cache_write_tokens: Optional[int] = None
     cache_write_hour_tokens: Optional[int] = None
+    largest_prompt_tokens: Optional[int] = None
     fast: bool = False
     provider_model: Optional[str] = None
 
@@ -139,8 +140,9 @@ def _insert_api_usage(receipt: ApiUsageReceipt) -> bool:
                 (id, subject, endpoint, model, status,
                  prompt_tokens, completion_tokens, total_tokens, created_at,
                  cached_tokens, api_key_id, origin, provider_id, cache_write_tokens,
-                 cache_write_hour_tokens, fast, provider_model, provider_name, provider_type)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 cache_write_hour_tokens, largest_prompt_tokens, fast,
+                 provider_model, provider_name, provider_type)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 receipt_id,
@@ -158,6 +160,7 @@ def _insert_api_usage(receipt: ApiUsageReceipt) -> bool:
                 receipt.provider_id,
                 _part_of_prompt(receipt.cache_write_tokens, receipt.prompt_tokens),
                 _part_of_prompt(receipt.cache_write_hour_tokens, receipt.prompt_tokens),
+                _part_of_prompt(receipt.largest_prompt_tokens, receipt.prompt_tokens),
                 int(receipt.fast),
                 _canonical_text(receipt.provider_model, MAX_MODEL_CHARS),
                 provider.get("display_name"),

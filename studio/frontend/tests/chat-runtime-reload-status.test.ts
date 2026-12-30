@@ -172,13 +172,14 @@ test("terminal recovery reads cache writes from either provider's usage shape", 
   );
 });
 
-test("a reply keeps what Anthropic bills at a higher rate, and only then", () => {
+test("a reply keeps what is billed at a higher rate, and only then", () => {
   assert.deepEqual(
     usageRateDetails({
       speed: "fast",
       cache_creation: { ephemeral_1h_input_tokens: 9 },
+      largest_prompt_tokens: 7,
     }),
-    { cacheWriteHourTokens: 9, speed: "fast" },
+    { cacheWriteHourTokens: 9, largestPromptTokens: 7, speed: "fast" },
   );
   assert.deepEqual(
     usageRateDetails({

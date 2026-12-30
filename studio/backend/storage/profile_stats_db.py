@@ -392,6 +392,7 @@ _USAGE_FIELDS = {
         "cacheWriteTokens",
         "cacheWriteHourTokens",
         "contextTokens",
+        "largestPromptTokens",
     ),
     "researchUsage": (
         "promptTokens",

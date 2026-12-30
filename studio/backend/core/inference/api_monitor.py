@@ -209,6 +209,7 @@ class ApiMonitorEntry:
     provider_id: Optional[str] = None
     provider_model: Optional[str] = None
     cache_write_hour_tokens: Optional[int] = None
+    largest_prompt_tokens: Optional[int] = None
     fast: bool = False
     # True for sk-unsloth callers only: the panel auto-opens on these.
     via_api_key: bool = False
@@ -1002,6 +1003,7 @@ class ApiMonitor:
         included_cache_hits: Optional[int] = None,
         included_cache_writes: Optional[int] = None,
         included_hour_cache_writes: Optional[int] = None,
+        largest_prompt_tokens: Optional[int] = None,
         fast: bool = False,
         uncached_prompt_tokens: Optional[int] = None,
         cached_prompt_tokens: Optional[int] = None,
@@ -1047,6 +1049,8 @@ class ApiMonitor:
                     entry.cache_creation_prompt_tokens = included_cache_writes
                     entry.cache_write_hour_tokens = _token_count_or_none(included_hour_cache_writes)
             entry.fast = entry.fast or fast
+            if largest_prompt_tokens is not None:
+                entry.largest_prompt_tokens = _token_count_or_none(largest_prompt_tokens)
             if completion_tokens is not None:
                 entry.completion_tokens = completion_tokens
             if total_tokens is not None:
@@ -1211,6 +1215,7 @@ class ApiMonitor:
                 provider_id = entry.provider_id,
                 cache_write_tokens = entry.cache_creation_prompt_tokens,
                 cache_write_hour_tokens = entry.cache_write_hour_tokens,
+                largest_prompt_tokens = entry.largest_prompt_tokens,
                 fast = entry.fast,
                 provider_model = entry.provider_model,
             ),

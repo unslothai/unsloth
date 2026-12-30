@@ -203,14 +203,21 @@ type RecoveryUsage = {
   cache_read_input_tokens?: unknown;
   cache_creation?: { ephemeral_1h_input_tokens?: unknown };
   speed?: unknown;
+  largest_prompt_tokens?: unknown;
 };
 
 export function usageRateDetails(
   usage: RecoveryUsage | undefined,
-): { cacheWriteHourTokens?: number; speed?: "fast" } {
+): {
+  cacheWriteHourTokens?: number;
+  largestPromptTokens?: number;
+  speed?: "fast";
+} {
   const hour = usage?.cache_creation?.ephemeral_1h_input_tokens;
+  const largest = usage?.largest_prompt_tokens;
   return {
     ...(typeof hour === "number" && hour > 0 ? { cacheWriteHourTokens: hour } : {}),
+    ...(typeof largest === "number" ? { largestPromptTokens: largest } : {}),
     ...(usage?.speed === "fast" ? { speed: "fast" } : {}),
   };
 }

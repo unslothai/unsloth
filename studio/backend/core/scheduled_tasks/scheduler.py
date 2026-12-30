@@ -1973,6 +1973,7 @@ def _answer_parts(
             if written is not None
             else details.get("cache_write_tokens"),
             "cacheWriteHourTokens": hour_cache_writes(usage) or None,
+            "largestPromptTokens": usage.get("largest_prompt_tokens"),
         }
         reported = {k: v for k, v in counts.items() if type(v) is int and v >= 0}
         if not reported.keys().isdisjoint(("promptTokens", "completionTokens", "totalTokens")):
