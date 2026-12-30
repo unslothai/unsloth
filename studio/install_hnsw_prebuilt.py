@@ -29,11 +29,11 @@ _FALSY = {"0", "false", "no", "off"}
 _TRUTHY = {"1", "true", "yes", "on"}
 _PROBE_TIMEOUT = 60.0
 _LOCK_STALE_S = 1800.0
-# Held from install to marker; the backend will not import the pair while it is live.
+# Held from install to marker; the backend won't import the pair while it is live.
 LOCK = ".unsloth-hnsw.lock"
-# A failure (WDAC block, missing VC++ runtime, probe timeout) is retried after this, or with --force.
+# A failed install is retried after this, or with --force.
 FAILED_RETRY_S = 7 * 86400
-# TLS / proxy / index only: a user's UV_CONSTRAINT or uv.toml would break --require-hashes.
+# TLS/proxy/index only: a user's UV_CONSTRAINT or uv.toml would break --require-hashes.
 _CHILD_ENV_KEYS = {
     "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR",
     "APPDATA", "LOCALAPPDATA", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
@@ -42,7 +42,7 @@ _CHILD_ENV_KEYS = {
     "PIP_INDEX_URL", "UV_INDEX_URL", "UV_DEFAULT_INDEX", "UV_NATIVE_TLS", "UV_SYSTEM_CERTS",
 }  # fmt: skip
 
-# Run in the TARGET interpreter: its prefix, fingerprint and packages, never this process's.
+# Runs in the target interpreter, never this process's.
 _INFO_SCRIPT = r"""
 import hashlib, json, platform, sys, sysconfig
 from importlib import metadata
@@ -97,7 +97,7 @@ def _env_flag(name: str, values: set[str]) -> bool:
 
 
 def _disabled() -> bool:
-    # RAG_VEC_ANN keeps vec_cache's own reading: only "0" turns the tier off.
+    # RAG_VEC_ANN follows vec_cache's reading: only "0" turns the tier off.
     return (
         _env_flag("RAG_VEC_ANN_AUTO_INSTALL", _FALSY)
         or os.environ.get("RAG_VEC_ANN", "").strip() == "0"
@@ -117,7 +117,7 @@ def _offline() -> bool:
 
 
 def _native_tls() -> bool:
-    # The OS trust store where Studio's other downloads use it (native_tls.py): macOS, Windows, Desktop.
+    # Must match native_tls.py: OS trust store on macOS, Windows and Desktop.
     flag = os.environ.get("UNSLOTH_STUDIO_NATIVE_TLS", "").strip().lower()
     if flag in ("1", "true", "yes") or flag in ("0", "false", "no"):
         return flag in ("1", "true", "yes")
@@ -130,7 +130,7 @@ def _child_env() -> dict[str, str]:
     if _native_tls():
         env.setdefault("UV_NATIVE_TLS", "1")
     env["PIP_CONFIG_FILE"] = os.devnull
-    # Child output is decoded as UTF-8; make the Python children write it.
+    # Child output is decoded as UTF-8, so Python children must write it.
     env["PYTHONIOENCODING"] = "utf-8"
     return env
 
@@ -169,7 +169,6 @@ def interpreter_info(python: str, timeout: float = 60.0) -> dict:
 
 
 def requirement_blocks(path: Path = REQUIREMENTS) -> dict[str, str]:
-    """{package: its "name==version --hash=..." block} from the hash-pinned requirements file."""
     blocks, name = {}, None
     for line in path.read_text(encoding = "utf-8").splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
@@ -201,7 +200,7 @@ def _write_marker(
     data = {
         "pair": PAIR_STR,
         "fingerprint": fp,
-        # "unverified": the probe hung or could not run; the backend will not import until one passes.
+        # "unverified": the probe hung or couldn't run; the backend won't import until one passes.
         "result": "unverified" if ok is None else ("ok" if ok else "failed"),
         "reason": reason[:500],
         "time": time.time(),
@@ -233,11 +232,7 @@ _SHT_NOBITS, _SHT_REL, _SHT_RELA = 8, 9, 4
 
 
 def strip_elf_debug(data: bytes) -> bytes | None:
-    """``data`` without its .debug_* sections (the PyPI Linux builds ship full DWARF: ~90% of numkong).
-
-    Each run of debug bytes is cut by a whole multiple of the largest segment alignment and later
-    bytes move down by that amount, so every segment keeps its offset-to-address congruence and no
-    loaded byte changes. None when this is not a little-endian ELF64 it can rewrite safely."""
+    """data without .debug_* sections, keeping segment offset/address congruence; None if it can't safely rewrite."""
     if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
         return None
     phoff, shoff = struct.unpack_from("<QQ", data, 0x20)
@@ -269,7 +264,7 @@ def strip_elf_debug(data: bytes) -> bytes | None:
         return None
     if any(secs[k][6] in drop for k in range(shnum) if k not in drop):
         return None  # a kept section links into the debug info
-    # Contiguous runs of dropped bytes; nothing kept (segment, section, headers) may sit inside one.
+    # Nothing kept (segment, section, headers) may sit inside a dropped run.
     spans = sorted((secs[k][4], secs[k][4] + secs[k][5]) for k in drop)
     runs = []
     for a, b in spans:
@@ -342,8 +337,7 @@ def _replace(path: Path, data: bytes) -> None:
 
 
 def slim_installed(site: str, name: str) -> int:
-    """Strip the debug info from ``name``'s installed ELF libraries under ``site`` and keep its RECORD
-    true, so uninstall and pip check still work. Returns bytes saved; macOS / Windows builds save 0."""
+    """Strips ELF debug info from name's libraries, updating RECORD for uninstall/pip check; returns bytes saved."""
     saved = 0
     for record in Path(site).glob(f"{name}-*.dist-info/RECORD"):
         lines = record.read_text(encoding = "utf-8").splitlines()
@@ -369,8 +363,7 @@ def slim_installed(site: str, name: str) -> int:
 
 
 def _uv(prefix: str | None = None) -> str | None:
-    # Studio venvs are made by uv without pip, and a Desktop launch can have a minimal PATH: also look
-    # in Studio's private uv dir (<studio home>/uv, the venv's parent by default) and the installers' dirs.
+    # Desktop PATH may be minimal: also search Studio's private uv dir and installer dirs.
     name = "uv.exe" if os.name == "nt" else "uv"
     found = shutil.which("uv")
     if found:
@@ -407,7 +400,7 @@ def _pip_cmd(
     args: list[str],
     prefix: str | None = None,
 ) -> list[list[str]]:
-    """uv first (Studio venvs have no pip), then pip. Installs take only hash-pinned wheels."""
+    """uv first (Studio venvs have no pip); installs take only hash-pinned wheels."""
     pinned = ["--no-deps", "--only-binary", ":all:", "--require-hashes"]
     cmds = []
     uv = _uv(prefix)
@@ -482,7 +475,7 @@ def _probe_once(python: str, extra_path: str, timeout: float, want: str) -> tupl
 
 
 class _Lock:
-    """Cross-process lock in the target prefix; a holder older than _LOCK_STALE_S is presumed dead."""
+    """A lock holder older than _LOCK_STALE_S is presumed dead."""
 
     def __init__(self, path: Path, timeout: float):
         self.path, self.timeout, self.fd = path, timeout, None
@@ -512,8 +505,7 @@ class _Lock:
 
 
 def _pair_installed(info: dict) -> bool:
-    # Any installed pair is left alone and only probed: older Studio installs resolved numkong past the
-    # pin, and a user's own usearch must not be replaced or, on a failed probe, uninstalled.
+    # Any installed pair is left alone, only probed: it may be the user's own or an older install.
     return all(info["installed"].get(n) for n, _ in PAIR)
 
 
@@ -523,15 +515,14 @@ def _want(info: dict) -> str:
 
 def _install(python: str, info: dict, timeout: float) -> dict:
     prefix, fp = info["prefix"], info["fp"]
-    # Half a pair already here (the user's numkong, say): install only the other half, and never
-    # replace or, on a failed probe, uninstall what this run did not put there.
+    # Never replace or uninstall a half of the pair this run did not install.
     present = {n for n, _ in PAIR if info["installed"].get(n)}
     ours = [n for n, _ in PAIR if n not in present]
     blocks = requirement_blocks()
     with tempfile.TemporaryDirectory() as tmp:
         req = Path(tmp) / "hnsw.txt"
         req.write_text("".join(blocks[n] for n in ours), encoding = "utf-8")
-        # Until a probe passes, files from a failed, killed or timed-out install stay unimportable.
+        # Until a probe passes, files from a failed or killed install stay unimportable.
         _write_marker(prefix, fp, None, "install not finished")
         try:
             _run_first(_pip_cmd(python, "install", ["-r", str(req)], prefix), timeout)
@@ -539,7 +530,7 @@ def _install(python: str, info: dict, timeout: float) -> dict:
             after = interpreter_info(python)
             reason = f"{type(exc).__name__}: {exc}"[:500]
             if not any(after["installed"].get(n) for n in ours):
-                # Nothing landed: no wheel for this platform, or no network. Back off, do not retry hourly.
+                # Nothing landed (no wheel or no network): record the failure to back off.
                 _write_marker(prefix, fp, False, reason)
                 status = (
                     "unsupported"
@@ -569,7 +560,6 @@ def ensure(
     timeout: float = 600.0,
     force: bool = False,
 ) -> dict:
-    """Make the pinned pair importable in ``python``; returns {status, detail, usearch, numkong}."""
     deadline = time.monotonic() + timeout
     try:
         info = interpreter_info(python)

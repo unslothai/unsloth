@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The quality gate on a measured batching win: a race (diffusion_batch_race) only times a shared call and checks it
-bit for bit against a rerun; it cannot tell whether a batched row drifts from the image that request renders alone.
-That is an offline G2c verdict: held-out prompts x seeds rendered batched and alone on one execution path, scored with
-LPIPS against an eager reference, paired upper bound of (batched - solo) at most ``EPS`` over at least ``MIN_PAIRS``.
-
-Verdicts are keyed by (family, device class, execution path): the device class is the card's name (one verdict covers
-every card of that model), the path is ``eager`` or ``graph`` (what the race's winning arm really ran, persisted as
-``path``), or ``any``. A verdict that records the load it was measured on (``precision``: the denoiser's quant scheme,
-``gguf`` or ``dense``; ``memory_mode``: the memory mode it loaded under) admits only a load that matches both. A measured
-win is served only where a PASS verdict exists for its family, card, path and load; a missing or failing
-verdict keeps today's serial rules. ``SHIPPED`` holds the verdicts measured for releases; a local file
-(``<cache>/batch_quality.json``, written by ``record``) adds this machine's own."""
+"""Offline G2c quality gate: batched rows must not drift from solo renders."""
 
 from __future__ import annotations
 
@@ -28,10 +17,20 @@ MIN_PAIRS = 24
 PATHS = ("eager", "graph", "any")
 FILE_NAME = "batch_quality.json"
 
-# (family name, device class, path) -> verdict. Only PASS verdicts measured on a release build belong here.
+BIT_EXACT_ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_BIT_EXACT"
+ON_DEVICE_ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_ON_DEVICE_CHECK"
+ON_DEVICE_BUDGET_ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_ON_DEVICE_BUDGET_S"
+ON_DEVICE_BUDGET_S = 240.0
+ON_DEVICE_RULE = "on_device_psnr"
+# Bump when the race's measurement changes, so older on-device passes are ignored.
+ON_DEVICE_VERSION = 3
+# dB, RGB 8-bit: kernel-tiling noise clears it, a visible change does not.
+PSNR_MIN = 40.0
+PSNR_CAP = 99.0
+
+# (family, device class, path); only PASS verdicts measured on a release build belong here.
 SHIPPED: dict[tuple[str, str, str], dict] = {}
 
-# FLUX.3 klein, RTX PRO 6000 (G4), Low VRAM int8, 16 steps, batch 2, 8 prompts x 3 seeds vs eager bf16.
 _KLEIN_G4 = {
     "verdict": "PASS",
     "n": 24,
@@ -49,7 +48,6 @@ for _path in ("eager", "graph"):
         _KLEIN_G4, path = _path
     )
 
-# FLUX.3 klein A100-40 Auto int8, 16 steps, 1024 px, batch 2, 24 prompts x 2 seeds vs eager bf16 + fp32 attention; G2a exact.
 SHIPPED[("flux.3-klein", "NVIDIA A100-SXM4-40GB", "eager")] = {
     "verdict": "PASS",
     "n": 48,
@@ -65,7 +63,7 @@ SHIPPED[("flux.3-klein", "NVIDIA A100-SXM4-40GB", "eager")] = {
     "source": "batch_regate_nov28 (main f585e816d9)",
 }
 
-# Anima A100-40 Auto bf16, 30 steps, same gate. Only a card listed here fuses Anima rows.
+# Only a card listed here fuses Anima rows.
 SHIPPED[("anima", "NVIDIA A100-SXM4-40GB", "any")] = {
     "verdict": "PASS",
     "n": 48,
@@ -88,7 +86,7 @@ SHIPPED[("flux.3-klein", "NVIDIA L4", "eager")] = dict(
     SHIPPED[("flux.3-klein", "NVIDIA A100-SXM4-40GB", "eager")], upper = 0.0008, mean = -0.0011
 )
 
-# SDXL L4 Low VRAM, 25 steps, same gate. ``seeded``: a seeded request may join although its row is not batch-exact.
+# seeded: a seeded request may join although its row is not batch-exact.
 SHIPPED[("sdxl", "NVIDIA L4", "eager")] = {
     "verdict": "PASS",
     "n": 48,
@@ -105,9 +103,7 @@ SHIPPED[("sdxl", "NVIDIA L4", "eager")] = {
     "source": "batch_regate_nov28 (main f585e816d9)",
 }
 
-# LTX-2.5 dev fused guidance, UD-Q4_K_XL 768x512x49, 30 steps, n=48 vs an fp32-activation reference. Batch shape
-# only (IEEE-class): the mean diff is zero but the bound exceeds EPS, so it is judged against main's own kernel-swap
-# floor (LTX-2 full-mask drop off): within that floor and within EPS of it on both metrics.
+# Bound exceeds EPS, so it is judged against main's kernel-swap floor.
 _LTX25_FUSED_A100 = {
     "verdict": "PASS",
     "rule": "kernel_floor",
@@ -129,9 +125,6 @@ _LTX25_FUSED_A100 = {
 for _ltx_card in ("NVIDIA A100-SXM4-40GB", "NVIDIA A100-SXM4-80GB"):
     SHIPPED[("ltx-2.5-dev-fused-guidance", _ltx_card, "any")] = dict(_LTX25_FUSED_A100)
 
-# LTX-2.5 dev STG prefix reuse (fused guidance off), A100-80 resident, same canvas, weights and reference, n=24
-# (paired over the same seeds on the same VM). Batch-2 vs batch-1 GEMM tiling only; the reuse sits closer to the
-# reference than main, inside main's kernel-swap floor (LTX-2 full-mask drop off) on both LPIPS metrics.
 SHIPPED[("ltx-2.5-dev-stg-prefix", "NVIDIA A100-SXM4-80GB", "any")] = {
     "verdict": "PASS",
     "n": 24,
@@ -163,8 +156,36 @@ def _file() -> Optional[Path]:
         return None
 
 
-def _key(family: str, device: str, path: str) -> str:
-    return f"{family}|{device}|{path}"
+def _enabled(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() not in ("0", "false", "no", "off")
+
+
+def bit_exact_enabled() -> bool:
+    return _enabled(BIT_EXACT_ENV)
+
+
+def on_device_enabled() -> bool:
+    return _enabled(ON_DEVICE_ENV)
+
+
+def on_device_budget_s() -> float:
+    try:
+        value = float(os.environ.get(ON_DEVICE_BUDGET_ENV, "") or ON_DEVICE_BUDGET_S)
+    except ValueError:
+        return ON_DEVICE_BUDGET_S
+    return max(0.0, value)
+
+
+def _key(
+    family: str,
+    device: str,
+    path: str,
+    config: Optional[dict] = None,
+) -> str:
+    base = f"{family}|{device}|{path}"
+    if not isinstance(config, dict):
+        return base
+    return base + "|" + ",".join(f"{name}={config.get(name)}" for name in LOAD_FIELDS)
 
 
 def _read() -> dict:
@@ -179,8 +200,7 @@ def _read() -> dict:
 
 
 def path_of(verdict: Any) -> str:
-    """The execution path a race verdict served on: its recorded ``path``, else (a verdict from before it was recorded)
-    the arm name, which is a guess for a load without graph handles."""
+    """Without a recorded path, the arm name is only a guess for loads without graph handles."""
     if isinstance(verdict, dict):
         if verdict.get("path") in ("eager", "graph"):
             return verdict["path"]
@@ -189,7 +209,7 @@ def path_of(verdict: Any) -> str:
 
 
 def device_class(state: Any) -> Optional[str]:
-    """The card's model name (``NVIDIA A100-SXM4-40GB``), None off CUDA / ROCm or when it cannot be read."""
+    """Card model name, e.g. Apple M5 Max; None when unknown."""
     named = getattr(state, "device_name", None)
     if isinstance(named, str) and named:
         return named
@@ -198,6 +218,8 @@ def device_class(state: Any) -> Optional[str]:
     card = card_of(state)
     if card is None:
         return None
+    if card.startswith("mps"):
+        return _mps_class()
     if card not in _DEVICE_CLASS:
         try:
             import torch
@@ -207,13 +229,29 @@ def device_class(state: Any) -> Optional[str]:
     return _DEVICE_CLASS[card]
 
 
+def _mps_class() -> Optional[str]:
+    """The chip (e.g. Apple M5 Max) sets numerics, not core count or memory."""
+    from .diffusion_probe_cache import mps_identity
+
+    found = mps_identity()
+    return str(found["chip"]) if found else None
+
+
+def _pipe_on_mps(pipe: Any) -> bool:
+    model = getattr(pipe, "transformer", None)
+    if model is None or not hasattr(model, "parameters"):
+        return False
+    for param in model.parameters():
+        return param.device.type == "mps"
+    return False
+
+
 def pipe_device_class(pipe: Any) -> Optional[str]:
-    """Card of the pipe's first CUDA weight, else its execution device, else the current device; None without CUDA."""
     try:
         import torch
 
         if not torch.cuda.is_available():
-            return None
+            return _mps_class() if _pipe_on_mps(pipe) else None
         index = None
         model = getattr(pipe, "transformer", None)
         if model is not None and hasattr(model, "parameters"):
@@ -237,7 +275,6 @@ def pipe_device_class(pipe: Any) -> Optional[str]:
 
 
 def family_card_ok(family: Optional[str], pipe: Any) -> bool:
-    """Whether a PASS verdict for any path covers this family on the pipe's card and the load serving it."""
     device = pipe_device_class(pipe) if pipe is not None else None
     config = pipe_config(pipe) if pipe is not None else None
     return passes(lookup(family, device, "any", config)) or any(
@@ -246,7 +283,7 @@ def family_card_ok(family: Optional[str], pipe: Any) -> bool:
 
 
 def _within_kernel_floor(verdict: dict) -> bool:
-    """Each bound is inside the kernel-swap floor's bound, and the change minus that control is within ``EPS``."""
+    """Bounds within the kernel-swap floor, and change minus that control within EPS."""
     pairs = (("upper", "kernel_floor_upper", "vs_kernel_floor_upper"),)
     if "worst_upper" in verdict:
         pairs += (("worst_upper", "kernel_floor_worst_upper", "vs_kernel_floor_worst_upper"),)
@@ -257,13 +294,17 @@ def _within_kernel_floor(verdict: dict) -> bool:
 
 
 def passes(verdict: Any) -> bool:
-    """A stored verdict that lets a measured win serve: PASS, enough pairs, upper bound within ``EPS`` (or the
-    kernel-swap floor for a ``kernel_floor`` verdict)."""
     if not isinstance(verdict, dict) or verdict.get("verdict") != "PASS":
         return False
     try:
         if int(verdict.get("n", 0)) < MIN_PAIRS:
             return False
+        if verdict.get("rule") == ON_DEVICE_RULE:
+            return (
+                on_device_enabled()
+                and verdict.get("neighbour_exact") is True
+                and float(verdict.get("worst_psnr")) >= PSNR_MIN
+            )
         if verdict.get("rule") == "kernel_floor":
             return _within_kernel_floor(verdict)
         return float(verdict.get("upper")) <= EPS
@@ -272,7 +313,7 @@ def passes(verdict: Any) -> bool:
 
 
 _UNSET = object()
-# What a verdict may record about the load it was measured on; each one recorded must match the load's own.
+# Each load field a verdict records must match the load's own.
 LOAD_FIELDS = ("precision", "memory_mode")
 
 
@@ -299,7 +340,6 @@ def load_config(state: Any) -> Optional[dict]:
 
 
 def _state_of_pipe(pipe: Any) -> Optional[Any]:
-    """The loaded state serving ``pipe`` (or a workflow pipe sharing its denoiser), None when no backend holds it."""
     if pipe is None:
         return None
     try:
@@ -324,7 +364,7 @@ def pipe_config(pipe: Any) -> Optional[dict]:
 
 
 def covers(verdict: Any, config: Optional[dict]) -> bool:
-    """Every ``LOAD_FIELDS`` entry the verdict records matches ``config``; a verdict recording none keeps its scope."""
+    """A verdict recording no load fields keeps its scope."""
     if not isinstance(verdict, dict):
         return False
     for name in LOAD_FIELDS:
@@ -340,15 +380,22 @@ def lookup(
     path: str,
     config: Any = _UNSET,
 ) -> Optional[dict]:
-    """This path's verdict, else ``any``; local over shipped; with ``config`` only one that ``covers`` it."""
     if not family or not device:
         return None
     local = _read()
+    on_device = None
     for p in (path, "any"):
-        for found in (local.get(_key(family, device, p)), SHIPPED.get((family, device, p))):
-            if isinstance(found, dict) and (config is _UNSET or covers(found, config)):
+        scoped = local.get(_key(family, device, p, config)) if isinstance(config, dict) else None
+        for found in (scoped, local.get(_key(family, device, p)), SHIPPED.get((family, device, p))):
+            if not isinstance(found, dict) or not (config is _UNSET or covers(found, config)):
+                continue
+            if found.get("rule") != ON_DEVICE_RULE:
                 return found
-    return None
+            if int(found.get("version") or 1) < ON_DEVICE_VERSION:
+                continue
+            if on_device is None and on_device_enabled():
+                on_device = found
+    return on_device
 
 
 def _family(state: Any) -> Optional[str]:
@@ -363,34 +410,155 @@ def quality_ok(state: Any, path: str) -> bool:
     return passes(_lookup_state(state, path))
 
 
-def seeded_quality_ok(state: Any, path: str) -> bool:
+def _covers_size(found: dict, size: Optional[int]) -> bool:
+    if size is None:
+        return True
+    recorded = found.get("sizes")
+    if recorded is None:
+        recorded = found.get("size")
+    if recorded is None:
+        return True
+    if not isinstance(recorded, (list, tuple, set, frozenset)):
+        recorded = (recorded,)
+    try:
+        return int(size) in {int(v) for v in recorded}
+    except (TypeError, ValueError):
+        return False
+
+
+def seeded_quality_ok(
+    state: Any,
+    path: str,
+    size: Optional[int] = None,
+) -> bool:
     found = _lookup_state(state, path)
-    return passes(found) and found.get("seeded") is True and found.get("neighbour_exact") is True
+    return (
+        passes(found)
+        and found.get("rule") != ON_DEVICE_RULE
+        and found.get("seeded") is True
+        and found.get("neighbour_exact") is True
+        and _covers_size(found, size)
+    )
 
 
 def any_quality_ok(state: Any) -> bool:
     return any(passes(_lookup_state(state, p)) for p in ("eager", "graph"))
 
 
+def bit_exact(verdict: Any) -> bool:
+    if not bit_exact_enabled():
+        return False
+    from .diffusion_batch_race import seeded_join_ok
+    return bool(seeded_join_ok(verdict)) and verdict.get("rows_exact") is True
+
+
+def any_bit_exact(state: Any) -> bool:
+    if not bit_exact_enabled():
+        return False
+    try:
+        from .diffusion_batch_race import promoted_verdicts
+        return any(bit_exact(v) for v in promoted_verdicts(state))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def needs_on_device_check(verdict: Any, state: Any) -> bool:
+    if not on_device_enabled() or not isinstance(verdict, dict) or not verdict.get("promoted"):
+        return False
+    if verdict.get("neighbour_exact") is not True or verdict.get("aa_exact") is not True:
+        return False
+    if bit_exact(verdict):
+        return False
+    if not _family(state) or not device_class(state):
+        return False
+    return _lookup_state(state, path_of(verdict)) is None
+
+
+def psnr(a: Any, b: Any) -> Optional[float]:
+    if a is None or b is None or getattr(a, "shape", None) != getattr(b, "shape", None):
+        return None
+    import numpy as np
+
+    mse = float(np.mean((a.astype("float64") - b.astype("float64")) ** 2))
+    if mse == 0.0:
+        return PSNR_CAP
+    return min(PSNR_CAP, 10.0 * float(np.log10(255.0 * 255.0 / mse)))
+
+
+def on_device_verdict(
+    scores: list,
+    *,
+    size: int,
+    path: str,
+    steps: Any = None,
+) -> dict:
+    """A pair with no score fails the verdict."""
+    values = [s.get("psnr") for s in scores]
+    scored = [float(v) for v in values if v is not None]
+    worst = min(scored) if scored and len(scored) == len(values) else None
+    ok = worst is not None and len(scored) >= MIN_PAIRS and worst >= PSNR_MIN
+    abs_values = [int(s["max_abs"]) for s in scores if s.get("max_abs") is not None]
+    return {
+        "verdict": "PASS" if ok else "FAIL",
+        "rule": ON_DEVICE_RULE,
+        "version": ON_DEVICE_VERSION,
+        "n": len(scored),
+        "worst_psnr": None if worst is None else round(worst, 2),
+        "mean_psnr": round(sum(scored) / len(scored), 2) if scored else None,
+        "psnr_min": PSNR_MIN,
+        "exact_pairs": sum(1 for v in scored if v >= PSNR_CAP),
+        "worst_max_abs": max(abs_values) if abs_values else None,
+        "neighbour_exact": True,
+        "size": int(size),
+        "steps": steps,
+        "path": path,
+        "metric": "per-pair PSNR (RGB 8-bit), batched row vs the same request rendered alone",
+        "source": "on-device check in the owner's batch race",
+    }
+
+
+def record_on_device(state: Any, verdict: dict) -> bool:
+    if not on_device_enabled() or not passes(verdict):
+        return False
+    family, device, config = _family(state), device_class(state), load_config(state)
+    path = verdict.get("path")
+    if not family or not device or path not in ("eager", "graph") or config is None:
+        return False
+    return record(family, device, path, dict(verdict, **config), config = config)
+
+
 def gate(verdict: Any, state: Any) -> Any:
-    """Demote a promoted verdict lacking a PASS for its family, card, path and load."""
     if not isinstance(verdict, dict) or not verdict.get("promoted"):
         return verdict
     path = path_of(verdict)
-    if quality_ok(state, path):
-        return verdict
-    family, device = _family(state), device_class(state)
     found = _lookup_state(state, path)
+    if quality_ok(state, path) and (
+        not isinstance(found, dict)
+        or found.get("rule") != ON_DEVICE_RULE
+        or verdict.get("neighbour_exact") is True
+    ):
+        # An on-device PASS vouches only for wins whose rows ignore their neighbours.
+        return verdict
+    if bit_exact(verdict):
+        return dict(verdict, quality_gate = "bit-exact")
+    family, device = _family(state), device_class(state)
     reason = (
         f"no G2c verdict for {family} on {device} ({path}) measured on this load"
         if found is None
         else f"G2c verdict for {family} on {device} ({path}) does not pass"
+        if not passes(found)
+        else "the on-device check admits only wins whose rows ignore their neighbours"
     )
     return dict(verdict, promoted = False, quality_gate = reason)
 
 
-def record(family: str, device: str, path: str, verdict: dict) -> bool:
-    """Persist an offline G2c verdict (``verdict``, ``n``, ``upper`` and whatever else the harness reports)."""
+def record(
+    family: str,
+    device: str,
+    path: str,
+    verdict: dict,
+    config: Optional[dict] = None,
+) -> bool:
     if path not in PATHS:
         raise ValueError(f"path must be one of {PATHS}")
     target = _file()
@@ -398,7 +566,7 @@ def record(family: str, device: str, path: str, verdict: dict) -> bool:
         return False
     with _LOCK:
         data = _read()
-        data[_key(family, device, path)] = dict(verdict, t = verdict.get("t", time.time()))
+        data[_key(family, device, path, config)] = dict(verdict, t = verdict.get("t", time.time()))
         target.parent.mkdir(parents = True, exist_ok = True)
         tmp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(data, indent = 1, sort_keys = True), encoding = "utf-8")

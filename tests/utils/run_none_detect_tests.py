@@ -1,4 +1,4 @@
-"""Run dataset_none_detect.py against synthetic + two HF datasets; log to tests/logs/none_detect_results.log."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -25,8 +25,6 @@ LOG_PATH = LOG_DIR / "none_detect_results.log"
 
 
 class Tee:
-    """Write to both stdout and a file simultaneously."""
-
     def __init__(self, file):
         self.file = file
         self.stdout = sys.stdout
@@ -71,7 +69,6 @@ def assert_bad_rows(stats: dict, expected_min: int, label: str):
 
 
 def assert_exact_recall(stats: dict, expected_bad: set, label: str):
-    """Every injected bad row index must appear in bad_row_indices."""
     actual_bad = set(stats.get("bad_row_indices", []))
     missed = expected_bad - actual_bad
     all_caught = len(missed) == 0
@@ -91,8 +88,6 @@ def assert_exact_recall(stats: dict, expected_bad: set, label: str):
 
 # For rows pyarrow cannot represent.
 class _MockDataset:
-    """Behaves like an HF Dataset for iteration, len(), and index access."""
-
     def __init__(self, rows: list, columns: list):
         self.column_names = columns
         self._rows = rows
@@ -104,12 +99,10 @@ class _MockDataset:
         return iter(self._rows)
 
     def __getitem__(self, idx):
-        """Support dataset[i] and dataset[i][col] patterns used by _probe_conversation."""
         return self._rows[idx]
 
 
 def test_p1_fix():
-    """find_none_chatml records rows where messages is None or non-list."""
     section("P1 Fix Verification — non-list conversation column values")
 
     sys.path.insert(0, str(REPO_ROOT / "tests" / "utils"))
@@ -138,7 +131,6 @@ def test_p1_fix():
 
 
 def test_probe_p1_fix():
-    """scan_dataset(fmt='auto') on an all-corrupt messages column returns findings, not ValueError."""
     section("P1 Fix Verification — probe skip on all-corrupt column (auto-detect path)")
 
     all_corrupt_rows = [{"messages": None}] * 5
@@ -160,7 +152,6 @@ def test_probe_p1_fix():
 
 
 def test_probe_string_corrupt():
-    """P2 fix: a plain-string 'messages' column must NOT be classified as chatml (raises ValueError)."""
     section("P2 Fix Verification — plain-string messages not classified as chatml")
 
     string_rows = [{"messages": "this is a string, not a list"}] * 5
@@ -185,7 +176,6 @@ def test_probe_string_corrupt():
 
 
 def test_explicit_fmt_corrupt():
-    """scan_dataset(fmt='chatml') on an all-corrupt column returns findings, not ValueError."""
     section("P1 Fix Verification — explicit fmt='chatml' on all-corrupt column")
 
     all_corrupt_rows = [{"messages": None}] * 4 + [{"messages": "not a list"}] * 3
@@ -207,7 +197,6 @@ def test_explicit_fmt_corrupt():
 
 
 def test_p2_probe_skips_corrupt_prefers_valid():
-    """P2 fix: probe continues past a corrupt 'messages' column to a valid 'conversations' column."""
     section("P2 Fix Verification — probe continues past corrupt first column to valid second")
 
     rows = [
@@ -251,7 +240,6 @@ def test_p2_probe_skips_corrupt_prefers_valid():
 
 
 def test_p2_explicit_fmt_col_priority():
-    """P2 fix: explicit fmt='sharegpt' lets find_none_sharegpt pick its own column (conversations)."""
     section("P2 Fix Verification — explicit fmt='sharegpt' respects per-scanner column priority")
 
     rows = [
@@ -284,7 +272,6 @@ def test_p2_explicit_fmt_col_priority():
 
 
 def test_p2_gptoss_col_priority():
-    """P2 fix: fmt='gptoss' scans 'messages' only, not a clean 'conversations' fallback."""
     section("P2 Fix Verification — fmt='gptoss' scans messages only, not conversations")
 
     rows = [
@@ -318,7 +305,6 @@ def test_p2_gptoss_col_priority():
 
 
 def test_new_p1_explicit_sharegpt_both_all_corrupt():
-    """NEW P1 (commit eb7fea3b7e): fmt='sharegpt' with both columns all-corrupt scans 'conversations', not 'messages'."""
     section(
         "NEW P1 — explicit fmt='sharegpt' scans 'conversations' even when both columns all-corrupt"
     )
@@ -346,7 +332,6 @@ def test_new_p1_explicit_sharegpt_both_all_corrupt():
 
 
 def test_new_p2_plain_string_messages_not_chatml():
-    """NEW P2 (commit eb7fea3b7e): plain-string 'messages' must NOT be auto-classified as chatml."""
     section("NEW P2 — plain-string 'messages' column must NOT be classified as chatml")
 
     rows = [{"messages": "hello world"}] * 5
@@ -409,7 +394,7 @@ def test_synthetic():
 
 
 def _brute_force_bad_rows(ds, fmt: str) -> set:
-    """Independent oracle sharing no code with dataset_none_detect; flags None, empty, or blank fields."""
+    """Independent oracle: must share no code with dataset_none_detect."""
 
     def _blank(val) -> bool:
         if val is None:
@@ -445,7 +430,6 @@ def _brute_force_bad_rows(ds, fmt: str) -> set:
 
 
 def _assert_hf_no_misses(ds, stats: dict, label: str) -> bool:
-    """Independent check: scan_dataset() must find every bad row brute-force finds (no misses)."""
     fmt = stats.get("format", "unknown")
     module_bad = set(stats.get("bad_row_indices", []))
 

@@ -3,6 +3,7 @@
 
 import { openLink } from "@/lib/open-link";
 import { create } from "zustand";
+import { isTrustedLinkHost } from "./external-link-trust";
 
 interface ExternalLinkConfirmStore {
   pendingUrl: string | null;
@@ -40,7 +41,7 @@ export function confirmExternalLink(url: string): boolean {
   ) {
     return false;
   }
-  if (isUnslothSiteUrl(trimmed)) {
+  if (isUnslothSiteUrl(trimmed) || isTrustedLinkHost(trimmed)) {
     return openLink(trimmed);
   }
   useExternalLinkConfirm.getState().request(trimmed);

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Regression checks for system prompt variable substitution."""
 
 from __future__ import annotations

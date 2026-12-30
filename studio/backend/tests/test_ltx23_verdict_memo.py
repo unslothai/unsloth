@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""is_ltx23_checkpoint reads a checkpoint header once per file identity: a load asks twice (download
-estimate, then the load), and a GGUF header walk builds a view per tensor."""
+"""A GGUF header walk builds a view per tensor, so read each file identity only once."""
 
 from __future__ import annotations
 
@@ -122,7 +121,6 @@ def test_the_cache_is_bounded(reads, tmp_path, monkeypatch):
 
 
 def test_real_gguf_and_safetensors_headers(tmp_path, monkeypatch):
-    """The real readers, counted: a second probe of either format reads nothing."""
     gguf = pytest.importorskip("gguf")
     np = pytest.importorskip("numpy")
     safetensors_numpy = pytest.importorskip("safetensors.numpy")

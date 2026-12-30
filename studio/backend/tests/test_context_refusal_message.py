@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Overflow advice depends on whose turn is the bulk of the prompt and whether it could be sent."""
-
 from __future__ import annotations
 
 import asyncio
@@ -32,7 +30,6 @@ _SERVER_ERROR = "the request (7153 tokens) exceeds the available context size (5
 
 @pytest.fixture(autouse = True)
 def _no_carried_refusal():
-    """Each test starts with no diagnosis, and leaves none behind."""
     context_refusal.clear()
     yield
     context_refusal.clear()
@@ -180,7 +177,7 @@ def test_a_dominating_tool_result_hedges_the_same_way():
 
 @pytest.mark.parametrize("role", ["user", "tool", "assistant", "system"])
 def test_a_turn_the_window_could_have_held_is_never_called_too_big(role):
-    """The reply reserve is not part of what the window can hold; llama-server admits on size alone."""
+    """llama-server admits on size alone; the reply reserve is not part of the window."""
     context_refusal.record_fit(
         _refusal(irreducible = 5000, latest_turn = 4800, role = role, prompt_target = 4096)
     )
@@ -211,7 +208,7 @@ def test_a_diagnosis_for_a_different_window_is_ignored():
 
 
 def _tool_catalogue_counter(catalogue_tokens: int):
-    """The tool catalogue is a constant on top of any message slice, as /apply-template renders it."""
+    """A constant catalogue cost on top of any slice, as /apply-template renders it."""
 
     def count(messages):
         body = sum(
@@ -246,7 +243,6 @@ def _refuse_and_explain(
     role: str = "user",
     history_turns: int = 6,
 ):
-    """Drive the real path: fit -> recorded diagnosis -> the message the user reads."""
     _, truncation = fit_rolling_context(
         _thread(
             system_tokens = system_tokens,
@@ -268,7 +264,6 @@ def _refuse_and_explain(
 
 
 def test_a_tool_catalogue_is_not_the_message_just_sent():
-    """The catalogue is priced into both counts, so a small turn beside it is not the thing to shorten."""
     truncation, message = _refuse_and_explain(
         window = 8192, catalogue = 6000, system_tokens = 200, turn_tokens = 20
     )
@@ -290,7 +285,7 @@ def test_a_catalogue_bigger_than_the_window_never_makes_a_tiny_turn_unsendable()
 
 
 def _servable_without_history(*, window: int, catalogue: int, system_tokens: int) -> bool:
-    """A refused fit returns the original messages, so servable means the untrimmed prompt fits n_ctx."""
+    """A refused fit returns the original messages, so servable means the whole prompt fits."""
     messages = _thread(system_tokens = system_tokens, turn_tokens = 20, history_turns = 0)
     count = _tool_catalogue_counter(catalogue)
     sent, _ = fit_rolling_context(
@@ -300,7 +295,6 @@ def _servable_without_history(*, window: int, catalogue: int, system_tokens: int
 
 
 def test_a_two_message_thread_is_never_told_to_shorten_the_conversation():
-    """The floor is the prompt itself: nothing is evictable, so shortening history cannot help."""
     truncation, message = _refuse_and_explain(
         window = 4096, catalogue = 0, system_tokens = 5000, turn_tokens = 20, history_turns = 0
     )
@@ -313,7 +307,6 @@ def test_a_two_message_thread_is_never_told_to_shorten_the_conversation():
 
 
 def test_a_floor_under_the_window_keeps_the_advice_that_still_works():
-    """Under the window the untrimmed prompt is served, so advising a shorter conversation still works."""
     truncation, message = _refuse_and_explain(
         window = 8192, catalogue = 6000, system_tokens = 200, turn_tokens = 20
     )
@@ -370,8 +363,6 @@ def test_the_floor_is_never_all_of_either_count():
 
 
 def test_an_unrenderable_turn_records_no_floor_to_subtract():
-    """A turn the template cannot render is estimated, so no floor is recorded to subtract."""
-
     def _rejects_a_lone_tool_result(messages):
         if len(messages) == 1 and messages[0].get("role") == "tool":
             raise RuntimeError("template rejected the message")
@@ -392,7 +383,7 @@ def test_an_unrenderable_turn_records_no_floor_to_subtract():
 
 
 def _gemma_style_counter(catalogue_tokens: int):
-    """Gemma 4 renders a lone tool result as nothing, so a one-message slice equals the empty prompt."""
+    """Gemma 4 renders a lone tool result as nothing, so it counts as an empty prompt."""
 
     def count(messages):
         total = catalogue_tokens
@@ -416,7 +407,6 @@ def _tool_loop_thread(
     system_tokens: int = 200,
     history_turns: int = 6,
 ):
-    """A tool loop caught mid-flight: the result of the call just made is last."""
     messages = [{"role": "system", "content": "s" * (system_tokens * 4)}]
     for index in range(history_turns):
         messages.append({"role": "user", "content": f"q{index} " + "x" * 1200})
@@ -456,7 +446,7 @@ def _tool_loop_thread(
 def test_a_turn_the_template_renders_as_nothing_is_not_counted_as_the_floor(
     turn_tokens, system_tokens, expected
 ):
-    """A turn rendered as nothing is priced by difference against the prompt, not recorded as the floor."""
+    """A turn rendered as nothing is priced by difference, not recorded as the floor."""
     _, truncation = fit_rolling_context(
         _tool_loop_thread(turn_tokens, system_tokens = system_tokens),
         context_length = 8192,
@@ -489,7 +479,7 @@ def test_a_turn_the_template_renders_as_nothing_is_not_counted_as_the_floor(
     ],
 )
 def test_an_estimated_turn_names_no_turn_at_all(role, hard, soft):
-    """An estimated turn is never blamed, since an estimate cannot be weighed against a tokenizer count."""
+    """An estimate cannot be weighed against a tokenizer count, so it is never blamed."""
     estimated = _refusal(irreducible = 5120, latest_turn = 5400, role = role) | {
         "latest_turn_exact": False
     }
@@ -520,8 +510,6 @@ def test_a_payload_without_the_flag_is_read_as_a_count():
 
 
 def test_a_sparse_tool_result_is_blamed_for_no_more_than_it_rendered():
-    """A sparse tool result is blamed for no more than it renders; JSON length overstates whitespace."""
-
     def count(messages):
         total = 0
         for index, message in enumerate(messages):
@@ -532,7 +520,7 @@ def test_a_sparse_tool_result_is_blamed_for_no_more_than_it_rendered():
                     previous and previous.get("role") == "assistant" and previous.get("tool_calls")
                 ):
                     continue
-                # Calibrated: 32,876 chars of escaped JSON vs 838 real tokens, ~39 chars a token.
+                # Escaped JSON tool output packs about 39 characters per token.
                 total += max(1, len(text) // 39)
             else:
                 total += max(1, len(text) // 4)
@@ -639,13 +627,12 @@ def _record_then_fail():
 
 
 async def _drain_like_the_route(func):
-    """A task around a thread copies context twice between record and read, so the slot is needed."""
+    """Task and thread each copy the context, so a slot must carry the refusal back."""
     task = asyncio.create_task(asyncio.to_thread(func))
     return await asyncio.shield(task)
 
 
 def test_without_a_slot_the_drain_loses_the_refusal():
-    # Both copy the context, and a .set() in a copy never reaches the request.
     async def _run():
         await _drain_like_the_route(_record_in_worker)
         return context_refusal.latest_refusal()
@@ -715,14 +702,14 @@ def test_both_non_streaming_gguf_drains_open_a_slot_first():
 
 
 def _respawn_refit_then_refused():
-    """The refit runs inside the generator's thread; nothing outside has recorded the refusal yet."""
+    """The refit runs in the generator's thread, so nothing outside has seen the refusal."""
     yield "the first tokens, before llama-server died"
     context_refusal.record_fit(_refusal(irreducible = 5600, latest_turn = 5400, role = "tool"))
     raise ValueError(_SERVER_ERROR)
 
 
 async def _stream_like_the_tool_route(*, with_slot: bool):
-    """The message is built in this generator's own except, where the slot has to be visible."""
+    """The message is built in this generator's own except, where the slot must be visible."""
     sentinel = object()
     if with_slot:
         context_refusal.open_slot()
@@ -761,7 +748,7 @@ def test_a_streaming_tool_loop_with_a_slot_keeps_the_respawn_refusal():
 
 
 def test_both_streaming_tool_loops_open_a_slot_first():
-    """Only the tool loops need a slot, as the tool generator owns the respawn refit."""
+    """Only tool loops need a slot: the tool generator owns the respawn refit."""
     source = (Path(_BACKEND_DIR) / "routes" / "inference.py").read_text(encoding = "utf-8")
     loops = (
         ("async def gguf_tool_stream():", "gen = gguf_generate_with_tools()"),

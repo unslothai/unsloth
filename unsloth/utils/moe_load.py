@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in UNSLOTH_LOG_MOE_LOAD=N: log hard top-k MoE routing load every N optimizer steps.
-
-Hooks the outer model's router logits, so a checkpoint recompute (which reruns layers, never the
-outer forward) counts each micro batch once. Besides the max / mean expert load it logs what expert
-parallel would see at ep = 2 / 4 / 8: the busiest rank over the mean rank for Unsloth's contiguous
-placement and for a load-aware (greedy) one, and the experts that got no token. With
-UNSLOTH_LOG_MOE_LOAD_DUMP=path each logged window's raw per layer counts are appended to path as one
-JSON line (path.rank<r> under torch.distributed). No collective is run: under data parallel every
-rank reports the routing of its own share of the batch."""
+"""Opt-in UNSLOTH_LOG_MOE_LOAD=N: log MoE routing load every N optimizer steps, each rank for its own batch."""
 
 __all__ = [
     "MoERoutingLoad",
@@ -197,7 +189,17 @@ class MoERoutingLoad:
         if logits is None:
             return
         mask = kwargs.get("attention_mask")
-        self.count(logits, mask if torch.is_tensor(mask) and mask.dim() == 2 else None)
+        if not (torch.is_tensor(mask) and mask.dim() == 2):
+            mask = None
+            try:
+                from ..models.moe_router_aux import packed_real_prefix
+            except ImportError:
+                pass
+            else:
+                logits = list(
+                    packed_real_prefix(logits)
+                )  # what the loss counted: no packed filler tail
+        self.count(logits, mask)
 
     @torch.no_grad()
     def count(

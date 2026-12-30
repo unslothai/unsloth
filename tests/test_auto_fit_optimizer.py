@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Full finetuning auto-fit: the optimizer step inside backward (optimizers/auto_fit.py). CPU; bitsandbytes on CUDA."""
-
 import copy
 import importlib.util
 from pathlib import Path
@@ -81,6 +79,7 @@ def _train(
     ga = 1,
     save_steps = 0,
     resume = None,
+    optim_args = None,
 ):
     from transformers import Trainer, TrainingArguments
 
@@ -97,6 +96,7 @@ def _train(
         max_steps = steps,
         learning_rate = 1e-3,
         optim = optim,
+        optim_args = optim_args,
         max_grad_norm = clip,
         lr_scheduler_type = "cosine",
         warmup_steps = 1,
@@ -121,8 +121,6 @@ def _weights_equal(a, b):
 
 @pytest.mark.parametrize("clip", [0.0, 1e9])
 def test_in_backward_is_bitwise_the_standard_adamw_step(af, sr, monkeypatch, clip, tmp_path):
-    """GA = 1, no clipping (or a max_grad_norm the norm never reaches): the same weights bit for bit, with
-    bfloat16 stochastic rounding, a warmup + cosine schedule and tied embeddings."""
     base = _tiny_model()
     standard = copy.deepcopy(base)
     reference = _train(af, sr, standard, monkeypatch, "0", clip, tmp_path = tmp_path)
@@ -130,21 +128,17 @@ def test_in_backward_is_bitwise_the_standard_adamw_step(af, sr, monkeypatch, cli
     trainer = _train(af, sr, head, monkeypatch, "in_backward", clip, tmp_path = tmp_path)
     wrapper = trainer._unsloth_in_backward_optimizer
     n = len([p for p in head.parameters() if p.requires_grad])
-    # Stochastic rounding covers both (transformers 5 builds the scheduler over accelerate's wrapper of ours).
+    # transformers 5 builds the scheduler over accelerate's wrapper of our optimizer.
     mark = "_unsloth_bf16_stochastic_rounding"
     assert getattr(af._unwrap(reference.optimizer), mark, None) == n
     assert getattr(wrapper.optimizer, mark, None) == n
-    assert (
-        wrapper.hook_steps == 4 * n and wrapper.late_steps == 0
-    )  # every weight stepped from its hook
-    assert not _weights_equal(base, head)  # it trained
+    assert wrapper.hook_steps == 4 * n and wrapper.late_steps == 0
+    assert not _weights_equal(base, head)
     assert _weights_equal(standard, head)
 
 
 @pytest.mark.parametrize("batch_bytes", [None, 0])
 def test_each_gradient_is_freed_inside_backward(af, batch_bytes):
-    """Ready gradients wait for their batch's step: at most the largest weight's size of them is alive next to the
-    one arriving (batch_bytes = 0: only the one being stepped, plus a tied one still accumulating)."""
     model = _tiny_model().float()
     base = torch.optim.AdamW(model.parameters(), lr = 1e-3)
     wrapper = af.InBackwardOptimizer(base, batch_bytes = batch_bytes)
@@ -162,22 +156,21 @@ def test_each_gradient_is_freed_inside_backward(af, batch_bytes):
     ids = torch.randint(0, 96, (2, 12))
     with wrapper.armed():
         model(input_ids = ids, labels = ids).loss.backward()
-    assert all(p.grad is None for p in params)  # all stepped by the end of backward
+    assert all(p.grad is None for p in params)
     wrapper.step()
     assert all(p.grad is None for p in params)
     largest = max(size(p) for p in params)
     if batch_bytes == 0:
-        # Our hook ran first and freed the previous gradients: only this one's (plus the tied head's) remain.
+        # Our hook ran first and freed the previous gradients.
         assert max(live) <= 2, live
     else:
         assert max(live_bytes) <= 2 * largest < sum(size(p) for p in params), live_bytes
-        assert max(live) > 2  # batched
+        assert max(live) > 2
     assert len(base.state) == len(params)
 
 
 def _clip_step(wrapper, params, grads, batches):
-    """One step whose gradients arrive in `batches` (one backward graph task each, as one checkpointed block's
-    backward). With SGD at lr 1 and no weight decay, the coefficient each weight was clipped by is -delta / grad."""
+    """With SGD at lr 1 and no weight decay, each clip coefficient is -delta / grad."""
     before = [p.detach().clone() for p in params]
     with wrapper.armed():
         for batch in batches:
@@ -187,8 +180,6 @@ def _clip_step(wrapper, params, grads, batches):
 
 
 def _oracle(steps, max_norm, mode):
-    """float64 reference of every weight's coefficient: torch's max / (norm + 1e-6), at most 1, with the norm each
-    mode uses for a batch stepped once the earlier batches (and it) have arrived."""
     out, prev_sq, prev_total = [], None, None
     for grads, batches in steps:
         sq = [float((g.double() ** 2).sum()) for g in grads]
@@ -230,9 +221,7 @@ def _clip_case(seed = 0, scales = (1.0, 0.4, 2.5)):
 
 @pytest.mark.parametrize("mode", ["estimate", "lagged", "per_tensor"])
 def test_clip_coefficients_match_the_fp64_oracle(af, mode):
-    """Batches stepped mid-backward clip with the mode's norm: estimate = this step's squares so far x the previous
-    step's total / its squares over the same tensors (never below the norm seen so far), lagged = the previous
-    total, per_tensor = each tensor's own. Without a previous step: the norm seen so far."""
+    """estimate: norm so far x previous total / previous squares of those tensors, never below norm so far."""
     shapes, steps = _clip_case()
     params = [torch.nn.Parameter(torch.zeros(s, dtype = torch.float64)) for s in shapes]
     wrapper = af.InBackwardOptimizer(
@@ -244,17 +233,12 @@ def test_clip_coefficients_match_the_fp64_oracle(af, mode):
         for a, b in zip(step_got, step_want):
             assert abs(a - b) <= 1e-12 * max(1.0, abs(b)), (mode, step_got, step_want)
     exact = _oracle(steps, 1.0, "exact")
-    assert any(
-        abs(a - b) > 1e-3 for a, b in zip(got[1], exact[1])
-    )  # an estimate, not the exact norm
-    # Never clipped less than the norm already seen implies (and so never less than each tensor's own norm).
+    assert any(abs(a - b) > 1e-3 for a, b in zip(got[1], exact[1]))
     prefix = _oracle([(steps[1][0], steps[1][1])], 1.0, "estimate")[0]
     assert all(a <= b + 1e-12 for a, b in zip(got[1], prefix)) or mode == "per_tensor"
 
 
 def test_estimate_is_exact_when_gradients_keep_their_relative_sizes(af):
-    """Gradients that scale together from one step to the next (any order of arrival) are clipped by exactly the
-    global norm in every batch, the first ones included."""
     shapes, steps = _clip_case(scales = (1.0, 1.0, 1.0))
     base = steps[0][0]
     steps = [
@@ -264,19 +248,15 @@ def test_estimate_is_exact_when_gradients_keep_their_relative_sizes(af):
     wrapper = af.InBackwardOptimizer(
         torch.optim.SGD(params, lr = 1.0), max_grad_norm = 1.0, batch_bytes = 1 << 30
     )
-    assert wrapper.clip == "estimate"  # the default
+    assert wrapper.clip == "estimate"
     got = [_clip_step(wrapper, params, grads, batches) for grads, batches in steps]
     exact = _oracle(steps, 1.0, "exact")
     for step_got, step_want in zip(got[1:], exact[1:]):
         assert max(abs(a - b) for a, b in zip(step_got, step_want)) < 1e-12
-    assert (
-        max(abs(a - b) for a, b in zip(got[0], exact[0])) > 1e-3
-    )  # no previous step: only the norm seen so far
+    assert max(abs(a - b) for a, b in zip(got[0], exact[0])) > 1e-3
 
 
 def test_measuring_pass_gives_the_exact_global_coefficient(af):
-    """measuring(): nothing is stepped, every gradient is freed as it arrives; the next pass clips every batch by the
-    exact global norm, and the logged norm is the global pre-clip norm."""
     shapes, steps = _clip_case()
     params = [torch.nn.Parameter(torch.zeros(s, dtype = torch.float64)) for s in shapes]
     wrapper = af.InBackwardOptimizer(
@@ -290,12 +270,30 @@ def test_measuring_pass_gives_the_exact_global_coefficient(af):
             for batch in batches:
                 sum((params[i] * grads[i]).sum() for i in batch).backward()
                 assert all(params[i].grad is None for i in batch)
-        assert all(torch.equal(p.detach(), b) for p, b in zip(params, before))  # nothing stepped
+        assert all(torch.equal(p.detach(), b) for p, b in zip(params, before))
         got = _clip_step(wrapper, params, grads, batches)
         assert max(abs(a - b) for a, b in zip(got, want)) < 1e-12
         norm = sum(float((g**2).sum()) for g in grads) ** 0.5
     assert wrapper.measured_steps == 3
     assert abs(wrapper._prev_total.item() ** 0.5 - norm) < 1e-9
+
+
+@pytest.mark.parametrize("mode", ["estimate", "exact", "lagged"])
+def test_a_non_finite_previous_norm_is_no_reference(af, mode):
+    shapes, steps = _clip_case(scales = (1.0, 1.0))
+    steps[0][0][0] = steps[0][0][0] * 1e20
+    steps = [([g.float() for g in grads], batches) for grads, batches in steps]
+    params = [torch.nn.Parameter(torch.zeros(s)) for s in shapes]
+    wrapper = af.InBackwardOptimizer(
+        torch.optim.SGD(params, lr = 1.0), max_grad_norm = 1.0, clip = mode, batch_bytes = 1 << 30
+    )
+    _clip_step(wrapper, params, *steps[0])
+    assert not torch.isfinite(wrapper._prev_total)
+    got = _clip_step(wrapper, params, *steps[1])
+    assert all(torch.isfinite(p).all() for p in params)
+    want = _oracle([steps[1]], 1.0, "estimate")[0]
+    assert max(abs(a - b) / b for a, b in zip(got, want)) < 1e-5, (got, want)
+    assert torch.isfinite(wrapper._prev_total)
 
 
 @pytest.mark.parametrize("mode", ["estimate", "exact", "lagged", "per_tensor"])
@@ -320,9 +318,7 @@ def test_reported_norm_is_the_global_pre_clip_norm(af):
     ga = torch.tensor([3.0, 4.0, 0.0, 0.0])
     gb = torch.tensor([0.3, 0.4, 0.0])
     with wrapper.armed():
-        (
-            (a * ga).sum() + (b * gb).sum()
-        ).backward()  # one batch: the whole step, so the exact global norm
+        ((a * ga).sum() + (b * gb).sum()).backward()
     norm = (25 + 0.25) ** 0.5
     assert torch.allclose(a.detach(), -ga / (norm + 1e-6), atol = 1e-7)
     assert torch.allclose(b.detach(), -gb / (norm + 1e-6), atol = 1e-7)
@@ -362,8 +358,6 @@ def _fp32_model(dropout = 0.0):
 
 @pytest.mark.parametrize("dropout", [0.0, 0.3])
 def test_exact_clip_matches_the_standard_clipped_step(af, sr, monkeypatch, dropout, tmp_path):
-    """UNSLOTH_AUTO_FIT_CLIP=exact: a gradient-only pass measures the global norm, then the in-backward step clips
-    with it: the standard clip_grad_norm_ step up to float32 rounding, with dropout drawing the same masks."""
     monkeypatch.setenv("UNSLOTH_AUTO_FIT_CLIP", "exact")
     base = _fp32_model(dropout)
     standard = copy.deepcopy(base)
@@ -373,7 +367,7 @@ def test_exact_clip_matches_the_standard_clipped_step(af, sr, monkeypatch, dropo
     wrapper = trainer._unsloth_in_backward_optimizer
     assert wrapper.measured_steps == 4
     norms = [h["grad_norm"] for h in reference.state.log_history if "grad_norm" in h]
-    assert min(norms) > 0.05 * 4  # clipping engaged on every step
+    assert min(norms) > 0.05 * 4
     assert _max_diff(base, head) > 1e-3
     assert _max_diff(standard, head) < 2e-6, _max_diff(standard, head)
     got = [h["grad_norm"] for h in trainer.state.log_history if "grad_norm" in h]
@@ -383,8 +377,6 @@ def test_exact_clip_matches_the_standard_clipped_step(af, sr, monkeypatch, dropo
 
 
 def test_estimated_clip_tracks_the_standard_clipped_step(af, sr, monkeypatch, tmp_path):
-    """Default: only the first step is measured (no previous step to estimate from); later steps estimate the
-    global norm. Much closer to the standard step than clipping each tensor by its own norm."""
     base = _fp32_model()
     standard = copy.deepcopy(base)
     _train(af, sr, standard, monkeypatch, "0", 0.05, steps = 6, tmp_path = tmp_path)
@@ -401,8 +393,6 @@ def test_estimated_clip_tracks_the_standard_clipped_step(af, sr, monkeypatch, tm
 
 
 def test_measuring_pass_leaves_no_trace(af):
-    """The gradient-only pass restores the random state and the trainer's counters and logged metrics."""
-
     class Trainer:
         pass
 
@@ -424,17 +414,13 @@ def test_measuring_pass_leaves_no_trace(af):
     assert torch.equal(torch.rand(3), want)
     assert trainer._total_train_tokens == 10
     assert trainer._metrics == {"train": {"num_tokens": [10], "loss": [1.0]}, "eval": {}}
-    assert (
-        trainer._metrics["train"] is train
-    )  # TRL appends to a missing key: still a defaultdict(list)
+    assert trainer._metrics["train"] is train
     trainer._metrics["train"]["entropy"].append(0.1)
 
 
 def test_trainers_that_generate_inside_the_step_are_not_repeated(
     af, sr, monkeypatch, capsys, tmp_path
 ):
-    """GRPO / RLOO sample completions in _prepare_inputs (online trainers in training_step): running the step twice
-    would draw new samples, so exact falls back to the estimate and the first step is not measured."""
     from transformers import Trainer
 
     class GRPOTrainer(Trainer):
@@ -463,14 +449,10 @@ def test_trainers_that_generate_inside_the_step_are_not_repeated(
 
 
 class _NormNet(torch.nn.Module):
-    """A forward that updates buffers in place (BatchNorm running statistics)."""
-
     def __init__(self):
         super().__init__()
         torch.manual_seed(0)
-        # No bias before BatchNorm: the norm subtracts it back out, so its gradient is zero up to rounding, and AdamW
-        # turns that rounding into lr-sized steps that differ between two equivalent paths. running_mean includes
-        # it, which made this comparison depend on the CPU's GEMM kernels rather than on the buffers.
+        # No bias before BatchNorm: its rounding-only gradient becomes lr-sized AdamW steps that differ by CPU.
         self.a = torch.nn.Linear(6, 8, bias = False)
         self.norm = torch.nn.BatchNorm1d(8)
         self.b = torch.nn.Linear(8, 1)
@@ -482,7 +464,6 @@ class _NormNet(torch.nn.Module):
 
 
 def test_measuring_pass_restores_buffers_the_forward_updates(af, sr, monkeypatch, tmp_path):
-    """BatchNorm's running statistics see each batch once, as in the standard step, not once per pass."""
     from datasets import Dataset
     from transformers import Trainer, TrainingArguments
 
@@ -519,6 +500,45 @@ def test_measuring_pass_restores_buffers_the_forward_updates(af, sr, monkeypatch
     assert _max_diff(standard, head) < 1e-5
 
 
+@pytest.mark.parametrize("warmup_length, sequence_length", [(8, 64), (64, 8)])
+def test_measuring_pass_restores_dynamic_rope_cache(af, warmup_length, sequence_length):
+    from types import SimpleNamespace
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    torch.manual_seed(12)
+    model = LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size = 64,
+            hidden_size = 32,
+            intermediate_size = 64,
+            num_hidden_layers = 2,
+            num_attention_heads = 4,
+            num_key_value_heads = 2,
+            max_position_embeddings = 16,
+            rope_scaling = {"rope_type": "dynamic", "factor": 2.0},
+            use_cache = False,
+        )
+    )
+    model(input_ids = torch.randint(0, 64, (2, warmup_length)))
+    reference = copy.deepcopy(model)
+    ids = torch.randint(0, 64, (2, sequence_length))
+    rotary = model.model.rotary_emb
+    cached_length = rotary.max_seq_len_cached
+    frequencies = rotary.inv_freq.clone()
+    with af._repeatable(SimpleNamespace(), model):
+        model(input_ids = ids, labels = ids).loss.backward()
+    model.zero_grad(set_to_none = True)
+    assert rotary.max_seq_len_cached == cached_length
+    assert torch.equal(rotary.inv_freq, frequencies)
+    actual = model(input_ids = ids, labels = ids)
+    expected = reference(input_ids = ids, labels = ids)
+    assert torch.equal(actual.logits, expected.logits)
+    actual.loss.backward()
+    expected.loss.backward()
+    for got, want in zip(model.parameters(), reference.parameters()):
+        assert torch.equal(got.grad, want.grad)
+
+
 def _lora_model():
     from peft import LoraConfig, get_peft_model
 
@@ -532,8 +552,6 @@ def _lora_model():
 @pytest.mark.skipif(importlib.util.find_spec("peft") is None, reason = "needs peft")
 @pytest.mark.parametrize("clip", [0.0, 0.05])
 def test_forced_in_backward_on_lora_is_the_standard_step(af, sr, monkeypatch, clip, tmp_path):
-    """LoRA / QLoRA never engage automatically (the adapter gradients are a few MB: nothing to gain), but forcing
-    the in-backward step on a LoRA model steps only the adapters, as the standard step does."""
     monkeypatch.setenv("UNSLOTH_AUTO_FIT_CLIP", "exact")
     torch.manual_seed(0)
     base = _lora_model()
@@ -569,7 +587,6 @@ def test_second_backward_before_step_raises(af):
 
 
 def test_unarmed_and_direct_gradients_step_at_optimizer_step(af):
-    """A gradient outside training_step (or assigned to .grad directly) waits for step(), as before."""
     p = torch.nn.Parameter(torch.ones(3))
     wrapper = af.InBackwardOptimizer(torch.optim.SGD([p], lr = 0.5))
     p.sum().backward()
@@ -589,8 +606,8 @@ def test_state_dict_is_the_wrapped_optimizers(af):
     saved = wrapper.state_dict()
     assert saved["param_groups"] == base.state_dict()["param_groups"]
     fresh = torch.optim.AdamW(copy.deepcopy(model).parameters(), lr = 1e-2)
-    fresh.load_state_dict(saved)  # a standard optimizer resumes from it
-    wrapper.load_state_dict(saved)  # and the wrapper still steps after a load
+    fresh.load_state_dict(saved)
+    wrapper.load_state_dict(saved)
     with wrapper.armed():
         model(torch.randn(2, 4)).sum().backward()
     wrapper.step()
@@ -658,7 +675,7 @@ def test_trigger_fires_only_on_a_predicted_oom(af, monkeypatch):
     assert plan["lomo"] < plan["in_backward"] < plan["standard"]
     between = (plan["in_backward"] + plan["standard"]) // 2
     tight = (plan["lomo"] + plan["in_backward"]) // 2
-    assert _decide_with(af, monkeypatch, plan["standard"] + 1)[0] is None  # fits: unchanged, silent
+    assert _decide_with(af, monkeypatch, plan["standard"] + 1)[0] is None
     assert _decide_with(af, monkeypatch, plan["standard"] + 1)[1] is None
     tier, message = _decide_with(af, monkeypatch, between)
     assert tier == "in_backward" and "UNSLOTH_AUTO_FIT_OPTIMIZER=0" in message
@@ -666,7 +683,6 @@ def test_trigger_fires_only_on_a_predicted_oom(af, monkeypatch):
     assert tier == "sgd" and "SGD" in message
     tier, message = _decide_with(af, monkeypatch, plan["lomo"] - 1)
     assert tier is None and "Neither" in message
-    # Gradient accumulation: unchanged, with the hint only when it would run out of memory.
     tier, message = _decide_with(af, monkeypatch, between, gradient_accumulation_steps = 4)
     assert tier is None and "gradient_accumulation_steps = 1" in message
     assert _decide_with(af, monkeypatch, plan["standard"] + 1, gradient_accumulation_steps = 4) == (
@@ -682,16 +698,12 @@ def test_trigger_fires_only_on_a_predicted_oom(af, monkeypatch):
         dict(enable_jit_checkpoint = True),
     ):
         assert _decide_with(af, monkeypatch, between, **blocked) == (None, None), blocked
-    # LoRA / frozen models: never automatic.
     monkeypatch.setattr(af, "_full_finetuning", lambda model: False)
     assert _decide_with(af, monkeypatch, between) == (None, None)
     assert _decide_with(af, monkeypatch, between, mode = "in_backward")[0] == "in_backward"
 
 
 def test_distributed_training_is_refused_except_fsdp2(af, monkeypatch):
-    """FSDP2 (accelerate's plugin with fsdp_version 2, or Unsloth's native FSDP2) can step inside backward, with
-    gradient accumulation too; DDP, FSDP1, DeepSpeed, tensor / pipeline / context parallelism, HSDP and FSDP2 CPU
-    offload keep their reasons."""
     from types import SimpleNamespace
 
     monkeypatch.setattr(af, "_fsdp_calls_grad_hooks", lambda: True)
@@ -744,8 +756,7 @@ def test_distributed_training_is_refused_except_fsdp2(af, monkeypatch):
 
 
 def test_planner_budgets_whole_fsdp2_weights_before_sharding(af):
-    """accelerate shards after the optimizer is built: the root group (outside the decoder blocks) stays whole for
-    the step, resharding blocks are whole two at a time, and without reshard_after_forward every block stays whole."""
+    """accelerate shards after the optimizer is built, so the planner must budget whole FSDP2 weights."""
     from types import SimpleNamespace
 
     model = _tiny_model().float()
@@ -762,13 +773,12 @@ def test_planner_budgets_whole_fsdp2_weights_before_sharding(af):
     assert af._fsdp_gathered(trainer, model) == (root, 2 * block)
     trainer.accelerator.state.fsdp_plugin.reshard_after_forward = False
     assert af._fsdp_gathered(trainer, model) == (root + 2 * block, 0)
-    # Each group is one in-backward batch: the planner budgets the largest group, not the largest weight.
+    # Each FSDP2 group is one in-backward batch: budget the largest group, not the largest weight.
     assert af._fsdp_group_bytes(model) == [block, block, root]
 
 
 def test_free_memory_reserves_the_shard_of_host_resident_weights(af, monkeypatch):
-    """Planning before accelerate moves the model to the GPU: the rank's weight shard still has to arrive there."""
-    params = [torch.nn.Parameter(torch.zeros(1000, 250)) for _ in range(4)]  # 4 MB on the host
+    params = [torch.nn.Parameter(torch.zeros(1000, 250)) for _ in range(4)]
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (100 << 20, 200 << 20))
@@ -786,10 +796,11 @@ def test_planner_is_per_rank_under_fsdp2(af, monkeypatch):
     sharded = af.plan_auto_fit(
         SimpleNamespace(args = _Args(), optimizer_cls_and_kwargs = None), model, usable_bytes = 0
     )
-    assert sharded["grads"] == single["grads"] // 4 and sharded["states"] == single["states"] // 4
+    assert sharded["grads"] == single["grads"] // 4
+    # Partial absmax blocks per rank make 8-bit state slightly over a quarter.
+    assert single["states"] // 4 <= sharded["states"] <= single["states"] // 4 * 1.01
     assert sharded["in_backward"] < sharded["standard"] < single["standard"]
-    # Gradient accumulation: the earlier micro-batches' gradients are held in every tier (shards when reduced each
-    # micro-batch, else FSDP2's whole accumulators under no_sync).
+    # Accumulated gradients are shards if reduced each micro-batch, else FSDP2's whole accumulators (no_sync).
     for each, held in ((True, sharded["grads"]), (False, sharded["grads"] * 4)):
         monkeypatch.setattr(
             af, "_fsdp_reduces_every_micro_batch", lambda trainer, model, each = each: each
@@ -833,9 +844,7 @@ def test_forced_in_backward_refuses_gradient_accumulation(af, sr, monkeypatch, t
 
 
 def test_lomo_tier_is_lomos_update(af, sr, monkeypatch, tmp_path):
-    """UNSLOTH_AUTO_FIT_OPTIMIZER=lomo: torch SGD stepped inside backward over the Trainer's groups. Bitwise the
-    standard optim="sgd" step, and lomo-optim's LOMO (optim="lomo") up to bfloat16 rounding of p - lr * g (LOMO
-    adds in float32 and rounds once, torch's bfloat16 add_ rounds its own way), LR schedule included."""
+    """lomo-optim adds in float32, so it differs from torch SGD by bfloat16 rounding."""
     lomo = pytest.importorskip("lomo_optim")
     base = _tiny_model()
     head = copy.deepcopy(base)
@@ -861,13 +870,13 @@ def test_sgd_tier_does_not_load_adamw_moments(af):
     model(torch.randn(2, 4)).sum().backward()
     adamw.step()
     wrapper = af.InBackwardOptimizer(af._sgd_from(adamw))
-    wrapper.load_state_dict(adamw.state_dict())  # resuming an AdamW checkpoint with the SGD tier
+    wrapper.load_state_dict(adamw.state_dict())
     assert len(wrapper.optimizer.state) == 0
     assert wrapper.param_groups[0]["lr"] == 1e-2 and wrapper.param_groups[0]["momentum"] == 0.0
     before = model.weight.detach().clone()
     with wrapper.armed():
         model(torch.randn(2, 4)).sum().backward()
-    wrapper.step()  # SGD's own group options survived the load
+    wrapper.step()
     assert not torch.equal(before, model.weight)
 
 
@@ -884,11 +893,8 @@ def test_token_budget_and_layer_major_see_the_in_backward_step(af):
 class _ConvNet(torch.nn.Module):
     def __init__(self, experts = True):
         super().__init__()
-        self.conv = torch.nn.Conv1d(
-            8, 8, 4, groups = 8, bias = False
-        )  # [8, 1, 4], as Inkling's *_sconv
+        self.conv = torch.nn.Conv1d(8, 8, 4, groups = 8, bias = False)
         self.proj = torch.nn.Linear(8, 8)
-        # fused experts [E, out, in]
         self.experts = torch.nn.Parameter(torch.randn(3, 8, 8) * 0.1) if experts else None
 
     def forward(self, x):
@@ -900,7 +906,7 @@ class _ConvNet(torch.nn.Module):
 
 def _adalomo(monkeypatch, model):
     lomo = pytest.importorskip("lomo_optim")
-    # A CPU model: AdaLomo would put its state on the default CUDA device.
+    # AdaLomo would put a CPU model's state on the default CUDA device.
     monkeypatch.setattr(torch.Tensor, "cuda", lambda self, *a, **k: self)
     return lomo.AdaLomo(model, lr = 1e-3)
 
@@ -913,7 +919,6 @@ def _adalomo(monkeypatch, model):
     ],
 )
 def test_adalomo_three_dimensional_weights_crash_without_the_fix(monkeypatch, experts, message):
-    """lomo-optim itself: the depthwise conv gives the Inkling-2 error ([2304] vs [2304, 2304] there)."""
     torch.manual_seed(0)
     model = _ConvNet(experts = experts)
     optimizer = _adalomo(monkeypatch, model)
@@ -926,8 +931,8 @@ def test_adalomo_state_fix(af, monkeypatch):
     model = _ConvNet()
     optimizer = _adalomo(monkeypatch, model)
     kept_row = optimizer.exp_avg_sq_row["proj.weight"]
-    assert af.fix_adalomo_state(optimizer) == 4  # conv + experts, rows and cols
-    assert optimizer.exp_avg_sq_row["proj.weight"] is kept_row  # 2-D state untouched
+    assert af.fix_adalomo_state(optimizer) == 4
+    assert optimizer.exp_avg_sq_row["proj.weight"] is kept_row
     assert optimizer.exp_avg_sq_row["conv.weight"].shape == (8, 1)
     assert optimizer.exp_avg_sq_col["experts"].shape == (3, 8)
     before = {n: p.detach().clone() for n, p in model.named_parameters()}
@@ -935,7 +940,7 @@ def test_adalomo_state_fix(af, monkeypatch):
         optimizer.fused_backward(model(torch.randn(2, 6, 8)), 1e-3)
     for name, p in model.named_parameters():
         assert torch.isfinite(p).all() and not torch.equal(p, before[name]), name
-    assert af.fix_adalomo_state(optimizer) == 0  # idempotent
+    assert af.fix_adalomo_state(optimizer) == 0
 
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "bitsandbytes 8-bit optimizers need CUDA")
@@ -968,15 +973,11 @@ def test_bitsandbytes_in_backward_matches_the_standard_step(af, name):
     standard, s_opt = run(False)
     head, h_opt = run(True)
     assert _weights_equal(standard, head)
-    # The embedding kept its 32-bit override, the others 8-bit state.
     assert h_opt.state[head[0].weight]["state1"].dtype == torch.float32
     assert h_opt.state[head[1].weight]["state1"].dtype == torch.uint8
 
 
 class _Blocks(torch.nn.Module):
-    """Two blocks under reentrant checkpointing (as Unsloth's offloaded checkpointing runs one backward per
-    block); `shared` reuses one weight in both blocks."""
-
     def __init__(self, shared):
         super().__init__()
         torch.manual_seed(0)
@@ -1009,7 +1010,6 @@ def test_reentrant_checkpointing_matches_the_standard_step(af):
 
 
 def test_a_weight_reused_across_checkpointed_blocks_raises_without_the_model(af):
-    """Each block's backward would step the shared weight before the earlier block recomputes with it."""
     model = _Blocks(True)
     wrapper = af.InBackwardOptimizer(torch.optim.AdamW(model.parameters(), lr = 1e-2))
     with wrapper.armed(), pytest.raises(RuntimeError, match = "second gradient"):
@@ -1017,8 +1017,6 @@ def test_a_weight_reused_across_checkpointed_blocks_raises_without_the_model(af)
 
 
 def test_a_weight_reused_across_checkpointed_blocks_is_stepped_at_the_end(af):
-    """With the model, its module running twice in the forward marks the weight reused (as a looped block or
-    Inkling-2's loop layers): it keeps its gradient until optimizer.step(), so the result is the standard one."""
     x = torch.randn(4, 8)
     standard, head = _Blocks(True), _Blocks(True)
     opt = torch.optim.AdamW(standard.parameters(), lr = 1e-2)
@@ -1031,12 +1029,10 @@ def test_a_weight_reused_across_checkpointed_blocks_is_stepped_at_the_end(af):
             head(x).backward()
         wrapper.step()
     assert _weights_equal(standard, head)
-    assert wrapper.deferred_steps == 3 * 2  # the shared Linear's weight and bias, every step
+    assert wrapper.deferred_steps == 3 * 2
 
 
 def test_optimizer_enum_names_are_read_by_value(af):
-    """TrainingArguments stores optim as an OptimizerNames enum: `adamw_bnb_8bit` prints as
-    `OptimizerNames.ADAMW_BNB`, which must still be planned as 8-bit state."""
     from transformers.training_args import OptimizerNames
 
     model = _plan_model()
@@ -1047,7 +1043,7 @@ def test_optimizer_enum_names_are_read_by_value(af):
     torch_plan = af.plan_auto_fit(
         _Trainer(optim = OptimizerNames("adamw_torch")), model, usable_bytes = 0
     )
-    assert torch_plan["states"] == 2 * by_string["grads"]  # two bfloat16 moments
+    assert torch_plan["states"] == 2 * by_string["grads"]
 
 
 def test_a_new_optimizer_drops_the_previous_in_backward_step(af, sr, monkeypatch, tmp_path):
@@ -1060,7 +1056,7 @@ def test_a_new_optimizer_drops_the_previous_in_backward_step(af, sr, monkeypatch
     trainer.create_optimizer()
     assert "_unsloth_in_backward_optimizer" not in trainer.__dict__
     assert not getattr(trainer, "_unsloth_updates_in_backward", False)
-    assert old._handles == []  # hooks removed
+    assert old._handles == []
     assert type(af._unwrap(trainer.optimizer)) is torch.optim.AdamW
 
 
@@ -1071,9 +1067,6 @@ def test_an_active_grad_scaler_blocks_both_tiers(af):
 
 
 class _Looped(torch.nn.Module):
-    """One block run twice under reentrant checkpointing; its Linear is read functionally (F.linear on the child's
-    weight, never calling the child), as Inkling-2's loop convolutions are."""
-
     def __init__(self):
         super().__init__()
         torch.manual_seed(0)
@@ -1110,7 +1103,7 @@ def test_a_functionally_read_weight_in_a_looped_block_is_stepped_at_the_end(af):
 
 
 def test_planner_budgets_tied_and_looped_gradients(af):
-    model = _tiny_model()  # tied embedding and head
+    model = _tiny_model()
     params = af._trainable(model)
     tied = model.get_input_embeddings().weight
     assert af._reused_bytes(model, params) == tied.numel() * tied.element_size()
@@ -1124,8 +1117,7 @@ def test_planner_budgets_tied_and_looped_gradients(af):
 
 
 def test_resuming_keeps_the_optimizer_family(af, sr, monkeypatch, tmp_path):
-    """A run trained with the SGD tier records it in its checkpoints; resuming in the default mode keeps SGD (its
-    groups lack AdamW's options), even where the standard step would now fit (no CUDA here: no prediction)."""
+    """No CUDA here, so there is no memory prediction."""
     import json
 
     first = _train(
@@ -1150,8 +1142,6 @@ def test_resuming_keeps_the_optimizer_family(af, sr, monkeypatch, tmp_path):
 
 
 def test_reentrant_checkpointing_steps_one_batch_per_block(af, monkeypatch):
-    """Each checkpointed block's backward is its own graph task: its gradients (and the head's, ready before it)
-    are stepped together when it ends, not one launch sequence per weight."""
     x = torch.randn(4, 8)
     model = _Blocks(False)
     wrapper = af.InBackwardOptimizer(
@@ -1164,16 +1154,13 @@ def test_reentrant_checkpointing_steps_one_batch_per_block(af, monkeypatch):
     )
     with wrapper.armed():
         model(x).backward()
-        assert all(p.grad is None for p in model.parameters())  # stepped inside backward
+        assert all(p.grad is None for p in model.parameters())
     wrapper.step()
-    assert [b for b in batches if b] == [4, 2]  # head + block b, then block a
+    assert [b for b in batches if b] == [4, 2]
     assert wrapper.hook_steps == 6 and wrapper.late_steps == 0
 
 
 class _Trial(torch.nn.Module):
-    """A block whose first call also runs a throwaway forward under Unsloth's block-trial flag (as compiled
-    decoder blocks check their region on the first call), then the real one."""
-
     def __init__(self, flag):
         super().__init__()
         torch.manual_seed(0)
@@ -1192,8 +1179,6 @@ class _Trial(torch.nn.Module):
 
 
 def test_a_block_trial_forward_is_not_a_reuse(af, monkeypatch):
-    """Unsloth's first-call block trial ran every block's modules twice on step 1, so every layer's gradient was
-    kept until optimizer.step() (all layer gradients alive at once on the first step)."""
     import sys
     import types
 
@@ -1217,8 +1202,6 @@ def test_a_block_trial_forward_is_not_a_reuse(af, monkeypatch):
 
 
 def test_reuse_counting_does_not_break_a_compiled_block(af, monkeypatch):
-    """The reuse counter's forward pre-hooks sit on every module that holds a weight, including the ones inside
-    Unsloth's compiled decoder blocks: they must compile to nothing instead of splitting the graph."""
     import sys
 
     pytest.importorskip("torch._dynamo")
@@ -1247,8 +1230,6 @@ def test_reuse_counting_does_not_break_a_compiled_block(af, monkeypatch):
 
 
 def test_deferred_weights_are_stepped_in_bounded_batches(af, monkeypatch):
-    """The weights left for optimizer.step() (a looped block's) are stepped in batches of at most batch_bytes, so a
-    multi-tensor step's temporaries never span every deferred weight at once."""
     x = torch.randn(4, 8)
     standard, head = _Looped(), _Looped()
     opt = torch.optim.AdamW(standard.parameters(), lr = 1e-2)
@@ -1283,8 +1264,6 @@ def test_deferred_weights_are_stepped_in_bounded_batches(af, monkeypatch):
 
 
 def test_ready_batches_never_exceed_batch_bytes(af, monkeypatch):
-    """A gradient that would push the waiting batch past batch_bytes steps that batch first; only a weight larger
-    than batch_bytes is stepped alone, so a multi-tensor update never spans more than the planner budgets."""
     model = _tiny_model().float()
     params = [p for p in model.parameters() if p.requires_grad]
     size = lambda q: q.numel() * q.element_size()
@@ -1309,8 +1288,6 @@ def test_ready_batches_never_exceed_batch_bytes(af, monkeypatch):
 
 
 def test_planner_budgets_the_batch_workspace(af, monkeypatch):
-    """While a batch steps, the gradient that arrived is alive too, and torch's foreach AdamW without the one-pass
-    kernel adds a moment-sized temporary over the batch: one more largest weight in the in-backward budget."""
     model = _plan_model()
     largest = max(p.numel() * p.element_size() for p in model.parameters())
     monkeypatch.delenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", raising = False)
@@ -1322,8 +1299,6 @@ def test_planner_budgets_the_batch_workspace(af, monkeypatch):
 
 
 class _CompiledNet(torch.nn.Module):
-    """A forward through a dynamic-shape torch.compile'd function (as Unsloth's compiled blocks are)."""
-
     def __init__(self):
         super().__init__()
         torch.manual_seed(0)
@@ -1339,17 +1314,14 @@ class _CompiledNet(torch.nn.Module):
 
 
 def test_measuring_pass_does_not_recompile_the_real_pass(af, sr, monkeypatch, tmp_path):
-    """The measuring pass and the stepping pass hit the same compiled graphs: the measuring pass's inputs are new
-    tensor objects that are not views (a graph compiled on a view guards on its `_base`, which the real pass's
-    tensors do not have, so every graph recompiled once at the first step)."""
+    """A graph compiled on a view guards on `_base`, so the measuring pass's inputs must not be views."""
     import sys
 
     from datasets import Dataset
     from torch._dynamo.utils import counters
     from transformers import Trainer, TrainingArguments
 
-    # A module of its own name: dynamo imports the module of code it traces by name, and torch 2.6 keeps the module
-    # an earlier test registered under the fixture's name.
+    # Own module name: dynamo imports it by name, and torch 2.6 keeps an earlier test's registered module.
     af = _load("_test_auto_fit_recompile", "unsloth/optimizers/auto_fit.py")
     monkeypatch.setitem(sys.modules, af.__name__, af)
     g = torch.Generator().manual_seed(2)
@@ -1409,7 +1381,6 @@ def _fail_once(
     at = 1,
     when = lambda: True,
 ):
-    """The base optimizer's `at`-th step (counting those where `when()` holds) raises an out-of-memory error."""
     seen = []
 
     def hook(_opt, _args, _kwargs):
@@ -1423,8 +1394,6 @@ def _fail_once(
 
 
 def test_a_step_that_raises_leaves_the_next_step_clean(af):
-    """An error inside step() (an OOM in an update, a step hook raising) ends that step: the next backward and
-    step run as after a completed step, instead of reporting every weight as a second gradient."""
     model, base, wrapper = _two_linears(af, max_grad_norm = 1.0)
     model(torch.randn(2, 8)).sum().backward()  # unarmed: step() steps every weight
     wrapper.step()
@@ -1436,8 +1405,8 @@ def test_a_step_that_raises_leaves_the_next_step_clean(af):
         wrapper.step()
     assert seen == [1]
     assert not wrapper._done and not wrapper._norm_sq and not wrapper._cur_sq
-    assert wrapper._prev_total is reference  # the previous step's norms stay the reference
-    assert wrapper.late_steps == late  # nothing of the aborted step is counted
+    assert wrapper._prev_total is reference
+    assert wrapper.late_steps == late
     model.zero_grad()  # what the Trainer calls (never optimizer.zero_grad())
     model(torch.randn(2, 8)).sum().backward()
     wrapper.step()
@@ -1446,7 +1415,7 @@ def test_a_step_that_raises_leaves_the_next_step_clean(af):
 
 
 def test_a_flush_that_raises_leaves_the_next_step_clean(af):
-    """accelerator.clip_grad_norm_ runs flush() before optimizer.step(): an error there ends the step too."""
+    """accelerator.clip_grad_norm_ runs flush() before optimizer.step()."""
     model, base, wrapper = _two_linears(af, max_grad_norm = 1.0)
     model(torch.randn(2, 8)).sum().backward()
     _fail_once(base)
@@ -1462,9 +1431,7 @@ def test_a_flush_that_raises_leaves_the_next_step_clean(af):
 
 @pytest.mark.parametrize("batch_bytes", [0, None])
 def test_a_batch_that_raises_inside_backward_leaves_a_clean_retry(af, batch_bytes):
-    """A batch stepped inside backward raises (batch_bytes = 0: in the hook, after one weight was stepped; else in
-    the end-of-backward callback). Handled inside the armed region, the micro-batch runs again without
-    tripping the second-gradient check, and its weights are stepped."""
+    """batch_bytes = 0 raises in the hook after one step, else in the end-of-backward callback."""
     model, base, wrapper = _two_linears(af, batch_bytes = batch_bytes)
     seen = _fail_once(base, at = 2 if batch_bytes == 0 else 1)
     with wrapper.armed():
@@ -1481,30 +1448,26 @@ def test_a_batch_that_raises_inside_backward_leaves_a_clean_retry(af, batch_byte
 
 
 def test_a_stepping_pass_that_raises_drops_the_measured_norm(af):
-    """A measured step whose stepping pass raises (an OOM in the forward, before any hook ran) ends that step:
-    the next step clips with its own norm, not the norm the aborted step's measuring pass kept."""
     a = torch.nn.Parameter(torch.zeros(4))
     wrapper = af.InBackwardOptimizer(
         torch.optim.SGD([a], lr = 1.0), max_grad_norm = 1.0, clip = "estimate", batch_bytes = 1 << 30
     )
     with wrapper.measuring():
-        (a * torch.tensor([60.0, 80.0, 0.0, 0.0])).sum().backward()  # norm 100
+        (a * torch.tensor([60.0, 80.0, 0.0, 0.0])).sum().backward()
     assert wrapper._known_sq is not None
     with pytest.raises(RuntimeError, match = "injected"):
         with wrapper.armed():
             raise RuntimeError("CUDA out of memory. (injected)")
     assert wrapper._known_sq is None
-    assert torch.equal(a.detach(), torch.zeros(4))  # nothing was stepped
-    ga = torch.tensor([3.0, 4.0, 0.0, 0.0])  # norm 5
+    assert torch.equal(a.detach(), torch.zeros(4))
+    ga = torch.tensor([3.0, 4.0, 0.0, 0.0])
     with wrapper.armed():
-        (a * ga).sum().backward()  # one batch: the whole step, clipped by its own norm
+        (a * ga).sum().backward()
     assert torch.allclose(a.detach(), -ga / (5.0 + 1e-6), atol = 1e-7)
     wrapper.step()
 
 
 def test_bitsandbytes_sync_env_keeps_the_per_weight_sync(af, monkeypatch):
-    """UNSLOTH_BNB_OPTIMIZER_SYNC=1 keeps bitsandbytes' per-weight sync in the in-backward step too, as the core
-    and unsloth_zoo step patches do; read at each step. CPU: a stand-in for the bitsandbytes optimizer."""
     import types
 
     synced = []
@@ -1534,8 +1497,6 @@ def test_bitsandbytes_sync_env_keeps_the_per_weight_sync(af, monkeypatch):
 
 
 def test_a_real_second_gradient_is_still_reported(af):
-    """Two backwards before one step still raise (in the hook, or at step() when one armed region sees the
-    modules twice), and the step after that error is clean."""
     model, base, wrapper = _two_linears(af, batch_bytes = 0)
     with wrapper.armed():
         model(torch.randn(2, 8)).sum().backward()
@@ -1557,8 +1518,6 @@ def test_a_real_second_gradient_is_still_reported(af):
 
 
 def test_train_again_after_an_out_of_memory_step(af, sr, monkeypatch, tmp_path):
-    """A notebook rerun: the first train() runs out of memory in its second step's end-of-step update; train()
-    again keeps the Trainer's optimizer and trains, instead of failing its first backward."""
     from transformers import TrainerCallback
 
     trainers, seen = [], []
@@ -1588,7 +1547,6 @@ def test_train_again_after_an_out_of_memory_step(af, sr, monkeypatch, tmp_path):
 
 
 def test_fsdp2_hook_support_is_decided_without_reading_torch_source(af, monkeypatch):
-    """The in-backward FSDP2 tier follows the torch version (2.5+), never the text of torch's foreach_reduce."""
     import inspect
 
     reads = []
@@ -1608,8 +1566,6 @@ def test_fsdp2_hook_support_is_decided_without_reading_torch_source(af, monkeypa
 
 
 def test_clip_retries_per_tensor_outside_the_except(af, monkeypatch):
-    """A failed _foreach_mul_ (mixed dtypes, or an OOM) is retried per tensor after the handler has exited, so the
-    retry never runs while the failed call's traceback is alive."""
     import sys
     from types import SimpleNamespace
 
@@ -1638,3 +1594,365 @@ def test_clip_retries_per_tensor_outside_the_except(af, monkeypatch):
     af.InBackwardOptimizer._clip(owner, {"g": (grads, torch.tensor([2.0]), None)}, final = True)
     assert seen == [None, None]
     assert all(abs(g.scaled - 1.0 / (2.0 + 1e-6)) < 1e-6 for g in grads)
+
+
+def _state_nbytes(v):
+    if type(v) is not torch.Tensor and hasattr(v, "__tensor_flatten__"):
+        names, _ = v.__tensor_flatten__()
+        return sum(_state_nbytes(getattr(v, n)) for n in names)
+    return v.numel() * v.element_size()
+
+
+class _PricedModel(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.embed_tokens = torch.nn.Embedding(1000, 128, dtype = torch.bfloat16)
+        self.up = torch.nn.Linear(128, 512, bias = False, dtype = torch.bfloat16)
+        self.down = torch.nn.Linear(512, 128, bias = True, dtype = torch.bfloat16)  # bias: 128 < 4096
+        self.odd = torch.nn.Linear(
+            100, 70, bias = False, dtype = torch.bfloat16
+        )  # 7000: not whole blocks
+        self.norm = torch.nn.LayerNorm(128, dtype = torch.bfloat16)
+        self._unsloth_full_finetuning = True
+
+    def get_input_embeddings(self):
+        return self.embed_tokens
+
+
+def _real_state_bytes(make, model):
+    opt = make(model)
+    for p in model.parameters():
+        p.grad = torch.full_like(p, 1e-3)
+    opt.step()
+    inner = getattr(opt, "optimizer", opt)
+    return sum(
+        _state_nbytes(v)
+        for st in inner.state.values()
+        for k, v in st.items()
+        if torch.is_tensor(v) and k != "step"
+    )
+
+
+@pytest.mark.parametrize(
+    "optim", ["muon", "adamw_4bit_unsloth", "adamw_torch_8bit", "adamw_torch_4bit"]
+)
+def test_planned_state_bytes_match_the_real_optimizer(af, optim):
+    model = _PricedModel()
+    params = [p for p in model.parameters()]
+    if optim == "muon":
+        M = _load("_test_auto_fit_muon", "unsloth/optimizers/muon.py")
+        args = {"optim": "adamw_torch", "optim_args": "unsloth_muon=1"}
+        make = lambda m: M.UnslothMuon(
+            m.parameters(), lr = 1e-3, adamw_param_ids = M.adamw_param_ids_for(m)
+        )
+    elif optim == "adamw_4bit_unsloth":
+        A = _load("_test_auto_fit_adamw_4bit", "unsloth/optimizers/adamw_4bit.py")
+        args = {"optim": "adamw_torch", "optim_args": "unsloth_adamw_4bit=1"}
+
+        def make(m):
+            # The Trainer's optim name path: embeddings matched by element count keep 8-bit state.
+            A.AdamW4bitFromTrainer._embedding_numels = (m.get_input_embeddings().weight.numel(),)
+            try:
+                return A.AdamW4bitFromTrainer([{"params": list(m.parameters())}], lr = 1e-3)
+            finally:
+                A.AdamW4bitFromTrainer._embedding_numels = ()
+    else:
+        torchao_optim = pytest.importorskip("torchao.optim")
+        cls = torchao_optim.AdamW8bit if optim == "adamw_torch_8bit" else torchao_optim.AdamW4bit
+        args = {"optim": optim}
+        make = lambda m: cls(m.parameters(), lr = 1e-3)
+    try:
+        real = _real_state_bytes(make, model)
+    except (RuntimeError, NotImplementedError) as error:
+        pytest.skip(f"{optim} cannot step on CPU here ({error})")
+    plan = af.plan_auto_fit(_Trainer(**args), model, usable_bytes = 0)
+    assert plan["states"] == real, (optim, plan["states"], real)
+    two_moments = sum(2 * p.numel() * p.element_size() for p in params)
+    assert real < two_moments
+
+
+@pytest.mark.parametrize("name", ["AdamW8bit", "Adam8bit", "AdamW4bit", "AdamWFp8", "AdamFp8"])
+def test_planned_state_bytes_match_a_custom_torchao_class(af, name):
+    torchao_optim = pytest.importorskip("torchao.optim")
+    cls = getattr(torchao_optim, name)
+    model = _PricedModel()
+    try:
+        real = _real_state_bytes(lambda m: cls(m.parameters(), lr = 1e-3), model)
+    except (RuntimeError, NotImplementedError) as error:
+        pytest.skip(f"{name} cannot step on CPU here ({error})")
+    trainer = _Trainer(optim = "adamw_torch")
+    trainer.optimizer_cls_and_kwargs = (cls, {"lr": 1e-3})
+    plan = af.plan_auto_fit(trainer, model, usable_bytes = 0)
+    assert plan["states"] == real, (name, plan["states"], real)
+
+
+@pytest.mark.parametrize(
+    "module, expected",
+    [
+        ("torchao.optim.adam", "adamw_torch_8bit"),
+        ("torchao.prototype.low_bit_optim.adam", "adamw_torch_8bit"),
+        ("bitsandbytes.optim.adamw", "adamw_torch adamw8bit bnb"),
+    ],
+)
+def test_torchao_class_label_follows_its_module(af, module, expected):
+    cls = type("AdamW8bit", (), {"__module__": module})
+    assert af._optimizer_label("adamw_torch", cls) == expected
+
+
+def _qwen3_4b_meta():
+    transformers = pytest.importorskip("transformers")
+    config = transformers.Qwen3Config(
+        vocab_size = 151936,
+        hidden_size = 2560,
+        intermediate_size = 9728,
+        num_hidden_layers = 36,
+        num_attention_heads = 32,
+        num_key_value_heads = 8,
+        head_dim = 128,
+        tie_word_embeddings = True,
+        torch_dtype = torch.bfloat16,
+    )
+    with torch.device("meta"):
+        model = transformers.Qwen3ForCausalLM(config).to(torch.bfloat16)
+    model._unsloth_full_finetuning = True
+    return model
+
+
+def _torchao_formula(params, block, code_bytes, qmap):
+    # Mirrors torchao.optim.adam._AdamBase._new_buffer.
+    total = 0
+    for p in params:
+        n = p.numel()
+        if n >= 4096 and n % block == 0:
+            total += 2 * (int(n * code_bytes) + (n // block) * 4 + qmap * 4)
+        else:
+            total += 2 * n * p.element_size()
+    return total
+
+
+@pytest.mark.parametrize(
+    "name, layout",
+    [("AdamW8bit", (256, 1, 256)), ("AdamW4bit", (128, 0.5, 16)), ("AdamWFp8", (256, 1, 0))],
+)
+def test_qwen3_4b_custom_torchao_state_matches_its_layout(af, name, layout):
+    torchao_optim = pytest.importorskip("torchao.optim")
+    model = _qwen3_4b_meta()
+    params = [p for p in model.parameters() if p.requires_grad]
+    trainer = _Trainer(optim = "adamw_torch")
+    trainer.optimizer_cls_and_kwargs = (getattr(torchao_optim, name), {"lr": 1e-3})
+    expected = _torchao_formula(params, *layout)
+    states = af._state_bytes("", getattr(torchao_optim, name), params, model)
+    assert states == expected, (name, states / GB, expected / GB)
+    assert af._optimizer_label("adamw_torch", getattr(torchao_optim, name)).startswith(
+        "adamw_torch_"
+    )
+
+
+@pytest.mark.parametrize(
+    "embedding", ["embedding_32bit=true", "embedding_bits=8", "embedding_bits=4", ""]
+)
+@pytest.mark.parametrize("min_4bit_numel", [4096, 65537])
+def test_planned_adamw_4bit_state_honours_optim_args(af, min_4bit_numel, embedding):
+    A = _load("_test_auto_fit_adamw_4bit_args", "unsloth/optimizers/adamw_4bit.py")
+    model = _PricedModel()
+    optim_args = ",".join(
+        x for x in ("unsloth_adamw_4bit=1", embedding, f"min_4bit_numel={min_4bit_numel}") if x
+    )
+    hf = dict(learning_rate = 1e-3, adam_beta1 = 0.9, adam_beta2 = 0.999, adam_epsilon = 1e-8)
+    cls, kwargs = A.get_adamw_4bit_cls_and_kwargs(
+        _Args(optim = "adamw_torch", optim_args = optim_args, **hf)
+    )
+    A.AdamW4bitFromTrainer._embedding_numels = (model.embed_tokens.weight.numel(),)
+    try:
+        real = _real_state_bytes(lambda m: cls([{"params": list(m.parameters())}], **kwargs), model)
+    finally:
+        A.AdamW4bitFromTrainer._embedding_numels = ()
+    plan = af.plan_auto_fit(
+        _Trainer(optim = "adamw_torch", optim_args = optim_args), model, usable_bytes = 0
+    )
+    assert plan["states"] == real, (plan["states"], real)
+
+
+def test_sharded_state_is_priced_per_local_shard():
+    """torchao picks its layout from the FSDP2 shard; Unsloth's AdamW4bit picks 4-bit on the full weight."""
+    S = _load("_test_state_size_shard", "unsloth/optimizers/state_size.py")
+    w = torch.nn.Parameter(torch.zeros(64, 128))
+    for name in ("adamw_torch_8bit", "adamw_torch_4bit"):
+        assert S.state_bytes_fn(name, world = 4)(w) == 4 * 2 * 2048 * 4, name
+        assert S.state_bytes_fn(name, world = 1)(w) < 2 * 8192 * 4, name
+    # Per shard: 2048 code bytes, two float32 scales per 128 elements, 128 float32 column scales.
+    assert S.state_bytes_fn("adamw_4bit_unsloth", world = 4)(w) == 4 * (2048 + 2 * 16 * 4 + 128 * 4)
+    big = torch.nn.Parameter(torch.zeros(256, 256))
+    # Each of 4 shards (16384 elements) keeps its own codes, scales and 256-entry code map.
+    assert S.state_bytes_fn("adamw_torch_8bit", world = 4)(big) == 4 * 2 * (16384 + 64 * 4 + 256 * 4)
+
+
+def test_muon_plan_budgets_the_newton_schulz_workspace(af):
+    """Muon's step orthogonalizes stacks of up to 128 MiB, which can exceed the planner's fixed margin."""
+    model = torch.nn.Sequential(
+        *[
+            torch.nn.Linear(4096, 4096, bias = False, dtype = torch.bfloat16, device = "meta")
+            for _ in range(4)
+        ]
+    )
+    model._unsloth_full_finetuning = True
+    S = _load("_test_state_size_muon_ws", "unsloth/optimizers/state_size.py")
+    ws = S.muon_workspace_bytes(list(model.parameters()))
+    assert ws == 4 * 5 * 4096 * 4096 * 2
+    plan = af.plan_auto_fit(
+        _Trainer(optim = "adamw_torch", optim_args = "unsloth_muon=1", max_length = 1),
+        model,
+        usable_bytes = 0,
+    )
+    assert plan["standard"] >= plan["grads"] + plan["states"] + ws
+
+
+def test_uneven_shards_are_priced_by_the_costliest_rank():
+    """The 3968-element shard is under torchao's threshold and keeps two dense float32 moments."""
+    S = _load("_test_state_size_uneven", "unsloth/optimizers/state_size.py")
+    w = torch.nn.Parameter(torch.zeros(63, 128))
+    assert S.state_bytes_fn("adamw_torch_4bit", world = 2)(w) == 2 * 31744
+    assert S.state_bytes_fn("adamw_4bit_unsloth", world = 2)(w) == 2 * (4096 + 2 * 32 * 4 + 128 * 4)
+
+
+def test_planned_state_honours_optimizer_cls_and_kwargs(af):
+    A = _load("_test_auto_fit_adamw_4bit_kwargs", "unsloth/optimizers/adamw_4bit.py")
+    model = _PricedModel()
+    kwargs = {"min_4bit_numel": 1 << 20}
+    real = _real_state_bytes(lambda m: A.AdamW4bit(m.parameters(), lr = 1e-3, **kwargs), model)
+    trainer = _Trainer(optim = "adamw_torch")
+    trainer.optimizer_cls_and_kwargs = (A.AdamW4bit, kwargs)
+    plan = af.plan_auto_fit(trainer, model, usable_bytes = 0)
+    assert plan["states"] == real == sum(8 * p.numel() for p in model.parameters())
+
+
+@pytest.mark.parametrize("ns_dtype, factor", [("bf16", 1), ("fp32", 2)])
+def test_muon_workspace_follows_ns_dtype(ns_dtype, factor):
+    S = _load("_test_state_size_ns_dtype", "unsloth/optimizers/state_size.py")
+    stack = torch.nn.Parameter(torch.empty(2, 1024, 2048, dtype = torch.bfloat16, device = "meta"))
+    args = _Args(optim = "adamw_torch", optim_args = f"unsloth_muon=1,ns_dtype={ns_dtype}")
+    assert S.muon_workspace_bytes([stack], args = args) == factor * (32 << 20)
+    import torch as _t
+
+    options = {"ns_dtype": _t.float32 if ns_dtype == "fp32" else _t.bfloat16}
+    assert S.muon_workspace_bytes([stack], options = options) == factor * (32 << 20)
+
+
+def test_muon_workspace_covers_the_adamw_group_foreach_temporary():
+    """Muon's AdamW route (embeddings, lm_head) holds a moment-sized temporary in CUDA foreach."""
+    S = _load("_test_state_size_adamw_temp", "unsloth/optimizers/state_size.py")
+
+    class _Big(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed_tokens = torch.nn.Embedding(100000, 64, dtype = torch.bfloat16, device = "meta")
+            self.proj = torch.nn.Linear(64, 64, bias = False, dtype = torch.bfloat16, device = "meta")
+
+        def get_input_embeddings(self):
+            return self.embed_tokens
+
+    model = _Big()
+    assert S.muon_workspace_bytes(list(model.parameters()), model) == 100000 * 64 * 2
+
+
+def test_muon_pricing_honours_explicit_adamw_param_ids(af):
+    M = _load("_test_auto_fit_muon_ids", "unsloth/optimizers/muon.py")
+    model = _PricedModel()
+    kwargs = {"adamw_param_ids": frozenset({id(model.up.weight), id(model.embed_tokens.weight)})}
+    real = _real_state_bytes(lambda m: M.UnslothMuon(m.parameters(), lr = 1e-3, **kwargs), model)
+    trainer = _Trainer(optim = "adamw_torch")
+    trainer.optimizer_cls_and_kwargs = (M.UnslothMuon, kwargs)
+    plan = af.plan_auto_fit(trainer, model, usable_bytes = 0)
+    assert plan["states"] == real, (plan["states"], real)
+
+
+def _tiny_model_low_bit():
+    # 8192-element weights: whole 256-element blocks over torchao's 4096 floor, so moments quantize.
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    config = LlamaConfig(
+        vocab_size = 96,
+        hidden_size = 64,
+        intermediate_size = 128,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        max_position_embeddings = 32,
+        tie_word_embeddings = True,
+    )
+    torch.manual_seed(0)
+    model = LlamaForCausalLM(config).to(torch.bfloat16)
+    model._unsloth_full_finetuning = True
+    return model
+
+
+@pytest.mark.parametrize("optim", ["adamw_torch_8bit", "adamw_torch_4bit", "adamw_4bit_unsloth"])
+@pytest.mark.parametrize("sr_on", ["0", "1"])
+def test_in_backward_steps_low_bit_adamw(af, sr, monkeypatch, optim, sr_on, tmp_path):
+    optim_args = None
+    if optim == "adamw_4bit_unsloth":
+        from transformers import Trainer
+
+        A = _load("_test_auto_fit_adamw4bit_ib", "unsloth/optimizers/adamw_4bit.py")
+        # Restored at teardown: later tests must see the real module's AdamW4bit, not this copy.
+        monkeypatch.setattr(
+            Trainer,
+            "get_optimizer_cls_and_kwargs",
+            Trainer.__dict__["get_optimizer_cls_and_kwargs"],
+        )
+        A._patch_trainer_get_optimizer_cls_and_kwargs()
+        optim, optim_args = "adamw_torch", "unsloth_adamw_4bit=1"
+    else:
+        pytest.importorskip("torchao.optim")
+    monkeypatch.setenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", sr_on)
+    run = lambda model, mode: _train(
+        af, sr, model, monkeypatch, mode, 0.0, optim = optim, optim_args = optim_args, tmp_path = tmp_path
+    )
+    base = _tiny_model_low_bit()
+    standard = copy.deepcopy(base)
+    try:
+        reference = run(standard, "0")
+    except (RuntimeError, NotImplementedError, ImportError) as error:
+        pytest.skip(reason = f"{optim} does not train on this CPU ({error})")
+    head = copy.deepcopy(base)
+    trainer = run(head, "in_backward")
+    wrapper = trainer._unsloth_in_backward_optimizer
+    n = len([p for p in head.parameters() if p.requires_grad])
+    assert type(wrapper.optimizer).__name__ in ("AdamW8bit", "AdamW4bit", "AdamW4bitFromTrainer")
+    assert wrapper.hook_steps == 4 * n and wrapper.late_steps == 0
+    low_bit = lambda v: type(v).__name__ != "Tensor" or v.dtype == torch.uint8
+    assert any(low_bit(v) for st in wrapper.optimizer.state.values() for v in st.values())
+    assert not _weights_equal(base, head)
+    if sr_on == "0" or optim_args:  # AdamW4bit's own rounding is seeded per weight
+        assert _weights_equal(standard, head)
+    else:
+        a = [h["loss"] for h in reference.state.log_history if "loss" in h]
+        b = [h["loss"] for h in trainer.state.log_history if "loss" in h]
+        assert len(a) == len(b) == 4 and max(abs(x - y) for x, y in zip(a, b)) < 0.05, (a, b)
+
+
+def test_adamw_bf16_state_is_priced_as_its_float32_moments(af, monkeypatch):
+    bf16_adamw = _load("_test_auto_fit_bf16_adamw", "unsloth/optimizers/bf16_adamw.py")
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(
+        *[torch.nn.Linear(256, 256, bias = False, dtype = torch.bfloat16) for _ in range(4)]
+    )
+    model._unsloth_full_finetuning = True
+    trainer = _Trainer(bf16 = True, optim = "adamw_torch")
+    trainer.optimizer_cls_and_kwargs = (bf16_adamw.AdamWBF16, {"lr": 1e-3})
+    optimizer = bf16_adamw.AdamWBF16(model.parameters(), lr = 1e-3)
+    for p in model.parameters():
+        p.grad = torch.randn_like(p)
+    optimizer.step()
+    real = sum(
+        v.numel() * v.element_size()
+        for state in optimizer.state.values()
+        for k, v in state.items()
+        if k in ("exp_avg", "exp_avg_sq")
+    )
+    plans = {}
+    for rounding in ("1", "0"):
+        monkeypatch.setenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", rounding)
+        plans[rounding] = af.plan_auto_fit(trainer, model, usable_bytes = 0)
+    assert plans["1"]["states"] == real == 8 * sum(p.numel() for p in model.parameters())
+    assert plans["0"]["standard"] == plans["1"]["standard"]

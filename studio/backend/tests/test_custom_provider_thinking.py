@@ -73,7 +73,7 @@ def test_no_toggle_sends_no_template_kwargs(provider_type):
 
 @pytest.mark.parametrize("enable_thinking", [True, False])
 def test_a_custom_base_url_is_never_given_template_kwargs(enable_thinking):
-    # enable_thinking=False is sent on every call; a strict custom gateway would 400 on it.
+    # A strict custom gateway would 400 on enable_thinking=False.
     body = _capture_body("custom", "some-local-model", enable_thinking = enable_thinking)
     assert "chat_template_kwargs" not in body
 

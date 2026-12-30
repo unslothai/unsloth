@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""int8 weight-only GEMV tile choice: a grouped layer tries its one-group tile first, then the configs' own K tiles
-inside a wider group; the config that launched is remembered per (card, layout), so a grouped layer whose tile does
-not fit never demotes the card's per-row Linears. CPU only: the launch is replaced by a recorder."""
-
 from __future__ import annotations
 
 import pytest
@@ -25,7 +21,7 @@ def _clean(monkeypatch):
 
 
 class _CudaX:
-    """A CPU tensor that _run treats as living on cuda:0 (the launch itself is stubbed)."""
+    """A CPU tensor that _run treats as on cuda:0."""
 
     def __init__(self, t):
         self.t, self.shape, self.is_cuda, self.device = t, t.shape, True, torch.device("cuda", 0)
@@ -103,7 +99,6 @@ def test_nothing_fits_falls_back_for_that_layout_only(monkeypatch):
 
 
 def test_rows_and_outliers_not_specialized():
-    """M is the batch (1..MAX_ROWS) and KO the outlier count: neither may compile a binary of its own."""
     pytest.importorskip("triton")
     fn = _REAL_KERNEL()[1]
     assert [p.name for p in fn.params if p.do_not_specialize] == ["M", "KO"]

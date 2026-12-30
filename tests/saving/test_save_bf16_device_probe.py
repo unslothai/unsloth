@@ -1,73 +1,63 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""save.py's bf16-or-f16 choices ask the device-aware probe, not torch.cuda."""
+"""Saving asks the device in use about bf16: torch.cuda answers False on Intel XPU and Ascend NPU."""
 
-import ast
 import os
-import types
-from pathlib import Path
 
-_SAVE_PY = Path(__file__).resolve().parent.parent.parent / "unsloth" / "save.py"
-_UTILS_PY = Path(__file__).resolve().parent.parent.parent / "unsloth" / "models" / "_utils.py"
-_SAVE_SOURCE = _SAVE_PY.read_text(encoding = "utf-8")
-_UTILS_SOURCE = _UTILS_PY.read_text(encoding = "utf-8")
+import pytest
 
+save_mod = pytest.importorskip("unsloth.save", reason = "needs torch + unsloth_zoo")
 
-def _function_source(source, name):
-    tree = ast.parse(source)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == name:
-            return ast.get_source_segment(source, node)
-    raise AssertionError(f"{name} not found")
+import torch
+import transformers
+from safetensors.torch import load_file
+
+from unsloth.models import _utils
+
+_OWN_PROBE = ("xpu", "npu")
 
 
-def test_save_py_never_asks_cuda_directly_about_bf16():
-    assert "torch.cuda.is_bf16_supported" not in _SAVE_SOURCE
-    assert "is_bfloat16_supported" in _SAVE_SOURCE
+@pytest.fixture(params = [True, False], ids = ["bf16", "no-bf16"])
+def supported(request):
+    return request.param
 
 
-def test_the_explicit_gguf_hardware_fallback_uses_the_device_probe(monkeypatch):
-    namespace = {
-        "os": os,
-        "is_bfloat16_supported": lambda: False,
-    }
-    exec(_function_source(_SAVE_SOURCE, "_gguf_drops_bf16"), namespace)
-    drops = namespace["_gguf_drops_bf16"]
+@pytest.fixture(params = ["xpu", "npu", "cuda", "hip", "mlx", "cpu"])
+def device(request, monkeypatch, supported):
+    """The probe that does not belong to the device gives the opposite answer."""
+    own = request.param in _OWN_PROBE
+    device_answer, cuda_answer = (supported, not supported) if own else (not supported, supported)
+    monkeypatch.setattr(save_mod, "DEVICE_TYPE", request.param, raising = False)
+    monkeypatch.setattr(_utils, "DEVICE_TYPE", request.param)
+    monkeypatch.setattr(_utils, "SUPPORTS_BFLOAT16", device_answer)
+    monkeypatch.setattr(_utils, "_BF16_BY_DEVICE", None)
+    monkeypatch.setattr(_utils, "zoo_shares_xpu_bf16", lambda: True)
+    monkeypatch.setattr(_utils, "xpu_supports_native_bf16", lambda: device_answer)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: cuda_answer)
+    return request.param
 
+
+def test_a_float32_model_merges_to_the_16bit_dtype_of_the_device(tmp_path, device, supported):
+    config = transformers.LlamaConfig(
+        vocab_size = 32,
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+    )
+    model = transformers.LlamaForCausalLM(config).float()
+    save_mod.unsloth_generic_save(
+        model, None, save_directory = str(tmp_path), save_method = "merged_16bit"
+    )
+    tensors = load_file(os.path.join(tmp_path, "model.safetensors"))
+    expected = torch.bfloat16 if supported else torch.float16
+    assert {t.dtype for t in tensors.values() if t.is_floating_point()} == {expected}
+
+
+def test_the_gguf_hardware_fallback_follows_the_device(monkeypatch, device, supported):
     monkeypatch.delenv("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", raising = False)
-    assert drops() is False
-
+    assert save_mod._gguf_drops_bf16() is False
     monkeypatch.setenv("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", "1")
-    assert drops() is True
-    namespace["is_bfloat16_supported"] = lambda: True
-    assert drops() is False
-
-    def boom():
-        raise RuntimeError("no accelerator here")
-
-    namespace["is_bfloat16_supported"] = boom
-    assert drops() is True
-
-
-def test_the_merged_save_dtype_fallback_uses_the_device_probe():
-    source = _function_source(_SAVE_SOURCE, "unsloth_generic_save")
-    assert "torch.cuda.is_bf16_supported" not in source
-    assert "is_bfloat16_supported()" in source
-
-
-def test_the_mlx_probe_keeps_the_apple_gpu_family_answer():
-    namespace = {
-        "DEVICE_TYPE": "mlx",
-        "torch": types.SimpleNamespace(
-            cuda = types.SimpleNamespace(is_bf16_supported = lambda: True),
-        ),
-        "zoo_shares_xpu_bf16": lambda: False,
-        "_BF16_BY_DEVICE": None,
-        "SUPPORTS_BFLOAT16": False,
-    }
-    exec(_function_source(_UTILS_SOURCE, "is_bfloat16_supported"), namespace)
-    assert namespace["is_bfloat16_supported"]() is True
-
-    namespace["torch"].cuda.is_bf16_supported = lambda: False
-    assert namespace["is_bfloat16_supported"]() is False
+    assert save_mod._gguf_drops_bf16() is not supported

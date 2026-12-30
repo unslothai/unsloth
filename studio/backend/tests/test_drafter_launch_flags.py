@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama-server flags for a drafter trained with the fine-tune: an EAGLE-3 sidecar paired by the export's
-drafter.json, and a trained MTP head that lifts Auto's sub-3B / MLA defaults. GGUFs without that manifest
-keep today's routing."""
-
 from __future__ import annotations
 
 import json
@@ -119,7 +115,7 @@ def test_manifest_naming_another_gguf_is_ignored(monkeypatch, tmp_path):
 @pytest.mark.parametrize("gpus", [True, False])
 def test_trained_mtp_head_lifts_the_sub_3b_floor(monkeypatch, tmp_path, gpus):
     stock = _flags_dict(_flags(_backend(monkeypatch), "auto", _SUB_3B, None, gpus))
-    assert stock.get("--spec-type") == "ngram-mod"  # unchanged without a manifest
+    assert stock.get("--spec-type") == "ngram-mod"
     path = _export(
         tmp_path,
         {"strategy": "mtp", "mtp_trained": True, "files": [], "ggufs": ["model.Q4_K_M.gguf"]},

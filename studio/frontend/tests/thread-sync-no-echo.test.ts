@@ -5,13 +5,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { MessageRepository } from "@assistant-ui/core/internal";
-import { skillLoadCardEvent } from "../src/features/chat/api/skill-load-event.ts";
 import * as researchSync from "../src/features/chat/utils/research-message-sync.ts";
 import * as savedUsage from "../src/features/chat/utils/saved-context-usage.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Record_ = Record<string, unknown>;
-type SyncOptions = { pruneMissing?: boolean; deletedMessageIds?: string[]; echo?: boolean };
+type SyncOptions = {
+  pruneMissing?: boolean;
+  deletedMessageIds?: string[];
+  echo?: boolean;
+  storedMessageIds?: string[];
+};
 
 type ApiModule = {
   syncChatMessages: (threadId: string, messages: Record_[], options?: SyncOptions) => Promise<Record_[]>;
@@ -20,11 +24,11 @@ type ApiModule = {
   confirmedChatMessageIds: (threadId: string) => Set<string>;
 };
 
-function jsonResponse(status: number, body: unknown) {
+function jsonResponse(status: number, body: unknown, conflict: string | null = null) {
   return {
     status,
     ok: status >= 200 && status < 300,
-    headers: { get: () => null },
+    headers: { get: (name: string) => (name === "X-Unsloth-Conflict-Kind" ? conflict : null) },
     async json() {
       return body;
     },
@@ -36,13 +40,14 @@ function apiHarness(response: ReturnType<typeof jsonResponse>) {
   const module = loadWithStubs<ApiModule>(
     new URL("../src/features/chat/api/chat-api.ts", import.meta.url),
     {
-      "./skill-load-event": { skillLoadCardEvent },
+      "./chat-generation-api": { normalizeChatGenerationChunkPayload: (frame: unknown) => frame },
       "./thread-read-cache.ts": loadWithStubs(
         new URL("../src/features/chat/api/thread-read-cache.ts", import.meta.url),
         {},
       ),
       "@/lib/sse-framing": loadWithStubs(new URL("../src/lib/sse-framing.ts", import.meta.url), {}),
       "@/features/auth": {
+        getAuthSessionEpoch: () => 0,
         authFetch: async (url: string, init?: RequestInit) => {
           requests.push({ url, init });
           return response;
@@ -64,6 +69,7 @@ function apiHarness(response: ReturnType<typeof jsonResponse>) {
       "./generation-length.ts": {},
       "./gguf-variants-request": {},
       "./padded-response": { assertCompletedPaddedBody: () => {} },
+      "../utils/chat-edited-sampling-keys": { copyChatEditedSamplingKeys: () => {} },
       "@/features/hf-auth": { prepareHfTokenForUse: async () => undefined },
       "@/features/igpu-carveout": {
         dismissCarveoutAdviceForModel: () => {},
@@ -121,6 +127,18 @@ test("a failed no-echo sync still throws", async () => {
   await assert.rejects(module.syncChatMessages("t1", sent, { echo: false }));
 });
 
+test("messages left out are named, and a backend that lacks one is told apart from other conflicts", async () => {
+  const options = { echo: false, storedMessageIds: ["m1"] };
+  const { module, requests } = apiHarness(jsonResponse(200, { messages: [] }));
+  await module.syncChatMessages("t1", [sent[1]], options);
+  assert.deepEqual(JSON.parse(String(requests[0].init?.body)).storedMessageIds, ["m1"]);
+
+  for (const [kind, name] of [["missing", "ChatMessagesMissingError"], ["thread-collision", "Error"]]) {
+    const refused = apiHarness(jsonResponse(409, { detail: "no" }, kind));
+    await assert.rejects(refused.module.syncChatMessages("t1", [sent[1]], options), { name });
+  }
+});
+
 test("only rows the server accepted or returned count as confirmed", async () => {
   const failed = apiHarness(jsonResponse(500, { detail: "boom" }));
   await assert.rejects(failed.module.saveChatMessage(sent[1]));
@@ -164,9 +182,10 @@ function exportHarness() {
     new URL("../src/features/chat/utils/delete-thread-message.ts", import.meta.url),
     {
       "@assistant-ui/core/internal": { MessageRepository },
-      "../api/chat-api": { listChatMessages: async () => [] },
+      "../api/chat-api": { isLongChat: () => false, listChatMessages: async () => [] },
       "./chat-history-storage": {
         ensureStoredChatThread: async () => {},
+        isThreadIncognito: () => false,
         saveStoredChatMessage: async (record: Record_) => record,
         syncStoredChatMessages: async (_id: string, records: Record_[], opts: SyncOptions) => {
           options.push(opts);

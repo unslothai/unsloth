@@ -81,6 +81,38 @@ def _brace_end_reference(content: str, brace_start: int, gemma_quotes: bool) -> 
     return None
 
 
+def test_gguf_hold_catalog_keeps_each_visible_prefix(monkeypatch):
+    tools = [{"function": {"name": f"mcp__srv__tool_{i}"}} for i in range(500)]
+    tools += [
+        {"function": {"name": name}}
+        for name in ("terminal", "web_search", "mcp_tool_search", "render_html")
+    ]
+    monkeypatch.setattr(llama_cpp, "_STREAM_HOLD_CATALOG", False)
+    assert llama_cpp._gguf_hold_tools(tools) is tools
+    monkeypatch.setattr(llama_cpp, "_STREAM_HOLD_CATALOG", True)
+    narrow = llama_cpp._gguf_hold_tools(tools)
+    assert llama_cpp._gguf_active_tool_names(narrow) == [
+        "web_search",
+        "mcp_tool_search",
+        "render_html",
+    ]
+    assert len(tools) == 504
+    hold = llama_cpp._held_rehearsal_tail_len
+    for answer in (
+        'a web_search[ARGS]{"q":"x"}',
+        "无空格" * 30 + "web_search[ARGS]{}",
+        "mcp_tool_search[ARGS]{}",
+        "mcp__srv__tool_4[ARGS]{}",
+        "terminal[ARGS]{}",
+        'x call:web_search{query:"word"}',
+        "x call:mcp__srv__tool_4{x:1}",
+        "x call:terminal{x:1}",
+        "x render_html[ARG",
+    ):
+        for i in range(len(answer) + 1):
+            assert hold(answer[:i], narrow) == hold(answer[:i], tools)
+
+
 def test_held_tail_matches_the_unbounded_walk():
     rng = random.Random(0)
     pieces = ["web_search", "web_sea", "[ARGS]", "[AR", " ", "\n", "　", "\xa0", "x", "中文"]

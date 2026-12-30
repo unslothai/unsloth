@@ -11,6 +11,7 @@ import {
   MAX_TOTAL_MCP_IMAGES,
   MAX_MCP_IMAGE_MIME_CHARS,
   MAX_TOTAL_MCP_IMAGE_CHARS,
+  MCP_IMAGE_TRIM_STEP,
   planMcpImageBound,
   sniffedUndecodable,
   steppedKeep,
@@ -22,6 +23,10 @@ import {
   stripMcpImageEnvelopes,
 } from "../src/features/chat/api/mcp-images.ts";
 import { providerModelTakesMcpImages } from "../src/features/chat/external-providers.ts";
+import {
+  clearProviderModelCatalog,
+  setProviderModelCatalog,
+} from "../src/features/chat/model-catalog.ts";
 import { localToolExchangeIndexes } from "../src/features/chat/codex-reasoning.ts";
 import { isMcpToolName } from "../src/features/chat/utils/mcp-tool-name.ts";
 
@@ -72,11 +77,14 @@ test("only an image tool call carries the privileged envelope", () => {
   assert.match(adapter, /^\s*isMcpImageToolResult\(result\) \|\|$/m);
 });
 
-test("an imported Claude Code Read image replays to the model, a live Read does not", () => {
+test("an imported Claude Code Read or Pi read image replays to the model, a live one does not", () => {
   assert.equal(isImageToolName("Read", "claude"), true);
   assert.equal(isImageToolName("Read"), false);
   assert.equal(isImageToolName("Read", "codex"), false);
   assert.equal(isImageToolName("read_file", "claude"), false);
+  assert.equal(isImageToolName("read", "pi"), true);
+  assert.equal(isImageToolName("read"), false);
+  assert.equal(isImageToolName("read", "claude"), false);
   assert.match(adapter, /serializeToolResultPart\(toolPart, messageImportedFrom\(message\)\)/);
   assert.match(
     adapter,
@@ -405,7 +413,7 @@ test("the send path bounds the run's own results before serializing them", () =>
   );
   assert.match(
     adapter,
-    /const messages = boundMcpImageResults\(rawMessages, \{\n\s*readsImages: targetReadsImages,\n\s*localMarkers: mcpImagesLocalMarkers,\n\s*uncapped: !isExternalRequest && compactingLlamaCppChat\(runtime\),\n\s*\}\);\n\s*const replayReasoning = [\s\S]*?;\n\s*const survivingMessages = pruneOutboundHistory\(messages, replayReasoning\);/,
+    /const messages = boundMcpImageResults\(historyMessages, \{\n\s*readsImages: targetReadsImages,\n\s*localMarkers: mcpImagesLocalMarkers,\n\s*uncapped: !isExternalRequest && compactingLlamaCppChat\(runtime\),\n\s*\}\);\n\s*const replayReasoning = [\s\S]*?;\n\s*const survivingMessages = pruneOutboundHistory\(messages, replayReasoning\);/,
   );
   assert.doesNotMatch(adapter, /boundMcpImageEnvelopes\(outboundMessages/);
   assert.doesNotMatch(adapter, /stripMcpImageEnvelopes\(outboundMessages/);
@@ -414,6 +422,9 @@ test("the send path bounds the run's own results before serializing them", () =>
 test("the upload gate is the backend's external MCP gate, not provider-level vision", () => {
   // The backend sends no images to unknown models in mixed catalogs.
   assert.equal(providerModelTakesMcpImages("openrouter", "some/unknown-model"), false);
+  assert.equal(providerModelTakesMcpImages("openrouter", "anthropic/claude-sonnet-4.6"), true);
+  assert.equal(providerModelTakesMcpImages("openrouter", "~anthropic/claude-sonnet-4.6"), true);
+  assert.equal(providerModelTakesMcpImages("openrouter", "deepseek/deepseek-chat"), false);
   assert.equal(providerModelTakesMcpImages("huggingface", "org/unknown"), false);
   assert.equal(providerModelTakesMcpImages("qwen", "qwen2.5-72b-instruct"), false);
   assert.equal(providerModelTakesMcpImages("qwen", "qwen3-vl-plus"), false);
@@ -425,6 +436,28 @@ test("the upload gate is the backend's external MCP gate, not provider-level vis
   assert.equal(providerModelTakesMcpImages("mistral", "mistral-large"), false);
   assert.equal(providerModelTakesMcpImages("anthropic", "claude-x"), true);
   assert.equal(providerModelTakesMcpImages(undefined, undefined), true);
+});
+
+test("OpenRouter's own listing answers before models.dev, as on the backend", () => {
+  setProviderModelCatalog("openrouter", [
+    { id: "fresh/vision", input_modalities: ["text", "image"] },
+    { id: "~fresh/latest", input_modalities: ["text", "image"] },
+    { id: "anthropic/claude-sonnet-4.6", input_modalities: ["text"] },
+    // A live entry without the field: models.dev answers, as on the backend.
+    { id: "openai/gpt-5.5" },
+    { id: "deepseek/deepseek-chat", input_modalities: null },
+  ]);
+  try {
+    assert.equal(providerModelTakesMcpImages("openrouter", "fresh/vision"), true);
+    assert.equal(providerModelTakesMcpImages("openrouter", "fresh/vision:free"), true);
+    assert.equal(providerModelTakesMcpImages("openrouter", "~fresh/latest:nitro"), true);
+    assert.equal(providerModelTakesMcpImages("openrouter", "openai/gpt-5.5"), true);
+    assert.equal(providerModelTakesMcpImages("openrouter", "deepseek/deepseek-chat"), false);
+    assert.equal(providerModelTakesMcpImages("openrouter", "anthropic/claude-sonnet-4.6"), false);
+  } finally {
+    clearProviderModelCatalog("openrouter");
+  }
+  assert.equal(providerModelTakesMcpImages("openrouter", "fresh/vision"), false);
 });
 
 test("both local paths read the model's vision flag, not just multimodal", () => {
@@ -439,7 +472,7 @@ test("both local paths read the model's vision flag, not just multimodal", () =>
   );
   assert.match(
     adapter,
-    /\? providerModelTakesMcpImages\(\n\s*externalProvider\?\.providerType,\n\s*externalSelection\?\.modelId,\n\s*\)/,
+    /\? providerModelTakesMcpImages\(\n\s*externalProvider\?\.providerType,\n\s*externalSelection\?\.modelId,\n\s*externalProvider \?\? undefined,\n\s*\)/,
   );
 });
 
@@ -483,24 +516,10 @@ test("a picture the live turn accepted at the limit still fits its own replay", 
 });
 
 test("the byte filter scans past candidates that do not fit", () => {
-  const big = (tag: string, n: number, size: number) =>
-    Array.from({ length: n }, (_, i) => ({ data: tag.repeat(size / tag.length) + i, mimeType: "image/png" }));
-  const messages = [
-    {
-      role: "tool",
-      name: "mcp__fs__a",
-      content: "older" + mcpImagesEnvelope([...big("O", 8, 1_400_000), { data: "tiny", mimeType: "image/png" }]),
-    },
-    { role: "assistant", content: "next" },
-    {
-      role: "tool",
-      name: "mcp__fs__b",
-      content: "newer" + mcpImagesEnvelope(big("N", 1, 11_000_000)),
-    },
-  ];
-  const bounded = boundMcpImageEnvelopes(messages);
-  const older = splitMcpImages(bounded[0].content).images;
-  assert.deepEqual(older.map((image) => image.data), ["tiny"]);
+  const image = (tag: string, size: number) => ({ data: tag.repeat(size), mimeType: "image/png" });
+  const content = "one" + mcpImagesEnvelope([image("a", 9_000_000), image("b", 5_000_000), image("c", 900_000)]);
+  const [bounded] = boundMcpImageEnvelopes([{ role: "tool", name: "mcp__fs__a", content }]);
+  assert.deepEqual(splitMcpImages(bounded.content).images.map((kept) => kept.data[0]), ["a", "c"]);
 });
 
 test("the planner is the bound the envelope form applies", () => {
@@ -571,6 +590,28 @@ test("sandbox image viewer replays bounded images without trusting arbitrary too
   const bounded = boundMcpImageEnvelopes(messages);
   assert.equal(splitMcpImages(bounded[0].content).images.length, 1);
   assert.equal(splitMcpImages(bounded[1].content).images.length, 0);
+});
+
+test("a browser screenshot replays to the model on a later turn, as on the backend", () => {
+  assert.equal(isImageToolName("browser_screenshot"), true);
+  const bounded = boundMcpImageEnvelopes([
+    { role: "tool", name: "browser_screenshot", content: RESULT },
+    { role: "tool", name: "browser_snapshot", content: RESULT },
+  ]);
+  assert.equal(splitMcpImages(bounded[0].content).images.length, 1);
+  assert.equal(splitMcpImages(bounded[1].content).images.length, 0);
+  // Every name the backend promotes, the frontend keeps ("Read" and "read" only for imported chats).
+  const backend = readFileSync(
+    new URL("../../backend/core/inference/mcp_images.py", import.meta.url),
+    "utf8",
+  );
+  const names = /def is_image_tool[\s\S]*?return name in \(([^)]*)\)/.exec(backend)?.[1] ?? "";
+  const listed = [...names.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  assert.ok(listed.includes("browser_screenshot"), listed.join(","));
+  for (const name of listed) {
+    const importedFrom = name === "Read" ? "claude" : name === "read" ? "pi" : undefined;
+    assert.equal(isImageToolName(name, importedFrom), true, name);
+  }
 });
 
 test("steppedKeep drops a step at a time, like the backend's stepped_keep", () => {
@@ -688,8 +729,90 @@ test("the uncapped upload still honours the byte bound, newest first", () => {
   const kept = boundMcpImageEnvelopes(chain, { uncapped: true })
     .map((m, index) => ({ index, n: splitMcpImages(m.content).images.length }))
     .filter((row) => row.n > 0);
-  assert.equal(kept.length, 11);
+  assert.equal(kept.length, 9);
   assert.equal(kept.at(-1)?.index, chain.length - 1);
+});
+
+function sentAsChatGrows(sizes: readonly number[], uncapped: boolean): number[][] {
+  const chat = sizes.map((size, i) => [{ data: `${i}|`.padEnd(size, "A"), mimeType: "image/png" }]);
+  return sizes.map((_, i) =>
+    planMcpImageBound(chat.slice(0, i + 1).map((images) => [images]), { uncapped })
+      .flat(2)
+      .map((image) => Number(image.data.split("|")[0])),
+  );
+}
+
+const cuts = (sent: number[][]) => sent.filter((ids, i) => i > 0 && ids[0] !== sent[i - 1][0]).length;
+
+test("pictures over the size limit are dropped in steps, so most messages keep the prompt cache", () => {
+  const sent = sentAsChatGrows(Array(100).fill(300_000), true);
+  assert.equal(cuts(sent), 3);
+  assert.equal(Math.min(...sent.slice(40).map((ids) => ids.length)), 20);
+});
+
+const sized = (name: string | number, size: number) => ({ data: `${name}|`.padEnd(size, "A"), mimeType: "image/png" });
+
+const sentNames = (turns: ReturnType<typeof sized>[][][], uncapped: boolean) =>
+  planMcpImageBound(turns.flat().map((images) => [images]), { exchanges: turns, uncapped })
+    .flat(2)
+    .map((image) => image.data.split("|")[0]);
+
+test("the pictures for the model are an unbroken run up to the newest, and its start only moves forward", () => {
+  let seed = 7;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let chat = 0; chat < 20; chat++) {
+    const turns = Array.from({ length: 25 }, (_, t) =>
+      Array.from({ length: random() < 0.3 ? 2 : 1 }, (_, c) =>
+        Array.from({ length: 1 + Math.floor(random() * (random() < 0.3 ? 9 : 3)) }, (_, i) =>
+          sized(`${t}.${c}.${i}`, 20_000 + Math.floor(random() * 1_400_000)),
+        ),
+      ),
+    );
+    const uncapped = chat % 2 === 0;
+    let first = 0;
+    turns.forEach((_, t) => {
+      const soFar = turns.slice(0, t + 1);
+      const sent = new Set(sentNames(soFar, uncapped));
+      const live = soFar.flat().flatMap((images) => images.slice(0, 4));
+      const shown = live.map((image) => sent.has(image.data.split("|")[0]));
+      const start = shown.indexOf(true);
+      assert.ok(start >= first, `a dropped picture came back in turn ${t} of chat ${chat}`);
+      assert.ok(shown.slice(start).every(Boolean), `a gap in turn ${t} of chat ${chat}`);
+      if (!uncapped) assert.ok(live.length - start <= MAX_TOTAL_MCP_IMAGES);
+      const chars = soFar.flat(2).filter((image) => sent.has(image.data.split("|")[0])).reduce((n, i) => n + i.data.length, 0);
+      assert.ok(chars <= MAX_TOTAL_MCP_IMAGE_CHARS);
+      first = start;
+    });
+    assert.ok(first > 0);
+  }
+});
+
+test("a picture past the count limit takes no space from the ones that stay", () => {
+  const older = [1, 2, 3].map((name) => [[sized(name, 1_000_000)]]);
+  const parallel = [
+    [sized(4, 9_500_000), ...[5, 6, 7].map((name) => sized(name, 1_200_000))],
+    [8, 9].map((name) => sized(name, 1_200_000)),
+  ];
+  assert.deepEqual(sentNames([...older, parallel], false), ["5", "6", "7", "8", "9"]);
+});
+
+test("a parallel turn over the size limit sends what fits, and the next turn trims it", () => {
+  const older = [[sized(1, 100_000), sized(2, 100_000)]];
+  const parallel = [
+    [...[3, 4, 5, 6].map((name) => sized(name, 1_400_000)), ...[7, 8, 9, 10].map((name) => sized(name, 100_000))],
+    [sized(11, 11_000_000)],
+  ];
+  const newest = [[12, 13, 14, 15].map((name) => sized(name, 100_000))];
+  assert.deepEqual(sentNames([older, parallel], false).slice(-5), ["7", "8", "9", "10", "11"]);
+  assert.deepEqual(sentNames([older, [parallel[0].slice(0, 4), parallel[1]]], false), ["11"]);
+  for (const uncapped of [true, false]) {
+    assert.deepEqual(sentNames([older, parallel, newest], uncapped), ["12", "13", "14", "15"]);
+  }
+});
+
+test("large pictures keep at least the newest few that fit", () => {
+  for (const ids of sentAsChatGrows(Array(20).fill(2_000_000), true).slice(6)) assert.ok(ids.length >= MCP_IMAGE_TRIM_STEP);
+  for (const ids of sentAsChatGrows(Array(20).fill(4_000_000), true).slice(3)) assert.equal(ids.length, 3);
 });
 
 test("the adapter uncaps the upload only for a compacting llama.cpp chat", () => {

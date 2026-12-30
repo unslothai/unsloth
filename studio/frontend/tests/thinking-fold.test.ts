@@ -221,12 +221,15 @@ test("the tool group and the header share one exemption rule", () => {
   assert.match(rules, /export function toolRunIsExempt/);
   const toolGroup = readSrc("components/assistant-ui/tool-group.tsx");
   assert.match(toolGroup, /\.some\(holdsOwnOutput\)/);
-  assert.match(toolGroup, /awaitsConfirmation\(part, toolConfirmations\)/);
+  assert.match(toolGroup, /awaitsConfirmation\(part, awaitingAnswer\)/);
   const reasoning = readSrc("components/assistant-ui/reasoning.tsx");
   assert.match(
     reasoning,
-    /countFoldedToolParts\(message\.parts, endIndex, \(start, end\) =>\n\s*toolRunIsExempt\(message\.parts, start, end, toolConfirmations\),/,
+    /countFoldedToolParts\(message\.parts, endIndex, \(start, end\) =>\n\s*toolRunIsExempt\(message\.parts, start, end, awaitingAnswer\),/,
   );
+  for (const source of [toolGroup, reasoning]) {
+    assert.match(source, /\{ \.\.\.toolConfirmations, \.\.\.toolNetworkRequests \}/);
+  }
 });
 
 test("the rule that closes the trace goes on the last thing before the answer", () => {
@@ -252,13 +255,12 @@ test("the rule that closes the trace goes on the last thing before the answer", 
   );
 });
 
-test("opening by hand grows the block downward instead of pinning the bottom", () => {
-  // A click that opens a block detaches from the bottom so the header stays put; streams follow.
+test("opening reasoning or tools detaches only after the reply stops running", () => {
   const reasoning = readSrc("components/assistant-ui/reasoning.tsx");
-  assert.match(
-    reasoning,
-    /if \(open\) \{\n\s*detachFromBottom\(\);\n\s*\}/,
-  );
+  assert.match(reasoning, /messageRunning = useAuiState\(\s*\(\{ message \}\) => message\.status\?\.type === "running"/);
+  assert.match(reasoning, /detachIfComplete = useCallback\(\(\) => \{\s*if \(!messageRunning\) detachFromBottom\(\);/);
+  assert.match(reasoning, /if \(open\) detachIfComplete\(\);/);
+  assert.match(reasoning, /if \(!tailExpanded\) detachIfComplete\(\);/);
   for (const file of ["tool-group.tsx", "tool-fallback.tsx"]) {
     const source = readSrc(`components/assistant-ui/${file}`);
     assert.match(

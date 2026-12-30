@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The SSE cursor starts at clear_logs()'s run-start snapshot, so early export lines are not lost."""
-
 from __future__ import annotations
 
 import sys
@@ -16,7 +14,7 @@ _BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
-# stub orchestrator.py's heavy top-level imports so it loads without the venv
+# Stubs heavy imports so orchestrator.py loads without the venv.
 _loggers_stub = types.ModuleType("loggers")
 _loggers_stub.get_logger = lambda name: __import__("logging").getLogger(name)
 sys.modules.setdefault("loggers", _loggers_stub)
@@ -33,7 +31,6 @@ sys.modules.setdefault("utils.paths", _utils_paths_stub)
 
 @pytest.fixture
 def orchestrator():
-    """Fresh ExportOrchestrator with only the log-buffer state exercised."""
     from core.export.orchestrator import ExportOrchestrator
     return ExportOrchestrator()
 
@@ -43,17 +40,14 @@ def _append(
     line: str,
     stream: str = "stdout",
 ) -> None:
-    """Shortcut for simulating a worker log message."""
     orch._append_log({"type": "log", "stream": stream, "line": line, "ts": 0.0})
 
 
 def test_run_start_seq_is_zero_before_any_logs(orchestrator) -> None:
-    """run_start_seq starts at 0, so a first SSE reads every line from seq 1 onward."""
     assert orchestrator.get_run_start_seq() == 0
 
 
 def test_clear_logs_snapshots_current_seq(orchestrator) -> None:
-    """clear_logs() snapshots _log_seq before clearing, so the next SSE cursor anchors there."""
     _append(orchestrator, "old run line 1")
     _append(orchestrator, "old run line 2")
     _append(orchestrator, "old run line 3")
@@ -66,7 +60,6 @@ def test_clear_logs_snapshots_current_seq(orchestrator) -> None:
 
 
 def test_sse_default_cursor_catches_all_current_run_lines(orchestrator) -> None:
-    """Lines after clear_logs() must reach a later SSE, so get_run_start_seq() is the default."""
     _append(orchestrator, "previous run line A")
     _append(orchestrator, "previous run line B")
 
@@ -90,7 +83,6 @@ def test_sse_default_cursor_catches_all_current_run_lines(orchestrator) -> None:
 
 
 def test_sse_default_cursor_excludes_previous_run(orchestrator) -> None:
-    """After clear_logs(), previous-run lines must not leak into the new run's SSE stream."""
     _append(orchestrator, "previous run line 1")
     _append(orchestrator, "previous run line 2")
     _append(orchestrator, "previous run line 3")
@@ -106,7 +98,6 @@ def test_sse_default_cursor_excludes_previous_run(orchestrator) -> None:
 
 
 def test_clear_logs_twice_advances_run_start(orchestrator) -> None:
-    """Each clear_logs() re-anchors run_start to the current seq as a fresh low-water mark."""
     _append(orchestrator, "run 1 line a")
     _append(orchestrator, "run 1 line b")
 

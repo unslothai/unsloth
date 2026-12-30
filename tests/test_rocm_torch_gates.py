@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""ROCm gates in these files go through is_rocm_torch (torch.version.hip, with the +rocm version tag as a fallback)."""
-
 import ast
 import importlib.util
 import pathlib
@@ -14,6 +12,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 _GUARDED = (
     "unsloth/bnb_shim/__init__.py",
     "unsloth/bnb_shim/bitsandbytes/_quantize.py",
+    "unsloth/bnb_shim/bitsandbytes/autograd/_functions.py",
     "unsloth/bnb_shim/bitsandbytes/cextension.py",
     "unsloth/bnb_shim/bitsandbytes/optim/optimizer.py",
     "unsloth/kernels/adam8bit_blockwise.py",
@@ -89,6 +88,20 @@ def _torch_version_str_calls(path):
     )
 
 
+def _kernel_files():
+    return sorted(
+        p.relative_to(ROOT).as_posix()
+        for p in (ROOT / "unsloth").rglob("*.py")
+        if "kernels" in p.relative_to(ROOT / "unsloth").parts[:1]
+        or "@triton.jit" in p.read_text(encoding = "utf-8")
+    )
+
+
+def test_every_kernel_file_is_guarded():
+    raw = {p: lines for p in _kernel_files() if (lines := _raw_hip_reads(ROOT / p))}
+    assert not raw, f"use unsloth.rocm_build.is_rocm_torch: {raw}"
+
+
 def test_rocm_helpers_never_str_a_torch_version():
     calls = {p: _torch_version_str_calls(ROOT / p) for p in _GUARDED}
     assert not any(calls.values()), f"read torch.version.__version__ (plain str) instead: {calls}"
@@ -137,8 +150,7 @@ def test_is_rocm_torch_sees_sdk_wheels_without_version_hip():
 
 
 def test_is_rocm_torch_traces_under_fullgraph():
-    # Called from compiled code (fp8 gates, routers): torch.__version__ is a TorchVersion whose C str() Dynamo
-    # cannot trace, so the version-tag fallback must read the plain-str torch.version.__version__.
+    # Dynamo cannot trace str(torch.__version__), so the fallback must read torch.version.__version__.
     import torch
     helpers = [
         _load("unsloth/rocm_build.py").is_rocm_torch,
@@ -156,7 +168,7 @@ def test_is_rocm_torch_traces_under_fullgraph():
 
 
 def test_nf4_quantize_takes_the_ieee_path_on_rocm_tagged_builds():
-    # _EXACT selects PTX inline asm at import; a +rocm build with torch.version.hip unset must not take it.
+    # _EXACT selects PTX inline asm at import; a +rocm build with hip unset must not take it.
     import os
 
     source = (ROOT / "unsloth/kernels/nf4_quantize.py").read_text(encoding = "utf-8")

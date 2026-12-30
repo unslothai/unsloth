@@ -33,7 +33,6 @@ test("commands reach the page one at a time, in order, and only checked reports 
     channel.send({ command: "annotateInstall", code: "return {}" });
     channel.send({ command: "annotate", on: true, color: "#fff" });
     await settle();
-    // Start waits for install.
     assert.deepEqual(sent(), ["install"]);
     calls[0]?.answer({ installed: true, events: [] });
     await settle();
@@ -117,7 +116,6 @@ test("an install or start that failed is sent again after the next answer", asyn
     calls[0]?.fail();
     await settle();
     calls[1]?.fail();
-    // The next poll answers: both go again, in order.
     for (let wait = 0; wait < 100 && calls.length < 3; wait++) await settle();
     calls[2]?.answer({ installed: false, events: [] });
     await settle();
@@ -139,7 +137,7 @@ test("a start that reaches the page after its install failed goes again behind t
     await settle();
     calls[0]?.fail();
     await settle();
-    // The view now exists, but without the code: the start does nothing there.
+    // The view now exists without the code, so start does nothing there.
     calls[1]?.answer({ installed: false, events: [] });
     await settle();
     calls[2]?.answer({ installed: true, events: [] });
@@ -163,12 +161,28 @@ test("a start that finds no code is not resent until the code is in", async () =
     calls[1]?.answer({ installed: false, events: [] });
     for (let wait = 0; wait < 100 && calls.length < 3; wait++) await settle();
     assert.deepEqual(sent().slice(0, 3), ["start", "poll", "poll"]);
-    // Once a poll finds the code, the start goes again.
     calls[2]?.answer({ installed: true, events: [] });
     await settle();
     assert.equal(sent()[3], "start");
   } finally {
     channel.stop();
     await settle();
+  }
+});
+
+test("a reloaded page gets its saved marks with the code", async () => {
+  calls.length = 0;
+  const channel = startNativeAnnotate("t9", () => {});
+  const numbers: [number, number, object][] = [[4, 1, { parts: [{ path: [1, 0], tag: "p", text: "Hi" }] }]];
+  try {
+    channel.send({ command: "annotateInstall", code: "const seen = []; return { number: (numbers) => seen.push(...numbers), seen };", numbers } as never);
+    channel.send({ command: "annotateNumbers", numbers } as never);
+    await settle();
+    assert.deepEqual(new Function("post", (calls[0]?.command as { code: string }).code)(() => {}).seen, numbers);
+    calls[0]?.answer({ installed: true, events: [] });
+    await settle();
+    assert.deepEqual(calls[1]?.command, { command: "number", numbers: [[4, 1]] });
+  } finally {
+    channel.stop();
   }
 });

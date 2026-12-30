@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""RAG embedder served by a saved connection's OpenAI-compatible ``/embeddings`` endpoint.
-
-Selected by an embedding model of the form ``connection:<connection name or id>/<model id>``,
-so nothing is loaded locally and the connection's own server decides where the model runs."""
+"""RAG embedder on a saved connection; model is connection:<name or id>/<model id>."""
 
 from __future__ import annotations
 
@@ -19,7 +16,6 @@ import time
 from urllib.parse import urlsplit
 
 import httpx
-import numpy as np
 
 from . import config
 
@@ -27,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 _RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 _ATTEMPTS = 3
-# Text Embeddings Inference refuses more inputs per request by default (--max-client-batch-size 32).
+# Text Embeddings Inference's default --max-client-batch-size.
 _MAX_BATCH = 32
 _TIMEOUT = httpx.Timeout(120.0, connect = 10.0)
 
@@ -73,8 +69,8 @@ def _client_for(model_name: str):
     destination = ("base_url", "provider_type", "api_type", "extra_headers")
     for _ in range(3):
         provider, model = resolve_connection_model(model_name)
-        api_key = credential_secrets.get_provider_api_key(provider["id"]) or ""
-        # Re-read: an edit landing between the two reads must not send the new key to the old URL.
+        api_key = credential_secrets.resolve_provider_api_key(provider["id"], None)
+        # Re-read: an edit between the two reads must not send the new key to the old URL.
         again, _ = resolve_connection_model(model_name)
         if all(provider.get(k) == again.get(k) for k in destination):
             break
@@ -96,7 +92,7 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 def _server_of(base_url: str) -> str:
-    # Spellings of one server are one server; userinfo and query carry credentials, not a server.
+    # Normalise spellings of one server; userinfo and query are credentials, so drop them.
     try:
         parts = urlsplit(base_url.strip())
         host = (parts.hostname or "").rstrip(".")
@@ -119,7 +115,7 @@ def connection_destination(provider: dict) -> str:
 
 
 def connection_identity(name: str, destination: str | None = None) -> str:
-    # The server is part of the vector space, not only the connection name and model id.
+    # The server is part of the vector space, not only the name and model id.
     if destination is None:
         try:
             destination = connection_destination(_find_connection(name)[0])
@@ -143,7 +139,7 @@ def stamp_legacy_identities(conn) -> None:
         )
 
 
-# Every digit, symbol, newline and letter run is >= 1 WordPiece token: an upper bound for 512-token embedders.
+# Each digit, symbol, newline and letter run is >= 1 WordPiece token.
 _TOKEN_UNITS = re.compile(r"\d|[^\W\d_]+|[^\w\s]|_|\n")
 
 
@@ -154,7 +150,7 @@ def _estimate_tokens(text: str) -> int:
 
 
 def _remote_http_client() -> httpx.Client:
-    # Same proxy policy as chat on a connection (external_provider._create_shared_http_client, #6090).
+    # Same proxy policy as chat (external_provider._create_shared_http_client, #6090).
     try:
         return httpx.Client(timeout = _TIMEOUT)
     except (ImportError, ValueError) as exc:
@@ -172,6 +168,7 @@ class ConnectionEmbeddingBackend:
         self._served = threading.local()
 
     def _post(self, model_name: str, texts: list[str]) -> tuple[list[list[float]], str]:
+        from core.inference import usage_cap
         from core.inference.external_provider import _append_provider_path
 
         client, provider, model = _client_for(model_name)
@@ -179,9 +176,27 @@ class ConnectionEmbeddingBackend:
         url = _append_provider_path(client.base_url, "embeddings")
         body = {"model": model, "input": texts, "encoding_format": "float"}
         label = provider.get("display_name") or provider.get("id")
+        with usage_cap.ModelCall(client.token_source(), {"prompt": texts}) as metered:
+            response = self._send(url, body, client._auth_headers(), label)
+            try:
+                data = response.json()
+                items = sorted(data["data"], key = lambda d: d.get("index", 0))
+                rows = [item["embedding"] for item in items]
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                raise ConnectionEmbedderError(
+                    f"The connection {label!r} did not return OpenAI-style embeddings for {model!r}."
+                ) from exc
+            if len(rows) != len(texts):
+                raise ConnectionEmbedderError(
+                    f"The connection {label!r} returned {len(rows)} vectors for {len(texts)} inputs."
+                )
+            metered.read(data)
+        return rows, connection_destination(provider)
+
+    def _send(self, url, body, headers, label) -> httpx.Response:
         for attempt in range(self._attempts):
             try:
-                response = self._http.post(url, json = body, headers = client._auth_headers())
+                response = self._http.post(url, json = body, headers = headers)
             except httpx.TransportError as exc:
                 if attempt + 1 == self._attempts:
                     raise ConnectionEmbedderError(
@@ -194,21 +209,10 @@ class ConnectionEmbeddingBackend:
         if response.status_code >= 400:
             detail = response.text.strip()[:300]
             raise ConnectionEmbedderError(
-                f"The connection {label!r} refused embeddings for {model!r} "
+                f"The connection {label!r} refused embeddings for {body['model']!r} "
                 f"(HTTP {response.status_code}): {detail}"
             )
-        try:
-            items = sorted(response.json()["data"], key = lambda d: d.get("index", 0))
-            rows = [item["embedding"] for item in items]
-        except (ValueError, KeyError, TypeError, AttributeError) as exc:
-            raise ConnectionEmbedderError(
-                f"The connection {label!r} did not return OpenAI-style embeddings for {model!r}."
-            ) from exc
-        if len(rows) != len(texts):
-            raise ConnectionEmbedderError(
-                f"The connection {label!r} returned {len(rows)} vectors for {len(texts)} inputs."
-            )
-        return rows, connection_destination(provider)
+        return response
 
     def encode(
         self,
@@ -217,6 +221,8 @@ class ConnectionEmbeddingBackend:
         model_name = None,
         normalize = True,
     ):
+        import numpy as np
+
         name = model_name or config.effective_embedding_model()
         texts = list(texts)
         self._served.destination = None
@@ -265,6 +271,6 @@ class ConnectionEmbeddingBackend:
     def warm(self, *, model_name = None):
         self.dim(model_name = model_name)
 
-    # Not _shutdown: an unload must not close the pool under an encode still running on it.
+    # Not _shutdown: unload must not close the pool under a running encode.
     def close(self) -> None:
         self._http.close()

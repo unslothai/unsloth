@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT=1 moves optimizer state and grads to host around GRPO
-generation and puts them back unchanged. The helpers are lifted from rl.py with ast and run on
-CPU: a torch shim stands in for pinned memory and CUDA sync, and every tensor counts as parkable.
-"""
+"""The rl.py helpers run on CPU with a torch shim for pinned memory and CUDA sync."""
 
 from __future__ import annotations
 
@@ -27,6 +24,9 @@ NAMES = (
     "_optimizer_state_is_flat",
     "_park_optimizer_to_host",
     "_restore_optimizer_from_host",
+    "_parkable_optimizer_bytes",
+    "_start_rollout_parking",
+    "_end_rollout_parking",
     "_wrap_grpo_generate_and_score",
 )
 
@@ -57,6 +57,11 @@ def _load():
         no_grad = torch.no_grad,
     )
     namespace["_is_parkable_tensor"] = lambda value: isinstance(value, torch.Tensor)
+    namespace["_decode_promote"] = lambda: types.SimpleNamespace(
+        _live_swap = lambda model: getattr(model, "swapper", None),
+        demote_for_training = lambda model: cuda.calls.append("demote"),
+    )
+    namespace["_host_ram_left"] = lambda: 1 << 40
     return fns, cuda
 
 
@@ -120,7 +125,7 @@ def test_park_moves_state_and_grads_then_restores_exact_values(monkeypatch):
     assert getattr(instance, "_unsloth_park_count", 0) == 1
     assert seen["grads"] == [None, None], "grads must be released during generation"
     assert seen["state_objects_kept"] is False, "state tensors must be swapped for host buffers"
-    assert cuda.calls == ["synchronize", "empty_cache"]
+    assert cuda.calls == ["synchronize", "empty_cache", "demote"]
     for p, s in optimizer.state.items():
         for k, v in s.items():
             if isinstance(v, torch.Tensor):
@@ -217,8 +222,7 @@ def test_nested_or_layerwise_optimizer_state_is_declined():
 
 
 def test_park_under_outer_inference_mode_restores_ordinary_tensors(monkeypatch):
-    # An eval loop wrapped in torch.inference_mode() around the rollout must not turn the
-    # optimizer moments / grads into inference tensors, or the next optimizer.step() raises.
+    # A rollout under inference_mode must not make moments or grads inference tensors, or step() raises.
     fns, _ = _load()
     trainer, model, optimizer = _trainer_after_one_step()
     state_before, grads_before = _snapshot(optimizer, model)
@@ -245,7 +249,6 @@ def test_park_under_outer_inference_mode_restores_ordinary_tensors(monkeypatch):
     for host in instance._unsloth_park_buffers.values():
         assert not host.is_inference()
     optimizer.step()
-    # A second rollout reuses the pinned buffers outside inference mode as well.
     with torch.inference_mode():
         instance._generate_and_score_completions("x")
     optimizer.step()
@@ -277,7 +280,7 @@ def _flat_adamw8bit_on_cpu(monkeypatch):
 
 @pytest.mark.parametrize("pending_grads", [False, True])
 def test_flat_adamw8bit_fused_again_after_park_and_bitwise_stock(monkeypatch, pending_grads):
-    # Regression: parking used to leave _unsloth_flat_disabled set, so every later step ran stock.
+    # Regression: parking left _unsloth_flat_disabled set, so every later step ran stock.
     bnb, flat = _flat_adamw8bit_on_cpu(monkeypatch)
     fns, _ = _load()
     shapes = [(16, 256), (256, 16), (16, 512), (32, 256), (16, 256), (512, 16)] * 2
@@ -350,3 +353,118 @@ def test_restore_keeps_a_flat_adamw8bit_refusal_set_elsewhere():
     record = fns["_park_optimizer_to_host"](trainer)
     fns["_restore_optimizer_from_host"](record)
     assert optimizer.__dict__["_unsloth_flat_disabled"] == "set by someone else"
+
+
+def _rollouts(
+    monkeypatch,
+    generate,
+    setting = None,
+    host_ram = 1 << 40,
+    count = 1,
+):
+    fns, cuda = _load()
+    fns["_wrap_grpo_generate_and_score"].__globals__["_host_ram_left"] = lambda: host_ram
+    trainer, model, optimizer = _trainer_after_one_step()
+    size = fns["_parkable_optimizer_bytes"](trainer)
+    swapper = types.SimpleNamespace()
+
+    class Trainer:
+        def _generate_and_score_completions(self, inputs):
+            return generate(swapper.__dict__.get("_unsloth_make_room"), size, model)
+
+    fns["_wrap_grpo_generate_and_score"](Trainer)
+    instance = Trainer()
+    instance.__dict__.update(vars(trainer))
+    instance.model.swapper = swapper
+    if setting is None:
+        monkeypatch.delenv("UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT", setting)
+    before = _snapshot(optimizer, model)
+    results = []
+    for _ in range(count):
+        results.append(instance._generate_and_score_completions("x"))
+        assert "_unsloth_make_room" not in swapper.__dict__
+        after = _snapshot(optimizer, model)
+        for old, new in zip(before, after):
+            assert old.keys() == new.keys() and all(torch.equal(old[k], new[k]) for k in old)
+    return results, instance, cuda
+
+
+def test_parkable_bytes_are_what_parking_frees():
+    fns, _ = _load()
+    trainer, model, optimizer = _trainer_after_one_step()
+    expected = sum(p.nbytes for p in model.parameters()) * 3
+    expected += sum(s["step"].nbytes for s in optimizer.state.values())
+    assert fns["_parkable_optimizer_bytes"](trainer) == expected
+
+
+def test_auto_parks_once_when_the_offloaded_layers_then_fit(monkeypatch):
+    def generate(make_room, size, model):
+        first = make_room(size)
+        released = all(p.grad is None for p in model.parameters())
+        return first, released, make_room(1)
+
+    results, trainer, cuda = _rollouts(monkeypatch, generate, count = 2)
+    assert results == [(True, True, False)] * 2
+    assert trainer._unsloth_park_count == 2
+    # The layers leave the GPU before the optimizer comes back.
+    assert cuda.calls == ["synchronize", "empty_cache", "demote"] * 2
+
+
+def test_auto_leaves_the_optimizer_when_parking_would_not_be_enough(monkeypatch):
+    generate = lambda make_room, size, model: make_room(size + 1)
+    results, trainer, cuda = _rollouts(monkeypatch, generate)
+    assert results == [False] and cuda.calls == []
+
+
+def test_auto_leaves_the_optimizer_when_host_ram_is_short(monkeypatch):
+    generate = lambda make_room, size, model: make_room(size)
+    results, trainer, cuda = _rollouts(monkeypatch, generate, host_ram = 64)
+    assert results == [False] and cuda.calls == []
+
+
+def test_auto_goes_on_without_parking_when_the_copy_fails(monkeypatch):
+    def generate(make_room, size, model):
+        def no_memory(*args, **kwargs):
+            raise RuntimeError("DefaultCPUAllocator: can't allocate memory")
+
+        shim = make_room.__globals__["torch"]
+        empty_like, shim.empty_like = shim.empty_like, no_memory
+        try:
+            return make_room(size), all(p.grad is not None for p in model.parameters())
+        finally:
+            shim.empty_like = empty_like
+
+    results, trainer, cuda = _rollouts(monkeypatch, generate)
+    assert results == [(False, True)] and cuda.calls == []
+    assert "_unsloth_park_buffers" not in trainer.__dict__
+
+
+def test_zero_turns_parking_off(monkeypatch):
+    generate = lambda make_room, size, model: make_room
+    results, trainer, cuda = _rollouts(monkeypatch, generate, setting = "0")
+    assert results == [None] and cuda.calls == []
+
+
+def test_optimizer_comes_back_when_the_rollout_fails(monkeypatch):
+    seen = []
+
+    def generate(make_room, size, model):
+        make_room(size)
+        seen.append(model)
+        raise ValueError("reward function failed")
+
+    with pytest.raises(ValueError, match = "reward function failed"):
+        _rollouts(monkeypatch, generate)
+    assert all(p.grad is not None for p in seen[0].parameters())
+
+
+def test_cache_parking_respects_the_transfer_budget(monkeypatch):
+    def generate(make_room, size, model):
+        return make_room(1, max_bytes = size - 1), make_room(1, max_bytes = size)
+
+    results, trainer, cuda = _rollouts(monkeypatch, generate, count = 2)
+    assert results == [(False, True)] * 2
+    assert trainer._unsloth_park_count == 2
+    assert cuda.calls == ["synchronize", "empty_cache", "demote"] * 2

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FastSentenceTransformer: a model's own sentence_bert_config.json must not choose from_pretrained
-arguments that run its code (`weights_only: false` unpickled pytorch_model.bin with remote code off)."""
+"""A model's sentence_bert_config.json must not pass from_pretrained args that run its code."""
 
 import ast
 import importlib
@@ -27,7 +26,7 @@ WANTED = {
 
 
 def _helpers():
-    """The guard, from source (the module needs the GPU package)."""
+    """From source: the module needs the GPU package."""
     tree = ast.parse(SOURCE.read_text(encoding = "utf-8"))
     body = [
         n

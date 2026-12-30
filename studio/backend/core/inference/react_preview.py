@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compiles a chat React preview via Node + oxc-transform and never evaluates it; never raises, so a
-missing Node is a status message"""
+"""Compiles a chat React preview and never evaluates it; never raises."""
 
 from __future__ import annotations
 
@@ -98,7 +97,6 @@ def _non_negative_int(value: Any) -> int:
 
 
 def _normalize_result(raw: Any) -> dict[str, Any] | None:
-    """The compiler's answer in the route's shape, clipped; None when it is not one."""
     if not isinstance(raw, dict):
         return None
     status = raw.get("status")
@@ -161,7 +159,6 @@ def _run_compiler(source: str, lang: str) -> dict[str, Any]:
             **windows_hidden_subprocess_kwargs(),
         )
     except subprocess.TimeoutExpired:
-        # subprocess.run kills the child before re-raising.
         logger.warning("React preview compile timed out after %ss", COMPILE_TIMEOUT_S)
         return _unavailable("timeout")
     except (OSError, ValueError) as exc:
@@ -188,7 +185,6 @@ def _run_compiler(source: str, lang: str) -> dict[str, Any]:
 
 
 def compile_react_preview(source: str, lang: str) -> dict[str, Any]:
-    """Compile ``source`` (``lang`` is ``"jsx"`` or ``"tsx"``); blocks for up to the timeout."""
     lang = _normalize_lang(lang)
     key = _cache_key(source, lang)
     cached = _cache_get(key)

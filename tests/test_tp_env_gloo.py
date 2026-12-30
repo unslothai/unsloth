@@ -1,18 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_TP_SIZE (models/tp_env.py): tensor parallel from the environment, on a gloo CPU world, vs one process.
-
-The workers set the torchrun environment and let tp_env create the process group and the mesh. The loader /
-get_peft_model hooks wrap AutoModelForCausalLM / PEFT the way they wrap FastLanguageModel / FastModel."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+    hide_accelerators()
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -30,10 +26,7 @@ from test_tp_native_gloo import (  # noqa: E402
     _trainer_args,
 )
 
-# Only these arms use eps 1e-4: at the default 1e-8 AdamW turns tp=2 vs one-process fp32 reduction
-# noise into 1e-4 weight drift by step 3; at 1e-4 drift stays below 1e-6 while a real missed
-# all-reduce still gives 3.5e-4; B = 0 native Trainer tests pass at default eps on CI but fail at
-# 1e-4.
+# eps 1e-4: at 1e-8, fp32 reduction noise drifts weights; a missed all-reduce still shows.
 _ADAM_EPS = 1e-4
 
 _ENV_KEYS = (
@@ -46,15 +39,13 @@ _ENV_KEYS = (
 
 
 def _checkpoint(tmp):
-    """A tiny random Llama saved as sharded safetensors (index + shards), like a Hub checkpoint."""
     return _save_checkpoint("llama", os.path.join(tmp, "ckpt"))
 
 
 def _patch_bnb_8bit_everywhere():
-    # bitsandbytes keeps 32-bit state below min_8bit_size (4096) elements: every tiny LoRA factor would.
-    # transformers builds optim = "adamw_8bit" as bitsandbytes.optim.AdamW(optim_bits = 8).
+    # bitsandbytes keeps 32-bit state below min_8bit_size (4096) elements, as every tiny LoRA factor is.
     import bitsandbytes as bnb
-    for cls in (bnb.optim.AdamW, bnb.optim.AdamW8bit):
+    for cls in (bnb.optim.AdamW, bnb.optim.AdamW8bit, bnb.optim.Lion, bnb.optim.AdEMAMix):
         init = cls.__init__
 
         def patched(
@@ -70,7 +61,6 @@ def _patch_bnb_8bit_everywhere():
 
 
 def _case_units(rank, world, tmp):
-    """Layout parsing and refusals (no process group)."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -121,7 +111,11 @@ def _case_units(rank, world, tmp):
     wrapped = tp_env.tensor_parallel_env_load(loader)
     out["refuse_vllm"] = _raised(lambda: wrapped("m", fast_inference = True))
     out["refuse_8bit"] = _raised(lambda: wrapped("m", load_in_8bit = True))
-    out["refuse_float8"] = _raised(lambda: wrapped("m", full_finetuning = True, float8_training = True))
+    out["refuse_int8_full"] = _raised(
+        lambda: wrapped("m", full_finetuning = True, float8_training = "int8")
+    )
+    layout(UNSLOTH_PP_SIZE = 2, WORLD_SIZE = 2)
+    out["refuse_float8"] = _raised(lambda: wrapped("m", float8_training = True))
     layout(UNSLOTH_TP_SIZE = 2, UNSLOTH_FSDP2 = 1, UNSLOTH_FSDP2_SHARDED_LOAD = 1, WORLD_SIZE = 2)
     out["refuse_fsdp2_sharded_load"] = _raised(lambda: wrapped("m", False))
     os.environ.pop("UNSLOTH_FSDP2_SHARDED_LOAD", None)
@@ -133,7 +127,6 @@ def _case_units(rank, world, tmp):
     out["four_bit_qconfig"] = tp_env._four_bit(
         {"load_in_4bit": False, "quantization_config": {}}, loader
     )
-    # The hooks sit on the real loaders.
     from unsloth import FastLanguageModel, FastModel, FastVisionModel
 
     out["hooked"] = {}
@@ -188,7 +181,7 @@ def _case_env(
         model_name,
         load_in_4bit = True,
         **kwargs,
-    ):  # FastLanguageModel.from_pretrained's flags
+    ):
         return AutoModelForCausalLM.from_pretrained(
             model_name, torch_dtype = torch.float32, attn_implementation = "eager"
         )
@@ -278,9 +271,9 @@ def _case_env(
         trainer_b, _ = run(os.path.join(tmp, "b"), **save)
         trainer_b.train(resume_from_checkpoint = ckpt2)
         res["b"] = summary(trainer_b)
-        if layout is not None:
-            # A checkpoint written on another layout without the 1-GPU optimizer.pt (an older Unsloth) is refused
-            # before anything is loaded; with it, it resumes resharded (test_layout_portable_resume_gloo).
+        # The 1-GPU optimizer.pt is written for Adam state only, so Lion resumes on its own layout.
+        if layout is not None and "optimizer.pt" in res["ckpt_files"]:
+            # A checkpoint from another layout without the 1-GPU optimizer.pt is refused before loading.
             bad = os.path.join(tmp, "bad")
             if rank == 0:
                 import shutil
@@ -326,6 +319,13 @@ def _case_env(
                 train_dataset = data,
             )
         )
+        res["lomo"] = _raised(
+            lambda: SequentialTrainer(
+                model = model,
+                args = _trainer_args(os.path.join(tmp, "lo"), bs, optim = "lomo"),
+                train_dataset = data,
+            )
+        )
         res["generate"] = _raised(
             lambda: model.generate(input_ids = ids[:1, :3], max_new_tokens = 2, pad_token_id = 0)
         )
@@ -335,8 +335,6 @@ def _case_env(
 
 
 def _case_dp_average(rank, world, tmp):
-    """DDP-style dp averaging: a gradient on one replica only is averaged with zeros (DDP's behaviour), one on
-    none stays None, and both replicas end equal."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -361,7 +359,6 @@ def _case_dp_average(rank, world, tmp):
 
 
 def _case_dp_average_dtypes(rank, world, tmp):
-    """fp16 grads whose sum overflows but mean does not; bf16 / fp32 match own-dtype all-reduce."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -394,7 +391,6 @@ def _case_dp_average_dtypes(rank, world, tmp):
 
 
 def _case_dp_average_buckets(rank, world, tmp):
-    """64-byte cap: every grad (any dtype, over the cap, non-contiguous) equals its own all-reduce mean."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -423,12 +419,23 @@ def _case_dp_average_buckets(rank, world, tmp):
         calls.append(tensor.numel())
         return all_reduce(tensor, *args, **kwargs)
 
+    copies = []
+    foreach_copy = torch._foreach_copy_
+
+    def counting_copy(dst, src, *args, **kwargs):
+        copies.append(len(dst))
+        return foreach_copy(dst, src, *args, **kwargs)
+
+    grads = [p.grad for p in params]
     ep_native._REPLICA_BUCKET_BYTES, dist.all_reduce = 64, counting
+    torch._foreach_copy_ = counting_copy
     try:
         tp_native._dp_average(params, mesh["dp"])
     finally:
-        dist.all_reduce = all_reduce
+        dist.all_reduce, torch._foreach_copy_ = all_reduce, foreach_copy
     return {
+        "foreach_copies": copies,
+        "grads_kept": all(p.grad is g for p, g in zip(params, grads)),
         "equal": [torch.equal(p.grad, want) for p, want in zip(params, reference)],
         "dtypes": [p.grad.dtype == want.dtype for p, want in zip(params, reference)],
         "reduces": len(calls) - 1,  # the first one is the has-gradient vote
@@ -436,7 +443,6 @@ def _case_dp_average_buckets(rank, world, tmp):
 
 
 def _case_accelerate_fsdp(rank, world, tmp, ckpt):
-    """UNSLOTH_FSDP2=1 that resolves to accelerate's FSDP: the dp dimension would be left unsynced."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -473,7 +479,6 @@ def _case_model_init(
     with_model = False,
     import_only = False,
 ):
-    """Trainer(model_init = ...) under UNSLOTH_TP_SIZE: model_init runs after the tp setup saw model = None."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -498,7 +503,7 @@ def _case_model_init(
     def peft(model):
         return get_peft_model(model, LoraConfig(r = 4, target_modules = "all-linear"))
 
-    if hooked:  # FastLanguageModel.from_pretrained / get_peft_model inside model_init
+    if hooked:
         load = tp_env.tensor_parallel_env_load(load)
         peft = tp_env.tensor_parallel_env_peft(peft)
     built = []
@@ -560,8 +565,6 @@ def _case_prebuilt_optimizer(
     ckpt,
     kwargs_params = False,
 ):
-    """Trainer(optimizers = (optimizer, None)) under UNSLOTH_TP_SIZE alone, on a model get_peft_model did not shard
-    (PEFT's own get_peft_model): the split in Trainer.__init__ replaces the trainable parameters."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -581,7 +584,7 @@ def _case_prebuilt_optimizer(
     params = [p for p in model.parameters() if p.requires_grad]
     extra = {}
     if kwargs_params is None:
-        pass  # control: the Trainer builds the optimizer after the split
+        pass
     elif kwargs_params:
         extra["optimizer_cls_and_kwargs"] = (torch.optim.AdamW, {"params": params, "lr": 1e-2})
     else:
@@ -648,6 +651,8 @@ def _worker(rank, world, port, case, tmp, env, kwargs):
     try:
         res = CASES[case](rank, world, tmp, **kwargs)
         torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
+        if dist.is_initialized():
+            dist.barrier()  # a refused case never talks: a rank that leaves first can cut off a joining peer
     finally:
         if dist.is_initialized():
             dist.destroy_process_group()
@@ -716,7 +721,6 @@ def test_env_layout_parsing_and_refusals():
     assert (
         "WORLD_SIZE=1" in res["no_torchrun"] and "torchrun --nproc-per-node 2" in res["no_torchrun"]
     )
-    # UNSLOTH_PP_SIZE is env-driven too now (models/pp_env.py, tests/test_pp_env_gloo.py).
     assert res["pp"] == (1, 2, 4, False) and res["pp_with_tp"] == (2, 1, 4, False), (
         res["pp"],
         res["pp_with_tp"],
@@ -727,6 +731,7 @@ def test_env_layout_parsing_and_refusals():
     assert res["fsdp2"] == (2, 2, 4, True)
     assert "native FSDP2 only" in res["accelerate_fsdp"]
     assert "vLLM" in res["refuse_vllm"] and "UNSLOTH_TP_SIZE=2" in res["refuse_vllm"]
+    assert "INT8 full finetuning" in res["refuse_int8_full"], res["refuse_int8_full"]
     assert "float8_training" in res["refuse_float8"] and "UNSLOTH_FSDP2=1" in res["refuse_float8"]
     assert "8-bit weights" in res["refuse_8bit"]
     assert "UNSLOTH_FSDP2_SHARDED_LOAD=1" in (res["refuse_fsdp2_sharded_load"] or ""), res[
@@ -755,7 +760,8 @@ def test_env_tp2_trainer_matches_one_process(four_bit):
         hint = "UNSLOTH_TP_SIZE=2: unset it"
         assert "map-style dataset" in res["iterable"] and hint in res["iterable"], res["iterable"]
         assert res["eval"] is None and res["evaluate"] is None, (res["eval"], res["evaluate"])
-        assert "lion_8bit" in res["lion"], res["lion"]
+        assert res["lion"] is None, res["lion"]
+        assert "lomo" in res["lomo"], res["lomo"]
         assert res["generate"] is None, res["generate"]  # a whole replica per rank (tp_replica.py)
     assert results[0]["seen"] == results[1]["seen"]  # both tp ranks read the same batches
     assert results[0]["eval_loss"] == results[1]["eval_loss"]
@@ -783,8 +789,8 @@ def test_env_tp2_x_dp2_trainer_matches_one_process(fsdp2):
         assert "DistributedDataParallel" not in res["wrapped"]
         _close(res["a"], ref["a"], what = rank)
     for rank, res in enumerate(results):
-        assert res["seen"] == results[rank ^ 1]["seen"]  # tp peers: same rows
-        assert res["seen"] != results[(rank + 2) % 4]["seen"]  # dp replicas: different rows
+        assert res["seen"] == results[rank ^ 1]["seen"]
+        assert res["seen"] != results[(rank + 2) % 4]["seen"]
 
 
 def _bnb_cpu():
@@ -797,21 +803,27 @@ def _bnb_cpu():
 
 @pytest.mark.skipif(not _bnb_cpu(), reason = "bitsandbytes not installed")
 @pytest.mark.parametrize(
-    "world,env", [(2, {}), (4, {"UNSLOTH_FSDP2": "1"})], ids = ["tp2", "tp2_fsdp2_dp2"]
+    "world,env,optim",
+    [
+        (2, {}, "adamw_8bit"),
+        (4, {"UNSLOTH_FSDP2": "1"}, "adamw_8bit"),
+        (2, {}, "lion_8bit"),
+        (4, {"UNSLOTH_FSDP2": "1"}, "ademamix_8bit"),
+    ],
+    ids = ["tp2", "tp2_fsdp2_dp2", "tp2_lion_8bit", "tp2_fsdp2_dp2_ademamix_8bit"],
 )
-def test_env_tp_adamw_8bit_steps_local_shards(world, env):
-    ref = _ref(2 * (world // 2), optim = "adamw_8bit", bnb_8bit = True)
+def test_env_tp_adamw_8bit_steps_local_shards(world, env, optim):
+    ref = _ref(2 * (world // 2), optim = optim, bnb_8bit = True)
     if not ref["optimizer"].startswith("bitsandbytes"):
         pytest.skip(f"bitsandbytes cannot step CPU tensors here ({ref['optimizer']})")
     assert ref["optim_bits"] == 8 and "torch.uint8" in ref["state_dtypes"], ref
     results = _spawn(
-        "env", world, {"UNSLOTH_TP_SIZE": "2", **env}, bs = 2, optim = "adamw_8bit", bnb_8bit = True
+        "env", world, {"UNSLOTH_TP_SIZE": "2", **env}, bs = 2, optim = optim, bnb_8bit = True
     )
     for rank, res in enumerate(results):
-        assert res["optim_arg"] == "adamw_8bit" and res["local_shard_bnb"], res["optimizer"]
+        assert res["optim_arg"] == optim and res["local_shard_bnb"], res["optimizer"]
         assert res["optim_bits"] == 8 and "torch.uint8" in res["state_dtypes"], res["state_dtypes"]
-        # 8-bit state is quantized per 256-element block of each local shard (one GPU: of the whole
-        # tensor), so the run matches one process within the 8-bit band, not bitwise.
+        # 8-bit state is quantized per 256-element block of each local shard, so parity is not bitwise.
         assert res["a"]["losses"] == pytest.approx(ref["a"]["losses"], rel = 2e-3), (
             rank,
             res["a"]["losses"],
@@ -828,11 +840,12 @@ def test_env_tp_adamw_8bit_steps_local_shards(world, env):
         (4, {"UNSLOTH_FSDP2": "1"}, "adamw_torch"),
         (4, {}, "adamw_torch"),
         (2, {}, "adamw_8bit"),
+        (2, {}, "lion_8bit"),
     ],
-    ids = ["tp2", "tp2_fsdp2_dp2", "tp2_ddp_dp2", "tp2_adamw_8bit"],
+    ids = ["tp2", "tp2_fsdp2_dp2", "tp2_ddp_dp2", "tp2_adamw_8bit", "tp2_lion_8bit"],
 )
 def test_env_tp_checkpoint_resume_equals_uninterrupted(world, env, optim):
-    if optim == "adamw_8bit" and not _bnb_cpu():
+    if optim.endswith("_8bit") and not _bnb_cpu():
         pytest.skip("bitsandbytes not installed")
     results = _spawn(
         "env",
@@ -841,7 +854,7 @@ def test_env_tp_checkpoint_resume_equals_uninterrupted(world, env, optim):
         bs = 2,
         optim = optim,
         resume = True,
-        bnb_8bit = optim == "adamw_8bit",
+        bnb_8bit = optim.endswith("_8bit"),
     )
     for rank, res in enumerate(results):
         a, b = res["a"], dict(res["b"])
@@ -850,11 +863,13 @@ def test_env_tp_checkpoint_resume_equals_uninterrupted(world, env, optim):
         b["losses"], b["grad_norms"] = b["losses"][2:], b["grad_norms"][2:]
         assert "adapter_model.safetensors" in res["ckpt_files"], res["ckpt_files"]
         assert f"rank{rank:05d}.pt" in res["ckpt_files"], res["ckpt_files"]
-        # Bitwise: the same local shards, optimizer state, RNG and data position as the uninterrupted run.
         assert b["losses"] == a["losses"][2:], (rank, b["losses"], a["losses"])
         assert b["grad_norms"] == a["grad_norms"][2:], (rank, b["grad_norms"], a["grad_norms"])
         for key, value in a["state"].items():
             assert torch.equal(b["state"][key], value), key
+        if optim == "lion_8bit":
+            assert "optimizer.pt" not in res["ckpt_files"], res["ckpt_files"]
+            continue
         assert "written on another layout" in (res["bad_layout"] or ""), res["bad_layout"]
 
 
@@ -869,6 +884,7 @@ def test_dp_average_caps_buckets_and_matches_per_tensor_mean():
         assert all(res["equal"]) and all(res["dtypes"]), res
         # An uncapped flatten makes one buffer per dtype (3 all-reduces); a 64-byte cap must split them.
         assert res["reduces"] > 3, res
+        assert res["foreach_copies"] and min(res["foreach_copies"]) > 1 and res["grads_kept"], res
 
 
 def test_dp_average_keeps_fp16_finite_and_bf16_fp32_unchanged():
@@ -897,14 +913,12 @@ def test_env_tp_x_accelerate_fsdp_is_refused():
 
 @pytest.mark.parametrize("hooked", [False, True], ids = ["plain", "unsloth_loaders"])
 def test_env_tp_model_init_is_refused(hooked):
-    """Unrefused, a model_init model silently trained as plain DDP despite UNSLOTH_TP_SIZE=2."""
     for res in _spawn("model_init", 2, {"UNSLOTH_TP_SIZE": "2"}, hooked = hooked):
         assert "UNSLOTH_TP_SIZE=2" in (res["refused"] or ""), res
         assert "model_init" in res["refused"] and res["built"] == [], res
 
 
 def test_env_tp_model_and_model_init_is_refused():
-    """Trainer(model = m, model_init = f): 4.x train() swapped tp m for a plain DDP model; 5.x raises ValueError."""
     for res in _spawn("model_init", 2, {"UNSLOTH_TP_SIZE": "2"}, hooked = False, with_model = True):
         assert res["refused"] is not None and res["built"] == [], res
         assert "model_init" in res["refused"], res
@@ -924,7 +938,6 @@ def _pipelining_step_outputs():
 @pytest.mark.parametrize("import_only", [False, True], ids = ["patched", "plain_import"])
 @pytest.mark.parametrize("hooked", [False, True], ids = ["plain", "unsloth_loaders"])
 def test_env_pp_model_init_is_refused(hooked, import_only):
-    """The same silent DDP under UNSLOTH_PP_SIZE: the pipeline split runs on the __init__ model only."""
     for res in _spawn(
         "model_init", 2, {"UNSLOTH_PP_SIZE": "2"}, hooked = hooked, import_only = import_only
     ):
@@ -935,7 +948,6 @@ def test_env_pp_model_init_is_refused(hooked, import_only):
 
 @pytest.mark.parametrize("hooked", [False, True], ids = ["plain", "unsloth_loaders"])
 def test_env_tp_model_init_is_refused_after_plain_import(hooked):
-    """Only `import unsloth`: nothing installed the Trainer wrapper before model_init ran, so it trained."""
     env = {"UNSLOTH_TP_SIZE": "2"}
     for res in _spawn("model_init", 2, env, hooked = hooked, import_only = True):
         assert "UNSLOTH_TP_SIZE=2" in (res["refused"] or ""), res
@@ -946,7 +958,6 @@ def test_env_tp_model_init_is_refused_after_plain_import(hooked):
     "kwargs_params", [False, True], ids = ["optimizers", "optimizer_cls_and_kwargs"]
 )
 def test_env_tp_prebuilt_optimizer_on_an_unsharded_model_is_refused(kwargs_params):
-    """Unrefused, the optimizer stepped the parameters the tensor parallel split replaced: no update at all."""
     for res in _spawn(
         "prebuilt_optimizer", 2, {"UNSLOTH_TP_SIZE": "2"}, kwargs_params = kwargs_params
     ):
@@ -955,7 +966,6 @@ def test_env_tp_prebuilt_optimizer_on_an_unsharded_model_is_refused(kwargs_param
 
 
 def test_env_tp_trainer_built_optimizer_on_an_unsharded_model_trains():
-    """The control: without a prebuilt optimizer the same model is split in Trainer.__init__ and trains."""
     for res in _spawn("prebuilt_optimizer", 2, {"UNSLOTH_TP_SIZE": "2"}, kwargs_params = None):
         assert res["refused"] is None and res["is_tp"], res
         assert res["max_update"] > 0, res

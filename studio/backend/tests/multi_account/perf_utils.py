@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Local Git-only baseline materialization; no network or other worker checkout is read."""
-
 from __future__ import annotations
 
 import io
@@ -19,7 +17,7 @@ SCRATCH = REPO / "temp" / "multi_account_perf"
 
 
 def baseline_ref() -> str | None:
-    """The pre-account commit to measure against: UNSLOTH_STUDIO_PERF_BASE_REF, else the merge base with upstream main."""
+    """Pre-account commit: UNSLOTH_STUDIO_PERF_BASE_REF, else the merge base with upstream main."""
     explicit = os.environ.get("UNSLOTH_STUDIO_PERF_BASE_REF")
     candidates = [explicit] if explicit else []
     for upstream in ("origin/main", "upstream/main", "main"):

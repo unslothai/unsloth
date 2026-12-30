@@ -13,8 +13,7 @@ import type { GpuDevice } from "../src/hooks/use-system.ts";
 import { en } from "../src/i18n/locales/en.ts";
 import { readSrc } from "./helpers/kit.ts";
 
-// Ryzen AI Max+ 395 (Radeon 8060S) on Windows ROCm, 96 GB VGM out of 128 GB, as /api/system reports it: the driver
-// pool is the carve-out plus 12.1 GiB of WDDM shared memory, and the OS sees 31.8 GiB of RAM with 11.3 GiB free.
+// Strix Halo on Windows ROCm: driver pool is VGM carve-out plus WDDM shared memory.
 const strixHalo = {
   index: 0,
   index_kind: "physical",
@@ -84,7 +83,7 @@ test("beside a discrete card, spill and free come from each device's own usage",
 test("no carve-out reading for discrete cards, unified pools, or a small UMA slice under a big shared pool", () => {
   const discrete = { memory_total_gb: 31.86, shared_memory: false } as GpuDevice;
   const unified = { memory_total_gb: 64, unified_memory: true } as GpuDevice;
-  // #8942: 2 GiB carve-out beside a 34.2 GiB shared pool keeps the pool as its GPU memory.
+  // #8942: a small carve-out beside a large shared pool keeps the pool as GPU memory.
   const umaSlice = {
     memory_total_gb: 36.2,
     shared_memory: true,
@@ -94,7 +93,7 @@ test("no carve-out reading for discrete cards, unified pools, or a small UMA sli
     assert.equal(carveOutVramGb([device], 1, 10), null);
   }
   assert.equal(vramCards([umaSlice], { devices: [umaSlice] }).totalGb, 36.2);
-  // Two discrete cards beside that slice push the host's dedicated total past its shared pool; still no carve-out.
+  // Discrete cards can push dedicated past shared; still no carve-out.
   const mixed = [
     umaSlice,
     { memory_total_gb: 24, shared_memory: false },
@@ -130,12 +129,11 @@ test("the GGUF row names the llama.cpp build, not a second system backend", () =
   ]) {
     const source = readSrc(file);
     assert.match(source, /gpu\.llamaCppBuild", \{\s*backend: separateInferenceGpu\.backend/, file);
-    // A Strix Halo's Vulkan budget is mostly the carve-out, not shared system RAM.
     assert.doesNotMatch(source, /sharedEstimatedAvailable/, file);
   }
   assert.equal(
     en.settings.resources.gpu.llamaCppBuild.replace("{backend}", "VULKAN"),
-    "llama.cpp VULKAN build",
+    "Unsloth optimized llama.cpp VULKAN build",
   );
 });
 

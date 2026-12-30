@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""ep_size_for / ep_layout_note (models/ep_native.py) over the routed expert counts of the MoE families expert
-parallel shards: the picked ep divides the world and the experts with at least 2 per rank and is the largest such;
-the rank-0 warning fires exactly when a rank would hold only zero padding experts, and names a layout that
-spreads the rows over every rank. CPU only, no model."""
 
 import os
 import sys
@@ -15,7 +11,6 @@ from unsloth_models_loader import load_models_module  # noqa: E402
 
 epn = load_models_module("ep_native")
 
-# Routed experts per MoE block of real checkpoints of the families tests/test_ep_moe_families_gloo.py covers.
 FAMILY_EXPERTS = {
     "mixtral (8x7B, 8x22B)": 8,
     "llama4 (Scout)": 16,
@@ -40,7 +35,8 @@ def _idle(
     ep,
     per_rank = None,
 ):
-    per = per_rank or max(2, -(-experts // ep))
+    # The sharder's floor (#20726): 1 with a zoo that keeps 1-expert stacks 3-D, else 2.
+    per = per_rank or max(epn._tpn().min_local_experts(), -(-experts // ep))
     return [r for r in range(ep) if min(r * per, experts) == min(r * per + per, experts)]
 
 
@@ -75,7 +71,7 @@ def test_warning_exactly_when_a_rank_holds_only_padding(family, world):
 
 
 def test_mixtral_ep8_names_ep4_with_the_same_bytes():
-    note = epn.ep_layout_note(8, 8, 8)
+    note = epn.ep_layout_note(8, 8, 8, per_rank = 2)
     assert "4 of 8 ranks hold only zero padding experts" in note, note
     assert 'UNSLOTH_PARALLEL="ep=4" (2 replicas of 4 ranks, 2 experts each)' in note, note
     assert "the same expert bytes per rank" in note, note
@@ -83,21 +79,19 @@ def test_mixtral_ep8_names_ep4_with_the_same_bytes():
 
 
 def test_uneven_but_no_idle_rank_is_quiet():
-    # Qwen1.5-MoE's 60 at ep=8: 8 per rank, the last rank has 4 real + 4 padding experts, none idle.
     assert epn.ep_layout_note(60, 8, 8) is None
     assert epn.ep_size_for(60, 8) == 4
 
 
 def test_per_expert_lists_use_their_own_layout():
-    # transformers 4.x ModuleList: ceil(E / ep) per rank, no minimum of 2, so 8 experts at ep=8 keep 1 each.
+    # transformers 4.x ModuleList: no minimum of 2 experts per rank.
     assert epn.ep_layout_note(8, 8, 8, per_rank = 1) is None
-    # 6 at ep=4 keep 2 each: ranks 0-2 hold them, rank 3 none.
     note = epn.ep_layout_note(6, 4, 4, per_rank = 2)
     assert note is not None and "1 of 4 ranks" in note, note
 
 
 def test_no_divisor_says_so():
-    note = epn.ep_layout_note(2, 2, 2)
+    note = epn.ep_layout_note(2, 2, 2, per_rank = 2)
     assert note is not None and "No expert parallel size divides" in note, note
     assert epn.ep_size_for(2, 2) is None and epn.ep_size_for(3, 2) is None
     assert epn.ep_layout_note(1, 1, 1) is None and epn.ep_layout_note(None, 4, 4) is None

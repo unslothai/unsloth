@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Regression coverage for the startup profiler's budget gate, teardown and triggers."""
-
 from __future__ import annotations
 
 import ast
@@ -44,8 +42,6 @@ def _no_subprocesses(mod, monkeypatch):
 
 
 class _Proc:
-    """Stand-in for a still-running Popen."""
-
     def __init__(self):
         self.pid = 4321
         self.terminated = False
@@ -70,7 +66,6 @@ def _nt(mod, monkeypatch, returncode):
 
 
 def test_budget_fails_when_no_launch_was_measured(capsys, monkeypatch):
-    """A requested budget must not pass just because the CLI was never found."""
     mod = _load()
     _no_subprocesses(mod, monkeypatch)
     rc = mod.main(["--max-healthz-seconds", "30"])
@@ -100,7 +95,6 @@ def _healthy_launch(
 
 
 def test_budget_still_passes_when_a_launch_was_measured(monkeypatch):
-    """The fail-closed branch must not swallow a genuinely healthy run."""
     mod = _load()
     _no_subprocesses(mod, monkeypatch)
     _healthy_launch(mod, monkeypatch)
@@ -113,7 +107,7 @@ def test_budget_still_passes_when_a_launch_was_measured(monkeypatch):
     "bad", ["--max-healthz-seconds=nan", "--max-healthz-seconds=inf", "--max-healthz-seconds=-inf"]
 )
 def test_budget_rejects_non_finite_values(bad, capsys, monkeypatch):
-    """`med > nan` and `med > inf` are always False, so the gate would never bind."""
+    """NaN or inf budgets would never bind the gate."""
     mod = _load()
     _no_subprocesses(mod, monkeypatch)
     _healthy_launch(mod, monkeypatch)
@@ -124,7 +118,6 @@ def test_budget_rejects_non_finite_values(bad, capsys, monkeypatch):
 
 
 def test_budget_rejects_import_only(capsys):
-    """--import-only launches nothing, so a budget on it could only ever pass."""
     mod = _load()
     with pytest.raises(SystemExit) as exc:
         mod.main(["--import-only", "--max-healthz-seconds", "30"])
@@ -133,7 +126,6 @@ def test_budget_rejects_import_only(capsys):
 
 
 def test_terminate_tree_falls_back_when_taskkill_fails(monkeypatch):
-    """A nonzero taskkill must still reach terminate(), not return silently."""
     mod = _load()
     calls = _nt(mod, monkeypatch, returncode = 1)
     proc = _Proc()
@@ -143,7 +135,6 @@ def test_terminate_tree_falls_back_when_taskkill_fails(monkeypatch):
 
 
 def test_terminate_tree_falls_back_when_taskkill_raises(monkeypatch):
-    """A missing or hung taskkill must reach terminate() too."""
     mod = _load()
     monkeypatch.setattr(mod, "os", SimpleNamespace(name = "nt"))
 
@@ -182,14 +173,12 @@ def _trigger_paths():
 
 @pytest.mark.parametrize("rel", INSTALLER_INPUTS)
 def test_workflow_triggers_on_studio_installer_inputs(rel):
-    """A setup script that changes the profiled venv must schedule a measurement."""
     assert (REPO_ROOT / rel).is_file(), f"{rel} moved; revisit the trigger list"
     paths = _trigger_paths()
     assert any(fnmatch.fnmatch(rel, p) for p in paths), f"{rel} not covered by {paths}"
 
 
 def test_studio_installer_inputs_are_on_the_local_install_path():
-    """Anchor the list above: these files are what --local actually executes."""
     # install.ps1 reaches setup.ps1 through the editable install, not by name.
     assert "studio/setup.sh" in (REPO_ROOT / "install.sh").read_text(encoding = "utf-8")
     for setup in ("studio/setup.sh", "studio/setup.ps1"):
@@ -227,7 +216,6 @@ def _profiler_argv():
 
 
 def test_profiler_spawns_the_desktop_backend_argv():
-    """Anchor the trigger above: these two argv lists must stay identical."""
     assert _profiler_argv() == _desktop_backend_argv()
 
 
@@ -252,7 +240,6 @@ def _profile_step() -> dict:
 
 
 def test_every_platform_carries_a_budget():
-    """A matrix entry without one would profile and assert nothing."""
     entries = _profile_job()["strategy"]["matrix"]["include"]
     assert entries, "the matrix no longer lists platforms by include"
     for entry in entries:
@@ -266,13 +253,11 @@ def test_the_profile_step_passes_the_budget():
 
 
 def test_the_profile_step_sets_pipefail():
-    """shell: bash implies -o pipefail, so set -o pipefail is belt and braces: the gate's exit code
-    reaches the step only through the pipe into tee, even if the shell key is dropped or changed."""
+    """The gate's exit code reaches the step only through the pipe into tee."""
     run = _profile_step()["run"]
     assert "| tee" in run, "no pipe left; this guard can go"
     assert "set -o pipefail" in run
 
 
 def test_the_job_is_not_advisory():
-    """continue-on-error would let the gate fail without failing the check."""
     assert _profile_job().get("continue-on-error") is not True

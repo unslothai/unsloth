@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Streamed replies are refused, not scored: the two arms sample the same stream at different points."""
 
 from __future__ import annotations
 
@@ -15,8 +14,6 @@ from tests.studio.studiobench.fixture.selftest.test_studiobench_parity_digest im
     run_js,
 )
 
-# Fixtures are DOM trees digested by the shipped signature(), not hand-written digests.
-
 
 def message(
     index: int,
@@ -27,7 +24,6 @@ def message(
     extra: list | None = None,
     attrs: dict | None = None,
 ) -> dict:
-    """The text part's data-status is running while streaming and complete once settled; the value moves."""
     children: list = [
         {
             "tag": "div",
@@ -57,7 +53,7 @@ def thread(messages: list[dict], overlays: list[dict] | None = None) -> dict:
 
 
 def _mark_elided(node: dict) -> dict:
-    """Recursive and keyed on data-role like capture(); a shallow walk would skip nested branches."""
+    """Keyed on data-role like capture(); a shallow walk would skip nested branches."""
     if not isinstance(node, dict):
         return node
     if (node.get("attrs") or {}).get("data-role"):
@@ -66,10 +62,10 @@ def _mark_elided(node: dict) -> dict:
 
 
 def capture(tree: dict, *, streaming_fields: bool = True) -> dict:
-    """Per-arm parity capture; streaming_fields=False gives the pre-streaming instrument's exact output."""
+    """streaming_fields=False gives the pre-streaming instrument's exact output."""
     messages = tree["children"][0]["children"]
     overlays = tree.get("_overlays") or []
-    # Elide every message, as capture() does, so the scaffold walk is identical on both arms.
+    # Elide every message, as capture() does, so both arms walk the same scaffold.
     scaffold_tree = _mark_elided(tree)
     got = run_js(
         {
@@ -154,7 +150,6 @@ STREAM_POINTS = (12, 24, 48, 81)
 
 
 def test_the_same_document_at_two_points_in_one_stream_moves_the_raw_digest():
-    """Same build sampled at two points in one reply moves the raw digest: stream drift, not a UI change."""
     a, b = streaming_arm(24), streaming_arm(48)
     assert a["digest"] != b["digest"], "no drift to fix; the fixture is not reproducing the defect"
     assert a["digest_scaffold"] == b["digest_scaffold"]
@@ -169,7 +164,6 @@ def test_the_drift_is_refused_rather_than_reported_as_a_ui_change():
 
 
 def test_two_genuinely_different_documents_still_differ_while_a_reply_streams():
-    """A real difference in a settled message must still be reported while a reply streams."""
     got = P.compare(
         streaming_arm(24, settled_body = "settled text"),
         streaming_arm(24, settled_body = "settled text, rewritten"),
@@ -189,7 +183,6 @@ def test_a_real_difference_survives_the_streamed_message_drifting_at_the_same_ti
 
 
 def null_battery(*, streaming_fields: bool) -> list[dict]:
-    """Every ordered pair of stream points: one build, one document, two moments."""
     arms = {n: streaming_arm(n, streaming_fields = streaming_fields) for n in STREAM_POINTS}
     return [
         P.compare(arms[a], arms[b])
@@ -207,7 +200,6 @@ def test_the_null_score_is_zero():
 
 
 def test_the_null_battery_scores_the_old_instrument_too():
-    """Runs the null battery without streaming fields, so compare falls back to the plain digest."""
     before = null_battery(streaming_fields = False)
     assert all(r["verdict"] == P.DIFFER for r in before), before
     for r in before:
@@ -224,11 +216,10 @@ def test_a_settled_thread_is_scored_exactly_as_it_was():
     settled = capture(thread([message(0, role = "user", body = "hi"), message(1)]))
     assert settled["in_flight"] == [] and settled["streaming"] is False
     assert P.compare(settled, settled)["verdict"] == P.MATCH
-    # The scaffold is shorter by design; per-message rows restore completeness.
     assert settled["chars_scaffold"] < settled["chars"]
 
 
-# Mutants are injected at the same stream point on both arms, so only the mutation can differ.
+# Mutants use one stream point on both arms, so only the mutation can differ.
 
 
 def mutants() -> list[tuple[str, dict, dict]]:
@@ -390,7 +381,6 @@ def test_the_mutant_score_is_unchanged_by_the_streaming_fields():
 
 
 def test_reordering_the_streamed_message_past_a_sibling_is_refused_not_passed():
-    """Reordering the streamed message past a same-role sibling is refused as NOT COMPARABLE, not passed."""
     a = streaming_arm(24)
     b = capture(
         thread(
@@ -407,7 +397,7 @@ def test_reordering_the_streamed_message_past_a_sibling_is_refused_not_passed():
 
 
 def test_a_real_change_inside_the_streamed_message_is_refused_not_caught():
-    """A real change inside the streaming message is NOT COMPARABLE, a known give-up rather than a pass."""
+    """A known give-up: a change inside the streaming message is NOT COMPARABLE."""
     a = streaming_arm(24)
     b = capture(
         thread(
@@ -451,7 +441,6 @@ def test_a_message_that_vanished_is_never_excused_by_being_in_flight():
 
 
 def test_a_running_reply_the_probe_could_not_place_refuses_the_pair():
-    """An unplaceable running reply refuses the pair rather than reading as idle."""
     a = streaming_arm(24)
     blind = dict(streaming_arm(24), in_flight = [], in_flight_unplaced = True)
     got = P.compare(a, blind)
@@ -461,7 +450,7 @@ def test_a_running_reply_the_probe_could_not_place_refuses_the_pair():
 
 
 def _blind_arm(chars: int, *, prompt: str = "the prompt") -> dict:
-    """A streaming arm whose data-status hook published nothing, so its own stream cannot be placed."""
+    """No data-status is published, so this arm's own stream cannot be placed."""
     arm = capture(
         thread(
             [
@@ -475,7 +464,6 @@ def _blind_arm(chars: int, *, prompt: str = "the prompt") -> dict:
 
 
 def test_a_settled_user_row_survives_the_blind_probe_refusal():
-    """A user row is never the reply being written, so the blind-probe refusal must not withhold it."""
     base = _blind_arm(24)
     treat = _blind_arm(24, prompt = "the prompt, rendered differently")
     assert treat["in_flight_unplaced"] is True
@@ -489,7 +477,6 @@ def test_a_settled_user_row_survives_the_blind_probe_refusal():
 
 
 def test_a_role_that_changed_survives_the_blind_probe_refusal():
-    """The role is captured beside the digest, so a role change survives the blind-probe refusal."""
     base = _blind_arm(24)
     treat = dict(
         capture(
@@ -516,7 +503,7 @@ def test_a_role_that_changed_survives_the_blind_probe_refusal():
 
 
 def test_the_blind_scaffold_rule_needs_run_state_evidence_the_composer_cannot_forge():
-    """Scaffold suppression needs run-state evidence the composer cannot forge, not composer_control."""
+    """Scaffold suppression needs run-state evidence the composer cannot forge."""
     base = dict(_blind_arm(24), composer_control = "Stop generating", streaming = True)
     treat = dict(
         _blind_arm(24),
@@ -535,7 +522,6 @@ def test_the_blind_scaffold_rule_needs_run_state_evidence_the_composer_cannot_fo
 
 
 def test_the_blind_scaffold_rule_still_withholds_a_corroborated_run_state_difference():
-    """Control: a corroborated run-state difference explains the composer, so the refusal must survive."""
     base = dict(_blind_arm(24), composer_control = "Stop generating", streaming = True)
     treat = dict(
         _blind_arm(24),
@@ -552,7 +538,7 @@ def test_the_blind_scaffold_rule_still_withholds_a_corroborated_run_state_differ
 
 
 def test_the_composer_refusal_says_the_scaffold_reading_is_an_aggregate():
-    """digest_scaffold covers viewport, composer dock and empty state together, so it is an aggregate."""
+    """digest_scaffold aggregates viewport, composer dock and empty state."""
     settled = thread([message(0, role = "user", body = "the prompt"), message(1)])
     base = dict(capture(settled), composer_control = "Stop generating", streaming = True)
     treat = dict(
@@ -570,11 +556,10 @@ def test_the_composer_refusal_says_the_scaffold_reading_is_an_aggregate():
 
 
 def test_the_streamed_row_itself_is_still_withheld_when_the_probe_is_blind():
-    """Assistant rows stay withheld while the probe is blind; an unplaceable stream may write into any."""
     got = P.compare(_blind_arm(24), _blind_arm(48))
     assert got["verdict"] == P.NOT_COMPARABLE, got
     assert got["moved"] == []
-    # Settled assistant rows are withheld too: an unplaceable stream could be writing into any.
+    # Settled assistant rows are withheld too: an unplaceable stream may write into any.
     base = _blind_arm(24)
     treat = dict(
         capture(
@@ -593,7 +578,7 @@ def test_the_streamed_row_itself_is_still_withheld_when_the_probe_is_blind():
 
 
 def test_a_user_row_flagged_in_flight_by_the_other_arm_is_still_withheld():
-    """The arm that COULD place its stream is believed about which rows have no defined moment."""
+    """The arm that could place its stream is believed about in-flight rows."""
     base = _blind_arm(24)
     treat = dict(_blind_arm(24, prompt = "a different prompt"), in_flight = [0])
     treat["in_flight_unplaced"] = True

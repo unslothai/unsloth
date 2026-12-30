@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Permanent G1 guard (engine side): a lone request is never held, is byte-identical to the batching kill switch,
-reserves no batch VRAM / host RAM, and never loses a CUDA graph or compile entry to batch shapes."""
+"""G1 guard: a lone request is never held or changed by batching."""
 
 from __future__ import annotations
 
@@ -104,7 +103,11 @@ def test_the_batch_race_is_never_reached_from_a_render():
                     )
                     if hit:
                         callers.append((path.relative_to(BACKEND).as_posix(), node.name))
-    assert set(callers) <= {("routes/inference.py", "images_batching_race")}, callers
+    # The idle race (diffusion_batch_idle_race) calls it from its own worker thread, never from a render.
+    assert set(callers) <= {
+        ("routes/inference.py", "images_batching_race"),
+        ("core/inference/diffusion.py", "idle_batch_race"),
+    }, callers
 
 
 def test_the_race_refuses_while_a_request_waits():

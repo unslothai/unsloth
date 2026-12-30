@@ -47,9 +47,7 @@ def _env_value(name):
 
 
 def unsloth_fsdp2_native_requested():
-    """UNSLOTH_FSDP2=1 / native under WORLD_SIZE > 1 selects Unsloth's own fully_shard wrap
-    (`unsloth.models.fsdp2_native`). UNSLOTH_FSDP2_BACKEND=accelerate, or an `accelerate launch`
-    FSDP config (ACCELERATE_USE_FSDP) without an explicit backend, keeps accelerate's wrap."""
+    """An `accelerate launch` FSDP config without an explicit backend keeps accelerate's wrap."""
     if not unsloth_fsdp2_requested() or _env_world_size() <= 1:
         return False
     backend = _env_value("UNSLOTH_FSDP2_BACKEND")
@@ -63,19 +61,18 @@ def unsloth_fsdp2_native_requested():
     if backend == "" and _env_flag("ACCELERATE_USE_FSDP"):
         return False
     if _non_cuda_accelerate_route() is not None:
-        # Native FSDP2 is CUDA/ROCm/CPU only; XPU/NPU keep accelerate's FSDP2, refuse native.
+        # Native FSDP2 runs on CUDA / ROCm / CPU only, so XPU / NPU keep accelerate's FSDP2.
         return False
     return True
 
 
-# Accelerate env values saved for non-CUDA installs so CPU Trainer can revert to native FSDP2.
+# Env values from before the accelerate export, so a CPU Trainer can revert to native FSDP2.
 _NON_CUDA_EXPORT = None
 _CPU_TRAINER = False
 
 
 def _non_cuda_accelerate_route():
-    """The non_cuda_install() label when the generic UNSLOTH_FSDP2=1 request (no explicit native pick,
-    no `accelerate launch` FSDP config) goes to accelerate's FSDP2, else None."""
+    """Label of the non-CUDA device whose generic UNSLOTH_FSDP2=1 request goes to accelerate's FSDP2, else None."""
     if not _env_flag("UNSLOTH_FSDP2") or _env_value("UNSLOTH_FSDP2_BACKEND") != "":
         return None
     if _env_flag("ACCELERATE_USE_FSDP"):
@@ -90,11 +87,7 @@ def _trainer_args_use_cpu(training_args):
 
 
 def reclaim_native_fsdp2_for_cpu_trainer(training_args):
-    """TrainingArguments(use_cpu = True) (or `no_cuda`) on a non-CUDA install whose launch step routed
-    UNSLOTH_FSDP2=1 to accelerate's FSDP2: accelerate runs that Trainer as MULTI_CPU, which never builds
-    its FSDP plugin (accelerate/state.py AcceleratorState.__init__), so the sharding would be lost. Undo
-    the exported env before the Accelerator exists and let native FSDP2 shard on the gloo CPU mesh, as
-    it does for the same Trainer on a CUDA install. True when native FSDP2 now applies."""
+    """accelerate never builds its FSDP plugin for a CPU Trainer; call before the Accelerator exists."""
     global _NON_CUDA_EXPORT, _CPU_TRAINER
     if _NON_CUDA_EXPORT is None or not _trainer_args_use_cpu(training_args):
         return False
@@ -114,8 +107,7 @@ def reclaim_native_fsdp2_for_cpu_trainer(training_args):
 
 
 def _torch_build():
-    """Reads cuda/hip/xpu version strings from torch/version.py without importing torch (launch runs
-    first); None if absent or torch is missing, same answer at Trainer setup."""
+    """Reads torch/version.py when torch is not imported yet, since the launch step must not import it."""
     torch = sys.modules.get("torch")
     version = getattr(torch, "version", None) if torch is not None else None
     if version is not None:
@@ -151,10 +143,7 @@ def _xpu_from_label(build, label):
 
 
 def non_cuda_install():
-    """The label of the non-CUDA accelerator accelerate would pick on this install (a
-    NATIVE_BACKEND_TABLE device row), from the torch build and the installed vendor packages only, so
-    every rank and every call agrees; None on a CUDA / ROCm torch build, for a CPU launch
-    (ACCELERATE_USE_CPU), or when nothing matches."""
+    """Uses only the torch build and installed packages, so every rank and every call agrees."""
     if _CPU_TRAINER or _env_flag("ACCELERATE_USE_CPU"):
         return None
     build = _torch_build()
@@ -177,8 +166,7 @@ def non_cuda_install():
 
 
 def fsdp_version_from_env():
-    """0 for no FSDP, else 1 or 2. accelerate builds FSDP1 when ACCELERATE_USE_FSDP names no
-    version; FSDP_VERSION="0" means "not FSDP"."""
+    """accelerate builds FSDP1 when ACCELERATE_USE_FSDP names no version; FSDP_VERSION=0 means no FSDP."""
     if unsloth_fsdp2_requested() and _env_world_size() > 1:
         return 2
     version = str(os.environ.get("FSDP_VERSION", "")).strip()
@@ -192,9 +180,7 @@ def fsdp_version_from_env():
 
 
 def _accelerate_fsdp2_support():
-    """None when accelerate is not found, else whether it has FSDP2 (1.6) and FSDP2 state dict
-    options (1.7; 1.6 saves FULL_STATE_DICT checkpoints as each rank's DTensor shard). Read from
-    the source: importing accelerate here would import torch."""
+    """Reads the source since importing accelerate imports torch; 1.6 saves full state dicts as DTensor shards."""
     try:
         spec = importlib.util.find_spec("accelerate")
     except (ImportError, ValueError):
@@ -209,20 +195,7 @@ def _accelerate_fsdp2_support():
     return None
 
 
-# Every distributed backend accelerate 1.15 can select (accelerate/utils/dataclasses.py:602-638
-# DistributedType, chosen in accelerate/state.py PartialState._prepare_backend :755-816 and
-# AcceleratorState.__init__ :960-1023), plus the launcher-only layouts beside it, and what native FSDP2
-# does with each. "handle" rows are supported or turned off elsewhere (named in `how`); "refuse" rows
-# are detected from
-#   env:      a flag `accelerate launch` / an Accelerator plugin exports (true / 1 / yes / on),
-#   args:     a TrainingArguments attribute that is set,
-#   package:  an installed package accelerate switches on by itself (find_spec, no import),
-#   device:   (vendor package or None, torch attribute, checked before CUDA like accelerate): an
-#             available device of that kind; needs torch, so the launch step checks it only once torch
-#             is imported, Trainer setup and shard_model always,
-#   sizes:    accelerate's ParallelismConfig env (accelerate/parallelism_config.py:277-289).
-# The launch step (apply_unsloth_fsdp2_launch_env) and Trainer setup both run every row, before any
-# model change.
+# Mirrors accelerate 1.15 DistributedType; device is (vendor package, torch attribute, checked before CUDA).
 NATIVE_BACKEND_TABLE = (
     {"type": "NO", "action": "handle", "how": "native FSDP2 needs WORLD_SIZE > 1"},
     {
@@ -241,7 +214,7 @@ NATIVE_BACKEND_TABLE = (
         "type": "DEEPSPEED",
         "action": "refuse",
         "label": "DeepSpeed",
-        # accelerate/utils/launch.py:566, state.py:974, accelerator.py:368 (a DeepSpeedPlugin sets it)
+        # accelerate's DeepSpeedPlugin also sets this.
         "env": ("ACCELERATE_USE_DEEPSPEED",),
         "args": ("deepspeed", "deepspeed_plugin", "hf_deepspeed_config"),
     },
@@ -249,7 +222,6 @@ NATIVE_BACKEND_TABLE = (
         "type": "MEGATRON_LM",
         "action": "refuse",
         "label": "Megatron-LM",
-        # accelerate/utils/launch.py:337, state.py:1017-1023, accelerator.py:405-410 (MegatronLMPlugin)
         "env": ("ACCELERATE_USE_MEGATRON_LM",),
         "args": ("megatron_lm_plugin",),
     },
@@ -297,16 +269,13 @@ NATIVE_BACKEND_TABLE = (
         "type": "SAGEMAKER_DP",
         "action": "refuse",
         "label": "SageMaker data parallel",
-        # accelerate/state.py:186-191: smddp backend
         "env_pair": ("ACCELERATE_USE_SAGEMAKER", "ACCELERATE_SAGEMAKER_DISTRIBUTED_TYPE"),
     },
     {
         "type": "PARALLELISM_CONFIG",
         "action": "refuse",
         "label": "an accelerate ParallelismConfig (TP / CP / SP / replicate)",
-        # accelerate/utils/launch.py:403-420, accelerator.py:455-460; TrainingArguments(
-        # parallelism_config) and tp_plan models are refused in fsdp2_native (_refuse_parallelism_config,
-        # _refuse_tensor_parallel_model).
+        # fsdp2_native refuses TrainingArguments(parallelism_config) and tp_plan models.
         "sizes": "PARALLELISM_CONFIG_",
     },
 )
@@ -318,7 +287,6 @@ def _set_arg(training_args, name):
 
 
 def _import_vendor(package):
-    """Imports the vendor torch extension as accelerate does; package names are written out."""
     if package == "torch_mlu":
         import torch_mlu  # noqa: F401
     elif package == "torch_sdaa":
@@ -370,8 +338,7 @@ def _parallelism_sizes(prefix):
 
 
 def native_backend_conflicts(training_args = None, uses_cpu = None):
-    """[(DistributedType, label, reason)] for every NATIVE_BACKEND_TABLE refuse row this launch or
-    these TrainingArguments select. `uses_cpu` (the Trainer's use_cpu) skips the device rows."""
+    """Refuse rows this launch or these arguments select; uses_cpu skips the device rows."""
     if uses_cpu is None:
         uses_cpu = _env_flag("ACCELERATE_USE_CPU")
     found = []
@@ -408,7 +375,7 @@ def native_backend_conflicts(training_args = None, uses_cpu = None):
 
 
 def refuse_native_backend_conflicts(training_args = None, uses_cpu = None):
-    """Raise, before any model change, when native FSDP2 meets a backend it cannot run under."""
+    """Call before any model change."""
     found = native_backend_conflicts(training_args, uses_cpu)
     if found:
         what = "; ".join(f"{label} ({', '.join(reasons)})" for _, label, reasons in found)
@@ -435,18 +402,14 @@ _LAUNCH_EXPORTS = (
 
 
 def apply_unsloth_fsdp2_launch_env():
-    """UNSLOTH_FSDP2=1 with WORLD_SIZE > 1: export what `accelerate launch` exports for an FSDP2
-    config (explicit FSDP_* values win). Must run before transformers / accelerate read the env."""
+    """Must run before transformers / accelerate read the env."""
     if not unsloth_fsdp2_requested() or _env_world_size() <= 1:
         return False
     if unsloth_fsdp2_native_requested():
         # Unsloth shards the model itself; accelerate must see a plain multi-GPU launch.
         refuse_native_backend_conflicts()
         if _env_flag("ACCELERATE_USE_FSDP"):
-            # `accelerate launch` with an FSDP config and an explicit UNSLOTH_FSDP2_BACKEND=native:
-            # accelerate would build its own FSDP plugin from this env and wrap the sharded model
-            # again (and with FSDP_CPU_RAM_EFFICIENT_LOADING, from_pretrained leaves the weights
-            # unloaded off local rank 0). Same env on every rank, so every rank drops it alike.
+            # accelerate would otherwise build its own FSDP plugin from this env and wrap the sharded model again.
             os.environ.pop("ACCELERATE_USE_FSDP", None)
             os.environ.pop("FSDP_VERSION", None)
             if str(os.environ.get("RANK", "0")).strip() in ("", "0"):
@@ -506,8 +469,7 @@ _RAW_ACCELERATOR_PATCHED = "_unsloth_fsdp2_raw_accelerator_fallback"
 
 
 def _built_by_trainer(frame, max_depth = 64):
-    """An Accelerator built inside Trainer.create_accelerator_and_postprocess (native FSDP2 shards the
-    Trainer's model itself), told apart from one a custom loop builds."""
+    """Native FSDP2 shards the Trainer's model itself, so its Accelerator must be told apart from a custom loop's."""
     while frame is not None and max_depth > 0:
         if frame.f_code.co_name == "create_accelerator_and_postprocess":
             owner = frame.f_locals.get("self", None)
@@ -519,8 +481,7 @@ def _built_by_trainer(frame, max_depth = 64):
 
 
 def _raw_accelerator_wants_fsdp2(kwargs):
-    """UNSLOTH_FSDP2=1 picked native FSDP2 by default (no UNSLOTH_FSDP2_BACKEND), and this Accelerator
-    is the first one, built by a custom loop that chose no distributed plugin itself."""
+    """True only for the first Accelerator, when neither a backend nor a distributed plugin was chosen."""
     if _env_value("UNSLOTH_FSDP2_BACKEND") != "" or not unsloth_fsdp2_native_requested():
         return False
     if any(
@@ -550,11 +511,7 @@ def _raw_accelerator_wants_fsdp2(kwargs):
 
 
 def install_raw_accelerator_fsdp2_fallback():
-    """UNSLOTH_FSDP2=1 shards natively inside the Trainer only. A custom loop that builds its own
-    Accelerator and calls accelerator.prepare(model, optimizer) on an unsharded model would get a
-    plain DDP wrap (no parameter or optimizer sharding). The first such Accelerator instead gets the
-    accelerate FSDP2 launch env that UNSLOTH_FSDP2=1 exported before native FSDP2 existed (the same as
-    UNSLOTH_FSDP2_BACKEND=accelerate). An explicit UNSLOTH_FSDP2_BACKEND is left alone. Idempotent."""
+    """Without this, a custom loop's accelerator.prepare on an unsharded model would silently use plain DDP."""
     if not unsloth_fsdp2_requested() or _env_world_size() <= 1:
         return False
     try:
@@ -602,8 +559,7 @@ def install_raw_accelerator_fsdp2_fallback():
 
 
 def _parallel_auto_pending():
-    """UNSLOTH_PARALLEL=auto under WORLD_SIZE > 1 not yet resolved: the Trainer wrapper resolves it for a model
-    no Unsloth load built (parallel_auto.resolve_for_trainer)."""
+    """The Trainer wrapper resolves UNSLOTH_PARALLEL=auto for a model no Unsloth load built."""
     if _env_value("UNSLOTH_PARALLEL") != "auto" or _env_world_size() <= 1:
         return False
     from .parallel_auto import resolved_choice
@@ -612,13 +568,7 @@ def _parallel_auto_pending():
 
 
 def install_native_fsdp2_trainer_init():
-    """UNSLOTH_FSDP2=1 under WORLD_SIZE > 1 shards natively inside Unsloth's Trainer.__init__ wrapper
-    (installed by `_utils.patch_gradient_accumulation_fix`). FastLanguageModel / FastModel loads and
-    DecisionTrainer install it; a model built without them (a FastSentenceTransformer encoder) left the
-    Trainer unwrapped, so it trained under DDP with nothing sharded and no message. Installs the wrapper
-    once the flag selects native FSDP2, while a non-CUDA accelerate route is pending (a use_cpu
-    Trainer reclaims native FSDP2 inside the wrapper), or while UNSLOTH_PARALLEL=auto is unresolved.
-    Returns whether native FSDP2 applies now."""
+    """Without this wrapper, a model built outside Unsloth's loaders would silently train under DDP, unsharded."""
     if not unsloth_fsdp2_native_requested():
         if _NON_CUDA_EXPORT is None and not _parallel_auto_pending():
             return False

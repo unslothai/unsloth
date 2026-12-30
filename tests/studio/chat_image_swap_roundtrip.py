@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Exercise two consecutive image tool calls against a dedicated local Unsloth instance.
-
-Supply the same JSON load requests used by the text and image model pickers.
-The text request can select either a GGUF or a Transformers model. The
-UNSLOTH_TOKEN environment variable holds the local session's bearer token.
+"""Two consecutive image tool calls against a local Unsloth; needs both model pickers' JSON load
+requests and UNSLOTH_TOKEN (bearer token).
 """
 
 import argparse

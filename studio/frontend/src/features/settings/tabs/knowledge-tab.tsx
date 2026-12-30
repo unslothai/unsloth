@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useIsAccountOwner } from "@/features/auth";
 import { KnowledgeBaseManager } from "@/features/rag";
 import { useT } from "@/i18n";
+import { DocumentsRagSection } from "../components/documents-rag-section";
 
 export function KnowledgeTab() {
   const t = useT();
+  const isOwner = useIsAccountOwner();
   return (
     <div className="settings-page">
       <KnowledgeBaseManager
@@ -18,6 +21,7 @@ export function KnowledgeTab() {
             <p className="text-sm text-muted-foreground">{description}</p>
           </header>
         )}
+        listFooter={isOwner ? <DocumentsRagSection /> : null}
       />
     </div>
   );

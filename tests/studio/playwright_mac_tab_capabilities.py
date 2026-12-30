@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Mac nav rows must spin, not grey out, while capability is unmeasured; backend must survive warm-up."""
-
 import json
 import os
 import re
@@ -27,21 +25,18 @@ from _playwright_robust import (  # noqa: E402
 
 BASE = os.environ["BASE_URL"]
 OLD = os.environ.get("STUDIO_OLD_PW") or os.environ["STUDIO_PW"]
-# Must differ from OLD, or the change is rejected.
 NEW = os.environ.get("STUDIO_NEW_PW") or f"{OLD}-Rotated1!"
 ART = Path(os.environ.get("PW_ART_DIR", "logs/playwright_mac_tabs"))
 ART.mkdir(parents = True, exist_ok = True)
 
-# How long to poll the backend; the window must reach well past the reported crash at t+66s.
 SURVIVAL_S = float(os.environ.get("STUDIO_MAC_SURVIVAL_S", "330"))
 POLL_INTERVAL_S = float(os.environ.get("STUDIO_MAC_POLL_INTERVAL_S", "5"))
 WALL_TIMEOUT_S = float(os.environ.get("STUDIO_UI_WALL_TIMEOUT_S", "900"))
 FORCED_PENDING_S = float(os.environ.get("STUDIO_MAC_FORCED_PENDING_S", "15"))
 # Matches HEALTH_PROBE_TIMEOUT in studio/src-tauri/src/commands.rs.
 PROBE_TIMEOUT_S = 10.0
-# Clears the longest stall (33.2s); extends observation, not retries, so a dead backend fails.
+# Watches past long stalls without adding retries, so a dead backend fails.
 RECOVERY_WINDOW_S = 90.0
-# A reset returns in ~1ms, so pace probes to avoid hammering a struggling backend.
 RECOVERY_PROBE_SPACING_S = 2.0
 _READ_CHUNK_BYTES = 65536
 _MAX_BODY_BYTES = 1 << 20
@@ -62,7 +57,7 @@ TABS = [
 
 _SIGNED_OUT_PATHS = ("/login", "/change-password")
 
-# Only default-pinned rows (SIDEBAR_NAV_DEFAULT_PINNED) carry a data-testid; a test checks it.
+# Only default-pinned rows (SIDEBAR_NAV_DEFAULT_PINNED) carry a data-testid.
 INLINE_ROW_IDS = ("hub", "projects", "library", "images", "train")
 # The Projects row yields to the Projects section once projects load (app-sidebar.tsx).
 ROW_STAND_INS = {"projects": '[data-sidebar-section="projects"]'}
@@ -91,14 +86,14 @@ def fail(m: str) -> None:
 
 
 def _transport_kind(err: object) -> str:
-    """Only ECONNREFUSED proves nothing is bound; any other failure means a stalled listener."""
+    """Only ECONNREFUSED proves nothing is bound; other failures mean a stalled listener."""
     if isinstance(err, ConnectionRefusedError):
         return "refused"
     return "timeout"
 
 
 def _read_within(resp, deadline: float) -> str:
-    """Bounds the whole body read by one deadline, since urllib's timeout resets on every chunk."""
+    """urllib's timeout resets per chunk, so one deadline bounds the whole body."""
     reader = getattr(resp, "read1", None) or resp.read
     chunks: list[bytes] = []
     total = 0
@@ -116,7 +111,7 @@ def _read_within(resp, deadline: float) -> str:
 
 
 def _probe_once(path: str, timeout: float) -> tuple[int, dict | None, str]:
-    """Call only through _get_json; only ECONNREFUSED means the backend died."""
+    """Call only through _get_json."""
     deadline = time.monotonic() + timeout
     try:
         with urllib.request.urlopen(f"{BASE}{path}", timeout = timeout) as resp:
@@ -129,37 +124,13 @@ def _probe_once(path: str, timeout: float) -> tuple[int, dict | None, str]:
     except urllib.error.HTTPError as exc:
         return exc.code, None, "http"
     except urllib.error.URLError as exc:
-        # Connect-time failures arrive wrapped, so the reason decides.
         return 0, None, _transport_kind(exc.reason)
     except Exception as exc:
         return 0, None, _transport_kind(exc)
 
 
 def _get_json(path: str, timeout: float = PROBE_TIMEOUT_S) -> tuple[int, dict | None, str]:
-    """GET *path* under a WHOLE-REQUEST deadline, returning (status, body, kind).
-
-    *timeout* bounds the entire probe: DNS, connect, response headers and body. It is
-    not a per-socket-operation timeout, and it must not be turned back into one.
-
-    That distinction is the whole reason this wrapper exists. urllib's own timeout
-    applies to each socket operation separately, so any peer that keeps sending
-    something, anything, more often than the timeout holds the call open forever. Each
-    layer was bounded in turn and the hole simply moved: capping the body read left
-    urlopen able to block indefinitely while response HEADERS trickled, because urlopen
-    has not returned yet at that point and the body deadline never gets to run. Bounding
-    the next layer down would only move it again, to the redirect chain or the TLS
-    handshake. A deadline outside all of them cannot be outflanked by any of them.
-
-    The probe therefore runs on a daemon thread and this joins it for at most *timeout*.
-    A join that expires is a timeout, and the thread is abandoned rather than waited on:
-    it is a daemon, so it cannot hold up interpreter exit, and _probe_once carries its
-    own body deadline and size cap so an abandoned one still lets go of its socket
-    instead of buffering forever. Those inner bounds are hygiene for the abandoned case;
-    the join is what actually enforces the budget.
-
-    Abandoning a thread per hung probe is affordable here because a backend that hangs
-    probes is one this script is about to report on and exit.
-    """
+    """WHOLE-REQUEST deadline: urllib's timeout is per socket operation."""
     outcome: list[tuple[int, dict | None, str]] = []
 
     def attempt() -> None:
@@ -176,18 +147,15 @@ def _get_json(path: str, timeout: float = PROBE_TIMEOUT_S) -> tuple[int, dict | 
 def await_recovery(
     window_s: float = RECOVERY_WINDOW_S, spacing_s: float = RECOVERY_PROBE_SPACING_S
 ) -> tuple[str, int, float]:
-    """Keeps probing after sampling stops; an answer of any status or a refused port ends the watch."""
     began = time.monotonic()
     probes: list[dict] = []
     status, kind = 0, "timeout"
     while True:
         remaining = window_s - (time.monotonic() - began)
         if probes and remaining <= 0:
-            # No time left: starting a full-budget probe here would overrun the window.
             break
         probe_began = time.monotonic()
         status, _, kind = _get_json(LIVENESS_PATH, timeout = min(PROBE_TIMEOUT_S, remaining))
-        # Same shape and clock as the poller's samples, so stalls after sampling stops are visible.
         probes.append(
             {
                 "t": round(time.monotonic(), 1),
@@ -205,7 +173,6 @@ def await_recovery(
         elapsed = time.monotonic() - began
         if elapsed >= window_s:
             break
-        # An instant failure was a reset, not silence; pace the next probe.
         idle = spacing_s - (time.monotonic() - probe_began)
         if idle > 0:
             time.sleep(min(idle, window_s - elapsed))
@@ -213,7 +180,6 @@ def await_recovery(
 
 
 def _stall_windows(samples: list[dict]) -> list[tuple[float, float, bool]]:
-    """Gaps with no answer on either route; a gap closes at the issue time of the answering probe."""
     ordered = sorted(samples, key = lambda s: s["t"])
     spans: list[tuple[float, float, bool]] = []
     open_start = None
@@ -231,8 +197,6 @@ def _stall_windows(samples: list[dict]) -> list[tuple[float, float, bool]]:
 
 
 class BackendSurvivalPoller:
-    """Polls /api/liveness and /api/health on a daemon thread while the UI drive loads the backend."""
-
     def __init__(self) -> None:
         self.samples: list[dict] = []
         self.stop = threading.Event()
@@ -271,8 +235,6 @@ class BackendSurvivalPoller:
         final_wait_s: float = 0.0,
         recovery_samples: "list[dict] | tuple" = (),
     ) -> None:
-        """Includes the recovery probes, so a stall that starts after sampling stops is still reported."""
-        # Written below with the recovery probes folded in, or the artifact hides a reported stall.
         for path in PROBE_PATHS:
             got = [s for s in self.samples if s["path"] == path]
             if not got:
@@ -286,7 +248,6 @@ class BackendSurvivalPoller:
                 f"{path}: {len(got)} samples, {len(bad)} miss(es), worst {worst}ms, "
                 f"{unmeasured} with an unmeasured verdict, {warming} with the warm still running"
             )
-            # Refused connections and HTTP errors are not stalls; they fail on sight.
             refused = [s for s in got if s["kind"] == "refused"]
             answered_badly = [s for s in got if s["kind"] == "http"]
             if refused:
@@ -301,7 +262,6 @@ class BackendSurvivalPoller:
                     "unhealthy through the warm window"
                 )
 
-        # Not a watchdog replay (Rust tests cover it); only a backend silent to the end fails.
         observed = list(self.samples) + list(recovery_samples)
         (ART / "survival_samples.json").write_text(
             json.dumps(observed, indent = 1),
@@ -338,7 +298,6 @@ class BackendSurvivalPoller:
                     f"({LIVENESS_PATH} kept timing out), so it did not survive the window"
                 )
         elif spans:
-            # Recovered, so green, but a stall this long is still a defect worth reporting.
             worst_ms = max(s["ms"] for s in observed)
             if widest is None or widest[1] <= sampling_ended:
                 cleared = "It answered again before the run ended."
@@ -362,7 +321,6 @@ class BackendSurvivalPoller:
 
 
 def rotate_password(page) -> None:
-    """The current-password box only renders without the bootstrap password, so fill it when present."""
     step("completing the forced password change")
     try:
         page.locator("#new-password").wait_for(state = "visible", timeout = 60000)
@@ -382,9 +340,9 @@ def rotate_password(page) -> None:
 
 
 def log_in(page) -> bool:
-    """Auth form is absent until auth-status returns, so wait for the password field; a count() reads 0."""
+    """Wait for the password field: the auth form is absent until auth-status returns."""
     page.goto(BASE, wait_until = "domcontentloaded", timeout = 120000)
-    # A backend with its bootstrap password signs itself in to /change-password; check before #password.
+    # A backend with its bootstrap password goes to /change-password; check before #password.
     try:
         page.wait_for_url(
             lambda url: "/change-password" in url or "/login" in url,
@@ -413,7 +371,6 @@ def log_in(page) -> bool:
                 )
             except Exception:
                 info(f"still on {page.url} 60s after submitting the login form")
-            # The bootstrap login lands on /change-password (getPostAuthRoute); finish the rotation.
             if "/change-password" in page.url:
                 rotate_password(page)
     except Exception as exc:
@@ -448,12 +405,10 @@ _ROW_STATE_JS = """(ids) => {
 
 
 def row_states(page, ids = INLINE_ROW_IDS) -> dict:
-    """Reads via robust_evaluate, since a password-rotation navigation can destroy the execution context."""
     return robust_evaluate(page, _ROW_STATE_JS, list(ids)) or {}
 
 
 def sample_natural_warm_window(page) -> None:
-    """Samples nav rows in the real warm window if it is still open; asserts nothing about reaching it."""
     step("sampling nav rows during the unmeasured window")
     deadline = time.monotonic() + 45
     samples = 0
@@ -465,7 +420,7 @@ def sample_natural_warm_window(page) -> None:
         try:
             state = row_states(page, (GATED_ROW_ID,))
         except Exception as exc:
-            # Fatal only before anything was read, or zero observations would report success.
+            # Fatal if nothing was read, or zero observations would report success.
             if samples == 0:
                 fail(f"could not read the sidebar during the unmeasured window ({exc!r})")
             else:
@@ -498,7 +453,6 @@ def sample_natural_warm_window(page) -> None:
 
 
 def assert_pending_state_on_forced_verdict(page) -> None:
-    """Forces an unmeasured verdict; the Train row must spin, because pending beats disabled."""
     step("forcing an unmeasured verdict and re-checking the pinned Train row")
     status, live, _kind = _get_json("/api/health")
     if status != 200 or not isinstance(live, dict):
@@ -507,7 +461,7 @@ def assert_pending_state_on_forced_verdict(page) -> None:
             f"(status {status}); the forced pending-state check could not run"
         )
         return
-    # device_type is what env.ts reads as "measured"; chat_only stays the pre-detection default.
+    # env.ts reads device_type as "measured"; chat_only stays the pre-detection default.
     provisional = {
         k: v for k, v in live.items() if k not in ("device_type", "hardware_detection_deferred")
     }
@@ -531,14 +485,13 @@ def assert_pending_state_on_forced_verdict(page) -> None:
                 "come up or the row is gated on the verdict it is supposed to spin on"
             )
             return
-        # The store is filled by the root route's beforeLoad, so poll over frames.
         deadline = time.monotonic() + FORCED_PENDING_S
         got = None
         while True:
             try:
                 got = row_states(page, (GATED_ROW_ID,)).get(GATED_ROW_ID)
             except Exception as exc:
-                # Raising would skip the survival report and exit code main() is built around.
+                # Raising would skip the survival report and main()'s exit code.
                 fail(f"could not read the {GATED_ROW_ID} row under a forced verdict ({exc!r})")
                 return
             if got and got["spinner"] and not got["disabled"]:
@@ -567,13 +520,12 @@ def assert_pending_state_on_forced_verdict(page) -> None:
 
 
 def assert_row_never_greyed_while_unmeasured(page) -> None:
-    """A row whose verdict is unmeasured must spin, never grey out; the forced pass runs on every host."""
     sample_natural_warm_window(page)
     assert_pending_state_on_forced_verdict(page)
 
 
 def stand_in_shown(page, row_id: str) -> bool:
-    """Checks visibility, not mounting: a collapsed rail keeps stand-ins in the DOM hidden by CSS."""
+    """A collapsed rail keeps stand-ins in the DOM, hidden by CSS."""
     selector = ROW_STAND_INS.get(row_id)
     if selector is None:
         return False
@@ -582,7 +534,6 @@ def stand_in_shown(page, row_id: str) -> bool:
 
 
 SHELL_TIMEOUT_MS = 30_000
-# Every pinned row renders in one pass, so any of them proves the sidebar has mounted.
 _SHELL_JS = """() => document.querySelector('[data-testid^="nav-row-"]') !== null"""
 
 
@@ -605,9 +556,8 @@ def drive_tabs(page) -> None:
             continue
 
         landed = page.url
-        # The route guard may bounce Train/Video on an incapable host, but never while the verdict is unknown.
+        # The route guard may bounce Train/Video, but never while the verdict is unknown.
         if signed_out(landed):
-            # Never legitimate: the session was proven signed in before the walk.
             fail(f"{name}: bounced to the login page at {landed}; the session was lost mid-walk")
             continue
         if route not in landed:
@@ -619,7 +569,6 @@ def drive_tabs(page) -> None:
             else:
                 info(f"{name}: redirected to {landed} after a measured verdict (allowed)")
 
-        # Judge rows only once the shell is up; a full navigation reboots the app and may lag.
         shell_up = wait_for_sidebar_shell(page)
         if not shell_up:
             info(f"{name}: no sidebar nav row mounted within {SHELL_TIMEOUT_MS} ms of {route}")
@@ -630,7 +579,6 @@ def drive_tabs(page) -> None:
         except Exception as exc:
             info(f"{name}: could not read the sidebar rows ({exc!r})")
 
-        # A greyed-out row swallows the click, so this also checks reachability.
         try:
             row = page.locator(f'[data-testid="nav-row-{row_id}"]')
             if row.count() > 0 and row.first.is_enabled():
@@ -648,7 +596,6 @@ def drive_tabs(page) -> None:
                     f"(shell mounted: {shell_up}; rows: {row_states(page)})"
                 )
             else:
-                # Video and Export live under "More", which renders no test id.
                 info(f"{name}: nav row not pinned inline; reached by route instead")
         except Exception as exc:
             info(f"{name}: row click did not land ({exc!r})")
@@ -717,7 +664,6 @@ def main() -> int:
         recovery_samples = recovery,
     )
 
-    # Cancelled only after the recovery watch, so WALL_TIMEOUT_S still bounds it.
     watchdog.cancel()
 
     if _failed:

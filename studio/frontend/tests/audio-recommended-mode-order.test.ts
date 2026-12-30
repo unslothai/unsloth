@@ -16,7 +16,7 @@ const taskFor = (repoId: string): AudioTask | null =>
   (groupForRepoId(repoId, AUDIO_CATALOG)?.task as AudioTask | undefined) ??
   null;
 
-// Mirrors audioModelsForTask in catalog.ts, which uses the "@/" alias and cannot be imported.
+// Mirrors audioModelsForTask in catalog.ts, which uses "@/" and can't be imported.
 const modelsForTask = (task: AudioTask) => {
   const all = catalogToModelOptions(AUDIO_CATALOG);
   const matches = (id: string) => taskFor(id) === task;
@@ -67,7 +67,7 @@ test("the curated STT rows cover every dictation sidecar model", () => {
 });
 
 test("a TTS group's GGUF sibling is what resolves for a safetensors pick", () => {
-  // On Mac, safetensors loads through MLX, which has no TTS decoder, so the GGUF build is swapped in.
+  // On Mac, MLX can't decode safetensors TTS, so GGUF swaps in.
   const ggufSibling = (repoId: string) => {
     const group = groupForRepoId(repoId, AUDIO_CATALOG);
     if (!group || group.task !== "tts") return null;

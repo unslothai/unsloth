@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""continue_final_message makes the model extend the cut partial, not restart it."""
-
 from __future__ import annotations
 
 import contextlib
@@ -12,6 +10,7 @@ import sys
 from pathlib import Path
 
 import httpx
+import pytest
 
 
 def _shared_setup_1(monkeypatch):
@@ -48,7 +47,7 @@ def _shared_setup_3(monkeypatch):
         monkeypatch,
         [
             [_sse({"content": _HALF_AN_ANSWER}), _finish("length"), _done()]
-            for _ in range(_MAX_LENGTH_CONTINUATIONS + 3)
+            for _ in range(_CUT_REPLY_TOKENS // 4096 + 3)
         ],
         payloads,
     )
@@ -91,6 +90,7 @@ if _BACKEND_DIR not in sys.path:
 from core.inference.context_window import _reply_floor
 from core.inference.llama_cpp import (
     _CONTINUE_TRUNCATED_ANSWER_STATUS,
+    _CUT_REPLY_TOKENS,
     _MAX_LENGTH_CONTINUATIONS,
     LlamaCppBackend,
 )
@@ -204,8 +204,6 @@ def test_an_answer_cut_in_half_is_finished(monkeypatch):
 
 
 def test_the_partial_goes_back_to_be_extended_not_responded_to(monkeypatch):
-    """Without this the model restarts the answer instead of resuming it."""
-
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -218,6 +216,53 @@ def test_the_partial_goes_back_to_be_extended_not_responded_to(monkeypatch):
     assert payloads[1].get("continue_final_message") is True
     assert payloads[1]["messages"][-1]["role"] == "assistant"
     assert payloads[1]["messages"][-1]["content"].endswith("ctx.arc(6, -5, 5, 0")
+
+
+@pytest.mark.parametrize("window", [2048, 4096, 8192])
+@pytest.mark.parametrize("path", ["plain", "tools", "loop", "final"])
+def test_full_window_reply_continues_without_echo(monkeypatch, window, path):
+    from core.inference import llama_cpp
+
+    payloads = []
+    suffix = ", 0, 6.28);\n</script>\n</body>\n</html>"
+    streams = [[_sse({"content": suffix}), _finish("stop"), _done()]]
+    internal = path in ("loop", "final")
+    backend = _make_backend(monkeypatch, _cut_off_then(*streams) if internal else streams, payloads)
+    backend._effective_context_length = window
+    monkeypatch.setattr(llama_cpp, "_keeps_compaction_boundary", lambda _: True)
+
+    def count(messages, *args, **kwargs):
+        length = sum(len(m["content"]) for m in messages if m["role"] == "assistant")
+        fixed = window * 1961 // 4096
+        return fixed + length * (window - fixed) // len(_HALF_AN_ANSWER)
+
+    monkeypatch.setattr(backend, "count_chat_tokens", count)
+    options = dict(context_overflow = "truncate_oldest", thread_id = "saved")
+    if internal:
+        events = (_run if path == "loop" else _run_no_tools)(backend, **options)
+    else:
+        messages = [
+            {"role": "user", "content": "Show me the HTML inline"},
+            {"role": "assistant", "content": _HALF_AN_ANSWER},
+        ]
+        generate = backend.generate_chat_completion
+        if path == "tools":
+            generate = backend.generate_chat_completion_with_tools
+            options["tools"] = [_WEB_SEARCH_TOOL]
+        events = list(generate(messages = messages, continue_final_message = True, **options))
+        assert messages[-1]["content"] == _HALF_AN_ANSWER
+    assert len(payloads) == 1 + internal
+    request = payloads[-1]
+    assert request["continue_final_message"] and not request["add_generation_prompt"]
+    assert count(request["messages"]) <= window - _reply_floor(window)
+    replay = request["messages"][-1]["content"]
+    assert replay.startswith("<!DOCTYPE html>") and replay.endswith(_HALF_AN_ANSWER[-256:])
+    if path == "plain":
+        assert [e for e in events if isinstance(e, str)] == [suffix]
+    elif path == "final":
+        assert _texts(events, "content")[-1] == _HALF_AN_ANSWER + suffix
+    else:
+        assert "".join(_texts(events, "content")) == (_HALF_AN_ANSWER if internal else "") + suffix
 
 
 def test_the_continuation_is_announced(monkeypatch):
@@ -236,8 +281,6 @@ def test_the_continuation_is_announced(monkeypatch):
 
 
 def test_an_echo_is_kept_as_is_rather_than_continued(monkeypatch):
-    """An echoed repetition is kept as is: continuing it grew one reply to 60,698 chars."""
-
     echo = "The user wants to see the HTML inline, so I will show the file now.\n" * 40
     payloads: list[dict] = []
     backend = _make_backend(
@@ -251,12 +294,15 @@ def test_an_echo_is_kept_as_is_rather_than_continued(monkeypatch):
     assert len(payloads) == 1, "an echo was continued instead of being left alone"
 
 
-def test_continuation_is_capped(monkeypatch):
+@pytest.mark.parametrize("window", [4096, 131072])
+def test_continuation_is_capped(monkeypatch, window):
     backend, payloads = _shared_setup_3(monkeypatch)
+    backend._effective_context_length = window
 
     _run(backend)
 
-    assert len(payloads) == _MAX_LENGTH_CONTINUATIONS + 1
+    more = max(_MAX_LENGTH_CONTINUATIONS, _CUT_REPLY_TOKENS // window)
+    assert len(payloads) == more + 1
 
 
 def test_a_clean_stop_is_never_continued(monkeypatch):
@@ -273,8 +319,6 @@ def test_a_clean_stop_is_never_continued(monkeypatch):
 
 
 def test_the_partial_is_kept_when_it_never_converges(monkeypatch):
-    """Giving up must not throw away the work already streamed to the user."""
-
     backend, payloads = _shared_setup_3(monkeypatch)
 
     content = "".join(_texts(_run(backend), "content"))
@@ -283,7 +327,6 @@ def test_the_partial_is_kept_when_it_never_converges(monkeypatch):
 
 
 def _run_no_tools(backend, **kwargs):
-    """Drives the FINAL generation, the path taken once the tool loop is done."""
     return list(
         backend.generate_chat_completion_with_tools(
             messages = [{"role": "user", "content": "Show me the HTML inline"}],
@@ -295,7 +338,7 @@ def _run_no_tools(backend, **kwargs):
 
 
 def test_the_final_answer_is_continued_too(monkeypatch):
-    """Final answers run after the loop breaks, so the in-loop continuation never reaches them."""
+    """Final answers run after the loop breaks, so in-loop continuation never reaches them."""
 
     backend, payloads = _shared_setup_1(monkeypatch)
 
@@ -320,8 +363,6 @@ def test_the_final_continuation_turns_the_generation_prompt_off(monkeypatch):
 
 
 def test_a_respawn_refit_during_a_continuation_carries_the_partial(monkeypatch):
-    """The refit must restore the partial absent from `conversation`."""
-
     backend, payloads = _shared_setup_1(monkeypatch)
     monkeypatch.setattr(backend, "count_chat_tokens", lambda *_a, **_k: 64)
 
@@ -354,8 +395,6 @@ def test_a_respawn_refit_during_a_continuation_carries_the_partial(monkeypatch):
 
 
 def test_a_respawn_refit_prices_the_carried_partial(monkeypatch):
-    """The replacement window must include the restored partial."""
-
     backend, payloads = _shared_setup_1(monkeypatch)
 
     def _count(messages, *_a, **_k) -> int:
@@ -403,8 +442,6 @@ def test_a_respawn_refit_prices_the_carried_partial(monkeypatch):
 
 
 def test_a_respawn_refit_does_not_replay_a_caller_prefill_twice(monkeypatch):
-    """A respawn refit must not duplicate a caller prefill."""
-
     prefill = "Here is the beginning of my answer: "
     backend, payloads = _shared_setup_1(monkeypatch)
     monkeypatch.setattr(backend, "count_chat_tokens", lambda *_a, **_k: 64)
@@ -448,8 +485,6 @@ def test_a_respawn_refit_does_not_replay_a_caller_prefill_twice(monkeypatch):
 
 
 def test_a_respawn_refit_during_the_reasoning_recovery_keeps_its_request(monkeypatch):
-    """A respawn refit must preserve the reasoning recovery tail."""
-
     backend, payloads = _shared_setup_2(monkeypatch)
     monkeypatch.setattr(backend, "count_chat_tokens", lambda *_a, **_k: 64)
 
@@ -484,8 +519,6 @@ def test_a_respawn_refit_during_the_reasoning_recovery_keeps_its_request(monkeyp
 
 
 def test_the_recovery_is_declined_rather_than_sent_without_its_question(monkeypatch):
-    """Decline a recovery that cannot retain the question it answers."""
-
     question = "QUESTION_MARKER show me the HTML inline <|im_end|>" + "q" * 200
     backend, payloads = _shared_setup_2(monkeypatch)
     _shared_setup_5(backend, monkeypatch)
@@ -527,8 +560,6 @@ def test_the_recovery_is_declined_rather_than_sent_without_its_question(monkeypa
 
 
 def test_an_older_exchange_is_still_evicted_to_admit_the_recovery(monkeypatch):
-    """Older history remains evictable while the recovered turn is protected."""
-
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -574,8 +605,6 @@ def test_an_older_exchange_is_still_evicted_to_admit_the_recovery(monkeypatch):
 
 
 def test_a_refit_eviction_keeps_the_turn_the_recovery_is_recovering(monkeypatch):
-    """Refit eviction must keep the original turn behind a recovery request."""
-
     question = "QUESTION_MARKER show me the HTML inline <|im_end|>" + "q" * 200
     backend, payloads = _shared_setup_2(monkeypatch)
     _shared_setup_5(backend, monkeypatch)
@@ -700,7 +729,7 @@ def test_the_final_continuation_replays_each_fragment_once(monkeypatch):
 
 
 def test_usage_is_kept_across_final_continuations(monkeypatch):
-    """Each attempt's usage overwrites the last, so usage must be summed across continuations."""
+    """Each attempt's usage overwrites the last, so it must be summed across continuations."""
 
     payloads: list[dict] = []
     backend = _make_backend(
@@ -719,7 +748,7 @@ def test_usage_is_kept_across_final_continuations(monkeypatch):
 
 
 def test_the_replayed_prefix_keeps_the_whitespace_it_was_cut_on(monkeypatch):
-    """Replayed prefix keeps trailing whitespace, since the next delta is appended to streamed text."""
+    """The next delta is appended to streamed text, so trailing whitespace must stay."""
 
     cut_on_whitespace = _HALF_AN_ANSWER + "\n  "
     payloads: list[dict] = []
@@ -738,8 +767,6 @@ def test_the_replayed_prefix_keeps_the_whitespace_it_was_cut_on(monkeypatch):
 
 
 def test_a_continuation_that_would_be_rejected_is_not_sent(monkeypatch):
-    """Skip a continuation whose prompt would overflow the context; llama-server rejects it outright."""
-
     backend, payloads = _shared_setup_4(monkeypatch)
     monkeypatch.setattr(backend, "count_chat_tokens", lambda *_args, **_kwargs: 4096)
 
@@ -750,8 +777,6 @@ def test_a_continuation_that_would_be_rejected_is_not_sent(monkeypatch):
 
 
 def test_a_count_that_cannot_be_taken_is_not_a_refusal(monkeypatch):
-    """Failing open restores what this path did before the check, which is the safe side."""
-
     backend, payloads = _shared_setup_1(monkeypatch)
 
     def _no_count(*_args, **_kwargs):
@@ -766,8 +791,6 @@ def test_a_count_that_cannot_be_taken_is_not_a_refusal(monkeypatch):
 
 
 def test_a_continuation_with_room_to_answer_in_is_still_sent(monkeypatch):
-    """The gate refuses only what llama-server refuses: a continuation needs no tool-result reserve."""
-
     backend, payloads = _shared_setup_1(monkeypatch)
     monkeypatch.setattr(backend, "count_chat_tokens", lambda *_args, **_kwargs: 3800)
 
@@ -778,8 +801,6 @@ def test_a_continuation_with_room_to_answer_in_is_still_sent(monkeypatch):
 
 
 def test_a_caller_set_max_tokens_is_not_exceeded(monkeypatch):
-    """finish_reason length may be the caller's max_tokens cap; only a context stop may continue."""
-
     backend, payloads = _shared_setup_4(monkeypatch)
 
     _run_no_tools(backend, max_tokens = 100)
@@ -788,8 +809,6 @@ def test_a_caller_set_max_tokens_is_not_exceeded(monkeypatch):
 
 
 def test_a_caller_cap_with_room_left_continues_within_it(monkeypatch):
-    """Not a blanket refusal: the retry gets the REMAINDER of the caller's budget."""
-
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -818,8 +837,6 @@ def test_max_tokens_equal_to_the_window_is_the_context_wall(monkeypatch):
 
 
 def test_a_refused_continuation_does_not_double_count_its_usage(monkeypatch):
-    """Usage is folded before the decision; the reject path must not report it twice."""
-
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -835,8 +852,6 @@ def test_a_refused_continuation_does_not_double_count_its_usage(monkeypatch):
 
 
 def test_the_in_loop_continuation_respects_the_caller_cap(monkeypatch):
-    """The in-loop continuation path must also respect the caller's max_tokens cap."""
-
     backend, payloads = _shared_setup_4(monkeypatch)
 
     _run(backend, max_tokens = 100)
@@ -862,7 +877,7 @@ def test_the_in_loop_continuation_spends_the_remainder(monkeypatch):
 
 
 def test_an_in_loop_continuation_that_would_be_rejected_is_not_sent(monkeypatch):
-    """Same guard the final pass has. With one user turn there is no history to evict."""
+    """With one user turn there is no history to evict."""
 
     backend, payloads = _shared_setup_4(monkeypatch)
     monkeypatch.setattr(backend, "count_chat_tokens", lambda *_a, **_k: 4096)
@@ -884,8 +899,7 @@ def test_an_in_loop_continuation_with_room_is_still_sent(monkeypatch):
 
 
 def test_replayed_output_is_neutralized_before_it_is_sent(monkeypatch):
-    """The replay is model-produced text already neutralized in the first payload; sent raw, a
-    template delimiter in it (such as printed code) is read back as chat structure."""
+    """Replayed model text sent raw could be read back as chat structure."""
 
     with_delimiter = _HALF_AN_ANSWER + "\nprint('<|im_end|>')\n"
     payloads: list[dict] = []
@@ -905,8 +919,6 @@ def test_replayed_output_is_neutralized_before_it_is_sent(monkeypatch):
 
 
 def test_a_continuation_that_stalls_in_reasoning_is_not_read_as_more_answer(monkeypatch):
-    """Judge a continuation by what it put on screen itself, not the cumulative counters."""
-
     backend, payloads = _shared_setup_2(monkeypatch)
 
     events = _run_no_tools(backend)
@@ -919,8 +931,6 @@ def test_a_continuation_that_stalls_in_reasoning_is_not_read_as_more_answer(monk
 
 
 def test_an_answer_already_on_screen_is_not_replaced_by_the_explanation(monkeypatch):
-    """A give-up message must not replace a written answer, as content events here are cumulative."""
-
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -953,8 +963,6 @@ def test_an_answer_already_on_screen_is_not_replaced_by_the_explanation(monkeypa
 
 
 def test_the_in_loop_answer_continuation_is_priced_as_a_continuation(monkeypatch):
-    """Admission must price an in-loop continuation as sent, with continue_final_message."""
-
     seen: list[object] = []
     payloads: list[dict] = []
     backend = _make_backend(
@@ -979,14 +987,12 @@ def test_the_in_loop_answer_continuation_is_priced_as_a_continuation(monkeypatch
 
 
 def test_an_attempt_that_reports_no_usage_is_not_charged_the_previous_one(monkeypatch):
-    """Reset usage and timing per continuation, or a silent attempt is charged the previous numbers."""
-
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
         [
             [_sse({"content": _HALF_AN_ANSWER}), _usage(700), _finish("length"), _done()],
-            # No usage chunk at all, which llama-server omits on some builds.
+            # llama-server omits the usage chunk on some builds.
             [_sse({"content": _SECOND_HALF}), _done()],
         ],
         payloads,
@@ -1000,7 +1006,7 @@ def test_an_attempt_that_reports_no_usage_is_not_charged_the_previous_one(monkey
 
 
 def test_a_final_continuation_does_not_reset_the_route_cursor(monkeypatch):
-    """An empty status clears prev_text; keep cumulative across continuations or the prefix repeats."""
+    """An empty status clears prev_text, so the prefix would repeat."""
 
     payloads: list[dict] = []
     backend = _make_backend(
@@ -1012,7 +1018,7 @@ def test_a_final_continuation_does_not_reset_the_route_cursor(monkeypatch):
     events = _run_no_tools(backend)
 
     assert len(payloads) == 2, "the answer was not continued"
-    # Only statuses after the first content count: a blank one earlier resets an empty cursor.
+    # Only statuses after first content count: an earlier blank one resets an empty cursor.
     kinds = [(e.get("type"), e.get("text")) for e in events]
     first_content = next(i for i, (kind, _) in enumerate(kinds) if kind == "content")
     after = [text for kind, text in kinds[first_content:] if kind == "status"]
@@ -1020,10 +1026,8 @@ def test_a_final_continuation_does_not_reset_the_route_cursor(monkeypatch):
     assert "" not in after, f"an iteration-boundary reset was emitted mid-answer: {after}"
 
 
-def test_a_resumed_turn_that_calls_a_tool_stays_one_assistant_message(monkeypatch):
-    """Keep continue_final_message through tool calls, or a resumed turn gets two assistant messages."""
-
-    seen: list[list] = []
+@pytest.mark.parametrize("full", [False, True])
+def test_a_resumed_turn_that_calls_a_tool_stays_one_assistant_message(monkeypatch, full):
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -1043,16 +1047,25 @@ def test_a_resumed_turn_that_calls_a_tool_stays_one_assistant_message(monkeypatc
     )
     monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: "a result")
 
+    def count(messages, *args, **kwargs):
+        if full and messages[-1]["role"] == "assistant":
+            return 4096 - len(_HALF_AN_ANSWER) + len(messages[-1]["content"])
+        return 2000
+
+    monkeypatch.setattr(backend, "count_chat_tokens", count)
+    monkeypatch.setattr("core.inference.llama_cpp._keeps_compaction_boundary", lambda _: True)
     list(
         backend.generate_chat_completion_with_tools(
             messages = [{"role": "user", "content": "Show me the HTML inline"}],
             tools = [_WEB_SEARCH_TOOL],
             max_tool_iterations = 3,
+            context_overflow = "truncate_oldest" if full else None,
         )
     )
 
     assert len(payloads) >= 3, "the tool round never happened"
     messages = payloads[-1]["messages"]
+    assert _HALF_AN_ANSWER in [m["content"] for m in messages if m.get("tool_calls")]
     roles = [m.get("role") for m in messages]
     for first, second in zip(roles, roles[1:]):
         assert not (

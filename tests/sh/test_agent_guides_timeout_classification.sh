@@ -1,9 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# A timeout that printed nothing is fatal guide drift; one that printed a transcript warns and
-# defers to the caller. Only file-edit turn 1 gets the waiver (the harness reruns hello.py).
-# Expiry is read off the wall clock: 137 also comes from an unrelated SIGKILL (OOM killer).
+# Only file-edit turn 1 waives a timeout; expiry uses the clock, as 137 can also be an OOM kill.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -14,7 +12,6 @@ FAIL=0
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-# Extract run_timed() alone: the rest needs a served model and a real agent CLI.
 sed -n '/^run_timed() {/,/^}/p' "$DRIVE_SH" > "$WORK/run_timed.sh"
 if [ ! -s "$WORK/run_timed.sh" ]; then
     echo "  FAIL: could not extract run_timed() from $DRIVE_SH"
@@ -51,7 +48,6 @@ EOF
     bash "$WORK/case.sh" "$@" 2>&1 || true
 }
 
-# Hard outer bound, for a command that only ends if run_timed's kill fallback works.
 run_case_bounded() {  # $1 = outer bound, $2 = TIMEOUT, rest = command
     _outer="$1"; shift
     _t="$1"; shift
@@ -96,7 +92,6 @@ assert_eq "rc is the timeout, not 137"  "$(field "$OUT" RC)" 124
 assert_eq "TIMED_OUT set"               "$(field "$OUT" TIMED_OUT)" 1
 
 echo "3b. an external SIGKILL is a crash, never an expiry"
-# 137 before the deadline (e.g. OOM kill) must not reach the waiver.
 OUT="$(run_case 30 bash -c 'echo partial work; kill -9 $$')"
 assert_eq "rc 137 preserved"            "$(field "$OUT" RC)" 137
 assert_eq "not treated as a timeout"    "$(field "$OUT" TIMED_OUT)" 0
@@ -105,16 +100,14 @@ assert_eq "no guide_fail"               "$(count "$OUT" 'GUIDE_FAIL')" 0
 assert_eq "the kill was well inside the cap" "$(field "$OUT" RC)" 137
 
 echo "3c. a kill-after that fires AT the deadline is an expiry"
-# Same 137 after the cap elapsed. A 2s kill-after copy keeps this fast.
 sed 's/--kill-after=30/--kill-after=2/' "$WORK/run_timed.sh" > "$WORK/run_timed_fast.sh"
-# Bounded from outside so a removed kill fallback fails instead of hanging the suite.
+# Bounded from outside so a removed kill fallback fails instead of hanging.
 OUT="$(RT=run_timed_fast run_case_bounded 25 1 bash -c 'trap "" TERM; echo working; while true; do sleep 1; done')"
 assert_eq "rc 137"                      "$(field "$OUT" RC)" 137
 assert_eq "counted as a timeout"        "$(field "$OUT" TIMED_OUT)" 1
 assert_eq "warned, not guide drift"     "$(count "$OUT" '::warning::')" 1
 
 echo "3d. a CLI that exits 124 on its own is not an expiry"
-# 124 far short of the cap is the agent's own timeout, not ours, so it must stay fatal.
 OUT="$(run_case 30 bash -c 'echo partial work; exit 124')"
 assert_eq "rc 124 preserved"            "$(field "$OUT" RC)" 124
 assert_eq "not treated as a timeout"    "$(field "$OUT" TIMED_OUT)" 0
@@ -134,11 +127,9 @@ assert_eq "TIMED_OUT cleared"           "$(field "$OUT" TIMED_OUT)" 0
 assert_eq "no guide_fail"               "$(count "$OUT" 'GUIDE_FAIL')" 0
 
 echo "6. only file-edit turn 1 rescues a soft timeout"
-# Only turn 1 may waive a cap, as its side effect is verified; count || waivers per statement.
 WAIVERS="$(grep -c '|| \[ "${TIMED_OUT:-0}" = 1 \]' "$DRIVE_SH" || true)"
 assert_eq "exactly one TIMED_OUT waiver (file-edit turn 1)" "$WAIVERS" 1
 
-# The other sites consult TIMED_OUT only to stop: resume, attribution-ab, connection.
 TOTAL_SITES="$(grep -c 'TIMED_OUT:-0}" = 1 \]' "$DRIVE_SH" || true)"
 assert_eq "every other TIMED_OUT site is a fatal check" "$((TOTAL_SITES - WAIVERS))" 3
 assert_eq "resume keeps a hang fatal" \
@@ -148,7 +139,7 @@ assert_eq "attribution-ab keeps a hang fatal" \
 assert_eq "and all four of its invokes go through that guard" \
     "$(grep -c 'ab_invoke "\$LOGS_DIR/claude-ab-' "$DRIVE_SH" || true)" 4
 
-# Connection refuses a bare cap but accepts an end-of-run marker a startup banner never prints.
+# Connection accepts a cap only with an end-of-run marker a startup banner never prints.
 CONN_LINE="$(grep -n 'documented launch command exited non-zero' "$DRIVE_SH" | cut -d: -f1)"
 CONN_STMT="$(sed -n "$((CONN_LINE - 2)),${CONN_LINE}p" "$DRIVE_SH")"
 assert_eq "connection guard has no TIMED_OUT escape" \
@@ -178,7 +169,6 @@ assert_eq "turn 2 still fails on a bare rc" \
     "$(echo "$TURN2_STMT" | grep -c '\[ "\$rc" -eq 0 \] \\' || true)" 1
 
 echo "8. the cap keeps a finite kill fallback, but expiry comes from the clock"
-# Both call sites (plain and watched) must keep --kill-after, or a TERM-resistant CLI is unbounded.
 assert_eq "kill-after restored on both call sites" \
     "$(grep -c 'kill-after=30' "$WORK/run_timed.sh")" 2
 assert_eq "neither status alone decides" \
@@ -189,7 +179,6 @@ assert_eq "a suffixed cap falls back to 124 alone" \
     "$(grep -c '\*\[!0-9\]\*) \[ "$rc" -eq 124 \] && expired=1' "$WORK/run_timed.sh")" 1
 
 echo "9. an agent that finishes its run and then will not exit is released early"
-# Marker lands but the CLI keeps running and ignores TERM. A pass must return in seconds.
 OUT="$(TURN_DONE_RE='ended with stopReason=' EXIT_GRACE=2 \
     run_case_bounded 45 60 bash -c 'trap "" TERM; echo pong; echo run 1 ended with stopReason=stop; while true; do sleep 1; done')"
 assert_eq "TURN_DONE set"                "$(field "$OUT" TURN_DONE)" 1
@@ -201,7 +190,7 @@ assert_eq "the transcript survived the kill" \
     "$(grep -c '^pong$' "$WORK/out.txt" || true)" 1
 
 echo "9f. the agent under the wrapper is killed too, not orphaned"
-# Agent is timeout(1)'s grandchild via a wrapper, so killing only the wrapper would orphan it.
+# The agent is timeout(1)'s grandchild, so killing only the wrapper would orphan it.
 rm -f "$WORK/kid.pid"
 # Two statements so bash cannot exec-optimize the wrapper away.
 cat > "$WORK/agent.sh" <<AGENT
@@ -231,7 +220,6 @@ assert_eq "still a cap"                  "$(field "$OUT" TIMED_OUT)" 1
 assert_eq "no early-release warning"     "$(count "$OUT" 'would not exit')" 0
 
 echo "9c. a marker that lands inside the last poll interval still counts"
-# The watcher samples, so a run ending just before the cap is caught by reading the transcript after.
 OUT="$(TURN_DONE_RE='ended with stopReason=' EXIT_GRACE=600 \
     run_case_bounded 45 3 bash -c 'echo pong; echo run 1 ended with stopReason=stop; sleep 30')"
 assert_eq "cap was hit"                  "$(field "$OUT" TIMED_OUT)" 1

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The auto tensor-split fallback across OS x vendor hosts, simulated via sys.platform and fake torch."""
-
 from __future__ import annotations
 
 import sys
@@ -34,7 +32,6 @@ VENDORS = ("nvidia", "rocm", "vulkan", "cpu")
 
 
 def _fake_torch(*, rocm: bool, device_count: int) -> types.ModuleType:
-    """Fake torch carrying only what the launch path reads: version.hip, __version__ and device_count."""
     torch = types.ModuleType("torch")
     torch.__version__ = "2.11.0+rocm6.2" if rocm else "2.11.0+cu130"
     version = types.ModuleType("torch.version")
@@ -51,8 +48,6 @@ def _fake_torch(*, rocm: bool, device_count: int) -> types.ModuleType:
 
 @pytest.fixture
 def host(monkeypatch):
-    """Put the process on a named OS and vendor for the duration of one test."""
-
     def _apply(
         os_label: str,
         vendor: str,
@@ -98,8 +93,6 @@ def _auto_tp(backend, gguf, visible, **kwargs):
 @pytest.mark.parametrize("os_label", sorted(OSES))
 @pytest.mark.parametrize("vendor", VENDORS)
 def test_the_user_ratio_survives_every_host(tmp_path, host, os_label, vendor):
-    """One statement per host: the load launches, and the ratio either reaches
-    llama-server or is absent for a reason this table can name."""
     backend, gguf, visible = host(os_label, vendor, tmp_path = tmp_path)
     captured = _auto_tp(backend, gguf, visible, tensor_split = [3, 1])
     cmd = captured["cmd"]
@@ -115,7 +108,6 @@ def test_the_user_ratio_survives_every_host(tmp_path, host, os_label, vendor):
 @pytest.mark.parametrize("os_label", sorted(OSES))
 @pytest.mark.parametrize("vendor", VENDORS)
 def test_a_failed_plan_still_launches_on_every_host(tmp_path, host, os_label, vendor):
-    """A failed placement plan must still launch on every host, with no exception from the fallback."""
     cards = [(0, 24_000, 24_000), (1, 24_000, 24_000), (2, 200, 24_000)]
     backend, gguf, visible = host(os_label, vendor, cards = cards, tmp_path = tmp_path)
 
@@ -130,7 +122,6 @@ def test_a_failed_plan_still_launches_on_every_host(tmp_path, host, os_label, ve
 @pytest.mark.parametrize("os_label", sorted(OSES))
 @pytest.mark.parametrize("vendor", ("nvidia", "rocm", "vulkan"))
 def test_the_ratio_and_the_device_pin_agree_on_every_host(tmp_path, host, os_label, vendor):
-    """The tensor-split ratio and the device pin must agree on every host, since a split is positional."""
     backend, gguf, visible = host(os_label, vendor, tmp_path = tmp_path)
     captured = _auto_tp(backend, gguf, visible, tensor_split = [3, 1])
     env, cmd = captured["env"], captured["cmd"]
@@ -162,14 +153,10 @@ def test_the_ratio_and_the_device_pin_agree_on_every_host(tmp_path, host, os_lab
 def test_an_identical_request_reuses_the_server_on_every_host(
     tmp_path, host, os_label, vendor, monkeypatch
 ):
-    """The reload-dedupe half, per host. A fix that forwards the ratio and then
-    reloads on every identical request has traded one bug for a worse one, and
-    the comparison runs on every platform."""
     from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
 
     backend, gguf, visible = host(os_label, vendor, tmp_path = tmp_path)
-    # The MTP probe is a classmethod the instance stub misses, and a simulated win32 sends
-    # shutil.which into _winapi; stub it so only the axis under test varies.
+    # The MTP probe escapes the instance stub, and simulated win32 sends shutil.which to _winapi.
     monkeypatch.setattr(
         LlamaCppBackend, "probe_server_capabilities", staticmethod(lambda *a, **k: {})
     )

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Dense-denoiser placement planner tests from a FLUX.2-klein-4B 15 GB T4 load; CPU only."""
-
 from __future__ import annotations
 
 import types
@@ -55,7 +53,7 @@ def klein_pipe(monkeypatch):
     monkeypatch.setattr(dm, "_pipe_denoisers_hold_torchao", lambda pipe: False)
     import torch
 
-    # fp16 on the T4: the compute dtype the dense eager table was measured at.
+    # fp16 is the compute dtype the dense eager table was measured at.
     return types.SimpleNamespace(transformer = types.SimpleNamespace(dtype = torch.float16))
 
 
@@ -74,11 +72,10 @@ def test_dense_headroom_values(klein_pipe, monkeypatch):
     assert m("flux.1", "off", dense_transformer_mib = 22680) == 2816
     assert m("qwen-image", "off", dense_transformer_mib = 38968) == 5120
     assert m("flux.2-klein", "off", dense_transformer_mib = 7393, width = 2048, height = 2048) == 11520
-    # the compiled tiers take the family's worst measured phase on that tier (2645 / 2677 MiB, the untiled decode);
-    # unmeasured families and a larger DiT of the same family (klein-9B) keep the flat estimate
+    # Compiled tiers use the family's worst measured phase; unmeasured or larger DiTs stay flat.
     assert m("flux.2-klein", "default", dense_transformer_mib = 7393, dense_tier_seeds = True) == 3072
     assert m("flux.2-klein", "max", dense_transformer_mib = 7393, dense_tier_seeds = True) == 3328
-    # not on the target the phase table was measured on (math-only attention, ROCm): flat
+    # Flat off the phase table's measured target (math-only attention, ROCm).
     assert m("flux.2-klein", "default", dense_transformer_mib = 7393) is None
     assert m("flux.2-klein", "default", dense_transformer_mib = 17300) is None
     assert m("sdxl", "off", dense_transformer_mib = 4900) is None
@@ -139,7 +136,6 @@ def test_bigger_dense_dit_untouched(klein_pipe, monkeypatch):
 
 @pytest.mark.parametrize("budget", list(range(3000, 30001, 250)))
 def test_every_budget_fits_measured_need(klein_pipe, budget):
-    """Only resident room is ever added, and kept bytes + measured peak x margin + base overhead fit the budget."""
     plan = _flat_plan(budget, max(8188, budget + 2400))
     new = _refine(klein_pipe, plan)
     if new is plan:
@@ -160,7 +156,7 @@ def test_every_budget_fits_measured_need(klein_pipe, budget):
 
 
 def test_dense_dit_never_takes_the_whole_resident_tier(klein_pipe):
-    """The whole-resident tier's slack was measured on the int8 route; a dense DiT keeps the partial room."""
+    """The whole-resident slack was measured on int8 only, so a dense DiT keeps the partial room."""
     new = _refine(klein_pipe, _flat_plan(11000, 13400))
     assert "resident_dit_slack_mib" not in new.estimates
     assert "encode_resident_transformer_mib" not in new.estimates
@@ -258,7 +254,6 @@ KLEIN9_SMALL_HOST_LOADED = {
 
 
 def test_small_host_int8_klein9_places_from_the_shared_seed(klein_pipe, monkeypatch):
-    # unseeded on a 12.7 GB T4: 2212 of 8664 MiB resident, the rest re-read from the spill every step
     pipe = _small_host_int8_pipe(klein_pipe, monkeypatch)
     monkeypatch.setattr(dm, "_loaded_component_mib", lambda pipe: dict(KLEIN9_SMALL_HOST_LOADED))
     plan = _flat_plan(12758)
@@ -303,10 +298,6 @@ def test_small_host_int8_seed_kill_switch_and_scope(klein_pipe, monkeypatch):
     assert dm.measured_request_extra_mib(pipe, width = 1024, height = 1024) > 0
 
 
-# ------------------------------------------------------------------- learned-only placement (bf16 / packed denoisers)
-# bf16 and packed denoisers place from the learned peak alone; without one the flat plan stands.
-
-
 @pytest.fixture
 def learned_store(tmp_path, monkeypatch):
     import core.inference.diffusion_measured_peaks as mp
@@ -344,18 +335,16 @@ def test_unseeded_dense_denoiser_places_from_its_learned_peak(
             dtype = torch.float16, parameters = _gguf_dit().parameters
         )
     plan = _flat_plan(12758)
-    # nothing learned yet: the flat plan (no fp16 table seed for a build it never measured)
     assert _refine(klein_pipe, plan) is plan
     learned_store.record(
         family = "flux.2-klein", quant = label, speed_mode = "off", width = 1024, height = 1024, peak_mib = 2000
     )
     new = _refine(klein_pipe, plan)
     assert new is not plan
-    # 2000 x 1.15 = 2300 -> 2304 (the learned peak alone, not the 3072 fp16 table seed)
+    # 2000 x 1.15 -> 2304: the learned peak alone, not the 3072 fp16 table seed.
     assert new.estimates["measured_runtime_headroom_mib"] == 2304
     assert new.estimates["measured_static_seed"] is False
     assert new.resident_transformer_mib and new.resident_transformer_mib > 0
-    # every kill switch still restores the flat plan
     for env in ("UNSLOTH_DIFFUSION_LEARNED_PEAKS", *ENVS):
         monkeypatch.setenv(env, "0")
         assert _refine(klein_pipe, plan) is plan, env
@@ -375,13 +364,11 @@ def test_fp16_dense_keeps_its_static_seed_over_a_lower_learned_peak(
         peak_mib = 1000,
     )
     new = _refine(klein_pipe, _flat_plan(12758))
-    # learned only raises a seed: the fp16 table's 3072 stands
     assert new.estimates["measured_runtime_headroom_mib"] == KLEIN_HEADROOM
     assert new.estimates["measured_static_seed"] is True
 
 
 def test_request_guard_of_a_learned_only_load_never_reads_the_fp16_table(learned_store):
-    # a bf16 klein load placed from a 1000 MiB learned peak (1000 x 1.15 -> 1280 reserved)
     pipe = types.SimpleNamespace(
         _unsloth_peak_identity = ("flux.2-klein", "dense:bfloat16", "off"),
         _unsloth_measured_reserve = (
@@ -397,9 +384,8 @@ def test_request_guard_of_a_learned_only_load_never_reads_the_fp16_table(learned
         ),
     )
     assert dm.measured_request_extra_mib(pipe, width = 1024, height = 1024) == 0
-    # 4 MP: the learned peak scales linearly (4 x 1000 x 1.15 = 4600 -> 4608)
+    # 4 MP: 4 x 1000 x 1.15 -> 4608.
     assert dm.measured_request_extra_mib(pipe, width = 2048, height = 2048) == 4608 - 1280
-    # an older 8-field reserve keeps reading the static table as before
     old = types.SimpleNamespace(
         _unsloth_peak_identity = ("flux.2-klein", "dense:float16", "off"),
         _unsloth_measured_reserve = (KLEIN_HEADROOM, "flux.2-klein", "off", 7393, 2),

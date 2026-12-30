@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Streaming offload streams LTX-2's run-once text connectors with the encoders, off the denoise floor."""
-
 import sys
 import types
 
@@ -163,11 +161,10 @@ def test_short_pin_budget_keeps_connectors_resident_unless_the_plan_needs_them_o
     dm._apply_streaming_offload(pipe, "cuda", None, stream_companions_unpinned = must_stream)
     hooked = {id(m): (t, low) for m, t, low in calls}
     if must_stream:
-        # off the card all the same, without the copy stream or any pin
+        # Off the card without the copy stream or any pin.
         assert hooked[id(pipe.connectors)] == ("leaf_level", True)
         assert pipe.connectors.moved_to == []
     else:
-        # main's placement
         assert id(pipe.connectors) not in hooked
         assert pipe.connectors.moved_to
 

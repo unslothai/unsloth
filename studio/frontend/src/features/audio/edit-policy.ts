@@ -13,38 +13,14 @@ import {
 } from "./edit-adapters";
 import { countChanges } from "./edit-diff";
 
-export const EDIT_COPY = {
-  recordingLabel: "Recording",
-  recordingHint: "Up to 30 s of one voice.",
-  transcriptLabel: "1. Check the transcript",
-  transcriptHint:
-    "Fix any word the recognizer got wrong, so it matches the audio.",
-  changesLabel: "2. Make your changes",
-  changesPlaceholder: "The transcript appears here for you to change…",
-  changesHint: "Change, add or remove words. Each change is marked below.",
-  resetLabel: "Reset to transcript",
-  wordsTab: "Words",
-  deliveryTab: "Delivery",
-  speedLabel: "Speed",
-  pitchLabel: "Raise pitch",
-  deliveryLabel: "2. Change the delivery",
-  pitchHint:
-    "Below 1× is slower, above is faster. FireRedAudio can raise pitch, not lower it, and makes one pass per change.",
-  howItEditsTitle: "How edits apply",
-  vevo2SwitchNote:
-    "Vevo2 reloads for editing when it was last used on Clone, about 1–9 s.",
-  emptyText:
-    "Add a recording, fix its transcript, change the words, and press Generate.",
-} as const;
-
 export const EDIT_NO_SOURCE = "Add a recording to edit.";
 export const EDIT_SOURCE_BUSY = "Waiting for the recording…";
 export const EDIT_SOURCE_EXPIRED = "This recording expired. Add it again.";
 export const EDIT_SOURCE_TOO_LONG = `Edit works on recordings up to ${EDIT_SOURCE_MAX_SECONDS} s. Record or upload a shorter take.`;
 export const EDIT_TRANSCRIBING = "Checking the transcript…";
 export const EDIT_TRANSCRIPT_EMPTY = "Type what's said in the recording.";
-export const EDIT_NO_CHANGES = "Change at least one word in step 2.";
-export const EDIT_CHANGES_EMPTY = "Keep at least one word in step 2.";
+export const EDIT_NO_CHANGES = "Change at least one word first.";
+export const EDIT_CHANGES_EMPTY = "Keep at least one word.";
 export const EDIT_DELIVERY_EMPTY = "Pick a speed or a pitch change.";
 
 export type EditBlockerActionId =
@@ -85,8 +61,7 @@ const blocker = (
   actions: EditBlockerAction[] = [],
 ): EditBlocker => ({ kind, reason, actions });
 
-/** The first missing page input, in rail order. Model blockers come from the host first;
- *  Delivery reads no words, so the transcript steps apply to Words only. */
+/** First missing input in rail order, after the host's model blockers; only Words checks the transcript. */
 export function editBlocker(input: EditBlockerInput): EditBlocker | null {
   if (!input.source && !input.sourceBusy) {
     return blocker("source", input.sourceError || EDIT_NO_SOURCE, [
@@ -117,14 +92,14 @@ export function editBlocker(input: EditBlockerInput): EditBlocker | null {
     }
     if (!input.edited.trim()) {
       return blocker("changes-empty", EDIT_CHANGES_EMPTY, [
-        { id: "focus-changes", label: "Go to step 2" },
+        { id: "focus-changes", label: "Show me" },
       ]);
     }
     const changes = countChanges(input.transcript, input.edited);
     if (changes === null) return blocker("too-long", EDIT_TOO_LONG);
     if (changes === 0) {
       return blocker("changes", EDIT_NO_CHANGES, [
-        { id: "focus-changes", label: "Go to step 2" },
+        { id: "focus-changes", label: "Show me" },
       ]);
     }
   }

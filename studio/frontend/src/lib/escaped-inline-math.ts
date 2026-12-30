@@ -19,6 +19,7 @@ import type {
   Tokenizer,
 } from "micromark-util-types";
 import { openCodeSpanTail } from "./markdown-code-spans.ts";
+import type { TextEdit } from "./text-edits.ts";
 
 declare module "micromark-util-types" {
   interface TokenTypeMap {
@@ -570,6 +571,7 @@ function mayCloseEscapedMath(
 export function normalizeEscapedInlineMath(
   markdown: string,
   settled?: SettledEscapedMath,
+  edits?: TextEdit[],
 ): string {
   if (!mayHoldEscapedInlineMath(markdown)) {
     return markdown;
@@ -582,9 +584,10 @@ export function normalizeEscapedInlineMath(
   const parts: string[] = [];
   let offset = 0;
   let previousCharacter = "";
-  const append = (value: string): void => {
+  const append = (value: string, source: number): void => {
     if (previousCharacter === "$" && value.startsWith("$")) {
       parts.push(" ");
+      edits?.push([source, source, 1]);
     }
     parts.push(value);
     if (value.length > 0) {
@@ -592,10 +595,12 @@ export function normalizeEscapedInlineMath(
     }
   };
   for (const range of ranges) {
-    append(markdown.slice(offset, range.start));
-    append(`$${protectMathBody(range.value)}$`);
+    append(markdown.slice(offset, range.start), offset);
+    const math = `$${protectMathBody(range.value)}$`;
+    append(math, range.start);
+    edits?.push([range.start, range.end, math.length]);
     offset = range.end;
   }
-  append(markdown.slice(offset));
+  append(markdown.slice(offset), offset);
   return parts.join("");
 }

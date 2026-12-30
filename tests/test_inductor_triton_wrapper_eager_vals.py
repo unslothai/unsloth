@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""pytorch/pytorch#181735: torch < 2.13 Inductor asserts decomposing a mutating Triton kernel under dynamic shapes."""
+"""pytorch/pytorch#181735: torch < 2.13 asserts on mutating Triton kernels with dynamic shapes."""
 
 import inspect
 import os
@@ -10,7 +10,7 @@ import sys
 import textwrap
 
 import pytest
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 torch = pytest.importorskip("torch")
 
@@ -38,7 +38,7 @@ def test_patch_only_where_torch_propagates_triton_eager_vals():
     affected = "graph_with_eager_vals" in source and "triton_kernel_wrapper_functional" in source
     try:
         module.fix_inductor_triton_wrapper_eager_vals()
-        module.fix_inductor_triton_wrapper_eager_vals()  # idempotent
+        module.fix_inductor_triton_wrapper_eager_vals()
         patched = getattr(pm.Match.replace_by_example, "_unsloth_triton_eager_vals", False)
         assert patched == (affected or getattr(before, "_unsloth_triton_eager_vals", False))
         if patched:
@@ -103,4 +103,4 @@ def test_dynamic_size1_strided_triton_mutation_compiles(tmp_path):
         getattr(pm.Match.replace_by_example, "__wrapped__", pm.Match.replace_by_example)
     )
     if "graph_with_eager_vals" in source and "triton_kernel_wrapper_functional" in source:
-        assert int(line[-1].split()[1]) >= 1  # the fallback ran (torch < 2.13)
+        assert int(line[-1].split()[1]) >= 1

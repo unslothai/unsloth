@@ -14,12 +14,20 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
+import { Copy01Icon } from "@/lib/copy-icon";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
+import { Download01Icon, Upload01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useId, useMemo, useRef, useState } from "react";
 
-import { SettingsRow } from "../components/settings-row";
-import { SettingsSection } from "../components/settings-section";
 import { COLOR_THEMES } from "../lib/color-themes";
 import {
   applyAppearanceSnapshot,
@@ -27,14 +35,15 @@ import {
   exportThemeFile,
   portableGlass,
   readAppearanceSnapshot,
-  readLoadedAppearanceSnapshot,
   readThemeFile,
-  restoreBackground,
+  rememberLook,
   withLoadableFonts,
 } from "./snapshot";
 import {
   type AppearanceTheme,
+  encodeThemeCode,
   MAX_THEME_NAME,
+  parseThemeCode,
   planThemeApply,
   type ThemeWarning,
   undoTarget,
@@ -112,18 +121,35 @@ function ExportForm({
   busy,
   setBusy,
   onClose,
-}: { busy: boolean; setBusy: (b: boolean) => void; onClose: () => void }) {
+  themeName,
+}: {
+  busy: boolean;
+  setBusy: (b: boolean) => void;
+  onClose: () => void;
+  themeName: string;
+}) {
   const t = useT();
   const id = useId();
   const [name, setName] = useState("");
   const [includeLayout, setIncludeLayout] = useState(false);
   const [includeAssets, setIncludeAssets] = useState(false);
+  const shownName = () => name.trim() || themeName;
+
+  async function copy() {
+    const code = encodeThemeCode(readAppearanceSnapshot(), shownName(), includeLayout);
+    if (!(await copyToClipboard(code))) {
+      toast.error(t(`${K}.copyFailed`));
+      return;
+    }
+    onClose();
+    toast.success(t(`${K}.copied`));
+  }
 
   async function download() {
     setBusy(true);
     try {
       const result = await exportThemeFile({
-        name: name.trim() || t(`${K}.exportNamePlaceholder`),
+        name: shownName(),
         includeLayout,
         includeAssets,
       });
@@ -158,7 +184,7 @@ function ExportForm({
             autoFocus={true}
             value={name}
             maxLength={MAX_THEME_NAME}
-            placeholder={t(`${K}.exportNamePlaceholder`)}
+            placeholder={themeName}
             disabled={busy}
             onChange={(e) => setName(e.target.value)}
           />
@@ -179,16 +205,19 @@ function ExportForm({
         />
       </div>
       <DialogFooter>
+        <Button type="submit" variant="outline" disabled={busy}>
+          <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} />
+          {t(`${K}.exportAction`)}
+        </Button>
         <Button
           type="button"
-          variant="outline"
-          disabled={busy}
-          onClick={onClose}
+          variant="dark"
+          disabled={busy || includeAssets}
+          title={includeAssets ? t(`${K}.copyNeedsFile`) : undefined}
+          onClick={() => void copy()}
         >
-          {t("common.cancel")}
-        </Button>
-        <Button type="submit" variant="dark" disabled={busy}>
-          {t(`${K}.exportAction`)}
+          <HugeiconsIcon icon={Copy01Icon} strokeWidth={1.75} />
+          {t(`${K}.copyAction`)}
         </Button>
       </DialogFooter>
     </form>
@@ -227,7 +256,7 @@ function ImportForm({
   async function apply() {
     setBusy(true);
     try {
-      const before = await readLoadedAppearanceSnapshot();
+      const { before, restore } = await rememberLook();
       const [loadable, badFonts] = applyAssets
         ? await withLoadableFonts(theme)
         : [theme, []];
@@ -251,14 +280,10 @@ function ImportForm({
             label: t(`${K}.undo`),
             // Undo puts back the whole look from before the import.
             onClick: () => {
-              applyAppearanceSnapshot(
+              void restore(
                 undoTarget(before, readAppearanceSnapshot()),
-              );
-              const restoring =
-                next.background === "keep"
-                  ? Promise.resolve(true)
-                  : restoreBackground(before.background);
-              void restoring.then((ok) =>
+                next.background !== "keep",
+              ).then((ok) =>
                 ok
                   ? toast(t(`${K}.undone`))
                   : toast.warning(t(`${K}.undoneWithoutBackground`)),
@@ -364,6 +389,8 @@ function ImportForm({
           type="button"
           variant="dark"
           data-initial-focus=""
+          // Else focus falls to the dialog, which draws its ring.
+          autoFocus={true}
           disabled={busy}
           onClick={() => void apply()}
         >
@@ -376,72 +403,162 @@ function ImportForm({
 
 type Parsed = { theme: AppearanceTheme; warnings: ThemeWarning[] };
 
-export function ThemeFileSection() {
+function PasteForm({ onParsed }: { onParsed: (parsed: Parsed) => void }) {
   const t = useT();
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [parsed, setParsed] = useState<Parsed | null>(null);
-  const [dialog, setDialog] = useState<"import" | "export" | null>(null);
-  const [busy, setBusy] = useState(false);
-  const close = () => setDialog(null);
+  const id = useId();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [text, setText] = useState("");
+  const [invalid, setInvalid] = useState(false);
 
   async function importFile(file: File) {
     const result = await readThemeFile(file).catch(() => null);
-    if (!result?.ok) {
+    if (result?.ok) onParsed(result);
+    else
       toast.error(
-        t(
-          result?.error === "tooLarge"
-            ? `${K}.fileTooLarge`
-            : `${K}.fileInvalid`,
-        ),
+        t(result?.error === "tooLarge" ? `${K}.fileTooLarge` : `${K}.fileInvalid`),
       );
+  }
+
+  function submit(value: string) {
+    const result = parseThemeCode(value);
+    if (!result.ok) {
+      setInvalid(true);
       return;
     }
-    setParsed(result);
-    setDialog("import");
+    onParsed(result);
   }
 
   return (
-    <SettingsSection title={t(`${K}.title`)}>
-      <SettingsRow label={t(`${K}.importLabel`)}>
+    <form
+      className="flex flex-col gap-6"
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit(text);
+      }}
+    >
+      <DialogHeader>
+        <DialogTitle>{t(`${K}.importCode`)}</DialogTitle>
+        <DialogDescription>{t(`${K}.pasteDescription`)}</DialogDescription>
+      </DialogHeader>
+      <div className="flex flex-col gap-1.5">
+        <Textarea
+          id={`${id}-code`}
+          autoFocus={true}
+          value={text}
+          rows={4}
+          spellCheck={false}
+          aria-label={t(`${K}.importCode`)}
+          aria-invalid={invalid || undefined}
+          placeholder={t(`${K}.pastePlaceholder`)}
+          className="max-h-40 resize-none break-all font-mono text-xs"
+          onChange={(e) => {
+            setText(e.target.value);
+            setInvalid(false);
+          }}
+          onPaste={(e) => {
+            const pasted = e.clipboardData.getData("text");
+            if (text.trim() === "" && parseThemeCode(pasted).ok) {
+              e.preventDefault();
+              submit(pasted);
+            }
+          }}
+        />
+        {invalid ? (
+          <p role="alert" className="text-xs text-destructive">
+            {t(`${K}.codeInvalid`)}
+          </p>
+        ) : null}
+      </div>
+      <DialogFooter className="sm:justify-between">
         <Button
           type="button"
           variant="outline"
-          size="sm"
-          onClick={() => inputRef.current?.click()}
+          onClick={() => fileRef.current?.click()}
         >
-          {t(`${K}.import`)}
+          {t(`${K}.chooseFile`)}
         </Button>
         <input
-          ref={inputRef}
+          ref={fileRef}
           type="file"
           accept=".json,application/json"
           className="sr-only"
           tabIndex={-1}
-          aria-label={t(`${K}.importLabel`)}
+          aria-label={t(`${K}.chooseFile`)}
           onChange={(e) => {
             const file = e.target.files?.[0];
             e.target.value = "";
             if (file) void importFile(file);
           }}
         />
-      </SettingsRow>
-      <SettingsRow label={t(`${K}.exportLabel`)}>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => setDialog("export")}
-        >
-          {t(`${K}.export`)}
+        <Button type="submit" variant="dark" disabled={text.trim() === ""}>
+          {t(`${K}.pasteContinue`)}
         </Button>
-      </SettingsRow>
+      </DialogFooter>
+    </form>
+  );
+}
+
+function IconAction({
+  icon,
+  label,
+  tooltip,
+  onClick,
+}: {
+  icon: IconSvgElement;
+  label: string;
+  tooltip: string;
+  onClick: () => void;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild={true}>
+        <button
+          type="button"
+          aria-label={label}
+          onClick={onClick}
+          className="flex size-control shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <HugeiconsIcon
+            icon={icon}
+            strokeWidth={1.75}
+            className="size-[calc(18px*var(--ui-space-scale,1))]"
+          />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="top" sideOffset={6}>
+        {tooltip}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+export function ThemeCodeActions({ themeName }: { themeName: string }) {
+  const t = useT();
+  const [parsed, setParsed] = useState<Parsed | null>(null);
+  const [dialog, setDialog] = useState<"paste" | "import" | "export" | null>(null);
+  const [busy, setBusy] = useState(false);
+  const close = () => setDialog(null);
+
+  return (
+    <>
+      <IconAction
+        icon={Upload01Icon}
+        label={t(`${K}.importCode`)}
+        tooltip={t(`${K}.importCode`)}
+        onClick={() => setDialog("paste")}
+      />
+      <IconAction
+        icon={Copy01Icon}
+        label={t(`${K}.copyCode`)}
+        tooltip={t(`${K}.copyCode`)}
+        onClick={() => setDialog("export")}
+      />
       <Dialog
         open={dialog !== null}
         onOpenChange={(open) => !open && !busy && close()}
       >
         <DialogContent
           showCloseButton={!busy}
-          // The warnings list is focusable; start on Apply instead.
           onOpenAutoFocus={(e) => {
             const target = (
               e.currentTarget as HTMLElement
@@ -453,7 +570,15 @@ export function ThemeFileSection() {
           onCloseAutoFocus={() => setParsed(null)}
         >
           {dialog === "export" ? (
-            <ExportForm busy={busy} setBusy={setBusy} onClose={close} />
+            <ExportForm busy={busy} setBusy={setBusy} onClose={close} themeName={themeName} />
+          ) : null}
+          {dialog === "paste" ? (
+            <PasteForm
+              onParsed={(next) => {
+                setParsed(next);
+                setDialog("import");
+              }}
+            />
           ) : null}
           {dialog === "import" && parsed ? (
             <ImportForm
@@ -466,6 +591,6 @@ export function ThemeFileSection() {
           ) : null}
         </DialogContent>
       </Dialog>
-    </SettingsSection>
+    </>
   );
 }

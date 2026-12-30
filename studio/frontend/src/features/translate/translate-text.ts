@@ -20,7 +20,7 @@ export type TranslatePromptOptions = {
   tone: TranslateTone;
   custom?: string | null;
   keepNames?: boolean;
-  /** The picked source language's code; null for automatic. */
+  /** null means automatic. */
   sourceCode?: string | null;
   names?: readonly NameSpelling[];
 };
@@ -72,7 +72,7 @@ function styleOf({ mode, tone }: TranslatePromptOptions): string | null {
 
 export type TranslateMessage = { role: "user"; content: string };
 
-/** Hy-MT's model-card prompts name only the target: naming the source can make Hy-MT3 reply in the source language. */
+/** Naming the source can make Hy-MT3 reply in the source language. */
 export function hyMtInstruction(options: TranslatePromptOptions): string {
   if (options.custom) return fillPlaceholders(options.custom, options);
   const style = styleOf(options);
@@ -81,7 +81,6 @@ export function hyMtInstruction(options: TranslatePromptOptions): string {
     : `Translate the following text into ${options.targetName}. Note that you should only output the translated result without any additional explanation:`;
 }
 
-/** For a general chat model, which answers a bare question instead of translating it. */
 export function generalInstruction(options: TranslatePromptOptions): string {
   if (options.custom) return fillPlaceholders(options.custom, options);
   const style = styleOf(options);
@@ -111,7 +110,7 @@ export function hyMtMessages(
   ];
 }
 
-/** One user turn with the text in tags: a system prompt plus bare text reads as a request to acknowledge. */
+/** A system prompt plus bare text reads as a request to acknowledge. */
 export function generalMessages(
   text: string,
   options: TranslatePromptOptions,
@@ -124,7 +123,7 @@ export function generalMessages(
   ];
 }
 
-/** Only a reasoning block that opens the reply: tags further in are the translation's own. */
+/** Only a leading reasoning block: later tags belong to the translation. */
 export function stripLeadingReasoning(raw: string): string {
   const text = raw.trimStart();
   if (!/^<think>/i.test(text)) return raw;
@@ -137,7 +136,7 @@ export type TranslateChunk = {
   after: string;
 };
 
-// Hy-MT2 1.8B drops whole paragraphs from passages near 1,600 characters; 1,000 keeps them.
+// Hy-MT2 1.8B drops paragraphs near 1,600 characters; 1,000 keeps them.
 export const TRANSLATE_CHUNK_CHARS = 1000;
 
 const CLOSE = String.raw`["'”’)\]」』）]*`;
@@ -188,7 +187,6 @@ function splitLongLine(line: string, limit: number): TranslateChunk[] {
       const space = rest.lastIndexOf(" ", limit);
       cut = space > limit / 2 ? space + 1 : limit;
     }
-    // Never between the two halves of a surrogate pair: each half alone is a broken character.
     if (cut > 1 && /[\uD800-\uDBFF]/.test(rest[cut - 1])) cut -= 1;
     const piece = rest.slice(0, cut);
     const text = piece.trimEnd();
@@ -267,7 +265,6 @@ const UNSPACED_START = new RegExp(`^${UNSPACED}`, "u");
 // `$`-anchored regexes scan the whole string, and this runs per streamed token.
 const TAIL = 64;
 
-/** Re-spaces a passage boundary for the target script, unless the source put a space between Chinese or Japanese text. */
 export function joinPassage(
   output: string,
   piece: string,

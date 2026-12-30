@@ -121,20 +121,22 @@ def _drive(coro):
     return asyncio.new_event_loop().run_until_complete(coro)
 
 
-def test_explicit_key_sends_request_headers_without_saved_lookup(monkeypatch):
+def test_explicit_key_sends_request_headers_and_only_the_saved_wait_limit(monkeypatch):
     from models.inference import ChatCompletionRequest
     from routes import inference as inf_mod
 
     class ClientReached(Exception):
         pass
 
-    monkeypatch.setattr(
-        inf_mod.providers_db,
-        "get_provider",
-        lambda _provider_id: (_ for _ in ()).throw(
-            AssertionError("explicit keys must not bind saved metadata")
-        ),
-    )
+    saved = {
+        "provider_type": "custom",
+        "base_url": "https://old.example/v1",
+        "api_type": "responses",
+        "extra_headers": {"X-Old": "1"},
+        "is_enabled": True,
+        "first_token_timeout_minutes": 0,
+    }
+    monkeypatch.setattr(inf_mod.providers_db, "get_provider", lambda _provider_id: dict(saved))
     monkeypatch.setattr(
         inf_mod,
         "resolve_provider_api_key_or_400",
@@ -163,6 +165,7 @@ def test_explicit_key_sends_request_headers_without_saved_lookup(monkeypatch):
         "api_key": "replacement-key",
         "api_type": "chat_completions",
         "extra_headers": HEADERS,
+        "first_token_timeout_minutes": 0,
     }
 
 
@@ -192,6 +195,7 @@ def test_saved_headers_follow_the_saved_key_gate(monkeypatch, may_use_saved):
         "is_enabled": True,
         "reasoning_config": None,
         "extra_headers": {"X-Gateway-Token": "saved-secret"},
+        "first_token_timeout_minutes": 0,
     }
     monkeypatch.setattr(inf_mod.providers_db, "get_provider", lambda _pid: dict(row))
     monkeypatch.setattr(inf_mod, "_request_may_use_saved_provider_key", lambda _r: may_use_saved)
@@ -211,6 +215,7 @@ def test_saved_headers_follow_the_saved_key_gate(monkeypatch, may_use_saved):
         _drive(inf_mod._proxy_to_external_provider(payload, request))
     sent = reached.value.args[0].get("extra_headers")
     assert sent == ({"X-Gateway-Token": "saved-secret"} if may_use_saved else None)
+    assert reached.value.args[0]["first_token_timeout_minutes"] == 0
 
 
 def test_saved_extra_headers_helper_honours_api_keys(monkeypatch):

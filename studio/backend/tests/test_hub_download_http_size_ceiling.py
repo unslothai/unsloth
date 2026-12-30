@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""HTTP size-limit transport selection and recovery tests."""
-
 from __future__ import annotations
 
 import sys
@@ -32,7 +30,6 @@ class _Sibling:
 
 
 def _flash_next_siblings() -> list[_Sibling]:
-    """A two-variant GGUF repo: one variant past the ceiling, one under it."""
     return [
         _Sibling("UD-Q5_K_XL/M-UD-Q5_K_XL-00001-of-00002.gguf", _OVERSIZED),
         _Sibling("UD-Q5_K_XL/M-UD-Q5_K_XL-00002-of-00002.gguf", 43_500_000_000),
@@ -74,7 +71,6 @@ def test_transport_unavailable_reason_is_size_aware():
 
 
 def test_the_size_is_measured_per_variant_not_per_repo(monkeypatch):
-    """The 46GB variant in a repo that also holds a 54GB one keeps HTTP."""
     monkeypatch.setattr(dl, "_repo_siblings", lambda *a, **k: tuple(_flash_next_siblings()))
     assert (
         dl.largest_download_file_bytes("model", "unsloth/M-GGUF", variant = "ud-q5_k_xl")
@@ -99,7 +95,6 @@ def test_a_scoped_file_list_is_measured_on_its_own_files(monkeypatch):
 
 
 def test_a_model_snapshot_is_measured_on_the_files_it_actually_fetches(monkeypatch):
-    """Ignored exports must not affect snapshot transport selection."""
     monkeypatch.setattr(dl, "_repo_siblings", lambda *a, **k: tuple(_flash_next_siblings()))
     assert dl.largest_download_file_bytes("model", "unsloth/M-GGUF") == 1_024
 
@@ -131,7 +126,6 @@ def test_an_unresolvable_variant_measures_nothing(monkeypatch):
 
 
 def test_a_finalized_blob_is_not_a_file_this_download_has_to_fetch(monkeypatch, tmp_path):
-    """A finalized oversized shard must not block HTTP for smaller remaining files."""
     siblings = _flash_next_siblings()
     monkeypatch.setattr(dl, "_repo_siblings", lambda *a, **k: tuple(siblings))
     oversized = next(s for s in siblings if s.size == _OVERSIZED)
@@ -152,7 +146,6 @@ def test_a_finalized_blob_is_not_a_file_this_download_has_to_fetch(monkeypatch, 
 
 
 def test_a_scoped_job_is_measured_on_its_own_file_list(monkeypatch):
-    """Scoped jobs must use metadata files instead of their synthetic variant key."""
     monkeypatch.setattr(dl, "_repo_siblings", lambda *a, **k: tuple(_flash_next_siblings()))
     metadata = _types.SimpleNamespace(
         variant = "@ab-big",
@@ -204,7 +197,6 @@ def test_auto_still_defers_to_the_verdict_under_the_ceiling(monkeypatch):
 
 
 def test_an_explicit_https_request_is_rejected_by_name(monkeypatch):
-    """An impossible explicit HTTP request should fail instead of switching transport."""
     monkeypatch.setattr(dl, "resolve_effective_use_xet", lambda requested: requested)
     use_xet, _ = dl.resolve_requested_use_xet("http", False, largest_file_bytes = _OVERSIZED)
     assert use_xet is False
@@ -219,7 +211,6 @@ def test_an_explicit_https_request_is_rejected_by_name(monkeypatch):
 
 
 def test_an_install_without_hf_xet_is_told_that_too(monkeypatch):
-    """Report when the only suitable transport is also unavailable."""
     monkeypatch.setattr(
         download_registry.importlib.util,
         "find_spec",
@@ -334,7 +325,6 @@ def _ladder_setup(
     stall_message = None,
     probe = True,
 ):
-    """Set up the recovery ladder without a real worker."""
     from hub.utils import state_dir
 
     _WATCHDOG_STARTS.clear()
@@ -369,7 +359,6 @@ def _run_worker(registry, key, proc):
 
 
 def test_the_ladder_does_not_spend_the_job_on_a_doomed_http_retry(monkeypatch, tmp_path):
-    """An oversized download must not fall back to HTTP."""
     _ladder_setup(monkeypatch, tmp_path, largest_file_bytes = _OVERSIZED)
     monkeypatch.setattr(dl, "_xet_attempt_budget", lambda: 2)
     rungs: list = []
@@ -390,7 +379,6 @@ def test_the_ladder_does_not_spend_the_job_on_a_doomed_http_retry(monkeypatch, t
 
 
 def test_an_oversized_download_still_gets_its_xet_retry(monkeypatch, tmp_path):
-    """HTTP unavailability must not remove the Xet retry."""
     _ladder_setup(
         monkeypatch,
         tmp_path,
@@ -426,7 +414,6 @@ def test_a_download_under_the_ceiling_keeps_its_http_rung(monkeypatch, tmp_path)
 
 
 def test_a_failed_xet_respawn_does_not_drop_to_https_either(monkeypatch, tmp_path):
-    """A failed Xet respawn must not bypass HTTP eligibility checks."""
     from hub.utils import state_dir
 
     monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
@@ -472,7 +459,6 @@ def _boom_spawn(*_args, **_kwargs):
 
 
 def test_the_rung_is_judged_on_the_cache_the_worker_leaves_behind(monkeypatch, tmp_path):
-    """Judge HTTP eligibility from the cache left by the failed Xet worker."""
     siblings = _flash_next_siblings()
     oversized = next(s for s in siblings if s.size == _OVERSIZED)
     blobs = tmp_path / "models--unsloth--M-GGUF" / "blobs"
@@ -509,7 +495,6 @@ def test_the_rung_is_judged_on_the_cache_the_worker_leaves_behind(monkeypatch, t
 
 
 def test_a_final_xet_attempt_with_no_http_rung_is_still_watched(monkeypatch, tmp_path):
-    """Watch the final Xet attempt even when no retry remains."""
     _ladder_setup(
         monkeypatch,
         tmp_path,
@@ -539,8 +524,6 @@ def _metadata_of(registry, key):
 
 
 class _OneShotHfApi:
-    """Answer ``repo_info`` once, then fail the way a dropped connection does."""
-
     calls = 0
 
     def __init__(self, token = None):
@@ -554,7 +537,6 @@ class _OneShotHfApi:
 
 
 def _hub_answers_once(monkeypatch):
-    """Install a hub whose second listing fails, with the sibling TTL already elapsed."""
     import time as _time
     import huggingface_hub
 
@@ -573,7 +555,6 @@ def _hub_answers_once(monkeypatch):
 
 
 def test_a_failed_refresh_serves_the_listing_it_already_read(monkeypatch):
-    """A dropped refresh must not turn a measured size into an unmeasured one."""
     _hub_answers_once(monkeypatch)
 
     first = dl.largest_download_file_bytes("model", "unsloth/M-GGUF", variant = "ud-q5_k_xl")
@@ -585,7 +566,6 @@ def test_a_failed_refresh_serves_the_listing_it_already_read(monkeypatch):
 
 
 def test_filling_the_cache_evicts_one_entry_not_all_of_them(monkeypatch):
-    """An in-flight download's listing must survive unrelated traffic."""
     import huggingface_hub
 
     dl._REPO_SIBLINGS.clear()
@@ -604,7 +584,6 @@ def test_filling_the_cache_evicts_one_entry_not_all_of_them(monkeypatch):
 
 
 def test_the_http_rung_stays_closed_when_the_refresh_fails(monkeypatch, tmp_path):
-    """The post-exit recheck must not reopen HTTP on metadata it could not refresh."""
     _hub_answers_once(monkeypatch)
     blobs = tmp_path / "models--unsloth--M-GGUF" / "blobs"
     blobs.mkdir(parents = True)
@@ -632,7 +611,6 @@ def test_the_http_rung_stays_closed_when_the_refresh_fails(monkeypatch, tmp_path
 
 
 def test_a_finalized_shard_still_reopens_http_on_a_failed_refresh(monkeypatch, tmp_path):
-    """Whether the oversized shard landed is read from the local cache, not from the hub."""
     _hub_answers_once(monkeypatch)
     oversized = next(s for s in _flash_next_siblings() if s.size == _OVERSIZED)
     blobs = tmp_path / "models--unsloth--M-GGUF" / "blobs"
@@ -661,7 +639,6 @@ def test_a_finalized_shard_still_reopens_http_on_a_failed_refresh(monkeypatch, t
 
 
 def _record_probe_tokens(monkeypatch) -> list:
-    """Capture the token every ``repo_info`` call is made under."""
     import huggingface_hub
 
     seen: list = []
@@ -680,7 +657,7 @@ def _record_probe_tokens(monkeypatch) -> list:
 
 
 def test_a_caller_denied_the_ambient_login_measures_anonymously(monkeypatch):
-    """``token=None`` would borrow the backend's saved login; ``False`` is the anonymous sentinel."""
+    """token=None would borrow the backend's saved login; False is the anonymous sentinel."""
     seen = _record_probe_tokens(monkeypatch)
 
     dl.largest_download_file_bytes(
@@ -701,7 +678,6 @@ def test_a_ui_session_still_measures_under_the_ambient_login(monkeypatch):
 
 
 def test_an_anonymous_probe_does_not_read_an_ambient_cache_entry(monkeypatch):
-    """The two boundaries take separate cache identities, so neither serves the other."""
     seen = _record_probe_tokens(monkeypatch)
 
     dl.largest_download_file_bytes("model", "unsloth/M-GGUF", allow_ambient_token = True)
@@ -712,7 +688,6 @@ def test_an_anonymous_probe_does_not_read_an_ambient_cache_entry(monkeypatch):
 
 
 def test_the_watcher_probes_under_the_jobs_own_boundary(monkeypatch, tmp_path):
-    """Every rung of the ladder measures with the token policy the job started under."""
     seen = _record_probe_tokens(monkeypatch)
     blobs = tmp_path / "models--unsloth--M-GGUF" / "blobs"
     blobs.mkdir(parents = True)
@@ -746,7 +721,6 @@ def test_the_watcher_probes_under_the_jobs_own_boundary(monkeypatch, tmp_path):
 
 
 def _request_path(monkeypatch):
-    """Take a model download request as far as the transport decision, then stop."""
     from hub.services.models import downloads as model_downloads
 
     monkeypatch.setattr(dl, "_repo_siblings", lambda *a, **k: tuple(_flash_next_siblings()))
@@ -771,7 +745,7 @@ _BIG_SHARD = "UD-Q5_K_XL/M-UD-Q5_K_XL-00001-of-00002.gguf"
 
 
 def test_files_without_a_scope_id_do_not_decide_the_transport(monkeypatch):
-    """``files`` is ignored without ``scope_id``, so it must not shrink the measured size."""
+    """files is ignored without scope_id, so it must not shrink the measured size."""
     model_downloads = _request_path(monkeypatch)
 
     with pytest.raises(HTTPException) as excinfo:
@@ -786,7 +760,6 @@ def test_files_without_a_scope_id_do_not_decide_the_transport(monkeypatch):
 
 
 def test_an_ignored_file_list_does_not_refuse_a_download_that_fits(monkeypatch):
-    """The other direction: an ignored oversized name must not reject a valid snapshot."""
     model_downloads = _request_path(monkeypatch)
 
     result = _download(model_downloads, files = [_BIG_SHARD])
@@ -827,7 +800,6 @@ def test_modelscope_capabilities_offer_http_only(modelscope_source):
 
 
 def _worker_main_exit_code(monkeypatch, tmp_path) -> int:
-    """Run the worker's main into the hub's real size check, stopping at the request that follows it."""
     from huggingface_hub import constants, file_download
 
     from hub.workers import hf_download
@@ -884,7 +856,7 @@ def test_a_real_scope_is_still_measured_on_its_files(monkeypatch):
 
 
 def test_nothing_left_to_fetch_is_zero_not_unknown(monkeypatch, tmp_path):
-    """A carried measurement only stands over an unknown, so the two must not share a value."""
+    """A carried size only replaces an unknown one, so zero and unknown must differ."""
     siblings = [_Sibling("only.gguf", _OVERSIZED)]
     monkeypatch.setattr(dl, "_repo_siblings", lambda *a, **k: tuple(siblings))
     blobs = tmp_path / "models--unsloth--M-GGUF" / "blobs"
@@ -900,7 +872,6 @@ def test_nothing_left_to_fetch_is_zero_not_unknown(monkeypatch, tmp_path):
 
 
 def _evicting_probe(values):
-    """A probe that measures once and is then unable to measure at all."""
     remaining = list(values)
 
     def _probe(*_a, **_k):
@@ -910,7 +881,6 @@ def _evicting_probe(values):
 
 
 def test_an_evicted_listing_does_not_reopen_the_http_rung(monkeypatch, tmp_path):
-    """Losing the cached listing must not turn a measured size back into an unknown one."""
     _ladder_setup(monkeypatch, tmp_path, largest_file_bytes = None, probe = False)
     monkeypatch.setattr(dl, "_xet_attempt_budget", lambda: 1)
     monkeypatch.setattr(dl, "_largest_file_bytes_for_job", _evicting_probe([_OVERSIZED]))
@@ -931,7 +901,6 @@ def test_an_evicted_listing_does_not_reopen_the_http_rung(monkeypatch, tmp_path)
 
 
 def test_a_finalized_shard_still_overrides_the_carried_size(monkeypatch, tmp_path):
-    """A fresh measurement always wins; only an unmeasurable one defers to the carried size."""
     _ladder_setup(monkeypatch, tmp_path, largest_file_bytes = None, probe = False)
     monkeypatch.setattr(dl, "_xet_attempt_budget", lambda: 1)
     monkeypatch.setattr(dl, "_largest_file_bytes_for_job", _evicting_probe([_OVERSIZED, 0]))
@@ -947,7 +916,6 @@ def test_a_finalized_shard_still_overrides_the_carried_size(monkeypatch, tmp_pat
 
 
 def test_the_carried_size_survives_a_xet_retry(monkeypatch, tmp_path):
-    """The next rung inherits it, so an hours-long job never measures from scratch alone."""
     _ladder_setup(
         monkeypatch,
         tmp_path,

@@ -1,12 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel (gloo CPU, 2 ranks, fp32) over unsloth_zoo's frozen packed expert stacks (NVFP4, MXFP8, MXFP4)
-vs one process: loss, every gradient and the saved adapter after one SGD step.
-
-The stacks are cut by expert index: the codes, block scales and per-expert global scales are all expert-major.
-Also covered: UNSLOTH_MOE_EXPERTS_QUANTIZE on stacks expert parallel loading already cut to this rank's experts
-(the quantized stack keeps the cut's mark, so the block still shards), and tensor parallel still refusing packed
-stacks (it cannot regather them)."""
 
 import multiprocessing
 import os
@@ -30,6 +23,7 @@ import torch  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_shared"))
 
 FORMATS = ("nvfp4", "mxfp8", "mxfp4")
+NUM_EXPERTS = 4
 _SEQ = (7, 5)
 
 
@@ -51,7 +45,6 @@ def _requirements():
 
 
 def _zoo_backend(device = "cpu"):
-    """unsloth_zoo's MoE backend on the transformers 5 Qwen3-MoE experts, as Unsloth installs it."""
     from transformers.models.qwen3_moe import modeling_qwen3_moe as mod
     from unsloth_zoo.temporary_patches import moe_utils as mu
     from unsloth_zoo.temporary_patches import mxfp4 as mx
@@ -71,7 +64,6 @@ _DECODES = [0]
 
 
 def _uses():
-    """Packed expert calls so far: zoo's packed grouped op (NVFP4 / MXFP8), or an MXFP4 stack decode."""
     import unsloth_zoo.packed_experts as pe
     from unsloth_zoo.mxfp4_dequant import Mxfp4ExpertParam
 
@@ -96,8 +88,11 @@ def _modules():
     )
 
 
-def _base(seed = 0):
+def _base(seed = 0, num_experts = None):
     from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
+
+    # Read NUM_EXPERTS at call time: test_ep_one_expert_load_sites_gloo.py sets it.
+    num_experts = NUM_EXPERTS if num_experts is None else num_experts
 
     config = Qwen3MoeConfig(
         vocab_size = 128,
@@ -108,7 +103,7 @@ def _base(seed = 0):
         num_attention_heads = 2,
         num_key_value_heads = 1,
         head_dim = 32,
-        num_experts = 4,
+        num_experts = num_experts,
         num_experts_per_tok = 2,
         decoder_sparse_step = 1,
         mlp_only_layers = [],
@@ -121,9 +116,9 @@ def _base(seed = 0):
 def _quantize(model, fmt):
     import unsloth_zoo.packed_experts as pe
 
-    if fmt == "bf16_stacks":  # the same backend on the plain 16-bit stacks: the precision baseline
+    if fmt == "bf16_stacks":  # The plain 16-bit stacks are the precision baseline.
         return
-    if fmt.endswith("_dense"):  # the packed values, dequantized to plain stacks
+    if fmt.endswith("_dense"):
         _quantize(model, fmt[: -len("_dense")])
         for module in model.modules():
             for name in ("gate_up_proj", "down_proj"):
@@ -230,8 +225,7 @@ def _case_packed(
 
     model = _base().to(device)
     if preload:
-        # What expert parallel loading leaves: each 16-bit stack already cut to this rank's experts, marked; then
-        # from_pretrained's UNSLOTH_MOE_EXPERTS_QUANTIZE pass quantizes the cut stacks.
+        # Mimic expert parallel loading: cut and mark the 16-bit stacks, then quantize them.
         ranks = tuple(mesh.mesh.tolist())
         for module in model.modules():
             for name in ("gate_up_proj", "down_proj"):
@@ -256,10 +250,10 @@ def _case_packed(
     packed = _packed_names(model)
     shapes = {n: tuple(p.shape) for n, p in model.named_parameters() if n in packed}
     whole = dict(ref.named_parameters())
-    # Bitwise: this rank's decoded experts are the one-process stack's rows [lo, hi) (codes and scales cut alike).
     bitwise = all(
         torch.equal(
-            p.dequantize(torch.float32), whole[n].dequantize(torch.float32)[2 * rank : 2 * rank + 2]
+            p.dequantize(torch.float32),
+            whole[n].dequantize(torch.float32)[p.shape[0] * rank : p.shape[0] * (rank + 1)],
         )
         for n, p in model.named_parameters()
         if n in packed
@@ -301,6 +295,107 @@ def _case_packed(
         ),
         "adapter": (_adapter(got_dir), _adapter(want_dir)) if rank == 0 else None,
     }
+
+
+def _nf4_on_cpu():
+    """Zoo gates NF4 to CUDA, but bitsandbytes quantizes on CPU too, so flag the forward to route."""
+    import unsloth_zoo.packed_experts as pe
+    from transformers.models.qwen3_moe import modeling_qwen3_moe as mod
+
+    pe._nf4_device_ok = lambda param: True
+    mod.Qwen3MoeExperts.forward._unsloth_moe_forward = True
+
+
+def _preload(tpn, model, rank, world, ranks):
+    for module in model.modules():
+        for name in ("gate_up_proj", "down_proj"):
+            p = module._parameters.get(name)
+            if p is not None and p.dim() == 3:
+                module._parameters[name] = tpn._preload_expert_plain(module, p, rank, world, ranks)
+
+
+def _case_nf4_one_expert(
+    rank,
+    world,
+    tmp,
+    per_rank = 1,
+):
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+    import unsloth_zoo.packed_experts as pe
+
+    _zoo_backend()
+    _nf4_on_cpu()
+    tpn, epn, loader = _modules()
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
+    ranks = tuple(mesh.mesh.tolist())
+    E = world * per_rank
+    ref = _base(num_experts = E)
+    rows = [_rows(128, r) for r in range(world)]
+    n = sum(int((lab[:, 1:] != -100).sum()) for _, lab in rows)
+    with torch.no_grad():
+        want = sum(float(_sum_loss(ref, i, lab)) for i, lab in rows) / n
+
+    bare = _base(num_experts = E)
+    _preload(tpn, bare, rank, world, ranks)
+    preloaded = loader._expert_preloads(bare)
+    assert pe.quantize_moe_expert_stacks(bare, "nf4") == 4
+    loader._restore_expert_preloads(preloaded)
+    problem = tpn.expert_shard_problem(tpn.moe_blocks_with_experts(bare)[0], world)
+
+    model = _base(num_experts = E)
+    _preload(tpn, model, rank, world, ranks)
+    os.environ["UNSLOTH_MOE_EXPERTS_QUANTIZE"] = "nf4"
+    try:
+        quantized = loader.quantize_moe_experts_if_requested(model)
+    finally:
+        os.environ.pop("UNSLOTH_MOE_EXPERTS_QUANTIZE", None)
+    epn.apply_expert_parallel(model, mesh)
+    whole = dict(ref.named_parameters())
+    stacks = {
+        n: p for n, p in model.named_parameters() if n.endswith(("gate_up_proj", "down_proj"))
+    }
+    with torch.no_grad():
+        got = _sum_loss(model, *rows[rank]) / n
+        dist.all_reduce(got)
+    return {
+        "problem": problem,
+        "quantized": quantized,
+        "types": sorted({type(p).__name__ for p in stacks.values()}),
+        "rows": per_rank == 1
+        and all(torch.equal(p, whole[n][rank : rank + 1]) for n, p in stacks.items()),
+        "loss": (float(got), want),
+    }
+
+
+def test_ep_nf4_one_expert_per_rank_stays_16bit():
+    """E == ep: a 4-bit shard keeps 2 experts per rank, so 1-expert NF4 codes would misroute."""
+    bnb = pytest.importorskip("bitsandbytes")
+    try:
+        bnb.functional.quantize_4bit(torch.randn(64, 64), blocksize = 64, quant_type = "nf4")
+    except Exception:
+        pytest.skip("bitsandbytes without CPU 4-bit quantization")
+    for r in _spawn("_case_nf4_one_expert"):
+        assert r is not None and "error" not in r, r
+        assert r["problem"] is not None and "1 per rank" in r["problem"], r["problem"]
+        assert r["quantized"] == 0 and r["types"] == ["Parameter"], r
+        assert r["rows"], "a rank's 16-bit expert is not the one-process stack's row"
+        got, want = r["loss"]
+        assert got == pytest.approx(want, rel = 1e-5), r["loss"]
+
+
+def test_ep_nf4_two_experts_per_rank_still_quantizes():
+    bnb = pytest.importorskip("bitsandbytes")
+    try:
+        bnb.functional.quantize_4bit(torch.randn(64, 64), blocksize = 64, quant_type = "nf4")
+    except Exception:
+        pytest.skip("bitsandbytes without CPU 4-bit quantization")
+    for r in _spawn("_case_nf4_one_expert", per_rank = 2):
+        assert r is not None and "error" not in r, r
+        assert r["problem"] is None, r["problem"]
+        assert r["quantized"] == 4 and r["types"] == ["Params4bit"], r
+        got, want = r["loss"]
+        assert got == pytest.approx(want, rel = 1e-3), r["loss"]
 
 
 def _case_tp_refuses(rank, world, tmp, fmt):
@@ -371,19 +466,13 @@ def _check(results):
     assert all(r is not None and "error" not in r and "refused" not in r for r in results), results
     for rank, r in enumerate(results):
         assert len(r["packed"]) == 4, r["packed"]
-        assert r["tags"] == ["4bit"], r[
-            "tags"
-        ]  # frozen quantized stacks: never gathered, never in the adapter
+        assert r["tags"] == ["4bit"], r["tags"]
         for name, shape in r["shapes"].items():
-            assert shape[0] == 2, (name, shape)  # 2 of the 4 experts per rank
+            assert shape[0] == 2, (name, shape)
         assert r["bitwise"], "a rank's packed experts are not the one-process stack's rows"
         engaged, ref_engaged = r["engaged"]
-        assert engaged > 0 and ref_engaged > 0, r[
-            "engaged"
-        ]  # the packed grouped op ran, not a dense copy
-        # The packed GEMM groups experts in chunks of the stack it holds (4 in one process, 2 per rank here), so
-        # fp32 sums round differently: about 1e-6 relative on the loss, the size of the gap between the packed
-        # path and the same values as plain stacks in one process. A mis-cut scale or expert is orders larger.
+        assert engaged > 0 and ref_engaged > 0, r["engaged"]
+        # fp32 sums differ since the GEMM holds 4 experts vs 2 per rank; a mis-cut is orders larger.
         got, want = r["loss"]
         assert got == pytest.approx(want, rel = 1e-5), r["loss"]
         got, want = r["grads"]

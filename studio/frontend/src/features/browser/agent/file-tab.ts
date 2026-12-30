@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// No imports: executor.ts loads this without the file viewers.
+// No imports: executor.ts loads this without viewers.
 
 export type FileTabKind = "preview" | "text" | "document" | "image" | "media" | "other";
 
@@ -35,7 +35,7 @@ export function numberedLines(text: string, start: number): { text: string; note
 
 const count = (source: string, part: string) => source.split(part).length - 1;
 
-/** Errors are this tool's own words: they reach the model outside the untrusted-content fence. */
+/** Errors skip the untrusted-content fence: use only our words. */
 export function applyFileEdit(source: string, edit: FileEdit): { text: string; line: number } | { error: string } {
   if (edit.content !== undefined) return { text: edit.content, line: 1 };
   let old = edit.oldText ?? "";

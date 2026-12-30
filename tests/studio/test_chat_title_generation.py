@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Regression checks for Unsloth chat title generation context."""
-
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 
@@ -23,7 +22,7 @@ def _source_until(src: str, anchor: str, end_anchor: str) -> str:
 
 
 def _balanced_block(src: str, anchor: str) -> str:
-    # Brace-counting only; assumes no unbalanced braces in strings, regexes, or comments.
+    # Assumes no unbalanced braces in strings, regexes or comments.
     start = src.find(anchor)
     assert start != -1, f"anchor {anchor!r} not found"
     body_start = src.find("{", start)
@@ -39,6 +38,19 @@ def _balanced_block(src: str, anchor: str) -> str:
             if depth == 0:
                 return src[start : index + 1]
     raise AssertionError(f"unbalanced block after {anchor!r}")
+
+
+def _title_resolution_block(src: str) -> str:
+    """generateTitle picks the title itself or delegates to one local helper (#22468)."""
+    generate = _balanced_block(src, "async generateTitle(remoteId")
+    if "messages.findIndex" in generate:
+        return generate
+    callees = set(re.findall(r"\b(\w+)\(remoteId, messages\)", generate)) - {"generateTitle"}
+    assert (
+        len(callees) == 1
+    ), f"generateTitle neither picks the title itself nor delegates to one helper: {sorted(callees)}"
+    (helper,) = callees
+    return _balanced_block(src, f"async function {helper}(")
 
 
 def test_title_model_payload_includes_optional_assistant_reply():
@@ -57,10 +69,7 @@ def test_title_model_payload_includes_optional_assistant_reply():
 
 
 def test_generate_title_passes_first_assistant_reply_after_first_user():
-    block = _balanced_block(
-        RUNTIME_TSX.read_text(encoding = "utf-8"),
-        "async generateTitle(remoteId",
-    )
+    block = _title_resolution_block(RUNTIME_TSX.read_text(encoding = "utf-8"))
 
     assert 'const firstUserIndex = messages.findIndex((m) => m.role === "user");' in block
     assert 'm.role === "assistant" && i > firstUserIndex' in block
@@ -70,7 +79,7 @@ def test_generate_title_passes_first_assistant_reply_after_first_user():
 def test_tool_call_only_first_assistant_still_uses_first_user_message():
     source = RUNTIME_TSX.read_text(encoding = "utf-8")
     extract_block = " ".join(_balanced_block(source, "function extractTextParts").split())
-    generate_block = " ".join(_balanced_block(source, "async generateTitle(remoteId").split())
+    generate_block = " ".join(_title_resolution_block(source).split())
 
     assert (
         '.filter((p): p is Extract<typeof p, { type: "text" }> => p.type === "text")'
@@ -90,10 +99,7 @@ def test_tool_call_only_first_assistant_still_uses_first_user_message():
 
 
 def test_auto_title_disabled_uses_deterministic_user_text_fallback():
-    block = _balanced_block(
-        RUNTIME_TSX.read_text(encoding = "utf-8"),
-        "async generateTitle(remoteId",
-    )
+    block = _title_resolution_block(RUNTIME_TSX.read_text(encoding = "utf-8"))
     auto_title_off = _balanced_block(block, "if (!autoTitle)")
 
     assert "fallbackTitleFromUserText(userText)" in auto_title_off
@@ -103,7 +109,7 @@ def test_auto_title_disabled_uses_deterministic_user_text_fallback():
 def test_reply_stamps_the_checkpoint_its_request_captured():
     source = " ".join(CHAT_ADAPTER_TS.read_text(encoding = "utf-8").split())
 
-    assert source.count("modelId: params.checkpoint,") == 3
+    assert source.count("modelId: params.checkpoint,") == 4
     assert "modelId: useChatRuntimeStore.getState().params" not in source
     assert "const externalRouting = resolveExternalRouting(params.checkpoint);" in source
     assert (

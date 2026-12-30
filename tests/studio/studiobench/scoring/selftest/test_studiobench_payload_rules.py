@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regression tests that reproduce the shape of four wrong published numbers, not just their class."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -11,7 +9,6 @@ from tests.studio.studiobench.scoring import payload_rules
 
 
 def _ladder_payload() -> list[dict]:
-    """Withdrawn headline run: 100K completes on both arms; the 1M treatment cell does not."""
     rows: list[dict] = []
     for cell_id, n_windows, completed in (
         ("r100K.base.rep0", 17, True),
@@ -80,7 +77,6 @@ def test_a_normal_metric_is_still_comparable():
 
 
 def _censored_payload() -> list[dict]:
-    """`open_ms` measured at 100K and censored at 500K, which is what the ladder actually did."""
     rows: list[dict] = []
     for cell_id, censored in (
         ("r100K.base.rep0", False),
@@ -165,7 +161,6 @@ def _meta(
 
 
 def test_a_probed_or_calibration_run_is_not_comparable_with_a_clean_one():
-    """A probed or injected run must not be comparable with a clean one; they change what is measured."""
     corpus = "ac9d5d8e37be2a3844deed559fde6070247ad2322377295fb383b60b5eec5a0c"
     clean = _meta(corpus)
     for field, probed_value in (
@@ -186,7 +181,6 @@ def test_a_probed_or_calibration_run_is_not_comparable_with_a_clean_one():
 
 
 def test_a_payload_written_before_the_probe_fields_existed_still_matches_a_clean_run():
-    """click_probe is read through bool, so legacy payloads that omit it still match clean runs."""
     corpus = "ac9d5d8e37be2a3844deed559fde6070247ad2322377295fb383b60b5eec5a0c"
     legacy = _meta(corpus)
     legacy.pop("click_probe", None)
@@ -196,7 +190,6 @@ def test_a_payload_written_before_the_probe_fields_existed_still_matches_a_clean
 
 
 def test_a_resumed_payload_is_keyed_on_the_ladder_it_grew_into(tmp_path):
-    """A resumed payload is keyed on the ladder it grew into, not the one-rung header it started as."""
     corpus = "ac9d5d8e37be2a3844deed559fde6070247ad2322377295fb383b60b5eec5a0c"
     first = _meta(corpus)
     first["rungs"] = ["100K"]
@@ -214,7 +207,6 @@ def test_a_resumed_payload_is_keyed_on_the_ladder_it_grew_into(tmp_path):
 
 
 def test_a_payload_whose_headers_disagree_has_no_key_at_all():
-    """Headers that disagree on tool_version yield no key at all, since neither value describes the file."""
     corpus = "ac9d5d8e37be2a3844deed559fde6070247ad2322377295fb383b60b5eec5a0c"
     before = _meta(corpus)
     before["tool_version"] = "0.1.0"
@@ -225,7 +217,6 @@ def test_a_payload_whose_headers_disagree_has_no_key_at_all():
 
 
 def test_the_key_is_computed_over_the_fields_it_explains():
-    """The key is hashed over the same fields its explanation lists, so the two cannot drift apart."""
     corpus = "ac9d5d8e37be2a3844deed559fde6070247ad2322377295fb383b60b5eec5a0c"
     a = _meta(corpus)
     nested = {"engine", "system", "machine", "node"}
@@ -242,7 +233,6 @@ def test_the_key_is_computed_over_the_fields_it_explains():
 
 
 def test_a_payload_from_another_host_is_not_comparable():
-    """Engine cannot identify the host: Darwin and Linux both default to webkit, so platform is keyed."""
     corpus = "ac9d5d8e37be2a3844deed559fde6070247ad2322377295fb383b60b5eec5a0c"
     linux = _meta(corpus)
     linux["platform"] = {"engine": "webkit", "system": "Linux", "machine": "x86_64"}
@@ -255,7 +245,6 @@ def test_a_payload_from_another_host_is_not_comparable():
 
 
 def test_two_linux_boxes_are_not_one_host():
-    """Two Linux x86_64 hosts share system and machine, so the node name must be keyed or they match."""
     corpus = "ac9d5d8e37be2a3844deed559fde6070247ad2322377295fb383b60b5eec5a0c"
     here, there = _meta(corpus), _meta(corpus)
     here["platform"] = {
@@ -284,7 +273,6 @@ def test_two_linux_boxes_are_not_one_host():
 
 
 def test_two_payloads_from_before_the_host_was_recorded_still_match_each_other():
-    """Payloads recorded before node was written match each other, but not one that names a host."""
     corpus = "ac9d5d8e37be2a3844deed559fde6070247ad2322377295fb383b60b5eec5a0c"
     a, b = _meta(corpus), _meta(corpus)
     for row in (a, b):
@@ -301,7 +289,7 @@ def test_two_payloads_from_before_the_host_was_recorded_still_match_each_other()
 
 
 def test_the_harness_records_the_host_it_ran_on():
-    """A key field is inert unless run_meta carries it, so the harness must record platform.node."""
+    """A key field is inert unless run_meta carries it."""
     import platform as _platform
 
     from tests.studio.studiobench import __main__ as sb_main
@@ -315,7 +303,7 @@ def test_the_harness_records_the_host_it_ran_on():
 
 
 def test_a_run_from_before_the_settling_fix_is_not_comparable_with_one_from_after():
-    """Across the settling fix the corpus is unchanged, so only tool_version tells the two runs apart."""
+    """The settling fix left the corpus unchanged, so only tool_version tells the runs apart."""
     corpus = "ac9d5d8e37be2a3844deed559fde6070247ad2322377295fb383b60b5eec5a0c"
     before = _meta(corpus)
     before["tool_version"] = "0.1.0"
@@ -326,7 +314,7 @@ def test_a_run_from_before_the_settling_fix_is_not_comparable_with_one_from_afte
 
 
 def test_the_shipping_tool_version_is_the_settled_one():
-    """The bump has to be on the constant the harness actually stamps, not only in a fixture."""
+    """The bump must be on the constant the harness stamps, not only in a fixture."""
     from tests.studio.studiobench.__main__ import TOOL_VERSION
     assert TOOL_VERSION != "0.1.0", (
         "TOOL_VERSION still reads 0.1.0, so every payload written after the settling fix carries "
@@ -372,7 +360,7 @@ def test_the_key_looks_like_a_token_that_can_be_quoted():
 
 
 def _resumed_window_payload() -> list[dict]:
-    """Fixture: a cell that died at 28.7 fps and its completed retry at 46.7 fps share one cell id."""
+    """A dead attempt and its completed retry share one cell id."""
     cid = "r1M.treatment.rep0"
 
     def win(session: str, i: int, fps: float, frame_ms: float) -> dict:
@@ -398,7 +386,6 @@ def _resumed_window_payload() -> list[dict]:
 
 
 def test_the_windows_of_a_dead_attempt_do_not_come_back_with_the_retry():
-    """Matching on cell id alone returns the dead attempt's windows, inventing a jank score."""
     got = payload_rules.windows_of_completed_cells(_resumed_window_payload())
     sessions = {r.get("session_id") for r in got}
     assert sessions == {
@@ -410,7 +397,7 @@ def test_the_windows_of_a_dead_attempt_do_not_come_back_with_the_retry():
 
 
 def test_subtracting_the_aborted_ids_is_not_the_fix():
-    """Subtracting aborted_cell_ids is wrong: a resumed id is in both sets and the good reading is lost."""
+    """A resumed id is in both sets, so subtracting aborted ids loses the good reading."""
     rows = _resumed_window_payload()
     done = payload_rules.completed_cell_ids(rows)
     aborted = payload_rules.aborted_cell_ids(rows)
@@ -419,7 +406,6 @@ def test_subtracting_the_aborted_ids_is_not_the_fix():
 
 
 def test_a_payload_with_no_resumed_attempt_is_unchanged():
-    """The reduction must not drop windows from an ordinary single-attempt payload."""
     rows = [
         {
             "row_type": "window",
@@ -435,7 +421,6 @@ def test_a_payload_with_no_resumed_attempt_is_unchanged():
 
 
 def test_a_headed_run_is_not_comparable_with_a_headless_one():
-    """Engine does not identify the renderer: headed and headless use different binaries and compositors."""
     corpus = "ac9d5d8e37be2a3844deed559fde6070247ad2322377295fb383b60b5eec5a0c"
     headless = _meta(corpus)
     headed = _meta(corpus)
@@ -445,7 +430,6 @@ def test_a_headed_run_is_not_comparable_with_a_headless_one():
 
 
 def test_a_payload_written_before_the_headed_field_reads_as_headless():
-    """Absence is the headless default, not a third state that orphans every older payload."""
     corpus = "ac9d5d8e37be2a3844deed559fde6070247ad2322377295fb383b60b5eec5a0c"
     legacy = _meta(corpus)
     legacy.pop("headed", None)
@@ -455,15 +439,13 @@ def test_a_payload_written_before_the_headed_field_reads_as_headless():
 
 
 def test_the_launch_mode_is_an_identity_axis_a_resume_cannot_toggle():
-    """headed is an identity axis: resume must refuse to toggle it, or one ladder mixes two browsers."""
     from tests.studio.studiobench.__main__ import HISTORICAL_DEFAULTS, IDENTITY_AXES
-
     assert "headed" in IDENTITY_AXES
     assert HISTORICAL_DEFAULTS["headed"] is False
 
 
 def test_the_instrument_version_is_an_identity_axis_a_resume_cannot_cross():
-    """The refusal must come before measuring, since detecting a tool_version mix afterwards is too late."""
+    """The refusal must come before measuring; detecting a tool_version mix afterwards is too late."""
     from tests.studio.studiobench.__main__ import IDENTITY_AXES, TOOL_VERSION, identity_problems
 
     assert "tool_version" in IDENTITY_AXES
@@ -475,7 +457,7 @@ def test_the_instrument_version_is_an_identity_axis_a_resume_cannot_cross():
 
 
 def test_compare_reads_an_interrupted_payload_instead_of_raising(tmp_path, capsys):
-    """A payload torn by a kill ends in a malformed line by design, so --compare must skip it, not raise."""
+    """A payload torn by a kill ends in a malformed line, which --compare must skip."""
     import json
 
     from tests.studio.studiobench.__main__ import main

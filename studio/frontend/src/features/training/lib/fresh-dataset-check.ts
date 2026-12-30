@@ -12,3 +12,7 @@ export function shouldUseVisionDatasetCheck(
     state.isVisionModel && (state.isDatasetImage === true || detectedIsImage)
   );
 }
+
+export function readsOwnColumns(trainingMethod: string): boolean {
+  return trainingMethod === "preference" || trainingMethod === "grpo";
+}

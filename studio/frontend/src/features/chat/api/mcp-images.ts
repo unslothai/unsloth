@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Backend envelope for tool images; validated so text merely mentioning it is not truncated.
-
 export const MCP_IMAGES_MARKER = "\n__MCP_IMAGES__:";
 
 export interface McpImage {
   data: string;
   mimeType: string;
-  // Set once shortened, so the backend note reports the tool's original image count.
   returned?: number;
 }
 
@@ -42,34 +39,34 @@ export function splitMcpImages(result: string): {
   return { text: result.slice(0, idx), images };
 }
 
-// Re-attached on replay; the backend promotes it for vision models and strips it otherwise.
 export function mcpImagesEnvelope(images: McpImage[]): string {
   return MCP_IMAGES_MARKER + JSON.stringify(images);
 }
 
-// The backend keeps only the newest eight pictures, but only after parsing, so bound here too.
 export const MAX_TOTAL_MCP_IMAGES = 8;
-// Mirrors IMAGE_TRIM_STEP in studio/backend/core/inference/mcp_images.py.
+// Mirrors IMAGE_TRIM_STEP in mcp_images.py.
 export const MCP_IMAGE_TRIM_STEP = 4;
-// Mirrors the backend's per-result promotion limit.
+// Mirrors the backend's per-result limit.
 export const MAX_MODEL_IMAGES = 4;
-// Mirrors LOCAL_MAX_IMAGES_PER_TURN in studio/backend/core/inference/mcp_images.py.
+// Mirrors LOCAL_MAX_IMAGES_PER_TURN in mcp_images.py.
 export const LOCAL_MAX_IMAGES_PER_TURN = 1;
-// Spares past the limit: the backend counts only images that DECODE, which this side cannot tell.
+// Spares, as the backend counts only decodable images.
 export const DECODE_FAILURE_ALLOWANCE = 4;
-// Total base64 cap matching the backend's per-result ceiling; the count cap alone allows ~144 MB.
 export const MAX_TOTAL_MCP_IMAGE_CHARS = 12_000_000;
-// Matches mcp_client.MAX_IMAGE_PAYLOAD_CHARS and mcp_images.py MAX_MCP_IMAGE_MIME_CHARS.
+const MCP_IMAGE_CHARS_AFTER_TRIM = MAX_TOTAL_MCP_IMAGE_CHARS / 2;
+// Matches the backend's payload and MIME char limits.
 export const MAX_MCP_IMAGE_MIME_CHARS = 256;
 
 export function isImageToolName(name: unknown, importedFrom?: unknown): boolean {
-  // "computer": its screenshots, so a later turn still shows the model the screen its results describe.
+  // Mirrors is_image_tool in mcp_images.py.
   return (
     typeof name === "string" &&
     (name === "view_image" ||
       name === "computer" ||
+      name === "browser_screenshot" ||
       name.startsWith("mcp__") ||
-      (name === "Read" && importedFrom === "claude"))
+      (name === "Read" && importedFrom === "claude") ||
+      (name === "read" && importedFrom === "pi"))
   );
 }
 
@@ -87,10 +84,6 @@ interface EnvelopeCarrier {
   content?: unknown;
 }
 
-/**
- * Plans what each result may carry, oldest batch first. With localMarkers a batch is charged
- * once (one picture per turn). Both envelope carriers plan through here so they cannot drift.
- */
 export function planMcpImageBound(
   batches: readonly (readonly (readonly McpImage[])[])[],
   {
@@ -99,35 +92,28 @@ export function planMcpImageBound(
     uncapped = false,
   }: {
     localMarkers?: boolean;
-    // Parallel results of one tool turn, admitted at most the cap between them; defaults to batches.
     exchanges?: readonly (readonly (readonly McpImage[])[])[];
-    // A compacting llama.cpp chat keeps every picture its loop admitted; only the byte bound applies.
     uncapped?: boolean;
   } = {},
 ): McpImage[][][] {
   if (!localMarkers) return planSteppedBound(batches, exchanges, uncapped);
   let budget = MAX_TOTAL_MCP_IMAGES;
-  // Shared across results, bounding total candidates to MAX_TOTAL_MCP_IMAGES plus the allowance.
   let spare = DECODE_FAILURE_ALLOWANCE;
   let charsLeft = MAX_TOTAL_MCP_IMAGE_CHARS;
   const perResult = LOCAL_MAX_IMAGES_PER_TURN;
   const out: McpImage[][][] = batches.map((batch) => batch.map(() => []));
-  // Newest first: those are the ones the backend would have kept.
   for (let b = batches.length - 1; b >= 0; b--) {
     const batch = batches[b];
     const room = Math.min(budget, perResult);
-    // Charge only promotable images; spares stop corrupt entries stranding valid older images.
     let allowance = room + spare;
     let taken = 0;
     for (let r = batch.length - 1; r >= 0; r--) {
       const images = batch[r];
-      // Scan rather than slice, so smaller images behind oversized entries can still fit.
       const keep: McpImage[] = [];
       for (const image of images) {
         if (keep.length >= allowance) break;
         if (image.mimeType.length > MAX_MCP_IMAGE_MIME_CHARS) continue;
         const cost = image.data.length;
-        // Keep looking for smaller images that fit, matching the live-result budget.
         if (charsLeft - cost < 0) continue;
         charsLeft -= cost;
         keep.push(image);
@@ -136,7 +122,6 @@ export function planMcpImageBound(
       taken += keep.length;
       out[b][r] = withReturned(images, keep);
     }
-    // Fallback candidates consume spares so they cannot evict older results.
     const charged = Math.min(taken, room);
     budget -= charged;
     spare -= taken - charged;
@@ -144,10 +129,10 @@ export function planMcpImageBound(
   return out;
 }
 
-// Mirrors _UNDECODABLE_PREFIXES in studio/backend/core/inference/mcp_images.py.
+// Mirrors _UNDECODABLE_PREFIXES in mcp_images.py.
 const UNDECODABLE_PREFIXES = ["<svg", "<?xml", "<!DOCTYPE", "<html", "{", "["];
 
-/** Mirrors _sniffed_undecodable: only a header that plainly is not a raster. */
+/** Mirrors _sniffed_undecodable in mcp_images.py. */
 export function sniffedUndecodable(image: McpImage): boolean {
   let head: string;
   try {
@@ -155,7 +140,6 @@ export function sniffedUndecodable(image: McpImage): boolean {
   } catch {
     return false;
   }
-  // bytes.lstrip(): ASCII whitespace only.
   let start = 0;
   while (start < head.length && " \t\n\r\v\f".includes(head[start])) start++;
   head = head.slice(start, start + 16);
@@ -168,7 +152,6 @@ function withReturned(images: readonly McpImage[], keep: McpImage[]): McpImage[]
   return keep.length > 0 ? [{ ...keep[0], returned }, ...keep.slice(1)] : [];
 }
 
-/** Data-URL sends the count the backend cuts from (#18231); spares skip recount and admission. */
 function planSteppedBound(
   batches: readonly (readonly (readonly McpImage[])[])[],
   exchanges: readonly (readonly (readonly McpImage[])[])[],
@@ -178,61 +161,83 @@ function planSteppedBound(
     images.filter(
       (image) => image.mimeType.length <= MAX_MCP_IMAGE_MIME_CHARS && !sniffedUndecodable(image),
     );
-  const exchangeOf = new Map<readonly McpImage[], number>();
-  let total = 0;
-  exchanges.forEach((exchange, e) => {
-    let admitted = 0;
-    for (const images of exchange) {
-      exchangeOf.set(images, e);
-      admitted += Math.min(MAX_MODEL_IMAGES, bounded(images).length);
+  type Turn = { admitted: number; sent: number };
+  const byResult = new Map<readonly McpImage[], { turn: Turn; candidates: McpImage[] }>();
+  const admittedChars = exchanges.map((exchange) => {
+    const turn = { admitted: 0, sent: 0 };
+    const chars: number[] = [];
+    for (let r = exchange.length - 1; r >= 0; r--) {
+      const images = exchange[r];
+      const candidates = bounded(images);
+      const count = Math.min(candidates.length, MAX_MODEL_IMAGES, MAX_TOTAL_MCP_IMAGES - chars.length);
+      byResult.set(images, { turn, candidates });
+      chars.unshift(...candidates.slice(0, count).map((image) => image.data.length));
     }
-    total += Math.min(MAX_TOTAL_MCP_IMAGES, admitted);
+    return chars;
   });
-  let budget = uncapped ? total : steppedKeep(total, MAX_TOTAL_MCP_IMAGES);
+  let budget = steppedBudget(admittedChars, uncapped);
   let spare = DECODE_FAILURE_ALLOWANCE;
   let charsLeft = MAX_TOTAL_MCP_IMAGE_CHARS;
-  const admittedBefore = new Map<number | string, number>();
-  const sentBefore = new Map<number | string, number>();
-  const out: McpImage[][][] = batches.map((batch) => batch.map(() => []));
+  const results: { b: number; r: number; keep: Set<McpImage>; spares: McpImage[] }[] = [];
+  const take = (image: McpImage, keep: Set<McpImage>) => {
+    if (charsLeft - image.data.length < 0) return false;
+    charsLeft -= image.data.length;
+    keep.add(image);
+    return true;
+  };
   for (let b = batches.length - 1; b >= 0; b--) {
     for (let r = batches[b].length - 1; r >= 0; r--) {
       const images = batches[b][r];
-      const e = exchangeOf.get(images) ?? `${b}:${r}`;
-      const candidates = bounded(images);
-      const capRoom = Math.max(0, MAX_TOTAL_MCP_IMAGES - (admittedBefore.get(e) ?? 0));
-      // The loop admits each result's head; the later cut drops the oldest, so the tail survives.
-      const live = candidates.slice(0, Math.min(MAX_MODEL_IMAGES, capRoom));
-      const shown = live.slice(Math.max(0, live.length - budget));
-      const keep = new Set<McpImage>();
-      const take = (image: McpImage) => {
-        if (charsLeft - image.data.length < 0) return false;
-        charsLeft -= image.data.length;
-        keep.add(image);
-        return true;
+      const { turn, candidates } = byResult.get(images) ?? {
+        turn: { admitted: 0, sent: 0 }, candidates: bounded(images),
       };
+      const count = Math.min(candidates.length, MAX_MODEL_IMAGES, MAX_TOTAL_MCP_IMAGES - turn.admitted);
+      turn.admitted += count;
+      const shown = Math.min(count, budget);
+      const keep = new Set<McpImage>();
       let sent = 0;
-      for (const image of shown) if (take(image)) sent++;
-      // Pictures past the byte bound leave their slot to later ones of the same result.
-      const rest = candidates.slice(live.length);
-      while (sent < shown.length && rest.length > 0) if (take(rest.shift()!)) sent++;
-      budget -= sent;
-      const before = sentBefore.get(e) ?? 0;
-      if (shown.length === live.length) {
-        for (const image of rest) {
-          if (spare <= 0) break;
-          if (sent < MAX_MODEL_IMAGES && before + sent < MAX_TOTAL_MCP_IMAGES) break;
-          if (take(image)) spare--;
-        }
-      }
-      admittedBefore.set(e, (admittedBefore.get(e) ?? 0) + live.length);
-      sentBefore.set(e, before + Math.min(MAX_MODEL_IMAGES, keep.size));
-      out[b][r] = withReturned(images, images.filter((image) => keep.has(image)));
+      let i = count - shown;
+      for (; sent < shown && i < candidates.length; i++) if (take(candidates[i], keep)) sent++;
+      budget -= shown;
+      turn.sent += sent;
+      const full = sent >= MAX_MODEL_IMAGES || turn.sent >= MAX_TOTAL_MCP_IMAGES;
+      results.push({ b, r, keep, spares: full && shown === count ? candidates.slice(i) : [] });
     }
+  }
+  const out: McpImage[][][] = batches.map((batch) => batch.map(() => []));
+  for (const { b, r, keep, spares } of results) {
+    for (const image of spares) {
+      if (!spare) break;
+      if (take(image, keep)) spare--;
+    }
+    out[b][r] = withReturned(batches[b][r], batches[b][r].filter((image) => keep.has(image)));
   }
   return out;
 }
 
-/** The bound over already-serialized history, for callers holding only the wire shape. */
+function steppedBudget(turns: readonly (readonly number[])[], uncapped: boolean): number {
+  const sizes: number[] = [];
+  let first = 0;
+  let chars = 0;
+  for (const turn of turns) {
+    const turnStart = sizes.length;
+    for (const size of turn) chars += size;
+    sizes.push(...turn);
+    const pastCount = uncapped ? 0 : sizes.length - steppedKeep(sizes.length, MAX_TOTAL_MCP_IMAGES);
+    while (first < pastCount) chars -= sizes[first++];
+    if (chars <= MAX_TOTAL_MCP_IMAGE_CHARS) continue;
+    // Keeps the newest few if they fit, and never cuts the newest turn.
+    while (
+      first < turnStart &&
+      (chars > MAX_TOTAL_MCP_IMAGE_CHARS ||
+        (chars > MCP_IMAGE_CHARS_AFTER_TRIM && sizes.length - first > MCP_IMAGE_TRIM_STEP))
+    ) {
+      chars -= sizes[first++];
+    }
+  }
+  return sizes.length - first;
+}
+
 export function boundMcpImageEnvelopes<T extends EnvelopeCarrier>(
   messages: readonly T[],
   { localMarkers = false, uncapped = false }: { localMarkers?: boolean; uncapped?: boolean } = {},
@@ -246,7 +251,6 @@ export function boundMcpImageEnvelopes<T extends EnvelopeCarrier>(
     if (typeof message.content !== "string") continue;
     const { text, images } = splitMcpImages(message.content);
     if (images.length === 0) continue;
-    // Strip non-MCP envelopes like the backend so their payloads cannot bypass replay bounds.
     if (
       typeof message.name === "string" &&
       message.name &&
@@ -257,7 +261,6 @@ export function boundMcpImageEnvelopes<T extends EnvelopeCarrier>(
     }
     carriers.push({ index: i, text, images });
   }
-  // Consecutive tool results are one batch on a marker target.
   const batches: Carrier[][] = [];
   for (const carrier of carriers) {
     const previous = batches[batches.length - 1];
@@ -269,7 +272,6 @@ export function boundMcpImageEnvelopes<T extends EnvelopeCarrier>(
     if (sameBatch && previous) previous.push(carrier);
     else batches.push([carrier]);
   }
-  // Adjacent tool messages are one parallel turn, as the backend's replay count groups them.
   const exchanges: McpImage[][][] = [];
   carriers.forEach((carrier, c) => {
     const previous = carriers[c - 1];
@@ -300,7 +302,6 @@ export function boundMcpImageEnvelopes<T extends EnvelopeCarrier>(
   return out;
 }
 
-// For a text-only target: the backend strips these anyway, so do not re-upload the base64.
 export function stripMcpImageEnvelopes<T extends EnvelopeCarrier>(
   messages: readonly T[],
 ): T[] {

@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -280,6 +281,61 @@ def test_chat_slash_image_explains_a_bad_path_and_keeps_chatting(monkeypatch, tm
     assert "can't read image" in result.output
     assert "(usage: /image <path>)" in result.output
     assert backend.streams == [[{"role": "user", "content": "hi"}]]
+
+
+_posix_terminals = pytest.mark.skipif(sys.platform == "win32", reason = "POSIX terminal quoting")
+
+
+@_posix_terminals
+def test_chat_slash_image_reads_a_path_with_backslash_escaped_spaces(monkeypatch, tmp_path):
+    backend = _RecordingBackend()
+    _local_chat(monkeypatch, backend)
+    shot = _png(tmp_path / "Screenshot 2026-12-08 at 10.00.00.png", (0, 255, 0))
+    escaped = str(shot).replace(" ", "\\ ")
+
+    result = CliRunner().invoke(
+        _app(chatmod.chat),
+        ["fake-vlm"],
+        input = f"/image {escaped}\nwhat is this?\n/exit\n",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "(1 image attached to your next message)" in result.output
+    [first] = backend.streams
+    assert _decoded(_user_turns(first)[0]["content"][0]).getpixel((0, 0)) == (0, 255, 0)
+
+
+@pytest.mark.parametrize(
+    "name, typed",
+    [
+        pytest.param("my shot.png", "{folder}/my\\ shot.png", marks = _posix_terminals),
+        ("my shot.png", '"{folder}/my shot.png"'),
+        pytest.param("it's.png", "'{folder}/it'\\''s.png'", marks = _posix_terminals),
+        ("it's.png", "{folder}/it's.png"),
+        ("a 'b'.png", "{folder}/a 'b'.png"),
+    ],
+)
+def test_image_path_undoes_terminal_quoting_only_when_needed(tmp_path, name, typed):
+    _png(tmp_path / name)
+    path = chatmod._image_path(" " + typed.format(folder = tmp_path))
+    assert os.path.samefile(path, tmp_path / name)
+
+
+@_posix_terminals
+def test_image_path_keeps_a_real_backslash_in_a_name(tmp_path):
+    _png(tmp_path / "a\\ b.png")
+    assert chatmod._image_path(f"{tmp_path}/a\\ b.png") == f"{tmp_path}/a\\ b.png"
+
+
+@_posix_terminals
+def test_image_path_leaves_a_missing_path_as_typed(tmp_path):
+    too_long = "long\\ " * 60
+    for typed in (
+        f"{tmp_path}/no\\ such.png",
+        f"{tmp_path}/unbalanced'quote.png",
+        f"{tmp_path}/{too_long}.png",
+    ):
+        assert chatmod._image_path(typed) == typed
 
 
 def test_chat_text_only_model_refuses_images(monkeypatch, tmp_path):

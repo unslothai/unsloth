@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A full-model merged_16bit save keeps the model's own 16-bit dtype, the one its saved config names.
-Casting fp16 to bf16 on bf16 hardware rounded 65504 to 65536, which reloads as inf under the fp16
-config; casting bf16 to fp16 on fp16-only hardware wrote inf outright."""
+"""merged_16bit must keep the config's dtype: casting between fp16 and bf16 can produce inf."""
 
 from __future__ import annotations
 
@@ -57,7 +55,7 @@ def _saved(directory):
 def test_a_16bit_model_is_written_in_its_own_dtype(
     monkeypatch, tmp_path, dtype, bf16_hardware, eager
 ):
-    monkeypatch.setattr(save_mod, "is_bfloat16_supported", lambda *a, **k: bf16_hardware)
+    monkeypatch.setattr(save_mod.torch.cuda, "is_bf16_supported", lambda *a, **k: bf16_hardware)
     monkeypatch.setenv("UNSLOTH_SAVE_EAGER_CAST", eager)
     model = _model(dtype)
     expected = model.state_dict()
@@ -76,7 +74,7 @@ def test_a_16bit_model_is_written_in_its_own_dtype(
 
 @pytest.mark.parametrize("bf16_hardware", [True, False], ids = ["bf16-host", "fp16-host"])
 def test_a_float32_model_still_follows_the_hardware(monkeypatch, tmp_path, bf16_hardware):
-    monkeypatch.setattr(save_mod, "is_bfloat16_supported", lambda *a, **k: bf16_hardware)
+    monkeypatch.setattr(save_mod.torch.cuda, "is_bf16_supported", lambda *a, **k: bf16_hardware)
     save_mod.unsloth_generic_save(
         _model(torch.float32), None, save_directory = str(tmp_path), save_method = "merged_16bit"
     )
@@ -86,7 +84,7 @@ def test_a_float32_model_still_follows_the_hardware(monkeypatch, tmp_path, bf16_
 
 
 def test_an_explicit_float32_request_still_wins(monkeypatch, tmp_path):
-    monkeypatch.setattr(save_mod, "is_bfloat16_supported", lambda *a, **k: True)
+    monkeypatch.setattr(save_mod.torch.cuda, "is_bf16_supported", lambda *a, **k: True)
     save_mod.unsloth_generic_save(
         _model(torch.float16),
         None,

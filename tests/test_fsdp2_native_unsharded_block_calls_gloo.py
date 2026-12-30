@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A decode loop calling blocks before any root forward made a block FSDP2's root; training must still run."""
+"""A decode loop calls blocks before any root forward; training must still run."""
 
 import multiprocessing
 import os

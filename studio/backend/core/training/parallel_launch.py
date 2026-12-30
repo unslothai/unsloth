@@ -1,16 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Torchrun-style training ranks: the Studio worker is rank 0 and spawns ranks 1..N-1 on the same config.
-
-The process group's store listens on loopback only (a plain env:// store would listen on every interface).
-Only rank 0 talks to the UI. Rank 0 broadcasts (stop, save) via `sync_stop` so every rank stops at the same step.
-"""
+"""Torchrun-style ranks: the Studio worker is rank 0 and spawns ranks 1..N-1 on the same config."""
 
 from __future__ import annotations
 
 import atexit
 import dataclasses
+import importlib.util
 import json
 import os
 import re
@@ -51,9 +48,17 @@ _LAYOUT_ENV = (
     "UNSLOTH_FSDP2_BACKEND",
     "UNSLOTH_PP_SCHEDULE",
     "UNSLOTH_PP_MICROBATCHES",
+    "UNSLOTH_PP_STAGES_PER_RANK",
     "UNSLOTH_PARALLEL_AUTO_RESOLVED",
 )
-_PLAN_ENV = ("UNSLOTH_FSDP2_LAYOUT",)
+# Must match ROW_SHARDED_ENV in unsloth/models/fsdp2_row_embedding.py.
+ROW_SHARDED_EMBEDDING_ENV = "UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING"
+_PLAN_ENV = (
+    "UNSLOTH_FSDP2_LAYOUT",
+    "UNSLOTH_FSDP2_CPU_OFFLOAD_UNITS",
+    "UNSLOTH_PP_KEEP_REPLICA",
+    ROW_SHARDED_EMBEDDING_ENV,
+)
 _HOST = "127.0.0.1"
 _MODULE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
 _PROCS: list = []
@@ -121,7 +126,7 @@ def _rank_env(base: dict, r: int, world: int) -> dict:
     return env
 
 
-_LAST_ERROR: dict = {}  # rank -> its last reported error line, quoted when that rank ends the run
+_LAST_ERROR: dict = {}
 
 
 def _pump(
@@ -166,8 +171,6 @@ def _terminate_children() -> None:
 
 
 def wait_for_ranks(timeout: float = 600.0) -> Optional[str]:
-    """Rank 0 waits for the other ranks to finish their rank-local saves before the run is reported done.
-    None when every rank exited cleanly, else the error to report instead of completion."""
     deadline = time.monotonic() + timeout
     for r, proc in enumerate(_PROCS, start = 1):
         try:
@@ -185,6 +188,60 @@ def wait_for_ranks(timeout: float = 600.0) -> Optional[str]:
     return None
 
 
+_NCCL_ENV_MODULE = "_studio_unsloth_nccl_env"
+
+
+def _core_nccl_env():
+    """Loaded by file path: importing unsloth would patch torch."""
+    module = sys.modules.get(_NCCL_ENV_MODULE)
+    if module is not None:
+        return module
+    here = os.path.dirname(os.path.abspath(__file__))
+    paths = [os.path.normpath(os.path.join(here, *[os.pardir] * 4, "unsloth", "nccl_env.py"))]
+    try:
+        spec = importlib.util.find_spec("unsloth")
+        paths += [
+            os.path.join(root, "nccl_env.py") for root in (spec.submodule_search_locations or [])
+        ]
+    except (ImportError, ValueError, AttributeError):
+        pass
+    for path in paths:
+        if not os.path.isfile(path):
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location(_NCCL_ENV_MODULE, path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        except Exception:  # noqa: BLE001 -- a broken Core file leaves the plain init
+            continue
+        sys.modules[_NCCL_ENV_MODULE] = module
+        return module
+    return None
+
+
+def _init_group(backend: str, store, r: int, world: int) -> None:
+    """NCCL defaults must be set before the communicator exists."""
+    import torch
+    import torch.distributed as dist
+
+    kwargs = {"store": store, "rank": r, "world_size": world, "timeout": _timeout()}
+    core = _core_nccl_env()
+    if core is not None:
+        try:
+            core.apply_nccl_default_env()
+        except Exception:  # noqa: BLE001
+            pass
+    if backend == "nccl" and torch.cuda.is_available() and 0 <= r < torch.cuda.device_count():
+        # Every rank sees the same mask; rank r trains on cuda:LOCAL_RANK.
+        device = torch.device("cuda", r)
+        torch.cuda.set_device(device)
+        init = getattr(core, "init_default_process_group", None)
+        if callable(init):
+            init(backend, device = device, **kwargs)
+            return
+    dist.init_process_group(backend, **kwargs)
+
+
 def _group_backend(plan: dict) -> str:
     import torch
     import torch.distributed as dist
@@ -200,6 +257,23 @@ def _group_backend(plan: dict) -> str:
 
 def _jsonable(value):
     return str(value)
+
+
+def _child_config(config: dict) -> dict:
+    """Ranks 1..N-1 inherit rank 0's narrowed mask: drop the ids and re-index the VRAM budget by mask ordinal."""
+    child = dict(config)
+    ids = config.get("resolved_gpu_ids")
+    child["resolved_gpu_ids"] = None
+    per_device = config.get("offload_vram_gb_per_device")
+    if ids and per_device:
+        remapped = []
+        for gpu in ids:
+            try:
+                remapped.append(per_device[int(gpu)])
+            except (IndexError, TypeError, ValueError):
+                remapped.append(None)
+        child["offload_vram_gb_per_device"] = remapped
+    return child
 
 
 def launch_ranks(
@@ -223,10 +297,9 @@ def launch_ranks(
     if plan.get("spec"):
         os.environ["UNSLOTH_PARALLEL"] = str(plan["spec"])
     for key, value in (plan.get("env") or {}).items():
-        # Only the layout knobs the planner sets; one the user exported for the server wins.
+        # A layout knob the user exported for the server wins.
         if key in _PLAN_ENV:
             os.environ.setdefault(key, str(value))
-    # All ranks are local: bootstrap on loopback unless the user set an interface.
     if sys.platform.startswith("linux"):
         os.environ.setdefault("NCCL_SOCKET_IFNAME", "lo")
         os.environ.setdefault("GLOO_SOCKET_IFNAME", "lo")
@@ -258,9 +331,7 @@ def launch_ranks(
     base["PYTHONPATH"] = os.pathsep.join([_backend_dir(), *filter(None, [base.get("PYTHONPATH")])])
     base[_PARENT_ENV] = str(os.getpid())
     base["PYTHONUNBUFFERED"] = "1"
-    child_config = dict(config)
-    # Children inherit rank 0's narrowed mask; re-applying ids would narrow twice.
-    child_config["resolved_gpu_ids"] = None
+    child_config = _child_config(config)
     try:
         from utils.account_context import current_account
         account = dataclasses.asdict(
@@ -304,7 +375,7 @@ def launch_ranks(
             for r, proc in enumerate(_PROCS, start = 1):
                 exit_code = proc.poll()
                 if exit_code not in (None, 0) and not _CLOSING.is_set():
-                    time.sleep(0.5)  # the pump may still be reading the rank's last lines
+                    time.sleep(0.5)
                     reason = _LAST_ERROR.get(r)
                     message = (
                         f"Multi-GPU training: rank {r} of {world} exited with code {exit_code}; stopping the run. "
@@ -327,9 +398,7 @@ def launch_ranks(
             time.sleep(0.5)
 
     threading.Thread(target = _watch, name = "studio-parallel-watch", daemon = True).start()
-    import torch.distributed as dist
-
-    dist.init_process_group(backend, store = store, rank = 0, world_size = world, timeout = _timeout())
+    _init_group(backend, store, 0, world)
     return world
 
 
@@ -404,9 +473,7 @@ def rank_main(target: Callable[..., Any]) -> None:
         store = dist.TCPStore(
             _HOST, int(payload["port"]), world_size(), is_master = False, timeout = _timeout()
         )
-        dist.init_process_group(
-            payload["backend"], store = store, rank = r, world_size = world_size(), timeout = _timeout()
-        )
+        _init_group(payload["backend"], store, r, world_size())
         kwargs = {"event_queue": sink, "stop_queue": _NoStop(), "config": payload["config"]}
         account = payload.get("account")
         if account:
@@ -428,12 +495,12 @@ def rank_main(target: Callable[..., Any]) -> None:
         code = code or 2
     sys.stdout.flush()
     sys.stderr.flush()
-    # No communicator teardown: NCCL's finalize waits on peers that may already be gone (rank 0 may still be saving).
+    # No communicator teardown: NCCL's finalize waits on peers that may already be gone.
     os._exit(code)
 
 
 def sync_stop(should_stop: bool, save_on_stop: bool) -> tuple:
-    """Broadcast rank 0's (stop, save). Every rank must call it at the same point (it is a collective)."""
+    """A collective: every rank must call it at the same point."""
     if not is_multi_process():
         return should_stop, save_on_stop
     import torch

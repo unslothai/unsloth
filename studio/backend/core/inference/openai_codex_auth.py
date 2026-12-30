@@ -22,6 +22,7 @@ from filelock import FileLock, Timeout as FileLockTimeout
 
 from storage import credential_secrets
 
+from utils.encryption_support import EncryptionUnavailable
 from utils.paths import studio_db_path
 
 OPENAI_CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
@@ -280,6 +281,16 @@ def load_oauth_bundle(provider_id: str) -> dict[str, Any] | None:
         return None
     required = ("access_token", "refresh_token", "expires_at", "account_id")
     return bundle if isinstance(bundle, dict) and all(bundle.get(key) for key in required) else None
+
+
+def _why_not_connected(provider_id: str) -> str:
+    try:
+        credential_secrets.get_secret(
+            credential_secrets.OPENAI_CODEX_OAUTH_KIND, provider_id, strict = True
+        )
+    except EncryptionUnavailable as error:
+        return str(error)
+    return "ChatGPT connection requires authorization."
 
 
 def auth_status(provider_id: str) -> str:
@@ -870,7 +881,7 @@ async def resolve_access(
     async with lock:
         bundle = load_oauth_bundle(provider_id)
         if not bundle:
-            raise CodexAuthError("ChatGPT connection requires authorization.")
+            raise CodexAuthError(_why_not_connected(provider_id))
 
         if bundle.get("reauthorization_required"):
             raise CodexAuthError("ChatGPT authorization is no longer valid. Please reconnect.")
