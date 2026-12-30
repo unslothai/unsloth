@@ -111,7 +111,9 @@ test("the greyed Train row opens the full install dialog when the upgrade is off
   assert.match(row[0], /if \(trainBlocked\) \{[\s\S]*?return;\n        \}\n        navigateFromRow/);
   assert.match(row[0], /onIntent: \(\) => \{\n        if \(trainBlocked\) return;/);
   assert.match(source, /<FullInstallDialog\s+open=\{fullInstallOpen\}/);
-  assert.match(source, /onConfirm=\{\(\) => void fullInstall\.upgradeToFull\(openAfterFullInstall\)\}/);
+  assert.match(source, /onConfirm=\{\(\) => void askedInstall\.upgradeToFull\(openAfterFullInstall\)\}/);
+  // A training-only blocker on a Mac must not drop the question for a picked image or video model.
+  assert.match(source, /const askedInstall = fullInstall \?\? \(pyTorchModel \? videoInstall : null\);/);
 });
 
 test("the Train hint and the Export banner both carry an Install Training button", async () => {
