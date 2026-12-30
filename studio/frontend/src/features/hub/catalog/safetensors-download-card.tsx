@@ -43,6 +43,7 @@ import {
   DeleteConfirmDialog,
   DownloadActionButton,
   DownloadCard,
+  HostNote,
   ModelRunActionButton,
   useConfigureIntent,
 } from "./download-card";
@@ -322,7 +323,13 @@ export function SafetensorsDownloadCard({
   return (
     <div className="flex w-full flex-col gap-2">
       <DownloadCard
-        footer={hubPlan ? <HubPlanProgress plan={hubPlan} /> : undefined}
+        footer={
+          hubPlan ? (
+            <HubPlanProgress plan={hubPlan} />
+          ) : assets.hostNote && !installed ? (
+            <HostNote text={assets.hostNote} />
+          ) : undefined
+        }
         job={job}
         progress={downloading ? progress : null}
         dialogs={
