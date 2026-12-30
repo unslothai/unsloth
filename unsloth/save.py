@@ -5909,9 +5909,9 @@ def _assert_merge_has_adapter_layers(model):
     from peft.tuners.tuners_utils import BaseTuner, BaseTunerLayer
 
     # Prompt learning has no tuner layers, so only a BaseTuner base can lose them.
-    if isinstance(getattr(model, "base_model", None), BaseTuner) and not any(
-        isinstance(m, BaseTunerLayer) for m in model.modules()
-    ):
+    if not isinstance(getattr(model, "base_model", None), BaseTuner):
+        return
+    if not any(isinstance(m, BaseTunerLayer) for m in model.modules()):
         raise RuntimeError(
             "Unsloth: This PeftModel has no adapter layers left, because `merge_and_unload()` "
             "or `unload()` removed them, so a merge would write the base model. Save the model "
