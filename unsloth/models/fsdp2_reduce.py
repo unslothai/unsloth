@@ -10,6 +10,14 @@ import os
 import torch
 import torch.distributed as dist
 
+try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
 # Triton 3.3 and older resolve a kernel body's names at module level, not in the enclosing function.
 try:
     import triton
@@ -178,7 +186,7 @@ def _stochastic_round_(
                         BLOCK = 1024, MANT = mant, MIN_EXP = min_exp, HAS_SCALE = scales is not None,
                     )  # fmt: skip
             return
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except Exception:
             _sr_kernel = False

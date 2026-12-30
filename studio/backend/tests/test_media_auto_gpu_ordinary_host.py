@@ -336,7 +336,7 @@ def _catalog(monkeypatch):
         "missing_download_bytes",
         lambda owner, pick, hf_token = None: planned.append(media_locality.plan_gpu_ordinal()) or 0,
     )
-    monkeypatch.setattr(routes, "_MEDIA_PICK_CACHE", {"at": None, "picks": {}})
+    monkeypatch.setattr(routes, "_MEDIA_PICK_CACHE", {})
     monkeypatch.setattr(hw, "_cuda_order_matches_smi", lambda: True)
     return routes, planned
 

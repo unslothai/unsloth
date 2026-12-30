@@ -227,6 +227,7 @@ from .disk_utils import (
     logical_numel,
     model_16bit_bytes,
 )
+from .out_of_memory import out_of_memory_errors
 
 IS_COLAB_ENVIRONMENT = is_colab_environment()
 IS_KAGGLE_ENVIRONMENT = is_kaggle_environment()
@@ -1092,7 +1093,7 @@ def _merge_lora(
             if A is not None and W.device.type == "cpu" and A.device.type != "cpu":
                 try:
                     return _merge_dense(W.to(A.device), A, B, s, name).to(dtype), bias
-                except torch.cuda.OutOfMemoryError:
+                except out_of_memory_errors():
                     A, B = A.cpu(), B.cpu()
         W = _merge_dense(W, A, B, s, name).to(dtype)
         if stage is not None:
@@ -1656,6 +1657,30 @@ def _has_expert_lora(model):
     except Exception:
         return False
     return False
+
+
+def _trains_only_projector_parts(model):
+    """LoRA on vision / audio layers alone: a GGUF export keeps all of it in the mmproj file."""
+    if not isinstance(model, PeftModel) or any(
+        getattr(config, "bias", "none") == "all" for config in model.peft_config.values()
+    ):
+        return False
+    trained = [
+        name
+        for name, module in model.named_modules()
+        if any(
+            isinstance(part, (torch.nn.ModuleDict, torch.nn.ParameterDict)) and len(part) > 0
+            for part in (
+                getattr(module, x, None)
+                for x in ("lora_A", "lora_embedding_A", "modules_to_save", "trainable_tokens_delta")
+            )
+        )
+    ]
+    return bool(trained) and all(
+        re.search(r"vision|visual|image|audio|multi_modal_projector|mm_projector", name)
+        and not re.search(r"language_model|text_model", name)
+        for name in trained
+    )
 
 
 def _gpt_oss_mxfp4_method(
@@ -2992,6 +3017,7 @@ def _convert_into_gguf_directory(
     gguf_directory,
     conversion_staging,
     intermediate_is_transient = False,
+    needs_projector = False,
 ):
     """A transient intermediate is deleted after quantizing, so it must not replace a file already at its name."""
     print("Unsloth: Preparing converter script...")
@@ -3019,6 +3045,16 @@ def _convert_into_gguf_directory(
             is_gpt_oss = is_gpt_oss,
             max_shard_size = "50GB",
             print_output = print_output,
+        )
+    if needs_projector and not is_vlm_update:
+        for file in initial_files:
+            Path(file).unlink(missing_ok = True)
+        raise RuntimeError(
+            "This LoRA trained only the vision / audio layers. A GGUF export keeps those in the projector (mmproj) "
+            "file, which llama.cpp could not convert (see the message above). The text GGUF alone would be the "
+            "base model without your LoRA, so no GGUF was saved.\n"
+            "Use `model.save_pretrained_merged(...)` for the merged 16bit model, or `model.save_pretrained(...)` "
+            "for the LoRA adapter."
         )
     for file in initial_files:
         if not os.path.exists(file):
@@ -3327,6 +3363,7 @@ def save_to_gguf(
     preexisting_weights = None,
     gemma_linear_rope = None,
     already_made = None,
+    needs_projector: bool = False,
 ):
     """`merge_is_disposable`: this export wrote `model_directory`, so its weights may be reclaimed if disk is short."""
     if os.environ.get("UNSLOTH_ENABLE_LOGGING", "0") == "1":
@@ -3452,6 +3489,7 @@ def save_to_gguf(
             # Deleted after quantizing, so it must never take a prior export's name.
             intermediate_is_transient = not is_gpt_oss
             and first_conversion not in quantization_method,
+            needs_projector = needs_projector,
         )
     except BaseException:
         if conversion_staging is not None:
@@ -5922,14 +5960,34 @@ def _assert_merge_has_adapter_layers(model):
     from peft.tuners.tuners_utils import BaseTuner, BaseTunerLayer
 
     # Prompt learning has no tuner layers, so only a BaseTuner base can lose them.
-    if isinstance(getattr(model, "base_model", None), BaseTuner) and not any(
-        isinstance(m, BaseTunerLayer) for m in model.modules()
-    ):
+    if not isinstance(getattr(model, "base_model", None), BaseTuner):
+        return
+    if not any(isinstance(m, BaseTunerLayer) for m in model.modules()):
         raise RuntimeError(
             "Unsloth: This PeftModel has no adapter layers left, because `merge_and_unload()` "
             "or `unload()` removed them, so a merge would write the base model. Save the model "
             "that call returned: `model = model.merge_and_unload()`."
         )
+    # The merge writes only `.weight` / `.bias` of a modules_to_save copy: trained expert stacks would be lost.
+    for name, module in model.named_modules():
+        copies = getattr(module, "modules_to_save", None)
+        if not isinstance(copies, torch.nn.ModuleDict):
+            continue
+        kept = dict(module.original_module.named_parameters())
+        for adapter in getattr(module, "active_adapters", None) or []:
+            if adapter not in copies:
+                continue
+            for key, param in copies[adapter].named_parameters():
+                old = kept.get(key)
+                if key.rpartition(".")[2] in ("weight", "bias") or (
+                    old is not None and torch.equal(param.detach(), old.to(param))
+                ):
+                    continue
+                raise NotImplementedError(
+                    f"Unsloth: `{name}` was trained through `modules_to_save`, and a merged export cannot write "
+                    f"its `{key}` yet. Save the adapter with `model.save_pretrained(...)`, or the merged model with "
+                    "`model.merge_and_unload().save_pretrained(...)`."
+                )
 
 
 def _fsdp2_export_on_rank0(
@@ -6457,6 +6515,7 @@ def unsloth_save_pretrained_gguf(
                 # From the live rotary: a reused checkpoint's staged config.json is the base's, unscaled.
                 gemma_linear_rope = _gemma_live_linear_rope(self),
                 already_made = already_made,
+                needs_projector = is_vlm and _trains_only_projector_parts(self),
             )
     except Exception as e:
         if _gguf_child_was_oom_killed(e):
@@ -9465,7 +9524,7 @@ class _CastShardsOnWrite:
             try:
                 narrowed = v.to(dtype = dtype)
                 keep = not bool(torch.isnan(narrowed.sum()))
-            except torch.OutOfMemoryError:
+            except out_of_memory_errors():
                 narrowed, keep = None, False
             if keep:
                 return narrowed.to(device = "cpu")
