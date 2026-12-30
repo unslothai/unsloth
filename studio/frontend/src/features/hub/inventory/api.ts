@@ -114,6 +114,9 @@ export interface LocalModelInfo {
   display_name: string;
   path: string;
   size_bytes?: number;
+  total_size_bytes?: number | null;
+  elsewhere_size_bytes?: number | null;
+  one_file_ready?: boolean;
   model_format?: ModelInventoryFormat | null;
   artifact_kind?: LocalArtifactKind | null;
   runtime?: ModelInventoryRuntime | null;

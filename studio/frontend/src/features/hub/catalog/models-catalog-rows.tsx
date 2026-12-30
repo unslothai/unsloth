@@ -65,6 +65,7 @@ import type {
   LocalInventoryRow,
 } from "../types";
 import { DOWNLOADING_DOT_CLASS } from "./dot-tag";
+import { isUnfinishedRow } from "../inventory/inventory-dedupe";
 import { inventoryPinId } from "./inventory-pin";
 import { OwnerAvatar } from "./owner-avatar";
 import { AccessGlyphs } from "./shared";
@@ -669,6 +670,17 @@ export const InventoryRow = memo(function InventoryRow({
       : row.kind === "local" && row.updatedAt
         ? formatLocalUpdated(row.updatedAt)
         : null;
+  const sizeChip =
+    row.kind === "cache" || (row.totalBytes && row.repoId) ? (
+      <CachedSizeChip
+        repoId={row.repoId ?? ""}
+        elsewhereBytes={row.elsewhereBytes ?? 0}
+        totalBytes={row.totalBytes ?? row.bytes ?? 0}
+        isGguf={row.isGguf}
+        isDataset={isDataset}
+        cachePath={row.kind === "cache" ? row.cachePath : row.path}
+      />
+    ) : null;
   const cacheDeletableRepoId =
     row.kind === "cache"
       ? row.repoId
@@ -684,7 +696,7 @@ export const InventoryRow = memo(function InventoryRow({
       ? row.path
       : null;
   const partialRepoId =
-    row.partial && !row.companionPrefetch
+    isUnfinishedRow(row) && !row.companionPrefetch
       ? row.kind === "cache"
         ? row.repoId
         : (row.repoId ?? row.loadId)
@@ -693,7 +705,7 @@ export const InventoryRow = memo(function InventoryRow({
   const tooltip = buildRowStatusTooltip({
     isGguf: showFormatDot && row.isGguf,
     isAdapter: showFormatDot && row.modelFormat === "adapter",
-    isAvailableOnDevice: !row.partial,
+    isAvailableOnDevice: !isUnfinishedRow(row),
     isSharedAsset: row.companionPrefetch,
     partialRepoId,
     downloading,
@@ -990,18 +1002,7 @@ export const InventoryRow = memo(function InventoryRow({
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-2 text-ui-10p5 tabular-nums text-muted-foreground/70">
-            {row.kind === "cache" ? (
-              <CachedSizeChip
-                repoId={row.repoId}
-                elsewhereBytes={row.elsewhereBytes ?? 0}
-                totalBytes={row.totalBytes ?? row.bytes}
-                isGguf={row.isGguf}
-                isDataset={isDataset}
-                cachePath={row.cachePath}
-              />
-            ) : trailing ? (
-              <span>{trailing}</span>
-            ) : null}
+            {sizeChip ?? (trailing ? <span>{trailing}</span> : null)}
             {rowMenu}
           </div>
         </div>
@@ -1043,15 +1044,8 @@ export const InventoryRow = memo(function InventoryRow({
         {metaChips}
 
         <div className="flex w-[calc(96px*var(--ui-space-scale,1))] shrink-0 items-center justify-end text-right">
-          {row.kind === "cache" ? (
-            <CachedSizeChip
-              repoId={row.repoId}
-              elsewhereBytes={row.elsewhereBytes ?? 0}
-              totalBytes={row.totalBytes ?? row.bytes}
-              isGguf={row.isGguf}
-              isDataset={isDataset}
-              cachePath={row.cachePath}
-            />
+          {sizeChip ? (
+            sizeChip
           ) : trailing ? (
             <span className="truncate text-ui-11p5 tabular-nums text-muted-foreground/70">
               {trailing}
