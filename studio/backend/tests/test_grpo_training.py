@@ -3127,7 +3127,14 @@ def test_prepare_grpo_dataset_keeps_boolq_race_and_multirc_reading_material():
         ({"passage": "Read.", "context": "Original."}, "Original.\n\nWho?"),
         ({"passage": ["metadata"]}, "Who?"),
         ({"passage": "Read.", "article": "Other."}, "Who?"),
-        ({"paragraph": "Read.", "passage": "Other."}, "Who?"),
+        ({"paragraph": "Other.", "passage": "Read."}, "Read.\n\nWho?"),
+        ({"paragraph": "Other.", "article": "Read."}, "Read.\n\nWho?"),
+        ({"paragraph": "Other.", "context": "Read."}, "Read.\n\nWho?"),
+        ({"paragraph": "Other.", "passage": ["metadata"]}, "Who?"),
+        (
+            {"paragraph": "Other.", "premise": "Read.", "choice1": "Ann", "choice2": "Bob"},
+            "Read.\n\nWho?\n\nA. Ann\nB. Bob",
+        ),
         ({"article": "Read.", "question": "Read. Who?"}, "Read. Who?"),
     ):
         source = dataset([{"question": "Who?", "answer": "B", **row}])

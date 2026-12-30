@@ -94,6 +94,29 @@ def test_race_question_keeps_labeled_options_in_the_user_turn(source):
         ]
 
 
+def test_a_paragraph_beside_an_article_changes_nothing():
+    from hub.utils import dataset_format
+
+    row = {
+        "article": "It rained.",
+        "question": "Weather?",
+        "options": ["Dry", "Wet"],
+        "answer": "B",
+    }
+    plain, both = (
+        Dataset.from_list([{**row, **extra}] * 2) for extra in ({}, {"paragraph": "Other."})
+    )
+    mapping = dataset_format.check_dataset_format(plain)["suggested_mapping"]
+    want = format_dataset(plain, custom_format_mapping = mapping)["dataset"]["conversations"]
+    assert "A. Dry" in want[0][1]["content"]
+    got = format_dataset(both, custom_format_mapping = mapping)["dataset"]["conversations"]
+    assert list(got) == list(want)
+    # Only the paragraph is the text here, so the article's rule does not join the options.
+    manual = {"paragraph": "system", "question": "user", "options": "user", "answer": "assistant"}
+    data = format_dataset(both, custom_format_mapping = manual)["dataset"]
+    assert "A. Dry" not in str(data[0]["conversations"])
+
+
 def test_cell_text_reads_the_text_of_an_answer_dict():
     assert cell_text({"text": ["first", "second"], "answer_start": [1, 9]}) == "first"
     assert cell_text({"text": [], "answer_start": []}) == ""

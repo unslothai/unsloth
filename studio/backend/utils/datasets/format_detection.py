@@ -638,7 +638,9 @@ def detect_custom_format_heuristic(dataset):
 
     # A letter answer means nothing without its options, so they join the question's user turn.
     if mapping.get("question") == "user" and mapping.get("answer") == "assistant":
-        names = ("article", "passage", "paragraph", "context")
+        names = ("article", "passage", "context")
+        if not any(c in sample for c in names):
+            names = ("paragraph",)
         passages = [c for c in names if isinstance(sample.get(c), str)]
         choices = [c for c in ("options", "choices") if isinstance(sample.get(c), list)]
         if len(passages) == len(choices) == 1 and system_col in (passages[0], choices[0]):
