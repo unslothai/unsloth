@@ -18,11 +18,16 @@ function rowsInSight(list: HTMLElement): [number, number] | null {
   let seen: [number, number] | null = null;
   for (const row of list.querySelectorAll<HTMLElement>("[data-row-index]")) {
     const { top, bottom } = row.getBoundingClientRect();
-    if (top > box.bottom) break;
+    if (top > box.bottom) {
+      break;
+    }
     const index = Number(row.dataset.rowIndex);
     // Kept while above the view: a long open quant list can fill it alone.
-    if (bottom < box.top || seen === null) seen = [index, index];
-    else seen[1] = index;
+    if (bottom < box.top || seen === null) {
+      seen = [index, index];
+    } else {
+      seen[1] = index;
+    }
   }
   return seen;
 }
@@ -53,20 +58,28 @@ export function ButtonsInPortions({
     };
   };
   const [state, setState] = useState(start);
-  if (state.listKey !== listKey) setState(start());
+  if (state.listKey !== listKey) {
+    setState(start());
+  }
   const { built } = state;
   const all = portionOf(rows - 1) + 1;
   let missing = 0;
-  while (missing < all && built.has(missing)) missing++;
+  while (missing < all && built.has(missing)) {
+    missing++;
+  }
   const complete = missing >= all;
 
   useLayoutEffect(() => {
     const element = list.current;
-    if (complete || !element) return;
+    if (complete || !element) {
+      return;
+    }
     const reach = () => {
       const seen = rowsInSight(element);
       // Asked only for something new: this runs after every commit, and a portion may be pending.
-      if (!seen || withRows(built, seen[0], seen[1], rows) === built) return;
+      if (!seen || withRows(built, seen[0], seen[1], rows) === built) {
+        return;
+      }
       setState((now) => {
         const next = withRows(now.built, seen[0], seen[1], rows);
         return next === now.built ? now : { ...now, built: next };
@@ -79,7 +92,9 @@ export function ButtonsInPortions({
   });
 
   useEffect(() => {
-    if (complete) return;
+    if (complete) {
+      return;
+    }
     startTransition(() =>
       setState((now) =>
         now.listKey === listKey && !now.built.has(missing)

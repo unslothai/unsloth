@@ -33,7 +33,9 @@ export function ModelDeleteAction({
 }: ModelDeleteActionProps) {
   const [open, setOpen] = useState(false);
   const [asked, setAsked] = useState(false);
-  if (open && !asked) setAsked(true);
+  if (open && !asked) {
+    setAsked(true);
+  }
   const [deleting, setDeleting] = useState(false);
 
   const handleConfirm = useCallback(async () => {

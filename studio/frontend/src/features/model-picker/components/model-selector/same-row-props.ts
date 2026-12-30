@@ -14,7 +14,9 @@ function sameFields(a: object, b: object, same: (x: unknown, y: unknown) => bool
 
 /** Content drawn by the caller (a row's note): equal when it would draw the same. */
 function sameContent(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
+  if (Object.is(a, b)) {
+    return true;
+  }
   if (Array.isArray(a) && Array.isArray(b)) {
     return a.length === b.length && a.every((item, at) => sameContent(item, b[at]));
   }
@@ -30,7 +32,9 @@ function sameContent(a: unknown, b: unknown): boolean {
 function sameValue(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-  if (isValidElement(a)) return sameContent(a, b);
+  if (isValidElement(a)) {
+    return sameContent(a, b);
+  }
   return Array.isArray(a) === Array.isArray(b) && sameFields(a, b, Object.is);
 }
 
