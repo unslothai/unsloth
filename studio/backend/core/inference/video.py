@@ -146,6 +146,7 @@ from .diffusion_device import (
     pin_cuda_ordinal,
     placed_cuda_ordinal,
     auto_cuda_ordinal_for_load,
+    refuse_card_older_than_engine,
     refuse_card_without_torch_kernels,
     resolve_diffusion_device_target,
     resolve_selected_cuda_ordinal,
@@ -883,6 +884,8 @@ def assert_video_precision_available(
     if not (getattr(fam, "name", None) == "minimax-h3" and model_kind == "gguf"):
         # H3 GGUFs run on sd.cpp, which brings its own kernels.
         refuse_card_without_torch_kernels(gpu_ordinal)
+    else:
+        refuse_card_older_than_engine(gpu_ordinal)
     from .diffusion_nvfp4_flag import refuse_disabled_nvfp4
 
     refuse_disabled_nvfp4(
@@ -10197,6 +10200,8 @@ class VideoBackend:
                 or video_sd_cpp.takes_gpu_pick()
                 else None
             )
+            if video_sd_cpp.takes_gpu_pick():
+                refuse_card_older_than_engine(gpu_ordinal)
         gpu_ordinals = (
             resolve_selected_cuda_ordinals(gpu_ids)
             if gpu_ids

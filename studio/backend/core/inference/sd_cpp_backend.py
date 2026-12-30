@@ -29,6 +29,7 @@ from core.inference.diffusion_auto_policy import build_resolved_record, format_g
 from core.inference.diffusion_compat import flux2_inner_dim_for_pick
 from core.inference.diffusion_device import (
     auto_cuda_ordinal_for_load,
+    refuse_card_older_than_engine,
     resolve_diffusion_device_target,
     resolve_selected_cuda_ordinal,
     resolve_selected_cuda_ordinals,
@@ -5251,6 +5252,8 @@ class SdCppDiffusionBackend:
                 if resolve_diffusion_device_target().device == "cuda"
                 else None
             )
+            if _accelerator_class_of(self._resolved_accelerator()) == "cuda":
+                refuse_card_older_than_engine(gpu_ordinal)
         if not gguf_filename:
             raise ValueError(
                 "gguf_filename is required: the native engine loads single-file GGUF checkpoints only."

@@ -1879,6 +1879,27 @@ def _mask_widened_sms(host: HostInfo) -> list[str] | None:
     return normalize_compute_caps(physical + visible)
 
 
+def _newest_sms_first_cut(sms: Iterable[str]) -> list[list[str]]:
+    """All cards, then without the oldest generation, and so on: ["61", "86"] -> [["61", "86"], ["86"]]."""
+    ordered = normalize_compute_caps(sms)
+    return [ordered[i:] for i in range(len(ordered))]
+
+
+_LEFT_OUT_CARDS_LOGGED: set[tuple[str, ...]] = set()
+
+
+def _note_cards_left_out(host_sms: Iterable[str], kept: Iterable[str]) -> str:
+    left_out = tuple(sm for sm in normalize_compute_caps(host_sms) if sm not in set(kept))
+    names = ",".join(f"sm_{sm}" for sm in left_out)
+    if left_out not in _LEFT_OUT_CARDS_LOGGED:
+        _LEFT_OUT_CARDS_LOGGED.add(left_out)
+        log(
+            "no CUDA build covers all NVIDIA cards of this PC: installing the one for "
+            f"{','.join(f'sm_{sm}' for sm in kept)}; {names} stays unused for GGUF models"
+        )
+    return f"cards_left_out={names}"
+
+
 _TEGRA_FALLBACK_LOGGED: list[bool] = []
 
 
@@ -1973,6 +1994,17 @@ def linux_cuda_choice_from_release(
                 f"{','.join(widened_sms)}; selecting for the visible GPUs"
             )
         host_sms = normalize_compute_caps(host.compute_caps)
+        for kept in _newest_sms_first_cut(host_sms) if len(host_sms) > 1 else ():
+            newest = linux_cuda_choice_from_release(
+                host, release, preferred_runtime_line, selection_preamble, host_sms = kept
+            )
+            if newest is None:
+                continue
+            if kept != host_sms:
+                note = f"linux_cuda_selection: {_note_cards_left_out(host_sms, kept)}"
+                for item in (newest, *newest.attempts):
+                    item.selection_log = [*item.selection_log, note]
+            return newest
     detected_runtime_lines, runtime_dirs = detected_linux_runtime_lines()
     driver_runtime_lines = compatible_linux_runtime_lines(host)
     runtime_lines = [
@@ -3541,6 +3573,22 @@ def published_windows_cuda_attempts(
                 f"{','.join(widened_sms)}; selecting for the visible GPUs"
             )
         host_sms = normalize_compute_caps(host.compute_caps)
+        for kept in _newest_sms_first_cut(host_sms) if len(host_sms) > 1 else ():
+            newest = published_windows_cuda_attempts(
+                host,
+                release,
+                preferred_runtime_line,
+                selection_preamble,
+                arch = arch,
+                host_sms = kept,
+            )
+            if not newest:
+                continue
+            if kept != host_sms:
+                note = f"windows_cuda_selection: {_note_cards_left_out(host_sms, kept)}"
+                for item in newest:
+                    item.selection_log = [*item.selection_log, note]
+            return newest
     if arch is None:
         arch = windows_cuda_arch_for_host(host)
     install_kind = windows_cuda_install_kind_for_arch(arch)
@@ -8713,7 +8761,8 @@ def _kept_install_covers_host(marker: "dict[str, Any] | None", host: HostInfo) -
                 return False
         supported = set(normalize_compute_caps(marker.get("supported_sms") or []))
         host_sms = normalize_compute_caps(host.compute_caps or host.physical_compute_caps or [])
-        return not supported or not host_sms or all(sm in supported for sm in host_sms)
+        # The newest card decides: an older one that no build covers beside it stays unused.
+        return not supported or not host_sms or host_sms[-1] in supported
     if backend == "rocm":
         mapped = {
             str(t).strip().lower() for t in marker.get("mapped_targets") or [] if str(t).strip()
@@ -11449,7 +11498,7 @@ def _published_arm64_cuda_lines(
 ) -> set[str]:
     if _tegra_blocks_arm64_cuda(host):
         return set()
-    host_sms = normalize_compute_caps(host.compute_caps)
+    host_sms = normalize_compute_caps(host.compute_caps)[-1:]
     release = next(
         iter(iter_resolved_published_releases(llama_tag, published_repo, published_release_tag)),
         None,
@@ -11523,7 +11572,10 @@ def _linux_cuda_runtime_wheels_to_supply(
 ) -> tuple[str, ...]:
     if not (host.is_linux and (host.is_x86_64 or host.is_arm64) and host.has_usable_nvidia):
         return ()
-    pre_turing = any(int(sm) < _TURING_MIN_SM for sm in normalize_compute_caps(host.compute_caps))
+    # The newest card decides, as in linux_cuda_choice_from_release.
+    pre_turing = any(
+        int(sm) < _TURING_MIN_SM for sm in normalize_compute_caps(host.compute_caps)[-1:]
+    )
     # A CUDA 13 runtime cannot serve a pre-Turing GPU, so it does not count.
     driver_lines = [
         line
