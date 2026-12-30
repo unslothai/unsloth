@@ -229,3 +229,24 @@ test("a broken saved record does not interrupt typing", async () => {
   music.getState().patchDraft("sfx", { prompt: "waves" });
   assert.equal((await openMusic()).getState().sfx.prompt, "waves");
 });
+
+test("an edit that could not be saved is saved by the next change", async () => {
+  const music = await openMusic();
+  music.getState().patchDraft("sfx", { prompt: "rain" });
+  const simple = await openSimple();
+  simple.getState().setVoice("calm");
+  const { setItem } = localStorage;
+  localStorage.setItem = () => {
+    throw new DOMException("full", "QuotaExceededError");
+  };
+  try {
+    assert.throws(() => music.getState().patchDraft("sfx", { prompt: "thunder" }));
+    assert.throws(() => simple.getState().setVoice("bright"));
+  } finally {
+    localStorage.setItem = setItem;
+  }
+  music.getState().setMode("song");
+  simple.getState().setPick("music", null);
+  assert.equal((await openMusic()).getState().sfx.prompt, "thunder");
+  assert.equal((await openSimple()).getState().voice, "bright");
+});
