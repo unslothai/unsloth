@@ -467,8 +467,8 @@ def serve_without_compiler():
 
     setattr(compile_module, _MARK, True)
     setattr(build, entry, compile_module)
-    # Triton 3.7's driver has its own reference to it.
+    # Triton 3.7's driver has its own reference, perhaps older than another change to `build`.
     driver = sys.modules.get("triton.backends.nvidia.driver")
-    if getattr(driver, entry, None) is original:
+    if hasattr(driver, entry):
         setattr(driver, entry, compile_module)
     return True
