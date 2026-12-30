@@ -479,7 +479,7 @@ export function PromptEnhanceSubmenu({
     <DropdownMenuSub
       onOpenChange={(open) => {
         if (!open) {
-          setDraft(null);
+          // Hovering a neighboring submenu also closes this one.
           setExpanded(false);
         }
       }}

@@ -59360,6 +59360,8 @@ async def diffusion_download_plan(
                     base_repo = request.base_repo,
                     text_encoder_files = request.supplied_text_encoder_files(),
                     gguf_filename = request.gguf_filename,
+                    display_repo_id = request.display_repo_id,
+                    transformer_prequant_path = request.transformer_prequant_path,
                 )
         from core.inference.diffusion_memory import unified_oversize_scoped
 
@@ -59380,6 +59382,7 @@ async def diffusion_download_plan(
             memory_mode = request.memory_mode,
             cpu_offload = request.cpu_offload,
             transformer_prequant_path = request.transformer_prequant_path,
+            display_repo_id = request.display_repo_id,
             # Forced accumulate the checkpoint cannot bake declines the seed, else the plan stages a refused file
             transformer_quant_fast_accum = request.transformer_quant_fast_accum,
             loras = request.loras,
@@ -59835,6 +59838,8 @@ async def load_diffusion_model_gated(
                 local_files_only = not allow_network,
                 text_encoder_files = request.supplied_text_encoder_files(),
                 gguf_filename = request.gguf_filename,
+                display_repo_id = request.display_repo_id,
+                transformer_prequant_path = request.transformer_prequant_path,
             )
         elif fam is not None and pending_name in (ENGINE_SD_CPP, ENGINE_MLX):
             _refuse_native_component_files(request)
@@ -59963,6 +59968,8 @@ async def load_diffusion_model_gated(
                     local_files_only = not allow_network,
                     text_encoder_files = request.supplied_text_encoder_files(),
                     gguf_filename = request.gguf_filename,
+                    display_repo_id = request.display_repo_id,
+                    transformer_prequant_path = request.transformer_prequant_path,
                 )
         if off_torch is not None:
             if activated == ENGINE_SD_CPP:
