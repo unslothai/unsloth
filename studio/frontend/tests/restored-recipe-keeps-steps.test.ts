@@ -3,6 +3,8 @@
 
 // The pages cannot load under stubs, so their own callbacks and effects run here against plain state.
 
+import { pickReleasedWhileNewest } from "../src/features/images/lib/generate-gate.ts";
+import { createPickGuard } from "../src/lib/diffusion-gguf-pick.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -692,4 +694,55 @@ test("Video: a failed load of another model keeps the restored precision", () =>
   reseedAfterFailure(form, reseed);
   assert.deepEqual(sent(loadOptions("Wan-AI/wan", { kind: "pipeline", displayRepoId: clip.model })), ["int8", "fp8"]);
   assert.deepEqual(sent(loadOptions("Lightricks/ltx", { kind: "pipeline" })), [undefined, undefined]);
+});
+
+test("Video: a cancelled pick gives back the size too, unless another one was chosen meanwhile", () => {
+  // Choosing the size the pick already shows is a choice too.
+  for (const chosen of [null, [960, 544], [1280, 704]]) {
+    const { form, pick } = video();
+    const page = openPage("features/video/video-page.tsx", /^(revertPick|applySize)$/, {}, form);
+    form.savedSettingsFor = () => ({ steps: 8, guidance: 1, width: 1280, height: 704 });
+    form.showResolution = (size: number[]) => void (form.resolutionIntentRef.current = size);
+    form.setResolutionIntent = form.showResolution;
+    form.restoredSizeRef = { current: false };
+    pick("org/one");
+    pick("org/two");
+    assert.deepEqual([form.steps, form.guidance, ...form.resolutionIntentRef.current], [8, 1, 1280, 704]);
+    if (chosen) page.applySize(...chosen);
+    page.revertPick(form.quantRevert.current);
+    assert.deepEqual([form.steps, form.guidance, ...form.resolutionIntentRef.current], [30, 3, ...(chosen ?? [832, 480])]);
+  }
+});
+
+test("Video: leaving the page at the download question undoes the pick, a newer pick keeps its own", async () => {
+  for (const [end, undone] of [["release", 1], ["claim", 0], ["cancel", 0]] as const) {
+    const pickGuard = createPickGuard();
+    const reverted: unknown[] = [];
+    const picked = { prev: null };
+    const form: Scope = {
+      pickGuard, pickReleasedWhileNewest,
+      pickSeq: { current: 0 },
+      quantRevert: { current: picked },
+      revertPick: (revert: unknown) => reverted.push(revert),
+      dismissLoadAnyway: () => undefined,
+      pendingStagedLoad: { current: null }, stagedLoadDeferred: { current: false },
+      stagedQuantRevert: { current: null }, pendingConsent: { current: null },
+      pickToast: { dismissAll: () => undefined, dismiss: () => undefined, show: () => "toast" },
+      currentLoadAdvanced: () => ({}),
+      downloadRepoIdFor: () => "org/one", currentMediaCatalog: () => ({ video: [] }),
+      getHfToken: () => null, hfApiToken: () => null, videoLoraKind: () => false,
+      gpuSelectionKey: () => "auto",
+      getVideoDownloadPlan: async () => ({ entries: [{}] }),
+      diffusionStagingEntries: (entries: unknown[]) => entries,
+      requestConsent: async () => {
+        form.pendingConsent.current.abort();
+        pickGuard[end]();
+        return null;
+      },
+    };
+    const page = openPage("features/video/video-page.tsx", /^loadOrStage$/, {}, form);
+    assert.equal(await page.loadOrStage("org/one", { kind: "pipeline" }, "hub", pickGuard.claim()), true);
+    assert.equal(reverted.length, undone, end);
+    assert.equal(form.quantRevert.current, undone ? null : picked, end);
+  }
 });
