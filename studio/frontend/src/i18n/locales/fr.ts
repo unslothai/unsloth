@@ -169,7 +169,7 @@ export const fr = {
     sizeUnknown: "Impossible de vérifier le téléchargement. Vérifiez votre connexion, puis rouvrez ceci.",
     downloaded: "Déjà téléchargé",
     fits: "Convient à cet ordinateur",
-    fitsWithMemory: "Fonctionne ici, en utilisant aussi la mémoire système",
+    fitsWithMemory: "Convient, mais un peu plus lent",
     download: "Télécharger",
     load: "Charger",
     downloading: "Téléchargement de {model}",
@@ -2332,6 +2332,10 @@ export const fr = {
           label: "Rechercher dans les discussions",
           description: "Ouvrir la recherche de discussions",
         },
+        openAudioTools: {
+          label: "Outils audio",
+          description: "Ouvrir la liste de tous les outils audio",
+        },
         openMcpServers: {
           label: "Serveurs MCP",
           description: "Configurer les serveurs MCP de cette discussion",
@@ -3426,15 +3430,19 @@ export const fr = {
         descriptionCpu:
           "Installation légère (GGUF). Aucun GPU compatible n'a été trouvé, l'installation complète ajoute donc l'entraînement sur le CPU.",
         action: "Passer à l'installation complète",
-        confirmTitle: "Passer à l'installation complète ?",
+        confirmTitle: "PyTorch doit être installé",
         confirmDescription:
-          "Cette installation légère exécute des modèles GGUF. L'installation complète ajoute PyTorch pour le GPU de cette machine, ce qui active l'entraînement, l'export, la vidéo, les modèles safetensors et des fonctionnalités supplémentaires de génération d'images. Elle télécharge plusieurs gigaoctets (au moins 5 Go d'espace disque) et redémarre le serveur. Les discussions, les modèles et les paramètres sont conservés. Cela peut prendre plusieurs minutes.",
-        confirmDescriptionMlx:
-          "Cette installation légère exécute des modèles GGUF/MLX. L'installation complète ajoute PyTorch pour le GPU de cette machine, ce qui active l'entraînement, l'export, la vidéo, les modèles safetensors et des fonctionnalités supplémentaires de génération d'images. Elle télécharge plusieurs gigaoctets (au moins 5 Go d'espace disque) et redémarre le serveur. Les discussions, les modèles et les paramètres sont conservés. Cela peut prendre plusieurs minutes.",
+          "L’entraînement, l’export, la vidéo et la génération rapide d’images nécessitent PyTorch, qui occupe 5 Go d’espace disque.",
         confirmDescriptionCpu:
-          "Cette installation légère exécute des modèles GGUF. Aucun GPU compatible n'a été trouvé sur cette machine, l'installation complète ajoute donc PyTorch pour le CPU, ce qui active l'entraînement sur le CPU. L'entraînement sur CPU est beaucoup plus lent que sur GPU. Elle nécessite au moins 5 Go d'espace disque et redémarre le serveur. Les discussions, les modèles et les paramètres sont conservés. Cela peut prendre plusieurs minutes.",
+          "L’entraînement sur le processeur de cet ordinateur nécessite PyTorch, qui occupe 5 Go d’espace disque. Il est bien plus lent que sur une carte graphique.",
         runCommand: "Quittez Unsloth, puis exécutez ceci sur l'ordinateur où il est installé :",
-        confirmAction: "Mettre à niveau",
+        modelTitle: "Ce modèle nécessite PyTorch",
+        modelDescription:
+          "PyTorch occupe 5 Go d’espace disque. La version GGUF fonctionne sans lui.",
+        modelDescriptionNoGguf:
+          "PyTorch occupe 5 Go d’espace disque. Ce modèle n’a pas de version GGUF.",
+        useGguf: "Utiliser GGUF",
+        installPyTorch: "Installer PyTorch",
         keywords:
           "full install upgrade type d'installation installation complète mise à niveau chat uniquement chat only gguf add training entraînement entraîner train fine-tune pytorch torch export vidéo génération d'images safetensors",
       },
@@ -9698,7 +9706,7 @@ export const fr = {
     },
     announcement: {
       title: "Découvrez le nouveau panneau latéral",
-      createTitle: "Images, audio et vidéo, réinventés",
+      createTitle: "Découvrez Unsloth Creative Studio",
       learnMore: "En savoir plus",
       description: "Naviguez sur le web, ouvrez des fichiers et suivez chaque étape, juste à côté de votre discussion.",
       editsTitle: "Vérifiez, validez et poussez",

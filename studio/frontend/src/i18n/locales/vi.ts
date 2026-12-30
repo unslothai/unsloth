@@ -169,7 +169,7 @@ export const vi = {
     sizeUnknown: "Không thể kiểm tra bản tải xuống. Hãy kiểm tra kết nối rồi mở lại.",
     downloaded: "Đã tải xuống",
     fits: "Phù hợp với máy tính này",
-    fitsWithMemory: "Chạy được ở đây, dùng thêm bộ nhớ hệ thống",
+    fitsWithMemory: "Phù hợp nhưng chậm hơn một chút",
     download: "Tải xuống",
     load: "Tải",
     downloading: "Đang tải xuống {model}",
@@ -2454,6 +2454,10 @@ export const vi = {
           label: "Tìm kiếm cuộc trò chuyện",
           description: "Mở hộp thoại tìm kiếm cuộc trò chuyện",
         },
+        openAudioTools: {
+          label: "Công cụ âm thanh",
+          description: "Mở danh sách tất cả công cụ âm thanh",
+        },
         openMcpServers: {
           label: "Máy chủ MCP",
           description: "Cấu hình máy chủ MCP cho cuộc trò chuyện này",
@@ -3603,15 +3607,19 @@ export const vi = {
         descriptionCpu:
           "Bản cài đặt nhẹ (GGUF). Không tìm thấy GPU được hỗ trợ, nên bản cài đặt đầy đủ bổ sung huấn luyện trên CPU.",
         action: "Nâng cấp lên bản cài đặt đầy đủ",
-        confirmTitle: "Nâng cấp lên bản cài đặt đầy đủ?",
+        confirmTitle: "Cần cài đặt PyTorch",
         confirmDescription:
-          "Bản cài đặt nhẹ này chạy các mô hình GGUF. Bản cài đặt đầy đủ bổ sung PyTorch cho GPU của máy này, cho phép huấn luyện, xuất, video, mô hình safetensors và các tính năng tạo ảnh bổ sung. Quá trình này tải xuống vài gigabyte (cần ít nhất 5 GB dung lượng ổ đĩa) và khởi động lại máy chủ. Cuộc trò chuyện, mô hình và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
-        confirmDescriptionMlx:
-          "Bản cài đặt nhẹ này chạy các mô hình GGUF/MLX. Bản cài đặt đầy đủ bổ sung PyTorch cho GPU của máy này, cho phép huấn luyện, xuất, video, mô hình safetensors và các tính năng tạo ảnh bổ sung. Quá trình này tải xuống vài gigabyte (cần ít nhất 5 GB dung lượng ổ đĩa) và khởi động lại máy chủ. Cuộc trò chuyện, mô hình và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
+          "Huấn luyện, xuất, video và tạo ảnh nhanh cần PyTorch, vốn cần 5 GB dung lượng đĩa.",
         confirmDescriptionCpu:
-          "Bản cài đặt nhẹ này chạy các mô hình GGUF. Không tìm thấy GPU được hỗ trợ trên máy này, nên bản cài đặt đầy đủ bổ sung PyTorch cho CPU, cho phép huấn luyện trên CPU. Huấn luyện trên CPU chậm hơn nhiều so với trên GPU. Quá trình này cần ít nhất 5 GB dung lượng ổ đĩa và khởi động lại máy chủ. Cuộc trò chuyện, mô hình và cài đặt được giữ nguyên. Quá trình này có thể mất vài phút.",
+          "Huấn luyện trên CPU của máy tính này cần PyTorch, vốn cần 5 GB dung lượng đĩa. Cách này chậm hơn nhiều so với card đồ họa.",
         runCommand: "Thoát Unsloth, sau đó chạy lệnh này trên máy tính đã cài đặt:",
-        confirmAction: "Nâng cấp",
+        modelTitle: "Mô hình này cần PyTorch",
+        modelDescription:
+          "PyTorch chiếm 5 GB dung lượng đĩa. Bản GGUF chạy được mà không cần PyTorch.",
+        modelDescriptionNoGguf:
+          "PyTorch chiếm 5 GB dung lượng đĩa. Mô hình này không có bản GGUF.",
+        useGguf: "Dùng GGUF",
+        installPyTorch: "Cài đặt PyTorch",
         keywords:
           "cài đặt đầy đủ nâng cấp loại cài đặt chỉ trò chuyện huấn luyện tinh chỉnh xuất tạo ảnh full install upgrade install type chat only gguf add training train fine-tune pytorch torch export video image generation safetensors",
       },
@@ -9984,7 +9992,7 @@ export const vi = {
     },
     announcement: {
       title: "Làm quen với bảng bên mới",
-      createTitle: "Hình ảnh, âm thanh và video, hoàn toàn mới",
+      createTitle: "Làm quen với Unsloth Creative Studio",
       learnMore: "Tìm hiểu thêm",
       description: "Duyệt web, mở tệp và theo dõi từng bước, ngay bên cạnh cuộc trò chuyện.",
       editsTitle: "Xem lại, commit và push",

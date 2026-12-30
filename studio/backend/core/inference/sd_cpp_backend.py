@@ -3910,28 +3910,35 @@ def _streamed_room_mib(files: Any) -> int:
     return CARD_RESERVE_MIB + max(steps, sd_cpp_args_mod.GPU_TE_MIN_FREE_MIB)
 
 
-def _roomier_nvidia_card(files: Any, binary: Optional[str]) -> Optional[int]:
-    """With weights in RAM the engine takes the first card, not the emptiest; another only if the first lacks room."""
+def _roomier_nvidia_card(
+    files: Any,
+    binary: Optional[str],
+    planned: Optional[int] = None,
+) -> Optional[int]:
+    """With weights in RAM the engine takes the first card, not the emptiest; another than it, or than the planned
+    one, only if that lacks room."""
     if os.environ.get("CUDA_VISIBLE_DEVICES") is not None:
-        return None
+        return planned
     try:
         free = [row[0] for row in _nvidia_card_rows()]
     except Exception as exc:  # noqa: BLE001
         logger.debug("sd_cpp.placement: NVIDIA cards unreadable: %s", exc)
-        return None
-    if len(free) < 2:
-        return None
+        return planned
+    first = planned or 0
+    if len(free) < 2 or first >= len(free):
+        return planned
     need = _streamed_room_mib(files)
     best = max(range(len(free)), key = lambda card: (free[card], -card))
-    if free[0] >= need or free[best] - free[0] <= _CARD_TIE_MIB:
-        return None
+    if free[first] >= need or free[best] - free[first] <= _CARD_TIE_MIB:
+        return planned
     if sd_cpp_device_name_for_ordinal(binary, best) is None:
-        return None
+        return planned
     logger.info(
-        "sd_cpp.placement: graphics card %s (%s MiB free) instead of the first one (%s of %s MiB free)",
+        "sd_cpp.placement: graphics card %s (%s MiB free) instead of card %s (%s of %s MiB free)",
         best,
         free[best],
-        free[0],
+        first,
+        free[first],
         need,
     )
     return best
@@ -4979,6 +4986,9 @@ def _assert_pick_is_not_speech(
 _UNREAD_LOADING_CARD = object()
 
 
+_PLAN_PARTS = {"diffusion_model": "model", "vae": "vae", "tokenizer": "tokenizer"}
+
+
 class SdCppDiffusionBackend:
     _loading_cards = None
     _committed_loading_card: Optional[str] = None
@@ -5547,8 +5557,9 @@ class SdCppDiffusionBackend:
                     and _igpu_reserved_holds_model(files, binary, read)
                 ):
                     return placed, _IGPU_RESIDENT_FLAGS
-                if unmeasured and klass == "cuda" and gpu_ordinal is None:
-                    selected_ordinal = _roomier_nvidia_card(files, binary)
+                engine_may_choose = unmeasured and klass == "cuda" and not gpu_explicit
+                if engine_may_choose:
+                    selected_ordinal = _roomier_nvidia_card(files, binary, gpu_ordinal)
                 if unmeasured and _offload_would_exhaust_host_ram(
                     files,
                     klass,
@@ -5558,7 +5569,8 @@ class SdCppDiffusionBackend:
                     unmeasured = automatic = False
                 policy = _memory_policy(memory_mode, cpu_offload or unmeasured)
                 if policy == OFFLOAD_NONE:
-                    selected_ordinal = gpu_ordinal  # auto-fit chooses, and may use every card
+                    # Auto-fit chooses, and may use every card.
+                    selected_ordinal = None if engine_may_choose else gpu_ordinal
                 flags = tuple(
                     _offload_vae_flags(
                         policy,
@@ -5892,6 +5904,9 @@ class SdCppDiffusionBackend:
                 )
                 if mode == "server":
                     spawn_env = _with_mask(spawn_env)
+                if selected_ordinal != gpu_ordinal:
+                    from core.inference.gpu_residency import note_picture_card
+                    note_picture_card(selected_ordinal, cancel_event)
                 state = _SdState(
                     repo_id = repo_id,
                     display_repo_id = display_repo_id,
@@ -6086,6 +6101,10 @@ class SdCppDiffusionBackend:
         total = 0
         from core.inference.diffusion import DiffusionBackend
 
+        part_of = {
+            (fetch_repo[repo], filename): _PLAN_PARTS.get(kind, "text_encoder")
+            for repo, filename, kind in specs
+        }
         for repo, names in by_repo.items():
             total += int(sum(sizes.get((repo, n), 0) for n in names))
             # A stale live-root copy can shadow a good one.
@@ -6103,6 +6122,7 @@ class SdCppDiffusionBackend:
                     "bytes": int(sum(sizes.get((repo, n), 0) for n in missing)),
                     "gguf_filename": gguf_filename if repo == fetch_repo_id else None,
                     "checkpoint": repo == fetch_repo_id and gguf_filename in missing,
+                    "missing_parts": sorted({part_of.get((repo, n), "") for n in missing} - {""}),
                 }
             )
         return {

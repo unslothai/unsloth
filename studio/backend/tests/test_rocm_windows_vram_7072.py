@@ -195,6 +195,7 @@ def test_localized_counter_reports_unknown_not_zero(win_rocm, monkeypatch):
 
 def test_mem_get_info_guard_scopes_to_windows_rocm(monkeypatch):
     torch_mod = _fake_torch(DEVICES, free_equals_total = True)
+    monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.CUDA)
     monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CUDA)
     monkeypatch.setitem(sys.modules, "torch", torch_mod)
 

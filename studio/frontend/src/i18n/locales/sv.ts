@@ -167,7 +167,7 @@ export const sv = {
     sizeUnknown: "Det gick inte att kontrollera nedladdningen. Kontrollera anslutningen och öppna detta igen.",
     downloaded: "Redan nedladdad",
     fits: "Får plats på den här datorn",
-    fitsWithMemory: "Körs här och använder även systemminnet",
+    fitsWithMemory: "Får plats men är lite långsammare",
     download: "Ladda ner",
     load: "Läs in",
     downloading: "Laddar ner {model}",
@@ -2399,6 +2399,10 @@ export const sv = {
           label: "Sök chattar",
           description: "Öppna dialogen för chattsökning",
         },
+        openAudioTools: {
+          label: "Ljudverktyg",
+          description: "Öppna listan över alla ljudverktyg",
+        },
         openMcpServers: {
           label: "MCP-servrar",
           description: "Konfigurera MCP-servrar för denna chatt",
@@ -3536,15 +3540,18 @@ export const sv = {
         descriptionCpu:
           "Lätt installation (GGUF). Ingen GPU som stöds hittades, så den fullständiga installationen lägger till träning på CPU:n.",
         action: "Uppgradera till fullständig installation",
-        confirmTitle: "Uppgradera till den fullständiga installationen?",
+        confirmTitle: "PyTorch behöver installeras",
         confirmDescription:
-          "Den här lätta installationen kör GGUF-modeller. Den fullständiga installationen lägger till PyTorch för den här datorns GPU, vilket aktiverar träning, export, video, safetensors-modeller och fler funktioner för bildgenerering. Den laddar ner flera gigabyte (minst 5 GB diskutrymme) och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
-        confirmDescriptionMlx:
-          "Den här lätta installationen kör GGUF/MLX-modeller. Den fullständiga installationen lägger till PyTorch för den här datorns GPU, vilket aktiverar träning, export, video, safetensors-modeller och fler funktioner för bildgenerering. Den laddar ner flera gigabyte (minst 5 GB diskutrymme) och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
+          "Träning, export, video och snabb bildgenerering behöver PyTorch, som tar 5 GB diskutrymme.",
         confirmDescriptionCpu:
-          "Den här lätta installationen kör GGUF-modeller. Ingen GPU som stöds hittades på den här datorn, så den fullständiga installationen lägger till PyTorch för CPU:n, vilket aktiverar träning på CPU:n. Träning på CPU är mycket långsammare än på GPU. Den kräver minst 5 GB diskutrymme och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
+          "Träning på den här datorns CPU behöver PyTorch, som tar 5 GB diskutrymme. Det går mycket långsammare än på ett grafikkort.",
         runCommand: "Avsluta Unsloth och kör sedan detta på datorn där det är installerat:",
-        confirmAction: "Uppgradera",
+        modelTitle: "Den här modellen behöver PyTorch",
+        modelDescription: "PyTorch tar 5 GB diskutrymme. GGUF-versionen fungerar utan.",
+        modelDescriptionNoGguf:
+          "PyTorch tar 5 GB diskutrymme. Den här modellen har ingen GGUF-version.",
+        useGguf: "Använd GGUF",
+        installPyTorch: "Installera PyTorch",
         keywords:
           "full install upgrade installationstyp fullständig installation uppgradera endast chatt chat only gguf add training träning träna train fine-tune pytorch torch export video bildgenerering safetensors",
       },
@@ -9831,7 +9838,7 @@ export const sv = {
     },
     announcement: {
       title: "Möt den nya sidopanelen",
-      createTitle: "Bilder, ljud och video, helt nytänkta",
+      createTitle: "Möt Unsloth Creative Studio",
       learnMore: "Läs mer",
       description: "Surfa på webben, öppna filer och följ varje steg, precis bredvid chatten.",
       editsTitle: "Granska, committa och pusha",

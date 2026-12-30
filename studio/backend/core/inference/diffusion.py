@@ -13590,6 +13590,7 @@ class DiffusionBackend:
                         cancel_event = _h3_cancel_event,
                         resolved_loras = _h3_baked_loras,
                         staged_base_root = _h3_staged_root,
+                        transformer_cache = transformer_cache,
                         pre_staged = _h3_pre_staged,
                     )
 
@@ -17962,6 +17963,7 @@ class DiffusionBackend:
         cancel_event: Optional[threading.Event] = None,
         resolved_loras: Optional[tuple] = None,
         staged_base_root: Optional[Path] = None,
+        transformer_cache: Optional[str] = None,
         pre_staged: bool = False,
     ) -> dict[str, Any]:
         from .diffusion_minimax_h3_image import (
@@ -18065,6 +18067,19 @@ class DiffusionBackend:
                     }
                 ),
             }
+            if normalize_transformer_cache(transformer_cache) in (TC_FBCACHE, TC_STATIC):
+                resolved.update(
+                    build_resolved_record(
+                        {
+                            "transformer_cache": (
+                                transformer_cache,
+                                "off",
+                                "MiniMax-H3-Image does not support step caching",
+                                RESOLVED_UNSUPPORTED,
+                            )
+                        }
+                    )
+                )
             int8_annotate_resolved(resolved, int8_policy, pipe)
             annotate_attention_resolved(resolved, pipe)
             state = _LoadState(

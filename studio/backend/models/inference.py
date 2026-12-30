@@ -7276,6 +7276,9 @@ class PeerImageModelsResponse(BaseModel):
         max_length = 16,
         description = "Loaded models that such a load may take out of memory",
     )
+    problem: Optional[str] = Field(
+        None, max_length = 500, description = "Why its models are not listed, as a code or in words"
+    )
 
 
 class PeerImageLoadRequest(BaseModel):

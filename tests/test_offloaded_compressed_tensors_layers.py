@@ -154,8 +154,10 @@ def _is_an_ordinary_offloaded_layer(layer, dtype):
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16], ids = ["bf16", "fp16"])
 @pytest.mark.parametrize("kind", ["fp8", "nvfp4", "int4"])
 def test_a_layer_on_disk_answers_like_one_in_memory(tmp_path, kind, dtype):
-    if kind != "fp8" and int(transformers.__version__.split(".")[0]) < 5:
-        pytest.skip("transformers 4 cannot load a packed layer to disk")
+    if kind == "nvfp4" and int(transformers.__version__.split(".")[0]) < 5:
+        pytest.skip(
+            "transformers 4 rounds the global scale of the layer in memory, so the two differ"
+        )
     if kind == "nvfp4" and dtype == torch.float16:
         pytest.skip("plain transformers unpacks NVFP4 to bf16 only")
     path = _checkpoint(tmp_path, kind)
@@ -261,3 +263,35 @@ def test_an_offloaded_packed_mxfp4_layer_stays_packed(wrapped):
         assert type(layer) is Mxfp4PackedLinear
         assert layer._parameters["weight_packed"].device.type == "meta"
         assert torch.equal(model(x), want)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16], ids = ["bf16", "fp16"])
+def test_an_nvfp4_layer_on_disk_keeps_its_small_weights(tmp_path, monkeypatch, dtype):
+    if int(transformers.__version__.split(".")[0]) < 5:
+        pytest.skip(
+            "transformers 4 rounds the global scale of the layer in memory, so the two differ"
+        )
+    monkeypatch.setitem(
+        globals(), "nvfp4_tensors", lambda weight, _real = nvfp4_tensors: _real(weight * 0.2)
+    )
+    path = _checkpoint(tmp_path, "nvfp4")
+    model = _load(path, dtype)
+    assert model.model.layers[1].self_attn.q_proj.weight_global_scale.item() > 65504
+    _prepare_compressed_tensors_model(model)
+    want = model.model.layers[1].self_attn.q_proj.weight.to(dtype)
+    model = _load(path, dtype, device_map = ONE_LAYER, offload_folder = str(tmp_path / "offload"))
+    _prepare_compressed_tensors_model(model)
+    got = model.model.layers[1].self_attn.q_proj._hf_hook.weights_map["weight"]
+    assert want.abs().max() > 0 and torch.equal(got, want)
+
+
+def test_a_packed_layer_already_cast_on_disk_is_refused(tmp_path):
+    from accelerate.utils import OffloadedWeightsLoader
+
+    model = _load(_checkpoint(tmp_path, "nvfp4"), torch.bfloat16)
+    layer = model.model.layers[1].self_attn.q_proj
+    _offload_to_host_memory(layer)
+    cast = {"weight_packed": {"dtype": "bfloat16", "shape": list(layer.weight_packed.shape)}}
+    layer._hf_hook.weights_map = OffloadedWeightsLoader(index = cast, save_folder = str(tmp_path))
+    with pytest.raises(RuntimeError, match = "its values are lost"):
+        _prepare_compressed_tensors_model(model)

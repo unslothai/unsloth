@@ -169,7 +169,7 @@ export const pl = {
     sizeUnknown: "Nie udało się sprawdzić pobierania. Sprawdź połączenie i otwórz to ponownie.",
     downloaded: "Już pobrano",
     fits: "Mieści się na tym komputerze",
-    fitsWithMemory: "Działa tutaj, korzystając też z pamięci systemowej",
+    fitsWithMemory: "Mieści się, ale działa nieco wolniej",
     download: "Pobierz",
     load: "Wczytaj",
     downloading: "Pobieranie {model}",
@@ -2465,6 +2465,10 @@ export const pl = {
           label: "Szukaj czatów",
           description: "Otwórz okno wyszukiwania czatów",
         },
+        openAudioTools: {
+          label: "Narzędzia audio",
+          description: "Otwórz listę wszystkich narzędzi audio",
+        },
         openMcpServers: {
           label: "Serwery MCP",
           description: "Skonfiguruj serwery MCP dla tego czatu",
@@ -3632,15 +3636,19 @@ export const pl = {
         descriptionCpu:
           "Lekka instalacja (GGUF). Nie znaleziono obsługiwanego GPU, więc pełna instalacja dodaje trenowanie na CPU.",
         action: "Uaktualnij do pełnej instalacji",
-        confirmTitle: "Uaktualnić do pełnej instalacji?",
+        confirmTitle: "Trzeba zainstalować PyTorch",
         confirmDescription:
-          "Ta lekka instalacja uruchamia modele GGUF. Pełna instalacja dodaje PyTorch dla GPU tego komputera, co umożliwia trenowanie, eksport, wideo, modele safetensors i dodatkowe funkcje generowania obrazów. Pobiera kilka gigabajtów (co najmniej 5 GB miejsca na dysku) i uruchamia ponownie serwer. Czaty, modele i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
-        confirmDescriptionMlx:
-          "Ta lekka instalacja uruchamia modele GGUF/MLX. Pełna instalacja dodaje PyTorch dla GPU tego komputera, co umożliwia trenowanie, eksport, wideo, modele safetensors i dodatkowe funkcje generowania obrazów. Pobiera kilka gigabajtów (co najmniej 5 GB miejsca na dysku) i uruchamia ponownie serwer. Czaty, modele i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
+          "Trenowanie, eksport, wideo i szybkie generowanie obrazów wymagają PyTorch, który zajmuje 5 GB miejsca na dysku.",
         confirmDescriptionCpu:
-          "Ta lekka instalacja uruchamia modele GGUF. Na tym komputerze nie znaleziono obsługiwanego GPU, więc pełna instalacja dodaje PyTorch dla CPU, co umożliwia trenowanie na CPU. Trenowanie na CPU jest znacznie wolniejsze niż na GPU. Wymaga co najmniej 5 GB miejsca na dysku i uruchamia ponownie serwer. Czaty, modele i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
+          "Trenowanie na procesorze tego komputera wymaga PyTorch, który zajmuje 5 GB miejsca na dysku. Jest znacznie wolniejsze niż na karcie graficznej.",
         runCommand: "Zamknij Unsloth, a następnie uruchom to polecenie na komputerze, na którym jest zainstalowany:",
-        confirmAction: "Uaktualnij",
+        modelTitle: "Ten model wymaga PyTorch",
+        modelDescription:
+          "PyTorch zajmuje 5 GB miejsca na dysku. Wersja GGUF działa bez niego.",
+        modelDescriptionNoGguf:
+          "PyTorch zajmuje 5 GB miejsca na dysku. Ten model nie ma wersji GGUF.",
+        useGguf: "Użyj GGUF",
+        installPyTorch: "Zainstaluj PyTorch",
         keywords:
           "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors pełna instalacja uaktualnij tylko czat trenowanie dostrajanie eksport wideo generowanie obrazów",
       },
@@ -10042,7 +10050,7 @@ export const pl = {
     },
     announcement: {
       title: "Poznaj nowy panel boczny",
-      createTitle: "Obrazy, dźwięk i wideo w nowej odsłonie",
+      createTitle: "Poznaj Unsloth Creative Studio",
       learnMore: "Więcej informacji",
       description: "Przeglądaj internet, otwieraj pliki i śledź każdy krok tuż obok czatu.",
       editsTitle: "Sprawdź, zatwierdź i wypchnij",

@@ -933,6 +933,7 @@ def _refuse_page_request_for(request: VideoGenerateRequest, fam, h3_task, engine
     )
     if request.first_frame:
         assert_first_frame_pipeline_available(fam)
+        _check_ltx25_switch_frame(fam, request.first_frame, request.width is None)
     validate_video_reference_conditioning(
         fam,
         h3_task,
@@ -1456,7 +1457,6 @@ async def _start_page_video(
         kind = resolve_video_model_kind(pick.gguf_filename, pick.model_kind)
         engine = "sd_cpp" if is_h3_native(fam, kind) else None
         _refuse_page_request_for(request, fam, expected_partition(pick), engine)
-        _check_ltx25_switch_frame(fam, request.first_frame, request.width is None)
 
     # Before the backend is resolved: the requested model may be the one this brings up.
     try:
@@ -3338,6 +3338,8 @@ async def _start_openai_video(
                 generate_kwargs["decoded_reference_images"] = inputs.decoded_images
             if expected_state is not None:
                 generate_kwargs["expected_state"] = expected_state
+            # Read before the start: a clip can finish before the start call returns.
+            started_at = int(_time.time())
             resolved = await asyncio.to_thread(
                 _begin_video_generate, backend, queued_account, generate_kwargs
             )
@@ -3386,7 +3388,7 @@ async def _start_openai_video(
         seconds_text = body.seconds or "auto"
     job = _VideoJob(
         id = video_id,
-        created_at = created_at if created_at is not None else int(_time.time()),
+        created_at = created_at if created_at is not None else started_at,
         prompt = body.prompt,
         model = public_model_id(
             str(reserved.get("model") or status.get("repo_id") or body.model or "video")

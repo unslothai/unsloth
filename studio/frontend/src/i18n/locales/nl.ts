@@ -169,7 +169,7 @@ export const nl = {
     sizeUnknown: "Kan de download niet controleren. Controleer je verbinding en open dit opnieuw.",
     downloaded: "Al gedownload",
     fits: "Past op deze computer",
-    fitsWithMemory: "Werkt hier, met ook het systeemgeheugen",
+    fitsWithMemory: "Past, maar iets langzamer",
     download: "Downloaden",
     load: "Laden",
     downloading: "{model} downloaden",
@@ -2469,6 +2469,10 @@ export const nl = {
           label: "Chats zoeken",
           description: "Het zoekvenster voor chats openen",
         },
+        openAudioTools: {
+          label: "Audiotools",
+          description: "De lijst met alle audiotools openen",
+        },
         openMcpServers: {
           label: "MCP-servers",
           description: "MCP-servers voor deze chat configureren",
@@ -3636,15 +3640,18 @@ export const nl = {
         descriptionCpu:
           "Lichte installatie (GGUF). Er is geen ondersteunde GPU gevonden, dus de volledige installatie voegt training op de CPU toe.",
         action: "Upgraden naar volledige installatie",
-        confirmTitle: "Upgraden naar de volledige installatie?",
+        confirmTitle: "PyTorch moet worden geïnstalleerd",
         confirmDescription:
-          "Deze lichte installatie draait GGUF-modellen. De volledige installatie voegt PyTorch toe voor de GPU van deze machine, waarmee training, export, video, safetensors-modellen en extra functies voor het genereren van afbeeldingen beschikbaar worden. Er worden enkele gigabytes gedownload (minimaal 5 GB schijfruimte) en de server wordt opnieuw gestart. Chats, modellen en instellingen blijven behouden. Dit kan enkele minuten duren.",
-        confirmDescriptionMlx:
-          "Deze lichte installatie draait GGUF/MLX-modellen. De volledige installatie voegt PyTorch toe voor de GPU van deze machine, waarmee training, export, video, safetensors-modellen en extra functies voor het genereren van afbeeldingen beschikbaar worden. Er worden enkele gigabytes gedownload (minimaal 5 GB schijfruimte) en de server wordt opnieuw gestart. Chats, modellen en instellingen blijven behouden. Dit kan enkele minuten duren.",
+          "Training, export, video en snelle beeldgeneratie hebben PyTorch nodig, dat 5 GB schijfruimte inneemt.",
         confirmDescriptionCpu:
-          "Deze lichte installatie draait GGUF-modellen. Er is op deze machine geen ondersteunde GPU gevonden, dus de volledige installatie voegt PyTorch voor de CPU toe, waarmee training op de CPU beschikbaar wordt. Training op de CPU is veel trager dan op een GPU. Er is minimaal 5 GB schijfruimte nodig en de server wordt opnieuw gestart. Chats, modellen en instellingen blijven behouden. Dit kan enkele minuten duren.",
+          "Training op de CPU van deze computer heeft PyTorch nodig, dat 5 GB schijfruimte inneemt. Het is veel trager dan op een grafische kaart.",
         runCommand: "Sluit Unsloth af en voer dit uit op de computer waarop het is geïnstalleerd:",
-        confirmAction: "Upgraden",
+        modelTitle: "Dit model heeft PyTorch nodig",
+        modelDescription: "PyTorch neemt 5 GB schijfruimte in. De GGUF-versie werkt zonder.",
+        modelDescriptionNoGguf:
+          "PyTorch neemt 5 GB schijfruimte in. Dit model heeft geen GGUF-versie.",
+        useGguf: "GGUF gebruiken",
+        installPyTorch: "PyTorch installeren",
         keywords:
           "volledige installatie upgraden installeren installatietype alleen chat gguf training trainen finetunen fine-tune pytorch torch export exporteren video afbeeldingen genereren safetensors",
       },
@@ -10058,7 +10065,7 @@ export const nl = {
     },
     announcement: {
       title: "Maak kennis met het nieuwe zijpaneel",
-      createTitle: "Afbeeldingen, audio en video, opnieuw bedacht",
+      createTitle: "Maak kennis met Unsloth Creative Studio",
       learnMore: "Meer informatie",
       description: "Surf op het web, open bestanden en volg elke stap, direct naast je chat.",
       editsTitle: "Bekijk, commit en push",

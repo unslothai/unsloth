@@ -166,7 +166,7 @@ export const it = {
     sizeUnknown: "Impossibile controllare il download. Verifica la connessione, poi riapri.",
     downloaded: "Già scaricato",
     fits: "Adatto a questo computer",
-    fitsWithMemory: "Funziona qui, usando anche la memoria di sistema",
+    fitsWithMemory: "Adatto, ma un po' più lento",
     download: "Scarica",
     load: "Carica",
     downloading: "Download di {model}",
@@ -2080,6 +2080,10 @@ export const it = {
           label: "Cerca nelle chat",
           description: "Apri la ricerca delle chat",
         },
+        openAudioTools: {
+          label: "Strumenti audio",
+          description: "Apri l'elenco di tutti gli strumenti audio",
+        },
         openMcpServers: {
           label: "Server MCP",
           description: "Configura i server MCP per questa chat",
@@ -3195,15 +3199,19 @@ export const it = {
         descriptionCpu:
           "Installazione leggera (GGUF). Non è stata trovata una GPU supportata, quindi l'installazione completa aggiunge l'addestramento sulla CPU.",
         action: "Passa all'installazione completa",
-        confirmTitle: "Passare all'installazione completa?",
+        confirmTitle: "PyTorch deve essere installato",
         confirmDescription:
-          "Questa installazione leggera esegue modelli GGUF. L'installazione completa aggiunge PyTorch per la GPU di questa macchina, abilitando addestramento, esportazione, video, modelli safetensors e altre funzionalità di generazione di immagini. Scarica diversi gigabyte (almeno 5 GB di spazio su disco) e riavvia il server. Le chat, i modelli e le impostazioni vengono mantenuti. L'operazione può richiedere alcuni minuti.",
-        confirmDescriptionMlx:
-          "Questa installazione leggera esegue modelli GGUF/MLX. L'installazione completa aggiunge PyTorch per la GPU di questa macchina, abilitando addestramento, esportazione, video, modelli safetensors e altre funzionalità di generazione di immagini. Scarica diversi gigabyte (almeno 5 GB di spazio su disco) e riavvia il server. Le chat, i modelli e le impostazioni vengono mantenuti. L'operazione può richiedere alcuni minuti.",
+          "Addestramento, esportazione, video e generazione rapida di immagini richiedono PyTorch, che occupa 5 GB di spazio su disco.",
         confirmDescriptionCpu:
-          "Questa installazione leggera esegue modelli GGUF. Su questa macchina non è stata trovata una GPU supportata, quindi l'installazione completa aggiunge PyTorch per la CPU, abilitando l'addestramento sulla CPU. L'addestramento su CPU è molto più lento che su GPU. Richiede almeno 5 GB di spazio su disco e riavvia il server. Le chat, i modelli e le impostazioni vengono mantenuti. L'operazione può richiedere alcuni minuti.",
+          "L’addestramento sulla CPU di questo computer richiede PyTorch, che occupa 5 GB di spazio su disco. È molto più lento che su una scheda grafica.",
         runCommand: "Chiudi Unsloth, poi esegui questo comando sul computer in cui è installato:",
-        confirmAction: "Aggiorna",
+        modelTitle: "Questo modello richiede PyTorch",
+        modelDescription:
+          "PyTorch occupa 5 GB di spazio su disco. La versione GGUF funziona senza.",
+        modelDescriptionNoGguf:
+          "PyTorch occupa 5 GB di spazio su disco. Questo modello non ha una versione GGUF.",
+        useGguf: "Usa GGUF",
+        installPyTorch: "Installa PyTorch",
         keywords:
           "full install upgrade tipo di installazione installazione completa aggiorna solo chat chat only gguf add training addestramento addestrare train fine-tune pytorch torch esportazione video generazione di immagini safetensors",
       },
@@ -9673,7 +9681,7 @@ export const it = {
     },
     announcement: {
       title: "Ecco il nuovo pannello laterale",
-      createTitle: "Immagini, audio e video, reinventati",
+      createTitle: "Ecco Unsloth Creative Studio",
       learnMore: "Scopri di più",
       description: "Naviga sul web, apri file e segui ogni passaggio, proprio accanto alla chat.",
       editsTitle: "Rivedi, fai commit e push",

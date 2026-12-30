@@ -169,7 +169,7 @@ export const id = {
     sizeUnknown: "Tidak dapat memeriksa unduhan. Periksa koneksi Anda, lalu buka lagi.",
     downloaded: "Sudah diunduh",
     fits: "Cocok untuk komputer ini",
-    fitsWithMemory: "Berjalan di sini, juga memakai memori sistem",
+    fitsWithMemory: "Cocok, tetapi sedikit lebih lambat",
     download: "Unduh",
     load: "Muat",
     downloading: "Mengunduh {model}",
@@ -2454,6 +2454,10 @@ export const id = {
           label: "Cari chat",
           description: "Buka dialog pencarian chat",
         },
+        openAudioTools: {
+          label: "Alat audio",
+          description: "Buka daftar semua alat audio",
+        },
         openMcpServers: {
           label: "Server MCP",
           description: "Konfigurasikan server MCP untuk chat ini",
@@ -3599,15 +3603,18 @@ export const id = {
         descriptionCpu:
           "Instalasi ringan (GGUF). Tidak ditemukan GPU yang didukung, jadi instalasi lengkap menambahkan pelatihan di CPU.",
         action: "Tingkatkan ke instalasi lengkap",
-        confirmTitle: "Tingkatkan ke instalasi lengkap?",
+        confirmTitle: "PyTorch perlu dipasang",
         confirmDescription:
-          "Instalasi ringan ini menjalankan model GGUF. Instalasi lengkap menambahkan PyTorch untuk GPU mesin ini, yang mengaktifkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan. Proses ini mengunduh beberapa gigabyte (minimal 5 GB ruang disk) dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
-        confirmDescriptionMlx:
-          "Instalasi ringan ini menjalankan model GGUF/MLX. Instalasi lengkap menambahkan PyTorch untuk GPU mesin ini, yang mengaktifkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan. Proses ini mengunduh beberapa gigabyte (minimal 5 GB ruang disk) dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
+          "Pelatihan, ekspor, video, dan pembuatan gambar cepat memerlukan PyTorch, yang membutuhkan ruang disk 5 GB.",
         confirmDescriptionCpu:
-          "Instalasi ringan ini menjalankan model GGUF. Tidak ditemukan GPU yang didukung di mesin ini, jadi instalasi lengkap menambahkan PyTorch untuk CPU, yang mengaktifkan pelatihan di CPU. Pelatihan di CPU jauh lebih lambat daripada di GPU. Proses ini memerlukan ruang disk minimal 5 GB dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
+          "Pelatihan di CPU komputer ini memerlukan PyTorch, yang membutuhkan ruang disk 5 GB. Jauh lebih lambat daripada di kartu grafis.",
         runCommand: "Tutup Unsloth, lalu jalankan ini di komputer tempat Unsloth terinstal:",
-        confirmAction: "Tingkatkan",
+        modelTitle: "Model ini memerlukan PyTorch",
+        modelDescription: "PyTorch memakai ruang disk 5 GB. Versi GGUF berjalan tanpa PyTorch.",
+        modelDescriptionNoGguf:
+          "PyTorch memakai ruang disk 5 GB. Model ini tidak punya versi GGUF.",
+        useGguf: "Gunakan GGUF",
+        installPyTorch: "Pasang PyTorch",
         keywords:
           "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors instalasi lengkap tingkatkan pelatihan latih ekspor gambar",
       },
@@ -9991,7 +9998,7 @@ export const id = {
     },
     announcement: {
       title: "Kenali panel samping baru",
-      createTitle: "Gambar, audio, dan video, dengan wajah baru",
+      createTitle: "Kenali Unsloth Creative Studio",
       learnMore: "Pelajari lebih lanjut",
       description: "Jelajahi web, buka file, dan ikuti setiap langkah, tepat di samping chat Anda.",
       editsTitle: "Tinjau, commit, dan push",

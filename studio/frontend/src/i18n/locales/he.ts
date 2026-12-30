@@ -170,7 +170,7 @@ export const he = {
     sizeUnknown: "לא ניתן לבדוק את ההורדה. בדקו את החיבור ופתחו שוב.",
     downloaded: "כבר הורד",
     fits: "מתאים למחשב הזה",
-    fitsWithMemory: "פועל כאן, תוך שימוש גם בזיכרון המערכת",
+    fitsWithMemory: "מתאים, אבל קצת איטי יותר",
     download: "הורדה",
     load: "טעינה",
     downloading: "מוריד את {model}",
@@ -2360,6 +2360,10 @@ export const he = {
           label: "חיפוש צ'אטים",
           description: "פתח את חלון חיפוש הצ'אטים",
         },
+        openAudioTools: {
+          label: "כלי שמע",
+          description: "פתיחת הרשימה של כל כלי השמע",
+        },
         openMcpServers: {
           label: "שרתי MCP",
           description: "הגדר שרתי MCP עבור צ'אט זה",
@@ -3455,15 +3459,17 @@ export const he = {
         descriptionCpu:
           "התקנה קלה (GGUF). לא נמצא GPU נתמך, ולכן ההתקנה המלאה מוסיפה אימון על ה-CPU.",
         action: "שדרג להתקנה מלאה",
-        confirmTitle: "לשדרג להתקנה המלאה?",
+        confirmTitle: "צריך להתקין את PyTorch",
         confirmDescription:
-          "התקנה קלה זו מריצה מודלים של GGUF. ההתקנה המלאה מוסיפה את PyTorch עבור ה-GPU של מכונה זו, ומאפשרת אימון, ייצוא, וידאו, מודלים של safetensors ותכונות נוספות ליצירת תמונות. היא מורידה כמה ג'יגה-בייט (לפחות 5 GB של שטח דיסק) ומפעילה מחדש את השרת. הצ'אטים, המודלים וההגדרות יישמרו. התהליך עשוי להימשך מספר דקות.",
-        confirmDescriptionMlx:
-          "התקנה קלה זו מריצה מודלים של GGUF/MLX. ההתקנה המלאה מוסיפה את PyTorch עבור ה-GPU של מכונה זו, ומאפשרת אימון, ייצוא, וידאו, מודלים של safetensors ותכונות נוספות ליצירת תמונות. היא מורידה כמה ג'יגה-בייט (לפחות 5 GB של שטח דיסק) ומפעילה מחדש את השרת. הצ'אטים, המודלים וההגדרות יישמרו. התהליך עשוי להימשך מספר דקות.",
+          "אימון, ייצוא, וידאו ויצירת תמונות מהירה דורשים PyTorch, שדורש 5 GB של שטח דיסק.",
         confirmDescriptionCpu:
-          "התקנה קלה זו מריצה מודלים של GGUF. לא נמצא GPU נתמך במכונה זו, ולכן ההתקנה המלאה מוסיפה את PyTorch עבור ה-CPU, ומאפשרת אימון על ה-CPU. אימון על CPU איטי בהרבה מאימון על GPU. היא דורשת לפחות 5 GB של שטח דיסק ומפעילה מחדש את השרת. הצ'אטים, המודלים וההגדרות יישמרו. התהליך עשוי להימשך מספר דקות.",
+          "אימון על המעבד של המחשב הזה דורש PyTorch, שדורש 5 GB של שטח דיסק. הוא איטי בהרבה מאשר על כרטיס מסך.",
         runCommand: "סגרו את Unsloth ולאחר מכן הריצו את הפקודה הזו במחשב שבו הוא מותקן:",
-        confirmAction: "שדרג",
+        modelTitle: "המודל הזה דורש PyTorch",
+        modelDescription: "PyTorch תופס 5 GB של שטח דיסק. גרסת ה-GGUF פועלת בלעדיו.",
+        modelDescriptionNoGguf: "PyTorch תופס 5 GB של שטח דיסק. למודל הזה אין גרסת GGUF.",
+        useGguf: "שימוש ב-GGUF",
+        installPyTorch: "התקנת PyTorch",
         keywords:
           "full install upgrade סוג התקנה התקנה מלאה שדרוג צ'אט בלבד chat only gguf add training אימון train fine-tune pytorch torch ייצוא וידאו יצירת תמונות safetensors",
       },
@@ -9654,7 +9660,7 @@ export const he = {
     },
     announcement: {
       title: "הכירו את חלונית הצד החדשה",
-      createTitle: "תמונות, אודיו ווידאו, בעיצוב מחודש",
+      createTitle: "הכירו את Unsloth Creative Studio",
       learnMore: "מידע נוסף",
       description: "גלשו באינטרנט, פתחו קבצים ועקבו אחר כל שלב, ממש לצד הצ'אט.",
       editsTitle: "בדיקה, commit ו-push",
