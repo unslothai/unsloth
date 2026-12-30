@@ -49,6 +49,8 @@ export interface DiscoverRow {
 export interface SelectedModelView {
   id: string;
   loadId: string | null;
+  /** The listed row, for a folder that holds two formats under one path. */
+  inventoryId?: string;
   kind: "discover" | "cache" | "local";
   displayId: string;
   hubRepoId: string | null;

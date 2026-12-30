@@ -354,7 +354,7 @@ def _nvidia_adapter_present() -> bool:
     return False
 
 
-_CUDA_SD_CPP_PLATFORMS = frozenset({("linux", "x86_64"), ("win32", "amd64")})
+_CUDA_SD_CPP_PLATFORMS = frozenset({("linux", "x86_64"), ("win32", "amd64"), ("linux", "aarch64")})
 
 
 def _cuda_gpu_for_cpu_torch() -> bool:
@@ -367,8 +367,20 @@ def _cuda_gpu_for_cpu_torch() -> bool:
         return False
     from core.inference.sd_cpp_engine import llama_cpp_cuda_major
 
-    if not llama_cpp_cuda_major():
+    cuda_major = llama_cpp_cuda_major()
+    if not cuda_major:
         return False
+    if platform.machine().lower() == "aarch64":
+        # The arm64 build needs a newer CUDA and glibc than the others.
+        try:
+            from core.inference.sd_cpp_backend import _installer_module
+            ships = _installer_module().pinned_release_ships(
+                system = "Linux", machine = "aarch64", accelerator = "cuda", cuda_major = cuda_major
+            )
+        except Exception:  # noqa: BLE001
+            ships = None
+        if ships is not True:
+            return False
     inventory = _physical_inventory()
     return any(
         isinstance(device, dict) and device.get("vendor") == "nvidia"

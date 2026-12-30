@@ -159,6 +159,7 @@ from .diffusion_multigpu import (
     FLUX2_PAIRS_ENV,
     current_selection,
     end_cfg_render,
+    time_steps_when_idle,
     flux3_rows_pair_render,
     release_cfg_prefix_kv,
     cfg_replica_is_current,
@@ -1018,20 +1019,39 @@ def _negative_prompt_engaged(family: DiffusionFamily, guidance: float) -> bool:
 _CFG_WITHOUT_NEGATIVE_PROMPT_FAMILIES = frozenset(("flux.2-klein",))
 
 
+def _request_guided(pipe: Any, family: DiffusionFamily, guidance: float) -> bool:
+    """Whether each step runs a second, unconditional branch."""
+    if not family.uses_guidance or (family.name == "flux.2-klein" and _flux2_klein_distilled(pipe)):
+        return False
+    own_negative = family.name in _CFG_WITHOUT_NEGATIVE_PROMPT_FAMILIES and float(guidance) > 1.0
+    return bool(own_negative or _negative_prompt_engaged(family, guidance))
+
+
+def _begin_two_card_render(state: Any, guidance: Any) -> None:
+    from .diffusion_batch_race import load_key
+    from .diffusion_multigpu import begin_image_render
+
+    try:
+        guided = _request_guided(state.pipe, state.family, float(guidance))
+    except Exception:  # noqa: BLE001 - unknown: the first step finds out
+        guided = None
+
+    def model() -> str:
+        loras = sorted(
+            str(n) for n, _path, w in getattr(state.pipe, "_unsloth_loras", ()) or () if w
+        )
+        return f"{load_key(state)}|{loras}"
+
+    begin_image_render(state.pipe, guided, model)
+
+
 def _note_multigpu_default_request(
     pipe: Any, family: DiffusionFamily, *identifiers: Optional[str]
 ) -> None:
     try:
         steps, guidance = default_generation_params(*identifiers)
         distilled = family.name == "flux.2-klein" and _flux2_klein_distilled(pipe)
-        own_negative = (
-            family.name in _CFG_WITHOUT_NEGATIVE_PROMPT_FAMILIES and float(guidance) > 1.0
-        )
-        guided = bool(
-            family.uses_guidance
-            and not distilled
-            and (own_negative or _negative_prompt_engaged(family, guidance))
-        )
+        guided = _request_guided(pipe, family, guidance)
         if guided or (family.uses_negative_prompt and family.uses_guidance and not distilled):
             why = f"default guidance {float(guidance):g}"
         else:
@@ -2582,6 +2602,15 @@ def _active_component_summary() -> Optional[dict]:
     return overrides.summary() if overrides is not None and overrides.files else None
 
 
+def _local_component_files(overrides: Any = None) -> tuple[str, ...]:
+    if overrides is None:
+        from .diffusion_comfy_components import active_component_overrides
+        overrides = active_component_overrides()
+    return (
+        tuple(r.local_path for r in overrides.files.values() if r.local_path) if overrides else ()
+    )
+
+
 @dataclass(frozen = True)
 class _LoadState:
     pipe: Any
@@ -2635,6 +2664,7 @@ class _LoadState:
     # The single-file checkpoint basename this load committed (None for a pipeline). Part of the build identity.
     gguf_filename: Optional[str] = None
     component_files: Optional[dict] = None
+    local_files: tuple[str, ...] = ()
     # "single_file" for a picked file of our own: repo_id and gguf_filename name the pick, kind is what runs.
     picked_kind: Optional[str] = None
     # GPU ordinal (None = auto pick), committed with the pipeline so a load in flight never moves the resident card.
@@ -2663,6 +2693,8 @@ class _LoadingState:
     asset_repos: tuple[str, ...] = ()
     # (repo, filename, declared size, repo bytes when claimed); the scan counts only bytes this load adds.
     asset_files: tuple[tuple[str, str, int, int], ...] = ()
+    # Text encoder and VAE files picked from this PC, for the delete guard.
+    local_files: tuple[str, ...] = ()
     account_id: Optional[str] = None
     on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None
     # Only one file read from repo_id counts, so an artifact mirror ignores sibling quants.
@@ -5984,10 +6016,10 @@ def _wait_or_pause_bg_compile(
     """Waits for or pauses a bg compile; returns a paused one for the caller to resume, else None."""
     if bg is None or not bg.compiling():
         return None
-    # Group offload keeps the wait: an aborted forward would leave a block group on the card.
     if getattr(bg, "stopped", False) or (
         lora_beside
-        and getattr(state, "offload_policy", OFFLOAD_NONE) in (OFFLOAD_NONE, OFFLOAD_MODEL)
+        and getattr(state, "offload_policy", OFFLOAD_NONE)
+        in (OFFLOAD_NONE, OFFLOAD_MODEL, OFFLOAD_GROUP, OFFLOAD_STREAMING)
     ):
         waited = bg.stop(cancel)
         logger.info(
@@ -9481,6 +9513,9 @@ class DiffusionBackend:
                 component_overrides.discovered_stamps = discovered_stamps
                 component_overrides.te_quant_request = kwargs.get("text_encoder_quant")
             kwargs["_component_overrides"] = component_overrides
+            with self._load_cancel_lock:
+                if self._load_token == token and self._loading is not None:
+                    self._loading.local_files = _local_component_files(component_overrides)
             replaced = tuple(component_overrides.components) if component_overrides else ()
             if component_overrides is not None and component_overrides.text_encoder_components:
                 kwargs["text_encoder_quant"] = _te_quant_for_supplied_encoders(
@@ -10248,6 +10283,15 @@ class DiffusionBackend:
                 *loading.asset_repos,
             )
             return tuple(dict.fromkeys(r for r in ids if r))
+
+    def loaded_files(self) -> tuple[str, ...]:
+        return tuple(getattr(self._state, "local_files", ()))
+
+    def loading_files(self) -> tuple[str, ...]:
+        """Local text encoder and VAE files a load in flight reads, for the delete guard."""
+        with self._load_cancel_lock:
+            loading = self._loading
+            return () if loading is None or loading.error is not None else loading.local_files
 
     def draining_repo_ids(self) -> tuple[str, ...]:
         """Repos a cancelled load still reads, for the delete-cached guard; not ownership, unlike loading_repo_ids."""
@@ -17471,6 +17515,7 @@ class DiffusionBackend:
                         gguf_filename = own.filename if own is not None else gguf_filename,
                         picked_kind = "single_file" if own is not None else None,
                         component_files = _active_component_summary(),
+                        local_files = _local_component_files(),
                         discovered_encoders = discovered_encoders,
                         variant_hint = _image_variant_hint(
                             fam.name,
@@ -23276,6 +23321,7 @@ class DiffusionBackend:
                     state.pipe._unsloth_peak_cfg = _negative_prompt_engaged(state.family, guidance)
                 except Exception:  # noqa: BLE001 - an unknown guidance mode records nothing
                     state.pipe._unsloth_peak_cfg = None
+                _begin_two_card_render(state, guidance)
                 whole_tier = None
                 if _hires_pass is None and not aux_pass and not bg_eager:
                     try:
@@ -23958,6 +24004,8 @@ class DiffusionBackend:
                     # stopped between two steps; here, while no user's render can have begun its own
                     _release_prefix_kv(getattr(state, "pipe", None))
                 end_cfg_render(getattr(state, "pipe", None))
+                if not batch_idle_race.racing():
+                    time_steps_when_idle(getattr(state, "pipe", None), self._generate_lock, logger)
                 end_cfg_batch_render(getattr(state, "pipe", None))
                 from .diffusion_krea2_text_cache import end_render as end_krea2_text_render
 
@@ -24876,7 +24924,11 @@ class DiffusionBackend:
         need_mib: Optional[int] = None,
     ) -> int:
         """Lend an idle model's resident text encoders to another load; MiB freed, 0 while the slot is held."""
-        if not self._generate_lock.acquire(blocking = False):
+        from .diffusion_multigpu import timing_a_step
+
+        state = self._state
+        waits = timing_a_step(getattr(state, "pipe", None))
+        if not self._generate_lock.acquire(timeout = _COPY_RELEASE_WAIT_S if waits else 0):
             return 0
         try:
             state = self._state
@@ -24893,12 +24945,13 @@ class DiffusionBackend:
         pipe = getattr(self._state, "pipe", None)
         if pipe is None or not _copy_armed(pipe):
             return False
-        idle = batch_idle_race.running()
+        from .diffusion_multigpu import release_idle_copy, timing_a_step
+
+        idle = batch_idle_race.running() or timing_a_step(pipe)
         batch_idle_race.activity()
         if not self._generate_lock.acquire(timeout = _COPY_RELEASE_WAIT_S if idle else 0):
             return False
         try:
-            from .diffusion_multigpu import release_idle_copy
             return release_idle_copy(pipe, reason, wanted, logger)
         finally:
             self._generate_lock.release()
