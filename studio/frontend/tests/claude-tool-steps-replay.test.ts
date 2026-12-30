@@ -244,3 +244,15 @@ test("a reload or a fork keeps the signed thinking", async () => {
   await ask([{ ...reloaded, id: "x" }, { ...reply, id: "y" }, user("Thanks.")], answer, undefined, "", "fork");
   assert.deepEqual(signed(), expected);
 });
+
+test("a later reply keeps its signed thinking when recovery renames an earlier reply's cards", async () => {
+  const [first, second] = [user("Look it up."), user("Look again.")];
+  const live = await ask([first], [...step(1), ...answer]);
+  const later = await ask([first, live, second], [...step(2), ...answer]);
+  const content = live.content.map((part) =>
+    part.type === "tool-call" ? { ...part, toolCallId: "toolu_1:run-1:5" } : part,
+  );
+  assert.notDeepEqual(content, live.content);
+  await ask([first, { ...live, content }, second, later, user("Thanks.")], answer);
+  assert.deepEqual(signed().map((extra) => extra?.anthropic?.content[0]), [thought(1), thought(2)]);
+});

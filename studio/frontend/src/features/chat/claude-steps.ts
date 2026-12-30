@@ -44,12 +44,16 @@ export function withoutClaudeSteps<T>(metadata: T): T {
   return custom?.claudeSteps ? { ...metadata, custom: { ...custom, claudeSteps: undefined, claudeParent: undefined } } : metadata;
 }
 
+// Live and recovered cards add different suffixes to a call's id; Claude sees neither.
+const withoutIdSuffix = (key: string, value: unknown): unknown =>
+  (key === "id" || key === "tool_call_id") && typeof value === "string" ? value.split(":", 1)[0] : value;
+
 /** Hash of all that is sent before each turn, and last of the whole history. Empty when hashing fails: no steps replay. */
 export async function claudeParents(turns: readonly unknown[], connection: string, model: string): Promise<string[]> {
   try {
     const parents = [await sha256Hex(JSON.stringify([connection, model]))];
     for (const turn of turns) {
-      parents.push(await sha256Hex(parents[parents.length - 1] + JSON.stringify(turn)));
+      parents.push(await sha256Hex(parents[parents.length - 1] + JSON.stringify(turn, withoutIdSuffix)));
     }
     return parents;
   } catch {
