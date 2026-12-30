@@ -7,6 +7,7 @@
 ``python zoo_files.py FILE...`` or, for a whole shard, ``python zoo_files.py --shard 1/2``."""
 
 import sys
+import warnings
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -22,6 +23,15 @@ ARGS += [
 ]
 
 
+_import_conftest = file_processes._warm
+
+
+def _warm() -> None:
+    # As under pytest, a filter that an import installs does not outlive tests/conftest.py.
+    with warnings.catch_warnings():
+        _import_conftest()
+
+
 def main(argv: list) -> int:
     files = argv[1:]
     if files[:1] == ["--shard"]:
@@ -32,6 +42,7 @@ def main(argv: list) -> int:
     if missing or not files:
         print(f"::error::not test files of this unsloth_zoo checkout: {missing}")
         return 2
+    file_processes._warm = _warm
     file_processes.CONFTEST = str(Path("tests", "conftest.py").resolve())
     return file_processes.main([*files, "--", *ARGS])
 

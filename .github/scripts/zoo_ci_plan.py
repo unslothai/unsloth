@@ -8,6 +8,7 @@ The rules are those of distributed_ci_plan.py. What the record does not cover, o
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import gzip
 import json
@@ -32,8 +33,9 @@ MOST = 0.6  # of the suite's time; above it the full shards run
 SERIAL = re.compile(
     r"tests/test_(mlx_.*|moe_bnb4bit_per_expert_conversions|hf_xet_fallback|gemma3_forced_float32_boundary_dtype)\.py"
 )
+# Not f"unsloth.models.{name}": a module loaded that way is in the record.
 MENTION = re.compile(
-    r"\bunsloth((?:\.\w+)+)|\bfrom\s+unsloth((?:\.\w+)*)\s+import\s+(\([^)]*\)|[^\n#]+)"
+    r"\bunsloth((?:\.\w+)+)(?!\w|\.\{)|\bfrom\s+unsloth((?:\.\w+)*)\s+import\s+(\([^)]*\)|[^\n#]+)"
 )
 
 
@@ -75,41 +77,50 @@ class Git(shared.Git):
         return [row for row in super().changed(base, head) if row[0].startswith("unsloth/")]
 
 
-def mentions(zoo, modules: set) -> dict:
-    """{file of the unsloth_zoo package: the modules of unsloth it names}"""
+def mentions(zoo, tree: dict) -> dict:
+    """{file of unsloth/: {file of the unsloth_zoo package that names it: (the names it can take from there, those it imports)}}"""
+    modules = {}
+    for path in tree:
+        if path.startswith("unsloth/") and path.endswith(".py"):
+            modules[path[:-3].removesuffix("/__init__").replace("/", ".")] = path
     found = {}
     for path in sorted(Path(zoo, "unsloth_zoo").rglob("*.py")):
-        text = path.read_text(encoding = "utf-8", errors = "replace")
-        names = set()
+        text = path.read_text(encoding = "utf-8")
+        attributes = {a or b for a, b in re.findall(r"\.\s*(\w+)|[\"'](\w+)[\"']", text)}
+        named, imported = collections.defaultdict(set), collections.defaultdict(set)
         for dotted, origin, taken in MENTION.findall(text):
-            names |= set(re.findall(r"\w+", f"{dotted} {origin} {taken}")) & modules
-        if names:
-            found[path.relative_to(zoo).as_posix()] = sorted(names)
+            module, rest = "unsloth" + (dotted or origin), ""
+            while module not in modules and "." in module:
+                module, _, rest = module.rpartition(".")
+            for name in re.findall(r"\w+", f"{taken} {rest}"):
+                if f"{module}.{name}" in modules:
+                    named[f"{module}.{name}"] |= attributes
+                named[module].add(name)
+                imported[module].add(name)
+            if dotted and not rest:
+                named[module] |= attributes
+        for module in named.keys() & modules.keys():
+            source = path.relative_to(zoo).as_posix()
+            found.setdefault(modules[module], {})[source] = (named[module], imported[module])
     return found
 
 
-def _modules(tree: dict) -> set:
-    paths = [Path(path) for path in tree if path.startswith("unsloth/") and path.endswith(".py")]
-    return {part for path in paths for part in (path.stem, *path.parts[1:-1])} - {"__init__"}
+def _uses(by_zoo: dict) -> dict:
+    return {
+        path: {f"{source} {name}" for source, (_, names) in by.items() for name in names or [""]}
+        for path, by in by_zoo.items()
+    }
 
 
 class Record(shared.Record):
-    def __init__(self, data: dict, words: dict, zoo, named_by_zoo: dict):
+    def __init__(self, data: dict, words: dict, by_zoo: dict):
         super().__init__(data, words)
-        self.package = []
-        for path, modules in named_by_zoo.items():
-            text = Path(zoo, path).read_text(encoding = "utf-8")
-            taken = set(re.findall(r"\.\s*(\w+)|[\"'](\w+)[\"']", text))
-            words = {word for pair in taken for word in pair if word}
-            for _, _, names in MENTION.findall(text):
-                words.update(re.findall(r"\w+", names))
-            self.package.append((path, modules, words))
+        self.by_zoo = by_zoo
 
     def named(self, name: str, path: str) -> set:
         """A value that unsloth_zoo itself reads from a module of unsloth shows in no recording; a load does."""
-        module = shared._module(path)
-        for source, modules, words in self.package:
-            if module in modules and name in words and name != module:
+        for source, (names, _) in self.by_zoo.get(path, {}).items():
+            if name in names and name != shared._module(path):
                 raise shared.Everything(f"{source} uses {name} of {path}")
         return super().named(name, path)
 
@@ -121,12 +132,12 @@ def affected(git: Git, base: str, head: str, data: dict) -> set:
     words = {
         path: set(re.findall(r"\w+", git.run("cat-file", "blob", now[path]))) for path in current
     }
-    by_zoo = mentions(git.zoo, _modules(git.tree(head)) | _modules(git.tree(base)))
-    record = Record(data, words, git.zoo, by_zoo)
-    for path, names in by_zoo.items():
-        new = set(names) - set(data["mentions"].get(path, ()))
-        if new and any(shared._module(row[0]) in new for row in git.changed(base, head)):
-            raise shared.Everything(f"{path} uses {sorted(new)}, merged after the record")
+    by_zoo = mentions(git.zoo, {**git.tree(base), **git.tree(head)})
+    record = Record(data, words, by_zoo)
+    for path, _, _ in git.changed(base, head):
+        new = _uses(by_zoo).get(path, set()) - set(data["uses"].get(path, ()))
+        if new:
+            raise shared.Everything(f"{sorted(new)} use {path} only since the record")
     tests = shared.select(git, base, head, record, "core")
     then = {path: blob for path, blob in data["blobs"].items() if path.startswith("tests/")}
     moved = {path for path in then.keys() | now.keys() if then.get(path) != now.get(path)}
@@ -249,7 +260,7 @@ def merge(folder: str, zoo: str, out: str) -> None:
     shared.Git = lambda: Git(zoo)
     Path(out).mkdir(parents = True, exist_ok = True)
     git = Git(zoo)
-    named = mentions(zoo, _modules(git.tree("HEAD")))
+    uses = {path: sorted(by) for path, by in _uses(mentions(zoo, git.tree("HEAD"))).items()}
     for parts in sorted(path for path in Path(folder).iterdir() if path.is_dir()):
         versions = [json.loads(path.read_text()) for path in sorted(parts.glob("*.versions.json"))]
         if len(versions) != SHARDS or versions[0] != versions[1]:
@@ -259,7 +270,7 @@ def merge(folder: str, zoo: str, out: str) -> None:
         shared.merge(str(parts), str(target))
         with gzip.open(target, "rt", encoding = "utf-8") as f:
             data = json.load(f)
-        data.update(versions = versions[0], mentions = named)
+        data.update(versions = versions[0], uses = uses)
         with gzip.open(target, "wt", encoding = "utf-8") as f:
             json.dump(data, f, separators = (",", ":"))
 

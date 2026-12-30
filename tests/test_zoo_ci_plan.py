@@ -185,10 +185,9 @@ def test_a_changed_conftest_or_what_it_imports_runs_the_full_suite(run):
 
 
 def test_a_new_use_of_the_changed_module_in_the_package_runs_the_full_suite(run):
-    use = {
-        "unsloth_zoo/more.py": "def f():\n    from unsloth.save import save\n    return save(1)\n"
-    }
-    assert run(_save("return x + 1"), use)["zoo_suite"] == "true"
+    use = "def f():\n    from unsloth.save import other\n"
+    assert run({}, {"unsloth_zoo/more.py": use})["zoo_suite"] == "affected"
+    assert run(_save("return x + 1"))["zoo_suite"] == "true"
 
 
 def test_a_file_that_was_red_or_only_partly_recorded_runs(run):
