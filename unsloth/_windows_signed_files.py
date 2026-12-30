@@ -4,6 +4,7 @@
 """Swaps unsigned Windows libraries for Unsloth's signed copies, matched by SHA-256. Stdlib only: loaded by path."""
 
 import encodings.idna  # noqa: F401  a first import during a download can deadlock
+import glob
 import hashlib
 import io
 import json
@@ -279,6 +280,19 @@ def _stamp(path):
     return stat.st_size, stat.st_mtime_ns
 
 
+def _kept_copy(site, member, new):
+    """The installers set the old environment aside as <name>.rollback.*: its signed copies need no download."""
+    environment = os.path.dirname(os.path.dirname(site))
+    for old in glob.glob(glob.escape(environment) + ".rollback.*"):
+        path = os.path.join(old, os.path.relpath(site, environment), *member.split("/"))
+        try:
+            if _sha256(path) == new:
+                return path
+        except OSError:
+            continue
+    return None
+
+
 def _put_pack(site, name, refused):
     changed, files, zipped = [], signed_list()["packs"][name]["files"], None
     for member, (old, new) in files.items():
@@ -287,10 +301,15 @@ def _put_pack(site, name, refused):
             stamp = _stamp(path)
             if not is_unsigned(path) or _sha256(path) != old:
                 continue
-            zipped = zipped or _open_pack(name, refused)
-            if zipped is None:
-                break
-            raw = zipped.read(member)
+            kept = _kept_copy(site, member, new)
+            if kept:
+                with open(kept, "rb") as f:
+                    raw = f.read()
+            else:
+                zipped = zipped or _open_pack(name, refused)
+                if zipped is None:
+                    continue
+                raw = zipped.read(member)
             with open(path, "rb") as f:
                 if hashlib.sha256(raw).hexdigest() != new or not only_signed(f.read(), raw):
                     continue
@@ -378,7 +397,13 @@ def main(places):
         by_name = os.path.basename(place) == place
         files.extend(_files_of(place) if by_name else native_files(place))
     try:
-        packs = {_pack_of(path)[0] for path in files if is_unsigned(path)} - {None}
+        packs = set()
+        for path in files:
+            name, member = _pack_of(path) if is_unsigned(path) else (None, None)
+            if name:
+                new = signed_list()["packs"][name]["files"][member][1]
+                if not _kept_copy(path[: -len(member) - 1], member, new):
+                    packs.add(name)
         with ThreadPoolExecutor(6) as pool:
             _ready.update(zip(packs, pool.map(_pack_bytes, packs)))
     except Exception:
