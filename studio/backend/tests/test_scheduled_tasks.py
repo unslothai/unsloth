@@ -5600,6 +5600,70 @@ def test_run_tools_work_in_the_folder_chat_opens_for_the_answer(monkeypatch):
     assert _sent(monkeypatch, id = "task-c", tools = ["code"], threadId = "chat-1").session_id == "chat-1"
 
 
+@pytest.mark.usefixtures("projects_home")
+@pytest.mark.parametrize("chat_project", [None, "other"])
+def test_scheduled_reply_keeps_the_chosen_project_and_the_folder_python_used(
+    monkeypatch, chat_project
+):
+    from core.inference.tools import project_session_id
+
+    _project_with("")
+    _project_with("", id = "other", name = "Other")
+    chat = make_chat()
+    studio_db.update_chat_thread(chat, {"projectId": chat_project})
+    task = make_task(tools = ["code"], projectId = "proj-1", threadId = chat)
+    # The folder mark on the call takes precedence over the current project setting.
+    call = {"tool_name": "python", "tool_call_id": "call_0"}
+    result = 'ok\n__FOLDER__:1\n__FILES__:[{"name":"report.txt","size":2}]'
+    producer = FakeProducer(
+        _local_stream(
+            "data: " + json.dumps(dict(call, type = "tool_start")) + "\n\n",
+            "data: " + json.dumps(dict(call, type = "tool_end", result = result)) + "\n\n",
+            _delta("Saved [report](report.txt)."),
+            "data: [DONE]\n\n",
+        )
+    )
+    answer = generate(monkeypatch, producer, task = task)
+    assert producer.payload.session_id == project_session_id("proj-1")
+    assert scheduler_module.save_chat(task, {"id": "run-1"}, answer, 1000, 2000) == chat
+    assert studio_db.get_chat_thread(chat)["projectId"] == chat_project
+    details = studio_db.list_chat_messages(chat)[-1]["metadata"]["responseDetails"]
+    assert details["sessionId"] == producer.payload.session_id
+    assert details["folder"] == 1
+
+
+@pytest.mark.usefixtures("projects_home")
+def test_scheduled_reply_falls_back_to_chat_project_when_selection_is_gone(monkeypatch):
+    from core.inference.tools import project_session_id
+
+    _project_with("")
+    chat = make_chat()
+    studio_db.update_chat_thread(chat, {"projectId": "proj-1"})
+    sent = _sent(monkeypatch, tools = ["code"], projectId = "gone", threadId = chat)
+    assert sent.session_id == project_session_id("proj-1")
+
+
+@pytest.mark.usefixtures("projects_home")
+def test_legacy_task_keeps_chat_folder_until_project_changes(monkeypatch):
+    from core.inference.tools import project_session_id
+
+    _project_with("")
+    _project_with("", id = "other", name = "Other")
+    chat = make_chat()
+    task = make_task(tools = ["code"], projectId = "proj-1", threadId = chat)
+    # Reopen the schema as it was before project folder routing.
+    with db._connect() as conn:
+        conn.execute("ALTER TABLE scheduled_tasks DROP COLUMN use_project_folder")
+        studio_db._ensure_schema(conn)
+    producer = FakeProducer(completion("Done."))
+    edited = db.update_task(task["id"], {"timezone": "Europe/Paris", "projectId": "proj-1"})
+    generate(monkeypatch, producer, task = edited)
+    assert producer.payload.session_id == chat
+    changed = db.update_task(task["id"], {"projectId": "other"})
+    generate(monkeypatch, producer, task = changed)
+    assert producer.payload.session_id == project_session_id("other")
+
+
 def test_run_tools_a_run_chat_opens_the_folder_its_tools_wrote(monkeypatch):
     task, run = claim_manual_run(tools = ["code"])
     producer = FakeProducer(completion("Saved [report](report.csv)."))

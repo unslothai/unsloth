@@ -92,6 +92,8 @@ class Answer:
     reasoning_durations: list[int] = field(default_factory = list)
     replay: dict = field(default_factory = dict)
     usage: Optional[dict] = None
+    session_id: Optional[str] = None
+    folder: int = 0
 
 
 @dataclass
@@ -1041,18 +1043,22 @@ async def _restore_after_swap(swap: _Swap, app: Any) -> None:
         )
 
 
-def task_session_id(task: dict, run: dict) -> str:
+def _task_session(task: dict, run: dict) -> tuple[str, int]:
     from core.inference.tools import project_session_id
+    from storage import studio_db
 
     target = _target_chat(task)
-    # A deleted project's folder is not this task's to write.
-    project_id = _project_or_none((target or task).get("projectId"))
-    if project_id:
-        return project_session_id(project_id)
-    return target["id"] if target is not None else db.chat_id_for_run(run["id"])
+    # A missing selection falls back to the reply chat, then to the run's own chat.
+    project_id = task.get("projectId") if not target or task.get("useProjectFolder", True) else None
+    project = studio_db.get_chat_project(project_id) if project_id else None
+    if not project and target and target.get("projectId"):
+        project = studio_db.get_chat_project(target["projectId"])
+    if project:
+        return project_session_id(project["id"]), project["folder"]
+    return (target["id"] if target is not None else db.chat_id_for_run(run["id"])), 0
 
 
-def _tool_fields(task: dict, run: dict) -> dict:
+def _tool_fields(task: dict, run: dict) -> tuple[dict, int]:
     from core.inference.computer_use.tool import COMPUTER_TOOL_NAME
     from state.tool_policy import TOOL_CALLS_PAUSED_MESSAGE, get_tool_policy, tool_calls_paused
 
@@ -1078,7 +1084,7 @@ def _tool_fields(task: dict, run: dict) -> dict:
         enabled.append(COMPUTER_TOOL_NAME)
     if not enabled and not mcp_enabled:
         # Both opt-outs: --enable-tools overrides enable_tools, and omitted enabled_tools means every built-in tool.
-        return {"tool_choice": "none", "enabled_tools": []}
+        return {"tool_choice": "none", "enabled_tools": []}, 0
     fields: dict = {
         "enable_tools": True,
         "enabled_tools": enabled,
@@ -1095,9 +1101,10 @@ def _tool_fields(task: dict, run: dict) -> dict:
         fields.update(
             {"permission_mode": "off", "sandbox_level": task.get("sandboxLevel") or "high"}
         )
+    folder = 0
     if tools & {"code", "computer"}:
-        fields["session_id"] = task_session_id(task, run)
-    return fields
+        fields["session_id"], folder = _task_session(task, run)
+    return fields, folder
 
 
 def _computer_guard(since: Optional[float]) -> Any:
@@ -1172,7 +1179,8 @@ async def _stamping_progress(
 
 
 class _ToolSteps:
-    def __init__(self) -> None:
+    def __init__(self, folder: int = 0) -> None:
+        self.folder = folder
         self.parts: list[dict] = []
         self.text = ""
         self.reasoning = ""
@@ -1222,7 +1230,13 @@ class _ToolSteps:
             call = self._active.pop(event.get("tool_call_id"), None)
             if call is not None:
                 _merge_provenance(call, event.get("provenance"))
-                call["result"] = _tool_result(call["toolName"], event.get("result") or "")
+                result = event.get("result") or ""
+                call["result"] = _tool_result(call["toolName"], result)
+                # The project folder may have changed since the request started.
+                if call["toolName"] in ("python", "terminal", "edit_file"):
+                    mark = re.search(r"\n__FOLDER__:(\d+)(?=\n__FILES__:|\n__IMAGES__:|\Z)", result)
+                    if mark:
+                        self.folder = int(mark[1])
         elif kind == "tool_model_note":
             call = self._calls.get(event.get("tool_call_id"))
             suffix = event.get("suffix")
@@ -1566,7 +1580,7 @@ async def generate_answer(
             except asyncio.TimeoutError:
                 raise RunFailed(budget()[1]) from None
             mcp_server_ids = frozenset(task.get("mcpServerIds", ()))
-            tool_fields = _tool_fields(task, run)
+            tool_fields, folder = _tool_fields(task, run)
             if tool_fields.get("tool_choice") != "none":
                 request.state.ui_stream_events = True
             computer_since = _check_computer(task)
@@ -1630,7 +1644,7 @@ async def generate_answer(
                 payload.thread_id = mcp_thread = run["id"]
 
             serving: dict = {}
-            steps = _ToolSteps()
+            steps = _ToolSteps(folder)
 
             async def produce() -> Any:
                 # Settled in this task: slot routing lives in its context, which the caller never sees.
@@ -1772,6 +1786,8 @@ async def generate_answer(
         reasoning_durations = steps.reasoning_durations,
         replay = steps.replay,
         usage = data.get("usage"),
+        session_id = tool_fields.get("session_id"),
+        folder = steps.folder,
     )
 
 
@@ -1900,6 +1916,8 @@ def _answer_parts(
             "toolCalls": [part["toolName"] for part in answer.steps if part["type"] == "tool-call"],
         },
     }
+    if answer.session_id:
+        metadata["responseDetails"].update(sessionId = answer.session_id, folder = answer.folder)
     if answer.reasoning.strip():
         parts.append({"type": "reasoning", "text": answer.reasoning})
         seconds = max(0, round((answered_at - started_at) / 1000))
