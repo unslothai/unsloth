@@ -9702,6 +9702,7 @@ export const ptBR = {
       deleteAll: "Excluir todos os {count}",
       folder: "Pasta: {path}",
       reclaimed: "Libera {size} de espaço em disco.",
+      ownParts: "Isso inclui os arquivos deste modelo em {assets} ({size}).",
       retained: "{size} de recursos compartilhados continuam no disco: {assets} ainda é necessário para {models}.",
       freeable: "Isso também deixa {size} de recursos compartilhados ({assets}) de que nada mais precisa. Remova-os com Liberar espaço na aba No dispositivo.",
     },
