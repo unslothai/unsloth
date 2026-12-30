@@ -163,8 +163,6 @@ cases = dict(
     ),
 )
 result = {}
-from unsloth.models import tp_native  # noqa: E402
-
 for name, case in cases.items():
     model, tok = load()
     cls, args, rows, more = case()
@@ -173,17 +171,6 @@ for name, case in cases.items():
     )
     if name == "grpo_vllm":
         trainer.use_vllm, trainer.vllm_generation, trainer._last_loaded_step = True, Engine(), 0
-        if layout == "tp=2":
-            # Refused before the first step until a real engine has shown it right.
-            tp_native._TP_VLLM_ROLLOUTS_PROVEN = False
-            try:
-                trainer.train()
-                refused = ""
-            except NotImplementedError as error:
-                refused = str(error)
-            assert "fast_inference = False" in refused, refused
-            assert trainer.state.global_step == 0
-            tp_native._TP_VLLM_ROLLOUTS_PROVEN = True
     trained, answers = {}, []
     prepare = trainer._prepare_inputs
 

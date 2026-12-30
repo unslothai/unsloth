@@ -9207,28 +9207,16 @@ def _tp_share_grpo_rollout(trainer, tp_mesh, copies):
     trainer.rollout_func = shared
 
 
-# Until a run with a real engine on two cards shows both ranks train the same batches in the same order.
-_TP_VLLM_ROLLOUTS_PROVEN = False
-
-
 def _tp_share_vllm(trainer, tp_mesh, copies):
     """As above for vLLM. TRL seeds every rank differently and no generate() of the sharded model runs here, so
     without this the peers would shuffle the rows of one batch differently."""
     if (
         not getattr(trainer, "use_vllm", False)
         or getattr(trainer, "rollout_func", None) is not None  # vLLM makes no rollouts
-        or tp_mesh.size() <= 1
+        or copies <= 1
+        or copies != tp_mesh.size()  # context parallel sends its batch to every peer
     ):
         return
-    if not _TP_VLLM_ROLLOUTS_PROVEN:
-        raise NotImplementedError(
-            f"Unsloth: tp x vLLM: {type(trainer).__name__} with vLLM (fast_inference = True) and tensor parallel "
-            f"(tp = {tp_mesh.size()}) could train the cards on differently ordered rows. Instead: load the model with "
-            "fast_inference = False (and use_vllm = False), or keep vLLM and drop tp (UNSLOTH_TP_SIZE, or tp in "
-            "UNSLOTH_PARALLEL)."
-        )
-    if copies != tp_mesh.size():
-        return  # context parallel sends its batch to every peer
     owner, name = getattr(trainer, "vllm_generation", None), "generate"
     if owner is None:  # TRL before 1.0, online DPO
         owner = trainer
@@ -9485,8 +9473,7 @@ def tp_trainer_setup(
     cp_data = _env_data_layout()
     data_size, data_rank = cp_data or (dp_size, dp_rank)
     trainer.accelerator.__dict__[_TP_DATA] = (data_size, data_rank)
-    # TRL makes its engine after Trainer.__init__: looked at when training starts, never for evaluation alone.
-    share_vllm = functools.partial(_tp_share_vllm, trainer, tp_mesh, 1)
+    share_vllm = None  # TRL makes its engine after Trainer.__init__: shared when training starts
     if not pipeline and cp_data is None:
         copies = _tp_rollout_copies(data_size, data_rank)
         share_vllm = functools.partial(_tp_share_vllm, trainer, tp_mesh, copies)
