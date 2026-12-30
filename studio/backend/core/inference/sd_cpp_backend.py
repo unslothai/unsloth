@@ -5252,7 +5252,12 @@ class SdCppDiffusionBackend:
                 if resolve_diffusion_device_target().device == "cuda"
                 else None
             )
-            if _accelerator_class_of(self._resolved_accelerator()) == "cuda":
+            if (
+                _accelerator_class_of(
+                    self._resolved_accelerator(selected_card_identity(gpu_ordinal))
+                )
+                == "cuda"
+            ):
                 refuse_card_older_than_engine(gpu_ordinal)
         if not gguf_filename:
             raise ValueError(

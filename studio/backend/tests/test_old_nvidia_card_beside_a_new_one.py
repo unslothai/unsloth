@@ -27,7 +27,7 @@ SMS = ["75", "80", "86", "89"]
 def pc(tmp_path, monkeypatch):
     server = tmp_path / "llama.cpp" / "build" / "bin" / "llama-server"
     server.parent.mkdir(parents = True)
-    server.write_text("")
+    server.write_text("", encoding = "utf-8")
 
     def make(
         *cards,
@@ -126,9 +126,9 @@ def test_embeddings_and_dictation_start_on_the_new_card(pc, order, tmp_path):
 
     whisper = tmp_path / "whisper.cpp" / "build" / "bin" / "whisper-server"
     whisper.parent.mkdir(parents = True)
-    whisper.write_text("")
-    (whisper.parent / "libggml-cuda.so").write_text("")
-    (whisper.parent / "ggml-cuda.dll").write_text("")
+    whisper.write_text("", encoding = "utf-8")
+    (whisper.parent / "libggml-cuda.so").write_text("", encoding = "utf-8")
+    (whisper.parent / "ggml-cuda.dll").write_text("", encoding = "utf-8")
     marker = stt_ggml_sidecar._whisper_install_marker
     try:
         stt_ggml_sidecar._whisper_install_marker = lambda _b: {"linked_from": binary}
@@ -256,7 +256,7 @@ def test_a_chat_model_starts_on_the_new_card(pc, monkeypatch, tmp_path, args, en
     binary = pc(GTX, RTX)
     launch, capture = tmp_path / "launch", {}
     (launch / "build" / "bin").mkdir(parents = True)
-    (launch / "build" / "bin" / "llama-server").write_text("")
+    (launch / "build" / "bin" / "llama-server").write_text("", encoding = "utf-8")
     monkeypatch.setattr(
         LlamaCppBackend,
         "_installed_llama_cuda_sms",
