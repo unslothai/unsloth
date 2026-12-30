@@ -12795,6 +12795,72 @@ class VideoBackend:
         except Exception:  # noqa: BLE001 -- unanswerable: the bf16 load and its guard, as before
             return False
 
+    def lacks_denoiser_files(
+        self,
+        fam: Any,
+        repo_id: str,
+        *,
+        kind: str,
+        transformer_quant: Optional[str] = None,
+        text_encoder_quant: Optional[str] = None,
+        speed_mode: Optional[str] = None,
+        memory_mode: Optional[str] = None,
+        loras: Any = None,
+        gpu_ordinal: Optional[int] = None,
+        hf_token: Optional[str] = None,
+    ) -> bool:
+        """Whether a cache-only load of these settings would find no denoiser. Any doubt is False."""
+        from .diffusion_families import _is_local_path, mirror_repo
+        from .diffusion_transformer_quant import TQ_SCHEMES
+        from .files_not_here import weights_missing
+
+        components = _planned_denoiser_components(fam, kind)
+        if (
+            not components
+            or _is_local_path(repo_id)
+            or not weights_missing((repo_id, mirror_repo(repo_id)), components)
+        ):
+            return False
+
+        def cached(scheme: Optional[str], native: bool = False) -> bool:
+            return self._denoiser_prequant_verified(
+                fam,
+                scheme,
+                repo_id,
+                None,
+                hf_token,
+                local_files_only = True,
+                kind = kind,
+                native_hosted = native,
+                gpu_ordinal = gpu_ordinal,
+            )
+
+        if not any(cached(scheme, native) for scheme in TQ_SCHEMES for native in (False, True)):
+            return True
+        if video_lora.has_active(loras):
+            return True
+        te_quant, _ = video_te_quant_request(
+            fam, text_encoder_quant, base = repo_id, speed_mode = speed_mode
+        )
+        native_hosted: list = []
+        planned = self._video_planned_auto_denoiser_scheme(
+            fam,
+            base = repo_id,
+            kind = kind,
+            transformer_quant = transformer_quant,
+            speed_mode = speed_mode,
+            memory_mode = memory_mode,
+            text_encoder_quant = te_quant,
+            gpu_ordinal = gpu_ordinal,
+            hf_token = hf_token,
+            native_hosted = native_hosted,
+            local_files_only = True,
+            before_eviction = True,
+        )
+        if planned not in (None, DENOISER_SEED_DECLINED):
+            return not cached(planned)
+        return not (native_hosted and cached(native_hosted[0], True))
+
     def _video_planned_auto_denoiser_scheme(
         self,
         fam: Any,
