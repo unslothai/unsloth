@@ -6196,7 +6196,7 @@ def hf_gguf_load_in_flight(hf_repo: str) -> bool:
 
 
 def _cached_file_checksum(path: Path, snapshot: Path, variant: Optional[str]) -> Optional[str]:
-    """The checksum the Hub gave a cached file: its blob's name, else (no symlinks) the download record."""
+    """The Hub checksum of a cached file: its blob name if linked into blobs, else the download record."""
     from core.inference.diffusion_prequant_cache import _repo_blob_name
     from hub.utils.download_manifest import read_manifest
     from utils.models.model_config import _gguf_variant_key
