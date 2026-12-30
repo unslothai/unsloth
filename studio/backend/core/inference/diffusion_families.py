@@ -3137,8 +3137,8 @@ def _picked_text_encoder_quant() -> Optional[str]:
     return _SD_CPP_TEXT_ENCODER_QUANTS.get(raw)
 
 
-# FLUX.2 klein 9B: the 16-bit encoder (15.3 GiB) never stays in the GPU memory of these Macs, and the engine then reads
-# it from the disk again for every new prompt. klein 4B and Z-Image keep theirs: Q8_0 changes their pictures more.
+# The 16-bit encoder of FLUX.2 klein 9B (15.3 GiB) never stays in the GPU memory of these Macs.
+# klein 4B keeps its own: Q8_0 changes its pictures more. Z-Image, with the same encoder, is unmeasured.
 _SMALL_MAC_MIB = 34 * 1024
 
 
