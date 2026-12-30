@@ -36,6 +36,15 @@ def install(log = None) -> bool:
     return False
 
 
+def triton_without_compiler() -> None:
+    """Call before Triton's driver starts: with NVIDIA cards, a helper that cannot be built or loaded is replaced."""
+    install()
+    module = sys.modules.get("_unsloth_torch_native")
+    serve = getattr(module, "_serve_triton_without_compiler", None)
+    if serve is not None:
+        serve()
+
+
 def triton_works_now() -> None:
     module = sys.modules.get("_unsloth_torch_native")
     if module is not None:

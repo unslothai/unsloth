@@ -139,12 +139,35 @@ def test_a_load_without_python_headers_leaves_no_kernel_to_fail(tmp_path, backen
     )
     got = _run(
         _REAL_TRITON + _LOAD_THEN_RENDER.format(backend = backend),
-        {"CC": cc, "TRITON_CACHE_DIR": str(tmp_path / "cache")},
+        {
+            "CC": cc,
+            "TRITON_CACHE_DIR": str(tmp_path / "cache"),
+            "UNSLOTH_TRITON_HELPER": "compiled",
+        },
     )
     assert got["result"] == [64.0, 96.0, 54.0]
     assert got["compile"] is False and got["have_triton"] is False
     assert len(got["printed"]) == 1 and "restart Studio" in got["printed"][0]
     assert "Python.h" in got["printed"][0]
+
+
+@pytest.mark.skipif(
+    not has_real_cuda() or not sys.platform.startswith("linux"),
+    reason = "launches kernels on a real card, with a POSIX shell as the compiler",
+)
+@pytest.mark.parametrize("backend", ["image", "video"])
+def test_a_card_without_python_headers_keeps_its_kernels(tmp_path, backend):
+    triton = pytest.importorskip("triton")
+    if tuple(map(int, triton.__version__.split(".")[:2])) < (3, 7):
+        pytest.skip("this Triton compiles C for every kernel")
+    cc = _cc(tmp_path, "exit 1\n")
+    got = _run(
+        _REAL_TRITON + _LOAD_THEN_RENDER.format(backend = backend),
+        {"CC": cc, "TRITON_CACHE_DIR": str(tmp_path / "cache"), "UNSLOTH_TRITON_HELPER": ""},
+    )
+    assert got["result"] == [64.0, 96.0, 54.0]
+    assert got["compile"] is True and got["have_triton"] is True
+    assert "printed" not in got
 
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "a kernel that launches needs a real card")
@@ -196,6 +219,48 @@ out(have_triton = bias._HAVE_TRITON, path = os.environ.get("TRITON_CUDART_PATH")
     assert got["have_triton"] is True and got["path"] == str(added), got
     assert got["reason"] is None and got["missing"] is None and got["broken"] is None
     assert got["add"] == 64.0 and "printed" not in got
+
+
+_NO_COMPILED_HELPER = """
+make = types.ModuleType("triton.runtime.build")
+def _compile_so(src, src_path, name, **kw):
+    raise {error}
+make._compile_so = _compile_so
+runtime.build = sys.modules["triton.runtime.build"] = make
+def build():
+    ours = sys.modules.get("_unsloth_triton_driver_without_cc")
+    if ours is not None:
+        ours.KNOWN = {{ours._key("source")}}
+    utils = make._compile_so("source", "driver.c", "cuda_utils")
+    return types.SimpleNamespace(utils = utils, get_current_target = lambda: "cuda:89")
+"""
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason = "no NVIDIA cards on a Mac")
+@pytest.mark.parametrize(
+    "error, refused",
+    [
+        ("RuntimeError('Failed to find C compiler')", False),
+        ("ImportError('Windows Smart App Control blocked cuda_utils.pyd')", True),
+    ],
+)
+@pytest.mark.parametrize("check", ["guard.ensure_triton_builds()", "env._triton_driver_builds()"])
+@pytest.mark.parametrize("switch", ["", "compiled"])
+def test_triton_stays_on_without_its_compiled_helper(error, refused, check, switch):
+    """Pictures and videos ask the first, chat and training on Windows the second."""
+    got = _run(
+        _STUB_TRITON
+        + _NO_COMPILED_HELPER.format(error = error)
+        + f"""
+from core import _msvc_env as env
+out(on = {check}, refused = guard.refused_before(), warnings = records)
+""",
+        {"UNSLOTH_TRITON_HELPER": switch, "UNSLOTH_TRITON_REFUSED": ""},
+    )
+    if switch == "compiled":
+        assert got["on"] is False and got["refused"] is refused
+    else:
+        assert got == {"on": True, "refused": False, "warnings": []}
 
 
 def test_every_holder_of_triton_is_switched_off_and_the_reason_is_logged_once():
