@@ -142,7 +142,12 @@ test("stream updates are paint-coalesced with a cost-aware cadence and no length
   assert.match(
     hook,
     /const shown = useChatActive\(\);[\s\S]*\(!shown && performance\.now\(\) - renderedAtRef\.current < HIDDEN_RENDER_MS\)[\s\S]*\[cancelScheduledRender, messageId, text, isStreaming, shown\]/,
-    "behind another page the reply is drawn once a second, and at once on the way back",
+    "behind another page the reply is drawn once a second",
+  );
+  assert.match(
+    hook,
+    /if \(shown !== wasShown\) \{\s*setWasShown\(shown\);[^}]*if \(shown\) setDisplayed\(\{ messageId, text \}\);\s*\}/,
+    "the first frame on the way back holds the newest text",
   );
   assert.match(
     hook,

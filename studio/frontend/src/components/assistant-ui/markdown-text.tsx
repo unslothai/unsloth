@@ -1488,6 +1488,12 @@ function useCoalescedStreamingText(
   const yieldsRef = useRef(0);
   const activeMessageIdRef = useRef(messageId);
   const shown = useChatActive();
+  const [wasShown, setWasShown] = useState(shown);
+  if (shown !== wasShown) {
+    setWasShown(shown);
+    // The first frame on the way back holds the newest text.
+    if (shown) setDisplayed({ messageId, text });
+  }
 
   const cancelScheduledRender = useCallback(() => {
     if (rafRef.current !== null) {
