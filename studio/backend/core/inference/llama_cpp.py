@@ -6970,10 +6970,9 @@ class _AsAutoPlan(Exception):
         beside = self._keeps_beside(auto)
         if beside is not None:
             raise self.again(tries = (beside, *rest))
-        if (self.now.keep_batch or self.now.keep_depth or self.now.keep_kv_type) and (
-            auto.same_server(own)
-        ):
-            raise self.again(tries = ())
+        keeps = self.now.keep_batch or self.now.keep_depth or self.now.keep_kv_type
+        if keeps and not self.now.own_settings and auto.same_server(own):
+            raise self.again(tries = rest)
         # A batch size alone names no micro-batch, although it can cap one.
         named_ubatch = (self.now.auto_batch and not self.now.blank_ubatch) or _named_batch_sizes(
             self.now.extra_args, {}

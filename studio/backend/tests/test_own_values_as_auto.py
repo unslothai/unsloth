@@ -1098,6 +1098,13 @@ KEEPS = (
     ("cuda-linux|inkling2_mini_q4kxl|v12|g4|r64|", {}, ("np",)),
 )
 
+TYPED_BESIDE_PAGE = {
+    "batch": ["-b", "2048", "-ub", "1536"],
+    "depth": ["--spec-draft-n-max", "1"],
+    "kv": ["-ctk", "q8_0", "-ctv", "q8_0"],
+    "np_depth": ["-np", "1", "--spec-draft-n-max", "3"],
+}
+
 
 @pytest.fixture(scope = "module")
 def beside(tmp_path_factory):
@@ -1112,6 +1119,10 @@ def beside(tmp_path_factory):
             profiles[f"set_{name}{i}"] = {**AUTO, **own, **setting}
             on += [f"{cell}typed_{name}{i}", f"{cell}set_{name}{i}"]
             off.append(f"{cell}typed_{name}{i}")
+    batch = TYPED_AND_SET["batch"][1]
+    for name, args in TYPED_BESIDE_PAGE.items():
+        profiles[f"both_{name}"] = {**AUTO, **batch, "extra_args": args, "server_runs": 1}
+        on.append(f"{KEEPS[0][0]}both_{name}")
     for name in TYPED_AND_SET:
         profiles[f"typed_{name}1"]["server_runs"] = 1
     return H.plan_variants(
@@ -1133,6 +1144,16 @@ def test_a_typed_value_keeps_autos_context(beside, i, name):
     assert args_repeat(TYPED_AND_SET[name][0], typed[2])
     if name != "np":
         assert int(H.flag(off[f"{cell}typed_{name}{i}"][2], "-c")) < int(H.flag(auto[2], "-c"))
+
+
+@pytest.mark.parametrize("name", TYPED_BESIDE_PAGE)
+def test_a_typed_value_beside_a_page_setting_keeps_autos_context(beside, name):
+    cell = KEEPS[0][0]
+    auto = beside[0][f"{cell}auto0"][2]
+    row, _summary, both = beside[0][f"{cell}both_{name}"]
+    assert row["started"]["reused"]
+    assert H.flag(both, "-c") == H.flag(auto, "-c")
+    assert args_repeat([*TYPED_BESIDE_PAGE[name], "-b", "2048", "-ub", "1536"], both)
 
 
 @pytest.mark.parametrize("name", TYPED_AND_SET)
