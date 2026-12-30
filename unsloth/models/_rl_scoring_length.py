@@ -5,7 +5,11 @@ import functools
 
 from ._method_to_wrap import method_to_wrap
 
-__all__ = ["wrap_rl_scoring_overlength", "wrap_unpatched_trl_scoring"]
+__all__ = [
+    "allow_rows_rounded_up",
+    "wrap_rl_scoring_overlength",
+    "wrap_unpatched_trl_scoring",
+]
 
 _GRPO_SCORING_METHODS = (
     "compute_loss",
@@ -36,6 +40,21 @@ _RL_SCORING_METHODS = {
     "sdpo_trainer": _GRPO_SCORING_METHODS + _REWARDS,
     "iw_opd_trainer": ("compute_loss",),
 }
+
+
+def allow_rows_rounded_up(args, data_collator, *models):
+    """Collators round the width up after they truncate, so a limit of 1000 gets rows of 1024.
+
+    TRL >= 1.16 does so by default on H100 / B200 cards ("auto": 128). Cut hidden states would not fit the labels.
+    """
+    from ..utils.packing import _fast_backbones
+
+    multiples = [getattr(x, "pad_to_multiple_of", None) for x in (args, data_collator)]
+    multiples = [128 if x == "auto" else x for x in multiples]
+    for model in _fast_backbones(models):
+        limit = model.max_seq_length
+        if limit and any(type(x) is int and x > 1 and limit % x for x in multiples):
+            model._unsloth_allow_packed_overlength = True
 
 
 def wrap_rl_scoring_overlength(trainer_cls, trainer_file):
