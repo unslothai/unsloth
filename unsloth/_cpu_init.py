@@ -160,6 +160,11 @@ from .import_fixes import fix_peft_torchao_missing_tensor_subclass
 fix_peft_torchao_missing_tensor_subclass()
 del fix_peft_torchao_missing_tensor_subclass
 
+from .import_fixes import patch_peft_bin_load_old_torch
+
+patch_peft_bin_load_old_torch()
+del patch_peft_bin_load_old_torch
+
 from .import_fixes import fix_peft_seq2seq_generation_hook
 
 fix_peft_seq2seq_generation_hook()

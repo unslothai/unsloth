@@ -155,6 +155,21 @@ def test_peft_untouched_on_new_torch(monkeypatch, tmp_path, restore_peft_torch_l
     assert "base_model.model.x.lora_A.weight" in load_peft_weights(folder, device = "cpu")
 
 
+def _top_level_calls(filename):
+    return [
+        line.strip()
+        for line in (_REPO_ROOT / "unsloth" / filename).read_text(encoding = "utf-8").splitlines()
+        if line.strip().endswith("()") and not line.startswith((" ", "\t", "#"))
+    ]
+
+
+def test_peft_guard_installed_on_cpu_route():
+    calls = _top_level_calls("_cpu_init.py")
+    assert "patch_peft_bin_load_old_torch()" in calls
+    guard = calls.index("patch_peft_bin_load_old_torch()")
+    assert calls.index("fix_peft_torchao_missing_tensor_subclass()") < guard
+
+
 def test_peft_guard_installed_after_peft_import_shims():
     # PEFT shims must run first: the guard silently returns if save_and_load can't import.
     import pathlib
