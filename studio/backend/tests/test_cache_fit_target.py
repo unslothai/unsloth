@@ -413,8 +413,8 @@ def test_two_long_qwen4_chats_on_16gb_keep_256_mib_free(monkeypatch, linux):
     ):
         return L._qwen4_long_chats_argv(cmd or _q16(), {}, arch, free, lambda: sm)
 
-    assert raised() == _q16("1088")
-    assert raised(_q16("1088")) is None
+    assert raised() == _q16("1120")
+    assert raised(_q16("1120")) is None
     for cmd in (
         _q16("512"),
         _q16("1024"),
@@ -468,7 +468,7 @@ def test_long_qwen4_chats_spawn_keeps_a_typed_fit_target_and_probes_no_other_lau
         assert b._cache_fit_target_spawn_argv(out, {}, (0,), user) == out
         return out[out.index("--fit-target") + 1]
 
-    assert target(_q16()) == "1088"
+    assert target(_q16()) == "1120"
     assert probes == [0]
     assert target(_q16(), typed = 992) == "992"
     assert target(_q16(), user = ("--fit-target", "992")) == "992"
@@ -796,7 +796,7 @@ def test_qwen4_q4_on_radeon_needs_a_build_that_waits_for_freed_memory(tmp_path):
         "v12|g4|r64|small": (small, "512", "864", "416", "416"),
         "v16|g4|r64|r9700": (r9700, "1120", "1184", "544", "384"),
         "v16|g4|r32|rx9060": ({"card": "AMD Radeon RX 9060 XT"}, "1120", "1184", "544", "384"),
-        "v16|g4|r64|rx7800": ({"card": "AMD Radeon RX 7800 XT"}, "1120", "1120", "240", "416"),
+        "v16|g4|r64|rx7800": ({"card": "AMD Radeon RX 7800 XT"}, "1120", "1184", "544", "384"),
     }
     profiles, ids = {**H.PROFILES}, {}
     for key, (card, *_) in want.items():
@@ -1050,7 +1050,7 @@ def test_a_radeon_card_keeps_room_whatever_is_free_on_it(tmp_path):
     off = {"UNSLOTH_MOE_PROMPT_FREE_FLOOR": "0", "UNSLOTH_GEMMA_HIP_GROUP_GROWTH": "0"}
     models = ("qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs", "gemma4_26b_a4b_q4kxl")
     arms, ids, plain = {}, [], []
-    for free in range(6000, 24001, 100):
+    for free in range(4200, 24001, 100):
         vram = next(gb for gb, total in cards.items() if total - 150 >= free)
         arms[f"f{free}"] = {**base, "total_mib": cards[vram], "free_mib": free}
         arms[f"p{free}"] = {**arms[f"f{free}"], "env": off}
@@ -1084,6 +1084,41 @@ def test_a_radeon_card_keeps_room_whatever_is_free_on_it(tmp_path):
         for flag in ("-c", "--parallel", "--cache-type-k", "--ubatch-size", "--cache-ram"):
             have, want = (H.flag(plans[x][0]["argv"], flag) for x in (new, old))
             assert have == want, (new, flag)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_with_a_typed_context_keeps_more_room_on_a_free_16gb_radeon_card(tmp_path):
+    card = {
+        "rocm_torch": "gfx1200",
+        "rocm_answered": True,
+        "lib_names": ("GGML_HIP_FREE_WAIT_MS",),
+        "ram_mib": 32268,
+        "avail_mib": 28600,
+        "total_mib": 16304,
+        "free_mib": 15900,
+        "card": "AMD Radeon RX 9060 XT",
+    }
+    arms = {f"typed{ctx}": {**card, "ctx": ctx} for ctx in (32768, 65536)}
+    arms["small"] = {**card, "total_mib": 8176, "free_mib": 5000}
+    ids = [
+        f"rocm-linux|qwen4_35b_a3b_{quant}|v16|g4|r32|{arm}"
+        for quant in ("q4kxl", "iq3xxs")
+        for arm in arms
+    ]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
+    for cid in ids:
+        row = plans[cid][0]
+        env = row["env_added"]
+        have = (
+            H.flag(row["argv"], "--fit-target"),
+            env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB"),
+            env.get("LLAMA_MOE_CACHE_DEVICE"),
+        )
+        small = ("864", "320", "1") if "iq3" in cid else ("912", "240", "1")
+        # A launch that lends K/V keeps its own target.
+        typed = ("1120" if "LLAMA_KV_LEND" in env else "1152", "384", "1")
+        assert have == (small if cid.endswith("small") else typed), cid
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")

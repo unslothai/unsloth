@@ -448,7 +448,7 @@ export function LibraryPreview({
   onChat: (item: LibraryItem) => void;
   onDownload: (item: LibraryItem) => void;
   onToggleFavorite: (item: LibraryItem) => void;
-  onEdit: (item: LibraryItem) => void;
+  onEdit: (item: LibraryItem, prompt?: string) => void;
   editor: (item: LibraryItem) => ViewerEditor;
   onDelete: (item: LibraryItem) => void;
   onSaved: () => void;
@@ -691,7 +691,7 @@ export function LibraryPreview({
                 onClick: () => void saveThen(() => onChat(item)),
               },
               onDownload: download,
-              onEdit: body === "image" && !mediaFailed ? () => onEdit(item) : undefined,
+              onEdit: body === "image" && !mediaFailed ? (prompt) => onEdit(item, prompt) : undefined,
               viewOriginal: origin
                 ? { label: t(origin.label), onClick: () => void saveThen(origin.open) }
                 : undefined,

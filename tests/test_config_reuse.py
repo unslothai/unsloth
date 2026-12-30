@@ -152,5 +152,19 @@ def test_a_longer_model_gets_its_whole_rows(trainers, kind):
     assert got["edited"] == 100
 
 
+@pytest.mark.parametrize("kind", ["SFT", "DPO", "KTO"])
+def test_checkpointing_stays_off_until_the_caller_asks_for_it(trainers, kind):
+    assert trainers[kind]["checkpointing"] == [False, False, False]
+    written = trainers[kind]["written"]
+    assert written and all(wanted is used for wanted, used in written), written
+
+
+@pytest.mark.parametrize("kind", ["SFT", "DPO", "KTO"])
+def test_the_padding_follows_the_attention_of_each_model(trainers, kind):
+    if "rounding" not in trainers[kind]:
+        pytest.skip(reason = "TRL before 1.16 has no automatic padding")
+    assert trainers[kind]["rounding"] == [128, 128, None, 128]
+
+
 def test_the_precision_follows_the_second_model(trainers):
     assert trainers["precision"] == [[True, False], [False, True]]

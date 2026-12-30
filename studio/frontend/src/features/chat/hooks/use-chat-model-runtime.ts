@@ -192,6 +192,7 @@ import {
 import {
   residentRuntimeMatchesConfig,
   residentSpeculativeNeedsRepair,
+  takesOnlyNewReasoningBudget,
 } from "../lib/resident-config-match";
 import { residentModelMatchesPick } from "../lib/resident-model-match";
 import {
@@ -1308,7 +1309,7 @@ export function useChatModelRuntime() {
         (typeof selection === "string" ? null : selection.loadId) || modelId;
       const ggufVariant =
         typeof selection === "string" ? undefined : selection.ggufVariant;
-      const forceReload =
+      let forceReload =
         typeof selection === "string" ? false : selection.forceReload ?? false;
       const nativePathToken =
         typeof selection === "string" ? undefined : selection.nativePathToken;
@@ -1594,7 +1595,12 @@ export function useChatModelRuntime() {
         useChatRuntimeStore.getState().params.checkpoint;
       const pendingConfig =
         typeof selection !== "string" ? selection.config : undefined;
-      if (!forceReload && !nativePathToken) {
+      const reopensNativeFile =
+        nativePathToken != null &&
+        selectedCheckpoint === modelId &&
+        nativePathToken === useChatRuntimeStore.getState().activeNativePathToken;
+      let budgetOnly: "running" | "idle" | null = null;
+      if (!nativePathToken || (forceReload && reopensNativeFile)) {
         // A quant loaded beside its repo's other quant answers only to its own name.
         const readPickStatus = () =>
           getInferenceStatus(
@@ -1687,15 +1693,24 @@ export function useChatModelRuntime() {
           });
         const adoptable = (status: InferenceStatusResponse) =>
           (status.loading?.length ?? 0) === 0 &&
-          residentModelMatchesPick(status, {
-            id: modelId,
-            loadPath: adoptPath,
-            ggufVariant,
-          }) &&
+          (reopensNativeFile ||
+            residentModelMatchesPick(status, {
+              id: modelId,
+              loadPath: adoptPath,
+              ggufVariant,
+            })) &&
           status.audio_probe_pending !== true &&
-          // Only explicit picks can reload with different settings.
           (adoptOnly || runsPickedSettings(status));
-        if (
+        if (forceReload) {
+          if (
+            residentStatus &&
+            takesOnlyNewReasoningBudget(residentStatus, comparedConfig, adoptable) &&
+            !(await readServerWideReloadHints())
+          ) {
+            // MLX takes it between replies, llama-server also during one.
+            budgetOnly = residentStatus.is_gguf ? "running" : "idle";
+          }
+        } else if (
           residentStatus &&
           adoptable(residentStatus) &&
           (adoptOnly || !(await readServerWideReloadHints()))
@@ -1834,7 +1849,7 @@ export function useChatModelRuntime() {
       const touchesOnlySelected =
         forceReload && !isExternalModelId(modelId) && loadedNow.length > 1;
       try {
-        stopDecision = keepsOthers
+        stopDecision = keepsOthers || budgetOnly === "running"
           ? {
               proceed: true,
               forceCancelActive: false,
@@ -1863,6 +1878,11 @@ export function useChatModelRuntime() {
           pendingReplacementRollback = null;
         }
         return;
+      }
+      const keepsModel = budgetOnly !== null && !stopDecision.forceCancelActive;
+      if (keepsModel) {
+        keepsOthers = true;
+        forceReload = false;
       }
       // Re-check the tracked picker for a load that was already starting.
       try {
@@ -3100,7 +3120,11 @@ export function useChatModelRuntime() {
         }
 
         const isCachedLoad = downloadComplete;
-        const toastTitle = isCachedLoad ? "Starting model…" : "Downloading model…";
+        const toastTitle = keepsModel
+          ? "Applying settings…"
+          : isCachedLoad
+            ? "Starting model…"
+            : "Downloading model…";
         const modelLoadToastOptions = (description: ReturnType<typeof renderLoadDescription>) => ({
           description,
           duration: Infinity,
@@ -3122,7 +3146,7 @@ export function useChatModelRuntime() {
           modelLoadToastOptions(
             renderLoadDescription(
               toastTitle,
-              loadingDescription,
+              keepsModel ? "" : loadingDescription,
               isCachedLoad ? null : 0,
               isCachedLoad ? null : "Preparing download",
             ),
@@ -3546,7 +3570,7 @@ export function useChatModelRuntime() {
           await performLoad();
           if (abortCtrl.signal.aborted) return;
           const notice = loadFallbackNotice(
-            `${toastDisplayName} loaded`,
+            keepsModel ? "Settings applied" : `${toastDisplayName} loaded`,
             cpuFallbackReason,
             mmprojFallbackReason,
             offloadWarning(offloadCounts),
