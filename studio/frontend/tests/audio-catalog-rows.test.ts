@@ -15,6 +15,7 @@ const {
   createAudioSearchStore,
   umbrellaFolderFindings,
 } = await import("../src/features/audio/audio-catalog-rows.ts");
+const { visibleInterval } = await import("../src/lib/visible-interval.ts");
 type Row = Parameters<typeof audioRowDescription>[0];
 
 const REPO = "audio-cpp/audio.cpp-gguf";
@@ -239,11 +240,46 @@ test("the picker renders the More group with ListLabel through the row filter", 
   );
 });
 
-test("the persistent Audio page keeps retrying and refreshing the catalog while it is active", () => {
+test("a visible page refreshes the catalog, a hidden one only when it is shown again", async (t) => {
   const hook = readSrc("features/audio/hooks/use-audio-catalog.ts");
-  assert.match(hook, /setInterval\(\(\) => void store\.refresh\(\), CATALOG_POLL_MS\)/);
-  assert.match(hook, /return \(\) => clearInterval\(timer\)/);
+  assert.match(hook, /return visibleInterval\(\(\) => void store\.refresh\(\), CATALOG_POLL_MS\)/);
   assert.match(readSrc("features/audio/audio-page.tsx"), /useAudioCatalog\(active\)/);
+  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 1_000_000 });
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const kept = [globals.document, globals.window];
+  [globals.document, globals.window] = [page, globalThis];
+  let calls = 0;
+  const store = createAudioCatalogStore(async () => {
+    calls += 1;
+    return { source: "hub", fetched_at: 1, runtime_specs: false, models: [row({})] };
+  });
+  const minutes = async (count: number) => {
+    for (let step = 0; step < count * 2; step += 1) {
+      t.mock.timers.tick(30_000);
+      await new Promise((next) => setImmediate(next));
+    }
+  };
+  const show = async (hidden: boolean) => {
+    page.hidden = hidden;
+    page.dispatchEvent(new Event("visibilitychange"));
+    await new Promise((next) => setImmediate(next));
+  };
+  try {
+    const stop = visibleInterval(() => void store.refresh(), 30_000);
+    await minutes(15);
+    assert.equal(calls, 3);
+    await show(true);
+    await minutes(15);
+    assert.equal(calls, 3);
+    await show(false);
+    assert.equal(calls, 4);
+    stop();
+    await minutes(15);
+    assert.equal(calls, 4);
+  } finally {
+    [globals.document, globals.window] = kept;
+  }
 });
 
 test("a saved or cached catalog is re-asked after the retry interval, not the TTL", async () => {
