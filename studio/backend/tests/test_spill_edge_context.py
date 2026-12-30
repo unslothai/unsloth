@@ -95,6 +95,7 @@ def one_chat(tmp_path_factory):
     profiles = {f"one_{free}": {**base, "free_mib": free} for free in _ONE_CHAT_FREE}
     profiles["q8_24092"] = {**profiles["one_24092"], "kv": "q8_0"}
     profiles["two_24092"] = {**profiles["one_24092"], "n_parallel": 2}
+    profiles["wsl_24092"] = {**profiles["one_24092"], "wsl": True}
     cids = [f"cuda-linux|qwen4_35b_a3b_q4kxl_v35|v24|g4|r64|{p}" for p in profiles]
     cids.append(cids[1].replace("|g4|", "|g3|"))
     rows = H.plan_variants(
