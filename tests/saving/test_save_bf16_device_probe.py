@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Saving asks the device in use about bf16: torch.cuda answers False on Intel XPU and Ascend NPU."""
-
 import os
 
 import pytest
@@ -25,7 +23,6 @@ def supported(request):
 
 @pytest.fixture(params = ["xpu", "npu", "cuda", "hip", "mlx", "cpu"])
 def device(request, monkeypatch, supported):
-    """The probe that does not belong to the device gives the opposite answer."""
     own = request.param in _OWN_PROBE
     device_answer, cuda_answer = (supported, not supported) if own else (not supported, supported)
     monkeypatch.setattr(save_mod, "DEVICE_TYPE", request.param, raising = False)
