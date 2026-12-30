@@ -148,6 +148,7 @@ export function useRecipePersistence({
       saved: true,
     });
     if (!parsed.snapshot) {
+      // Not ready, so nothing is saved over a recipe that did not open.
       const message = parsed.errors[0] ?? "Invalid payload.";
       console.error("Failed to load recipe payload.", parsed.errors);
       setSavedSignature("");

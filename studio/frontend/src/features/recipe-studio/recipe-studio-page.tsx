@@ -806,7 +806,7 @@ export function RecipeStudioPage({
     );
   } else {
     editorContent = (
-      <div className="flex h-full items-center justify-center px-6">
+      <div className="flex h-full w-full items-center justify-center px-6">
         <div className="rounded-2xl border border-border/70 bg-background/80 px-5 py-4 text-center shadow-border backdrop-blur-[1px]">
           <p className="text-sm font-medium text-foreground">
             {loadError ? "Could not open recipe" : "Loading recipe"}
