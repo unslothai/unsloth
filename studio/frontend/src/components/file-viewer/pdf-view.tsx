@@ -191,19 +191,43 @@ function PdfPage({
     if (!readable) return;
     let live = true;
     let reader: ReadableStreamDefaultReader<{ items: unknown[] }> | undefined;
+    // PDF.js requires an Error to mark its worker-side stream as cancelled.
+    // A reasonless cancel closes the browser reader but leaves the worker sending chunks.
+    const stop = (reason: string) => {
+      const current = reader;
+      reader = undefined;
+      if (current) void current.cancel(new Error(reason)).catch(() => {});
+    };
     void (async () => {
-      reader = (await pdf.getPage(index + 1)).streamTextContent().getReader();
-      let items = 0;
-      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-        items += chunk.value.items.length;
-        if (!live || items > MAX_TEXT_ITEMS) return;
+      const page = await pdf.getPage(index + 1);
+      if (!live) return;
+      const current = page.streamTextContent().getReader();
+      reader = current;
+      try {
+        let items = 0;
+        while (live) {
+          const chunk = await current.read();
+          if (!live) return;
+          if (chunk.done) {
+            setSelectable(index);
+            return;
+          }
+          items += chunk.value.items.length;
+          if (items > MAX_TEXT_ITEMS) {
+            stop("Page exceeds the text layer limit");
+            return;
+          }
+        }
+      } finally {
+        reader = undefined;
+        current.releaseLock();
       }
-      if (live) setSelectable(index);
-    })()
-      .catch(() => {})
-      .finally(() => void reader?.cancel().catch(() => {}));
+    })().catch(() => {
+      // The canvas remains usable when a page has no readable text layer.
+    });
     return () => {
       live = false;
+      stop("Page left the viewer");
     };
   }, [pdf, index, readable]);
   const [tooLong, setTooLong] = useState<number | null>(null);

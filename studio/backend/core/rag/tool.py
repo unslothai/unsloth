@@ -111,6 +111,9 @@ def _format(rows, hits) -> tuple[str, list[dict]]:
                 "documentId": r["document_id"] if r else None,
                 "filename": filename,
                 "page": page,
+                "sourcePage": _row_value(r, "source_page_index") if r else None,
+                "start": _row_value(r, "page_char_start") if r else None,
+                "end": _row_value(r, "page_char_end") if r else None,
                 "text": text,
                 "score": round(float(h.score), 4) if h.score is not None else None,
             }
@@ -663,6 +666,9 @@ def _sources_in_order(rows) -> list[dict]:
                 "filename": r["filename"] or "unknown",
                 "page": r["page_number"],
                 "text": trimmed,
+                "sourcePage": r["source_page_index"],
+                "start": r["page_char_start"],
+                "end": r["page_char_end"],
                 "score": None,
             }
         )

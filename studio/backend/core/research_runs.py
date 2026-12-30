@@ -183,9 +183,6 @@ _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN = 3.0
 _SPARSE_CHARS = string.ascii_letters + " "
 # So do the letters of embedded base64.
 _ENCODED_RUN = re.compile(r"[A-Za-z0-9+/=_-]{64,}")
-_RESEARCH_STATE = re.compile(
-    r"(<untrusted_research_state_json>\n).*?(\n</untrusted_research_state_json>)", re.DOTALL
-)
 _MAX_WHOLE_INSTRUCTIONS_CHARS = 32_000
 _SYNTHESIS_CONTEXT_RESERVE_TOKENS = 4_096
 _SYNTHESIS_MAX_TOKENS = 16_384
@@ -722,7 +719,12 @@ def _research_attachments(
                 texts.append((text, str(attachment.get("name") or "attachment")))
         parent_id = message.get("parentId")
         message = by_id.get(parent_id) if isinstance(parent_id, str) else None
-    return dict(reversed(texts))
+    grouped = {}
+    for text, name in reversed(texts):
+        names = grouped.setdefault(text, [])
+        if name not in names:
+            names.append(name)
+    return {text: ", ".join(names) for text, names in grouped.items()}
 
 
 def _thread_documents(
@@ -758,12 +760,19 @@ def _thread_documents(
     inventory = {}
     for doc_id, passages in groupby(whole[1], lambda source: source["documentId"]):
         sources = list(passages)
+        revision = hashlib.sha256(json.dumps(
+            [(s["chunkId"], s["text"]) for s in sources], ensure_ascii = False
+        ).encode()).hexdigest()
         inventory[doc_id] = sources[0]["filename"], len(sources)
         pages = []
         for _, chunks in groupby(sources, _document_source_citation):
             page = list(chunks)
-            pages.append({**page[0], "text": "\n".join(chunk["text"] for chunk in page)})
-        documents[_passages_text(pages)] = pages
+            pages.append({
+                **page[0], "revision": revision,
+                "passages": tuple((s["chunkId"], s.get("start"), s.get("end")) for s in page),
+                "text": "\n".join(chunk["text"] for chunk in page),
+            })
+        documents[doc_id] = pages
     return documents, inventory
 
 
@@ -1476,20 +1485,78 @@ def _newest_evidence(text: str, limit: int) -> str:
     return prefix + text[len(prefix) - limit :] if limit > len(prefix) else ""
 
 
-def _best_passages(searches: list[list[dict]], limit: int) -> str:
+class _Evidence(str):
+    """IDs of complete passages in this exact fit, independent of repeated prose."""
+
+    full_notes: frozenset[int] = frozenset()
+    complete: frozenset[tuple[str, str]]
+    included: frozenset[tuple[str, str]]
+
+
+def _passage_id(hit: dict) -> tuple[str, str]:
+    return str(hit.get("documentId") or ""), str(hit.get("chunkId") or hit.get("snippet"))
+
+
+def _best_passages(searches: list[list[dict]], limit: int) -> _Evidence:
     text = "### Passages found, best matches first\nKnowledge base:\n"
-    seen: set[str] = set()
+    seen: set[tuple[str, str]] = set()
+    complete, included = set(), set()
+    ranges = {}
+
+    def uncovered(source):
+        # Use verified page offsets only. A shorter fit gets a new coverage map.
+        snippet = source.get("snippet") or ""
+        start, end = source.get("start"), source.get("end")
+        page = source.get("sourcePage")
+        if (not source.get("documentId") or not all(type(v) is int for v in (page, start, end))
+                or start < 0 or end - start != len(snippet) or source.get("text")):
+            return source, None
+        key = source["documentId"], page
+        left, right = start, end
+        for a, b, text in ranges.get(key, ()):
+            lo, hi = max(a, left), min(b, right)
+            if lo >= hi or text[lo-a:hi-a] != snippet[lo-start:hi-start]:
+                continue
+            if left == lo:
+                left = hi
+            elif right == hi:
+                right = lo
+        return {**source, "snippet": snippet[left-start:right-start]}, (key, start, end, snippet)
+
     # Scores only compare within one search, so each search's best hit goes in before any second.
     for hits in zip_longest(*searches):
-        found = {str(hit.get("chunkId") or hit.get("snippet")): hit for hit in filter(None, hits)}
-        passages = [_passages_text([hit]) for key, hit in found.items() if key not in seen]
+        found = {_passage_id(hit): hit for hit in filter(None, hits)}
+        fresh = [key for key in found if key not in seen]
         seen.update(found)
-        room = max(0, limit - len(text) - len("\n\n") * len(passages))
-        limits = _water_fill([len(passage) for passage in passages], room)
-        text += "".join(
-            f"{_truncate_evidence(passage, most)}\n\n" for passage, most in zip(passages, limits)
-        )
-    return text[:limit].rstrip()
+        # Recompute after each selection so two queries on one page share coverage.
+        for index, key in enumerate(fresh):
+            room = max(0, limit - len(text) - 2 * (len(fresh) - index))
+            if not room:
+                break
+            source, interval = uncovered(found[key])
+            if interval and not source["snippet"]:
+                complete.add(key)
+                continue
+            passage = _passages_text([source])
+            costs = [len(passage), *(len(_passages_text([found[k]])) for k in fresh[index+1:])]
+            most = _water_fill(costs, room)[0]
+            header = _passages_text([{**source, "text": "", "snippet": ""}])
+            if most < len(passage) and most <= len(header) + len("\n[Evidence truncated]"):
+                continue
+            shown = _truncate_evidence(passage, most)
+            if not shown[len(header):].removesuffix("\n[Evidence truncated]").strip():
+                continue
+            included.add(key)
+            text += shown + "\n\n"
+            if most >= len(passage) and not passage.rstrip().endswith("[Evidence truncated]"):
+                complete.add(key)
+                if interval:
+                    page_key, *record = interval
+                    ranges.setdefault(page_key, []).append(record)
+    result = _Evidence(text[:max(0, limit)].rstrip())
+    result.complete = frozenset(complete)
+    result.included = frozenset(included)
+    return result
 
 
 def _bounded_synthesis_evidence(
@@ -1530,14 +1597,40 @@ def _bounded_synthesis_evidence(
             passage_room += room
             searches.append(passages)
         bounded.append(f"{note[0]}\n" + separator.join(cut))
-    if searches:
-        bounded.append(_best_passages(searches, passage_room - len(separator)))
-    return separator.join(bounded)[: max_chars + more_passages]
+    if not searches:
+        result = _Evidence(separator.join(bounded)[:max_chars])
+        result.complete = result.included = frozenset()
+        result.full_notes = frozenset(i for i, (text, size) in enumerate(zip(texts, limits))
+                                      if len(text) <= size)
+        return result
+    remaining = max_chars + more_passages - len(separator.join(bounded)) - len(separator)
+    passages = _best_passages(searches, min(remaining, passage_room - len(separator)))
+    bounded.append(passages)
+    result = _Evidence(separator.join(bounded)[: max_chars + more_passages])
+    result.complete = passages.complete
+    result.included = passages.included
+    return result
 
 
 def _prompt_cost(text: str) -> int:
     text = _ENCODED_RUN.sub(lambda run: "0" * len(run[0]), text)
     return 3 * len(text) - 2 * sum(map(text.count, _SPARSE_CHARS))
+
+
+def _document_cost(text, inference):
+    """Price complete pages with the active tokenizer, including template overhead."""
+    if not _external_provider_run(inference):
+        try:
+            from routes.inference import get_llama_cpp_backend
+
+            llama = get_llama_cpp_backend()
+            if llama.is_loaded:
+                tokens = llama.count_chat_tokens([{"role": "user", "content": text}])
+                if isinstance(tokens, int) and tokens > 0:
+                    return math.ceil(tokens * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
+        except Exception:
+            logger.debug("Document tokenizer unavailable", exc_info = True)
+    return _prompt_cost(text)
 
 
 def _fit_attachments(
@@ -1615,11 +1708,12 @@ def _with_pictures(
     notes: list[str | tuple[str, ...]],
     evidence: str,
     window: int | None,
-) -> list[dict]:
+    render,
+) -> tuple[list[dict], str]:
     system, prompt = messages
     fixed = len(system["content"])
     # The steps saw no picture, and a small model believes their notes that it is missing.
-    words = _RESEARCH_STATE.sub(r"\1{}\2", prompt["content"], count = 1)
+    words = render(evidence, pictured = True)
     room = math.inf
     if window is not None:
         room = max(window, fixed + len(prompt["content"])) - fixed - len(words) + len(evidence)
@@ -1632,12 +1726,13 @@ def _with_pictures(
         shown.insert(0, picture)
         used = cost
     if not shown:
-        return messages
+        return messages, evidence
     if room - used < len(evidence):
         shorter = _bounded_synthesis_evidence(notes, room - used)
-        words = words.replace(_shield_untrusted(evidence), _shield_untrusted(shorter), 1)
+        evidence = shorter
+        words = render(shorter, pictured = True)
     # Gemma 4 can miss a picture that comes after the text.
-    return [system, {**prompt, "content": [*shown, {"type": "text", "text": words}]}]
+    return [system, {**prompt, "content": [*shown, {"type": "text", "text": words}]}], evidence
 
 
 def _page_part(
@@ -1726,6 +1821,9 @@ def _split_rag_result(result: str) -> tuple[str, list[dict[str, Any]]]:
                 "documentId": candidate.get("documentId"),
                 "filename": str(candidate.get("filename") or "Document")[:500],
                 "page": candidate.get("page"),
+                "sourcePage": candidate.get("sourcePage"),
+                "start": candidate.get("start"),
+                "end": candidate.get("end"),
                 "score": candidate.get("score"),
                 "snippet": _truncate_evidence(str(candidate.get("text") or ""), _MAX_PASSAGE_CHARS),
             }
@@ -4085,27 +4183,27 @@ class ResearchSupervisor:
                 file_room = math.inf
             used = _prompt_cost(attachment_text)
             retrieved = {source.get("documentId") for source in document_sources}
-            for text in sorted(documents, key = len):
-                doc_id = documents[text][0]["documentId"]
+            for doc_id, pages in sorted(documents.items(), key = lambda pair: len(_passages_text(pair[1]))):
+                text = _passages_text(pages)
                 candidate, candidate_cost = notes, note_cost
                 if doc_id in retrieved:
                     candidate = [_without_document(note, doc_id) for note in notes]
                     candidate_cost = _prompt_cost(_bounded_synthesis_evidence(candidate))
-                more = _unlisted_citations(documents[text], found_catalog)
-                cost = _prompt_cost(text + more)
+                more = _unlisted_citations(pages, found_catalog)
+                cost = await asyncio.to_thread(_document_cost, text + more, _run_inference_request(run))
                 if used + cost <= max(file_room - candidate_cost, attachment_floor):
                     notes, note_cost = candidate, candidate_cost
                     used += cost
                     texts.append(text)
-                    read_whole += documents[text]
+                    read_whole += pages
             if documents_are_only_evidence and not texts:
-                shortest = min(documents, key = len)
+                shortest = min(documents.values(), key = lambda pages: len(_passages_text(pages)))
                 document_room = max(file_room - note_cost, attachment_floor) - used
                 fitted, read_whole = _fit_document(
-                    documents[shortest], shortest, int(document_room), found_catalog
+                    shortest, _passages_text(shortest), int(document_room), found_catalog
                 )
                 texts = [fitted] if read_whole else []
-                cut_file = (documents[shortest][0]["filename"],)
+                cut_file = (shortest[0]["filename"],)
         documents_block = "\n\n".join(filter(None, texts))
         if documents_are_only_evidence and not documents_block:
             raise ValueError(no_evidence)
@@ -4118,12 +4216,37 @@ class ResearchSupervisor:
 
         made_text = made_block = ""
 
-        def _add_made_files(messages: list[dict]) -> None:
+        def _render(evidence: str, *, pictured: bool = False) -> str:
+            # Render every attempt from fields. An identical passage can also
+            # occur in the question, tool notes, or an earlier attachment.
+            state = "{}" if pictured else state_json
+            audit = (
+                f"<untrusted_synthesis_audit_json>\n{_shield_untrusted(audit_json)}\n"
+                f"</untrusted_synthesis_audit_json>\n\n"
+                if audit_json is not None else ""
+            )
+            return (
+                f"<conversation_context_json>\n{_shield_untrusted(context_json)}\n"
+                f"</conversation_context_json>\n\n"
+                f"<research_question>\n{_shield_untrusted(question)}\n</research_question>\n\n"
+                f"{attachments_block}{made_block}"
+                f"<approved_plan>\n{_shield_untrusted(plan_json)}\n</approved_plan>\n\n"
+                f"<source_catalog>\n{_shield_untrusted(source_catalog) or '(no web sources gathered)'}\n"
+                f"</source_catalog>\n\n"
+                f"{_document_catalog_block(evidence)}"
+                f"<untrusted_research_state_json>\n{_shield_untrusted(state)}\n"
+                f"</untrusted_research_state_json>\n\n{audit}"
+                f"<untrusted_evidence>\n{_shield_untrusted(evidence)}{documents_block}\n"
+                f"</untrusted_evidence>{language_prompt}"
+            )
+
+        def _messages(system_text: str, evidence: str) -> list[dict]:
             nonlocal made_text, made_block
             made_block = ""
+            system = {"role": "system", "content": system_text}
+            user = {"role": "user", "content": _render(evidence)}
             if not made:
-                return
-            system, user = messages
+                return [system, user]
             prompt = "" if attachments else _ATTACHMENTS_PROMPT
             used = "".join((system["content"], prompt, user["content"]))
             chars = 3 * len(used) - 2 * len(used.encode("ascii", "ignore"))
@@ -4135,14 +4258,13 @@ class ResearchSupervisor:
                 [("Files saved in this chat, as they are now:", *made)], room, 0
             )
             if len(made_text) < min(_MIN_SYNTHESIS_EVIDENCE_CHARS, sum(map(len, made))):
-                return
+                return [system, user]
             made_block = (
                 f"<user_attachments>\n{_shield_untrusted(made_text)}\n</user_attachments>\n\n"
             )
             system["content"] += prompt
-            user["content"] = user["content"].replace(
-                "<approved_plan>", f"{made_block}<approved_plan>", 1
-            )
+            user["content"] = _render(evidence)
+            return [system, user]
 
         def _attachments_block() -> str:
             if not attachment_text:
@@ -4153,14 +4275,25 @@ class ResearchSupervisor:
 
         attachments_block = _attachments_block()
 
-        def _shorten_attachments(messages: list[dict]) -> bool:
+        def _shorten_attachments(messages: list[dict], evidence: str) -> bool:
             """Some scripts, rate limits and slow machines need less than the window."""
             nonlocal attachment_text, attachments_block, made_block
             if made_block:
                 logger.warning("research.made_files_dropped run_id=%s", run["id"], exc_info = True)
-                messages[1]["content"] = messages[1]["content"].replace(made_block, "", 1)
                 made.clear()
                 made_block = ""
+                messages[1]["content"] = _render(evidence)
+                return True
+            if documents_are_only_evidence and len(read_whole) > 1:
+                # The runtime rejected a complete fit. Rebuild from ordered pages.
+                nonlocal documents_block, cut_file
+                removed = read_whole[len(read_whole) // 2:]
+                del read_whole[len(read_whole) // 2:]
+                cut_file = tuple(dict.fromkeys((*cut_file, *(s["filename"] for s in removed))))
+                documents_block = _shield_untrusted(
+                    "\n\n### The user's documents\nKnowledge base:\n" + _passages_text(read_whole)
+                )
+                messages[1]["content"] = _render(evidence)
                 return True
             if attachment_floor <= 0 or len(attachment_text) <= attachment_floor:
                 return False
@@ -4170,14 +4303,24 @@ class ResearchSupervisor:
                 len(attachment_text),
                 exc_info = True,
             )
-            whole = attachments_block
             attachment_text = _bounded_synthesis_evidence(list(attachments), attachment_floor)
             attachments_block = _attachments_block()
-            messages[1]["content"] = messages[1]["content"].replace(whole, attachments_block, 1)
+            messages[1]["content"] = _render(evidence)
             return True
 
-        def _document_catalog_block() -> str:
-            entries = _shield_untrusted(document_source_catalog)
+        def _present(evidence: str) -> list[dict]:
+            included = getattr(evidence, "included", ())
+            return [
+                source for source in document_sources
+                if source.get("kind") == "mcp" or _passage_id(source) in included
+            ] + read_whole
+
+        def _document_catalog_block(evidence: str) -> str:
+            records = _present(evidence)
+            entries = _shield_untrusted("\n".join(dict.fromkeys(
+                f"【source:{index}】 {_document_source_citation(record)}"
+                for index, record in enumerate(records, 1)
+            )))
             return (
                 f"<document_source_catalog>\n{entries or '(no document sources gathered)'}\n"
                 f"</document_source_catalog>\n\n"
@@ -4188,27 +4331,18 @@ class ResearchSupervisor:
         ) -> str:
             nonlocal notes, documents_block, document_source_catalog
             logger.warning("research.documents_dropped run_id=%s", run["id"], exc_info = True)
-            scaffold = scaffold.replace(documents_block, "", 1)
-            scaffold = scaffold.replace(document_source_catalog, found_catalog, 1)
+            fixed = len(scaffold) - len(documents_block) - len(document_source_catalog) + len(found_catalog)
             fitted, _ = _fit_synthesis_context(
                 found_notes,
                 payloads,
-                len(scaffold),
+                fixed,
                 _run_inference_request(run),
                 expand = False,
             )
-            listed = _document_catalog_block()
             document_source_catalog = found_catalog
-            messages[1]["content"] = messages[1]["content"].replace(
-                listed, _document_catalog_block(), 1
-            )
-            messages[1]["content"] = messages[1]["content"].replace(
-                f"\n{_shield_untrusted(evidence)}{documents_block}\n</untrusted_evidence>",
-                f"\n{_shield_untrusted(fitted)}\n</untrusted_evidence>",
-                1,
-            )
             notes, documents_block = found_notes, ""
             read_whole.clear()
+            messages[1]["content"] = _render(fitted)
             return fitted
 
         def _shorten_evidence(
@@ -4229,15 +4363,15 @@ class ResearchSupervisor:
                 len(evidence),
                 exc_info = refused,
             )
-            messages[1]["content"] = messages[1]["content"].replace(
-                _shield_untrusted(evidence), _shield_untrusted(shorter), 1
-            )
+            messages[1]["content"] = _render(shorter)
             return shorter
 
         async def _stream_with_pictures(messages: list[dict], evidence: str, **kwargs: Any):
             from core.inference.orchestrator import routed_slot
             from core.scheduled_tasks.scheduler import serving_model_reads_pictures
 
+            nonlocal included_evidence
+            included_evidence = evidence
             while pictures:
                 routed = routed_slot.set(await asyncio.to_thread(_kept_slot, run))
                 try:
@@ -4260,7 +4394,9 @@ class ResearchSupervisor:
                             count.cancel()
                     # Re-read: the model can be loaded or changed between audit and report.
                     loaded = _prompt_char_budget(synthesis_max_tokens, _run_inference_request(run))
-                    shown = _with_pictures(messages, pictures, notes, evidence, loaded)
+                    shown, included_evidence = _with_pictures(
+                        messages, pictures, notes, evidence, loaded, _render
+                    )
                     if shown is messages:
                         break
                     return await self._stream_completion(run, shown, **kwargs)
@@ -4278,6 +4414,7 @@ class ResearchSupervisor:
                 await self._check_active(run["id"])
             if pictures_are_only_evidence and kwargs["phase"] != "synthesis_audit":
                 raise ValueError(no_evidence)
+            included_evidence = evidence
             return await self._stream_completion(run, messages, **kwargs)
 
         audit_scaffold = (
@@ -4304,37 +4441,10 @@ class ResearchSupervisor:
                 _MAX_CONTEXT_PROMPT_COST,
             ),
         )
-        audit_messages = [
-            {
-                "role": "system",
-                "content": audit_system,
-            },
-            {
-                "role": "user",
-                "content": (
-                    f"<conversation_context_json>\n"
-                    f"{_shield_untrusted(audit_conversation_context)}\n"
-                    f"</conversation_context_json>\n\n"
-                    f"<research_question>\n{_shield_untrusted(question)}\n"
-                    f"</research_question>\n\n"
-                    f"{attachments_block}"
-                    f"<approved_plan>\n"
-                    f"{_shield_untrusted(plan_json)}\n"
-                    f"</approved_plan>\n\n"
-                    f"<source_catalog>\n"
-                    f"{_shield_untrusted(source_catalog) or '(no web sources gathered)'}\n"
-                    f"</source_catalog>\n\n"
-                    f"{_document_catalog_block()}"
-                    f"<untrusted_research_state_json>\n"
-                    f"{_shield_untrusted(audit_state_json)}\n"
-                    f"</untrusted_research_state_json>\n\n"
-                    f"<untrusted_evidence>\n"
-                    f"{_shield_untrusted(audit_evidence_text)}{documents_block}\n"
-                    f"</untrusted_evidence>"
-                ),
-            },
-        ]
-        _add_made_files(audit_messages)
+        context_json, state_json = audit_conversation_context, audit_state_json
+        audit_json, language_prompt = None, ""
+        included_evidence = audit_evidence_text
+        audit_messages = _messages(audit_system, audit_evidence_text)
         while True:
             try:
                 (
@@ -4365,7 +4475,7 @@ class ResearchSupervisor:
                         audit_messages, refused_evidence, [research_state], audit_scaffold, exc
                     )
                     if audit_evidence_text == refused_evidence and not _shorten_attachments(
-                        audit_messages
+                        audit_messages, audit_evidence_text
                     ):
                         raise
             await self._check_active(run["id"])
@@ -4377,7 +4487,7 @@ class ResearchSupervisor:
                 synthesis_audit = _normalize_synthesis_audit(
                     _parse_json_object(candidate),
                     {source["url"] for source in sources},
-                    _allowed_document_citations([*document_sources, *read_whole]),
+                    _allowed_document_citations(_present(included_evidence)),
                 )
                 if synthesis_audit:
                     break
@@ -4439,38 +4549,13 @@ class ResearchSupervisor:
             ),
             report_room,
         )
-        synthesis_messages = [
-            {
-                "role": "system",
-                "content": report_system,
-            },
-            {
-                "role": "user",
-                "content": (
-                    f"<conversation_context_json>\n"
-                    f"{_shield_untrusted(synthesis_conversation_context)}\n"
-                    f"</conversation_context_json>\n\n"
-                    f"<research_question>\n{_shield_untrusted(question)}\n"
-                    f"</research_question>\n\n"
-                    f"{attachments_block}"
-                    f"<approved_plan>\n{_shield_untrusted(plan_json)}\n"
-                    f"</approved_plan>\n\n"
-                    f"<source_catalog>\n{_shield_untrusted(source_catalog) or '(no web sources gathered)'}\n"
-                    f"</source_catalog>\n\n"
-                    f"{_document_catalog_block()}"
-                    f"<untrusted_research_state_json>\n"
-                    f"{_shield_untrusted(synthesis_state_json)}\n"
-                    f"</untrusted_research_state_json>\n\n"
-                    f"<untrusted_synthesis_audit_json>\n"
-                    f"{_shield_untrusted(synthesis_audit_json)}\n"
-                    f"</untrusted_synthesis_audit_json>\n\n"
-                    f"<untrusted_evidence>\n{_shield_untrusted(evidence_text)}{documents_block}\n"
-                    f"</untrusted_evidence>"
-                    f"{language_prompt}"
-                ),
-            },
-        ]
-        _add_made_files(synthesis_messages)
+        context_json, state_json = synthesis_conversation_context, synthesis_state_json
+        audit_json = synthesis_audit_json
+        included_evidence = evidence_text
+        synthesis_messages = _messages(report_system, evidence_text)
+
+        def _validated(draft: str) -> str:
+            return _validate_report(draft, sources, _present(included_evidence))
 
         def _delivered(draft: str) -> str:
             """What the reader would get: a model out of budget pads with citations validation drops."""
@@ -4482,16 +4567,17 @@ class ResearchSupervisor:
                 and source.get("documentId") not in read_ids
                 and (snippet := (source.get("snippet") or "").rstrip())
                 and not snippet.endswith("[Evidence truncated]")
-                and snippet in evidence_text
+                and _passage_id(source) in getattr(included_evidence, "complete", ())
             )
             return _with_partly_read_note(
                 _with_not_opened_note(
-                    _validate_report(draft, sources, [*document_sources, *read_whole]),
+                    _validated(draft),
                     [site for site in not_opened if site not in opened],
                 ),
                 sources,
                 unread,
-                *(name for text, name in attachments.items() if text not in attachment_text),
+                *(name for i, name in enumerate(attachments.values())
+                  if i not in getattr(attachment_text, "full_notes", ())),
                 *cut_file,
                 *(
                     name
@@ -4580,7 +4666,7 @@ class ResearchSupervisor:
                         exc,
                     )
                     if evidence_text == refused_evidence and not _shorten_attachments(
-                        synthesis_messages
+                        synthesis_messages, evidence_text
                     ):
                         raise
             await self._check_active(run["id"])
@@ -4610,6 +4696,7 @@ class ResearchSupervisor:
                 if synthesis_finish_reason == "length"
                 else "did not return a safely identifiable final report"
             )
+            prior_evidence = included_evidence
             recovery_messages = [
                 {
                     **synthesis_messages[0],
@@ -4659,7 +4746,10 @@ class ResearchSupervisor:
             recovered = _select_synthesis_report(recovered_report, recovery_reasoning)
             # An asked-back draft may be a whole report that ends in a question, so only a longer retry replaces it.
             comparable_recovered = _delivered(recovered)
+            recovery_evidence = included_evidence
+            included_evidence = prior_evidence
             comparable_report = _delivered(report)
+            included_evidence = recovery_evidence
             recovered_whole = (
                 bool(comparable_recovered)
                 and recovery_finish_reason in _NATURAL_FINISH_REASONS
@@ -4672,6 +4762,7 @@ class ResearchSupervisor:
                 synthesis_finish_reason = recovery_finish_reason
                 synthesis_usage = recovery_usage
             else:
+                included_evidence = prior_evidence
                 requested_max_tokens = _resolve_max_tokens(
                     synthesis_max_tokens,
                     _run_inference_request(run),
@@ -4704,10 +4795,10 @@ class ResearchSupervisor:
         if not renewed:
             await self._check_active(run["id"])
             raise LeaseLost()
-        listed = {source.get("documentId") for source in document_sources}
+        listed = {_passage_id(source) for source in document_sources}
         for source in read_whole:
-            if source["documentId"] not in listed:
-                listed.add(source["documentId"])
+            if _passage_id(source) not in listed:
+                listed.add(_passage_id(source))
                 written = await asyncio.to_thread(
                     db.upsert_document_source, run["id"], 0, source, self.worker_id
                 )

@@ -331,3 +331,14 @@ def test_app_results_stay_beside_the_passages():
 
     assert "app result" in evidence.split("### Passages found")[0]
     assert "</shared-4>" in evidence.split("### Passages found")[1]
+
+
+def test_same_words_and_chunk_number_in_different_documents_keep_both_identities():
+    from core.research_runs import _best_passages
+
+    hits = [{"chunkId": "1", "documentId": name, "filename": name, "snippet": "Same terms"}
+            for name in ("lease", "annex")]
+    fitted = _best_passages([hits, hits], 500)
+    assert fitted.complete == {("lease", "1"), ("annex", "1")}
+    assert fitted.count("Same terms") == 2
+    assert not _best_passages([hits], 45).complete
