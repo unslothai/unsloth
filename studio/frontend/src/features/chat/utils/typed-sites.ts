@@ -3,124 +3,43 @@
 
 import { sentMessageTexts } from "./message-recall.ts";
 
-const LABEL = String.raw`[\p{L}\p{M}\p{N}\p{So}-]+(?:[_‘’“”]+[\p{L}\p{M}\p{N}\p{So}-]+)*`;
-const HOST = `${LABEL}(?:[.。．｡]${LABEL})*`;
-const ADDRESS = new RegExp(`(?:((?:^|https?:)//)(?:[^/@]*@)?)?(${HOST})(:\\d+)?`, "giu");
-const ONE_ADDRESS = new RegExp(`^(?:(?:https?:)?//(?:[^\\s/@]*@)?)?(${HOST})(?::\\d+)?(?:[/?#]\\S*)?$`, "iu");
-const SIDE_CHARS = 24;
-const SHORT_MESSAGE_CHARS = 300;
+export type SiteChoice = { key: string; text: string; sites: string[] };
+export type Submission = { text: string; sites: string[] };
 
-type Address = { site: string; start: number; end: number };
-const outside = new Map<string, Set<string>>();
-let byHand = "";
+const MAX_SITES = 8;
+const FILE_NAME =
+  /\.(?:csv|xlsx?|md|txt|docx?|pptx?|json|ya?ml|toml|ini|cfg|xml|html?|css|log|pdf|zip|gz|py|ipynb|[jt]sx?|cpp|hpp|rs|go|sh|gguf|safetensors|png|jpe?g|gif|webp|svg|mp[34]|wav)$/;
 
-const lines = (text: string) => text.replace(/\r\n?/g, "\n");
-function siteOf(host: string): string {
-  if (/\P{ASCII}/u.test(host)) {
+export function suggestedHosts(text: string): string[] {
+  const hosts = new Set<string>();
+  for (const token of text.split(/[\s<>"(){}‘’“”[\]`]+/u)) {
+    if (hosts.size === MAX_SITES) break;
+    const start = Math.max(0, token.search(/https?:\/\//i));
+    const value = token.slice(start).replace(/^[*_~',;:，；：、]+|[.,;:'!?。，；：、！？*_~]+$/gu, "");
+    if (!/[.。]/.test(value)) continue;
+    const link = /^https?:\/\//i.test(value);
     try {
-      host = new URL(`https://${host}`).hostname;
+      const { hostname, username, password } = new URL(link ? value : `https://${value}`);
+      if (username || password || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(hostname) || /^[\d.]+$/.test(hostname)) continue;
+      if (!link && (!/\.(?:[a-z]{2,63}|xn--[a-z0-9-]+)$/.test(hostname) || FILE_NAME.test(hostname))) continue;
+      hosts.add(hostname);
     } catch {
-      return host;
+      // Still being typed.
     }
   }
-  return host.toLowerCase().replace(/^www\./, "");
+  return [...hosts];
 }
 
-function addressesIn(text: string): Address[] {
-  const found: Address[] = [];
-  for (const { 0: word, index: start } of text.matchAll(/[\p{L}\p{M}\p{N}\p{So}‘’“”_.。．｡~:/?#@!$&*+,;=%-]+/gu)) {
-    if (!/[.。．｡:/]|localhost/i.test(word)) continue;
-    for (const [, scheme, host, port] of word.matchAll(ADDRESS)) {
-      if (scheme || /[.。．｡]/.test(host) || (port && /[a-z]/i.test(host)) || /^localhost$/i.test(host)) {
-        found.push({ site: siteOf(host), start, end: start + word.length });
-      }
-    }
-  }
-  return found;
+export function submissionOf(choice: SiteChoice, raw: string, sent = raw): Submission | undefined {
+  if (choice.sites.length === 0 || choice.text.trim() !== raw.trim()) return undefined;
+  return { text: sent.trim(), sites: choice.sites };
 }
 
-function around(text: string, { start, end }: Address, size = SIDE_CHARS): string[] {
-  const sides = [`<${text.slice(Math.max(0, start - size), start)}`, `>${text.slice(end, end + size)}`];
-  return [...sides, `=${text.slice(start, Math.min(end, start + size))}`];
-}
+const staged = new Map<string, Submission>();
 
-export function noteOutsideText(raw: string, own: readonly string[] = []): void {
-  // Blank edges are cut off when the message is sent.
-  const text = lines(raw).trim();
-  for (const address of addressesIn(text)) {
-    if (own.includes(address.site)) continue;
-    const [before, after, word] = around(text, address);
-    const sides = [before, after].filter((side) => side.slice(1).trim());
-    const known = outside.get(address.site) ?? new Set();
-    for (const key of sides.length > 0 ? sides : [word]) known.add(key);
-    outside.set(address.site, known);
-  }
-}
-
-function cameFromOutside(text: string, address: Address): boolean {
-  const known = outside.get(address.site);
-  for (let size = known ? SIDE_CHARS : 0; size > 0; size--) {
-    if (around(text, address, size).some((key) => known?.has(key))) return true;
-  }
-  return false;
-}
-
-export function typedSitesIn(raw: string): string[] | null {
-  const text = lines(raw);
-  for (const address of outside.size ? addressesIn(byHand) : []) {
-    const known = outside.get(address.site);
-    if (!known) continue;
-    for (let size = SIDE_CHARS; size > 0; size--) {
-      for (const key of around(byHand, address, size)) known.delete(key);
-    }
-    if (!known.size) outside.delete(address.site);
-  }
-  const addresses = addressesIn(text);
-  const typed = new Set<string>();
-  for (const address of addresses) {
-    if (!typed.has(address.site) && !cameFromOutside(text, address)) typed.add(address.site);
-  }
-  return addresses.length > 0 ? [...typed] : null;
-}
-
-let copied: { text: string; typed: string[] } | null = null;
-
-export function notePastedText(text: string, plain = text): void {
-  // People paste an address alone to ask about it, so that counts as naming it.
-  const alone = ONE_ADDRESS.exec(plain.trim());
-  const own = copied && lines(plain) === copied.text ? copied.typed : alone ? [siteOf(alone[1])] : [];
-  noteOutsideText(text, own);
-}
-
-function isPrompt(target: EventTarget | null): target is HTMLTextAreaElement {
-  return (target as Element | null)?.matches?.(
-    ".aui-composer-input, .aui-edit-composer-input, [data-queue-item-id] textarea, textarea[data-chat-prompt]",
-  ) === true;
-}
-
-export function watchPastes(): void {
-  if (typeof document === "undefined") return;
-  for (const type of ["copy", "cut", "dragstart"]) {
-    document.addEventListener(type, ({ target }) => {
-      copied = null;
-      if (!isPrompt(target)) return;
-      const { value, readOnly, selectionStart, selectionEnd } = target;
-      if (!value || readOnly || selectionStart === selectionEnd) return;
-      copied = { text: value.slice(selectionStart, selectionEnd), typed: typedSitesIn(value) ?? [] };
-    }, true);
-  }
-  document.addEventListener("input", (event) => {
-    if (!isPrompt(event.target)) return;
-    const { inputType, data } = event as InputEvent;
-    byHand = inputType === "deleteContentBackward" ? byHand.slice(0, -1) : data?.length === 1 ? byHand + data : "";
-  }, true);
-  for (const type of ["paste", "drop"]) {
-    document.addEventListener(type, (event) => {
-      if (!isPrompt(event.target)) return;
-      const data = (event as ClipboardEvent).clipboardData ?? (event as DragEvent).dataTransfer;
-      notePastedText(data?.getData("text/plain") ?? "");
-    }, true);
-  }
+export function stageSubmission(thread: string, submission: Submission | undefined): void {
+  if (submission) staged.set(thread, submission);
+  else staged.delete(thread);
 }
 
 type SentMessage = {
@@ -129,27 +48,17 @@ type SentMessage = {
   metadata?: { custom?: Record<string, unknown> };
 };
 
-const textOf = (message: SentMessage) => sentMessageTexts([message])[0] ?? "";
-
-export function markTypedSites(message: SentMessage): void {
-  const sites = typedSitesIn(textOf(message));
-  byHand = "";
-  if (sites && message.metadata?.custom) message.metadata.custom.typedSites = sites;
+export function attachSubmission(message: SentMessage, thread: string): void {
+  if (message.role !== "user") return;
+  const submission = staged.get(thread);
+  staged.delete(thread);
+  const custom = message.metadata?.custom;
+  if (submission && custom && submission.text === sentMessageTexts([message])[0]) custom.submission = submission;
 }
 
-function typedSitesOf(message: SentMessage): string[] {
-  if (message.role !== "user") return [];
-  const marked = message.metadata?.custom?.typedSites;
-  if (Array.isArray(marked)) return marked;
-  const text = textOf(message);
-  return text.length <= SHORT_MESSAGE_CHARS && !text.includes("\n") ? addressesIn(text).map(({ site }) => site) : [];
-}
-
-export function noteSentMessage(message: SentMessage): void {
-  noteOutsideText(textOf(message), typedSitesOf(message));
-}
-
-export function userTypedHost(host: string, messages: readonly SentMessage[]): boolean {
-  const site = siteOf(host);
-  return messages.some((message) => typedSitesOf(message).includes(site));
+export function messageAllowing<T extends SentMessage>(host: string, messages: readonly T[]): T | undefined {
+  const message = [...messages].reverse().find(({ role }) => role === "user");
+  const submission = message?.metadata?.custom?.submission as Submission | undefined;
+  if (!message || !submission || submission.text !== sentMessageTexts([message])[0]) return undefined;
+  return submission.sites?.includes(host.toLowerCase().replace(/^www\./, "")) ? message : undefined;
 }

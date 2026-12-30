@@ -75,6 +75,8 @@ import {
   useHubInfiniteScroll,
   isHuggingFaceOffline,
   formatBytes,
+  formatDownloadBytes,
+  useInventoryVersion,
 } from "@/features/hub";
 import {
   type HfModelResult,
@@ -179,6 +181,7 @@ import {
   type Dispatch,
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
   type SetStateAction,
   Fragment,
   createContext,
@@ -243,6 +246,7 @@ import {
   type CatalogGroup,
   type DeviceBudget,
   artifactForRepoId,
+  catalogPageFor,
   classifyGgufFit,
   classifyMediaGgufFit,
   curatedCapabilitiesFor,
@@ -355,8 +359,10 @@ import {
 } from "./variant-presentation";
 import {
   orderGgufVariantsForPicker,
+  pickerOrderedGgufVariants,
   recommendedQuantByGroup,
 } from "./variant-order";
+import { type RowDownload, useRowDownloads } from "./row-downloads";
 import {
   shouldMountVariantExpander,
   toggleAutoExpandedRow,
@@ -910,6 +916,31 @@ function mediaRamBudgetGb(systemRamGb: number, hostPooled: boolean): number {
   return hostPooled ? 0 : systemRamGb;
 }
 
+function mediaGgufFit(
+  sizeBytes: number,
+  {
+    gpuGb = 0,
+    systemRamGb = 0,
+    hostPooledMemory,
+    budgetKnown,
+    largestMediaGb,
+  }: {
+    gpuGb?: number;
+    systemRamGb?: number;
+    hostPooledMemory: boolean;
+    budgetKnown: boolean;
+    largestMediaGb?: number;
+  },
+): GgufFitClass {
+  // A known zero budget (e.g. Vulkan) means OOM, distinct from not probed yet.
+  if (!(gpuGb > 0 || systemRamGb > 0)) return budgetKnown ? "oom" : "fits";
+  return classifyMediaGgufFit(sizeBytes, gpuGb, mediaRamBudgetGb(systemRamGb, hostPooledMemory), largestMediaGb);
+}
+
+function usesHostQuantLadder(imageLoad: boolean, hostIsMac: boolean, gpuGb?: number): boolean {
+  return imageLoad && (hostIsMac || !((gpuGb ?? 0) > 0));
+}
+
 /** A CPU backend chats with GGUF only, so a checkpoint cannot run there at any size. */
 function checkpointFit(
   estGb: number,
@@ -1013,6 +1044,26 @@ function ResidentText({
       </TooltipTrigger>
       <TooltipContent side="top" className="tooltip-compact">
         {t("picker.residentToRunHint")}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function RowDownloadSize({ download }: { download: RowDownload | null }) {
+  const className =
+    "min-w-[5em] shrink-0 whitespace-nowrap text-right text-ui-10 text-muted-foreground tabular-nums min-[560px]:min-w-[6.2em]";
+  if (!download) return <span data-row-download={true} className={className} />;
+  const onThisPc = download.bytes <= 0;
+  return (
+    <Tooltip delayDuration={0}>
+      <TooltipTrigger asChild={true}>
+        <span data-row-download={true} className={cn(className, !onThisPc && "font-mono")}>
+          {onThisPc ? "On this PC" : <SizeText value={formatDownloadBytes(download.bytes)} />}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="top" className="tooltip-compact">
+        {onThisPc ? "Nothing left to download" : "Left to download, with everything it needs to run"}
+        {download.file ? ` (${download.file})` : ""}
       </TooltipContent>
     </Tooltip>
   );
@@ -1282,10 +1333,14 @@ interface ModelRowProps {
   showVision?: boolean;
   quantChip?: string | null;
   tags?: string[];
+  /** The precision a repository stores its weights in, for the tooltip. */
+  stored?: string;
   note?: ReactNode;
   about?: string;
   alignMeta?: "device" | "hub";
   showSize?: boolean;
+  /** Replaces the size in `meta`; null while it is not known. */
+  download?: RowDownload | null;
   memory?: ModelMemorySource;
   className?: string;
 }
@@ -1313,10 +1368,12 @@ const ModelRowView = memo(function ModelRowView({
   showVision,
   quantChip,
   tags,
+  stored,
   note,
   about,
   alignMeta,
   showSize,
+  download,
   memory,
   className,
 }: ModelRowProps) {
@@ -1609,7 +1666,7 @@ const ModelRowView = memo(function ModelRowView({
               className={cn(
                 "flex shrink-0 items-center text-ui-10",
                 alignMeta === "hub"
-                  ? cn("justify-end", META_COLUMN.paramWide)
+                  ? cn("justify-end", META_COLUMN.paramWide, download !== undefined && "max-[559px]:hidden")
                   : cn("justify-start", META_COLUMN.param),
               )}
             >
@@ -1627,7 +1684,9 @@ const ModelRowView = memo(function ModelRowView({
             <ResidentText value={parsed.resident} className="mr-1.5" />
           ) : null}
           {/* GGUF repos hold several quants, so their size shows only once expanded. */}
-          {alignMeta === "device" || showSize ? (
+          {download !== undefined ? (
+            <RowDownloadSize download={download} />
+          ) : alignMeta === "device" || showSize ? (
             <span
               className={cn(
                 "shrink-0 whitespace-nowrap text-right font-mono text-ui-10 text-muted-foreground tabular-nums",
@@ -1659,7 +1718,10 @@ const ModelRowView = memo(function ModelRowView({
 
   // Keyboard focus never reaches the dot's hover, so the row tooltip carries the format too.
   const formatLine = formatDot ? (
-    <span className="block text-ui-10 mt-1">{formatDot.label}</span>
+    <span className="block text-ui-10 mt-1">
+      {formatDot.label}
+      {stored ? `, stored as ${stored}` : ""}
+    </span>
   ) : null;
 
   const tooltipBody = vramTooltipText ? (
@@ -1868,8 +1930,14 @@ const DownloadedModelDeviceRow = memo(function DownloadedModelDeviceRow({
   optionActive,
   canConfigure,
   deleteDisabled,
+  bytesHere = 0,
+  sizeRef,
 }: DeviceRowListProps & {
   model: CachedModelRepo;
+  /** What the model has here in all repositories, once known. */
+  bytesHere?: number;
+  /** Set on rows whose files may lie in other repositories. */
+  sizeRef?: Ref<HTMLDivElement>;
   optionKey: string;
   selected: boolean;
   loaded: boolean;
@@ -1892,13 +1960,17 @@ const DownloadedModelDeviceRow = memo(function DownloadedModelDeviceRow({
     ? modelConfigTarget(c.repo_id, gearMeta)
     : undefined;
   return (
-    <div className={downloadedRowShellClassName(isSelected)}>
+    <div
+      ref={sizeRef}
+      data-download-row={sizeRef ? c.repo_id : undefined}
+      className={downloadedRowShellClassName(isSelected)}
+    >
       <div className="min-w-0 flex-1">
         <ModelRow
           label={c.repo_id}
           hubUrl={hubRepoUrl(c.repo_id)}
           meta={`${isMlxId(c.repo_id, cachedRepoHasMlxTag(c)) ? "MLX" : "Safetensors"} · ${compactBytes(
-            c.size_bytes,
+            Math.max(c.size_bytes, bytesHere),
           )}`}
           selected={isSelected}
           alignMeta="device"
@@ -3011,15 +3083,8 @@ function GgufVariantExpander({
   );
   const getGgufFit = useCallback(
     (sizeBytes: number): GgufFitClass => {
-      // A known zero budget (e.g. Vulkan) means OOM, distinct from not probed yet.
-      if (!anyBudgetGb) return budgetKnown ? "oom" : "fits";
-      if (diffusionLoad) {
-        return classifyMediaGgufFit(
-          sizeBytes,
-          gpuGb ?? 0,
-          mediaRamBudgetGb(systemRamGb ?? 0, hostPooledMemory),
-          largestMediaGb,
-        );
+      if (!anyBudgetGb || diffusionLoad) {
+        return mediaGgufFit(sizeBytes, { gpuGb, systemRamGb, hostPooledMemory, budgetKnown, largestMediaGb });
       }
       return classifyGgufFit(sizeBytes, {
         gpuGb: gpuGb ?? 0,
@@ -3059,7 +3124,7 @@ function GgufVariantExpander({
   // deviceType is a browser guess until the server answers; a Mac browser may use a remote GPU host.
   const hostIsMac = usePlatformStore((s) => s.fetched && s.deviceType === "mac");
   const hostQuantLadder =
-    diffusionLoad && imageLoad && (hostIsMac || !((gpuGb ?? 0) > 0));
+    diffusionLoad && usesHostQuantLadder(imageLoad, hostIsMac, gpuGb);
   const imageGgufVulkan = useGpuInfo().imageGgufVulkan === true;
   const vulkanGpu = useInferenceGpuInfo();
   const vulkanCardGb =
@@ -4825,7 +4890,7 @@ export function HubModelPicker({
     formatFilter === "mlx" || formatFilter === "safetensors";
 
   const curatedRow = useMemo(() => {
-    const labels = new Map<string, { name: string; tags: string[] }>();
+    const labels = new Map<string, { name: string; tags: string[]; stored?: string }>();
     return (id: string) => {
       let label = labels.get(id);
       if (!label) {
@@ -4834,11 +4899,15 @@ export function HubModelPicker({
           name: id,
           tags: [],
         };
+        // What the repository stores, not what runs: Auto mostly loads INT8 or FP8 files.
+        if (diffusionLoad && label.tags.includes("BF16")) {
+          label = { name: label.name, tags: label.tags.filter((tag) => tag !== "BF16"), stored: "BF16" };
+        }
         labels.set(id, label);
       }
       return label;
     };
-  }, [catalog, hostClass, denseQuantSchemes, slowRows]);
+  }, [catalog, hostClass, denseQuantSchemes, slowRows, diffusionLoad]);
 
   /** Browse rows only: whether the host can run a curated id at all, not whether it has room. */
   const curatedOfferable = useCallback(
@@ -5554,6 +5623,87 @@ export function HubModelPicker({
   const expanderScopedGpu = loadScopedGpu(expanderBudgetGpu, Boolean(task));
   const expanderGpuCount = expanderScopedGpu.deviceCount;
   const expanderRamGb = expanderScopedGpu.systemRamAvailableGb;
+
+  const inventoryVersion = useInventoryVersion();
+  const hostIsMac = usePlatformStore((s) => s.fetched && s.deviceType === "mac");
+  const hostSharesMemory = gpu.loadDeviceSharesHostMemory;
+  const leadingGguf = (id: string, listing: Awaited<ReturnType<typeof listGgufVariants>>) => {
+    const { variants, defaultVariant } = normalizeGgufVariantsResponse(
+      audioTool && Array.isArray(listing?.variants) ? listingForTool(listing, audioTool) : listing,
+    );
+    const gpuGb = mediaGpuGb(id) ?? expanderGpuGb ?? 0;
+    const budgetKnown = expanderBudgetGpu.budgetKnown;
+    const anyBudget = gpuGb > 0 || expanderRamGb > 0;
+    const { ordered } = pickerOrderedGgufVariants(variants, defaultVariant, {
+      fitOf: (bytes) =>
+        diffusionLoad || !anyBudget
+          ? mediaGgufFit(bytes, {
+              gpuGb,
+              systemRamGb: expanderRamGb,
+              hostPooledMemory: hostSharesMemory,
+              budgetKnown,
+              largestMediaGb: hostSharesMemory ? gpu.mediaGgufMaxGb?.[id.toLowerCase()] : undefined,
+            })
+          : classifyGgufFit(bytes, {
+              gpuGb,
+              systemRamGb: expanderRamGb,
+              budgetFraction,
+              gpuCount: expanderGpuCount,
+              unifiedLoadBudgetGb: loadsOnAudioCpp(id) ? null : expanderBudgetGpu.unifiedLoadBudgetGb,
+            }),
+      anyBudget,
+      budgetKnown,
+      cardGb: anyBudget ? audioCardGb : 0,
+      hostQuantLadder: diffusionLoad && usesHostQuantLadder(imageLoad, hostIsMac, gpuGb),
+      repoId: id,
+    });
+    return ordered[0] ?? null;
+  };
+  const [rowReads] = useState(
+    () => new LatestBox<{ isGguf: typeof isKnownGgufRepo; leadingGguf: typeof leadingGguf }>(),
+  );
+  useLayoutEffect(() => {
+    rowReads.set({ isGguf: isKnownGgufRepo, leadingGguf });
+  });
+  // Free memory moves with every poll and must not ask again; another card or host does.
+  const rowHost = `${hostIsMac}:${expanderBudgetGpu.budgetKnown}:${Math.round(expanderGpuGb ?? 0)}`;
+  const askRowDownload = useMemo(() => {
+    if (!resolveDownloadFootprint || !open) return null;
+    if (section !== "recommended" && !(section === "downloaded" && diffusionLoad)) return null;
+    const leading = new Map<string, Promise<GgufVariantDetail | null>>();
+    return async (id: string): Promise<RowDownload | null> => {
+      const isGguf = rowReads.get().isGguf(id);
+      if (isGguf && !leading.has(id)) {
+        leading.set(
+          id,
+          listGgufVariants(id, hfToken || undefined).then((listing) => rowReads.get().leadingGguf(id, listing)),
+        );
+      }
+      const file = isGguf ? await leading.get(id) : null;
+      if (isGguf && !file) return null;
+      const footprint = await resolveDownloadFootprint(id, {
+        source: "hub",
+        isLora: false,
+        isGguf,
+        ...(file && {
+          ggufVariant: file.quant,
+          ggufFilename: file.filename,
+          expectedBytes: ggufVariantExpectedBytes(file),
+        }),
+      });
+      if (footprint)
+        return {
+          bytes: footprint.downloadBytes,
+          here: footprint.requiredBytes - footprint.downloadBytes,
+          file: file?.quant,
+        };
+      return file && !diffusionLoad
+        ? { bytes: file.downloaded ? 0 : ggufVariantExpectedBytes(file), file: file.quant }
+        : null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- inventoryVersion and rowHost: ask again
+  }, [resolveDownloadFootprint, open, section, hfToken, diffusionLoad, rowReads, rowHost, inventoryVersion]);
+  const { sizes: rowDownloads, rowRef: downloadRowRef } = useRowDownloads(askRowDownload);
 
   const localTerms = useMemo(
     () =>
@@ -7233,17 +7383,18 @@ export function HubModelPicker({
   ) => {
     const info = recommendedMeta.get(id);
     const more = moreById.get(id.toLowerCase());
-    const { name, tags } = curatedRow(id);
+    const { name, tags, stored } = curatedRow(id);
     const isG = isKnownGgufRepo(id);
     const optionKey = makeModelOptionKey(list, id);
     const expanded = expandedGguf === id;
     return (
-      <div key={id}>
+      <div key={id} ref={downloadRowRef} data-download-row={id}>
         {renderHubModelRow(
           id,
           <ModelRow
             label={more?.name ?? name}
             tags={tags}
+            stored={stored}
             note={rowNote?.(id)}
             hubUrl={hubRepoUrl(id)}
             tooltipText={
@@ -7258,6 +7409,7 @@ export function HubModelPicker({
             }
             alignMeta="hub"
             showSize={hubRowsShowSize || Boolean(more)}
+            download={askRowDownload && !more ? (rowDownloads.get(id) ?? null) : undefined}
             downloaded={cachedIdFor(id) !== null}
             partial={isPartialRow(id)}
             partialResumable={partialResumableSet.has(id.toLowerCase())}
@@ -7844,6 +7996,8 @@ export function HubModelPicker({
         }
         pinned={pinnedSet.has(pinKey(c.repo_id))}
         ejectable={ejectsKept && isKeptLoaded(c.repo_id)}
+        bytesHere={rowDownloads.get(c.repo_id)?.here}
+        sizeRef={diffusionLoad && catalogPageFor(c.repo_id) ? downloadRowRef : undefined}
         {...deviceRowListProps(optionKey)}
       />
     );

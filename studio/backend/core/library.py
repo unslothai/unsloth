@@ -557,11 +557,18 @@ def _listed_file(gallery: _Gallery, root: Path, record_id: str) -> Optional[Path
 _MEDIA_PROMPT_CHARS = 500
 
 
+def prompt_key(line: str) -> dict:
+    if len(line) < _MEDIA_PROMPT_CHARS:
+        return {}
+    return {"promptKey": hashlib.sha256(line.encode("utf-8", "surrogatepass")).hexdigest()}
+
+
 def _media_details(record: dict) -> dict:
     from core.inference import image_sources
 
     full = str(record.get("prompt") or record.get("text") or "").strip()
-    prompt = " ".join(full.split())[:_MEDIA_PROMPT_CHARS]
+    line = " ".join(full.split())
+    prompt = line[:_MEDIA_PROMPT_CHARS]
     source = image_sources.entry(record.get("sources"), "init")
     return {
         "width": record.get("width"),
@@ -569,6 +576,7 @@ def _media_details(record: dict) -> dict:
         "durationS": record.get("duration_s"),
         "prompt": prompt,
         "promptCut": prompt != full,
+        **prompt_key(line),
         "draft": bool(record.get("draft")),
         "orderAt": record.get("order_at"),
         "edited": source is not None,

@@ -87,6 +87,8 @@ export interface ModelSelectorChangeMeta {
 export interface ModelDownloadFootprint {
   requiredBytes: number;
   checkpointBytes: number;
+  /** What is still missing on this computer. */
+  downloadBytes: number;
 }
 
 export type ModelDownloadFootprintResolver = (

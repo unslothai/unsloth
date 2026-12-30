@@ -892,6 +892,7 @@ export const nl = {
     ask: "{tool} wil verbinding maken met {host}.",
     upload: "{tool} heeft {size} naar {host} verzonden en wil meer verzenden.",
     page: "Het model wil {host} openen.",
+    pickSites: "Toestaan voor dit bericht:",
     allow: "Toestaan in deze chat",
     always: "Altijd toestaan",
     deny: "Weigeren",

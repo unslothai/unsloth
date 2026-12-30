@@ -20,7 +20,10 @@ from _nvfp4_fixtures import (  # noqa: E402
     nvfp4_tensors,
 )
 
-from unsloth.import_fixes import fix_compressed_tensors_model_setup  # noqa: E402
+from unsloth.import_fixes import (  # noqa: E402
+    _ct_heads_differ_per_layer,
+    fix_compressed_tensors_model_setup,
+)
 
 _LANGUAGE = "model.language_model.layers."
 
@@ -243,7 +246,11 @@ def test_every_tensor_of_the_file_has_a_place_but_the_cache_scales(kind, request
     # Unsloth fills the experts itself, so they are not counted as dropped.
     dropped = {name for name in dropped if ".experts." not in name}
     cache = {name for name in names if name.endswith((".k_scale", ".v_scale"))}
-    assert dropped == cache and len(cache) == 4
+    assert len(cache) == 4
+    if _ct_heads_differ_per_layer(model):
+        assert dropped == cache
+    else:  # the library can set up the cache here, so its scales are read
+        assert not dropped and cache <= set(dict(model.named_parameters()))
 
 
 def test_a_packed_embedding_keeps_its_scale(e2b_checkpoint):
@@ -355,8 +362,11 @@ def test_the_cache_scheme_leaves_gemma4_but_not_its_config(checkpoint, packed_ex
     folder, _ = checkpoint
     model, _ = _load(folder)
     attention = model.model.language_model.layers[0].self_attn
-    assert not attention._forward_pre_hooks
-    assert getattr(attention, "quantization_scheme", None) is None
+    if _ct_heads_differ_per_layer(model):
+        assert not attention._forward_pre_hooks
+        assert getattr(attention, "quantization_scheme", None) is None
+    else:
+        assert attention.k_scale.item() == pytest.approx(0.02, rel = 1e-2)
     # The config still says what the file holds: exports and other engines read it.
     assert model.config.quantization_config.quantization_config.kv_cache_scheme is not None
 
