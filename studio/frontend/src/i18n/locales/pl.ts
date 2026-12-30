@@ -8310,6 +8310,11 @@ export const pl = {
     notOnModelScopeBody: "{model} nie jest dostępny w ModelScope, więc nie można było uruchomić kontroli bezpieczeństwa ani załadować go z tego źródła. Zmień źródło modeli na Hugging Face w Ustawieniach, aby go użyć.",
     checksFailedTitle: "Nie można uruchomić kontroli bezpieczeństwa",
     checksFailedBody: "Nie można odczytać {model} z {source}, więc nie udało się ukończyć kontroli bezpieczeństwa i nie można go załadować. Sprawdź połączenie i token, a następnie spróbuj ponownie. {note}",
+    ggufTitle: "Ten plik modelu został oznaczony",
+    ggufBlockedTitle: "Plik modelu zablokowany",
+    ggufBody: "{model} zawiera coś, czego nie ma w zwykłym pliku modelu. {note}",
+    ggufBlockedNote: "Może sprawić, że model poda polecenia, które pobierają lub uruchamiają szkodliwe programy, więc nie można go wczytać. Aby użyć tego modelu, ustaw dla niego własny szablon czatu.",
+    loadAnyway: "Wczytaj mimo to",
     enableAndContinue: "Włącz i kontynuuj",
   },
   tour: {

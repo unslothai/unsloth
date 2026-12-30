@@ -883,8 +883,10 @@ def _scan_hf_cache(
             latest_snapshot
         )
         # A cached FP8/INT8 denoiser serves only loads by repo id, which needs the active cache.
-        stands_in = no_denoiser and active_cache and _prequant_stands_in(model_id, latest_snapshot)
-        if stands_in:
+        denoiser_absent = no_denoiser and not (
+            active_cache and _prequant_stands_in(model_id, latest_snapshot)
+        )
+        if no_denoiser and not denoiser_absent:
             # Without weights in this folder its rows are "unknown", a second entry beside the model's own.
             rows = [
                 row.model_copy(
@@ -900,7 +902,7 @@ def _scan_hf_cache(
                 for row in rows
             ]
         if not snapshot_partial and (
-            (no_denoiser and not stands_in)
+            denoiser_absent
             or hf_cache_scan.snapshot_is_encoder_companion(model_id, repo_dir, latest_snapshot)
         ):
             # Some denoiser shards on disk means a torn download: partial, but not flagged.

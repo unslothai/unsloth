@@ -1786,6 +1786,10 @@ def _load_model_via_http(
         return require_completed_padded_body(url, raise_for_deferred_error(url, body))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode(errors = "replace")
+        try:
+            body = json.loads(body)["detail"]["message"]
+        except (ValueError, KeyError, TypeError):
+            pass
         raise RuntimeError(f"Model load failed (HTTP {exc.code}): {body}") from exc
 
 

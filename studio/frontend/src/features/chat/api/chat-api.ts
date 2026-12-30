@@ -26,6 +26,7 @@ import { dismissCarveoutAdviceForModel, showCarveoutAdvice } from "@/features/ig
 import { consumeNativePathToken } from "@/features/native-intents/api";
 // eslint-disable-next-line no-restricted-imports
 import { checkDiskSpace } from "@/features/settings/low-disk-check";
+import type { GgufReviewResponse } from "@/features/security";
 import { formatApiErrorBody, readFastApiError } from "@/lib/format-fastapi-error";
 import {
   type ModelRuntime,
@@ -406,6 +407,15 @@ export class LoadModelError extends Error {
   }
 }
 
+function ggufReviewOf(detail: unknown): GgufReviewResponse | null {
+  const review = detail as Partial<GgufReviewResponse> | null | undefined;
+  return (review?.error_kind === "gguf_review_required" ||
+    review?.error_kind === "gguf_blocked") &&
+    Array.isArray(review.findings)
+    ? (review as GgufReviewResponse)
+    : null;
+}
+
 export const isChatNotArchived = (error: unknown): boolean =>
   error instanceof LoadModelError &&
   (error.detail as { code?: unknown } | null)?.code === "chat_not_archived";
@@ -552,13 +562,26 @@ export async function loadModel(
       // the download manager's disk check, so check here (throttled).
       void checkDiskSpace();
       try {
-        const response = await authFetch("/api/inference/load", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(wireLoadRequest(payload, preparedToken.token)),
-          signal: options?.signal,
+        const load = async () => {
+          const response = await authFetch("/api/inference/load", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(wireLoadRequest(payload, preparedToken.token)),
+            signal: options?.signal,
+          });
+          return parseJsonOrThrow<LoadModelResponse>(response, "Model load");
+        };
+        const loaded = await load().catch(async (error: unknown) => {
+          const review = error instanceof LoadModelError ? ggufReviewOf(error.detail) : null;
+          if (!review) throw error;
+          const { confirmGgufReview, ggufNotLoadedMessage } = await import("@/features/security");
+          if (await confirmGgufReview(review)) return load();
+          throw new LoadModelError(
+            ggufNotLoadedMessage(review.model_name),
+            (error as LoadModelError).status,
+            review,
+          );
         });
-        const loaded = await parseJsonOrThrow<LoadModelResponse>(response, "Model load");
         showCarveoutAdvice(loaded.carveout_advice, loaded.model, payload.model_path);
         showLoadWarning(loaded.memory_warning);
         return loaded;
