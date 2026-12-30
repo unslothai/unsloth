@@ -508,7 +508,8 @@ def test_a_run_whose_calls_share_one_id_is_dropped_once(chat):
     assert _own(sent[0])[: len(before)] == before and not report["checkpoint_started"]
 
 
-def test_a_record_names_every_file_that_the_calls_changed():
+@pytest.mark.parametrize("finished", [True, False])
+def test_a_record_names_every_file_that_the_request_changed(finished):
     def exchange(
         at,
         name,
@@ -527,17 +528,24 @@ def test_a_record_names_every_file_that_the_calls_changed():
         *exchange(1, "read_file", "b.py", "Now b.py."),
         *exchange(2, "edit_file", "c.py", "c.py drops the last row."),
         *exchange(3, "edit_file", "a.py", "It also needs an import."),
-        *exchange(4, "read_file", "d.py", "Now d.py."),
+        *exchange(4, "edit_file", "b.py", "b.py too.", "Error: no such text."),
+        *exchange(5, "read_file", "d.py", "Now d.py."),
+        *exchange(6, "edit_file", "d.py", "d.py leaks."),
     ]
     exchanges = turn_record._exchanges(rows)
-    notes = turn_record._Notes(exchanges, [], False, turn_record._printed)
+    notes = turn_record._Notes(exchanges[:-1], exchanges[-1:], False, finished = finished)
     notes.name_changes(1000)
-    listed = ["a.py: a.py rounds twice. It also needs an import.", "c.py: c.py drops the last row."]
+    listed = [
+        "a.py: a.py rounds twice. It also needs an import.",
+        "c.py: c.py drops the last row.",
+        "d.py: d.py leaks.",
+    ]
     assert notes.changed == listed
     text = notes.texts(notes.listed(1000))[0]
-    assert "\n".join([turn_record._CHANGED, *(f"- {line}" for line in listed)]) in text
+    head = "Every file that this request changed" + " until this list was made" * (not finished)
+    assert "\n".join([head + ":", *(f"- {line}" for line in listed)]) in text
     notes.name_changes(20)
-    assert notes.changed == ["a.py", "c.py"]
+    assert notes.changed == ["a.py", "c.py", "d.py"]
 
 
 def test_a_page_read_between_the_edits_hides_none_of_them():

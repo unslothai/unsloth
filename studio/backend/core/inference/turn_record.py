@@ -83,7 +83,7 @@ _OWN_QUOTES = "Exact quotes from it that match the request:"
 _OWN_UNUSUAL = "Exact quotes from it that stand out:"
 _OWN_OVERVIEW = "Other exact passages from it:"
 _OWN_REST = "The part of it that is kept:"
-_CHANGED = "Every file that these calls changed:"
+_CHANGED = "Every file that this request changed{until}:"
 _RECENT = "The newest removed results{cut}:"
 _SEARCHABLE = "search_conversation finds the rest of the removed text."
 
@@ -1186,29 +1186,27 @@ class _Notes:
         live: list[_Exchange],
         searchable: bool,
         printed: Callable = _printed,
+        finished: bool = False,
     ):
         self.lines, self.source_of = _progress(dropped, live, printed)
         self.searchable = searchable
         self.last = len(self.lines) - 1
         newest = dict(zip(self.source_of, dropped))
         self.pairs = [_standins(newest[source]) for source in range(self.last + 1)[-2:]]
-        self.before = [e for e, source in zip(dropped, self.source_of) if source < self.last]
-        self.older = len(self.before)
+        self.older = sum(source < self.last for source in self.source_of)
+        self.edits = [e for e in (*dropped, *live) if e.name in _FILE_WRITING_TOOLS]
+        self.until = "" if finished else " until this list was made"
         self.changed: list[str] = []
 
     def name_changes(self, chars: float) -> None:
-        """No search finds them all, so each file that a removed call changed is named."""
+        """No search finds them all; those that newer calls changed are named too, or the list reads as complete without them."""
         said: dict[str, list[str]] = {}
-        for exchange in self.before:
+        for exchange in self.edits:
             path = str(exchange.arguments.get("path") or "")
-            if exchange.name not in _FILE_WRITING_TOOLS or not path:
-                continue
-            notes = said.setdefault(path, [])
-            if _status(exchange).startswith("finished"):
+            if path and _status(exchange).startswith("finished"):
+                notes = said.setdefault(path, [])
                 notes.append(" ".join(exchange.note.split())[:_CHANGE_NOTE_CHARS])
-        files = {
-            path: [*dict.fromkeys(filter(None, notes))] for path, notes in said.items() if notes
-        }
+        files = {path: [*dict.fromkeys(filter(None, notes))] for path, notes in said.items()}
         for most in (3, 1, 0):
             lines = [
                 f"{path}: {' '.join(notes[-most:])}" if most and notes else path
@@ -1236,7 +1234,14 @@ class _Notes:
         above = _render(self.older, self.lines[: self.last], listed, older)
         if self.changed:
             head, *rest = above.split("\n")
-            above = "\n".join([head, _CHANGED, *(f"- {line}" for line in self.changed), *rest])
+            above = "\n".join(
+                [
+                    head,
+                    _CHANGED.format(until = self.until),
+                    *(f"- {line}" for line in self.changed),
+                    *rest,
+                ]
+            )
         return [above, text]
 
     def messages(self, texts: list[str]) -> list[dict]:
@@ -1760,7 +1765,7 @@ class _Draft:
             return projected, tokens
         once = self.record.once
         plan = _open_plan(dropped, live, room * _CHARS_PER_TOKEN / 4)
-        notes = _Notes(dropped, live, searchable, once[_printed])
+        notes = _Notes(dropped, live, searchable, once[_printed], bool(self.record.finished))
         lines, source_of = notes.lines, notes.source_of
         visible = Counter(line for m in live for line in _lines([m.body, m.note]))
         # The model's kept messages are in the prompt too; its notes are counted above.
