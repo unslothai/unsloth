@@ -439,6 +439,18 @@ def test_the_users_own_computer_has_no_order_limit(chat, monkeypatch):
     assert len(calls) == 12 and late == generate_image_tool.ERR_TIMEOUT
 
 
+def test_a_stop_before_the_order_buys_nothing(chat):
+    from core.inference import generate_image_tool
+
+    _run_tool, calls, workdir = chat
+    stop = threading.Event()
+    stop.set()
+    text = generate_image_tool.run_generate_image(
+        {"prompt": "a fox"}, workdir = str(workdir), cancel_event = stop
+    )
+    assert text == generate_image_tool.ERR_STOPPED and calls == []
+
+
 def test_a_paid_picture_outlives_the_tool_timeout(chat, monkeypatch):
     from core.inference import generate_image_tool, image_gallery
     from routes import inference as routes

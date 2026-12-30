@@ -12,6 +12,7 @@ import {
   ImageIcon,
   Layers01Icon,
   Search01Icon,
+  SquareRoundCornerIcon,
   PanelLeftIcon,
   ApiIcon,
 } from "@hugeicons/core-free-icons";
@@ -303,7 +304,6 @@ const TOOL_MENUS: { value: ToolMenu; label: string }[] = [
   { value: "hover", label: "Expand on hover" },
   { value: "open", label: "Always expanded" },
   { value: "closed", label: "Always collapsed" },
-  { value: "hidden", label: "Hidden" },
 ];
 
 export function ToolMenuChoice({
@@ -344,6 +344,8 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
     setStacked,
     fullWidth,
     setFullWidth,
+    rounded,
+    setRounded,
     favorites: tab,
     favoriteKind,
     setFavorites,
@@ -351,6 +353,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
     sorts,
     single,
     setSingle,
+    singleShown,
   } = useCreateView();
   const { isMobile } = useSidebar();
   const navigate = useNavigate();
@@ -366,7 +369,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
   const shelf = SHELF[kind];
   const page = MEDIA.find(({ value }) => value === kind);
   const wall = WALL[kind];
-  const one = !mixed && wall !== "audio" && single[wall];
+  const one = !mixed && wall !== "audio" && singleShown[wall];
   const kinds = tab
     ? {
         noun: "favorites",
@@ -415,7 +418,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
       {!one && (mixed || wall !== "audio") && <TileSize />}
       {!mixed && wall !== "audio" && (
         <DropdownMenuCheckboxItem
-          checked={one}
+          checked={single[wall]}
           onCheckedChange={(on) => setSingle(wall, on === true)}
         >
           <MenuIcon icon={CenterFocusIcon} />
@@ -429,6 +432,15 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
         >
           <MenuIcon icon={ArrowExpand01Icon} />
           Full width
+        </DropdownMenuCheckboxItem>
+      )}
+      {!one && wall === "image" && (
+        <DropdownMenuCheckboxItem
+          checked={rounded}
+          onCheckedChange={(on) => setRounded(on === true)}
+        >
+          <MenuIcon icon={SquareRoundCornerIcon} />
+          Rounded corners
         </DropdownMenuCheckboxItem>
       )}
       {!mixed && <ToolMenuChoice />}
@@ -715,16 +727,18 @@ export function CreateDock({
       const grown = box
         ? box.offsetHeight - Number.parseFloat(getComputedStyle(box).minHeight)
         : 0;
-      stage.style.setProperty(
-        "--create-dock-height",
-        `${dock.offsetHeight - Math.max(0, grown || 0)}px`,
-      );
-      stage.style.setProperty("--create-dock-top", `${dock.offsetHeight}px`);
+      const height = dock.offsetHeight;
       const meets =
         (stage.clientWidth - dock.offsetWidth) / 2 < STRIP_ROOM * uiSpaceScale;
+      // Written last: a read after a write lays the whole page out again.
+      stage.style.setProperty(
+        "--create-dock-height",
+        `${height - Math.max(0, grown || 0)}px`,
+      );
+      stage.style.setProperty("--create-dock-top", `${height}px`);
       stage.style.setProperty(
         "--create-strip-bottom",
-        meets ? `${dock.offsetHeight + 8}px` : "0px",
+        meets ? `${height + 8}px` : "0px",
       );
     };
     paint();
@@ -745,7 +759,7 @@ export function CreateDock({
       <div
         ref={ref}
         className={cn(
-          "create-dock pointer-events-none absolute bottom-0 z-20 flex flex-col items-center gap-2.5 pb-5 in-data-single:pb-3 transition-[opacity,visibility] duration-150 max-sm:pb-2 motion-reduce:transition-none [&>*]:pointer-events-auto",
+          "create-dock pointer-events-none absolute bottom-0 z-20 flex flex-col items-center gap-2.5 pb-5 transition-[opacity,visibility] duration-150 max-sm:pb-2 motion-reduce:transition-none [&>*]:pointer-events-auto",
           covered && "invisible opacity-0",
           className,
           none && "hidden",
@@ -839,7 +853,7 @@ export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden pl-(-
 
 const MAIN_MIN = 440;
 const OVER_REM = 56;
-const WIDE_REM = 80;
+const WIDE_REM = 120;
 const STRIP_ROOM = 100;
 
 export function CreatePanel({
@@ -926,7 +940,7 @@ export function CreatePanel({
           data-scrim=""
           aria-label="Close settings"
           onClick={() => setOpen(false)}
-          className="absolute inset-x-0 -top-(--create-top) bottom-0 z-50 hidden cursor-default bg-black/40 @max-[56rem]:block"
+          className="absolute inset-x-0 -top-(--create-top) bottom-0 z-[44] hidden cursor-default bg-black/40 @max-[56rem]:block"
         />
       )}
       <aside
@@ -948,7 +962,8 @@ export function CreatePanel({
           marginTop: "calc(-1*var(--create-top))",
         }}
         className={cn(
-          "run-settings-neutral hint-on-hover relative z-50 outline-none w-[var(--media-rail-width,336px)] shrink-0 border-l border-panel-edge bg-panel-surface font-heading text-panel-surface-fg",
+          // Below the titlebar line (z-45).
+          "run-settings-neutral hint-on-hover relative z-[44] outline-none w-[var(--media-rail-width,336px)] shrink-0 border-l border-panel-edge bg-panel-surface font-heading text-panel-surface-fg",
           "@max-[56rem]:absolute @max-[56rem]:inset-y-0 @max-[56rem]:right-0 @max-[56rem]:shadow-2xl",
           "@max-[44rem]:w-[min(calc(24rem*var(--ui-space-scale,1)),90%)] @max-[44rem]:!max-w-none",
           open ? "flex flex-col" : "hidden",

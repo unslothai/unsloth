@@ -375,7 +375,7 @@ def load_refusal(
     label = getattr(fam, "label", None) or getattr(fam, "name", None) or "this model"
     from . import video_gguf_lora, video_sd_cpp
 
-    if video_sd_cpp.runs_natively(fam, kind):
+    if kind != "pipeline" and video_sd_cpp.torch_absent():
         return video_sd_cpp.torch_required_for(f"A LoRA on {label}")
     if kind != "pipeline" and not video_gguf_lora.supported(fam, kind):
         what = "GGUF" if kind == "gguf" else "single-file"
@@ -663,6 +663,7 @@ def planned_side_branch_quant(
     cancel_event: Optional[threading.Event] = None,
     task: Optional[str] = None,
     headers: Optional[tuple] = None,
+    on_unread: Any = None,
 ) -> Optional[str]:
     """``local_files_only`` None is a download plan: it fetches no adapter and reads Hub headers, unless given."""
     if not (side_branch_enabled(fam) and getattr(fam, "modular_workflow", None)):
@@ -707,6 +708,8 @@ def planned_side_branch_quant(
         refusal = None if hub_error is None else lora_refusal(hub_error)
         if refusal is not None:
             raise refusal from hub_error
+        if on_unread is not None:
+            on_unread()
         return "none" if _precision_unset(transformer_quant) else transformer_quant
     return side_branch_transformer_quant(fam, transformer_quant, resolved)
 

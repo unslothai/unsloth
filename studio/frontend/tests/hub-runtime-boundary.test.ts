@@ -197,7 +197,7 @@ test("the Hub routes Run to its owning workflow without owning runtime actions",
   assert.match(hubPage, /to: "\/chat", search: \{ new: requestId \}/);
   assert.match(
     modelInspector,
-    /const mediaTask = taskForMediaPick\(model\.pipelineTag, model\.task\);[\s\S]{0,120}?const mediaPage =\s*runsAudio \|\| audioUnsupported\s*\? undefined\s*: studioPageForTask\(mediaTask \?\? undefined\);/,
+    /const mediaTask = taskForMediaPick\(model\.pipelineTag, model\.task\);[\s\S]{0,120}?const mediaPage =\s*runsAudio \|\| audioUnsupported\s*\? undefined\s*: mediaTask\s*\? studioPageForTask\(mediaTask\)\s*: model\.isGguf\s*\? undefined\s*: catalogPageFor\(model\.hubRepoId\);/,
   );
   assert.match(
     hubPage,
@@ -205,7 +205,7 @@ test("the Hub routes Run to its owning workflow without owning runtime actions",
   );
   assert.match(
     hubPage,
-    /to: `\/\$\{mediaPage\}`,[\s\S]*?mediaPage === "audio"[\s\S]*?audioPickSearch\(selectedModel\.hubRepoId,[\s\S]*?diffusionRouteSearch\(selectedModel\.hubRepoId, selection\)/,
+    /to: `\/\$\{mediaPage\}`,[\s\S]*?mediaPage === "audio"[\s\S]*?audioPickSearch\(selectedModel\.hubRepoId,[\s\S]*?diffusionRouteSearch\(selection\.repoId \?\? selectedModel\.hubRepoId, selection\)/,
   );
   assert.match(
     hubPage,

@@ -7,6 +7,7 @@ import test from "node:test";
 import type { AudioGalleryClip } from "../src/features/audio/api.ts";
 import type { useAudioGallery } from "../src/features/audio/hooks/use-audio-gallery.tsx";
 import { voicePart } from "../src/features/audio/separation-stems.ts";
+import { keepUnchanged } from "../src/lib/keep-unchanged.ts";
 import { open, react } from "./helpers/component-view.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -24,6 +25,7 @@ async function gallery(kept: AudioGalleryClip[]) {
       react,
       "@/lib/copy-to-clipboard": {},
       "@/lib/gallery-flags": { subscribeGalleryChanged: () => () => {} },
+      "@/lib/keep-unchanged": { keepUnchanged },
       "@/lib/toast": {},
       "../api": {
         audioGalleryCursor: (page: { next: Cursor }) => page.next,
@@ -52,7 +54,7 @@ async function gallery(kept: AudioGalleryClip[]) {
     await view.settle();
     return first;
   };
-  return { server, refresh, ids: () => shown.clips.map(({ id }) => id) };
+  return { server, refresh, ids: () => shown.clips.map(({ id }) => id), clips: () => shown.clips };
 }
 
 const many = (count: number, from = 0) => Array.from({ length: count }, (_, i) => clip(`c${from + i}`));
@@ -72,6 +74,19 @@ test("a new clip comes first, once, and a deleted one goes", async () => {
   assert.equal(ids().length, 120);
   assert.equal(new Set(ids()).size, 120);
   assert.ok(!ids().includes("c90"));
+});
+
+test("coming back to the window leaves the list alone when nothing changed", async () => {
+  const { server, refresh, clips } = await gallery(many(120));
+  await refresh();
+  const before = clips();
+  server.kept = many(120);
+  await refresh();
+  assert.equal(clips(), before);
+  server.kept = [clip("new"), ...many(120)];
+  await refresh();
+  assert.notEqual(clips(), before);
+  assert.equal(clips()[1], before[0]);
 });
 
 test("what is done with a split song is done with its voice", () => {

@@ -11,6 +11,14 @@ import os
 import torch
 
 try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
     from ..rocm_build import is_rocm_torch
 except ImportError:
     import importlib.util as _importlib_util
@@ -1196,7 +1204,7 @@ class _StateOffloader:
         """The staging ring, or None (serial copies) if its one contiguous block hits OOM (fragmentation)."""
         try:
             return _Ring(device, capacity, self._streams(device))
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             self.ring_oom_fallbacks += 1
             return None
 

@@ -1310,6 +1310,7 @@ def test_diffusion_dataset_upload_normalizes_windows_and_rejects_dotdot(client, 
 
 
 def test_diffusion_dataset_upload_rejects_case_insensitive_stem_clash(client, dataset_roots):
+    ds_root, _ = dataset_roots
     # Stems differing only by case share a sidecar on case-insensitive filesystems.
     r = client.post(
         "/api/train/diffusion/dataset",
@@ -1342,7 +1343,9 @@ def test_diffusion_dataset_upload_rejects_case_insensitive_stem_clash(client, da
             ("files", ("Pic.png", b"b", "image/png")),
         ],
     )
-    assert r.status_code == 200, r.text
+    # Two files on Linux, one and the same on Windows and most Macs.
+    one_file = (ds_root / "CASESET2").exists()
+    assert r.status_code == (400 if one_file else 200), r.text
 
 
 def test_diffusion_dataset_upload_over_cap_keeps_existing_example(

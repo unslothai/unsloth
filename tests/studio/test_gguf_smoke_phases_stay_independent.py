@@ -51,22 +51,38 @@ def test_the_workflow_is_a_single_job():
     )
 
 
-def test_there_are_three_phases():
+def test_there_are_four_phases():
     names = [s["name"] for s in _phase_env()]
-    assert len(names) == 3, names
+    assert len(names) == 4, names
+
+
+def test_the_api_phase_has_the_first_model_and_an_unused_studio_home():
+    """It was a job of its own: same cache entry as phase 1, and nothing left by the other phases."""
+    exports = [_exports(s) for s in _phase_env()]
+    for key in ("GGUF_REPO", "GGUF_VARIANT", "GGUF_FILE", "HF_HOME"):
+        assert exports[3][key] == exports[0][key], key
+    steps = _steps()
+    runs = [str(s.get("run", "")) for s in steps]
+    saved = next(i for i, r in enumerate(runs) if "studio-home-as-installed.sh save" in r)
+    restored = next(i for i, r in enumerate(runs) if "studio-home-as-installed.sh restore" in r)
+    boots = [i for i, r in enumerate(runs) if "boot-studio-api-only.sh" in r]
+    assert len(boots) == 4 and saved < boots[0] and boots[2] < restored < boots[3]
+    assert any("studio_api_smoke.py" in r for r in runs[boots[3] :])
 
 
 @pytest.mark.parametrize("key", ["STUDIO_PORT", "HF_HOME", "STUDIO_LOG"])
 def test_no_two_phases_share_a(key):
-    values = [_exports(s).get(key) for s in _phase_env()]
+    # Phase 4 reads the model of phase 1 on purpose.
+    phases = _phase_env()[:3] if key == "HF_HOME" else _phase_env()
+    values = [_exports(s).get(key) for s in phases]
     assert all(values), f"a phase never sets {key}: {values}"
     assert len(set(values)) == len(values), f"phases collide on {key}: {values}"
 
 
 def test_every_phase_uploads_under_its_own_artifact_name():
     names = [s["with"]["name"] for s in _steps() if "upload-artifact" in str(s.get("uses", ""))]
-    assert len(names) == 3, names
-    assert len(set(names)) == 3, f"artifact names collide: {names}"
+    assert len(names) == 4, names
+    assert len(set(names)) == 4, f"artifact names collide: {names}"
 
 
 def test_every_phase_uploads_the_log_that_phase_actually_wrote():

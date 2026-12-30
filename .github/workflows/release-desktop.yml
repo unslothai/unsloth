@@ -280,11 +280,6 @@ jobs:
           runner = pathlib.Path(os.environ['RUNNER_TEMP'])
           release = json.loads((runner / 'target-release.json').read_text())
           tag = os.environ['DESKTOP_RELEASE_TAG']
-          # Checked here, not at promotion: GitHub refuses to mark a prerelease
-          # latest, and by then the bundles are already public.
-          if release.get('prerelease'):
-              sys.exit(f'Release {tag} is a prerelease; GitHub cannot mark it latest.')
-
           prefix = 'Unsloth-Desktop-'
           clashing = sorted(
               asset['name']
@@ -508,7 +503,7 @@ jobs:
 
     steps:
       - name: Harden runner (audit)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
 
@@ -844,7 +839,7 @@ jobs:
       - name: Build Linux bundles
         id: build_linux
         if: matrix.platform == 'ubuntu-22.04'
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f  # v1.0.0
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb  # v1.0.1
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
@@ -857,7 +852,7 @@ jobs:
       - name: Build Linux ARM64 package
         id: build_linux_arm64
         if: matrix.platform == 'ubuntu-24.04-arm'
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
@@ -887,7 +882,7 @@ jobs:
       - name: Build macOS app
         id: build_macos
         if: matrix.platform == 'macos-latest'
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f  # v1.0.0
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb  # v1.0.1
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           # Must be the empty string, not unset: tauri prompts for a password when absent and hangs.
@@ -1027,7 +1022,7 @@ jobs:
       - name: Build Windows app
         id: build_windows
         if: matrix.platform == 'windows-latest'
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f  # v1.0.0
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb  # v1.0.1
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           # Must be the empty string, not unset: tauri prompts for a password when absent and hangs.
@@ -1523,7 +1518,7 @@ jobs:
     env:
       APP_VERSION: ${{ needs.prepare-version.outputs.app_version }}
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
       # Replaces `needs: build` for the two legs packaged here and must be at least as strict.
@@ -1688,7 +1683,7 @@ jobs:
       actions: read
     steps:
       - name: Harden runner (audit)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
 
@@ -1929,7 +1924,7 @@ jobs:
       actions: read
     steps:
       - name: Harden runner (audit)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
 
@@ -2013,7 +2008,7 @@ jobs:
 
     steps:
       - name: Harden runner (audit)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
 
@@ -2158,11 +2153,6 @@ jobs:
           runner = pathlib.Path(os.environ['RUNNER_TEMP'])
           release = json.loads((runner / 'target-release-publish.json').read_text())
           tag = os.environ['DESKTOP_RELEASE_TAG']
-          # Checked here, not at promotion: GitHub refuses to mark a prerelease
-          # latest, and by then the bundles are already public.
-          if release.get('prerelease'):
-              sys.exit(f'Release {tag} is a prerelease; GitHub cannot mark it latest.')
-
           prefix = 'Unsloth-Desktop-'
           clashing = sorted(
               asset['name']
@@ -2392,23 +2382,46 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          release_json="$RUNNER_TEMP/source-release.json"
-          release_id="$(python3 - "$release_json" <<'PY'
+          # Read again: the prerelease flag may have changed during the build.
+          release_json="$RUNNER_TEMP/promote-release.json"
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${DESKTOP_RELEASE_TAG}" > "$release_json"
+          release_state="$(python3 - "$release_json" <<'PY'
           import json
+          import os
           import pathlib
           import sys
 
           release = json.loads(pathlib.Path(sys.argv[1]).read_text())
           if release.get('draft'):
               sys.exit('Refusing to promote a draft release')
-          if release.get('prerelease'):
-              sys.exit('Desktop releases must be normal GitHub releases, not prereleases')
           release_id = release.get('id')
           if not isinstance(release_id, int):
               sys.exit('Published desktop release is missing its GitHub release id')
-          print(release_id)
+          expected = os.environ['DESKTOP_RELEASE_TAG']
+          names = {asset.get('name') for asset in release.get('assets', [])}
+          required = {
+              'latest.json',
+              'Unsloth-Desktop-MacOS.dmg',
+              'Unsloth-Desktop-Linux.AppImage',
+              'Unsloth-Desktop-Ubuntu.deb',
+              'Unsloth-Desktop-Ubuntu-ARM64.deb',
+              'Unsloth-Desktop-Windows.exe',
+              'Unsloth-Desktop-Windows-x64.exe',
+              'Unsloth-Desktop-Windows-ARM64.exe',
+          }
+          missing = sorted(required - names)
+          if missing:
+              sys.exit(f'Release {expected} is missing stable download assets: {missing}')
+          print(release_id, 'prerelease' if release.get('prerelease') else 'normal')
           PY
           )"
+          read -r release_id release_kind <<< "$release_state"
+
+          # GitHub cannot mark a prerelease latest, so downloads and the updater stay on the current one.
+          if [[ "$release_kind" == prerelease ]]; then
+            echo "::notice::${DESKTOP_RELEASE_TAG} is a prerelease: its assets are published and GitHub latest is unchanged."
+            exit 0
+          fi
 
           # Re-read latest after the long build; fail closed, only a 404 means no latest yet.
           latest_before="$RUNNER_TEMP/latest-before-promote.json"
@@ -2472,20 +2485,6 @@ jobs:
               sys.exit(f'GitHub latest release is {latest.get("tag_name")}, expected {expected}')
           if latest.get('draft') or latest.get('prerelease'):
               sys.exit(f'GitHub latest release {expected} is not a normal published release')
-          names = {asset.get('name') for asset in latest.get('assets', [])}
-          required = {
-              'latest.json',
-              'Unsloth-Desktop-MacOS.dmg',
-              'Unsloth-Desktop-Linux.AppImage',
-              'Unsloth-Desktop-Ubuntu.deb',
-              'Unsloth-Desktop-Ubuntu-ARM64.deb',
-              'Unsloth-Desktop-Windows.exe',
-              'Unsloth-Desktop-Windows-x64.exe',
-              'Unsloth-Desktop-Windows-ARM64.exe',
-          }
-          missing = sorted(required - names)
-          if missing:
-              sys.exit(f'GitHub latest release {expected} is missing stable download assets: {missing}')
           PY
 
 
@@ -2503,7 +2502,7 @@ jobs:
       actions: read
     steps:
       - name: Harden runner (audit)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
 

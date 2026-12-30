@@ -117,7 +117,7 @@ test("the small player of the other pages reads the outline only, too", async ()
       "react/jsx-runtime": jsxRuntime,
       "@tanstack/react-router": { useNavigate: () => undefined, useRouterState: () => "/library" },
       "@/components/clear-corner-cards": { ClearCornerCards: "ClearCornerCards" },
-      "@/features/library/audio-playback": { usePlayback: () => ({ track: { id: "audio:song", item: full } }) },
+      "@/features/library/audio-playback": { usePlayback: () => ({ track: { id: "audio:song", item: full } }), usePlaybackOf: () => "loaded" },
       "@/features/library/store": { useLibraryStore: () => [full] },
       "@/hooks/use-ui-space-scale": { useUiSpaceScale: () => 1 },
       "../components/waveform-peaks": { formatSeconds: String },

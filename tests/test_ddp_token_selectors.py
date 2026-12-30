@@ -19,7 +19,10 @@ DIST_ENV = ("RANK", "WORLD_SIZE", "LOCAL_RANK", "LOCAL_WORLD_SIZE", "MASTER_ADDR
 @pytest.mark.skipif(
     sys.platform == "win32", reason = "torchrun needs libuv, absent from Windows wheels"
 )
-@pytest.mark.parametrize("mode", ["full", "lora"])
+@pytest.mark.parametrize(
+    "mode",
+    ["full", "lora", "shared_kv_full", "shared_kv_lora", "shared_kv_own_full", "router_bias_full"],
+)
 def test_two_ranks_train_past_step_2(tmp_path, mode):
     from tests._rendezvous_port import free_port
 

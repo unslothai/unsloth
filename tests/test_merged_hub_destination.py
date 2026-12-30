@@ -123,7 +123,9 @@ def saving(monkeypatch, tmp_path):
             records["repos"].append(kwargs)
 
         def repo_info(self, **kwargs):
-            return SimpleNamespace(private = records.get("existing_repo_private"))
+            return SimpleNamespace(
+                private = records.get("existing_repo_private", records["repos"][-1]["private"])
+            )
 
         def create_branch(self, **kwargs):
             records["branches"].append(kwargs)
@@ -164,11 +166,12 @@ def saving(monkeypatch, tmp_path):
             float16 = "float16",
             bfloat16 = "bfloat16",
             float32 = "float32",
-            cuda = SimpleNamespace(is_bf16_supported = lambda: False),
         ),
+        _device_supports_bf16 = lambda: False,
         get_token = lambda: "cached-fixture",
         _defer_to_main_process = lambda is_main_process, model = None: not is_main_process,
         _determine_username = lambda repo, old, token: (repo, repo.split("/")[0]),
+        _note_push = lambda folder, commit: None,
         _prewarm_base_model_hub_cache = lambda *args, **kwargs: None,
         get_model_name = lambda name: name,
         _merge_base_model_name = lambda name, load_in_4bit = True: name,
@@ -733,7 +736,7 @@ def test_default_full_finetune_push_uploads_16bit_safetensors(monkeypatch):
     )
     assert len(commits) == 1
     assert {"config.json", "model.safetensors", "README.md"} <= set(commits[0])
-    target = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    target = torch.bfloat16 if save._device_supports_bf16() else torch.float16
     assert {tensor.dtype for tensor in commits[0]["model.safetensors"].values()} == {target}
     assert next(model.parameters()).dtype == torch.float32
 

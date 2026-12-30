@@ -7,6 +7,14 @@ import torch
 import triton
 import triton.language as tl
 
+try:
+    from ..out_of_memory import is_out_of_memory
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
+
 __all__ = ["sym_gram", "newton_schulz_sym", "gram_newton_schulz_sym", "GramPartial"]
 
 
@@ -304,7 +312,7 @@ def gram_newton_schulz_sym(
             first = False
             done += steps
     except Exception as exc:
-        failure = (isinstance(exc, torch.cuda.OutOfMemoryError), repr(exc))
+        failure = (is_out_of_memory(exc), repr(exc))
     else:
         return _unscale(Y, kappa, dtype)
     # Outside the handler: its traceback would hold the operands.

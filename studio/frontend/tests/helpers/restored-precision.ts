@@ -42,5 +42,6 @@ export function restoredPrecisionOver(form: Selects) {
     precisionFor: (...args: unknown[]) => (render(), render().precisionFor(...args)),
     reseedPrecision: (...args: unknown[]) => (render(), render().reseedPrecision(...args)),
     residentPrecision: () => (render(), render().residentPrecision),
+    restoredModel: () => (render(), render().restoredModel),
   };
 }

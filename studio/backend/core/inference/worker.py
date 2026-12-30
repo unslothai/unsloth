@@ -963,7 +963,9 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                 }
             )
             # MLX decides at load: an mlx-lm text build reads no images, an mlx-vlm-only tower does.
-            if model_info["is_mlx"] and isinstance(_entry.get("is_vision"), bool):
+            if (model_info["is_mlx"] or _entry.get("vision_needs_gpu")) and isinstance(
+                _entry.get("is_vision"), bool
+            ):
                 model_info["is_vision"] = _entry["is_vision"]
             # Only the backend knows which MLX runtime knobs it honored.
             model_info.update(
@@ -990,6 +992,7 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         "mlx_offload",
                         "disable_vision",
                         "vision_disabled_by_user",
+                        "vision_needs_gpu",
                         "reasoning_budget",
                         "reasoning_budget_message",
                         "n_ubatch",
@@ -2819,8 +2822,13 @@ def run_inference_process(
             else:
                 from core.inference.native_audio import NativeAudioBackend as InferenceBackend
         else:
+            # First: the shadow recovery below may import Unsloth.
+            if not _hw.a_gpu_is_broken_or_hidden(config.get("device_backend")):
+                _hw.use_cpu_backend_without_a_gpu()
+
             # Recover from any namespace-package shadow before importing Unsloth.
             from core.import_guards import ensure_real_packages
+
             ensure_real_packages("unsloth_zoo", "unsloth")
 
             from core.inference.inference import InferenceBackend

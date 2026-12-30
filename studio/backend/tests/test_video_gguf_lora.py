@@ -28,6 +28,7 @@ _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
+from _whole_model_files import write_whole  # noqa: E402
 import test_video_batch_ltx25 as ltx  # noqa: E402
 from test_video_backend import (  # noqa: E402, F401 - fixtures by name
     _FakePipe,
@@ -421,7 +422,7 @@ def test_a_real_gguf_load_attaches_them(fake_runtime, monkeypatch, tmp_path, lor
         return 1
 
     monkeypatch.setattr(video_lora, "bake_into_module_", attach)
-    (tmp_path / "ltx-2.5-22b-distilled-Q4_K_M.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "ltx-2.5-22b-distilled-Q4_K_M.gguf")
     backend = video_mod.VideoBackend()
     status = backend.load_pipeline(
         str(tmp_path),
@@ -795,10 +796,8 @@ def test_a_two_expert_wan_gguf_load_attaches_and_prices_both_experts(
 
     high_gguf = tmp_path / "HighNoise" / "Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf"
     low_gguf = tmp_path / "LowNoise" / "Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf"
-    high_gguf.parent.mkdir()
-    low_gguf.parent.mkdir()
-    high_gguf.write_bytes(b"h" * (2 * 1024 * 1024))
-    low_gguf.write_bytes(b"l" * (2 * 1024 * 1024))
+    write_whole(high_gguf, size = 2 * 1024 * 1024)
+    write_whole(low_gguf, size = 2 * 1024 * 1024)
 
     plain_backend = video_mod.VideoBackend()
     plain_backend.load_pipeline(

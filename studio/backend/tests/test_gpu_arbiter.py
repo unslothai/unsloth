@@ -1241,3 +1241,13 @@ def test_a_failed_first_load_and_an_unpriced_one_restore_nothing_stale(cores, mo
     arb.begin_media_load(arb.VIDEO, "fit", ("org/video",), lambda: None)
     arb.restore_media_need(arb.VIDEO)
     assert arb._media_needs[arb.VIDEO] == {0: 2048}
+
+
+def test_a_model_and_its_mirror_do_not_replace_each_other(arb_log, monkeypatch):
+    status = {"loaded": True, "repo_id": "Qwen/Qwen-Image-2.1"}
+    monkeypatch.setattr(arb, "_media_status", lambda owner: status)
+    _report(monkeypatch, arb_log, arb.DIFFUSION, {"kind": "image", "model": status["repo_id"]})
+    for policy in ("always", "fit", "off"):
+        assert arb.refuse_replacing_media(arb.DIFFUSION, policy, ("unsloth/Qwen-Image-2.1",)) == []
+    with pytest.raises(arb.MultiModelAlwaysRefusal):
+        arb.refuse_replacing_media(arb.DIFFUSION, "always", ("unsloth/Qwen-Image",))

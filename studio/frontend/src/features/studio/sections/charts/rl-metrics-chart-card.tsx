@@ -55,17 +55,17 @@ export const RlMetricsChartCard = memo(function RlMetricsChartCard({
       ),
     [lines],
   );
-  const domain = useMemo(
-    () =>
-      buildYDomain(
-        data.flatMap((point) =>
-          lines
-            .map((line) => point[line.key])
-            .filter((value): value is number => Number.isFinite(value)),
-        ),
-      ),
-    [data, lines],
-  );
+  const domain = useMemo(() => {
+    let low = Number.POSITIVE_INFINITY;
+    let high = Number.NEGATIVE_INFINITY;
+    for (const point of data) {
+      for (const { key } of lines) {
+        if (point[key] < low) low = point[key];
+        if (point[key] > high) high = point[key];
+      }
+    }
+    return buildYDomain([low, high]);
+  }, [data, lines]);
   const tooltip = useStepTooltip(
     useCallback(
       (value, name) => [

@@ -638,6 +638,64 @@ def test_compact_swa_slot_is_not_saved_when_reading_it_again_is_quicker(
     assert posted == ([0] if saves else [])
 
 
+@pytest.mark.parametrize("window", [True, False])
+def test_a_save_that_was_too_slow_for_the_disk_is_not_repeated_before_every_picture(
+    monkeypatch, tmp_path, window
+):
+    _fake_disk(monkeypatch)
+    monkeypatch.setattr(llama_cpp, "_slot_slow_disks", {}, raising = False)
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(
+        llama_cpp,
+        "time",
+        SimpleNamespace(**{**vars(llama_cpp.time), "monotonic": lambda: clock["now"]}),
+    )
+    backend = _compact_swa_backend(tmp_path) if window else _resume_backend(tmp_path)
+    tokens, speed = 8528, 1500.0
+    size = {"mib": 1000}
+    backend._prompt_tokens_per_s = lambda: speed
+    backend._estimate_kv_cache_bytes = lambda *a, **k: size["mib"] << 20
+    backend._note_slot_checkpoint(backend._process, _LOG.format(slot = 0, count = 1, mib = 1))
+    _fake_slots(monkeypatch, [{"id": 0, "id_task": 7, "n_prompt_tokens": tokens}])
+    posted = []
+
+    def too_slow(url, **kwargs):
+        posted.append(url)
+        with open(tmp_path / kwargs["json"]["filename"], "wb") as handle:
+            extend_sparse(handle, int(kwargs["timeout"] * (10 << 20)))
+        raise llama_cpp.httpx.ReadTimeout("timed out")
+
+    monkeypatch.setattr(llama_cpp.httpx, "post", too_slow, raising = False)
+    for _picture in range(3):
+        assert backend.save_slots_for_resume() is None
+    assert len(posted) == 1
+    size["mib"] = 20
+    assert backend.save_slots_for_resume() is None and len(posted) == 2
+    size["mib"] = 1000
+    clock["now"] += 3600
+    assert backend.save_slots_for_resume() is None and len(posted) == 3
+
+
+def test_a_save_that_waited_for_an_answer_says_nothing_about_the_disk(monkeypatch, tmp_path):
+    _fake_disk(monkeypatch)
+    monkeypatch.setattr(llama_cpp, "_slot_slow_disks", {})
+    backend = _resume_backend(tmp_path)
+    backend._estimate_kv_cache_bytes = lambda *a, **k: 100 << 20
+    _fake_slots(monkeypatch, [{"id": 0, "id_task": 7, "n_prompt_tokens": 8528}])
+    posted = []
+
+    def busy(url, **kwargs):
+        posted.append(url)
+        if len(posted) == 2:
+            (tmp_path / kwargs["json"]["filename"]).touch()
+        raise llama_cpp.httpx.ReadTimeout("timed out")
+
+    monkeypatch.setattr(llama_cpp.httpx, "post", busy, raising = False)
+    for _picture in range(3):
+        assert backend.save_slots_for_resume() is None
+    assert len(posted) == 3
+
+
 def test_only_the_slot_that_is_quicker_to_read_again_is_left_out(monkeypatch, tmp_path):
     _fake_disk(monkeypatch)
     backend = _compact_swa_backend(tmp_path, n_slots = 3)
