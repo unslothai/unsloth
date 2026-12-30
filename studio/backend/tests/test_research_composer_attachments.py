@@ -102,7 +102,7 @@ def _run(
     question: str = HANDOFF,
     provider: dict | None = None,
     context_length = None,
-    search: str = SEARCH,
+    search = SEARCH,
     status: str = "completed",
     audit: str = "not json",
     refuse = None,
@@ -143,7 +143,7 @@ def _run(
 
     def fake_execute_tool(name, arguments, **kwargs):
         tool_calls.append(arguments)
-        return search
+        return search(arguments) if callable(search) else search
 
     async def fake_stream_completion(run, messages, **kwargs):
         phase = kwargs.get("phase")
@@ -834,8 +834,34 @@ def test_links_in_pasted_notes_leave_a_step_for_the_planned_search(
     assert "https://example.test/yield" in _text(prompts, "synthesis")
 
 
-def test_pasted_url_list_still_takes_priority(research_home, monkeypatch):
+@pytest.mark.parametrize("inline", [False, True])
+@pytest.mark.parametrize("line", ["{0}", "- {0}", "1. [Yields]({0})", "[{0}]({0})"])
+def test_pasted_link_list_is_read_in_full(research_home, monkeypatch, line, inline):
     urls = ["https://docs.test/one", "https://docs.test/two"]
-    message = _message("user-1", "user", "Compare these pages.", None, [_paste("\n".join(urls))])
-    _, calls = _run(monkeypatch, [message])
+    listed = "\n".join(line.format(url) for url in urls)
+    request = "Compare these pages."
+    message = (
+        _message("user-1", "user", request + "\n" + listed, None)
+        if inline
+        else _message("user-1", "user", request, None, [_paste(listed)])
+    )
+    _, calls = _run(monkeypatch, [message], inline_pastes = [listed] if inline else None)
     assert calls == [{"url": url} for url in urls]
+
+
+def test_links_in_a_fully_pasted_request_are_read(research_home, monkeypatch):
+    request = "Compare https://docs.test/one with https://docs.test/two and nothing else."
+    message = _message("user-1", "user", request, None)
+    _, calls = _run(monkeypatch, [message], inline_pastes = [request])
+    assert calls == [{"url": "https://docs.test/one"}, {"url": "https://docs.test/two"}]
+
+
+def test_dead_link_in_pasted_notes_leaves_a_step_for_the_planned_search(research_home, monkeypatch):
+    notes = "Yield targets are up.\nSee https://docs.test/gone"
+    message = _message("user-1", "user", USER_TEXT, None, [_paste(notes)])
+    _, calls = _run(
+        monkeypatch,
+        [message],
+        search = lambda arguments: "Error: page returned HTTP 404" if "url" in arguments else SEARCH,
+    )
+    assert calls == [{"url": "https://docs.test/gone"}, {"query": PLAN["steps"][0]["query"]}]

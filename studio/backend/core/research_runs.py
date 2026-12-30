@@ -407,6 +407,10 @@ def _linked_pages(*texts: str) -> list[str]:
     )
 
 
+def _is_link_list(text: str) -> bool:
+    return all(len(_linked_pages(line)) == 1 for line in text.splitlines() if line.strip())
+
+
 def _typed_text(message: dict) -> str:
     return content_to_text(message.get("content")).strip()
 
@@ -3586,28 +3590,25 @@ class ResearchSupervisor:
             for url in _linked_pages(user_text, question)
             if check_url_access(url, website_policy)[0]
         ]
-        # Don't let references in a pasted article displace the approved searches.
-        # The user's own links and any links in a separate brief still go first.
-        planned = len(_unused_seed_actions(run["plan"], set()))
-        available = max(0, min(max_steps, max_sources) - planned)
-        if len(question_urls) > available:
-            message = await asyncio.to_thread(get_chat_message, run["threadId"], run["userMessageId"])
-            if message:
-                typed = _typed_text(message)
-                for paste in run["config"].get("inlinePastes") or ():
-                    if _QUESTION_URL.sub("", paste).strip():
-                        typed = typed.replace(paste, " ")
-                # A pasted URL list is itself a request to read those pages.
+        explicit = set(question_urls)
+        if question_urls:
+            message = await asyncio.to_thread(
+                get_chat_message, run["threadId"], run["userMessageId"]
+            )
+            typed = _typed_text(message or {})
+            for paste in run["config"].get("inlinePastes") or ():
+                if not _is_link_list(paste):
+                    typed = typed.replace(paste, " ")
+            # With nothing typed, the paste is the request itself.
+            if typed.strip():
                 for attachment in message.get("attachments") or ():
                     if not isinstance(attachment, dict):
                         continue
                     body = pasted_text_body(content_to_text(attachment.get("content")))
-                    if body and not _QUESTION_URL.sub("", body).strip():
+                    if body and _is_link_list(body):
                         typed += "\n" + body
                 explicit = set(_linked_pages(typed, question if question != user_text else ""))
-                first = [url for url in question_urls if url in explicit]
-                other = [url for url in question_urls if url not in explicit]
-                question_urls = first + other[: max(0, available - len(first))]
+                question_urls.sort(key = lambda url: url not in explicit)
         reset = db.prepare_execution_resume if resuming else db.reset_execution_steps
         written = await asyncio.to_thread(reset, run["id"], self.worker_id)
         await self._check_worker_write(run["id"], written)
@@ -3721,9 +3722,15 @@ class ResearchSupervisor:
         )
         for position in range(start_position, max_steps):
             await self._check_active(run["id"])
+            # References in a pasted article only take steps that no planned search needs.
+            spare = max_steps - position > len(_unused_seed_actions(run["plan"], used_queries))
             linked_url = (
                 next(
-                    (url for url in question_urls if (url, 0) not in fetched),
+                    (
+                        url
+                        for url in question_urls
+                        if (url, 0) not in fetched and (spare or url in explicit)
+                    ),
                     None,
                 )
                 if len(sources) < max_sources
