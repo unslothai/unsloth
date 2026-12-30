@@ -941,8 +941,10 @@ function RootLayout() {
             <div
               aria-hidden="true"
               className="modal-lock-cover"
-              // A press on the page clears the selection; a cover that cannot be selected would keep it.
-              onPointerDown={() => getSelection()?.removeAllRanges()}
+              // A press on the page clears the selection, but not Firefox's right button.
+              onPointerDown={({ button }) => {
+                if (button !== 2 || !CSS.supports("-moz-appearance", "none")) getSelection()?.removeAllRanges();
+              }}
             />
           )}
         </SidebarProvider>

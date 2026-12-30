@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Opening a menu over a Library of 2,000 pictures restyled all 24,000 elements, twice. */
-
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import test from "node:test";
@@ -53,7 +51,7 @@ test("the cover sits beside the scroller, so the wheel does not scroll the page 
   const at = ROOT.search(/\{isLibraryRoute && \(\s*<div\s+aria-hidden="true"\s+className="modal-lock-cover"/);
   assert.ok(at > ROOT.indexOf("</SidebarInset>") && at < ROOT.indexOf("</SidebarProvider>"));
   assert.equal(ROOT.split("modal-lock-cover").length - 1, 1);
-  assert.match(ROOT.slice(at, at + 400), /onPointerDown=\{\(\) => getSelection\(\)\?\.removeAllRanges\(\)\}/);
+  assert.match(ROOT.slice(at, at + 600), /button !== 2 \|\| !CSS\.supports\("-moz-appearance", "none"\)\) getSelection\(\)\?\.removeAllRanges\(\)/);
 });
 
 test("the cover is above everything in the Library and below the bars that stay live", () => {
