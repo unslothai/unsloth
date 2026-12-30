@@ -94,7 +94,10 @@ export function EvalScoreboard(): ReactElement | null {
         <StatTile
           label={t("benchmark.scoreboard.models")}
           value={models.length}
-          detail={models.map((m) => labels.get(m) ?? m).join(", ")}
+          // A name wraps whole, never between the model and its quant.
+          detail={models
+            .map((m) => (labels.get(m) ?? m).replaceAll(" ", "\u00a0"))
+            .join(", ")}
           detailTitle={models.map((m) => labels.get(m) ?? m).join(", ")}
         />
       </StatStrip>
