@@ -2313,7 +2313,10 @@ def processor_notice(
             klass, why = installed, "does not find the graphics card"
         elif (preferred := _accelerator_class_of(preferred_accelerator(klass, card))) == "cpu":
             why = "does not run on this PC"
-            if not _library_update_lifts_failure(klass):
+            if cuda_build_lacks_card(klass):
+                why = "has no code for this graphics card and its Vulkan build cannot be used here"
+                remedy = "Update the graphics card's driver, then restart Studio and load the model again."
+            elif not _library_update_lifts_failure(klass):
                 remedy = "Studio tries the card again after the next update of the engine."
         elif not native_package_missing(preferred):
             klass, why = preferred, "is not installed"
@@ -2635,6 +2638,47 @@ def _integrated_radeon_prefers_vulkan(accelerator: Optional[str], card: Optional
         return False
 
 
+def cuda_build_lacks_card(accelerator: Optional[str]) -> bool:
+    """A GTX 10 or older: our CUDA build starts there and then has no code to run."""
+    if _accelerator_class_of(accelerator) != "cuda":
+        return False
+    try:
+        lacks_host = _installer_module().pinned_cuda_lacks_host
+        # The higher floor first: a newer card never pays for reading the CUDA line from disk.
+        return lacks_host("13") and lacks_host(_install_kwargs("cuda").get("cuda_major"))
+    except Exception as exc:  # noqa: BLE001 -- an unread card keeps the CUDA build
+        logger.debug("could not compare the CUDA build with the card: %s", exc)
+        return False
+
+
+_old_nvidia_card_logged = False
+
+
+def _build_for_old_nvidia_card() -> str:
+    global _old_nvidia_card_logged
+    from core.inference.diffusion_engine_router import nvidia_runs_vulkan_build
+
+    build = "vulkan" if sd_cpp_vulkan_fallback_enabled() and nvidia_runs_vulkan_build() else "cpu"
+    if not _old_nvidia_card_logged:
+        _old_nvidia_card_logged = True
+        logger.info(
+            "sd_cpp.cuda_skipped: the CUDA stable-diffusion.cpp build has no code for this graphics card; "
+            "using the %s build",
+            build,
+        )
+    return build
+
+
+def engine_build_info(wanted: Optional[str], binary: Optional[str]) -> Optional[dict[str, str]]:
+    """For the page: the engine's build, when it is not the usual one for the card."""
+    if not cuda_build_lacks_card(wanted) or _installed_accelerator_of(binary) != "vulkan":
+        return None
+    return {
+        "name": _GRAPHICS_BUILD_NAMES["vulkan"],
+        "reason": "The CUDA build of the engine has no code for this graphics card, so the Vulkan build is used.",
+    }
+
+
 def preferred_accelerator(accelerator: Optional[str], card: Optional[str] = None) -> str:
     """Runs first in an ensure ladder, so a crashed build is not installed again."""
     global _windows_rocm_skip_logged
@@ -2659,6 +2703,8 @@ def preferred_accelerator(accelerator: Optional[str], card: Optional[str] = None
                     _hip_sdk_url(),
                 )
         chosen = klass = "vulkan"
+    if cuda_build_lacks_card(klass):
+        chosen = klass = _build_for_old_nvidia_card()
     seen: set[str] = set()
     while klass not in seen:
         seen.add(klass)
@@ -3576,6 +3622,7 @@ class _SdState:
     # Set at load, so status polls never spawn a --help.
     weights_prompt: bool = True
     processor_notice: Optional[str] = None
+    engine_build: Optional[dict] = None
 
     def spawn_env(self) -> Optional[dict[str, str]]:
         return dict(self.child_env) or None
@@ -5111,6 +5158,11 @@ class SdCppDiffusionBackend:
         backend = getattr(resolve_diffusion_device_target(), "backend", "cpu")
         return processor_notice(image_install_accelerator(backend), binary, self._loading_card)
 
+    def _engine_build(self, binary: Optional[str]) -> Optional[dict[str, str]]:
+        from core.inference.diffusion_engine_router import image_install_accelerator
+        backend = getattr(resolve_diffusion_device_target(), "backend", "cpu")
+        return engine_build_info(image_install_accelerator(backend), binary)
+
     def _load_accelerator(self) -> str:
         card = self._loading_card
         return image_family_install_accelerator(
@@ -5975,6 +6027,7 @@ class SdCppDiffusionBackend:
                     processor_notice = (
                         self._processor_notice(_running()[1]) if off_torch is None else None
                     ),
+                    engine_build = (self._engine_build(_running()[1]) if off_torch is None else None),
                 )
                 superseded = False
                 orphan: Optional[SdCppServer] = None
@@ -8266,6 +8319,7 @@ class SdCppDiffusionBackend:
             "device": state.device,
             "default_size": cpu_start_size(state.family.name, state.device),
             "processor_notice": state.processor_notice,
+            "engine_build": state.engine_build,
             "dtype": "gguf",
             "model_kind": "gguf",
             "gguf_filename": state.gguf_filename,
