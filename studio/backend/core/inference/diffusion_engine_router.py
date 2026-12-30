@@ -389,12 +389,20 @@ def _cuda_gpu_for_cpu_torch() -> bool:
     mask = os.environ.get("CUDA_VISIBLE_DEVICES")
     if mask is not None and mask.strip() in ("", "-1"):
         return False
+    inventory = _physical_inventory()
+    if not any(
+        isinstance(device, dict) and device.get("vendor") == "nvidia"
+        for device in inventory.get("devices") or ()
+    ):
+        return False
     from core.inference.sd_cpp_engine import llama_cpp_cuda_major
 
     cuda_major = llama_cpp_cuda_major()
+    arm64 = platform.machine().lower() == "aarch64"
     if not cuda_major:
-        return False
-    if platform.machine().lower() == "aarch64":
+        # An older card or driver runs llama.cpp's Vulkan build; preferred_accelerator then picks ours. None on arm64.
+        return not arm64 and cuda_build_lacks_card("cuda")
+    if arm64:
         # The arm64 build needs a newer CUDA and glibc than the others.
         try:
             from core.inference.sd_cpp_backend import _installer_module
@@ -403,13 +411,8 @@ def _cuda_gpu_for_cpu_torch() -> bool:
             )
         except Exception:  # noqa: BLE001
             ships = None
-        if ships is not True:
-            return False
-    inventory = _physical_inventory()
-    return any(
-        isinstance(device, dict) and device.get("vendor") == "nvidia"
-        for device in inventory.get("devices") or ()
-    )
+        return ships is True
+    return True
 
 
 def _windows_arm64_vulkan_gpu() -> bool:
