@@ -184,6 +184,9 @@ def h3_default_file(
             for n in (*on_disk, *(_cached_names(repo_id) if repo_id else ()))
         }
         held = [n for n in names if n.replace("\\", "/").lower() in ready]
+        if task == "ref2va" and any("q2_k" not in n.lower() for n in names):
+            # Its clips were blurred and noise for sound, so one on disk does not save the download.
+            held = [n for n in held if "q2_k" not in n.lower()]
     for system_bytes in (_H3_SYSTEM_BYTES, 0):
         left = list(held)
         while left and (pick := _h3_pick(left, task)):

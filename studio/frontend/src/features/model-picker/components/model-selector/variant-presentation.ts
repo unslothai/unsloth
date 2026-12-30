@@ -53,6 +53,12 @@ function h3Presentation(
   return h3PresentationFor(variant.filename);
 }
 
+/** Q2 of the references file gave a blurred picture and noise for sound in every test clip, so Studio never suggests it. */
+export function isUnusableH3References(filename: string): boolean {
+  const h3 = h3PresentationFor(filename);
+  return h3?.group === "reference-media" && /^(?:ud-)?q2_k/i.test(h3.quantLabel);
+}
+
 const QUANT_TOKEN_RE = /^(?:ud-)?(?:bf16|f16|f32|q\d\w*|iq\d\w*|tq\d\w*)$/i;
 
 export function quantDisplayCase(q: string): string {
@@ -141,7 +147,11 @@ export function groupGgufVariantsForPicker<T extends PresentableGgufVariant>(
     {
       key: "reference-media",
       title: "Reference media",
-      description: "Generate using reference images, video, or audio.",
+      description: `Generate using reference images, video, or audio.${
+        referenceMedia.some((variant) => isUnusableH3References(variant.filename))
+          ? " Q2_K gives a blurred picture and noise for sound; choose Q3_K or larger."
+          : ""
+      }`,
       variants: referenceMedia,
     },
   ].filter((group) => group.variants.length > 0);

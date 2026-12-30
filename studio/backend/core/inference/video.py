@@ -2348,6 +2348,7 @@ def h3_gguf_host_fit(
                 vae_bytes = vae,
                 host_ram_bytes = ram_bytes,
                 host_swap_bytes = swap,
+                references = "minimax_h3_ref2va" in gguf_filename.lower(),
             )
             return fit if fit.refusal or fit.notice else None
 
@@ -11801,6 +11802,7 @@ class VideoBackend:
                 else (fit_accelerator == "cuda" or (pageable_offload and may_map))
                 and sd_cpp_args_mod.gpu_offload_maps_weights(binary, native_offload),
                 plain_attn_bytes = H3_NATIVE_PLAIN_ATTN_BYTES if timed_attn else 0,
+                references = "minimax_h3_ref2va" in str(resolved[0]).lower(),
                 split = h3_split,
             )
             # The smallest clip's estimate: a load is refused only when even that is not expected to fit.

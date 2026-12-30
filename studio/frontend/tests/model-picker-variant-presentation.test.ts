@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { recommendedQuantByGroup } from "../src/features/model-picker/components/model-selector/variant-order.ts";
 import {
   ggufQuantChipLabel,
   ggufQuantDetailLabel,
@@ -151,6 +152,32 @@ test("each workflow prefers the file the server marked for its task", () => {
 
   assert.equal(preferred.get("text-frames"), text);
   assert.equal(preferred.get("reference-media"), referenceQ3);
+});
+
+test("Q2_K of the references file is never marked, and its group says why", () => {
+  const files = ["Q2_K", "Q3_K", "Q4_K"].flatMap((quant, step) =>
+    ["fl2va", "ref2va"].map((task) => ({
+      ...variant(`minimax_h3_${task}_pruned-${quant}.gguf`, (7 + 2 * step) * 1e9),
+      task_default: quant === "Q3_K",
+    })),
+  );
+  const marked = (variants: typeof files, fits: "fits" | "oom", anyBudget = true) =>
+    recommendedQuantByGroup(groupGgufVariantsForPicker(variants), null, {
+      fitOf: () => fits,
+      anyBudget,
+      budgetKnown: anyBudget,
+      cardGb: 0,
+    });
+  // Too large for the PC, and the only file already there.
+  assert.equal(marked(files, "oom").get("reference-media"), "minimax_h3_ref2va_pruned-Q3_K");
+  const onDisk = files.map((entry) => ({ ...entry, task_default: entry.quant.endsWith("Q2_K") }));
+  for (const known of [true, false]) {
+    assert.notEqual(marked(onDisk, "fits", known).get("reference-media"), "minimax_h3_ref2va_pruned-Q2_K");
+  }
+  assert.equal(marked([files[1]], "oom").get("reference-media"), undefined);
+  const note = (variants: typeof files) => groupGgufVariantsForPicker(variants).map((group) => /Q2_K/.test(group.description ?? ""));
+  assert.deepEqual(note(files), [false, true]);
+  assert.deepEqual(note(files.slice(2)), [false, false]);
 });
 
 test("an H3 quant chip is the quant alone, because the column is capped", () => {

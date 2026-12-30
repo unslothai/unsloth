@@ -13,6 +13,7 @@ import {
 import {
   type GgufVariantPresentationGroup,
   groupGgufVariantsForPicker,
+  isUnusableH3References,
   preferredGgufVariantByGroup,
 } from "./variant-presentation.ts";
 
@@ -50,14 +51,15 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
   const preferredByGroup = preferredGgufVariantByGroup(groups, defaultVariant);
   const recommended = new Map<string, string>();
   for (const group of groups) {
+    const usable = group.variants.filter((variant) => !isUnusableH3References(variant.filename));
     const ladderPick =
-      hostQuantLadder && anyBudget ? hostImageQuantPick(group.variants, fitOf, repoId, vulkanCardGb) : null;
-    const preferred = ladderPick ?? preferredByGroup.get(group.key) ?? null;
+      hostQuantLadder && anyBudget ? hostImageQuantPick(usable, fitOf, repoId, vulkanCardGb) : null;
+    const preferred = ladderPick ?? usable.find((variant) => variant === preferredByGroup.get(group.key)) ?? null;
     const pick =
       !anyBudget && !budgetKnown
         ? preferred
         : (recommendedQuantForDevice(
-            group.variants,
+            usable,
             fitOf,
             preferred,
             cardGb,

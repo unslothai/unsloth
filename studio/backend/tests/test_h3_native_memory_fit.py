@@ -47,9 +47,11 @@ def _fit(
     swap = 0,
     spill = 0,
     uma = False,
+    references = False,
 ):
     return h3_native_memory_fit(
         flags,
+        references = references,
         accelerator = accelerator,
         memory_mode = mode,
         pinned_free_bytes = gtt,
@@ -926,3 +928,19 @@ def test_the_fallback_reason_without_missing_libraries_points_at_the_card(monkey
     monkeypatch.setattr(sd_cpp_backend.os, "name", "posix")
     monkeypatch.setattr(sd_cpp_backend, "rocm_runtime_missing_sonames", lambda: [])
     assert "gfx target" in sd_cpp_backend.accelerator_fallback_reason("rocm")
+
+
+@pytest.mark.parametrize(
+    "flags, room",
+    [
+        (LOW_VRAM, {"gtt": 16 * GIB}),
+        (LOW_VRAM, {"host": 17 * GIB}),
+        (AUTO, {"accelerator": "cuda", "host": 30 * GIB}),
+    ],
+)
+def test_a_references_file_that_does_not_fit_names_no_q2_k(flags, room):
+    mode = "auto" if flags is AUTO else "low_vram"
+    text, references = (
+        _fit(flags, mode, references = value, **room).refusal for value in (False, True)
+    )
+    assert "Q2_K" in text and references and "Q2_K" not in references

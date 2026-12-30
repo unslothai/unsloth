@@ -2713,9 +2713,11 @@ def h3_native_memory_fit(
     reserve_pinned: bool = False,
     pageable_offload: bool = False,
     mappable: bool = False,
+    references: bool = False,
     env: Optional[dict] = None,
 ) -> H3NativeFit:
-    """Pinned weights must fit RAM alone; swap cannot hold them."""
+    """Pinned weights must fit RAM alone; swap cannot hold them. ``references``: never point to Q2_K, see
+    video_gguf_default."""
     flags = tuple(flags)
     if not h3_native_fit_check_enabled(env):
         return H3NativeFit(flags)
@@ -2920,7 +2922,7 @@ def h3_native_memory_fit(
         smaller = (
             f" The Q2_K denoiser (with its Q2_K_M encoder) needs about {_gib(q2_total)}; Auto never picks it, as its"
             f" output is visibly worse, so to run it here choose Q2_K in the model's quant list."
-            if q2_total < total + gpu_copy + overhead
+            if not references and q2_total < total + gpu_copy + overhead
             else ""
         )
         return H3NativeFit(
@@ -2934,7 +2936,7 @@ def h3_native_memory_fit(
     if problem == "pinned":
         smaller = (
             f" The Q2_K denoiser locks about {_gib(q2_pinned + overhead)} with Memory mode Low VRAM."
-            if q2_pinned < pinned(True)
+            if not references and q2_pinned < pinned(True)
             else ""
         )
         return H3NativeFit(
@@ -2947,7 +2949,7 @@ def h3_native_memory_fit(
         )
     smaller = (
         f" The Q2_K denoiser needs about {_gib(q2_pinned)} with Memory mode Low VRAM."
-        if budget is not None and q2_pinned <= budget
+        if not references and budget is not None and q2_pinned <= budget
         else ""
     )
     return H3NativeFit(
@@ -2976,6 +2978,7 @@ class H3NativeFitInputs:
     pageable_offload: bool = False
     mappable: bool = False
     plain_attn_bytes: int = 0
+    references: bool = False
     split: Any = field(default = None, compare = False, hash = False)
 
 
@@ -3045,6 +3048,7 @@ def h3_native_live_fit(
         reserve_pinned = inputs.check_gtt and inputs.uma,
         pageable_offload = inputs.check_gtt and inputs.pageable_offload,
         mappable = inputs.mappable,
+        references = inputs.references,
     )
 
 
