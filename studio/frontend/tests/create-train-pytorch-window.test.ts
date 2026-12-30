@@ -17,57 +17,87 @@ const LIGHT = {
   chatOnlyHint: null as string | null,
   deviceType: "windows",
   cpuTraining: false,
-  isTrainUnavailable: () => true,
-  capabilitiesUnknown: () => false,
+  detectionDeferred: false,
+  trainable: false,
+  isTrainUnavailable: () => !host.trainable,
+  capabilitiesUnknown: () => host.detectionDeferred,
 };
 const host = { ...LIGHT };
 const on = (over: Partial<typeof LIGHT> = {}) => Object.assign(host, LIGHT, over);
 
 const toasts: Toast[] = [];
+const say = (text: string, options: Omit<Toast, "text">) => toasts.push({ text, ...options });
+let pathname = "/video";
+let checks = 0;
+let answer = () => {};
+// As useFullInstallUpgrade: no upgrade before the verdict, or where something else blocks training.
+const upgradable = () => host.chatOnlyReason === "no_torch" && !host.chatOnlyHint && !host.detectionDeferred;
 const { load } = createShell({
   react: { ...react, Fragment: "Fragment" },
-  "@/config/env": { usePlatformStore: (select: (state: typeof host) => unknown) => select(host) },
-  "@/lib/full-install-prompt": {
-    ...prompt,
-    useFullInstallPrompt: (select: (state: unknown) => unknown) => select(prompt.useFullInstallPrompt.getState()),
+  "@/config/env": {
+    usePlatformStore: Object.assign((select: (state: typeof host) => unknown) => select(host), { getState: () => host }),
+    fetchDeviceType: () => {
+      checks += 1;
+      return new Promise<void>((done) => {
+        answer = done;
+      });
+    },
   },
-  "@/lib/toast": {
-    toast: { info: (text: string, options: Omit<Toast, "text">) => toasts.push({ text, ...options }) },
+  "@/hooks/use-full-install-upgrade": { useFullInstallUpgrade: () => (upgradable() ? {} : null) },
+  "@/lib/full-install-prompt": prompt,
+  "@/lib/toast": { toast: { info: say, error: say } },
+  "@tanstack/react-router": {
+    useRouterState: ({ select }: { select: (state: object) => unknown }) => select({ location: { pathname } }),
   },
 });
 const tools = load<Tools>("create-tools.tsx");
 const { ToolRail, TRAIN_TOOL } = tools;
 
-const NEEDS_GPU = /needs an NVIDIA, AMD or Intel GPU/;
+const NEEDS_GPU = "needs an NVIDIA, AMD or Intel GPU";
 const AMD_HINT = "Studio cannot open /dev/kfd; add this user to the render group.";
 
-async function press(id: string, offerable: boolean, train: object) {
+function rail(train: () => object, onOpen: () => void = () => assert.fail("a blocked Train opened")) {
   toasts.length = 0;
-  prompt.useFullInstallPrompt.setState({ offerable, open: false, openAfter: undefined });
+  checks = 0;
+  pathname = "/video";
+  prompt.useFullInstallPrompt.setState({ offerable: true, open: false, openAfter: undefined });
   const page = open(ToolRail as (props: object) => unknown, () => ({
     label: "Tools",
     page: "/video",
     value: "create",
-    onPick: () => assert.fail("a blocked tool opened"),
+    onPick: () => {},
     fix: { label: "Select model", onClick: () => {} },
     tools: [
       { id: "restyle", label: "Restyle", blocked: "Restyling a video needs PyTorch.", needsPyTorch: true },
       { id: "edit", label: "Edit", blocked: "This model cannot edit." },
+      { id: "create", label: "Create" },
     ],
-    apart: { ...TRAIN_TOOL, onOpen: () => assert.fail("a blocked Train opened"), ...train },
+    apart: { ...TRAIN_TOOL, onOpen, ...train() },
   }));
-  await page.settle();
-  const button = page.find("button")[["restyle", "edit", "train"].indexOf(id)];
-  assert.ok(button, `no ${id} button`);
-  (button.props.onClick as () => void)();
-  const { open: asked, openAfter } = prompt.useFullInstallPrompt.getState();
+  const button = (id: string) => page.find("button")[["restyle", "edit", "create", "train"].indexOf(id)];
   return {
-    asked,
-    openAfter,
-    greyed: button.props["aria-disabled"] === true && /opacity-40/.test(String(button.props.className)),
-    toasts: toasts.map(({ text, action }) => [text, action?.label]),
+    settle: page.settle,
+    press: async (id: string) => {
+      await page.settle();
+      (button(id).props.onClick as () => void)();
+      await page.settle();
+    },
+    seen: () => {
+      const { open: asked, openAfter } = prompt.useFullInstallPrompt.getState();
+      return { asked, openAfter, toasts: toasts.map(({ text, action }) => [text, action?.label]) };
+    },
+    greyed: (id: string) =>
+      button(id).props["aria-disabled"] === true && /opacity-40/.test(String(button(id).props.className)),
+    title: (id: string) => String(button(id).props.title),
   };
 }
+
+const audio = () => ({
+  blocked: tools.useTrainBlocked("audio"),
+  needsPyTorch: tools.useTrainNeedsPyTorch("audio"),
+  unchecked: tools.useTrainUnchecked(),
+});
+const NOTHING = { asked: false, openAfter: undefined, toasts: [] };
 
 test("Train without PyTorch looks pressable, opens the window at once and leads back to its page", async () => {
   on();
@@ -76,29 +106,90 @@ test("Train without PyTorch looks pressable, opens the window at once and leads 
   const blocked = tools.useVideoTrainBlocked(null);
   assert.equal(blocked, "Training needs PyTorch.");
   for (const media of ["images", "audio", "video"] as const) assert.equal(tools.useTrainNeedsPyTorch(media), true);
-  assert.deepEqual(await press("train", true, { blocked, needsPyTorch: true }), {
-    asked: true,
-    openAfter: "/video",
-    greyed: false,
-    toasts: [],
-  });
+  const page = rail(() => ({ blocked, needsPyTorch: true }));
+  await page.press("train");
+  assert.equal(page.greyed("train"), false);
+  assert.deepEqual(page.seen(), { asked: true, openAfter: "/video", toasts: [] });
+  assert.equal(checks, 0);
 });
 
 test("Train is greyed and says why where the window cannot open or would not help", async () => {
-  for (const [offerable, needsPyTorch] of [[false, true], [true, false]])
-    assert.deepEqual(await press("train", offerable, { blocked: AMD_HINT, needsPyTorch }), {
-      asked: false,
-      openAfter: undefined,
-      greyed: true,
-      toasts: [[AMD_HINT, undefined]],
-    });
+  for (const [hint, needsPyTorch] of [[AMD_HINT, true], [null, false]] as const) {
+    on({ chatOnlyHint: hint });
+    const page = rail(() => ({ blocked: "The reason.", needsPyTorch }));
+    await page.press("train");
+    assert.equal(page.greyed("train"), true);
+    assert.deepEqual(page.seen(), { ...NOTHING, toasts: [["The reason.", undefined]] });
+  }
+});
+
+test("a click before the hardware check waits for it, then follows the same rules", async () => {
+  const cases = [
+    [{}, { asked: true, openAfter: "/video", toasts: [] }],
+    [{ cpuTraining: true }, { ...NOTHING, toasts: [[NEEDS_GPU, undefined]] }],
+    [{ chatOnlyHint: AMD_HINT }, { ...NOTHING, toasts: [[AMD_HINT, undefined]] }],
+  ] as const;
+  for (const [verdict, expected] of cases) {
+    on({ detectionDeferred: true, chatOnlyReason: null });
+    const page = rail(audio);
+    await page.press("train");
+    assert.equal(checks, 1);
+    assert.deepEqual(page.seen(), NOTHING);
+    assert.equal(page.title("train"), "shell.navigation.trainChecking");
+    on(verdict);
+    answer();
+    await page.settle();
+    const { toasts: said, ...window } = page.seen();
+    const { toasts: wanted, ...wantedWindow } = expected;
+    assert.deepEqual(window, wantedWindow);
+    assert.equal(said.length, wanted.length);
+    if (wanted.length) assert.match(String(said[0][0]), new RegExp(wanted[0][0]));
+  }
+});
+
+test("where PyTorch works, the click opens Train once the check is done", async () => {
+  on({ detectionDeferred: true, chatOnlyReason: null });
+  let opened = 0;
+  const page = rail(audio, () => void (opened += 1));
+  await page.press("train");
+  assert.equal(opened, 0);
+  on({ chatOnlyReason: null, trainable: true });
+  await page.settle();
+  await page.settle();
+  assert.equal(opened, 1);
+});
+
+test("a check that ends after the page or the tool changed opens nothing", async () => {
+  for (const leave of ["page", "tool"]) {
+    on({ detectionDeferred: true, chatOnlyReason: null });
+    const page = rail(audio);
+    await page.press("train");
+    if (leave === "page") pathname = "/chat";
+    else await page.press("create");
+    on();
+    await page.settle();
+    pathname = "/video";
+    await page.settle();
+    assert.deepEqual(page.seen(), NOTHING, leave);
+  }
+});
+
+test("a check that cannot start says so, and the next click tries again", async () => {
+  on({ detectionDeferred: true, chatOnlyReason: null });
+  const page = rail(audio);
+  await page.press("train");
+  answer();
+  await page.settle();
+  assert.match(page.seen().toasts[0][0] as string, /Could not check this computer's hardware/);
+  await page.press("train");
+  assert.equal(checks, 2);
 });
 
 test("PyTorch is not offered for speech and video on a computer that cannot train them", () => {
   for (const over of [{ cpuTraining: true }, { deviceType: "mac" }]) {
     on(over);
-    assert.match(String(tools.useTrainBlocked("audio")), NEEDS_GPU);
-    assert.match(tools.useVideoTrainBlocked(null), NEEDS_GPU);
+    assert.ok(tools.useTrainBlocked("audio")?.includes(NEEDS_GPU));
+    assert.ok(tools.useVideoTrainBlocked(null)?.includes(NEEDS_GPU));
     assert.equal(tools.useTrainNeedsPyTorch("audio"), false);
     assert.equal(tools.useTrainNeedsPyTorch("video"), false);
     // SDXL trains there.
@@ -122,9 +213,14 @@ test("Video passes on the server's reason unless only PyTorch is missing", () =>
 });
 
 test("the other blocked tools keep their message and button", async () => {
-  const restyle = await press("restyle", true, {});
-  assert.deepEqual([restyle.greyed, restyle.toasts], [true, [["Restyling a video needs PyTorch.", "Install PyTorch"]]]);
-  assert.deepEqual((await press("edit", true, {})).toasts, [["This model cannot edit.", "Select model"]]);
+  on();
+  const page = rail(() => ({}));
+  await page.press("restyle");
+  assert.equal(page.greyed("restyle"), true);
+  assert.deepEqual(page.seen().toasts, [["Restyling a video needs PyTorch.", "Install PyTorch"]]);
+  toasts.length = 0;
+  await page.press("edit");
+  assert.deepEqual(page.seen().toasts, [["This model cannot edit.", "Select model"]]);
 });
 
 test("the pages and the sidebar feed the window the right answer", () => {
@@ -134,11 +230,12 @@ test("the pages and the sidebar feed the window the right answer", () => {
   );
   assert.match(
     readSrc("features/video/video-page.tsx"),
-    /blocked: canTrain \? undefined : trainBlocked,\s*needsPyTorch: trainNeedsPyTorch,/,
+    /blocked: canTrain \? undefined : trainBlocked,\s*needsPyTorch: trainNeedsPyTorch,\s*unchecked: !canTrain && trainUnchecked,/,
   );
+  assert.match(readSrc("features/images/images-page.tsx"), /needsPyTorch, unchecked: trainUnchecked,/);
   // Music, Change voice, Edit words and Clean & split cannot be trained on any install.
   assert.match(
     readSrc("features/audio/audio-page.tsx"),
-    /blocked: workflowTab\.createTrain \? trainBlocked : undefined,/,
+    /blocked: workflowTab\.createTrain \? trainBlocked : undefined,\s*needsPyTorch: trainNeedsPyTorch,\s*unchecked: workflowTab\.createTrain && trainUnchecked,/,
   );
 });

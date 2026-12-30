@@ -31,9 +31,7 @@ const PAGE = {
   "@/hooks/use-edge-fades": { useEdgeFades: () => undefined },
   "@/hooks/use-composer-text-fade": { useComposerTextFade: () => undefined },
   "@/hooks/use-ui-space-scale": { useUiSpaceScale: () => 1 },
-  "@/lib/full-install-prompt": {
-    useFullInstallPrompt: (select: (state: object) => unknown) => select({ offerable: false }),
-  },
+  "@/hooks/use-full-install-upgrade": { useFullInstallUpgrade: () => null },
   "@/lib/toast-offset": { watchComposerClearance: () => undefined },
   "./example-marks": {
     useLoadedExampleMarks: () => ({ marks: { cat: "starred" } }),
@@ -86,7 +84,11 @@ export function createShell(more: Record<string, unknown> = {}) {
       useLocale: () => "en",
       translate: (key: string) => key,
     },
-    "@tanstack/react-router": { useNavigate: () => () => Promise.resolve() },
+    "@tanstack/react-router": {
+      useNavigate: () => () => Promise.resolve(),
+      useRouterState: ({ select }: { select: (state: object) => unknown }) =>
+        select({ location: { pathname: "/images" } }),
+    },
     "./create-store": store,
     ...plain,
     ...PAGE,

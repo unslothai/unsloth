@@ -2,11 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type CSSProperties, Fragment, useLayoutEffect, useRef } from "react";
+import { useRouterState } from "@tanstack/react-router";
+import { type CSSProperties, Fragment, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
-import { usePlatformStore } from "@/config/env";
-import { openFullInstall, upgradeAction, useFullInstallPrompt } from "@/lib/full-install-prompt";
+import { fetchDeviceType, usePlatformStore } from "@/config/env";
+import { openFullInstall, upgradeAction } from "@/lib/full-install-prompt";
 import { useEdgeFades } from "@/hooks/use-edge-fades";
+import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
+import { useT } from "@/i18n";
 import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -56,8 +59,9 @@ export function useTrainBlocked(media: "images" | "audio"): string | undefined {
 }
 
 /** `refusal`: the server's reason against local video, which speaks of generating, not training. */
-export function useVideoTrainBlocked(refusal: string | null): string {
+export function useVideoTrainBlocked(refusal: string | null): string | undefined {
   return usePlatformStore((s) => {
+    if (s.capabilitiesUnknown()) return undefined;
     if (lacksGpuFor("video", s)) return NEEDS_GPU.video;
     if (s.chatOnlyHint) return s.chatOnlyHint;
     return s.chatOnlyReason === "no_torch" ? NEEDS_PYTORCH : (refusal ?? NEEDS_PYTORCH);
@@ -70,6 +74,10 @@ export function useTrainNeedsPyTorch(media: TrainedMedia): boolean {
   );
 }
 
+export function useTrainUnchecked(): boolean {
+  return usePlatformStore((s) => s.capabilitiesUnknown());
+}
+
 export interface ToolList {
   label: string;
   /** Opened again once PyTorch is installed. */
@@ -79,7 +87,8 @@ export interface ToolList {
   value: string | null;
   onPick: (id: string) => void;
   fix?: { label: string; onClick: () => void };
-  apart?: CreateTool & { onOpen: () => void };
+  /** `unchecked`: the hardware was not looked at yet, so a click does that before it opens anything. */
+  apart?: CreateTool & { unchecked?: boolean; onOpen: () => void };
 }
 
 const SURFACE =
@@ -112,16 +121,46 @@ function ToolButtons({
   rail?: boolean;
   menu?: ToolMenu;
 }) {
-  const offerable = useFullInstallPrompt((s) => s.offerable);
-  const asksForPyTorch = Boolean(apart?.blocked && apart.needsPyTorch && offerable);
-  const explain = (tool: CreateTool) =>
-    toast.info(tool.blocked, {
-      id: "create-tool",
-      action:
-        (tool.needsPyTorch ? upgradeAction(page) : undefined) ??
-        (tool.id === apart?.id ? undefined : fix),
-    });
-  const button = (tool: CreateTool, open: () => void, opens = !tool.blocked) => {
+  const t = useT();
+  const canInstall = useFullInstallUpgrade() !== null;
+  const asksForPyTorch = Boolean(apart?.blocked && apart.needsPyTorch && canInstall);
+  const onPage = useRouterState({ select: (s) => s.location.pathname.startsWith(page) });
+  const [checking, setChecking] = useState(false);
+  const press = (tool: CreateTool) => {
+    if (tool.blocked) {
+      const install = tool.needsPyTorch ? upgradeAction(page) : undefined;
+      toast.info(tool.blocked, { id: "create-tool", action: install ?? fix });
+      return;
+    }
+    setChecking(false);
+    onPick(tool.id);
+  };
+  const pressApart = () => {
+    if (!apart) return;
+    if (apart.unchecked) {
+      setChecking(true);
+      void fetchDeviceType({ detectHardware: true })
+        .catch(() => undefined)
+        .then(() => {
+          // A check that started is polled to its end by the sidebar; one that did not will never answer.
+          if (!usePlatformStore.getState().detectionDeferred) return;
+          setChecking(false);
+          toast.error("Could not check this computer's hardware. Try again.", { id: "create-tool" });
+        });
+    } else if (asksForPyTorch) openFullInstall(page);
+    else if (apart.blocked) toast.info(apart.blocked, { id: "create-tool" });
+    else apart.onOpen();
+  };
+  const checked = checking && !(onPage && apart?.unchecked);
+  const finishCheck = useEffectEvent(() => {
+    setChecking(false);
+    // The page stays mounted when it is left, and nothing may open over another one.
+    if (onPage) pressApart();
+  });
+  useEffect(() => {
+    if (checked) finishCheck();
+  }, [checked]);
+  const button = (tool: CreateTool, onClick: () => void, opens = !tool.blocked) => {
     const on = value === tool.id;
     return (
       <button
@@ -135,7 +174,7 @@ function ToolButtons({
             ? [tool.label, tool.blocked ?? tool.hint].filter(Boolean).join(": ")
             : tool.blocked ?? tool.hint
         }
-        onClick={() => (opens ? open() : explain(tool))}
+        onClick={onClick}
         className={cn(
           "group/tool flex shrink-0 cursor-pointer items-center rounded-full text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
           on
@@ -182,7 +221,7 @@ function ToolButtons({
               className="mx-1 h-4.5 w-px shrink-0 bg-border"
             />
           )}
-          {button(tool, () => onPick(tool.id))}
+          {button(tool, () => press(tool))}
         </Fragment>
       ))}
       {apart && (
@@ -196,9 +235,11 @@ function ToolButtons({
                 : "mx-0.5 h-4.5 w-px bg-border",
             )}
           />
-          {asksForPyTorch
-            ? button(apart, () => openFullInstall(page), true)
-            : button(apart, apart.onOpen)}
+          {button(
+            checking ? { ...apart, busy: true, hint: t("shell.navigation.trainChecking") } : apart,
+            pressApart,
+            asksForPyTorch || !apart.blocked,
+          )}
         </>
       )}
     </>

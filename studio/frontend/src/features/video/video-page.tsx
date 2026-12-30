@@ -103,6 +103,7 @@ import {
   IdeasLine,
   useModelSettings,
   useTrainNeedsPyTorch,
+  useTrainUnchecked,
   useVideoTrainBlocked,
   CREATE_PANEL_BODY,
   ComposerPrompt,
@@ -1546,6 +1547,7 @@ function VideoGenerator({
   const canTrain = !nativeOnly && localRefusal === null;
   const trainBlocked = useVideoTrainBlocked(localRefusal);
   const trainNeedsPyTorch = useTrainNeedsPyTorch("video");
+  const trainUnchecked = useTrainUnchecked();
   const tourSteps = useMemo(
     () => buildVideoTourSteps({ pageMode: pageMode === "train" ? "train" : "create", canTrain }),
     [pageMode, canTrain],
@@ -4629,6 +4631,7 @@ function VideoGenerator({
       ...TRAIN_TOOL,
       blocked: canTrain ? undefined : trainBlocked,
       needsPyTorch: trainNeedsPyTorch,
+      unchecked: !canTrain && trainUnchecked,
       onOpen: () => setPageMode("train"),
     },
     value: picking ?? (continuationClip ? "continue" : hasStart ? startFrom : "create"),
