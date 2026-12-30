@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { shallow } from "zustand/shallow";
 
 import { loadWithStubs, stubJsxRuntime, type StubElement } from "./helpers/module-stubs.ts";
 
@@ -30,6 +31,9 @@ function openStudio(folders: Record<string, Folder>) {
   const same = (a: unknown[] | undefined, b: unknown[]) =>
     a !== undefined && b.every((dep, i) => Object.is(dep, a[i]));
   const react = {
+    memo: (component: unknown) => component,
+    createContext: () => ({ Provider: "Provider" }),
+    useLayoutEffect: (run: () => void) => run(),
     useState: (first: unknown) => {
       const own = slot(() => (typeof first === "function" ? first() : first));
       const set = (next: unknown) => {
@@ -71,6 +75,7 @@ function openStudio(folders: Record<string, Folder>) {
     {
       react,
       zustand: { create },
+      "zustand/shallow": { shallow },
       "react/jsx-runtime": stubJsxRuntime(),
       "@hugeicons/core-free-icons": named,
       "@hugeicons/react": named,
@@ -93,6 +98,7 @@ function openStudio(folders: Record<string, Folder>) {
       "@/lib/tick-icon": named,
       "@/lib/title-when-cut": named,
       "@/lib/toast": { toast: { success: (_: string, { action }: Toast) => (undo = action.onClick) } },
+      "@/lib/visible-interval": { visibleInterval: () => () => {} },
       "@/lib/utils": { cn: () => "" },
       "../api/chat-api": {
         getProjectChanges: async (id: string) => ({
@@ -181,7 +187,11 @@ function openStudio(folders: Record<string, Folder>) {
     }
     throw new Error("not in the panel");
   };
-  const box = (path: string) => find(({ props }) => props["data-tick"] === path);
+  const row = (path: string) => {
+    const { props } = find(({ props }) => (props.file as { path?: string })?.path === path && "ticked" in props);
+    const on = props.on as { current: Record<"tick" | "discard", (file: unknown, on?: boolean) => void> };
+    return { props, tick: (next: boolean) => on.current.tick(props.file, next), discard: () => on.current.discard(props.file) };
+  };
   const studio = {
     async open() {
       slots = [];
@@ -210,7 +220,7 @@ function openStudio(folders: Record<string, Folder>) {
       await settle();
     },
     async tick(path: string, on: boolean) {
-      (box(path).props.onCheckedChange as (on: boolean) => void)(on);
+      row(path).tick(on);
       await settle();
     },
     async tickAll(on: boolean) {
@@ -219,8 +229,8 @@ function openStudio(folders: Record<string, Folder>) {
       await settle();
     },
     async discard(path: string) {
-      const row = find(({ props }) => (props.file as { path?: string })?.path === path && "onDiscard" in props);
-      (row.props.onDiscard as () => void)();
+      assert.equal(row(path).props.mayDiscard, true);
+      row(path).discard();
       await settle();
       const { question } = find(({ props }) => Boolean(props.question)).props as { question: { run: () => void } };
       question.run();
@@ -239,7 +249,7 @@ function openStudio(folders: Record<string, Folder>) {
       await new Promise((resolve) => setImmediate(resolve));
       await settle();
     },
-    ticked: (path: string) => box(path).props.checked,
+    ticked: (path: string) => row(path).props.ticked,
     commit: () => find(({ type }) => type === "GitDock").props.choice as Choice,
   };
   return studio;

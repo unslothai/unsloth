@@ -162,6 +162,52 @@ def test_a_commit_takes_what_was_chosen_and_can_be_undone(repo):
     refused("shared", repo.undo_commit, repo.head)
 
 
+def test_a_stamp_changes_with_the_diff_of_its_file_and_only_then(repo):
+    body = "".join(f"line {n}\n" for n in range(40))
+    repo.save("Long", old_txt = body)
+
+    def seen():
+        (stamps,) = repo.sees("stamps")
+        diffs = {
+            path: project_git.project_files.git_file_diff(repo.path, path)["diff"]
+            for path in stamps
+        }
+        return stamps, diffs
+
+    def moved(**files):
+        before, diffs = seen()
+        repo.write(**files) if files else None
+        now, after = seen()
+        changed = {path for path in now if now[path] != before.get(path)}
+        assert changed == {path for path in after if after[path] != diffs.get(path)}
+        return changed
+
+    repo.write(a_txt = "1", b_txt = "1", new_txt = body)
+    assert moved() == set()
+    assert moved(a_txt = "2") == {"a.txt"}
+    assert moved(c_txt = "new") == {"c.txt"}
+    repo.git("add a.txt")
+    assert moved(b_txt = "3") == {"b.txt"}
+    # The same change in another commit is another diff only for the file that was in it.
+    before, _ = seen()
+    repo.record("a.txt")
+    now, _ = seen()
+    assert "a.txt" not in now
+    assert now["b.txt"] == before["b.txt"]
+    # A deleted file makes a new one a rename, although the new one stays as it is.
+    repo.git("add new.txt")
+    before, diffs = seen()
+    (repo.root / "old.txt").unlink()
+    now, after = seen()
+    assert after["new.txt"] != diffs["new.txt"]
+    assert now["new.txt"] != before["new.txt"]
+    assert now["b.txt"] == before["b.txt"]
+    before = now
+    repo.write({".gitattributes": "b.txt binary"})
+    now, _ = seen()
+    assert now["b.txt"] != before["b.txt"]
+
+
 def test_a_commit_of_everything_leaves_private_and_large_files(repo, monkeypatch):
     monkeypatch.setattr(project_git, "LARGE_FILE_BYTES", 100)
     secret = [".env", ".env.local", "deep/id_rsa", "server.pem"]

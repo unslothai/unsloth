@@ -31,6 +31,8 @@ export type GitState = {
   identity: boolean;
   worktree: boolean;
   last: { sha: string; subject: string; undoable: boolean } | null;
+  /** Per changed file: the same stamp as before means the same uncommitted diff. */
+  stamps?: Record<string, string>;
 };
 
 export type GitRef = {
