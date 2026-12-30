@@ -171,7 +171,6 @@ import {
   syncKeepModelsLoaded,
   takeEffortDisplacedByPin,
   useChatRuntimeStore,
-  type LoadedModelSummary,
   type LoadingModelPick,
 } from "../stores/chat-runtime-store";
 import { endLocalPick, trackLocalPick } from "../utils/local-pick";
@@ -366,11 +365,22 @@ function restoreRollbackConfigForClear(run: ActiveModelLoadRun): void {
 }
 
 const approvedRemoteCodeFingerprints = new Map<string, string>();
-// publishLoadedModels reuses a slot until it leaves the serving list.
-const fileAccessByModel = new WeakMap<
-  LoadedModelSummary,
+// By load, not name: two dropped files can share a name.
+const fileAccessByLoad = new Map<
+  string,
   { activeNativePathToken: string; activeNativePathExpiresAtMs: number | null }
 >();
+function rememberFileAccess(
+  loadId: string | null | undefined,
+  token: string | null | undefined,
+  expiresAtMs: number | null | undefined,
+): void {
+  if (!(loadId && token)) return;
+  fileAccessByLoad.set(loadId, {
+    activeNativePathToken: token,
+    activeNativePathExpiresAtMs: expiresAtMs ?? null,
+  });
+}
 type PendingReplacementRollback = {
   checkpoint: string | null;
   config?: PerModelConfig;
@@ -1744,20 +1754,12 @@ export function useChatModelRuntime() {
                 maxSeqLength: pickedMaxSeqLength,
               });
             }
-            const { activeGgufVariant: previousGgufVariant, loadedModels } = restored;
+            const { activeGgufVariant: previousGgufVariant } = restored;
             const leavesModel =
               modelId !== selectedCheckpoint ||
               (previousGgufVariant &&
                 previousGgufVariant !== (confirmedStatus.gguf_variant ?? null));
-            const slot =
-              leavesModel &&
-              confirmedStatus.is_gguf &&
-              loadedModels.find(
-                (m) =>
-                  (m.checkpoint ?? m.id) === modelId &&
-                  m.quant === (confirmedStatus.gguf_variant ?? null),
-              );
-            const file = slot ? fileAccessByModel.get(slot) : null;
+            const file = fileAccessByLoad.get(confirmedStatus.native_load_id ?? "");
             useChatRuntimeStore.setState({
               activeLoadId: adoptPath === modelId ? null : adoptPath,
               ...(leavesModel
@@ -2850,6 +2852,7 @@ export function useChatModelRuntime() {
             rememberApprovedRemoteCode(modelId, approvedRemoteCodeFingerprint);
             // A later rollback reads the snapshot path, not the model id.
             rememberApprovedRemoteCode(loadPath, approvedRemoteCodeFingerprint);
+            rememberFileAccess(loadResponse.native_load_id, nativePathToken, nativePathExpiresAtMs);
             useChatRuntimeStore.setState({
               ...loadedModelState(loadResponse),
               modelRequiresTrustRemoteCode:
@@ -2929,22 +2932,6 @@ export function useChatModelRuntime() {
             await readLoadedStatus(async () => {
               await refresh({ signal: abortCtrl.signal, adopting: modelId });
             }, pickedInChat);
-            const loaded = useChatRuntimeStore.getState();
-            const slot =
-              loaded.params.checkpoint === modelId &&
-              loaded.loadedModels.find(
-                (m) => (m.checkpoint ?? m.id) === modelId && m.quant === loaded.activeGgufVariant,
-              );
-            if (slot) {
-              if (nativePathToken) {
-                fileAccessByModel.set(slot, {
-                  activeNativePathToken: nativePathToken,
-                  activeNativePathExpiresAtMs: nativePathExpiresAtMs,
-                });
-              } else {
-                fileAccessByModel.delete(slot);
-              }
-            }
             postLoadRefresh.needed = Boolean(
               (loadResponse.is_gguf || isGguf || ggufVariant) &&
                 !isExternalModelId(modelId),
@@ -3068,6 +3055,11 @@ export function useChatModelRuntime() {
                   gpu_ids: rollbackState.loadedGpuIds ?? undefined,
                   force_cancel_active: true,
                 });
+                rememberFileAccess(
+                  rollbackResponse.native_load_id,
+                  previousActiveNativePathToken,
+                  previousActiveNativePathExpiresAtMs,
+                );
                 const rollbackSpeculativeType = normalizeSpeculativeType(
                   rollbackResponse.speculative_type,
                 );

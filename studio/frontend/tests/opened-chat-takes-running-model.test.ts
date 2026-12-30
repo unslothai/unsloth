@@ -40,10 +40,12 @@ const from = runtimeHook.indexOf("const reopensNativeFile =");
 const to = runtimeHook.indexOf("if (adoptOnly) {\n        if (modelSelectionIntentEpoch", from);
 assert.ok(from !== -1 && to !== -1, "the adopt block moved; follow it here");
 const adoptBlock = stripTypeScriptTypes(`const run = async () => {${runtimeHook.slice(from, to)}return budgetOnly;};`);
-const loadStart = runtimeHook.indexOf("await readLoadedStatus(");
-const loadEnd = runtimeHook.indexOf("postLoadRefresh.needed =", loadStart);
-assert.ok(loadStart !== -1 && loadEnd > loadStart);
-const afterLoad = stripTypeScriptTypes(runtimeHook.slice(loadStart, loadEnd));
+const accessFrom = runtimeHook.indexOf("const fileAccessByLoad =");
+const accessTo = runtimeHook.indexOf("type PendingReplacementRollback", accessFrom);
+assert.ok(accessFrom !== -1 && accessTo > accessFrom, "the file access map moved; follow it here");
+const newFileAccess = new Function(
+  `${stripTypeScriptTypes(runtimeHook.slice(accessFrom, accessTo))}return { fileAccessByLoad, rememberFileAccess };`,
+);
 
 type Options = {
   adoptOnly?: boolean;
@@ -55,14 +57,13 @@ type Options = {
   selected?: { id: string; quant: string };
   opened?: string;
   fileToken?: string | null;
-  fileAccessByModel?: WeakMap<object, unknown>;
-  loadedModels?: chatRuntime.LoadedModelSummary[];
+  fileAccessByLoad?: Map<string, unknown>;
 };
 
 async function select(t: TestContext, options: Options = {}) {
   const { adoptOnly = true, status, reloadHint = false, config } = options;
   const selected = options.selected ?? { id: OTHER, quant: QUANT };
-  const { opened = MODEL, fileToken = "picked-file", fileAccessByModel = new WeakMap() } = options;
+  const { opened = MODEL, fileToken = "picked-file", fileAccessByLoad = new Map() } = options;
   storage.clear();
   storage.set("unsloth_chat_settings_imported_to_studio_db", "true");
   settingsHttp.settings = { rememberParamsPerModel: false };
@@ -77,26 +78,9 @@ async function select(t: TestContext, options: Options = {}) {
   await store.getState().hydratePersistedSettings();
   store.getState().setCheckpoint(selected.id, selected.quant);
   store.setState({
-    loadedModels: options.loadedModels ?? [],
     activeNativePathToken: fileToken,
-    activeNativePathExpiresAtMs: fileToken ? 4_000_000_000_000 : null,
+    activeNativePathExpiresAtMs: fileToken ? 1 : null,
   });
-  if (fileToken) {
-    const load = {
-      useChatRuntimeStore: store,
-      fileAccessByModel,
-      modelId: selected.id,
-      nativePathToken: fileToken,
-      nativePathExpiresAtMs: store.getState().activeNativePathExpiresAtMs,
-      readLoadedStatus: runtime.readLoadedStatus,
-      refresh: async () => {},
-      abortCtrl: new AbortController(),
-      pickedInChat: true,
-    };
-    await new Function(...Object.keys(load), `return (async () => {${afterLoad}})();`)(
-      ...Object.values(load),
-    );
-  }
 
   let reads = 0;
   let flagReads = 0;
@@ -120,7 +104,7 @@ async function select(t: TestContext, options: Options = {}) {
     defaultInferenceParams: { maxSeqLength: 4096 },
     useChatRuntimeStore: store,
     usePlatformStore: { getState: () => ({}) },
-    fileAccessByModel,
+    fileAccessByLoad,
     servedCheckpoint: () => opened,
     getInferenceStatus: async () => ({
       ...RUNNING, active_model: opened, ...status, ...(reads++ ? options.confirmed : undefined),
@@ -223,27 +207,26 @@ test("a model that is already running does not inherit the previous model's file
 });
 
 test("going back to a dropped file's chat keeps that file for Reload", async (t) => {
+  const { fileAccessByLoad, rememberFileAccess } = newFileAccess();
+  rememberFileAccess("load-1", "first-file", 4_000_000_000_000);
+  rememberFileAccess("load-2", "second-file", null);
+  rememberFileAccess(null, "no-load", 1);
+  rememberFileAccess("load-3", null, 1);
+  assert.equal(fileAccessByLoad.size, 2);
   for (const adoptOnly of [true, false]) {
-    const file = { id: "my-model.gguf", quant: QUANT };
-    const loadedModels = [file, { id: MODEL, quant: QUANT }];
-    const fileAccessByModel = new WeakMap();
-    const away = await select(t, { adoptOnly, loadedModels, fileAccessByModel, selected: file });
-    assert.equal(away.fileToken, null);
-    const back = {
-      adoptOnly,
-      fileAccessByModel,
-      loadedModels,
-      fileToken: null,
-      selected: { id: MODEL, quant: QUANT },
+    const open = async (opened: string, native_load_id: string | null) => {
+      const status = { native_load_id };
+      const back = await select(t, { adoptOnly, fileAccessByLoad, opened, status, fileToken: null });
+      return [back.fileToken, back.expires];
     };
-    const returned = await select(t, { ...back, opened: file.id });
-    assert.equal(returned.fileToken, "picked-file");
-    assert.equal(returned.expires, 4_000_000_000_000);
-    assert.equal((await select(t, { ...back, opened: OTHER })).fileToken, null);
-    loadedModels[0] = { ...file };
-    assert.equal((await select(t, { ...back, opened: file.id })).fileToken, null, "replaced slot");
-    loadedModels[0] = { ...file, quant: "Q8_0" };
-    await select(t, { ...back, selected: loadedModels[0], fileToken: "different-file" });
-    assert.equal((await select(t, { ...back, opened: file.id })).fileToken, null);
+    assert.deepEqual(await open("my-model.gguf", "load-1"), ["first-file", 4_000_000_000_000]);
+    assert.deepEqual(await open("my-model.gguf", "load-2"), ["second-file", null]);
+    assert.deepEqual(await open("my-model.gguf", "load-3"), [null, null]);
+    assert.deepEqual(await open(MODEL, null), [null, null]);
   }
+});
+
+test("a load and a rollback both remember the dropped file under the new load", () => {
+  assert.match(runtimeHook, /rememberFileAccess\(\s*loadResponse\.native_load_id,\s*nativePathToken,/);
+  assert.match(runtimeHook, /rememberFileAccess\(\s*rollbackResponse\.native_load_id,\s*previousActiveNativePathToken,/);
 });

@@ -10673,6 +10673,7 @@ def _gguf_load_response(
         is_lora = False,
         is_gguf = True,
         gguf_variant = getattr(llama_backend, "hf_variant", None),
+        native_load_id = getattr(llama_backend, "_native_load_id", None),
         is_local_model = is_local_model,
         inference = _gguf_inference_config(
             llama_backend, inference_identifier or llama_backend.model_identifier or model
@@ -13014,6 +13015,7 @@ def _loaded_satisfies(requested: str) -> bool:
             for candidate in (
                 getattr(llama_backend, "model_identifier", None),
                 getattr(llama_backend, "_openai_advertised_id", None),
+                getattr(llama_backend, "_native_display_label", None),
                 _llama_public_model_id(llama_backend),
             )
             if candidate
@@ -27579,7 +27581,7 @@ def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[s
     if getattr(llama, "is_loaded", False):
         public = _llama_public_model_id(llama)
         if public:
-            checkpoints[public] = _llama_status_model_ids(llama)[1] or public
+            checkpoints[public] = _llama_status_checkpoint_id(llama) or public
             if getattr(llama, "hf_variant", None):
                 quant[public] = llama.hf_variant
     backend = _peek_inference_backend()

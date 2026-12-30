@@ -2825,6 +2825,37 @@ def test_status_round_trips_local_build_keys_with_nested_variants(backends, monk
     assert _routed(f"{folder}:unknown/model-Q4_K_M")[0] is None
 
 
+@pytest.mark.parametrize("dropped_first", [True, False])
+def test_a_dropped_file_keeps_one_name_beside_another_model(backends, monkeypatch, dropped_first):
+    primary, extra = backends
+    dropped, other = (primary, extra.llama) if dropped_first else (extra.llama, primary)
+    dropped.model_identifier = "/home/bob/models/my-model.Q4_K_M.gguf"
+    dropped.hf_variant = "Q4_K_M"
+    dropped._native_grant_backed = True
+    dropped._native_display_label = "my-model.Q4_K_M.gguf"
+    dropped._native_load_id = "load-1"
+
+    async def slot_status(subject):
+        llama = inf.get_llama_cpp_backend()
+        active, identifier = inf._llama_status_model_ids(llama)
+        return InferenceStatusResponse(
+            active_model = active,
+            model_identifier = identifier,
+            native_load_id = getattr(llama, "_native_load_id", None),
+            is_gguf = True,
+            gguf_variant = llama.hf_variant,
+        )
+
+    monkeypatch.setattr(inf, "_slot_status", slot_status)
+    label = "my-model.Q4_K_M.gguf"
+    away = asyncio.run(inf.get_status("s", model = other.model_identifier))
+    back = asyncio.run(inf.get_status("s", model = label))
+    assert away.native_load_id is None
+    assert back.native_load_id == "load-1"
+    assert away.serving_checkpoints == [other.model_identifier, label]
+    assert back.serving_checkpoints == [label, other.model_identifier]
+
+
 def test_status_reads_embedding_detection_once_per_file():
     from routes import inference
 
