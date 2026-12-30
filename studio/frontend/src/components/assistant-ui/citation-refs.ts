@@ -9,9 +9,13 @@ import { mathFromMarkdown } from "mdast-util-math";
 import { gfm } from "micromark-extension-gfm";
 import { math } from "micromark-extension-math";
 import type { Plugin } from "unified";
-import { attachmentFileKind } from "../../features/chat/lib/attachment-file-kind.ts";
 import { normalizeEscapedInlineMath } from "../../lib/escaped-inline-math.ts";
 import { preprocessLaTeX } from "../../lib/latex.ts";
+import {
+  SOURCE_REF,
+  readableSourceMarks,
+  sourceMark,
+} from "../../lib/source-marks.ts";
 import { type TextEdit, spansBeforeEdits } from "../../lib/text-edits.ts";
 
 export const CITATION_REF_TAG = "citation-ref";
@@ -22,16 +26,16 @@ export interface NumberedPassage {
 }
 
 const NUMBER_LIST = String.raw`\d{1,4}(?:\s*[,;]\s*\d{1,4})*`;
-// [3], [1, 2], 【3】, and what small models write from the passage markup: [chunk 3], [id="3"], (chunk id: 3).
-const MARKER = new RegExp(
-  String.raw`(?:\[|【)(?:chunk\s*)?(?:id\s*[:=]?\s*)?["']?(${NUMBER_LIST})["']?(?:\]|】)|\(chunk\s+(?:id\s*[:=]?\s*)?["']?(${NUMBER_LIST})["']?\)`,
+// Replies from before the source mark: [3], [1, 2], 【3】, [chunk 3], [id="3"], (chunk id: 3).
+const BRACKETED = new RegExp(
+  String.raw`(?:\[|【)(?:chunk\s*)?(?:id\s*[:=]?\s*)?["']?(${NUMBER_LIST})["']?(?:\]|】)|\(chunk\s+(?:id\s*[:=]?\s*)?["']?(${NUMBER_LIST})["']?\)|${SOURCE_REF.source}`,
   "gi",
 );
 
 const SENTENCE_END = /[.!?。！？।؟]["'”’)\]]*(?=\s|$)|[。！？]|\n/g;
 
 const citedNumbers = (match: readonly (string | undefined)[]): number[] =>
-  (match[1] ?? match[2] ?? "").split(/[,;]/).map(Number);
+  (match[1] ?? match[2] ?? match[3] ?? "").split(/[,;]/).map(Number);
 
 function splitSentences(text: string): string[] {
   const out: string[] = [];
@@ -50,22 +54,26 @@ const SKIPPED = new Set(
 );
 const BLOCKS = new Set("p li td th h1 h2 h3 h4 h5 h6 blockquote dd dt".split(" "));
 
-export const rehypeCitationRefs: Plugin<[{ numbers: number[] }], Root> =
-  function rehypeCitationRefs({ numbers }) {
+export const rehypeCitationRefs: Plugin<[{ numbers: number[]; bracketed?: boolean }], Root> =
+  function rehypeCitationRefs({ numbers, bracketed }) {
     const known = new Set(numbers);
+    const marker = bracketed ? BRACKETED : SOURCE_REF;
     return (tree) => {
-      if (known.size === 0) return;
       let said = "";
       const split = (node: Text): ElementContent[] => {
+        if (node.value.search(marker) < 0) {
+          said += node.value;
+          return [node];
+        }
         const out: ElementContent[] = [];
         let at = 0;
-        for (const match of node.value.matchAll(MARKER)) {
+        for (const match of node.value.matchAll(marker)) {
           const cited = citedNumbers(match);
           if (!cited.every((number) => known.has(number))) continue;
           const before = node.value.slice(at, match.index);
           said += before;
           if (before.trimEnd())
-            out.push({ type: "text", value: before.trimEnd() });
+            out.push({ type: "text", value: readableSourceMarks(before.trimEnd()) });
           const claim = splitSentences(said.trimEnd()).at(-1) ?? "";
           for (const number of new Set(cited)) {
             out.push({
@@ -79,7 +87,7 @@ export const rehypeCitationRefs: Plugin<[{ numbers: number[] }], Root> =
         }
         const rest = node.value.slice(at);
         said += rest;
-        if (rest) out.push({ type: "text", value: rest });
+        if (rest) out.push({ type: "text", value: readableSourceMarks(rest) });
         return out;
       };
       const walk = (node: Root | Element): void => {
@@ -106,42 +114,12 @@ export const rehypeCitationRefs: Plugin<[{ numbers: number[] }], Root> =
     };
   };
 
-const citedReplies = new Map<string, readonly number[]>();
-const MAX_CITED_REPLIES = 200;
-
-export function rememberCitedReply(
-  text: string,
-  numbers: readonly number[],
-): void {
-  citedReplies.delete(text);
-  citedReplies.set(text, numbers);
-  if (citedReplies.size > MAX_CITED_REPLIES)
-    citedReplies.delete(citedReplies.keys().next().value as string);
-}
-
-export function withoutCitationMarkers(
-  text: string,
-  numbers?: readonly number[],
-): string {
-  const known = new Set(
-    numbers ??
-      [...citedReplies].flatMap(([reply, cited]) =>
-        text.includes(reply.trim()) ? [...cited] : [],
-      ),
-  );
-  if (known.size === 0) return text;
-  return text.replace(
-    new RegExp(String.raw`[ \t]*(?:${MARKER.source})`, "gi"),
-    (...match) =>
-      citedNumbers(match).every((number) => known.has(number)) ? "" : match[0],
-  );
-}
-
 export function hasCitationMarker(
   text: string,
   numbers: ReadonlySet<number>,
+  bracketed = false,
 ): boolean {
-  for (const match of text.matchAll(MARKER)) {
+  for (const match of text.matchAll(bracketed ? BRACKETED : SOURCE_REF)) {
     if (citedNumbers(match).every((number) => numbers.has(number))) return true;
   }
   return false;
@@ -453,6 +431,7 @@ const PLAIN_LINE =
   /^(?!\s*(?:#{1,6}\s|```|~~~|\||>|<|\$\$|!\[|-{3,}\s*$|\*{3,}\s*$|\[[^\]]+\]:)).*[\p{L}\p{N}]/u;
 
 const UNBROKEN = new Set(["inlineCode", "link", "linkReference", "image"]);
+const HIDDEN_IN_HTML = /<\/?[a-z][^<>]*$|<(a|code|pre|script|style)\b(?:(?!<\/\1)[^])*$/i;
 const UNBROKEN_TAG = /^<(\/?)(a|code|pre)(?=[\s/>])/i;
 
 function unbrokenHtml(nodes: readonly Nodes[]): [number, number][] {
@@ -494,95 +473,8 @@ function untouchable(markdown: string) {
   return { codeLines, spans };
 }
 
-const BETWEEN = String.raw`[ \t,;،、，]*`;
-const LEADING_GAP = new RegExp("^" + BETWEEN);
-const FILE_REF = new RegExp(
-  String.raw`\b([a-zA-Z_]\w*)((?:\[["']?\d+(?:[ \t]*,[ \t]*\d+)*["']?\])+)|` + MARKER.source,
-  "gi",
-);
-const MARKS = `(?:${MARKER.source})(?:${BETWEEN}(?:${MARKER.source}))*`;
-const MARKS_IN_TEXT = new RegExp(String.raw`\(${MARKS}\)|${MARKS}`, "gi");
-const MARK_AND_GAP = new RegExp(`(?:${MARKER.source})${BETWEEN}`, "gi");
-const LAST_GAP = new RegExp(String.raw`${BETWEEN}(?=\)?$)`);
-
-function unknownMarks(marks: string, known: ReadonlySet<number>): string {
-  const left = marks
-    .replace(MARK_AND_GAP, (...match) =>
-      citedNumbers(match).every((number) => known.has(number)) ? "" : match[0],
-    )
-    .replace(LAST_GAP, "");
-  return left === "()" ? "" : left;
-}
-
-function literalRefs(mark: string): string[] {
-  return /^\[\d[\d\s,;]*\]$/.test(mark)
-    ? mark.slice(1, -1).split(/[,;]/).map((n) => `[${Number(n)}]`)
-    : [mark];
-}
-
-function belongsToText(
-  before: string,
-  after: string,
-  marks: string,
-  inFiles: ReadonlySet<string>,
-  mixed: boolean,
-): boolean {
-  if (/(?:^|\||<br\s*\/?>)(?:[\s>*_+#-]|\d+[.)]\s)*$|\\$/i.test(before))
-    return true;
-  if (/[*_~]$/.test(before) && /^[*_~]/.test(after)) return true;
-  const subscript = /^\(?\[["']?\d+["']?(?:[ \t]*,|\])/.test(marks);
-  if (subscript) {
-    if (/,[ \t]*$/.test(before) && /^[ \t]*\]/.test(after)) return true;
-    if (/(?:=|\breturn|\byield|["']:|\[)[ \t(]*$/.test(before)) return true;
-    if (marks.startsWith("(") && /[\w)]$/.test(before)) return true;
-    if (/[\w)\]]\((?:[^()]*,)?[ \t]*[\w.]*$/.test(before)) return true;
-    if (
-      /[\p{L}\p{N}_-]$/u.test(before) &&
-      /^[ \t]*(?:[!?:+\-*/%&|^<>@]{0,3}=|[+\-*/%&|^<>@]{1,3}[ \t]*[\w('"\[+-])/.test(after)
-    )
-      return true;
-    if (/[\w)\]][ \t]*[!+\-*/%&|^<>=@]{1,4}[ \t]*\w+$/.test(before)) return true;
-    const ext = /^\.[a-z0-9]+/i.exec(after)?.[0];
-    if (
-      ext &&
-      (/^\.(?:[a-z0-9]|[A-Z]{2})/.test(ext) ||
-        attachmentFileKind("file" + ext, undefined) !== "file")
-    )
-      return true;
-  }
-  const attached = subscript && /[\p{Script=Latin}\p{M}_]$/u.test(before);
-  if (mixed && attached) return true;
-  if (
-    !/^[ \t]*[*_]*[\p{L}\p{N}]/u.test(after) ||
-    /[.!?…:;][*_"'”’)]*\s*$/.test(before)
-  )
-    return false;
-  if (attached || !inFiles.size) return attached;
-  for (const [mark] of marks.matchAll(MARKER))
-    if (literalRefs(mark).some((ref) => inFiles.has(ref))) return true;
-  return false;
-}
-
-export function withoutSourceMarks(
-  markdown: string,
-  passages: readonly NumberedPassage[],
-): string {
-  if (!passages.length) return markdown;
-  const known = new Set(passages.map(({ number }) => number));
-  if (!hasCitationMarker(markdown, known)) return markdown;
-  const inFiles = new Set<string>();
-  const indices = new Map<string, Set<string>>();
-  for (const { text } of passages) {
-    for (const [token, name, suffix] of text.matchAll(FILE_REF)) {
-      if (!name) {
-        for (const ref of literalRefs(token)) inFiles.add(ref);
-      } else {
-        const seen = indices.get(name) ?? new Set<string>();
-        seen.add(suffix);
-        indices.set(name, seen);
-      }
-    }
-  }
+export function withoutSourceMarks(markdown: string): string {
+  if (markdown.search(SOURCE_REF) < 0) return markdown;
   const escapes: TextEdit[] = [];
   const passes = [escapes];
   const shown = preprocessLaTeX(
@@ -618,27 +510,30 @@ export function withoutSourceMarks(
       }
       node.children.forEach(visit);
     }
-    if (node.type !== "text" || !node.position) return;
+    if ((node.type !== "text" && node.type !== "html") || !node.position) return;
     const text = shown.slice(start, end);
-    const unfinishedCode = text.search(/(?<!\\)`/);
-    for (const { 0: marks, index } of text.matchAll(MARKS_IN_TEXT)) {
-      if (unfinishedCode >= 0 && index > unfinishedCode) break;
-      let from = start + index;
-      const to = from + marks.length;
-      if (literal.some(([open, close]) => open < from && from < close)) continue;
-      if (indices.size && marks.startsWith("[")) {
-        const name = /\b[a-zA-Z_]\w*$/.exec(text.slice(0, index))?.[0];
-        let prefix = 0;
-        for (const suffix of indices.get(name ?? "") ?? []) {
-          if (marks.startsWith(suffix)) prefix = Math.max(prefix, suffix.length);
+    if (node.type === "html")
+      for (const { 0: tag, index } of text.matchAll(/<\/?[a-z][^<>]*>/gi)) {
+        const [from, to] = [start + index, start + index + tag.length];
+        if (tag.startsWith("</")) {
+          labelEnds.set(to, from);
+          closing.set(from, to);
         }
-        if (prefix) {
-          from += prefix;
-          if (from < to) from += marks.slice(prefix).match(LEADING_GAP)![0].length;
-        }
+        else opening.set(from, to);
       }
-      if (from < to) found.push([from, to]);
+    const spans: [number, number][] = [];
+    let last: [number, number] | undefined;
+    for (const match of text.matchAll(SOURCE_REF)) {
+      if (node.type === "html" && HIDDEN_IN_HTML.test(text.slice(0, match.index))) continue;
+      const from = start + match.index;
+      if (literal.some(([open, close]) => open < from && from < close))
+        continue;
+      const to = from + match[0].length;
+      if (last && /^[ \t,;،、，]*$/.test(shown.slice(last[1], from))) last[1] = to;
+      else spans.push((last = [from, to]));
     }
+    for (const [from, to] of spans)
+      found.push(shown[from - 1] === "(" && shown[to] === ")" ? [from - 1, to + 1] : [from, to]);
   };
   visit(
     fromMarkdown(shown, {
@@ -662,26 +557,32 @@ export function withoutSourceMarks(
     const line = markdown.lastIndexOf("\n", from - 1) + 1;
     const before = markdown.slice(line, from);
     const after = markdown.slice(to);
-    const left = unknownMarks(marks, known);
-    if (left !== marks && !belongsToText(before, after, marks, inFiles, !!left)) {
-      const end = found[index][1];
-      let boundary = end;
-      while (closing.has(boundary)) boundary = closing.get(boundary)!;
-      const close = after.slice(0, boundary - end);
-      let right = boundary;
-      while (opening.has(right)) right = opening.get(right)!;
-      const next = /^(?:[*_~`]*!?\[)?[*_~`]*\\?([\p{Sc}\p{L}\p{N}])/u.exec(shown.slice(right))?.[1];
-      const trim = !left && (close || !next);
-      kept += markdown.slice(at, trim ? line + before.trimEnd().length : from) + left + close;
-      if (!left && next) {
-        const prefix = (close ? before.trimEnd() : before).replace(/[*_~`]+$/, "");
-        let leftEdge = found[index][0] - (before.length - prefix.length);
-        while (labelEnds.has(leftEdge)) leftEdge = labelEnds.get(leftEdge)!;
-        const prev = /([\p{Sc}\p{L}\p{M}\p{N}])[*_~`]*$/u.exec(shown.slice(0, leftEdge))?.[1];
-        if (prev && !UNSPACED.test(prev + next)) kept += " ";
-      }
-      at = to + close.length;
+    const end = found[index][1];
+    let boundary = end;
+    while (closing.has(boundary)) boundary = closing.get(boundary)!;
+    const close = after.slice(0, boundary - end);
+    let right = boundary;
+    while (opening.has(right)) right = opening.get(right)!;
+    const next = /^(?:[*_~`]*!?\[)?[*_~`]*\\?([\p{Sc}\p{L}\p{N}])/u.exec(
+      shown.slice(right),
+    )?.[1];
+    const trim = close || !next;
+    kept +=
+      markdown.slice(at, trim ? line + before.trimEnd().length : from) +
+      close;
+    if (next) {
+      const prefix = (close ? before.trimEnd() : before).replace(
+        /[*_~`]+$/,
+        "",
+      );
+      let leftEdge = found[index][0] - (before.length - prefix.length);
+      while (labelEnds.has(leftEdge)) leftEdge = labelEnds.get(leftEdge)!;
+      const prev = /([\p{Sc}\p{L}\p{M}\p{N}])[*_~`]*$/u.exec(
+        shown.slice(0, leftEdge),
+      )?.[1];
+      if (prev && !UNSPACED.test(prev + next)) kept += " ";
     }
+    at = to + close.length;
   }
   return kept + markdown.slice(at);
 }
@@ -717,7 +618,7 @@ export function addMissingCitations(
           const number = cited[i];
           if (number == null || cited[i + 1] === number) return sentence;
           const body = sentence.trimEnd();
-          return `${body} [${number}]${sentence.slice(body.length)}`;
+          return `${body} ${sourceMark(number)}${sentence.slice(body.length)}`;
         })
         .join("");
     })

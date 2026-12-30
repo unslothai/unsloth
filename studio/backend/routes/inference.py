@@ -7165,8 +7165,8 @@ _RAG_GROUNDING_NUDGE = (
     "The user has attached documents to this conversation. Relevant "
     "passages are retrieved and provided to you automatically when there "
     "are any; base your answer on them. Right after each sentence that "
-    "uses a passage, write that passage's chunk id in square brackets, "
-    "like [3]. You can also call search_knowledge_base to look for more. "
+    "uses a passage, write the source marker with that passage's chunk id, "
+    "like 【source:3】. You can also call search_knowledge_base to look for more. "
     "Do not answer from memory when the attached documents are relevant."
 )
 
@@ -59641,6 +59641,40 @@ async def media_load_cards(
     return await asyncio.to_thread(_cards)
 
 
+def _plan_image_files(
+    request: DiffusionLoadRequest,
+    planner: Any,
+    kind: str,
+    gpu_ordinal: Optional[int],
+    memory_verdict: bool = True,
+) -> dict:
+    from core.inference.diffusion_memory import unified_oversize_scoped
+    plan = unified_oversize_scoped(request.allow_oversized_load, planner.download_plan)
+    return plan(
+        request.model_path,
+        gpu_ordinal = gpu_ordinal,
+        gguf_filename = request.gguf_filename,
+        base_repo = request.base_repo,
+        family_override = request.family_override,
+        model_kind = kind,
+        hf_token = request.hf_token,
+        transformer_quant = request.transformer_quant,
+        text_encoder_quant = request.text_encoder_quant,
+        speed_mode = request.speed_mode,
+        memory_mode = request.memory_mode,
+        cpu_offload = request.cpu_offload,
+        transformer_prequant_path = request.transformer_prequant_path,
+        display_repo_id = request.display_repo_id,
+        # Forced accumulate the checkpoint cannot bake declines the seed, else the plan stages a refused file
+        transformer_quant_fast_accum = request.transformer_quant_fast_accum,
+        loras = request.loras,
+        **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
+        **_component_file_kwargs(request),
+        # The probe only reads capability, never allocates; without it a GGUF pick's plan reports 21 GB short.
+        memory_verdict = memory_verdict,
+    )
+
+
 @studio_router.post("/images/download-plan", response_model = DiffusionDownloadPlanResponse)
 @hub_replay.replays_plan("image")
 async def diffusion_download_plan(
@@ -59788,33 +59822,8 @@ async def diffusion_download_plan(
                     display_repo_id = request.display_repo_id,
                     transformer_prequant_path = request.transformer_prequant_path,
                 )
-        from core.inference.diffusion_memory import unified_oversize_scoped
-
         plan = await asyncio.to_thread(
-            unified_oversize_scoped(request.allow_oversized_load, planner.download_plan),
-            request.model_path,
-            gpu_ordinal = gpu_ordinal,
-            gguf_filename = request.gguf_filename,
-            base_repo = request.base_repo,
-            family_override = request.family_override,
-            model_kind = kind,
-            hf_token = request.hf_token,
-            transformer_quant = request.transformer_quant,
-            # An fp8 encoder request must stage the hosted pre-cast checkpoint, not dense encoder shards.
-            text_encoder_quant = request.text_encoder_quant,
-            speed_mode = request.speed_mode,
-            # The plan must see the same dense-quant inputs as the load.
-            memory_mode = request.memory_mode,
-            cpu_offload = request.cpu_offload,
-            transformer_prequant_path = request.transformer_prequant_path,
-            display_repo_id = request.display_repo_id,
-            # Forced accumulate the checkpoint cannot bake declines the seed, else the plan stages a refused file
-            transformer_quant_fast_accum = request.transformer_quant_fast_accum,
-            loras = request.loras,
-            **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
-            **_component_file_kwargs(request),
-            # The probe only reads capability, never allocates; without it a GGUF pick's plan reports 21 GB short.
-            memory_verdict = not training,
+            _plan_image_files, request, planner, kind, gpu_ordinal, memory_verdict = not training
         )
         if fam is not None and planner is backend:
             from utils.torch_warmup import warm_media_imports_on_page_open
@@ -60120,7 +60129,7 @@ async def load_diffusion_model_gated(
     from core.inference.diffusion_hub_evidence import prefetch_for_pick
     from utils.native_path_leases import redact_native_paths
 
-    from core.inference import media_load_ids
+    from core.inference import files_not_here, hub_reachability, media_load_ids
 
     backend = get_diffusion_backend()
     try:
@@ -60312,6 +60321,42 @@ async def load_diffusion_model_gated(
         if pending_name is not None and (needs_gpu or pending_name != active_engine_name()):
             preflighted = engine_for(pending_name)
             await asyncio.to_thread(_preflight, preflighted)
+
+        if pending_name == ENGINE_DIFFUSERS:
+
+            def _lacks_files() -> bool:
+                from core.inference.same_media_load import load_key, same_load
+
+                if not backend.lacks_denoiser_files(
+                    fam,
+                    request.model_path,
+                    kind = kind,
+                    transformer_quant = request.transformer_quant,
+                    speed_mode = request.speed_mode,
+                    memory_mode = request.memory_mode,
+                    cpu_offload = bool(request.cpu_offload),
+                    loras = request.loras,
+                    transformer_prequant_path = request.transformer_prequant_path,
+                    fast_accum = request.transformer_quant_fast_accum,
+                    gpu_ordinal = gpu_ordinal,
+                    hf_token = request.hf_token,
+                ):
+                    return False
+                key = load_key(asked, gpu_ordinal, backend) if user_initiated else None
+                return key is None or not media_load_ids.keeps_loaded(
+                    "diffusion", backend, lambda then, state: same_load(then, key, state)
+                )
+
+            await asyncio.to_thread(
+                files_not_here.refuse,
+                "image",
+                request.display_repo_id or request.model_path,
+                _lacks_files,
+                lambda: _plan_image_files(request, backend, kind, gpu_ordinal),
+                ask = files_not_here.hub_question(request.model_path, request.hf_token)
+                if allow_network and not hub_reachability.offline_mode()
+                else None,
+            )
 
         from utils.multi_model_settings import get_multi_model_mode
 
@@ -60651,6 +60696,8 @@ async def load_diffusion_model_gated(
     except account_access.GpuBusyForAnotherAccountError as exc:
         raise account_access.gpu_busy_error() from exc
     except MultiModelAlwaysRefusal as exc:
+        raise exc.as_http_exception() from exc
+    except files_not_here.FilesNotHereError as exc:
         raise exc.as_http_exception() from exc
     except RuntimeError as exc:
         raise HTTPException(status_code = 409, detail = str(exc))

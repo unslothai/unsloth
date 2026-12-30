@@ -297,7 +297,7 @@ test("a Load anyway retry keeps the requested files, which a native load strips 
   const source = readSrc("features/images/images-page.tsx");
   const start = source.indexOf("const retryOversized = retryWhileCurrent(");
   const retry = source.slice(start, source.indexOf("lastLoadAttempt.current = {", start));
-  assert.match(retry, /retryLoadRef\.current\?\.\(repoId, opts, \{ \.\.\.picked, allow_oversized_load: true \}\)/);
+  assert.match(retry, /retryLoadRef\.current\?\.\(repoId, opts, \{ \.\.\.picked, allow_oversized_load: true \}, undefined, reload\)/);
 });
 
 test("an upgrade seeds the map from the last-model slot, so picking that model keeps its paths", () => {
