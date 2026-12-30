@@ -29131,7 +29131,7 @@ class LlamaCppBackend:
         if support.backend != "vulkan" or not (support.multi_seq_dense and support.build_known):
             return False
         return (cache_type_kv or "f16").strip().lower() in ("f16", "bf16", "f32") or (
-            # A type Auto stepped to keeps the plan it was measured with.
+            # Auto-stepped quantized types keep the plan they were measured with; picked ones are priced here.
             getattr(self, "_kv_type_picked", False)
             and not _env_switch_off(_INKLING2_VULKAN_QUANTIZED_FIT_ENV)
         )
@@ -43395,8 +43395,7 @@ class LlamaCppBackend:
         )
         return int(max(chunked, copies) + fixed)
 
-    # A long prompt makes the compute buffer again while the card still holds the old one (W6800: 1.1 GiB went to
-    # system memory at 283,392 tokens). The planner's own margin covers this much of it.
+    # Long prompts regrow the buffer beside the old one (W6800: 1.1 GiB spilled at 283k); planner margin covers this.
     _INKLING2_VK_REGROW_ROOM_BYTES = 1560 * 1024 * 1024
     # With flash attention the Vulkan scheduler copies only f16 mask rows and i32 distances.
     _INKLING2_VK_CHUNK_MASK_BYTES = 2
@@ -43785,7 +43784,6 @@ class LlamaCppBackend:
                     kv_unified = kv_unified,
                     swa_full = swa_full,
                 )
-                # Prompts read a quantized cache through an f16 copy of one layer; short contexts are not cut.
                 return min(
                     chunked
                     + self._attention_dequant_width() * 2 * _pad_kv_cells(n_ctx)
@@ -56200,7 +56198,6 @@ class LlamaCppBackend:
                             and not _dflash_keeps_plan
                             # The large projector would have kept them.
                             and not (_mm_as_f16 and _qwen4_ctx_shrink)
-                            # As with 16-bit K/V, the drafter costs context here, not chats.
                             and not (
                                 _qwen4_ctx_shrink
                                 and cache_type_kv
@@ -60692,7 +60689,6 @@ class LlamaCppBackend:
                             _f16_ctx = 0
 
                             def _f16_launch_ctx() -> int:
-                                """The context of this launch with f16 K/V, which quantized K/V may not undercut."""
                                 nonlocal cache_type_kv, _scratch_cache_type_kv, effective_ctx
                                 nonlocal n_batch, n_ubatch, _effective_ubatch
                                 nonlocal _compute_buffer_pipeline, _compute_buffer_tensor

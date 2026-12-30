@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""On Vulkan, picking 8-bit or 4-bit K/V never leaves less context than 16-bit K/V."""
-
 from __future__ import annotations
 
 import os

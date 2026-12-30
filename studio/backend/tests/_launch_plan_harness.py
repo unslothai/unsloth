@@ -1121,7 +1121,6 @@ def cells(full = None):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 23, 4, 64, profile)
     for profile in ("i24171", "i24171_off"):
         add("vulkan-linux", "inkling2_mini_q4kxl", 32, 4, 64, profile)
-    # Picked 8-bit and 4-bit K/V keep at least the context of 16-bit K/V.
     for model, vram in (
         ("qwen4_35b_a3b_q4kxl", 8),
         ("qwen4_35b_a3b_q4kxl", 24),
