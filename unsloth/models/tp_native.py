@@ -3904,11 +3904,11 @@ def _tp_projection_compute(self, x):
     mode = self.__dict__.get("_unsloth_tp_lora_mode", _MISSING)
     if mode is _MISSING:  # a projection not sharded by apply_tensor_parallel (tests)
         mode = _one_gpu_lora_mode(self)
-    if torch.is_autocast_enabled():  # the generated forward's own (CUDA) query
+    autocast = torch.is_autocast_enabled()  # the generated forward's own (CUDA) query
+    if autocast:
         mode = None
     out_dtype = out.dtype
     magnitudes = self._modules.get("lora_magnitude_vector")
-    autocast = torch.is_autocast_enabled()
     active = _active_adapter(self) or ()
     for adapter in active:
         if adapter not in lora_A:
@@ -3924,9 +3924,8 @@ def _tp_projection_compute(self, x):
             x_lora = x if autocast else x.to(A.dtype)
             out = tp_dora.add(self, adapter, out, x_lora, A, B, scaling, bias)
             if autocast and _is_params4bit(W):
-                out_dtype = (
-                    out.dtype
-                )  # PEFT's 4-bit layers keep DoRA's promoted dtype under autocast
+                # PEFT's 4-bit layers keep DoRA's promoted dtype under autocast.
+                out_dtype = out.dtype
             continue
         if mode is not None:
             step = mode
@@ -4751,6 +4750,8 @@ def _vocab_head_refusal(model, head, embed, tp, chain):
             _refuse_adapter("lm_head", head)
         except ValueError as e:
             return str(e)
+        if len(getattr(head, "lora_magnitude_vector", None) or ()):
+            return "DoRA (use_dora = True) on lm_head"
         if getattr(head, "merged", False):
             return "merged LoRA weights on lm_head"
     elif "base_layer" in head._modules:
