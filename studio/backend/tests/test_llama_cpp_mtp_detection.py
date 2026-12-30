@@ -2715,8 +2715,7 @@ def test_small_models_draft_with_their_head_on_rocm(monkeypatch, card, names, pa
     monkeypatch.setattr(backend, "_rocm_usable_gpu_ids", lambda binary = None: {0})
     _vulkan_devices(monkeypatch, names)
     assert backend._small_mtp_pays(SMALL, "/fake/llama-server") is pays
-    assert not backend._small_mtp_pays(SMALL, "/fake/llama-server", gpus = False)  # the processor
-    # A llama.cpp whose head reads whole prompts, or cannot copy beside the n-gram drafter.
+    assert not backend._small_mtp_pays(SMALL, "/fake/llama-server", gpus = False)
     for name in tuple(reads):
         reads.remove(name)
         assert not backend._small_mtp_pays(SMALL, "/fake/llama-server")
@@ -2732,8 +2731,8 @@ def test_small_models_draft_with_their_head_on_rocm(monkeypatch, card, names, pa
         (SMALL, "unified", "gfx1151", (2, "192", "0")),
         ("/exports/Qwen3.5-2B-Q8_0.gguf", "unified", "gfx1151", (2, "192", "0")),
         (None, "unified", "gfx1151", (2, "128", "16")),
-        (SMALL, "unified", "gfx1150", None),  # other chips that share the RAM were not measured
-        (SMALL, "unified", None, None),  # an NVIDIA chip with shared memory
+        (SMALL, "unified", "gfx1150", None),
+        (SMALL, "unified", None, None),
         (SMALL, "rocm", "gfx1030", (1, "128", "16")),
         ("unsloth/Qwen3.5-0.8B-MTP-GGUF", "rocm", "gfx1030", None),
         (None, "rocm", "gfx1030", None),
@@ -2758,9 +2757,9 @@ def test_the_small_head_drafts_as_measured(monkeypatch, name, card, chip, run):
     "ctx, slots, free, fits",
     [
         (0, 4, 8000, True),
-        (0, 4, 5000, False),  # the full context of 65,536 needs more
+        (0, 4, 5000, False),
         (8192, 4, 5000, True),
-        (0, 1, 5000, True),  # as do four chats
+        (0, 1, 5000, True),
         (0, 4, 0, False),
     ],
 )
@@ -2777,25 +2776,20 @@ def test_the_small_head_never_costs_context_or_chats(monkeypatch, ctx, slots, fr
     monkeypatch.setattr("core.inference.llama_cpp._metal_capable_host", lambda: False)
     args = ("m.gguf", None, ctx, None, slots, 512)
     assert backend._small_mtp_fits(*args, float(free)) is fits
-    # Without a number the largest card counts as empty.
     monkeypatch.setattr(backend, "_get_gpu_memory", lambda **_k: [(0, 10, 2000), (1, 10, 24576)])
     assert backend._small_mtp_fits(*args)
-    # Every draft adds rows to the output, so a deeper one than the default 2 can cost the head its place.
     deep = lambda n, *, spec_draft_n_max, **_k: n * (spec_draft_n_max - 1) << 11
     monkeypatch.setattr(backend, "_estimate_mtp_overhead_bytes", deep)
     assert backend._small_mtp_fits(*args, float(free)) is fits
     assert backend._small_mtp_fits(*args, float(free), draft_n_max = 2) is fits
     assert not backend._small_mtp_fits(*args, float(free), draft_n_max = 400)
-    # A wider K/V cache for the head counts too.
     wide = lambda n, *, draft_cache_type_k, **_k: n << (40 if draft_cache_type_k == "f32" else 11)
     monkeypatch.setattr(backend, "_estimate_mtp_overhead_bytes", wide)
     assert backend._small_mtp_fits(*args, float(free)) is fits
     assert not backend._small_mtp_fits(*args, float(free), draft_cache_type = "f32")
-    # The n-gram drafter keeps its own rows beside the head.
     monkeypatch.setattr(backend, "_spec_verify_output_bytes", lambda **_k: 8 << 30)
     assert not backend._small_mtp_fits(*args, float(free))
     monkeypatch.setattr(backend, "_spec_verify_output_bytes", lambda **_k: 0)
-    # A head of unknown size is not kept.
     monkeypatch.setattr(backend, "_estimate_mtp_overhead_bytes", lambda n, **_k: None)
     assert not backend._small_mtp_fits(*args, float(free))
 

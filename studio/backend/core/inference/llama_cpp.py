@@ -7943,13 +7943,9 @@ def _resolve_engram_swap(
     return EngramSwap(table, bundled_shard)
 
 
-# Below this, Auto drops an MTP head that is inside the model file, except where it was measured faster.
 _MTP_MIN_SIZE_B = 3.0
-# Beside the n-gram drafter the head of Qwen3.5 0.8B and 2B writes 1.30 to 1.37x as fast on a Radeon 8060S with ROCm, that
-# of the 2B 1.28x on a Radeon Pro W6800, prompts at 0.97 to 0.99x. There four chats of the 0.8B wrote at 0.85x. On a T4
-# prompts were at 0.93 to 0.98x, on Vulkan at 0.93x, on the processor writing at 0.68x.
+# Beside the n-gram drafter the head wrote 1.28 to 1.37x as fast on Radeon ROCm, but a T4, Vulkan and the CPU were slower.
 _SMALL_MTP_ENV = "UNSLOTH_SMALL_MODEL_MTP"
-# On a T4 cut down to 6 GB 296 MiB stayed free, 42 MiB above the point where the head would just fit the plan.
 _SMALL_MTP_FREE_MIB = 256
 
 # The free 3% covers fragmentation, per-device CUDA context and MoE routing, not the compute buffer.
@@ -8801,7 +8797,6 @@ def _auto_mode_drops_mtp(
     has_separate_drafter: bool = False,
     small_pays: bool = False,
 ) -> bool:
-    """Below _MTP_MIN_SIZE_B Auto drops embedded MTP where it was not measured faster; a separate drafter is kept."""
     if has_separate_drafter or small_pays:
         return False
     return req_mode == "auto" and size_b is not None and size_b < _MTP_MIN_SIZE_B
@@ -11977,8 +11972,7 @@ def _shared_mtp_head_env(copying: dict[str, str]) -> dict[str, str]:
     }
 
 
-# Below 3B the head drafts beside the n-gram drafter, which copies better than the head alone. Of a long prompt it reads
-# the first 64 tokens and the last 512: it drafts as well as with 2,048, whose reading cost 7% of the prompt speed (T4).
+# The head reads a long prompt's first 64 and last 512 tokens: 2,048 drafted no better and cost 7% of prompt speed (T4).
 _SMALL_MTP_HEAD_ENV = {
     _MTP_PROMPT_TAIL_ENV: "512",
     "LLAMA_MTP_KV_WINDOW_FIRST": "64",
@@ -24216,8 +24210,7 @@ def _plain_ram_tables(
     return architecture, tables, experts
 
 
-# Options and inherited values that move layers, K/V or matrices, or change their size: the room for a small model's head
-# is reckoned for the launch that Auto makes, so with one of them that launch stays as it was without the head.
+# Options or inherited values that move layers, K/V or matrices, or resize them change the launch the head's room assumes.
 _SMALL_MTP_STAND_DOWN_FLAGS = (
     _LAYER_OFFLOAD_FLAGS
     | _DEVICE_FLAGS
@@ -24278,7 +24271,6 @@ _SMALL_MTP_STAND_DOWN_ENV_VARS = (
 def _small_mtp_stands_down(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> bool:
-    """Whether typed options or inherited values own the drafting or the placement of a small model."""
     args = list(extra_args or ())
     source_env = os.environ if env is None else env
     return (
@@ -29413,7 +29405,6 @@ class LlamaCppBackend:
         model_identifier: Optional[str],
         binary: Optional[str] = None,
     ) -> Optional[tuple[int, dict[str, str]]]:
-        """Drafts per round and environment of a small model's head on this card; None where it was slower."""
         size = _extract_model_size_b(model_identifier) if model_identifier else None
         larger = size is not None and size >= _SMALL_MTP_LARGER_SIZE_B
         backend = self._mtp_draft_gpu_backend(binary)
@@ -29430,7 +29421,6 @@ class LlamaCppBackend:
         *,
         gpus: bool = True,
     ) -> bool:
-        """Whether Auto keeps the embedded MTP head of a model below _MTP_MIN_SIZE_B."""
         if not gpus or _env_switch_off(_SMALL_MTP_ENV):
             return False
         # An older llama.cpp lets the head read whole prompts, which costs 10% of their speed.
@@ -29456,9 +29446,7 @@ class LlamaCppBackend:
         draft_n_max: Optional[int] = None,
         draft_cache_type: Optional[str] = None,
     ) -> bool:
-        """Whether one card holds the head beside everything else: it must not cost context, chats or the projector.
-
-        Without ``usable_mib`` the largest card counts as empty, for estimates while a model is loaded."""
+        """Whether one card holds the head without costing context, chats or the projector; usable_mib None counts the best card as empty."""
         try:
             if usable_mib is None:
                 frac = _active_vram_fraction()
@@ -29476,7 +29464,6 @@ class LlamaCppBackend:
             ctx = min(requested_ctx, native or requested_ctx) if requested_ctx > 0 else native
             draft = self._estimate_mtp_overhead_bytes(
                 ctx,
-                # Each draft adds output rows per chat, so a deeper one than the default needs more room.
                 spec_draft_n_max = _mtp_default_draft_n_max(True)
                 if draft_n_max is None
                 else draft_n_max,
@@ -72190,7 +72177,6 @@ class LlamaCppBackend:
             or mtp_drafter_unloadable
         )
         _mtp_size_b = _extract_model_size_b(model_identifier)
-        # The size limit is for embedded heads; separate drafters and fine-tune-trained heads are exempt.
         _mtp_too_small = (
             _mtp_size_b is not None
             and _mtp_size_b < _MTP_MIN_SIZE_B

@@ -3951,7 +3951,6 @@ async def get_kv_cache_estimate(
                     drafter_path, drafter_bytes = _resolve_mtp_drafter(
                         path, search_root = repo_id if is_local else None
                     )
-                    # Auto declines a sub-3B embedded head where it was not measured faster; separate drafter exempt
                     _mode = (speculative_type or "").lower()
 
                     _binary_lacks_mtp = not (be.probe_server_capabilities() or {}).get("mtp_token")

@@ -209,7 +209,6 @@ class TestMtpReserveFollowsTheLoader:
         assert spec_bytes("cuda", "") is None
         assert spec_bytes("sycl", "") is None
         assert spec_bytes("rocm", "", tensor_parallel = True) is None
-        # A Vulkan build has no CUDA count, only the cards that /api/system found.
         import routes.inference as ri
 
         monkeypatch.setattr(LlamaCppBackend, "_effective_gpu_count", staticmethod(lambda *a: 0))
@@ -218,7 +217,6 @@ class TestMtpReserveFollowsTheLoader:
         assert spec_bytes("rocm", "") > 0
         fits[0] = False
         assert spec_bytes("rocm", "") is None
-        # A head that the user trained runs at every size.
         (tmp_path / "drafter.json").write_text(
             json.dumps({"strategy": "mtp", "mtp_trained": True, "draft_steps": 2})
         )
