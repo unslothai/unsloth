@@ -278,6 +278,10 @@ def _windows_app() -> Optional[list[str]]:
     squirrel = _local_app_data() / "AnthropicClaude" / "Update.exe"
     if squirrel.is_file():
         return [str(squirrel), "--processStart", "claude.exe"]
+    # Windows denies a packaged app's own .exe to other programs. WMI can't run its alias, cmd can.
+    alias = _local_app_data() / "Microsoft/WindowsApps/Claude_pzs8sxrjxfjjc/claude-desktop.exe"
+    if os.path.lexists(alias):
+        return ["cmd.exe", "/d", "/c", "start", "", str(alias)]
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         executable = _powershell(
             """
@@ -305,7 +309,7 @@ def _open_windows_app(settings: dict) -> None:
         $command = $env:UNSLOTH_DESKTOP_COMMAND
         Remove-Item Env:UNSLOTH_DESKTOP_COMMAND
         $startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{
-            CreateFlags = [uint32]1024
+            CreateFlags = [uint32]1032  # Unicode environment, no console
             EnvironmentVariables = [string[]](Get-ChildItem Env: | ForEach-Object {
                 $_.Name + '=' + $_.Value
             })
