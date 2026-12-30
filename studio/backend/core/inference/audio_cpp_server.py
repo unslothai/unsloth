@@ -510,7 +510,7 @@ def _cpu_backend_threads() -> int:
 
 # The port is reserved, released, then bound by the server; another process can bind it in between.
 _START_ATTEMPTS = 3
-# SIGILL as Popen and as a shell report it, and the Windows status, unsigned or signed.
+# SIGILL: -4 from Popen, 132 from a shell; Windows' 0xC000001D, unsigned or signed.
 _ILLEGAL_INSTRUCTION = frozenset((-4, 132, 0xC000001D, 0xC000001D - (1 << 32)))
 
 
