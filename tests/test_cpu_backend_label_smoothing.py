@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Label smoothing scores the next token, also for VLMs the Trainer does not count as causal LMs."""
+"""Covers VLMs too, which the Trainer does not count as causal LMs."""
 
 import json
 import os
