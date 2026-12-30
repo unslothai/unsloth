@@ -462,6 +462,10 @@ def test_a_one_file_repository_has_the_size_of_all_it_loads(tmp_path, monkeypatc
     assert one_file(tmp_path, {repo: model, **parts, **base}, repo) == (42_000, 28_600, ())
     assert one_file(tmp_path, {repo: model, **base}, repo) == (0, 0, ("text_encoder", "vae"))
     assert one_file(tmp_path, {repo: {**model, **LTX25_PARTS}}, repo) == (0, 0, ())
+    lower = repo.lower()
+    assert one_file(tmp_path, {lower: {**model, **LTX25_PARTS}}, lower) == (0, 0, ())
+    dev = {"diffusion_models/ltx-2.5-22b-dev-transformer-bf16.safetensors": 42_000}
+    assert one_file(tmp_path, {repo: {**dev, **LTX25_PARTS}}, repo)[2] is None
     for left_out in LTX25_PARTS:
         some = {name: size for name, size in LTX25_PARTS.items() if name != left_out}
         found = one_file(tmp_path, {repo: model, "unsloth/LTX-2.5-GGUF": some}, repo)
@@ -548,3 +552,216 @@ def test_the_list_gives_a_one_file_repository_its_full_size(tmp_path, monkeypatc
     assert [row for key, row in rows.items() if key[0] != "hf_cache"] == [(460, None, None, False)]
     (folder / "blobs/other.incomplete").write_bytes(bytes(10))
     assert listed()["hf_cache", "Lightricks/LTX-2.3"][3] is False
+
+
+def test_a_one_file_model_names_what_is_missing(tmp_path, monkeypatch):
+    from hub.services.models import local_inventory
+    from hub.utils import inventory_scan
+    from huggingface_hub import scan_cache_dir
+
+    hub_folder(tmp_path, "unsloth/LTX-2.3-FP8", {"ltx-2.3-22b-distilled.safetensors": 460})
+    hub_folder(
+        tmp_path,
+        "Lightricks/LTX-2.5",
+        {"diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors": 420},
+    )
+    monkeypatch.setattr(inventory_scan, "all_hf_cache_scans", lambda: [scan_cache_dir(tmp_path)])
+    rows = local_inventory._scan_hf_cache(tmp_path)
+    for row in rows:
+        row.task = "text-to-video"
+    rows = local_inventory._parts_with_their_model(local_inventory._with_one_file_sizes(rows))
+    missing = {row.model_id: row.missing_parts for row in rows}
+    assert missing["Lightricks/LTX-2.5"] == ["text_encoder", "vae"]
+    assert "text_encoder" in missing["unsloth/LTX-2.3-FP8"]
+
+
+LTX25_HOME = "unsloth/LTX-2.5-GGUF"
+LTX25_WHOLE = {
+    "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors": 420,
+    **{name: size // 100 for name, size in LTX25_PARTS.items()},
+}
+LTX23_FILE = {"ltx-2.3-22b-distilled.safetensors": 460}
+LTX2_ENCODER = {"LTX-2-text_encoder-FP8.safetensors": 150, **LTX2_SETTINGS}
+
+
+def hub_rows(hub: Path, monkeypatch) -> list:
+    import asyncio
+
+    from hub.services.models import local_inventory
+    from hub.utils import inventory_scan, model_files_here
+    from huggingface_hub import scan_cache_dir
+
+    monkeypatch.setattr(model_files_here, "_ltx23_parts_lacking", lambda *_a: ())
+    monkeypatch.setattr(inventory_scan, "all_hf_cache_scans", lambda: [scan_cache_dir(hub)])
+    response = local_inventory.LocalModelListResponse(
+        models_dir = str(hub), models = local_inventory._scan_hf_cache(hub)
+    )
+
+    async def scanned(*_args, **_kwargs):
+        return response
+
+    monkeypatch.setattr(local_inventory, "_scan_local_models_response", scanned)
+    inventory_scan.invalidate_hf_cache_scans()
+    return asyncio.run(local_inventory.list_local_models_response()).models
+
+
+def shown(rows: list) -> dict:
+    return {
+        row.model_id: (
+            row.total_size_bytes or row.size_bytes,
+            row.one_file_ready,
+            row.missing_parts,
+        )
+        for row in rows
+    }
+
+
+def test_ltx25_that_studio_fetched_is_listed_as_the_model(tmp_path, monkeypatch):
+    folder = hub_folder(tmp_path, LTX25_HOME, LTX25_WHOLE)
+    (row,) = hub_rows(tmp_path, monkeypatch)
+    model = "Lightricks/LTX-2.5"
+    assert (row.model_id, row.load_id or row.id, row.display_name) == (model, model, "LTX-2.5")
+    assert (row.size_bytes, row.one_file_ready, row.missing_parts) == (706, True, [])
+    assert Path(row.path) == folder
+
+
+@pytest.mark.parametrize("left_out", LTX25_WHOLE)
+def test_ltx25_with_a_part_missing_names_the_part(tmp_path, monkeypatch, left_out):
+    folder = hub_folder(
+        tmp_path, LTX25_HOME, {name: size for name, size in LTX25_WHOLE.items() if name != left_out}
+    )
+    kind = {"diffusion_models": "model", "text_encoders": "text_encoder"}
+    part = kind.get(left_out.partition("/")[0], "vae")
+    (row,) = hub_rows(tmp_path, monkeypatch)
+    assert (row.model_id, row.one_file_ready, row.missing_parts) == (
+        "Lightricks/LTX-2.5",
+        False,
+        [part],
+    )
+    (folder / "blobs/other.incomplete").write_bytes(bytes(10))
+    (row,) = hub_rows(tmp_path, monkeypatch)
+    assert (row.model_id, row.one_file_ready, row.partial) == ("Lightricks/LTX-2.5", False, True)
+
+
+def test_a_quant_beside_ltx25_keeps_the_row_of_its_repository(tmp_path, monkeypatch):
+    from hub.services.models import local_inventory
+
+    quant = {"distilled/ltx-2.5-22b-distilled-Q4_K_M.gguf": 130}
+    hub_folder(tmp_path / "a", LTX25_HOME, {**LTX25_WHOLE, **quant})
+    rows = hub_rows(tmp_path / "a", monkeypatch)
+    assert [(row.model_id, row.model_format) for row in rows] == [(LTX25_HOME, "gguf")]
+    monkeypatch.setattr(
+        local_inventory, "_gguf_variant_state_summary", lambda *_a, **_k: (True, 130)
+    )
+    folder = hub_folder(tmp_path / "b", LTX25_HOME, LTX25_WHOLE)
+    (folder / "blobs/quant.incomplete").write_bytes(bytes(10))
+    rows = hub_rows(tmp_path / "b", monkeypatch)
+    assert {row.model_id for row in rows} == {LTX25_HOME}
+    assert not any(row.one_file_ready for row in rows)
+
+
+def test_a_file_that_broke_off_beside_a_whole_model_keeps_the_repository_name(
+    tmp_path, monkeypatch
+):
+    folder = hub_folder(tmp_path, LTX25_HOME, LTX25_WHOLE)
+    (folder / "blobs/other.incomplete").write_bytes(bytes(10))
+    (row,) = hub_rows(tmp_path, monkeypatch)
+    assert (row.model_id, row.one_file_ready, row.partial) == (LTX25_HOME, False, True)
+
+
+def test_two_copies_of_a_one_file_model_are_one_name(tmp_path, monkeypatch):
+    hub_folder(tmp_path, "unsloth/LTX-2-FP8", LTX2_ENCODER)
+    hub_folder(tmp_path, "unsloth/LTX-2.3-FP8", LTX23_FILE)
+    listed = shown(hub_rows(tmp_path, monkeypatch))
+    assert listed["Lightricks/LTX-2.3"] == (610, True, [])
+    assert "unsloth/LTX-2.3-FP8" not in listed
+    hub_folder(tmp_path, "Lightricks/LTX-2.3", LTX23_FILE)
+    names = [row.model_id for row in hub_rows(tmp_path, monkeypatch) if row.one_file_ready]
+    assert sorted(names) == ["Lightricks/LTX-2.3", "unsloth/LTX-2.3-FP8"]
+
+
+def test_delete_finds_the_repository_that_keeps_the_model(tmp_path, monkeypatch):
+    from hub.services.models import cache_inventory
+    from huggingface_hub import scan_cache_dir
+
+    folder = hub_folder(tmp_path, LTX25_HOME, LTX25_WHOLE)
+    monkeypatch.setattr(cache_inventory, "all_hf_cache_scans", lambda: [scan_cache_dir(tmp_path)])
+    stored = cache_inventory.artifact_mirror_delete_id
+    assert stored("Lightricks/LTX-2.5", str(folder)) == LTX25_HOME
+    assert stored("Lightricks/LTX-2.5", None) == LTX25_HOME
+    quant = folder / "snapshots/rev/ltx-2.5-22b-distilled-Q4_K_M.gguf"
+    quant.write_bytes(bytes(10))
+    assert stored("Lightricks/LTX-2.5", str(folder)) is None
+
+
+def test_a_model_with_an_int8_pt_file_counts_every_weight_format(tmp_path):
+    repo = "unsloth/Wan2.2-TI2V-5B-FP8"
+    parts = {
+        "model_index.json": 1,
+        "Wan2.2-TI2V-5B-text_encoder-FP8.safetensors": 7_700,
+        "vae/diffusion_pytorch_model.safetensors": 2_800,
+    }
+    int8 = repository(repo, {**parts, "Wan2.2-TI2V-5B-INT8.pt": 5_000}, tmp_path)
+    here = ModelFilesHere([SimpleNamespace(repos = [int8])])
+    assert here.sizes(repo, int8, gguf = False) == (15_501, 0)
+    plain = repository(repo, parts, tmp_path)
+    here = ModelFilesHere([SimpleNamespace(repos = [plain])])
+    assert here.sizes(repo, plain, gguf = False) == (0, 0)
+
+
+@pytest.mark.parametrize("left_out", ["shard", *LTX2_SETTINGS])
+def test_ltx23_without_a_shard_or_a_setting_is_not_listed_as_ready(tmp_path, monkeypatch, left_out):
+    shards = {f"text_encoder/m-0000{n}-of-00002.safetensors": 130 for n in (1, 2)}
+    base = {**shards, **LTX2_SETTINGS}
+    del base[left_out if left_out in base else "text_encoder/m-00002-of-00002.safetensors"]
+    hub_folder(tmp_path, "unsloth/LTX-2.3-FP8", LTX23_FILE)
+    hub_folder(tmp_path, "Lightricks/LTX-2", base)
+    row = shown(hub_rows(tmp_path, monkeypatch))["Lightricks/LTX-2.3"]
+    assert row[1:] == (False, ["text_encoder"])
+
+
+def test_a_second_cache_does_not_add_to_ltx25_or_take_its_name(tmp_path, monkeypatch):
+    from hub.services.models import local_inventory
+    from hub.utils import inventory_scan
+    from huggingface_hub import scan_cache_dir
+
+    hubs = [tmp_path / "active", tmp_path / "other"]
+    for hub in hubs:
+        hub_folder(hub, LTX25_HOME, LTX25_WHOLE)
+    scans = [scan_cache_dir(hub) for hub in hubs]
+    monkeypatch.setattr(inventory_scan, "all_hf_cache_scans", lambda: scans)
+    rows = [
+        *local_inventory._scan_hf_cache(hubs[0], active_cache = True),
+        *local_inventory._scan_hf_cache(hubs[1], active_cache = False),
+    ]
+    for row in rows:
+        row.task = "text-to-video"
+    rows = local_inventory._one_file_rows_by_their_model(local_inventory._with_one_file_sizes(rows))
+    assert [(row.model_id, row.total_size_bytes, row.size_bytes) for row in rows] == [
+        ("Lightricks/LTX-2.5", None, 706),
+        (LTX25_HOME, None, 706),
+    ]
+
+
+def test_a_copy_in_an_inactive_cache_does_not_keep_the_name(tmp_path, monkeypatch):
+    from hub.services.models import local_inventory
+    from hub.utils import inventory_scan
+    from huggingface_hub import scan_cache_dir
+
+    hubs = [tmp_path / "active", tmp_path / "other"]
+    hub_folder(hubs[0], LTX25_HOME, LTX25_WHOLE)
+    hub_folder(hubs[1], "Lightricks/LTX-2.5", LTX25_WHOLE)
+    scans = [scan_cache_dir(hub) for hub in hubs]
+    monkeypatch.setattr(inventory_scan, "all_hf_cache_scans", lambda: scans)
+    rows = [
+        *local_inventory._scan_hf_cache(hubs[0], active_cache = True),
+        *local_inventory._scan_hf_cache(hubs[1], active_cache = False),
+    ]
+    for row in rows:
+        row.task = "text-to-video"
+    rows = local_inventory._one_file_rows_by_their_model(local_inventory._with_one_file_sizes(rows))
+    assert [(row.model_id, row.active_cache, row.one_file_ready) for row in rows] == [
+        ("Lightricks/LTX-2.5", True, True),
+        ("Lightricks/LTX-2.5", False, True),
+    ]
+    assert len({row.inventory_id for row in rows}) == 2

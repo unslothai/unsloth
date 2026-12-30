@@ -1507,23 +1507,27 @@ def install_h3_image_forward(transformer: Any) -> bool:
     return True
 
 
-def _close_diffusers_import_window() -> None:
+def _diffusers_import_window() -> Any:
     """The download plan and load preflight import this module before any load closes the window."""
     try:
         from utils.lean_media_imports import install_lean_media_imports
-        from utils.torch_warmup import close_dynamo_import_window
+        from utils.torch_warmup import diffusers_import_window
 
         install_lean_media_imports()
-        close_dynamo_import_window(logger)
+        return diffusers_import_window(logger)
     except Exception:  # noqa: BLE001 - ordering only; the import still runs
-        pass
+        return contextlib.nullcontext()
 
 
 def _scheduler_bases() -> tuple:
-    _close_diffusers_import_window()
     try:
-        from diffusers.configuration_utils import ConfigMixin, register_to_config
-        from diffusers.schedulers.scheduling_utils import SchedulerMixin
+        with _diffusers_import_window():
+            from diffusers.configuration_utils import ConfigMixin, register_to_config
+            from diffusers.schedulers.scheduling_utils import SchedulerMixin
+
+            # The pipeline's base too, or a load could import it between the two windows.
+            with contextlib.suppress(Exception):
+                from diffusers import DiffusionPipeline  # noqa: F401
         return SchedulerMixin, ConfigMixin, register_to_config
     except Exception:  # noqa: BLE001 - diffusers missing: distinct empty bases (object twice is a TypeError)
 
@@ -2838,9 +2842,9 @@ def torch_no_grad(fn: Callable) -> Callable:
 
 
 def _pipeline_base() -> Any:
-    _close_diffusers_import_window()
     try:
-        from diffusers import DiffusionPipeline
+        with _diffusers_import_window():
+            from diffusers import DiffusionPipeline
     except (
         ImportError
     ):  # diffusers missing: the module still imports (planner, family tables); loading raises

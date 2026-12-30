@@ -4,6 +4,7 @@
 """load_in_fp8 = "block" layers run in fp8_linear like an FP8 repository, never in torchao's 48-variant kernel."""
 
 import copy
+import io
 import pickle
 import sys
 import weakref
@@ -433,11 +434,23 @@ def test_a_real_move_still_moves_the_weight_once(monkeypatch, layout):
     assert layer.bias.is_meta and list(layer._parameters) == ["weight", "bias"]
 
 
-def test_a_placed_layer_can_still_be_pickled(monkeypatch):
-    model = _placed_model(monkeypatch, "Int8WeightOnlyConfig")
-    model[0].__dict__.pop("extra_repr", None)  # quantize_ adds a partial that pickle refuses
-    loaded = pickle.loads(pickle.dumps(model)).to("cpu")
-    assert torch.equal(loaded[0].weight.dequantize(), model[0].weight.dequantize())
+@LAYOUTS
+def test_a_placed_layer_can_still_be_saved_whole(monkeypatch, layout):
+    model = _placed_model(monkeypatch, layout)
+    assert "_unsloth_lora_add" in model[0].__dict__
+    file = io.BytesIO()
+    torch.save(model, file)
+    file.seek(0)
+    copies = [torch.load(file, weights_only = False)]
+    if layout not in ("row", "block"):  # plain pickle has no FP8 storage
+        copies.append(pickle.loads(pickle.dumps(model)))
+    for loaded in copies:
+        loaded = loaded.to("cpu")
+        assert torch.equal(loaded[0].weight.dequantize(), model[0].weight.dequantize())
+        assert getattr(loaded[0], "_unsloth_lora_add", None) is None
+        assert loaded[0].forward.__func__ is torch.nn.Linear.forward
+        loader_utils._enable_float8_tensor_backward(loaded)
+        assert loaded[0]._unsloth_lora_add.__func__ is model[0]._unsloth_lora_add.__func__
 
 
 def test_the_bias_is_added_once(monkeypatch, no_torchao_kernel):

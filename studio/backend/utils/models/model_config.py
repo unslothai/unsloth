@@ -2733,7 +2733,14 @@ from utils.models.drafters import (  # noqa: E402
     dspark_preference_key as _drafters_dspark_preference_key,
 )
 from utils.paths.path_utils import is_appledouble_metadata, names_own_place
-from utils.scan_listing import folder_entries, relative_name, scan_is_dir, scan_stat, tree_entries  # noqa: E402
+from utils.scan_listing import (  # noqa: E402
+    folder_entries,
+    relative_name,
+    scan_is_dir,
+    scan_stat,
+    scan_text,
+    tree_entries,
+)
 
 
 def dspark_preference_key(name: str) -> Tuple[int, int, str]:
@@ -4061,7 +4068,7 @@ def clef_files_kind(has) -> Optional[str]:
 
 def is_d1_folder(folder: Path) -> bool:
     try:
-        config = json.loads((folder / "config.json").read_text(encoding = "utf-8"))
+        config = json.loads(scan_text(folder / "config.json"))
     except (OSError, ValueError):
         return False
     if not isinstance(config, dict):

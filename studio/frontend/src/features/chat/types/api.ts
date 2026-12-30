@@ -313,6 +313,7 @@ export interface LoadModelResponse {
   disable_vision?: boolean;
   engram_precision?: string | null;
   vision_disabled_by_user?: boolean;
+  vision_needs_gpu?: boolean;
   gpu_memory_mode?: "auto" | "manual";
   gpu_layers?: number;
   offloaded_layers?: number | null;
@@ -477,6 +478,7 @@ export interface InferenceStatusResponse {
   disable_vision?: boolean;
   engram_precision?: string | null;
   vision_disabled_by_user?: boolean;
+  vision_needs_gpu?: boolean;
   gpu_memory_mode?: "auto" | "manual";
   gpu_layers?: number;
   offloaded_layers?: number | null;
@@ -732,6 +734,7 @@ export interface OpenAIChatCompletionsRequest {
   mcp_enabled?: boolean;
   mcp_image?: string;
   image_generator?: string;
+  image_generator_build?: "full" | "diffusers" | "sd_cpp";
   confirm_paid_images?: boolean;
   create_image_server?: string;
   temporary_chat?: boolean;

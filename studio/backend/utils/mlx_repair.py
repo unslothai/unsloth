@@ -300,6 +300,15 @@ def _uv_executable() -> str | None:
     return None
 
 
+def uv_for_a_users_shell(uv: str | None) -> str | None:
+    """Studio's own copy is on PATH only inside Studio."""
+    from utils.paths import studio_root
+
+    if uv and shutil.which("uv") == uv and Path(uv).parent != studio_root() / "uv":
+        return "uv"
+    return uv
+
+
 def _venv_root() -> str | None:
     if sys.prefix == sys.base_prefix:
         return None
