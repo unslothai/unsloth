@@ -81,7 +81,7 @@ def _model(lora):
 
 
 class _MoveHead(TrainerCallback):
-    """Shifts the head each step, so a stale head would not match the current one."""
+    """Moves the head every step, so an earlier step's head would not match the current one."""
 
     def __init__(self, head):
         self.head = head
