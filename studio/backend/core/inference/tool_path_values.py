@@ -87,6 +87,10 @@ def _name_of(func) -> str:
     return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
 
 
+def _names(node) -> set:
+    return {part.id for part in ast.walk(node) if isinstance(part, ast.Name)}
+
+
 def _options(value) -> tuple:
     return value if isinstance(value, _OneOf) else (value,)
 
@@ -176,7 +180,7 @@ class _Walk:
 
     def _begun(self):
         now = types.SimpleNamespace(guarded = False, skipping = False, leaving = False, loop = None)
-        now.handed = False
+        now.handed, now.given = False, set()
         now.ends, now.returns, now.yields = [], [], []
         return now
 
@@ -455,10 +459,11 @@ class _Walk:
         self._bind(ast.Name(node.name), made)
 
     def _do_Assign(self, node) -> None:
-        value = self._value(node.value)
+        value, used = self._value(node.value), _names(node.value)
+        if used & self.now.given:
+            self.now.given.update(*map(_names, node.targets))
         if value is _UNKNOWN and not self.now.handed:
             # `path = clean(path)` may well leave it as it was.
-            used = {part.id for part in ast.walk(node.value) if isinstance(part, ast.Name)}
             same = [t for t in node.targets if isinstance(t, ast.Name) and t.id in used]
             value = self._one_of(value, *map(self._value, same))
         for target in node.targets:
@@ -466,7 +471,7 @@ class _Walk:
 
     def _do_AnnAssign(self, node) -> None:
         if node.value is not None:
-            self._bind(node.target, self._value(node.value))
+            self._do_Assign(ast.Assign([node.target], node.value))
 
     def _do_Assert(self, node) -> None:
         self._value(node.test)
@@ -628,6 +633,7 @@ class _Walk:
 
     def _do_For(self, node) -> None:
         value = self._value(node.iter)
+        self.now.given |= _names(node.target)
         items, changed = self._items(value), {}
 
         def look():
@@ -904,6 +910,7 @@ class _Walk:
                 self._perhaps(lambda: level(rest)) if loop.ifs else level(rest)
 
             items = self._items(self._value(loop.iter))
+            self.now.given |= _names(loop.target)
             flags[0] = flags[0] and bool(items and items.whole and not loop.ifs)
             flags[1] = flags[1] and bool(items and items.ordered)
             self._repeat(items, turn, None)
@@ -1046,6 +1053,7 @@ class _Walk:
         frame, now = self.frame, self.now
         self.frame, self.now = self._new("frame", held, outer = func.frame), self._begun()
         self.now.handed = any(self._holds_a_path(value, 3) for value in held.values())
+        self.now.given.update(held)
         try:
             if isinstance(node, ast.Lambda):
                 return self._value(node.body)
@@ -1146,7 +1154,10 @@ class _Walk:
             return self._new("dict", {_OTHERS: self._list((), False, False)})
         if name == "range":
             known = args and all(isinstance(end, int) for end in args)
-            return tuple(range(*args)[: _MAX_ROWS * 8]) if known else _UNKNOWN
+            numbers = range(*args) if known else ()
+            if len(numbers) > _MAX_ROWS * 8:
+                return self._list((*numbers[: _MAX_ROWS * 8], _UNKNOWN), False, False)
+            return tuple(numbers) if known else _UNKNOWN
         if name == "zip":
             rows = self._zipped(args)
             return self._list(*rows) if rows else _UNKNOWN
@@ -1260,8 +1271,9 @@ class _Walk:
         return rows, exact and all(e for _f, e in parts)
 
     def _record(self, node, parts) -> None:
-        yes_or_no = _name_of(node.func) in _YES_OR_NO
-        if yes_or_no and (self.now.handed or self.now.loop) or _literal_call(node):
+        # Trying a list of places does not ask.
+        tried = _name_of(node.func) in _YES_OR_NO and _names(node) & self.now.given
+        if tried or _literal_call(node):
             return
         parts = [_not_none(value) for value in parts]
         named = sum(isinstance(value, _Named) for value in parts) == 1
