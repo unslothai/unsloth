@@ -140,6 +140,53 @@ def test_the_fp8_copy_of_a_qwen3_5_with_nested_names_holds_its_weights(on_cpu, t
         assert (got.float() - want.float()).norm() <= 0.05 * want.float().norm(), name
 
 
+@pytest.mark.parametrize("text_only", [False, True])
+def test_the_fp8_copy_of_a_qwen3_5_moe_with_split_experts_holds_its_weights(
+    on_cpu, tmp_path, text_only
+):
+    import transformers
+    from safetensors.torch import load_file, save_file
+    from unsloth.models._utils import _qwen3_5_split_experts
+
+    if not hasattr(transformers, "Qwen3_5MoeForConditionalGeneration"):
+        pytest.skip("this Transformers has no Qwen3.5 MoE")
+    vision = dict(hidden_size = 32, intermediate_size = 32, depth = 1, num_heads = 2)
+    vision.update(out_hidden_size = 256, num_position_embeddings = 16)
+    text = dict(TEXT, moe_intermediate_size = 32, num_experts = 3, num_experts_per_tok = 2)
+    config = transformers.Qwen3_5MoeConfig(text_config = text, vision_config = vision)
+    config.architectures = ["Qwen3_5MoeForConditionalGeneration"]
+    source = tmp_path / "source"
+    model = transformers.Qwen3_5MoeForConditionalGeneration(config).to(torch.bfloat16)
+    model.save_pretrained(source)
+    tensors = {}
+    for name, tensor in load_file(source / "model.safetensors").items():
+        head, stacked, kind = name.partition(".mlp.experts.")
+        if not stacked or kind[0].isdigit():
+            tensors[name] = tensor
+            continue
+        for index, expert in enumerate(tensor):
+            parts = {kind: expert}
+            if kind == "gate_up_proj":
+                parts = dict(zip(("gate_proj", "up_proj"), expert.chunk(2)))
+            for part, value in parts.items():
+                tensors[f"{head}.mlp.experts.{index}.{part}.weight"] = value.contiguous()
+    assert sum(".mlp.experts.0." in name for name in tensors) == 6
+    save_file(tensors, source / "model.safetensors", {"format": "pt"})
+
+    copy = loader_utils._offline_quantize_to_fp8(str(source), "row", text_only = text_only)
+    auto = transformers.AutoModelForCausalLM if text_only else None
+    auto = auto or transformers.AutoModelForImageTextToText
+    with _qwen3_5_split_experts(config, copy):  # as FastModel loads the copy
+        loaded, info = auto.from_pretrained(copy, output_loading_info = True)
+    assert set(info["missing_keys"]) <= {"lm_head.weight"} and not info["unexpected_keys"], info
+    whole = model.model.language_model if text_only else model.model
+    state = loaded.model.state_dict()
+    for name, want in whole.state_dict().items():
+        got = state[name]
+        got = got.dequantize() if isinstance(got, kernel_utils.Float8Tensor) else got
+        assert (got.float() - want.float()).norm() <= 0.05 * want.float().norm(), name
+
+
 @pytest.mark.parametrize("lora", [True, False], ids = ["lora", "no-lora"])
 @pytest.mark.parametrize("family", FAMILIES)
 def test_a_16bit_save_takes_the_16bit_source_not_the_rounded_copy(
