@@ -9654,7 +9654,7 @@ export const he = {
     },
     announcement: {
       title: "הכירו את חלונית הצד החדשה",
-      createTitle: "תמונות, אודיו ווידאו, בעיצוב מחודש",
+      createTitle: "הכירו את Unsloth Creative Studio",
       learnMore: "מידע נוסף",
       description: "גלשו באינטרנט, פתחו קבצים ועקבו אחר כל שלב, ממש לצד הצ'אט.",
       editsTitle: "בדיקה, commit ו-push",

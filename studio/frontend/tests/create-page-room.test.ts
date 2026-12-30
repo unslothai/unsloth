@@ -14,22 +14,26 @@ const { view, store, load } = createShell();
 const { migrateCreateView, panelShown } = store;
 const now = () => panelShown(view.getState());
 
-test("a page seen for the first time opens on one large picture, and on the wall once that was chosen", () => {
-  assert.deepEqual(view.getState().single, { image: true, video: true });
-  view.getState().setSingle("image", false);
-  assert.deepEqual(view.getState().single, { image: false, video: true });
+test("the pages open on the wall, and on one large picture only where that was chosen", () => {
+  assert.deepEqual(view.getState().single, { image: false, video: false });
+  view.getState().setSingle("image", true);
+  assert.deepEqual(view.getState().single, { image: true, video: false });
 });
 
-test("what an older version stored unasked is dropped once; what was chosen stays", () => {
-  const old = { panelOpen: false, single: { image: false, video: false }, toolMenu: "closed", tileHeight: 300 };
-  assert.deepEqual(migrateCreateView(old, 3), { toolMenu: "closed", tileHeight: 300 });
-  assert.deepEqual(migrateCreateView({ ...old, panelOpen: true }, 3), { toolMenu: "closed", tileHeight: 300, panelOpen: true });
-  assert.deepEqual(migrateCreateView(old, 2), { toolMenu: "closed" });
+test("what a release stored is kept; what version 4 turned on for everyone is not", () => {
+  const old = { panelOpen: false, single: { image: true, video: false }, toolMenu: "closed", tileHeight: 300 };
+  const { panelOpen: _, ...chosen } = old;
+  assert.deepEqual(migrateCreateView(old, 3), chosen);
+  assert.deepEqual(migrateCreateView({ ...old, panelOpen: true }, 3), { ...chosen, panelOpen: true });
+  assert.equal("tileHeight" in migrateCreateView(old, 2), false);
   assert.deepEqual(migrateCreateView(undefined, 0), {});
-  assert.match(readSrc("features/create/create-store.ts"), /version: 4,\s*migrate: migrateCreateView,/);
+  assert.deepEqual(
+    migrateCreateView({ ...old, toolMenu: "hidden", audioToolMenu: "hidden", stripHidden: true }, 4),
+    { panelOpen: false, tileHeight: 300 },
+  );
 });
 
-test("the wall and closed settings chosen after the update are kept by the next visit", async () => {
+test("the view and closed settings chosen after the update are kept by the next visit", async () => {
   const stored = new Map<string, string>();
   const localStorage = {
     getItem: (key: string) => stored.get(key) ?? null,
@@ -51,13 +55,17 @@ test("the wall and closed settings chosen after the update are kept by the next 
     return { single, panelOpen };
   };
   const key = "unsloth_create_view";
-  stored.set(key, JSON.stringify({ state: { single: { image: false, video: false }, panelOpen: false }, version: 3 }));
-  assert.deepEqual(seen(), { single: { image: true, video: true }, panelOpen: null });
+  stored.set(key, JSON.stringify({ state: { single: { image: true, video: true }, panelOpen: null }, version: 4 }));
+  assert.deepEqual(seen(), { single: { image: false, video: false }, panelOpen: null });
   const page = visit();
-  page.setSingle("image", false);
+  page.setSingle("image", true);
   page.setPanelOpen(false);
-  for (const _ of [1, 2]) assert.deepEqual(seen(), { single: { image: false, video: true }, panelOpen: false });
-  assert.equal(JSON.parse(stored.get(key)!).version, 4);
+  for (const _ of [1, 2]) assert.deepEqual(seen(), { single: { image: true, video: false }, panelOpen: false });
+  assert.equal(JSON.parse(stored.get(key)!).version, 5);
+});
+
+test("the settings open by themselves from a page 1920px wide", () => {
+  assert.match(readSrc("features/create/create-layout.tsx"), /const WIDE_REM = 120;/);
 });
 
 test("the settings stand open on a wide page until they are closed, and stay as they were left", () => {
@@ -210,7 +218,7 @@ test("the page keeps room for one line of prompt, whatever is written; thumbnail
 
 test("an opened picture, its prompt and its thumbnails go by the window, not by the page beside the settings", () => {
   const at = viewerPlace(1920);
-  assert.deepEqual(at?.bar, { left: 550, width: 820, bottom: 16 });
+  assert.deepEqual(at?.bar, { left: 628, width: 664, bottom: 16 });
   assert.deepEqual([at?.side, at?.rail, at?.arrow], [166, 18, 98]);
   const small = viewerPlace(800)!;
   assert.equal(small.bar.left + small.bar.width / 2, 400);

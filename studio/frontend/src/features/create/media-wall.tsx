@@ -82,6 +82,7 @@ import {
   ExampleEntries,
   type ExampleUse,
   ExampleViewer,
+  type ToolStart,
   type WallExample,
   downloadExample,
   exampleKey,
@@ -671,18 +672,11 @@ export function ExampleTile({
         type="button"
         tabIndex={tabIndex}
         data-open=""
-        aria-label={
-          picking
-            ? `Select: ${example.name}`
-            : toolStart
-              ? `${toolStart.label}: ${example.name}`
-              : example.name
-        }
+        aria-label={picking ? `Select: ${example.name}` : example.name}
         aria-pressed={picking ? pick.ticked : undefined}
         onClick={(event) => {
           if (pick?.press(event)) return;
-          if (toolStart) act();
-          else setViewing(exampleKey(example));
+          setViewing(exampleKey(example));
         }}
         className={cn(
           "absolute inset-0 cursor-pointer rounded-[14px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
@@ -769,12 +763,6 @@ export function ExampleTile({
   );
 }
 
-export interface ToolStart {
-  label: string;
-  icon: IconSvgElement;
-  onPick: (example: WallExample) => void;
-}
-
 type PressTile = (
   id: string,
   event: MouseEvent<HTMLElement>,
@@ -854,6 +842,9 @@ export function MediaWall({
   const setViewing = useCreateView((s) => s.setViewing);
   const one: SingleKind = kind === "audio" ? "image" : kind;
   const mixed = useOnlyFavorites();
+  const single =
+    useCreateView((s) => kind !== "audio" && s.single[kind]) &&
+    !(toolStart || mixed);
   const asked = useCreateView((s) => s.subject[one]);
   const setSubject = useCreateView((s) => s.setSubject);
   const viewing = useCreateView((s) => s.viewing);
@@ -914,14 +905,6 @@ export function MediaWall({
   useEffect(() => (active ? () => setWatched(null) : undefined), [active]);
 
   const [settling, setSettling] = useState<readonly WallPending[]>([]);
-  const made = useMemo(
-    () => status !== "ready" || all.some(({ id }) => wallMedia(id) === kind),
-    [all, status, kind],
-  );
-  const single =
-    useCreateView((s) => kind !== "audio" && s.single[kind]) &&
-    (made || running.length > 0 || settling.length > 0) &&
-    !(toolStart || mixed);
   const [news, setNews] = useState("");
   const before = useRef<ReadonlySet<string>>(NOTHING);
   const runs = useCreateView((s) => (kind === "audio" ? 0 : s.runs[kind]));
@@ -1589,7 +1572,11 @@ export function MediaWall({
       )}
       {offered && onExample && active && (
         <ViewerPlace>
-          <ExampleViewer examples={offered} onUse={onExample} />
+          <ExampleViewer
+            examples={offered}
+            onUse={onExample}
+            toolStart={toolStart}
+          />
         </ViewerPlace>
       )}
       {picked.on && (

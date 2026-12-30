@@ -9518,7 +9518,7 @@ export const ko = {
     },
     announcement: {
       title: "새로운 사이드 패널을 만나 보세요",
-      createTitle: "새로워진 이미지, 오디오, 동영상",
+      createTitle: "Unsloth Creative Studio를 만나 보세요",
       learnMore: "자세히 알아보기",
       description: "채팅 바로 옆에서 웹을 탐색하고, 파일을 열고, 각 단계를 확인하세요.",
       editsTitle: "검토, 커밋, 푸시",

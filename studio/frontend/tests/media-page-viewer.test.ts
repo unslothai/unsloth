@@ -30,8 +30,11 @@ function slice(page: string, from: string, to: string): string {
 }
 
 test("the Images preview is a button named for its prompt", () => {
-  const preview = slice(readSrc("features/images/images-page.tsx"), "alt={selected.prompt}", "/>");
-  for (const attribute of ['role="button"', "tabIndex={0}", "aria-label={openImageLabel(t, selected.prompt)}"]) {
-    assert.ok(preview.includes(attribute), attribute);
+  const page = readSrc("features/images/images-page.tsx");
+  const opens = slice(page, "const opensPicture = {", "\n  };");
+  for (const attribute of ['role: "button"', "tabIndex: 0", 'openImageLabel(t, stageUpload || !selected ? "" : selected.prompt)']) {
+    assert.ok(opens.includes(attribute), attribute);
   }
+  assert.equal(page.match(/<img\s+\{\.\.\.opensPicture\}/g)?.length, 2);
+  assert.ok(page.includes("open={opensPicture}"));
 });

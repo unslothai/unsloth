@@ -9991,7 +9991,7 @@ export const id = {
     },
     announcement: {
       title: "Kenali panel samping baru",
-      createTitle: "Gambar, audio, dan video, dengan wajah baru",
+      createTitle: "Kenali Unsloth Creative Studio",
       learnMore: "Pelajari lebih lanjut",
       description: "Jelajahi web, buka file, dan ikuti setiap langkah, tepat di samping chat Anda.",
       editsTitle: "Tinjau, commit, dan push",

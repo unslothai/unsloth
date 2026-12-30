@@ -9414,7 +9414,7 @@ export const zhCN = {
     },
     announcement: {
       title: "认识全新的侧边面板",
-      createTitle: "图片、音频和视频，焕然一新",
+      createTitle: "认识 Unsloth Creative Studio",
       learnMore: "了解详情",
       description: "在聊天旁浏览网页、打开文件并查看每一步。",
       editsTitle: "查看、提交并推送",

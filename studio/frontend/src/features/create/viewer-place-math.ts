@@ -8,7 +8,7 @@ const NARROW = 704;
 const ARROW = 68;
 const RAIL_EDGE = 18;
 const RAIL_WIDTH = 80;
-const BAR_MAX = 820;
+const BAR_MAX = 664;
 const BAR_BOTTOM = 16;
 
 export function viewerPlace(width: number, scale = 1): MediaViewerPlace | null {

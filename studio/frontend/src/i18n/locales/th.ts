@@ -9689,7 +9689,7 @@ export const th = {
     },
     announcement: {
       title: "พบกับแผงด้านข้างใหม่",
-      createTitle: "รูปภาพ เสียง และวิดีโอ โฉมใหม่",
+      createTitle: "พบกับ Unsloth Creative Studio",
       learnMore: "ดูข้อมูลเพิ่มเติม",
       description: "ท่องเว็บ เปิดไฟล์ และติดตามทุกขั้นตอนได้ข้างแชตของคุณ",
       editsTitle: "ตรวจทาน คอมมิต และพุช",
