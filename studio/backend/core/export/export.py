@@ -1585,7 +1585,27 @@ class ExportBackend:
             else:
                 base_model = None
 
-            model_id = base_model or checkpoint_path
+            from utils.audio_tokens import (
+                _reset_english_only_whisper_prefix,
+                whisper_tokenizer_folder,
+            )
+
+            tokenizer_kw = {}
+            if not base_model:
+                tokenizer_folder = whisper_tokenizer_folder(checkpoint_path)
+                if tokenizer_folder is None:
+                    return False, (
+                        "This Whisper checkpoint was saved without its tokenizer, so its export could not "
+                        "write any text. Copy the tokenizer files of the model it was trained from into "
+                        "the checkpoint's folder, then export it again."
+                    )
+                if tokenizer_folder != Path(checkpoint_path).expanduser():
+                    logger.info(f"Taking the tokenizer from the run's folder: {tokenizer_folder}")
+                    tokenizer_kw = {"tokenizer_name": str(tokenizer_folder)}
+                    # The security scan read the checkpoint's folder, not the run's.
+                    trust_remote_code = False
+
+            model_id = base_model or tokenizer_kw.get("tokenizer_name") or checkpoint_path
 
             local_files_only = _hf_offline()
 
@@ -1712,9 +1732,11 @@ class ExportBackend:
                     trust_remote_code = trust_remote_code,
                     token = token,
                     local_files_only = local_files_only,
+                    **tokenizer_kw,
                     **_device_map_kw,
                     **_offload_kw,
                 )
+                _reset_english_only_whisper_prefix(tokenizer)
 
             elif self._audio_type == "snac":
                 logger.info("Loading as SNAC (Orpheus) audio model...")
