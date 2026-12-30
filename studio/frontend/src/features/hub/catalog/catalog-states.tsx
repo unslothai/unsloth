@@ -179,7 +179,7 @@ export function NetworkErrorState({
         <p className="max-w-md text-ui-12p5 leading-5 text-muted-foreground">
           {body}
         </p>
-        {tokenRejected || shown?.kind === "rate-limited" ? null : (
+        {tokenRejected ? null : (
           <p className="text-ui-11 text-muted-foreground/70">{message}</p>
         )}
       </div>
@@ -233,7 +233,7 @@ export function HubFailureHint({
       <div className="space-y-0.5">
         <p className="text-xs font-medium text-foreground">{title}</p>
         <p className="text-xs leading-relaxed text-muted-foreground">{body}</p>
-        {failure || !message ? null : (
+        {(failure && failure.kind !== "rate-limited") || !message ? null : (
           <p className="text-xs text-muted-foreground/70">{message}</p>
         )}
       </div>

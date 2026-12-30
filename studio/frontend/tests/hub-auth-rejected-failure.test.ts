@@ -154,4 +154,5 @@ test("the discovery feed names a refused token instead of an unreachable Hub", a
   assert.equal(states.match(/\{tokenRejected \? <UpdateTokenButton \/> : null\}/g)?.length, 2);
   assert.equal(states.match(/!offlineLike && !tokenRejected \? <UseModelScopeButton \/>/g)?.length, 2);
   assert.match(states, /openSettings\("general"\)/);
+  assert.match(states, /\(failure && failure\.kind !== "rate-limited"\) \|\| !message \? null/);
 });
