@@ -6278,7 +6278,8 @@ def _offload_store(hook):
 
 
 def _read_packed_layers_in_their_own_dtype(model):
-    """Accelerate in some Transformers 5 releases casts on-disk tensors to model dtype; fp16 overflows packed scales."""
+    """Older transformers has accelerate cast every on-disk tensor to the model dtype: packed INT4 turns to garbage,
+    an NVFP4 scale to infinity in fp16."""
     for module in model.modules():
         hook = _accelerate_offload_hook(module) if _is_compressed(module) else None
         if hook is None:

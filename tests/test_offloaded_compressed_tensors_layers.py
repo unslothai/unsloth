@@ -154,8 +154,10 @@ def _is_an_ordinary_offloaded_layer(layer, dtype):
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16], ids = ["bf16", "fp16"])
 @pytest.mark.parametrize("kind", ["fp8", "nvfp4", "int4"])
 def test_a_layer_on_disk_answers_like_one_in_memory(tmp_path, kind, dtype):
-    if kind != "fp8" and int(transformers.__version__.split(".")[0]) < 5:
-        pytest.skip("transformers 4 cannot load a packed layer to disk")
+    if kind == "nvfp4" and int(transformers.__version__.split(".")[0]) < 5:
+        pytest.skip(
+            "transformers 4 rounds the global scale of the layer in memory, so the two differ"
+        )
     if kind == "nvfp4" and dtype == torch.float16:
         pytest.skip("plain transformers unpacks NVFP4 to bf16 only")
     path = _checkpoint(tmp_path, kind)
@@ -266,7 +268,9 @@ def test_an_offloaded_packed_mxfp4_layer_stays_packed(wrapped):
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16], ids = ["bf16", "fp16"])
 def test_an_nvfp4_layer_on_disk_keeps_its_small_weights(tmp_path, monkeypatch, dtype):
     if int(transformers.__version__.split(".")[0]) < 5:
-        pytest.skip("transformers 4 cannot load a packed layer to disk")
+        pytest.skip(
+            "transformers 4 rounds the global scale of the layer in memory, so the two differ"
+        )
     monkeypatch.setitem(
         globals(), "nvfp4_tensors", lambda weight, _real = nvfp4_tensors: _real(weight * 0.2)
     )
