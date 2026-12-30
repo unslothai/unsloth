@@ -602,6 +602,7 @@ def _copy_chat_files(
     local_refs = set()
 
     def unavailable(old):
+        # Without a scope of their own, links open a local file of the same name.
         return f"{thread_id}@{stable_id('workspace', old, 'unavailable')}"
 
     if stored:
@@ -774,6 +775,7 @@ def _download_folder(db: Path, session_id: str, project: Optional[dict]) -> tupl
     owner, workspace = studio_db.split_import_session(session_id)
     folder = home / contents.CHAT_FILES / tools._sandbox_name(owner) / workspace
     if project:
+        # Never follow paths supplied by its database.
         root = project["rootPath"]
         leaf = PureWindowsPath(root).name if isinstance(root, str) else ""
         if contents.is_plain_name(leaf):
