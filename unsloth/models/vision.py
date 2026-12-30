@@ -8157,9 +8157,9 @@ class FastBaseModel:
             float32_mixed_precision = float32_mixed_precision,
             patch_modules_to_save = True,
         )
-        from .llama import _match_promoted_copies
+        from .llama import _unfreeze_modules_to_save
 
-        _match_promoted_copies(model)
+        _unfreeze_modules_to_save(model)
         freeze_peft_variant_weights(model)
         if full_finetuning:
             # prepare_model_for_training re-enabled every parameter, a kept wrapper's siblings too.
