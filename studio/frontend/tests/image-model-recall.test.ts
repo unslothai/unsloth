@@ -130,7 +130,6 @@ test("recalling a quantized model carries the selected adapters into its load", 
     const pending = scope.pendingRecalledGeneration.current as { allowOversized?: boolean } | null;
     assert.equal(pending?.allowOversized, false);
 
-    // While the model loads, the form goes on to the next picture; the loaded model then sets its own steps.
     const sent: unknown[] = [];
     const next = { ...scope.generateForm, workflow: "edit", prompt: "a lighthouse", negativePrompt: "", seed: "" };
     const render = (over: Record<string, unknown>) => {
@@ -161,7 +160,6 @@ test("recalling a quantized model carries the selected adapters into its load", 
     assert.deepEqual(sent, [
       [false, { workflow: "create", prompt: "a teapot", negativePrompt: "letters", steps: 4, seed: "47", loras: [] }],
     ]);
-    // A refused picture whose LoRAs fit is drawn as it is, whatever LoRAs the form has now.
     const refused = { ...scope.generateForm, loras: [{ id: "org/refused", weight: 1 }] };
     const drawn: unknown[] = [];
     await recall({

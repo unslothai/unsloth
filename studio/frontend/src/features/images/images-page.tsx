@@ -1751,7 +1751,6 @@ function reportLoadFailure(failure: unknown, fallback: string): void {
 }
 
 type Busy = "loading" | "unloading" | "generating" | null;
-/** What Generate reads from the form. The choices kept for each model (sampler, shift, enhancer) are read when it has loaded. */
 type GenerateForm = {
   workflow: WorkflowId;
   prompt: string;
@@ -6075,7 +6074,6 @@ export function ImagesPage({
   const runsHere = externalModelId === null;
   const modelShown = status?.loaded ? status.model_ref : null;
   const handleGenerate = useCallback(async (toQueue = false, submitted?: GenerateForm) => {
-    // A Generate that had to load its model first draws what was submitted, not the next picture in the form.
     const form = submitted ?? generateForm;
     const {
       workflow, prompt, negativePrompt, width, height, guidance, seed, pickedBatchSize, count, loras,
@@ -6847,7 +6845,6 @@ export function ImagesPage({
   useEffect(() => {
     if (loraRefusal === null || busy !== null) return;
     setLoraRefusal(null);
-    // The reload takes the LoRAs of the form, so another choice since then is a new picture.
     if (tryLoras) reloadWithLoras(true, loraRefusal.form.loras === loras ? loraRefusal.form : undefined);
     else offerLoraReload(loraRefusal.message);
   }, [loraRefusal, busy, tryLoras, loras, reloadWithLoras, offerLoraReload]);
@@ -6895,7 +6892,6 @@ export function ImagesPage({
       return;
     }
     pendingRecalledGeneration.current = null;
-    // Asked of this computer's model: never sent to a connected one picked since.
     if (externalModelId !== null) return;
     const submitted = submittedForm(pending.form, generateForm);
     const tab = WORKFLOW_TABS.find(

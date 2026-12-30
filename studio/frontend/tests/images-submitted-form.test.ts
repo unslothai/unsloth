@@ -32,7 +32,6 @@ test("steps nobody chose are the loaded model's, also when the next picture alre
 
 const page = readSrc("features/images/images-page.tsx");
 
-/** The effect of the page that contains `part`, run once with `scope`. */
 function runEffect(part: string, scope: Record<string, unknown>) {
   const tree = ts.createSourceFile("page.tsx", page, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let code = "";
