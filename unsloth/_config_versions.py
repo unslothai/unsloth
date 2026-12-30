@@ -310,6 +310,26 @@ def _tie_of_the_text_part(config, cls):
     return True
 
 
+def _name_the_tie_in_saved_configs(base):
+    """transformers 4 leaves a tie at the top out of config.json, and 5.0 to 5.15 then read the model as not tied."""
+    to_diff_dict = base.to_diff_dict
+
+    @functools.wraps(to_diff_dict)
+    def saved(self):
+        output, name = to_diff_dict(self), "tie_word_embeddings"
+        try:
+            if name not in output and getattr(self, name, None) is True:
+                text = self.get_text_config(decoder = True)
+                # The text part decides in transformers 4.
+                if text is not self and getattr(text, name, None) is True:
+                    output[name] = True
+        except Exception as e:
+            logger.info(f"Unsloth: Left a saved config as it is ({e})")
+        return output
+
+    base.to_diff_dict = saved
+
+
 def fix_transformers_configs_of_other_versions():
     try:
         import transformers
@@ -353,4 +373,6 @@ def fix_transformers_configs_of_other_versions():
         return output
 
     base.get_config_dict = classmethod(read)
+    if transformers_4:
+        _name_the_tie_in_saved_configs(base)
     setattr(base, _PATCH_FLAG, True)
