@@ -2787,14 +2787,11 @@ export function ImagesPage({
     : !external && status?.loaded === true && status.supports_guidance === false;
   const maxSteps = remote
     ? maxStepsFor(remote.family)
-    : !external && status?.loaded === true
+    : !external && !pickInFlight && status?.loaded === true
       ? maxStepsFor(status.family)
       : null;
-  useEffect(() => {
-    if (maxSteps === null || steps <= maxSteps) return;
-    if (restoredRecipe.current) restoredRecipe.current.cutTo = maxSteps;
-    setSteps(maxSteps);
-  }, [maxSteps, steps]);
+  // Never written back to the form: during a pick it already holds the next model's steps.
+  const effectiveSteps = maxSteps === null ? steps : Math.min(steps, maxSteps);
   const effectiveGuidance = guidanceFixed
     ? ((remote ? remote.defaults : status?.generation_defaults)?.guidance ?? DEFAULT_GEN.guidance)
     : guidance;
@@ -3638,8 +3635,7 @@ export function ImagesPage({
     restoredRecipe.current = null;
     // Also when another window or device loaded it.
     seededModel.current.restored = loaded.model_ref;
-    const { recipe, shown, cutTo } = restored;
-    setSteps((cur) => (cur === cutTo ? recipe.steps : cur));
+    const { recipe, shown } = restored;
     // Its LoRAs are this family's, so the family change must not drop them.
     prevLoraFamilyRef.current = loaded.family ?? null;
     setShiftState((cur) => ({ ...cur, key: samplerKeyOf(loaded) }));
@@ -5963,7 +5959,7 @@ export function ImagesPage({
     </>
   );
 
-  const tierNow = { width, height, steps, guidance: effectiveGuidance };
+  const tierNow = { width, height, steps: effectiveSteps, guidance: effectiveGuidance };
   const recommended = shownSettings?.recommended;
   const tiers = qualityTiers(
     recommended
@@ -5972,7 +5968,7 @@ export function ImagesPage({
     maxSteps ?? STEPS_REQUEST_MAX,
   );
   const settingsChanged =
-    steps !== imageDefaultRecipe.steps ||
+    effectiveSteps !== imageDefaultRecipe.steps ||
     effectiveGuidance !== imageDefaultRecipe.guidance ||
     sizeChanged({ width, height }, imageDefaultRecipe, ownStartSize && !remote);
   const applyModelSettings = (recipe: Recipe) => {
@@ -6652,7 +6648,7 @@ export function ImagesPage({
         ? image.model_kind === "connection" && image.model === external.modelId
         : image.model_kind !== "connection" && recipeModelToReload(image, status, ggufQuantLabel) === null,
     );
-    const full = { ...size, steps: maxSteps !== null ? Math.min(steps, maxSteps) : steps, guidance: 0 };
+    const full = { ...size, steps: effectiveSteps, guidance: 0 };
     const run = drafting ? draftSettings(full, sizeLimits) : full;
     return estimateSeconds(
       {
@@ -6666,7 +6662,7 @@ export function ImagesPage({
       history,
       cloud,
     );
-  }, [cloud, batchSize, controlnetEngaged, count, detailerOn, drafting, editSize, external, height, hires, hiresCapability, images, maxSteps, sizeLimits, sourceDims, status, steps, unifiedEdit, width, workflow]);
+  }, [cloud, batchSize, controlnetEngaged, count, detailerOn, drafting, editSize, external, height, hires, hiresCapability, images, effectiveSteps, sizeLimits, sourceDims, status, unifiedEdit, width, workflow]);
   const compareSdControls = sdCaps;
   const compareContext = useMemo<CompareContext>(
     () => ({
@@ -8811,7 +8807,7 @@ export function ImagesPage({
                   kind="image"
                   model={shownModel}
                   settings={shownSettings}
-                  current={{ steps, guidance, width, height }}
+                  current={{ steps: effectiveSteps, guidance, width, height }}
                   changed={settingsChanged}
                   newSize={sizeChanged({ width, height }, imageDefaultRecipe, true)}
                   onApply={applyModelSettings}
@@ -8835,7 +8831,7 @@ export function ImagesPage({
                           ? `The loaded model is distilled to ${maxSteps} steps, one output head per step: it runs 1 to ${maxSteps}, and the reference workflows use ${maxSteps}.`
                           : "Number of denoising steps. Start with the selected model's default; more steps take longer and may not improve quality."
                       }
-                      value={maxSteps !== null ? Math.min(steps, maxSteps) : steps}
+                      value={effectiveSteps}
                       min={1}
                       max={maxSteps ?? stepsSliderMax(startSteps, steps)}
                       step={1}
@@ -9153,7 +9149,7 @@ export function ImagesPage({
                     modelName={status?.repo_id ?? null}
                     width={width}
                     height={height}
-                    steps={steps}
+                    steps={effectiveSteps}
                     guidance={effectiveGuidance}
                     onRun={runCompare}
                   />
