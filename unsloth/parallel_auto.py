@@ -47,6 +47,8 @@ _ACTIVATION_SHARE = 0.2
 _EP_ACTIVATION_SHARE = 0.27
 # The GGUF sizes count every expert adapter; a prequantized bitsandbytes stack's are undercounted.
 _EP_GGUF_ACTIVATION_SHARE = 0.22
+# FORCE_FLOAT32 models train without autocast on a float16 card: activations take twice the bytes.
+_FORCED_FLOAT32_ACTIVATIONS = 2
 # Layers kept on the GPU by offload_layers = N: the running one plus prefetch_depth (2).
 _EP_SWAP_SLOTS = 3
 _LORA_RANK = 16  # get_peft_model's default r
@@ -554,7 +556,8 @@ def _gguf_moe_estimate(call, probe):
         if architecture not in _EP_AUTO_GGUF or not _fused_experts_transformers():
             return None
         mode = os.environ.get("UNSLOTH_FROZEN_TABLE", "auto").strip().lower()
-        loaded = _loaded_dtype(call.get("dtype") or call.get("torch_dtype"), _loader_precision()[0])
+        supports_bf16, force_float32 = _loader_precision()
+        loaded = _loaded_dtype(call.get("dtype") or call.get("torch_dtype"), supports_bf16)
         sizes = _gguf_moe_sizes(
             architecture, tensors, 4 if loaded == "float32" else 2, tables = mode != "gpu"
         )
@@ -567,6 +570,10 @@ def _gguf_moe_estimate(call, probe):
     except Exception:
         return None
     probe["refusal"] = "a gguf_file load is not sized for block swap"
+    wide = 1
+    if loaded == "float16" and _forced_float32([_EP_AUTO_GGUF[architecture]], force_float32):
+        wide = _FORCED_FLOAT32_ACTIVATIONS
+        probe["share"] = wide * _ACTIVATION_SHARE
     full_state = training_state_bytes(lora, grad_itemsize = 4)
     if ep is not None:
         mine = lora - expert_lora + expert_lora // ep
@@ -580,7 +587,7 @@ def _gguf_moe_estimate(call, probe):
             experts = experts,
             weights = base + adapters,
             state = state,
-            share = _EP_GGUF_ACTIVATION_SHARE,
+            share = wide * _EP_GGUF_ACTIVATION_SHARE,
             refusal = "it is not measured with packed GGUF experts",
         )
     return weights + 4 * lora, full_state, 0
@@ -988,7 +995,9 @@ def _resolve(
     try:
         weights, state, held, *rest = estimate()
         capacity, total = _budget(held, *rest)
-        fits, need = decide(weights, state, capacity, total)
+        fits, need = decide(
+            weights, state, capacity, total, share = (offload or {}).get("share", _ACTIVATION_SHARE)
+        )
         entry = dict(
             fits = bool(fits),
             need = need,
@@ -1616,6 +1625,19 @@ def _quant_skip_modules(model_types):
     return list(SKIP_QUANTIZATION_MODULES) + list(_architecture_skip_modules(model_types))
 
 
+def _forced_float32(model_types, force_float32):
+    """Whether the loader trains these model types in float32 on a card without bf16."""
+    joined = ",".join(model_types) + ","
+    return any(
+        f in joined or any(f == t.replace("-", "").replace("_", "") for t in model_types)
+        for f in force_float32
+    )
+
+
+def _norm_numel(tensors):
+    return sum(math.prod(s) if s else 1 for n, _, s in tensors if "norm" in n.lower())
+
+
 def _loaded_dtype(dtype, supports_bf16):
     text = "" if dtype is None else str(dtype).lower()
     if dtype is None or text == "auto":
@@ -2055,13 +2077,10 @@ def resolve_for_load(loader, args, kwargs):
             probe["refusal"] = _checkpoint_block_swap_refusal(
                 name, call, revision, tensors, model_types
             )
-        joined = ",".join(model_types) + ","
-        if loaded == "float16" and any(
-            f in joined or any(f == t.replace("-", "").replace("_", "") for t in model_types)
-            for f in force_float32
-        ):
+        forced = loaded == "float16" and _forced_float32(model_types, force_float32)
+        if forced and full:
             raise ValueError(
-                f"{model_types[0]} loads in a forced float32 mode on float16; not sized"
+                f"{model_types[0]} loads in a forced float32 mode on float16; full finetuning is not sized"
             )
         if full:
             # Mirrors FastBaseModel.post_patch_model, which decides when master weights are fp32.
@@ -2092,6 +2111,10 @@ def resolve_for_load(loader, args, kwargs):
             fp8 = fp8,
         )
         weights, trainable = checkpoint_estimate(tensors, **sizing)
+        if forced:
+            # The frozen weights stay in float16 and only the norms load in float32.
+            weights += 2 * _norm_numel(tensors)
+            probe["share"] = _FORCED_FLOAT32_ACTIVATIONS * _ACTIVATION_SHARE
         if full:
             largest_trainable = max((math.prod(s) if s else 1 for _, _, s in tensors), default = 0)
         else:  # a LoRA A / B matrix: rank x the widest dimension
@@ -2141,6 +2164,9 @@ def resolve_for_load(loader, args, kwargs):
                     weights,
                     trainable,
                 )
+                if forced and probe.get("ep") is not None:
+                    ep_share = probe["ep"].get("share", _EP_ACTIVATION_SHARE)
+                    probe["ep"]["share"] = _FORCED_FLOAT32_ACTIVATIONS * ep_share
             except Exception as exc:
                 probe["ep_why"] = f"could not size expert parallel ({type(exc).__name__}: {exc})"
         return weights, state, 0
