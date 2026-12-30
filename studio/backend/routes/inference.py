@@ -16515,8 +16515,11 @@ def _gguf_runtime_bytes(
     try:
         from core.inference.llama_cpp import (
             _ASSUMED_MAX_VOCAB,
+            _CACHE_TYPE_K_FLAGS,
+            _CACHE_TYPE_V_FLAGS,
             _batch_ubatch_for_mmproj,
             _embedding_batch_ubatch,
+            _extra_args_set_any_flag,
             _pooled_auto_ctx_cap,
         )
         from core.inference.llama_cpp import effective_ctx_checkpoints_for_caps
@@ -16527,6 +16530,10 @@ def _gguf_runtime_bytes(
 
         probe = _probe_backend()
         probe._model_identifier = model_identifier
+        # Auto sends no type, so a type here was picked, as in load_model.
+        probe._kv_type_picked = bool((cache_type_kv or "").strip()) or _extra_args_set_any_flag(
+            llama_extra_args, _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS
+        )
         probe._read_gguf_metadata(gguf_path)
         # getattr because stand-ins may lack the build probe.
         try:

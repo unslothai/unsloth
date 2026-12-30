@@ -79,6 +79,26 @@ def test_inkling_switch_restores_the_uncut_bias(monkeypatch):
     assert _price("q8_0", 262144) >= 512 * (8 * 24 + 4) * 262144 > 4 * new
 
 
+@pytest.mark.parametrize(
+    "kv, extras",
+    [("q8_0", None), (None, ["-ctk", "q8_0", "-ctv", "q8_0"])],
+    ids = ["field", "extras"],
+)
+def test_memory_estimate_prices_a_picked_type_like_the_launch(monkeypatch, kv, extras):
+    import routes.inference as ri
+
+    def estimate():
+        b = _inkling2_mini(VULKAN)
+        monkeypatch.setattr(b, "_read_gguf_metadata", lambda *a, **k: None)
+        monkeypatch.setattr(ri, "_probe_backend", lambda: b)
+        return ri._gguf_runtime_bytes("x.gguf", 262144, extras, 1, kv).compute_bytes
+
+    new = estimate()
+    monkeypatch.setenv(_INKLING2_VULKAN_QUANTIZED_FIT_ENV, "0")
+    old = estimate()
+    assert 0 < 3 * new < old
+
+
 @pytest.fixture(scope = "module")
 def replay(tmp_path_factory):
     old = os.environ.get("LAUNCH_PLAN_RELEASE")
