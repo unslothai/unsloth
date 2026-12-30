@@ -71,6 +71,7 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_GRAPH_SMALL_CACHE_MOE",
@@ -114,6 +115,7 @@ ALL = (
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
     "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
+    "LLAMA_MOE_PROMPT_JOIN",
     "LLAMA_KV_LEND_KEEP",
     "LLAMA_KV_LEND_KEEP",
     "LLAMA_MOE_PROMPT_CHAIN",
@@ -4522,6 +4524,84 @@ def test_a_12_gb_rtx_50_keeps_the_lookahead_after_the_chat_memory_grew(
     assert _run(_build(tmp_path, libs), args, env = env, **kw)[1][WHOLE_MAX] == "0.3"
 
 
+JOIN = "LLAMA_MOE_PROMPT_JOIN"
+WIDE_GROUPS = {
+    JOIN: "2",
+    "LLAMA_MOE_LAYER_MAJOR_BATCH": "6144",
+    "LLAMA_MOE_PROMPT_LEND": "1",
+    "LLAMA_BATCH_CUTS_BALANCE": "0",
+    "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB": "480",
+}
+ONE_LONG_CHAT = [
+    *_from_ram("1536"),
+    *("--batch-size", "3072", "-c", "131072", "--parallel", "1"),
+    *("--cache-type-k", "q8_0", "--cache-type-v", "q8_0", *MTP),
+]
+
+
+def _wide_groups(
+    tmp_path,
+    args = ONE_LONG_CHAT,
+    *,
+    lacks = "",
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    kw = {
+        "arch": "qwen4exp",
+        "cuda_sm": 86,
+        "gpu_free_mib": (11905,),
+        "link_gbps": 31.5,
+        "table_in_ram": True,
+        **kw,
+    }
+    reads = (CHAIN, EXPERTS_AT, LAYER, *WIDE_GROUPS)
+    libs = {"libllama.so.1.1.1": tuple(x for x in reads if x != lacks)}
+    env = _run(_build(at, libs), args, **{**kw, "env": {**LENDS, **kw.get("env", {})}})[1]
+    return {k: v for k, v in env.items() if k in WIDE_GROUPS}
+
+
+def test_a_12_gb_rtx_30_reads_prompts_in_groups_of_6144_tokens(tmp_path, linux, monkeypatch):
+    assert _wide_groups(tmp_path) == WIDE_GROUPS
+    monkeypatch.setenv("UNSLOTH_MOE_GROUPS", "off")
+    assert _wide_groups(tmp_path) == {}
+    monkeypatch.delenv("UNSLOTH_MOE_GROUPS")
+    for off in ("0", "off"):
+        monkeypatch.setenv("UNSLOTH_MOE_PROMPT_JOIN", off)
+        assert _wide_groups(tmp_path) == {}
+    monkeypatch.delenv("UNSLOTH_MOE_PROMPT_JOIN")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert _wide_groups(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"lacks": JOIN},
+        {"lacks": "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB"},
+        {"lacks": LAYER},
+        {"cuda_sm": 89},
+        {"cuda_sm": 120},
+        {"cuda_sm": None},
+        {"link_gbps": 15.76},
+        {"link_gbps": None},
+        {"gpu_free_mib": (15000,)},
+        {"table_in_ram": False},
+        {"args": [*ONE_LONG_CHAT, "--parallel", "2"]},
+        {"args": [*ONE_LONG_CHAT, "--batch-size", "1536"]},
+        {"args": [*ONE_LONG_CHAT, "--cache-type-k", "f16", "--cache-type-v", "f16"]},
+        {"args": [*ONE_LONG_CHAT, "-c", "32768"]},
+    ],
+)
+def test_no_groups_of_6144_tokens_where_untimed(tmp_path, linux, case):
+    assert _wide_groups(tmp_path, **case) == {}
+
+
+@pytest.mark.parametrize("name", [*WIDE_GROUPS][1:])
+def test_a_user_value_keeps_today_s_groups(tmp_path, linux, name):
+    assert _wide_groups(tmp_path, env = {name: "7"}) == {name: "7"}
+
+
 KEEP = "LLAMA_KV_LEND_KEEP"
 GIVES_BACK = {
     KEEP: "2",
@@ -5324,6 +5404,21 @@ def test_the_lookup_table_is_in_ram_when_llama_cpp_keeps_it_there(
     env = {} if once is None else {"LLAMA_LAZY_READ_ONCE": once}
     out = backend._pin_opt_in_spawn_env(cmd, env, (0,)) or {}
     assert (out.get(ONE_PASS) == "auto") is on
+
+
+@pytest.mark.parametrize("lazy", [None, "off"])
+def test_more_ram_for_larger_prompt_groups_is_counted_with_the_lookup_table(monkeypatch, lazy):
+    cls, mib = lc.LlamaCppBackend, 1024 * 1024
+    named = {"per_layer_token_embd.weight": 10986 * mib}
+    monkeypatch.setattr(cls, "_gguf_tensor_scan", lambda self, p: ("qwen4exp", named, 20928 * mib))
+    need = 20928 + 10986 + lc._LAZY_READ_ONCE_SPARE_MIB + lc._HOST_RAM_HEADROOM_MIB
+    backend = cls.__new__(cls)
+    cmd = ["llama-server", "-m", Q4_GGUF, *(("--lazy-mode", lazy) if lazy else ())]
+    env = {"LLAMA_LAZY_READ_ONCE": "1"}
+    for free, extra, fits in ((need, 0, True), (need + 299, 300, False), (need + 300, 300, True)):
+        monkeypatch.setattr(cls, "_host_ram_budget_mib", lambda self: free)
+        assert backend._lookup_table_in_ram(cmd, env, extra) is fits
+    assert {row.table_ram_extra_mib for row in lc._PIN_OPT_INS if row.env == JOIN} == {300}
 
 
 INKLING_16_GB = [
@@ -6344,7 +6439,7 @@ def test_experts_partly_iq4_xs_get_the_prompt_chain_on_a_16_gb_rtx_50(tmp_path, 
         b._detected_gpu_count = case.get("cards", 1)
         b._single_cuda_gpu_sm = lambda gpu: case.get("sm", 120)
         b._nvidia_host_links = lambda: {0: case.get("link", 15.752)}
-        b._lookup_table_in_ram = lambda cmd, env: case.get("table", True)
+        b._lookup_table_in_ram = lambda cmd, env, extra_mib = 0: case.get("table", True)
         b._gguf_tensor_scan = lambda model: (None, {}, int(gib * (1 << 30)))
         b._as_auto_fit_target = case.get("typed")
         monkeypatch.setattr(lc, "_gguf_weight_types", lambda model: (frozenset(types), frozenset()))

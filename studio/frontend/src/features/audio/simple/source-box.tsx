@@ -33,7 +33,10 @@ import { cn } from "@/lib/utils";
 import type { AudioGalleryClip } from "../api";
 import { type AudioSourceSelection, clipReference } from "../audio-run-request";
 import { formatSeconds } from "../components/waveform-peaks";
-import type { AudioSourceStatus } from "../hooks/audio-source-state";
+import {
+  type AudioSourceStatus,
+  sourceCardEmpty,
+} from "../hooks/audio-source-state";
 import { recordingSupported, useAudioSource } from "../hooks/use-audio-source";
 import { nameOfSource } from "../records/record-name";
 import { useElapsed } from "../records/clock";
@@ -145,7 +148,7 @@ export function SourceBox({
     multiple: false,
     disabled: !active || status.phase === "recording",
   });
-  const gone = status.phase === "error" || status.phase === "expired";
+  const gone = sourceCardEmpty(status);
   const ways = [
     <button
       key="file"

@@ -49,6 +49,7 @@ export {
   type LocalModelListResponse,
   type ModelInventoryFormat,
   type ModelInventoryRuntime,
+  type ModelPart,
   type ScanFolderInfo,
 } from "./api";
 export {
