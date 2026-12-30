@@ -109,6 +109,36 @@ def test_codes_live_only_while_the_layer_is_there():
     assert [s.quantizations for s in states] == [2, 2]
 
 
+def test_codes_made_while_decoding_serve_a_training_step():
+    layer = _linear()
+    (state,), swapper = _streamed(layer)
+    IL._STREAM_SCRATCH.clear()
+    with torch.inference_mode():
+        swapper.enter(0)
+    assert state.ready
+    # left() may come twice, and arrived() again without it.
+    swapper.leave(0)
+    swapper.blocks[0].follower.left()
+    swapper.enter(0)
+    swapper.blocks[0].follower.arrived()
+    tensors = [state.wq, state.ws, *(t for made in IL._STREAM_SCRATCH.values() for t in made)]
+    assert not any(t.is_inference() for t in tensors)
+    a = torch.ones(128, requires_grad = True)
+    x = a.bfloat16() * torch.randn(4, 128).bfloat16()
+    y = x @ IL.dequantize_weight(state.wq, state.ws, torch.bfloat16).t()
+    y.float().sum().backward()
+    assert a.grad is not None
+
+
+def test_a_layer_kept_on_the_card_for_generate_runs_in_16_bit():
+    layer = _linear()
+    (state,), swapper = _streamed(layer)
+    layer.weight.data = swapper.host[0][0].clone()  # no arrived() then
+    x = torch.randn(4, 128).bfloat16()
+    assert not state._use_fp8(x) and not state.offloaded
+    assert torch.equal(state.matmul(x, layer.weight), x @ layer.weight.t())
+
+
 def test_the_weight_in_host_ram_is_never_written():
     layers = [_linear()]
     (state,), swapper = _streamed(*layers)
