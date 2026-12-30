@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 
+import { VOICE_OPTION_NAMES } from "./audio-options.ts";
 import type { AudioSourceSelection, ConvertMode } from "./audio-run-request";
 import type { EditDelivery, EditMode } from "./edit-adapters";
 
@@ -41,7 +42,12 @@ export function clipRecipe(
   for (const [name, value] of Object.entries(kept))
     if (scalar(value) && name !== "seed" && name !== voiceOption)
       options[name] = value;
-  const ready = (voiceOption && kept[voiceOption]) ?? settings.voice;
+  // An older clip can hold its ready-made voice under another of the names.
+  const older = VOICE_OPTION_NAMES.map((name) => kept[name]).find(scalar);
+  const ready =
+    (voiceOption && kept[voiceOption]) ??
+    settings.voice ??
+    (voiceOption ? older : null);
   return {
     voice: clip.voice_id
       ? { source: "saved", voiceId: clip.voice_id, builtin: null }

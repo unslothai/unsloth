@@ -2947,6 +2947,7 @@ def _native_condition_images(
         edit_start_side,
         fit_photo_to_output,
         match_source_size,
+        off_by_rounding,
         reference_output_size,
     )
     from core.inference.diffusion_flux3 import is_flux3_family, match_reference, reference_matches
@@ -2972,11 +2973,8 @@ def _native_condition_images(
     if getattr(fam, "name", None) == "flux.1-kontext":
         images[0] = fit_photo_to_output(images[0], int(width), int(height))
     if getattr(fam, "edit_output_size", False) and images[0].size != (width, height):
-        # Off by the grid's rounding only: scale it, the padding below would add a white border.
-        sw, sh = images[0].size
-        scale = math.sqrt(width * height / float(sw * sh))
-        off = max(abs(sw * scale - width), abs(sh * scale - height))
-        if off <= fam.dimension_multiple:
+        # Scale it, the padding below would add a white border.
+        if off_by_rounding(images[0].size, int(width), int(height), fam.dimension_multiple):
             images[0] = images[0].resize((int(width), int(height)), Image.LANCZOS)
     target = float(width) / float(height)
     mask_index = 1 if getattr(localized_edit, "mode", None) == "mask" else None
@@ -7598,6 +7596,17 @@ class SdCppDiffusionBackend:
                                 "the model in RAM. Details: %s",
                                 str(exc)[:300],
                             )
+                            in_ram = replace(
+                                in_ram,
+                                offload_flags = _with_mmap_when_ram_short(
+                                    in_ram.offload_flags,
+                                    state.files,
+                                    getattr(engine, "binary", None),
+                                    state.device,
+                                    cancel,
+                                    getattr(state.family, "name", None),
+                                ),
+                            )
                             with self._lock:
                                 if self._state is state:
                                     self._state = in_ram
@@ -7960,6 +7969,8 @@ class SdCppDiffusionBackend:
                 "For transparent output on the native engine, raise Guidance above 1 (upstream uses 6)."
             )
         conditioning["notes"] = notes
+        from core.inference.diffusion import _generation_defaults_for
+
         lora_reason = diffusion_lora.lora_unavailable_reason(
             engine = "sd_cpp", family = state.family.name, model_kind = "gguf", transformer_quant = None
         )
@@ -7991,6 +8002,9 @@ class SdCppDiffusionBackend:
             "transformer_cache": None,
             **self._metal_vae_conv_status(state),
             "resolved": state.resolved,
+            "generation_defaults": _generation_defaults_for(
+                state.repo_id, state.gguf_filename, state.base_repo, family = state.family
+            ),
             "engine": "sd_cpp",
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,

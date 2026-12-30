@@ -35,6 +35,7 @@ from .fp8 import _is_transposed_view as _nvfp4_is_transposed_view
 # UNSLOTH_NVFP4_TRACED_OPAQUE=0 restores the dense-dequantize order in matmul_lora.
 _NVFP4_TRACED_OPAQUE = os.environ.get("UNSLOTH_NVFP4_TRACED_OPAQUE", "1") != "0"
 from .nvfp4 import NVFP4QuantState, nvfp4_dequantize, nvfp4_linear, nvfp4_lora_first
+from ..out_of_memory import is_out_of_memory
 
 # torch.cuda.amp.custom_fwd is deprecated from 2.4.
 import torch
@@ -1013,7 +1014,7 @@ def _nf4_kernels_failed(error):
     global _USE_NF4_KERNELS
     if (
         torch.compiler.is_compiling()
-        or isinstance(error, torch.cuda.OutOfMemoryError)
+        or is_out_of_memory(error)
         or type(error).__module__.startswith("torch._dynamo")
     ):
         return False

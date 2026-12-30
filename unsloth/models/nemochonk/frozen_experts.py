@@ -10,6 +10,7 @@ import torch
 import torch.nn.functional as F
 
 from ...rocm_build import is_rocm_torch
+from ...out_of_memory import out_of_memory_errors
 
 __all__ = ["frozen_experts", "clamped_relu2_fwd", "clamped_relu2_bwd", "clamped_relu2_bwd_dot"]
 
@@ -131,7 +132,7 @@ def _kernel_ok(index, dtype):
             and torch.equal(rows.view(-1), bwd)
             and torch.allclose(dot, want_dot, rtol = 1e-4)
         )
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception:
         return False

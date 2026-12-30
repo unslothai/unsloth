@@ -68,7 +68,8 @@
  "utils/models/model_config.py": [
   "D1Model",
   "d1_omni",
-  "latest"
+  "latest",
+  "voxtral"
  ],
  "utils/transformers_latest.py": [
   "-bnb-4bit",
