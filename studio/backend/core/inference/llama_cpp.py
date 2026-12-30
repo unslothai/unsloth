@@ -6410,20 +6410,20 @@ class _FileCheck:
         with self._changed:
             return any(digest != self._expected[path] for path, digest in self._found.items())
 
-    def wait(self) -> None:
-        """Until every file matches, one is damaged (raises) or the load is cancelled (returns)."""
-        self.awaited = True
-        try:
-            while not self._stopped():
-                self._refuse_damaged()
-                with self._changed:
-                    if not self._readers and not self._queue:
-                        break
-                    self._changed.wait(0.25)
-            if not self._stopped():
-                self._refuse_damaged()
-        finally:
-            self.awaited = False
+    def wait(self) -> bool:
+        """Until every file matches, one is damaged (raises) or the load is cancelled. Whether that took any time."""
+        waited, self.awaited = False, True
+        while not self._stopped():
+            self._refuse_damaged()
+            with self._changed:
+                if not self._readers and not self._queue:
+                    break
+                self._changed.wait(0.25)
+                waited = True
+        if not self._stopped():
+            self._refuse_damaged()
+        self.awaited = False
+        return waited
 
     def close(self) -> None:
         self._closed = True
@@ -75698,16 +75698,17 @@ class LlamaCppBackend:
         if getattr(self, "_health_wait_cancelled", False) and not check.damaged:
             return False
         try:
-            check.wait()
+            waited = check.wait()
         except DamagedModelFile:
             self._kill_process()
             raise
+        if not healthy:
+            return False
         if cancelled():
             logger.info("Load cancelled while its files were checked")
             self._health_wait_cancelled = True
             return False
-        process = self._process
-        return healthy and process is not None and process.poll() is None
+        return not waited or (self._process is not None and self._process.poll() is None)
 
     def _wait_for_health(
         self,
