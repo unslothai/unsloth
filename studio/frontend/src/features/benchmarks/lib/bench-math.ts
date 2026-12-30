@@ -1670,16 +1670,73 @@ export function footerLines(run: BenchRun): string[] {
     m.studioVersion ? `Unsloth ${m.studioVersion}` : "",
     new Date(run.createdAt).toISOString().slice(0, 10),
   ].filter(Boolean);
-  const outside = m.outsideRequests ?? 0;
   return [
     what.join(" · "),
     baseLine(run.base, run.config.variants),
     machine.join(" · "),
     build.join(" · "),
-    outside > 0
-      ? `${outside} other request${outside === 1 ? "" : "s"} reached the server during this run, so some rows may read slow`
-      : "",
+    outsideNote(run),
   ].filter(Boolean);
+}
+
+export function outsideNote(run: Pick<BenchRun, "meta">): string {
+  const n = run.meta.outsideRequests ?? 0;
+  return n > 0
+    ? `${n} other request${n === 1 ? "" : "s"} reached the server during this run, so some rows may read slow`
+    : "";
+}
+
+/** The same facts as the footer, one a row, for the Details list. */
+export function runDetails(run: BenchRun): { label: string; value: string }[] {
+  const { config: c, meta: m } = run;
+  const backend = m.backend
+    ? (BACKEND_NAME[m.backend.toLowerCase()] ?? m.backend)
+    : "";
+  const runtime = m.runtime ?? "";
+  const rows: [string, string][] = [
+    ["Model", [modelShort(run.model), run.ggufVariant].filter(Boolean).join(" ")],
+    ["Context", ctxNote(run).replace(/^ctx /, "")],
+    ["KV cache", run.kv ?? ""],
+    [
+      "Prompt",
+      c.promptSet === CUSTOM_PROMPT_ID
+        ? "Your own"
+        : (PROMPT_SETS.find((p) => p.id === c.promptSet)?.name ?? c.promptSet),
+    ],
+    [
+      "Each row",
+      `${c.repetitions} run${c.repetitions === 1 ? "" : "s"}${c.warmup ? ` + ${c.warmup} warm-up` : ""}`,
+    ],
+    ["Max tokens", c.maxTokens.toLocaleString()],
+    ["GPU", m.gpu ? `${m.gpu}${m.vramGb ? ` ${Math.round(m.vramGb)} GB` : ""}` : ""],
+    ["Backend", runtime.startsWith(backend) ? runtime : [backend, runtime].filter(Boolean).join(" · ")],
+    [
+      "System",
+      [
+        osShort(m.os),
+        m.cpuThreads ? `${m.cpuThreads} threads` : "",
+        m.ramGb ? `${Math.round(m.ramGb)} GB RAM` : "",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    ],
+    ["llama.cpp", m.llamaTag ?? ""],
+    ["Unsloth", m.studioVersion ?? ""],
+    ["Ran", new Date(run.createdAt).toLocaleString()],
+  ];
+  return rows.filter(([, v]) => v).map(([label, value]) => ({ label, value }));
+}
+
+/** Rows left out for the same reason share one line. */
+export function groupReasons(
+  rows: { label: string; reason?: string | null }[],
+): { labels: string[]; reason: string }[] {
+  const groups = new Map<string, string[]>();
+  for (const r of rows) {
+    const reason = r.reason ?? "";
+    groups.set(reason, [...(groups.get(reason) ?? []), r.label]);
+  }
+  return [...groups].map(([reason, labels]) => ({ labels, reason }));
 }
 
 /** "Windows-11-10.0.26200" reads as "Windows 11 (10.0.26200)"; Linux keeps its kernel, macOS its version. */

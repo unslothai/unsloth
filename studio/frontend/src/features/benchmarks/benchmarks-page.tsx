@@ -505,7 +505,7 @@ export function BenchmarksPage(): ReactElement {
                     <EmptyPanel
                       icon={ChartAverageIcon}
                       title="No runs yet"
-                      body="Pick a sweep and press Run. The chart fills in here as each setting finishes."
+                      body={`${config.sweep === "tune" ? "Press Run auto-tune" : "Pick a sweep and press Run"}. The chart fills in here as each setting finishes.`}
                     />
                   )}
                 </div>
