@@ -478,6 +478,7 @@ def test_only_a_refusal_by_windows_is_remembered(monkeypatch, tmp_path):
         assert process(error) == ("python", True) and not notes()
     for error in (ImportError(POLICY), windows, wrapped):
         assert process(error) == ("python", True) and len(notes()) == 1
+        os.utime(notes()[0], (time.time() + 0.02,) * 2)  # as on Windows, whose clock moves in steps
         assert process("compiled") == ("python", False)
         os.utime(notes()[0], (time.time() - 31 * 24 * 3600,) * 2)
         assert process("compiled") == ("compiled", True) and not notes()  # Windows allows it by now

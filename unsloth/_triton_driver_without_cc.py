@@ -476,7 +476,10 @@ def _was_refused():
     # Smart App Control refuses some builds of the same file and allows others, and shows a notice at each refusal: so a
     # new process asks again only after 30 days.
     try:
-        return 0 <= time.time() - os.stat(_note()).st_mtime < _REMEMBER_SECONDS
+        age = time.time() - os.stat(_note()).st_mtime
+        return (
+            abs(age) < _REMEMBER_SECONDS
+        )  # a new file can be some milliseconds "younger" than Windows' clock
     except Exception:
         return False
 
