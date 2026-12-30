@@ -25,16 +25,17 @@ export interface NumberedPassage {
   text: string;
 }
 
-// Replies from before the source mark cite as [3] or [1, 2].
+const NUMBER_LIST = String.raw`\d{1,4}(?:\s*[,;]\s*\d{1,4})*`;
+// Replies from before the source mark: [3], [1, 2], 【3】, [chunk 3], [id="3"], (chunk id: 3).
 const BRACKETED = new RegExp(
-  String.raw`\[(\d{1,4}(?:\s*[,;]\s*\d{1,4})*)\]|${SOURCE_REF.source}`,
+  String.raw`(?:\[|【)(?:chunk\s*)?(?:id\s*[:=]?\s*)?["']?(${NUMBER_LIST})["']?(?:\]|】)|\(chunk\s+(?:id\s*[:=]?\s*)?["']?(${NUMBER_LIST})["']?\)|${SOURCE_REF.source}`,
   "gi",
 );
 
 const SENTENCE_END = /[.!?。！？।؟]["'”’)\]]*(?=\s|$)|[。！？]|\n/g;
 
 const citedNumbers = (match: readonly (string | undefined)[]): number[] =>
-  (match[1] ?? match[2] ?? "").split(/[,;]/).map(Number);
+  (match[1] ?? match[2] ?? match[3] ?? "").split(/[,;]/).map(Number);
 
 function splitSentences(text: string): string[] {
   const out: string[] = [];
@@ -51,74 +52,67 @@ function splitSentences(text: string): string[] {
 const SKIPPED = new Set(
   `a code pre math svg script style ${CITATION_REF_TAG}`.split(" "),
 );
-const BLOCKS = new Set(
-  "p li td th h1 h2 h3 h4 h5 h6 blockquote dd dt".split(" "),
-);
+const BLOCKS = new Set("p li td th h1 h2 h3 h4 h5 h6 blockquote dd dt".split(" "));
 
-export const rehypeCitationRefs: Plugin<
-  [{ numbers: number[]; bracketed?: boolean }],
-  Root
-> = function rehypeCitationRefs({ numbers, bracketed }) {
-  const known = new Set(numbers);
-  const marker = bracketed ? BRACKETED : SOURCE_REF;
-  return (tree) => {
-    let said = "";
-    const split = (node: Text): ElementContent[] => {
-      if (node.value.search(marker) < 0) {
-        said += node.value;
-        return [node];
-      }
-      const out: ElementContent[] = [];
-      let at = 0;
-      for (const match of node.value.matchAll(marker)) {
-        const cited = citedNumbers(match);
-        if (!cited.every((number) => known.has(number))) continue;
-        const before = node.value.slice(at, match.index);
-        said += before;
-        if (before.trimEnd())
-          out.push({ type: "text", value: readableSourceMarks(before.trimEnd()) });
-        const claim = splitSentences(said.trimEnd()).at(-1) ?? "";
-        for (const number of new Set(cited)) {
-          out.push({
-            type: "element",
-            tagName: CITATION_REF_TAG,
-            properties: {
-              number: String(number),
-              claim: claim.trim().slice(-400),
-            },
-            children: [{ type: "text", value: `[${number}]` }],
-          });
+export const rehypeCitationRefs: Plugin<[{ numbers: number[]; bracketed?: boolean }], Root> =
+  function rehypeCitationRefs({ numbers, bracketed }) {
+    const known = new Set(numbers);
+    const marker = bracketed ? BRACKETED : SOURCE_REF;
+    return (tree) => {
+      let said = "";
+      const split = (node: Text): ElementContent[] => {
+        if (node.value.search(marker) < 0) {
+          said += node.value;
+          return [node];
         }
-        at = match.index + match[0].length;
-      }
-      const rest = node.value.slice(at);
-      said += rest;
-      if (rest) out.push({ type: "text", value: readableSourceMarks(rest) });
-      return out;
+        const out: ElementContent[] = [];
+        let at = 0;
+        for (const match of node.value.matchAll(marker)) {
+          const cited = citedNumbers(match);
+          if (!cited.every((number) => known.has(number))) continue;
+          const before = node.value.slice(at, match.index);
+          said += before;
+          if (before.trimEnd())
+            out.push({ type: "text", value: readableSourceMarks(before.trimEnd()) });
+          const claim = splitSentences(said.trimEnd()).at(-1) ?? "";
+          for (const number of new Set(cited)) {
+            out.push({
+              type: "element",
+              tagName: CITATION_REF_TAG,
+              properties: { number: String(number), claim: claim.trim().slice(-400) },
+              children: [{ type: "text", value: `[${number}]` }],
+            });
+          }
+          at = match.index + match[0].length;
+        }
+        const rest = node.value.slice(at);
+        said += rest;
+        if (rest) out.push({ type: "text", value: readableSourceMarks(rest) });
+        return out;
+      };
+      const walk = (node: Root | Element): void => {
+        const next: Root["children"] = [];
+        for (const child of node.children) {
+          if (child.type === "text") {
+            next.push(...split(child));
+            continue;
+          }
+          if (child.type === "element") {
+            if (BLOCKS.has(child.tagName)) said = "";
+            if (
+              SKIPPED.has(child.tagName) ||
+              /\bkatex\b/.test(String(child.properties?.className ?? ""))
+            ) {
+              said += " ";
+            } else walk(child);
+          }
+          next.push(child);
+        }
+        node.children = next as ElementContent[];
+      };
+      walk(tree);
     };
-    const walk = (node: Root | Element): void => {
-      const next: Root["children"] = [];
-      for (const child of node.children) {
-        if (child.type === "text") {
-          next.push(...split(child));
-          continue;
-        }
-        if (child.type === "element") {
-          if (BLOCKS.has(child.tagName)) said = "";
-          if (
-            SKIPPED.has(child.tagName) ||
-            /\bkatex\b/.test(String(child.properties?.className ?? ""))
-          ) {
-            said += " ";
-          } else walk(child);
-        }
-        next.push(child);
-      }
-      node.children = next as ElementContent[];
-    };
-    walk(tree);
   };
-};
 
 export function hasCitationMarker(
   text: string,
@@ -321,9 +315,7 @@ function untouchable(markdown: string) {
   return { codeLines, spans };
 }
 
-export function withoutSourceMarks(
-  markdown: string,
-): string {
+export function withoutSourceMarks(markdown: string): string {
   if (markdown.search(SOURCE_REF) < 0) return markdown;
   const escapes: TextEdit[] = [];
   const passes = [escapes];
@@ -354,11 +346,7 @@ export function withoutSourceMarks(
     if (UNBROKEN.has(node.type)) return;
     if ("children" in node) {
       literal.push(...unbrokenHtml(node.children));
-      if (
-        node.type === "strong" ||
-        node.type === "emphasis" ||
-        node.type === "delete"
-      ) {
+      if (node.type === "strong" || node.type === "emphasis" || node.type === "delete") {
         const inner = node.children.at(-1)?.position?.end.offset;
         if (inner !== undefined && inner < end) closing.set(inner, end);
       }

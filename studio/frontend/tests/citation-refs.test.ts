@@ -264,9 +264,9 @@ test("a mark never reaches the reader as written", () => {
 });
 
 test("a reply saved before the source mark keeps its buttons", () => {
-  const tree: Root = { type: "root", children: [el("p", "Rent [1, 2]. See [9] and ", el("code", "x[1]"))] };
+  const tree: Root = { type: "root", children: [el("p", "Rent [1, 2]. Fee (chunk id: 2). See [9] and ", el("code", "x[1]"))] };
   cite({ numbers: [1, 2], bracketed: true })(tree);
-  assert.equal(show(tree), "<p>Rent{1}{2}. See [9] and <code>x[1]");
+  assert.equal(show(tree), "<p>Rent{1}{2}. Fee{2}. See [9] and <code>x[1]");
 });
 
 test("an amount the passage gives to something else is not cited", () => {
