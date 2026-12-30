@@ -583,7 +583,10 @@ def _hybrid_config_blocker(model) -> Optional[str]:
         for m in model.modules()
     ):
         # Experts run only when routed; unused ones stall DDP if find_unused_parameters is off.
-        return "sparse MoE layers with per-expert modules (transformers 4.x Qwen3-Next)"
+        return (
+            "sparse MoE layers with per-expert modules, as transformers 4 builds them (transformers 5 fuses them: "
+            "pip install -U transformers, or drop cp)"
+        )
     return None
 
 

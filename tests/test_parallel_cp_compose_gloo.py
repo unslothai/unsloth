@@ -1716,9 +1716,9 @@ def test_moe_with_router_aux_loss_under_cp_is_refused(config_flag):
     ):
         error = res.get("error") or ""
         if _TRANSFORMERS_MAJOR < 5 and not config_flag:
-            assert "does not support sparse MoE layers with per-expert modules" in error, (
-                error or res["losses"]
-            )
+            assert (
+                "per-expert modules" in error and "pip install -U transformers, or drop cp" in error
+            ), error or res["losses"]
             continue
         assert "MoE x pp / cp" in error and "router_aux_loss_coef = 0.0" in error, (
             error or res["losses"]
