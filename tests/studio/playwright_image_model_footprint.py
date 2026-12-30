@@ -179,8 +179,9 @@ def _api_payload(path: str, query: dict[str, list[str]], *, full_footprint: bool
 
 
 def klein_row(page):
-    """Scoped to the open picker menu, since the download panel's label also matches the klein pattern."""
-    return page.locator(".unsloth-model-selector-menu").get_by_text(KLEIN_ROW).first
+    """BF16 and GGUF share the Klein label. Only the GGUF row expands to quants."""
+    row = page.locator(f'.unsloth-model-selector-menu [data-download-row="{REPO_ID}"]')
+    return row.locator("button[data-model-picker-option]").filter(has_text = KLEIN_ROW)
 
 
 def open_advanced(page) -> None:
@@ -220,9 +221,6 @@ def _open_klein_quant(page) -> None:
         print(page.locator("body").inner_text()[:8_000])
         raise
     klein.click()
-    gguf = page.get_by_text("GGUF", exact = True)
-    if gguf.count() == 1:
-        gguf.click()
     page.get_by_text("Q4_K_M", exact = True).wait_for(state = "visible")
 
 

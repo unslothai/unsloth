@@ -174,9 +174,6 @@ def _open_quant(page, *, navigate: bool) -> None:
             f"the picker did not stay open for {KLEIN_ROW.pattern} across 5 attempts: {last}"
         )
     klein_row(page).click()
-    gguf = page.get_by_text("GGUF", exact = True)
-    if gguf.count() == 1:
-        gguf.click()
     quant = page.locator("button[data-model-picker-option]").filter(has_text = "Q4_K_M")
     quant.wait_for(state = "visible")
     assert quant.count() == 1
