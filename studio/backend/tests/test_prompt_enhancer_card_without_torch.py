@@ -377,3 +377,29 @@ def test_nothing_is_said_about_memory_that_is_unknown_or_in_use(host, monkeypatc
     host.cards = [(16384, 15360)]
     assert _enhance(host)[1] is True
     assert pup.memory_status(5690 << 20) == {"fits": None}
+
+
+def test_nothing_is_said_when_free_memory_is_not_what_decides(host, monkeypatch):
+    host.cards = [(8192, 1500)]
+    assert pup.memory_status(5690 << 20)["fits"] is False
+    # A chat model took the card over, then nobody holds it.
+    for owner in (gpu_arbiter.CHAT, None):
+        with monkeypatch.context() as patch:
+            patch.setattr(gpu_arbiter, "_owner", owner)
+            assert pup.memory_status(5690 << 20) == {"fits": None}
+    with monkeypatch.context() as patch:
+        patch.setattr(stt_sidecar, "_training_active", lambda: True)
+        assert pup.memory_status(5690 << 20) == {"fits": None}
+
+
+def test_a_running_download_does_not_read_the_card_every_second(host, monkeypatch):
+    from core.inference import h3_image_prompt_enhancer as h3pe
+
+    monkeypatch.setattr(pup, "_plan_start", lambda *_a: pytest.fail("read the card"))
+    busy = {"downloading": True, "model": None, "error": None}
+    for module in (pup, h3pe):
+        monkeypatch.setattr(module, "model_path", lambda: None)
+        monkeypatch.setattr(module, "mmproj_path", lambda: None)
+        monkeypatch.setattr(module, "download_status", lambda: busy)
+        monkeypatch.setattr(pup, "download_status", lambda: {**busy, "downloading": module is pup})
+        assert module.status()["memory"] == {"fits": None}

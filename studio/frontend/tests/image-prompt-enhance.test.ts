@@ -311,8 +311,16 @@ test("too little free GPU memory is said before the download and after a picture
   assert.match(enhancementNotice("unavailable", roomy)?.description ?? "", /could not start/);
   // An older server, an unknown reading, and a missing download that has its own notice.
   for (const memory of [undefined, { fits: null }]) {
-    assert.equal(upsamplerMemoryNote(parsePromptUpsamplerStatus({ memory })), null);
+    const quiet = parsePromptUpsamplerStatus({ supported: true, downloaded: true, memory });
+    assert.equal(upsamplerMemoryNote(quiet), null);
+    assert.equal(enhancementNotice("unavailable", quiet), null);
   }
   assert.equal(enhancementNotice("unavailable", parsePromptUpsamplerStatus({ supported: true, memory: short })), null);
   assert.equal(enhancementNotice("unavailable"), null);
+});
+
+test("the free memory is read again after a load, a switch and a picture without the upsampler", () => {
+  const panel = readSrc("features/images/prompt-enhance-panel.tsx");
+  assert.match(panel, /usePromptUpsamplerStatus\(true, family, `\$\{modelKey\}\|\$\{enabled\}\|\$\{unenhancedRuns\}`\)/);
+  assert.match(panel, /\[active, tick, family, readKey\]/);
 });

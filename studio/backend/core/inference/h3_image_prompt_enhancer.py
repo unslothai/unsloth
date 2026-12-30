@@ -462,6 +462,7 @@ def status() -> dict:
         ]
     )
     size = size or ENHANCER_FILE_SIZES.get(model_name) or ENHANCER_FILE_SIZES[ENHANCER_MODEL_FILE]
+    download = download_status()
     return {
         "supported": binary is not None,
         "downloaded": model is not None,
@@ -476,8 +477,8 @@ def status() -> dict:
         "current_downloaded": current_downloaded,
         "current_missing_bytes": sum(ENHANCER_FILE_SIZES.get(name, 0) for name in missing),
         "override": is_overridden,
-        "memory": pup.memory_status(size),
-        "download": download_status(),
+        "memory": pup.memory_status(size, download["downloading"]),
+        "download": download,
     }
 
 

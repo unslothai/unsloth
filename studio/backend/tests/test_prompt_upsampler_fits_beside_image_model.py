@@ -109,6 +109,9 @@ def test_with_pytorch_the_page_is_told_what_the_start_will_do(gpu, monkeypatch, 
     monkeypatch.setattr(hardware, "trusted_mem_get_info", lambda *_a: (free << 20, 12 << 30))
     monkeypatch.setattr(diffusion_engine_router, "get_active_diffusion_engine", lambda: None)
     monkeypatch.setattr(pup, "find_llama_server_binary", lambda: "/x/llama-server")
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: False)
+    assert pup.memory_status(6 * GIB) == {"fits": None}, "the page may not create a CUDA context"
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
     memory = pup.memory_status(6 * GIB)
     assert memory["fits"] is fits and memory["free_bytes"] == free << 20
     with pytest.raises(_Popened if fits else pup.UpsamplerUnavailableError):

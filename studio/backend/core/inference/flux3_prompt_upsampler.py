@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager, suppress
@@ -898,6 +899,7 @@ def status() -> dict:
     size = (
         size or UPSAMPLER_FILE_SIZES.get(model_name) or UPSAMPLER_FILE_SIZES[UPSAMPLER_MODEL_FILE]
     )
+    download = download_status()
     return {
         "supported": find_llama_server_binary() is not None,
         "downloaded": model is not None,
@@ -912,8 +914,8 @@ def status() -> dict:
         "current_downloaded": current_downloaded,
         "current_missing_bytes": sum(UPSAMPLER_FILE_SIZES.get(name, 0) for name in missing),
         "override": overridden,
-        "memory": memory_status(size),
-        "download": download_status(),
+        "memory": memory_status(size, download["downloading"]),
+        "download": download,
     }
 
 
@@ -1351,17 +1353,33 @@ def _picture_in_the_making() -> bool:
         return False
 
 
-def memory_status(model_bytes: int) -> dict:
+def _reading_needs_a_cuda_context() -> bool:
+    """A start may create the permanent context; the page asking about memory may not."""
+    if torch_free.torch_absent():
+        return False
+    torch = sys.modules.get("torch")
+    return torch is None or (torch.cuda.is_available() and not torch.cuda.is_initialized())
+
+
+def memory_status(model_bytes: int, downloading: bool = False) -> dict:
     """Whether pictures would be captioned with what is free now, read like a start reads it. ``fits`` is None when
-    unknown."""
-    if (
-        get_sidecar().holds_vram()
-        or _picture_in_the_making()
-        or find_llama_server_binary() is None
-        or download_status().get("downloading")
-    ):
-        return {"fits": None}
+    unknown, or when something other than free memory decides."""
+    from core.inference.stt_sidecar import _training_active
+
+    sidecar = get_sidecar()
     try:
+        if (
+            downloading
+            or sidecar.loaded
+            or sidecar.is_loading()
+            or find_llama_server_binary() is None
+            or _gpu_unowned()
+            or not _image_model_owns_gpu()
+            or _picture_in_the_making()
+            or _training_active()
+            or _reading_needs_a_cuda_context()
+        ):
+            return {"fits": None}
         layers, split, free_mib, _device = _plan_start(model_bytes, 0)
     except Exception:  # noqa: BLE001 -- the page then says nothing about memory
         return {"fits": None}

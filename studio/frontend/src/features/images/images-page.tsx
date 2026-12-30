@@ -2184,6 +2184,7 @@ export function ImagesPage({
   const [busy, setBusy] = useState<Busy>(null);
   // A reload stops the backend upsampler; this re-warms it.
   const [loadEpoch, setLoadEpoch] = useState(0);
+  const [unenhancedRuns, setUnenhancedRuns] = useState(0);
   const wasLoading = useRef(false);
   useEffect(() => {
     if (wasLoading.current && busy !== "loading") setLoadEpoch((n) => n + 1);
@@ -6362,6 +6363,7 @@ export function ImagesPage({
         }
         if (enhanceOn && exact === null && upsamplerCapability.supported) {
           const outcome = res.images[0]?.prompt_enhancement;
+          setUnenhancedRuns((n) => (outcome === "unavailable" ? n + 1 : 0));
           const tell = (notice: ReturnType<typeof enhancementNotice>) => {
             if (notice) toast.info(notice.title, { id: "prompt-enhancement-notice", description: notice.description });
           };
@@ -8810,6 +8812,7 @@ export function ImagesPage({
                     enabled={enhanceOn}
                     onEnabledChange={changeEnhancePrompt}
                     modelKey={`${status?.repo_id ?? ""}|${status?.gguf_filename ?? ""}|${loadEpoch}`}
+                    unenhancedRuns={unenhancedRuns}
                     family={status?.family ?? null}
                     prompt={prompt}
                     previewRequest={() => {

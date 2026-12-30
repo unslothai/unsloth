@@ -44,7 +44,7 @@ import {
   WARM_RETRY_OUTCOMES,
 } from "./lib/prompt-enhance";
 
-function usePromptUpsamplerStatus(active: boolean, family?: string | null) {
+function usePromptUpsamplerStatus(active: boolean, family: string | null | undefined, readKey: string) {
   const [status, setStatus] = useState<PromptUpsamplerStatus | null>(null);
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick((t) => t + 1), []);
@@ -56,7 +56,7 @@ function usePromptUpsamplerStatus(active: boolean, family?: string | null) {
       .then(setStatus)
       .catch(() => {});
     return () => controller.abort();
-  }, [active, tick, family]);
+  }, [active, tick, family, readKey]);
   useEffect(() => {
     if (!active || !downloading) return;
     const id = window.setInterval(refresh, 1000);
@@ -191,6 +191,7 @@ export function EnhancePromptControls({
   enabled,
   onEnabledChange,
   modelKey,
+  unenhancedRuns,
   family,
   prompt,
   previewRequest,
@@ -201,13 +202,16 @@ export function EnhancePromptControls({
   family?: string | null;
   /** A model switch or reload warms the upsampler for it. */
   modelKey: string;
+  /** Pictures in a row made without the upsampler. */
+  unenhancedRuns: number;
   onEnabledChange: (on: boolean) => void;
   prompt: string;
   previewRequest: () => PromptUpsamplerPreviewRequest;
   /** Put the caption in the prompt box and turn enhancement off. */
   onUseCaption: (caption: string) => void;
 }) {
-  const { status, refresh } = usePromptUpsamplerStatus(true, family);
+  // What is free changes with the model on the GPU and with a picture.
+  const { status, refresh } = usePromptUpsamplerStatus(true, family, `${modelKey}|${enabled}|${unenhancedRuns}`);
   // Re-read once a download ends, so the notice clears without a reload.
   const wasDownloading = useRef(false);
   useEffect(() => {
@@ -277,11 +281,6 @@ export function EnhancePromptControls({
       if (seq === previewSeq.current) setPreviewing(false);
     }
   };
-
-  // What is free changes with the model on the GPU.
-  useEffect(() => {
-    if (modelKey) refresh();
-  }, [modelKey, refresh]);
 
   const needsDownload = enabled && status !== null && upsamplerNeedsDownload(status);
   const memoryNote = enabled && status?.supported && status.downloaded ? upsamplerMemoryNote(status) : null;

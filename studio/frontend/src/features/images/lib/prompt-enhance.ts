@@ -324,7 +324,7 @@ export function enhancementNotice(
   outcome: string | null | undefined,
   status?: Pick<PromptUpsamplerStatus, "supported" | "downloaded" | "memory"> | null,
 ): { title: string; description: string } | null {
-  if (outcome === "unavailable" && status?.supported && status.downloaded) {
+  if (outcome === "unavailable" && status?.supported && status.downloaded && status.memory) {
     return {
       title: "Prompt used as typed",
       description:
