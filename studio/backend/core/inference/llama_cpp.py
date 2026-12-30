@@ -13174,7 +13174,6 @@ def _gemma_shared_assistant(path, caps, args, env) -> bool:
 _GEMMA_SHARED_MTP_UBATCH_ENV = "UNSLOTH_GEMMA_SHARED_MTP_UBATCH"
 # Resident Gemma 4 shared-KV MTP plans price the assistant buffer at max(1, slots) rows, not target ubatch.
 _GEMMA_SHARED_MTP_RESIDENT_CTX_ENV = "UNSLOTH_GEMMA_SHARED_MTP_RESIDENT_CTX"
-# Gemma 4 12B on a 10 GB card: 160 instead of 224 MiB for the graph of a one-row assistant.
 _GEMMA12_DRAFT_FLOOR_ENV = "UNSLOTH_GEMMA12_DRAFT_FLOOR"
 # Parked chats may take a little more RAM where parking would just miss a full context for each of them.
 _PARK_WIDE_ENV = "UNSLOTH_PARK_WIDER_SHARE"
@@ -60016,8 +60015,7 @@ class LlamaCppBackend:
                             )
                             effective_ctx = max_available_ctx = _vram_fit_ctx = _gemma_steps * 256
 
-                    # Gemma 12B with the projector on the host and one shared-KV draft row.
-                    # With 60 Ki tokens even a full f16 copy of its K/V takes 120 MiB: keep 40 MiB more for its graph.
+                    # A full f16 copy of its K/V at 60 Ki tokens is 120 MiB: 160 MiB leaves 40 MiB for the graph.
                     if (
                         _moe_switch(_GEMMA12_DRAFT_FLOOR_ENV) != "off"
                         and _gemma_shared_res_ub == 1

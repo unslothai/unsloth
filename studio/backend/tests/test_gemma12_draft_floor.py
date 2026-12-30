@@ -47,7 +47,7 @@ def test_gemma12_one_row_floor(tmp_path):
     for name, cid in ids.items():
         before, after = off[cid][2], on[cid][2]
         assert forced[cid][2] == after
-        if name == "width":  # typed as Auto sets it: the launch of Auto
+        if name == "width":
             assert h.flag(after, "-c") == h.flag(on[ids["auto"]][2], "-c")
             continue
         if name != "auto":
