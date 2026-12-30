@@ -169,7 +169,7 @@ export const de = {
     sizeUnknown: "Der Download konnte nicht geprüft werden. Prüfe deine Verbindung und öffne dies erneut.",
     downloaded: "Bereits heruntergeladen",
     fits: "Passt auf diesen Computer",
-    fitsWithMemory: "Läuft hier, nutzt auch den Arbeitsspeicher",
+    fitsWithMemory: "Passt, aber etwas langsamer",
     download: "Herunterladen",
     load: "Laden",
     downloading: "{model} wird heruntergeladen",

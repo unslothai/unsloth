@@ -169,7 +169,7 @@ export const pl = {
     sizeUnknown: "Nie udało się sprawdzić pobierania. Sprawdź połączenie i otwórz to ponownie.",
     downloaded: "Już pobrano",
     fits: "Mieści się na tym komputerze",
-    fitsWithMemory: "Działa tutaj, korzystając też z pamięci systemowej",
+    fitsWithMemory: "Mieści się, ale działa nieco wolniej",
     download: "Pobierz",
     load: "Wczytaj",
     downloading: "Pobieranie {model}",

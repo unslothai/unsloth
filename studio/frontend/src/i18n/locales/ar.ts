@@ -169,7 +169,7 @@ export const ar = {
     sizeUnknown: "تعذّر التحقق من التنزيل. تحقق من اتصالك ثم افتح هذا مرة أخرى.",
     downloaded: "تم التنزيل مسبقًا",
     fits: "يناسب هذا الحاسوب",
-    fitsWithMemory: "يعمل هنا مع استخدام ذاكرة النظام أيضًا",
+    fitsWithMemory: "يناسب، لكن أبطأ قليلًا",
     download: "تنزيل",
     load: "تحميل",
     downloading: "جارٍ تنزيل {model}",

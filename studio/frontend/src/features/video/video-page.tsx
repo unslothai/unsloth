@@ -44,7 +44,6 @@ import {
   AdvancedSettings,
   COMPOSER_CARD,
   COMPOSER_CHIPS,
-  COMPOSER_ESTIMATE,
   COMPOSER_INPUT,
   COMPOSER_MODEL,
   COMPOSER_MODEL_CHOOSE,
@@ -622,7 +621,6 @@ const CLIP_LOST =
 
 const wholeStep = (p: VideoGenerateProgress | null) => p;
 const timeLeft = (p: VideoGenerateProgress | null) => (p?.eta_seconds ? formatEta(p.eta_seconds) : null);
-const decodesAfter = (p: VideoGenerateProgress | null) => Boolean(p?.eta_without_decode);
 const drawn = (p: VideoGenerateProgress | null) =>
   p && (p.phase === "denoise" || p.provider) && p.total > 0 ? p.step / p.total : null;
 
@@ -668,12 +666,6 @@ function RunWall({
     [running, queued, ratio, step, hasAudio, preview],
   );
   return <MediaWall {...wall} pending={pending} />;
-}
-
-function RunTimeLeft({ progress }: { progress: RunProgress<VideoGenerateProgress> }) {
-  const left = useRunProgress(progress, timeLeft);
-  const decodes = useRunProgress(progress, decodesAfter);
-  return left && <span data-testid="video-time-left" title={decodes ? `${left}, then decoding` : undefined} className={COMPOSER_ESTIMATE}>{left}</span>;
 }
 
 function RunStopRing({ progress, queued }: { progress: RunProgress<VideoGenerateProgress>; queued: boolean }) {
@@ -5113,7 +5105,6 @@ function VideoGenerator({
                   {heldStart && !supportsFirstFrame && modelKnown && (
                     <p className={COMPOSER_NOTE}>This model cannot start from a picture.</p>
                   )}
-                  {generating && queuedVideo === null && <RunTimeLeft progress={genProgress} />}
                   {modelPicker}
                   <div className={cn(COMPOSER_RUN, opening ? NARROW_HIDDEN : needsModel && !generating && RUN_AWAY)}>
                     <DictateButton active={active && pageMode === "create"} className={PHONE_HIDDEN} />

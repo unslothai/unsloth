@@ -169,7 +169,7 @@ export const nl = {
     sizeUnknown: "Kan de download niet controleren. Controleer je verbinding en open dit opnieuw.",
     downloaded: "Al gedownload",
     fits: "Past op deze computer",
-    fitsWithMemory: "Werkt hier, met ook het systeemgeheugen",
+    fitsWithMemory: "Past, maar iets langzamer",
     download: "Downloaden",
     load: "Laden",
     downloading: "{model} downloaden",

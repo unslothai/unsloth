@@ -169,7 +169,7 @@ export const ptBR = {
     sizeUnknown: "Não foi possível verificar o download. Verifique sua conexão e abra isto de novo.",
     downloaded: "Já baixado",
     fits: "Cabe neste computador",
-    fitsWithMemory: "Funciona aqui, usando também a memória do sistema",
+    fitsWithMemory: "Cabe, mas é um pouco mais lento",
     download: "Baixar",
     load: "Carregar",
     downloading: "Baixando {model}",

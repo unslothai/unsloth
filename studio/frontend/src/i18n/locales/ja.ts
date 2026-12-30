@@ -170,7 +170,7 @@ export const ja = {
     sizeUnknown: "ダウンロードを確認できませんでした。接続を確認してから開き直してください。",
     downloaded: "ダウンロード済み",
     fits: "このコンピューターで動作します",
-    fitsWithMemory: "システムメモリも使ってここで動作します",
+    fitsWithMemory: "動作しますが、少し遅めです",
     download: "ダウンロード",
     load: "読み込む",
     downloading: "{model} をダウンロード中",

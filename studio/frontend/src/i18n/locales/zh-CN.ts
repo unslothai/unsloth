@@ -169,7 +169,7 @@ export const zhCN = {
     sizeUnknown: "无法检查下载。请检查网络连接，然后重新打开。",
     downloaded: "已下载",
     fits: "适合此电脑",
-    fitsWithMemory: "可在此运行，同时使用系统内存",
+    fitsWithMemory: "可运行，但稍慢",
     download: "下载",
     load: "加载",
     downloading: "正在下载 {model}",

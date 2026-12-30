@@ -169,7 +169,7 @@ export const tr = {
     sizeUnknown: "İndirme denetlenemedi. Bağlantınızı kontrol edip bunu yeniden açın.",
     downloaded: "Zaten indirildi",
     fits: "Bu bilgisayara uygun",
-    fitsWithMemory: "Sistem belleğini de kullanarak burada çalışır",
+    fitsWithMemory: "Uygun ama biraz daha yavaş",
     download: "İndir",
     load: "Yükle",
     downloading: "{model} indiriliyor",
