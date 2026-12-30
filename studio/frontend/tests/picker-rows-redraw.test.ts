@@ -66,6 +66,7 @@ test("a row builds its delete and update dialogs on their first use and keeps th
   const { ModelRowMenu } = load("model-row-menu.tsx", {
     "@/features/hub": named({
       useDeleteImpact: () => null,
+      useLocalDeletePlan: () => ({}),
       deleteConfirmGate: () => ({}),
       listedDependents: () => [],
       subscribeJobListeners: () => () => undefined,
