@@ -1954,3 +1954,20 @@ def test_pronunciation_settings_survive_repeated_and_legacy_restores(root, monke
     restore.stage(old_media)
     assert _restart()["ok"]
     assert audio_pronounce.load() == original
+
+
+def test_pronunciations_are_saved_while_a_move_waits_for_its_drive(root, tmp_path, monkeypatch):
+    from core.inference import audio_gallery, audio_pronounce
+    from utils.paths import studio_root
+
+    monkeypatch.setattr(audio_gallery, "studio_root", studio_root)
+    _setting("before")
+    words = audio_pronounce.save([{"word": "SQL", "say": "sequel"}])
+    relocations.set_chosen("audio", tmp_path / "unplugged", moving_from = root / "audio")
+    assert audio_pronounce.load() == words
+    backup = _back_up(root)
+    _use_home(tmp_path / "destination", monkeypatch)
+    _setting("after")
+    restore.stage(backup)
+    assert _restart()["ok"]
+    assert audio_pronounce.load() == words
