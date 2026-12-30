@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Many Linux systems pick a core's clock from how busy its thread was. In training the main thread and the thread of the
-backward pass take turns, so each looks half idle and could run at two thirds of the clock for a whole step. The kernel
-lets a thread ask to be treated as fully busy (utilization clamping, Linux 5.3); other governors ignore it."""
+"""Main and backward threads take turns, so each looks half idle; a utilization clamp (Linux 5.3+) makes them look busy."""
 
 import contextlib
 import ctypes
@@ -57,7 +55,6 @@ def _threads():
 
 
 def _training_threads():
-    """This thread and the backward threads there are; one that starts later takes the setting of this thread."""
     own = ctypes.CDLL(None).syscall({"x86_64": 186, "aarch64": 178}[platform.machine()])  # gettid
     yield own
     for tid in _threads():
@@ -86,7 +83,7 @@ def full_clock():
         with contextlib.suppress(Exception):
             for tid, value in before.items():
                 _set_clamp(tid, value)
-            # Every thread started meanwhile (backward, OpenMP, data loader) took the setting of this one.
+            # Threads started meanwhile inherited this thread's clamp.
             for tid in _threads() if own in before else ():
                 if tid not in running and _clamp(tid) == _FULL:
                     _set_clamp(tid, before[own])

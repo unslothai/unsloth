@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""While a model trains, its main and backward threads ask Linux for the full processor clock."""
-
 import importlib.util
 import inspect
 import threading
@@ -34,7 +32,6 @@ def supported(monkeypatch):
 def test_only_inside_and_put_back(supported):
     with clock.full_clock() as changed:
         assert clock._clamp(own()) == 1024 and own() in changed
-        # The backward thread starts with the first backward pass, from this thread.
         seen = []
         thread = threading.Thread(target = lambda: seen.append(clock._clamp(own())))
         thread.start()
