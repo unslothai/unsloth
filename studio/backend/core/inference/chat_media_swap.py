@@ -350,9 +350,12 @@ class RoundTrip:
             "".join(f" {k}={v}" for k, v in info.items()),
         )
 
+    def _stopped(self) -> bool:
+        # The tool thread passes a stop on up to 0.25 s late, or later on a busy computer.
+        return self.cancel.is_set() or (self.picture is not None and self.picture.cancelled())
+
     def _check(self) -> None:
-        # A stop can come before the tool thread waits on this picture and passes it on.
-        if self.cancel.is_set() or (self.picture is not None and self.picture.cancelled()):
+        if self._stopped():
             raise SwapStopped()
 
     def accept(self, picture: Picture) -> bool:
@@ -400,7 +403,7 @@ class RoundTrip:
                 "Error: the chat model cannot be swapped out for the image model "
                 "(load a single GGUF, MLX or Transformers chat model)."
             )
-        if self.cancel.is_set():
+        if self._stopped():
             return ERR_STOPPED
         prepare = getattr(self.media, "prepare", None)
         if prepare is not None:
@@ -426,6 +429,8 @@ class RoundTrip:
                 raise SwapUnavailable(ERR_MEDIA_BUSY)
             if not await self.chat.is_resident(snap):
                 raise SwapUnavailable("Error: the chat model changed before the image swap.")
+            if self._stopped():
+                return ERR_STOPPED
             return await self._run_held(snap, gate, total)
         finally:
             await gate.aclose()
@@ -436,7 +441,7 @@ class RoundTrip:
         except Exception as exc:  # noqa: BLE001 - without it the follow-up reprocesses the prompt
             logger.info("chat image swap: KV save failed: %s", exc)
             kv = None
-        if self.cancel.is_set():
+        if self._stopped():
             await self.chat.discard_kv(kv)
             return ERR_STOPPED
         unloaded = False

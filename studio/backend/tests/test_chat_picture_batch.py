@@ -370,6 +370,22 @@ def test_a_stop_before_the_picture_never_unloads_chat(monkeypatch, studio, in_a_
     assert studio.box["chat"].resident
 
 
+@pytest.mark.parametrize("during", ["snapshot", "save_kv"])
+def test_a_stop_while_the_swap_starts_never_unloads_chat(monkeypatch, studio, during):
+    step = getattr(FakeChat, during)
+
+    async def stop_then_step(self, *args):
+        studio.cancel.set()
+        return await step(self, *args)
+
+    _slow_tool_thread(monkeypatch)
+    monkeypatch.setattr(FakeChat, during, stop_then_step)
+    reply = Reply(studio, _calls("a"))
+    assert reply.run(0) == swap.ERR_STOPPED
+    assert reply.end()
+    assert studio.steps() == [] and studio.drawn == []
+
+
 def test_a_stop_between_two_pictures_never_draws_the_second(monkeypatch, studio):
     accept = swap.RoundTrip.accept
 
