@@ -53,29 +53,36 @@ export function offersOf(
 }
 
 const KEY = "unsloth:media-offers";
-let kept: { pc: string; offers: MediaOffers | null } | null = null;
+type SlowRows = Readonly<Record<string, boolean>>;
 
-/** Studio measures the PC after its start; until then the last answer for the same PC keeps a list in its order. */
-export function mediaOffersOfPc(raw: unknown, pc: string): MediaOffers | null {
+interface PcAnswer {
+  offers: MediaOffers | null;
+  slowRows?: SlowRows;
+}
+
+let kept: (PcAnswer & { pc: string }) | null = null;
+
+/** Studio measures the PC after its start; until then the last answer for the same PC keeps a list in its order and with its names. */
+export function mediaAnswerOfPc(raw: unknown, slowRows: SlowRows | undefined, pc: string): PcAnswer {
   const now = normalizeMediaOffers(raw);
   if (now) {
-    if (!kept || kept.offers !== now || kept.pc !== pc) {
-      kept = { pc, offers: now };
+    if (kept?.offers !== now || kept.pc !== pc || JSON.stringify(kept.slowRows) !== JSON.stringify(slowRows)) {
+      kept = { pc, offers: now, slowRows };
       try {
-        localStorage.setItem(KEY, JSON.stringify({ pc, raw }));
+        localStorage.setItem(KEY, JSON.stringify({ pc, raw, slowRows }));
       } catch {
         // storage may be blocked
       }
     }
-    return now;
+    return kept;
   }
   if (!kept) {
     try {
       const stored = JSON.parse(localStorage.getItem(KEY) ?? "null");
-      kept = { pc: String(stored?.pc), offers: normalizeMediaOffers(stored?.raw) };
+      kept = { pc: String(stored?.pc), offers: normalizeMediaOffers(stored?.raw), slowRows: stored?.slowRows };
     } catch {
       kept = { pc: "", offers: null };
     }
   }
-  return kept.pc === pc ? kept.offers : null;
+  return kept.pc === pc && kept.offers ? kept : { offers: null, slowRows };
 }

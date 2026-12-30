@@ -13,7 +13,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from core.inference import diffusion_speed, media_offers
+from core.inference import diffusion_families, diffusion_speed, media_offers
 from core.inference import diffusion_transformer_quant as tq
 
 _CATALOG = (
@@ -41,6 +41,14 @@ def _offers(target, **kwargs):
         for row in media_offers.media_offers(target, **kwargs)
         for model in row["models"]
     }
+
+
+@pytest.fixture(autouse = True)
+def _diffusers_has_every_family(monkeypatch):
+    monkeypatch.setattr(diffusion_families, "family_selectable", lambda _fam: True)
+    media_offers._models.cache_clear()
+    yield
+    media_offers._models.cache_clear()
 
 
 @pytest.fixture

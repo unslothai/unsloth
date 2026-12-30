@@ -20,7 +20,7 @@ import {
   groupForRepoId,
   rowsInOfferOrder,
 } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
-import { type OfferKind, mediaOffersOfPc, normalizeMediaOffers } from "../src/lib/media-offers.ts";
+import { type OfferKind, mediaAnswerOfPc, normalizeMediaOffers } from "../src/lib/media-offers.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const QWEN = ["qwen/qwen-image-2.1", "unsloth/qwen-image-2.1", "unsloth/qwen-image-2.1-gguf"];
@@ -135,11 +135,14 @@ test("the last answer for the same PC stands in until Studio has measured it aga
     setItem: (key: string, value: string) => void store.set(key, value),
   };
   const raw = [row(["gguf"], QWEN)];
-  assert.equal(mediaOffersOfPc(null, "pc"), null);
-  const known = mediaOffersOfPc(raw, "pc");
-  assert.equal(mediaOffersOfPc(structuredClone(raw), "pc"), known, "equal input, same object");
-  assert.equal(mediaOffersOfPc(null, "pc"), known);
-  assert.equal(mediaOffersOfPc(null, "another card"), null);
+  const slow = { "unsloth/a-gguf": false };
+  assert.equal(mediaAnswerOfPc(null, {}, "pc").offers, null);
+  const known = mediaAnswerOfPc(raw, slow, "pc");
+  assert.equal(mediaAnswerOfPc(structuredClone(raw), { ...slow }, "pc"), known, "equal input, same object");
+  // Not measured yet: the order and the "(Slow)" marks of the last answer.
+  assert.equal(mediaAnswerOfPc(null, {}, "pc"), known);
+  assert.deepEqual(JSON.parse(store.get("unsloth:media-offers") as string), { pc: "pc", raw, slowRows: slow });
+  assert.deepEqual(mediaAnswerOfPc(null, slow, "another card"), { offers: null, slowRows: slow });
 });
 
 test("an open list keeps its order and names", () => {

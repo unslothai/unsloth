@@ -26,7 +26,7 @@ const gpuHooks = loadWithStubs<typeof GpuHooks>(
   {
     react: { useState: (initial: unknown) => [initial, () => {}], useEffect: () => {} },
     "./use-system": { getCachedSystemInfo: () => system },
-    "@/lib/media-offers": { mediaOffersOfPc: () => null, normalizeMediaOffers: () => null },
+    "@/lib/media-offers": { mediaAnswerOfPc: (_raw: unknown, slowRows: unknown) => ({ offers: null, slowRows }), normalizeMediaOffers: () => null },
     "@/lib/dense-quant-schemes": { normalizeDenseQuantSchemes },
     "@/lib/offload-fit-tiers": { normalizeReportedOffloadFitTiers },
   },

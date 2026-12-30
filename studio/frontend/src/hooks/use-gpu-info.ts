@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import { normalizeDenseQuantSchemes } from "@/lib/dense-quant-schemes";
 import type { MediaCard } from "@/lib/media-load-cards";
-import { type MediaOffers, mediaOffersOfPc, normalizeMediaOffers } from "@/lib/media-offers";
+import { type MediaOffers, mediaAnswerOfPc, normalizeMediaOffers } from "@/lib/media-offers";
 import {
   type ReportedOffloadFitTier,
   normalizeReportedOffloadFitTiers,
@@ -242,13 +242,14 @@ function toGpuInfo(
   data: SystemInfoResponse | null,
   source: "gpu" | "inference_gpu" = "gpu",
 ): GpuInfo {
+  const media = data && mediaAnswerOfPc(data.media_offers, data.slow_media_rows, mediaPcOf(data));
   const base = {
     backend: data?.device_backend ?? "",
     imageGgufVulkan: data?.image_gguf_vulkan === true,
     denseQuantSupported: data?.dense_quant_supported === true,
     denseQuantSchemes: normalizeDenseQuantSchemes(data?.dense_quant_schemes),
-    slowMediaRows: data?.slow_media_rows,
-    mediaOffers: data && mediaOffersOfPc(data.media_offers, mediaPcOf(data)),
+    slowMediaRows: media?.slowRows,
+    mediaOffers: media?.offers,
     mediaGgufMaxGb: data?.media_gguf_max_gb,
     nvfp4Diffusion: data?.nvfp4_diffusion === true,
     checkpointQuantFormats: normalizeDenseQuantSchemes(
