@@ -2618,6 +2618,48 @@ def _needs_bidirectional_multimodal_mask(model, kwargs):
     return _has_media_token_types(kwargs)
 
 
+def _continue_generated_cache(model, cache):
+    from transformers.cache_utils import (
+        DynamicCache,
+        DynamicLayer,
+        DynamicSlidingWindowLayer,
+        StaticLayer,
+    )
+
+    if not all(isinstance(src, StaticLayer) for src in cache.layers):
+        return cache
+    growing = DynamicCache(config = model.config)
+    if len(growing.layers) != len(cache.layers):
+        return cache
+    if any(
+        type(layer) not in (DynamicLayer, DynamicSlidingWindowLayer) for layer in growing.layers
+    ):
+        return cache
+    # transformers 4.57 full layers don't count all-zero (padding) rows; sliding layers do.
+    kinds = {type(layer): layer for layer in cache.layers}
+    seen = max(int(layer.get_seq_length()) for layer in kinds.values())
+    init_values = "value_states" in inspect.signature(DynamicLayer.lazy_initialization).parameters
+    for src, dst in zip(cache.layers, growing.layers):
+        if not src.is_initialized:
+            continue
+        keys, values = src.keys, src.values
+        end = min(seen, keys.shape[-2])
+        start = 0
+        if seen > end and type(src) in _generic_decode_graphs._SLOT_RING_LAYERS:
+            # Position p sits in slot p % window: put the oldest row first.
+            keys, values = keys.roll(-(seen % end), 2), values.roll(-(seen % end), 2)
+        if isinstance(dst, DynamicSlidingWindowLayer):
+            start = max(0, end - dst.sliding_window + 1)
+            dst.cumulative_length = seen
+        if init_values:
+            dst.lazy_initialization(src.keys, src.values)
+        else:
+            dst.lazy_initialization(src.keys)
+        dst.keys = keys[:, :, start:end]
+        dst.values = values[:, :, start:end]
+    return growing
+
+
 def _dynamic_cache_choice(kwargs):
     """Only a static cache drops the mask, so a growing cache the caller named is kept."""
     requested = kwargs.get("cache_implementation")
@@ -3059,6 +3101,9 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
     _caller_cache = kwargs.get("cache")
     if _caller_cache is None:
         _caller_cache = kwargs.get("past_key_values")
+    if getattr(_caller_cache, "_unsloth_auto_static", False):
+        name = "cache" if kwargs.get("cache") is not None else "past_key_values"
+        kwargs[name] = _caller_cache = _continue_generated_cache(self, _caller_cache)
     # Custom-code generate (LFM3) raises on cache fields it lists as unsupported. Inline: tests exec this source.
     unsupported_fields = getattr(self, "_generation_fields_unsupported", None)
     rejects_cache_fields = (
@@ -3165,6 +3210,14 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         cache_implementation = None
         force_dynamic_cache = False
 
+    requested_cache = kwargs.get("cache_implementation") or getattr(
+        generation_config, "cache_implementation", None
+    )
+    auto_static = (
+        cache_implementation == "static"
+        and requested_cache in (None, "dynamic", "hybrid")
+        and Version(transformers_version) >= Version("4.57.0")
+    )
     compile_decode = (
         cache_implementation == "static"
         and not force_dynamic_cache
@@ -3217,6 +3270,11 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
             prompt_pass,
         ):
             out = self._old_generate(*args, **kwargs)
+            if auto_static and not torch.is_tensor(out):
+                from ._cache_kwarg import output_cache
+                cache = output_cache(out)
+                if type(cache).__name__ == "StaticCache":
+                    cache._unsloth_auto_static = True
             if isinstance(scope, _GraphDecodeSteps):
                 scope.keep = _generic_decode_graphs.keepable(self, kwargs, out)
             return out

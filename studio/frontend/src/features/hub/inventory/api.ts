@@ -540,15 +540,38 @@ export async function deleteUploadedDataset(id: string): Promise<void> {
   bumpInventoryVersion();
 }
 
-export async function deleteLocalModel(path: string, id?: string): Promise<void> {
+/** What `deleteLocalModel` with the same arguments removes, and what it leaves in the folder. */
+export interface LocalDeletePlan {
+  file_count: number;
+  size_bytes: number;
+  kept: string[];
+  kept_count: number;
+  refusal: string | null;
+}
+
+export async function fetchLocalDeletePlan(path: string, id?: string): Promise<LocalDeletePlan> {
+  const response = await authFetch("/api/hub/local/delete-plan", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path, id }),
+  });
+  return parseJsonOrThrow<LocalDeletePlan>(response);
+}
+
+/** What stayed in the folder; an Ollama tag answers neither. */
+export type LocalDeleteResult = Partial<Pick<LocalDeletePlan, "kept" | "kept_count">>;
+
+/** `id`: an `inventory_id` deletes one format of a folder that holds two. */
+export async function deleteLocalModel(path: string, id?: string): Promise<LocalDeleteResult> {
   const response = await authFetch("/api/hub/local/delete", {
     method: "DELETE",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ path, id }),
   });
   try {
-    await throwIfNotOk(response);
+    const result = await parseJsonOrThrow<LocalDeleteResult>(response);
     bumpInventoryVersion();
+    return result ?? {};
   } finally {
     invalidateGgufVariantsCache(path);
   }
