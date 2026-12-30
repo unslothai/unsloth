@@ -486,6 +486,30 @@ def test_a_class_picked_from_several_gets_no_definite_write():
     assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
 
 
+@pytest.mark.parametrize(
+    "choose",
+    [
+        "p = a\n    if flag: p = b",
+        "if flag: p = a\n    else: p = b",
+        "try:\n        p = a\n        check(p)\n    except ValueError: p = b",
+    ],
+)
+def test_a_path_picked_in_a_branch_is_not_a_definite_write(choose):
+    code = f"def use(a, b, flag):\n    {choose}\n    open(p, 'w')\nuse('{_A}', '{_B}', False)"
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
+
+
+def test_an_inherited_method_does_not_write_the_overridden_path():
+    code = (
+        f"class Base:\n    p = '{_A}'\n    def run(self): open(self.p, 'w')\n"
+        f"class Child(Base):\n    p = '{_B}'\nChild().run()"
+    )
+    found = _host_path_operands("python", code)
+    assert (_A, True) not in found and (_B, False) in found
+    only = code.replace(f"    p = '{_A}'\n", "")
+    assert _host_path_operands("python", only) == [(_B, True)]
+
+
 def test_ambiguous_instance_paths_do_not_get_write_access():
     code = (
         "class Notes:\n    def __init__(self, path): self.path = path\n"

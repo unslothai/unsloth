@@ -530,7 +530,7 @@ class _Values:
     def _read(self, home, name: str, scope, since, until) -> list:
         home.readers.setdefault(name, {})[scope.runner] = None
         out: list = []
-        updates, optional = [], []
+        updates, optional, filled = [], [], []
         filling, grows = self._filling
         for source, (at, values) in home.held.get(name, {}).items():
             # `text += more` in a loop builds on what was there before it, or it would never end.
@@ -543,6 +543,9 @@ class _Values:
                     )
                 else:
                     out += values
+                    filled.append(source)
+        if len(filled) > 1 and not self._conditional.isdisjoint(filled):
+            out = list(map(_maybe, out))
         if updates:
             rows = _rows((out or [_Pairs()], *updates))
             out = []
@@ -634,7 +637,8 @@ class _Values:
             return self._read(home, node.id, scope, since, until)
         if isinstance(node, ast.Attribute):
             owners = self._scopes_in(node.value, scope)
-            return [v for o in owners if o.is_class for v in self._member(o, node.attr, scope)]
+            found = [v for o in owners if o.is_class for v in self._member(o, node.attr, scope)]
+            return list(map(_maybe, found)) if len(set(owners)) > 1 < len(set(found)) else found
         if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
             if not node.elts:
                 return [()]
