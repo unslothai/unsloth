@@ -80014,7 +80014,10 @@ class LlamaCppBackend:
             # Studio accounts for each completed tool pass. API usage and the
             # context meter still describe the prompt of the final pass.
             if _prior_tool_input:
-                metadata["prior_tool_prompts"] = {"input": _prior_tool_input, "cached": _prior_tool_cache}
+                metadata["prior_tool_prompts"] = {
+                    "input": _prior_tool_input,
+                    "cached": _prior_tool_cache,
+                }
             return metadata
 
         _going_on_at = None  # Where a round's text goes on without llama-server's parser

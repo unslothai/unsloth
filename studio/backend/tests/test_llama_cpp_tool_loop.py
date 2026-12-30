@@ -5181,7 +5181,14 @@ def test_metadata_event_context_tokens_count_earlier_passes_once(monkeypatch):
     streams = [
         [
             _tool_call_sse("web_search", {"query": "cats"}, "call_1"),
-            _usage_done({"prompt_tokens": 100, "completion_tokens": 30, "prompt_tokens_details": {"cached_tokens": 50}}, "tool_calls"),
+            _usage_done(
+                {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 30,
+                    "prompt_tokens_details": {"cached_tokens": 50},
+                },
+                "tool_calls",
+            ),
             _done(),
         ],
         [
