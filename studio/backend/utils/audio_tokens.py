@@ -102,8 +102,12 @@ def _reset_english_only_whisper_prefix(processor):
     english_only = getattr(tokenizer, "eos_token_id", None) == 50256
     if english_only:
         tokenizer.language = tokenizer.task = None
+    if not hasattr(tokenizer, "set_prefix_tokens"):
+        return english_only
     # Transformers 4.57 ignores the language and task it was loaded with where the repo has a tokenizer.json.
-    if hasattr(tokenizer, "set_prefix_tokens"):
+    # CrisperWhisper's vocab has holes: 4.57 looks its tokens up at wrong ids, its loaded prefix is right.
+    loaded = tokenizer("").input_ids[:1]
+    if not loaded or loaded == [tokenizer.convert_tokens_to_ids("<|startoftranscript|>")]:
         tokenizer.set_prefix_tokens()
     return english_only
 

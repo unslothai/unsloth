@@ -3456,6 +3456,10 @@ def _apply_whisper_prefix(processor):
     tokenizer = getattr(processor, "tokenizer", None)
     if not isinstance(tokenizer, (WhisperTokenizer, WhisperTokenizerFast)):
         return processor
+    # CrisperWhisper's vocab has holes: transformers 4.57 looks its tokens up at wrong ids, its loaded prefix is right.
+    loaded = tokenizer("").input_ids[:1]
+    if loaded and loaded != [tokenizer.convert_tokens_to_ids("<|startoftranscript|>")]:
+        return processor
     if tokenizer.eos_token_id == 50256:
         tokenizer.language = tokenizer.task = None
     tokenizer.set_prefix_tokens()
@@ -6816,6 +6820,9 @@ class FastBaseModel:
                     if whisper_language or whisper_task:
                         _apply_whisper_prefix(_tok)
                 except Exception as _e:
+                    # Without this a misspelled language returns a text tokenizer with no feature extractor.
+                    if str(_e).startswith(("Unsupported language:", "Unsupported task:")):
+                        raise
                     _tok = None
                     _err = _e
             else:

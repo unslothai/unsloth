@@ -74,21 +74,34 @@ def test_english_only_whisper_gets_no_language_or_task_token():
     from types import SimpleNamespace
 
     from core.training.trainer import _reset_english_only_whisper_prefix
-    for end, english_only in ((50256, True), (EOT, False)):
-        calls = []
-        tokenizer = SimpleNamespace(
-            eos_token_id = end,
-            language = "english",
-            task = "transcribe",
-            set_prefix_tokens = lambda: calls.append(True),
-        )
+
+    class Tokenizer:
+        language, task = "english", "transcribe"
+
+        def __init__(self, end, looked_up):
+            self.eos_token_id, self.looked_up, self.calls = end, looked_up, []
+
+        def __call__(self, text):
+            return SimpleNamespace(input_ids = [SOT, self.eos_token_id])
+
+        def convert_tokens_to_ids(self, token):
+            return self.looked_up
+
+        def set_prefix_tokens(self):
+            self.calls.append(True)
+
+    # The last one is CrisperWhisper on Transformers 4.57, whose loaded prefix must stay.
+    for end, looked_up, english_only, called in (
+        (50256, SOT, True, [True]),
+        (EOT, SOT, False, [True]),
+        (EOT, 45073, False, []),
+    ):
+        tokenizer = Tokenizer(end, looked_up)
         assert (
             _reset_english_only_whisper_prefix(SimpleNamespace(tokenizer = tokenizer)) is english_only
         )
         assert (tokenizer.language is None and tokenizer.task is None) is english_only
-        assert calls == [
-            True
-        ]  # Transformers 4.57 needs the prefix of multilingual models set again
+        assert tokenizer.calls == called
 
 
 def whisper_tokenizer_files(folder, english_only):

@@ -73,3 +73,27 @@ def test_other_processors_are_left_alone():
         SimpleNamespace(tokenizer = WhisperTokenizerOfRepoCode()),
     ):
         assert _apply_whisper_prefix(processor) is processor
+
+
+def test_vocab_with_holes_keeps_the_ids_it_was_loaded_with(tmp_path):
+    """unsloth/CrisperWhisper: no tokenizer.json, and ids missing between the words."""
+    from types import SimpleNamespace
+
+    transformers = pytest.importorskip("transformers")
+    from unsloth.models.vision import _apply_whisper_prefix
+
+    folder = whisper_tokenizer_files(tmp_path, False)
+    (tmp_path / "tokenizer.json").unlink()
+    vocab = json.loads((tmp_path / "vocab.json").read_text())
+    names = {name: i for name, i in vocab.items() if name.startswith("<|") and i > 50257}
+    words = {name: i for name, i in vocab.items() if name not in names and not 100 <= i < 200}
+    (tmp_path / "vocab.json").write_text(json.dumps(words))
+    (tmp_path / "added_tokens.json").write_text(json.dumps(names))
+    tokenizer = transformers.WhisperTokenizerFast.from_pretrained(
+        folder, language = "English", task = "transcribe"
+    )
+    labels = tokenizer("a").input_ids
+    _apply_whisper_prefix(SimpleNamespace(tokenizer = tokenizer))
+    assert tokenizer("a").input_ids == labels
+    if transformers.__version__.startswith("4."):
+        assert labels[0] == names["<|startoftranscript|>"]
