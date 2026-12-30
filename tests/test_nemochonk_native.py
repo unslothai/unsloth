@@ -96,7 +96,7 @@ def test_mixed_padding_in_one_batch(checkpoint):
 
 
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason = "needs two GPUs")
-@pytest.mark.parametrize("lengths", [[31, 17, 24], [31] + [2] * 20], ids = ["padded", "compact"])
+@pytest.mark.parametrize("lengths", [[31, 30, 29], [31] + [2] * 20], ids = ["padded", "compact"])
 def test_packed_rows_train_with_the_layers_split_over_two_gpus(checkpoint, lengths):
     """The last hidden state is on another GPU than the embeddings, whose index picks the real tokens."""
     from accelerate import dispatch_model
