@@ -54,6 +54,32 @@ def test_regex_keeps_different_expert_leaves_in_their_own_layers(prefix):
     ]
 
 
+@pytest.mark.parametrize(
+    "suffix, leaves",
+    [
+        (r"(?:self_attn|mlp)\..*proj", ("gate_up_proj", "down_proj")),
+        (r"mlp\.(gate_proj|up_proj|down_proj)", ("gate_up_proj", "down_proj")),
+        (r"mlp\.down_proj", ("down_proj",)),
+        (r"mlp\.experts\.\d+\.(gate_proj|up_proj)", ("gate_up_proj",)),
+        (r"mlp\.experts\..*proj", ("gate_up_proj", "down_proj")),
+    ],
+)
+@pytest.mark.parametrize("prefix", ["", "thinker."])
+def test_a_regex_for_one_layer_trains_the_experts_of_that_layer(prefix, suffix, leaves):
+    from unsloth.models._utils import get_moe_target_parameters
+
+    pattern = re.escape(prefix) + r"model\.layers\.1\." + suffix
+    for model, bank in ((_SharedExpertMoeModel(), "mlp."), (_SiblingExpertMoeModel(), "")):
+        assert get_moe_target_parameters(model, pattern, path_prefix = prefix) == [
+            f"model.layers.1.{bank}experts.{leaf}" for leaf in leaves
+        ]
+    # Every layer: the short names, as before.
+    whole = pattern.replace(r"layers\.1", r"layers\.\d+")
+    assert get_moe_target_parameters(_SharedExpertMoeModel(), whole, path_prefix = prefix) == [
+        f"mlp.experts.{leaf}" for leaf in leaves
+    ]
+
+
 def test_explicit_dotted_module_target_does_not_discover_moe_parameters():
     from unsloth.models._utils import get_moe_target_parameters
     assert (
