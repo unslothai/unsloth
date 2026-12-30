@@ -512,9 +512,10 @@ def test_vision_complete_records_the_loaded_model_once(monkeypatch):
         )
 
     monkeypatch.setattr(httpx, "post", complete)
-    assert captioner._vision_complete(
-        "http://x", "local", b"i", prompt = "p", timeout = 5, max_tokens = 80
-    ) == "page"
+    assert (
+        captioner._vision_complete("http://x", "local", b"i", prompt = "p", timeout = 5, max_tokens = 80)
+        == "page"
+    )
     assert [(e.model, e.endpoint, e.total_tokens) for e in entries] == [
         ("sample/vision", "/v1/chat/completions", 940)
     ]
