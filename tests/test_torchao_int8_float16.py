@@ -183,7 +183,6 @@ def test_version_1_weights(bias):
 
 @pytest.fixture
 def card_products(monkeypatch):
-    """torchao's product of up to 16 rows on a card; one entry per call: was autocast on?"""
     if inspect.signature(Int8WeightOnlyConfig).parameters["version"].default != 1:
         pytest.skip(reason = "torchao 0.18 removed version 1")
     from torchao.dtypes.uintx import plain_layout

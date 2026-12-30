@@ -78,7 +78,7 @@ def _fix_version_1():
             or torch.get_autocast_dtype(device) != _half
         ):
             return dynamic(x, weight, bias)
-        # Autocast turns torchao's float32 product of up to 16 rows into float16: past 65504, so inf.
+        # Autocast casts torchao's float32 product to float16, overflowing to inf past 65504.
         with torch.autocast(device, enabled = False):
             return dynamic(x, weight, bias)
 
