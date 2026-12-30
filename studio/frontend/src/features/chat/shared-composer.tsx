@@ -1573,7 +1573,6 @@ export function SharedComposer({
       });
     };
     const clearSubmittedDraft = () => {
-      // A list submits the pair, but the live draft and any new uploads stay editable.
       onPairSubmitted();
       if (queued) return;
       audioUpload.cancel();
