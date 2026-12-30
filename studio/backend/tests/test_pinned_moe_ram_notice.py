@@ -3,10 +3,12 @@
 
 import re
 import sys
+import types
 
 import pytest
 
 from core.inference.llama_cpp import LlamaCppBackend
+from utils import host_memory
 
 pytestmark = pytest.mark.xdist_group("pinned_moe_ram_notice")
 
@@ -40,6 +42,7 @@ def backend(monkeypatch):
     monkeypatch.setattr(
         LlamaCppBackend, "_host_memory_capacity_mib", staticmethod(lambda: TOTAL_MIB)
     )
+    monkeypatch.setattr(host_memory, "own_private_mib", lambda: 900)
     return b
 
 
@@ -56,6 +59,37 @@ def test_the_reported_host_names_its_free_and_needed_ram(backend):
         notice,
     )
     assert "\u2014" not in notice
+
+
+def test_ram_that_unsloth_itself_keeps_is_named_with_the_restart_that_frees_it(
+    backend, monkeypatch
+):
+    monkeypatch.setattr(host_memory, "own_private_mib", lambda: 11 * 1024 + 205)
+    notice = backend._pinned_moe_ram_notice([({"model_size": 1}, 0)])
+    assert notice.endswith(
+        "and reload for full speed. Unsloth itself holds 11.2 GB of RAM: eject image and voice "
+        "models, and if the notice stays, restart Unsloth."
+    )
+    for held in (4095, None):
+        monkeypatch.setattr(host_memory, "own_private_mib", lambda held = held: held)
+        notice = backend._pinned_moe_ram_notice([({"model_size": 1}, 0)])
+        assert notice.endswith("and reload for full speed.")
+
+
+@pytest.mark.parametrize(
+    "info, held",
+    [
+        ({"rss": 15667 * MIB, "private": 18215 * MIB}, 15667),
+        ({"rss": 6000 * MIB, "private": 2000 * MIB}, 2000),
+        ({"rss": 6000 * MIB, "shared": 5000 * MIB}, 1000),
+        ({"rss": 6000 * MIB}, 6000),
+    ],
+)
+def test_own_ram_leaves_out_mapped_files_and_untouched_commit(monkeypatch, info, held):
+    psutil = pytest.importorskip("psutil")
+    me = types.SimpleNamespace(memory_info = lambda: types.SimpleNamespace(**info))
+    monkeypatch.setattr(psutil, "Process", lambda: me)
+    assert host_memory.own_private_mib() == held
 
 
 def test_the_figure_is_the_smallest_free_ram_the_refused_check_admits(backend):

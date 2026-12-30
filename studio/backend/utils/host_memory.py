@@ -379,6 +379,22 @@ def system_total_mib() -> Optional[int]:
     return _meminfo_mib("MemTotal")
 
 
+def own_private_mib() -> Optional[int]:
+    """RAM only this process holds, files it has mapped left out; not its children (llama-server)."""
+    try:
+        import psutil
+
+        info = psutil.Process().memory_info()
+        private = getattr(info, "private", None)
+        if (
+            private is not None
+        ):  # Windows: commit, so memory never touched counts there but not in rss
+            return int(min(info.rss, private) // _MIB)
+        return max(0, int(info.rss) - int(getattr(info, "shared", 0) or 0)) // _MIB
+    except Exception:  # noqa: BLE001 - only feeds a hint
+        return None
+
+
 def usable_mib(available_mib: Optional[int], headroom_mib: Optional[int]) -> Optional[int]:
     if available_mib is None:
         return headroom_mib
