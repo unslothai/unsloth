@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { book, day, empty, energyKeys, hhmm, initial, pad, valid } from "./energy-state.ts";
 import { gpuInterval, integral, joinPoints, packagePoints, sensorClock, tail, type Point } from "./sensor-energy.ts";
 
 export type Mode = "both" | "gpu" | "cpu";
@@ -12,16 +13,8 @@ export type Plan = {
   slots: Slot[];
   enabled: boolean;
 };
-export const initial: Plan = {
-  currency: "RUB",
-  mode: "gpu",
-  extra: 0,
-  efficiency: 100,
-  rates: [""],
-  slots: [{ start: "00:00", zone: 0 }],
-  enabled: false,
-};
-const hhmm = /^([01]\d|2[0-3]):[0-5]\d$/;
+export { book, day, empty, energyKeys, initial, valid };
+
 export function maskTime(raw: string, position: number, finish = false) {
   const clean = raw.replace(/[.,]/g, ":").replace(/[^0-9:]/g, "");
   const digits = clean.replace(/:/g, "");
@@ -115,49 +108,6 @@ export function preset(count: number): Slot[] {
     zone: (count === 3 ? [0, 2, 1, 2, 1, 0] : [0, 1, 0])[i],
   }));
 }
-export function valid(p: Plan) {
-  if (
-    !p ||
-    typeof p.enabled !== "boolean" ||
-    typeof p.currency !== "string" ||
-    !Number.isFinite(p.efficiency) ||
-    !Array.isArray(p.rates) ||
-    !Array.isArray(p.slots) ||
-    !p.slots.every((s) => s && typeof s.start === "string") ||
-    !p.rates.every((r) => typeof r === "string")
-  )
-    return false;
-  const zones = new Set(p.slots.map((s) => s.zone));
-  return (
-    /^[A-Z]{3}$/.test(p.currency) &&
-    ["both", "cpu", "gpu"].includes(p.mode) &&
-    Number.isFinite(p.extra) &&
-    p.extra >= 0 &&
-    p.extra <= 100000 &&
-    p.efficiency >= 1 &&
-    p.efficiency <= 100 &&
-    p.rates.length >= 1 &&
-    p.rates.length <= 1440 &&
-    p.rates.every(
-      (r, i) => (r === "" || /^\d{1,8}([.,]\d{1,8})?$/.test(r)) && zones.has(i),
-    ) &&
-    p.slots.length <= 1440 &&
-    p.slots[0]?.start === "00:00" &&
-    p.slots.every(
-      (s, i) =>
-        hhmm.test(s.start) &&
-        (!i || s.start > p.slots[i - 1].start) &&
-        Number.isInteger(s.zone) &&
-        s.zone >= 0 &&
-        s.zone < p.rates.length,
-    )
-  );
-}
-const pad = (n: number) => String(n).padStart(2, "0");
-export function day(t: number) {
-  const d = new Date(t);
-  return [d.getFullYear(), pad(d.getMonth() + 1), pad(d.getDate())].join("-");
-}
 export function price(p: Plan, t: number) {
   const d = new Date(t),
     time = pad(d.getHours()) + ":" + pad(d.getMinutes());
@@ -203,21 +153,6 @@ export type Sum = {
   estimated?: boolean;
   meter?: string;
 };
-export function empty() {
-  return {
-    cpu: 0,
-    gpu: 0,
-    kwh: 0,
-    seconds: 0,
-    missing: 0,
-    unpriced: 0,
-    cost: 0,
-    tokens: 0,
-    genCost: 0,
-    genSeconds: 0,
-    incomplete: false,
-  };
-}
 type PlanChange = { at: number; before: Plan };
 // This state belongs to the active sampler. Never serialize requests or rate
 // changes. A new sampler resumes at the last durable, fully measured boundary.
@@ -251,9 +186,6 @@ export type Book = {
   groupDay?: string;
   groupDayTokens?: number;
 };
-export function book(): Book {
-  return { days: {}, generation: empty(), end: 0, start: 0, last: 0 };
-}
 export function watts(p: Plan, s: Sample) {
   const a = p.mode === "gpu" ? 0 : s.cpu,
     b = p.mode === "cpu" ? 0 : s.gpu;
@@ -824,11 +756,6 @@ export function removeZone(p: Plan, index: number): Plan {
 }
 
 export type Disk = { plan: Plan; history: Book; revision: number; changedAt?: number; resetAt?: number; removed?: {from:string;to:string;at:number}[] };
-// Empty scope is reserved for reading archives from before account separation.
-export function energyKeys(scope = "") {
-  const root = scope ? "studio.electricity." + encodeURIComponent(scope) : "studio.electricity";
-  return { previousKey: root + ".v1", key: root + ".v2", liveKey: root + ".v2.current" };
-}
 export const { key, liveKey } = energyKeys();
 function checkHistory(h: Book) {
   const sum = (s: Sum) =>

@@ -31,7 +31,17 @@ test("the server owns accounting, migration and revisions", async (t) => {
   }
   const fresh = () => Response.json({...snapshot(0),initialized:false,plan:initial});
   let respond: (path:string,init:RequestInit)=>Response|Promise<Response> = fresh;
+  let browserLoads = 0;
+  let requested!: () => void, release!: () => void;
+  const browserRequested = new Promise<void>((resolve) => { requested = resolve; });
+  const browserReady = new Promise<void>((resolve) => { release = resolve; });
+  t.after(() => release());
   const fixtures = {
+    beforeBrowserReady() {
+      browserLoads++;
+      requested();
+      return browserReady;
+    },
     useEffect(fn: () => (() => void) | undefined) {effects.push(fn);},
     authFetch:async(path:string, init:RequestInit={})=>{
       calls.push({path,method:init.method??"GET",body:init.body?JSON.parse(String(init.body)):undefined});
@@ -58,9 +68,14 @@ test("the server owns accounting, migration and revisions", async (t) => {
     export const isTauri=true,AUTH_SESSION_CLEARED_EVENT="cleared",AUTH_SESSION_STORED_EVENT="stored",AUTH_SESSION_MARK_KEY="account";`;
   const store = `import {createStore} from "${import.meta.resolve("zustand/vanilla")}";
     export function create(init){const d=createStore(init);return Object.assign(f=>f(d.getState()),d)}`;
+  // Delay the real module to simulate a session change during a cold download.
+  const browserModule = "data:text/javascript," + encodeURIComponent(`
+    export * from "${new URL("../src/features/monitor/energy-browser.ts", import.meta.url).href}";
+    await globalThis.fixtures.beforeBrowserReady();`);
   const loader = `
     export function resolve(id,c,next){
       if(["/energy-collector.ts","/energy-demand.ts","/energy-browser.ts"].some(x=>c.parentURL?.endsWith(x))){
+        if(id==="./energy-browser.ts")return {shortCircuit:true,url:${JSON.stringify(browserModule)}};
         if(id==="./electricity")return next(id+".ts",c);
         if(id==="zustand")return {shortCircuit:true,url:"data:text/javascript,${encodeURIComponent(store)}"};
         if(id==="react"||id.startsWith("@/"))
@@ -110,6 +125,33 @@ test("the server owns accounting, migration and revisions", async (t) => {
     await assert.rejects(changePlan(plan,0));
     assert.equal(writes,0);
   });
+  await t.test("the browser engine loads only for a local archive and respects a login change", {
+    timeout: 10_000,
+  }, async () => {
+    assert.equal(browserLoads, 0);
+    items.clear();
+    respond = fresh;
+    await advance();
+    assert.equal(state().source, "server");
+    assert.equal(browserLoads, 0);
+    for (const [k, value] of local) items.set(k, value);
+    await advance();
+    await browserRequested;
+    assert.equal(browserLoads, 1);
+    owner = false;
+    respond = () => Response.json(snapshot(6));
+    await changeUser();
+    const atLogin = reads;
+    release();
+    await import(browserModule);
+    await wait();
+    assert.equal(reads, atLogin);
+    assert.equal(writes, 0);
+    assert.equal(state().revision, 6);
+    assert.equal(samples, 0);
+    assert.ok(calls.every((call) => call.method === "GET"));
+    owner = true;
+  });
   await t.test("import the persisted active day with the archive once for the local Desktop owner",async()=>{
     calls.length=0;
     respond=path=>path==="/api/energy/import"?Response.json(snapshot()):fresh();
@@ -131,6 +173,7 @@ test("the server owns accounting, migration and revisions", async (t) => {
     await advance();
     assert.equal(calls.filter(x=>x.method==="POST").length,1);
     assert.equal(samples,0);
+    assert.equal(browserLoads,1);
   });
   await t.test("server polling follows visible report consumers without double polling",async()=>{
     const second=retainMeterView();

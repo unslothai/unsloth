@@ -19,24 +19,14 @@ import {
 import { type MeterHealth, checkGaps, validHealth } from "./energy-health.ts";
 import { type UsageFilter, sameUsage, sameUsers, usageQuery } from "./energy-usage.ts";
 import { hasMeterView, observeMeterViews } from "./energy-demand.ts";
-import {
-  type Plan,
-  type Disk,
-  type Sum,
-  energyStore,
-  energyKeys,
-  day,
-  type Sample,
-  book,
-  initial,
-  valid,
-  samplerLifecycle,
-  erase,
-} from "./electricity";
+import type { Disk, Plan, Sample, Sum } from "./electricity.ts";
+import { book, day, energyKeys, initial, valid } from "./energy-state.ts";
 
 const ownerScope = "id:owner";
-function openLegacy(scope: string, mark: string | null) {
-  return { ...energyKeys(scope), mark, store: energyStore(localStorage, scope) };
+const loadBrowserMeter = () => import("./energy-browser.ts");
+type BrowserModule = Awaited<ReturnType<typeof loadBrowserMeter>>;
+function openLegacy(scope: string, mark: string | null, browser: BrowserModule) {
+  return { ...energyKeys(scope), mark, browser, store: browser.energyStore(localStorage, scope) };
 }
 let legacyStore: ReturnType<typeof openLegacy> | undefined;
 function currentStore() {
@@ -210,16 +200,21 @@ function hasArchive(scope = "") {
   const {key, previousKey} = energyKeys(scope);
   return localStorage.getItem(key) !== null || localStorage.getItem(previousKey) !== null;
 }
-async function localOwnerArchive() {
+async function localOwnerArchive(guard: () => void) {
   // Only an authenticated local Desktop owner can migrate the old unscoped
   // keys. A shared server cannot establish who wrote those keys.
-  if (hasArchive(ownerScope)) return energyStore(localStorage, ownerScope);
-  if (hasArchive() && (await fetchAuthStatus()).login_mode === "single")
-    return energyStore(localStorage);
+  const scoped = hasArchive(ownerScope);
+  if (!scoped && (!hasArchive() || (await fetchAuthStatus()).login_mode !== "single")) return;
+  guard();
+  const { energyStore } = await loadBrowserMeter();
+  guard();
+  return energyStore(localStorage, scoped ? ownerScope : "");
 }
 async function openBrowserMeter(guard: () => void) {
   // The token subject may be renamed or reused. Only the server knows the
   // immutable ID. On a pre-accounts server fall back to a single login.
+  const browser = await loadBrowserMeter();
+  guard();
   const mark = getAuthSessionMark();
   const account = await authFetch("/api/auth/account", {
     cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10000),
@@ -242,7 +237,7 @@ async function openBrowserMeter(guard: () => void) {
   } else throw Error("server");
   guard();
   if (mark !== getAuthSessionMark()) throw Error("revision");
-  legacyStore = openLegacy(scope, mark);
+  legacyStore = openLegacy(scope, mark, browser);
   return ownerOnly;
 }
 
@@ -254,8 +249,6 @@ async function refresh() {
     const response = await op.send();
     op.guard();
     if (!serverKnown && (response.status === 404 || response.status === 405)) {
-      browserSampler = await import("./energy-browser.ts");
-      op.guard();
       const ownerOnly = await openBrowserMeter(op.guard);
       op.guard();
       usePower.setState({ source: "legacy", ownerOnly });
@@ -267,7 +260,7 @@ async function refresh() {
     op.guard();
     if (!s.initialized && !s.ownerOnly && s.canImport === true && isTauri && getApiPort() && isAccountOwner()) {
       importing = true;
-      const archive = await localOwnerArchive();
+      const archive = await localOwnerArchive(op.guard);
       op.guard();
       if (archive) {
         const { plan, history } = archive.read();
@@ -522,7 +515,7 @@ export async function removeDays(from: string, to: string, expected: number) {
     const now = Date.now();
     const intersects = (at: number) => from <= day(at) && day(at) <= to;
     const reset = intersects(now) || (!!d.history.last && intersects(d.history.last));
-    erase(d.history, from, to);
+    currentStore().browser.erase(d.history, from, to);
     // A delayed completion can still be in the server buffer after a date was erased.
     // Its cursor expires after 60s of inactivity. Also retain guards for a live outage.
     d.removed = [...(d.removed ?? []).filter(x => now-x.at < 120000 ||
@@ -546,7 +539,6 @@ export type BrowserMeter = {
   changes: typeof changes;
   publish: typeof publish;
 };
-let browserSampler: typeof import("./energy-browser.ts") | undefined;
 
 export function EnergyCollector() {
   const sampler = usePower((s) => s.source === "legacy" && s.plan.enabled ? legacyStore : undefined);
@@ -634,10 +626,10 @@ export function EnergyCollector() {
     };
   }, []);
   useEffect(() => {
-    const browser = browserSampler;
-    if (!sampler || !browser) return;
+    if (!sampler) return;
+    const { collect, samplerLifecycle } = sampler.browser;
     return samplerLifecycle(document, window, () =>
-      browser.collect({
+      collect({
         owner: sampler,
         current: () => sampler === legacyStore,
         db, usePower, write, failed, changes, publish,

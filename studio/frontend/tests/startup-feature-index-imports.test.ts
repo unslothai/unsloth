@@ -98,6 +98,16 @@ test("the project dialogs load on first open, not in the startup graph", () => {
   assert.ok(parent.has(join(SRC, "features/chat/components/lazy-project-dialogs.tsx")));
 });
 
+test("the server meter starts with the shell without the browser-only accounting engine", () => {
+  const parent = startupGraph();
+  assert.ok(parent.has(join(SRC, "features/monitor/energy-collector.ts")));
+  const reached = ["energy-browser.ts", "electricity.ts", "electricity-ui.tsx"].flatMap((name) => {
+    const file = join(SRC, "features/monitor", name);
+    return parent.has(file) ? [chain(parent, file)] : [];
+  });
+  assert.deepEqual(reached, []);
+});
+
 test("the startup graph walk sees the shell", () => {
   const parent = startupGraph();
   for (const shell of ["app/routes/__root.tsx", "components/app-sidebar.tsx", "app/provider.tsx"]) {

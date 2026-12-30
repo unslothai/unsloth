@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Only loaded after a confirmed missing server endpoint.
+// Loaded for a confirmed legacy server or an existing local Desktop archive.
 import type { BrowserMeter } from "./energy-collector.ts";
 import { getAuthSessionMark } from "@/features/auth";
 import {
@@ -9,6 +9,8 @@ import {
 import { freshPackage, syncClock, translateGpuTrace, type ClockSync } from "./sensor-energy.ts";
 import { fetchSystemInfo } from "@/hooks/use-system";
 import { getEnergyMonitor } from "@/features/chat/api/chat-api";
+
+export { energyStore, erase, samplerLifecycle } from "./electricity.ts";
 
 function sensor(w: number | null | undefined) {
   return w != null && Number.isFinite(w) && w >= 0 ? w : null;

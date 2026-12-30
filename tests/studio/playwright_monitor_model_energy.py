@@ -105,6 +105,33 @@ def main() -> None:
             route.fulfill(status = 404, body = "{}")
         elif path == "/api/auth/account":
             _json(route, {"account_id": "owner", "role": "owner", "via_api_key": False})
+        elif path == "/api/settings/caches":
+            _json(
+                route,
+                {
+                    "caches": [],
+                    "total_bytes": 0,
+                    "reclaimable_bytes": 0,
+                    "free_bytes": None,
+                    "total_disk_bytes": None,
+                },
+            )
+        elif path == "/api/settings/hugging-face-cache":
+            _json(
+                route,
+                {
+                    "cache_home": "C:/fixture",
+                    "hub_cache": "C:/fixture/hub",
+                    "xet_cache": "C:/fixture/xet",
+                    "source": "default",
+                    "editable": False,
+                    "is_custom": False,
+                    "available": False,
+                    "writable": False,
+                    "free_bytes": None,
+                    "environment_variable": None,
+                },
+            )
         elif path.startswith("/api/"):
             _json(route, _api_payload(path, parse_qs(parsed.query), full_footprint = False))
         else:
@@ -202,6 +229,18 @@ def main() -> None:
             page.get_by_role("button", name = "Resume", exact = True).click()
             expect(picker).to_have_attribute("title", "All models", timeout = 30_000)
             expect(models.get_by_role("listitem")).to_have_count(2)
+            floating = page.get_by_role("button", name = "Floating window", exact = True)
+            floating.click()
+            expect(page.get_by_test_id("floating-monitor-cpu-power")).to_contain_text("112 W")
+            expect(page.get_by_test_id("floating-monitor-gpu-details")).to_contain_text("241 W")
+            floating.press("Enter")
+            page.get_by_role("button", name = "Set up electricity", exact = True).click()
+            # The two settings control independent data sources. Do not write either.
+            tracking = page.get_by_role("checkbox", name = "Track energy while Studio is open")
+            recording = page.get_by_role("switch", name = "Record history in the background")
+            expect(tracking).to_be_visible(timeout = 15_000)
+            expect(tracking).not_to_be_checked()
+            expect(recording).to_be_checked()
         finally:
             browser.close()
 
