@@ -270,6 +270,20 @@ def _as_code(value, original = None):
     return original
 
 
+def _skips_items(loop) -> bool:
+    if isinstance(loop, ast.comprehension):
+        return bool(loop.ifs)
+    stack = [(child, True) for child in loop.body]
+    while stack:
+        node, own = stack.pop()
+        if isinstance(node, ast.Return) or own and isinstance(node, (ast.Continue, ast.Break)):
+            return True
+        if not isinstance(node, (ast.expr, *_DEFS)):
+            own = own and not isinstance(node, _LOOPS)
+            stack.extend((child, own) for child in ast.iter_child_nodes(node))
+    return False
+
+
 def _literal_call(node) -> bool:
     return (
         isinstance(node.func, ast.Name)
@@ -293,6 +307,7 @@ class _Values:
         self._changed: dict = {}
         self._shrunk: dict = {}
         self._conditional = set()
+        self._unclear = set()
         self._collect(tree)
         self._handed: list = []
         self._unsure: list = []
@@ -449,7 +464,7 @@ class _Values:
 
     def _loop(self, node, scope, at) -> None:
         items = [item for value in self._values(node.iter, scope) for item in _items(value)]
-        if isinstance(node, ast.comprehension) and node.ifs:
+        if len(items) > 1 and _skips_items(node):
             items = list(map(_maybe, items))
         self._bind(node.target, self._kept(items), node, scope, at)
 
@@ -565,20 +580,24 @@ class _Values:
         return first < len(lines or ()) and lines[first] <= until
 
     def _member(self, owner, name: str, scope) -> list:
-        todo, visited = [owner], set()
+        todo, visited, out, several = [owner], set(), [], False
         while todo:
             cls = todo.pop(0)
-            found = [] if cls in visited else self._read(cls, name, scope, _START, _NEVER)
+            if cls in visited:
+                continue
+            visited.add(cls)
+            found = self._read(cls, name, scope, _START, _NEVER)
             for value in found:
                 if isinstance(value, _Scope) and value.takes_self:
                     self._put_self(value, owner)
-            if found:
-                return list(map(_maybe, found)) if len(set(found)) > 1 else found
-            if cls not in visited:
-                visited.add(cls)
-                bases = [v for b in cls.node.bases for v in self._scopes_in(b, cls.outer)]
-                todo += [v for v in bases if v.is_class]
-        return []
+            out += found
+            if out and not several:
+                break
+            bases = [v for b in cls.node.bases for v in self._scopes_in(b, cls.outer)]
+            todo += [v for v in bases if v.is_class]
+            several = several or len(cls.node.bases) > 1
+        # Instances share a scope, and the order of several bases isn't followed.
+        return list(map(_maybe, out)) if len(set(out)) > 1 else out
 
     def _window(self, node, scope) -> tuple:
         home, at = self._home(scope, node.id), _begin(node)
@@ -688,11 +707,12 @@ class _Values:
 
     def _made_by_call(self, node, scope) -> list:
         func, name = node.func, _name_of(node.func)
-        own = self._scopes_in(func, scope)
+        called = self._values(func, scope)
+        own = [v for v in called if isinstance(v, _Scope)]
         if own:
             back = [[v] if v.is_class else self._given_back(v, node, scope) for v in own]
             found = list(itertools.chain.from_iterable(back))
-            return list(map(_maybe, found)) if len(set(own)) > 1 else found
+            return list(map(_maybe, found)) if len(set(called)) > 1 else found
         given = [self._values(argument, scope) for argument in node.args]
         first = given[0] if given else []
         if name in ("str", "fspath"):
@@ -861,7 +881,8 @@ class _Values:
                     if key in named:
                         column = [a if b is _OMITTED else b for a, b in _rows((named[key], column))]
                     named[key] = column
-        own = self._scopes_in(node.func, scope)
+        called = self._values(node.func, scope)
+        own = any(isinstance(v, _Scope) for v in called)
         adds = isinstance(node.func, ast.Attribute) and node.func.attr in ("append", "add")
         if adds and args and not own:
             self._bind(node.func.value, [_Mixed((v,)) for v in args[0]], node, scope, at)
@@ -873,7 +894,7 @@ class _Values:
             ]
             self._bind(node.func.value, changes, node, scope, at)
         if own:
-            self._hand_any(own, args, named, node, scope)
+            self._hand_any(called, args, named, node, scope)
             return
         for name, values in named.items():
             positional = _positionals(named.get("args", [()])) if name == "target" else []
@@ -894,11 +915,15 @@ class _Values:
 
     def _hand_any(self, values, args, named, node, scope) -> None:
         callees = dict.fromkeys(v for v in values if isinstance(v, _Scope))
-        if len(callees) > 1:
+        if callees and len(set(values)) > 1:
             # Which of them gets which values isn't certain.
-            self._conditional.add(node)
+            self._unclear.add(node)
         for callee in callees:
             self._hand(callee, args, named, node, scope)
+
+    # With a single candidate a branch only decides whether it is used, as for a path written out.
+    def _is_unclear(self, node, rows) -> bool:
+        return node in self._unclear or node in self._conditional and len(set(rows)) > 1
 
     def _hand(self, callee, args, named, node, scope) -> None:
         if callee.is_class:
@@ -911,7 +936,7 @@ class _Values:
                     *zip((_name_of(s.target) for s in body), args),
                     *named.items(),
                 ):
-                    if node in self._conditional:
+                    if self._is_unclear(node, values):
                         values = list(map(_maybe, values))
                     self._put(callee, name, node, _START, values)
             return
@@ -948,7 +973,7 @@ class _Values:
             ]
             names.append(spec.kwarg.arg)
         sent = _rows([given.get(name, []) for name in names]) or [(None,) * len(names)]
-        if node in self._conditional:
+        if self._is_unclear(node, sent):
             sent = list(map(_maybe, sent))
         keys = tuple(map(_identity, sent))
         previous = callee.calls.get(node)
@@ -1029,13 +1054,11 @@ class _Values:
             columns[at] = ["w"]
         elif at:
             columns[at] = [str(mode) if isinstance(mode, str) else mode for mode in columns[at]]
-        for row in {_identity(row): row for row in _rows(columns)}.values():
-            if not any(map(_names_a_path, row)):
-                continue
-            if not sure or node in self._conditional or _is_maybe(row):
-                self._unsure.append(self._with_values(node, parts, row))
-            else:
-                self._handed.append(self._with_values(node, parts, row))
+        rows = {_identity(row): row for row in _rows(columns) if any(map(_names_a_path, row))}
+        sure = sure and not self._is_unclear(node, rows)
+        for row in rows.values():
+            calls = self._handed if sure and not _is_maybe(row) else self._unsure
+            calls.append(self._with_values(node, parts, row))
 
     def _with_values(self, node, parts, row) -> ast.Call:
         first, *row = row

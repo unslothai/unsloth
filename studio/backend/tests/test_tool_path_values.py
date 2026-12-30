@@ -510,6 +510,41 @@ def test_an_inherited_method_does_not_write_the_overridden_path():
     assert _host_path_operands("python", only) == [(_B, True)]
 
 
+@pytest.mark.parametrize("use", ["os.remove(p)", "drop(p)"])
+def test_a_check_around_the_only_path_keeps_its_write(use):
+    code = (
+        "import os\ndef drop(p): os.remove(p)\n"
+        f"def tidy(p):\n    if os.path.exists(p): {use}\ntidy('{_A}')"
+    )
+    assert _host_path_operands("python", code) == [(_A, True)]
+    several = code + f"\ntidy('{_B}')"
+    assert set(_host_path_operands("python", several)) == {(_A, False), (_B, False), ("/**", False)}
+
+
+@pytest.mark.parametrize("leave", ["continue", "break", "return"])
+def test_a_loop_that_skips_items_writes_none_for_certain(leave):
+    code = (
+        "def save(paths):\n    for p in paths:\n"
+        f"        if p.endswith('a'): {leave}\n        open(p, 'w')\n"
+    )
+    found = _host_path_operands("python", code + f"save(['{_A}', '{_B}'])")
+    assert set(found) == {(_A, False), (_B, False), ("/**", False)}
+    assert _host_path_operands("python", code + f"save(['{_B}'])") == [(_B, True)]
+
+
+def test_a_callback_next_to_an_unknown_one_gets_no_definite_write():
+    code = f"def put(p): open(p, 'w')\nfor f, p in [(print, '{_A}'), (put, '{_B}')]: f(p)"
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
+
+
+def test_several_bases_do_not_pick_the_wrong_path():
+    code = (
+        f"class Root:\n    p = '{_A}'\nclass Config(Root): pass\nclass Other:\n    p = '{_B}'\n"
+        "class Job(Config, Other):\n    def go(self): open(self.p, 'w')\nJob().go()"
+    )
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
+
+
 def test_ambiguous_instance_paths_do_not_get_write_access():
     code = (
         "class Notes:\n    def __init__(self, path): self.path = path\n"
