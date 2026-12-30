@@ -129,8 +129,8 @@ def installer(request, tmp_path, monkeypatch):
         return lambda: ips._read_newest_unsloth() or "", warning
 
     if request.param == "sh":
-        shell = shutil.which("sh")
-        if not shell or sys.platform == "win32":
+        posix_sh = shutil.which("sh")
+        if not posix_sh or sys.platform == "win32":
             pytest.skip("needs a POSIX shell")
         source = (ROOT / "install.sh").read_text(encoding = "utf-8")
         names = ("_read_newest_unsloth", "_warn_if_unsloth_stayed_behind")
@@ -142,7 +142,7 @@ def installer(request, tmp_path, monkeypatch):
 
         def run(body):
             done = subprocess.run(
-                [shell, "-c", head + body], capture_output = True, text = True, timeout = 120
+                [posix_sh, "-c", head + body], capture_output = True, text = True, timeout = 120
             )
             assert done.returncode == 0, done.stderr
             return " ".join(done.stdout.split())
