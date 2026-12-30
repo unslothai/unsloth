@@ -2889,6 +2889,7 @@ def _native_condition_images(
         decode_condition_images,
         fit_photo_to_output,
         match_source_size,
+        off_by_rounding,
         reference_output_size,
     )
     from core.inference.diffusion_flux3 import is_flux3_family, match_reference, reference_matches
@@ -2914,11 +2915,8 @@ def _native_condition_images(
     if getattr(fam, "name", None) == "flux.1-kontext":
         images[0] = fit_photo_to_output(images[0], int(width), int(height))
     if getattr(fam, "edit_output_size", False) and images[0].size != (width, height):
-        # Off by the grid's rounding only: scale it, the padding below would add a white border.
-        sw, sh = images[0].size
-        scale = math.sqrt(width * height / float(sw * sh))
-        off = max(abs(sw * scale - width), abs(sh * scale - height))
-        if off <= fam.dimension_multiple:
+        # Scale it, the padding below would add a white border.
+        if off_by_rounding(images[0].size, int(width), int(height), fam.dimension_multiple):
             images[0] = images[0].resize((int(width), int(height)), Image.LANCZOS)
     target = float(width) / float(height)
     mask_index = 1 if getattr(localized_edit, "mode", None) == "mask" else None
