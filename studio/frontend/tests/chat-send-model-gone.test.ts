@@ -34,12 +34,14 @@ return async (options, queuedRunSettings) => {
   let runtime = useChatRuntimeStore.getState();
   if (queuedRunSettings) runtime = { ...runtime, ...queuedRunSettings };
   ${cut("      let reloading: ReloadedModel", "      const threadAlreadyResearched")}
+  reloads.push(reloading);
   return runtime.params.checkpoint;
 };`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
 ).outputText;
 
 const SHOWN = "unsloth/shown-GGUF";
+const NPU = "lemonade:tiny";
 const CLOUD = "external::provider::cloud";
 const EMPTY = { active_model: null, loading: [] };
 let status: Record<string, unknown> | null = EMPTY;
@@ -49,7 +51,7 @@ let settingsHang = false;
 let whileAsking = () => {};
 const NEVER = new Promise<never>(() => {});
 let asked: string[] = [];
-let recorded: unknown[] = [];
+let reloads: unknown[] = [];
 const deps = {
   ...displaced,
   ...speech,
@@ -60,7 +62,8 @@ const deps = {
   servedCheckpoint,
   useChatRuntimeStore: store,
   readIdleUnloadArmed: async () => (settingsHang ? NEVER : idleUnload),
-  recordLastLocalModelLoad: (record: unknown) => recorded.push(record),
+  reloads: { push: (reload: unknown) => reloads.push(reload) },
+  isNpuModelId: (id: string) => id === NPU,
   getInferenceStatus: async (_signal: AbortSignal, model: string) => {
     asked.push(model);
     whileAsking();
@@ -76,18 +79,18 @@ const send = new Function(...Object.keys(deps), js)(...Object.values(deps)) as (
 const shown = () => store.getState().params.checkpoint;
 
 beforeEach(() => {
-  [status, idleUnload, asked, recorded] = [EMPTY, false, [], []];
+  [status, idleUnload, asked, reloads] = [EMPTY, false, [], []];
   [statusHangs, settingsHang] = [false, false];
   whileAsking = () => {};
   displaced.clearChatModelDisplaced();
   store.getState().setCheckpoint(SHOWN, "Q4_K_M");
-  store.setState({ modelLoading: false, loadedIsGguf: true, activeNativePathToken: null, loras: [] });
+  store.setState({ modelLoading: false, reasoningEnabled: true, loadedIsGguf: true, activeNativePathToken: null, loras: [] });
 });
 
 test("a model unloaded elsewhere is loaded again by the next message", async () => {
   assert.equal(await send({}), "", "an empty name takes the path that loads the last used model");
   assert.equal(shown(), "");
-  assert.deepEqual(recorded, [{ id: SHOWN, kind: "gguf", ggufVariant: "Q4_K_M" }]);
+  assert.deepEqual(reloads, [{ id: SHOWN, kind: "gguf", ggufVariant: "Q4_K_M", reasoningEnabled: true }]);
 });
 
 test("also when a voice model took its place", async () => {
@@ -107,12 +110,19 @@ test("a model picked while the server is asked does not answer a message queued 
   assert.equal(await send({}, queued), SHOWN);
   assert.equal(queued.params.checkpoint, SHOWN);
   assert.equal(shown(), "unsloth/picked-GGUF");
-  assert.deepEqual(recorded, []);
+  assert.deepEqual(reloads, [null]);
 });
 
 test("two messages sent at once share one reload", async () => {
   assert.deepEqual(await Promise.all([send({}), send({})]), ["", ""]);
-  assert.equal(recorded.length, 1);
+  assert.equal(reloads[0], reloads[1]);
+  assert.ok(reloads[0]);
+});
+
+test("a model for the NPU, which the reload cannot find, stays", async () => {
+  store.getState().setCheckpoint(NPU);
+  assert.equal(await send({}), NPU);
+  assert.deepEqual(asked, []);
 });
 
 const KEEPS: Record<string, () => void> = {
@@ -189,7 +199,7 @@ return autoLoadReasoningEnabled;`,
       { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
     ).outputText,
   )(...Object.values(scope)) as (...args: unknown[]) => boolean;
-  const reloading = { checkpoint: SHOWN, reasoningEnabled: false };
+  const reloading = { id: SHOWN, reasoningEnabled: false };
   const load = { supports_reasoning: true };
   assert.equal(enabled(load, SHOWN, "/models/shown", SHOWN, reloading), false);
   assert.equal(enabled(load, "unsloth/other", "unsloth/other", "unsloth/other", reloading), true);

@@ -499,6 +499,7 @@ import {
   readLastLocalModelLoad,
   recordLastLocalModelLoad,
   type LastLocalModelKind,
+  type LastLocalModelLoad,
 } from "../utils/last-local-model-load";
 import {
   failureLabelFor,
@@ -3101,8 +3102,8 @@ async function localModelIsGone(
   signal: AbortSignal,
 ): Promise<boolean> {
   if (!checkpoint || modelLoading || isExternalModelId(checkpoint)) return false;
-  // The reload cannot find these again and would answer with another model.
-  if (activeNativePathToken || loras.some((lora) => lora.id === checkpoint)) return false;
+  // The reload cannot find these again.
+  if (activeNativePathToken || isNpuModelId(checkpoint) || loras.some((lora) => lora.id === checkpoint)) return false;
   if (isDisplacedChatSelection(checkpoint, activeGgufVariant)) return false;
   const limit = pollSignal(signal, 1_000);
   try {
@@ -3128,7 +3129,7 @@ async function localModelIsGone(
   }
 }
 
-let reloadedCheckpoint: string | null = null;
+let lastReload: ReloadedModel | null = null;
 
 const MAX_AUTO_LOAD_ATTEMPTS = 3;
 // Preflight failures use no load attempt, so cap them too.
@@ -3455,7 +3456,7 @@ type AutoLoadOptions = {
   abortSignal?: AbortSignal;
 };
 
-type ReloadedModel = { checkpoint: string; reasoningEnabled: boolean };
+type ReloadedModel = LastLocalModelLoad & { reasoningEnabled: boolean };
 
 function autoLoadReasoningEnabled(
   loadResp: LoadModelResponse | InferenceStatusResponse,
@@ -3474,7 +3475,7 @@ function autoLoadReasoningEnabled(
       pinnedReasoningEnabled(modelId) ??
       pinnedReasoningEnabled(catalogId),
     reloadingSameModel: [loadPath, modelId, catalogId].some(
-      (id) => id && reloading && normalizeTarget(id) === normalizeTarget(reloading.checkpoint),
+      (id) => id && reloading && normalizeTarget(id) === normalizeTarget(reloading.id),
     ),
     previousEnabled: reloading?.reasoningEnabled ?? false,
     reasoningDefault: reasoningDefaultOnLoad(modelId, supportsReasoning),
@@ -4127,7 +4128,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
   const hfToken = store.hfToken || null;
   const trustRemoteCode = store.params.trustRemoteCode ?? false;
   const specSettings = resolveSpeculativeSettingsForLoad();
-  const lastLoaded = await readLastLocalModelLoad(options?.abortSignal);
+  const lastLoaded = options?.reloading ?? (await readLastLocalModelLoad(options?.abortSignal));
   let autoLoadToastDismissed = false;
   const toastId = toast.message("Loading a model…", {
     description: lastLoaded
@@ -4746,7 +4747,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     const wantedVariant = lastLoaded?.ggufVariant ?? null;
     const attempts = [
       ...(wantedVariant ? [...remembered].map((source) => ({ source, exactVariant: true })) : []),
-      ...sources.map((source) => ({ source, exactVariant: false })),
+      // Another model must not answer for the one the chat shows.
+      ...(options?.reloading ? [...remembered] : sources).map((source) => ({ source, exactVariant: false })),
     ];
     const candidateResolvedFor = new Set<string>();
     for (const { source, exactVariant } of attempts) {
@@ -4865,7 +4867,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       };
     }
 
-    if (inventoryIncomplete) {
+    if (inventoryIncomplete || options?.reloading) {
       toast.dismiss(toastId);
       return { loaded: false, blockedByTrustRemoteCode: false };
     }
@@ -5504,18 +5506,18 @@ export function createOpenAIStreamAdapter(
         const { checkpoint } = runtime.params;
         const live = useChatRuntimeStore.getState();
         if (live.params.checkpoint === checkpoint && !live.modelLoading) {
-          // The page can show a model that it did not load: reload that one, not an older pick.
-          recordLastLocalModelLoad({
+          lastReload = {
             id: checkpoint,
             kind: live.loadedIsGguf ? "gguf" : "model",
             ggufVariant: live.activeGgufVariant,
-          });
-          reloading = { checkpoint, reasoningEnabled: live.reasoningEnabled };
-          reloadedCheckpoint = checkpoint;
+            reasoningEnabled: live.reasoningEnabled,
+          };
+          reloading = lastReload;
           live.clearCheckpoint({ preserveChatRuns: true });
         }
         // Another message can be reloading it already. A model picked meanwhile must not answer.
-        if (reloading || (!live.params.checkpoint && reloadedCheckpoint === checkpoint)) {
+        if (!live.params.checkpoint && lastReload?.id === checkpoint) reloading = lastReload;
+        if (reloading) {
           runtime = { ...runtime, params: { ...runtime.params, checkpoint: "" } };
           if (queuedRunSettings) queuedRunSettings.params = runtime.params;
         }
