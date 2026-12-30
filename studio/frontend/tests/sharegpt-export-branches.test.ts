@@ -267,7 +267,6 @@ test("CSV still exports every branch", async () => {
   );
 });
 
-// A greeting and a second character's reply each answer a turn the chat hides.
 const groupChat: StoredMessage[] = [
   ["o", "user", "[Start a new chat]", "opening"],
   ["g1", "assistant", "Hi.", "reply"],
