@@ -197,7 +197,6 @@ def ram_places(module: Any) -> Any:
         pinner.wait(module)
     groups = _offload_groups(module)
     for group in groups:
-        # A pin in progress copies the old values: let it finish, or leave this group out of it.
         settle = getattr(getattr(group, _BG_PIN_ATTR, None), "settle", None)
         if callable(settle):
             settle(group)

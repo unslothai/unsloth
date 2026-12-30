@@ -34,7 +34,6 @@ class PinPace:
         self.owed: Optional[int] = None
         self.done = 0
         self._count = threading.Lock()
-        # Held while weights change places, so none does once ``pause`` returned.
         self.swap = threading.Lock()
         self._open = threading.Event()
         self._open.set()

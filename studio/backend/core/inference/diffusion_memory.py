@@ -12180,7 +12180,6 @@ class _GroupPinner:
         self._request_waited_s = 0.0
         self._done = {id(g): threading.Event() for g in groups}
         self.pace = pin_pace.PinPace()
-        # Groups whose weights changed while the pass was paused: its copies of them are old.
         self._given_up: set = set()
         self._stop = threading.Event()
         self._lock = threading.Lock()
@@ -12262,12 +12261,11 @@ class _GroupPinner:
             self.wait(group)
 
     def pause(self) -> None:
-        """No host copy changes place until ``resume``: a render reads them."""
         if self.pace.paused or (self._started and not self._thread.is_alive()):
             return
         rate, left = self.pace.rate(), self.pace.left_bytes()
         self.pace.pause()
-        if self._stop.is_set():  # an unload joins the pass
+        if self._stop.is_set():
             self.pace.resume()
             return
         if self.logger is not None:

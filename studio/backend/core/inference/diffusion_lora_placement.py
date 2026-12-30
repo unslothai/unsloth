@@ -111,7 +111,6 @@ def _stream_along(module: Any, groups: list, base: dict, new: list) -> None:
         pinner = getattr(group, _BG_PIN_ATTR, None)
         if pinner is not None:
             pinner.wait(group)
-        # A paused pass pins the block's own weights later.
         waits = pinner is not None and pinner.pace.paused
         copies = _host_copies(group)
         for t in _group_tensors(group):
