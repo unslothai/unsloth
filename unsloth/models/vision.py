@@ -3519,8 +3519,13 @@ def _keep_whisper_added_ids(processor, name, **hub_kwargs):
     import json
     from transformers.utils import cached_file
 
+    # from_pretrained has just cached the file: no request.
     path = cached_file(
-        name, "tokenizer_config.json", _raise_exceptions_for_missing_entries = False, **hub_kwargs
+        name,
+        "tokenizer_config.json",
+        local_files_only = True,
+        _raise_exceptions_for_missing_entries = False,
+        **hub_kwargs,
     )
     if path is None:
         return
@@ -7008,9 +7013,7 @@ class FastBaseModel:
                     _keep_whisper_added_ids(
                         _tok,
                         tokenizer_name,
-                        token = token,
                         cache_dir = kwargs.get("cache_dir"),
-                        local_files_only = lfo,
                         revision = _tok_rev,
                     )
                 if whisper_language or whisper_task:
