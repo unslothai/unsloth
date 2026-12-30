@@ -285,27 +285,50 @@ def test_the_first_use_leaves_a_slow_background_pass_of_whole_modules(monkeypatc
 
 @pytest.fixture
 def vmstat(monkeypatch):
-    failed = [1000]
+    """[failed searches, large pages given]"""
+    seen = [1000, 5000]
     monkeypatch.setattr(host_huge_pages.sys, "platform", "linux")
-    monkeypatch.setattr(host_huge_pages, "_failed_searches", lambda: failed[0])
-    monkeypatch.setattr(host_huge_pages, "_seen", None)
+    monkeypatch.setattr(host_huge_pages, "_counters", lambda: seen[0] and tuple(seen))
+    monkeypatch.setattr(host_huge_pages, "_since", None)
+    monkeypatch.setattr(host_huge_pages, "_looked", 0.0)
     monkeypatch.setattr(host_huge_pages, "_off_until", 0.0)
-    return failed
+    return seen
+
+
+def _asks(clock, vmstat, seconds, failed, given):
+    clock.now += seconds
+    vmstat[0] += failed
+    vmstat[1] += given
+    return host_huge_pages.wanted(clock)
 
 
 def test_large_pages_are_off_while_the_searches_for_them_fail(vmstat):
     clock = _Clock()
-    assert host_huge_pages.wanted(clock)
-    clock.now += 0.5
-    vmstat[0] += 5
-    assert host_huge_pages.wanted(clock)
-    clock.now += 0.5
-    vmstat[0] += 50
-    assert not host_huge_pages.wanted(clock)
-    clock.now += 30
-    assert not host_huge_pages.wanted(clock)
-    clock.now += 31
-    assert host_huge_pages.wanted(clock)
+    assert _asks(clock, vmstat, 0, 0, 0)
+    assert _asks(clock, vmstat, 0.5, 5, 0)
+    assert not _asks(clock, vmstat, 0.5, 26, 0)
+    assert not _asks(clock, vmstat, 30, 0, 0)
+    assert _asks(clock, vmstat, 31, 0, 0)
+
+
+def test_searches_that_take_long_count_too(vmstat):
+    clock = _Clock()
+    assert _asks(clock, vmstat, 0, 0, 0)
+    assert _asks(clock, vmstat, 28, 12, 0)
+    assert not _asks(clock, vmstat, 28, 12, 0)
+
+
+def test_large_pages_stay_while_most_are_found(vmstat):
+    clock = _Clock()
+    for _ in range(20):
+        assert _asks(clock, vmstat, 1, 20, 400)
+
+
+def test_old_failures_of_other_programs_do_not_count(vmstat):
+    clock = _Clock()
+    assert _asks(clock, vmstat, 0, 0, 0)
+    assert _asks(clock, vmstat, 3600, 500, 0)
+    assert _asks(clock, vmstat, 1, 3, 100)
 
 
 def test_a_kernel_without_the_counter_keeps_large_pages(vmstat):
