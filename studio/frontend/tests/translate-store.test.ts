@@ -12,6 +12,7 @@ import * as text from "../src/features/translate/translate-text.ts";
 import * as settings from "../src/features/translate/translate-settings.ts";
 import * as accountTransition from "../src/lib/account-transition.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
+import { keepUnchanged } from "../src/lib/keep-unchanged.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const { store: storage, storage: storageFake, fireWindowEvent } = installLocalStorageFake();
@@ -106,6 +107,7 @@ const loadStore = () => loadWithStubs<{
   "./translate-settings": settings,
   "@/lib/api-base": { isTauri: false },
   "@/lib/copy-to-clipboard": { copyToClipboard: async () => false },
+  "@/lib/keep-unchanged": { keepUnchanged },
   "./translate-runner": {
     TranslateRunError,
     runTranslation: (options: RunOptions) => runner(options),
@@ -429,6 +431,21 @@ test("History comes from Unsloth Studio, so every browser shows the same list", 
   await state().syncHistory();
   assert.deepEqual(sources(), ["Bye", "Hi"]);
   assert.equal(storage.has("unsloth_translate_history"), false);
+  // The page asks again on every focus: the same answer keeps the list, so no row is drawn again.
+  const shown = state().history;
+  server.entries = structuredClone(server.entries);
+  await state().syncHistory();
+  assert.equal(state().history, shown);
+  // Every midnight falls on a quarter of an hour: the list is new then, so its dates are grouped again.
+  const now = Date.now;
+  Date.now = () => now() + 900_000;
+  try {
+    await state().syncHistory();
+  } finally {
+    Date.now = now;
+  }
+  assert.notEqual(state().history, shown);
+  assert.deepEqual(state().history, shown);
   state().removeHistory("pc");
   await settle();
   await state().syncHistory();
