@@ -134,6 +134,15 @@ function harness(perPage: number, { old = false, namesNext = true } = {}) {
 
 const chat = (n: number): Message[] => Array.from({ length: n }, (_, i) => ({ id: `m${i}`, text: `text ${i}` }));
 
+test("a disconnect after the history headers is retryable, not an empty chat", async () => {
+  const { server, read } = harness(2);
+  server.messages = chat(3);
+  server.slowText = async () => { throw new TypeError("connection lost"); };
+  await assert.rejects(read(), { unslothTransportFailure: true });
+  server.slowText = undefined;
+  assert.deepEqual(await read(), server.messages);
+});
+
 test("a chat that fits one page is read with one request, every time", async () => {
   const { server, read } = harness(5);
   server.messages = chat(5);

@@ -74,7 +74,7 @@ def windows(monkeypatch, request):
     ],
 )
 def test_oom_classifier(exc, oom):
-    assert FL._is_oom(exc) is oom
+    assert FL.is_out_of_memory(exc) is oom
 
 
 def _rowwise_inputs(

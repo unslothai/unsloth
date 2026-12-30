@@ -3,6 +3,7 @@
 
 import json
 
+import datasets
 import pytest
 from datasets import Dataset, IterableDataset, load_dataset
 from PIL import Image
@@ -115,9 +116,18 @@ def test_jsonl_picture_paths_after_text_chats_are_found(tmp_path, cell):
     rows.append({"images": images, "messages": _chat("Color?", "Black.")})
     file = tmp_path / "train.jsonl"
     file.write_text("\n".join(map(json.dumps, rows)), encoding = "utf-8")
-    data = load_dataset(
-        "json", data_files = str(file), split = "train", cache_dir = str(tmp_path / "cache")
-    )
+
+    def load():
+        return load_dataset(
+            "json", data_files = str(file), split = "train", cache_dir = str(tmp_path / "cache")
+        )
+
+    if cell != "list" and not hasattr(datasets, "Json"):
+        # Studio's datasets 4.3 has no type for a column that mixes list and text cells.
+        with pytest.raises(datasets.exceptions.DatasetGenerationError):
+            load()
+        return
+    data = load()
     result = format_and_template_dataset(data, model_name = "vlm", tokenizer = None, is_vlm = True)
     assert result["success"], result["errors"]
     assert _picture_count(result["dataset"]) == [0] * 40 + [2 if cell == "mixed" else 1]

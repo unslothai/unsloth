@@ -27,9 +27,10 @@ def invalidate_scan_memos() -> None:
 
 
 @contextmanager
-def scan_memo() -> Iterator[None]:
+def scan_memo(*, fresh: bool = False) -> Iterator[None]:
+    """fresh: for a task that outlives its caller, whose inherited scope would close mid-scan."""
     current = _scope.get()
-    if current is not None and _CLOSED not in current:
+    if not fresh and current is not None and _CLOSED not in current:
         yield
         return
     memo: dict = {_STARTED: time.time_ns()}

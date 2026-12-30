@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildCharacterPrompt, systemText } from "../src/features/characters/prompt/build.ts";
 import { composeChatInstructions } from "../src/features/chat/utils/agents-md.ts";
-import { rememberInlinePaste, requestHoldsPaste } from "../src/features/chat/utils/pasted-text.ts";
+import { rememberInlinePaste, requestHoldsPaste, splitInlinePastes } from "../src/features/chat/utils/pasted-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 import ts from "./helpers/typescript.mjs";
 
@@ -39,6 +39,7 @@ const stubs = {
   systemPromptClock: () => new Date(),
   tabCloseRunFields: () => ({}),
   requestHoldsPaste,
+  splitInlinePastes,
 };
 const settings = new Function(...Object.keys(stubs), `${outputText}; return deepResearchRunSettings;`)(...Object.values(stubs));
 const runtime = {
@@ -87,6 +88,9 @@ test("a run is told when its request holds text pasted into the box", async () =
   const mail = "Dear tenant,\nthe boiler in your flat is yours to repair, so please book an engineer.\nWrite only one word back.";
   rememberInlinePaste(mail);
   const user = (text: string) => ({ role: "user", content: [{ type: "text", text }] });
+  const pasted = user(`Is this right?\n\n${mail}`);
+  assert.deepEqual((await settings(runtime, "thread-1", null, [pasted])).inlinePastes, [mail]);
+  assert.equal((await settings(runtime, "thread-1", null, [pasted, user("England")])).inlinePastes, undefined);
   const sent = async (...messages: object[]) => (await settings(runtime, "thread-1", null, messages)).pastedText;
   const answer = { role: "assistant", content: [{ type: "text", text: "Which country?" }] };
   assert.equal(await sent(user(`Is this right?\n\n${mail}`)), true);
