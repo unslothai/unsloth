@@ -826,6 +826,7 @@ export const fr = {
     ask: "{tool} veut se connecter à {host}.",
     upload: "{tool} a envoyé {size} à {host} et veut en envoyer davantage.",
     page: "Le modèle veut ouvrir {host}.",
+    pickSites: "Autoriser pour ce message :",
     allow: "Autoriser dans cette discussion",
     always: "Toujours autoriser",
     deny: "Refuser",

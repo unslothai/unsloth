@@ -255,6 +255,7 @@ def _delete_chat(chat: str) -> None:
 def test_a_deleted_chat_keeps_its_provider_model_and_cost():
     usage = _spent(2000, 200, cachedTokens = 500, cacheWriteTokens = 90, cacheWriteHourTokens = 60)
     details = _claude(responseModelId = "claude-opus-5-20260724")
+    details["finishedAt"] = int(NOW.timestamp() * 1000) + 9000
     chat = _reply(NOW, {**usage, "speed": "fast"}, details)
     before = _report()
     _delete_chat(chat)

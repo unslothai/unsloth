@@ -26,11 +26,15 @@ class NetworkGate:
         task = None,
         agreed_site = None,
     ) -> None:
+        from core.inference.file_history import current_turn
         from utils.account_context import current_account_id, is_owner_context, via_api_key_context
 
         self.tool = tool
         self.session_id = session_id or ""
-        self.chat = thread_id or session_id or ""
+        self.thread_id = thread_id or ""
+        turn = current_turn()
+        self.user_message_id = turn[1] if turn and turn[0] == self.thread_id else ""
+        self.chat = self.thread_id or session_id or ""
         self.account_id = current_account_id()
         from core.inference.llama_keepwarm import _unattended
 
@@ -46,6 +50,7 @@ class NetworkGate:
         self._closed = threading.Event()
         self._one_question = threading.Lock()
         self.refusals: list[str] = []
+        self._selected: set[str] = set()
         self.waited = 0.0
 
     def _stopped(self) -> bool:
@@ -55,9 +60,14 @@ class NetworkGate:
             or (self._detached is not None and self._detached.is_set())
         )
 
-    def _question(self, kind: str, host: str, port: int, **extra) -> bool:
+    def _question(self, kind: str, host: str, port: int, **extra) -> str:
         request_id, slot = network_requests.begin_request(
-            self.session_id, self.account_id, host, kind
+            self.session_id,
+            self.account_id,
+            host,
+            kind,
+            thread_id = self.thread_id,
+            user_message_id = self.user_message_id,
         )
         question = {
             "id": request_id,
@@ -88,12 +98,17 @@ class NetworkGate:
             self._output({"network_request": {"id": request_id, "done": True}})
         if kind == "website" and decision != "deny" and slot["clicked"]:
             network_requests.grant(self.account_id, self.chat, host, "clicked")
-        return decision != "deny"
+        return decision
 
     def _refuse(self, host: str, port: int, refusal: str) -> None:
         network_requests.record(self.tool, host, port, "refused")
         if refusal not in self.refusals:
             self.refusals.append(refusal)
+
+    def _granted(self, host: str) -> bool:
+        return network_requests.granted(self.account_id, self.chat, host) or (
+            host in self._selected and not self._stopped()
+        )
 
     def _ask(self, host: str, port: int) -> str | None:
         if self._output is None:
@@ -102,16 +117,20 @@ class NetworkGate:
             verdict = network_firewall.decide(host)
             if verdict != "ask":
                 return None if verdict == "allow" else _refusal(host)
-            if network_requests.granted(self.account_id, self.chat, host):
+            if self._granted(host):
                 return None
             declined = f"the connection to {host} was not approved in the chat"
             if self._stopped() or declined in self.refusals:
                 return declined
-            if not self._question("website", host, port):
+            decision = self._question("website", host, port)
+            if decision == "deny":
                 return declined
             if network_firewall.decide(host) == "deny":
                 return _refusal(host)
-            network_requests.grant(self.account_id, self.chat, host)
+            if decision == "selected":
+                self._selected.add(host)
+            else:
+                network_requests.grant(self.account_id, self.chat, host)
             return None
 
     def check(
@@ -127,11 +146,7 @@ class NetworkGate:
             return None
         if verdict == "deny":
             refusal = _refusal(host)
-        elif (
-            self._agreed(host)
-            if self._agreed
-            else network_requests.granted(self.account_id, self.chat, host)
-        ):
+        elif self._agreed(host) if self._agreed else self._granted(host):
             return None
         elif self._agreed or not prompt:
             refusal = _refusal(host)
@@ -157,7 +172,7 @@ class NetworkGate:
                 self._output is not None
                 and not self._stopped()
                 and refusal not in self.refusals
-                and self._question("upload", host, port, sent = total)
+                and self._question("upload", host, port, sent = total) != "deny"
             )
             if not allowed:
                 network_requests.add_sent(self.account_id, self.chat, host, -sent)

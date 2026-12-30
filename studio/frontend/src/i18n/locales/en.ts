@@ -823,6 +823,7 @@ export const en = {
     ask: "{tool} wants to connect to {host}.",
     upload: "{tool} has sent {size} to {host} and wants to send more.",
     page: "The model wants to open {host}.",
+    pickSites: "Allow for this message:",
     allow: "Allow in this chat",
     always: "Always allow",
     deny: "Deny",

@@ -151,7 +151,7 @@ import {
 } from "../mcp-apps/mcp-ui";
 import { isMcpToolName } from "../utils/mcp-tool-name";
 import { parseNetworkRequest } from "../utils/network-request";
-import { userTypedHost } from "../utils/typed-sites";
+import { messageAllowing } from "../utils/typed-sites";
 import { userMessageIdRequestField } from "../utils/rewind";
 import {
   type McpImage,
@@ -8981,14 +8981,18 @@ export function createOpenAIStreamAdapter(
                 if (toolEvent.type === "tool_output" && toolEvent.network_request) {
                   const id = resolveToolPartId((toolEvent.tool_call_id as string) || "");
                   const request = parseNetworkRequest(toolEvent.network_request);
-                  if (
-                    request?.kind === "website" &&
-                    userTypedHost(request.host, survivingMessages)
-                  ) {
-                    void resolveNetworkRequest(request.sessionId, request.id, "allow").catch(
-                      () => undefined,
-                    );
-                  } else if (id && request !== undefined) {
+                  if (request?.kind === "website") {
+                    const source = messageAllowing(request.host, survivingMessages);
+                    if (
+                      source &&
+                      (await resolveNetworkRequest(
+                        request.sessionId, request.id, "allow", false, source.id,
+                      ).catch(() => false))
+                    ) {
+                      continue;
+                    }
+                  }
+                  if (id && request !== undefined) {
                     useChatRuntimeStore.getState().setToolNetworkRequest(
                       id,
                       request,

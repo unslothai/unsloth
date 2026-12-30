@@ -14,7 +14,6 @@ import {
 import type { LibraryItem } from "@/features/library";
 import { fullPrompt } from "@/features/library/api";
 import { audioWorkflow } from "@/features/library/audio-items";
-import { useLibraryStore } from "@/features/library/store";
 import { toast } from "@/lib/toast";
 
 import { nameFor, savedAs } from "./saved-prompt-list";
@@ -24,7 +23,7 @@ interface SavedPrompts {
   entries: readonly PromptEntry[];
   loaded: boolean;
   load: () => Promise<void>;
-  save: (text: string, kind: PromptKind, source?: string | LibraryItem) => Promise<boolean>;
+  save: (text: string, kind: PromptKind, item?: LibraryItem) => Promise<boolean>;
   remove: (entry: PromptEntry) => Promise<void>;
 }
 
@@ -50,8 +49,11 @@ export const useSavedPrompts = create<SavedPrompts>((set, get) => {
     const asked = session;
     set({ entries: [entry, ...get().entries] });
     try {
-      await write(() => savePromptEntry(entry));
-      return asked === session;
+      const saved = await write(() => savePromptEntry(entry));
+      if (asked !== session) return false;
+      if (saved.promptKey)
+        set({ entries: get().entries.map((row) => row === entry ? saved : row) });
+      return true;
     } catch (error) {
       if (asked !== session) return false;
       set({ entries: get().entries.filter(({ id }) => id !== entry.id) });
@@ -77,11 +79,8 @@ export const useSavedPrompts = create<SavedPrompts>((set, get) => {
       } catch {
       }
     },
-    save: async (listed, kind, source) => {
+    save: async (listed, kind, item) => {
       const asked = session;
-      const item = typeof source === "string"
-        ? useLibraryStore.getState().items.find(({ id }) => id === source)
-        : source;
       let text = listed;
       try {
         if (item?.media?.promptCut) text = await fullPrompt(item);
@@ -90,7 +89,7 @@ export const useSavedPrompts = create<SavedPrompts>((set, get) => {
         return false;
       }
       if (asked !== session) return false;
-      if (typeof source === "object" && savedAs(get().entries, text)) {
+      if (item && savedAs(get().entries, text)) {
         toast("Already in your saved prompts");
         return false;
       }
@@ -102,7 +101,8 @@ export const useSavedPrompts = create<SavedPrompts>((set, get) => {
         createdAt: now,
         updatedAt: now,
         kind,
-        itemId: typeof source === "string" ? source : source?.id ?? null,
+        itemId: item?.id ?? null,
+        promptKey: item?.media?.promptKey,
       });
     },
     remove: async (entry) => {
@@ -130,14 +130,14 @@ if (typeof window !== "undefined")
     useSavedPrompts.setState({ entries: [], loaded: false });
   });
 
-export function useSavedPrompt(text: string) {
-  const entry = useSavedPrompts((s) => savedAs(s.entries, text));
+export function useSavedPrompt(text: string, item?: LibraryItem) {
+  const entry = useSavedPrompts((s) => savedAs(s.entries, text, item));
   return {
     saved: entry !== undefined,
-    toggle: (kind: PromptKind, itemId?: string) =>
+    toggle: (kind: PromptKind) =>
       entry
         ? useSavedPrompts.getState().remove(entry)
-        : useSavedPrompts.getState().save(text, kind, itemId),
+        : useSavedPrompts.getState().save(text, kind, item),
   };
 }
 

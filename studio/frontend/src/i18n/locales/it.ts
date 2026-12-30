@@ -823,6 +823,7 @@ export const it = {
     ask: "{tool} vuole connettersi a {host}.",
     upload: "{tool} ha inviato {size} a {host} e vuole inviarne altri.",
     page: "Il modello vuole aprire {host}.",
+    pickSites: "Consenti per questo messaggio:",
     allow: "Consenti in questa chat",
     always: "Consenti sempre",
     deny: "Nega",

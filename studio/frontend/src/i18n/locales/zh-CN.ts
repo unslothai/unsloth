@@ -826,6 +826,7 @@ export const zhCN = {
     ask: "{tool} 想要连接 {host}。",
     upload: "{tool} 已向 {host} 发送 {size}，并想继续发送。",
     page: "模型想要打开 {host}。",
+    pickSites: "允许此消息访问：",
     allow: "在此对话中允许",
     always: "始终允许",
     deny: "拒绝",

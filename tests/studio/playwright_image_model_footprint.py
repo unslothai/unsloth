@@ -151,9 +151,9 @@ def _api_payload(path: str, query: dict[str, list[str]], *, full_footprint: bool
             "is_export_active": False,
         }
     if path in {"/api/hub/gguf-variants", "/api/models/gguf-variants"}:
-        assert query.get("repo_id") == [REPO_ID], query
+        # Every row in view asks, not only the picked one.
         return {
-            "repo_id": REPO_ID,
+            "repo_id": query["repo_id"][0],
             "variants": [
                 {
                     "filename": FILENAME,

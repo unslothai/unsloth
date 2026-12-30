@@ -852,6 +852,7 @@ export const sv = {
     ask: "{tool} vill ansluta till {host}.",
     upload: "{tool} har skickat {size} till {host} och vill skicka mer.",
     page: "Modellen vill öppna {host}.",
+    pickSites: "Tillåt för det här meddelandet:",
     allow: "Tillåt i den här chatten",
     always: "Tillåt alltid",
     deny: "Neka",
