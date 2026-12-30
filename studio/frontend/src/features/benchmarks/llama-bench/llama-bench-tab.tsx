@@ -312,11 +312,7 @@ function LlamaBenchRunning(): ReactElement {
       }
       stopNote={
         running && running.log.length > 0 ? (
-          <LogPopover
-            text={running.log.map(stripAnsi).join("\n")}
-            showLabel="Show log"
-            hideLabel="Hide log"
-          />
+          <RunLog log={running.log} />
         ) : undefined
       }
       stopping={stopping}
@@ -623,6 +619,16 @@ function SavedRuns(): ReactElement | null {
   );
 }
 
+function RunLog({ log }: { log: string[] }): ReactElement {
+  return (
+    <LogPopover
+      text={log.map(stripAnsi).join("\n")}
+      showLabel="Show log"
+      hideLabel="Hide log"
+    />
+  );
+}
+
 function RateCell({ row }: { row?: LlamaBenchRow }): ReactElement {
   return (
     <td className="text-right">
@@ -667,6 +673,12 @@ export function LlamaBenchTab({
     return () => window.clearInterval(timer);
   }, [refresh, busy]);
 
+  // The error can also be a refused start, which has no log.
+  const failedLog =
+    job?.status === "error" && error?.startsWith(job.error ?? "llama-bench failed")
+      ? job.log
+      : [];
+
   // A run in flight shows its rows as they land; otherwise the picked saved run, or the newest.
   const shown = useMemo(() => {
     if (starting) return null;
@@ -706,7 +718,14 @@ export function LlamaBenchTab({
             !shown && runs.length === 0 && "self-stretch",
           )}
         >
-          {error && <ErrorNote>{error}</ErrorNote>}
+          {error && (
+            <ErrorNote>
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                <span className="min-w-0 break-words">{error}</span>
+                {failedLog.length > 0 && <RunLog log={failedLog} />}
+              </div>
+            </ErrorNote>
+          )}
           {shown ? (
             <Results
               rows={shown.rows}
