@@ -10044,13 +10044,12 @@ class DiffusionBackend:
             kwargs["_fetch_base"] = fetch_base
             # transformer/config.json is staged for every GGUF, so it proves nothing on Auto.
             weights_staged = any(_is_transformer_weight(f) for f in base_files)
-            # A cache-only load has no listing: a chosen precision then reads what its plan downloaded.
+            # A cache-only load has no listing: a chosen precision reads what its plan downloaded.
             chosen = normalize_transformer_quant(kwargs.get("transformer_quant"))
             unlisted = local_files_only and kind == "gguf" and chosen not in (None, TQ_AUTO)
             if unlisted:
-                self._dense_quant_prefetch_needed(
-                    fam, kwargs
-                )  # notes a hosted file that is not here
+                # Notes a hosted file that is not here, so the build starts from the full weights.
+                self._dense_quant_prefetch_needed(fam, kwargs)
             weights_on_disk = bool(base_files or unlisted) and self._released_transformer_cached(
                 fetch_base
             )
