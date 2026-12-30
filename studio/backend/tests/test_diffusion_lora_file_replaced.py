@@ -270,7 +270,6 @@ def test_an_adapter_in_ram_does_not_follow_its_file(files):
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "reads /proc")
 @pytest.mark.parametrize("kind", ["released", "own file", "own link", "network drive"])
 def test_a_released_lora_takes_no_ram_of_its_own(tmp_path, monkeypatch, kind):
-    """A clone of the 8.9 GB LTX-2.5 file is memory that Linux cannot take back; its file view is."""
     from safetensors.torch import save_file
 
     def own_mib():
@@ -286,7 +285,7 @@ def test_a_released_lora_takes_no_ram_of_its_own(tmp_path, monkeypatch, kind):
     save_file({"w": torch.ones(64, 1 << 20, dtype = torch.bfloat16)}, path if own else blob)
     if not own:
         path.symlink_to(blob)
-    if kind == "own link":  # a save through it rewrites the blob
+    if kind == "own link":
         path = tmp_path / "mine.safetensors"
         path.symlink_to(blob)
     drive = ("server:/hub", "nfs4") if kind == "network drive" else ("/dev/sda1", "ext4")

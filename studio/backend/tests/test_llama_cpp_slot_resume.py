@@ -661,7 +661,6 @@ def test_a_save_that_was_too_slow_for_the_disk_is_not_repeated_before_every_pict
 
     def too_slow(url, **kwargs):
         posted.append(url)
-        # 10 MiB/s.
         with open(tmp_path / kwargs["json"]["filename"], "wb") as handle:
             extend_sparse(handle, int(kwargs["timeout"] * (10 << 20)))
         raise llama_cpp.httpx.ReadTimeout("timed out")
@@ -670,10 +669,10 @@ def test_a_save_that_was_too_slow_for_the_disk_is_not_repeated_before_every_pict
     for _picture in range(3):
         assert backend.save_slots_for_resume() is None
     assert len(posted) == 1
-    size["mib"] = 20  # a short chat still fits in the time
+    size["mib"] = 20
     assert backend.save_slots_for_resume() is None and len(posted) == 2
     size["mib"] = 1000
-    clock["now"] += 3600  # the disk may have been busy
+    clock["now"] += 3600
     assert backend.save_slots_for_resume() is None and len(posted) == 3
 
 

@@ -502,7 +502,6 @@ def list_loras(
     include_copies: bool = False,
     task: Optional[str] = None,
 ) -> list[LoraCatalogEntry]:
-    """``task``: leaves out entries of the catalog that were made for the family's other model."""
     from .lora_repo_files import made_for_another
 
     merged = [e for e in list(_CURATED) + _scan_local() if include_copies or not e.copy_of]

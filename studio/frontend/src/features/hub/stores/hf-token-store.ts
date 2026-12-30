@@ -224,7 +224,6 @@ export function stageLegacyHfTokenForMigration(value: string): void {
 
 
 
-// Studio cannot read the saved token for a while (503), e.g. when Windows holds a library back at start.
 const UNAVAILABLE_RETRY_MS = 60_000;
 const UNAVAILABLE_RETRIES = 15;
 let unavailableRetry: ReturnType<typeof setTimeout> | null = null;

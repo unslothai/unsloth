@@ -237,7 +237,6 @@ def _linux_mount(path: str) -> tuple[str, str]:
 
 
 def on_network_drive(path: str) -> bool:
-    """Linux and macOS; True when it cannot be told."""
     try:
         if sys.platform == "darwin":
             import psutil

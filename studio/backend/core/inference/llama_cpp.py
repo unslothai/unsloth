@@ -4597,7 +4597,6 @@ if _SLOT_SAVE_HTTP_TIMEOUT <= 0:
 # Bytes per second that a slot file is written and, after the reload, read back.
 _SLOT_FILE_BYTES_PER_S = 1 << 30
 _SLOT_SAVE_MIN_TIMEOUT = 5.0
-# A save that ran out of time says how fast this disk is; asked again after a while, as it may have been busy.
 _SLOT_SLOW_DISK_S = 600.0
 _slot_slow_disks: dict[str, tuple[float, float]] = {}
 _SLOT_RESTORE_MIN_BYTES_PER_S = 50 << 20
@@ -4615,7 +4614,7 @@ def _note_slow_slot_disk(path: Path, seconds: float) -> None:
         written = path.stat().st_size
     except OSError:
         return
-    # Nothing written: the save still waited for a running answer, which says nothing about the disk.
+    # Nothing written: the timeout was the wait for a running answer, not the disk.
     if written:
         speed = min(written / seconds, _SLOT_FILE_BYTES_PER_S)
         _slot_slow_disks[str(path.parent)] = (time.monotonic(), speed)

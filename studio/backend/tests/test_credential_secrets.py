@@ -111,7 +111,7 @@ def test_the_page_hears_that_the_saved_token_cannot_be_read_now(monkeypatch):
         m.setattr(credential_secrets, "_cipher", refused)
         with pytest.raises(EncryptionUnavailable):
             ask()
-        assert credential_secrets.get_hf_token() is None  # downloads go on without it
+        assert credential_secrets.get_hf_token() is None
     assert ask().token == "hf_saved"
 
 

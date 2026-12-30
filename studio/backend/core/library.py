@@ -1658,8 +1658,7 @@ def overlay_write():
 
 @contextlib.contextmanager
 def starring(item_id: str):
-    """Hold across the write of a favorite: the audio gallery deletes its oldest clips that have none.
-    LookupError: the clip went first."""
+    """Hold across a favorite's write: the audio gallery deletes its oldest clips that have none."""
     kind, _, ref = item_id.partition(":")
     if kind != "audio":
         yield

@@ -144,7 +144,6 @@ def test_the_clip_renders_on_the_card_and_its_weights_stay_in_ram(pc, listing, m
 
 
 def test_a_replaced_pytorch_model_is_gone_when_its_memory_is_cleaned_up(pc):
-    """Its streamed layers hang on the residency manager, not only on the pipeline."""
     import dataclasses
     import gc
     import weakref

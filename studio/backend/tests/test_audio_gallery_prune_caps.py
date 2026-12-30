@@ -119,7 +119,6 @@ def test_a_clip_starred_while_the_cleanup_deletes_is_kept_or_reported_gone(monke
     read_meta = gallery._read_meta
 
     def _star_meanwhile(path):
-        # The first deletion has begun: every check of the favorites is over.
         if not stars and threading.current_thread() is threading.main_thread():
             if traceback.extract_stack()[-2].name == "_prune_to_cap":
                 stars.extend(threading.Thread(target = _star, args = (c["id"],)) for c in clips)

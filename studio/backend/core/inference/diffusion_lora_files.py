@@ -70,7 +70,7 @@ _IDEOGRAM4_KOHYA_PATHS = {
 
 
 def _stays_as_it_is(path: str) -> bool:
-    """A Hub snapshot's blob: another version gets another name. Windows cannot delete a mapped file."""
+    """Windows cannot delete a mapped file, so a Hub blob is never kept mapped there."""
     from .page_read_ahead import on_network_drive
 
     if sys.platform == "win32":

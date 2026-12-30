@@ -273,7 +273,6 @@ def test_both_backends_pass_a_render_turn(module):
 
 
 def test_a_second_clip_never_meets_the_write_the_first_one_released(monkeypatch):
-    """The first clip releases the held write while it still holds the render lock; the next clip starts at once."""
     from core.inference import video as V
 
     backend = V.VideoBackend()
