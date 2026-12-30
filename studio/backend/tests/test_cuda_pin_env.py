@@ -490,18 +490,44 @@ def test_qwen38_pack_verify_kv_on_measured_cards(total):
     assert _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = True, total = total) == QWEN38_SPILLED
 
 
-def test_spawn_survives_gpu_selection_failure(tmp_path):
+class _Warnings:
+    """The logger, with the text of its warnings kept."""
+
+    def __init__(self, logger, kept):
+        self._logger, self._kept = logger, kept
+
+    def __getattr__(self, name):
+        return getattr(self._logger, name)
+
+    def warning(self, text, *args, **kwargs):
+        self._kept.append(str(text))
+        return self._logger.warning(text, *args, **kwargs)
+
+
+def test_spawn_survives_gpu_selection_failure(tmp_path, monkeypatch):
     """A planner throw before devices are priced still launches (the pin gate reads the device count)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from core.inference import llama_cpp
     from test_llama_cpp_placement import _backend, _launch
 
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 24000, 24000)])
 
+    warnings = []
+    monkeypatch.setattr(
+        llama_cpp,
+        "logger",
+        _Warnings(llama_cpp.logger, warnings),
+    )
+
     def boom(*_args, **_kwargs):
-        raise RuntimeError("injected")
+        # Fails until the planner has given up: the real method never raises, so a later question is answered.
+        if not any("GPU selection failed" in text for text in warnings):
+            raise RuntimeError("injected")
+        return False
 
     backend._sysmem_fallback_risk = boom
     launched = _launch(backend, gguf, speculative_type = "off", n_ctx = 0, n_parallel = 1)
+    assert any("GPU selection failed" in text for text in warnings), "the planner never failed"
     assert launched["cmd"][:2] == ["/fake/llama-server", "-m"]
 
 

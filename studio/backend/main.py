@@ -2674,11 +2674,15 @@ async def _health_subject(request: Request) -> Optional[str]:
 
 
 @app.get("/api/health")
-async def health_check(request: Request, detect_hardware: bool = False):
+async def health_check(
+    request: Request,
+    detect_hardware: bool = False,
+    confirm_torch: bool = False,
+):
     """Liveness plus launcher capability bits; host fingerprint gated on authentication.
 
     Unauthenticated callers get non-sensitive fields (service, studio_root_id,
-    chat_only, desktop_*, native_path_leases_supported) to re-adopt a sibling
+    chat_only, desktop_*, *_supported) to re-adopt a sibling
     backend and gate UI before a token exists. version / studio_version /
     device_type require authentication, including a valid desktop secret.
     """
@@ -2689,6 +2693,8 @@ async def health_check(request: Request, detect_hardware: bool = False):
         if not subject:
             raise HTTPException(status_code = 401, detail = "Authentication required")
         _hardware_detection_requested = True
+        if confirm_torch:
+            _hw_module.confirm_torch_in_background()
     await _await_hardware_detection(_HEALTH_DETECT_BUDGET_S)
     snapshot = _hardware_snapshot()
     mlx_repairing = _superseded_by_mlx_repair(snapshot)
@@ -2706,6 +2712,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "supports_desktop_backend_ownership": True,
         "studio_root_id": _studio_root_id(),
         "native_path_leases_supported": native_path_leases_supported(),
+        "project_folder_paths_supported": True,
         # Unauthenticated: an endpoint URL is no host fingerprint.
         **_reportable_hf_endpoints(request),
         "hub_source": _active_hub_source(),
@@ -2737,6 +2744,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         return base
 
     # Re-read: a re-detect can land during bearer await.
+    confirming_torch = _hw_module.confirming_torch()
     snapshot = _hardware_snapshot()
     if _superseded_by_mlx_repair(snapshot):
         mlx_repairing = True
@@ -2762,6 +2770,8 @@ async def health_check(request: Request, detect_hardware: bool = False):
         # A 16 kHz mono WAV recording is read without PyAV, whose native files Windows may refuse.
         "wav_dictation": smart_app_control_is_on(),
     }
+    if confirming_torch:
+        authed["torch_unconfirmed"] = True
     if snapshot is not None:
         # Keep authed: reason fingerprints the host.
         authed["chat_only"] = snapshot[0]

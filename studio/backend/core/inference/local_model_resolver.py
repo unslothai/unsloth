@@ -171,22 +171,29 @@ def _resolve_gguf_load_snapshot(p):
     return selected
 
 
-def local_gguf_companion_roots(load_path: str, *, repo_level: bool = False) -> tuple[str, ...]:
+def local_gguf_snapshot(load_path: str):
     from pathlib import Path
+    try:
+        selected = Path(load_path)
+        if (
+            selected.parent.name == "snapshots"
+            and selected.parent.parent.name.startswith("models--")
+            and selected.is_dir()
+        ):
+            return selected
+    except (OSError, TypeError, ValueError):
+        return None
+    return None
+
+
+def local_gguf_companion_roots(load_path: str, *, repo_level: bool = False) -> tuple[str, ...]:
     from hub.utils.hf_cache_state import snapshot_selection_key
 
-    if not repo_level:
+    selected = local_gguf_snapshot(load_path) if repo_level else None
+    if selected is None:
         return ()
-    selected = Path(load_path)
     snapshots = selected.parent
     repo = snapshots.parent
-    if snapshots.name != "snapshots" or not repo.name.startswith("models--"):
-        return ()
-    try:
-        if not selected.is_dir():
-            return ()
-    except OSError:
-        return ()
     # Siblings must resolve inside this repo dir: is_dir() follows symlinks.
     try:
         repo_resolved = repo.resolve()
@@ -219,28 +226,16 @@ def local_gguf_companion_roots(load_path: str, *, repo_level: bool = False) -> t
 
 
 def local_path_gguf_companion_roots(load_path: str) -> tuple[str, ...]:
-    from pathlib import Path
     from hub.utils.gguf import select_gguf_cache_snapshot_for_repo_dir
     from hub.utils.hf_cache_state import same_existing_path
 
-    try:
-        selected = Path(load_path)
-    except (TypeError, ValueError):
-        return ()
-    snapshots = selected.parent
-    repo = snapshots.parent
-    # Must match the predicate in local_gguf_companion_roots.
-    if snapshots.name != "snapshots" or not repo.name.startswith("models--"):
+    selected = local_gguf_snapshot(load_path)
+    if selected is None:
         return ()
     try:
-        if not selected.is_dir():
-            return ()
-    except OSError:
-        return ()
-    try:
-        chosen = select_gguf_cache_snapshot_for_repo_dir(repo)
+        chosen = select_gguf_cache_snapshot_for_repo_dir(selected.parent.parent)
     except OSError as exc:
-        logger.debug("Stopping at unreadable repo dir %s: %s", repo, exc)
+        logger.debug("Stopping at unreadable repo dir %s: %s", selected.parent.parent, exc)
         return ()
     # samefile, not string equality: spellings differ by symlink, or by case on Windows.
     if chosen is None or not same_existing_path(chosen[3], selected):
@@ -967,6 +962,20 @@ def _sibling_revision_entries(raw_id: str, loader_id: str):
             yield sibling.name, entry
 
 
+def snapshot_holding_quant(snapshots, quant: str) -> Optional[tuple[str, str]]:
+    from types import SimpleNamespace
+
+    wanted = quant.casefold()
+    for snapshot in snapshots:
+        entry = _local_gguf_entry(snapshot, SimpleNamespace(path = snapshot), exact_snapshot = True)
+        if entry is None:
+            continue
+        for variant in entry.variants:
+            if variant.casefold() == wanted:
+                return entry.load_path, variant
+    return None
+
+
 def note_downloaded(repo_id: Optional[str]) -> None:
     if not repo_id:
         return
@@ -1257,6 +1266,25 @@ def _resolve_from_index(
         return _result(entry, entry.variants[0] if entry.variants else None)
     except Exception:
         return None
+
+
+def local_gguf_files(repo_id: str) -> list[tuple[str, str, str]]:
+    from pathlib import Path
+
+    if index_is_built():
+        index = _snapshot()[1]
+        warm_index_soon()
+    else:
+        index = _index()
+    entry = index.get(repo_id.lower())
+    if entry is None:
+        return []
+    root = Path(entry.load_path)
+    return [
+        (variant, Path(path).relative_to(root).as_posix(), path)
+        for variant, path in entry.variant_files
+        if Path(path).is_relative_to(root)
+    ]
 
 
 def local_gguf_pinned_variant(requested: str, allow_scan: bool = True) -> Optional[str]:

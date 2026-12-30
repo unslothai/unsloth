@@ -139,6 +139,40 @@ def _words(*words):
     return [VOCAB[w] for w in words]
 
 
+@pytest.mark.parametrize("render_bos", ["every row", "first row", "no row"])
+def test_audio_template_gets_one_bos(render_bos):
+    class Processor(_Processor):
+        def apply_chat_template(self, *args, **kwargs):
+            text = super().apply_chat_template(*args, **kwargs)
+            first = "hello world" in text
+            return (
+                "<bos> " + text
+                if render_bos == "every row" or first and render_bos == "first row"
+                else text
+            )
+
+        def __call__(
+            self,
+            text,
+            audio,
+            return_tensors,
+            padding,
+            add_special_tokens = True,
+        ):
+            if add_special_tokens:
+                text = ["<bos> " + t for t in text]
+            return super().__call__(text, audio, return_tensors, padding)
+
+    processor = Processor()
+    processor.tokenizer.bos_token = "<bos>"
+    batch = _collate(processor, train_on_completions = False)
+    rows = [[i for i in row if i != PAD] for row in batch["input_ids"].tolist()]
+    if render_bos == "first row":
+        rows = rows[1:]  # a row without the BOS token still gets one
+    for row in rows:
+        assert row[:2] == _words("<bos>", "<user>")
+
+
 def test_completion_only_trains_on_the_assistant_turn_only(fake_unsloth):
     batch = _collate(_Processor(), train_on_completions = True)
     assert _targets(batch) == [
