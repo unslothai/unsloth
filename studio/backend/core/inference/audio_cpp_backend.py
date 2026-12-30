@@ -30,6 +30,7 @@ from core.inference.audio_cpp_models import (
     resolve,
     runtime_spec,
     takes_seed,
+    with_current_voice_name,
     workflow_options,
 )
 from core.inference.audio_cpp_server import (
@@ -189,7 +190,8 @@ def _reread_after_download(model: AudioCppModel, hf_token: Optional[str]) -> Aud
 _READS_TOP_LEVEL_LANGUAGE = frozenset({"voxcpm1", "audio8_tts", "supertonic"})
 # voxcpm2 takes no instruct option; it reads a leading (description) on the text.
 _DESCRIPTION_IN_TEXT = frozenset({"voxcpm2"})
-_VOICE_ID_OPTION_TOO = frozenset({"magpie_tts"})
+# Engines before v0.9.2 read their speaker only from this option.
+_VOICE_ID_OPTION_TOO = frozenset({"magpie_tts", "neutts"})
 # session.cpp ignores both, whatever the spec accepts.
 _READS_NO_DESCRIPTION = frozenset({"pocket_tts"})
 # Supertonic's tokenizer refuses anything but a bare ISO code.
@@ -283,6 +285,12 @@ def clone_rules(model: AudioCppModel) -> Optional[dict[str, Any]]:
         "emotion_audio": clone.emotion_audio,
         "description": clone_description(model) is not None,
     }
+
+
+def _description_option(model: AudioCppModel) -> Optional[str]:
+    # Breeze and Irodori v4 call it instruction, DramaBox has neither.
+    keys = model.request_keys
+    return next((n for n in ("instruct", "instruction") if keys is None or n in keys), None)
 
 
 def clone_description(model: AudioCppModel) -> Optional[str]:
@@ -588,6 +596,7 @@ class AudioCppBackend:
         if not missing:
             return False
         from huggingface_hub import hf_hub_download
+        from huggingface_hub.errors import HfHubHTTPError
 
         from utils.hf_cache_settings import active_hf_hub_cache
 
@@ -626,6 +635,8 @@ class AudioCppBackend:
                 if path not in voices or isinstance(exc, AudioCppRequestCancelledError):
                     raise
                 logger.warning("audio.cpp: %s loads without all its voices: %s", model.id, exc)
+                if isinstance(exc, HfHubHTTPError):
+                    continue
                 break
             fetched = True
         return fetched or bool(rebuilt)
@@ -763,8 +774,18 @@ class AudioCppBackend:
             and any(o["name"] == "speed" for o in workflow_options(model, wf))
         ):
             audio_options["speed"] = speed
+        audio_options = with_current_voice_name(model, wf, audio_options)
         ignored = ignored_options(model, wf, audio_options)
         audio_options = {k: v for k, v in audio_options.items() if k not in ignored}
+        if (
+            wf == "speak"
+            and str(instructions or "").strip()
+            and model.design
+            and model.family not in _DESCRIPTION_IN_TEXT
+            and _description_option(model) is None
+        ):
+            # Irodori v3 VoiceDesign before v0.9.2: the engine refuses the description under any name.
+            ignored = sorted({*ignored, "instructions"})
         seeded = takes_seed(model, wf)
         if typed is not None and not seeded:
             # A strict spec refuses an undeclared seed.
@@ -1039,8 +1060,7 @@ class AudioCppBackend:
         if instructions and str(instructions).strip() and model.family in _DESCRIPTION_IN_TEXT:
             body["input"] = with_description(body["input"], str(instructions).strip())
         elif instructions and str(instructions).strip():
-            # Breeze and Irodori v4 call it instruction, DramaBox has neither.
-            name = next((n for n in ("instruct", "instruction") if keys is None or n in keys), None)
+            name = _description_option(model)
             if name:
                 requested[name] = str(instructions).strip()
             else:

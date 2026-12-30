@@ -3,6 +3,7 @@
 
 import copy
 import copyreg
+import json
 import logging
 import math
 import os
@@ -10,7 +11,7 @@ import psutil
 import warnings
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import Optional, List
+from typing import Optional, List, Union
 from functools import partial, wraps
 
 import importlib
@@ -20,6 +21,8 @@ import trl
 from trl import SFTTrainer
 
 from ._optimizer_groups import (
+    _KW_ONLY,
+    _check_loraplus_ratio,
     _EMBEDDING_SPLIT_MARKER,
     _MODULE_IDENTITY_SPLIT,
     _TOKEN_ROWS_SPLIT,
@@ -379,15 +382,18 @@ def _collator_packing_conflict(
     return None
 
 
-def _unpacked_for_evaluation(trainer, collator):
+def _unpacked_for_evaluation(trainer):
     """Evaluation counts examples by input_ids.shape[0], so eval / test loaders get an unpacked collator copy."""
-    unpacked = copy.copy(collator)
-    unpacked._padding_free = False
 
     def unpack(original):
         @wraps(original)
         def get_dataloader(*args, **kwargs):
-            packed, trainer.data_collator = trainer.data_collator, unpacked
+            packed = trainer.data_collator
+            if not (isinstance(packed, UnslothVisionDataCollator) and packed.padding_free):
+                return original(*args, **kwargs)
+            # Copied per loader: train_on_responses_only(trainer) swaps the collator after __init__.
+            trainer.data_collator = unpacked = copy.copy(packed)
+            unpacked._padding_free = False
             try:
                 return original(*args, **kwargs)
             finally:
@@ -1415,7 +1421,13 @@ _LORAPLUS_WITH_Q_GALORE = (
 )
 
 
+@dataclass(init = False, repr = False, eq = False, **_KW_ONLY)
 class UnslothTrainingArguments(TrainingArguments):
+    # The SFTConfig captured at import can predate the patched TRL config.
+    loraplus_lr_ratio: Optional[float] = None
+    embedding_learning_rate: Optional[float] = None
+    q_galore_config: Optional[Union[dict, str]] = None
+
     _unsloth_accepts_adamw_flash = True
     _unsloth_accepts_muon = True
 
@@ -1436,6 +1448,11 @@ class UnslothTrainingArguments(TrainingArguments):
             raise ValueError(_LORAPLUS_WITH_Q_GALORE)
         if kwargs.get("max_steps", -1) is None:
             kwargs["max_steps"] = -1
+        # From to_dict() or a HfArgumentParser flag.
+        if isinstance(q_galore_config, str):
+            q_galore_config = json.loads(q_galore_config)
+        if isinstance(q_galore_config, dict):
+            q_galore_config = QGaloreConfig(**q_galore_config)
         self.q_galore_config = q_galore_config
         self.embedding_learning_rate = embedding_learning_rate
         self.loraplus_lr_ratio = loraplus_lr_ratio
@@ -1508,6 +1525,14 @@ class UnslothTrainingArguments(TrainingArguments):
                 'Set `eval_strategy = "steps"` to evaluate every `eval_steps` steps.',
                 stacklevel = 2,
             )
+
+    def to_dict(self):
+        # Loggers write this as JSON; left out when unset, as other trainers' configs report an unknown key.
+        values = super().to_dict()
+        config = values.pop("q_galore_config", None)
+        if config is not None:
+            values["q_galore_config"] = dataclasses.asdict(config)
+        return values
 
 
 def _embedding_weight_ids(model):
@@ -1757,6 +1782,7 @@ class UnslothTrainer(SFTTrainer):
             if model is not None and _super_create_optimizer_takes_model():
                 return super().create_optimizer(model)
             return super().create_optimizer()
+        _check_loraplus_ratio(loraplus_lr_ratio)
         # Pipeline parallel: this stage's parameters only; models/pp_env.py checked the whole model at init.
         pipeline_stage = self.__dict__.get("_unsloth_pipeline_parallel") is not None
         if (
@@ -2142,6 +2168,12 @@ def _backwards_compatible_trainer(trainer_class, config_class):
             additional_config_kwargs.update(migrated)
             trainer_kwargs.update(unroutable)
 
+            # Moved fields may be set on an existing config without running its constructor.
+            ratio = additional_config_kwargs.get("loraplus_lr_ratio")
+            if ratio is not None and not ratio > 0:
+                raise ValueError(
+                    f"Unsloth: loraplus_lr_ratio must be a positive number, got {ratio!r}."
+                )
             config_dict.update(additional_config_kwargs)
 
             # Reinitialising TrainingArguments would re-trigger the mutually-exclusive param checks.
@@ -2798,7 +2830,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
                     f"Unsloth: UnslothVisionDataCollator(padding_free=True) ignored ({reason})."
                 )
             else:
-                _unpacked_for_evaluation(self, collator)
+                _unpacked_for_evaluation(self)
 
         if (
             packed_rows == "text_prepended"

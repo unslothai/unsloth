@@ -20,6 +20,14 @@ from typing import Any, Iterable, NamedTuple, Optional, Sequence, Tuple
 import torch
 
 try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
     from xformers.ops.fmha.attn_bias import (
         BlockDiagonalCausalMask as _XFormersBlockMask,
     )
@@ -806,7 +814,7 @@ def packing_reference_forward(model, input_ids, **kwargs):
         try:
             with uncompiled():
                 return model(input_ids = input_ids, **kwargs)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             raise  # the caller turns packing off
         except Exception as exc:
             logging.getLogger(__name__).info(f"Unsloth: uncompiled packing check failed ({exc})")

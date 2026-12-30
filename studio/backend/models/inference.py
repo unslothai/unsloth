@@ -2070,6 +2070,11 @@ class _InferenceRuntimeFields(BaseModel):
     requested_reasoning_budget_message: str = Field(
         "", description = "Reasoning-budget message this load requested, before the environment."
     )
+    reasoning_budget_without_reload: bool = Field(
+        False,
+        description = "Whether a load changing only the reasoning budget or its message keeps "
+        "the loaded model.",
+    )
     supports_preserve_thinking: bool = Field(
         False,
         description = "Whether the template understands the optional preserve_thinking kwarg",
@@ -7268,6 +7273,10 @@ class DiffusionStatusResponse(BaseModel):
         description = "The load_token of the model resident in the slot, also while another load is "
         "in flight over it (equal to load_id when none is); a failed replacement leaves this model loaded.",
     )
+    model_ref: Optional[str] = Field(
+        None,
+        description = "Names the loaded model; POST generate or queue with expect_model set to it never runs on another.",
+    )
     resident_mib: Optional[int] = Field(
         None,
         description = "Best-effort memory the resident model holds, in MiB; null when unknown.",
@@ -7613,6 +7622,10 @@ class DiffusionStatusResponse(BaseModel):
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
     )
+    processor_notice: Optional[str] = Field(
+        None,
+        description = "Why the loaded model runs on the processor of a computer with a graphics card (null when it does not)",
+    )
     # declare provenance explicitly because Pydantic extra="ignore" would otherwise discard it.
     resolved: Optional[Dict[str, DiffusionResolvedControl]] = Field(
         None,
@@ -7623,6 +7636,10 @@ class DiffusionStatusResponse(BaseModel):
         None,
         description = "Default steps and guidance for the loaded model (file header before base repo); "
         "null when unloaded or on an engine that does not report it.",
+    )
+    generation_defaults_from_header: bool = Field(
+        False,
+        description = "The loaded file's header names its model, so its file name does not decide the defaults",
     )
 
 
@@ -8496,6 +8513,7 @@ class AudioSearchResponse(BaseModel):
 
     models: List[AudioCatalogModel] = Field(default_factory = list)
     pending: int = 0
+    complete: bool = True
 
 
 class AudioGalleryListResponse(BaseModel):
@@ -9429,6 +9447,7 @@ class VideoGenerationDefaults(BaseModel):
 
     steps: int = Field(..., description = "Default denoising steps")
     guidance: float = Field(..., description = "Default guidance scale")
+    from_lora: bool = Field(False, description = "Steps and guidance are those of an active LoRA")
     num_frames: int = Field(..., description = "Default frame count")
     fps: int = Field(..., description = "Default playback frame rate")
     fps_range: Optional[list[int]] = Field(
@@ -9522,6 +9541,10 @@ class VideoStatusResponse(BaseModel):
         None,
         description = "The load_token of the model resident in the slot, also while another load is "
         "in flight over it (equal to load_id when none is); a failed replacement leaves this model loaded.",
+    )
+    model_ref: Optional[str] = Field(
+        None,
+        description = "Names the loaded model; POST generate with expect_model set to it never runs on another.",
     )
     resident_mib: Optional[int] = Field(
         None,
@@ -9744,6 +9767,10 @@ class VideoStatusResponse(BaseModel):
     load_notice: Optional[str] = Field(
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
+    )
+    processor_notice: Optional[str] = Field(
+        None,
+        description = "Why the loaded model runs on the processor of a computer with a graphics card (null when it does not)",
     )
     # Additive per-control provenance, same shape as the diffusion status; null when nothing is loaded.
     resolved: Optional[Dict[str, DiffusionResolvedControl]] = Field(

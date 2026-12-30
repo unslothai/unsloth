@@ -1186,7 +1186,7 @@ def video_family_capabilities(
 def unloaded_video_status() -> dict:
     from utils.hardware import hardware as hw
     supported, modular = video_family_capabilities(
-        detect_device = hw.DEVICE is not None and hw.DETECTION_COMPLETE.is_set()
+        detect_device = hw.DEVICE is not None and hw.torch_was_asked()
     )
     return {"supported_families": list(supported), "modular_families": list(modular)}
 
@@ -1560,9 +1560,8 @@ def validate_video_keyframe_conditioning(
         raise ValueError(f"{fam.name} animates from a first frame only; it takes no last frame.")
     if h3_task == H3_TASK_REFERENCES:
         raise ValueError(
-            "The MiniMax-H3 checkpoint is the Ref2VA partition, which conditions on references "
-            "rather than keyframes. Load a minimax_h3_fl2va checkpoint to generate from a first "
-            "or last frame."
+            "This MiniMax-H3 is loaded for references, so it cannot start or end on a picture. "
+            "Load MiniMax-H3 for first and last frames (fl2va), or send the picture as a reference."
         )
 
 
@@ -1637,18 +1636,17 @@ def validate_video_reference_conditioning(
     if not has_references:
         if h3_task == H3_TASK_REFERENCES:
             raise ValueError(
-                "The MiniMax-H3 checkpoint is the Ref2VA partition, which generates from "
-                "references. Add at least one reference image or video, or load a "
-                "minimax_h3_fl2va checkpoint for text-to-video."
+                "This MiniMax-H3 is loaded for references. Add at least one reference picture or "
+                "video, or load MiniMax-H3 for first and last frames (fl2va) to make a clip from "
+                "text."
             )
         return
     if not fam.supports_references:
         raise ValueError(f"{fam.name} takes no reference images, videos or audio.")
     if h3_task != H3_TASK_REFERENCES:
         raise ValueError(
-            "The MiniMax-H3 checkpoint is the FL2VA partition, which conditions on keyframes "
-            "rather than references. Load a minimax_h3_ref2va checkpoint to generate from "
-            "references."
+            "This MiniMax-H3 is loaded for first and last frames, so it takes no references. "
+            "Load MiniMax-H3 for references (ref2va)."
         )
     policy = (reference_image_size or H3_REF_SIZE_MATCH).strip().lower()
     if policy not in (H3_REF_SIZE_MATCH, H3_REF_SIZE_MAX):

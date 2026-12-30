@@ -321,3 +321,31 @@ def test_a_package_by_name_gets_its_large_files_too(place, load, monkeypatch):
     assert place.now() == place.old
     assert signed.main(["pkg", "not-installed", str(place.site / "no-such-folder")]) == 0
     assert place.now() == place.new
+
+
+def test_an_expired_certificate_in_the_store_leaves_the_check_to_windows(load, monkeypatch):
+    signed = load()
+    error, asked, sent = signed.urllib.error.URLError, [], []
+    expired = error(signed.ssl.SSLCertVerificationError("certificate has expired"))
+
+    def urlopen(request, timeout, context):
+        asked.append(context)
+        sent.append(request)
+        if context is None:
+            raise expired
+        return "answer"
+
+    monkeypatch.setattr(signed.urllib.request, "urlopen", urlopen)
+    assert signed._open("https://host/list", 1.0) == "answer"
+    assert sent[0] is not sent[1], "urllib rewrites a request that went through a proxy"
+    assert asked[0] is None and type(asked[1]).__module__.startswith("truststore")
+
+    monkeypatch.setattr(signed, "_windows_check", lambda: None)
+    with pytest.raises(error):
+        signed._open("https://host/list", 1.0)
+    asked.clear()
+    expired = error("offline")
+    monkeypatch.setattr(signed, "_windows_check", lambda: pytest.fail("not a certificate"))
+    with pytest.raises(error):
+        signed._open("https://host/list", 1.0)
+    assert asked == [None]

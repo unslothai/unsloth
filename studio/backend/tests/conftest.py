@@ -259,12 +259,21 @@ def _muon_stand_in_without_unsloth():
         yield
 
 
-if "torch" not in sys.modules and _ilu.find_spec("torch") is None:
+_TORCH_MISSING = "torch" not in sys.modules and _ilu.find_spec("torch") is None
+
+if _TORCH_MISSING:
 
     @pytest.fixture(autouse = True)
     def _torch_counts_as_installed(monkeypatch):
         from core.inference import torch_free
         monkeypatch.setattr(torch_free, "_torch_spec", object)
+
+
+@pytest.fixture
+def torch_stand_in_where_missing(monkeypatch):
+    """The embedding model loader stops without torch (#28091); its tests replace what would use it."""
+    if _TORCH_MISSING:
+        monkeypatch.setitem(sys.modules, "torch", types.ModuleType("torch"))
 
 
 @pytest.fixture(autouse = True)
@@ -290,6 +299,13 @@ def _no_real_data_recipes_install(monkeypatch):
     except ImportError:
         return
     monkeypatch.setattr(packages, "_ready", True)
+
+
+@pytest.fixture(autouse = True)
+def _no_model_list_left_by_another_test():
+    module = sys.modules.get("routes.inference")
+    if module is not None and hasattr(module, "_CATALOG_CACHE"):
+        module._CATALOG_CACHE.pop("listed", None)
 
 
 @pytest.fixture(autouse = True)
@@ -843,6 +859,10 @@ def _reset_gpu_query_cache():
         if amd is not None and hasattr(amd, "_hip_id_map_lock"):
             with amd._hip_id_map_lock:
                 amd._hip_id_map_cache = None
+        # An /api/system call on a host without a GPU leaves "no GPU" here; memory estimates read it.
+        main = sys.modules.get("main")
+        if getattr(main, "_system_gpu_cache", None) is not None:
+            main._system_gpu_cache = None
         llama = sys.modules.get("core.inference.llama_cpp")
         backend = getattr(llama, "LlamaCppBackend", None)
         if backend is not None and "_NVML_ROWS" in vars(backend):
