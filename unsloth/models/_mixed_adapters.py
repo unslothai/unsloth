@@ -17,8 +17,8 @@ __all__ = ["patch_peft_mixed_batches"]
 # Every split step reads the whole model, so a large one wins with fewer adapters: (adapters, new tokens for each).
 SMALL_MODEL, LARGE_MODEL, LARGE_BYTES = (8, 4), (4, 8), 3e9
 # A LoRA on fewer layers costs a mixed batch less, but a split step still reads the whole model.
-# Our default LoRA on a hybrid model (Qwen3.5) has 0.51 of the layers, one on the MLPs alone 0.43.
-LAYER_SHARE, WEIGHT_SHARE = 0.5, 0.7
+# Our default LoRA on a hybrid model (Qwen3.5) has 0.51 of the layers: splitting took up to 1.37 times as long there.
+LAYER_SHARE, WEIGHT_SHARE = 0.6, 0.7
 STATS = {"split": 0, "mixed": 0}
 _ROW_INPUTS = ("input_ids", "inputs", "attention_mask", "token_type_ids")
 _OTHER_INPUTS = ("generation_config", "tokenizer", "logits_to_keep", "num_logits_to_keep")

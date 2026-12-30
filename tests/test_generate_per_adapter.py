@@ -419,7 +419,8 @@ def test_only_the_adapters_of_the_call_count(folder):
 
 @pytest.mark.parametrize("name", ["Llama", "Gemma3", "Gemma4", "Qwen3_5", "Mistral3", "GptOss"])
 def test_our_default_lora_covers_the_language_model(monkeypatch, name):
-    """Real sizes without weights; a vision or audio tower has no LoRA when loaded as text."""
+    """Real sizes without weights; a vision or audio tower has no LoRA when loaded as text. On a hybrid model
+    it reaches half of the layers, and one mixed batch is faster (Qwen3.5-4B on an RTX 3060)."""
     config = getattr(transformers, name + "Config", None)
     if config is None:
         pytest.skip(f"transformers {transformers.__version__} has no {name}")
@@ -436,6 +437,6 @@ def test_our_default_lora_covers_the_language_model(monkeypatch, name):
     model = unsloth.FastLanguageModel.get_peft_model(
         model, r = 2, use_gradient_checkpointing = False, random_state = None
     )
-    assert _mixed_adapters._covers_the_model(model, {"default"})
+    assert _mixed_adapters._covers_the_model(model, {"default"}) == (name != "Qwen3_5")
     few = get_peft_model(few, LoraConfig(r = 2, target_modules = ["q_proj", "v_proj"]))
     assert not _mixed_adapters._covers_the_model(few, {"default"})
