@@ -20,12 +20,14 @@ import {
   filterRows,
   findChosenRow,
   isChatTask,
+  isShadowedByActiveCacheRow,
   isTestFixtureRepo,
   SECTION_LABEL,
   localSection,
   mergeChanged,
   normalizePathId,
   orderBySection,
+  pathMatchesCacheRepo,
   pickerAlignOffset,
   pickerDropOffset,
   pickerMinHeight,
@@ -2516,6 +2518,7 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
 
   const isShadowed = isShadowedByActiveCacheRow as (
     lora: {
+      id?: string;
       localSource?: string;
       modelId?: string;
       modelFormat?: string;
@@ -2525,20 +2528,27 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
     },
     cachedGguf: readonly {
       repo_id: string;
+      load_id?: string | null;
+      cache_path?: string | null;
       partial?: boolean;
       format_variant?: string | null;
     }[],
     cachedModels: readonly {
       repo_id: string;
+      load_id?: string | null;
+      cache_path?: string | null;
       partial?: boolean;
       model_format?: string | null;
       format_variant?: string | null;
+      capabilities?: { requires_variant?: boolean } | null;
     }[],
   ) => boolean;
   const normPath = normalizePathId as (value: string | null | undefined) => string;
 
+  const repoDir = (folder: string, repo: string) =>
+    `${folder}\\models--${repo.replace("/", "--")}`;
   const snap = (folder: string, repo: string, hash: string) =>
-    `${folder}\\models--${repo.replace("/", "--")}\\snapshots\\${hash}`;
+    `${repoDir(folder, repo)}\\snapshots\\${hash}`;
 
   const rawLocalRows = [
     // 1. Unique custom-folder GGUF repo -> must appear under CUSTOM FOLDERS as localGguf
@@ -2554,15 +2564,28 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
       format_variant: null,
       capabilities: { can_chat: true },
     },
-    // 2. Duplicate of a COMPLETE active-cache GGUF (different case) -> must be suppressed
+    // 2. Same-folder duplicate of a COMPLETE cached GGUF (different case/slashes) -> must be suppressed
     {
-      id: snap("E:\\old\\hub", "unsloth/Qwen3.8-27B-GGUF", "b2"),
-      load_id: snap("E:\\old\\hub", "unsloth/Qwen3.8-27B-GGUF", "b2"),
-      path: snap("E:\\old\\hub", "unsloth/Qwen3.8-27B-GGUF", "b2"),
+      id: "e:/OLD/hub/models--unsloth--Qwen3.8-27B-GGUF/snapshots/b2",
+      load_id: "e:/OLD/hub/models--unsloth--Qwen3.8-27B-GGUF/snapshots/b2",
+      path: "e:/OLD/hub/models--unsloth--Qwen3.8-27B-GGUF/snapshots/b2",
       display_name: "Qwen3.8-27B-GGUF",
       source: "hf_cache" as const,
       active_cache: false,
       model_id: "Unsloth/qwen3.8-27b-gguf",
+      model_format: "gguf",
+      format_variant: null,
+      capabilities: { can_chat: true },
+    },
+    // 2b. Different-folder custom GGUF snapshot (e.g. Folder A holds Q4 while Folder B holds Q8) -> must stay visible
+    {
+      id: snap("D:\\folder-a\\hub", "unsloth/Qwen3.8-27B-GGUF", "q4snap"),
+      load_id: snap("D:\\folder-a\\hub", "unsloth/Qwen3.8-27B-GGUF", "q4snap"),
+      path: snap("D:\\folder-a\\hub", "unsloth/Qwen3.8-27B-GGUF", "q4snap"),
+      display_name: "Qwen3.8-27B-GGUF",
+      source: "hf_cache" as const,
+      active_cache: false,
+      model_id: "unsloth/Qwen3.8-27B-GGUF",
       model_format: "gguf",
       format_variant: null,
       capabilities: { can_chat: true },
@@ -2647,12 +2670,36 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
   ];
 
   const cachedGguf = [
-    { repo_id: "unsloth/Qwen3.8-27B-GGUF", partial: false, format_variant: null },
-    { repo_id: "unsloth/Qwen3.5-4B-MTP-GGUF", partial: true, format_variant: null },
-    { repo_id: "unsloth/Unknown-Partial-GGUF", format_variant: null },
+    {
+      repo_id: "unsloth/Qwen3.8-27B-GGUF",
+      load_id: "unsloth/Qwen3.8-27B-GGUF",
+      cache_path: repoDir("E:\\old\\hub", "unsloth/Qwen3.8-27B-GGUF"),
+      partial: false,
+      format_variant: null,
+    },
+    {
+      repo_id: "unsloth/Qwen3.5-4B-MTP-GGUF",
+      load_id: "unsloth/Qwen3.5-4B-MTP-GGUF",
+      cache_path: repoDir("E:\\old\\hub", "unsloth/Qwen3.5-4B-MTP-GGUF"),
+      partial: true,
+      format_variant: null,
+    },
+    {
+      repo_id: "unsloth/Unknown-Partial-GGUF",
+      load_id: "unsloth/Unknown-Partial-GGUF",
+      cache_path: repoDir("E:\\old\\hub", "unsloth/Unknown-Partial-GGUF"),
+      format_variant: null,
+    },
   ];
   const cachedModels = [
-    { repo_id: "mlx-community/Qwen3-8B", partial: false, model_format: "safetensors", format_variant: null },
+    {
+      repo_id: "mlx-community/Qwen3-8B",
+      load_id: "mlx-community/Qwen3-8B",
+      cache_path: repoDir("E:\\old\\hub", "mlx-community/Qwen3-8B"),
+      partial: false,
+      model_format: "safetensors",
+      format_variant: null,
+    },
   ];
 
   const options = chatLocalModelOptions(rawLocalRows as never);
@@ -2678,6 +2725,7 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
     pickerRows.map((r) => [r.label, r.section, r.kind]),
     [
       ["gemma-4-26B-A4B-it-qat-GGUF", "custom", "localGguf"],
+      ["Qwen3.8-27B-GGUF", "custom", "localGguf"],
       ["Qwen3.5-4B-MTP-GGUF", "custom", "localGguf"],
       ["Unknown-Partial-GGUF", "custom", "localGguf"],
       ["Qwen3.8-27B-GGUF", "custom", "local"],
@@ -2804,4 +2852,256 @@ test("normalizePathId preserves literal backslashes and case in POSIX paths whil
   assert.equal(normalizePathId("/"), "/");
   assert.equal(normalizePathId("//"), "//");
   assert.equal(normalizePathId("///"), "///");
+});
+
+test("pathMatchesCacheRepo and isShadowedByActiveCacheRow keep uncached custom-folder quants visible while suppressing same-folder duplicates", () => {
+  const folderBRepo =
+    String.raw`C:\Users\alice\.cache\huggingface\hub\models--unsloth--Qwen3-8B-GGUF`;
+  const folderBSnapWin = `${folderBRepo}\\snapshots\\hashB`;
+  const folderBSnapAlt =
+    "c:/users/ALICE/.cache/huggingface/hub/models--unsloth--qwen3-8b-gguf/snapshots/hashB/";
+  const folderASnap =
+    String.raw`E:\custom_models\hub\models--unsloth--Qwen3-8B-GGUF\snapshots\hashA`;
+
+  const activeGgufQ8 = [
+    {
+      repo_id: "unsloth/Qwen3-8B-GGUF",
+      load_id: "unsloth/Qwen3-8B-GGUF",
+      cache_path: folderBRepo,
+      partial: false,
+      format_variant: null,
+    },
+  ];
+
+  // 1. Different-folder GGUF: Folder A (Q4) stays visible when Folder B (Q8) has partial: false and format_variant: null.
+  assert.equal(
+    pathMatchesCacheRepo(folderASnap, "unsloth/Qwen3-8B-GGUF", folderBRepo),
+    false,
+  );
+  assert.equal(
+    isShadowedByActiveCacheRow(
+      {
+        id: folderASnap,
+        localSource: "hf_cache",
+        modelId: "unsloth/Qwen3-8B-GGUF",
+        modelFormat: "gguf",
+        formatVariant: undefined,
+        isGguf: true,
+      },
+      activeGgufQ8,
+      [],
+    ),
+    false,
+  );
+
+  // 2. Same-folder GGUF duplicate: Folder B snapshot under cache_path (including Windows casing/separators) is suppressed.
+  assert.equal(
+    pathMatchesCacheRepo(folderBSnapWin, "unsloth/Qwen3-8B-GGUF", folderBRepo),
+    true,
+  );
+  assert.equal(
+    pathMatchesCacheRepo(folderBSnapAlt, "unsloth/Qwen3-8B-GGUF", folderBRepo),
+    true,
+  );
+  for (const sameFolderId of [folderBSnapWin, folderBSnapAlt, folderBRepo]) {
+    assert.equal(
+      isShadowedByActiveCacheRow(
+        {
+          id: sameFolderId,
+          localSource: "hf_cache",
+          modelId: "unsloth/Qwen3-8B-GGUF",
+          modelFormat: "gguf",
+          formatVariant: undefined,
+          isGguf: true,
+        },
+        activeGgufQ8,
+        [],
+      ),
+      true,
+    );
+  }
+
+  // 3. Prefix boundary safety: models--org--repo-2 must not match models--org--repo (Windows and POSIX).
+  const winRepoPrefix = String.raw`C:\hub\models--org--repo`;
+  const winRepoSiblingSnap = String.raw`C:\hub\models--org--repo-2\snapshots\abc`;
+  const posixRepoPrefix = "/mnt/hub/models--org--repo";
+  const posixRepoSiblingSnap = "/mnt/hub/models--org--repo-2/snapshots/abc";
+  assert.equal(
+    pathMatchesCacheRepo(winRepoSiblingSnap, "org/repo", winRepoPrefix),
+    false,
+  );
+  assert.equal(
+    pathMatchesCacheRepo(posixRepoSiblingSnap, "org/repo", posixRepoPrefix),
+    false,
+  );
+  assert.equal(
+    pathMatchesCacheRepo(
+      "/mnt/hub/models--org--repo/snapshots/abc",
+      "org/repo",
+      posixRepoPrefix,
+    ),
+    true,
+  );
+  assert.equal(
+    pathMatchesCacheRepo(
+      "/mnt/hub/models--org--Repo/snapshots/abc",
+      "org/repo",
+      posixRepoPrefix,
+    ),
+    false,
+  );
+  assert.equal(
+    isShadowedByActiveCacheRow(
+      {
+        id: winRepoSiblingSnap,
+        localSource: "hf_cache",
+        modelId: "org/repo",
+        modelFormat: "gguf",
+        isGguf: true,
+      },
+      [
+        {
+          repo_id: "org/repo",
+          load_id: "org/repo",
+          cache_path: winRepoPrefix,
+          partial: false,
+          format_variant: null,
+        },
+      ],
+      [],
+    ),
+    false,
+  );
+
+  // 4. Redacted/empty cache_path: exact load_id match suppresses; non-matching fails open.
+  const redactedMatch = [
+    {
+      repo_id: "unsloth/Qwen3-8B-GGUF",
+      load_id: "ref:snap-123",
+      cache_path: "",
+      partial: false,
+      format_variant: null,
+    },
+  ];
+  const redactedBareLoadId = [
+    {
+      repo_id: "unsloth/Qwen3-8B-GGUF",
+      load_id: "unsloth/Qwen3-8B-GGUF",
+      cache_path: "",
+      partial: false,
+      format_variant: null,
+    },
+  ];
+  assert.equal(
+    isShadowedByActiveCacheRow(
+      {
+        id: "ref:snap-123",
+        localSource: "hf_cache",
+        modelId: "unsloth/Qwen3-8B-GGUF",
+        modelFormat: "gguf",
+        isGguf: true,
+      },
+      redactedMatch,
+      [],
+    ),
+    true,
+  );
+  assert.equal(
+    isShadowedByActiveCacheRow(
+      {
+        id: "ref:snap-other",
+        localSource: "hf_cache",
+        modelId: "unsloth/Qwen3-8B-GGUF",
+        modelFormat: "gguf",
+        isGguf: true,
+      },
+      redactedMatch,
+      [],
+    ),
+    false,
+  );
+  assert.equal(
+    isShadowedByActiveCacheRow(
+      {
+        id: folderASnap,
+        localSource: "hf_cache",
+        modelId: "unsloth/Qwen3-8B-GGUF",
+        modelFormat: "gguf",
+        isGguf: true,
+      },
+      redactedBareLoadId,
+      [],
+    ),
+    false,
+  );
+
+  // 5. Variant-bearing cachedModels (requires_variant: true) vs whole-checkpoint cachedModels.
+  const mlxRepoB = String.raw`C:\hub\models--mlx-community--Qwen3-8B-MLX`;
+  const mlxSnapB = `${mlxRepoB}\\snapshots\\rev1\\8bit`;
+  const mlxSnapA = String.raw`E:\custom\hub\models--mlx-community--Qwen3-8B-MLX\snapshots\rev1\4bit`;
+  const variantCachedModel = [
+    {
+      repo_id: "mlx-community/Qwen3-8B-MLX",
+      load_id: "mlx-community/Qwen3-8B-MLX",
+      cache_path: mlxRepoB,
+      partial: false,
+      model_format: "safetensors",
+      format_variant: null,
+      capabilities: { requires_variant: true },
+    },
+  ];
+  // Different folder for variant-bearing cachedModels stays visible.
+  assert.equal(
+    isShadowedByActiveCacheRow(
+      {
+        id: mlxSnapA,
+        localSource: "hf_cache",
+        modelId: "mlx-community/Qwen3-8B-MLX",
+        modelFormat: "safetensors",
+      },
+      [],
+      variantCachedModel,
+    ),
+    false,
+  );
+  // Same folder for variant-bearing cachedModels is suppressed.
+  assert.equal(
+    isShadowedByActiveCacheRow(
+      {
+        id: mlxSnapB,
+        localSource: "hf_cache",
+        modelId: "mlx-community/Qwen3-8B-MLX",
+        modelFormat: "safetensors",
+      },
+      [],
+      variantCachedModel,
+    ),
+    true,
+  );
+
+  // Whole-checkpoint cachedModels (requires_variant false/omitted) suppress across folders when complete and format/variant match.
+  const wholeCachedModel = [
+    {
+      repo_id: "org/Whole-Checkpoint",
+      load_id: "org/Whole-Checkpoint",
+      cache_path: String.raw`C:\hub\models--org--Whole-Checkpoint`,
+      partial: false,
+      model_format: "safetensors",
+      format_variant: null,
+      capabilities: { requires_variant: false },
+    },
+  ];
+  assert.equal(
+    isShadowedByActiveCacheRow(
+      {
+        id: String.raw`E:\custom\hub\models--org--Whole-Checkpoint\snapshots\abc`,
+        localSource: "hf_cache",
+        modelId: "org/Whole-Checkpoint",
+        modelFormat: "safetensors",
+      },
+      [],
+      wholeCachedModel,
+    ),
+    true,
+  );
 });

@@ -405,12 +405,48 @@ function normalizeDedupFormat(
 }
 
 /**
- * Suppress an inactive custom-folder HF cache row only when an equivalent active-cache
- * entry is demonstrably complete (`partial === false`) and matches repo ID, compatible
- * format, and strict normalized `format_variant`.
+ * Return true when `localId` points to the same HF cache repo or snapshot as a
+ * cached inventory entry (exact `repoLoadId` match, or contained within
+ * `repoCachePath` on a directory boundary). Returns false when no path/load
+ * identity confirms sameness (e.g. redacted/empty `cache_path` with a bare repo
+ * `load_id`).
+ */
+export function pathMatchesCacheRepo(
+  localId: string | null | undefined,
+  repoLoadId: string | null | undefined,
+  repoCachePath: string | null | undefined,
+): boolean {
+  const target = normalizePathId(localId);
+  if (!target) {
+    return false;
+  }
+  const load = normalizePathId(repoLoadId);
+  if (load && target === load) {
+    return true;
+  }
+  const cache = normalizePathId(repoCachePath);
+  if (!cache) {
+    return false;
+  }
+  const prefix = cache.endsWith("/") ? cache : `${cache}/`;
+  return target === cache || target.startsWith(prefix);
+}
+
+/**
+ * Suppress an inactive custom-folder HF cache row only when an equivalent cached
+ * entry is demonstrably complete (`partial === false`) and matches repo ID,
+ * compatible format, and strict normalized `format_variant`.
+ *
+ * Variant-bearing repos (`cachedGguf`, and `cachedModels` with
+ * `capabilities.requires_variant === true` such as MLX precision folders) only
+ * expose repo-level `partial` and `format_variant: null`, so repo-ID equality
+ * cannot prove quant/variant coverage across different folders. Those rows are
+ * only shadowed when `pathMatchesCacheRepo()` confirms the same cache repo or
+ * snapshot path.
  */
 export function isShadowedByActiveCacheRow(
   lora: {
+    id?: string;
     localSource?: string;
     modelId?: string;
     modelFormat?: string;
@@ -420,14 +456,19 @@ export function isShadowedByActiveCacheRow(
   },
   cachedGguf: readonly {
     repo_id: string;
+    load_id?: string | null;
+    cache_path?: string | null;
     partial?: boolean;
     format_variant?: string | null;
   }[],
   cachedModels: readonly {
     repo_id: string;
+    load_id?: string | null;
+    cache_path?: string | null;
     partial?: boolean;
     model_format?: string | null;
     format_variant?: string | null;
+    capabilities?: { requires_variant?: boolean } | null;
   }[],
 ): boolean {
   if (lora.localSource !== "hf_cache") {
@@ -448,7 +489,8 @@ export function isShadowedByActiveCacheRow(
       repo.partial === false &&
       norm(repo.repo_id) === repoId &&
       format === "gguf" &&
-      norm(repo.format_variant) === variant
+      norm(repo.format_variant) === variant &&
+      pathMatchesCacheRepo(lora.id, repo.load_id, repo.cache_path)
     ) {
       return true;
     }
@@ -458,7 +500,9 @@ export function isShadowedByActiveCacheRow(
       repo.partial === false &&
       norm(repo.repo_id) === repoId &&
       normalizeDedupFormat(repo.model_format, "checkpoint") === format &&
-      norm(repo.format_variant) === variant
+      norm(repo.format_variant) === variant &&
+      (repo.capabilities?.requires_variant !== true ||
+        pathMatchesCacheRepo(lora.id, repo.load_id, repo.cache_path))
     ) {
       return true;
     }
