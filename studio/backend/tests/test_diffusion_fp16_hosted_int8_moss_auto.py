@@ -240,5 +240,7 @@ def test_ram_lost_during_the_download_is_named_instead_of_a_missing_file(host):
     assert "19.6 GiB of free RAM" in text and "19.0 GiB is available" in text
     src = (BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8")
     start = src.index("if hosted_auto_ram_note is not None:")
-    block = src[start : src.index("turing_auto_int8 = turing_auto_int8 or small_host_hosted", start)]
+    block = src[
+        start : src.index("turing_auto_int8 = turing_auto_int8 or small_host_hosted", start)
+    ]
     assert "not dense_dit_on_disk()" in block and "local_files_only" in block

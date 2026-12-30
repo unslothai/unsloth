@@ -138,7 +138,9 @@ def link_from_another_copy(path: Path) -> bool:
             if found.is_file() and not _is_link(found):
                 os.link(found, path)
                 return True
-        except OSError as exc:  # deleted meanwhile, or a disk without hard links: the caller writes its own
+        except (
+            OSError
+        ) as exc:  # deleted meanwhile, or no hard links here: the caller writes its own
             logger.debug("mlx_diffusion.copy_link_failed: %s", exc)
     return path.exists()
 

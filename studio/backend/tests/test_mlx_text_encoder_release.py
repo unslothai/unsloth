@@ -178,7 +178,11 @@ def test_another_size_of_the_model_shares_the_encoder_file(monkeypatch, tmp_path
     encoder = tmp_path / "base" / "text_encoder"
     encoder.mkdir(parents = True)
 
-    def released(repo, name, bits = 8):
+    def released(
+        repo,
+        name,
+        bits = 8,
+    ):
         copy = tmp_path / "mlx_diffusion" / repo / name
         copy.mkdir(parents = True)
         (copy / "text_encoder").symlink_to(encoder, target_is_directory = True)

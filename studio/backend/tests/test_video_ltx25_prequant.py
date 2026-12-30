@@ -352,10 +352,18 @@ def test_the_plan_asks_for_hosted_files_as_the_load_from_the_snapshot_does(monke
     import core.inference.video as vid
 
     repo = "Lightricks/LTX-2.5-Diffusers"
-    path = f"/old/hub/models--Lightricks--LTX-2.5-Diffusers/snapshots/{'a' * 40}" if pinned else None
+    path = (
+        f"/old/hub/models--Lightricks--LTX-2.5-Diffusers/snapshots/{'a' * 40}" if pinned else None
+    )
     asked = []
 
-    def _encoder(_self, _fam, _quant, _ordinal, base = None):
+    def _encoder(
+        _self,
+        _fam,
+        _quant,
+        _ordinal,
+        base = None,
+    ):
         asked.append(base)
         return {}
 
@@ -366,5 +374,7 @@ def test_the_plan_asks_for_hosted_files_as_the_load_from_the_snapshot_does(monke
     monkeypatch.setattr(vid.VideoBackend, "_te_prequant_sources", _encoder)
     monkeypatch.setattr(vid.VideoBackend, "_denoiser_prequant_hub_files", staticmethod(_denoiser))
     monkeypatch.setattr(vid, "_assert_pick_is_not_speech", lambda *_a, **_k: None)
-    vid.VideoBackend().download_plan(repo, model_kind = "pipeline", pinned_path = path, memory_verdict = False)
+    vid.VideoBackend().download_plan(
+        repo, model_kind = "pipeline", pinned_path = path, memory_verdict = False
+    )
     assert asked == [path or repo] * 2
