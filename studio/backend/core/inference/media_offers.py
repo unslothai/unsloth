@@ -83,8 +83,10 @@ def _runs_fast_fp8(model: _Model, target: Any) -> bool:
         from .video import _h3_load_schemes
         return _h3_load_schemes(model.family, target)[1] in _EIGHT_BIT
     if name == "minimax-h3-image":
+        from .diffusion_device import diffusion_device_scope
         from .diffusion_minimax_h3_image import planned_dit_scheme
-        return planned_dit_scheme(None, target.device) in _EIGHT_BIT
+        with diffusion_device_scope(target.ordinal):
+            return planned_dit_scheme(None, target.device) in _EIGHT_BIT
     if getattr(target, "backend", None) == "rocm":
         return not model.video and tq.rdna_auto_w8a8_reason(target, name) is not None
     if tq.dense_quant_host_capable(target):

@@ -228,3 +228,27 @@ def test_the_offers_are_not_known_until_this_pc_was_measured(monkeypatch):
     pending[0] = True
     monkeypatch.setattr(torch_free, "torch_absent", lambda: True)
     assert all(row["offers"] in ([GGUF], []) for row in current())
+
+
+def test_the_h3_image_offer_is_worked_out_on_the_card_it_is_for(monkeypatch, card):
+    import contextlib
+
+    from core.inference import diffusion_device
+
+    card((12, 0))
+    on = []
+
+    @contextlib.contextmanager
+    def scope(ordinal):
+        on.append(ordinal)
+        yield
+        on.pop()
+
+    monkeypatch.setattr(diffusion_device, "diffusion_device_scope", scope)
+    monkeypatch.setattr(
+        diffusion_minimax_h3_image, "planned_dit_scheme", lambda *_a: "int8" if on == [1] else None
+    )
+    targets = {ordinal: _target("cuda") for ordinal in (0, 1)}
+    for ordinal, target in targets.items():
+        target.ordinal = ordinal
+        assert (_offers(target)["minimaxai/minimax-h3-image"][0][0] == FAST) is (ordinal == 1)
