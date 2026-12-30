@@ -7513,7 +7513,8 @@ class FastBaseModel:
         **kwargs,
     ):
         _call = dict(locals())
-        del _call["model"]
+        # A call without a random_state arrives here with a new one each time.
+        del _call["model"], _call["random_state"]
         if isinstance(model, PeftModel):
             if getattr(model, "_unsloth_lora_call", None) == _call:
                 # A notebook cell that runs again, as FastLanguageModel accepts it for Llama and Qwen3.
