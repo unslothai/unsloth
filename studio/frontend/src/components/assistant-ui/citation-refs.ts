@@ -241,8 +241,8 @@ const NO_NAME = new Set(
 );
 // REFERS_BACK and COMMON are English; elsewhere "elle" would read as a name.
 const ENGLISH = /\b(?:the|and|are|has|have|with|from|costs?|(?:month|year|day|hour)(?:s|ly)?)\b/i;
-/** "$25" supports "less than $45". */
-const BOUND = /\b(?:than|under|below|over|above|up to|at (?:least|most)|within|exceeds?)\b/i;
+/** "$25" supports "less than $45" and "used to cost $25". */
+const BOUND = /\b(?:than|under|below|over|above|up to|at (?:least|most)|within|exceeds?|used to|until|previously|formerly)\b/i;
 const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{L}+)?/gu;
 
 /** "45 API calls" does not give a price of $45, nor the other way round. */
@@ -251,10 +251,10 @@ const MONEY = /\p{Sc}|\b(?:usd|eur|gbp|dollar|euro|pound|pric|cost|fee|rate|pa(?
 
 /** $540 per year does not contradict $45 per month. */
 const PERIODS = [/\b(?:year|annual)/i, /\bmonth/i, /\bweek/i, /\bda(?:y|ily)/i, /\bhour/i];
-function otherPeriod(a: string, b: string): boolean {
-  const named = (text: string) => PERIODS.filter((period) => period.test(text));
-  const [first, second] = [named(a), named(b)];
-  return first.length > 0 && second.length > 0 && !first.some((period) => second.includes(period));
+const periods = (text: string): RegExp[] => PERIODS.filter((period) => period.test(text));
+function otherPeriod(claim: string, sentence: string): boolean {
+  const [ours, theirs] = [periods(claim), periods(sentence)];
+  return ours.length > 0 && theirs.length > 0 && !ours.some((period) => theirs.includes(period));
 }
 
 const singular = (term: string): string => term.replace(/s$/, "");
@@ -331,8 +331,13 @@ function subject(text: string): string[] {
   return found.length ? found : earlier;
 }
 
-/** Whether a sentence gives the amount of the claim, and not to something else. */
-function givesTo(claim: string, wanted: readonly string[]): (sentence: IndexedSentence) => boolean {
+/** Whether a sentence gives the amount of the claim, and not to something else.
+ *  `strict` wants the subject named and no other name before the amount. */
+function givesTo(
+  claim: string,
+  wanted: readonly string[],
+  strict = false,
+): (sentence: IndexedSentence) => boolean {
   const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
   const price = SIGN.test(units(claim)[0]!);
   const name = subject(claim);
@@ -342,8 +347,8 @@ function givesTo(claim: string, wanted: readonly string[]): (sentence: IndexedSe
     const before = amounts().before(amount);
     if (!before) return false;
     if (price ? !MONEY.test(sentence) : amounts().units.every((unit) => SIGN.test(unit))) return false;
-    if (found.has(name[0]!) || REFERS_BACK.test(sentence)) return true;
-    if (owner.includes(singular(amounts().subject[0] ?? ""))) return true;
+    if (strict ? !found.has(name[0]!) : found.has(name[0]!) || REFERS_BACK.test(sentence)) return !strict;
+    if (!strict && owner.includes(singular(amounts().subject[0] ?? ""))) return true;
     // "Family plan" stands where the claim has "Basic plan".
     return !before.some((phrase) =>
       phrase
@@ -388,18 +393,16 @@ function givesAnotherNumber(
 /** "Family costs $45" or "Basic costs $45 per year" must not take the place of a rejected passage.
  *  With a second amount in the sentence, its owner and unit could belong to either. */
 function canReplace(claim: string, wanted: readonly string[], passage: IndexedPassage): boolean {
-  const given = givesTo(claim, wanted);
+  const given = givesTo(claim, wanted, true);
   const [unit] = units(claim);
-  return (
-    passage.terms.has(subject(claim)[0]!) &&
-    passage.sentences().some(
-      (indexed) =>
-        given(indexed) &&
-        indexed.amounts().units.length === 1 &&
-        indexed.amounts().units[0] === unit &&
-        !otherPeriod(claim, indexed.sentence) &&
-        NEGATION.test(claim) === NEGATION.test(indexed.sentence),
-    )
+  return passage.sentences().some(
+    (indexed) =>
+      given(indexed) &&
+      indexed.amounts().units.length === 1 &&
+      indexed.amounts().units[0] === unit &&
+      periods(indexed.sentence).every((period) => period.test(claim)) &&
+      !BOUND.test(indexed.sentence) &&
+      NEGATION.test(claim) === NEGATION.test(indexed.sentence),
   );
 }
 
