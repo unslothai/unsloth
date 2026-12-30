@@ -1212,8 +1212,13 @@ class _Notes:
                 f"{path}: {' '.join(notes[-most:])}" if most and notes else path
                 for path, notes in files.items()
             ]
-            if sum(map(len, lines)) + 3 * len(lines) <= chars:
+            if _size(lines) + 3 * len(lines) <= chars:
                 break
+        kept = len(lines)
+        while kept and _size(lines[-kept:]) + 3 * kept > chars:
+            kept -= 1
+        if gone := len(lines) - kept:
+            lines = [f"({gone} more, changed before these)", *lines[gone:]]
         self.changed = lines
 
     def listed(self, chars: float) -> dict[int, str]:

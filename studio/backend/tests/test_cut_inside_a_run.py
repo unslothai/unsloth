@@ -544,8 +544,10 @@ def test_a_record_names_every_file_that_the_request_changed(finished):
     text = notes.texts(notes.listed(1000))[0]
     head = "Every file that this request changed" + " until this list was made" * (not finished)
     assert "\n".join([head + ":", *(f"- {line}" for line in listed)]) in text
-    notes.name_changes(20)
+    notes.name_changes(21)
     assert notes.changed == ["a.py", "c.py", "d.py"]
+    notes.name_changes(20)
+    assert notes.changed == ["(1 more, changed before these)", "c.py", "d.py"]
 
 
 def test_a_page_read_between_the_edits_hides_none_of_them():
