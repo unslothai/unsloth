@@ -16,7 +16,7 @@ from contextlib import closing
 from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Optional
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote
 
 from pydantic import ValidationError
 
@@ -396,7 +396,34 @@ def copy_documents(
         studio_db.remap_chat_thread_document_ids(thread_id, copies)
 
 
-def _reply_links(message):
+def _relative_routes(text, session):
+    from core.backup.contents import is_plain_name
+    from core.research.citations import _mask_code, _restore_placeholders
+
+    def relative(match):
+        path, _, query = match[2].partition("#")[0].partition("?")
+        named = parse_qs(query).get("session", [unquote(match[1])])[0]
+        if (
+            named != session
+            or ":" in path
+            or "%2f" in path.lower()
+            or not is_plain_name(unquote(path))
+        ):
+            return match[0]
+        return path
+
+    code = {}
+    masked = _mask_code(text, code)
+    updated = re.sub(r"(?<=\]\()/api/inference/sandbox/([^/\s]+)/([^\s)]+)", relative, masked)
+    return _restore_placeholders(updated, code) if updated != masked else text
+
+
+def _reply_links(
+    message,
+    session,
+    *,
+    native_only = False,
+):
     from core.backup.contents import is_plain_name
     from markdown_it import MarkdownIt
     for part in message["content"] or []:
@@ -405,6 +432,11 @@ def _reply_links(message):
         text = part.get("text")
         if not isinstance(text, str) or "]" not in text:
             continue
+        if "/api/inference/sandbox/" in text:
+            text = _relative_routes(text, session)
+        if native_only and text == part["text"]:
+            continue
+        part["text"] = text
         for token in MarkdownIt().parse(text):
             for child in token.children or ():
                 if child.type not in ("link_open", "image"):
@@ -439,19 +471,21 @@ def _retained_project(db, project_id):
     return None
 
 
-def _file_refs(message):
+def _file_refs(message, session = None):
     metadata = message.get("metadata")
     if isinstance(metadata, dict) and isinstance(metadata.get("custom"), dict):
         metadata = metadata["custom"]
     details = metadata.get("responseDetails") if isinstance(metadata, dict) else None
     fallback = details.get("folder") if isinstance(details, dict) else None
+    links = session is not None and message.get("role") == "assistant"
     if isinstance(details, dict) and isinstance(details.get("sessionId"), str):
         yield (
             None,
             details,
-            set(_reply_links(message)) if message.get("role") == "assistant" else set(),
+            set(_reply_links(message, details["sessionId"])) if links else set(),
             fallback,
         )
+        links = False
     for index, part in enumerate(message["content"] or []):
         if isinstance(part, dict) and part.get("type") == "tool-call":
             result = part.get("result")
@@ -465,6 +499,9 @@ def _file_refs(message):
                     for file in result["files"]
                     if isinstance(file, dict) and isinstance(file.get("name"), str)
                 }
+                if links:
+                    names.update(_reply_links(message, result["sessionId"]))
+                    links = False
                 if part.get("toolName") == "edit_file" and isinstance(result.get("text"), str):
                     receipt = re.match(
                         r"Edited \./([^\r\n]+) \([1-9]\d* replacements?\)(?:\n|$)", result["text"]
@@ -472,6 +509,12 @@ def _file_refs(message):
                     if receipt:
                         names.add(receipt[1])
                 yield index, result, names, fallback
+    if links and (names := set(_reply_links(message, session, native_only = True))):
+        if metadata is None:
+            metadata = message["metadata"] = {}
+        if isinstance(metadata, dict) and (details is None or isinstance(details, dict)):
+            details = metadata["responseDetails"] = {**(details or {}), "sessionId": session}
+            yield None, details, names, fallback
 
 
 def _file_conflict(folder: Path, name: str) -> bool:
@@ -519,7 +562,7 @@ def _copy_chat_files(
             for i, ref, _, _ in _file_refs(saved):
                 local[i] = ref["sessionId"]
                 local_refs.add(id(ref))
-            for i, result, names, _ in _file_refs(message):
+            for i, result, names, _ in _file_refs(message, session_id):
                 if (
                     names
                     and i in local
@@ -571,7 +614,7 @@ def _copy_chat_files(
 
     for message in messages:
         late_details = None
-        for index, result, names, fallback in _file_refs(message):
+        for index, result, names, fallback in _file_refs(message, session_id):
             # Late tool results share completed cards and metadata with the stored row.
             if id(result) in local_refs:
                 if index is None:

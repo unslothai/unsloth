@@ -1507,23 +1507,32 @@ def test_unsloth_import_keeps_chat_downloads(other, monkeypatch, reimport):
     )
 
 
-def test_unsloth_import_keeps_a_link_without_its_original_tool_call(other, monkeypatch):
+@pytest.mark.parametrize("kind", ["relative", "route", "query"])
+def test_unsloth_import_keeps_a_link_without_its_original_tool_call(other, monkeypatch, kind):
     from core.inference import tools
 
     folder = other / "sandbox" / "t1"
     folder.mkdir(parents = True)
     (folder / "my report.csv").write_bytes(b"kept")
     (folder / "unrelated.csv").write_bytes(b"ignore")
+    href = {
+        "relative": "my%20report.csv",
+        "route": "/api/inference/sandbox/t1/my%20report.csv",
+        "query": "/api/inference/sandbox/_/my%20report.csv?session=t1",
+    }[kind]
+    sample = f"`[example]({href})`"
     _add_source_reply(
         other,
         monkeypatch,
         "t1-m2",
-        _text("[report](my%20report.csv)"),
-        metadata = {"responseDetails": {"sessionId": "t1"}},
+        _text(f"[report]({href}) {sample}"),
+        metadata = None if kind == "route" else {"responseDetails": {"sessionId": "t1"}},
     )
     run_import(unsloth.SOURCE, home = other)
     tid = thread_id_for(unsloth.SOURCE, "t1")
-    session = studio_db.list_chat_messages(tid)[-1]["metadata"]["responseDetails"]["sessionId"]
+    reply = studio_db.list_chat_messages(tid)[-1]
+    session = reply["metadata"]["responseDetails"]["sessionId"]
+    assert reply["content"][0]["text"] == f"[report](my%20report.csv) {sample}"
     copied = Path(tools.reply_workdir(session))
     assert (copied / "my report.csv").read_bytes() == b"kept"
     assert not (copied / "unrelated.csv").exists()
