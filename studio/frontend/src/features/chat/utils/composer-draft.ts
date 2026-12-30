@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { addDraftFiles, draftFiles, savedFilesAreOurs, forgetDraftFiles, hasDraftFiles, keepDraftFiles, returnDraftFiles, takeDraftFiles } from "./draft-files.ts";
+import { addDraftFiles, adoptDraftFiles, draftFiles, savedFilesAreOurs, forgetDraftFiles, hasDraftFiles, keepDraftFiles, returnDraftFiles, takeDraftFiles } from "./draft-files.ts";
 
 // account-transition.ts clears chat-draft prefix on account switch.
 const DRAFT_KEY = "chat-draft:latest";
@@ -236,8 +236,9 @@ export function adoptLegacyDraft(threadId: string | null, overwrite = false): bo
     latest = text ?? "";
     seeded = null;
     latestPastes = parsePastes(pastes);
+    adoptDraftFiles(textKey, DRAFT_KEY);
     moveDraftMemoryOff(textKey, DRAFT_KEY);
-    dropPerChatDraft(id);
+    dropPerChatDraft(id, true);
     return true;
   } catch {
     return false;
@@ -303,7 +304,7 @@ export function reopenComposerDraft(threadId: string): void {
   deletedDraftIds.delete(threadId);
 }
 
-function dropPerChatDraft(threadId: string): void {
+function dropPerChatDraft(threadId: string, movingFiles = false): void {
   if (lastTypedDraftId === threadId) lastTypedDraftId = null;
   const textKey = composerDraftKey(threadId);
   const pasteKey = composerPasteDraftKey(threadId);
@@ -311,7 +312,7 @@ function dropPerChatDraft(threadId: string): void {
   perChatPastes.delete(pasteKey);
   memoryOff.delete(textKey);
   pendingFiles.delete(textKey);
-  void keepDraftFiles(textKey, []);
+  if (!movingFiles) void keepDraftFiles(textKey, []);
   try {
     for (const key of [textKey, pasteKey, MEMORY_OFF_PREFIX + threadId]) storageFor(key).removeItem(key);
   } catch {}

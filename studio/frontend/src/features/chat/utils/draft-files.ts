@@ -179,7 +179,37 @@ export function takeDraftFiles(from: string, to: string): Promise<readonly File[
   return files;
 }
 
-export function returnDraftFiles(key: string, files: Promise<readonly File[]>): void {
+// A preference change can adopt an off-screen draft. Make both readers wait
+// for the copy, and only clear the source revision we actually copied.
+export function adoptDraftFiles(from: string, to: string): void {
+  if (from === to || UNSAVED_KEY.test(from)) return;
+  const incoming = draftFiles(from);
+  const merged = Promise.all([draftFiles(to), incoming]).then(([existing, files]) => {
+    const known = new Set(existing.map((file) => origins.get(file)).filter(Boolean));
+    return [...existing, ...files.filter((f) => !existing.includes(f) && !known.has(origins.get(f)))];
+  });
+  const copied = returnDraftFiles(to, merged, async (saved) => {
+    const files = await incoming;
+    if (!files.length || kept.get(from) !== files || saved.reduce((n, file) => n + file.size, 0) > MAX_BYTES) return;
+    const table = drafts();
+    await table.db.transaction("rw", table, async () => {
+      const row = await table.get(from);
+      if (kept.get(from) !== files || revisionOf(row) !== revisions.get(from)) return;
+      await table.delete(from);
+      if (kept.get(from) === files) {
+        kept.delete(from);
+        revisions.delete(from);
+      }
+    });
+  });
+  moves.set(from, copied);
+}
+
+export function returnDraftFiles(
+  key: string,
+  files: Promise<readonly File[]>,
+  afterSave?: (files: readonly File[]) => Promise<void>,
+): Promise<void> {
   const restore = Promise.all([moves.get(key), files]).then(([, mine]) => queueWrite(async () => {
     let current = kept.get(key);
     while (kept.get(key) === current) {
@@ -194,10 +224,12 @@ export function returnDraftFiles(key: string, files: Promise<readonly File[]>): 
       const restored = new Set(theirs.map((file) => origins.get(file)));
       current = [...theirs, ...mine.filter((file) => !restored.has(origins.get(file)))];
       kept.set(key, current);
-      if (row.failed || UNSAVED_KEY.test(key) || await persistFiles(key, current, row)) return;
+      if (row.failed || UNSAVED_KEY.test(key)) return;
+      if (await persistFiles(key, current, row)) return afterSave?.(current);
     }
   }));
   moves.set(key, restore);
+  return restore;
 }
 
 export function moveDraftFiles(files: readonly File[], from: string, to: string): void {

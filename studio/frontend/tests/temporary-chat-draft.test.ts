@@ -848,3 +848,24 @@ test("a temporary draft is known by its id and its key, also when its address ho
     for (const name of [id, drafts.composerDraftKey(id)]) assert.equal(drafts.isTemporaryDraft(name), false, name);
   }
 });
+
+for (const existing of [false, true]) {
+  test(`sharing from another chat keeps the adopted files (existing=${existing})`, async () => {
+    const tab = `?tab=${++tabs}`;
+    const drafts = await import(`../src/features/chat/utils/composer-draft.ts${tab}`);
+    const files = await import(`../src/features/chat/utils/draft-files.ts${tab}`);
+    const from = drafts.composerDraftKey("saved");
+    const shared = drafts.composerDraftKey("", true);
+    if (existing) await files.keepDraftFiles(shared, [file("first.pdf")]);
+    drafts.stageComposerDraft(from, "Review this");
+    drafts.flushComposerDraft(from, "Review this");
+    await files.keepDraftFiles(from, [file("brief.pdf")]);
+    assert.equal(drafts.adoptCurrentDraft(), true);
+    const expected = existing ? ["first.pdf", "brief.pdf"] : ["brief.pdf"];
+    assert.deepEqual((await files.draftFiles(shared)).map((f: File) => f.name), expected);
+    assert.deepEqual(rows.get(shared)?.files.map((f) => f.name), expected);
+    assert.equal(rows.has(from), false);
+    assert.deepEqual(await files.draftFiles(from), []);
+    assert.equal(drafts.latestDraft(shared), "Review this");
+  });
+}
