@@ -1469,5 +1469,5 @@ Go
         f"$ps = [powershell]::Create(); [void]$ps.AddScript((Get-Content -Raw '{script}')); "
         "[void]$ps.Invoke()"
     )
-    subprocess.run(["powershell.exe", "-NoProfile", "-Command", host], check = True, timeout = 120)
+    run_pwsh(["powershell.exe", "-NoProfile", "-Command", host], check = True, timeout = 120)
     assert result.read_text(encoding = "utf-8").split() == ["7", "Stop"]
