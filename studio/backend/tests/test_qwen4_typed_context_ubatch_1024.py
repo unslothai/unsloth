@@ -7,7 +7,10 @@ import pytest
 
 import _launch_plan_harness as H
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness"),
+    pytest.mark.xdist_group("qwen4_typed_context_ubatch_1024"),
+]
 
 STEPS = {
     "ctx98k_low": {"ctx": 98_304, "free_mib": 22_000},
