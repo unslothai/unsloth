@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { useEffect, useRef, useState } from "react";
+import type { diffusionStagingEntries } from "@/lib/diffusion-pipeline-load-target";
+import type { OfferKind } from "@/lib/media-offers";
+import { formatDownloadBytes } from "../hub/download-manager/required-assets";
+import type { DiffusionDownloadPlan } from "../images/api";
+import { type PickedEngine, otherEnginePlan } from "../images/lib/engine-choice";
+import type { DownloadOffer } from "./download-offers";
+
+export type { PickedEngine };
+
+export interface OfferPlan {
+  plan: DiffusionDownloadPlan;
+  entries: ReturnType<typeof diffusionStagingEntries>;
+  offer?: DownloadOffer;
+}
+
+export interface DownloadOffersRequest {
+  offers: readonly DownloadOffer[];
+  /** The build that was asked for; its plan is known. */
+  picked: OfferKind;
+  planOf: (offer: DownloadOffer, engine?: PickedEngine) => Promise<OfferPlan>;
+}
+
+const ENGINE_WAIT_MS = 60_000;
+
+/** Null when a file does not tell its size. */
+export function planSize({ entries }: Pick<OfferPlan, "entries">): string | null {
+  if (entries.length === 0 || entries.some((entry) => !(entry.bytes > 0))) return null;
+  return formatDownloadBytes(entries.reduce((sum, entry) => sum + entry.bytes, 0));
+}
+
+export const refused = ({ plan }: OfferPlan) => Boolean(plan.incompatible_reason || plan.plan_failed);
+
+type Answers = Partial<Record<OfferKind | "other_engine", OfferPlan | null>>;
+
+/** Plans every offer once the window is open; a GGUF for the other engine too. */
+export function useOfferPlans(request: DownloadOffersRequest | null, known: OfferPlan) {
+  const [answers, setAnswers] = useState<Answers>(() => (request ? { [request.picked]: known } : {}));
+  const needsCard = request?.offers.some((o) => o.needsCard) === true;
+  const [kind, setKind] = useState<OfferKind | null>(needsCard ? null : (request?.picked ?? null));
+  const [otherEngine, setOtherEngine] = useState(false);
+  const start = useRef({ request, known });
+  useEffect(() => {
+    const { request, known } = start.current;
+    if (!request) return;
+    let live = true;
+    const keep = (of: keyof Answers, answer: OfferPlan | null) => {
+      if (live) setAnswers((all) => ({ ...all, [of]: answer }));
+    };
+    for (const offer of request.offers) {
+      const planned =
+        offer.kind === request.picked
+          ? Promise.resolve(known)
+          : request.planOf(offer).catch(() => null);
+      void planned.then(async (answer) => {
+        keep(offer.kind, answer);
+        if (offer.kind !== "gguf" || !answer || refused(answer)) return;
+        keep(
+          "other_engine",
+          await otherEnginePlan(
+            answer.plan.engine,
+            (engine) => request.planOf(answer.offer ?? offer, engine),
+            ENGINE_WAIT_MS,
+          ),
+        );
+      });
+    }
+    return () => {
+      live = false;
+    };
+  }, []);
+  const offer = request?.offers.find((o) => o.kind === kind) ?? null;
+  const other = offer?.kind === "gguf" && otherEngine ? answers.other_engine : null;
+  const answer = other ?? (kind ? answers[kind] : null) ?? null;
+  // A row can be chosen while it is checked, and refused after.
+  const plan = answer && !refused(answer) ? answer : null;
+  return {
+    answers,
+    kind,
+    setKind,
+    otherEngine: Boolean(other),
+    setOtherEngine,
+    offer: plan?.offer ?? offer,
+    plan,
+  };
+}

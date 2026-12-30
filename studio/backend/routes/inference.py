@@ -39681,6 +39681,7 @@ async def produce_openai_chat_completions(
         last_made_picture,
         made_in_this_reply,
         paid_question,
+        request_image_build,
         request_image_model,
     )
     from core.inference.temporary_media import temporary_chat
@@ -39703,6 +39704,7 @@ async def produce_openai_chat_completions(
     await _set_project_skill_scope(payload)
     set_requested_zone(request)
     request_image_model.set(payload.image_generator)
+    request_image_build.set(payload.image_generator_build if payload.image_generator else None)
     attached_pictures.set(_attached_pictures(payload))
     last_made_picture.set(_last_made_picture(payload))
     made_in_this_reply.set([])
@@ -59863,7 +59865,7 @@ async def diffusion_download_plan(
                     target = plan_target,
                 ),
             }
-        return DiffusionDownloadPlanResponse(**plan)
+        return DiffusionDownloadPlanResponse(**{**plan, "engine": predicted})
     except TorchRequiredError as exc:
         return DiffusionDownloadPlanResponse(**incompatible_plan(exc))
     except NativePackageMissing as exc:

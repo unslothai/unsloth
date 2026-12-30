@@ -18,6 +18,7 @@ from typing import NamedTuple, Optional
 
 from core.inference.lfm3_speech import has_lfm3_codec
 from loggers import get_logger
+from utils.scan_listing import scan_resolve, scan_text
 from utils.scan_memo import in_scan_memo
 
 from hub.schemas.inventory import ModelFormat
@@ -455,8 +456,8 @@ def _resolve_load_identity(
             if active_hub_cache is None:
                 from utils.hf_cache_settings import get_hf_cache_paths
                 active_hub_cache = get_hf_cache_paths().hub_cache
-            active_root = active_hub_cache.resolve(strict = False)
-            cached_root = repo_path.parent.resolve(strict = False)
+            active_root = scan_resolve(active_hub_cache)
+            cached_root = scan_resolve(repo_path.parent)
             if cached_root != active_root:
                 active_cache = False
                 load_id = str(snapshot_path or repo_path.resolve(strict = False))
@@ -1098,7 +1099,7 @@ def _newest_snapshot_dir(candidates) -> Optional[Path]:
         return None
     best = max(paths, key = snapshot_selection_key)
     try:
-        return best.resolve()
+        return scan_resolve(best)
     except OSError:
         return best
 
@@ -1109,7 +1110,7 @@ def _resolved_snapshot_ids(candidates) -> frozenset[str]:
     for candidate in candidates:
         path = Path(candidate)
         try:
-            resolved.add(str(path.resolve()))
+            resolved.add(str(scan_resolve(path)))
         except OSError:
             resolved.add(str(path))
     return frozenset(resolved)
@@ -1266,8 +1267,7 @@ def _cached_model_snapshot_path(repo_path: Path) -> Optional[Path]:
 
 def _read_json_object(path: Path) -> dict:
     try:
-        with open(path, "r", encoding = "utf-8") as f:
-            data = json.load(f)
+        data = json.loads(scan_text(path))
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}

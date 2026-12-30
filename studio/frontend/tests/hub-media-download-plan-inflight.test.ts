@@ -231,6 +231,6 @@ test("both Hub plan callers go through the shared request without new resets", (
   );
   assert.match(assets, /await inFlightMediaDownloadPlan\(/);
   assert.match(assets, /promise: fetchPlan\(inventoryVersion\)/);
-  assert.match(assets, /\}, \[repoId, filename, token, runtime\]\);/);
+  assert.match(assets, /\}, \[repoId, token, runtime\]\);/);
   assert.doesNotMatch(assets, /getDiffusionDownloadPlan|getVideoDownloadPlan/);
 });
