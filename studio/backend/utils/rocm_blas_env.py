@@ -45,7 +45,8 @@ def _card_was_used(torch: Any) -> bool:
 
 
 def _hand_to_unsloth_zoo(tables: Any) -> None:
-    """Stub zoo's protect and check_late: its import-time check matmul ends the process on a full card."""
+    """Its import would run a matmul to see if the tables came too late; on a full card that ends the process.
+    The setting stays, as weights can be on the card before the first matmul reads it."""
     tables.protect = lambda *_a, **_k: "tables"
     tables.check_late = lambda *_a, **_k: None
     sys.modules.setdefault("unsloth_zoo.rocm_gemm_tables", tables)
