@@ -19,6 +19,7 @@ class Canvas {
   static encoded: string[] = [];
   static scanned: string[] = [];
   static alpha: Record<string, number> = {};
+  static failing = false;
   drawn: unknown[] = [];
   #width = 300;
   height = 150;
@@ -32,6 +33,7 @@ class Canvas {
   getBoundingClientRect = () => ({ left: 0, top: 0, width: WIDTH, height: HEIGHT });
   setPointerCapture = () => undefined;
   toDataURL() {
+    if (Canvas.failing) return "data:,";
     Canvas.encoded.push(`${this.width}x${this.height}`);
     return JSON.stringify([this.width, this.height, this.drawn]);
   }
@@ -179,4 +181,13 @@ test("after an erase the whole layer is read only when the small one looks blank
   Canvas.alpha = {};
   await stroke([10, 10], [20, 20]);
   assert.equal(layer(), null);
+});
+
+test("a layer the browser cannot encode is an error, and the next try encodes it", async () => {
+  const { layer, stroke } = await stage();
+  await stroke([10, 10], [400, 300]);
+  Canvas.failing = true;
+  assert.throws(() => layer()!.png(), /encode/);
+  Canvas.failing = false;
+  assert.ok(layer()!.png().includes("[400,300]"));
 });

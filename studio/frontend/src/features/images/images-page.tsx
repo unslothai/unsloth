@@ -6099,7 +6099,11 @@ export function ImagesPage({
         condFields = { workflow: "edit", init_image: initImage ?? undefined };
       }
     } catch {
-      toast.error("Could not prepare the source image");
+      toast.error(
+        isInpaint || (unifiedEditRun && localizedMode)
+          ? "Could not prepare the painted area"
+          : "Could not prepare the source image",
+      );
       return;
     }
     let baseSeed: number;

@@ -300,7 +300,10 @@ export function PaintStage({
       const now = canvasRef.current;
       // The canvas may hold a stroke still being painted, a later layer, or be gone.
       const same = now && shown.current === version && !live.current;
-      return exportLayer(same ? now : drawLayer(width, height, done, redrawn), mode);
+      const url = exportLayer(same ? now : drawLayer(width, height, done, redrawn), mode);
+      // What toDataURL gives instead of an error when the browser cannot encode the canvas.
+      if (url === "data:,") throw new Error("Could not encode the layer");
+      return url;
     };
     onLayerChange(blank ? null : { preview: exportLayer(small, mode), png: () => (png ??= encode()) });
     onColorsChange?.(
