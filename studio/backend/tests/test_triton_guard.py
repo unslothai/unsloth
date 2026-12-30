@@ -324,6 +324,84 @@ out(verdict = verdict, failed = failed)
     assert got["failed"] == {}
 
 
+# What torchao and xformers do with an installed mslk, whose quantize modules import Triton at the top.
+_MSLK_INSTALLED = """
+import importlib.util
+folder = {folder!r}
+for name, text in {{
+    "mslk/__init__.py": "",
+    "mslk/quantize/__init__.py": "",
+    "mslk/quantize/triton/__init__.py": "",
+    "mslk/quantize/triton/fp8_quantize.py": "import triton",
+    "asks_like_torchao.py": (
+        "import importlib.util" + chr(10) + "HAS = importlib.util.find_spec('mslk') is not None" + chr(10)
+        + "if HAS:" + chr(10) + "    from mslk.quantize.triton.fp8_quantize import triton"
+    ),
+    "xformers/__init__.py": "import mslk",
+}}.items():
+    path = os.path.join(folder, name)
+    os.makedirs(os.path.dirname(path), exist_ok = True)
+    open(path, "w").write(text)
+sys.path.insert(0, folder)
+"""
+
+
+@pytest.mark.parametrize("loaded_before", [False, True])
+def test_no_package_still_reaches_for_triton_through_mslk(tmp_path, loaded_before):
+    got = _run(
+        _STUB_TRITON
+        + _MSLK_INSTALLED.format(folder = str(tmp_path))
+        + _CARDS.format(cards = [(6, 1)], hip = None)
+        + f"""
+from utils import wheel_utils
+wheel_utils.xformers_requires_mslk = lambda: True
+wheel_utils.xformers_torch_requirement_unmet = lambda: None
+if {loaded_before}:
+    import mslk
+verdict = guard.ensure_triton_builds()
+import asks_like_torchao
+try:
+    import xformers
+    xf = "imported"
+except ImportError:
+    xf = "hidden"
+from core._torchao_stub import xformers_hidden_reason
+out(verdict = verdict, has_mslk = asks_like_torchao.HAS, xformers = xf, found = importlib.util.find_spec("xformers") is not None,
+    reason = xformers_hidden_reason())
+"""
+    )
+    assert got["verdict"] is False and got["has_mslk"] is False
+    assert got["xformers"] == "hidden" and got["found"] is False
+    assert "Triton" in got["reason"]
+
+
+def test_real_torchao_with_mslk_imports_once_triton_is_off():
+    """The packages of a Linux install with a CUDA torch: transformers and diffusers import torchao, that imports mslk."""
+    for name in ("triton", "torchao", "diffusers", "transformers"):
+        pytest.importorskip(name)
+    pytest.importorskip("mslk", exc_type = ImportError)
+    got = _run(
+        _CARDS.format(cards = [(6, 1)], hip = None).replace("return healthy", "pass")
+        + """
+from core import _triton_guard as guard
+from core.inference import diffusion
+verdict = guard.ensure_triton_builds()
+import transformers, diffusers
+failed = {}
+for home, name in ((transformers, "PreTrainedModel"), (diffusers, "ZImageTransformer2DModel"), (diffusers, "FluxPipeline"),
+                   (diffusers, "WanPipeline"), (diffusers, "AutoencoderKL")):
+    try:
+        getattr(home, name)
+    except Exception as exc:
+        failed[name] = f"{type(exc).__name__}: {exc}"[:300]
+import torchao.quantization
+out(verdict = verdict, failed = failed)
+"""
+    )
+    assert got["verdict"] is False
+    assert got["failed"] == {}
+
+
 def test_a_healthy_machine_keeps_triton_and_runs_no_compiler():
     got = _run(
         _STUB_TRITON

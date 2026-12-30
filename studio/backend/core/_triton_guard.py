@@ -252,12 +252,25 @@ def precision_blocked_reason() -> str | None:
     return f"it needs Triton, which is off here ({reason}){fix}"
 
 
+def _hide_mslk(saved: dict) -> None:
+    """mslk imports Triton at the top, and importing torchao (so every pipeline) or xformers imports mslk."""
+    if "mslk" in sys.modules and "torchao" in sys.modules:
+        return  # both hold what they need already
+    saved.update({n: m for n, m in sys.modules.items() if n == "mslk" or n.startswith("mslk.")})
+    for name in ("mslk", *(n for n in saved if n.startswith("mslk."))):
+        sys.modules[name] = None  # type: ignore[assignment]
+    from ._torchao_stub import hide_xformers_built_for_another_torch  # noqa: PLC0415
+
+    hide_xformers_built_for_another_torch()
+
+
 def _switch_off(reason: str) -> None:
     global _OFF_REASON
     _OFF_REASON = reason
     # ``import triton`` now raises ImportError, the case every Triton path already handles.
     saved = {n: m for n, m in sys.modules.items() if n == "triton" or n.startswith("triton.")}
     sys.modules.update(dict.fromkeys(("triton", *saved)))  # type: ignore[arg-type]
+    _hide_mslk(saved)
     # Back at exit, or Triton's library prints leak notices.
     atexit.register(sys.modules.update, saved)
     for name, module in list(sys.modules.items()):
