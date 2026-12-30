@@ -1126,7 +1126,6 @@ function defaultChatApps(
   return ids;
 }
 
-/** Lists a draft started with because its project has its own apps. */
 const projectAppLists = new WeakSet<string[]>();
 
 function holdsProjectApps(state: ChatRuntimeStore): boolean {
@@ -3934,7 +3933,6 @@ type ChatRuntimeStore = {
   ) => void;
   giveUpDraft: () => void;
   setActiveProjectId: (projectId: string | null) => void;
-  /** `draftEpoch` is the mcpChatEpoch of the draft these were read for, null for a saved chat. */
   setProjectMcpServers: (projectId: string, ids: string[] | null, draftEpoch: number | null) => void;
   setIncognito: (incognito: boolean) => void;
   setDraftMemoryOff: (off: boolean, pairId?: string) => void;
@@ -7278,7 +7276,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           : next;
       }
       const start = projectAppsStart(ids);
-      // The first message may already have saved this draft as a chat.
       captureThreadScopedEdit("mcpChatServerIds", null, start.mcpChatServerIds);
       captureThreadScopedEdit("mcpEnabledForChat", null, start.mcpEnabledForChat);
       if (start.mcpEnabledForChat) captureThreadScopedEdit("deepResearchEnabled", null, false);

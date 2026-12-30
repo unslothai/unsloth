@@ -24,12 +24,10 @@ function read(): void {
   );
 }
 
-/** A send waits for this, or a quick first message goes out without the project's apps. */
 export function settleProjectApps(): Promise<void> {
   return Promise.race([reading, new Promise<void>((resolve) => setTimeout(resolve, WAIT_MS))]);
 }
 
-/** The chat page runs this while it is mounted; returns the cleanup. */
 export function watchProjectApps(): () => void {
   const stop = useChatRuntimeStore.subscribe((state, previous) => {
     if (

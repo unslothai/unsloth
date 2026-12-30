@@ -24,7 +24,6 @@ function ServerLogo({ server }: { server: McpServerConfig }) {
 }
 
 export function ProjectMcpSection({ value, onChange }: {
-  /** Null: no apps of its own, so its chats start like any other chat. */
   value: string[] | null;
   onChange: (value: string[] | null) => void;
 }) {
