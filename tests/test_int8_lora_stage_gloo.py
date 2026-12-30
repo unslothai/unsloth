@@ -8,12 +8,11 @@ import os
 import sys
 
 import pytest
-from warm_script import WarmScripts  # tests/_shared, on sys.path via tests/conftest.py
+from warm_script import WarmScripts
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pp_gloo_train as script  # noqa: E402
 
-# One worker: its processes stay warm.
 pytestmark = [
     pytest.mark.xdist_group("test_int8_lora_stage_gloo"),
     pytest.mark.skipif(sys.platform == "win32", reason = "two gloo ranks over TCP localhost"),

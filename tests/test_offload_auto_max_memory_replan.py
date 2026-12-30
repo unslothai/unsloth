@@ -10,7 +10,7 @@ pytest.importorskip("peft")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_offload_auto_adapter_replan as base  # noqa: E402
-from source_segments import top_level_code  # tests/_shared, on sys.path via tests/conftest.py
+from source_segments import top_level_code
 
 CAP_NAMES = (
     "remember_offload_max_memory",

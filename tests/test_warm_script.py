@@ -6,7 +6,7 @@ import signal
 import subprocess
 
 import pytest
-from warm_script import WarmScripts  # tests/_shared, on sys.path via tests/conftest.py
+from warm_script import WarmScripts
 
 pytestmark = pytest.mark.skipif(not hasattr(os, "fork"), reason = "forks its runs")
 
@@ -57,7 +57,6 @@ def test_exit_code_and_output_of_each_run(start):
     assert second.wait(60) == 3
     _, third = start("raise", warm = warm, port = "3")
     assert third.wait(60) == 1 and "ValueError: planted" in _log(third)
-    # Each run has its own port, all are forks of the same process.
     ports, parents = zip(*(_log(run).split()[2:4] for run in (first, second, third)))
     assert ports == ("1", "2", "3") and len(set(parents)) == 1
     _, other = start("0", warm = warm, port = "4", RANK = "1")

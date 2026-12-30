@@ -6,7 +6,7 @@ import ast, collections, contextlib, os, re, types
 import numpy as np
 import pytest
 import torch
-from source_segments import top_level_code  # tests/_shared, on sys.path via tests/conftest.py
+from source_segments import top_level_code
 
 transformers = pytest.importorskip("transformers")
 peft = pytest.importorskip("peft")

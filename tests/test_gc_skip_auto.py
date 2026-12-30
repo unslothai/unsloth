@@ -5,7 +5,7 @@
 import ast, functools, logging, os
 import pytest
 import torch
-from source_segments import top_level_code  # tests/_shared, on sys.path via tests/conftest.py
+from source_segments import top_level_code
 from real_accelerator import has_real_cuda
 
 transformers = pytest.importorskip("transformers")

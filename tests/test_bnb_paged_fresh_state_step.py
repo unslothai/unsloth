@@ -131,7 +131,6 @@ def _run():
     return json.loads(lines[-1][len("RESULT ") :])
 
 
-# One worker: a second one runs the costly module fixture again.
 pytestmark = pytest.mark.xdist_group("test_bnb_paged_fresh_state_step")
 
 

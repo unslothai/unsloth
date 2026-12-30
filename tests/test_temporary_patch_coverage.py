@@ -101,7 +101,6 @@ def _assert_no_patch_raised(report):
     )
 
 
-# One worker: a second one runs the costly module fixture again.
 pytestmark = pytest.mark.xdist_group("test_temporary_patch_coverage")
 
 

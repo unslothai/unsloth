@@ -23,7 +23,6 @@ HOSTS = {
 }
 
 
-# One worker per host: a second one runs its loads again.
 @pytest.fixture(
     scope = "module",
     params = [

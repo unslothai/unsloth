@@ -37,7 +37,6 @@ def _engine_votes(zoo_dir):
     return "agree" in inspect.signature(engine.run_layer_major).parameters
 
 
-# One worker: a second one runs the costly module fixture again.
 pytestmark = pytest.mark.xdist_group("test_layer_major_ga_ddp")
 
 

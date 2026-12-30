@@ -35,11 +35,10 @@ RUNS = {
 
 @pytest.fixture(scope = "module")
 def launch(tmp_path_factory):
-    """Runs the worker's ranks as torchrun does, from processes that have imported unsloth already."""
     warm = WarmScripts(tmp_path_factory.mktemp("warm"), ("unsloth", "datasets"))
 
     def run(args, env, cwd, world, port):
-        env = dict(env, UNSLOTH_FORCE_CPU = "1")  # the worker sets it before its import
+        env = dict(env, UNSLOTH_FORCE_CPU = "1")  # the warm server imports unsloth with this env
         if world > 1:
             env.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port), TORCHELASTIC_RUN_ID = "none")
         ranks = []
@@ -61,7 +60,6 @@ def launch(tmp_path_factory):
     warm.close()
 
 
-# One worker for each precision: its processes stay warm.
 @pytest.mark.parametrize(
     "run",
     [

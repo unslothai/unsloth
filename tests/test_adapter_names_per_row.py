@@ -15,7 +15,6 @@ WORKER = Path(__file__).with_name("_adapter_names_worker.py")
 FAMILIES = ["Llama", "Mistral", "Qwen2", "Qwen3", "Gemma", "Granite"]
 
 
-# One worker: a second one runs the costly module fixture again.
 pytestmark = pytest.mark.xdist_group("test_adapter_names_per_row")
 
 

@@ -344,7 +344,6 @@ def _spawn(cases):
     return results[0]["cases"]
 
 
-# One worker: a second one runs the costly module fixture again.
 pytestmark = pytest.mark.xdist_group("test_muon_fsdp2_split_fused_gloo")
 
 

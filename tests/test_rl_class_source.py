@@ -58,7 +58,6 @@ def _pristine(name):
     return module
 
 
-# One worker: a second one runs the costly module fixture again.
 pytestmark = pytest.mark.xdist_group("test_rl_class_source")
 
 

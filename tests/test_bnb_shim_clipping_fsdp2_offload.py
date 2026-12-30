@@ -303,7 +303,6 @@ def _ranks(
     return _out(proc)
 
 
-# One worker: a second one runs the costly module fixture again.
 pytestmark = pytest.mark.xdist_group("test_bnb_shim_clipping_fsdp2_offload")
 
 

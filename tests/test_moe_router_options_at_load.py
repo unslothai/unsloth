@@ -14,7 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKER = Path(__file__).with_name("_moe_router_options_worker.py")
 
 
-# One worker: a second one runs the costly module fixture again.
 pytestmark = pytest.mark.xdist_group("test_moe_router_options_at_load")
 
 

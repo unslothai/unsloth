@@ -3,7 +3,7 @@
 
 import contextlib, os, types
 import pytest
-from source_segments import top_level_code  # tests/_shared, on sys.path via tests/conftest.py
+from source_segments import top_level_code
 
 torch = pytest.importorskip("torch")
 peft = pytest.importorskip("peft")

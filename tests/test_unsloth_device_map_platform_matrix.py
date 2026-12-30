@@ -46,7 +46,6 @@ def _restore_stubbed_planner():
 
 @functools.lru_cache(maxsize = None)
 def _segments(source, select):
-    """Compiled once: parsing loader_utils.py for each of 3,000 cases took 8 minutes."""
     return tuple(
         compile(cached_source_segment(source, node), LOADER_UTILS, "exec", dont_inherit = True)
         for node in ast.parse(source).body

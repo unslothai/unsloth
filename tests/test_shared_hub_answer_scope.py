@@ -157,7 +157,6 @@ def _run(*flags):
     return json.loads(found[-1].removeprefix("RESULT "))
 
 
-# One worker: a second one runs the costly module fixture again.
 pytestmark = pytest.mark.xdist_group("test_shared_hub_answer_scope")
 
 

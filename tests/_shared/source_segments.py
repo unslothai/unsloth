@@ -56,7 +56,4 @@ def _code_at(source, span):
 
 
 def top_level_code(source, names):
-    """[(name, code)] of the top-level functions (undecorated), classes and assignments with these names.
-
-    Parsing models/_utils.py for every test took 1 s each."""
     return [(name, _code_at(source, span)) for name, span in _spans(source) if name in names]

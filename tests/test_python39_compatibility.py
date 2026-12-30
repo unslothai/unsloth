@@ -10,7 +10,6 @@ from typing import NamedTuple, Optional
 
 import pytest
 
-# One worker: a second one parses every packaged file again.
 pytestmark = pytest.mark.xdist_group("test_python39_compatibility")
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -102,7 +101,7 @@ def floor_guarded_dirs(root):
 
 @contextlib.contextmanager
 def no_garbage_collection():
-    """Syntax trees hold no cycles, but their nodes start one collection after the other."""
+    """Syntax trees have no cycles, so the collections their allocations trigger only cost time."""
     was_on = gc.isenabled()
     gc.disable()
     try:
@@ -276,7 +275,7 @@ def has_future_annotations(tree):
 
 class Syntax(NamedTuple):
     floor_error: Optional[SyntaxError]
-    annotation_unions: list  # (line, expression) of each PEP 604 union evaluated below 3.10
+    annotation_unions: list
     alias_unions: list
 
 
@@ -291,7 +290,6 @@ def bit_ors(expressions):
 
 @functools.lru_cache(maxsize = None)
 def syntax_of(path):
-    """Parsed once for the tests below: together the packaged files take 20 seconds."""
     text, error = path.read_text(encoding = "utf-8"), None
     try:
         tree = ast.parse(text, filename = str(path), feature_version = declared_floor())

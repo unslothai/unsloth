@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Runs a test's worker script again and again without importing unsloth each time.
-
-A tiny training run is mostly imports. ``WarmScripts.start`` forks each run from a process that has imported
-unsloth in the same environment; runs whose environment differs (the rank too) never share one."""
+"""Forks each run from a warm process that already imported unsloth, one per environment."""
 
 from __future__ import annotations
 
@@ -17,13 +14,11 @@ import sys
 import tempfile
 import time
 
-# Differ in every run and are not read by an import: set in the fork.
+# Differ per run: left out of the server's key, set in each fork.
 PER_RUN = ("MASTER_PORT", "PYTEST_CURRENT_TEST", "UNSLOTH_COMPILE_LOCATION")
 
 
 class Run:
-    """What a test uses of subprocess.Popen."""
-
     def __init__(self, server, log):
         self.server, self.log, self.pid, self.code = server, log, None, None
 
@@ -48,7 +43,7 @@ class Run:
     def kill(self):
         if self.poll() is not None:
             return
-        if self.pid is None:  # still importing
+        if self.pid is None:
             self.server.process.kill()
         else:
             os.killpg(self.pid, signal.SIGKILL)
@@ -73,14 +68,12 @@ class _Server:
         self.process.stdin.flush()
 
     def read(self, timeout):
-        """None: no answer in time. Empty: the process ended."""
         if timeout is not None and not select.select([self.process.stdout], [], [], timeout)[0]:
             return None
         line = self.process.stdout.readline()
         return json.loads(line) if line else {}
 
     def ended(self, log):
-        """Its exit code, never 0. The run's log then says why."""
         code = self.process.wait() or 1
         with open(self.log.name, encoding = "utf-8", errors = "replace") as f, open(log, "a") as out:
             out.write(f"the warm process ended with {code}:\n{f.read()[-6000:]}")
@@ -106,10 +99,9 @@ class WarmScripts:
         self.folder, self.imports, self.servers = str(folder), imports, {}
 
     def start(self, script, args, env, cwd, log):
-        """Like Popen([python, script, *args], env, cwd) with its output in the file `log`."""
         key = json.dumps(sorted((k, v) for k, v in env.items() if k not in PER_RUN))
         if key in self.servers and self.servers[key].process.poll() is not None:
-            self.servers.pop(key).close()  # killed with an earlier run
+            self.servers.pop(key).close()  # dead: killed while importing, or an import failed
         if key not in self.servers:
             self.servers[key] = _Server(self.imports, env, self.folder)
         server = self.servers[key]

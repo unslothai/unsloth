@@ -220,7 +220,6 @@ def _launch(world, case):
         return [torch.load(os.path.join(tmp, f"r{r}.pt")) for r in range(world)]
 
 
-# One worker: a second one runs the costly module fixture again.
 pytestmark = pytest.mark.xdist_group("test_muon_fsdp2_8bit_checkpoint_gloo")
 
 

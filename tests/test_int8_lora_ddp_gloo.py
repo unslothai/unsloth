@@ -62,7 +62,6 @@ def _run(world, cases, out_dir):
     return results
 
 
-# One worker: a second one runs the costly module fixture again.
 pytestmark = pytest.mark.xdist_group("test_int8_lora_ddp_gloo")
 
 

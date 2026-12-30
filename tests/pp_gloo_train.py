@@ -382,7 +382,6 @@ def train(
     start = None,
     **cfg,
 ):
-    """`layout` is UNSLOTH_PARALLEL (empty: one process); `start`: WarmScripts.start, in place of Popen."""
     drop = (
         "UNSLOTH_ALLOW_CPU",
         "UNSLOTH_FORCE_CPU",

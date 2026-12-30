@@ -13,7 +13,6 @@ import unsloth
 
 ROOT = Path(__file__).resolve().parents[1]
 CLASSES = ("FastLanguageModel", "FastModel", "FastVisionModel")
-# One worker: a second one runs the costly module fixture again.
 pytestmark = [
     pytest.mark.xdist_group("test_peft_gc_scope"),
     pytest.mark.skipif(

@@ -14,7 +14,6 @@ import unsloth
 from unsloth.models import loader_utils
 
 ROOT = Path(__file__).resolve().parents[1]
-# One worker: a second one runs the costly module fixture again.
 pytestmark = [
     pytest.mark.xdist_group("test_model_load_hub_requests"),
     pytest.mark.skipif(

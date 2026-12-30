@@ -5,7 +5,7 @@ import ast, inspect, os, re, types, weakref
 
 import numpy as np
 import pytest
-from source_segments import top_level_code  # tests/_shared, on sys.path via tests/conftest.py
+from source_segments import top_level_code
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")

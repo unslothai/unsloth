@@ -144,7 +144,6 @@ print("PROBE_DONE")
 _SPECS = ("bs", "sb", "bh", "bb", "ss")
 
 
-# One worker per optimizer: a second one runs its seven trainings again.
 @pytest.fixture(
     scope = "module",
     params = [
