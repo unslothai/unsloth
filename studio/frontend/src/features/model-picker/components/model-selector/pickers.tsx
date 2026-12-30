@@ -700,7 +700,6 @@ export function ListLabel({
 const compactBytes = (bytes: number) => formatBytes(bytes, "");
 const bytesHere = (repo: { size_bytes: number; total_size_bytes?: number | null }) =>
   repo.total_size_bytes ?? repo.size_bytes;
-/** One decimal, as the download sizes of the other tabs. */
 const sizeHere = (repo: Parameters<typeof bytesHere>[0]) =>
   repo.total_size_bytes ? formatDownloadBytes(repo.total_size_bytes).replace(" ", "") : compactBytes(repo.size_bytes);
 

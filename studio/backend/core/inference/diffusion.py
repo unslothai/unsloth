@@ -12320,7 +12320,7 @@ class DiffusionBackend:
                     dense = "text_encoder_4" not in budget_te_files
                     and "text_encoder_4" not in replaced,
                 )
-            except Exception as exc:  # noqa: BLE001 -- the size is not known, never too small
+            except Exception as exc:  # noqa: BLE001
                 plan_failures.append(exc)
             else:
                 if te4_revision:

@@ -262,7 +262,6 @@ export function SafetensorsDownloadCard({
   });
   const hubPlan = useHubDownloadPlan(repoId, checkpoint?.filename);
   const repositoryBytes = info?.weightsBytes ?? null;
-  // A model whose own repository is not here has no inventory row; its plan knows what is.
   const plannedHere = (planned?.required_bytes ?? 0) - (planned?.total_bytes ?? 0);
   const ownBytes = checkpoint
     ? checkpoint.bytes

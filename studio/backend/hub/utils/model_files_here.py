@@ -38,9 +38,7 @@ def _current_files(
     loaded: bool = False,
     snapshot: Any = None,
 ) -> _Files:
-    """Name -> (blob, bytes) from the newest revision with it; an older weight a newer one re-shards is skipped.
-
-    ``loaded``: only what a load of ``snapshot`` reads, and the quantizations of every revision."""
+    """Per file: the snapshot, then main, then newest revision; ``loaded`` limits older revisions to main GGUFs."""
     from hub.services.models.cache_inventory import (
         _blob_key,
         _cached_repo_file_name,
@@ -80,7 +78,6 @@ def _current_files(
 
 
 def _denoiser_only_files(own: _Files) -> list[str]:
-    """A repository of single files without a pipeline: a load takes the other parts from the base model."""
     if any(name.endswith("model_index.json") for name in own):
         return []
     return [
@@ -259,7 +256,6 @@ class ModelFilesHere:
         gguf: bool,
         snapshot: Any = None,
     ) -> tuple[int, int]:
-        """(own, elsewhere) bytes, or 0, 0 when nothing is added; ``repo_info`` may carry the mirror's id."""
         from hub.services.models.common import _is_main_gguf_filename
         try:
             own = _current_files([repo_info], loaded = True, snapshot = snapshot)

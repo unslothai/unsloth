@@ -887,7 +887,6 @@ def _scan_hf_cache(
             active_cache and _prequant_stands_in(model_id, latest_snapshot)
         )
         if no_denoiser and not denoiser_absent:
-            # Without weights in this folder its rows are "unknown", a second entry beside the model's own.
             rows = [
                 row.model_copy(
                     update = {

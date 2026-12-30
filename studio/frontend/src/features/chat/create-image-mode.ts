@@ -219,7 +219,6 @@ export type ImageQuantRow = {
   sizeBytes: number;
   downloaded: boolean;
   isDefault: boolean;
-  /** Quants with the same key take the same text encoder and VAE. */
   dependencyKey?: string | null;
 };
 

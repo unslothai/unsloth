@@ -79,7 +79,6 @@ def test_a_half_loaded_model_counts_what_is_here():
 def test_only_the_files_the_model_reads_count():
     hosted = {**QWEN_HOSTED, "Qwen-Image-2.1-FP8.safetensors": 7100, "README.md": 50}
     assert total({QWEN: SETTINGS, QWEN_FP8: hosted}, QWEN) == 16_303
-    # An encoder and VAE of its own are read before the hosted ones.
     own = {
         **SETTINGS,
         "text_encoder/model.safetensors": 17_000,
@@ -153,14 +152,12 @@ def test_a_single_file_model_counts_the_dense_encoder_of_its_base():
     assert total(repos, single) == 46_000 + 27_000
     repos = {"org/LTX-2.3-LoRA": {"ltx-2.3-style-lora.safetensors": 300}, base: full}
     assert total(repos, "org/LTX-2.3-LoRA") == 0
-    # A checkpoint that is a whole pipeline reads nothing else.
     sdxl = "stabilityai/stable-diffusion-xl-base-1.0"
     repos = {"org/my-sdxl": {"my-sdxl.safetensors": 6900}, sdxl: {**full}}
     assert total(repos, "org/my-sdxl") == 0
 
 
 def versions(repo: str, *files: dict[str, int], main: int):
-    """One repository with several revisions, each with blobs of its own."""
     found = repository(repo, {})
     found.revisions = []
     for i, listed in enumerate(files):
@@ -212,7 +209,6 @@ def test_only_the_snapshot_that_the_row_loads_counts():
     hosted = versions(QWEN_FP8, {**QWEN_HOSTED, QWEN_INT8: 6000}, QWEN_HOSTED, main = 1)
     for row_size in (5006, 90_000):
         assert fields(model, hosted, row_size = row_size) == (16_303, 16_300)
-    # The VAE lies in that snapshot, so the hosted one is not read.
     loaded = model.revisions[0].snapshot_path
     assert fields(model, hosted, row_size = 1, snapshot = loaded) == (5003 + 16_000, 16_000)
 
@@ -323,6 +319,5 @@ def test_a_model_with_only_its_vae_here_is_no_second_entry(monkeypatch, tmp_path
         assert (row.partial, row.model_format) == (
             (False, "safetensors") if complete else (True, "unknown")
         )
-        # Loaded by its path, where the FP8 weights are not looked for, it stays unfinished.
         (row,) = local_inventory._scan_hf_cache(tmp_path, active_cache = False)
         assert row.partial and row.model_format == "unknown"
