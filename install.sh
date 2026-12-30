@@ -7961,6 +7961,17 @@ for _p in ('torch', 'torchvision', 'torchaudio'):
         print(_p + '==' + version(_p))
     except PackageNotFoundError:
         pass
+# torch for ROCm and XPU brings triton under a name of its own; PyPI's would land over it and setup would swap it back.
+try:
+    import re
+    from importlib.metadata import requires
+    for _r in requires('torch') or ():
+        _n = re.match('[A-Za-z0-9._-]*', _r).group().lower()
+        if 'triton' in _n and _n != 'triton' and version(_n):
+            print('triton; sys_platform == \'never\'')
+            break
+except Exception:
+    pass
 " 2>/dev/null) || _torch_trio_pins=""
     _warn_torch_shadowed "$(printf '%s\n' "$_torch_trio_pins" | sed -n 's/^torch==//p' | head -n 1)"
     case "$_torch_trio_pins" in

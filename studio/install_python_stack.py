@@ -640,14 +640,28 @@ def _write_space_free_override(text: str) -> tuple[str, str | None]:
     return "", None
 
 
+def _own_triton_override() -> "list[str]":
+    """torch for ROCm and XPU brings triton under a name of its own, so PyPI's, which unsloth asks for, would only be
+    downloaded for _ensure_xpu_triton to swap it back. Twin of install.sh's _build_unsloth_torch_overrides."""
+    if not IS_LINUX:
+        return []
+    try:
+        rows = importlib.metadata.requires("torch") or []
+    except importlib.metadata.PackageNotFoundError:
+        return []
+    names = {re.match(r"[A-Za-z0-9._-]*", row)[0].lower() for row in rows} - {"triton"}
+    if any("triton" in name and _installed_distribution_version(name) for name in names):
+        return ["triton; sys_platform == 'never'"]
+    return []
+
+
 class _FreezeNewTorchForCoreUpdate:
     def __enter__(self):
         self._path = None
         self._previous = os.environ.get("UV_OVERRIDE")
         release = _resident_torch_release()
-        if release is None:
-            return self
-        if not (
+        pins: list[str] = []
+        if release is not None and (
             (
                 (
                     sys.platform.startswith("linux")
@@ -657,12 +671,11 @@ class _FreezeNewTorchForCoreUpdate:
             )
             or (sys.platform == "darwin" and platform.machine() == "arm64")
         ):
-            return self
-        pins = _resident_torch_trio_pins()
-        if not pins:
+            pins = _resident_torch_trio_pins()
+        lines = pins + _own_triton_override()
+        if not lines:
             return self
         # uv stacks overrides: merge inherited files without their trio entries.
-        lines = list(pins)
         for inherited in (self._previous or "").split():
             try:
                 text = Path(inherited).read_text(encoding = "utf-8")
@@ -670,7 +683,7 @@ class _FreezeNewTorchForCoreUpdate:
                 continue
             base = Path(inherited).parent
             for line in text.splitlines():
-                if _TORCH_TRIO_LINE.match(line):
+                if pins and _TORCH_TRIO_LINE.match(line):
                     continue
                 include = _OVERRIDE_INCLUDE.match(line)
                 if include and "://" not in include[2] and not os.path.isabs(include[2]):
@@ -679,7 +692,7 @@ class _FreezeNewTorchForCoreUpdate:
         name, safe = _write_space_free_override("\n".join(lines) + "\n")
         if safe is None:
             # uv splits UV_OVERRIDE on whitespace; spaced paths abort on Linux, keeping torch.
-            if sys.platform == "win32":
+            if sys.platform == "win32" or not pins:
                 return self
             _step(
                 "error",
@@ -690,7 +703,7 @@ class _FreezeNewTorchForCoreUpdate:
         self._path = Path(name)
         os.environ["UV_OVERRIDE"] = safe
         global _TORCH_FREEZE_ACTIVE
-        _TORCH_FREEZE_ACTIVE = True
+        _TORCH_FREEZE_ACTIVE = bool(pins)
         return self
 
     def __exit__(self, *exc):
