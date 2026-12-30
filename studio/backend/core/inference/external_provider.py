@@ -153,7 +153,7 @@ _served_versions: dict[tuple[str, str], tuple[float, bool]] = {}
 _served_vision: dict[tuple[str, str, str, str], tuple[float, Optional[bool]]] = {}
 _served_ollama: dict[tuple[str, str], tuple[float, bool]] = {}
 # Not pruned: the last good answer still counts when a later read fails.
-_served_prompts: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
+_served_prompts: dict[tuple[str, str, str, str, bool], tuple[float, Optional[str]]] = {}
 # outlives the TTL: Ollama unloads an idle model after keep_alive and reloads it at the same window.
 _ollama_last_windows: dict[tuple[str, str, str, str], int] = {}
 
@@ -1117,7 +1117,7 @@ _GO_NO_SYSTEM_RE = re.compile(
 _GO_HAS_SYSTEM_RE = re.compile(rf"{_GO_SYSTEM}|ne\s+{_GO_EMPTY_SYSTEM_ARGS}", re.IGNORECASE)
 
 
-def _go_template_has_a_prompt(template: Any) -> bool:
+def _go_template_has_a_prompt(template: Any, tools: bool = False) -> bool:
     if not isinstance(template, str):
         return False
 
@@ -1143,28 +1143,27 @@ def _go_template_has_a_prompt(template: Any) -> bool:
         # Prepending a system turn changes the first role, not roles in a message loop.
         code = re.sub(r"\bindex\s+\$?\.Messages\s+0\b", ".FirstMessage", code)
         code = re.sub(r"\(\s*\.FirstMessage\s*\)", ".FirstMessage", code)
-        if assignment and code == ".FirstMessage":
+        active = "skip" not in blocks
+        if active and assignment and code == ".FirstMessage":
             aliases[assignment[1]] = code
         code = code.replace(".FirstMessage.Role", ".SystemRole")
         system = re.search(_GO_SYSTEM, code, re.IGNORECASE)
         prose = any(is_prose(part) for part in _GO_STRING_RE.findall(code))
-        if assignment and (system or prose):
+        if active and assignment and (system or prose):
             # Never expand the literal itself: a template can repeatedly double a variable.
             value = ".System" if system else '"prompt"'
             if aliases.setdefault(assignment[1], value) != value:
                 return True
-        if system and prose and re.search(r"\bor\s", code):
+        if active and system and prose and re.search(r"\bor\s", code):
             return True
-        if (
-            ("none" in blocks or "maybe" in blocks)
-            and "tools" not in blocks
-            and (is_prose(text) or prose)
-        ):
+        if active and ("none" in blocks or "maybe" in blocks) and (is_prose(text) or prose):
             return True
         terms = code.split(maxsplit = 1)
         chained = bool(terms and terms[0] == "else" and blocks)
         if chained:
-            blocks[-1] = {"none": "some", "some": "none", "maybe": "maybe"}.get(blocks[-1], "")
+            blocks[-1] = {"none": "some", "some": "none", "take": "skip", "skip": "take"}.get(
+                blocks[-1], blocks[-1]
+            )
             if len(terms) == 1:
                 continue
             terms = terms[1].split(maxsplit = 1)
@@ -1175,7 +1174,10 @@ def _go_template_has_a_prompt(template: Any) -> bool:
             if not chained:
                 starts.append(len(blocks))
             keyword, condition = terms
-            if _GO_NO_SYSTEM_RE.search(condition):
+            tool_check = re.fullmatch(r"(not\s+)?(?:len\s+)?\$?\.Tools", condition)
+            if tool_check:
+                blocks.append("skip" if tools == bool(tool_check[1]) else "take")
+            elif _GO_NO_SYSTEM_RE.search(condition):
                 blocks.append("none")
             elif keyword != "range" and _GO_HAS_SYSTEM_RE.fullmatch(condition):
                 blocks.append("some")
@@ -1183,11 +1185,11 @@ def _go_template_has_a_prompt(template: Any) -> bool:
                 # For arbitrary Go expressions either branch may supply the default.
                 blocks.append("maybe")
             else:
-                blocks.append("tools" if condition.lower() == ".tools" else "")
+                blocks.append("")
     return False
 
 
-def _ollama_own_prompt(body: Any) -> Optional[str]:
+def _ollama_own_prompt(body: Any, tools: bool = False) -> Optional[str]:
     if not isinstance(body, dict) or not body.keys() & {"details", "modelfile", "template"}:
         raise ValueError("not a model")
     system = body.get("system")
@@ -1195,7 +1197,7 @@ def _ollama_own_prompt(body: Any) -> Optional[str]:
         return system.strip()
     if body.get("renderer") in _OLLAMA_RENDERERS_WITH_A_PROMPT:
         return None
-    return None if _go_template_has_a_prompt(body.get("template")) else ""
+    return None if _go_template_has_a_prompt(body.get("template"), tools) else ""
 
 
 def llama_cpp_template_controls(
@@ -8913,13 +8915,18 @@ class ExternalProviderClient:
         vision = modalities.get("vision") if isinstance(modalities, dict) else None
         return vision if isinstance(vision, bool) else None
 
-    async def own_system_prompt(self, model: str) -> Optional[str]:
+    async def own_system_prompt(
+        self,
+        model: str,
+        *,
+        tools: bool = False,
+    ) -> Optional[str]:
         """The prompt an Ollama model brings along, "" without one, None while that can't be told.
 
         Ollama adds it only to a chat without a system turn, so Studio's turn has to carry it.
         """
         now = time.monotonic()
-        key = (self.provider_type, self.base_url, self._credential_digest(), model)
+        key = (self.provider_type, self.base_url, self._credential_digest(), model, tools)
         cached = _served_prompts.get(key)
         if cached is not None and cached[0] > now:
             return cached[1]
@@ -8932,7 +8939,7 @@ class ExternalProviderClient:
                 timeout = _SERVED_WINDOW_TIMEOUT_S,
             )
             response.raise_for_status()
-            prompt = _ollama_own_prompt(response.json())
+            prompt = _ollama_own_prompt(response.json(), tools)
         except httpx.ConnectError as exc:
             logger.info("No model prompt from %s: %s", self.base_url, type(exc).__name__)
             return prompt

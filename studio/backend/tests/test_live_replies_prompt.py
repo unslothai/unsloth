@@ -220,6 +220,25 @@ def test_an_ollama_template_says_if_the_model_has_its_own_prompt(template, own):
     assert _ollama_own_prompt({"template": template}) == own
 
 
+@pytest.mark.parametrize("condition", [".Tools", "not .Tools"])
+def test_ollama_defaults_follow_the_tools_on_each_request(monkeypatch, condition):
+    from core.inference import external_provider as provider
+
+    template = "{{ if " + condition + " }}" + _OWN_PROMPT_TEMPLATE + "{{ end }}"
+
+    async def show(*args, **kwargs):
+        return SimpleNamespace(raise_for_status = lambda: None, json = lambda: {"template": template})
+
+    monkeypatch.setattr(provider, "_client", lambda: SimpleNamespace(post = show))
+    monkeypatch.setattr(provider, "_served_prompts", {})
+    client = provider.ExternalProviderClient("ollama", "http://127.0.0.1:11434", "")
+    for tools in (False, True, False):
+        own = asyncio.run(
+            inference._connection_own_prompt(client, "ollama", "weather", _DAY, tools = tools)
+        )
+        assert own.state == ("needs_prompt" if tools == (condition == ".Tools") else "ready")
+
+
 @pytest.mark.parametrize(
     "template",
     [

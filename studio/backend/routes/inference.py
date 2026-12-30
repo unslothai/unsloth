@@ -8089,7 +8089,7 @@ async def _connection_own_prompt(
     if kept and provider_type == "custom" and await client.serves_ollama():
         provider_type = "ollama"
     if kept and provider_type == "ollama":
-        own = await client.own_system_prompt(model)
+        own = await client.own_system_prompt(model, tools = tools)
         return _OwnPrompt("needs_prompt") if own is None else _OwnPrompt("ready", own)
     template = await _connection_template(client, provider_type, model)
     if template:
