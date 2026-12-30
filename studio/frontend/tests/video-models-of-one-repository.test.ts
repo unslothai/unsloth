@@ -81,7 +81,7 @@ function openPage() {
     setPickedFps: () => {}, heldVideoLoraSpecs, videoReapplyTarget, videoLoraKind, videoLoraSpecs,
     videoLoraStrengthOnly, looksLikeLocalPath: (s: string) => s.startsWith("/"),
     loadOrStage: async (repoId: string, opts: Scope) => { loaded = { repoId, opts }; return true; },
-    abandonPick: () => {}, pendingH3Load: null, pickToast: { dismissAll() {} }, pickGuard: { cancel() {}, holds: () => true, isLatest: () => true },
+    abandonPick: () => {}, pendingH3Load: null, pickGuard: { holds: () => true, isLatest: () => true },
     ...recipePrecision, ...loadedCheckpoint,
   };
   const scope = new Proxy(state, {

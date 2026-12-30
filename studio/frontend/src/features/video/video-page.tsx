@@ -3266,7 +3266,7 @@ function VideoGenerator({
       repoId: string,
       opts: VideoLoadOptions,
       source: ModelSelectorChangeMeta["source"],
-      token: number | undefined,
+      token: number,
       familyOverrideRequired: boolean,
     ): Promise<boolean> => {
       // Bumped before the non-hub return so a local pick invalidates one in flight.
@@ -3278,7 +3278,7 @@ function VideoGenerator({
       stagedQuantRevert.current = null;
       pickToast.dismissAll();
       pendingConsent.current?.abort();
-      const owns = () => token === undefined || pickGuard.holds(token);
+      const owns = () => pickGuard.holds(token);
       if (!owns()) return false;
       let advanced = currentLoadAdvanced(repoId, opts, familyOverrideRequired);
       if (source !== "hub") return handleLoadRef.current(repoId, opts, advanced);
@@ -3364,7 +3364,7 @@ function VideoGenerator({
             repoId,
             opts,
             advanced,
-            token: token ?? pickGuard.claim(),
+            token,
             toastId: pickToastId,
             hold,
           };
@@ -3412,7 +3412,8 @@ function VideoGenerator({
       repoId: string,
       opts: VideoLoadOptions,
       source: ModelSelectorChangeMeta["source"] = "hub",
-      token?: number,
+      // Reapply and Load anyway bring none: they claim the page too, so an eject or a newer pick ends them.
+      token = pickGuard.claim(),
       familyOverrideRequired = false,
       notice = SWITCHING_MODELS,
     ): Promise<boolean> => {
@@ -3424,7 +3425,7 @@ function VideoGenerator({
         if (pendingStagedLoad.current?.hold !== hold) releaseLoad(hold);
       }
     },
-    [holdForLoad, planLoad, releaseLoad],
+    [holdForLoad, pickGuard, planLoad, releaseLoad],
   );
   const loadOrStageRef = useRef(loadOrStage);
   useEffect(() => {
@@ -3635,8 +3636,6 @@ function VideoGenerator({
     if (l) {
       // Reloading the resident model drops a pick that is still downloading or having its file looked up.
       abandonPick();
-      pickGuard.cancel();
-      pickToast.dismissAll();
       pickRecipeSuperseded.current = null;
       void loadOrStage(l.repoId, {
         kind: l.kind,
@@ -3651,7 +3650,7 @@ function VideoGenerator({
             : undefined,
       }, looksLikeLocalPath(l.repoId) ? "local" : "hub", undefined, true, "Reloading the model");
     }
-  }, [abandonPick, loadOrStage, loraSelection, pickGuard, pickToast, status]);
+  }, [abandonPick, loadOrStage, loraSelection, status]);
 
   // Another model's restored precision is not a pending change.
   const reloadPending = usePendingReload({

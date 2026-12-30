@@ -15,7 +15,7 @@ type Scope = Record<string, any>;
 const PATH = "features/video/video-page.tsx";
 const PAGE = readSrc(PATH);
 const WANTED = [
-  "holdForLoad", "releaseLoad", "revertPick", "abandonPick", "beginPick", "runStagedLoad", "planLoad", "loadOrStage",
+  "holdForLoad", "releaseLoad", "revertPick", "dropResidentState", "abandonPick", "beginPick", "runStagedLoad", "planLoad", "loadOrStage",
   "loadGgufRepoPick", "handleReapply", "switchingModel", "runHeld",
 ];
 
@@ -234,6 +234,46 @@ test("Load anyway holds Generate again for the download it starts", async () => 
   assert.ok(page.state.pendingStagedLoad.current);
   assert.equal(page.held(), true);
 });
+
+// Reapply and Load anyway start with no token of a pick.
+for (const [name, start] of [
+  ["Reapply", (page: Scope) => page.call("handleReapply")],
+  ["Load anyway", (page: Scope) => page.call("loadOrStage", "org/wan", { kind: "pipeline" }, "hub", undefined)],
+] as const) {
+  const planning = () => {
+    let answer: (plan: unknown) => void = () => {};
+    const page = openDownloads({
+      getVideoDownloadPlan: () => new Promise((resolve) => (answer = resolve)),
+      cancelSeq: { current: 0 }, pollTimer: { current: null }, lastLoadSig: { current: null }, dismissLoadToast() {},
+    });
+    start(page);
+    return { page, answer: async (plan: unknown) => { answer(plan); await new Promise(setImmediate); } };
+  };
+
+  test(`ejecting the model while ${name} is planned does not load it again`, async () => {
+    for (const plan of [PLAN, { entries: [] }]) {
+      const { page, answer } = planning();
+      page.call("dropResidentState");
+      await answer(plan);
+      assert.deepEqual([page.loads, page.state.pendingStagedLoad.current, page.state.pendingLoad], [[], null, null]);
+    }
+  });
+
+  test(`a late plan of ${name} does not replace a newer GGUF pick`, async () => {
+    const { page, answer } = planning();
+    let found: (filename: string | null) => void = () => {};
+    page.state.resolveDiffusionGgufFilename = () => new Promise((resolve) => (found = resolve));
+    const picked = page.call("loadGgufRepoPick", "org/ltx-GGUF", null);
+    await answer(PLAN);
+    assert.deepEqual([page.held(), page.state.pendingStagedLoad.current], [true, null]);
+    page.state.getVideoDownloadPlan = async () => PLAN;
+    found("ltx-Q4_K_M.gguf");
+    assert.equal(await picked, true);
+    assert.deepEqual([page.held(), page.state.pendingStagedLoad.current.repoId], [true, "org/ltx-GGUF"]);
+    page.finishDownload();
+    assert.deepEqual(page.loads, ["org/ltx-GGUF"]);
+  });
+}
 
 test("a load that ends late leaves the hold of the newer one alone, and a new pick drops a stale one", () => {
   const page = openDownloads();
