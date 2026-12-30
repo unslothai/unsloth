@@ -37,7 +37,7 @@ def test_pp2_shared_with_tp_or_fsdp2_matches_one_process(
 ):
     pytest.importorskip("torch.distributed.pipelining")
     transformers = pytest.importorskip("transformers")
-    if not (hasattr(transformers, "Gemma4Config") and hasattr(transformers, CLASSES[arch])):
+    if not hasattr(transformers, CLASSES[arch]):
         pytest.skip(reason = f"{arch} needs a newer transformers")
     if layout == "fsdp2_pp2" and kind != "sft":
         pytest.skip(reason = "refused: the last stage of these trainers takes no FSDP2 replicas")

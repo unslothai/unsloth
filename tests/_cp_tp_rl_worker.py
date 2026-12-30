@@ -132,6 +132,14 @@ model, tok = Loader.from_pretrained(
     full_finetuning = full,
     use_gradient_checkpointing = gc,
 )
+if "router_aux_loss_coef" in run.get("args", {}):
+    from trl import SFTConfig
+    if not hasattr(SFTConfig, "router_aux_loss_coef"):  # TRL < 1: the model's config turns it on
+        model.config.output_router_logits = True
+        model.config.router_aux_loss_coef = run["args"].pop("router_aux_loss_coef")
+        model.router_aux_loss_coef = model.config.router_aux_loss_coef
+        # Reentrant checkpointing, the default there, is refused with it.
+        run["args"]["gradient_checkpointing_kwargs"] = {"use_reentrant": False}
 if vlm:
     assert type(model).__name__.endswith("ForConditionalGeneration"), type(model)
 if not full:
