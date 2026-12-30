@@ -11584,9 +11584,8 @@ class ApprovedPaths:
             # MXC grants a file's parent, so a folder replaced by a file would widen the grant.
             if os.path.realpath(path) != path or os.path.isdir(path) != (path in self.folders):
                 return False
-            # The parent also answers for a file that was granted alone.
             return _vetted_host_grant(path, writing) in (path, os.path.dirname(path))
-        except Exception:  # noqa: BLE001 - a path that cannot be vetted is not granted
+        except Exception:  # noqa: BLE001
             return False
 
 

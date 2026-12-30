@@ -204,7 +204,6 @@ class ToolLaunchPlan:
     # Approved by the user for this launch only, vetted by tools.py; a backend never infers them.
     approved_read_paths: tuple[str, ...] = ()
     approved_write_paths: tuple[str, ...] = ()
-    # False: the approval card said the call stays in the OS sandbox.
     host_fallback: bool = True
     # Owned by tools.py: a backend never deletes it.
     private_temp_dir: str | None = None
