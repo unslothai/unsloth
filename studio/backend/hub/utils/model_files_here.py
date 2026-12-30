@@ -114,6 +114,17 @@ def _weight_folders(names: Iterable[str]) -> set[str]:
     return {name.partition("/")[0] for name in names if "/" in name and _is_weight(name)}
 
 
+def one_file_model_id(repo_id: str) -> str:
+    from core.inference.diffusion_families import canonical_base
+    return canonical_base(repo_id)
+
+
+def holds_one_file_model(repo_id: str) -> bool:
+    from core.inference.video_ltx2 import LTX23_PREQUANT_BASE
+    from core.inference.video_ltx25 import LTX25_SINGLE_FILE_REPO
+    return one_file_model_id(repo_id) in (LTX23_PREQUANT_BASE, LTX25_SINGLE_FILE_REPO)
+
+
 def _whole_weights(names: Iterable[str]) -> bool:
     counts: dict[tuple[str, int], int] = {}
     for stem in (name.rpartition(".")[0] for name in names):
@@ -292,6 +303,8 @@ class ModelFilesHere:
                 found.update(self._of_pipeline(fam, repo_id, parts))
             found.update(self._separate_parts(fam, repo_id, names or singles, found, own))
         blobs = {blob for blob, _size in own.values()}
+        other = self.files(repo_id)
+        blobs |= {other[name][0] for name in own if name in other}
         return {blob: size for blob, size in found.items() if blob not in blobs}
 
     def sizes(
@@ -309,7 +322,8 @@ class ModelFilesHere:
             if not _families(repo_id, names):
                 return 0, 0
             others = self.elsewhere(repo_id, names, own = own)
-            if not others and not gguf and not self.older_bytes(repo_info, snapshot):
+            formats = {name.rpartition(".")[2] for name in own if _is_weight(name)}
+            if not (others or gguf or len(formats) > 1 or self.older_bytes(repo_info, snapshot)):
                 return 0, 0
             return sum(dict(own.values()).values()), sum(others.values())
         except Exception as exc:  # noqa: BLE001
@@ -319,13 +333,13 @@ class ModelFilesHere:
     def one_file_model(
         self, repo_id: str, repo_info: Any
     ) -> tuple[int, int, Optional[tuple[str, ...]]]:
-        """Own bytes, bytes elsewhere, and the parts not here; None if Studio does not load it by its repo id."""
+        """Own bytes, bytes elsewhere, and the parts not here; None if Studio does not load it by a repo id."""
         try:
             own = _current_files([repo_info], loaded = True)
             names = [name for name in _denoiser_only_files(own) if not _QUANTIZED.search(name)]
-            if not names:
-                return 0, 0, None
             missing = self._ltx_missing(repo_id, own) if _families(repo_id, ()) else None
+            if not names:
+                return 0, 0, missing
             return *self.sizes(repo_id, repo_info, gguf = False), missing
         except Exception as exc:  # noqa: BLE001
             logger.debug("Could not size the single file of %s: %s", repo_id, exc)
@@ -337,22 +351,30 @@ class ModelFilesHere:
             LTX23_PREQUANT_SOURCE_FILES,
             LTX23_PREQUANT_SOURCE_REPOS,
         )
-        from core.inference.video_ltx25 import LTX25_SINGLE_DIT, LTX25_SINGLE_FILE_REPO
+        from core.inference.video_ltx25 import (
+            LTX25_SINGLE_COMPANIONS,
+            LTX25_SINGLE_DIT,
+            LTX25_SINGLE_FILE_REPO,
+        )
 
+        ltx25 = one_file_model_id(repo_id).lower() == LTX25_SINGLE_FILE_REPO.lower()
         loaded: Iterable[str] = ()
-        if assets._normalise(repo_id) == LTX25_SINGLE_FILE_REPO.lower():
-            loaded = (LTX25_SINGLE_DIT,)
+        if ltx25:
+            other = LTX25_SINGLE_DIT not in own and _denoiser_only_files(own)
+            loaded = () if other else (LTX25_SINGLE_DIT, *LTX25_SINGLE_COMPANIONS)
         elif assets._normalise(repo_id) in LTX23_PREQUANT_SOURCE_REPOS:
             loaded = LTX23_PREQUANT_SOURCE_FILES
         name = next((name for name in loaded if name in own), None)
         if name is None:
             return None
         ((kind, fam),) = _families(repo_id, ())
-        if name == LTX25_SINGLE_DIT:
-            files = [file for (file,) in _native_files(kind, fam, repo_id, name)]
+        if ltx25:
+            files = [file for (file,) in _native_files(kind, fam, repo_id, LTX25_SINGLE_DIT)]
             lacking = [
                 part for repo, part in files if not (part in own or self._first([(repo, part)]))
             ]
+            if LTX25_SINGLE_DIT not in own:
+                lacking.append(LTX25_SINGLE_DIT)
         else:
             filled = _weight_folders(own)
             found = self._beside_denoiser(kind, fam, repo_id, name, filled)
@@ -374,8 +396,9 @@ class ModelFilesHere:
             lacking = [part for part in parts if part not in extras]
             if "text_encoder" not in filled:
                 lacking.append("text_encoder")
-        kinds = ("text_encoder" if part.startswith("text_encoder") else "vae" for part in lacking)
-        return tuple(sorted(set(kinds)))
+        kinds = {"diffusion_models": "model", "text_encoder": "text_encoder"}
+        kinds["text_encoders"] = "text_encoder"
+        return tuple(sorted({kinds.get(part.partition("/")[0], "vae") for part in lacking}))
 
     @staticmethod
     def older_bytes(repo_info: Any, snapshot: Any = None) -> int:
