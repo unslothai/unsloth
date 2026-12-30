@@ -41,13 +41,16 @@ globalThis.fetch = (async (_input: string, init?: RequestInit) => {
         ? body.loaded_at + (serverNow - body.client_now)
         : body.loaded_at;
     const current = backend.record;
+    const restoreId = current?.restoreId ?? null;
+    const beforeRestore = "restoreId" in body && body.restoreId !== restoreId;
     const beaten =
-      current &&
-      typeof current.loaded_at === "number" &&
-      typeof shifted === "number" &&
-      shifted < current.loaded_at;
+      beforeRestore ||
+      (current &&
+        typeof current.loaded_at === "number" &&
+        typeof shifted === "number" &&
+        shifted < current.loaded_at);
     if (!beaten) {
-      backend.record = { ...body, loaded_at: shifted };
+      backend.record = { ...body, loaded_at: shifted, restoreId };
       delete (backend.record as { client_now?: unknown }).client_now;
     }
     return {
@@ -264,3 +267,21 @@ test("a delayed acknowledgement cannot mark a load from a new restore synced", a
   assert.equal(legacy()?.restoreId, "second");
   assert.equal(legacy()?.pendingSync, true);
 });
+
+for (const retry of [false, true]) {
+  test(`in a tab open since before a restore, a ${retry ? "retry loses" : "model picked by hand is kept"}`, async () => {
+    reset();
+    backend.record = { restoreId: "first" };
+    await readLastLocalModelLoad();
+    backend.record = {
+      id: "Alpha", kind: "model", loaded_at: Date.now() - 60_000, restoreId: "second",
+    };
+    recordLastLocalModelLoad({
+      id: "Beta", kind: "model", ...(retry ? { loadedAt: Date.now() - 1000 } : {}),
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(backend.record.id, retry ? "Alpha" : "Beta");
+    assert.equal((await readLastLocalModelLoad())?.id, retry ? "Alpha" : "Beta");
+    assert.equal(legacy()?.restoreId, "second");
+  });
+}

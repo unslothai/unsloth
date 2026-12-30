@@ -204,7 +204,8 @@ export function recordLastLocalModelLoad(input: {
       gguf_variant: record.ggufVariant,
       loaded_at: loadedAt,
       client_now: Date.now(),
-      restoreId,
+      // Only a retry can be older than a restore; a load that just finished cannot.
+      restoreId: input.loadedAt === undefined ? undefined : restoreId,
     }),
   })
     .then(async (res) => {
