@@ -1127,6 +1127,8 @@ function defaultChatApps(
 }
 
 const projectAppLists = new WeakSet<string[]>();
+/** MCP or Research was set by hand in this draft: a late project read must not undo it. */
+let draftAppsEdited = false;
 
 function holdsProjectApps(state: ChatRuntimeStore): boolean {
   return state.mcpChatServerIds !== undefined && projectAppLists.has(state.mcpChatServerIds);
@@ -1183,6 +1185,7 @@ function appSelectionOwnsPill(state: ChatRuntimeStore, key: string): boolean {
 }
 
 function clearDraftChatSettings(state: ChatRuntimeStore, toDraft: boolean): Partial<ChatRuntimeStore> {
+  draftAppsEdited = false;
   const cleared: Partial<ChatRuntimeStore> = {
     codexFastMode: false,
     mcpChatServerIds: defaultChatApps(),
@@ -7259,6 +7262,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   setActiveProjectId: (activeProjectId) =>
     set((state) => {
       if (state.activeProjectId === activeProjectId) return { activeProjectId };
+      draftAppsEdited = false;
       const next = { activeProjectId, projectMcpServerIds: undefined };
       return state.activeThreadId === null && holdsProjectApps(state)
         ? { ...clearDraftChatSettings({ ...state, ...next }, true), ...next }
@@ -7269,7 +7273,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       if (state.activeProjectId !== projectId || JSON.stringify(ids) === JSON.stringify(state.projectMcpServerIds)) return state;
       const next = { projectMcpServerIds: ids };
       const picked = hasPickedApps(state) && !holdsProjectApps(state);
-      if (draftEpoch !== state.mcpChatEpoch || picked) return next;
+      if (draftEpoch !== state.mcpChatEpoch || picked || draftAppsEdited) return next;
       if (!ids) {
         return state.activeThreadId === null && holdsProjectApps(state)
           ? { ...clearDraftChatSettings({ ...state, ...next }, true), ...next }
@@ -7589,6 +7593,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       ) {
         return state;
       }
+      if (options?.remember !== false) draftAppsEdited = true;
       (options?.remember === false ? saveSideEffectBool : saveBool)(
         CHAT_DEEP_RESEARCH_ENABLED_KEY,
         deepResearchEnabled,
@@ -7678,6 +7683,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   },
   setMcpEnabledForChat: (mcpEnabledForChat) =>
     set((state) => {
+      draftAppsEdited = true;
       captureThreadScopedEdit("mcpEnabledForChat", null, mcpEnabledForChat);
       if (mcpEnabledForChat) captureThreadScopedEdit("deepResearchEnabled", null, false);
       // While settings load, a missing list may only mean the saved one isn't here yet.

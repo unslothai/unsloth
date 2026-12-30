@@ -834,3 +834,30 @@ test("MCP turned off in a project's new chat stays off when the project is read 
   await settle();
   assert.deepEqual(chatApps(store), [false, ["github"]]);
 });
+
+test("MCP or Research set while the project is still being read is kept", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const { gate, settle } = await projectApps(t, store, { code: ["github"], plain: null });
+  const state = store.getState;
+  const during = async (edit: () => void) => {
+    state().setActiveProjectId(null);
+    state().resetDraftChatSettings();
+    state().setMcpEnabledForChat(true);
+    let release = () => {};
+    gate.hold = new Promise((resolve) => (release = resolve));
+    state().setActiveProjectId("code");
+    state().resetDraftChatSettings();
+    edit();
+    release();
+    await settle();
+  };
+  await during(() => state().setMcpEnabledForChat(false));
+  assert.equal(state().mcpEnabledForChat, false);
+  state().resetDraftChatSettings();
+  assert.deepEqual(chatApps(store), [true, ["github"]]);
+  await during(() => state().setDeepResearchEnabled(true));
+  assert.equal(state().deepResearchEnabled, true);
+  assert.equal(state().mcpEnabledForChat, false);
+  await during(() => {});
+  assert.deepEqual(chatApps(store), [true, ["github"]]);
+});
