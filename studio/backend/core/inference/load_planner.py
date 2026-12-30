@@ -13,8 +13,6 @@ import enum
 from dataclasses import dataclass
 from typing import Callable, Iterable, Optional, Sequence
 
-from core.inference.load_tuning import SpillTuning
-
 MIB = 1024 * 1024
 CTX_STEP = 256
 FIT_MIN_CTX = 8192
@@ -395,42 +393,6 @@ def plan_drafter(*, model_fits: bool, both_fit: bool, may_shrink_ctx: bool) -> D
     if both_fit or not model_fits:
         return DrafterFit.KEEP
     return DrafterFit.SHRINK_CTX if may_shrink_ctx else DrafterFit.DROP
-
-
-@dataclass(frozen = True)
-class UbatchLimits:
-    """The raised micro-batch, its smaller steps, and the resident-expert share each must keep."""
-
-    full: int
-    steps: tuple[int, ...]
-    full_min_kept: float
-    smallest_min_kept: float
-
-    def min_kept(self, ubatch: int, tuning: Callable[[], Iterable[SpillTuning]]) -> float:
-        """``tuning`` may probe the card, so it runs only for the full step, the one a row changes."""
-        if ubatch == min(self.steps, default = 0):
-            return self.smallest_min_kept
-        if ubatch == self.full:
-            for row in tuning():
-                if row.min_kept is not None:
-                    return row.min_kept
-        return self.full_min_kept
-
-
-def spill_ubatch_steps(
-    widths: Iterable[int], tuning: Sequence[SpillTuning]
-) -> tuple[list[int], list[tuple[int, SpillTuning]]]:
-    """(micro-batches to try, those a row rules out by name)."""
-    steps, ruled_out = [], []
-    for ubatch in widths:
-        if any(row.divides % ubatch for row in tuning):
-            continue
-        row = next((row for row in tuning if ubatch in row.skip_ubatches), None)
-        if row is None:
-            steps.append(ubatch)
-        else:
-            ruled_out.append((ubatch, row))
-    return steps, ruled_out
 
 
 class CacheHost(enum.Enum):

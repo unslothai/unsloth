@@ -17,15 +17,6 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 Q4 = "/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
 IQ3 = "/m/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"
 GEN3_X16 = 16 * 0.985
-PLAN = dict(
-    picked_q8 = False,
-    kv_type = "f16",
-    block_drafter = True,
-    shared_assistant = lambda: False,
-    slots = 1,
-    ctx = 65536,
-    resident_share = 0.5,
-)
 GEN4_X16 = 16 * 1.969
 
 
@@ -50,15 +41,14 @@ def _keeps(
 ):
     backend = LlamaCppBackend()
     backend._architecture = arch
-    return load_tuning.QWEN4_10GB in backend._spill_ubatch_tuning(
-        load_tuning.SPILL_TUNING,
+    return backend._timed_on(
+        load_tuning.QWEN4_10GB,
         model_path = model,
         detected_gpus = detected if detected is not None else [(0, free_mib)],
         gpu_indices = gpu_indices,
         tensor_parallel = tp,
         binary = None,
         env = env or {},
-        **PLAN,
     )
 
 
@@ -91,8 +81,8 @@ def test_a_gen4_10gb_card_is_unmeasured_and_keeps_1536(links):
 def test_kill_switch_keeps_1536(links):
     links({0: GEN3_X16})
     for value in ("0", "off", "false", "no"):
-        assert not _keeps(9928, env = {load_tuning.QWEN4_10GB_SWITCH: value})
-    assert _keeps(9928, env = {load_tuning.QWEN4_10GB_SWITCH: "1"})
+        assert not _keeps(9928, env = {load_tuning.QWEN4_10GB.switch: value})
+    assert _keeps(9928, env = {load_tuning.QWEN4_10GB.switch: "1"})
 
 
 @pytest.mark.parametrize(
@@ -121,34 +111,9 @@ def test_an_unreadable_link_or_ordinal_ids_keep_1536(links):
     assert not _keeps(9928)
 
 
-def test_the_full_step_does_not_read_the_link_of_a_10gb_card(monkeypatch):
-    # An extra reading that fails can change the launch: a narrow link is read again each time.
-    reads = []
-    monkeypatch.setattr(LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", True)
-    monkeypatch.setattr(
-        LlamaCppBackend,
-        "_nvidia_host_links",
-        staticmethod(lambda: reads.append(1) or {0: GEN3_X16 / 2}),
-    )
-    backend = LlamaCppBackend()
-    backend._architecture = "qwen4exp"
-    ask = lambda rows: backend._spill_ubatch_tuning(  # noqa: E731
-        rows,
-        model_path = Q4,
-        detected_gpus = [(0, 9928)],
-        gpu_indices = None,
-        tensor_parallel = False,
-        binary = None,
-        env = {},
-        **PLAN,
-    )
-    assert ask(load_tuning.FULL_STEP_TUNING) == () and reads == []
-    assert ask(load_tuning.SMALLER_STEP_TUNING) == (load_tuning.QWEN4_10GB,) and reads == [1]
-
-
 def test_only_1536_is_skipped():
-    assert load_tuning.QWEN4_10GB.skip_ubatches == (1536,)
-    assert 1536 in lc._MOE_SPILL_PARTIAL_N_UBATCHES
+    assert load_tuning.QWEN4_10GB_SKIP_UBATCH == 1536
+    assert load_tuning.QWEN4_10GB_SKIP_UBATCH in lc._MOE_SPILL_PARTIAL_N_UBATCHES
     assert min(lc._MOE_SPILL_PARTIAL_N_UBATCHES) == 1024
 
 

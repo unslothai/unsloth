@@ -28,14 +28,7 @@ def test_the_planner_cannot_reach_the_host(module):
             imported |= {alias.name for alias in node.names}
         elif isinstance(node, ast.ImportFrom):
             imported.add(node.module)
-    assert imported <= {
-        "__future__",
-        "core.inference.load_tuning",
-        "dataclasses",
-        "enum",
-        "re",
-        "typing",
-    }
+    assert imported <= {"__future__", "dataclasses", "enum", "re", "typing"}
 
 
 def _subset(

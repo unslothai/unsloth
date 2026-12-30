@@ -54,20 +54,8 @@ def keeps(monkeypatch):
         )
         backend_under_test = LlamaCppBackend()
         backend_under_test._architecture = architecture
-        rows = backend_under_test._spill_ubatch_tuning(
-            load_tuning.SPILL_TUNING,
-            **{**plan, **kw},
-            picked_q8 = picked_q8,
-            kv_type = "q8_0" if picked_q8 else "f16",
-            block_drafter = True,
-            shared_assistant = lambda: False,
-            slots = 1,
-            ctx = 200_000,
-            resident_share = 0.5,
-            env = env or {},
-        )
-        row = load_tuning.QWEN4_PICKED_Q8 if picked_q8 else load_tuning.QWEN4_4090
-        return row in rows
+        setup = load_tuning.QWEN4_PICKED_Q8 if picked_q8 else load_tuning.QWEN4_4090
+        return backend_under_test._timed_on(setup, **{**plan, **kw}, env = env or {})
 
     return ask
 

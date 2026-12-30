@@ -2402,15 +2402,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if "commit_over_mib" in PROFILES[cell["profile"]]:
         L._WINDOWS_COMMIT_CLEARLY_OVER_MIB = PROFILES[cell["profile"]]["commit_over_mib"]
     NV._nvidia_smi_executable = lambda: "nvidia-smi"
-    for group, rows in PROFILES[cell["profile"]].get("tuning", {}).items():
-        from core.inference import load_tuning as LT
-
-        # Entries a test adds, as JSON.
-        for row in rows:
-            row = {k: tuple(v) if isinstance(v, list) else v for k, v in row.items()}
-            if "card" in row:
-                row["card"] = re.compile(row["card"])
-            setattr(LT, group, (*getattr(LT, group), LT.SpillTuning(**row)))
     if "link_reads_fail" in PROFILES[cell["profile"]]:
         # Link queries, counted from 1, that nvidia-smi does not answer.
         query, reads = NV.query_rows, itertools.count(1)
