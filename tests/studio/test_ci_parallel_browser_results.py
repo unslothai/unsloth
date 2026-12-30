@@ -89,7 +89,10 @@ CHECKS = [
     "slide_text",
     "composer_icons",
     "research_review",
+    "tool_activity",
+    "thread_window",
 ]
+CONTROLS = CHECKS[1:10]
 
 
 def _run_tree(
@@ -130,7 +133,7 @@ name = Path(sys.argv[1]).stem.removeprefix("playwright_")
 if os.environ.get("PW_CHUNK_FAIL"):
     name += "_blocked"
 record = {"args": sys.argv[1:], "env": {key: value for key, value in os.environ.items()
-          if key.startswith(("PW_", "VITE_"))}, "pid": os.getpid()}
+          if key.startswith(("PW_", "VITE_", "SMOKE_"))}, "pid": os.getpid()}
 
 def cancel(signum, frame):
     time.sleep(float(os.environ.get("TEARDOWN_S", "0")))     # a harness stopping its Vite server
@@ -163,7 +166,7 @@ sys.exit(7 if name == os.environ.get("FAIL_CHECK") else 0)
     python.chmod(0o755)
     timeout = tmp_path / "timeout"
     timeout.write_text(
-        '#!/bin/bash\nprintf "%s\\n" "$*" > timeout.args\nshift 2\nexec "$@"\n',
+        '#!/bin/bash\nprintf "%s\\n" "$*" >> timeout.args\nshift 2\nexec "$@"\n',
         encoding = "utf-8",
     )
     timeout.chmod(0o755)
@@ -171,7 +174,7 @@ sys.exit(7 if name == os.environ.get("FAIL_CHECK") else 0)
     inherited = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("PW_", "VITE_"))
+        if not k.startswith(("PW_", "VITE_", "SMOKE_"))
         and k not in ("FAIL_CHECK", "CANCEL_TEST", "TEARDOWN_S")
     }
     return {
@@ -190,6 +193,7 @@ def test_linux_groups_overlap_and_collect_every_result(tmp_path, failing):
         for record in tmp_path.glob("*.json"):
             record.unlink()
         (tmp_path / "order.log").unlink(missing_ok = True)
+        (tmp_path / "timeout.args").unlink(missing_ok = True)
         result = _run_tree(_linux_script(), tmp_path, env)
         assert result.returncode == bool(failing), result.stdout + result.stderr
         label = failing.removesuffix("_smoke")
@@ -199,10 +203,12 @@ def test_linux_groups_overlap_and_collect_every_result(tmp_path, failing):
         records = {name: json.loads((tmp_path / f"{name}.json").read_text()) for name in CHECKS}
         order = (tmp_path / "order.log").read_text().splitlines()
         assert sorted(order) == sorted(CHECKS)
-        assert [name for name in order if name != "data_settings"] == CHECKS[1:]
+        assert [name for name in order if name in CONTROLS] == CONTROLS
+        assert order.index("data_settings") < order.index("tool_activity")
         for name, record in records.items():
-            group = "data" if name == "data_settings" else "controls"
-            assert record["env"]["VITE_TEST_CACHE_DIR"] == str(tmp_path / f"vite-frontend-{group}")
+            group = "controls" if name in CONTROLS else "data"
+            cache = None if name == "thread_window" else str(tmp_path / f"vite-frontend-{group}")
+            assert record["env"].get("VITE_TEST_CACHE_DIR") == cache, name
             label = "strip_ansi" if name == "strip_ansi_smoke" else name
             assert f"{label}: exit {7 if name == failing else 0}" in result.stdout
         blocked = records["settings_tabs_blocked"]["env"]
@@ -214,10 +220,17 @@ def test_linux_groups_overlap_and_collect_every_result(tmp_path, failing):
         assert "PW_CHUNK_FAIL" not in records["settings_tabs"]["env"]
         assert records["strip_ansi_smoke"]["env"]["PW_BROWSER"] == "chromium"
         assert records["composer_icons"]["args"][-1] == "chromium"
-        assert (tmp_path / "timeout.args").read_text().strip() == (
-            "--kill-after=30s 180s python3 tests/studio/playwright_composer_icons.py chromium"
-        )
+        # Beside the long-thread window check, whose default port is the same.
+        assert records["tool_activity"]["env"]["SMOKE_PORT"] == "5221"
+        assert "SMOKE_PORT" not in records["thread_window"]["env"]
+        assert sorted((tmp_path / "timeout.args").read_text().splitlines()) == [
+            "--kill-after=30s 10m env PW_ENGINE=chromium SMOKE_PORT=5221 "
+            "python3 tests/studio/playwright_tool_activity.py --json",
+            "--kill-after=30s 10m python3 tests/studio/playwright_thread_window.py",
+            "--kill-after=30s 180s python3 tests/studio/playwright_composer_icons.py chromium",
+        ]
         assert (tmp_path / "logs/playwright-frontend-data.log").is_file()
+        assert (tmp_path / "logs/playwright-frontend-thread.log").is_file()
         assert (tmp_path / "logs/playwright-frontend-controls.log").is_file()
 
 
@@ -328,3 +341,21 @@ def test_linux_long_thread_window_runs_after_the_background_lanes():
     window = [i for i, s in enumerate(steps) if "playwright_thread_window.py" in s.get("run", "")]
     assert started < collected and len(window) == 1
     assert window[0] > collected, "beside the unit tests it can use up its whole time limit"
+
+
+HOVER = ["message_timing_card", "nonmodal_menus", "tooltip_switch"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "Linux workflow uses POSIX tools")
+@pytest.mark.parametrize("failing", ["", *HOVER])
+def test_linux_hover_checks_all_run_and_each_gates(tmp_path, failing):
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))["jobs"]["build"]["steps"]
+    (script,) = [s["run"] for s in steps if "playwright_tooltip_switch.py" in s.get("run", "")]
+    env = {**_linux_stubs(tmp_path), "FAIL_CHECK": failing}
+    result = _run_tree(script, tmp_path, env)
+    assert result.returncode == bool(failing), result.stdout + result.stderr
+    for name in HOVER:
+        assert f"{name}: exit {7 if name == failing else 0}" in result.stdout
+        record = json.loads((tmp_path / f"{name}.json").read_text())
+        assert ("VITE_TEST_CACHE_DIR" in record["env"]) == (name == "tooltip_switch")
+    assert "::group::tooltip_switch\ntooltip_switch\n" in result.stdout
