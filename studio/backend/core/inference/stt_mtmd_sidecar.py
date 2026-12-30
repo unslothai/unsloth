@@ -525,7 +525,6 @@ class MtmdSttSidecar:
         self._starting_process: Optional[subprocess.Popen] = None
         # Resident server launched with GPU off for training; kept so later dictation is not stuck on CPU.
         self._gpu_disabled = False
-        # Auto kept it off a GPU the chat model fills; the page says so.
         self.yielded_gpu = False
         # Apart from _gpu_disabled, so training restarts while the preference survives.
         self._forced_cpu = False

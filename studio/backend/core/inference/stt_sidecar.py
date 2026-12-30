@@ -1420,7 +1420,6 @@ class WhisperSttSidecar:
         self._model_id: Optional[str] = None
         self._device: Optional[str] = None
         self._device_preference: Optional[str] = None
-        # Auto kept it off a GPU the chat model fills; the page says so.
         self.yielded_gpu = False
         self._lock = threading.RLock()
         self._load_state_lock = threading.Lock()

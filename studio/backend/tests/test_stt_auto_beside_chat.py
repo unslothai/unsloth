@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""On Auto a voice model that does not fit beside the loaded chat model runs on the CPU (#28297)."""
-
 import os
 import sys
 import types
@@ -39,7 +37,6 @@ class _Process:
 
 @pytest.fixture
 def card(monkeypatch):
-    """A 16 GB card that Qwen4 filled with its expert cache."""
     state = {"free": 1700, "chat": True, "loading": False, "filled": True}
 
     def rows():
@@ -71,7 +68,6 @@ def card(monkeypatch):
 
 @pytest.fixture(params = ["audio.cpp", "whisper.cpp", "llama-server", "transformers"])
 def voice(request, card, monkeypatch, tmp_path):
-    """(load, sidecar, devices of the starts so far) of one engine."""
     weights = tmp_path / "voice.gguf"
     weights.write_bytes(b"0")
     os.truncate(weights, _VOICE_MIB << 20)
@@ -243,7 +239,6 @@ def test_a_chat_model_still_loading_counts_as_filling_the_card(voice, card):
 def test_what_the_chat_server_keeps_free_is_not_room(voice, card):
     load, _, started = voice
     card["filled"] = False
-    # Enough for the voice model alone, not beside the 1,728 MiB the server's prompt buffers grow into.
     card["free"] = 2 * _VOICE_MIB + 1024 + 1000
     load()
     assert started == ["cpu"]

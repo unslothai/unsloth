@@ -76,7 +76,6 @@ def stt_device_asks_for_gpu(value: Optional[str]) -> bool:
     return (stt_device_default() if value is None else normalize_audio_device(value)) == "gpu"
 
 
-# What a voice model takes beyond its file: its graph, and the driver's own share.
 _STT_WORK_MIB = 1024
 
 
@@ -86,14 +85,12 @@ def _loaded_weights_mib(paths: tuple) -> int:
 
 
 def _chat_servers_reserve_mib(gpu: int) -> Optional[float]:
-    """What the chat servers on this GPU keep free for their prompt buffers; None once one filled it."""
     from core.inference import llama_cpp
 
     reserve = 0.0
     for server in llama_cpp._serving_backends_snapshot():
         if not server.is_active or getattr(server, "_gpu_offload_active", None) is False:
             continue
-        # The GPUs its process can see; None is all of them.
         if gpu not in (getattr(server, "_child_gpu_physical_ids", None) or (gpu,)):
             continue
         argv = server._launched_argv or ()
@@ -105,11 +102,7 @@ def _chat_servers_reserve_mib(gpu: int) -> Optional[float]:
 
 
 def stt_auto_yields_gpu(value: Optional[str], *paths: Any) -> bool:
-    """On Auto a voice model that does not fit beside the loaded chat model runs on the CPU.
-
-    Windows would make room by moving the chat model's weights to system RAM instead of failing.
-    Call it once the previous voice model is gone, or its memory counts as taken.
-    """
+    """Call it once the previous voice model is gone, or its memory counts as taken."""
     if sys.platform == "darwin" or (
         (stt_device_default() if value is None else normalize_audio_device(value)) != "auto"
     ):

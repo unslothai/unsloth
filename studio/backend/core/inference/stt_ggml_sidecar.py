@@ -550,7 +550,6 @@ class GgmlSttSidecar:
         self._model_id: Optional[str] = None
         self._forced_cpu = False
         self._gpu_disabled: Optional[bool] = None
-        # Auto kept it off a GPU the chat model fills; the page says so.
         self.yielded_gpu = False
         self._idle_timer: Optional[threading.Timer] = None
         self._idle_generation = 0

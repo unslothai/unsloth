@@ -544,7 +544,6 @@ class AudioCppSttSidecar:
         self._launched_cpu = False
         # A server that fell back to the CPU is kept: retrying the GPU would reload it on every request.
         self._cpu_fallback = False
-        # Auto kept it off a GPU the chat model fills; the page says so.
         self.yielded_gpu = False
         # Tracked separately: ``model_options`` is not part of AudioCppModel equality.
         self._aligned = False
