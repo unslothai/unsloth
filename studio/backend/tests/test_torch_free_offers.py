@@ -126,18 +126,34 @@ def test_the_page_learns_whether_pytorch_is_all_restyle_lacks(monkeypatch, nativ
     assert said["video_restyle_needs_pytorch"] is (refused is None)
     assert said["video_restyle_refusal"] is None if refused is None else refused in said["video_restyle_refusal"]
     monkeypatch.setattr(torch_free, "torch_absent", lambda: False)
-    assert hw.restyle_capability() == {}
+    assert hw.restyle_capability() == {"video_restyle_needs_pytorch": False, "video_restyle_refusal": None}
+
+
+@pytest.mark.parametrize("ram_gib, refused", [(96, None), (36, "can use 24.0 GB")])
+def test_an_unreadable_metal_memory_is_estimated_from_ram_like_the_setup(monkeypatch, ram_gib, refused):
+    from core.inference import mlx_diffusion_backend, video_restyle_setup as setup
+    import utils.hardware as hardware
+    from utils.hardware import hardware as hw
+
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: True)
+    monkeypatch.setattr(hardware, "is_apple_silicon", lambda: True)
+    monkeypatch.setattr(torch_free.sys, "platform", "darwin")
+    monkeypatch.setattr(hw, "_metal_recommended_working_set_bytes", lambda *, allow_import = True: 0)
+    monkeypatch.setattr(mlx_diffusion_backend, "_total_ram_bytes", lambda: ram_gib << 30)
+    said = hw.restyle_capability()
+    assert said["video_restyle_needs_pytorch"] is (refused is None)
+    assert said["video_restyle_refusal"] == setup.gpu_plan()["refusal"]
+    assert said["video_restyle_refusal"] is None if refused is None else refused in said["video_restyle_refusal"]
 
 
 def test_the_restyle_answer_never_imports_mlx(monkeypatch):
-    from core.inference import video_restyle_setup as setup
+    import utils.hardware as hardware
     from utils.hardware import hardware as hw
 
     asked = []
     monkeypatch.setattr(torch_free, "torch_absent", lambda: True)
-    monkeypatch.setattr(hw, "is_apple_silicon", lambda: True)
+    monkeypatch.setattr(hardware, "is_apple_silicon", lambda: True)
     monkeypatch.setattr(torch_free.sys, "platform", "darwin")
-    monkeypatch.setattr(setup, "_metal_working_set", lambda: pytest.fail("imports MLX"))
     monkeypatch.setattr(
         hw, "_metal_recommended_working_set_bytes",
         lambda *, allow_import = True: asked.append(allow_import) or 60 << 30,

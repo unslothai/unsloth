@@ -2306,16 +2306,15 @@ def _native_video_available() -> bool:
 
 
 def restyle_capability() -> dict:
-    """Without PyTorch: whether it is all Restyle lacks, else why Restyle would still not run. Not for polled paths."""
+    """Whether PyTorch is all Restyle lacks, or why Restyle would not run even with it. Not for polled paths."""
     from core.inference.torch_free import torch_absent
     if not torch_absent():
-        return {}
+        # Said outright: the page reads a missing answer as an older server.
+        return {"video_restyle_needs_pytorch": False, "video_restyle_refusal": None}
     refusal = None
     try:
-        from core.inference.video_restyle_setup import gpu_plan
-        # Never imports MLX: a broken one can park.
-        metal = _metal_recommended_working_set_bytes(allow_import = False) if is_apple_silicon() else None
-        refusal = gpu_plan(working_set = metal)["refusal"]
+        from core.inference.video_restyle_setup import gpu_plan, metal_working_set
+        refusal = gpu_plan(working_set = metal_working_set(allow_import = False))["refusal"]
     except Exception as exc:  # noqa: BLE001 -- unknown is not a refusal
         logger.debug("restyle_capability: GPU check failed (%s)", exc)
     return {"video_restyle_needs_pytorch": refusal is None, "video_restyle_refusal": refusal}

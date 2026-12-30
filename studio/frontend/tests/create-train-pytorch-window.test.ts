@@ -8,7 +8,9 @@ import * as prompt from "../src/lib/full-install-prompt.ts";
 import { open, react } from "./helpers/component-view.ts";
 import { createShell } from "./helpers/create-shell.ts";
 import { readSrc } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
+type HardwareInfoModule = typeof import("../src/hooks/use-hardware-info.ts");
 type Tools = typeof import("../src/features/create/create-tools.tsx");
 type Toast = { text: string; action?: { label: string } };
 
@@ -343,4 +345,19 @@ test("the pages and the sidebar feed the window the right answer", () => {
   );
   // One of its tools holds several workflows.
   assert.match(readSrc("features/audio/audio-page.tsx"), /value: wallOpen \? "" : tabOf\(activeIntent\),\s*workflow: activeIntent,/);
+});
+
+test("Restyle asks for PyTorch on a server too old to say whether that is all it lacks", async () => {
+  const read = async (reply: Record<string, unknown>) => {
+    const hook = loadWithStubs<HardwareInfoModule>(new URL("../src/hooks/use-hardware-info.ts", import.meta.url), {
+      react: { useEffect: () => {}, useState: () => [] },
+      "@/features/auth": { authFetch: async () => ({ ok: true, json: async () => reply }) },
+    });
+    return (await hook.refreshHardwareInfo()).videoRestyleNeedsPyTorch;
+  };
+  assert.equal(await read({ video_native_only: true }), true);
+  assert.equal(await read({ video_native_only: false }), false);
+  // A server that answers is believed.
+  assert.equal(await read({ video_native_only: true, video_restyle_needs_pytorch: false }), false);
+  assert.equal(await read({ video_native_only: false, video_restyle_needs_pytorch: true }), true);
 });

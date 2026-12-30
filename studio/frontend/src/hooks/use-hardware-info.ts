@@ -150,7 +150,8 @@ async function fetchOnce(): Promise<HardwareInfo> {
                 videoUnsupportedMessage: data?.video_unsupported_message ?? null,
                 videoCpuExperimental: data?.video_cpu_experimental === true,
                 videoNativeOnly: data?.video_native_only === true,
-                videoRestyleNeedsPyTorch: data?.video_restyle_needs_pytorch === true,
+                // An older server sends only video_native_only.
+                videoRestyleNeedsPyTorch: (data?.video_restyle_needs_pytorch ?? data?.video_native_only) === true,
                 videoRestyleRefusal: data?.video_restyle_refusal ?? null,
                 loaded: true,
             };

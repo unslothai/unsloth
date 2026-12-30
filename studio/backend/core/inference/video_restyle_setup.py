@@ -92,14 +92,15 @@ def installed_files(root: Optional[Path] = None) -> Optional[tuple[str, str]]:
     return out[0], out[1]
 
 
-def _metal_working_set() -> Optional[int]:
+def metal_working_set(*, allow_import: bool = True) -> Optional[int]:
+    """allow_import=False never imports MLX: a broken one can park."""
     from utils.hardware import is_apple_silicon
 
     if not is_apple_silicon():
         return None
     from core.inference.mlx_diffusion_backend import working_set_bytes
 
-    return working_set_bytes()
+    return working_set_bytes(allow_import = allow_import)
 
 
 def _sized_plan(vram: float, short: str) -> dict[str, Any]:
@@ -136,7 +137,7 @@ def gpu_plan(
     platform = sys.platform if platform is None else platform
     if platform == "darwin":
         if working_set == "probe":
-            working_set = _metal_working_set()
+            working_set = metal_working_set()
         if not working_set:
             return {
                 "weights": None,
