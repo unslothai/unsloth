@@ -584,7 +584,6 @@ export async function countChatInputTokens(payload: {
 
 export interface ChatCountTokensResponse {
   input_tokens: number;
-  /** With previous_reasoning: extra tokens the next turn reads because of the change. */
   reprocess_tokens?: number;
   model?: string;
   breakdown?: {

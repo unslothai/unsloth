@@ -52598,8 +52598,6 @@ def _count_chat_context_tokens(
     next_turn = (),
     on_prompt = None,
 ):
-    """Returns (total, parts, rendered prompt); the last two only for a breakdown.
-    ``next_turn`` follows the fitted history; ``on_prompt`` receives the rendered prompt."""
     from core.inference.llama_cpp import (
         _can_reset_epoch,
         _compaction_fit_kwargs,
@@ -52732,7 +52730,6 @@ def _count_chat_context_tokens(
 
 
 def _count_reasoning_inputs(llama_backend, payload, messages, tools):
-    """``(messages, template_kwargs)`` as generation renders them under ``payload``'s reasoning."""
     messages = _without_promoted_thought_echo(llama_backend, payload, messages)
     template_kwargs = llama_backend._request_reasoning_kwargs(
         payload.enable_thinking,
@@ -52755,7 +52752,6 @@ def _reasoning_reprocess_tokens(
     nudge,
     branch_states = None,
 ) -> int:
-    """Tokens the next turn reads under ``payload``'s reasoning beyond those under ``previous_reasoning``."""
     if llama_backend._prompt_cache_off():
         return 0
     controls = ("enable_thinking", "reasoning_effort", "preserve_thinking")
@@ -53078,7 +53074,6 @@ async def chat_count_tokens(
     # Omitted keys fall back to load-time --chat-template-kwargs, pricing the loaded mode.
     _normalize_chat_reasoning_controls(payload)
     # After normalising, so nested preserve_thinking decides as in generation.
-    # Off the loop: first use probes the template.
     _count_input, _template_kwargs = await asyncio.to_thread(
         _count_reasoning_inputs, llama_backend, payload, openai_messages, openai_tools
     )

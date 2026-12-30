@@ -6,10 +6,8 @@ import type { ReasoningStyle } from "../stores/chat-runtime-store";
 export const REASONING_REPROCESS_NOTICE_TOKENS = 8000;
 
 export type ReasoningChoice = {
-  /** "off", "on" for a plain switch, or the effort level. */
   option: string;
   preserve: boolean | null;
-  /** The request fields that produced it. */
   fields: {
     enable_thinking: boolean | null;
     reasoning_effort: string | null;
@@ -17,7 +15,6 @@ export type ReasoningChoice = {
   };
 };
 
-/** Read back a contextUsageReasoningKey: [enabled, effort, preserveThinking]. */
 export function reasoningChoice(
   key: unknown,
   style: ReasoningStyle,
@@ -51,7 +48,7 @@ export function reasoningChoice(
   };
 }
 
-/** The Preserve thinking switch to set, if any. A request sends null when an untouched "on" is left to the server. */
+/** Preserve thinking to set, or undefined if it already matches; a null sent counts as on. */
 export function preserveToRestore(
   sent: boolean | null,
   current: boolean,

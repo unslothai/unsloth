@@ -45,7 +45,6 @@ export interface ComposerReasoning {
   setValue: (value: string) => void;
   enabled: boolean;
   setEnabled: (next: boolean) => void;
-  /** Back to an earlier level, "on" or "off", with Preserve thinking as it was. */
   restore: (option: string, preserve: boolean | null) => void;
   supportsPreserve: boolean;
   supportsFast: boolean;

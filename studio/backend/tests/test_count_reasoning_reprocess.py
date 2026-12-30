@@ -10,7 +10,6 @@ from core.inference.chat_template_helpers import compile_runtime_chat_template
 import routes.inference as inference_route
 from .llama_backend_double import FakeLlamaCppBackend
 
-# Reduced from Qwen3.8's: high opens the prompt with a note, past thoughts need preserve_thinking.
 _TEMPLATE = compile_runtime_chat_template(
     "{%- set ns = namespace(last = -1) %}"
     "{%- for m in messages %}{%- if m.role == 'user' %}{%- set ns.last = loop.index0 %}{%- endif %}{%- endfor %}"
@@ -98,19 +97,15 @@ def test_a_change_the_opening_does_not_show_rereads_nothing(count):
 def test_dropping_past_thoughts_rereads_from_the_first_one(count):
     preserved = {"preserve_thinking": True}
     both = count(_TWO_REPLIES, preserved)["reprocess_tokens"]
-    # The dropped thoughts are not read.
     assert 2 * len(_ANSWER) < both < 2 * len(_ANSWER) + len(_THOUGHT)
     document = [{"role": "user", "content": "d" * 5000}, *_TWO_REPLIES[1:]]
     assert count(document, preserved)["reprocess_tokens"] == both
 
 
 def test_keeping_past_thoughts_rereads_from_the_first_dropped_one(count):
-    # The last answer is read again either way: without the setting, its thought is dropped.
     assert count(_TWO_REPLIES, {}, preserve_thinking = True)["reprocess_tokens"] > len(_ANSWER)
-    # Thoughts put back into the prompt are read too, however short the answers.
     short = [_USER, _reply("a", reasoning_content = "t" * 5000)] * 3
     assert count(short, {}, preserve_thinking = True)["reprocess_tokens"] > 2 * 5000
-    # The last reply is still cached with its thought, so nothing is lost.
     assert count(_ONE_REPLY, {}, preserve_thinking = True)["reprocess_tokens"] == 0
 
 

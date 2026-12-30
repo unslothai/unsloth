@@ -24,13 +24,11 @@ import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { modelReadsSamplingSeed } from "../types/runtime";
 import { currentContextUsageReasoningKey } from "../utils/refresh-context-usage";
 
-/** Extra tokens the next turn reads under the current settings, counted by the server from the real prompt. */
 async function countReprocessedTokens(
   messages: readonly ThreadMessage[],
   previous: ReasoningChoice["fields"],
   signal: AbortSignal,
 ): Promise<number> {
-  // The server cannot render these, as for the context meter.
   if (
     messagesContainImage(messages) ||
     hasUncountableChatAudio(messages, false) ||
@@ -54,7 +52,6 @@ async function countReprocessedTokens(
   return counted.model === params.checkpoint ? (counted.reprocess_tokens ?? 0) : 0;
 }
 
-/** Compares with the request behind the last reply: the context meter follows the settings instead. */
 export function useReasoningPrefixNotice() {
   const messages = useAuiState(({ thread }) => thread.messages);
   const last = messages.at(-1);
@@ -70,7 +67,6 @@ export function useReasoningPrefixNotice() {
         eligible:
           !s.modelLoading &&
           s.loadedIsGguf === true &&
-          // The server does not count while any chat generates.
           !Object.values(s.runningByThreadId).some(Boolean) &&
           // Fixed seeds disable first-pass prompt reuse in llama.cpp.
           !(
@@ -110,7 +106,6 @@ export function useReasoningPrefixNotice() {
       return;
     }
     const controller = new AbortController();
-    // Coalesce slider movement. The previous answer stays up until this one replaces it.
     const timer = setTimeout(() => {
       void countReprocessedTokens(messages, from.fields, controller.signal)
         .catch(() => 0)

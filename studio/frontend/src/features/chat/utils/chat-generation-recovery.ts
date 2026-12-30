@@ -299,7 +299,6 @@ export function recoveredGenerationFinalMetadata(options: {
         : markers),
     };
   }
-  // Stopped before the usage chunk: keep the settings the run used.
   if (next.contextUsage === undefined && !isExternalModelId(modelId)) {
     next.reasoningKey ??= contextUsageReasoningKey(run.requestPayload);
   }
