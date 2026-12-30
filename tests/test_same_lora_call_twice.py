@@ -186,9 +186,9 @@ def test_signature_of_configs_and_nesting():
     assert sign(Late()) == sign(Late())
 
 
-def _add(model, **kwargs):
+def _add(model):
     from peft import LoraConfig
-    model.add_adapter("other", LoraConfig(r = 2, target_modules = ["q_proj"], **kwargs))
+    model.add_adapter("other", LoraConfig(r = 2, target_modules = ["q_proj"]))
 
 
 def _replace(model):
@@ -240,7 +240,7 @@ def test_another_active_adapter_loaded_from_disk_is_not_skipped(lora, tmp_path):
 
 def test_an_adapter_beside_the_trained_one_does_not_matter(lora):
     model = lora(_model())
-    _add(model, inference_mode = True)
+    _add(model)
     assert lora(model) is model
 
 
