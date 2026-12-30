@@ -22705,7 +22705,8 @@ _PIN_OPT_INS = (
         backends = frozenset({"cuda", "rocm"}),
         when = _projector_on_cpu,
     ),
-    # Only Muse Glimmer on sm 86 gets 320 MiB free: at the build's 384 it missed by 15-20 MiB and took 100 s, not 6.
+    # At the build's 384 MiB, Muse Glimmer on an RTX 3060 missed by 15-20 MiB and took 100 s, not 6. Others keep 384:
+    # the build's sum leaves out the 32-bit copy of BF16 weights (RTX 20) and the cuBLAS workspace.
     _PinOptIn(
         "LLAMA_MMPROJ_VISIT_FREE_MIB",
         "UNSLOTH_MMPROJ_VISIT_FREE_MIB",
