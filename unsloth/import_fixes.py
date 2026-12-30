@@ -10727,7 +10727,6 @@ def fix_rocm_wide_head_sdpa():
 
 @functools.lru_cache(maxsize = None)
 def _flash_backward_dv_follows_key(device):
-    """True where the real flash backward gives dv the key's strides instead of the value's."""
     import torch
     from torch.utils._python_dispatch import _disable_current_modes
 
@@ -10760,8 +10759,7 @@ def _fake_flash_backward(fake_mode, func, grad_out, query, key, value, *args, **
 
 
 def fix_rocm_flash_backward_layout():
-    """torch 2.7 - 2.11 ROCm allocates flash attention's dv as empty_like(key), but its fake kernel says
-    empty_like(value): a compiled backward stops on "expected size 4==4, stride 23808==256" (#17548)."""
+    """torch 2.7 - 2.11 ROCm allocates flash dv as empty_like(key); its fake kernel says empty_like(value) (#17548)."""
     try:
         import torch
 

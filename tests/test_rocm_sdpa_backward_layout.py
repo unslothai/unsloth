@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torch 2.7 - 2.11 ROCm gives flash attention's dv the key's layout; the fake kernel promised the value's (#17548)."""
-
 import itertools
 
 import pytest
@@ -88,7 +86,6 @@ def test_planned_dv_matches_what_the_kernel_returns(monkeypatch, registry, layou
 
 
 def test_the_issue_strides(monkeypatch, registry):
-    """ "stride 23808==256 at dim=1 ... stride 256==1024 at dim=2" is a contiguous dv planned as transposed."""
     layouts = ("contiguous", "contiguous", "transposed")
     assert _planned_strides(layouts)[0][2] == (95232, 256, 1024, 1)
     _install(monkeypatch)
@@ -97,7 +94,6 @@ def test_the_issue_strides(monkeypatch, registry):
 
 
 def test_a_repeated_key_head_keeps_the_kernels_order(monkeypatch, registry):
-    """One key / value head repeated for every query head (Gemma 4 E2B): plain empty_like gives heads before tokens."""
     _install(monkeypatch)
     monkeypatch.setattr(fixes, "_flash_backward_dv_follows_key", lambda device: True)
     FakeTensorMode.cache_clear()
