@@ -4877,7 +4877,8 @@ def _gdn_chunk_adapter(original):
         cu_seqlens = (
             kwargs.get("cu_seqlens") if forwarded is None or "cu_seqlens" in forwarded else None
         )
-        lowered = _gdn_autocast_bf16(q.dtype, q.device)
+        # The dtype test here keeps bf16 / fp16 blocks free of a guard on the helper.
+        lowered = q.dtype == torch.float32 and _gdn_autocast_bf16(q.dtype, q.device)
         if (
             _GDN_OP[0]
             and torch.compiler.is_compiling()

@@ -10,6 +10,7 @@ import pytest
 import torch
 
 from unsloth.models import _block_compile as B
+from unsloth.models import _gdn_op
 
 bf16, fp32 = torch.bfloat16, torch.float32
 
@@ -117,14 +118,79 @@ def test_other_calls_stay_as_they_are(run, monkeypatch):
         assert run.seen[-1] == ("op", EXACT), "UNSLOTH_GDN_AUTOCAST=0"
 
 
-def test_the_autocast_check_does_not_break_the_graph():
-    def block(x):
-        return x * 2 if B._gdn_autocast_bf16(x.dtype, x.device) else x * 3
+@pytest.fixture
+def trace(monkeypatch):
+    """Compiles a chain of three layers on fake CUDA tensors and returns each op's input dtypes and the guards."""
+    from torch._dynamo.eval_frame import _debug_get_cache_entry_list
+    from torch._subclasses.fake_tensor import FakeTensorMode
 
-    compiled = torch.compile(block, backend = "eager", fullgraph = True)
-    x = torch.ones(2, 2)
+    assert _gdn_op._gdn_chunk is not None
+    for name in ("_GDN_OP", "_GDN_DENSE", "_GDN_VARLEN"):
+        monkeypatch.setattr(B, name, [True])
+    adapter = B._gdn_chunk_adapter(lambda q, k, v, g = None, beta = None, **kwargs: (v, None))
+    graphs = []
+
+    def block(x, g, cu_seqlens):
+        for _ in range(3):
+            q = x.view(1, 6, 2, 4)
+            out = adapter(
+                q,
+                q + 1,
+                q * 2,
+                g = g,
+                beta = x[..., :2],
+                use_qk_l2norm_in_kernel = True,
+                cu_seqlens = cu_seqlens,
+            )[0]
+            x = x + out.flatten(2)
+        return x
+
+    def backend(module, example_inputs):
+        graphs.append(module)
+        return module
+
+    torch._dynamo.reset()
+    compiled = torch.compile(block, backend = backend, fullgraph = True)
+
+    def call(dtype, packed = False):
+        with FakeTensorMode():
+            x = torch.empty(1, 6, 8, dtype = dtype, device = "cuda:0")
+            g = torch.empty(1, 6, 2, device = "cuda:0")
+            cu = torch.empty(3, dtype = torch.int32, device = "cuda:0") if packed else None
+            assert compiled(x, g, cu).dtype == dtype
+        ops = [n for n in graphs[-1].graph.nodes if "qwen3_5_gdn_chunk_v2" in str(n.target)]
+        dtypes = [tuple(a.meta["example_value"].dtype for a in n.args[:5]) for n in ops]
+        guards = "".join(str(e.guard_manager) for e in _debug_get_cache_entry_list(block.__code__))
+        return dtypes, guards
+
+    call.graphs = graphs
+    yield call
+    torch._dynamo.reset()
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_every_layer_of_a_compiled_chain_is_lowered(trace, packed):
+    for _ in range(2):
+        with _autocast(bf16):
+            assert trace(fp32, packed)[0] == [LOWERED] * 3
+    assert len(trace.graphs) == 1
+    assert trace(fp32, packed)[0] == [EXACT] * 3, "the graph is guarded on autocast"
     with _autocast(bf16):
-        assert torch.equal(compiled(x), x * 3), "not on a card"
+        trace(fp32, packed)
+    trace(fp32, packed)
+    assert len(trace.graphs) == 2
+
+
+@pytest.mark.parametrize("dtype", [bf16, torch.float16])
+@pytest.mark.parametrize("autocast", [False, True])
+def test_a_half_precision_block_gets_no_new_guard(trace, dtype, autocast):
+    with _autocast(dtype, enabled = autocast):
+        dtypes, guards = trace(dtype)
+    assert dtypes == [(dtype, dtype, dtype, fp32, dtype)] * 3
+    # The text after "  # " quotes the source line.
+    checks = "".join(line.split("  # ")[0] for line in guards.splitlines())
+    assert "_gdn_fp32_faults" in checks
+    assert "_gdn_autocast_bf16" not in checks
 
 
 def test_the_self_check_gets_what_the_op_gets(monkeypatch):
