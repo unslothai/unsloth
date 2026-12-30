@@ -28,7 +28,7 @@ export function fitOutputType(dataUrl: string): "image/jpeg" | "image/png" {
 // The server's Pillow opens neither; a browser that shows the picture can draw it.
 const needsDrawing = (dataUrl: string) => /^data:image\/(svg\+xml|hei[cf])[;,]/i.test(dataUrl);
 
-/** What `toDataURL` gives, `data:,` where a canvas cannot be written included, but the page can answer meanwhile. */
+/** What `toDataURL` gives, `data:,` for a canvas it cannot write too, without stopping the page. */
 async function canvasDataUrl(canvas: HTMLCanvasElement, type: string): Promise<string> {
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, 0.92));
   return blob ? blobToDataUrl(blob) : "data:,";
