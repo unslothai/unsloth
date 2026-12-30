@@ -40,7 +40,7 @@ _MAX_TEMPLATE_BYTES = 1 << 20
 _SNIPPET_CHARS = 160
 
 _FLAGS = re.IGNORECASE | re.ASCII
-_JINJA_JOIN = re.compile(r"(?:'\s*[~+]\s*')|(?:\"\s*[~+]\s*\")")
+_JINJA_JOIN = re.compile(r"['\"]\s*[~+]\s*['\"]")
 _JINJA_OPEN = re.compile(r"\{%[-+]?\s*raw\s*[-+]?%\}|\{[{%#]")
 _JINJA_ENDRAW = re.compile(r"\{%[-+]?\s*endraw\s*[-+]?%\}")
 _JINJA_TOKEN = re.compile(r"['\"{}]|%\}")
