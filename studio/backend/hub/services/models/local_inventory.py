@@ -1748,9 +1748,11 @@ def _with_loose_checkpoints(
         if row.model_format != "gguf" and _is_single_checkpoint_dir(path):
             continue
         for file in loose_diffusion_checkpoint_rows(path, entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES):
-            if not file.size_bytes or _NUMBERED_SHARD.search(Path(file.path).name):
-                continue
-            if file.path not in listed and len(out) < _MAX_MODELS_PER_CUSTOM_FOLDER:
+            if (
+                file.size_bytes
+                and file.path not in listed
+                and len(out) < _MAX_MODELS_PER_CUSTOM_FOLDER
+            ):
                 listed.add(file.path)
                 out.append(file)
     return out

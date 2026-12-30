@@ -4738,6 +4738,24 @@ def test_a_subfolder_of_the_models_directory_lists_each_model(tmp_path, monkeypa
     assert _listed_from(tmp_path, monkeypatch, folder, False, tmp_path / "models") == want
 
 
+def test_deleting_one_of_two_safetensors_models_keeps_the_other(tmp_path, monkeypatch):
+    from hub.services.models import local_inventory as inventory, local_model_actions
+
+    folder = tmp_path / "models" / "mix"
+    for name in (_ST_KLEIN, _ST_Z):
+        _loose_checkpoint(folder / name, _DIT)
+    listed = _listed_from(tmp_path, monkeypatch, folder, False, tmp_path / "models")
+    assert set(listed) == {_ST_KLEIN, _ST_Z}
+    none = tmp_path / "none"
+    sources = inventory._LocalInventorySources(tmp_path / "hub", none, none, (), (), (), (), ())
+    monkeypatch.setattr(inventory, "_local_inventory_sources", lambda: sources)
+    monkeypatch.setattr(
+        local_model_actions.account_access, "require_installation_owner", lambda: None
+    )
+    asyncio.run(local_model_actions.delete_local_model_response(str(folder / _ST_KLEIN)))
+    assert [path.name for path in folder.iterdir()] == [_ST_Z]
+
+
 def _listed_from(
     tmp_path,
     monkeypatch,
