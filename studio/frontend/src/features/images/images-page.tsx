@@ -395,7 +395,7 @@ import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
 import { readAllowOversizedLoad, retryWhileCurrent, shouldOfferLoadAnyway } from "@/lib/unified-memory-load-refusal";
 import { evictedSlotsFrom, evictedToastOptions, resyncEvicted, type EvictedSlot } from "@/lib/evicted-toast";
-import { failureMessage, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
+import { failureMessage, isLoadCancelled, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
 import { isLoadInFlightPhase, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
 import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl, uploadDataUrl } from "@/lib/image-fit";
@@ -4467,7 +4467,9 @@ export function ImagesPage({
         // Reset the Engine seed or Reapply would replay the refused pick.
         setEngineSeed("");
         dismissLoadToast();
-        if (!offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
+        // This page's own Cancel says "Stopped loading the model" already.
+        const cancelledHere = startSeq !== cancelSeq.current && isLoadCancelled(err);
+        if (!cancelledHere && !offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
         dropRefusedLoras(err);
         setBusy(null);
         void refreshStatus().finally(() => setFailedLoadReseed((n) => n + 1));

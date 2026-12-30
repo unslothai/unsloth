@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import contextvars
 import json
 import math
 import logging
@@ -140,6 +141,48 @@ _STEP_RE = re.compile(r"(\d+)\s*/\s*(\d+)")
 
 # Reentrant: _usable_or_discard_managed also runs inside an install.
 _install_lock = threading.RLock()
+
+_install_cancelled: contextvars.ContextVar[Optional[Callable[[], bool]]] = contextvars.ContextVar(
+    "sd_cpp_install_cancelled", default = None
+)
+
+
+@contextlib.contextmanager
+def install_stops_when(cancelled: Callable[[], bool]):
+    reset = _install_cancelled.set(cancelled)
+    try:
+        yield
+    finally:
+        _install_cancelled.reset(reset)
+
+
+def _install_check() -> Optional[Callable[[], None]]:
+    cancelled = _install_cancelled.get()
+    if cancelled is None:
+        from core.inference.chat_swap_kv import preparing_load_token
+
+        preflight = preparing_load_token()
+        if preflight is None:
+            return None
+        cancelled = lambda: preflight.cancelled  # noqa: E731
+
+    def check() -> None:
+        if cancelled():
+            raise SdCppCancelled("Diffusion load was cancelled.")
+
+    return check
+
+
+@contextlib.contextmanager
+def _install_turn():
+    check = _install_check()
+    while not _install_lock.acquire(timeout = -1 if check is None else 0.5):
+        check()
+    try:
+        yield
+    finally:
+        _install_lock.release()
+
 
 # Held only across the state change; readers never take _install_lock, so no lock cycle.
 _tree_state = threading.Condition()
@@ -3249,6 +3292,10 @@ def _unrunnable_build(exc: BaseException) -> bool:
 
 
 def _install_down_the_ladder(_install: Callable[..., Any], accelerator: str) -> tuple[Any, str]:
+    check = _install_check()
+    if check is not None:
+        check()
+        _install = functools.partial(_install, check_cancelled = check)
     current = accelerator
     tried: set[str] = set()
     refused: list[str] = []
@@ -3345,7 +3392,7 @@ def _skip_unloadable_rocm(accelerator: str) -> str:
 
 
 def ensure_sd_cpp_binary(*, allow_install: bool = True, accelerator: str = "cpu") -> Optional[str]:
-    """Never raises: None tells the router to fall back to diffusers."""
+    """None tells the router to fall back to diffusers. Raises only SdCppCancelled."""
     found = find_sd_cpp_binary()
     usable = bool(found) and _usable_or_discard_managed(found)
     if usable and not _needs_reinstall(found, accelerator):
@@ -3354,7 +3401,7 @@ def ensure_sd_cpp_binary(*, allow_install: bool = True, accelerator: str = "cpu"
         return found
     # Only once a fetch is due: an installed build may carry its runtime beside the binary.
     accelerator = _skip_unloadable_rocm(accelerator)
-    with _install_lock:
+    with _install_turn():
         found = find_sd_cpp_binary()
         usable = bool(found) and _usable_or_discard_managed(found)
         if usable and not _needs_reinstall(found, accelerator):
@@ -3382,6 +3429,8 @@ def ensure_sd_cpp_binary(*, allow_install: bool = True, accelerator: str = "cpu"
                 logger.info("sd-cli installed at %s", path)
                 _note_if_installed_build_is_dead(str(path), used)
                 return str(path)
+            except SdCppCancelled:
+                raise
             except Exception as exc:  # noqa: BLE001 -- download/extract failure -> fall back
                 logger.warning("sd-cli auto-install failed: %s", exc)
                 _note_install_failure(exc)
@@ -3408,7 +3457,7 @@ def ensure_sd_server_binary(
     if not allow_install:
         return found
     accelerator = _skip_unloadable_rocm(accelerator)
-    with _install_lock:
+    with _install_turn():
         found = find_sd_server_binary()
         usable = bool(found) and _usable_or_discard_managed(found)
         if usable and _superseded_legacy_server(found, accelerator):
@@ -3433,6 +3482,8 @@ def ensure_sd_server_binary(
                 return fallback
             try:
                 _path, accelerator = _install_down_the_ladder(_install, accelerator)
+            except SdCppCancelled:
+                raise
             except Exception as exc:  # noqa: BLE001 -- download/extract failure -> fall back
                 logger.warning("sd-server auto-install failed: %s", exc)
                 _note_install_failure(exc)
@@ -5018,6 +5069,8 @@ class SdCppDiffusionBackend:
                 ensure_sd_server_binary(allow_install = True, accelerator = accelerator)
                 or server_binary
             )
+        except SdCppCancelled:
+            raise
         except Exception as exc:  # noqa: BLE001 -- an upgrade may never fail the load
             logger.warning("sd.cpp accelerator upgrade failed: %s", exc)
             return server_binary
@@ -5216,7 +5269,8 @@ class SdCppDiffusionBackend:
         page_read_ahead.load_started("images")
         try:
             # An install failure must surface before the multi-GB pull.
-            mode, server_binary, engine = self._resolve_backend()
+            with install_stops_when(cancel_event.is_set):
+                mode, server_binary, engine = self._resolve_backend()
             if mode == "server":
                 assert server_binary is not None
                 if not _server_binary_runnable(server_binary):
@@ -5227,8 +5281,11 @@ class SdCppDiffusionBackend:
                     # Resolve once: an install between calls could mean two binaries.
                     fallback: Optional[SdCppEngine] = None
                     try:
-                        fallback = self._resolve_engine()
+                        with install_stops_when(cancel_event.is_set):
+                            fallback = self._resolve_engine()
                         usable = fallback.version() is not None
+                    except SdCppCancelled:
+                        raise
                     except Exception:  # noqa: BLE001
                         usable = False
                     if not usable or fallback is None:
@@ -5528,7 +5585,10 @@ class SdCppDiffusionBackend:
                 # Not gated on mode: the deferral can make a serverless install resolve to one-shot.
                 if self._deferred_accelerator_install:
                     self._deferred_accelerator_install = False
-                    upgraded = self._upgraded_or_refused(server_binary, mode = mode, engine = engine)
+                    with install_stops_when(cancel_event.is_set):
+                        upgraded = self._upgraded_or_refused(
+                            server_binary, mode = mode, engine = engine
+                        )
                     if mode == "server":
                         server_binary = upgraded
                     server_accelerator = _installed_accelerator_of(server_binary)
@@ -5563,7 +5623,12 @@ class SdCppDiffusionBackend:
                                 "sd-server is no longer usable after the asset download; "
                                 "falling back to one-shot sd-cli."
                             )
-                            mode, server_binary, engine = "oneshot", None, self._resolve_engine()
+                            with install_stops_when(cancel_event.is_set):
+                                mode, server_binary, engine = (
+                                    "oneshot",
+                                    None,
+                                    self._resolve_engine(),
+                                )
                             engine_accelerator = _installed_accelerator_of(
                                 getattr(engine, "binary", None)
                             )
@@ -5655,8 +5720,11 @@ class SdCppDiffusionBackend:
                             # The failure just recorded can move the preferred build off a cached sd-cli.
                             self._engine = None
                         try:
-                            fallback = self._resolve_engine()
+                            with install_stops_when(cancel_event.is_set):
+                                fallback = self._resolve_engine()
                             usable = fallback.version() is not None
+                        except SdCppCancelled:
+                            raise
                         except Exception:  # noqa: BLE001
                             usable = False
                         if not usable or fallback is None:

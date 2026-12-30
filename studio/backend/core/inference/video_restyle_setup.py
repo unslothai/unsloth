@@ -724,7 +724,11 @@ def install_accelerator() -> str:
 
 def _ensure_engine(cancel: threading.Event) -> str:
     """The installer verifies the release checksum before extraction."""
-    from core.inference.sd_cpp_backend import _install_allowed, ensure_sd_server_binary
+    from core.inference.sd_cpp_backend import (
+        _install_allowed,
+        ensure_sd_server_binary,
+        install_stops_when,
+    )
     from core.inference.video_restyle import binary_supports_cosmos3, engine_problem
 
     if not _install_allowed():
@@ -732,7 +736,8 @@ def _ensure_engine(cancel: threading.Event) -> str:
             "Installing stable-diffusion.cpp is turned off (UNSLOTH_DIFFUSION_SD_CPP_INSTALL). Unset it, or "
             "point SD_SERVER_PATH at a build with Cosmos3 support."
         )
-    binary = ensure_sd_server_binary(allow_install = True, accelerator = install_accelerator())
+    with install_stops_when(cancel.is_set):
+        binary = ensure_sd_server_binary(allow_install = True, accelerator = install_accelerator())
     if not binary:
         raise SetupError(
             "Could not install the stable-diffusion.cpp server. If an image is generating, try again "
