@@ -180,17 +180,16 @@ export const supportingSentence = (
   claim: string,
   passage: string,
 ): string | null =>
-  bestSentence(new Set(terms(claim)), indexSentences(passage))?.sentence ?? null;
+  bestSentence([...new Set(terms(claim))], indexSentences(passage))?.sentence ?? null;
 
 function bestSentence(
-  wanted: Iterable<string>,
+  wanted: readonly string[],
   sentences: readonly IndexedSentence[],
   singleNumber?: string,
   subject?: string,
 ) {
   let best: IndexedSentence | undefined;
   let most = 1;
-  let conflict = 0;
   for (const entry of sentences) {
     const { found } = entry;
     let shared = 0;
@@ -200,17 +199,19 @@ function bestSentence(
       best = entry;
       most = shared;
     }
-    if (
-      singleNumber && shared > conflict &&
-      !found.has(singleNumber) && HAS_NUMBER.test(entry.sentence)
-    )
-      conflict = shared;
   }
   if (!best) return null;
   let support = 0;
   if (singleNumber && best.found.has(singleNumber)) {
-    // A price for another plan must not outweigh a closer match on words.
-    if (conflict > most - 2) return null;
+    // A competing fact must cover the same words and more, not just mention another number.
+    if (most < wanted.length + 1) {
+      const matched = wanted.filter((t) => t !== singleNumber && best.found.has(t));
+      const missing = wanted.filter((t) => !best.found.has(t));
+      if (sentences.some(({ found, sentence }) =>
+        !found.has(singleNumber) && HAS_NUMBER.test(sentence) &&
+        matched.every((t) => found.has(t)) && missing.some((t) => found.has(t))
+      )) return null;
+    }
     support = most;
   } else if (singleNumber && HAS_NUMBER.test(best.sentence)) {
     if (!subject || numberSubjects(best.sentence).includes(subject)) return null;

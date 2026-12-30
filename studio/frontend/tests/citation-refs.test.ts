@@ -274,6 +274,11 @@ test("a matching price cannot outweigh a better match for the plan", () => {
 test("direct evidence beats a numberless or negated sentence", () => {
   const claim = "The Basic subscription plan costs $45 per month.";
   const direct = "Basic subscription plan. It costs $45 per month.";
+  const quota = "The Basic subscription plan includes 100 API calls per month.";
+  assert.equal(
+    addMissingCitations(claim, [{ number: 1, text: direct + " " + quota }]),
+    claim + " [1]",
+  );
   for (const wrong of [
     "Basic subscription plan costs are calculated per month. The Family plan costs $45.",
     "The Basic subscription plan never costs $45 per month.",
