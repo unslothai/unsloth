@@ -63,18 +63,33 @@ def test_a_slab_asks_for_large_pages_and_stays_out_of_forked_children(driver):
 
 
 @linux
-@pytest.mark.parametrize("why", ["RAM full of files", "RAM unknown", "old kernel"])
+@pytest.mark.parametrize(
+    "why", ["RAM full of files", "RAM almost full", "RAM unknown", "old kernel"]
+)
 def test_no_large_pages_where_the_search_for_them_can_stall(driver, monkeypatch, why):
     if why == "old kernel":
         monkeypatch.setattr(mmap, "MADV_HUGEPAGE", 9999)  # the kernel answers EINVAL
     else:
-        free = 63 if why == "RAM full of files" else None
+        free = {"RAM full of files": 63, "RAM almost full": 32 + 4095}.get(why)
         monkeypatch.setattr(host_memory, "_meminfo_mib", lambda _key: free)
     for size in (32 * MIB, 256 << 10):
         slab = dm.registered_pinned_empty(size)
         flags = _flags(slab.data_ptr() + size // 2)
         assert "hg" not in flags and "sh" not in flags and "dc" in flags
         assert not slab.any()
+
+
+@linux
+def test_many_small_pieces_stop_asking_before_the_ram_is_full(driver, monkeypatch):
+    """A text encoder is locked in hundreds of pieces: each one alone is small beside the free RAM."""
+    free = [4096 + 5 * 24]
+    monkeypatch.setattr(host_memory, "_meminfo_mib", lambda _key: free[0])
+    asked = []
+    for _ in range(12):
+        slab = dm.registered_pinned_empty(24 * MIB)
+        asked.append("hg" in _flags(slab.data_ptr() + 12 * MIB))
+        free[0] -= 24
+    assert asked == [True] * 5 + [False] * 7
 
 
 @linux

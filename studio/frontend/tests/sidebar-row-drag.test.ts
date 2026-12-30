@@ -883,7 +883,7 @@ test("rows cover the gap between them, so the section never answers for it", () 
   );
   assert.match(
     APP_SIDEBAR,
-    /"group\/recent-item relative",\n\s*DROP_ROW_HIT,\n\s*draggingRow\?\.id === project\.id/,
+    /"group\/recent-item relative",\n\s*DROP_ROW_HIT,\n\s*isDragged && "opacity-40",/,
   );
 });
 
@@ -912,14 +912,14 @@ test("alt and an arrow reorder a row without a pointer", () => {
   );
   assert.match(
     APP_SIDEBAR,
-    /reorderRowBy\(item, orderedIds, sort, event\.key === "ArrowDown" \? 1 : -1\);/,
+    /const \{ orderedIds, sort \} = order\(\);\n\s*latest\.current\.reorderRowBy\(item, orderedIds, sort, event\.key === "ArrowDown" \? 1 : -1\);/,
   );
   assert.match(APP_SIDEBAR, /if \(resorts\) \{\n\s*sort\.set\("manual"\);/);
   assert.ok(!APP_SIDEBAR.includes("renderMoveRowItems"));
   assert.ok(!EN.includes("moveUp:") && !EN.includes("moveDown:"));
   assert.match(
     APP_SIDEBAR,
-    /orderedIds: order\.orderedIds,\n\s*sort: order\.sort,\n\s*\}\)\}/,
+    /scope: order\.scope,\n\s*projectId: null,\n\s*\},\n\s*\(\) => rowList\.current,\n\s*\)\}/,
   );
   assert.match(
     APP_SIDEBAR,
@@ -1161,7 +1161,8 @@ test("a carried row lifts a copy that follows the pointer", () => {
   }
   assert.match(CSS, /\.sidebar-row-ghost \* \{\n\s*pointer-events: none;/);
   assert.match(HOOK, /const clear = useCallback\(\(\) => \{[^]*?ghost\.current\?\.element\.remove\(\);\n\s*for \(const overlay of ghost\.current\?\.cues \?\? \[\]\) overlay\.remove\(\);\n\s*ghost\.current = null;/);
-  assert.equal(APP_SIDEBAR.match(/draggingRow\?\.id === (item|project)\.id && "opacity-40"/g)?.length, 2);
+  assert.equal(APP_SIDEBAR.match(/const isDragged = draggingRow\?\.id === (item|project)\.id;/g)?.length, 2);
+  assert.equal(APP_SIDEBAR.match(/isDragged && "opacity-40"/g)?.length, 2);
   assert.match(CSS, /\.pointer-dragging \[data-sidebar="menu-button"\]:active \{\n\s*background-color: transparent;/);
   // Marked on the sidebar, never the body: a body class restyles the whole page.
   assert.match(HOOK, /markDragging\(sidebarOf\(row\), true\);/);

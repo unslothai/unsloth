@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import io
+import struct
 
 import numpy as np
 import pytest
@@ -209,3 +210,40 @@ def test_webm_export_of_an_rgb_coded_clip_stays_playable(tmp_path):
     with av.open(str(target)) as container:
         frames = list(container.decode(video = 0))
     assert len(frames) == 4 and int(frames[0].colorspace) != 0
+
+
+def _training_keys(tmp_path, path):
+    from core.training import diffusion_h3_trainer as h3
+    from core.training.diffusion_train_extras import PersistentConditioningCache
+
+    cache = PersistentConditioningCache(str(tmp_path / "cache"), "h3", 256)
+    rate, channels = h3.H3_AUDIO_SAMPLING_RATE, h3.H3_AUDIO_CHANNELS
+    fields = ("256x256", "f1", f"fps{h3.H3_FPS}", f"sr{rate}", f"ch{channels}", "a1")
+    before = cache.entry_key("h3clip", h3._H3_CLIP_CACHE_VERSION, str(path), *fields)
+    return h3._h3_clip_key(cache, path, 256, 256, 1, 1), before
+
+
+@pytest.mark.parametrize("name", _CLIPS)
+def test_training_prepares_a_clip_again_if_its_colours_were_wrong(tmp_path, monkeypatch, name):
+    path = _write(tmp_path / "c.mp4", name)
+    now, before = _training_keys(tmp_path, path)
+    assert (now == before) is (name in _SAME_CLIPS)
+    monkeypatch.setenv(SWITCH, "0")
+    now, before = _training_keys(tmp_path, path)
+    assert now == before
+
+
+@pytest.mark.parametrize(
+    "x, y, again", [(-1, 1, True), (-1, -1, False), (1, -1, False), (1, 1, False)]
+)
+def test_training_prepares_a_mirrored_clip_again(tmp_path, x, y, again):
+    path = _write(tmp_path / "c.mp4", "untagged")
+    blob = bytearray(path.read_bytes())
+    at = blob.index(b"tkhd") + 4 + 40
+    one = 1 << 16
+    blob[at : at + 36] = struct.pack(
+        ">9i", x * one, 0, 0, 0, y * one, 0, _WIDTH * one, _HEIGHT * one, 1 << 30
+    )
+    path.write_bytes(bytes(blob))
+    now, before = _training_keys(tmp_path, path)
+    assert (now != before) is again

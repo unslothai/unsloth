@@ -897,6 +897,12 @@ class RoutedMlxEngine:
     def loaded_repo_ids(self) -> tuple[str, ...]:
         return self._repo_ids("loaded_repo_ids")
 
+    def loaded_files(self) -> tuple[str, ...]:
+        return self._repo_ids("loaded_files")
+
+    def loading_files(self) -> tuple[str, ...]:
+        return self._repo_ids("loading_files")
+
     def download_plan(self, repo_id: str, **kwargs: Any) -> dict[str, Any]:
         return self._mlx().download_plan(repo_id, **kwargs)
 

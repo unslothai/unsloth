@@ -1903,7 +1903,7 @@ def test_a_selected_igpu_beside_the_card_leaves_the_sidecar_alone(tmp_path):
         (["--fit-target", "8192"], {}),
         (["--rpc", "10.0.0.2:50052"], {}),
         (["--cache-type-k", "f16", "--cache-type-v", "q4_0"], {}),
-        (["--flash-attn", "auto"], {}),
+        (["--flash-attn", "off"], {}),
         ([], {"LLAMA_ARG_FIT_TARGET": "8192"}),
         ([], {"LLAMA_ARG_RPC": "10.0.0.2:50052"}),
     ],
@@ -1920,6 +1920,17 @@ def test_pass_through_llama_server_settings_leave_the_sidecar_alone(
     cmd = result["cmd"]
     assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
     assert backend.spec_fallback_reason is None
+
+
+def test_a_setting_llama_server_uses_anyway_keeps_autos_choice_about_the_sidecar(tmp_path):
+    launches = []
+    for name, extra_args in (("auto", None), ("typed", ["--flash-attn", "auto"])):
+        (tmp_path / name).mkdir()
+        backend, gguf, sidecar = _spilled_moe_backend(tmp_path / name, card_mib = 10 * 1024)
+        kwargs = {"extra_args": extra_args} if extra_args else {}
+        cmd = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar), **kwargs)["cmd"]
+        launches.append((cmd[cmd.index("--spec-type") + 1], backend.spec_fallback_reason))
+    assert launches == [("ngram-mod", "drafter_moe_spill")] * 2
 
 
 def test_a_micro_batch_above_the_priced_context_leaves_the_sidecar_alone(tmp_path):
@@ -7559,7 +7570,9 @@ def test_vulkan_auto_pool_does_not_flip_with_free_dgpu_memory(tmp_path):
 
 
 def test_a_device_list_still_sees_an_auto_filtered_vulkan_igpu(monkeypatch):
+    import ast
     import inspect
+    import textwrap
 
     off = LlamaCppBackend()._lazy_auto_resolves_off
     kw = dict(
@@ -7575,7 +7588,25 @@ def test_a_device_list_still_sees_an_auto_filtered_vulkan_igpu(monkeypatch):
     assert off(**dict(kw, extra_args = ["--device", "Vulkan0"]), integrated_gpu_ids = {1}) is False
     src = inspect.getsource(LlamaCppBackend.load_model)
     assert src.index("_vulkan_igpu_ids = (") < src.index("_gpu_mem = self._vulkan_auto_gpu_memory(")
-    assert src.count("integrated_gpu_ids = _vulkan_igpu_ids") == 11
+    # A launch step that is told the shared cards is told the integrated ones too, except on ROCm alone.
+    told, missing = 0, []
+    for call in ast.walk(ast.parse(textwrap.dedent(src))):
+        if not isinstance(call, ast.Call):
+            continue
+        given = {k.arg: ast.unparse(k.value) for k in call.keywords}
+        name = getattr(call.func, "attr", "")
+        step = getattr(LlamaCppBackend, name, None)
+        if step is None:
+            continue
+        takes = inspect.signature(step).parameters.values()
+        if not any(p.name == "integrated_gpu_ids" or p.kind is p.VAR_KEYWORD for p in takes):
+            continue
+        if "shared_gpu_ids" not in given or given.get("is_vulkan_backend") == "False":
+            continue
+        told += 1
+        if given.get("integrated_gpu_ids") != "_vulkan_igpu_ids":
+            missing.append((name, call.lineno))
+    assert missing == [] and told, missing
 
 
 def test_the_oversized_readings_share_their_preflights_ram_snapshot():

@@ -229,7 +229,7 @@ def _bind_listener(address: str, port: int) -> socket.socket:
 
 def _listener_config(app, host: str, port: int):
     from utils.forwarded_headers import uvicorn_forwarded_kwargs
-    from utils.uvicorn_h11_shutdown import uvicorn_http_protocol
+    from utils.uvicorn_h11_shutdown import KEEP_ALIVE_S, uvicorn_http_protocol
 
     # a TLS launch must not reopen plain HTTP on the network
     tls = getattr(getattr(app, "state", None), "studio_tls", None)
@@ -249,6 +249,7 @@ def _listener_config(app, host: str, port: int):
         access_log = False,
         server_header = False,
         http = uvicorn_http_protocol(),
+        timeout_keep_alive = KEEP_ALIVE_S,
         **uvicorn_forwarded_kwargs(is_colab = False),
     )
 

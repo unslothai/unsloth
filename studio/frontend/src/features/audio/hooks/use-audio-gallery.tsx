@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { subscribeGalleryChanged } from "@/lib/gallery-flags";
+import { keepUnchanged } from "@/lib/keep-unchanged";
 import { toast } from "@/lib/toast";
 import {
   type AudioGalleryClip,
@@ -61,10 +62,10 @@ export function useAudioGallery({ active }: Pick<AudioHostState, "active">) {
       if (!live()) return audio;
       const show = (older: readonly AudioGalleryClip[]) => {
         const newest = new Set(audio.map(({ id }) => id));
-        galleryCache.clips = [
-          ...audio,
-          ...older.filter(({ id }) => !newest.has(id)),
-        ];
+        galleryCache.clips = keepUnchanged(
+          [...audio, ...older.filter(({ id }) => !newest.has(id))],
+          galleryCache.clips,
+        );
         setClips(galleryCache.clips);
       };
       show(page.has_more ? galleryCache.clips : []);

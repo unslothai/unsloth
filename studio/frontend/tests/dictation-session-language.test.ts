@@ -40,6 +40,7 @@ function fakeAdapter(engine: string) {
 const { StudioDictationAdapter, setMicAudioClipTarget } = loadWithStubs<{
   StudioDictationAdapter: new (options?: {
     chatId?: string | null;
+    unlinkHistory?: boolean;
     language?: string;
     detectLanguage?: boolean;
     getThreadId?: () => string;
@@ -106,6 +107,18 @@ const { StudioDictationAdapter, setMicAudioClipTarget } = loadWithStubs<{
 );
 
 for (const engine of ["browser", "model"]) {
+  test(`Side chat omits the ${engine} history link without disabling the recording bar`, () => {
+    created.length = 0;
+    dictationEngine = engine;
+    new StudioDictationAdapter({ unlinkHistory: true }).listen();
+    new StudioDictationAdapter().listen();
+    new StudioDictationAdapter({ chatId: null }).listen();
+    assert.deepEqual(created.map(({ options }) => options.chatId), [null, undefined, null]);
+    if (engine === "model") {
+      assert.deepEqual(created.map(({ options }) => options.hasRecordingBar), [true, true, false]);
+    }
+  });
+
   test(`a session language reaches the ${engine} dictation engine`, () => {
     created.length = 0;
     dictationEngine = engine;

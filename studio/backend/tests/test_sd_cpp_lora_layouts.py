@@ -11,6 +11,7 @@ import json
 import math
 import os
 import struct
+import sys
 
 import numpy as np
 import pytest
@@ -226,6 +227,102 @@ def test_underscore_names_go_to_sdcpp_as_published(tmp_path, family, key):
     original = {**_pair(key, "lora_down.weight", "lora_up.weight"), f"{key}.alpha": np.ones(1)}
     linked, tensors = _staged(tmp_path, original, family)
     assert linked and set(tensors) == set(original)
+
+
+@pytest.mark.parametrize(
+    "family, layer",
+    [
+        ("qwen-image", "img_in"),
+        ("qwen-image-edit", "time_text_embed.timestep_embedder.linear_1"),
+        ("qwen-image", "norm_out.linear"),
+        ("krea-2", "transformer_blocks.0.attn.to_gate"),
+        ("krea-2", "text_fusion.refiner_blocks.1.attn.to_gate"),
+        ("krea-2", "time_embed.linear_1"),
+        ("flux.1", "context_embedder"),
+        ("flux.1", "time_text_embed.text_embedder.linear_2"),
+        ("flux.1", "transformer_blocks.0.attn.norm_added_k"),
+    ],
+)
+@pytest.mark.parametrize("prefix", ["lora_unet_", "lycoris_"])
+def test_underscores_the_engine_would_split_become_layer_names(tmp_path, family, layer, prefix):
+    names = ("lora_down.weight", "lora_up.weight")
+    same, out = _staged(tmp_path, _pair(prefix + layer.replace(".", "_"), *names), family)
+    assert not same and set(out) == {f"transformer.{layer}.{part}" for part in names}
+
+
+@pytest.mark.parametrize(
+    "family, layer",
+    [
+        ("qwen-image", "proj_out"),
+        ("krea-2", "text_fusion.layerwise_blocks.0.ff.up"),
+        ("krea-2", "blocks.0.attn.wq"),
+        ("flux.1", "x_embedder"),
+        ("flux.1", "double_blocks.0.img_attn.qkv"),
+    ],
+)
+def test_lycoris_layers_outside_the_transformer_blocks_get_the_engines_prefix(family, layer):
+    key = f"lycoris_{layer.replace('.', '_')}.lokr_w1"
+    assert dl.native_lora_key(key, family) == f"transformer.{layer}.lokr_w1"
+    kept = "lycoris_transformer_blocks_0_attn_to_q.lokr_w1"
+    assert dl.native_lora_key(kept, family) == kept
+
+
+@pytest.mark.parametrize("family", ["flux.2-klein", "qwen-image", "krea-2", "flux.1"])
+def test_lowercase_a_and_b_reach_the_engine(tmp_path, family):
+    layer = "transformer.transformer_blocks.0.attn.to_q"
+    tensors = _pair(layer, "lora_a.weight", "lora_b.weight")
+    if family.startswith("flux"):
+        for other in "kv":
+            tensors |= _pair(f"{layer[:-1]}{other}", "lora_a.weight", "lora_b.weight")
+    same, out = _staged(tmp_path, tensors, family)
+    assert not same and len(out) == len(tensors)
+    assert {name.rsplit(".", 2)[1] for name in out} == {"lora_A", "lora_B"}
+
+
+@pytest.mark.parametrize("small", [False, True])
+def test_lowercase_names_keep_the_scale_and_the_row_order(tmp_path, small):
+    parts = [f"lora_{c.lower() if small else c}.weight" for c in "AB"]
+    tensors = _pair("transformer.norm_out.linear", *parts)
+    _, out = _staged(tmp_path, tensors, "flux.1", _config(r = RANK, lora_alpha = 4 * RANK))
+    up = tensors[f"transformer.norm_out.linear.{parts[1]}"].astype(np.float32)
+    want = np.concatenate([up[H // 2 :], up[: H // 2]])
+    assert np.array_equal(out["transformer.norm_out.linear.lora_B.weight"], want)
+    assert out["transformer.norm_out.linear.scale"] == [4.0]
+
+
+@pytest.mark.parametrize(
+    "family, stem, k",
+    [
+        ("flux.2-klein", "lora_unet_transformer_blocks_0_attn_to_", "transformer.transformer_blocks.0.attn.to_k"),
+        ("flux.1", "transformer.transformer_blocks.0.attn.to_", "transformer.transformer_blocks.0.attn.to_k"),
+        ("flux.1", "lora_unet_transformer_blocks_0_attn_to_", "lora_unet_transformer_blocks_0_attn_to_k"),
+    ],
+)  # fmt: skip
+def test_a_file_with_only_q_and_v_is_completed_and_keeps_its_alpha(tmp_path, family, stem, k):
+    tensors = {}
+    for layer in "qv":
+        tensors |= _pair(stem + layer, "lora_down.weight", "lora_up.weight")
+        tensors[f"{stem}{layer}.alpha"] = np.ones(1)
+    _, out = _staged(tmp_path, tensors, family)
+    assert len(out) == 8 and sum(key.endswith(".alpha") for key in out) == 2
+    assert not out[f"{k}.lora_A.weight"].any() and not out[f"{k}.lora_B.weight"].any()
+
+
+def test_a_local_file_is_checked_without_pytorch(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch", None)
+    src = tmp_path / "a.safetensors"
+    _write_safetensors(src, _pair("transformer.transformer_blocks.0.attn.to_q"), {"format": "pt"})
+    shapes = dl.lora_file_shapes(str(src))
+    assert sorted(map(tuple, shapes.values())) == [(RANK, H), (H, RANK)]
+
+
+@pytest.mark.parametrize("damage", [lambda raw: raw[:-1], lambda raw: raw[:40], lambda raw: b""])
+def test_a_cut_off_file_is_refused_when_its_header_is_read(tmp_path, damage):
+    src = tmp_path / "a.safetensors"
+    _write_safetensors(src, _pair("transformer.transformer_blocks.0.attn.to_q"), None)
+    src.write_bytes(damage(src.read_bytes()))
+    with pytest.raises(ValueError, match = "a.safetensors is not a complete .safetensors file"):
+        dl.lora_file_shapes(str(src))
 
 
 def test_the_older_diffusers_names_are_a_lora_not_a_replaced_layer(tmp_path):

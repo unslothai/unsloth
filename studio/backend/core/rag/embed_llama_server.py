@@ -223,12 +223,15 @@ class LlamaServerBackend:
     def _run_help(binary: str) -> str:
         """Uses the launch's loader env on macOS, else a loader error reads as help."""
         probe_env = None
-        if sys.platform == "darwin":
-            try:
-                from core.inference.llama_cpp import LlamaCppBackend
+        try:
+            from core.inference.llama_cpp import LlamaCppBackend
+            if sys.platform == "darwin":
                 probe_env = LlamaCppBackend._llama_server_env_for_binary(binary)
-            except Exception:  # noqa: BLE001 - probe with the inherited env
-                probe_env = None
+            else:
+                probe_env = child_env_without_native_path_secret()
+                LlamaCppBackend._drop_empty_llama_args(probe_env)
+        except Exception:  # noqa: BLE001 - probe with the inherited env
+            probe_env = None
         try:
             proc = subprocess.run(
                 [binary, "--help"],
@@ -672,6 +675,7 @@ class LlamaServerBackend:
         from core.inference.llama_cpp import LlamaCppBackend
 
         LlamaCppBackend._sanitize_p2p_env(env)
+        LlamaCppBackend._drop_empty_llama_args(env)
         strip_copy_serialize_default(env)
         strip_torch_blas_env(env)
         env["LLAMA_SET_ROWS"] = "1"

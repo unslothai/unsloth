@@ -18,14 +18,13 @@ export async function lastStep(
   goOn: () => void | Promise<void>,
 ): Promise<GalleryImage> {
   const drawn = await openPicture(await fetchGalleryBlob(made.url));
-  const done =
-    step.tool === "erase"
-      ? erasedFrom(source, drawn, step.strokes)
-      : step.tool === "extend"
-        ? extendedFrom(source, drawn, step.box)
-        : cutKeyBackground(source, drawn, KEY_COLORS[step.color]);
+  const done = await (step.tool === "erase"
+    ? erasedFrom(source, drawn, step.strokes)
+    : step.tool === "extend"
+      ? extendedFrom(source, drawn, step.box)
+      : cutKeyBackground(source, drawn, KEY_COLORS[step.color]));
   if (!done) throw step.tool === "extend" ? new NotDrawn() : new Error(translate("imageEdit.cutoutFailed"));
-  const image = toPng(done.picture);
+  const image = await toPng(done.picture);
   await goOn();
   const kept = await saveCopy({ image, workflow: step.tool === "extend" ? "resize" : step.tool, prompt: name, from });
   await deleteGalleryImage(made.id).catch(() => undefined);
