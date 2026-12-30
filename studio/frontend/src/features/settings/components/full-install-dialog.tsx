@@ -90,11 +90,7 @@ export function FullInstallDialog({
                 onConfirm();
               }}
             >
-              {t(
-                model
-                  ? "settings.general.fullInstall.installPyTorch"
-                  : "settings.general.fullInstall.confirmAction",
-              )}
+              {t("settings.general.fullInstall.installPyTorch")}
             </Button>
           )}
         </DialogFooter>

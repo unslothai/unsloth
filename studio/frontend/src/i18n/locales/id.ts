@@ -3599,13 +3599,12 @@ export const id = {
         descriptionCpu:
           "Instalasi ringan (GGUF). Tidak ditemukan GPU yang didukung, jadi instalasi lengkap menambahkan pelatihan di CPU.",
         action: "Tingkatkan ke instalasi lengkap",
-        confirmTitle: "Penyiapan pelatihan",
+        confirmTitle: "PyTorch perlu dipasang",
         confirmDescription:
-          "Pelatihan, ekspor, video, dan pembuatan gambar cepat memerlukan PyTorch (ruang disk 5 GB).",
+          "Pelatihan, ekspor, video, dan pembuatan gambar cepat memerlukan PyTorch, yang membutuhkan ruang disk 5 GB.",
         confirmDescriptionCpu:
-          "Pelatihan di CPU komputer ini memerlukan PyTorch (ruang disk 5 GB). Jauh lebih lambat daripada di kartu grafis.",
+          "Pelatihan di CPU komputer ini memerlukan PyTorch, yang membutuhkan ruang disk 5 GB. Jauh lebih lambat daripada di kartu grafis.",
         runCommand: "Tutup Unsloth, lalu jalankan ini di komputer tempat Unsloth terinstal:",
-        confirmAction: "Pasang",
         modelTitle: "Model ini memerlukan PyTorch",
         modelDescription: "PyTorch memakai ruang disk 5 GB. Versi GGUF berjalan tanpa PyTorch.",
         modelDescriptionNoGguf:

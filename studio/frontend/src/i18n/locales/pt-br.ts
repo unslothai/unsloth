@@ -3409,13 +3409,12 @@ export const ptBR = {
         descriptionCpu:
           "Instalação leve (GGUF). Nenhuma GPU compatível foi encontrada, então a instalação completa adiciona treinamento na CPU.",
         action: "Atualizar para a instalação completa",
-        confirmTitle: "Configurar o treinamento",
+        confirmTitle: "É preciso instalar o PyTorch",
         confirmDescription:
-          "Treinamento, exportação, vídeo e geração rápida de imagens precisam do PyTorch (5 GB de espaço em disco).",
+          "Treinamento, exportação, vídeo e geração rápida de imagens precisam do PyTorch, que ocupa 5 GB de espaço em disco.",
         confirmDescriptionCpu:
-          "O treinamento na CPU deste computador precisa do PyTorch (5 GB de espaço em disco). É muito mais lento do que em uma placa de vídeo.",
+          "O treinamento na CPU deste computador precisa do PyTorch, que ocupa 5 GB de espaço em disco. É muito mais lento do que em uma placa de vídeo.",
         runCommand: "Feche o Unsloth e execute isto no computador em que ele está instalado:",
-        confirmAction: "Instalar",
         modelTitle: "Este modelo precisa do PyTorch",
         modelDescription:
           "O PyTorch ocupa 5 GB de espaço em disco. A versão GGUF funciona sem ele.",

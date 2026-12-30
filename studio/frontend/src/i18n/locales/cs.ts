@@ -3616,13 +3616,12 @@ export const cs = {
         descriptionCpu:
           "Lehká instalace (GGUF). Nebyla nalezena podporovaná GPU, takže úplná instalace přidává trénování na CPU.",
         action: "Upgradovat na úplnou instalaci",
-        confirmTitle: "Nastavení trénování",
+        confirmTitle: "Je potřeba nainstalovat PyTorch",
         confirmDescription:
-          "Trénování, export, video a rychlé generování obrázků potřebují PyTorch (5 GB místa na disku).",
+          "Trénování, export, video a rychlé generování obrázků potřebují PyTorch, který zabere 5 GB místa na disku.",
         confirmDescriptionCpu:
-          "Trénování na procesoru tohoto počítače potřebuje PyTorch (5 GB místa na disku). Je mnohem pomalejší než na grafické kartě.",
+          "Trénování na procesoru tohoto počítače potřebuje PyTorch, který zabere 5 GB místa na disku. Je mnohem pomalejší než na grafické kartě.",
         runCommand: "Ukončete Unsloth a pak na počítači, kde je nainstalovaný, spusťte:",
-        confirmAction: "Nainstalovat",
         modelTitle: "Tento model potřebuje PyTorch",
         modelDescription: "PyTorch zabere 5 GB místa na disku. Verze GGUF funguje bez něj.",
         modelDescriptionNoGguf:

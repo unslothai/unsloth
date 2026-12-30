@@ -3603,13 +3603,12 @@ export const vi = {
         descriptionCpu:
           "Bản cài đặt nhẹ (GGUF). Không tìm thấy GPU được hỗ trợ, nên bản cài đặt đầy đủ bổ sung huấn luyện trên CPU.",
         action: "Nâng cấp lên bản cài đặt đầy đủ",
-        confirmTitle: "Thiết lập huấn luyện",
+        confirmTitle: "Cần cài đặt PyTorch",
         confirmDescription:
-          "Huấn luyện, xuất, video và tạo ảnh nhanh cần PyTorch (5 GB dung lượng đĩa).",
+          "Huấn luyện, xuất, video và tạo ảnh nhanh cần PyTorch, vốn cần 5 GB dung lượng đĩa.",
         confirmDescriptionCpu:
-          "Huấn luyện trên CPU của máy tính này cần PyTorch (5 GB dung lượng đĩa). Cách này chậm hơn nhiều so với card đồ họa.",
+          "Huấn luyện trên CPU của máy tính này cần PyTorch, vốn cần 5 GB dung lượng đĩa. Cách này chậm hơn nhiều so với card đồ họa.",
         runCommand: "Thoát Unsloth, sau đó chạy lệnh này trên máy tính đã cài đặt:",
-        confirmAction: "Cài đặt",
         modelTitle: "Mô hình này cần PyTorch",
         modelDescription:
           "PyTorch chiếm 5 GB dung lượng đĩa. Bản GGUF chạy được mà không cần PyTorch.",

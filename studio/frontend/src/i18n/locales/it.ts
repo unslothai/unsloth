@@ -3195,13 +3195,12 @@ export const it = {
         descriptionCpu:
           "Installazione leggera (GGUF). Non è stata trovata una GPU supportata, quindi l'installazione completa aggiunge l'addestramento sulla CPU.",
         action: "Passa all'installazione completa",
-        confirmTitle: "Configura l’addestramento",
+        confirmTitle: "PyTorch deve essere installato",
         confirmDescription:
-          "Addestramento, esportazione, video e generazione rapida di immagini richiedono PyTorch (5 GB di spazio su disco).",
+          "Addestramento, esportazione, video e generazione rapida di immagini richiedono PyTorch, che occupa 5 GB di spazio su disco.",
         confirmDescriptionCpu:
-          "L’addestramento sulla CPU di questo computer richiede PyTorch (5 GB di spazio su disco). È molto più lento che su una scheda grafica.",
+          "L’addestramento sulla CPU di questo computer richiede PyTorch, che occupa 5 GB di spazio su disco. È molto più lento che su una scheda grafica.",
         runCommand: "Chiudi Unsloth, poi esegui questo comando sul computer in cui è installato:",
-        confirmAction: "Installa",
         modelTitle: "Questo modello richiede PyTorch",
         modelDescription:
           "PyTorch occupa 5 GB di spazio su disco. La versione GGUF funziona senza.",

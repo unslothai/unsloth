@@ -3455,13 +3455,12 @@ export const he = {
         descriptionCpu:
           "התקנה קלה (GGUF). לא נמצא GPU נתמך, ולכן ההתקנה המלאה מוסיפה אימון על ה-CPU.",
         action: "שדרג להתקנה מלאה",
-        confirmTitle: "הגדרת אימון",
+        confirmTitle: "צריך להתקין את PyTorch",
         confirmDescription:
-          "אימון, ייצוא, וידאו ויצירת תמונות מהירה דורשים PyTorch (שטח דיסק של 5 GB).",
+          "אימון, ייצוא, וידאו ויצירת תמונות מהירה דורשים PyTorch, שדורש 5 GB של שטח דיסק.",
         confirmDescriptionCpu:
-          "אימון על המעבד של המחשב הזה דורש PyTorch (שטח דיסק של 5 GB). הוא איטי בהרבה מאשר על כרטיס מסך.",
+          "אימון על המעבד של המחשב הזה דורש PyTorch, שדורש 5 GB של שטח דיסק. הוא איטי בהרבה מאשר על כרטיס מסך.",
         runCommand: "סגרו את Unsloth ולאחר מכן הריצו את הפקודה הזו במחשב שבו הוא מותקן:",
-        confirmAction: "התקנה",
         modelTitle: "המודל הזה דורש PyTorch",
         modelDescription: "PyTorch תופס 5 GB של שטח דיסק. גרסת ה-GGUF פועלת בלעדיו.",
         modelDescriptionNoGguf: "PyTorch תופס 5 GB של שטח דיסק. למודל הזה אין גרסת GGUF.",

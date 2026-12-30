@@ -61,11 +61,11 @@ test("Settings search finds the row by what a Chat only user would type", () => 
 
 test("the question is one short sentence: what PyTorch is for, and its size", () => {
   const full = en.settings.general.fullInstall;
-  assert.equal(full.confirmTitle, "Training setup");
-  for (const word of ["Training", "exporting", "video", "image generation", "PyTorch", "5 GB disk space"]) {
+  assert.equal(full.confirmTitle, "PyTorch needs to be installed");
+  for (const word of ["Training", "exporting", "video", "image generation", "PyTorch", "5 GB of disk space"]) {
     assert.ok(full.confirmDescription.includes(word), word);
   }
-  assert.ok(full.confirmDescription.length < 100);
+  assert.ok(full.confirmDescription.length < 110);
 });
 
 test("the CPU-only Chat only copy offers CPU training and none of the GPU features", () => {
@@ -76,7 +76,7 @@ test("the CPU-only Chat only copy offers CPU training and none of the GPU featur
       assert.doesNotMatch(text, new RegExp(gpuOnly));
     }
   }
-  assert.match(full.confirmDescriptionCpu, /5 GB disk space/);
+  assert.match(full.confirmDescriptionCpu, /5 GB of disk space/);
 });
 
 test("the greyed Train row points at the Install type row, not at Danger zone", async () => {

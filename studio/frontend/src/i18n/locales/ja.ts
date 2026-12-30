@@ -3354,12 +3354,12 @@ export const ja = {
         descriptionCpu:
           "軽量インストール (GGUF)。対応 GPU が見つからないため、フルインストールでは CPU でのトレーニングが追加されます。",
         action: "フルインストールにアップグレード",
-        confirmTitle: "トレーニングの準備",
-        confirmDescription: "トレーニング、エクスポート、動画、高速な画像生成には PyTorch が必要です（ディスク容量 5 GB）。",
+        confirmTitle: "PyTorch のインストールが必要です",
+        confirmDescription:
+          "トレーニング、エクスポート、動画、高速な画像生成には PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。",
         confirmDescriptionCpu:
-          "このコンピュータの CPU でのトレーニングには PyTorch が必要です（ディスク容量 5 GB）。グラフィックカードよりもかなり遅くなります。",
+          "このコンピュータの CPU でのトレーニングには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。グラフィックカードよりもかなり遅くなります。",
         runCommand: "Unsloth を終了し、インストール先のコンピューターで次のコマンドを実行してください:",
-        confirmAction: "インストール",
         modelTitle: "このモデルには PyTorch が必要です",
         modelDescription: "PyTorch は 5 GB のディスク容量を使います。GGUF 版は PyTorch なしで動作します。",
         modelDescriptionNoGguf: "PyTorch は 5 GB のディスク容量を使います。このモデルに GGUF 版はありません。",

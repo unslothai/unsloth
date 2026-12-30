@@ -3426,13 +3426,12 @@ export const de = {
         descriptionCpu:
           "Schlanke Installation (GGUF). Es wurde keine unterstützte GPU gefunden, daher ergänzt die vollständige Installation Training auf der CPU.",
         action: "Auf vollständige Installation upgraden",
-        confirmTitle: "Training einrichten",
+        confirmTitle: "PyTorch muss installiert werden",
         confirmDescription:
-          "Training, Export, Video und schnelle Bilderzeugung brauchen PyTorch (5 GB Speicherplatz).",
+          "Training, Export, Video und schnelle Bilderzeugung brauchen PyTorch, das 5 GB Speicherplatz belegt.",
         confirmDescriptionCpu:
-          "Training auf der CPU dieses Computers braucht PyTorch (5 GB Speicherplatz). Es ist viel langsamer als auf einer Grafikkarte.",
+          "Training auf der CPU dieses Computers braucht PyTorch, das 5 GB Speicherplatz belegt. Es ist viel langsamer als auf einer Grafikkarte.",
         runCommand: "Beenden Sie Unsloth und führen Sie dann auf dem Computer, auf dem es installiert ist, diesen Befehl aus:",
-        confirmAction: "Installieren",
         modelTitle: "Dieses Modell braucht PyTorch",
         modelDescription:
           "PyTorch belegt 5 GB Speicherplatz. Die GGUF-Version läuft ohne PyTorch.",

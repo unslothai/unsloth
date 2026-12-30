@@ -3427,13 +3427,12 @@ export const en = {
         descriptionCpu:
           "Light install (GGUF). No supported GPU was found, so the full install adds training on the CPU.",
         action: "Upgrade to full install",
-        confirmTitle: "Training setup",
+        confirmTitle: "PyTorch needs to be installed",
         confirmDescription:
-          "Training, exporting, video and fast image generation need PyTorch (5 GB disk space).",
+          "Training, exporting, video and fast image generation need PyTorch, which needs 5 GB of disk space.",
         confirmDescriptionCpu:
-          "Training on this computer's CPU needs PyTorch (5 GB disk space). It is much slower than on a graphics card.",
+          "Training on this computer's CPU needs PyTorch, which needs 5 GB of disk space. It is much slower than on a graphics card.",
         runCommand: "Quit Unsloth, then run this on the computer it is installed on:",
-        confirmAction: "Install",
         modelTitle: "This model needs PyTorch",
         modelDescription:
           "PyTorch takes 5 GB of disk space. The GGUF version works without it.",

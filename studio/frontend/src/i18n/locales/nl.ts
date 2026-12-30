@@ -3636,13 +3636,12 @@ export const nl = {
         descriptionCpu:
           "Lichte installatie (GGUF). Er is geen ondersteunde GPU gevonden, dus de volledige installatie voegt training op de CPU toe.",
         action: "Upgraden naar volledige installatie",
-        confirmTitle: "Training instellen",
+        confirmTitle: "PyTorch moet worden geïnstalleerd",
         confirmDescription:
-          "Training, export, video en snelle beeldgeneratie hebben PyTorch nodig (5 GB schijfruimte).",
+          "Training, export, video en snelle beeldgeneratie hebben PyTorch nodig, dat 5 GB schijfruimte inneemt.",
         confirmDescriptionCpu:
-          "Training op de CPU van deze computer heeft PyTorch nodig (5 GB schijfruimte). Het is veel trager dan op een grafische kaart.",
+          "Training op de CPU van deze computer heeft PyTorch nodig, dat 5 GB schijfruimte inneemt. Het is veel trager dan op een grafische kaart.",
         runCommand: "Sluit Unsloth af en voer dit uit op de computer waarop het is geïnstalleerd:",
-        confirmAction: "Installeren",
         modelTitle: "Dit model heeft PyTorch nodig",
         modelDescription: "PyTorch neemt 5 GB schijfruimte in. De GGUF-versie werkt zonder.",
         modelDescriptionNoGguf:

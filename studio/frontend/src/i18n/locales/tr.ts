@@ -3593,13 +3593,12 @@ export const tr = {
         descriptionCpu:
           "Hafif kurulum (GGUF). Desteklenen bir GPU bulunamadı, bu nedenle tam kurulum CPU üzerinde eğitim ekler.",
         action: "Tam kuruluma yükselt",
-        confirmTitle: "Eğitim kurulumu",
+        confirmTitle: "PyTorch’un yüklenmesi gerekiyor",
         confirmDescription:
-          "Eğitim, dışa aktarma, video ve hızlı görüntü oluşturma için PyTorch gerekir (5 GB disk alanı).",
+          "Eğitim, dışa aktarma, video ve hızlı görüntü oluşturma için 5 GB disk alanı kaplayan PyTorch gerekir.",
         confirmDescriptionCpu:
-          "Bu bilgisayarın CPU’sunda eğitim için PyTorch gerekir (5 GB disk alanı). Ekran kartına göre çok daha yavaştır.",
+          "Bu bilgisayarın CPU’sunda eğitim için 5 GB disk alanı kaplayan PyTorch gerekir. Ekran kartına göre çok daha yavaştır.",
         runCommand: "Unsloth'tan çıkın, ardından bunu yüklü olduğu bilgisayarda çalıştırın:",
-        confirmAction: "Yükle",
         modelTitle: "Bu model PyTorch gerektiriyor",
         modelDescription: "PyTorch 5 GB disk alanı kaplar. GGUF sürümü onsuz çalışır.",
         modelDescriptionNoGguf: "PyTorch 5 GB disk alanı kaplar. Bu modelin GGUF sürümü yok.",

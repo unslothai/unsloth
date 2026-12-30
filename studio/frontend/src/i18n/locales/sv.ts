@@ -3536,13 +3536,12 @@ export const sv = {
         descriptionCpu:
           "Lätt installation (GGUF). Ingen GPU som stöds hittades, så den fullständiga installationen lägger till träning på CPU:n.",
         action: "Uppgradera till fullständig installation",
-        confirmTitle: "Ställ in träning",
+        confirmTitle: "PyTorch behöver installeras",
         confirmDescription:
-          "Träning, export, video och snabb bildgenerering behöver PyTorch (5 GB diskutrymme).",
+          "Träning, export, video och snabb bildgenerering behöver PyTorch, som tar 5 GB diskutrymme.",
         confirmDescriptionCpu:
-          "Träning på den här datorns CPU behöver PyTorch (5 GB diskutrymme). Det går mycket långsammare än på ett grafikkort.",
+          "Träning på den här datorns CPU behöver PyTorch, som tar 5 GB diskutrymme. Det går mycket långsammare än på ett grafikkort.",
         runCommand: "Avsluta Unsloth och kör sedan detta på datorn där det är installerat:",
-        confirmAction: "Installera",
         modelTitle: "Den här modellen behöver PyTorch",
         modelDescription: "PyTorch tar 5 GB diskutrymme. GGUF-versionen fungerar utan.",
         modelDescriptionNoGguf:
