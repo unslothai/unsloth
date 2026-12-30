@@ -149,6 +149,11 @@ def _h3_task_of(name: str) -> Optional[str]:
     return next((task for task in _H3_DEFAULT_FILES if leaf.startswith(f"minimax_h3_{task}")), None)
 
 
+def _h3_unusable(name: str) -> bool:
+    """Plain Q2_K broke the picture in every test clip, and the sound too with references. UD-Q2_K_XL is fine."""
+    return name.lower().endswith("-q2_k.gguf")
+
+
 def _h3_pick(pool: list[str], task: str) -> Optional[str]:
     from hub.utils.gguf import pick_best_gguf
 
@@ -184,9 +189,9 @@ def h3_default_file(
             for n in (*on_disk, *(_cached_names(repo_id) if repo_id else ()))
         }
         held = [n for n in names if n.replace("\\", "/").lower() in ready]
-        if task == "ref2va" and any("q2_k" not in n.lower() for n in names):
-            # Its clips were blurred and noise for sound, so one on disk does not save the download.
-            held = [n for n in held if "q2_k" not in n.lower()]
+        if not all(_h3_unusable(n) for n in names):
+            # A broken picture is no reason to save the download.
+            held = [n for n in held if not _h3_unusable(n)]
     for system_bytes in (_H3_SYSTEM_BYTES, 0):
         left = list(held)
         while left and (pick := _h3_pick(left, task)):

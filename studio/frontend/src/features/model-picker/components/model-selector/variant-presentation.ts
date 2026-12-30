@@ -53,10 +53,9 @@ function h3Presentation(
   return h3PresentationFor(variant.filename);
 }
 
-/** Q2 of the references file gave a blurred picture and noise for sound in every test clip, so Studio never suggests it. */
-export function isUnusableH3References(filename: string): boolean {
-  const h3 = h3PresentationFor(filename);
-  return h3?.group === "reference-media" && /^(?:ud-)?q2_k/i.test(h3.quantLabel);
+/** Plain Q2_K broke the picture in every test clip, and the sound too with references, so Studio never suggests it. */
+export function isUnusableH3Quant(filename: string): boolean {
+  return h3PresentationFor(filename)?.quantLabel.toLowerCase() === "q2_k";
 }
 
 const QUANT_TOKEN_RE = /^(?:ud-)?(?:bf16|f16|f32|q\d\w*|iq\d\w*|tq\d\w*)$/i;
@@ -140,16 +139,19 @@ export function groupGgufVariantsForPicker<T extends PresentableGgufVariant>(
     {
       key: "text-frames",
       title: "Text / first and last frames",
-      description:
-        "Generate from a prompt, optionally using first and last frame images.",
+      description: `Generate from a prompt, optionally using first and last frame images.${
+        textFrames.some((variant) => isUnusableH3Quant(variant.filename))
+          ? " Q2_K gives a broken picture; choose UD-Q2_K_XL or larger."
+          : ""
+      }`,
       variants: textFrames,
     },
     {
       key: "reference-media",
       title: "Reference media",
       description: `Generate using reference images, video, or audio.${
-        referenceMedia.some((variant) => isUnusableH3References(variant.filename))
-          ? " Q2_K gives a blurred picture and noise for sound; choose Q3_K or larger."
+        referenceMedia.some((variant) => isUnusableH3Quant(variant.filename))
+          ? " Q2_K gives a broken picture and noise for sound; choose Q3_K or larger."
           : ""
       }`,
       variants: referenceMedia,

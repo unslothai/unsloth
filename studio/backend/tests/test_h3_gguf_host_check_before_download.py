@@ -114,7 +114,7 @@ def _plan(name = Q3, **kwargs):
 def test_the_plan_names_the_quant_that_fits_and_keeps_its_sizes(host):
     plan = _plan()
     reason = plan["incompatible_reason"]
-    assert "34.3 GiB" in reason and "Q2_K" in reason and "26.9 GiB" in reason
+    assert "34.3 GiB" in reason and "UD-Q2_K_XL" in reason and "28.1 GiB" in reason
     assert plan["total_bytes"] == sum(
         FILES[n] for n in (Q3, h3.H3_QWEN_Q4, h3.H3_VIDEO_VAE, h3.H3_AUDIO_VAE)
     )
@@ -632,7 +632,8 @@ def test_a_slow_mac_is_told_before_the_download_how_long_a_clip_takes(host, mac,
 @pytest.mark.parametrize(
     "place, held, want",
     [
-        ("cache", ("Q8_0", "Q2_K"), "Q2_K"),
+        # Plain Q2_K renders a broken picture: only a folder without another file that fits falls to it.
+        ("cache", ("Q8_0", "Q2_K"), "UD-Q3_K_XL"),
         ("folder", ("Q8_0", "Q2_K"), "Q2_K"),
         ("cache", ("Q6_K", "Q5_0", "Q3_K"), "Q3_K"),
         ("folder", ("Q6_K", "Q5_0", "Q3_K"), "Q3_K"),
