@@ -566,3 +566,56 @@ def test_a_merged_export_into_the_lora_folder_holds_the_lora_once(base_dir, tmp_
     kept = os.path.join(folder, "lora_adapter_before_merge")
     assert os.path.isfile(os.path.join(kept, "adapter_model.safetensors"))
     assert [name for name, _ in model.named_parameters() if "lora_" in name]
+
+
+def test_a_quantized_export_leaves_other_exports_alone(base_dir, tmp_path):
+    quantization = pytest.importorskip("torchao.quantization")
+    model = _trained(base_dir)
+    want = _encode(model)
+    out, beside = tmp_path / "out", tmp_path / "out-torchao"
+    for folder, name in ((out, "adapter_model.bin"), (beside, "model.safetensors")):
+        folder.mkdir()
+        (folder / name).write_bytes(b"mine")
+    # Weights of an older export into the same folder: Transformers 5 writes model.safetensors beside them.
+    torch.save(SentenceTransformer(base_dir)[0].auto_model.state_dict(), out / "pytorch_model.bin")
+    model.save_pretrained_torchao(
+        str(out),
+        tokenizer = model.tokenizer,
+        torchao_config = quantization.Int8WeightOnlyConfig(),
+    )
+    assert [path.name for path in beside.iterdir()] == ["model.safetensors"]
+    assert (beside / "model.safetensors").read_bytes() == b"mine"
+    torch.testing.assert_close(
+        _encode(SentenceTransformer(str(out), device = "cpu")), want, atol = 2e-2, rtol = 2e-2
+    )
+
+
+def test_a_full_model_export_keeps_adapter_weights_it_did_not_write(base_dir, tmp_path):
+    quantization = pytest.importorskip("torchao.quantization")
+    (tmp_path / "out").mkdir()
+    mine = tmp_path / "out" / "adapter_model.safetensors"
+    mine.write_bytes(b"mine")
+    model = _load(base_dir)
+    model.save_pretrained_torchao(
+        str(tmp_path / "out"),
+        tokenizer = model.tokenizer,
+        torchao_config = quantization.Int8WeightOnlyConfig(),
+    )
+    assert mine.read_bytes() == b"mine"
+
+
+@pytest.mark.parametrize("quantized", [False, True])
+def test_an_encoder_in_its_own_folder_is_exported_there(base_dir, tmp_path, quantized):
+    model = _trained(base_dir)
+    model[0].save_in_root = False
+    want, out = _encode(model), str(tmp_path / "out")
+    if quantized:
+        config = pytest.importorskip("torchao.quantization").Int8WeightOnlyConfig()
+        model.save_pretrained_torchao(out, tokenizer = model.tokenizer, torchao_config = config)
+    else:
+        model.save_pretrained_merged(out, tokenizer = model.tokenizer)
+    files = os.listdir(os.path.join(out, "0_Transformer"))
+    assert not [name for name in files if name.startswith("adapter_")]
+    reloaded = SentenceTransformer(out, device = "cpu")
+    assert not [name for name, _ in reloaded.named_parameters() if "lora_" in name]
+    torch.testing.assert_close(_encode(reloaded), want, atol = 2e-2, rtol = 2e-2)

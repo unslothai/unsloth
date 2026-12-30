@@ -470,25 +470,41 @@ def _copy_sentence_encoder_for_merge(model, dtype):
 
 def _encoder_folder_without_lora(self, save_directory):
     """The folder an export of merged weights writes the encoder to; an adapter saved there before is moved aside."""
-    from ..save import _move_aside_lora_adapter
+    from ..save import _is_main_rank, _move_aside_lora_adapter
 
     encoder_dir = str(save_directory)
-    if not getattr(self[0], "save_in_root", False):
+    # sentence-transformers before 3.1 has no save_in_root and puts a Transformer in the root.
+    if not getattr(self[0], "save_in_root", type(self[0]).__name__ == "Transformer"):
         encoder_dir = os.path.join(encoder_dir, "0_" + type(self[0]).__name__)
-    _move_aside_lora_adapter(encoder_dir)
+    if _is_main_rank():
+        _move_aside_lora_adapter(encoder_dir)
     return encoder_dir
 
 
 def _remove_lora_files(folder):
     """Merged weights hold the LoRA: with its files beside them, Transformers 5 adds it again and Transformers 4 can
     load the original base instead."""
-    from ..save import _LORA_ADAPTER_FILES
+    from ..save import _LORA_ADAPTER_FILES, _is_main_rank
+
+    # An older adapter was moved aside, so a config here is of this save. Without one, the files are the user's.
+    if not _is_main_rank() or not os.path.isfile(os.path.join(folder, "adapter_config.json")):
+        return
     for name in _LORA_ADAPTER_FILES:
         path = os.path.join(folder, name)
         if os.path.isfile(path):
             os.remove(path)
 
 
+def _one_process_writes(fn):
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        from ..save import _ddp_export_once
+        return _ddp_export_once(fn.__name__.lstrip("_"))(fn)(self, *args, **kwargs)
+
+    return wrapper
+
+
+@_one_process_writes
 def _save_pretrained_torchao(
     self,
     save_directory,
@@ -507,22 +523,6 @@ def _save_pretrained_torchao(
     if hasattr(inner_model, "merge_and_unload"):
         inner_model = inner_model.merge_and_unload()
 
-    transformer_path = "0_Transformer"
-    modules_path = os.path.join(save_directory, "modules.json")
-    if os.path.exists(modules_path):
-        try:
-            with open(modules_path, "r", encoding = "utf-8") as f:
-                modules = json.load(f)
-            for m in modules:
-                if m.get("type", "").endswith("Transformer"):
-                    transformer_path = m.get("path", "")
-                    break
-        except:
-            pass
-
-    transformer_dir = os.path.join(save_directory, transformer_path)
-    transformer_dir = os.path.abspath(transformer_dir)
-
     if tokenizer is None:
         tokenizer = self.tokenizer
 
@@ -536,42 +536,35 @@ def _save_pretrained_torchao(
         finally:
             transformers.AutoModelForCausalLM = original_causal
 
-    with patch_unsloth_save():
-        unsloth_save_pretrained_torchao(
-            inner_model,
-            transformer_dir,
-            tokenizer = tokenizer,
-            torchao_config = torchao_config,
-            push_to_hub = push_to_hub,
-            token = token,
-        )
-
-    # Avoid `0_Transformer-torchao`; it was either this or fix modules.json.
-    torchao_dir = transformer_dir + "-torchao"
-    if os.path.exists(torchao_dir):
-        if not os.path.exists(transformer_dir):
-            os.makedirs(transformer_dir, exist_ok = True)
-
-        for item in os.listdir(torchao_dir):
-            s = os.path.join(torchao_dir, item)
-            d = os.path.join(transformer_dir, item)
-            if os.path.isdir(s):
-                shutil.copytree(s, d, dirs_exist_ok = True)
-            else:
-                shutil.copy2(s, d)
-
-        shutil.rmtree(torchao_dir)
-
-        if os.path.exists(os.path.join(transformer_dir, "pytorch_model.bin")):
-            safetensors_path = os.path.join(transformer_dir, "model.safetensors")
-            if os.path.exists(safetensors_path):
-                try:
-                    os.remove(safetensors_path)
-                except:
-                    pass
-
-    if not push_to_hub:
-        _remove_lora_files(encoder_dir)
+    transformer_dir = os.path.abspath(encoder_dir)
+    # It writes to "<folder>-torchao", which beside the export could be another export of the user.
+    parent = os.path.dirname(transformer_dir)
+    os.makedirs(parent, exist_ok = True)
+    temporary = tempfile.mkdtemp(prefix = ".unsloth-torchao-", dir = parent)
+    try:
+        written = transformer_dir if push_to_hub else os.path.join(temporary, "model")
+        with patch_unsloth_save():
+            unsloth_save_pretrained_torchao(
+                inner_model,
+                written,
+                tokenizer = tokenizer,
+                torchao_config = torchao_config,
+                push_to_hub = push_to_hub,
+                token = token,
+            )
+        if not push_to_hub:
+            # A model trained with a qat_scheme is written without the suffix.
+            written = next((d for d in (written + "-torchao", written) if os.path.isdir(d)), None)
+            if written is not None:
+                shutil.copytree(written, transformer_dir, dirs_exist_ok = True)
+                # Transformers would load these older weights instead of the new ones.
+                for name in ("model.safetensors", "model.safetensors.index.json"):
+                    stale = os.path.join(transformer_dir, name)
+                    if os.path.exists(stale) and not os.path.exists(os.path.join(written, name)):
+                        os.remove(stale)
+                _remove_lora_files(encoder_dir)
+    finally:
+        shutil.rmtree(temporary, ignore_errors = True)
 
     try:
         FastSentenceTransformer._add_unsloth_branding(save_directory)
@@ -858,15 +851,6 @@ def _files_written_since(folder, before):
 
     after = _folder_file_stamps(folder)
     return sorted(glob.escape(rel) for rel, stamp in after.items() if before.get(rel) != stamp)
-
-
-def _one_process_writes(fn):
-    @functools.wraps(fn)
-    def wrapper(self, *args, **kwargs):
-        from ..save import _ddp_export_once
-        return _ddp_export_once("save_pretrained_gguf")(fn)(self, *args, **kwargs)
-
-    return wrapper
 
 
 @_one_process_writes
@@ -3183,6 +3167,7 @@ class FastSentenceTransformer(FastModel):
                 st_model[0], getattr(st_model[0].auto_model, "config", None)
             )
 
+            @_one_process_writes
             def _save_pretrained_merged(
                 self,
                 save_directory,
@@ -3416,6 +3401,7 @@ class FastSentenceTransformer(FastModel):
             st_model.default_prompt_name = st_config.get("default_prompt_name")
             st_model.similarity_fn_name = st_config.get("similarity_fn_name")
 
+        @_one_process_writes
         def _save_pretrained_merged(
             self,
             save_directory,
@@ -3468,12 +3454,12 @@ class FastSentenceTransformer(FastModel):
                     safe_kwargs.pop(k, None)
 
                 merged_model = self[0].auto_model.merge_and_unload()
-                merged_model.save_pretrained(save_directory, **safe_kwargs)
+                merged_model.save_pretrained(encoder_dir, **safe_kwargs)
                 if tokenizer is not None:
-                    tokenizer.save_pretrained(save_directory)
+                    tokenizer.save_pretrained(encoder_dir)
             else:
                 self[0].auto_model.save_pretrained_merged(
-                    save_directory, tokenizer = tokenizer, **kwargs
+                    encoder_dir, tokenizer = tokenizer, **kwargs
                 )
 
             try:
