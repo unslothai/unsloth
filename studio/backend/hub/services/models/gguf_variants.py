@@ -2243,23 +2243,6 @@ async def get_gguf_variants_answer(
     hf_token: Optional[str] = None,
     include_cache_locations: bool = False,
 ) -> VariantsAnswer:
-    answer = await _gguf_variants_answer(
-        repo_id, prefer_local_cache, offline, local_path, hf_token, include_cache_locations
-    )
-    rows = answer.response.variants
-    if any("minimax_h3_" in str(v.filename).lower() for v in rows):
-        await listing_thread(True, _mark_task_defaults, repo_id, rows)
-    return answer
-
-
-async def _gguf_variants_answer(
-    repo_id: str,
-    prefer_local_cache: bool = False,
-    offline: bool = False,
-    local_path: Optional[str] = None,
-    hf_token: Optional[str] = None,
-    include_cache_locations: bool = False,
-) -> VariantsAnswer:
     access_options = {"offline": True} if offline else {}
     if local_path:
         if account_access.managed_account():
@@ -2294,7 +2277,15 @@ async def _gguf_variants_answer(
     )
 
 
-async def _listed_variants_answer(
+async def _listed_variants_answer(repo_id: str, *request) -> VariantsAnswer:
+    answer = await _scanned_variants_answer(repo_id, *request)
+    rows = answer.response.variants
+    if any("minimax_h3_" in str(v.filename).lower() for v in rows):
+        await listing_thread(True, _mark_task_defaults, repo_id, rows)
+    return answer
+
+
+async def _scanned_variants_answer(
     repo_id: str,
     prefer_local_cache: bool = False,
     offline: bool = False,
