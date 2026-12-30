@@ -4183,10 +4183,16 @@ class FastModel(FastBaseModel):
             # Granite-4 rms norms are stored as 16 bit, but norms are upcast to float32 anyway.
             os.environ["UNSLOTH_HIGH_PRECISION_LAYERNORM"] = "1"
             os.environ["UNSLOTH_DISABLE_STATIC_GENERATION"] = "1"
+            from ._model_repairs import repair_granite4_without_mamba
+
+            repair_granite4_without_mamba()
         elif "olmo2" in model_types_all and transformers_version < Version("4.50.0.dev0"):
             raise RuntimeError("Unsloth: OLMo-2 only works on transformers >= 4.50.0." + NIGHTLY)
         elif "olmo3" in model_types_all and transformers_version < Version("4.57.0.dev0"):
             raise RuntimeError("Unsloth: OLMo-3 only works on transformers >= 4.57.0." + LATEST)
+        elif "olmo3" in model_types_all:
+            from ._model_repairs import repair_olmo3_sliding_rope
+            repair_olmo3_sliding_rope()
         elif "falcon_h1" in model_types_all:
             # Mamba kernels error below float32, so Falcon-H1 needs TRITON_F32_DEFAULT = 'ieee'.
             register_custom_dtype(

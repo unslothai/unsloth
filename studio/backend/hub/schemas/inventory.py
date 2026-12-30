@@ -279,6 +279,8 @@ class LocalModelInfo(BaseModel):
     # {quant: capabilities}, keyed None for a standalone file
     _scan_chat_capabilities: dict[Optional[str], dict] = PrivateAttr(default_factory = dict)
     _scan_unfinished: bool = PrivateAttr(False)
+    _scan_gguf_unfinished: bool = PrivateAttr(False)
+    _scan_one_file_of: Optional[str] = PrivateAttr(None)
 
     id: str = Field(..., description = "Identifier to use for loading/training")
     inventory_id: Optional[str] = Field(
