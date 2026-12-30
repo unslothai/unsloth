@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
 
 from auth.authentication import get_current_subject
 from auth.policy import OwnerOnly
@@ -16,6 +15,7 @@ from core.external_import import llamacpp, setup, sources, sync
 from core.external_import import unsloth as unsloth_source
 from loggers import get_logger
 from utils.account_context import is_owner_context, via_api_key_context
+from utils.lazy_model import BaseModel
 from utils.utils import log_and_http_error
 
 router = APIRouter()

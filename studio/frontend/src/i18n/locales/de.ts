@@ -177,6 +177,7 @@ export const de = {
     modelReady: "{model} ist bereit zum Bearbeiten",
     failedModel: "{model} konnte nicht vorbereitet werden",
     moreModels: "Mit allen Modellen und Einstellungen bearbeiten",
+    getAnother: "Weiteres Modell herunterladen",
     thisComputer: "Dieser Computer",
     connected: "Verbunden",
     addReference: "Referenzbild hinzufügen",
@@ -3029,6 +3030,7 @@ export const de = {
         datasetsDescription: "Datasets und seine Abhängigkeiten für Vorschauen und die Verarbeitung vorbereiten.",
         mediaLabel: "Bild- und Videomodelle",
         mediaDescription: "Diffusers und gemeinsam genutzte Modellabhängigkeiten vorbereiten.",
+        mediaAutomatic: "Automatisch aktiviert, weil in den letzten 14 Tagen ein Bild- oder Videomodell geladen wurde.",
         advanced: "Erweitert",
         quantizationLabel: "Vorabprüfungen für die Bildquantisierung",
         quantizationDescription: "Die Unterstützung vor dem ersten Laden eines quantisierten Bildmodells prüfen. Kann den RAM-Verbrauch kurzzeitig erhöhen.",
@@ -3103,7 +3105,7 @@ export const de = {
           "Lädt ein in einer API-Anfrage genanntes GGUF herunter, das noch nicht vorhanden ist. Wer einen API-Schlüssel hat, kann dann Speicherplatz und Bandbreite verbrauchen.",
         keepKv: "Chat-Kontext über Entladungen hinweg behalten",
         keepKvDescription:
-          "Speichert den KV-Cache vor dem Entladen bei Inaktivität oder bevor ein Bild- oder Videomodell die GPU übernimmt, damit der Verlauf bei fortgesetzten Chats nicht erneut eingelesen werden muss. Bis zu 10 GB auf der Festplatte.",
+          "Speichert den KV-Cache vor dem Entladen bei Inaktivität oder bevor ein Bild- oder Videomodell die GPU übernimmt, damit der Verlauf bei fortgesetzten Chats nicht erneut eingelesen werden muss. Bis zu 32 GB auf der Festplatte.",
         keepKvKeywords: "kv cache kontext wechsel fortsetzen bild video",
         apiOnly: "Nur über die API geladene Modelle entladen",
         apiOnlyDescription:
@@ -8432,6 +8434,8 @@ export const de = {
         "Ein Vergleichsschritt ist fehlgeschlagen; die übrigen Nachrichten wurden nicht gesendet.",
       queueProgress: "Nachricht {current} / {total}",
       queuePausedDescription: "Die nächste Nachricht konnte nicht gesendet werden. Setze die Warteschlange fort, um es erneut zu versuchen.",
+      messageNotSent: "Nachricht nicht gesendet",
+      documentFailedDescription: "{name} konnte nicht verarbeitet werden. Du kannst die Nachricht trotzdem ohne die Datei senden.",
       messageNotQueued: "Nachricht wurde nicht eingereiht",
       messageNotQueuedDescription: "Der Chat oder die Einstellungen haben sich geändert. Sende sie erneut.",
       queueStartFailed: "Warteschlange konnte nicht gestartet werden",
@@ -9709,6 +9713,9 @@ export const de = {
       updating: "Wird aktualisiert…",
     },
     deleteImpact: {
+      localCounting: "Es wird geprüft, welche Dateien zu diesem Modell gehören…",
+      localFiles: "Dateien, die gelöscht werden: {count} ({size})",
+      localKept: "Gehört nicht zu diesem Modell und bleibt im Ordner: {names}",
       namesPair: "{first} und {second}",
       namesMore: "{first}, {second} und {count} weitere",
       blocked: "Dies sind gemeinsam genutzte Dateien, die {models} noch benötigt, daher können sie noch nicht entfernt werden. Lösche zuerst diese Modelle.",

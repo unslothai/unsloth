@@ -11,10 +11,11 @@ from typing import Any, Optional
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from auth.authentication import get_current_subject
 from loggers import get_logger
+from utils.lazy_model import BaseModel
 
 logger = get_logger(__name__)
 
@@ -340,8 +341,8 @@ def _catalog_match(catalog: list[dict], model_id: str) -> Optional[tuple[str, di
     return (wanted, row, True) if row is not None else None
 
 
-async def _chat_catalog() -> list[dict]:
-    rows = await _inference()._openai_catalog_objects(quant_pins = True)
+async def _chat_catalog(stale_ok: bool = False) -> list[dict]:
+    rows = await _inference()._openai_catalog_objects(quant_pins = True, stale_ok = stale_ok)
     return [e for e in rows if e.get("task") is None]
 
 
@@ -465,7 +466,7 @@ async def _lifecycle_answer(work, model_id: str, *, label: str):
 @router.get("/models", include_in_schema = False)
 @router.get("/models/", include_in_schema = False)
 async def manage_list_models(current_subject: str = Depends(get_current_subject)):
-    return {"object": "list", "data": await _chat_catalog()}
+    return {"object": "list", "data": await _chat_catalog(stale_ok = True)}
 
 
 @router.post("/models/load", include_in_schema = False)

@@ -12,6 +12,10 @@ DOUBLE_QUANT_4BIT_FACTOR = 3.6
 CUDA_OVERHEAD_BYTES = int(1.4 * 1024**3)
 NON_FLASH_ATTENTION_FACTOR = 12.0  # Eager attention score and workspace overhead.
 
+# Whisper pads every recording to 30 seconds, whatever max_seq_length says.
+WHISPER_ENCODER_ROWS = 1500
+WHISPER_DECODER_ROWS = 448
+
 LINEAR_ATTENTION_IMPLS = frozenset({"flash_attention_2", "sdpa", "flex_attention"})
 
 _SKIP_MODULE_TEXT_PREFIXES = frozenset(
@@ -111,6 +115,7 @@ class ModelArchConfig:
     block_auto_adjust_ff_dim: bool = False
     block_ffn_dim_multiplier: Optional[float] = None
     block_multiple_of: int = 1
+    whisper_decoder_layers: int = 0
 
 
 @dataclass
@@ -313,6 +318,13 @@ def extract_arch_config(hf_config) -> Optional[ModelArchConfig]:
     num_heads = getattr(text_config, "num_attention_heads", None)
     intermediate_size = getattr(text_config, "intermediate_size", None)
     vocab_size = getattr(text_config, "vocab_size", None)
+    is_whisper = getattr(text_config, "model_type", None) == "whisper"
+    if is_whisper:
+        # Only WhisperConfig aliases these to the common names; a raw config.json does not.
+        hidden_size, num_layers, num_heads, intermediate_size = (
+            getattr(text_config, name, None)
+            for name in ("d_model", "encoder_layers", "encoder_attention_heads", "encoder_ffn_dim")
+        )
 
     if isinstance(intermediate_size, (list, tuple)):
         intermediate_size = intermediate_size[0] if intermediate_size else None
@@ -450,6 +462,7 @@ def extract_arch_config(hf_config) -> Optional[ModelArchConfig]:
         block_auto_adjust_ff_dim = bool(getattr(text_config, "block_auto_adjust_ff_dim", False)),
         block_ffn_dim_multiplier = getattr(text_config, "block_ffn_dim_multiplier", None),
         block_multiple_of = getattr(text_config, "block_multiple_of", 1),
+        whisper_decoder_layers = is_whisper and getattr(text_config, "decoder_layers", None) or 0,
     )
 
 
@@ -624,6 +637,17 @@ def _lora_linear_dims(arch: ModelArchConfig, layer_idx: int) -> Dict[str, tuple[
     if has_v:
         dims["v_proj"] = (hd, kv_size)
     return dims
+
+
+def _whisper_linears(arch: ModelArchConfig) -> Dict[str, tuple[int, int, int]]:
+    hd, mlp = arch.hidden_size, arch.intermediate_size
+    layers = arch.num_hidden_layers + arch.whisper_decoder_layers
+    attentions = layers + arch.whisper_decoder_layers
+    return {
+        **{name: (attentions, hd, hd) for name in ("q_proj", "k_proj", "v_proj", "out_proj")},
+        "fc1": (layers, hd, mlp),
+        "fc2": (layers, mlp, hd),
+    }
 
 
 def _is_lora_attention_linear(arch: ModelArchConfig, name: str) -> bool:
@@ -874,7 +898,10 @@ def _compute_layer_elements(arch: ModelArchConfig):
     n_layers = arch.num_hidden_layers
     n_experts = _get_num_experts(arch)
 
-    if _uses_structured_layer_shapes(arch):
+    if arch.whisper_decoder_layers:
+        attn_total = 0
+        mlp_total = sum(n * i * o for n, i, o in _whisper_linears(arch).values())
+    elif _uses_structured_layer_shapes(arch):
         attn_total = 0
         per_layer_dense_mlp = []
         for layer_idx in range(n_layers):
@@ -1091,6 +1118,13 @@ def compute_lora_params(arch: ModelArchConfig, lora_rank: int, target_modules: l
     n_layers = arch.num_hidden_layers
     n_experts = _get_num_experts(arch)
 
+    if arch.whisper_decoder_layers:
+        return embedding_params + sum(
+            n * (i + o) * r
+            for name, (n, i, o) in _whisper_linears(arch).items()
+            if all_linear or name in selected_modules
+        )
+
     use_structured_shapes = _uses_structured_layer_shapes(arch)
     if use_structured_shapes:
         attn_total = 0
@@ -1291,6 +1325,13 @@ def compute_activation_bytes(
     gc_entry = GC_LAYER_MULTIPLIERS.get(gc_key, (None, None))
     full_ft_mult, lora_mult = gc_entry
     gc_multiplier = lora_mult if is_lora else full_ft_mult
+
+    if arch.whisper_decoder_layers:
+        encoder_layer = _per_layer_activation_bytes(arch, 0, batch_size, WHISPER_ENCODER_ROWS)
+        if gc_multiplier is not None:
+            return 2 * encoder_layer
+        decoder_layer = _per_layer_activation_bytes(arch, 0, batch_size, WHISPER_DECODER_ROWS)
+        return encoder_layer * n_layers + decoder_layer * arch.whisper_decoder_layers
 
     if gc_multiplier is None:
         effective_layers = n_layers

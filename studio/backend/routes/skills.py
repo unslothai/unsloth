@@ -5,7 +5,7 @@ import subprocess
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
-from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
+from pydantic import ConfigDict, StrictBool, StrictStr
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference.skill_links import (
@@ -37,6 +37,7 @@ from core.inference.skills import (
     update_skill,
 )
 from hub.services.models import account_access
+from utils.lazy_model import BaseModel
 
 
 router = APIRouter()

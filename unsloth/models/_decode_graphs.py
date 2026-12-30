@@ -6,11 +6,23 @@
 import contextlib
 import math
 import os
+import platform
 import sys
 import threading
 import weakref
 
 import torch
+
+try:
+    from ..out_of_memory import is_out_of_memory, out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
 
 try:
     from .._module_walk import modules_with, walk_modules, walk_parameters
@@ -365,15 +377,53 @@ def install_rollout_stop_check():
     return True
 
 
-# Native Windows CUDA capture is unverified.
-_STUDIO_DEFAULT_OK = sys.platform != "win32"
+def _studio_default_ok():
+    """True or False, or None on Windows x64 without ROCm: the card decides, once a model is on it."""
+    if sys.platform != "win32":
+        return True
+    if torch.version.hip is not None or platform.machine().upper() != "AMD64":
+        return False
+    return None
+
+
+_STUDIO_DEFAULT_OK = _studio_default_ok()
+# Compute capabilities timed on Windows: RTX 50.
+_WINDOWS_TIMED = {(12, 0)}
+
+
+def _model_cards(model):
+    places = getattr(model, "hf_device_map", None)
+    places = list(places.values()) if places else [getattr(model, "device", None)]
+    cards = set()
+    for place in places:
+        kind, _, index = str(place).partition(":")
+        if kind.isdigit():
+            cards.add(int(kind))
+        elif kind == "cuda":
+            cards.add(int(index) if index else torch.cuda.current_device())
+    return cards
+
+
+def default_on(model = None):
+    if _STUDIO_DEFAULT_OK is not None:
+        return _STUDIO_DEFAULT_OK
+    if not torch.cuda.is_initialized():
+        # A model on a card has started CUDA; asking must not.
+        return False
+    cards = range(torch.cuda.device_count()) if model is None else _model_cards(model)
+    return bool(cards) and all(
+        tuple(torch.cuda.get_device_capability(card)) in _WINDOWS_TIMED for card in cards
+    )
 
 
 class studio_generation(rl_generation):
-    __slots__ = ("_entered",)
+    __slots__ = ("model", "_entered")
+
+    def __init__(self, model = None):
+        self.model = model
 
     def __enter__(self):
-        self._entered = _STUDIO_DEFAULT_OK
+        self._entered = default_on(self.model)
         return super().__enter__() if self._entered else self
 
     def __exit__(self, *exc):
@@ -624,10 +674,14 @@ def _allocator(device):
         )
 
 
+# Windows moves memory of a full card to the PC's memory instead of failing.
+_WINDOWS_RESERVE_BYTES = 256 * 1024 * 1024 if sys.platform == "win32" else 0
+
+
 def _free_bytes(device):
     free, _ = torch.cuda.mem_get_info(device)
     allocated, reserved, _ = _allocator(device)
-    return free + reserved - allocated
+    return max(0, free - _WINDOWS_RESERVE_BYTES) + reserved - allocated
 
 
 def _empty_cache():
@@ -801,7 +855,7 @@ def generate_with_fallback(
 
     try:
         return attempt(False)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         graphed = graphs and graphable(model)
         if (
             # Eager: redone only to free kept int8 GGUF LoRA codes.
@@ -1253,6 +1307,7 @@ class _ModelGraphs:
         self.host_embedding = None
         # Padded batches: why their graph is off, and (generate() call, buffer, length) of the GPU padding.
         self.padded_off = None
+        self.no_memory = {}
         self.padding = None
         self.answer = None
         self.waited = {}
@@ -1262,6 +1317,22 @@ class _ModelGraphs:
         self.fingerprint = None
         # A pool whose graphs are all freed is released by the allocator: never reuse its handle.
         self.pool = None
+
+
+def _wait_for_memory(state, padded):
+    calls = min(2 * state.no_memory.get(padded, (0, 0, 0))[2], 64) or 1
+    state.no_memory[padded] = [GENERATION_EPOCH, calls, calls]
+
+
+def _waits_for_memory(state, padded):
+    wait = state.no_memory.get(padded)
+    if wait is None:
+        return False
+    if wait[0] != GENERATION_EPOCH:
+        # The epoch counts layers too: only its change between two decodes means another call.
+        wait[0] = GENERATION_EPOCH
+        wait[1] -= 1
+    return wait[1] > 0
 
 
 def _state(model):
@@ -1296,6 +1367,7 @@ def invalidate(model):
     for state in _states(model):
         state.clear()
         state.disabled = None
+        state.no_memory.clear()
     for module in model.modules():
         generic = module.__dict__.get("_unsloth_generic_decode_graphs")
         if generic is not None:
@@ -1317,6 +1389,7 @@ def release(model, modules = None):
             state.statics.clear()
             # Decided against the buffers / pool just dropped: the next decode re-checks.
             state.disabled = None
+            state.no_memory.clear()
         generic = d.get("_unsloth_generic_decode_graphs")
         if generic is not None:
             generic.invalidate()
@@ -1610,8 +1683,12 @@ def _int8_decode_masters(modules, K):
 
 
 def _adapter_state(modules):
+    from ._mamba_lora import _mixed_batch_adapter_names
+
     items = []
     for module in modules_with(modules, ("disable_adapters", "active_adapter")):
+        if _mixed_batch_adapter_names(module) is not None:
+            return None
         try:
             active = (
                 module.active_adapters
@@ -1683,7 +1760,7 @@ def _fill_keep(state, s, mask, bsz, kv_len, cap, device):
 
 def _padded_step(state, model, paged, attention_mask, kv_len):
     rows, _, bsz, n_kv_heads, head_dim = paged.shape
-    if not PADDED_GRAPH or state.padded_off is not None:
+    if not PADDED_GRAPH or state.padded_off is not None or _waits_for_memory(state, True):
         return False
     # full_mask() has looked at this call's mask: new tokens only add ones. transformers passes none without padding.
     full = attention_mask is None or getattr(attention_mask, "_unsloth_full", None)
@@ -1864,7 +1941,7 @@ def decode_step(
         state.eager_steps += 1
         state.generation_epoch = -1
         return None
-    if state.ineligible_epoch == GENERATION_EPOCH:
+    if state.ineligible_epoch == GENERATION_EPOCH or _waits_for_memory(state, False):
         state.eager_steps += 1
         return None
     if (
@@ -1962,19 +2039,27 @@ def decode_step(
             state.fingerprint = _fingerprint(model, layers, rope_len)
         except Exception as error:
             reason = f"capture failed: {type(error).__name__}: {error}"
-            if padded:
+            if is_out_of_memory(error):
+                _wait_for_memory(state, bool(padded))
+                state.eager_steps += 1
+            elif padded:
                 # The next step captures the graph that masks from Python.
                 state.padded_off = reason
                 state.eager_steps += 1
             else:
                 state.disabled = reason
             state.clear()
-            _reset_rng_capture_flag(device)
             if os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS_STRICT", "0") == "1":
+                _reset_rng_capture_flag(device)
                 raise
+            step = None
+        if step is None:
+            # It allocates: the error's traceback, gone only now, held the failed graph's memory.
+            _reset_rng_capture_flag(device)
             return None
         state.graphs[key] = step
         state.captures += 1
+        state.no_memory.pop(bool(padded), None)
     st = step.statics
     st.kv_len = kv_len
     st.mask = (

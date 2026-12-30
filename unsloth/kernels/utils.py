@@ -35,6 +35,7 @@ from .fp8 import _is_transposed_view as _nvfp4_is_transposed_view
 # UNSLOTH_NVFP4_TRACED_OPAQUE=0 restores the dense-dequantize order in matmul_lora.
 _NVFP4_TRACED_OPAQUE = os.environ.get("UNSLOTH_NVFP4_TRACED_OPAQUE", "1") != "0"
 from .nvfp4 import NVFP4QuantState, nvfp4_dequantize, nvfp4_linear, nvfp4_lora_first
+from ..out_of_memory import is_out_of_memory
 
 # torch.cuda.amp.custom_fwd is deprecated from 2.4.
 import torch
@@ -370,7 +371,7 @@ def float8_block_linear(
 ):
     """X @ W.t() for 128 x 128 block scales, else None; torchao's own kernel compiles 48 variants per weight shape."""
     if W.ndim != 2 or tuple(W.block_size) != (128, 128) or W.act_quant_kwargs is None:
-        return None
+        return float8_row_linear(X, W, bias)
     codes, scale = W.qdata, W.scale
     if _nvfp4_is_transposed_view(codes):
         # fp8_linear takes the scales in the stored layout and reads the orientation off the codes.
@@ -379,6 +380,47 @@ def float8_block_linear(
         X = X.to(torch_bfloat16)  # torchao's block kernel answers in bf16 too
     out = fp8_linear(X, codes, scale)
     return out if bias is None else out + bias.to(out.dtype)
+
+
+@functools.lru_cache(maxsize = None)
+def _mslk_multiplies_rows(device):
+    return (
+        device.type == "cuda"
+        and torch.cuda.get_device_capability(device) >= (9, 0)
+        and hasattr(torch.ops.mslk, "f8f8bf16_rowwise")
+    )
+
+
+def _torchao_has_own_row_kernel(W, device):
+    """mslk quantizes with another smallest scale than torch, so its layers stay with torchao."""
+    choice = getattr(W, "kernel_preference", None)
+    choice = getattr(choice, "value", choice)
+    if choice in (None, "auto"):
+        return _mslk_multiplies_rows(device)
+    return choice != "torch"
+
+
+def float8_row_linear(
+    X,
+    W,
+    bias = None,
+):
+    if _is_compiling() or type(X) is not torch_Tensor:
+        return None
+    operands = _fp8_add_operands(W, None)
+    if operands is None:
+        return None
+    from .fp8 import fp8_rowwise_eager_linear
+
+    act = W.act_quant_kwargs
+    if (
+        getattr(act, "hp_value_ub", None) is not None
+        or getattr(act, "float8_dtype", torch.float8_e4m3fn) != torch.float8_e4m3fn
+        or _torchao_has_own_row_kernel(W, X.device)
+    ):
+        return None
+    fast = getattr(W.mm_config, "use_fast_accum", False)
+    return fp8_rowwise_eager_linear(X, *operands, bias, fast, getattr(act, "hp_value_lb", None))
 
 
 def _fp8_add_operands(W, W_quant):
@@ -700,12 +742,17 @@ def get_lora_parameters_bias(proj, _master = False):
     if not isinstance(adapter, str):
         if len(adapter) > 1:
             raise ValueError("Unsloth: LoRA parameter extraction requires a single active adapter.")
-        adapter = adapter[0]
+        adapter = adapter[0] if adapter else None
 
+    # A different active adapter may not target this projection. PEFT then runs just its base.
+    try:
+        A = proj.lora_A[adapter].weight
+    except KeyError:
+        return W, W_quant, None, None, None, base_layer.bias
     return (
         W,
         W_quant,
-        proj.lora_A[adapter].weight,
+        A,
         proj.lora_B[adapter].weight,
         proj.scaling[adapter],
         base_layer.bias,
@@ -967,7 +1014,7 @@ def _nf4_kernels_failed(error):
     global _USE_NF4_KERNELS
     if (
         torch.compiler.is_compiling()
-        or isinstance(error, torch.cuda.OutOfMemoryError)
+        or is_out_of_memory(error)
         or type(error).__module__.startswith("torch._dynamo")
     ):
         return False

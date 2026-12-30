@@ -375,7 +375,7 @@ def load_refusal(
     label = getattr(fam, "label", None) or getattr(fam, "name", None) or "this model"
     from . import video_gguf_lora, video_sd_cpp
 
-    if video_sd_cpp.runs_natively(fam, kind):
+    if kind != "pipeline" and video_sd_cpp.torch_absent():
         return video_sd_cpp.torch_required_for(f"A LoRA on {label}")
     if kind != "pipeline" and not video_gguf_lora.supported(fam, kind):
         what = "GGUF" if kind == "gguf" else "single-file"
@@ -753,6 +753,7 @@ def resolve(
     """With ``expert_pair`` every spec must be a catalog pair, whose ``path_2`` adapts ``transformer_2``."""
     from core.inference import diffusion_lora
     from core.inference.lora_repo_files import made_for_another
+    from core.inference.peft_names import adapter_names
 
     resolved = diffusion_lora.resolve_specs(
         [(i, w) for (i, w) in specs if w != 0],
@@ -768,15 +769,9 @@ def resolve(
             f"GGUF LoRA adapters cannot be baked into a video model ({', '.join(bad)}); use a .safetensors adapter."
         )
     out: list[tuple[str, str, float]] = []
-    seen: set[str] = set()
-    for r in resolved:
+    for name, r in zip(adapter_names(r.alias for r in resolved), resolved):
         if bool(r.path_2) != expert_pair:
             raise diffusion_lora.LoraSelectionError(_pair_mismatch(r.id, expert_pair))
-        name, n = r.alias, 1
-        while name in seen:
-            n += 1
-            name = f"{r.alias}_{n}"
-        seen.add(name)
         for path in filter(None, (r.path, r.path_2)):
             _fetch_hub_adapter_config(path, hf_token, local_files_only)
             if family == "minimax-h3" and Path(path).name == "adapter.safetensors":

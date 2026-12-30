@@ -3340,6 +3340,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       [hubResults, recommended],
     ),
     open && viewed === RECOMMENDED_TAB,
+    hubResults,
   );
   // MLX sizes need the file listing, not the Hub listing's estimate.
   const hubListedSizes = useMemo(() => {
@@ -4996,7 +4997,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         }),
         successMessage: t("composerModelPicker.dialogs.deleted", { model: row.label }),
         disabled: row.loaded || source?.deleteDisabled,
-        onConfirm: () => deleteLocalModel(local.path, local.id),
+        local: { path: local.path, id: local.inventory_id ?? local.id },
+        onConfirm: () => deleteLocalModel(local.path, local.inventory_id ?? local.id),
         onDeleted: () => {
           void inventory.refreshInventory();
           source?.onFoldersChange();

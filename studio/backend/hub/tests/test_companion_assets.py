@@ -1129,6 +1129,118 @@ def test_h3_cleanup_preserves_unknown_weights_alongside_sidecars(monkeypatch, na
     assert excinfo.value.status_code == 409
 
 
+H3_IMAGE = "MiniMaxAI/MiniMax-H3-Image"
+H3_GGUF = "unsloth/MiniMax-H3-GGUF"
+H3_VAE = ("vae/official/minimax_h3_video_vae_fp16.safetensors", 5_207_808_496)
+H3_AUDIO = ("vae/official/minimax_h3_audio_vae_fp32.safetensors", 605_254_808)
+H3_QUANT_GGUF = ("minimax_h3_fl2va_pruned-Q4_K.gguf", 99_000)
+H3_SHARDS = [
+    (f"vae/diffusion_pytorch_model-0000{i}-of-00003.safetensors", 5_000) for i in (1, 2, 3)
+]
+_DENOISER = ("transformer/diffusion_pytorch_model-00001-of-00014.safetensors", 50_000)
+
+
+@pytest.mark.parametrize("dense", [False, True])
+@pytest.mark.parametrize("video", [False, True])
+def test_the_h3_image_model_keeps_the_encoder_it_shares_with_the_video_model(
+    monkeypatch, video, dense
+):
+    base = [("model_index.json", 400), ("vae/diffusion_pytorch_model.safetensors", 2_000)]
+    repos = [_repo(H3_IMAGE, [*base, _DENOISER] if dense else base), _repo(H3_QUANT, H3_ASSETS[1:])]
+    if not dense:
+        denoiser = ("MiniMax-H3-Image-INT8-ConvRot.safetensors", 20_300)
+        repos.append(_repo("unsloth/MiniMax-H3-Image-FP8", [denoiser]))
+    if video:
+        repos.append(_repo(H3_BASE, [_DENOISER, *H3_SHARDS]))
+    _install(monkeypatch, *repos)
+    want = [H3_IMAGE, H3_BASE] if video else [H3_IMAGE]
+    assert companion_cleanup.companion_dependents(H3_QUANT) == want
+    assert H3_QUANT not in _offered()
+
+
+def test_an_h3_image_gguf_does_not_hold_the_encoder_only_the_pipeline_reads(monkeypatch):
+    image = _repo("unsloth/MiniMax-H3-Image-GGUF", [("minimax_h3_image_pruned-Q4_K_M.gguf", 9)])
+    _install(monkeypatch, image, _repo(H3_QUANT, H3_ASSETS[1:]))
+    assert companion_cleanup.companion_dependents(H3_QUANT) == []
+    assert set(_offered()) == {H3_QUANT}
+
+
+def _h3_on_disk(cache, repo_id, files):
+    """The loader's VAE check reads the folder, so these files exist."""
+    repo = _repo(repo_id, files, cache = str(cache))
+    index = {"weight_map": {str(i): Path(name).name for i, (name, _size) in enumerate(H3_SHARDS)}}
+    for file in repo.revisions[0].files:
+        path = Path(file.file_path)
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_text(json.dumps(index) if path.name.endswith(".index.json") else "{}")
+    return repo
+
+
+_META = [("vae/config.json", 1), ("vae/diffusion_pytorch_model.safetensors.index.json", 1)]
+
+
+@pytest.mark.parametrize("denoiser", [[], [_DENOISER]], ids = ["int8", "bf16"])
+@pytest.mark.parametrize(
+    "vae, elsewhere, held",
+    [
+        (_META[:1], [], True),
+        ([*_META, *H3_SHARDS], [], False),
+        ([*_META, *H3_SHARDS[:2]], [], True),
+        (H3_SHARDS, [], True),
+        ([], [*_META, *H3_SHARDS], False),
+        ([*_META, *H3_SHARDS[:2]], [*_META, *H3_SHARDS[2:]], True),
+    ],
+    ids = ["config-only", "whole", "half", "no-config", "other-cache", "split-over-caches"],
+)
+@pytest.mark.parametrize("other", [H3_BASE, "MiniMaxAI/MiniMax-H3"])
+def test_the_h3_pipeline_keeps_the_hosted_vae_only_without_the_released_one(
+    monkeypatch, tmp_path, denoiser, vae, elsewhere, held, other
+):
+    audio = ("audio_vae/diffusion_pytorch_model.safetensors", 700)
+    repos = [
+        _h3_on_disk(tmp_path / "a", H3_BASE, [audio, *denoiser, *vae]),
+        _repo(H3_QUANT, H3_ASSETS),
+        _repo(H3_GGUF, [H3_QUANT_GGUF, H3_VAE, H3_AUDIO]),
+    ]
+    if elsewhere:
+        repos.append(_h3_on_disk(tmp_path / "b", other, elsewhere))
+    _install(monkeypatch, *repos)
+    dependents = companion_cleanup.companion_dependents(H3_GGUF)
+    assert (H3_BASE in dependents) is held
+    if not held:
+        assert dependents == []
+        return
+    with pytest.raises(HTTPException) as excinfo:
+        deletion._delete_cached_model_blocking(H3_GGUF, None, None)
+    assert excinfo.value.status_code == 400
+    impact = asyncio.run(companion_cleanup.delete_impact_response(H3_GGUF, "Q4_K"))
+    assert impact["blocked_by"] == []
+
+
+def test_another_h3_gguf_keeps_the_hosted_vaes(monkeypatch, tmp_path):
+    other = "leejet/MiniMax-H3-GGUF"
+    _install(
+        monkeypatch,
+        _repo(other, [("minimax_h3_fl2va-Q4_K_M.gguf", 99_000)]),
+        _h3_on_disk(tmp_path, H3_BASE, [_DENOISER, *_META, *H3_SHARDS]),
+        _repo(H3_GGUF, [H3_VAE, H3_AUDIO]),
+    )
+    assert companion_cleanup.companion_dependents(H3_GGUF) == [other]
+    assert _offered() == {}
+
+
+@pytest.mark.parametrize("files", [[H3_VAE], [H3_AUDIO], [H3_VAE, H3_AUDIO]])
+@pytest.mark.parametrize("old", [False, True])
+def test_h3_vaes_left_without_a_model_are_offered(monkeypatch, files, old):
+    if old:
+        files = [(name.replace("/official/", "/"), size) for name, size in files]
+    _install(monkeypatch, _repo(H3_GGUF, files), _repo(H3_QUANT, H3_ASSETS))
+    assert set(_offered()) == {H3_GGUF, H3_QUANT}
+    _install(monkeypatch, _repo(H3_GGUF, [H3_QUANT_GGUF, *files]))
+    assert _offered() == {}
+    assert companion_cleanup.companion_dependents(H3_GGUF) == []
+
+
 def test_h3_metadata_only_pipeline_does_not_pin_orphan_sidecars(monkeypatch):
     _install(monkeypatch, _repo(H3_BASE, [("model_index.json", 400)]), _repo(H3_QUANT, H3_ASSETS))
     assert companion_cleanup.companion_dependents(H3_QUANT) == []
@@ -1499,7 +1611,10 @@ def test_nothing_an_install_reads_is_offered_while_it_is_cached(monkeypatch, sha
     _install(monkeypatch, *repos)
     assert _offered() == {}
     for repo in repos:
-        if repo.repo_id.lower() in companion_assets._hosted_component_table():
+        if (
+            repo.repo_id != H3_GGUF
+            and repo.repo_id.lower() in companion_assets._hosted_component_table()
+        ):
             assert companion_cleanup.companion_dependents(repo.repo_id) != []
 
 
@@ -1541,7 +1656,7 @@ def test_nothing_an_install_reads_is_offered_across_two_roots(monkeypatch, shape
     hosted = companion_assets._hosted_component_table()
     assert not {r.lower() for r in _offered()} & set(hosted)
     for repo in repos:
-        if repo.repo_id.lower() in hosted:
+        if repo.repo_id != H3_GGUF and repo.repo_id.lower() in hosted:
             assert companion_cleanup.companion_dependents(repo.repo_id) != []
 
 

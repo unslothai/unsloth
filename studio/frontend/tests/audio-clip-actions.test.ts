@@ -85,13 +85,14 @@ async function page(
     "@/features/library/favorites-store": {
       useLibraryFavoritesStore: store({ ids: new Set() }),
     },
-    "@/features/create/create-store": { useCreateView: view },
+    "@/features/create/create-store": { useCreateView: view, panelShown: () => false },
+    "@/features/create/use-wall-stacks": { useRests: () => false },
     "@/features/create/wall-sort": { inOrder: (made: object) => made },
     "@/features/settings": { prefersReducedMotion: () => true },
     "@/lib/utils": { cn: () => "" },
     "../components/with-clip": { useClip: () => null },
     "../records/use-record": record,
-    "./clip-list": { ClipList: "ClipList", clipsFound: list.clipsFound },
+    "./clip-list": { ...list, ClipList: "ClipList" },
     "./examples": {
       Examples: "Examples",
       useExamples: () => ({ examples: [], removed: [] }),
@@ -159,7 +160,7 @@ async function card(
     },
     "@/features/library/audio-playback": {
       SKIP_S: 10,
-      usePlayback: () => ({ playing: false }),
+      usePlayback: () => ({ playing: false }), usePlaybackOf: () => "off",
     },
     "@/features/library/favorites-store": {
       useLibraryFavoritesStore: store({ ids: new Set() }),

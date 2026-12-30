@@ -55,6 +55,7 @@ def _generic_save():
         os = os,
         json = json,
         torch = torch,
+        _device_supports_bf16 = torch.cuda.is_bf16_supported,
         re = re,
         threading = __import__("threading"),
         nullcontext = contextlib.nullcontext,

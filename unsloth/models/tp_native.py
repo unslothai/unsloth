@@ -2695,12 +2695,14 @@ def _moe_post_hook(module, args, output):
 # Uneven E is padded with zero experts the router never selects; inexact blocks keep the replicated path.
 _MOE_SHARD_ENV = "UNSLOTH_TP_MOE_SHARD"
 _EXPERT_CALL = ("hidden_states", "top_k_index", "top_k_weights")
-# gpt-oss uses router_indices / routing_weights, Mxfp4StackedExperts topk_idx / topk_weight.
+# gpt-oss: router_indices / routing_weights, Mxfp4StackedExperts: topk_idx / topk_weight, NemoChonk: x / weights.
 _EXPERT_CALL_ALIASES = {
     "router_indices": "top_k_index",
     "routing_weights": "top_k_weights",
     "topk_idx": "top_k_index",
     "topk_weight": "top_k_weights",
+    "x": "hidden_states",
+    "weights": "top_k_weights",
 }
 _EXPERT_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
 # Frozen block-FP8 expert codes and e8m0 scale grids: sliced by expert, never computed on here.
@@ -7211,16 +7213,18 @@ def _checkpoint_index(name, kwargs):
         with safe_open(path, framework = "pt", device = "cpu") as f:
             return {key: path for key in f.keys()}
 
+    from ._weight_file import checkpoint_file_taken
+
     if os.path.isdir(name):
         root = os.path.join(name, sub)
-        index = os.path.join(root, "model.safetensors.index.json")
-        if os.path.isfile(index):
-            with open(index, encoding = "utf-8") as f:
+        file = checkpoint_file_taken(root, kwargs.get("config"))
+        path = os.path.join(root, file or "")
+        if os.path.isfile(path):
+            if not file.endswith(".index.json"):
+                return keys_of(path)
+            with open(path, encoding = "utf-8") as f:
                 weight_map = json.load(f)["weight_map"]
             return {k: os.path.join(root, v) for k, v in weight_map.items()}
-        single = os.path.join(root, "model.safetensors")
-        if os.path.isfile(single):
-            return keys_of(single)
         raise ValueError(
             f"Unsloth: tensor parallel sharded loading needs a safetensors checkpoint; none in {root}."
         )
@@ -7237,9 +7241,13 @@ def _checkpoint_index(name, kwargs):
         index = hf_hub_download(name, "model.safetensors.index.json", **hub)
     except Exception:
         index = None
-    if index is None:
-        return keys_of(hf_hub_download(name, "model.safetensors", **hub))
-    with open(index, encoding = "utf-8") as f:
+    path = index or hf_hub_download(name, "model.safetensors", **hub)
+    file = checkpoint_file_taken(os.path.dirname(path), kwargs.get("config"))
+    if file != os.path.basename(path):
+        path = hf_hub_download(name, file, **hub)
+    if not file.endswith(".index.json"):
+        return keys_of(path)
+    with open(path, encoding = "utf-8") as f:
         weight_map = json.load(f)["weight_map"]
     paths = {v: hf_hub_download(name, v, **hub) for v in sorted(set(weight_map.values()))}
     return {k: paths[v] for k, v in weight_map.items()}
@@ -7789,14 +7797,14 @@ def _cut_expert_stacks(
     size = None,
 ):
     """Cuts every stack of a block or none: one cut stack would leave it unshardable."""
+    if any(p is not None and p.is_meta for p in module._parameters.values()):
+        return 0, 0
     finalize = getattr(module, "finalize_packed", None)
     if experts_only and callable(finalize):
-        # no-op until the last raw tensor is set; the cut needs the packed stacks.
+        # Only once every raw tensor is set: PEFT nests the expert LoRAs in the order of the packed stacks.
         finalize()
     params = {n: p for n, p in module._parameters.items() if p is not None}
-    if not params or any(
-        p.is_meta or getattr(p, _EXPERT_PRELOAD, None) is not None for p in params.values()
-    ):
+    if not params or any(getattr(p, _EXPERT_PRELOAD, None) is not None for p in params.values()):
         return 0, 0
     # Tensor parallel cannot regather packed stacks: only expert parallel accepts them.
     if expert_shard_problem(block, tp, packed = experts_only) is not None:
@@ -9210,7 +9218,7 @@ def _tp_grpo_independent_rollout(trainer):
 def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
     """Resize TRL's GRPO / RLOO RepeatSampler, which counts each tp rank as a data rank."""
     args = trainer.args
-    num_generations = getattr(args, "num_generations", None)
+    num_generations = getattr(trainer, "num_generations", getattr(args, "num_generations", None))
     steps = getattr(args, "steps_per_generation", None)
     # Group-advantage trainers only: SDFT shares the sampler, not the group mean.
     if (
@@ -9257,8 +9265,10 @@ def _tp_grpo_eval_batch(trainer, dp_size):
         or _env_data_layout() is not None
     ):
         return
-    generations = getattr(args, "num_generations_eval", None) or getattr(
-        args, "num_generations", None
+    generations = (
+        getattr(trainer, "num_generations_eval", None)
+        or getattr(args, "num_generations_eval", None)
+        or getattr(trainer, "num_generations", getattr(args, "num_generations", None))
     )
     if not generations:
         return

@@ -3,7 +3,9 @@
 
 """Connections load sqlite-vec and raise RagExtensionUnavailable on failure, never at import."""
 
+import importlib.util
 import logging
+import os
 import re
 import sqlite3
 import threading
@@ -16,14 +18,22 @@ logger = logging.getLogger(__name__)
 from storage import sqlite_gate
 from utils.paths import rag_db_path, ensure_dir
 
-# Optional dep imported unconditionally: import must never crash this module.
-try:
-    import sqlite_vec
-    RAG_AVAILABLE = True
-except Exception as exc:  # noqa: BLE001 - any import failure disables RAG
-    sqlite_vec = None
-    RAG_AVAILABLE = False
-    logger.warning("RAG unavailable: sqlite-vec could not be imported (%s)", exc)
+
+class _SqliteVec:
+    """Not imported: the package loads NumPy, which its SQLite extension does not need."""
+
+    def __init__(self, folder: str) -> None:
+        self._library = os.path.join(folder, "vec0")
+
+    def load(self, conn: sqlite3.Connection) -> None:
+        conn.load_extension(self._library)
+
+
+_spec = importlib.util.find_spec("sqlite_vec")
+RAG_AVAILABLE = _spec is not None and _spec.origin is not None
+sqlite_vec = _SqliteVec(os.path.dirname(_spec.origin)) if RAG_AVAILABLE else None
+if not RAG_AVAILABLE:
+    logger.warning("RAG unavailable: sqlite-vec is not installed")
 
 _RAG_UNAVAILABLE_MSG = "RAG unavailable: sqlite-vec extension could not be loaded"
 

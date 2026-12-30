@@ -2503,7 +2503,8 @@ const LocalModelDeviceRow = memo(function LocalModelDeviceRow({
                     ),
                     successMessage: `Deleted ${name}`,
                     disabled: deleteDisabled,
-                    onConfirm: () => deleteLocalModel(m.path, m.id),
+                    local: { path: m.path, id: m.inventory_id ?? m.id },
+                    onConfirm: () => deleteLocalModel(m.path, m.inventory_id ?? m.id),
                     onDeleted: () => actions.get().refreshLocalModelsList(),
                   }
                 : undefined
@@ -3003,6 +3004,11 @@ function GgufVariantExpander({
   // The server sizes the shared GPU only, not a card picked beside it.
   const largestMediaGb = hostPooledMemory ? mediaGgufMaxGb?.[repoId.toLowerCase()] : undefined;
 
+  const ladderFitOf = useCallback(
+    (sizeBytes: number) =>
+      classifyMediaGgufFit(sizeBytes, gpuGb ?? 0, mediaRamBudgetGb(systemRamGb ?? 0, hostPooledMemory)),
+    [gpuGb, systemRamGb, hostPooledMemory],
+  );
   const getGgufFit = useCallback(
     (sizeBytes: number): GgufFitClass => {
       // A known zero budget (e.g. Vulkan) means OOM, distinct from not probed yet.
@@ -3067,6 +3073,8 @@ function GgufVariantExpander({
         anyBudget: anyBudgetGb,
         budgetKnown,
         cardGb,
+        largestGb: largestMediaGb,
+        ladderFitOf,
         hostQuantLadder,
         vulkanCardGb,
         repoId,
@@ -3079,6 +3087,8 @@ function GgufVariantExpander({
       budgetKnown,
       getGgufFit,
       cardGb,
+      largestMediaGb,
+      ladderFitOf,
       hostQuantLadder,
       vulkanCardGb,
       repoId,
@@ -3156,12 +3166,20 @@ function GgufVariantExpander({
     }
     return Array.from(byKey.values());
   }, [displayVariants, recommendedQuantForVariant]);
+  // Free memory reorders the rows with every poll; only another file is another question.
+  const footprintFiles = JSON.stringify(
+    footprintVariants.map((v) => [v.filename, v.dependency_key, v.downloaded, ggufVariantExpectedBytes(v)]),
+  );
   const [companionBytesByKey, setCompanionBytesByKey] = useState<
     Map<string, number>
   >(() => new Map());
+  const sizedRepo = useRef(repoId);
   useEffect(() => {
     let cancelled = false;
-    setCompanionBytesByKey(new Map());
+    if (sizedRepo.current !== repoId) {
+      sizedRepo.current = repoId;
+      setCompanionBytesByKey(new Map());
+    }
     // Resolve local paths too: only the checkpoint is on disk, and its remote base is the larger half.
     if (!resolveDownloadFootprint || !variantsAreGguf) {
       return () => {
@@ -3189,13 +3207,14 @@ function GgufVariantExpander({
               ? footprint.checkpointBytes
               : expectedBytes;
           const companion = footprint.requiredBytes - checkpoint;
-          if (Number.isFinite(companion) && companion > 0) {
-            setCompanionBytesByKey((previous) => {
-              const next = new Map(previous);
-              next.set(dependencyKey, companion);
-              return next;
-            });
-          }
+          setCompanionBytesByKey((previous) => {
+            const known = Number.isFinite(companion) && companion > 0 ? companion : undefined;
+            if (previous.get(dependencyKey) === known) return previous;
+            const next = new Map(previous);
+            if (known === undefined) next.delete(dependencyKey);
+            else next.set(dependencyKey, known);
+            return next;
+          });
         })
         .catch(() => {
           // Keep the checkpoint size when the companion footprint is unavailable.
@@ -3204,9 +3223,10 @@ function GgufVariantExpander({
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     checkpointIsLocal,
-    footprintVariants,
+    footprintFiles,
     isLocalPath,
     repoId,
     resolveDownloadFootprint,
@@ -4954,6 +4974,7 @@ export function HubModelPicker({
             // Not `&& r.isGguf`: task-page safetensors rows are placed by the diffusion backend too.
             mediaLoad: diffusionLoad,
             hostPooledMemory: gpu.loadDeviceSharesHostMemory,
+            mediaGgufMaxGb: gpu.loadDeviceSharesHostMemory ? gpu.mediaGgufMaxGb : undefined,
             gpuCount: source.deviceCount,
           }))
       );
@@ -5057,6 +5078,7 @@ export function HubModelPicker({
             audioCppCardGb: audioCardGb,
             mediaLoad: diffusionLoad,
             hostPooledMemory: gpu.loadDeviceSharesHostMemory,
+            mediaGgufMaxGb: gpu.loadDeviceSharesHostMemory ? gpu.mediaGgufMaxGb : undefined,
             gpuCount: source.deviceCount,
           }),
       );
@@ -6352,6 +6374,7 @@ export function HubModelPicker({
           diffusionLoad,
           budgetFraction,
           hostPooledMemory: gpu.loadDeviceSharesHostMemory,
+          mediaGgufMaxGb: gpu.loadDeviceSharesHostMemory ? gpu.mediaGgufMaxGb : undefined,
         },
       ),
     [
@@ -6993,9 +7016,8 @@ export function HubModelPicker({
   const searchingMore = moreModels?.searching === true && section === "recommended";
   const communitySearching =
     searchingMore || (communitySearchActive && communityQuerySearch.isLoading);
-  const communitySearchError = communitySearchActive
-    ? communityQuerySearch.error
-    : null;
+  const communitySearchError =
+    (communitySearchActive ? communityQuerySearch.error : null) ?? moreModels?.error ?? null;
   const searchEmpty = recommendedEmptyState({
     isLoading: isLoading || communitySearching,
     error: searchError ?? communitySearchError,
@@ -8888,11 +8910,11 @@ export function HubModelPicker({
                       filteredRecommendedIds.length > 0 ? null : searchEmpty === "failed" ? (
                         <HubFailureHint
                           message={searchError ?? communitySearchError}
-                          onRetry={
-                            searchError
-                              ? retrySearch
-                              : communityQuerySearch.retry
-                          }
+                          onRetry={() => {
+                            if (searchError) retrySearch();
+                            else communityQuerySearch.retry();
+                            moreModels?.onRetry?.();
+                          }}
                         />
                       ) : (
                         <div className="px-2.5 py-2 text-xs text-muted-foreground">

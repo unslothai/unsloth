@@ -224,10 +224,15 @@ def test_the_held_worker_takes_a_smaller_context_and_the_parent_mirrors_it(monke
 
 
 def test_the_held_worker_takes_a_retunable_setting_at_the_context_it_serves():
-    backend, config, sent = _held(fields = {"reasoning_budget": 64}, max_seq_length = 8192)
+    budget = {"reasoning_budget": 64, "reasoning_budget_message": "Done."}
+    backend, config, sent = _held(fields = budget, max_seq_length = 8192)
     backend.models["org/m"]["requested_context_length"] = 8192
-    config.update(reasoning_budget = 64, mlx_prompt_cache_mib = 0)
+    config.update(**budget, mlx_prompt_cache_mib = 0)
+    backend._replies_in_flight = lambda: 1
+    assert not backend._retune_in_place(config, "org/m", 1) and not sent
+    backend._replies_in_flight = lambda: 0
     assert backend._retune_in_place(config, "org/m", 1) is True
+    assert budget.items() <= sent[-1].items()
     assert sent[-1]["max_seq_length"] is None and sent[-1]["prompt_cache_mib"] == 0
     assert backend._worker_load_settings[1] == orchestrator._load_settings(config)
     config.update(max_seq_length = 16384, reasoning_budget = 32)  # a wider context loads fresh

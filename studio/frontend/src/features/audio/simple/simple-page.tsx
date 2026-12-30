@@ -5,7 +5,8 @@ import { type ReactNode, useEffect, useMemo } from "react";
 
 import type { LibraryItem } from "@/features/library/api";
 import { runSiblings } from "@/features/library/audio-items";
-import { useCreateView } from "@/features/create/create-store";
+import { panelShown, useCreateView } from "@/features/create/create-store";
+import { useRests } from "@/features/create/use-wall-stacks";
 import { inOrder, sizeOf } from "@/features/create/wall-sort";
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { useLibraryStore } from "@/features/library/store";
@@ -16,7 +17,7 @@ import { useClip } from "../components/with-clip";
 import type { RecordPage, RecordStep } from "../records/record-page";
 import { recordTitle } from "../records/use-record";
 import { ClipDetails } from "./clip-details";
-import { ClipList, type Waiting, clipsFound, members } from "./clip-list";
+import { ClipList, type Waiting, clipTexts, clipsFound, members } from "./clip-list";
 import { Examples, useExamples } from "./examples";
 import { SelectedClips, resetSimpleFilter, useSimpleFilter } from "./filter";
 import { toolOf } from "./jobs";
@@ -95,6 +96,7 @@ const GUTTER = "[scrollbar-gutter:stable_both-edges]";
 const GUTTER_ROOMY = "@min-[56rem]/simple:[scrollbar-gutter:stable]";
 
 export function SimplePage({
+  active,
   tool,
   favorite = false,
   tools,
@@ -111,6 +113,7 @@ export function SimplePage({
   changing = false,
   link,
 }: {
+  active: boolean;
   tool: PageTool;
   favorite?: boolean;
   tools: ReactNode;
@@ -134,7 +137,7 @@ export function SimplePage({
   const listed = tool !== "voices" && tool !== "transcribe";
   const every = useSimpleFilter((state) => state.every) || favorite;
   const sort = useCreateView((state) => state.sorts.audio);
-  const settingsOpen = useCreateView((state) => state.panelOpen);
+  const settingsOpen = useCreateView(panelShown);
   const gutter = cn(GUTTER, !settingsOpen && GUTTER_ROOMY);
   const starred = useCreateView((state) => state.starred) || favorite;
   const picking = useCreateView((state) => state.picked.on);
@@ -155,13 +158,21 @@ export function SimplePage({
     return inOrder(kept, sort, (item) => recordTitle(item), (item) => sizeOf(members(item, all)));
   }, [made, starred, sort, favorites, all]);
   const query = useCreateView((state) => state.query);
-  const found = useMemo(() => clipsFound(mine, query), [mine, query]);
+  const searching = query.trim() !== "";
+  const texts = useMemo(
+    () => (searching ? clipTexts(mine, clips) : []),
+    [searching, mine, clips],
+  );
+  const found = useMemo(() => clipsFound(mine, texts, query), [mine, texts, query]);
+  const rests = useRests(active, made.length > 0);
   const lent = useExamples(
     tool,
-    listed && status === "ready" && made.length === 0 && waiting.length === 0,
+    listed && status === "ready" && made.length === 0 && waiting.length === 0 && !rests,
   );
   const anyClips = mine.length > 0 || lent.examples.length > 0;
-  useEffect(() => useSimpleFilter.setState({ anyClips }), [anyClips]);
+  useEffect(() => {
+    if (!rests) useSimpleFilter.setState({ anyClips });
+  }, [anyClips, rests]);
   const open =
     viewing && !picking
       ? (all.find(({ id, archived }) => id === viewing && !archived) ?? null)
@@ -195,7 +206,6 @@ export function SimplePage({
   }, [tool]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: another list, another filter
   useEffect(resetSimpleFilter, [place]);
-  const searching = query.trim() !== "";
   useEffect(() => {
     if (searching)
       document

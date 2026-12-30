@@ -430,3 +430,42 @@ test("another model waits for the line a story is reading, and the story keeps i
   assert.equal(page.story.useStoryRun.getState().phase, "stopped");
   assert.deepEqual(page.world.made.map(({ text }) => text), ["One."]);
 });
+
+test("the box under an open story takes its text when the story closes", async () => {
+  const page = await audioPage({ here: [POCKET], opened: POCKET });
+  const box = () => page.find("SpeechBox")[0].props.text;
+  const stage = () => page.find("StoryStage")[0].props;
+  await page.type("Once upon");
+  await page.act(() => page.world.openStory("story"));
+  assert.equal(stage().text, "Once upon");
+  for (const text of ["Once upon a", "Once upon a time"]) {
+    await page.act(() => stage().onText(text));
+    assert.equal(stage().text, text);
+    assert.equal(box(), "Once upon");
+  }
+  await page.act(() => stage().onClose());
+  assert.equal(box(), "Once upon a time");
+  await page.press();
+  assert.deepEqual(made(page), [["speak", POCKET, "Once upon a time"]]);
+});
+
+test("Create reopens on the side used last, also after Voices, a reload on another tool, and the first look at Speak", async () => {
+  const page = await audioPage();
+  const switchTo = (id: string) => page.act(() => page.find("SideSwitch")[0].props.onPick(id));
+  await switchTo("clone");
+  for (const away of ["music", "voices"]) {
+    await page.tool(away);
+    await page.tool("speak");
+    assert.equal(page.toolNow(), "clone", away);
+  }
+  for (const workflow of ["music", "transcribe"]) {
+    const reloaded = await audioPage({ address: { workflow }, sides: { speak: "clone" } });
+    assert.equal(reloaded.toolNow(), workflow);
+    await reloaded.tool("speak");
+    assert.equal(reloaded.toolNow(), "clone", workflow);
+  }
+  const started = await audioPage({ sides: { speak: "clone" } });
+  assert.equal(started.simple.getState().sides.speak, "clone");
+  await started.tool("speak");
+  assert.equal(started.toolNow(), "speak");
+});

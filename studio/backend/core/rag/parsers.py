@@ -726,19 +726,19 @@ _SCAN_IMAGE_MIN_PIXELS = 1_000_000
 def _image_covers_a_corner(doc, number: int) -> bool:
     """pymupdf4llm's render of a scan-sized image in a sampled corner holds the GIL."""
     try:
-        import fitz
+        import pymupdf
 
         page = doc[number]
         r = page.rect
         # 1pt slack: the render clip rounds outward to whole pixels.
         corners = [
-            fitz.Rect(x - 1, y - 1, x + 11, y + 11)
+            pymupdf.Rect(x - 1, y - 1, x + 11, y + 11)
             for x in (r.x0, r.x1 - 10)
             for y in (r.y0, r.y1 - 10)
         ]
         # Image boxes are unrotated; the probe clips page.rect, which is rotated.
         boxes = [
-            fitz.Rect(info["bbox"]) * page.rotation_matrix
+            pymupdf.Rect(info["bbox"]) * page.rotation_matrix
             for info in page.get_image_info()
             if info["width"] * info["height"] >= _SCAN_IMAGE_MIN_PIXELS
         ]
@@ -757,7 +757,7 @@ def _table_guard_enabled(pymupdf4llm) -> bool:
     try:
         import inspect
 
-        import fitz
+        import pymupdf
 
         to_markdown = pymupdf4llm.to_markdown
         params = inspect.signature(to_markdown).parameters
@@ -765,16 +765,25 @@ def _table_guard_enabled(pymupdf4llm) -> bool:
             to_markdown.__module__ == "pymupdf4llm.helpers.pymupdf_rag"
             and params["table_strategy"].default == "lines_strict"
             and "hdr_info" in params
-            and fitz.__version__ in _TABLE_GUARD_PYMUPDF
-            and getattr(fitz, "_get_layout", None) is None
+            and pymupdf.__version__ in _TABLE_GUARD_PYMUPDF
+            and getattr(pymupdf, "_get_layout", None) is None
         )
+    except Exception:
+        return False
+
+
+def _reads_pages_apart() -> bool:
+    """Only checked releases: a page's Markdown needs the file's font sizes, but no other page's."""
+    try:
+        import pymupdf4llm
+        return pymupdf4llm.VERSION == _DRAWINGS_PYMUPDF4LLM and _table_guard_enabled(pymupdf4llm)
     except Exception:
         return False
 
 
 def _graphics_bboxes(rects: list) -> list:
     """make_edges' clean_graphics clusters (before its has-text check), copied verbatim."""
-    import fitz
+    import pymupdf
 
     snap_x = snap_y = _TABLE_SNAP
 
@@ -793,7 +802,7 @@ def _graphics_bboxes(rects: list) -> list:
             return True
         return False
 
-    prects = sorted(set(fitz.Rect(r) for r in rects), key = lambda r: (r.y1, r.x0))
+    prects = sorted(set(pymupdf.Rect(r) for r in rects), key = lambda r: (r.y1, r.x0))
     boxes = []
     while prects:
         prect0 = prects[0]
@@ -993,7 +1002,7 @@ def _pdf_markdown(
 
 
 def _pdf_form_field_lines(page) -> list[str]:
-    import fitz
+    import pymupdf
 
     try:
         widgets = list(page.widgets())
@@ -1013,18 +1022,18 @@ def _pdf_form_field_lines(page) -> list[str]:
             for part in (value if isinstance(value, list) else [value])
             if isinstance(part, str)
         )
-        radio = widget.field_type == fitz.PDF_WIDGET_TYPE_RADIOBUTTON
+        radio = widget.field_type == pymupdf.PDF_WIDGET_TYPE_RADIOBUTTON
         # Kids of one field share /V; the widget's own /AS says which is ticked.
-        unchecked = (radio or widget.field_type == fitz.PDF_WIDGET_TYPE_CHECKBOX) and (
+        unchecked = (radio or widget.field_type == pymupdf.PDF_WIDGET_TYPE_CHECKBOX) and (
             value == "Off" or page.parent.xref_get_key(widget.xref, "AS") == ("name", "/Off")
         )
         password = (
-            widget.field_type == fitz.PDF_WIDGET_TYPE_TEXT
-            and widget.field_flags & fitz.PDF_TX_FIELD_IS_PASSWORD
+            widget.field_type == pymupdf.PDF_WIDGET_TYPE_TEXT
+            and widget.field_flags & pymupdf.PDF_TX_FIELD_IS_PASSWORD
         )
         _, flags = page.parent.xref_get_key(widget.xref, "F")
         hidden = widget.field_display in (1, 3) or (
-            flags.isdigit() and int(flags) & fitz.PDF_ANNOT_IS_INVISIBLE
+            flags.isdigit() and int(flags) & pymupdf.PDF_ANNOT_IS_INVISIBLE
         )
         if not widget.field_name or not value.strip() or unchecked or password or hidden:
             continue
@@ -1241,12 +1250,12 @@ def _read_run(run: list[_Glyph], rtl_line: bool, mirror: bool) -> str:
 
 
 def _rtl_reading_order(page, text: str) -> str:
-    import fitz
+    import pymupdf
 
     if not _RTL_WORD.search(text):
         return text
     rows = text.split("\n")
-    blocks = page.get_text("rawdict", flags = fitz.TEXTFLAGS_TEXT)["blocks"]
+    blocks = page.get_text("rawdict", flags = pymupdf.TEXTFLAGS_TEXT)["blocks"]
     lines = [line for block in blocks for line in block.get("lines", [])]
     if len(rows) != len(lines) + 1:
         return text
@@ -1317,7 +1326,7 @@ def _covered(box, areas) -> bool:
 
 
 def _spans_outside_cells(textpage, tables, boxes) -> dict[tuple[int, int], list[dict]]:
-    import fitz
+    import pymupdf
 
     # A cell prints characters it half covers; an external header prints all it touches.
     cells = [(cell, 0.5) for t in tables for cell in t.cells]
@@ -1339,8 +1348,10 @@ def _spans_outside_cells(textpage, tables, boxes) -> dict[tuple[int, int], list[
                     in_cells |= held and not char["c"].isspace()
                     text += " " if held else char["c"]
                 for match in re.finditer(r"\S+", text):
-                    rects = [fitz.Rect(char["bbox"]) for char in chars[slice(*match.span())]]
-                    words.append((span, match.group(), functools.reduce(fitz.Rect.__or__, rects)))
+                    rects = [pymupdf.Rect(char["bbox"]) for char in chars[slice(*match.span())]]
+                    words.append(
+                        (span, match.group(), functools.reduce(pymupdf.Rect.__or__, rects))
+                    )
             if in_cells:
                 # Words left between two cells are scraps; keep only what lies past the table.
                 words = [word for word in words if not _covered(word[2], boxes)]
@@ -1620,10 +1631,41 @@ def _amounts_beside_names(
     return {name.key: sorted(amounts, key = lambda l: l.left) for name, amounts in moved.items()}
 
 
+# MuPDF 1.28 breaks a line at superscripts and formula parts; column_boxes() repeats its pieces.
+class _WholeLines:
+    def __init__(self, textpage):
+        self._textpage = textpage
+
+    def extractDICT(self):
+        page = self._textpage.extractDICT()
+        blocks = []
+        for block in page["blocks"]:
+            if blocks and _continues_line(blocks[-1], block):
+                (a, b, c, d), (e, f, g, h) = blocks[-1]["bbox"], block["bbox"]
+                blocks[-1]["bbox"] = (min(a, e), min(b, f), max(c, g), max(d, h))
+                blocks[-1]["lines"].extend(block["lines"])
+            else:
+                blocks.append(block)
+        page["blocks"] = blocks
+        return page
+
+
+def _continues_line(block: dict, following: dict) -> bool:
+    if not block.get("lines") or not following.get("lines"):
+        return False
+    last, first = block["lines"][-1], following["lines"][0]
+    if any(abs(1 - line["dir"][0]) > 1e-3 for line in (last, first)):
+        return False
+    (left, top, right, bottom), (x0, y0, _x1, y1) = last["bbox"], first["bbox"]
+    height = min(bottom - top, y1 - y0)
+    return min(bottom, y1) - max(top, y0) > height / 2 and left < x0 <= right + height
+
+
 # pymupdf4llm drops every line touching a table, though the table prints only its cells.
 @contextlib.contextmanager
 def _lines_beside_tables_kept():
     try:
+        import pymupdf
         from pymupdf4llm import VERSION
         from pymupdf4llm.helpers import pymupdf_rag
     except Exception:
@@ -1641,8 +1683,14 @@ def _lines_beside_tables_kept():
             self.outside_cells, self.printed, self.amounts = None, set(), None
             self.text_boxes = None
 
-    def recorded_boxes(*args, **kwargs):
-        page.text_boxes = column_boxes(*args, **kwargs)
+    def recorded_boxes(
+        *args,
+        textpage = None,
+        **kwargs,
+    ):
+        if textpage is not None and pymupdf.mupdf_version_tuple >= (1, 28):
+            textpage = _WholeLines(textpage)
+        page.text_boxes = column_boxes(*args, textpage = textpage, **kwargs)
         return page.text_boxes
 
     def area_of(key, box):
@@ -1716,12 +1764,63 @@ def _pdf(
     plain: frozenset[int] = frozenset()
     while True:
         try:
-            return _read_pdf(source, want_images, max_pages, first_page, plain)
+            return _read_pdf_together(source, want_images, max_pages, first_page, plain)
         except pdf_worker.PdfStopped as exc:
             if plain is None or exc.page in plain:
                 raise
             logger.warning("read again as plain text: %s", exc)
             plain = None if exc.page is None or len(plain) == 3 else plain | {exc.page}
+
+
+# With fewer pages for each, starting another reader costs more than it saves.
+_PAGES_PER_READER = 10
+# A file this small has no text worth a second reader.
+_ONE_READER_BYTES = 50_000
+
+
+def _read_pdf_together(
+    source: str | bytes,
+    want_images: bool,
+    max_pages: int | None,
+    first_page: int,
+    plain: frozenset[int] | None,
+) -> tuple[list[Page], list[ParsedImage], int]:
+    """_read_pdf(), with a long file's pages shared between the readers to spare."""
+    whole = (source, want_images, max_pages, first_page, plain)
+    short = 2 * _PAGES_PER_READER - 1
+    try:
+        size = len(source) if isinstance(source, bytes) else os.path.getsize(source)
+    except OSError:
+        size = 0
+    if (
+        plain is None
+        or size < _ONE_READER_BYTES
+        or (max_pages is not None and max_pages <= short)
+        or not config.PDF_MARKDOWN
+        or not pdf_worker.spare_readers()
+    ):
+        return _read_pdf(*whole)
+    with pdf_worker.place_for_file():
+        total = _read_pdf(*whole, longest = short)
+        if not isinstance(total, int):
+            return total
+        pages = len(range(total)[first_page:][:max_pages])
+        with pdf_worker.spare_places(pages // _PAGES_PER_READER - 1) as spare:
+            # Every reader takes pages from the whole file: pages with slow tables often follow each other.
+            parts = spare and pdf_worker.call_together(
+                _read_pdf_part, [(*whole, (number, 1 + spare)) for number in range(1 + spare)]
+            )
+        if not parts:
+            return _read_pdf(*whole)
+    return (
+        sorted((page for part in parts for page in part[0]), key = lambda page: page.page_number),
+        sorted((image for part in parts for image in part[1]), key = lambda image: image.page_number),
+        total,
+    )
+
+
+def _read_pdf_part(source, want_images, max_pages, first_page, plain, part):
+    return _read_pdf(source, want_images, max_pages, first_page, plain, part = part)
 
 
 @mupdf_isolated()
@@ -1732,19 +1831,31 @@ def _read_pdf(
     max_pages: int | None,
     first_page: int,
     plain: frozenset[int] | None,
-) -> tuple[list[Page], list[ParsedImage], int]:
-    import fitz
+    *,
+    longest: int | None = None,
+    part: tuple[int, int] | None = None,
+) -> tuple[list[Page], list[ParsedImage], int] | int:
+    """Only the page count when more than ``longest`` pages are to be read and can be read in parts.
+
+    ``part`` (0, 3) is every third of these pages; it raises without Markdown: other parts have theirs."""
+    import pymupdf
 
     pages: list[Page] = []
     images: list[ParsedImage] = []
     doc = (
-        fitz.open(stream = source, filetype = "pdf") if isinstance(source, bytes) else fitz.open(source)
+        pymupdf.open(stream = source, filetype = "pdf")
+        if isinstance(source, bytes)
+        else pymupdf.open(source)
     )
     try:
         if doc.needs_pass:
             raise ValueError("encrypted PDF requires a password")
         total_pages = doc.page_count
         page_numbers = range(total_pages)[first_page:][:max_pages]
+        if longest is not None and len(page_numbers) > longest and _reads_pages_apart():
+            return total_pages
+        if part:
+            page_numbers = page_numbers[part[0] :: part[1]]
         # Read before pymupdf4llm, which bakes the widgets into page content.
         form_fields = (
             {n: _pdf_form_field_lines(doc[n]) for n in page_numbers} if doc.is_form_pdf else {}
@@ -1753,10 +1864,12 @@ def _read_pdf(
             md = None
         elif plain:
             md = _pdf_markdown(doc, page_numbers, plain)
-        elif max_pages is None and not first_page:
+        elif max_pages is None and not first_page and not part:
             md = _pdf_markdown(doc)
         else:
             md = _pdf_markdown(doc, page_numbers)
+        if part and md is None:
+            raise ValueError("no Markdown for these pages")
         for i, page_number in enumerate(page_numbers):
             page = doc[page_number]
             drawn = plain = page.get_text("text") or ""
@@ -1780,11 +1893,11 @@ def _read_pdf(
             images_on_page = page.get_image_info()
             needs_ocr = bool(images_on_page) and not plain.strip()
             for info in images_on_page:
-                image_rect = fitz.Rect(info["bbox"]) & page.rect
+                image_rect = pymupdf.Rect(info["bbox"]) & page.rect
                 if image_rect.get_area() < page.rect.get_area() * 0.5:
                     continue
                 # A selectable header/footer does not make the scanned body readable.
-                body = fitz.Rect(
+                body = pymupdf.Rect(
                     image_rect.x0,
                     image_rect.y0 + image_rect.height * 0.1,
                     image_rect.x1,

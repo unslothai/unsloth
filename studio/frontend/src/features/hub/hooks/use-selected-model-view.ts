@@ -64,6 +64,7 @@ export function useSelectedModelView({
         return {
           id: selectedLocalRow.loadId,
           loadId: selectedLocalRow.loadId,
+          inventoryId: selectedLocalRow.id,
           kind: "local",
           displayId: selectedDiscoverRow.id,
           hubRepoId: selectedDiscoverRow.result.id,
@@ -364,6 +365,7 @@ export function useSelectedModelView({
       return {
         id: selectedLocalRow.loadId,
         loadId: selectedLocalRow.loadId,
+        inventoryId: selectedLocalRow.id,
         kind: "local",
         displayId: localDisplayId,
         hubRepoId: localHubRepoId,

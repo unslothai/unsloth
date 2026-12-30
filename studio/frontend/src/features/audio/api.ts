@@ -19,6 +19,7 @@ import {
   type AudioVoiceCreateRequest,
   buildAudioRunBody,
   buildVoiceCreateBody,
+  sourceFileUrl,
   transcribeUrl,
 } from "./audio-run-request";
 
@@ -234,9 +235,10 @@ export async function setAudioClipFlags(
   return parseJson<AudioGalleryClip>(response);
 }
 
-export async function deleteAudioClip(id: string): Promise<void> {
+export async function deleteAudioClip(id: string, scope?: "archive"): Promise<void> {
+  const query = scope === "archive" ? "?archived_only=true" : "";
   const response = await authFetch(
-    `/api/inference/audio/gallery/${encodeURIComponent(id)}`,
+    `/api/inference/audio/gallery/${encodeURIComponent(id)}${query}`,
     { method: "DELETE" },
   );
   if (!response.ok) throw new Error(await readFastApiError(response));
@@ -312,17 +314,27 @@ export async function archiveTranscript(
 }
 
 export async function deleteTranscript(
-  id?: string,
+  id: string,
   { keepalive = false }: { keepalive?: boolean } = {},
 ): Promise<void> {
   await parseJson(
     await authFetch(
-      `/api/inference/audio/transcripts${id ? `/${encodeURIComponent(id)}` : ""}`,
+      `/api/inference/audio/transcripts/${encodeURIComponent(id)}?archived_only=true`,
       {
         method: "DELETE",
         keepalive,
       },
     ),
+  );
+}
+
+export async function deleteTranscripts(ids: readonly string[]): Promise<void> {
+  await parseJson(
+    await authFetch("/api/inference/audio/transcripts", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    }),
   );
 }
 
@@ -443,18 +455,25 @@ export async function uploadAudioInput(
 }
 
 /** GET, not HEAD: FastAPI answers HEAD with 405. */
-export async function audioInputAlive(inputId: string): Promise<boolean> {
+export async function audioFileAlive(
+  url: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
   try {
-    const response = await authFetch(
-      `/api/inference/audio/inputs/${encodeURIComponent(inputId)}/file`,
-      { headers: { Range: "bytes=0-0" } },
-    );
+    const response = await authFetch(url, {
+      headers: { Range: "bytes=0-0" },
+      cache: "no-store",
+      signal,
+    });
     void response.body?.cancel().catch(() => undefined);
     return response.status !== 404;
   } catch {
     return true;
   }
 }
+
+export const audioInputAlive = (inputId: string): Promise<boolean> =>
+  audioFileAlive(sourceFileUrl({ kind: "input", id: inputId }));
 
 async function audioFileResponse(
   url: string,

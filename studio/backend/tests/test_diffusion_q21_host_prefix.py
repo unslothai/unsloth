@@ -172,6 +172,46 @@ def test_pictures_the_card_has_room_for_are_not_refused(on_card, card, pictures)
     assert backend._state.pipe.stores == [True]
 
 
+@pytest.mark.parametrize(
+    "card_mib, pictures, fits",
+    [(14_000, 3, False), (16_000, 3, True), (19_000, 5, False), (21_000, 5, True)],
+)
+def test_an_edit_that_keeps_all_on_the_card_needs_no_system_memory(
+    on_card, card_mib, pictures, fits
+):
+    backend = on_card(card_mib, ram = 2_000)
+    if fits:
+        _edit(backend, pictures)
+        assert backend._state.pipe.stores == [True]
+        return
+    with pytest.raises(dm.ImageActivationShortfallError, match = "of free system memory"):
+        _edit(backend, pictures)
+
+
+def test_an_edit_that_overflows_a_large_card_goes_on_picture_by_picture(on_card, monkeypatch):
+    """The system memory of the second try is priced for one picture per call."""
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    backend = on_card(48 * 1024)
+    pipe = backend._state.pipe
+    call, tries = _Pipe.__call__, []
+
+    def full_once(self, **kwargs):
+        store = self.transformer.__dict__[hp._ACTIVE_ATTR]
+        tries.append(store.whole)
+        if len(tries) == 1:
+            entry = types.SimpleNamespace(k = torch.zeros(1, 4), v = torch.zeros(1, 4))
+            assert store.keeps(entry)
+            several = isinstance(kwargs["prompt"], list)
+            self.rows.append(len(kwargs["prompt"]) if several else kwargs["num_images_per_prompt"])
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return call(self, **kwargs)
+
+    monkeypatch.setattr(_Pipe, "__call__", functools.wraps(call)(full_once))
+    assert len(_edit(backend, 1, batch_size = 4)["images"]) == 4
+    assert pipe.rows == [4, 1, 1, 1, 1] and tries == [True] + [False] * 4
+
+
 @pytest.mark.parametrize("card, pictures", [("10 GB", 1), ("16 GB", 2), ("24 GB", 4)])
 def test_what_passed_before_keeps_the_store_on_the_card(on_card, card, pictures):
     backend = on_card(CARDS[card])

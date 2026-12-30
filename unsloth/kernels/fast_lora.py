@@ -6,6 +6,7 @@ import os
 import sys
 import threading
 import torch
+from transformers.activations import ACT2FN
 from unsloth_zoo.utils import Version
 from .utils import (
     _LORA_DTENSOR,
@@ -105,6 +106,8 @@ def _active_lora_adapter(proj):
     if adapter is None:
         adapter = getattr(proj, "active_adapter", "default")
     if not isinstance(adapter, str):
+        if not adapter:  # PEFT can leave an empty list here after delete_adapter.
+            return None
         adapter = adapter[0]
     return adapter if adapter in proj.lora_A else None
 
@@ -136,14 +139,29 @@ def _lora_dropout_p(
     return p if p < 1 else None
 
 
+_silu = torch.nn.functional.silu
+_SILU_TYPES = frozenset((type(ACT2FN["silu"]), torch.nn.SiLU))
+# Gemma 1 configs name the exact GELU, but the model was trained with the tanh one that Unsloth computes.
+_GELU_TYPES = frozenset(
+    (
+        torch.nn.GELU,
+        *(type(ACT2FN[f"gelu{kind}"]) for kind in ("", "_new", "_fast", "_pytorch_tanh")),
+    )
+)
+
+
 def has_silu_activation(mlp):
     """The fused SwiGLU kernel computes SiLU directly instead of calling mlp.act_fn."""
-    from transformers.activations import ACT2FN
+    # Decode runs this per layer and token, where nn.Module.__getattr__ costs more than the rest of the check.
+    activation = mlp.__dict__.get("_modules", {}).get("act_fn")
+    if activation is None:
+        activation = getattr(mlp, "act_fn", None)
+    return type(activation) in _SILU_TYPES and activation.__dict__.get("act", _silu) is _silu
 
-    activation = getattr(mlp, "act_fn", None)
-    return type(activation) in (type(ACT2FN["silu"]), torch.nn.SiLU) and (
-        getattr(activation, "act", torch.nn.functional.silu) is torch.nn.functional.silu
-    )
+
+def has_gelu_activation(mlp):
+    """The fused GEGLU kernel computes the tanh GELU directly instead of calling mlp.act_fn."""
+    return type(getattr(mlp, "act_fn", None)) in _GELU_TYPES
 
 
 def lora_bias_blocks_fused(proj):
@@ -739,7 +757,13 @@ def _mlp_output_unobserved(layer, mlp):
         return False
     if "_hf_hook" in layer_slots or "_old_forward" in layer_slots:
         return False
-    return not layer_slots.get("_forward_hooks")
+    if not layer_slots.get("_forward_hooks"):
+        return True
+    try:
+        from unsloth_zoo.gradient_checkpointing import forward_hooks_read_output
+    except ImportError:
+        return False
+    return not forward_hooks_read_output(layer)
 
 
 def arm_mlp_output_unread(layer, mlp):

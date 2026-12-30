@@ -92,3 +92,38 @@ test("the story and podcast menu opens its page once the menu is gone", async ()
     assert.deepEqual(opened, [page]);
   }
 });
+
+test("the story and podcast menu closes when a wider box hides its button", async (t) => {
+  const { ResizeObserver: before } = globalThis;
+  t.after(() => {
+    globalThis.ResizeObserver = before;
+  });
+  let resized: (width: number) => void = () => assert.fail("observer not created");
+  let observed: unknown;
+  globalThis.ResizeObserver = class {
+    constructor(run: (entries: { contentRect: { width: number } }[]) => void) {
+      resized = (width) => run([{ contentRect: { width } }]);
+    }
+    observe(button: unknown) {
+      observed = button;
+    }
+    disconnect() {
+      observed = null;
+    }
+  } as unknown as typeof ResizeObserver;
+  const view = open(boxes.StartChips, () => ({ hint: null, tight: false }));
+  await view.settle();
+  const menu = () => view.find("DropdownMenu")[0].props;
+  const button = {};
+  (view.find("button", { "aria-label": "Story or podcast" })[0].props.ref ?? {}).current = button;
+  menu().onOpenChange?.(true);
+  await view.settle();
+  assert.equal(observed, button);
+  resized(36);
+  await view.settle();
+  assert.equal(menu().open, true);
+  resized(0);
+  await view.settle();
+  assert.equal(menu().open, false);
+  assert.equal(observed, null);
+});

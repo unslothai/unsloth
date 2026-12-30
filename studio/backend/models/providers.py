@@ -9,9 +9,10 @@ import re
 from typing import Literal, Optional
 from urllib.parse import quote
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
+from pydantic import ConfigDict, Field, StrictBool, ValidationError, field_validator
 
 from utils.first_token_timeout import MAX_MINUTES as FIRST_TOKEN_MAX_MINUTES
+from utils.lazy_model import BaseModel
 
 ProviderApiType = Literal["chat_completions", "responses", "systemone"]
 ProviderCompactionMode = Literal["summary", "provider", "rolling", "checkpoint"]
@@ -518,6 +519,23 @@ class ProviderSpeechModelInfo(BaseModel):
 class ProviderVoiceInfo(BaseModel):
     id: str = Field(..., description = "What to send as `voice` in /audio/speech")
     name: str = Field(..., description = "How the connection names the voice")
+
+
+class ProviderServerModel(BaseModel):
+    id: str
+    state: Literal["loaded", "loading", "unloading", "unloaded", "failed"]
+
+
+class ProviderServerModels(BaseModel):
+    server: Optional[Literal["llama_swap", "llama_server", "ollama", "lm_studio"]] = Field(
+        None, description = "Null when the server has no calls to list and unload its models"
+    )
+    can_load: bool = False
+    models: list[ProviderServerModel] = Field(default_factory = list)
+
+
+class ProviderServerModelRequest(BaseModel):
+    model: str = Field(..., min_length = 1, max_length = 1000)
 
 
 class ProviderModelCapabilityInfo(BaseModel):

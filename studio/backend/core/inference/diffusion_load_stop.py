@@ -62,6 +62,7 @@ def load_stop_scope(check: Callable[[], None]) -> Iterator[None]:
         yield
         return
     _stop_in_from_pretrained()
+    _stop_in_module_moves()
     scope = _Scope(check)
     token = _SCOPE.set(scope)
     try:
@@ -93,3 +94,46 @@ def stops_between_layers(check: Callable[[Any, Any], None]) -> Callable[..., Any
         return wrapped
 
     return decorate
+
+
+_ONTO_A_CARD: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "unsloth_diffusion_load_onto_a_card", default = False
+)
+
+
+def _stop_in_module_moves() -> None:
+    try:
+        import torch
+    except ImportError:
+        return
+    module = getattr(getattr(torch, "nn", None), "Module", None)
+    move, apply = getattr(module, "to", None), getattr(module, "_apply", None)
+    if move is None or apply is None or getattr(move, "_unsloth_load_stop", False):
+        return
+
+    def onto_a_card(args: tuple, kwargs: dict) -> bool:
+        try:
+            device = torch._C._nn._parse_to(*args, **kwargs)[0]
+        except Exception:  # noqa: BLE001 -- the call itself reports it
+            return False
+        return device is not None and device.type not in ("cpu", "meta")
+
+    @functools.wraps(move)
+    def checked_to(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if _SCOPE.get() is None:
+            return move(self, *args, **kwargs)
+        # Moves to the host are often a cleanup, which must run to its end.
+        token = _ONTO_A_CARD.set(onto_a_card(args, kwargs))
+        try:
+            return move(self, *args, **kwargs)
+        finally:
+            _ONTO_A_CARD.reset(token)
+
+    @functools.wraps(apply)
+    def checked_apply(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if _ONTO_A_CARD.get():
+            raise_if_load_stopped()
+        return apply(self, *args, **kwargs)
+
+    checked_to._unsloth_load_stop = True
+    module.to, module._apply = checked_to, checked_apply
