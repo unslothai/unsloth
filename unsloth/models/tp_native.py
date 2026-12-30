@@ -3904,7 +3904,7 @@ def _tp_projection_compute(self, x):
     mode = self.__dict__.get("_unsloth_tp_lora_mode", _MISSING)
     if mode is _MISSING:  # a projection not sharded by apply_tensor_parallel (tests)
         mode = _one_gpu_lora_mode(self)
-    autocast = torch.is_autocast_enabled()
+    autocast = torch.is_autocast_enabled()  # the generated forward's own (CUDA) query
     if autocast:
         mode = None
     out_dtype = out.dtype
