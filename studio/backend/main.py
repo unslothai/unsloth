@@ -3219,6 +3219,15 @@ def _probe_slow_media_rows() -> dict[str, bool]:
         return {}
 
 
+def _probe_media_offers() -> list[dict]:
+    try:
+        from core.inference.diffusion_device import resolve_diffusion_device_target
+        from core.inference.media_offers import media_offers
+        return media_offers(resolve_diffusion_device_target())
+    except Exception:  # noqa: BLE001 -- a capability probe must never fail a status request
+        return []
+
+
 def _probe_media_gguf_limits() -> dict[str, float]:
     try:
         from core.inference.mac_native_route import largest_gguf_gib
@@ -3237,6 +3246,7 @@ def _probe_media_cards() -> dict[str, dict]:
             auto_scheme_candidates_cached,
             dense_quant_host_capable,
         )
+        from core.inference.media_offers import media_offers
         from core.inference.media_row_speed import slow_media_rows
 
         import torch
@@ -3253,6 +3263,7 @@ def _probe_media_cards() -> dict[str, dict]:
                 "dense_quant_supported": dense,
                 "dense_quant_schemes": list(auto_scheme_candidates_cached(target)) if dense else [],
                 "slow_media_rows": slow_media_rows(target),
+                "media_offers": media_offers(target),
             }
         first = next(iter(cards.values()), None)
         return cards if any(card != first for card in cards.values()) else {}
@@ -3328,18 +3339,20 @@ _dense_quant_scheme_ladder: list[str] = []
 _slow_media_rows: dict[str, bool] = {}
 _media_cards: dict[str, dict] = {}
 _media_gguf_limits: dict[str, float] = {}
+_media_offers: list[dict] = []
 
 
 def _refresh_dense_quant_capability() -> bool:
     """Imports torch/torchao: only for routes that already loaded them."""
     global _dense_quant_capability, _dense_quant_scheme_ladder, _slow_media_rows, _media_cards
-    global _media_gguf_limits
+    global _media_gguf_limits, _media_offers
     _dense_quant_capability = _probe_dense_quant_supported()
     _dense_quant_scheme_ladder = _probe_dense_quant_schemes() if _dense_quant_capability else []
     _refresh_image_gguf_vulkan()
     _slow_media_rows = _probe_slow_media_rows()
     _media_cards = _probe_media_cards()
     _media_gguf_limits = _probe_media_gguf_limits()
+    _media_offers = _probe_media_offers()
     return _dense_quant_capability
 
 
@@ -3423,6 +3436,16 @@ def _media_capabilities_pending() -> bool:
     return not _media_probe_failed and (
         _dense_quant_capability is None or _quantised_streaming_capability is None
     )
+
+
+def _current_media_offers() -> Optional[list[dict]]:
+    """Null until this PC has been measured, so a list never sorts by a guess."""
+    from core.inference.torch_free import torch_absent
+
+    if torch_absent():
+        from core.inference.media_offers import media_offers
+        return media_offers(None, native_gpu = _refresh_native_media_gpu())
+    return None if _media_capabilities_pending() else _media_offers
 
 
 def _nvidia_backend() -> bool:
@@ -3739,6 +3762,7 @@ def get_system_info(
         "dense_quant_schemes": _dense_quant_schemes(),
         "slow_media_rows": dict(_slow_media_rows),
         "media_cards": dict(_media_cards),
+        "media_offers": _current_media_offers(),
         "media_gguf_max_gb": dict(_media_gguf_limits),
         "quantised_streaming": _quantised_streaming(),
         "media_capabilities_pending": _media_capabilities_pending(),
