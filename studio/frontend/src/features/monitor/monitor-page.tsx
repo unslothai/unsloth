@@ -1477,14 +1477,10 @@ function RequestsCard({
                 const status = requestStatus(entry);
                 const running = entry.status === "running";
                 const rate = running
-                  ? entry.estimated_live_tokens
-                    ? null
-                    : entry.live_tok_per_sec
+                  ? entry.live_tok_per_sec
                   : entry.tok_per_sec;
                 const output = running
-                  ? entry.estimated_live_tokens
-                    ? null
-                    : entry.live_completion_tokens
+                  ? entry.live_completion_tokens
                   : entry.completion_tokens;
                 return (
                   <tr

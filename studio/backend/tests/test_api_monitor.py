@@ -2102,3 +2102,49 @@ def test_an_image_or_a_refused_request_does_not_blank_the_generation_rate():
     assert [(r["model"], r["live"], r["unmeasured"]) for r in rows] == [("chat", 25, False)]
     # Both stay in the request list.
     assert len(monitor.snapshot(subject = "u")) == 3
+
+
+def test_an_engine_without_a_token_counter_still_has_a_generation_rate(monkeypatch):
+    from core.inference import api_monitor as module
+
+    clock = [10000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    monitor = ApiMonitor()
+    key = _start(monitor, subject = "u")
+    monitor.mark_first_token(key)
+    for _ in range(9):
+        monitor.append_reply(key, "a")
+    start = monitor.activity("u", 60, None)
+    assert (start["models"][0]["live"], start["models"][0]["unmeasured"]) == (10, False)
+    clock[0] += 1
+    for _ in range(5):
+        monitor.append_reply(key, "a")
+    monitor.set_usage(key, completion_tokens = 40)
+    monitor.finish(key)
+    short = _start(monitor, subject = "u")
+    monitor.append_reply(short, "abc")
+    monitor.set_usage(short, completion_tokens = 3)
+    monitor.finish(short)
+    row = monitor.activity("u", 60, start["sampled_at"])["models"][0]
+    # The 25 tokens no delta showed count in the window total, not as a spike in the rate.
+    assert (row["settled"], row["unmeasured"], row["output_tokens"]) == (15 + 3, False, 43)
+
+
+def test_a_request_that_fails_before_any_output_does_not_blank_the_generation_rate(monkeypatch):
+    from core.inference import api_monitor as module
+
+    clock = [10000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    monitor = ApiMonitor()
+    failed, waiting = (_start(monitor, subject = "u") for _ in range(2))
+    clock[0] += 2
+    monitor.fail(failed, "The message is too long")
+    monitor.finish(waiting, "cancelled")
+    assert not monitor.activity("u", 60, 10001.0)["models"][0]["unmeasured"]
+
+    # Tokens a passthrough generated before the cancel are unknown.
+    lost = _start(monitor, subject = "u")
+    monitor.expect_terminal_usage(lost)
+    clock[0] += 2
+    monitor.finish(lost, "cancelled")
+    assert monitor.activity("u", 60, 10003.0)["models"][0]["unmeasured"]

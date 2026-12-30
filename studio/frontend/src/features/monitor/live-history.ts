@@ -559,14 +559,10 @@ export function modelPhase(response: ApiMonitorResponse | null): ModelPhase {
   );
   if (generating.length > 0) {
     const rates = generating
-      .map((entry) =>
-        entry.estimated_live_tokens ? null : entry.live_tok_per_sec,
-      )
+      .map((entry) => entry.live_tok_per_sec)
       .filter((rate): rate is number => rate != null);
     const counts = generating
-      .map((entry) =>
-        entry.estimated_live_tokens ? null : entry.live_completion_tokens,
-      )
+      .map((entry) => entry.live_completion_tokens)
       .filter((count): count is number => count != null);
     return {
       kind: "generating",
@@ -728,11 +724,7 @@ export function contextFill(
       cached,
       prompt: promptTotal - cached,
       output: live
-        ? ((entry.estimated_live_tokens
-            ? null
-            : entry.live_completion_tokens) ??
-          entry.completion_tokens ??
-          0)
+        ? (entry.live_completion_tokens ?? entry.completion_tokens ?? 0)
         : (entry.completion_tokens ?? 0),
     };
   }
@@ -931,10 +923,7 @@ export function modelRows(response: ApiMonitorResponse | null): ModelRow[] {
       const server = serverFor(response, model);
       const running = entries.filter((entry) => entry.status === "running");
       const lastDone = lastReply(entries, (entry) => entry.tok_per_sec != null);
-      const live = running.find(
-        (entry) =>
-          !entry.estimated_live_tokens && entry.live_tok_per_sec != null,
-      );
+      const live = running.find((entry) => entry.live_tok_per_sec != null);
       return {
         model,
         contextLength:

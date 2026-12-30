@@ -361,7 +361,6 @@ class ApiMonitorEntry:
                 if self.status == "running"
                 else None
             ),
-            "estimated_live_tokens": self.status == "running" and self.predicted_n is None,
             "stop_reason": self.stop_reason,
         }
         if include_details:
@@ -380,7 +379,8 @@ class _Finished:
     started: float
     ended: float
     tokens: Optional[int]
-    counted_live: bool
+    # What activity() reported as live, so the rate gets no jump at the end. None: never counted.
+    counted: Optional[int]
     completed: bool
 
 
@@ -1034,6 +1034,17 @@ class ApiMonitor:
             self._expire_activity(entry.finished_monotonic)
             if len(self._finished) >= _ACTIVITY_LIMIT:
                 self._dropped_before = self._finished.popleft().ended
+            tokens = entry.completion_tokens
+            if tokens is None:
+                tokens = entry.predicted_n
+            if entry.predicted_n is not None:
+                counted = tokens
+            elif entry.stream_deltas:
+                counted = entry.stream_deltas
+            else:
+                # Failed or cancelled before any output.
+                silent = entry.status != "completed" and tokens is None and not entry.terminal_only
+                counted = 0 if silent else None
             self._finished.append(
                 _Finished(
                     entry.id,
@@ -1042,10 +1053,8 @@ class ApiMonitor:
                     canonical_api_model(entry.server_model or entry.model),
                     entry.started_monotonic,
                     entry.finished_monotonic,
-                    entry.completion_tokens
-                    if entry.completion_tokens is not None
-                    else entry.predicted_n,
-                    entry.predicted_n is not None,
+                    tokens,
+                    counted,
                     entry.status == "completed",
                 )
             )
@@ -1143,12 +1152,15 @@ class ApiMonitor:
                     item["missing"] += int(record.tokens is None)
                 if since is not None and record.ended > since:
                     # No way to distribute a terminal-only usage total across earlier polls.
-                    if record.tokens is None or (
-                        not record.counted_live and record.started < since
+                    settled = record.counted
+                    if record.tokens is not None and (
+                        record.started > since or (settled is None and record.started == since)
                     ):
+                        settled = record.tokens
+                    if settled is None:
                         item["unmeasured"] = True
                     else:
-                        item["settled"] += record.tokens
+                        item["settled"] += settled
             for entry in self._entries:
                 if (
                     entry.status != "running"
@@ -1158,8 +1170,10 @@ class ApiMonitor:
                 ):
                     continue
                 item = row(canonical_api_model(entry.server_model or entry.model))
-                if entry.predicted_n is not None:
-                    item["live"] += entry.predicted_n
+                # Only llama.cpp reports a counter. Other engines stream about a token per delta.
+                live = entry.predicted_n if entry.predicted_n is not None else entry.stream_deltas
+                if live or entry.predicted_n is not None:
+                    item["live"] += live
                 elif entry.terminal_only or entry.running_phase == "token_generation":
                     item["unmeasured"] = True
             return dict(

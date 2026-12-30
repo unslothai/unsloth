@@ -568,7 +568,6 @@ export interface ApiMonitorEntry {
   prompt_tok_per_sec?: number | null;
   live_tok_per_sec?: number | null;
   live_completion_tokens?: number | null;
-  estimated_live_tokens?: boolean;
   stop_reason?: string | null;
 }
 
