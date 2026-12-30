@@ -21,6 +21,7 @@ import {
 } from "@/components/download-offers";
 import type { PickedEngine } from "@/features/images/lib/engine-choice";
 import { Spinner } from "@/components/ui/spinner";
+import { cn } from "@/lib/utils";
 import {
   additionalAssetDownloads,
   assetLabel,
@@ -72,6 +73,8 @@ function DownloadChoice({ checking = false, pending, onConfirm, modelLabel }: As
   const { plan, entries: planned, offers } = pending ?? NO_FILES;
   const builds = useDownloadOffers(offers, { plan, entries: planned });
   const entries: OfferPlan["entries"] = offers ? (builds.plan?.entries ?? []) : planned;
+  // A GGUF can be downloaded alone; every other build needs all its files.
+  const optional = !offers || offers.picked === "gguf";
   const [includeAssets, setIncludeAssets] = useState(true);
   const choiceId = useId();
   const assets = additionalAssetDownloads(entries);
@@ -98,7 +101,7 @@ function DownloadChoice({ checking = false, pending, onConfirm, modelLabel }: As
         </AlertDialogDescription>
       </AlertDialogHeader>
       <div
-        className="relative min-h-[calc(246px*var(--ui-space-scale,1))] text-sm"
+        className={cn("relative text-sm", (checking || optional) && "min-h-[calc(246px*var(--ui-space-scale,1))]")}
         aria-busy={checking}
       >
         {checking && (
@@ -115,7 +118,7 @@ function DownloadChoice({ checking = false, pending, onConfirm, modelLabel }: As
           style={{ visibility: checking ? "hidden" : "visible" }}
         >
           {offers && <DownloadOffers offers={offers.offers} state={builds} />}
-          {(checkpoints.length > 0 || checking) && (
+          {optional && (checkpoints.length > 0 || checking) && (
             <div className="flex justify-between gap-4">
               <span>Model files</span>
               <span className="tabular-nums">
@@ -123,8 +126,8 @@ function DownloadChoice({ checking = false, pending, onConfirm, modelLabel }: As
               </span>
             </div>
           )}
-          {(checking || assets.length > 0) && (
-            <>
+          {optional && (
+            <div className="space-y-4" style={assets.length > 0 ? undefined : { visibility: "hidden" }}>
               <div className="flex items-center gap-3">
                 <CheckboxPrimitive.Root
                   id={choiceId}
@@ -173,12 +176,14 @@ function DownloadChoice({ checking = false, pending, onConfirm, modelLabel }: As
               <p className="text-xs leading-relaxed text-muted-foreground">
                 Required to run · Shared across compatible variants
               </p>
-            </>
+            </div>
           )}
-          <div className="flex justify-between border-t pt-4 font-medium">
-            <span>Total download</span>
-            <span className="tabular-nums">{total}</span>
-          </div>
+          {optional && (
+            <div className="flex justify-between border-t pt-4 font-medium">
+              <span>Total download</span>
+              <span className="tabular-nums">{total}</span>
+            </div>
+          )}
           <p className="text-xs text-muted-foreground">
             Downloading will not load this model or switch your current model.
           </p>
@@ -189,17 +194,17 @@ function DownloadChoice({ checking = false, pending, onConfirm, modelLabel }: As
         <AlertDialogAction
           variant="dark"
           disabled={checking || entries.length === 0}
-          className="w-full sm:w-32"
+          className="w-full sm:w-auto sm:min-w-32"
           onClick={(e) => {
             e.preventDefault();
-            onConfirm(includeAssets, {
+            onConfirm(includeAssets || assets.length === 0, {
               entries,
               offer: builds.offer ?? undefined,
               engine: builds.otherEngine ? (builds.plan?.plan.engine as PickedEngine) : undefined,
             });
           }}
         >
-          Download
+          {offers && total !== "Size unknown" && entries.length > 0 ? `Download ${total}` : "Download"}
         </AlertDialogAction>
       </AlertDialogFooter>
     </>

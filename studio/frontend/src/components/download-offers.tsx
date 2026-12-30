@@ -10,6 +10,7 @@ import {
 } from "@/features/images/lib/engine-choice";
 import {
   type DownloadOffer,
+  noteForSize,
   offerTitle,
 } from "@/features/media-catalog/download-offers";
 import type { diffusionStagingEntries } from "@/lib/diffusion-pipeline-load-target";
@@ -166,6 +167,9 @@ export function DownloadOffers({
   state: ReturnType<typeof useDownloadOffers>;
 }) {
   const radioName = useId();
+  const bytesOf = (answer?: OfferPlan | null) =>
+    answer ? answer.entries.reduce((sum, entry) => sum + entry.bytes, 0) : 0;
+  const otherBuilds = offers.flatMap(({ kind }) => (kind === "gguf" ? [] : bytesOf(answers[kind]) || []));
   return (
     <fieldset className="grid min-w-0 gap-2.5">
       <legend className="sr-only">Files to download</legend>
@@ -175,6 +179,7 @@ export function DownloadOffers({
         const shown = other && otherEngine ? other : auto;
         const link = other && (otherEngine ? auto : other);
         const reason = shown?.plan.incompatible_reason;
+        const smaller = offer.kind !== "gguf" || otherBuilds.every((bytes) => bytesOf(shown) < bytes);
         const native = shown?.plan.engine === "sd_cpp" && !offer.needsCard;
         return (
           <RadioOption
@@ -207,7 +212,7 @@ export function DownloadOffers({
               )
             }
           >
-            {reason ?? (native ? "Runs with the native engine (sd.cpp)." : offer.note)}
+            {reason ?? (native ? "Runs with the native engine (sd.cpp)." : noteForSize(offer.note, smaller))}
           </RadioOption>
         );
       })}

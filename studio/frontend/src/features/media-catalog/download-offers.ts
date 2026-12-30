@@ -5,7 +5,6 @@ import { type MediaOffers, type OfferKind, offersOf } from "../../lib/media-offe
 import {
   FAST_FP8,
   type HostClass,
-  hostIsAccelerated,
   offerKindOf,
   slowRowSuffix,
 } from "../model-picker/components/model-selector/host-artifact-policy.ts";
@@ -41,6 +40,14 @@ export interface DownloadOffersHost {
   slowRows?: SlowMediaRows | null;
 }
 
+const SMALLER = "Smaller files.";
+const SMALLER_BUT_SLOW = "Smaller files, usually slower on this card.";
+
+/** Its sentence once the sizes are known: a large GGUF is no smaller download. */
+export function noteForSize(note: string, smaller: boolean): string {
+  return smaller ? note : note.replace(/^Smaller files/, "Larger files");
+}
+
 const TITLES: Record<OfferKind, string> = {
   fast_fp8: FAST_FP8,
   gguf: "GGUF",
@@ -74,8 +81,8 @@ function noteOf(
   if (kind === "fast_fp8") return "The full model in 8 bits. The quickest on this card.";
   if (kind === "gguf") {
     return slowRowSuffix(artifact, hostClass, group.artifacts.length > 1, slowRows)
-      ? "Smaller files, usually slower on this card."
-      : "Smaller files.";
+      ? SMALLER_BUT_SLOW
+      : SMALLER;
   }
   if (hostClass === "cpu-only") {
     return `${hasGguf ? "" : "Studio has no GGUF for this model. "}It runs on the processor, which is slow.`;
@@ -155,7 +162,7 @@ export function offersOfPick(
     loadKind: "gguf",
     ...file,
     title: TITLES.gguf,
-    note: hostIsAccelerated(host.hostClass) ? "Smaller files." : "",
+    note: "",
     best: false,
     needsCard: false,
   };
