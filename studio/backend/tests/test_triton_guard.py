@@ -589,6 +589,31 @@ out(verdicts = [guard.ensure_triton_builds(None, None, "video") for _ in range(3
     assert got == {"verdicts": [True, True, True], "after": None}
 
 
+@pytest.mark.parametrize(
+    "name, kind",
+    [
+        ("minimax_h3_fl2va-Q4_K_M.gguf", None),
+        ("wan2.2-Q4_K_M.gguf", None),
+        ("minimax_h3_fl2va-Q4_K_M.gguf", "pipeline"),
+    ],
+)
+def test_a_native_video_model_on_the_old_card_leaves_triton_on(name, kind):
+    got = _run(
+        _STUB_TRITON
+        + _CARDS.format(cards = [(8, 6), (6, 1)], hip = None)
+        + _BACKENDS.format(backend = "video")
+        + f"""
+other._state = resident(engine = "diffusers")
+error = load(1, gguf_filename = {name!r}, model_kind = {kind!r})
+out(error = error, off = guard.triton_off_reason())
+"""
+    )
+    native = name.startswith("minimax_h3") and kind is None
+    assert ("stop here" if native else "Unload that model first") in got["error"] and got[
+        "off"
+    ] is None
+
+
 _BACKENDS = """
 from core.inference import diffusion, video
 images, videos = diffusion.DiffusionBackend(), video.VideoBackend()
@@ -597,10 +622,10 @@ mine, other = (images, videos) if {backend!r} == "image" else (videos, images)
 def stop(*a, **k):
     raise ValueError("stop here")
 diffusion.detect_family_for_pick = video._detect_load_family = stop
-def load(ordinal):
+def load(ordinal, **pick):
     import threading
     mine._loading = types.SimpleNamespace(error = None, repo_id = "new/model")
-    thread = threading.Thread(target = mine._run_load, kwargs = dict(repo_id = "new/model", gpu_ordinal = ordinal, _load_token = mine._load_token))
+    thread = threading.Thread(target = mine._run_load, kwargs = dict(repo_id = "new/model", gpu_ordinal = ordinal, _load_token = mine._load_token, **pick))
     thread.start()
     thread.join()
     return mine._loading.error

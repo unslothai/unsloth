@@ -3283,6 +3283,15 @@ def assert_first_frame_pipeline_available(fam: VideoFamily) -> None:
         )
 
 
+def _h3_gguf_pick(gguf_filename: Optional[str], model_kind: Optional[str]) -> bool:
+    """MiniMax-H3 GGUFs run on the native engine, without Triton; validate_h3_transformer_filename fixes their names."""
+    name = os.path.basename(str(gguf_filename or "").replace("\\", "/")).lower()
+    return (
+        name.startswith("minimax_h3_")
+        and resolve_video_model_kind(gguf_filename, model_kind) == "gguf"
+    )
+
+
 def _detect_load_family(
     repo_id: str,
     gguf_filename: Optional[str],
@@ -10445,9 +10454,10 @@ class VideoBackend:
         try:
             from .._triton_guard import ensure_triton_builds
 
-            ensure_triton_builds(
-                logger, kwargs.get("gpu_ordinal"), "video", replaces = self._state is not None
-            )
+            if not _h3_gguf_pick(kwargs.get("gguf_filename"), kwargs.get("model_kind")):
+                ensure_triton_builds(
+                    logger, kwargs.get("gpu_ordinal"), "video", replaces = self._state is not None
+                )
             fam = _detect_load_family(
                 kwargs["repo_id"],
                 kwargs.get("gguf_filename"),
