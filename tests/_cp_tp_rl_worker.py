@@ -116,6 +116,13 @@ if run.get("gc"):
     os.environ["UNSLOTH_DISABLE_PINNED_MEMORY"] = "1"
     os.environ["UNSLOTH_DISABLE_DOUBLE_BUFFER"] = "1"
     os.environ["UNSLOTH_CPU_AUTO_GC"] = "0"  # else checkpointing is turned off
+from trl import SFTConfig as _Config  # noqa: E402
+
+config_aux = None
+if "router_aux_loss_coef" in run.get("args", {}) and not hasattr(_Config, "router_aux_loss_coef"):
+    # TRL < 1: the model's config turns it on, and its reentrant checkpointing is refused with it.
+    config_aux = run["args"].pop("router_aux_loss_coef")
+    run["gc"] = False
 gc = run.get("gc", False)
 if vlm:  # The CPU backend prefers the text-only class, which reads config differently.
     from unsloth_zoo.cpu import loader as cpu_loader
@@ -132,6 +139,9 @@ model, tok = Loader.from_pretrained(
     full_finetuning = full,
     use_gradient_checkpointing = gc,
 )
+if config_aux is not None:
+    model.config.output_router_logits = True
+    model.config.router_aux_loss_coef = model.router_aux_loss_coef = config_aux
 if vlm:
     assert type(model).__name__.endswith("ForConditionalGeneration"), type(model)
 if not full:
@@ -514,7 +524,11 @@ if is_tp:
 else:
     state = trainer.model.state_dict()
 state = {
-    k.replace("module.", "").replace("_orig_mod.", ""): v.detach().clone()
+    k.replace("module.", "").replace("_orig_mod.", ""): (
+        v.full_tensor() if hasattr(v, "full_tensor") else v
+    )
+    .detach()
+    .clone()
     for k, v in state.items()
     if full or "lora_" in k
 }
@@ -544,6 +558,7 @@ torch.save(
             memory = query.memory,
             packing = query.packing,
             expert_lora = query.expert_lora,
+            router_aux_loss = query.router_aux_loss,
         ),
         layer_runs = layer_runs,
         seen = sorted(seen),

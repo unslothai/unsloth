@@ -742,6 +742,14 @@ for _vram, _first, _second in TWO_CARDS:
         "total_mib": _total,
         **({"second_gpu": _IDLE_CARDS[_second]} if _second else {}),
     }
+PROFILES["rtx3080ti_few_cores"] = {**PROFILES["rtx3080ti"], "cpus": 8, "phys": 4}
+PROFILES["rtx3070_few_cores"] = {
+    "cuda_card": ("NVIDIA GeForce RTX 3070", "8.6"),
+    "free_mib": 7700,
+    "total_mib": 8192,
+    "cpus": 8,
+    "phys": 4,
+}
 
 HELP_EXTRA = {
     "kv_resident": (
@@ -1072,6 +1080,8 @@ def cells(full = None):
         for vram in (8, 12, 16):
             add(group, "muse_glimmer_q4kxl", vram, 4, 64, "fit_draft")
     add("cuda-linux", "muse_glimmer_q4kxl", 12, 4, 64, "fit_draft_off")
+    add("cuda-linux", "muse_glimmer_q4kxl", 12, 4, 64, "rtx3080ti_few_cores")
+    add("cuda-linux", "muse_glimmer_q4kxl", 8, 4, 64, "rtx3070_few_cores")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 64, "mtp_q8proj")
     for vram in (12, 16, 24, 32, 48):
         for profile in ("px_lib", "px_lib_off", "px_lib_user", "px_lib_txt"):
