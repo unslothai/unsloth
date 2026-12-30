@@ -535,3 +535,29 @@ def test_resolving_the_embedder_does_not_hold_the_write_lock(
 
     assert probes, "embedding_identity was never called"
     assert all(ok for ok, _ in probes), [err for ok, err in probes if not ok]
+
+
+def test_local_embedding_usage_with_limits_off(monkeypatch):
+    from core.inference import usage_cap
+    from storage import api_usage_db
+
+    entries = []
+    monkeypatch.setattr(usage_cap, "enabled", lambda: False)
+    monkeypatch.setattr(api_usage_db, "enqueue_api_usage", entries.append)
+    monkeypatch.setattr(embeddings, "encode", lambda texts, **kwargs: [[1.0]] * len(texts))
+    monkeypatch.setattr(embeddings, "embedding_identity", lambda model: model)
+    texts = ["first paragraph", "second paragraph"]
+    embeddings.encode_with_identity(texts, model_name = MODEL, prompt_tokens = 31)
+    embeddings.encode_with_identity(texts, model_name = MODEL)
+    embeddings.encode_with_identity([], model_name = MODEL)
+    embeddings.encode_with_identity(texts, model_name = "connection:test/model")
+    token = api_usage_db.request_is_counted.set(True)
+    try:
+        embeddings.encode_with_identity(texts, model_name = MODEL)
+    finally:
+        api_usage_db.request_is_counted.reset(token)
+    estimate, _ = usage_cap._estimate_input({"prompt": texts})
+    assert [(e.model, e.endpoint, e.total_tokens) for e in entries] == [
+        (MODEL, "/v1/embeddings", 31),
+        (MODEL, "/v1/embeddings", estimate),
+    ]
