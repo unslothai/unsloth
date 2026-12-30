@@ -74792,6 +74792,8 @@ class LlamaCppBackend:
             process.wait(timeout = 10)
         except (OSError, subprocess.TimeoutExpired):
             pass
+        if process.poll() is None:
+            return
         if self._stdout_thread is not None:
             self._stdout_thread.join(timeout = 2)
         process.returncode = 0xC0000409 if sys.platform == "win32" else -signal.SIGABRT
