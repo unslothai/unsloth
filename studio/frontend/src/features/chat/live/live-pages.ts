@@ -5,8 +5,8 @@ import { readLivePages, saveLivePage } from "../api/live-pages-api";
 import { hashArtifactCode } from "../artifacts/types";
 import { isThreadIncognito } from "../utils/chat-history-storage";
 import { markFrozenChat } from "./frozen-chat";
-import { liveSource } from "./live-fences";
 import { type LivePagesStore, createLivePagesStore } from "./live-pages-store";
+import { liveSource } from "./live-word";
 
 export const livePages: LivePagesStore = createLivePagesStore({
   prepare: () => markFrozenChat(livePages.hold),

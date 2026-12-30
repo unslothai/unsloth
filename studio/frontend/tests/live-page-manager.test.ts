@@ -9,6 +9,7 @@ import type { BuiltPage } from "../src/features/chat/live/build-page.ts";
 import type { FrameMessage } from "../src/features/chat/live/frame-message.ts";
 import { createLivePagesStore } from "../src/features/chat/live/live-pages-store.ts";
 import { createPageManager } from "../src/features/chat/live/page-manager.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const START_MS = 200;
 
@@ -317,6 +318,56 @@ test("a copy of the chat waits for the progress that isn't saved yet", async () 
   await w.pass(200);
   assert.ok(settled);
   assert.deepEqual(w.server.rows.get("a")?.data, { best: "2" });
+});
+
+test("a failed save with a newer change in flight cannot release a fork", async () => {
+  const w = world({ data: { best: "2" } });
+  const a = w.open("a");
+  await w.pass(START_MS);
+  w.server.delay = 2500;
+  w.server.answers = false;
+  a.say({ event: "storage", data: { best: "3" } });
+  let copied = false;
+  const fork = w.store.settle("chat").then(() => { copied = true; });
+  a.say({ event: "storage", data: { best: "4" } });
+  await w.pass(2600);
+  assert.equal(copied, false);
+  w.server.answers = true;
+  await w.pass(2500);
+  await fork;
+  assert.deepEqual(w.server.rows.get("a")?.data, { best: "4" });
+});
+
+test("both backup modes wait for progress and reject stale copies only for included chats", async () => {
+  const w = world({ data: { best: "1" } });
+  const a = w.open("a");
+  await w.pass(START_MS);
+  const { buildChatExport } = loadWithStubs<{ buildChatExport: (archived?: boolean) => Promise<{ best: string }> }>(
+    new URL("../src/features/chat/utils/export-chat-history.ts", import.meta.url),
+    {
+      "@/lib/native-files": {},
+      "../attachment-originals": {},
+      "../live/live-pages": { livePages: w.store },
+      "./archived-chat-export": {},
+      "./branch-head": {},
+      "./chat-history-storage": {
+        buildStoredChatExport: async (archived: boolean) => ({
+          threads: [{ id: "chat", archived }],
+          best: w.server.rows.get("a")?.data?.best,
+        }),
+      },
+    },
+  );
+  for (const archived of [false, true]) {
+    const best = archived ? "3" : "2";
+    a.say({ event: "storage", data: { best } });
+    assert.equal((await buildChatExport(archived)).best, best);
+  }
+  w.server.answers = false;
+  a.say({ event: "storage", data: { best: "4" } });
+  await assert.rejects(buildChatExport(), /save page changes/);
+  w.store.discard("chat", ["reply"]);
+  await buildChatExport();
 });
 
 test("forking waits for confirmed progress, even after the page is gone", async () => {

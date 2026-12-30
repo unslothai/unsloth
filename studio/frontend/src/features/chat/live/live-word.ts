@@ -8,3 +8,7 @@ const LIVE_WORD_RE = /(?:```|~~~)[\t ]*(?:svg|html|xml|jsx|tsx)(?:[\t ]+|[-:])li
 export function mayHoldLive(text: string): boolean {
   return LIVE_WORD_RE.test(text);
 }
+
+export function liveSource(source: string): string {
+  return source.replace(/\r\n?/g, "\n").trimEnd();
+}

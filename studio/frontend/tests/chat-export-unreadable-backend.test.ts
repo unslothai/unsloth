@@ -156,6 +156,7 @@ test("a chat backup longer than the browser's longest string still downloads", a
       "./branch-head": { readBranchHead: () => null },
       "./archived-chat-export": { filterArchivedChatExport: () => undefined },
       "../attachment-originals": { backupAttachmentOriginals: async () => ({}) },
+      "../live/live-pages": { livePages: { settleForExport: async () => new Set() } },
       "./chat-history-storage": { buildStoredChatExport: async () => backup },
     },
   );
@@ -172,6 +173,7 @@ test("a chat backup writes strings longer than one slice as the same JSON", asyn
     "./branch-head": { readBranchHead: (threadId: string) => (threadId === "t2" ? "m2" : null) },
     "./archived-chat-export": { filterArchivedChatExport: () => undefined },
     "../attachment-originals": {},
+    "../live/live-pages": {},
     "./chat-history-storage": { buildStoredChatExport: async () => undefined },
   });
   const slice = 1 << 24;
@@ -230,6 +232,7 @@ test("originals stay in a backup whose chat history alone passes the longest str
       "../attachment-originals": originals,
       "./archived-chat-export": {},
       "./branch-head": { readBranchHead: () => null },
+      "../live/live-pages": { livePages: { settleForExport: async () => new Set() } },
       "./chat-history-storage": { buildStoredChatExport: async () => ({ messages, threads: [] }) },
     },
   );

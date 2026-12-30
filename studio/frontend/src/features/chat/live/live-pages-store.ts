@@ -121,16 +121,12 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
     }
   };
 
-  /** Only the saves asked for by now: a page that keeps saving on a slow server always has another. */
-  const savesDone = async (chatId: string): Promise<void> => {
-    const open = [...saves.values()].filter(({ id }) => id.chatId === chatId);
-    await Promise.all(open.map(({ done, next }) => next?.answer ?? done));
-  };
+  const latest = ({ done, next }: Saving) => next?.answer ?? done;
 
   const readRows = async (chatId: string, chat: Chat): Promise<boolean> => {
     prepared ??= prepare();
     await prepared;
-    await savesDone(chatId);
+    await Promise.all([...saves.values()].filter(({ id }) => id.chatId === chatId).map(latest));
     chat.meanwhile = [];
     const rows = await limited((signal) => read(chatId, signal), null);
     chat.read = rows !== null;
@@ -170,6 +166,19 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
     };
     saves.set(key, saving);
     return saving.done;
+  };
+
+  const settlePage = async (id: LivePageId): Promise<void> => {
+    const key = saveKey(id);
+    const saving = saves.get(key);
+    if (saving && typeof (await latest(saving)) !== "string") return;
+    const changes = withEarlier(id, {});
+    if (!Object.keys(changes).length) return;
+    // A queued write already carries the failed fields. Wait once, not until a busy page goes idle.
+    const retry = saves.get(key)?.done ?? store.save(id, changes);
+    if (typeof (await retry) === "string" && store.row(id)) {
+      throw new Error("Could not save page changes before copying the chat");
+    }
   };
 
   const store = {
@@ -261,18 +270,21 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
 
     async settle(chatId: string): Promise<void> {
       for (const send of senders) send(chatId);
-      await savesDone(chatId);
-      if (!failed.size) return;
-      const retries = [];
-      for (const { messageId, pageKey } of chatOf(chatId).rows.values()) {
+      const pending = [];
+      for (const { messageId, pageKey } of chats.get(chatId)?.rows.values() ?? []) {
         const id = { chatId, messageId, pageKey };
-        if (!failed.has(saveKey(id))) continue;
-        const changes = withEarlier(id, {});
-        if (Object.keys(changes).length) retries.push(store.save(id, changes));
+        const key = saveKey(id);
+        if (saves.has(key) || failed.has(key)) pending.push(settlePage(id));
       }
-      if ((await Promise.all(retries)).some((answer) => typeof answer === "string")) {
-        throw new Error("Could not save page changes before copying the chat");
-      }
+      await Promise.all(pending);
+    },
+
+    async settleForExport(): Promise<Set<string>> {
+      const errors = new Set<string>();
+      await Promise.all([...chats.keys()].filter((id) => !isLocal(id)).map((id) =>
+        store.settle(id).catch(() => errors.add(id)),
+      ));
+      return errors;
     },
 
     keep(chatId: string): void {

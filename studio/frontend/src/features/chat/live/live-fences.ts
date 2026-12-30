@@ -9,7 +9,9 @@ import { gfm } from "micromark-extension-gfm";
 import { math } from "micromark-extension-math";
 import { type LiveFence, liveFence } from "../artifacts/html-fences.ts";
 import { closeLiveBlocks } from "./live-closing.ts";
-import { mayHoldLive } from "./live-word.ts";
+import { liveSource, mayHoldLive } from "./live-word.ts";
+
+export { liveSource };
 
 type FoundLiveFence = LiveFence & { start: number; end: number; closed: boolean };
 
@@ -52,10 +54,6 @@ export function findLiveFences(reply: string, pages?: boolean): FoundLiveFence[]
   };
   visit(root);
   return found;
-}
-
-export function liveSource(source: string): string {
-  return source.replace(/\r\n?/g, "\n").trimEnd();
 }
 
 export function cutOffLiveSource(text: string, pages?: boolean): string | null {
