@@ -257,29 +257,29 @@ test("a table without formulas or line breaks is copied as before", () => {
 
 test("source numbers of an answer from files don't stick to the copied cells", () => {
   const cases = {
-    "up to £600 [1].": "up to £600.",
-    "£48 [1], £54 [2] a year": "£48, £54 a year",
-    "**£950** [1]": "£950",
-    "£950 **[1]** a month": "£950 a month",
-    "$950$ [1]": "950",
-    "[lease](https://example.com) [1]": "lease",
-    "`x = 1` [2]": "x = 1",
-    "paid [1, 2]": "paid",
-    "paid [1], [2].": "paid.",
-    "paid ([1]) (see [2])": "paid (see)",
-    "paid [1]-[2]": "paid",
-    "£950 [1]-£980 [2]": "£950-£980",
-    "£950 [1]per month": "£950 per month",
-    "12 <b>[1]</b>34": "12 34",
-    "annual <em>[1]</em>premium": "annual premium",
-    "12 ([1])34": "12 34",
-    "paid ([1]), ([2]).": "paid.",
-    "payé [1]annuellement": "payé annuellement",
-    "١٢ [1]٣٤": "١٢ ٣٤",
-    "賃料[1]は950円": "賃料は950円",
-    "٩٥٠ ريال [1]، نقدا": "٩٥٠ ريال، نقدا",
+    "up to £600 【source:1】.": "up to £600.",
+    "£48 【source:1】, £54 【source:2】 a year": "£48, £54 a year",
+    "**£950** 【source:1】": "£950",
+    "£950 **【source:1】** a month": "£950 a month",
+    "$950$ 【source:1】": "950",
+    "[lease](https://example.com) 【source:1】": "lease",
+    "`x = 1` 【source:2】": "x = 1",
+    "paid 【source:1】, 【source:2】": "paid",
+    "paid 【source:1】, 【source:2】.": "paid.",
+    "paid (【source:1】) (see 【source:2】)": "paid (see)",
+    "paid 【source:1】-【source:2】": "paid",
+    "£950 【source:1】-£980 【source:2】": "£950-£980",
+    "£950 【source:1】per month": "£950 per month",
+    "12 <b>【source:1】</b>34": "12 34",
+    "annual <em>【source:1】</em>premium": "annual premium",
+    "12 (【source:1】)34": "12 34",
+    "paid (【source:1】), (【source:2】).": "paid.",
+    "payé 【source:1】annuellement": "payé annuellement",
+    "١٢ 【source:1】٣٤": "١٢ ٣٤",
+    "賃料【source:1】は950円": "賃料は950円",
+    "٩٥٠ ريال 【source:1】، نقدا": "٩٥٠ ريال، نقدا",
     "£45 [7]": "£45 [7]",
-    "\uFFFC logo [1]": "\uFFFC logo",
+    "\uFFFC logo 【source:1】": "\uFFFC logo",
     "`argv[1]`": "argv[1]",
     "[1](https://example.com)": "1",
   };
@@ -288,30 +288,29 @@ test("source numbers of an answer from files don't stick to the copied cells", (
 
 test("a source number with no text before it stays readable", () => {
   const cases = {
-    "[1]": "[1]",
-    "**[2]**": "[2]",
+    "【source:1】": "[1]",
+    "**【source:2】**": "[2]",
     "[3]": "[3]",
-    "[1, 2]": "[1][2]",
-    "[1], [2]": "[1],[2]",
-    "[1]–[2]": "[1]–[2]",
-    "[1] and [2]": "[1] and[2]",
-    "[1] oder [2]": "[1] oder[2]",
-    "[1] versus [2]": "[1] versus[2]",
-    "[1] अथवा [2]": "[1] अथवा[2]",
-    "[1] и [2]": "[1] и[2]",
-    "([1])": "([1])",
-    "([1]), ([2])": "([1]), ([2])",
-    "([1]) and ([2])": "([1]) and ([2])",
-    "[1] vs. [2]": "[1] vs.[2]",
-    "([1], [2])": "([1],[2])",
-    "[1] Quiet hours [2].": "[1] Quiet hours.",
+    "【source:1】, 【source:2】": "[1],[2]",
+    "【source:1】–【source:2】": "[1]–[2]",
+    "【source:1】 and 【source:2】": "[1] and[2]",
+    "【source:1】 oder 【source:2】": "[1] oder[2]",
+    "【source:1】 versus 【source:2】": "[1] versus[2]",
+    "【source:1】 अथवा 【source:2】": "[1] अथवा[2]",
+    "【source:1】 и 【source:2】": "[1] и[2]",
+    "(【source:1】)": "([1])",
+    "(【source:1】), (【source:2】)": "([1]), ([2])",
+    "(【source:1】) and (【source:2】)": "([1]) and ([2])",
+    "【source:1】 vs. 【source:2】": "[1] vs.[2]",
+    "(【source:1】, 【source:2】)": "([1],[2])",
+    "【source:1】 Quiet hours 【source:2】.": "[1] Quiet hours.",
   };
   assert.deepEqual(pick("TSV", ...Object.keys(cases)), Object.values(cases));
 });
 
 test("source numbers around a line break", () => {
-  const times = "11:00 [1]<br>15:00 [2]";
-  const files = "[1] lease.pdf<br>[2] rota.pdf [1]";
+  const times = "11:00 【source:1】<br>15:00 【source:2】";
+  const files = "【source:1】 lease.pdf<br>【source:2】 rota.pdf 【source:1】";
   assert.deepEqual(pick("CSV", times, files), ['"11:00\n15:00"', '"[1] lease.pdf\n[2] rota.pdf"']);
   assert.deepEqual(pick("TSV", times, files), ["11:00 15:00", "[1] lease.pdf [2] rota.pdf"]);
   assert.deepEqual(pick("Markdown", times, files), ["| 11:00<br>15:00 |", "| [1] lease.pdf<br>[2] rota.pdf |"]);
@@ -320,6 +319,6 @@ test("source numbers around a line break", () => {
 test("a cell keeps its formatting in the HTML that is copied along", () => {
   const cells = ["~~old~~ *new*", "[lease](https://example.com) `x = 1`", "H<sub>2</sub>O", "9:00<br>10:30", "**£950** a month"];
   const html = (...written: string[]) => copiedTable("CSV", ...written).html.replaceAll("<span></span>", "");
-  assert.equal(html(...cells.map((cell) => `${cell} [1]`)), html(...cells));
-  assert.equal(html("9:00 [1]<br>*10:30* [2]."), html("9:00<br>*10:30*."));
+  assert.equal(html(...cells.map((cell) => `${cell} 【source:1】`)), html(...cells));
+  assert.equal(html("9:00 【source:1】<br>*10:30* 【source:2】."), html("9:00<br>*10:30*."));
 });
