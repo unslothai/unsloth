@@ -1938,6 +1938,22 @@ def test_message_deletion_keeps_usage_after_stale_sync_and_chat_deletion(
     assert profile_stats_db.export_usage_csv() == csv_before
 
 
+def test_deleting_an_inherited_reply_from_an_old_fork_counts_it_once(stats_db):
+    start = datetime.now() - timedelta(hours = 1)
+    with closing(studio_db.get_connection()) as conn:
+        turns = [(start, _metadata(100, 50)), (start + timedelta(seconds = 30), _metadata(200, 40))]
+        _seed_thread(conn, "chat", "m", turns)
+        conn.commit()
+    studio_db.fork_chat_thread("chat", None, "fork", _ms(start) + 60000, iter("abcd").__next__)
+    _simulate_legacy_fork()
+    before = _usage_view()
+    csv_before = profile_stats_db.export_usage_csv()
+    keep = [m for m in studio_db.list_chat_messages("fork") if m["id"] != "b"]
+    studio_db.sync_chat_messages("fork", keep, prune_missing = True, deleted_message_ids = ["b"])
+    assert _usage_view() == before
+    assert profile_stats_db.export_usage_csv() == csv_before
+
+
 @pytest.mark.parametrize("operation", ["delete", "project", "clear", "compare", "restore"])
 def test_chat_usage_survives_deletion(stats_db, operation):
     now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
