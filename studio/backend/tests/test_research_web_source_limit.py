@@ -205,9 +205,13 @@ def test_empty_snippet_keeps_the_following_search_result(research_home, monkeypa
     _create_run(supervisor)
 
     def search(name, arguments, **kwargs):
-        return _web_results(0).replace("fact-0-2", "").replace("fact-0-3", "first line\nsecond line")
+        return (
+            _web_results(0).replace("fact-0-2", "").replace("fact-0-3", "first line\nsecond line")
+        )
 
-    prompts = _process(monkeypatch, supervisor, research_db.claim_next(supervisor.worker_id), search)
+    prompts = _process(
+        monkeypatch, supervisor, research_db.claim_next(supervisor.worker_id), search
+    )
     sources = research_db.get_run("run-1")["sources"]
     assert [s["url"] for s in sources] == [f"https://site0.test/page{i}" for i in range(5)]
     assert sources[2]["snippet"] == ""
