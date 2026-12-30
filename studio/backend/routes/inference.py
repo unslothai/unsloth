@@ -54,6 +54,7 @@ import httpx
 from hub.services.models import account_access
 from hub.services.models.account_access import media_link_account, media_link_target
 from hub.services.models.common import _is_decision_folder
+from utils.hardware.lost_card import CARD_LOST_DETAIL, card_lost
 from utils.account_context import (
     OWNER_ACCOUNT_ID,
     account_thread,
@@ -92,9 +93,11 @@ from dataclasses import dataclass, fields as dataclass_fields, replace
 
 
 import re as _re
-from pydantic import BaseModel, Field, BeforeValidator, ValidationError
+from pydantic import Field, BeforeValidator, ValidationError
 from pydantic_core import to_json
 from urllib.parse import quote as _urlquote, unquote as _urlunquote
+
+from utils.lazy_model import BaseModel
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
 from utils.models import extract_model_size_b as _extract_model_size_b
@@ -144,7 +147,7 @@ from core.inference.audio_errors import (
 )
 from core.inference.audio_cpp_outputs import NO_STEMS
 from core.inference import chat_swap_kv, context_refusal, hub_replay, usage_cap
-from core.inference.gen_stepper import ThreadStepper
+from core.inference.gen_stepper import ThreadStepper, close_generator, stepper
 from core.inference.checkpoint import earlier_thoughts_fit
 from core.inference.context_window import (
     _counted_overflow,
@@ -197,7 +200,7 @@ from core.inference.answer_stops import AnswerStops, cut_sse_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END, aiter_sse_lines
 from core.inference.sse import SSELineDecoder, iter_sse_lines
 from core.inference.sd_cpp_args import LOW_VRAM_BUDGET_HINT
-from core.inference.video_vae_multigpu import CARD_LOST_DETAIL, CARD_LOST_NEEDLES
+from core.inference.video_vae_multigpu import CARD_LOST_NEEDLES
 from core.inference import model_slots
 from core.inference.model_capabilities import describe_capabilities
 from core.inference.llama_cpp import (
@@ -4245,6 +4248,7 @@ from core.inference.providers import (
 from core.inference.external_provider import (
     CONTINUATION_FLAG_PROVIDERS,
     ExternalProviderClient,
+    efforts_beyond_template,
     llama_cpp_template_controls,
     _client as _external_http_client,
     _is_kimi_k3,
@@ -6731,6 +6735,14 @@ async def _run_blocking_generation(
         if daemon
         else asyncio.create_task(asyncio.to_thread(fn))
     )
+    return await _await_generation_worker(worker, cancel_event, abandoned)
+
+
+async def _await_generation_worker(
+    worker,
+    cancel_event,
+    abandoned = None,
+):
     try:
         if abandoned is not None:
             return await _result_unless_abandoned(worker, abandoned)
@@ -10726,6 +10738,17 @@ def _path_load_companion_roots(model_identifier: str, native_grant_backed: bool)
     return local_path_gguf_companion_roots(model_identifier)
 
 
+def _load_companion_state(
+    model_identifier: str, roots: tuple[str, ...], native_grant_backed: bool
+) -> tuple:
+    from core.inference.local_model_resolver import local_gguf_companion_state, local_gguf_snapshot
+    if not roots and not native_grant_backed:
+        snapshot = local_gguf_snapshot(model_identifier)
+        if snapshot is not None:
+            roots = (str(snapshot),)
+    return local_gguf_companion_state(roots)
+
+
 def _native_mmproj_accept(candidate: str, gguf_path: str) -> bool:
     """Authorize before discovery reads the projector's header."""
     try:
@@ -11181,11 +11204,17 @@ async def _reap_exited_workers() -> None:
 
 
 async def _route_to_extra_slot(
-    requested: Optional[str], touch: bool = True
+    requested: Optional[str],
+    touch: bool = True,
+    workflow: Optional[str] = None,
 ) -> Optional[_ExtraSlot]:
     """Routes to the kept model serving the requested name, if any; the primary wins a tie."""
     await _reap_exited_workers()
-    return await model_slots.route(requested, _loaded_satisfies, touch)
+
+    def satisfies(name: str) -> bool:
+        return _loaded_satisfies(name) and not _loaded_file_does_other_work(name, workflow)
+
+    return await model_slots.route(requested, satisfies if workflow else _loaded_satisfies, touch)
 
 
 def _model_key(request: LoadRequest) -> str:
@@ -11700,10 +11729,13 @@ def _target_audio_workflows(target_id: str, speech_type: Optional[str]) -> list[
         voiceless = (
             model is not None and model.family in VOICES_BESIDE and "speak" not in model.workflows
         )
-        if voiceless and not hf_env_offline():
-            model = resolve(target_id) or model
     except Exception:  # noqa: BLE001 - unreadable from the cache: it runs nothing
         return []
+    if voiceless and not hf_env_offline():
+        try:
+            model = resolve(target_id) or model
+        except Exception:  # noqa: BLE001
+            pass
     return list(model.workflows) if model is not None else []
 
 
@@ -13028,6 +13060,11 @@ def _loaded_satisfies(requested: str) -> bool:
     return True
 
 
+def _same_companion_roots(loaded: tuple[str, ...], wanted: tuple[str, ...]) -> bool:
+    """A load by path records no roots when its snapshot is the repo's only one."""
+    return loaded == wanted or (not loaded and len(wanted) == 1)
+
+
 def _loaded_identity_satisfies(requested: str) -> bool:
     """Excludes the path-derived public id so an alias reaches the resolver to be recorded."""
     from core.inference.openai_auto_download import split_model_ref
@@ -13043,23 +13080,25 @@ def _loaded_identity_satisfies(requested: str) -> bool:
         # Local-path loads advertise nothing; go through the resolver to record the alias.
         if advertised is None and identifier and _looks_like_local_path(identifier):
             return False
+        if not _matches_any(base, (identifier, advertised)):
+            return False
         companion_roots = tuple(getattr(llama_backend, "_openai_gguf_companion_roots", ()) or ())
-        if companion_roots:
+        companion_state = getattr(llama_backend, "_openai_gguf_companion_state", ())
+        if companion_roots or (companion_state and not _looks_like_local_path(base)):
             from core.inference.local_model_resolver import (
                 local_gguf_companion_roots,
                 local_gguf_companion_state,
             )
 
             # A revision pin drops repo scope; a repo alias must notice newly cached companions.
-            if _looks_like_local_path(base) or companion_roots != local_gguf_companion_roots(
-                identifier, repo_level = True
-            ):
+            if _looks_like_local_path(base):
                 return False
-            if getattr(
-                llama_backend, "_openai_gguf_companion_state", ()
-            ) != local_gguf_companion_state(companion_roots):
+            repo_roots = local_gguf_companion_roots(identifier, repo_level = True)
+            if not _same_companion_roots(companion_roots, repo_roots):
                 return False
-        return _matches_any(base, (identifier, advertised)) and _loaded_satisfies(requested)
+            if companion_state != local_gguf_companion_state(repo_roots):
+                return False
+        return _loaded_satisfies(requested)
     backend = get_inference_backend()
     active = getattr(backend, "active_model_name", None)
     if not active:
@@ -13100,6 +13139,30 @@ def _uses_chat_model(request, cancel_id: Optional[str]) -> bool:
     return (
         path == "/v1/chat/completions" and bool(cancel_id) and headers.get(UI_EVENTS_HEADER) == "1"
     )
+
+
+def _resolve_current_quant(base: str, resolved: tuple, current) -> tuple:
+    from core.inference.local_model_resolver import (
+        local_gguf_companion_roots,
+        resolve_local_gguf_for_switch,
+        snapshot_holding_quant,
+    )
+
+    target_id = resolved[0]
+    if not _same_launch_target(current[0], current[1], target_id, None):
+        return resolved
+    named = f"{base}:{current[1]}"
+    found = resolve_local_gguf_for_switch(named, include_companion_scope = True)
+    if found and (found[1] or "").casefold() == current[1].casefold():
+        return found
+    if len(resolved) < 4 or not resolved[3]:
+        return resolved
+    # The index lists one revision per repo; the quant may be in another.
+    revisions = local_gguf_companion_roots(target_id, repo_level = True)
+    held = snapshot_holding_quant(
+        sorted(revisions, key = lambda path: path != current[0]), current[1]
+    )
+    return (*held, *resolved[2:]) if held else resolved
 
 
 def _chat_snapshot_variant(
@@ -13746,24 +13809,36 @@ def _refuse_audio_cpp_asr(requested_model: Optional[str]) -> None:
         raise HTTPException(status_code = 400, detail = message)
 
 
-def _audio_cpp_switch_target(requested_model: Optional[str], for_audio: bool) -> Optional[tuple]:
+def _audio_cpp_switch_target(
+    requested_model: Optional[str], workflow: Optional[str]
+) -> Optional[tuple]:
     """HF cache only: the local index can't key umbrella ids, and llama-server must not get audio.cpp GGUFs."""
     from core.inference import audio_cpp_files
-    from core.inference.audio_cpp_models import parse_identifier, resolve, split_variant_ref
+    from core.inference.audio_cpp_models import (
+        is_chat_by_name,
+        parse_identifier,
+        resolve,
+        split_variant_ref,
+    )
     from core.inference.audio_cpp_server import model_runtime_problem
 
     if not isinstance(requested_model, str):
         return None
     base, named = split_variant_ref(requested_model)
-    if parse_identifier(base) is None:
+    ref = parse_identifier(base)
+    if ref is None:
         return None
     try:
         model = resolve(requested_model, network = False)
     except Exception:  # noqa: BLE001 - not resolvable from the cache: not a switch target
         return None
-    if model is not None and model.others and not named and not for_audio:
-        return None
-    _refuse_audio_cpp_asr(requested_model)
+    if model is not None and not (named or ref.variant_hint):
+        if is_chat_by_name(model, requested_model) and not workflow:
+            return None
+        if workflow:
+            model = audio_cpp_files.file_for(model, workflow)
+    if model is None or model.audio_type is None:
+        _refuse_audio_cpp_asr(requested_model)
     if model is None or model.audio_type is None or not audio_cpp_files.is_downloaded(model):
         return None
     # Refuse before the switch evicts the resident model.
@@ -13773,6 +13848,46 @@ def _audio_cpp_switch_target(requested_model: Optional[str], for_audio: bool) ->
         raise problem_http_exception(problem, model)
     # A short cache-only key such as F16 can name another model in the Hub's full listing.
     return (model.id, model.variant.key, model.id, False, model.exact_file)
+
+
+def _chat_variant(model) -> Optional[str]:
+    from core.inference.local_model_resolver import local_gguf_files
+    from hub.services.models.catalog_classification import _arch_to_task
+    from hub.utils.gguf_plan import is_companion_gguf_path
+    from utils.models.gguf_metadata import read_gguf_architecture
+    from utils.models.model_config import _pick_best_gguf
+
+    if model.folder:
+        return None
+    others = {f.path for f in model.others if not is_companion_gguf_path(f.path)}
+    chats = {}
+    for variant, name, path in local_gguf_files(model.repo_id) if others else ():
+        arch = read_gguf_architecture(path) if name in others else None
+        if arch and _arch_to_task(arch, (name,)) == "text-generation":
+            chats[name] = variant
+    return chats[_pick_best_gguf(list(chats)) or next(iter(chats))] if chats else None
+
+
+def _chat_file_ref(requested: str) -> str:
+    from core.inference.audio_cpp_models import (
+        looks_like_audio_cpp,
+        parse_identifier,
+        resolve,
+        split_variant_ref,
+    )
+
+    if not looks_like_audio_cpp(requested):
+        return requested
+    base, named = split_variant_ref(requested)
+    ref = parse_identifier(base)
+    if ref is None or named or ref.variant_hint:
+        return requested
+    try:
+        model = resolve(requested, network = False)
+        variant = _chat_variant(model) if model is not None else None
+    except Exception:  # noqa: BLE001
+        return requested
+    return f"{requested}:{variant}" if variant else requested
 
 
 def _audio_cpp_variant_base(active: str, requested: str) -> Optional[str]:
@@ -13786,6 +13901,43 @@ def _audio_cpp_variant_base(active: str, requested: str) -> Optional[str]:
         return None
     ref = parse_identifier(split_variant_ref(requested)[0])
     return ref.id if ref is not None else None
+
+
+_CHAT_WORK = "chat"
+
+
+def _loaded_file_does_other_work(requested: str, workflow: Optional[str]) -> bool:
+    from core.inference import audio_cpp_files
+    from core.inference.audio_cpp_models import (
+        looks_like_audio_cpp,
+        parse_identifier,
+        resolve,
+        split_variant_ref,
+    )
+
+    if not workflow or not isinstance(requested, str) or not looks_like_audio_cpp(requested):
+        return False
+    base, named = split_variant_ref(requested)
+    ref = parse_identifier(base)
+    if ref is None or named or ref.variant_hint:
+        return False
+    backend = _peek_inference_backend()
+    active = getattr(backend, "active_model_name", None)
+    if active:
+        runs = (getattr(backend, "models", {}).get(active) or {}).get("audio_workflows")
+        if not runs or workflow in runs or str(active).lower() != ref.id.lower():
+            return False
+    elif workflow == _CHAT_WORK:
+        return False
+    try:
+        model = resolve(requested, network = False)
+        if model is not None and workflow == _CHAT_WORK:
+            return _chat_variant(model) is not None
+    except Exception:  # noqa: BLE001
+        return False
+    if model is None:
+        return False
+    return workflow in audio_cpp_files.file_for(model, workflow).workflows
 
 
 def _audio_cpp_other_variant(requested: str, backend) -> bool:
@@ -14087,6 +14239,7 @@ async def _maybe_auto_switch_model(
     switch_kind = (
         "audio" if require_audio_workflow == "music" else "tts" if require_speech else "llm"
     )
+    asked_workflow = require_audio_workflow or ("speak" if require_speech else None)
     held = routed_slot.get()
     if (
         requested_model == _RELOAD_ONLY_MODEL
@@ -14098,7 +14251,8 @@ async def _maybe_auto_switch_model(
     else:
         # The public preview serves its pinned checkpoint only, never a model kept alongside.
         routed = await _route_to_extra_slot(
-            None if _auto_switch_opted_out(fastapi_request) else named_model
+            None if _auto_switch_opted_out(fastapi_request) else named_model,
+            workflow = asked_workflow or _CHAT_WORK,
         )
     # An unnamed audio request may have a healthy kept worker while the primary recovers.
     if (
@@ -14165,6 +14319,7 @@ async def _maybe_auto_switch_model(
         get_last_unloaded_intent,
         get_last_unloaded_model,
         inference_lifecycle_gate,
+        launch_to_replay,
         loaded_identity,
         model_load_gate,
         note_admitted_inference,
@@ -14203,13 +14358,19 @@ async def _maybe_auto_switch_model(
     # The preview route opts out so callers cannot switch off the pinned checkpoint.
     if _auto_switch_opted_out(fastapi_request):
         return
+
+    def resident_matches(name: str) -> bool:
+        return _loaded_identity_satisfies(name) and not _loaded_file_does_other_work(
+            name, asked_workflow or _CHAT_WORK
+        )
+
     if (
         named_model
         and isinstance(_swap_scope, dict)
         and _swap_scope.get(LOADED_MODELS_ONLY_SCOPE_KEY)
     ):
         # A named model not routed to a kept slot: only the resident may answer, with access checks.
-        if not await asyncio.to_thread(_loaded_identity_satisfies, named_model):
+        if not await asyncio.to_thread(resident_matches, named_model):
             raise HTTPException(status_code = 404, detail = "Model not found")
         await _refuse_foreign_resident()
         if claim_resident:
@@ -14250,7 +14411,7 @@ async def _maybe_auto_switch_model(
     # Check resident state before the filesystem index; rebuilding it can take seconds.
     if (
         auto_switch_on
-        and await asyncio.to_thread(_loaded_identity_satisfies, requested_model)
+        and await asyncio.to_thread(resident_matches, requested_model)
         and not _alias_reload_due(fastapi_request)
         and not (
             not _managed_engine_reuse_ok(managed_engine_ok, fastapi_request)
@@ -14317,11 +14478,14 @@ async def _maybe_auto_switch_model(
             resolved = await asyncio.to_thread(
                 _audio_cpp_switch_target,
                 requested_model,
-                bool(require_speech or require_audio_workflow),
+                asked_workflow,
             )
+            file_ref = requested_model
+            if resolved is None and not asked_workflow:
+                file_ref = await asyncio.to_thread(_chat_file_ref, requested_model)
             if resolved is None:
                 resolved = resolve_trusted_cached_local_gguf(
-                    requested_model,
+                    file_ref,
                     include_companion_scope = True,
                 )
             if resolved is not None:
@@ -14329,9 +14493,14 @@ async def _maybe_auto_switch_model(
             else:
                 resolved = await asyncio.to_thread(
                     resolve_local_gguf_for_switch,
-                    requested_model,
+                    file_ref,
                     include_companion_scope = True,
                 )
+        requested_base, _requested_variant = split_model_ref(requested_model)
+        bare = (
+            not looks_like_quant(_requested_variant)
+            and local_gguf_pinned_variant(requested_model, allow_scan = False) is None
+        )
         if resolved is None:
             # A "<run>/checkpoint-N" name looks like a Hub id; don't download it.
             trained = (
@@ -14382,28 +14551,39 @@ async def _maybe_auto_switch_model(
             stashed_intent = get_last_unloaded_intent(last)
             # Held-back keyless callers may restore only the model they named; check before loading.
             if keyless_held_back and not reload_only:
-                requested_base, requested_variant = split_model_ref(requested_model)
                 if not _matches_any(
                     requested_base, (target_id, override_id, public_model_id(target_id))
                 ) or (
-                    looks_like_quant(requested_variant)
-                    and (not variant or requested_variant.lower() != variant.lower())
+                    looks_like_quant(_requested_variant)
+                    and (not variant or _requested_variant.lower() != variant.lower())
                 ):
                     return
         else:
+            last = get_last_unloaded_model()
+            current = last or loaded_identity()
+            if (
+                bare
+                and current
+                and current[1]
+                and resolved[1]
+                and len(resolved) <= 4  # audio.cpp already picked a file
+                and current[1].casefold() != resolved[1].casefold()
+                and not _looks_like_local_path(requested_model)
+            ):
+                resolved = await asyncio.to_thread(
+                    _resolve_current_quant, requested_base, resolved, current
+                )
             # load_path is a concrete local path, so /load cannot trigger a download.
             if len(resolved) >= 4:
                 target_id, variant, override_id, repo_level_companion_resolution = resolved[:4]
                 audio_cpp_file = resolved[4] if len(resolved) > 4 else None
             else:
                 target_id, variant, override_id = resolved
-                requested_base, _requested_variant = split_model_ref(requested_model)
                 repo_level_companion_resolution = _matches_any(
                     requested_base,
                     (override_id, public_model_id(override_id)),
                 )
             # A request naming the idle-freed model reloads it as it was launched.
-            last = get_last_unloaded_model()
             if not repo_level_companion_resolution and _uses_chat_model(fastapi_request, cancel_id):
                 launch = loaded_identity() or last
                 chat_variant = _chat_snapshot_variant(requested_model, target_id, variant, launch)
@@ -14451,13 +14631,6 @@ async def _maybe_auto_switch_model(
             else await asyncio.to_thread(get_inference_backend)
         )
         backend = get_llama_cpp_backend()
-        # A bare id or non-quant tag (':latest') is satisfied by any loaded quant of the repo.
-        _, _requested_variant = split_model_ref(requested_model)
-        # the index pin also covers directory-qualified keys split_model_ref cannot parse
-        bare = (
-            not looks_like_quant(_requested_variant)
-            and local_gguf_pinned_variant(requested_model, allow_scan = False) is None
-        )
 
         ollama_target = target_is_gguf and is_ollama_manifest_ref(target_id)
         ollama_source_identity = (
@@ -14553,6 +14726,10 @@ async def _maybe_auto_switch_model(
                 active = getattr(target_backend, "active_model_name", None)
                 if not active or _audio_cpp_other_variant(requested_model, target_backend):
                     return False
+                if resolved is not None and _loaded_file_does_other_work(
+                    requested_model, asked_workflow
+                ):
+                    return False
                 # Not lowercased: case-differing roots are different weights.
                 loaded_keys = [active, getattr(target_backend, "_openai_advertised_id", None)]
                 if _matches_any(target_id, loaded_keys):
@@ -14600,9 +14777,12 @@ async def _maybe_auto_switch_model(
             loaded_companion_roots = tuple(
                 getattr(backend, "_openai_gguf_companion_roots", ()) or ()
             )
-            if loaded_companion_roots != gguf_companion_roots:
+            if not _same_companion_roots(loaded_companion_roots, gguf_companion_roots):
                 return False
-            if getattr(backend, "_openai_gguf_companion_state", ()) != gguf_companion_state:
+            if (
+                gguf_companion_roots
+                and getattr(backend, "_openai_gguf_companion_state", ()) != gguf_companion_state
+            ):
                 return False
             if bare:
                 return True
@@ -14697,9 +14877,12 @@ async def _maybe_auto_switch_model(
                 ),
             )
         speech_type = None
+        audio_target = target_id
+        if variant and resolved is not None and looks_like_audio_cpp(target_id):
+            audio_target = f"{target_id}:{variant}"
         if require_speech and resolved is not None:
             speech_type = await asyncio.to_thread(
-                _target_speech_audio_type, target_id, target_is_gguf, variant
+                _target_speech_audio_type, audio_target, target_is_gguf, variant
             )
             if speech_type is None:
                 raise HTTPException(
@@ -14762,7 +14945,7 @@ async def _maybe_auto_switch_model(
                 )
         if require_audio_workflow and resolved is not None:
             target_workflows = await asyncio.to_thread(
-                _target_audio_workflows, target_id, speech_type
+                _target_audio_workflows, audio_target, speech_type
             )
             if require_audio_workflow not in target_workflows:
                 from core.inference.audio_workflows import AUDIO_WORKFLOW_LABELS, pages_sentence
@@ -14942,6 +15125,16 @@ async def _maybe_auto_switch_model(
                         override_kwargs = model_override_load_kwargs(
                             override, is_gguf = target_is_gguf
                         )
+                        if (
+                            stashed_intent is None
+                            and target_is_gguf
+                            and alias is None
+                            and backend.is_loaded
+                            and _same_launch_target(
+                                backend.model_identifier, backend.hf_variant, target_id, variant
+                            )
+                        ):
+                            stashed_intent = launch_to_replay(backend)
                         if stashed_intent is not None and target_is_gguf:
                             replay = _replay_load_kwargs(stashed_intent, override_kwargs)
                             if alias_settings is not None:
@@ -23473,15 +23666,13 @@ async def _load_model_impl(
         multi_model_mode = await asyncio.to_thread(get_multi_model_mode)
 
         _n_parallel = _resolve_parallel_slots(request, fastapi_request)
-        from core.inference.local_model_resolver import local_gguf_companion_state
 
         # Capture before metadata resolution, so a download finishing during launch is noticed next time.
-        gguf_companion_state = (
-            await asyncio.to_thread(
-                local_gguf_companion_state, tuple(request._gguf_companion_roots)
-            )
-            if request._gguf_companion_roots
-            else ()
+        gguf_companion_state = await asyncio.to_thread(
+            _load_companion_state,
+            model_identifier,
+            tuple(request._gguf_companion_roots),
+            native_grant_backed,
         )
 
         def _reuse_loaded_gguf(
@@ -23492,8 +23683,11 @@ async def _load_model_impl(
                 _same_loaded_identifier(llama_backend.model_identifier, public_model_identifier)
                 and tuple(getattr(llama_backend, "_openai_gguf_companion_roots", ()) or ())
                 == tuple(request._gguf_companion_roots)
-                and getattr(llama_backend, "_openai_gguf_companion_state", ())
-                == gguf_companion_state
+                and (
+                    not request._gguf_companion_roots
+                    or getattr(llama_backend, "_openai_gguf_companion_state", ())
+                    == gguf_companion_state
+                )
                 and (
                     llama_backend.adopt_load_intent_if_matched(intent)
                     # Another account's capacity mismatch is its defaults, not a reconfig (#12365).
@@ -27021,7 +27215,6 @@ async def generate_stream(
     async def stream():
         gen = None
         completed = False
-        # The generator only awaits to_thread(next), so it would not notice a disconnect.
         disconnect_watcher = asyncio.create_task(
             _await_disconnect_then_cancel(fastapi_request, cancel_event)
         )
@@ -27029,7 +27222,12 @@ async def generate_stream(
         _tracker = _TrackedCancel(cancel_event, model = backend.active_model_name)
         _tracker.__enter__()
         try:
-            gen = backend.generate_chat_response(
+            generate = (
+                backend.generate_chat_response
+                if getattr(backend, "_managed_engine", None) is None
+                else backend.stream_managed_chat
+            )
+            gen = generate(
                 messages = request.messages,
                 system_prompt = request.system_prompt,
                 image = image,
@@ -27042,7 +27240,7 @@ async def generate_stream(
                 presence_penalty = request.presence_penalty,
                 cancel_event = cancel_event,
             )
-            gen_step = ThreadStepper(gen).next
+            gen_step = stepper(gen)
             _DONE = object()
             while True:
                 if cancel_event.is_set():
@@ -27087,10 +27285,7 @@ async def generate_stream(
                     cancel_event.set()
                     backend.reset_generation_state(cancel_event)
                 if gen is not None:
-                    try:
-                        await asyncio.to_thread(gen.close)
-                    except (RuntimeError, ValueError):
-                        pass
+                    await close_generator(gen)
             finally:
                 _tracker.__exit__(None, None, None)
 
@@ -36484,6 +36679,7 @@ async def _proxy_to_external_provider(
                 _external_nudge, external_studio_tools, payload = payload
             )
     _served_template = None
+    _published_efforts: list[str] = []
     _date_provider_type = None if _external_nudge else provider_type
     _date_asks_server = (
         _date_provider_type in ("llama_cpp", "custom")
@@ -36523,6 +36719,10 @@ async def _proxy_to_external_provider(
         if provider_type == "llama_cpp":
             _served_template = await client.served_chat_template(model)
             payload._served_template = _served_template
+            if _served_template:
+                _published_efforts = await efforts_beyond_template(
+                    client, payload.reasoning_effort, _served_template, model
+                )
         elif await client.serves_ollama():
             _date_provider_type = "ollama"
     chat_messages = _prepend_current_date_to_messages(
@@ -36538,6 +36738,7 @@ async def _proxy_to_external_provider(
             payload.preserve_thinking,
             served_template = _served_template,
             model = model,
+            published = _published_efforts,
         ),
     )
     if _external_nudge:
@@ -42526,7 +42727,8 @@ async def produce_openai_chat_completions(
     _sf_loop_overflow = (
         _rolling_context_policy(payload) if fits_prompts(_sf_model_info, tool_loop = True) else None
     )
-    if is_managed_engine(_sf_model_info.get("engine")):
+    _sf_managed = is_managed_engine(_sf_model_info.get("engine"))
+    if _sf_managed:
         if _managed_engine_unsupported_controls(payload, _sf_model_info):
             raise _reject(
                 400,
@@ -42610,7 +42812,7 @@ async def produce_openai_chat_completions(
     _sf_recall_loop_usable = (
         payload.tool_choice != "none"
         # Managed engine tool turns go through managed_tool_chat, not this path.
-        and not is_managed_engine(_sf_model_info.get("engine"))
+        and not _sf_managed
         and not _tool_loop_unusable
         and not _has_client_tool_contract
         and not _response_format_constrains_decoding(payload)
@@ -42670,7 +42872,7 @@ async def produce_openai_chat_completions(
             _pref["reasoning_fallback"] = False
             features = _detect_safetensors_features(backend, body, tools = tools, **_pref)
         # Refit from the request's values each time; a managed engine gets the effort unchanged.
-        if not is_managed_engine(_sf_model_info.get("engine")):
+        if not _sf_managed:
             payload.enable_thinking, payload.reasoning_effort = _fit_reasoning_effort_to_features(
                 *_sf_requested_reasoning, features, body
             )
@@ -43943,20 +44145,32 @@ async def produce_openai_chat_completions(
         _sf_fit_cache["kwargs"] = fitted_kwargs
         return fitted_kwargs, events
 
-    def generate(messages_override = None, choice_index = 0):
-        def _run():
-            generation_kwargs, events = _sf_fit_request()
-            yield from events
-            if messages_override is not None:
-                generation_kwargs = {**generation_kwargs, "messages": messages_override}
-            if choice_index:
-                generation_kwargs = {
-                    **generation_kwargs,
-                    "seed": _choice_seed(payload.seed, choice_index),
-                }
-            yield from _sf_raw_generate(generation_kwargs)
+    def _sf_choice_kwargs(kwargs, choice_index):
+        if not choice_index:
+            return kwargs
+        return {**kwargs, "seed": _choice_seed(payload.seed, choice_index)}
 
-        return _run()
+    def generate(messages_override = None, choice_index = 0):
+        generation_kwargs, events = _sf_fit_request()
+        yield from events
+        if messages_override is not None:
+            generation_kwargs = {**generation_kwargs, "messages": messages_override}
+        yield from _sf_raw_generate(_sf_choice_kwargs(generation_kwargs, choice_index))
+
+    async def generate_managed(choice_index = 0):
+        generation_kwargs, events = await asyncio.to_thread(_sf_fit_request)
+        for event in events:
+            yield event
+        async with aclosing(
+            backend.stream_managed_chat(
+                cancel_event = cancel_event,
+                stats_holder = stats_holder,
+                **_sf_progress_kwargs,
+                **_sf_choice_kwargs(generation_kwargs, choice_index),
+            )
+        ) as replies:
+            async for reply in replies:
+                yield reply
 
     if payload.stream:
         _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
@@ -43984,17 +44198,15 @@ async def produce_openai_chat_completions(
                 prev_text = ""
                 reasoning_extractor = _new_sf_reasoning_extractor()
                 _sf_thoughts = None
-                # Worker thread: a blocking _gen_lock in compare mode would otherwise freeze the loop.
                 _DONE = object()
-                gen = generate()
-                gen_step = ThreadStepper(gen).next
+                gen = generate_managed() if _sf_managed else generate()
+                gen_step = stepper(gen)
                 client_left = _disconnect_poll(request)
                 while True:
                     if cancel_event.is_set():
                         backend.reset_generation_state(cancel_event)
                         mark_current_response_failed()
                         break
-                    # next(gen, _DONE) avoids StopIteration, which can't cross asyncio futures.
                     _next_task = asyncio.create_task(gen_step(_DONE))
                     async for stall_line in _stall_wait_frames(
                         _next_task, _sf_progress, _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S
@@ -44196,16 +44408,13 @@ async def produce_openai_chat_completions(
                 )
                 yield _openai_stream_error_sse(error_chunk)
             finally:
-                await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
-                # Drain before close: closing mid-next raises "already executing" and skips cleanup.
-                await _drain_pending_worker(_next_task, cancel_event)
-                if gen is not None:
-                    try:
-                        # Close off the event loop so a disconnect can't stall it.
-                        await asyncio.to_thread(gen.close)
-                    except (RuntimeError, ValueError):
-                        pass
-                _tracker.__exit__(None, None, None)
+                try:
+                    await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
+                    await _drain_pending_worker(_next_task, cancel_event)
+                    if gen is not None:
+                        await close_generator(gen)
+                finally:
+                    _tracker.__exit__(None, None, None)
 
         return _sse_streaming_response(
             stream_chunks(),
@@ -44246,6 +44455,18 @@ async def produce_openai_chat_completions(
                     if isinstance(token, GenStreamError):
                         return token
                     final = token
+                return final
+
+            async def _drain_managed(choice_index):
+                final = ""
+                async with aclosing(generate_managed(choice_index)) as tokens:
+                    async for token in tokens:
+                        if isinstance(token, dict):
+                            _note_fit(token)
+                            continue
+                        if isinstance(token, GenStreamError):
+                            return token
+                        final = token
                 return final
 
             _produced: dict = {}
@@ -44310,10 +44531,16 @@ async def produce_openai_chat_completions(
                 if choice_index in _produced:
                     full_text, stats_holder["stats"] = _produced[choice_index]
                 else:
-                    full_text = await _run_blocking_generation(
-                        lambda: _drain_generate(choice_index = choice_index),
-                        cancel_event,
-                        name = "openai-chat-nonstream",
+                    full_text = await (
+                        _await_generation_worker(
+                            asyncio.create_task(_drain_managed(choice_index)), cancel_event
+                        )
+                        if _sf_managed
+                        else _run_blocking_generation(
+                            lambda: _drain_generate(choice_index = choice_index),
+                            cancel_event,
+                            name = "openai-chat-nonstream",
+                        )
                     )
                 if isinstance(full_text, GenStreamError):
                     backend.reset_generation_state(cancel_event)
@@ -60041,6 +60268,10 @@ def _generate_failure_detail(
     message: str | BaseException, memory_remedies: Sequence[str] = ()
 ) -> str:
     """A reason for a failed generation, in fixed text: engine text can carry local paths and argv."""
+    from core.inference.diffusion_engine_router import ENGINE_DIFFUSERS, active_engine_name
+
+    if active_engine_name() == ENGINE_DIFFUSERS and card_lost():
+        return f"{_GENERATE_FAILURE_FALLBACK} {CARD_LOST_DETAIL}"
     if isinstance(message, BaseException):
         from core.inference.diffusion_batched import HOST_MEMORY_DETAIL, ran_out_of_host_memory
         if ran_out_of_host_memory(message):

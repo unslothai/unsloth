@@ -14,7 +14,11 @@ import utils.hardware.hardware as _hw_module
 from core.inference import gpu_arbiter as arb
 from core.inference import gpu_residency as gr
 from core.inference.diffusion import DiffusionBackend
-from core.inference.diffusion_memory import estimate_image_runtime_mib, estimate_video_runtime_mib
+from core.inference.diffusion_memory import (
+    calibrated_image_activation,
+    estimate_image_runtime_mib,
+    estimate_video_runtime_mib,
+)
 from utils.hardware import DeviceType
 
 try:
@@ -62,6 +66,34 @@ def _sparse(path: Path, mib: int) -> Path:
     return path
 
 
+def test_pricing_a_second_radeon_does_not_change_attention():
+    import torch
+    from core.inference import diffusion_attention as att
+
+    target = SimpleNamespace(
+        device = "cuda", ordinal = 1, backend = "rocm", vendor = "amd", dtype = torch.float16
+    )
+    with (
+        patch(
+            "core.inference.diffusion_device.resolve_diffusion_device_target", return_value = target
+        ),
+        patch("core.inference.diffusion_rocm_discrete._card_discrete", return_value = True),
+        patch("core._torchao_stub._module_is_rocm", return_value = True),
+        patch.object(att, "_SDPA_PROBE_CACHE", {}),
+        patch.object(att, "_ROCM_PROBE_INCOMPLETE", {}),
+        patch.object(att, "_ROCM_PROBE_FORCED_MATH", set()),
+        patch.object(att, "_rocm_sdpa_children_stored", return_value = ("math",)) as probe,
+        patch.object(att, "_apply_rocm_guard") as guard,
+        patch.dict(
+            os.environ,
+            {"UNSLOTH_ALLOW_ROCM_FUSED_SDPA": "0", "UNSLOTH_ROCM_DISCRETE_AUTO_INT8": "1"},
+        ),
+    ):
+        assert gr._measured_image_activation(SimpleNamespace(name = "z-image"), 1) is None
+        probe.assert_called_once_with("cuda:1", torch.float16)
+        guard.assert_not_called()
+
+
 class TestMediaLoadNeed(_GpuCacheResetMixin, unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -77,6 +109,8 @@ class TestMediaLoadNeed(_GpuCacheResetMixin, unittest.TestCase):
                 "_companion_cache_bytes",
                 staticmethod(lambda base, *a, **k: 6000 * MIB),
             ),
+            # The real probe runs on the GPU, and its cached memory shifts later tests.
+            patch("core.inference.diffusion._calibrated_activation", return_value = None),
         ]
         for p in self._patches:
             p.start()
@@ -108,6 +142,98 @@ class TestMediaLoadNeed(_GpuCacheResetMixin, unittest.TestCase):
         self.assertEqual(need[3], weights + need.headroom_mib)
         self.assertGreaterEqual(need.headroom_mib, 1024)
         self.assertLessEqual(need.headroom_mib, estimate_image_runtime_mib(width = None, height = None))
+
+    def test_a_measured_family_is_priced_by_its_largest_canvas_not_the_flat_reserve(self):
+        flat = estimate_image_runtime_mib(width = None, height = None, family = "z-image turbo")
+        activation = calibrated_image_activation("z-image")
+        with patch("core.inference.diffusion._calibrated_activation", return_value = activation):
+            headroom = self._image(1).headroom_mib
+        self.assertEqual(headroom, activation.max_canvas_mib + 1024)
+        self.assertGreaterEqual(headroom, activation.headroom(tiled = False) + 1024)
+        self.assertLess(headroom, flat)
+
+    def test_an_unmeasured_image_load_keeps_the_flat_reserve(self):
+        flat = estimate_image_runtime_mib(width = None, height = None, family = "z-image turbo")
+        for answer in ({"return_value": None}, {"side_effect": RuntimeError("probe")}):
+            with patch("core.inference.diffusion._calibrated_activation", **answer):
+                self.assertEqual(self._image(1).headroom_mib, flat)
+
+    def test_an_image_load_with_loras_keeps_the_flat_reserve(self):
+        flat = estimate_image_runtime_mib(width = None, height = None, family = "z-image turbo")
+        activation = calibrated_image_activation("z-image")
+        request = _image_request(self.root, loras = [SimpleNamespace(id = "org/lora", weight = 1.0)])
+        with patch("core.inference.diffusion._calibrated_activation", return_value = activation):
+            self.assertEqual(self._image(1, request = request).headroom_mib, flat)
+
+    def test_a_measured_peak_above_the_flat_reserve_does_not_raise_the_price(self):
+        flat = estimate_image_runtime_mib(width = None, height = None, family = "z-image turbo")
+        activation = calibrated_image_activation("qwen-image-2.1")
+        self.assertGreater(activation.max_canvas_mib, flat)
+        with patch("core.inference.diffusion._calibrated_activation", return_value = activation):
+            self.assertEqual(self._image(1).headroom_mib, flat)
+
+    def test_a_load_that_fits_with_its_text_encoder_streamed_stays_beside_chat(self):
+        activation = calibrated_image_activation("z-image")
+        with (
+            patch("core.inference.diffusion._calibrated_activation", return_value = activation),
+            patch.object(
+                DiffusionBackend,
+                "_text_encoder_cache_bytes",
+                staticmethod(lambda base, *a, **k: 5000 * MIB),
+            ),
+        ):
+            need = self._image(1)
+        self.assertEqual((need.companion_mib, need.text_encoder_mib), (6000, 5000))
+        free = need[3] + gr.FIT_MARGIN_MIB
+        self.assertTrue(gr._keeps_transformer_resident(need, 3, free, 24564))
+        need.companion_mib = need.text_encoder_mib = None
+        self.assertFalse(gr._keeps_transformer_resident(need, 3, free, 24564))
+
+    def test_an_image_the_loader_would_stream_does_not_stay_beside_chat(self):
+        activation = calibrated_image_activation("flux.2-klein")
+        headroom = activation.max_canvas_mib + 1024
+        need = gr.MediaNeed(
+            {0: 8205 + headroom},
+            weights_mib = 8205,
+            headroom_mib = headroom,
+            kind = "image",
+            companion_mib = 4005,
+            text_encoder_mib = 3814,
+        )
+        free = need[0] + gr.FIT_MARGIN_MIB
+        self.assertTrue(gr._keeps_transformer_resident(need, 0, free, 24564))
+        need.planner = {
+            "runtime_headroom_mib": estimate_image_runtime_mib(
+                width = None, height = None, family = "flux.2-klein"
+            ),
+            "unpriced_reference_activation": activation,
+        }
+        self.assertFalse(gr._keeps_transformer_resident(need, 0, free, 24564))
+
+    def test_unknown_companion_size_cannot_promote_sdxl_to_resident(self):
+        repo = self.root.parent / "sdxl-base"
+        file = _sparse(repo / "sdxl-base.safetensors", 6775)
+        request = _image_request(repo, file.name, model_kind = "single_file")
+        activation = calibrated_image_activation("sdxl")
+        with patch("core.inference.diffusion._calibrated_activation", return_value = activation):
+            need = self._image(0, parent = (0,), request = request)
+        self.assertEqual(need.weights_mib, 6775)
+        self.assertFalse(gr._keeps_transformer_resident(need, 0, 14500, 24564))
+        self.assertTrue(gr._keeps_transformer_resident(need, 0, 24000, 24564))
+
+    def test_the_fit_check_plans_with_the_loaders_inputs(self):
+        flat = estimate_image_runtime_mib(width = None, height = None, family = "z-image turbo")
+        activation = calibrated_image_activation("z-image")
+        for unpriced, key in (
+            (False, "calibrated_activation"),
+            (True, "unpriced_reference_activation"),
+        ):
+            with (
+                patch("core.inference.diffusion._calibrated_activation", return_value = activation),
+                patch("core.inference.diffusion._references_unpriced", return_value = unpriced),
+            ):
+                need = self._image(1)
+            self.assertEqual(need.planner, {"runtime_headroom_mib": flat, key: activation})
 
     def test_uncached_checkpoint_is_unknown(self):
         self.assertIsNone(
@@ -335,6 +461,35 @@ class TestCanLoadAlongside(_ArbiterResetMixin, unittest.TestCase):
         self._resident(arb.VIDEO, {0}, _need({0: 5000}, weights = 3000, headroom = 2000))
         _, info = self._check(_need({0: 1000}), owner = arb.VIDEO)
         self.assertEqual(info["free_mib"], {0: FREE_80_20 + 3000})
+
+    def test_own_record_does_not_add_back_a_streamed_text_encoder(self):
+        fenced = []
+
+        def module(mib, device):
+            weight = SimpleNamespace(
+                device = SimpleNamespace(type = device), numel = lambda: mib * MIB, element_size = lambda: 1
+            )
+
+            def parameters():
+                fenced.append(gr._sizing_lock.locked())
+                return [weight]
+
+            return SimpleNamespace(parameters = parameters, buffers = lambda: [])
+
+        need = _need({0: 5000}, weights = 3000, headroom = 2000, kind = "image")
+        need.text_encoder_mib = 1200
+        self._resident(arb.DIFFUSION, {0}, need)
+        for device, on_card in (("cpu", 1800), ("cuda", 3000)):
+            components = {"text_encoder": module(1200, device), "transformer": module(1700, "cuda")}
+            state = SimpleNamespace(pipe = SimpleNamespace(components = components))
+            engine = SimpleNamespace(
+                _state = state, loading_repo_ids = lambda: [], generate_progress = lambda: {}
+            )
+            with self.subTest(device), patch.object(gr, "_media_engine", lambda owner: engine):
+                _, info = self._check(_need({0: 1000}, kind = "other"), owner = arb.DIFFUSION)
+                self.assertEqual(info["free_mib"], {0: FREE_80_20 + on_card})
+                self.assertEqual(gr.media_owner_held_mib(arb.DIFFUSION), on_card)
+        self.assertTrue(fenced and all(fenced))
 
     def test_image_that_would_stream_is_denied(self):
         plan = MagicMock(return_value = "plan")

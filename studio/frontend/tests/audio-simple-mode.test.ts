@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  AUDIO_CPP_MODELS,
   AUDIO_CPP_REPO,
   audioCppModelFor,
 } from "../src/features/audio/audio-cpp-catalog.ts";
@@ -22,6 +23,9 @@ import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 registerBundlerResolver();
 const { servesTool, singsLyrics, speaksInCopiedVoices, toolForLoaded, toolsOf, toolsOfLoaded } =
   await import("../src/features/audio/model-tools.ts");
+const { PAIRS, SIMPLE_TOOLS, pairOf, pairOnTop } = await import(
+  "../src/features/audio/simple/tools.ts"
+);
 
 const read = (path: string) => readSrc(`features/audio/${path}`);
 const host = read("audio-page.tsx");
@@ -122,6 +126,28 @@ test("the models that copy voices are the ones the catalogue says do", () => {
   assert.ok(speaks("KugelAudio-0-Open-GGUF"));
   assert.ok(!speaks("Kokoro-82M-GGUF"));
   assert.ok(!speaks("Chatterbox-GGUF"));
+});
+
+test("every tool a model can serve has a way in on the page", () => {
+  const shown = new Set<string>([
+    ...SIMPLE_TOOLS.map(({ id }) => id),
+    ...Object.values(PAIRS).flatMap((pair) => pair.map(({ id }) => id)),
+    // Voices opens it with "Describe a voice".
+    "design",
+  ]);
+  for (const { id } of AUDIO_CPP_MODELS) {
+    const tools = toolsOf({ id }) ?? [];
+    assert.deepEqual(tools.filter((tool) => !shown.has(tool)), [], id);
+  }
+});
+
+test("Create switches between speaking and cloning a voice, above the text", () => {
+  assert.deepEqual(pairOf("clone")?.map(({ id }) => id), ["speak", "clone"]);
+  assert.ok(pairOnTop("speak") && pairOnTop("clone"));
+  assert.ok(!pairOnTop("clean") && !pairOnTop("separate"));
+  const base = { id: `${AUDIO_CPP_REPO}/Qwen3-TTS-12Hz-0.6B-Base-GGUF` };
+  assert.ok(!servesTool(base, "speak"));
+  assert.ok(servesTool(base, "clone"));
 });
 
 test("the last choice of a voice or a connection is the one that speaks", () => {

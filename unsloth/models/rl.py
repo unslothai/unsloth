@@ -672,6 +672,7 @@ from torch.nn import functional as F
 import inspect
 from transformers import DataCollatorForSeq2Seq, DataCollatorForLanguageModeling as TransformersDataCollatorForLanguageModeling
 from transformers.training_args import ParallelMode
+from unsloth._optimizer_groups import _KW_ONLY
 from unsloth_zoo.device_type import DEVICE_TYPE, DEVICE_TYPE_TORCH, device_synchronize
 
 # Wrap trainer with padding to right and enable training mode
@@ -850,6 +851,9 @@ class Unsloth{RLConfig_name}({RLConfig_name}):
     )
     from unsloth.models._config_reuse import set_by_caller as __setattr__
     {max_seq_length_pre}
+    # TrainingArguments.to_dict() and dataclasses.replace() keep only declared fields.
+    loraplus_lr_ratio: Optional[float] = field(default = None, **_KW_ONLY)
+    embedding_learning_rate: Optional[float] = field(default = None, **_KW_ONLY)
     def __init__({RLConfig_arguments},
         vllm_sampling_params = None,
         unsloth_num_chunks = -1,
@@ -4188,6 +4192,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
     # fast_inference sizes vLLM max_num_seqs before the trainer exists, so warn if one generate call exceeds it.
     if trainer_file in ("grpo_trainer", "rloo_trainer"):
         RLTrainer_post += (
+            "_unsloth_overrides = getattr(self.args, 'generation_kwargs', None) or {}\n"
+            "self._unsloth_rollout_temperature = None if 'temperature' in _unsloth_overrides else getattr(self, 'temperature', None)\n"
+        )
+        RLTrainer_post += (
             "try:\n"
             "    from unsloth.models._vllm_batch_cap import grpo_check_max_num_seqs as _unsloth_check_max_num_seqs\n"
             "    _unsloth_check_max_num_seqs(self)\n"
@@ -5134,6 +5142,11 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 f"Unsloth: Could not key {RLTrainer_name}'s reference cache on ld_alpha / RoPE: {e}"
             )
 
+    try:
+        _wrap_precompute_attention_dropout(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+    except Exception as e:
+        logger.info(f"Unsloth: Could not wrap {RLTrainer_name}'s reference scoring: {e}")
+
     if trainer_file in ("grpo_trainer", "rloo_trainer", "dpo_trainer"):
         try:
             from ._repeated_images import install_repeated_images
@@ -5218,7 +5231,12 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 pass
     if trainer_file == "ppo_trainer":
         try:
-            _wrap_ppo_train(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+            ppo_trainer = getattr(created_module, f"Unsloth{RLTrainer_name}")
+            _wrap_ppo_train(ppo_trainer)
+            if not getattr(ppo_trainer.train, "_unsloth_marks_models", False):
+                # PPO has its own train(), which never calls Trainer.train.
+                from ._utils import _trainer_marking_wrapper
+                ppo_trainer.train = _trainer_marking_wrapper(ppo_trainer.train, "before")
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap PPO rollouts for {RLTrainer_name}: {e}")
     if trainer_file in ("distillation_trainer", "server_distillation_trainer"):
@@ -5750,6 +5768,27 @@ def _wrap_fsdp2_precompute_reshard(trainer_class):
 
     _precompute_ref_logps._unsloth_fsdp2_reshard = True
     trainer_class._precompute_ref_logps = _precompute_ref_logps
+
+
+def _wrap_precompute_attention_dropout(trainer_class):
+    """TRL precomputes the reference before train(), on a model in evaluation mode; Unsloth's is in training mode."""
+    from ._on_policy_distillation import _draws_attention_dropout, _dropout_off
+
+    def wrap(original):
+        @functools.wraps(original)
+        def score(self, *args, **kwargs):
+            if not getattr(self.args, "precompute_ref_log_probs", False):
+                return original(self, *args, **kwargs)
+            with _dropout_off([m for m in self.model.modules() if _draws_attention_dropout(m)]):
+                return original(self, *args, **kwargs)
+
+        score._unsloth_no_attention_dropout = True
+        return score
+
+    for name in ("compute_ref_log_probs", "compute_reference_log_probs"):
+        original = getattr(trainer_class, name, None)
+        if callable(original) and not hasattr(original, "_unsloth_no_attention_dropout"):
+            setattr(trainer_class, name, wrap(original))
 
 
 def _rope_cache_key(model):
@@ -8046,10 +8085,10 @@ def _async_grpo_stop_token_ids(trainer):
 
 
 def _pin_async_grpo_server_url(args, kwargs):
-    # TRL >= 1.18 pickles the config at train start, after the user's URL is restored: use a copy.
+    # TRL >= 1.18 pickles the config at train start, after the URL is restored and later edits: copy it.
     positional = len(args) > 0 and hasattr(args[0], "vllm_server_base_url")
     config = args[0] if positional else kwargs.get("config")
-    if getattr(config, "vllm_server_base_url", None) not in _ASYNC_GRPO_SERVER_URLS:
+    if config is None:
         return args, kwargs
     config = copy.copy(config)
     if positional:

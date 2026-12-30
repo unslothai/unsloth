@@ -39,6 +39,11 @@ SAME = [
     "cuda-win|gemma4_26b_a4b_q4kxl|v10|g4|r64|avail22",
     "rocm-linux|inkling2_mini_q4kxl|v16|g4|r64|avail24",
 ]
+NEW_LIB = ("GGML_SCHED_FIT_CONTEXT",)
+INK = {
+    **H.PROFILES["ink_r15"],
+    "lib_names": (*H.PROFILES["ink_r15"].get("lib_names", ()), *NEW_LIB),
+}
 KEPT = ("--parallel", "--spec-type", "--cache-type-k", "--ctx-checkpoints")
 
 
@@ -54,6 +59,50 @@ def plans(tmp_path_factory):
     profiles["lend24"] = {"pin_oi_lib": True, "avail_mib": 24 * 1024}
     envs = ({SWITCH: "0"}, {}, {SWITCH: "on"})
     return H.plan_variants(tmp_path_factory.mktemp("pin"), [(cells, e) for e in envs], profiles)
+
+
+@pytest.mark.parametrize("commit_gb", [20, 28])
+def test_too_little_commit_never_pins_the_experts(tmp_path, commit_gb):
+    if sys.platform != "linux":
+        pytest.skip("Linux launch harness")
+    commit = {"commit_mib": (commit_gb * 1024, 65536), "pagefile_growth": 0}
+    inkling = "cuda-win|inkling2_mini_q4kxl|v16|g4|r64|ink26"
+    qwen36 = "cuda-win|qwen36_35b_a3b_q4kxl|v12|g4|r64|avail30"
+    profiles = {
+        "ink26": {**INK, "avail_mib": 26 * 1024, **commit},
+        "avail30": {"lib_names": NEW_LIB, "avail_mib": 30 * 1024, **commit},
+    }
+    cells = [inkling, qwen36]
+    off, on = H.plan_variants(
+        tmp_path,
+        [(cells, {SWITCH: "on", "UNSLOTH_WINDOWS_COMMIT_PLAN": "0"}), (cells, {SWITCH: "on"})],
+        profiles,
+    )
+    assert _flags(off[inkling], "--moe-cache-mib", "--load-mode") == ["auto", "none"]
+    assert _flags(off[qwen36], "--moe-cache-mib", "--load-mode") == [None, "none"]
+    for cell in cells:
+        assert _flags(on[cell], "--moe-cache-mib", "--load-mode") == ["auto", None]
+        assert _flags(on[cell], *KEPT) == _flags(off[cell], *KEPT)
+        assert on[cell][0]["env_added"]["GGML_CUDA_REGISTER_HOST"] == "0"
+    assert on[qwen36][0]["env_added"]["LLAMA_MOE_CACHE_DEVICE"] == "0"
+
+
+def test_a_pin_that_just_fits_keeps_its_cache_with_a_smaller_prompt_cache(tmp_path):
+    if sys.platform != "linux":
+        pytest.skip("Linux launch harness")
+    cell = "cuda-win|inkling2_mini_q4kxl|v16|g4|r64|ink26"
+    commit = {"commit_mib": (36 * 1024, 65536), "pagefile_growth": 0}
+    profile = {"ink26": {**INK, "avail_mib": 26 * 1024, **commit}}
+    runs = [
+        ([cell], {SWITCH: "on", "UNSLOTH_WINDOWS_COMMIT_PLAN": "0"}),
+        ([cell], {SWITCH: "on"}),
+    ]
+    off, on = H.plan_variants(tmp_path, runs, profile)
+    for plan in (off, on):
+        assert _flags(plan[cell], "--moe-cache-mib", "--load-mode") == ["auto", "none"]
+    assert (
+        1024 <= int(_flags(on[cell], "--cache-ram")[0]) < int(_flags(off[cell], "--cache-ram")[0])
+    )
 
 
 def _flags(row, *names):

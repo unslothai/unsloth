@@ -3928,6 +3928,7 @@ def _vulkan_chip_flags(
     """``_shared_gpu_flags`` for a Radeon in the processor that only the Vulkan engine drives. The offload keeps a
     copy of the weights in RAM beside the GPU's, which is the same memory here. Empty keeps the offload."""
     from core.inference.diffusion_memory import _user_budget_reserve_mib, small_windows_radeon_pc
+    from core.inference.sd_cpp_multigpu import file_mib
     from core.inference.video_minimax_h3 import vulkan_device_is_amd
 
     if (
@@ -3952,7 +3953,8 @@ def _vulkan_chip_flags(
     if row is None or not row.get("is_igpu") or not vulkan_device_is_amd(row.get("name")):
         return ()
     free = int(row["free_mib"])
-    if _user_budget_reserve_mib(free) > 0:
+    on_chip = file_mib(files.diffusion_model) + file_mib(getattr(files, "vae", None))
+    if on_chip > free or _user_budget_reserve_mib(free) > 0:
         return ()
     logger.info(
         "sd_cpp.placement: the GPU shares the RAM and %s MiB stay free beside all weights; no second copy of them",

@@ -237,6 +237,11 @@
     },
     {
       "file": "studio/install_python_stack.py",
+      "code": "f\"{name}=={version.partition('+')[0]}\"",
+      "reason": "Puts back the CPU torch, torchvision and torchaudio that were installed; their specs are read at the installs."
+    },
+    {
+      "file": "studio/install_python_stack.py",
       "code": "buf.value",
       "reason": "The path of a constraints file."
     },
