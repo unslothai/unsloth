@@ -4,6 +4,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
+import { getAuthSessionEpoch } from "@/features/auth";
 import { guardedLocalStorage } from "@/features/characters/guarded-storage";
 import { settleEach } from "@/lib/settle-each";
 import { deleteAudioClip, fetchAudioBlob, runAudio } from "../api";
@@ -256,7 +257,11 @@ function forgetParts() {
   const parts = Object.entries(made);
   set({ made: Object.fromEntries(parts.filter(([key]) => !ours.has(key))) });
   const mine = parts.filter(([key]) => ours.has(key));
-  void settleEach(mine, ([, id]) => deleteAudioClip(id));
+  const epoch = getAuthSessionEpoch();
+  // Another account may have signed in while a part waited.
+  void settleEach(mine, async ([, id]) => {
+    if (getAuthSessionEpoch() === epoch) await deleteAudioClip(id);
+  });
   ours = new Set();
 }
 

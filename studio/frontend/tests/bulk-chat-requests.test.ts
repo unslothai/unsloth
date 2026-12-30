@@ -9,6 +9,7 @@ import test from "node:test";
 import vm from "node:vm";
 
 import { readSrc } from "./helpers/kit.ts";
+import { nameFailures } from "../src/lib/name-failures.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import ts from "./helpers/typescript.mjs";
 
@@ -58,10 +59,13 @@ for (const [action, run] of ACTIONS) {
   });
 }
 
-test("one chat that fails does not stop the others, and its reason is thrown", async () => {
+test("one chat that fails does not stop the others and is named", async () => {
   resetRecorder(ids.map((id) => ({ id })), ["t3"]);
-  await assert.rejects(() => chats.sleepChatItems(items, { until: 9 }, undefined, () => {}), /PATCH failed for t3/);
+  await assert.rejects(() => chats.sleepChatItems(items, { until: 9 }, undefined, () => {}), {
+    message: "t3: PATCH failed for t3",
+  });
   assert.equal(recorder.patched.length, ids.length - 1);
+  assert.equal(recorder.notifications, 1, "the sidebar shows the ones that sleep");
 });
 
 test("a chat still waiting at sign-out is not written for the next account", async () => {
@@ -71,8 +75,36 @@ test("a chat still waiting at sign-out is not written for the next account", asy
   recorder.epoch += 1;
   const open = recorder.open;
   const before = recorder.patched.length;
-  await assert.rejects(done);
+  // The sign-in page must not show the titles of the account that left.
+  await assert.rejects(done, { message: "Signed out before the change was saved." });
   assert.ok(recorder.patched.length <= before + open, `${recorder.patched.length} written`);
+});
+
+test("chats handled one after the other also stop at a sign-out", async () => {
+  resetRecorder([]);
+  const sent: string[] = [];
+  const { done, error } = await chats.eachChat(
+    items,
+    async ({ id }) => {
+      sent.push(id);
+      if (id === "t2") recorder.epoch += 1;
+    },
+    1,
+  );
+  assert.deepEqual(sent, ["t0", "t1", "t2"]);
+  assert.equal(done.length, 3);
+  assert.equal(error?.message, "Signed out before the change was saved.");
+});
+
+test("the failure text names a few chats for each reason", () => {
+  const because = (name: string, reason: string) => ({ name, reason: new Error(reason) });
+  assert.equal(
+    nameFailures([
+      ...["a", "b", "c", "d", "e"].map((name) => because(name, "In use.")),
+      because("f", "Gone."),
+    ]),
+    "a, b, c, +2: In use.\nf: Gone.",
+  );
 });
 
 /** The given functions, and one that does nothing for every other name. */
@@ -82,7 +114,7 @@ const quiet = (own: Record<string, unknown>) =>
 function storage(getChatThread: (id: string) => Promise<object | null>) {
   const none = { get: async () => undefined, toArray: async () => [] };
   const url = (name: string) => new URL(`../src/features/chat/utils/${name}.ts`, import.meta.url);
-  return loadWithStubs<{ deleteStoredChatThreads: (ids: string[]) => Promise<string[]> }>(
+  return loadWithStubs<typeof import("../src/features/chat/utils/chat-history-storage.ts")>(
     url("chat-history-storage"),
     {
       "../api/chat-api": {
@@ -99,8 +131,14 @@ function storage(getChatThread: (id: string) => Promise<object | null>) {
       "./thread-record-write-coordinator": loadWithStubs(url("thread-record-write-coordinator"), {}),
       "../stores/fork-boundary-store": { setForkBoundary: () => {} },
     },
-  ).deleteStoredChatThreads;
+  );
 }
+
+test("a chat deleted elsewhere is an error only for an action the user asked for", async () => {
+  const { updateStoredChatThread: write } = storage(async () => null);
+  assert.equal(await write("t0", { archived: true }), undefined);
+  await assert.rejects(() => write("t0", { archived: true }, { ifDeleted: "That chat has been deleted." }), /has been deleted/);
+});
 
 test("a delete of many whose answer was lost is checked a few chats at a time", async () => {
   let open = 0;
@@ -114,8 +152,8 @@ test("a delete of many whose answer was lost is checked a few chats at a time", 
     open -= 1;
     return id === left ? { id } : null;
   };
-  await storage(answer(null))(ids);
+  await storage(answer(null)).deleteStoredChatThreads(ids);
   assert.equal(asked, ids.length);
   assert.ok(peak <= AT_MOST, `${peak} at once`);
-  await assert.rejects(() => storage(answer("t1400"))(ids), /the answer was lost/);
+  await assert.rejects(() => storage(answer("t1400")).deleteStoredChatThreads(ids), /the answer was lost/);
 });

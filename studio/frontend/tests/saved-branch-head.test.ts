@@ -99,6 +99,7 @@ function sidebar(deleteResult: () => Promise<string[]>) {
       "@/features/auth": {},
       "@/i18n": {},
       "@/lib/keep-unchanged": {},
+      "@/lib/name-failures": {},
       "@/lib/settle-each": {},
       "../api/chat-api": {
         CHAT_HISTORY_UPDATED_EVENT: "chat-history-updated",

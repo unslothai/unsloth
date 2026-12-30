@@ -22,6 +22,7 @@ import { rangeBetween } from "@/features/chat";
 import { isMacPlatform, useSettingsDialogStore } from "@/features/settings";
 import { type TranslationKey, useT } from "@/i18n";
 import { createHaystackCache, haystackHasTerms, searchTerms } from "@/lib/search-match";
+import { nameFailures } from "@/lib/name-failures";
 import { cn } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 import {
@@ -510,7 +511,28 @@ function LibraryView({
   const chatAbout = (item: LibraryItem) =>
     void (item.model ? chatWithModel(navigate, item) : chatAboutItems(navigate, [item]));
 
+  /** What the toast says: the reason of a single entry, and of many also which ones. */
+  const failureOf = (
+    targets: readonly LibraryTarget[],
+    results: readonly PromiseSettledResult<void>[],
+    epoch: number,
+  ): unknown => {
+    const failures = results.flatMap((result, i) => {
+      if (result.status === "fulfilled") return [];
+      const target = targets[i]!;
+      const name = target.kind === "item" ? shownName(target.item) : target.folder.name;
+      return [{ name, reason: result.reason }];
+    });
+    // After a sign-out the next account must not read the names.
+    return targets.length === 1 || getAuthSessionEpoch() !== epoch
+      ? failures.at(-1)?.reason
+      : failures.length > 0
+        ? nameFailures(failures)
+        : undefined;
+  };
+
   const moveAll = async (targets: LibraryTarget[], destination: string | null) => {
+    const epoch = getAuthSessionEpoch();
     const folder = destination
       ? (folderById.get(destination)?.name ?? t("library.toast.folderFallback"))
       : null;
@@ -534,8 +556,8 @@ function LibraryView({
           : patchFolder(target.folder.id, { parentId: destination }),
       ),
     );
-    const failed = results.find((result) => result.status === "rejected");
-    if (failed) fail(t("library.toast.moveFailed"))(failed.reason);
+    const failed = failureOf(roots, results, epoch);
+    if (failed) fail(t("library.toast.moveFailed"))(failed);
     else if (folder === null) toast.success(t("library.toast.movedToLibrary"));
     else toast.success(t("library.toast.movedToFolder", { folder }));
   };
@@ -667,6 +689,7 @@ function LibraryView({
   };
 
   async function confirmDelete(targets: LibraryTarget[]) {
+    const epoch = getAuthSessionEpoch();
     setPendingDelete(null);
     setSelection(new Set());
     if (targets.some((t) => t.kind === "item" && t.item.id === search.item)) closePreview();
@@ -679,8 +702,8 @@ function LibraryView({
           : removeFolder(target.folder.id),
       ),
     );
-    const failed = results.find((result) => result.status === "rejected");
-    if (failed) fail(t("library.toast.deleteFailed"))(failed.reason);
+    const failed = failureOf(targets, results, epoch);
+    if (failed) fail(t("library.toast.deleteFailed"))(failed);
     if (folderId && targets.some((t) => t.kind === "folder" && t.folder.id === folderId)) {
       go({ folder: currentFolder?.parentId ?? undefined, show: "folders" }, true);
     }

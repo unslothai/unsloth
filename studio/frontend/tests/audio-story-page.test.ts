@@ -46,6 +46,7 @@ const run = loadWithStubs<typeof import("../src/features/audio/story/story-run.t
     zustand: { create: (init: any) => (init ? make(init) : make) },
     "zustand/middleware": { persist: (create: unknown) => create, createJSONStorage: () => undefined },
     "@/features/characters/guarded-storage": {},
+    "@/features/auth": { getAuthSessionEpoch: () => 0 },
     "@/lib/settle-each": { settleEach },
     "./story-lines": storyLines,
     "./story-voices": storyVoices,
