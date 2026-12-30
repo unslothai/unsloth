@@ -7510,11 +7510,38 @@ def _asks_for_live_pages(payload: Any) -> bool:
     return bool(getattr(payload, "live_replies", None) and getattr(payload, "live_pages", None))
 
 
-def _local_model_takes_guide(payload: Any) -> bool:
+def _local_model_takes_guide(payload: Any, tool_loop: bool) -> bool:
     if _has_system_turn(payload.messages):
         return True
     today, controls = _request_local_date(None), _template_controls(payload)
-    return _local_own_prompt(today, tools = True, controls = controls, kept = False).state == "ready"
+    own = _local_own_prompt(
+        today,
+        image = _request_has_attached_image(payload) or _request_has_video(payload),
+        tools = tool_loop,
+        controls = controls,
+        kept = not tool_loop,
+    )
+    return own.state == "ready"
+
+
+async def _local_request_tools(
+    payload,
+    *,
+    cached_mcp = None,
+    **kwargs,
+) -> list[dict]:
+    tools = await _select_request_tools(payload, **kwargs)
+    if cached_mcp:
+        tools = tools + cached_mcp
+    if not _asks_for_live_pages(payload) or "render_html" not in _catalog_names(tools):
+        return tools
+    # Dropping the last tool switches back to the template's own system prompt.
+    others = [t for t in tools if t["function"]["name"] != "render_html"]
+    tool_loop = bool(others or _client_tools_beside_studio_tools(payload, others))
+    if await asyncio.to_thread(_local_model_takes_guide, payload, tool_loop):
+        return others
+    payload.live_pages = None
+    return tools
 
 
 async def _select_request_tools(
@@ -7595,11 +7622,7 @@ async def _select_request_tools(
         if TASK_LIST_NAME in payload.enabled_tools:
             tools.append(TASK_LIST_TOOL)
     left_out = {"read_skill", "create_skill"}
-    if (
-        _asks_for_live_pages(payload)
-        and guide_known
-        and (engine is None or await asyncio.to_thread(_local_model_takes_guide, payload))
-    ):
+    if engine is None and guide_known and _asks_for_live_pages(payload):
         left_out.add("render_html")
     tools = [
         tool
@@ -40814,7 +40837,7 @@ async def produce_openai_chat_completions(
                 payload.tool_choice,
                 getattr(payload, "mcp_image", None),
             )
-            tools_to_use = await _select_request_tools(
+            tools_to_use = await _local_request_tools(
                 payload,
                 supports_vision = bool(getattr(llama_backend, "is_vision", False)),
                 tools_on = _tools_on,
@@ -43096,7 +43119,7 @@ async def produce_openai_chat_completions(
             payload.tool_choice,
             getattr(payload, "mcp_image", None),
         )
-        _sf_tools_to_use = await _select_request_tools(
+        _sf_tools_to_use = await _local_request_tools(
             payload,
             tools_on = _sf_tools_on,
             mcp_allowed = _sf_mcp_allowed,
@@ -52103,17 +52126,16 @@ async def _mlx_count_chat_tokens(
                     status_code = 503,
                     detail = "Cannot count tokens until enabled MCP tools have been discovered.",
                 )
-        _tools_to_use = (
-            await _select_request_tools(
-                payload,
-                tools_on = _tools_on,
-                mcp_allowed = False,
-                supports_vision = bool(entry.get("is_vision")),
-                checkpoint_fitted = _rolling_context_policy(payload) is not None,
-                engine = backend,
-                encoder = functools.partial(_loaded_model_type, active, entry),
-            )
-        ) + _mcp_tools
+        _tools_to_use = await _local_request_tools(
+            payload,
+            tools_on = _tools_on,
+            mcp_allowed = False,
+            cached_mcp = _mcp_tools,
+            supports_vision = bool(entry.get("is_vision")),
+            checkpoint_fitted = _rolling_context_policy(payload) is not None,
+            engine = backend,
+            encoder = functools.partial(_loaded_model_type, active, entry),
+        )
         _count_studio_tools = _tools_to_use
         # The loop renders client tools after Unsloth's; the nudge names only Unsloth's.
         _count_client_tools = _client_tools_beside_studio_tools(payload, _tools_to_use)
@@ -52893,17 +52915,16 @@ async def chat_count_tokens(
             )
         )
     ):
-        tools_to_use = await _select_request_tools(
+        tools_to_use = await _local_request_tools(
             payload,
             tools_on = _tools_on,
             mcp_allowed = _mcp_allowed,
+            cached_mcp = _mcp_tools,
             supports_vision = bool(getattr(llama_backend, "is_vision", False)),
             checkpoint_fitted = _rolling_context_policy(payload) is not None,
             engine = llama_backend,
             encoder = getattr(llama_backend, "_mmproj_projector_type", None) or "",
         )
-        # Appended where _select_request_tools would, so the order matches.
-        tools_to_use = tools_to_use + _mcp_tools
         _count_client_tools = _client_tools_beside_studio_tools(payload, tools_to_use)
         if tools_to_use or _count_client_tools:
             openai_tools = tools_to_use + _count_client_tools

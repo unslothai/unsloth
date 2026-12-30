@@ -220,6 +220,26 @@ def test_a_model_that_is_taught_no_pages_keeps_the_tool_that_makes_them(monkeypa
         assert ("render_html" in inference._catalog_names(tools)) is has_tool
 
 
+@pytest.mark.parametrize("request_type", [ChatCompletionRequest, ChatCountTokensRequest])
+@pytest.mark.parametrize("other", [[], ["python"], ["search_knowledge_base"]])
+def test_a_template_override_keeps_the_last_page_tool(monkeypatch, local, request_type, other):
+    monkeypatch.setattr(inference, "_enabled_agent_skills", lambda: [])
+    local.extra_args = ["--chat-template", "chatml"]
+    payload = request_type(
+        messages = [_HELLO],
+        enabled_tools = ["render_html", *other],
+        live_replies = True,
+        live_pages = "offline",
+    )
+    tools = asyncio.run(
+        inference._local_request_tools(payload, tools_on = True, mcp_allowed = False, engine = local)
+    )
+    names = inference._catalog_names(tools)
+    assert ("render_html" in names) is ("python" not in other)
+    guide = inference._live_guide_for(payload, None, tools)
+    assert ("```html live" in guide) is ("python" in other)
+
+
 @pytest.mark.parametrize(
     "template, system, has_tool",
     [(_CHATML, None, False), (_REFUSES_SYSTEM, None, True), (_REFUSES_SYSTEM, "Be terse.", False)],
@@ -237,6 +257,6 @@ def test_a_local_model_that_gets_no_guide_keeps_the_tool_that_makes_pages(
         live_pages = "offline",
     )
     tools = asyncio.run(
-        inference._select_request_tools(payload, tools_on = True, mcp_allowed = False, engine = local)
+        inference._local_request_tools(payload, tools_on = True, mcp_allowed = False, engine = local)
     )
     assert ("render_html" in inference._catalog_names(tools)) is has_tool
