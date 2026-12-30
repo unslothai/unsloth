@@ -5867,7 +5867,9 @@ try:
         xformers._set_use_fa3(False)
     del _xformers_build
 
-    xformers_attention = xformers.memory_efficient_attention
+    from .._gtx10_attention import xformers_for_these_cards
+
+    xformers_attention = xformers_for_these_cards(xformers.memory_efficient_attention)
 except ModuleNotFoundError:
     xformers = None
     xformers_attention = None
