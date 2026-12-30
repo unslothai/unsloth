@@ -7,7 +7,6 @@ import socket
 import sys
 import threading
 import time
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -218,83 +217,36 @@ def test_cancel_interrupts_a_read_blocked_on_a_mid_stream_stall(monkeypatch):
     assert elapsed < 10, f"cancel took {elapsed:.1f}s; the blocked read was not interrupted"
 
 
-@contextlib.contextmanager
-def _reading_the_prompt():
-    """A server that takes requests and never answers."""
-    with socket.create_server(("127.0.0.1", 0), backlog = 128) as server:
+def test_cancel_before_headers_keeps_the_descriptor_until_the_reader_returns(monkeypatch):
+    cancel = threading.Event()
+    interrupted = threading.Event()
+    shutdown = LlamaCppBackend._shutdown_active_httpx_sockets
+    recv = socket.socket.recv
+    readers = []
 
-        def _hold(conn):
-            with conn, contextlib.suppress(OSError):
-                while conn.recv(65536):
-                    pass
+    def interrupt(client):
+        result = shutdown(client)
+        interrupted.set()
+        return result
 
-        def _accept():
-            with contextlib.suppress(OSError):
-                while True:
-                    conn, _ = server.accept()
-                    threading.Thread(target = _hold, args = (conn,), daemon = True).start()
+    def read(sock, *args):
+        if sock.getpeername() != server.getsockname():
+            return recv(sock, *args)
+        readers.append(sock)
+        cancel.set()
+        assert interrupted.wait(5)
+        assert (sock.fileno() == -1) == (sys.platform == "win32")
+        return recv(sock, *args)
 
-        threading.Thread(target = _accept, daemon = True).start()
-        yield f"http://127.0.0.1:{server.getsockname()[1]}/v1/chat/completions"
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason = "a parked Winsock recv cannot be woken")
-def test_cancel_while_the_prompt_is_read_ends_every_request_in_a_busy_process():
-    ended = []
-    stop = threading.Event()
-
-    def _reuse_descriptors():
-        held = []
-        while not stop.is_set():
-            held.append(socket.socketpair())
-            if len(held) > 20:
-                for end in held.pop(0):
-                    end.close()
-            time.sleep(0.0005)
-        for pair in held:
-            for end in pair:
-                end.close()
-
-    def _cancelled_request(url, delay):
-        cancel_event = threading.Event()
-        threading.Timer(delay, cancel_event.set).start()
-        with httpx.Client(trust_env = False) as client:
-            with contextlib.suppress(_LlamaStreamCancelled):
-                with LlamaCppBackend._stream_with_retry(client, url, {}, cancel_event):
-                    pass
-        ended.append(delay)
-
-    others = [threading.Thread(target = _reuse_descriptors, daemon = True) for _ in range(2)]
-    with _reading_the_prompt() as url:
-        requests = [
-            threading.Thread(target = _cancelled_request, args = (url, i * 0.01), daemon = True)
-            for i in range(60)
-        ]
-        for thread in others + requests:
-            thread.start()
-        deadline = time.monotonic() + 15
-        for thread in requests:
-            thread.join(max(0, deadline - time.monotonic()))
-        stop.set()
-        for thread in others:
-            thread.join(5)
-
-    assert len(ended) == len(requests)
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason = "Windows still closes the client")
-def test_cancel_leaves_closing_the_socket_to_the_reader():
-    ours, server = socket.socketpair()
-    with ours, server, httpx.Client(trust_env = False) as client:
-        stream = SimpleNamespace(_sock = ours)
-        connection = SimpleNamespace(
-            _connection = SimpleNamespace(_network_stream = stream), close = ours.close
-        )
-        client._transport._pool._connections.append(connection)
-
-        LlamaCppBackend._shutdown_active_httpx_sockets(client)
-
-        server.settimeout(5)
-        assert server.recv(1) == b""
-        assert ours.fileno() != -1
-        client._transport._pool._connections.clear()
+    with socket.create_server(("127.0.0.1", 0)) as server, httpx.Client(trust_env = False) as client:
+        monkeypatch.setattr(LlamaCppBackend, "_shutdown_active_httpx_sockets", interrupt)
+        monkeypatch.setattr(socket.socket, "recv", read)
+        url = f"http://127.0.0.1:{server.getsockname()[1]}/v1/chat/completions"
+        started = time.monotonic()
+        with pytest.raises(_LlamaStreamCancelled):
+            with LlamaCppBackend._stream_with_retry(
+                client, url, {}, cancel, first_token_deadline = started + 10
+            ):
+                pytest.fail("no response headers were sent")
+        assert time.monotonic() - started < 5
+    assert len(readers) == 1 and readers[0].fileno() == -1
