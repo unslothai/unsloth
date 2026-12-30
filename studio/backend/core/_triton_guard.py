@@ -97,8 +97,9 @@ def _off_for_the_card(
 ) -> bool:
     """Triton kernels ask whether Triton exists, not which card, so an old card switches it off for all."""
     global _CHECKED
-    import torch  # noqa: PLC0415
-
+    torch = sys.modules.get("torch")
+    if torch is None:  # an install without PyTorch, where videos run on the native engine
+        return False
     count = torch.cuda.device_count()
     too_old = card_below_triton(ordinal) if count else None
     if too_old is None:

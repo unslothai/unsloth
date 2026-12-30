@@ -572,6 +572,23 @@ out(polled = polled, first = asked[:1], off = guard.triton_off_reason())
     assert got["first"] == [1] and got["off"].startswith("Card 1 has compute capability 6.1")
 
 
+def test_every_load_passes_the_guard_without_pytorch():
+    got = _run(
+        """
+for name in [n for n in sys.modules if n == "torch" or n.startswith("torch.")]:
+    del sys.modules[name]
+class NoTorch:
+    def find_spec(self, name, path = None, target = None):
+        if name.partition(".")[0] == "torch":
+            raise ModuleNotFoundError("No module named 'torch'", name = "torch")
+sys.meta_path.insert(0, NoTorch())
+from core import _triton_guard as guard
+out(verdicts = [guard.ensure_triton_builds(None, None, "video") for _ in range(3)], after = guard.card_after_unload(guard.logger, None, "video"))
+"""
+    )
+    assert got == {"verdicts": [True, True, True], "after": None}
+
+
 _BACKENDS = """
 from core.inference import diffusion, video
 images, videos = diffusion.DiffusionBackend(), video.VideoBackend()
