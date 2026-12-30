@@ -57,6 +57,7 @@ return async function send(send = {}) {
   const { activeThreadEpoch = useChatRuntimeStore.getState().activeThreadEpoch } = send;
   let runtime = useChatRuntimeStore.getState();
   let queuedEmptyModelRuntime = null, speakerChatModel;
+  const reloading = null;
   const runModelIntentAtStart = persistChatModelSelection.intent();
   const clearSelectedImageEditReference = () => {}, queuedEmptyModelSampling = () => ({});
 ${cut("          store.clearPendingImageEditReference();\n        }\n      };\n", "      if (\n        options.pairId &&\n        (options.modelType").replace(/^.*\n.*\n.*\n/, "")}

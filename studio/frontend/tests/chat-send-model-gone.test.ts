@@ -28,12 +28,12 @@ const cut = (from: string, to: string) => {
   return ADAPTER.slice(start, end);
 };
 const js = ts.transpileModule(
-  `${cut("async function localModelIsGone(", "async function resolveQueuedEmptyLocalModel(")}
+  `${cut("async function localModelIsGone(", "const MAX_AUTO_LOAD_ATTEMPTS")}
 return async (options, queuedRunSettings) => {
   const abortSignal = new AbortController().signal;
   let runtime = useChatRuntimeStore.getState();
   if (queuedRunSettings) runtime = { ...runtime, ...queuedRunSettings };
-  ${cut("      if (!options.pairId && (await localModelIsGone(", "      const threadAlreadyResearched")}
+  ${cut("      let reloading: ReloadedModel", "      const threadAlreadyResearched")}
   return runtime.params.checkpoint;
 };`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
@@ -98,18 +98,6 @@ test("a queued message drops the name it was queued with", async () => {
   assert.equal(queued.params.checkpoint, "");
 });
 
-test("a LoRA is not kept as the last used model", async () => {
-  store.setState({ loras: [{ id: SHOWN }] as never });
-  assert.equal(await send({}), "");
-  assert.deepEqual(recorded, []);
-});
-
-test("a model opened from a file on this computer is not kept as the last used one", async () => {
-  store.setState({ activeNativePathToken: "token" });
-  assert.equal(await send({}), "");
-  assert.deepEqual(recorded, []);
-});
-
 const KEEPS: Record<string, () => void> = {
   "a chat model is loaded": () => {
     status = { active_model: SHOWN, loading: [] };
@@ -120,6 +108,8 @@ const KEEPS: Record<string, () => void> = {
   "a load is running on the server": () => {
     status = { active_model: null, loading: [SHOWN] };
   },
+  "it is a LoRA, which the reload cannot find": () => store.setState({ loras: [{ id: SHOWN }] as never }),
+  "it was opened from a file on this computer": () => store.setState({ activeNativePathToken: "token" }),
   "another account's model is loaded": () => {
     status = { loaded: [], loading: [], yours: false };
   },
@@ -160,4 +150,31 @@ test("the server is not asked for a connected model, a compare pane or during a 
   store.getState().setCheckpoint(CLOUD);
   assert.equal(await send({}), CLOUD);
   assert.deepEqual(asked, []);
+});
+
+test("the reloaded model keeps this chat's Thinking choice, another model takes its own", async () => {
+  const { resolveReasoningEnabledOnLoad } = await import(
+    "../src/features/model-picker/components/model-selector/reasoning-enabled-pin.ts"
+  );
+  const scope = {
+    resolveReasoningEnabledOnLoad,
+    pinnedReasoningEnabled: () => null,
+    reasoningCapsFromLoad: () => ({ supportsReasoningOff: true }),
+    reasoningDefaultOnLoad: () => true,
+  };
+  const enabled = new Function(
+    ...Object.keys(scope),
+    ts.transpileModule(
+      `${cut("function autoLoadReasoningEnabled(", "function autoLoadReasoningEffort(")}
+${cut("function normalizeTarget(", "\n}\n")}
+}
+return autoLoadReasoningEnabled;`,
+      { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
+    ).outputText,
+  )(...Object.values(scope)) as (...args: unknown[]) => boolean;
+  const reloading = { checkpoint: SHOWN, reasoningEnabled: false };
+  const load = { supports_reasoning: true };
+  assert.equal(enabled(load, SHOWN, "/models/shown", SHOWN, reloading), false);
+  assert.equal(enabled(load, "unsloth/other", "unsloth/other", "unsloth/other", reloading), true);
+  assert.equal(enabled(load, SHOWN), true);
 });

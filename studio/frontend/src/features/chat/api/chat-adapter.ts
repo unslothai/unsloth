@@ -3095,6 +3095,39 @@ function refuseToSend(chatIds: (string | null | undefined)[], pick: LocalPick | 
   throw new Error(`Not sent: ${reason}. Pick a model, then press Retry.`);
 }
 
+/** Another window, another device or the API can empty the server, and an open page is not told. */
+async function localModelIsGone(
+  { params: { checkpoint }, activeGgufVariant, activeNativePathToken, loadedModels, loras, modelLoading }: ChatRuntimeState,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (!checkpoint || modelLoading || isExternalModelId(checkpoint)) return false;
+  // The reload cannot find these again and would answer with another model.
+  if (activeNativePathToken || loras.some((lora) => lora.id === checkpoint)) return false;
+  if (isDisplacedChatSelection(checkpoint, activeGgufVariant)) return false;
+  const limit = pollSignal(signal, 1_000);
+  try {
+    const status = await withAbort(
+      getInferenceStatus(limit.signal, servedCheckpoint(loadedModels, checkpoint, activeGgufVariant)),
+      limit.signal,
+    );
+    // `yours: false`: another account's model, which a message must not push out.
+    if (status.loading?.length || status.yours === false) return false;
+    if (
+      status.active_model &&
+      !isSpeechOnlyStatus(status) &&
+      !isTranslationHeldSlot(status.active_model, checkpoint)
+    ) {
+      return false;
+    }
+    // After an idle unload the server loads the model again by itself.
+    return !isIdleUnloadedStatus(status, await withAbort(readIdleUnloadArmed(), limit.signal));
+  } catch {
+    return false;
+  } finally {
+    limit.dispose();
+  }
+}
+
 const MAX_AUTO_LOAD_ATTEMPTS = 3;
 // Preflight failures use no load attempt, so cap them too.
 const MAX_AUTO_VALIDATE_FAILURES = 12;
@@ -3416,14 +3449,18 @@ type AutoLoadOptions = {
   skipAdoptServerModel?: boolean;
   preserveVisibleSettings?: boolean;
   captureResolvedRuntime?: (runtime: QueuedResolvedModelRuntime) => void;
+  reloading?: ReloadedModel | null;
   abortSignal?: AbortSignal;
 };
+
+type ReloadedModel = { checkpoint: string; reasoningEnabled: boolean };
 
 function autoLoadReasoningEnabled(
   loadResp: LoadModelResponse | InferenceStatusResponse,
   modelId: string,
   loadPath = modelId,
   catalogId?: string,
+  reloading?: ReloadedModel | null,
 ): boolean {
   const supportsReasoning = loadResp.supports_reasoning ?? false;
   return resolveReasoningEnabledOnLoad({
@@ -3434,8 +3471,10 @@ function autoLoadReasoningEnabled(
       pinnedReasoningEnabled(loadPath) ??
       pinnedReasoningEnabled(modelId) ??
       pinnedReasoningEnabled(catalogId),
-    reloadingSameModel: false,
-    previousEnabled: false,
+    reloadingSameModel: [loadPath, modelId, catalogId].some(
+      (id) => id && reloading && normalizeTarget(id) === normalizeTarget(reloading.checkpoint),
+    ),
+    previousEnabled: reloading?.reasoningEnabled ?? false,
     reasoningDefault: reasoningDefaultOnLoad(modelId, supportsReasoning),
   });
 }
@@ -4486,6 +4525,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         loadedModelId,
         modelPath,
         candidate.id,
+        options?.reloading,
       );
       noteLoadedModelReasoningMode(loadedModelId, reasoningEnabled, true);
       useChatRuntimeStore.setState({
@@ -4996,38 +5036,11 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
   }
 }
 
-/** Another window, another device or the API can empty the server, and an open page is not told. */
-async function localModelIsGone(
-  { params: { checkpoint }, activeGgufVariant, loadedModels, modelLoading }: ChatRuntimeState,
-  signal: AbortSignal,
-): Promise<boolean> {
-  if (!checkpoint || modelLoading || isExternalModelId(checkpoint)) return false;
-  if (isDisplacedChatSelection(checkpoint, activeGgufVariant)) return false;
-  const limit = pollSignal(signal, 1_000);
-  try {
-    const status = await withAbort(
-      getInferenceStatus(limit.signal, servedCheckpoint(loadedModels, checkpoint, activeGgufVariant)),
-      limit.signal,
-    );
-    // `yours: false`: another account's model, which a message must not push out.
-    if (status.loading?.length || status.yours === false) return false;
-    if (
-      status.active_model &&
-      !isSpeechOnlyStatus(status) &&
-      !isTranslationHeldSlot(status.active_model, checkpoint)
-    ) {
-      return false;
-    }
-    // After an idle unload the server loads the model again by itself.
-    return !isIdleUnloadedStatus(status, await withAbort(readIdleUnloadArmed(), limit.signal));
-  } catch {
-    return false;
-  } finally {
-    limit.dispose();
-  }
-}
-
-async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal, connectedPicked: () => boolean): Promise<{
+async function resolveQueuedEmptyLocalModel(
+  abortSignal: AbortSignal,
+  connectedPicked: () => boolean,
+  reloading?: ReloadedModel | null,
+): Promise<{
   loaded: boolean;
   blockedByTrustRemoteCode: boolean;
   loadFailureReported?: boolean;
@@ -5044,7 +5057,7 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal, connectedP
     abortSignal.throwIfAborted();
     let visibleState = useChatRuntimeStore.getState();
     if (!visibleState.params.checkpoint) {
-      const result = await autoLoadSmallestModel({ abortSignal });
+      const result = await autoLoadSmallestModel({ abortSignal, reloading });
       visibleState = useChatRuntimeStore.getState();
       // Opening another chat can select its connected model meanwhile, so look on beside it.
       if (!result.loaded || !isExternalModelId(visibleState.params.checkpoint) || connectedPicked()) {
@@ -5484,18 +5497,18 @@ export function createOpenAIStreamAdapter(
       if (queuedRunSettings) {
         runtime = { ...runtime, ...queuedRunSettings };
       }
+      let reloading: ReloadedModel | null = null;
       if (!options.pairId && (await localModelIsGone(runtime, abortSignal))) {
         const { checkpoint } = runtime.params;
         const live = useChatRuntimeStore.getState();
         if (live.params.checkpoint === checkpoint && !live.modelLoading) {
-          if (!live.activeNativePathToken && !live.loras.some((lora) => lora.id === checkpoint)) {
-            // The page can show a model that it did not load: reload that one, not an older pick.
-            recordLastLocalModelLoad({
-              id: checkpoint,
-              kind: live.loadedIsGguf ? "gguf" : "model",
-              ggufVariant: live.activeGgufVariant,
-            });
-          }
+          // The page can show a model that it did not load: reload that one, not an older pick.
+          recordLastLocalModelLoad({
+            id: checkpoint,
+            kind: live.loadedIsGguf ? "gguf" : "model",
+            ggufVariant: live.activeGgufVariant,
+          });
+          reloading = { checkpoint, reasoningEnabled: live.reasoningEnabled };
           live.clearCheckpoint({ preserveChatRuns: true });
         }
         runtime = { ...runtime, params: { ...runtime.params, checkpoint: "" } };
@@ -5532,7 +5545,7 @@ export function createOpenAIStreamAdapter(
             ReturnType<typeof resolveQueuedEmptyLocalModel>
           >;
           try {
-            resolution = await resolveQueuedEmptyLocalModel(transitionSignal, connectedPickedSince);
+            resolution = await resolveQueuedEmptyLocalModel(transitionSignal, connectedPickedSince, reloading);
           } catch (error) {
             throw error;
           }
@@ -5828,7 +5841,7 @@ export function createOpenAIStreamAdapter(
           ReturnType<typeof resolveQueuedEmptyLocalModel>
         >;
         try {
-          resolution = await resolveQueuedEmptyLocalModel(abortSignal, connectedPickedSince);
+          resolution = await resolveQueuedEmptyLocalModel(abortSignal, connectedPickedSince, reloading);
         } catch (error) {
           clearSelectedImageEditReference();
           throw error;
