@@ -4,9 +4,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { initial, book, empty, report } from "../src/features/monitor/electricity.ts";
 
-test("the server owns accounting, migration and revisions", async (t) => {
+test("the server owns accounting, migration and revisions", { timeout: 30_000 }, async (t) => {
   const effects: Array<() => (() => void) | undefined> = [];
-  const timers = new Map<number, () => void>();
+  const timers = new Map<number, () => Promise<void>>();
+  let onScheduled: (() => void) | undefined;
   const items = new Map<string,string>();
   let delay = 0;
   let seq = 0, epoch = 0, samples = 0, reads = 0, writes = 0;
@@ -16,7 +17,13 @@ test("the server owns accounting, migration and revisions", async (t) => {
   const calls: {path:string; method:string; body?:any}[] = [];
   const doc = Object.assign(new EventTarget(), {hidden:false});
   const win = Object.assign(new EventTarget(), {
-    setTimeout(fn: () => void,ms:number) {delay=ms;timers.set(++seq,fn); return seq;},
+    setTimeout(fn: () => Promise<void>, ms: number) {
+      delay = ms;
+      timers.set(++seq, fn);
+      onScheduled?.();
+      onScheduled = undefined;
+      return seq;
+    },
     clearTimeout(id:number){timers.delete(id)},
   });
   const plan = {...initial, enabled:true, rates:["4.61"]};
@@ -90,16 +97,21 @@ test("the server owns accounting, migration and revisions", async (t) => {
   t.after(()=>releaseView());
   const state=usePower.getState;
   const wait=async()=>{for(let i=0;i<3;i++)await new Promise<void>(r=>setImmediate(r));};
-  const advance=async()=>{
+  // A dynamic import may take any number of event-loop turns. Await the
+  // real poll, except when a race test deliberately holds its response.
+  const advance=()=>{
     assert.equal(timers.size,1);
     const [id,tick]=timers.entries().next().value!;
-    timers.delete(id); tick(); await wait();
+    timers.delete(id);
+    return tick();
   };
   const changeUser=async()=>{
     ++epoch;
     win.dispatchEvent(new Event("cleared"));
+    const scheduled = new Promise<void>(resolve => { onScheduled = resolve; });
     win.dispatchEvent(new Event("stored"));
-    await wait();
+    await scheduled;
+    assert.equal(timers.size, 1);
   };
   const key="studio.electricity.v2";
   const disk={plan,revision:7,history:book()};
@@ -135,7 +147,7 @@ test("the server owns accounting, migration and revisions", async (t) => {
     assert.equal(state().source, "server");
     assert.equal(browserLoads, 0);
     for (const [k, value] of local) items.set(k, value);
-    await advance();
+    const loading = advance();
     await browserRequested;
     assert.equal(browserLoads, 1);
     owner = false;
@@ -143,8 +155,7 @@ test("the server owns accounting, migration and revisions", async (t) => {
     await changeUser();
     const atLogin = reads;
     release();
-    await import(browserModule);
-    await wait();
+    await loading;
     assert.equal(reads, atLogin);
     assert.equal(writes, 0);
     assert.equal(state().revision, 6);
@@ -199,7 +210,7 @@ test("the server owns accounting, migration and revisions", async (t) => {
     respond=path=>path==="/api/energy/settings"
       ? Response.json({...snapshot(2),plan:{...plan,rates:["10"]}})
       : new Promise<Response>(r=>{release=r;});
-    await advance();
+    const stale = advance();
     await changePlan({...plan,rates:["10"]},1);
     const edit=calls.at(-1)!;
     assert.equal(edit.method,"PUT");
@@ -208,7 +219,7 @@ test("the server owns accounting, migration and revisions", async (t) => {
     assert.equal(edit.body.timezone,"Europe/Moscow");
     release(Response.json(snapshot(1)));
     win.dispatchEvent(Object.assign(new Event("storage"),{key}));
-    await wait();
+    await stale;
     assert.equal(state().revision,2);
     assert.equal(state().plan.rates[0],"10");
     assert.deepEqual(items,local);
@@ -281,11 +292,11 @@ test("the server owns accounting, migration and revisions", async (t) => {
   await t.test("a late response from a previous user is discarded",async()=>{
     let release!:(r:Response)=>void;
     respond=()=>new Promise<Response>(r=>{release=r;});
-    await advance();
+    const stale = advance();
     respond=()=>Response.json(snapshot(1));
     await changeUser();
     release(Response.json(snapshot(99)));
-    await wait();
+    await stale;
     assert.equal(state().revision,1);
     assert.equal(timers.size,1);
   });
@@ -307,6 +318,9 @@ test("the server owns accounting, migration and revisions", async (t) => {
     items.set(key,JSON.stringify(disk));
     respond=path=>path==="/api/energy/import"?new Response("",{status:422}):fresh();
     await advance();
+    assert.equal(calls.at(-1)!.path, "/api/energy/import");
+    assert.equal(timers.size, 1);
+    assert.equal(delay, 10000);
     assert.equal(state().error,"import");
     assert.equal(items.get(key),JSON.stringify(disk));
     assert.equal(writes,0);
@@ -638,10 +652,10 @@ test("the server owns accounting, migration and revisions", async (t) => {
   await t.test("clearing site storage from another tab invalidates an in-flight read",async()=>{
     let reply!:(r:Response)=>void;
     respond=()=>new Promise<Response>(r=>{reply=r;});
-    await advance();
+    const stale = advance();
     win.dispatchEvent(Object.assign(new Event("storage"),{key:null}));
     reply(Response.json(snapshot(3)));
-    await wait();
+    await stale;
     assert.equal(state().session,"");
     assert.equal(state().totals,undefined);
     assert.equal(timers.size,0);
