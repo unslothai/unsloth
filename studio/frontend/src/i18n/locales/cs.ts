@@ -8279,6 +8279,11 @@ export const cs = {
     notOnModelScopeBody: "{model} není na ModelScope k dispozici, takže bezpečnostní kontroly nemohly proběhnout a odtud jej nelze načíst. Pro použití přepněte zdroj modelů v Nastavení na Hugging Face.",
     checksFailedTitle: "Bezpečnostní kontroly nemohly proběhnout",
     checksFailedBody: "{model} se nepodařilo načíst z {source}, takže bezpečnostní kontroly nemohly být dokončeny a nelze jej načíst. Zkontrolujte připojení a token a zkuste to znovu. {note}",
+    ggufTitle: "Tento soubor modelu byl označen",
+    ggufBlockedTitle: "Soubor modelu zablokován",
+    ggufBody: "{model} obsahuje něco, co v běžném souboru modelu není. {note}",
+    ggufBlockedNote: "Může přimět model, aby vám dával příkazy, které stahují nebo spouštějí škodlivé programy, proto jej nelze načíst. Chcete-li tento model použít, nastavte mu vlastní šablonu chatu.",
+    loadAnyway: "Přesto načíst",
     enableAndContinue: "Povolit a pokračovat",
   },
   tour: {

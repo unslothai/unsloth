@@ -7958,6 +7958,11 @@ export const fr = {
     notOnModelScopeBody: "{model} n'est pas disponible sur ModelScope : ses contrôles de sécurité n'ont donc pas pu s'exécuter et il ne peut pas être chargé depuis cette source. Choisissez Hugging Face comme source de modèles dans les paramètres pour l'utiliser.",
     checksFailedTitle: "Impossible d'exécuter les contrôles de sécurité",
     checksFailedBody: "Impossible de lire {model} depuis {source} : ses contrôles de sécurité n'ont pas pu aboutir et il ne peut pas être chargé. Vérifiez votre connexion et votre jeton, puis réessayez. {note}",
+    ggufTitle: "Ce fichier de modèle a été signalé",
+    ggufBlockedTitle: "Fichier de modèle bloqué",
+    ggufBody: "{model} contient un élément absent d'un fichier de modèle normal. {note}",
+    ggufBlockedNote: "Il peut amener le modèle à vous donner des commandes qui téléchargent ou lancent des programmes nuisibles, il ne peut donc pas être chargé. Pour utiliser ce modèle, définissez votre propre modèle de conversation.",
+    loadAnyway: "Charger quand même",
     enableAndContinue: "Activer et continuer",
   },
   tour: {

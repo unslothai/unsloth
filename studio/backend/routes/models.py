@@ -2275,6 +2275,16 @@ def _scan_model_remote_code_sync(
         )
 
 
+@router.post("/gguf-review/approve")
+def approve_gguf_review(
+    fingerprint: str = Body(..., embed = True, pattern = r"^[0-9a-f]{64}$"),
+    current_subject: str = Depends(get_current_subject),
+):
+    from utils.security.gguf_scan import approve
+    approve(fingerprint)
+    return {"approved": True}
+
+
 @router.post("/discard-remote-code")
 async def discard_remote_code_download(
     model_name: str = Body(..., embed = True), current_subject: str = Depends(get_current_subject)
