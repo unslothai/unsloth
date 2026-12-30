@@ -3746,6 +3746,12 @@ export function ImagesPage({
             duration: 15000,
           });
         }
+        if (loaded.processor_notice) {
+          toast.warning("Graphics card not used", {
+            description: loaded.processor_notice,
+            duration: 15000,
+          });
+        }
         const started = lastLoad.current;
         const finished = finishedLoadTarget(started, loaded);
         lastLoad.current = finished ? retiredSnapshotAsLoaded(finished, loaded) : finished;
