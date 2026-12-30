@@ -166,7 +166,7 @@ def test_a_pass_that_changes_the_kind_of_torch_gets_pypi_triton_back(
     moved = tmp_path / "moved"
     moved.mkdir()
     _use(monkeypatch, _site(moved, torch, needs, present))
-    ips._ensure_pypi_triton()
+    ips._restore_pypi_triton()
     assert calls == installed
 
 
@@ -177,5 +177,5 @@ def test_other_environments_never_get_triton_added(resident, monkeypatch):
     resident("2.11.0+cpu", None, False)
     with ips._FreezeNewTorchForCoreUpdate():
         pass
-    ips._ensure_pypi_triton()
+    ips._restore_pypi_triton()
     assert calls == []

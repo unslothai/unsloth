@@ -658,7 +658,7 @@ def _own_triton_override() -> "list[str]":
 _PYPI_TRITON_LEFT_OUT = False
 
 
-def _ensure_pypi_triton() -> None:
+def _restore_pypi_triton() -> None:
     """The core update left it out for a torch that this pass then replaced, as after a move to an NVIDIA card."""
     if (
         not _PYPI_TRITON_LEFT_OUT
@@ -11277,7 +11277,7 @@ def install_python_stack() -> int:
             return 1
         # The +xpu label drives this swap, so run after torch migrations.
         _ensure_xpu_triton()
-        _ensure_pypi_triton()
+        _restore_pypi_triton()
 
     if IS_WINDOWS and not NO_TORCH and not _has_usable_nvidia_gpu():
         _win_amd_gpu = False
