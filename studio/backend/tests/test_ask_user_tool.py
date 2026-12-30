@@ -593,10 +593,11 @@ def test_the_reason_reaches_the_tool_and_no_other_request(monkeypatch, stream):
         return reply.text
 
     assert "the user skipped the last one" in said(no_questions = "skipped")
+    assert "the user turned off questions" in said(no_questions = "off")
     assert "Asked the user:" in said()
 
 
-@pytest.mark.parametrize("why", ["skipped", "queued", "asked"])
+@pytest.mark.parametrize("why", ["skipped", "queued", "asked", "off"])
 def test_the_gguf_loop_goes_on_with_the_same_tools(monkeypatch, no_question, why):
     import test_llama_cpp_tool_loop as harness
 
@@ -616,7 +617,7 @@ def test_the_gguf_loop_goes_on_with_the_same_tools(monkeypatch, no_question, why
     assert "I chose React." in "".join(e.get("text", "") for e in events if e["type"] == "content")
 
 
-@pytest.mark.parametrize("why", [None, "skipped", "queued"])
+@pytest.mark.parametrize("why", [None, "skipped", "queued", "off"])
 def test_a_message_without_questions_sends_the_same_tools_and_tip(no_question, why):
     from models.inference import ChatCompletionRequest
     from routes.inference import _build_tool_action_nudge, _select_request_tools

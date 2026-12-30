@@ -3624,11 +3624,12 @@ class ChatCompletionRequest(BaseModel):
             "composer has Deep Research armed; the model decides whether to use it."
         ),
     )
-    no_questions: Optional[Literal["skipped", "queued"]] = Field(
+    no_questions: Optional[Literal["skipped", "queued", "off"]] = Field(
         None,
         description = (
             "[x-unsloth] ask_user stays in the tool list, so the prompt keeps its start, but shows "
-            "no question in this turn: the user skipped the last one, or queued this message."
+            "no question in this turn: the user skipped the last one, queued this message, or "
+            "turned questions off after the chat started."
         ),
     )
     confirm_tool_calls: Optional[bool] = Field(
