@@ -8878,11 +8878,10 @@ def _read_newest_unsloth() -> "str | None":
             result = subprocess.run(
                 [*argv, "--output-file", str(out), "-"],
                 input = "unsloth\nunsloth-zoo\n",
-                env = _install_env_for_cmd(["uv", "pip", "install"]),
                 stdout = subprocess.DEVNULL,
                 stderr = subprocess.DEVNULL,
                 text = True,
-                timeout = 120,
+                timeout = 15,
                 **_windows_hidden_subprocess_kwargs(),
             )
             if result.returncode != 0:
@@ -8894,9 +8893,9 @@ def _read_newest_unsloth() -> "str | None":
 
 
 def _warn_if_unsloth_stayed_behind(newest: "str | None") -> None:
-    installed = install_manifest.installed_version_probe("unsloth")[0]
+    installed = newest and install_manifest.installed_version_probe("unsloth")[0]
     numbers = lambda version: [int(n) for n in re.findall("[0-9]+", version.split("+")[0])]  # noqa: E731
-    if not newest or not installed or numbers(installed) >= numbers(newest):
+    if not installed or numbers(installed) >= numbers(newest):
         return
     _note(
         f"[WARN] unsloth {newest} is out, but {installed} stays installed: a package that the newer version needs "

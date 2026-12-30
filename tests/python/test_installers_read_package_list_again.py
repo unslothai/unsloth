@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -58,6 +59,8 @@ def index(tmp_path, monkeypatch):
             pass
 
         def do_GET(self):
+            if (files / "hang").exists():
+                time.sleep(60)
             name = self.path.strip("/").split("/")[-1]
             wheel = files / name
             if name.endswith(".whl") and wheel.is_file():
@@ -85,7 +88,7 @@ def index(tmp_path, monkeypatch):
     monkeypatch.setenv("UV_DEFAULT_INDEX", f"http://127.0.0.1:{server.server_port}/simple")
     monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-    _uv("venv", "-q", "--python", sys.executable, str(tmp_path / "venv"))
+    _uv("venv", "-q", "--python", sys.executable, str(_home(tmp_path) / "venv"))
     yield files
     server.shutdown()
     server.server_close()
@@ -97,9 +100,13 @@ def _uv(*args) -> str:
     return done.stdout
 
 
+def _home(tmp_path) -> Path:
+    return tmp_path / "Jörg Müller"
+
+
 def _python(tmp_path) -> str:
     folder = "Scripts/python.exe" if sys.platform == "win32" else "bin/python"
-    return str(tmp_path / "venv" / folder)
+    return str(_home(tmp_path) / "venv" / folder)
 
 
 def _update(tmp_path) -> str:
@@ -131,13 +138,11 @@ def installer(request, tmp_path, monkeypatch):
         if not shell or sys.platform == "win32":
             pytest.skip("needs a POSIX shell")
         source = (ROOT / "install.sh").read_text(encoding = "utf-8")
-        names = ("_rfi_newest", "_read_newest_unsloth", "_warn_if_unsloth_stayed_behind")
+        names = ("_read_newest_unsloth", "_warn_if_unsloth_stayed_behind")
         head = "set -eu\n" + "\n".join(
             re.search(rf"(?ms)^{n}\(\) \{{.*?^\}}", source).group(0) for n in names
         )
-        head += (
-            f"\nVENV_DIR={shlex.quote(str(tmp_path))}\n_VENV_PY={shlex.quote(_python(tmp_path))}\n"
-        )
+        head += f"\n_VENV_PY={shlex.quote(_python(tmp_path))}\n"
         head += 'C_WARN=""\nPACKAGE_NAME=unsloth\nsubstep() { printf "%s\\n" "$1"; }\n'
 
         def run(body):
@@ -164,7 +169,7 @@ def installer(request, tmp_path, monkeypatch):
         re.search(rf"(?ms)^    function {n} \{{.*?^    \}}", source).group(0) for n in names
     )
     quote = lambda value: "'" + str(value).replace("'", "''") + "'"  # noqa: E731
-    head += f"\n$VenvDir = {quote(tmp_path)}\n$VenvPython = {quote(_python(tmp_path))}\n$script:UvExe = 'uv'\n"
+    head += f"\n$VenvDir = {quote(_home(tmp_path))}\n$VenvPython = {quote(_python(tmp_path))}\n$script:UvExe = 'uv'\n"
     head += "$PackageName = 'unsloth'\n$StudioLocalInstall = $false\n"
     head += "function substep { param($Message, $Color); Write-Output $Message }\n"
 
@@ -203,6 +208,27 @@ def test_an_update_minutes_after_a_release_gets_it(index, installer, tmp_path):
 def test_without_a_network_nothing_is_read_and_nothing_fails(index, installer, monkeypatch):
     _release(index, OLD)
     monkeypatch.setenv("UV_OFFLINE", "1")
+    assert installer[0]() == ""
+
+
+def test_an_index_that_does_not_answer_is_left_after_15_seconds(index, installer, monkeypatch):
+    _release(index, OLD)
+    (index / "hang").touch()
+    monkeypatch.setenv("UV_HTTP_TIMEOUT", "180")
+    start = time.monotonic()
+    assert installer[0]() == ""
+    assert 10 < time.monotonic() - start < 45
+
+
+def test_without_uv_nothing_fails(index, installer, monkeypatch, tmp_path):
+    if sys.platform == "win32":
+        monkeypatch.setenv("PATH", str(Path(os.environ["SystemRoot"]) / "System32"))
+    else:
+        for tool in ("sh", "pwsh", "powershell"):
+            if shutil.which(tool):
+                (tmp_path / tool).symlink_to(shutil.which(tool))
+        monkeypatch.setenv("PATH", str(tmp_path))
+    assert shutil.which("uv") is None
     assert installer[0]() == ""
 
 

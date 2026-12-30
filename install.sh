@@ -8019,25 +8019,32 @@ _unsloth_zoo_install_spec="unsloth-zoo>=2026.12.15"
 _UNSLOTH_FEED_CEILING_MARKER="$VENV_DIR/unsloth_feed_ceiling.json"
 # --output-file stops a uv.toml output-file being overwritten by every probe.
 _rfi_newest() {
-    _rfi_name=$1
-    shift
     _rfi_out="$VENV_DIR/.unsloth-index-probe.txt"
     rm -f "$_rfi_out"
     uv pip compile --python "$_VENV_PY" --no-deps --resolution highest --no-header --no-annotate --quiet \
-        --output-file "$_rfi_out" "$@" - > /dev/null 2>&1 || { rm -f "$_rfi_out"; return 1; }
-    sed -n "s/^$_rfi_name==\([0-9][0-9A-Za-z.+!-]*\).*/\1/p" "$_rfi_out"
+        --output-file "$_rfi_out" - > /dev/null 2>&1 || { rm -f "$_rfi_out"; return 1; }
+    sed -n "s/^$1==\([0-9][0-9A-Za-z.+!-]*\).*/\1/p" "$_rfi_out"
     rm -f "$_rfi_out"
 }
 # uv reuses a package list for 10 minutes. With an unsloth-zoo list from before a release, it keeps the
-# old unsloth and reports success. A probe of its own: with UV_OFFLINE uv refuses --refresh-package.
+# old unsloth and reports success. Through Python for the time limit: macOS has no timeout command.
 _read_newest_unsloth() {
     _newest_unsloth=""
-    [ "${PACKAGE_NAME:-unsloth}" = unsloth ] || return 0
-    _newest_unsloth=$(printf 'unsloth\nunsloth-zoo\n' | _rfi_newest unsloth \
-        --refresh-package unsloth --refresh-package unsloth-zoo) || _newest_unsloth=""
+    [ "${PACKAGE_NAME:-unsloth}" = unsloth ] && [ "${STUDIO_LOCAL_INSTALL:-false}" != true ] || return 0
+    _newest_unsloth=$("$_VENV_PY" -I -c '
+import re, subprocess, sys, tempfile
+with tempfile.TemporaryDirectory() as scratch:
+    out = scratch + "/probe.txt"
+    argv = ["uv", "pip", "compile", "--python", sys.executable, "--no-deps", "--resolution", "highest"]
+    argv += ["--no-header", "--no-annotate", "--quiet", "--output-file", out, "-"]
+    argv += ["--refresh-package", "unsloth", "--refresh-package", "unsloth-zoo"]
+    null = subprocess.DEVNULL
+    subprocess.run(argv, input=b"unsloth\nunsloth-zoo\n", stdout=null, stderr=null, timeout=15, check=True)
+    print(re.search(r"(?m)^unsloth==([0-9][0-9A-Za-z.+!-]*)", open(out).read()).group(1))
+' 2>/dev/null) || _newest_unsloth=""
 }
 _warn_if_unsloth_stayed_behind() {
-    [ -n "${_newest_unsloth:-}" ] && [ "${STUDIO_LOCAL_INSTALL:-false}" != true ] || return 0
+    [ -n "${_newest_unsloth:-}" ] || return 0
     "$_VENV_PY" -I -c '
 import re, sys
 a, b = ([int(n) for n in re.findall("[0-9]+", v.split("+")[0])] for v in sys.argv[1:])
