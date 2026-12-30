@@ -356,10 +356,10 @@ def test_an_adapter_that_fits_nothing_stops(tmp_path, rename, kind):
     if rename == ("layers.", "blocks."):
         with pytest.raises(RuntimeError, match = r"None of the \d+ tensors.*no adapter.*blocks"):
             with mw.adapter_must_fit("me/lora"):
-                peft.PeftModel.from_pretrained(_moe(), str(tmp_path))
+                peft.PeftModel.from_pretrained(_moe(), str(tmp_path), torch_device = "cpu")
     else:  # A part that fits is not a reason to stop.
         with mw.adapter_must_fit("me/lora"):
-            peft.PeftModel.from_pretrained(_moe(), str(tmp_path))
+            peft.PeftModel.from_pretrained(_moe(), str(tmp_path), torch_device = "cpu")
     assert peft.PeftModel.load_adapter is original
 
 
