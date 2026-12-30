@@ -16,7 +16,7 @@ from typing import Any, Callable, Optional
 from loggers import get_logger
 
 from core.inference.model_ids import hf_cache_repo_id
-from storage.api_usage_db import canonical_api_subject
+from storage.api_usage_db import APP, canonical_api_subject
 from storage.studio_db import chat_attachment_counts, get_connection
 from utils.account_context import current_account_id
 from utils.paths import studio_db_path
@@ -187,6 +187,9 @@ class _ApiUsageFold:
         self.requests_by_day: dict[date, int] = {}
         self.models: dict[str, dict[str, Any]] = {}
         self.requests = 0
+        self.app_prompt_tokens = 0
+        self.app_completion_tokens = 0
+        self.app_tokens = 0
 
 
 def _fold_api_usage(
@@ -198,7 +201,8 @@ def _fold_api_usage(
     fold = _ApiUsageFold()
     rows = conn.execute(
         """
-        SELECT model, prompt_tokens, completion_tokens, total_tokens, created_at
+        SELECT model, prompt_tokens, completion_tokens, total_tokens, created_at,
+               origin
         FROM api_usage_events
         WHERE subject = ?
         ORDER BY created_at
@@ -213,18 +217,33 @@ def _fold_api_usage(
         fold.completion_tokens += completion_tokens
         # Keep the provider's total even when it differs from the input/output sum.
         fold.total_tokens += total_tokens
-        fold.requests += 1
+        in_app = row["origin"] == APP
+        if in_app:
+            fold.app_prompt_tokens += prompt_tokens
+            fold.app_completion_tokens += completion_tokens
+            fold.app_tokens += total_tokens
+        else:
+            fold.requests += 1
 
         created_at = _as_int(row["created_at"])
         stamp = _local_stamp(created_at, zone)
         if stamp is not None:
             day = stamp.date()
             fold.by_day[day] = fold.by_day.get(day, 0) + total_tokens
-            fold.requests_by_day[day] = fold.requests_by_day.get(day, 0) + 1
+            if not in_app:
+                fold.requests_by_day[day] = fold.requests_by_day.get(day, 0) + 1
 
         model_id = _clean_str(row["model"])
         if on_usage is not None:
-            on_usage(created_at, "api", model_id, prompt_tokens, completion_tokens, total_tokens, 0)
+            on_usage(
+                created_at,
+                APP if in_app else "api",
+                model_id,
+                prompt_tokens,
+                completion_tokens,
+                total_tokens,
+                0,
+            )
         if model_id:
             model_id = _row_model_id(model_id)
             model = fold.models.setdefault(
@@ -949,9 +968,10 @@ def compute_profile_stats(
                 "chatPromptTokens": fold.prompt_tokens,
                 "chatCompletionTokens": fold.completion_tokens,
                 "chatTokens": fold.total_tokens,
-                "apiPromptTokens": api_fold.prompt_tokens,
-                "apiCompletionTokens": api_fold.completion_tokens,
-                "apiTokens": api_fold.total_tokens,
+                "apiPromptTokens": api_fold.prompt_tokens - api_fold.app_prompt_tokens,
+                "apiCompletionTokens": api_fold.completion_tokens - api_fold.app_completion_tokens,
+                "apiTokens": api_fold.total_tokens - api_fold.app_tokens,
+                "appTokens": api_fold.app_tokens,
                 "cachedTokens": fold.cached_tokens,
                 "toolCalls": fold.tool_calls,
                 "attachments": fold.attachments,

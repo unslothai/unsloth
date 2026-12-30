@@ -140,6 +140,13 @@ def test_only_the_callers_requests_count():
     assert report["models"] == report["keys"] == report["endpoints"] == []
 
 
+def test_the_cache_share_leaves_out_requests_that_reported_none():
+    _use(NOW, 1000, 10, cached = 800)
+    _use(NOW, 9000, 10)
+    totals = _report()["totals"]
+    assert (totals["cachedTokens"], totals["cacheKnownInputTokens"]) == (800, 1000)
+
+
 def test_cached_tokens_never_exceed_the_prompt():
     _use(NOW, 10, 5, cached = 50)
     assert _report()["totals"]["cachedTokens"] == 10

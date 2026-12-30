@@ -31,12 +31,14 @@ class _Tokens:
     output: int = 0
     total: int = 0
     cached: Optional[int] = None
+    cache_known: int = 0
 
     def add(self, other: "_Tokens") -> None:
         self.requests += other.requests
         self.input += other.input
         self.output += other.output
         self.total += other.total
+        self.cache_known += other.cache_known
         if other.cached is not None:
             self.cached = (self.cached or 0) + other.cached
 
@@ -45,6 +47,7 @@ class _Tokens:
             "requests": self.requests,
             "inputTokens": self.input,
             "cachedTokens": self.cached,
+            "cacheKnownInputTokens": self.cache_known,
             "outputTokens": self.output,
             "totalTokens": self.total,
         }
@@ -84,9 +87,10 @@ def _read(subject: str, since_ms: int, until_ms: int) -> list[_Row]:
             SELECT created_at / ? * ? AS slot, model, api_key_id, endpoint,
                    COUNT(*) AS requests, SUM(prompt_tokens) AS input,
                    SUM(completion_tokens) AS output, SUM(total_tokens) AS total,
-                   SUM(cached_tokens) AS cached
+                   SUM(cached_tokens) AS cached,
+                   SUM(CASE WHEN cached_tokens IS NULL THEN 0 ELSE prompt_tokens END) AS cache_known
             FROM api_usage_events
-            WHERE subject = ? AND created_at >= ? AND created_at < ?
+            WHERE subject = ? AND created_at >= ? AND created_at < ? AND origin IS NULL
             GROUP BY slot, model, api_key_id, endpoint
             ORDER BY slot
             """,
@@ -100,7 +104,14 @@ def _read(subject: str, since_ms: int, until_ms: int) -> list[_Row]:
             _row_model_id(row["model"]),
             row["api_key_id"],
             row["endpoint"],
-            _Tokens(row["requests"], row["input"], row["output"], row["total"], row["cached"]),
+            _Tokens(
+                row["requests"],
+                row["input"],
+                row["output"],
+                row["total"],
+                row["cached"],
+                row["cache_known"],
+            ),
         )
         for row in rows
     ]

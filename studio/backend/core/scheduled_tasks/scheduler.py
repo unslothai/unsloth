@@ -669,6 +669,7 @@ def _producer_request(
         "state": {
             "generation_cancel_event": cancel_event,
             "api_monitor_via_api_key": False,
+            "reply_is_saved": True,
             # Created by a signed-in user, so never classified as keyless loopback traffic.
             KEYLESS_ADMISSION_STATE_KEY: False,
         },

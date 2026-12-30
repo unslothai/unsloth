@@ -15,6 +15,7 @@ export interface UsageTokens {
   requests: number;
   inputTokens: number;
   cachedTokens: number | null;
+  cacheKnownInputTokens: number;
   outputTokens: number;
   totalTokens: number;
 }
@@ -68,9 +69,9 @@ export function chartPoints(series: readonly UsageBucket[]): ChartPoint[] {
 }
 
 export function cacheShare(tokens: UsageTokens): number | null {
-  return tokens.cachedTokens === null || tokens.inputTokens === 0
+  return tokens.cachedTokens === null || tokens.cacheKnownInputTokens === 0
     ? null
-    : tokens.cachedTokens / tokens.inputTokens;
+    : tokens.cachedTokens / tokens.cacheKnownInputTokens;
 }
 
 export function shareLabel(share: number): string {

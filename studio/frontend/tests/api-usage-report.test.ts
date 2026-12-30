@@ -19,6 +19,7 @@ const tokens = {
   requests: 2,
   inputTokens: 100,
   cachedTokens: 60 as number | null,
+  cacheKnownInputTokens: 100,
   outputTokens: 20,
   totalTokens: 120,
 };
@@ -26,6 +27,7 @@ const none = {
   requests: 0,
   inputTokens: 0,
   cachedTokens: null,
+  cacheKnownInputTokens: 0,
   outputTokens: 0,
   totalTokens: 0,
 };
@@ -51,6 +53,7 @@ test("an unknown cache share is not shown as zero", () => {
   assert.equal(cacheShare({ ...tokens, cachedTokens: 0 }), 0);
   assert.equal(cacheShare({ ...tokens, cachedTokens: null }), null);
   assert.equal(cacheShare(none), null);
+  assert.equal(cacheShare({ ...tokens, inputTokens: 1000 }), 0.6);
 });
 
 test("there is no trend without an earlier period", () => {

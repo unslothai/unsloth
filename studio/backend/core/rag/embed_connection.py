@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from storage.api_usage_db import note_app_usage
+
 from . import config
 
 logger = logging.getLogger(__name__)
@@ -191,6 +193,7 @@ class ConnectionEmbeddingBackend:
                     f"The connection {label!r} returned {len(rows)} vectors for {len(texts)} inputs."
                 )
             metered.read(data)
+        note_app_usage("/v1/embeddings", model, data.get("usage"))
         return rows, connection_destination(provider)
 
     def _send(self, url, body, headers, label) -> httpx.Response:

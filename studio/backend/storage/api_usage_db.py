@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import hashlib
 import queue
@@ -10,8 +11,9 @@ import sqlite3
 import threading
 import time
 import uuid
-from dataclasses import dataclass
-from typing import Callable, Optional
+from contextlib import aclosing
+from dataclasses import dataclass, replace
+from typing import Any, AsyncIterator, Callable, Optional
 
 from storage.studio_db import get_connection, is_sqlite_busy_error
 from utils.account_context import AccountContext, current_account, run_as
@@ -26,6 +28,8 @@ MAX_MODEL_CHARS = 1024
 MAX_STATUS_CHARS = 64
 # Keyless caller; NULL predates the column.
 NO_API_KEY = 0
+# Studio's own calls; API rows have no origin.
+APP = "app"
 
 _WRITE_BUSY_TIMEOUT_SECONDS = 0.05
 _WRITE_RETRIES = 20
@@ -52,6 +56,7 @@ class ApiUsageReceipt:
     via_api_key: bool = True
     cached_tokens: Optional[int] = None
     api_key_id: Optional[int] = None
+    origin: Optional[str] = None
 
 
 def _valid_token_count(value: object) -> bool:
@@ -116,8 +121,8 @@ def _insert_api_usage(receipt: ApiUsageReceipt) -> bool:
             INSERT OR IGNORE INTO api_usage_events
                 (id, subject, endpoint, model, status,
                  prompt_tokens, completion_tokens, total_tokens, created_at,
-                 cached_tokens, api_key_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 cached_tokens, api_key_id, origin)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 receipt_id,
@@ -133,6 +138,7 @@ def _insert_api_usage(receipt: ApiUsageReceipt) -> bool:
                 if _valid_token_count(receipt.cached_tokens)
                 else None,
                 receipt.api_key_id,
+                receipt.origin,
             ),
         )
         conn.commit()
@@ -141,8 +147,63 @@ def _insert_api_usage(receipt: ApiUsageReceipt) -> bool:
         conn.close()
 
 
+def _account_username() -> str:
+    from auth import storage as auth_storage
+
+    # The owner's context can carry the default name.
+    account = current_account()
+    record = auth_storage.get_account_by_id(account.account_id)
+    return account.username if record is None else record.username
+
+
+def app_receipt(endpoint: str, model: str, usage: Any) -> Optional[ApiUsageReceipt]:
+    if not isinstance(usage, dict):
+        return None
+    prompt = usage.get("prompt_tokens") or usage.get("input_tokens") or 0
+    completion = usage.get("completion_tokens") or usage.get("output_tokens") or 0
+    if not (_valid_token_count(prompt) and _valid_token_count(completion)):
+        return None
+    details = usage.get("prompt_tokens_details")
+    return ApiUsageReceipt(
+        id = f"app_{uuid.uuid4().hex}",
+        subject = "",
+        endpoint = endpoint,
+        model = model,
+        status = "completed",
+        prompt_tokens = prompt,
+        completion_tokens = completion,
+        total_tokens = usage.get("total_tokens") or prompt + completion,
+        created_at = int(time.time() * 1000),
+        via_api_key = False,
+        cached_tokens = details.get("cached_tokens") if isinstance(details, dict) else None,
+        origin = APP,
+    )
+
+
+def note_app_usage(endpoint: str, model: str, usage: Any) -> None:
+    if (receipt := app_receipt(endpoint, model, usage)) is not None:
+        enqueue_api_usage(receipt)
+
+
+async def count_app_lines(
+    lines: AsyncIterator[str], endpoint: str, model: str
+) -> AsyncIterator[str]:
+    usage = None
+    try:
+        async with aclosing(lines):
+            async for line in lines:
+                if '"usage"' in line:
+                    try:
+                        usage = json.loads(line.removeprefix("data:")).get("usage") or usage
+                    except (ValueError, AttributeError):
+                        pass
+                yield line
+    finally:
+        note_app_usage(endpoint, model, usage)
+
+
 def record_api_usage(receipt: ApiUsageReceipt) -> bool:
-    if receipt.kind != "request" or receipt.via_api_key is not True:
+    if receipt.kind != "request" or not (receipt.via_api_key is True or receipt.origin == APP):
         return False
     counts = (receipt.prompt_tokens, receipt.completion_tokens, receipt.total_tokens)
     if not all(_valid_token_count(value) for value in counts) or not any(counts):
@@ -154,6 +215,9 @@ def record_api_usage(receipt: ApiUsageReceipt) -> bool:
         or receipt.created_at > (1 << 63) - 1
     ):
         return False
+
+    if receipt.origin == APP and not receipt.subject:
+        receipt = replace(receipt, subject = _account_username())
 
     for attempt in range(_WRITE_RETRIES):
         try:
