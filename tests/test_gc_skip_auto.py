@@ -2813,8 +2813,13 @@ def _planned(
     return model, planner
 
 
-@pytest.mark.parametrize("cap, kept_long, kept_short", [("0.0625", 0, 1), ("0.25", 1, 4)])
-def test_oom_in_the_backward_of_a_short_batch_is_retried(monkeypatch, cap, kept_long, kept_short):
+@pytest.mark.parametrize(
+    "cap, kept_long, kept_short, kept_next",
+    [("0.0625", 0, 1, 0), ("0.1875", 0, 3, 2), ("0.25", 1, 4, 2)],
+)
+def test_oom_in_the_backward_of_a_short_batch_is_retried(
+    monkeypatch, capsys, cap, kept_long, kept_short, kept_next
+):
     """The marks return to the longest batch's plan after the last layer's gradient; that plan may keep nothing."""
     import types
 
@@ -2845,6 +2850,9 @@ def test_oom_in_the_backward_of_a_short_batch_is_retried(monkeypatch, cap, kept_
 
     ns["_retry_step_on_oom"](training_step)(trainer)
     assert kept == [kept_short, 0]
+    assert ("then keeping fewer" in capsys.readouterr().out) == (kept_next > 0)
+    model(torch.zeros(1, 16, 4))
+    assert len(planner.kept) == kept_next
     monkeypatch.undo()
 
 
