@@ -3540,9 +3540,10 @@ export function ModelConfigPage({
   const registerSamplingSave = useCallback((save: (() => Promise<void>) | null) => {
     samplingSave.current = save;
   }, []);
-  const saveSampling = () => {
-    if (samplingDirty) void samplingSave.current?.();
-  };
+  const saveSampling = (): Promise<void> =>
+    (samplingDirty && samplingSave.current?.()) || Promise.resolve();
+  // A failed write toasts and keeps its edits; the load goes ahead, as with load settings.
+  const runAfterSampling = useRef(false);
   const [infoExpanded, setInfoExpanded] = useState(false);
   const infoRepoId = hubRepoIdFor(target.id);
   const samplingCheckpointIds = useMemo(
@@ -4779,7 +4780,7 @@ export function ModelConfigPage({
   };
 
   const onSaveClick = () => {
-    saveSampling();
+    void saveSampling();
     if (!canSave) return;
     if (naming) {
       submitNaming();
@@ -4797,10 +4798,21 @@ export function ModelConfigPage({
     if (pleTable) {
       return;
     }
-    if (budgetSettling) {
+    if (budgetSettling || runAfterSampling.current) {
       return;
     }
-    saveSampling();
+    if (samplingDirty) {
+      runAfterSampling.current = true;
+      void saveSampling().finally(() => {
+        runAfterSampling.current = false;
+        startLoad();
+      });
+      return;
+    }
+    startLoad();
+  };
+
+  const startLoad = () => {
     const { effectiveRuntimeConfig, effectiveMaxSeqLengthValue } = commitDraft();
     let loadSet = selectedSet ?? committedCustomName(effectiveRuntimeConfig);
     if (loadSet !== null && !saveSharedSet(loadSet, effectiveRuntimeConfig)) {
