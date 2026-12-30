@@ -39581,7 +39581,7 @@ class LlamaCppBackend:
                     "memory, so going back to one reads it again. Free about "
                     f"{math.ceil((short + pagefile.below_reserve_mib) / 1024)} GB on {drive} to avoid that."
                 )
-            if left < chats:
+            if left < chats and chats > 0:
                 left = left if left >= _CACHE_RAM_MIN_USEFUL_MIB else 0
                 cmd = list(cmd)
                 if raw is None:
