@@ -2500,7 +2500,12 @@ class FastLanguageModel(FastLlamaModel):
         if not kwargs.get("gguf_file"):
             from .nemochonk import resolve_nemochonk
             resolved_name = resolve_nemochonk(
-                model_name, token, revision, kwargs.get("cache_dir"), kwargs.get("local_files_only")
+                model_name,
+                token,
+                revision,
+                kwargs.get("cache_dir"),
+                kwargs.get("local_files_only"),
+                full_finetuning = full_finetuning,
             )
             if resolved_name != model_name:
                 # The converted copy is a local folder: it has no hub revision and no 4-bit twin.
@@ -3525,7 +3530,12 @@ class FastModel(FastBaseModel):
         if not kwargs.get("gguf_file"):
             from .nemochonk import resolve_nemochonk
             resolved_name = resolve_nemochonk(
-                model_name, token, revision, kwargs.get("cache_dir"), kwargs.get("local_files_only")
+                model_name,
+                token,
+                revision,
+                kwargs.get("cache_dir"),
+                kwargs.get("local_files_only"),
+                full_finetuning = full_finetuning,
             )
             if resolved_name != model_name:
                 model_name, revision, use_exact_model_name = resolved_name, None, True

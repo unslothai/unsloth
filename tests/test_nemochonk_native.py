@@ -777,6 +777,25 @@ def test_the_release_name_loads_its_tokenizer(checkpoint, tmp_path, monkeypatch)
     assert text.startswith("<s>") and text.endswith("[INST]hello[/INST]he</s>")
 
 
+def test_full_finetuning_is_refused_before_the_weights_are_read(checkpoint, monkeypatch):
+    from unsloth.models.loader import FastLanguageModel, FastModel
+    from unsloth.models.nemochonk import convert
+
+    monkeypatch.setenv("UNSLOTH_ENABLE_FULL_FINETUNING", "0")
+    monkeypatch.setattr(convert, "convert_checkpoint", lambda *a, **k: pytest.fail("converted"))
+    released, converted = checkpoint[:2]
+    refused = pytest.raises(NotImplementedError, match = "NemoChonk cannot be fully finetuned")
+    for loader in (FastLanguageModel, FastModel):
+        with refused:
+            loader.from_pretrained(released, load_in_4bit = False, full_finetuning = True)
+    # A copy converted earlier: the loaders set this switch before they build the model.
+    monkeypatch.setenv("UNSLOTH_ENABLE_FULL_FINETUNING", "1")
+    with refused:
+        load(converted)
+    monkeypatch.setenv("UNSLOTH_ENABLE_FULL_FINETUNING", "0")
+    load(converted)
+
+
 def test_the_download_options_reach_the_hub(monkeypatch):
     from unsloth.models.nemochonk import convert, resolve_nemochonk
 

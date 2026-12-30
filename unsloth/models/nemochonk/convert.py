@@ -311,6 +311,12 @@ def dense_expert_stacks(name, **hub):
     return sorted(k for k in keys if k.endswith((".experts.gate_up_proj", ".experts.down_proj")))
 
 
+FULL_FINETUNING_REFUSED = (
+    "Unsloth: NemoChonk cannot be fully finetuned: its routed experts are stored packed in 4-bit (MXFP4), which take "
+    "no gradient. Load it without full_finetuning = True and train a LoRA with FastLanguageModel.get_peft_model."
+)
+
+
 def ensure_converted(name, **hub):
     path = _released_folder(name, ["*.json", "consolidated*.safetensors", "*.jinja"], **hub)
     if path is None:
