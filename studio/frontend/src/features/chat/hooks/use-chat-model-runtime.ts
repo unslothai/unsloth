@@ -885,6 +885,7 @@ export async function syncInferenceStatusToStore(options?: {
         modelRequiresTrustRemoteCode: false,
         loadedIsMultimodal: false,
         loadedVisionDisabledByUser: null,
+        loadedVisionNeedsGpu: false,
         loadedIsDiffusion: false,
       });
       if (
@@ -3135,6 +3136,7 @@ export function useChatModelRuntime() {
                   disableVision: rollbackState.loadedDisableVision ?? false,
                   loadedVisionDisabledByUser:
                     rollbackResponse.vision_disabled_by_user ?? false,
+                  loadedVisionNeedsGpu: rollbackResponse.vision_needs_gpu ?? false,
                   customContextLength:
                     rollbackState.loadedCustomContextLength,
                   loadedCustomContextLength:

@@ -277,6 +277,18 @@ def torch_stand_in_where_missing(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _a_worker_run_in_a_test_keeps_its_backend_choice_there():
+    # Studio's workers choose the CPU backend for their whole process; a test that runs one shares its own.
+    before = {name: os.environ.get(name) for name in ("UNSLOTH_FORCE_CPU", "UNSLOTH_ALLOW_CPU")}
+    yield
+    for name, value in before.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+
+
+@pytest.fixture(autouse = True)
 def _no_real_windows_commit_reading(monkeypatch):
     module = sys.modules.get("core.inference.llama_cpp")
     if module is not None and hasattr(module, "_windows_host_commit_headroom_mib"):
