@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import sys
+import threading
 import urllib.error
 from pathlib import Path
 
@@ -92,3 +93,129 @@ def test_a_stall_that_used_the_whole_timeout_is_not_retried(tmp_path, monkeypatc
     with pytest.raises(urllib.error.URLError):
         sdmod._download("https://example.invalid/a.zip", tmp_path / "a.zip", timeout = 30.0)
     assert len(calls) == 1
+
+
+class _Line(_Resp):
+    """Sends a little per read, as a slow line does."""
+
+    def __init__(
+        self,
+        data,
+        on_read = lambda: None,
+    ):
+        super().__init__(data)
+        self.on_read = on_read
+
+    def read1(self, n = -1):
+        self.on_read()
+        return super().read1(min(n, 64 * 1024))
+
+
+@pytest.fixture
+def first_install(tmp_path, monkeypatch):
+    """No engine yet; the release offers one archive that arrives through ``serve``."""
+    from core.inference import sd_cpp_backend as bk
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setattr(bk, "find_sd_cpp_binary", lambda: None)
+    monkeypatch.setattr(bk, "find_sd_server_binary", lambda: None)
+    monkeypatch.setattr(bk, "refused_build_reason", lambda *a: None)
+    monkeypatch.setattr(bk, "_native_start_failure", None)
+    asset = {"name": "bundle.zip", "browser_download_url": "https://example.invalid/bundle.zip"}
+    release = {"assets": [asset], sdmod._SHIPPED_KEY: True}
+    monkeypatch.setattr(
+        sdmod, "_resolve_with_fallback", lambda *a, **kw: ("test", release, asset["name"])
+    )
+    replies = []
+
+    def serve(on_read):
+        def urlopen(req, timeout):
+            replies.append(_Line(bytes(2 * 1024 * 1024), on_read))
+            return replies[-1]
+
+        monkeypatch.setattr(sdmod.urllib.request, "urlopen", urlopen)
+
+    def stopped_cleanly():
+        assert len(replies) == 1 and 0 < replies[0].tell() < 2 * 1024 * 1024
+        folder = sdmod.default_install_dir()
+        assert [p.name for p in folder.iterdir()] == [sdmod.OWNERSHIP_MARKER]
+        assert bk.last_native_start_failure() is None and not bk._tree_installing
+        return True
+
+    return bk, serve, stopped_cleanly
+
+
+@pytest.mark.parametrize("ensure", ["ensure_sd_server_binary", "ensure_sd_cpp_binary"])
+def test_cancel_on_the_images_page_stops_the_first_engine_download(first_install, ensure):
+    from core.inference import chat_swap_kv
+
+    bk, serve, stopped_cleanly = first_install
+    serve(
+        lambda: chat_swap_kv.cancel_preparing_loads("image", None, any_account = True, load_token = "a")
+    )
+    with chat_swap_kv.preparing_load("image", "b") as other:
+        with chat_swap_kv.preparing_load("image", "a"):
+            with pytest.raises(bk.SdCppCancelled, match = "^Diffusion load was cancelled.$"):
+                getattr(bk, ensure)()
+        assert not other.cancelled
+    assert stopped_cleanly()
+
+
+def test_a_cancelled_video_load_stops_the_engine_download(first_install):
+    from core.inference import video_sd_cpp
+
+    bk, serve, stopped_cleanly = first_install
+    cancel = threading.Event()
+    serve(cancel.set)
+    with pytest.raises(bk.SdCppCancelled), bk.install_stops_when(cancel.is_set):
+        video_sd_cpp._find_binary(None, allow_install = True, card = None)
+    assert stopped_cleanly()
+
+
+def test_a_cancelled_restyle_setup_stops_the_engine_download(first_install, monkeypatch):
+    from core.inference import video_restyle_setup
+
+    bk, serve, stopped_cleanly = first_install
+    monkeypatch.setattr(bk, "_install_allowed", lambda: True)
+    cancel = threading.Event()
+    serve(cancel.set)
+    with pytest.raises(bk.SdCppCancelled):
+        video_restyle_setup._ensure_engine(cancel)
+    assert stopped_cleanly()
+
+
+def test_a_cancelled_load_does_not_wait_for_the_install_of_another_one(first_install):
+    bk, _serve, _stopped = first_install
+    cancel, held, done = threading.Event(), threading.Event(), threading.Event()
+
+    def other():
+        with bk._install_lock:
+            held.set()
+            done.wait(20)
+
+    thread = threading.Thread(target = other)
+    thread.start()
+    try:
+        held.wait(5)
+        threading.Timer(0.1, cancel.set).start()
+        with pytest.raises(bk.SdCppCancelled), bk.install_stops_when(cancel.is_set):
+            bk.ensure_sd_server_binary()
+        assert not done.is_set()
+    finally:
+        done.set()
+        thread.join()
+
+
+def test_an_install_without_a_load_reads_the_whole_archive(tmp_path, monkeypatch):
+    _fake(monkeypatch, [b"payload" * 1000])
+    checks = []
+    sdmod._download("https://example.invalid/a.zip", tmp_path / "a.zip")
+    sdmod._download(
+        "https://example.invalid/a.zip",
+        tmp_path / "b.zip",
+        check_cancelled = lambda: checks.append(1),
+    )
+    assert (
+        (tmp_path / "a.zip").read_bytes() == (tmp_path / "b.zip").read_bytes() == b"payload" * 1000
+    )
+    assert checks
