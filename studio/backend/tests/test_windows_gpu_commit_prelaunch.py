@@ -217,8 +217,11 @@ class TestPageFile:
         monkeypatch,
         paging_files,
         automatic = None,
+        in_use = None,
     ):
         values = {"PagingFiles": (paging_files, 7)}
+        if in_use is not None:
+            values["ExistingPageFiles"] = (in_use, 7)
         if automatic is not None:
             values["AutomaticManagedPagefile"] = (automatic, 4)
 
@@ -331,6 +334,59 @@ class TestPageFile:
         assert llama_cpp_module._windows_pagefile_state() == _WindowsPagefile("system", 0, True)
         self._disk(monkeypatch, 4 * _MIB, 1024 * _MIB, 500 * _MIB, ram_mib = 0)
         assert llama_cpp_module._windows_pagefile_state().partly_unread
+
+    # Paths in PagingFiles and in ExistingPageFiles, drives that have a page file (4 GiB), growth in GiB.
+    @pytest.mark.parametrize(
+        "paging_files, in_use, found, growth",
+        [
+            # The PC of the comment on #28209: 16 GB of RAM, Windows keeps the file on D:.
+            (["?:\\pagefile.sys"], ["\\??\\D:\\pagefile.sys"], "D", 44),
+            (["?:\\pagefile.sys"], ["\\??\\C:\\pagefile.sys"], "C", 44),
+            (["?:\\pagefile.sys"], "\\??\\D:\\pagefile.sys", "D", 44),
+            # Without that value it is the system drive, as before.
+            (["?:\\pagefile.sys"], None, "C", 44),
+            (["?:\\pagefile.sys"], [], "C", 44),
+            (
+                ["?:\\pagefile.sys"],
+                ["\\??\\C:\\pagefile.sys", "\\??\\D:\\pagefile.sys", "\\??\\C:\\swapfile.sys"],
+                "CD",
+                88,
+            ),
+            # A file with its own drive is not counted twice.
+            (
+                ["C:\\pagefile.sys 4096 4096", "?:\\pagefile.sys"],
+                ["\\??\\C:\\pagefile.sys", "\\??\\D:\\pagefile.sys"],
+                "CD",
+                44,
+            ),
+        ],
+    )
+    def test_the_drive_that_windows_chose(self, monkeypatch, paging_files, in_use, found, growth):
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setenv("SystemDrive", "C:")
+        self._registry(monkeypatch, paging_files, in_use = in_use)
+        monkeypatch.setattr(llama_cpp_module, "_windows_total_ram_mib", lambda: 16 * _MIB)
+        monkeypatch.setattr(
+            llama_cpp_module,
+            "_windows_pagefile_disk",
+            lambda path, drive: (4 * _MIB, 400 * _MIB, 200 * _MIB) if drive[0] in found else None,
+        )
+        state = llama_cpp_module._windows_pagefile_state()
+        assert state == _WindowsPagefile("system", growth * _MIB)
+
+    def test_an_unread_page_file_is_logged_once(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "win32")
+        said = []
+        monkeypatch.setattr(llama_cpp_module, "_PAGEFILE_UNREAD_SAID", set())
+        monkeypatch.setattr(
+            llama_cpp_module.logger, "warning", lambda text, *args: said.append(text % args)
+        )
+        self._registry(monkeypatch, ["?:\\pagefile.sys"], in_use = ["\\??\\E:\\pagefile.sys"])
+        monkeypatch.setattr(llama_cpp_module, "_windows_total_ram_mib", lambda: 16 * _MIB)
+        monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_disk", lambda *a: None)
+        for _ in range(3):
+            assert llama_cpp_module._windows_pagefile_state().partly_unread
+        assert len(said) == 1 and "E:\\pagefile.sys" in said[0]
 
     def test_no_page_file(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "win32")

@@ -8173,6 +8173,25 @@ def _parse_paging_files(lines: Iterable[str]) -> list[tuple[str, Optional[int]]]
     return entries
 
 
+def _page_files_in_use(lines: Iterable[str]) -> list[str]:
+    r"""ExistingPageFiles without the NT prefix: \??\D:\pagefile.sys is D:\pagefile.sys."""
+    paths = (str(raw or "").strip().removeprefix("\\??\\") for raw in lines or ())
+    return [path for path in paths if path and not path.lower().endswith("swapfile.sys")]
+
+
+_PAGEFILE_UNREAD_SAID: set[str] = set()
+
+
+def _say_pagefile_unread(what: str) -> None:
+    if what not in _PAGEFILE_UNREAD_SAID:
+        _PAGEFILE_UNREAD_SAID.add(what)
+        logger.warning(
+            "Windows page file: could not read %s. Its growth is not counted, and launches are not "
+            "adjusted to the Windows commit limit (RAM plus page file).",
+            what,
+        )
+
+
 def _windows_total_ram_mib() -> int:
     try:
         from ctypes import wintypes
@@ -8227,6 +8246,10 @@ def _windows_pagefile_state() -> Optional[_WindowsPagefile]:
                 automatic = bool(winreg.QueryValueEx(key, "AutomaticManagedPagefile")[0])
             except (FileNotFoundError, OSError):
                 automatic = False
+            try:
+                in_use = winreg.QueryValueEx(key, "ExistingPageFiles")[0]
+            except OSError:
+                in_use = []
         if isinstance(lines, str):
             lines = [lines]
         entries = _parse_paging_files(lines)
@@ -8239,23 +8262,34 @@ def _windows_pagefile_state() -> Optional[_WindowsPagefile]:
         managed = unread = False
         growth = held_back = most = below = 0
         short_drive = ""
-        for path, maximum in entries:
+        # "?:" leaves the drive to Windows, which need not take the system drive.
+        named = {path.lower() for path, _ in entries}
+        chosen = [
+            path
+            for path in _page_files_in_use([in_use] if isinstance(in_use, str) else in_use)
+            if path.lower() not in named
+        ]
+        placed = [
+            (where, maximum)
+            for path, maximum in entries
+            for where in (
+                (chosen or [system_drive + path[2:]]) if path.startswith("?:") else [path]
+            )
+        ]
+        for path, maximum in placed:
             if maximum is None:
                 managed = True
-            if path.startswith("?:"):
-                path = system_drive + path[2:]
             drive = ntpath.splitdrive(path)[0]
-            if not drive:
-                unread = True
-                continue
-            sized = _windows_pagefile_disk(path, drive)
+            sized = _windows_pagefile_disk(path, drive) if drive else None
             if sized is None:
                 unread = True
+                _say_pagefile_unread(path)
                 continue
             current, disk_total, disk_free = sized
             if maximum is None:
                 if not ram_mib:
                     unread = True
+                    _say_pagefile_unread("the size of the RAM")
                     continue
                 maximum = min(max(3 * ram_mib, 4096), disk_total // 8)
             # Keep 1 GB of the drive free, as Windows does when growing for a crash dump.
@@ -8270,7 +8304,7 @@ def _windows_pagefile_state() -> Optional[_WindowsPagefile]:
             "system" if managed else "custom", growth, unread, held_back, short_drive, below
         )
     except Exception as e:  # noqa: BLE001
-        logger.debug("Could not read the Windows page file setup: %s", e)
+        _say_pagefile_unread(f"its settings ({e})")
         return None
 
 
