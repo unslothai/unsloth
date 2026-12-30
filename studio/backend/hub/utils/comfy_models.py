@@ -391,6 +391,10 @@ def _offer_loose_checkpoint(path: Path) -> bool:
                 return False
             return _single_file_loadable(None, detect_video_family("", override = family), path.name)
         return _single_file_loadable(detect_family("", override = info.family), None, path.name)
-    return _single_file_loadable(
-        detect_family(path.name), detect_video_family(path.name), path.name
-    )
+    image_fam, video_fam = detect_family(path.name), detect_video_family(path.name)
+    if image_fam is None and video_fam is None:
+        from core.inference.diffusion_own_files import own_prequant_file
+        own = own_prequant_file(str(path.parent), path.name)
+        if own is not None:
+            image_fam = detect_family(own.base)
+    return _single_file_loadable(image_fam, video_fam, path.name)
