@@ -201,10 +201,14 @@ def _filler(model, kwargs):
         return value[0] if isinstance(value, (list, tuple)) else value
 
     pad, eos = setting("pad_token_id", 2), setting("eos_token_id")
-    if pad is None and "generate" in vars(model.get_base_model()):  # Unsloth's, which picks its own
-        own = getattr(model.config, "eos_token_id", None)
-        pad = _own_pad_token_id(model, own[0] if isinstance(own, (list, tuple)) else own)
-    pad = next((v for v in (pad, setting("pad_token_id"), eos) if v is not None), None)
+    if "pad_token_id" in kwargs:  # an explicit None asks for the first eos
+        pad = kwargs["pad_token_id"]
+    elif pad is None:
+        if "generate" in vars(model.get_base_model()):  # Unsloth's, which picks its own
+            own = getattr(model.config, "eos_token_id", None)
+            pad = _own_pad_token_id(model, own[0] if isinstance(own, (list, tuple)) else own)
+        pad = setting("pad_token_id") if pad is None else pad
+    pad = eos if pad is None else pad
     beams = setting("num_beams") or 1
     return (pad or eos) if beams > 1 else pad  # beam search takes pad 0 for none
 

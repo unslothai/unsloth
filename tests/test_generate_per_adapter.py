@@ -169,7 +169,7 @@ def test_settings_that_read_the_whole_batch_stay_mixed(model, name):
     assert _mixed_adapters._rows_per_adapter(model, (), call | {name: 1}) is None
 
 
-@pytest.mark.parametrize("where", ["call", "model"])
+@pytest.mark.parametrize("where", ["call", "model", "explicit None"])
 def test_the_filler_without_a_pad_token_is_the_first_eos(model, split, monkeypatch, where):
     """An adapter whose rows all end early is filled by us, not by transformers."""
     config, names, inputs = model.generation_config, ["default", "second"], batch(2)
@@ -177,11 +177,13 @@ def test_the_filler_without_a_pad_token_is_the_first_eos(model, split, monkeypat
     eos = [token for token in range(2, 96) if token not in free[1]]
     assert free[0, 0] in eos
     monkeypatch.setattr(model.config, "eos_token_id", None)
-    monkeypatch.setattr(config, "pad_token_id", None)
+    monkeypatch.setattr(config, "pad_token_id", 95 if where == "explicit None" else None)
     monkeypatch.setattr(config, "eos_token_id", eos if where == "model" else None)
     kwargs = dict(max_new_tokens = 24, do_sample = False, adapter_names = names)
-    if where == "call":
+    if where != "model":
         kwargs["eos_token_id"] = eos
+    if where == "explicit None":
+        kwargs["pad_token_id"] = None  # as from a tokenizer without one
     out = model.generate(**inputs, **kwargs)
     assert set(out[0, PROMPT + 1 :].tolist()) == {eos[0]}
     monkeypatch.setenv("UNSLOTH_SPLIT_ADAPTER_ROWS", "0")
