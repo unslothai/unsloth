@@ -9,6 +9,7 @@ import contextlib
 import contextvars
 import functools
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -463,6 +464,8 @@ def _freeze_tool() -> Optional[int]:
             from torch._dynamo.eval_frame import skip_code
             for fn in (
                 _on_py_start,
+                _stop_codes,
+                _set_stop_target,
                 _freeze_safe,
                 _freeze_refusal,
                 _frame_refusal,
@@ -502,7 +505,52 @@ def _set_freeze_events(on: bool) -> None:
         mon.set_events(tool, mon.events.PY_START if on else 0)
 
 
+# Calls where torch expects an error itself: a bytecode it cannot trace, a node, a fusion or a kernel that fails.
+# A compile ended at the start of one unwinds as after such an error. Names a torch version lacks are left out.
+_STOP_POINTS = (
+    ("torch._dynamo.symbolic_convert", "InstructionTranslatorBase.step"),
+    ("torch.fx.interpreter", "Interpreter.run_node"),
+    ("torch._inductor.graph", "GraphLowering.run_node"),
+    ("torch._inductor.scheduler", "Scheduler.create_scheduler_node"),
+    ("torch._inductor.scheduler", "Scheduler.can_fuse"),
+    ("torch._inductor.codecache", "LambdaFuture.result"),
+)
+_STOP_TARGET: list = [None]
+_STOP_CODES: list = [frozenset()]
+
+
+def _stop_codes() -> frozenset:
+    codes = set()
+    for name, path in _STOP_POINTS:
+        found: Any = sys.modules.get(name)
+        for part in path.split("."):
+            found = getattr(found, part, None)
+        code = getattr(inspect.unwrap(found), "__code__", None) if callable(found) else None
+        if code is not None:
+            codes.add(code)
+    return frozenset(codes)
+
+
+def _set_stop_target(job: Any) -> None:
+    """Local events: only the calls above get slower, and only until the compile has ended."""
+    tool = _FREEZE_TOOL[0]
+    if not tool:
+        return
+    if job is not None:
+        _STOP_CODES[0] = _stop_codes()
+    _STOP_TARGET[0] = job
+    mon = sys.monitoring
+    for code in _STOP_CODES[0]:
+        with contextlib.suppress(Exception):
+            mon.set_local_events(tool, code, mon.events.PY_START if job is not None else 0)
+
+
 def _on_py_start(code: Any, offset: int) -> Any:
+    ending = _STOP_TARGET[0]
+    if ending is not None and _thread_ident() == ending._tid and code in _STOP_CODES[0]:
+        # Once: the clean-up of the compile passes these calls too.
+        _set_stop_target(None)
+        raise _Closed()
     bg = _FREEZE_TARGET[0]
     if bg is None or _thread_ident() != bg._tid:
         return None
@@ -1789,13 +1837,11 @@ class BackgroundCompile:
                 self._last_yield = end
 
     def _yield_point(self) -> None:
-        if self.stopped:
+        if self._closed.is_set():
             raise _Closed()
         if not self.yields():
             return  # a transformer never parks between its blocks, it is frozen instead
         self.yield_points += 1
-        if self._closed.is_set():
-            raise _Closed()
         now = time.perf_counter()
         if self._last_yield is not None and now - self._last_yield > _GRAPH_SEGMENT_S:
             seg = now - self._last_yield
@@ -1958,12 +2004,23 @@ class BackgroundCompile:
         return time.perf_counter() - t0
 
     def stop(self, cancel: Any = None) -> float:
-        """Ends the compile at its next block, as close() does, but leaves the module and can be cancelled."""
+        """Ends the compile at its next stop point, else at its next block; the module stays, and cancel ends the wait."""
         self.stopped = True
+        self._end_early()
+        waited = self.wait(cancel)
+        self._ended()
+        return waited
+
+    def _end_early(self) -> None:
         self._closed.set()
+        if self.compiling() and _STOP_TARGET[0] is None and _freeze_tool() is not None:
+            _set_stop_target(self)
         with self._cv:
             self._cv.notify_all()
-        return self.wait(cancel)
+
+    def _ended(self) -> None:
+        if _STOP_TARGET[0] is self and not self.compiling():
+            _set_stop_target(None)  # the compile had ended before the events were on
 
     def kick(self) -> bool:
         with self._lock:
@@ -2095,6 +2152,8 @@ class BackgroundCompile:
                 )
             exc.__traceback__ = None
         finally:
+            if _STOP_TARGET[0] is self:
+                _set_stop_target(None)
             _NO_CAPTURE.reset(token)
             _ACTIVE.set(None)
             with self._cv:
@@ -2116,8 +2175,27 @@ class BackgroundCompile:
             with self._cv:
                 self._parked = False
 
+    def _offload_groups_of_an_ended_forward(self) -> None:
+        """_Closed is no Exception, so torch skipped the hooks that take streamed blocks off the card."""
+        from .diffusion_memory import _offload_groups
+        from .diffusion_offload_prefetch import module_prefetchers
+
+        try:
+            for prefetcher in module_prefetchers(self.module):
+                prefetcher.end(aborted = True)
+            for group in _offload_groups(self.module):
+                if getattr(group, "_unsloth_prefetcher", None) is None:
+                    group.offload_()
+        except Exception as exc:  # noqa: BLE001 - the next forward streams them again
+            if self.logger is not None:
+                self.logger.warning(
+                    "diffusion.bg_compile: offload after the ended compile failed: %s", exc
+                )
+
     def _offload(self) -> None:
         """Under model offload nothing else offloads the denoiser before the next render's text encoder loads."""
+        if self._closed.is_set():
+            self._offload_groups_of_an_ended_forward()
         hook = getattr(self.module, "_hf_hook", None)
         if hook is None:
             return
@@ -2137,18 +2215,17 @@ class BackgroundCompile:
         self.float_seeds_learned = _keep_floats(seeded)
 
     def close(self, timeout: Optional[float] = None) -> None:
-        """Waits for an in-flight compile, which holds the module; used on unload."""
-        self._closed.set()
-        with self._cv:
-            self._cv.notify_all()
+        """Ends an in-flight compile, which holds the module, and waits until it has; used on unload."""
+        self._end_early()
         self._remove_hook()
         thread = self._thread
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             if self.logger is not None:
                 self.logger.info(
-                    "diffusion.bg_compile: waiting for the background compile before unloading"
+                    "diffusion.bg_compile: ending the background compile before unloading"
                 )
             thread.join(timeout)
+        self._ended()
         if self.pending():
             self._finish("failed", "closed")
         # Unload uninstalls the CUDA-graph layer by identity: the gate in front of it goes first.

@@ -62,11 +62,12 @@ class _Net(torch.nn.Module):
         self,
         n: int = 3,
         ops: int = 400,
+        fullgraph: bool = True,
     ) -> None:
         super().__init__()
         self.blocks = torch.nn.ModuleList(_LongBlock(ops) for _ in range(n))
         for blk in self.blocks:
-            blk.compile(backend = "eager", fullgraph = True, dynamic = False)
+            blk.compile(backend = "eager", fullgraph = fullgraph, dynamic = False)
         ds.guard_compiled_blocks(self, LOG)
         self._unsloth_bg_yield = True
 
@@ -422,7 +423,7 @@ def test_model_offloaded_render_waits_for_an_idle_compile():
 
 @pytest.mark.parametrize("stopped", [False, True])
 @pytest.mark.parametrize("lora_beside", [False, True])
-@pytest.mark.parametrize("policy", ["none", "group", "model"])
+@pytest.mark.parametrize("policy", ["none", "group", "model", "sequential"])
 @pytest.mark.parametrize("yields", [False, True])
 def test_only_a_lora_that_runs_uncompiled_ends_the_compile(yields, policy, lora_beside, stopped):
     from core.inference import diffusion as d
@@ -436,28 +437,119 @@ def test_only_a_lora_that_runs_uncompiled_ends_the_compile(yields, policy, lora_
     state = SimpleNamespace(pipe = pipe, speed_optims = (), offload_policy = policy)
     loras = [("a/lora", 1.0)]
     assert d._wait_or_pause_bg_compile(fake, state, loras, threading.Event(), lora_beside) is None
-    ends = stopped or (lora_beside and policy != "group")
+    ends = stopped or (lora_beside and policy != "sequential")
     assert fake.calls == [("stop",) if ends else ("wait",)]
+
+
+@needs_monitoring
+@pytest.mark.parametrize("frozen", [False, True])
+@pytest.mark.parametrize("unet", [False, True])
+@pytest.mark.parametrize("by", ["lora", "unload"])
+def test_a_long_block_is_left_in_the_middle_and_nothing_stays_behind(by, unet, frozen):
+    from core.inference import diffusion as d
+
+    net = _Net(n = 2, ops = 1500).eval()
+    net._unsloth_bg_yield = unet  # only a U-Net parks between its blocks
+    job = _armed(net)
+    assert job.kick()
+    _wait_for(lambda: _in_dynamo(job))
+    time.sleep(0.2)
+    if frozen:
+        job.pause(freeze = True)
+        _wait_for(lambda: job._frozen, timeout = 5.0)
+    graphs = _compiled_frames()
+    state = SimpleNamespace(
+        pipe = SimpleNamespace(_unsloth_loras = ()), speed_optims = (), offload_policy = "none"
+    )
+    t0 = time.perf_counter()
+    if by == "lora":
+        d._wait_or_pause_bg_compile(job, state, [("a/lora", 1.0)], threading.Event(), True)
+    else:
+        job.close()
+    waited = time.perf_counter() - t0
+    assert waited < 3.0 and not job.compiling() and job.state == "failed", waited
+    assert _compiled_frames() == graphs
+    assert bg._STOP_TARGET[0] is None
+    tool = bg._FREEZE_TOOL[0]
+    assert not any(sys.monitoring.get_local_events(tool, code) for code in bg._stop_codes())
+    if frozen:
+        job.resume()
+    job.close()
+    with torch.no_grad(), bg.force_eager():
+        x = torch.ones(2, 8)
+        want = net(x)
+    again = _armed(net)
+    again.idle = False
+    again.kick()
+    again.wait()
+    assert again.state == "done", again.error
+    with torch.no_grad():
+        assert torch.equal(net(x), want)
+    assert _compiled_frames() > graphs
+
+
+@needs_monitoring
+@pytest.mark.parametrize("by", ["lora", "unload"])
+@pytest.mark.parametrize("prefetched", [False, True])
+def test_a_streamed_block_leaves_the_card_with_the_ended_compile(monkeypatch, by, prefetched):
+    group_offloading = pytest.importorskip("diffusers.hooks.group_offloading")
+    from core.inference import diffusion as d
+    from core.inference import diffusion_offload_prefetch as prefetch
+
+    on_card: set = set()
+    monkeypatch.setattr(
+        group_offloading.ModuleGroup,
+        "onload_",
+        torch.compiler.disable(lambda g: on_card.add(id(g))),
+    )
+    monkeypatch.setattr(
+        group_offloading.ModuleGroup,
+        "offload_",
+        torch.compiler.disable(lambda g: on_card.discard(id(g))),
+    )
+    net = _Net(n = 2, ops = 1500, fullgraph = False).eval()  # the hooks break the graph
+    cpu = torch.device("cpu")
+    config = dict(offload_type = "block_level", num_blocks_per_group = 1)
+    group_offloading.apply_group_offloading(net, cpu, cpu, **config)
+    ended = []
+    if prefetched:  # its groups go through end(), which knows what else it has copied ahead
+        from core.inference.diffusion_memory import _offload_groups
+
+        def end(aborted = False):
+            ended.append(aborted)
+            on_card.clear()
+
+        pf = SimpleNamespace(end = end)
+        setattr(net, prefetch.PREFETCHER_ATTR, pf)
+        for group in _offload_groups(net):
+            group._unsloth_prefetcher = pf
+    job = _armed(net)
+    assert job.kick()
+    _wait_for(lambda: _in_dynamo(job) and on_card)
+    state = SimpleNamespace(
+        pipe = SimpleNamespace(_unsloth_loras = ()), speed_optims = (), offload_policy = "group"
+    )
+    if by == "lora":
+        d._wait_or_pause_bg_compile(job, state, [("a/lora", 1.0)], threading.Event(), True)
+    else:
+        job.close()
+    assert not job.compiling() and job.state == "failed"
+    assert not on_card and ended == ([True] if prefetched else [])
+    job.close()
 
 
 @pytest.mark.parametrize("unet", [True, False])
 @pytest.mark.parametrize("idle", [True, False])
 @pytest.mark.parametrize("held", [False, True])
-def test_a_lora_waits_for_one_block_and_the_next_compile_ends_the_rest(
-    monkeypatch, held, idle, unet
-):
-    from core.inference import diffusion as d
-
-    net, job, state = _fake_job(monkeypatch, None, n = 6, compile_s = 0.4)
-    net._unsloth_bg_yield = unet  # only a U-Net parks between its blocks
+def test_a_stop_takes_one_block_and_the_next_compile_ends_the_rest(monkeypatch, held, idle, unet):
+    net, job, _state = _fake_job(monkeypatch, None, n = 6, compile_s = 0.4)
+    net._unsloth_bg_yield = unet
     job.idle = idle
     if held:
         job.pause()
     else:
         job.finish(cancel = SimpleNamespace(is_set = lambda: bool(net.compiled_blocks)))
-    t0 = time.perf_counter()
-    d._wait_or_pause_bg_compile(job, state, [("a/lora", 1.0)], threading.Event(), True)
-    waited = time.perf_counter() - t0
+    waited = job.stop()
     assert waited < 1.2 and not job.compiling() and job.state == "failed" and job.stopped
     done = set(net.compiled_blocks)
     assert len(done) < 4
