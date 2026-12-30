@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The rel_logits gradient kernel against its reference, and past 2**31 elements."""
 
 import importlib.util
 import pathlib
@@ -63,7 +62,6 @@ def test_rel_bias_grad_matches_reference_cuda(use_visible, dtype):
 @cuda
 @pytest.mark.parametrize("B,H,L", [(1, 48, 43712), (9, 64, 4096)])
 def test_rel_bias_grad_past_2_31_elements(B, H, L):
-    """Row offsets (one row of 43712 tokens, 48 heads) and batch offsets (9 rows) past 2**31 elements."""
     pytest.importorskip("triton")
     kernels = _load_module("_inkling2_rel_bias_grad_cuda_large")
     if not kernels.triton_available():
@@ -86,7 +84,7 @@ def test_rel_bias_grad_past_2_31_elements(B, H, L):
     got = kernels.rel_bias_grad(q, k, v, rel, lse, o, do, dlse, None, D**-0.5)
     torch.cuda.synchronize()
 
-    # The last 2048 tokens as their own small call; its first R rows miss keys.
+    # The slice's first R-1 rows miss keys before it, so only its last R rows compare.
     q, k, v, lse, o, do, dlse = (t[-1:, :, -2048:] for t in (q, k, v, lse, o, do, dlse))
     want = kernels.rel_bias_grad(q, k, v, rel[-1:, -2048:], lse, o, do, dlse, None, D**-0.5)
     assert want.any()
