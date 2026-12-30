@@ -39,6 +39,8 @@ def pc(hub, monkeypatch, tmp_path):  # noqa: F811
 
     def rows():
         found = local_inventory._scan_hf_cache(tmp_path)
+        for row in found:
+            row.task = "text-to-image"
         return {row.model_id: row for row in local_inventory._parts_with_their_model(found)}
 
     def frees(repo, variant = None):

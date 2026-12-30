@@ -624,3 +624,12 @@ def test_ltx23_fp8_file_and_the_full_model_stay_two_loads():
 
     assert key("unsloth/LTX-2.3-FP8") != key("Lightricks/LTX-2.3")
     assert key("unsloth/MiniMax-H3-FP8") == key("MiniMaxAI/MiniMax-H3")
+
+
+def test_the_other_name_unloads_nothing(client, engine):  # noqa: F811
+    assert _named(client, engine, FP8)[0] == 1
+    engine.answer = {**engine.answer, "display_repo_id": FP8}
+    answer = _post_load(client, model_path = MIRROR).json()
+    assert engine._load_token == 1 and answer["evicted"] == []
+    engine.answer = {**engine.answer, "repo_id": "Qwen/Qwen-Image", "display_repo_id": None}
+    assert _post_load(client, model_path = MIRROR).json()["evicted"] == ["Qwen/Qwen-Image"]

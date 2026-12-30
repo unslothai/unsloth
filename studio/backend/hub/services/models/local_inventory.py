@@ -2201,6 +2201,7 @@ def _parts_with_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo
     if not any(row._scan_holds_parts for row in models):
         return models
     try:
+        from hub.services.models.catalog_classification import _LOADABLE_MEDIA_GGUF_TASKS
         from hub.utils.companion_assets import _hosted_component_table
         from hub.utils.model_part_repos import PartRepos
 
@@ -2213,17 +2214,19 @@ def _parts_with_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo
             return models
         parts = PartRepos(hf_cache_scan.all_hf_cache_scans())
         listed = [
-            row.model_id
+            row
             for row in models
             if row.source == "hf_cache"
             and row.model_id
             and not row.companion_prefetch
             and not holds_parts(row)
         ]
+        names = {row.model_id for row in listed}
+        media = {row.model_id for row in listed if row.task in _LOADABLE_MEDIA_GGUF_TASKS}
         kept = []
         for row in models:
             if holds_parts(row):
-                if parts.belongs_to(row.model_id, listed):
+                if parts.belongs_to(row.model_id, names, media = media):
                     continue
                 if not row.companion_prefetch:
                     alone = parts.alone(row.model_id)

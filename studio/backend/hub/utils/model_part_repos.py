@@ -74,25 +74,28 @@ class PartRepos:
             key: {kind for _registry, _family, kind in owners}
             for key, owners in assets._cached_hosted_owners(self._table, self._scans).items()
         }
-        self._required: Optional[dict[str, set[str]]] = None
         self._here = ModelFilesHere(self._scans)
 
-    def _is_read_by(self, key: str, ids: set[str]) -> bool:
+    def _is_read_by(self, key: str, models: Iterable[str]) -> bool:
         from hub.services.models.common import _is_main_gguf_filename
 
-        if self._required is None:
-            self._required = assets.required_companion_bases(self._scans)
         own = {blob for blob, _size in self._here.files(key).values()}
-        for model in self._required.get(key, ()):
-            if not _ids([model]) & ids:
-                continue
+        for model in models:
             quants = [name for name in self._here.files(model) if _is_main_gguf_filename(name)]
             if own & self._here.elsewhere(model, quants).keys():
                 return True
         return False
 
-    def belongs_to(self, repo_id: str, models: Iterable[str]) -> bool:
-        """Whether one of ``models`` is what these files are for: its weights, or an encoder or VAE that it reads."""
+    def belongs_to(
+        self,
+        repo_id: str,
+        models: Iterable[str],
+        *,
+        media: Optional[Iterable[str]] = None,
+    ) -> bool:
+        """Whether one of ``models`` is what these files are for: its weights, or an encoder or VAE that it reads.
+
+        ``media`` are those of them that make pictures or video: only they are asked what they read."""
         models = list(models)
         key, ids = assets._normalise(repo_id), _ids(models)
         if key not in self._table or key in map(assets._normalise, models):
@@ -101,7 +104,7 @@ class PartRepos:
             return True
         # Weights belong to their own model alone; a family shares only its encoders and VAE.
         return assets._HOSTED_DENOISER not in self._kinds.get(key, ()) and self._is_read_by(
-            key, ids
+            key, models if media is None else media
         )
 
     def alone(self, repo_id: str) -> PartRepo:
