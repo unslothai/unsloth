@@ -414,7 +414,7 @@ import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
 import { readAllowOversizedLoad, retryWhileCurrent, shouldOfferLoadAnyway } from "@/lib/unified-memory-load-refusal";
 import { evictedSlotsFrom, evictedToastOptions, resyncEvicted, type EvictedSlot } from "@/lib/evicted-toast";
-import { failureMessage, isLoadCancelled, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
+import { failureMessage, isFilesNotHereRefusal, isLoadCancelled, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
 import { isLoadInFlightPhase, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
 import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl, uploadDataUrl } from "@/lib/image-fit";
@@ -678,6 +678,7 @@ import {
   loraFuseSelection,
   type LoraFuseChoice,
 } from "./lib/lora-fuse";
+import { loadedSpeedControls } from "./lib/loaded-controls";
 import { MULTI_GPU_BATCH_NOTE, multiGpuPlacementRow } from "@/lib/multi-gpu-placement";
 import {
   ENGINE_HINT,
@@ -2196,7 +2197,7 @@ export function ImagesPage({
   const oversizedLoadOnce = useRef(false);
   const lastLoadAttempt = useRef<{ overrideSent: boolean; retry: () => void } | null>(null);
   // Synced after render (handleLoadRef is written during render).
-  const retryLoadRef = useRef<((repoId: string, opts: ImageLoadOptions, pinned?: LoadAdvanced) => Promise<boolean>) | null>(null);
+  const retryLoadRef = useRef<((repoId: string, opts: ImageLoadOptions, pinned?: LoadAdvanced, pickToastId?: string, reload?: boolean) => Promise<boolean>) | null>(null);
   const replanReloadRef = useRef<((repoId: string, opts: ImageLoadOptions, snapshot: LoadAdvanced) => Promise<boolean>) | null>(null);
   const { offer: offerLoadAnyway, dismiss: dismissLoadAnyway, dialog: loadAnywayDialog } = useLoadAnywayPrompt();
   // Queued: "Generate anyway" is clickable before the refused run releases busy.
@@ -3077,9 +3078,14 @@ export function ImagesPage({
   const arriving = usePressWhileArriving<{ form: GenerateForm; toQueue: boolean }>("Your image is made");
   const { drop: dropArriving, pressed, press, forget: dropPress } = arriving;
   const pictureComing = arriving.busy;
+  useEffect(() => {
+    if (!controlnetSupported) dropArriving("control");
+  }, [controlnetSupported, dropArriving]);
   // An added picture lands after the one added before it and after the newest picture to work on.
   const addedLanding = useRef<Promise<unknown>>(Promise.resolve());
   const sourceLanding = useRef<Promise<unknown>>(Promise.resolve());
+  /** The place in the settings panel of each additional picture that was read there. */
+  const referencePlaces = useRef(new Map<string, number>());
   const livePreviewShown = busy === "generating" && livePreview && hasPreview;
   const stagePreviewShown = livePreviewShown && !pickedDuringRun;
   const setViewing = useCreateView((s) => s.setViewing);
@@ -4496,17 +4502,21 @@ export function ImagesPage({
       pickToastId?: string,
       reload = false,
     ): Promise<boolean> => {
+      const snapshot = pinned;
+      const replanReload = async (settings: LoadAdvanced): Promise<boolean> => {
+        const pending = pendingRecalledGeneration.current;
+        if (pending) pending.load = "next";
+        const started = await replanReloadRef.current?.(repoId, opts, settings) ?? false;
+        if (!started && pendingRecalledGeneration.current === pending) pendingRecalledGeneration.current = null;
+        return started;
+      };
       if (reload && pinned) {
         // Baked LoRAs can require dense weights even on Auto, and new component files need fetching.
         if (pinned.loras?.length || pinned.text_encoder_quant || pinned.transformer_quant ||
           pinned.text_encoder_file?.length || pinned.vae_file ||
           status?.resolved?.text_encoder_quant?.source === "explicit" ||
           status?.resolved?.transformer_quant?.source === "explicit") {
-          const pending = pendingRecalledGeneration.current;
-          if (pending) pending.load = "next";
-          const started = await replanReloadRef.current?.(repoId, opts, pinned) ?? false;
-          if (!started && pendingRecalledGeneration.current === pending) pendingRecalledGeneration.current = null;
-          return started;
+          return replanReload(pinned);
         }
         pinned = { ...pinned, local_files_only: true };
       }
@@ -4565,7 +4575,7 @@ export function ImagesPage({
       const retryPick = pickSeq.current;
       const retryOversized = retryWhileCurrent(
         () => retryPick === pickSeq.current && startLoad === loadSeq.current,
-        () => void retryLoadRef.current?.(repoId, opts, { ...picked, allow_oversized_load: true }),
+        () => void retryLoadRef.current?.(repoId, opts, { ...picked, allow_oversized_load: true }, undefined, reload),
       );
       lastLoadAttempt.current = { overrideSent, retry: retryOversized };
       const savePoll = watchSavingPhase(getDiffusionLoadProgress, () => {
@@ -4614,6 +4624,17 @@ export function ImagesPage({
         // Reset the Engine seed or Reapply would replay the refused pick.
         setEngineSeed("");
         dismissLoadToast();
+        if (reload && snapshot && startSeq === cancelSeq.current && isFilesNotHereRefusal(err)) {
+          setBusy(null);
+          settle(false);
+          if (await replanReload({ ...snapshot, local_files_only: undefined })) return true;
+          const loaded = loadedSpeedControls(status?.resolved);
+          if (loaded.speedMode) setSpeedMode(loaded.speedMode);
+          if (loaded.transformerCache) setTransformerCache(loaded.transformerCache);
+          if (loaded.cpuOffload !== null) setCpuOffload(loaded.cpuOffload);
+          void refreshStatus().finally(() => setFailedLoadReseed((n) => n + 1));
+          return false;
+        }
         // This page's own Cancel says "Stopped loading the model" already.
         const cancelledHere = startSeq !== cancelSeq.current && isLoadCancelled(err);
         if (!cancelledHere && !offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
@@ -5443,7 +5464,8 @@ export function ImagesPage({
   const reloadPending = usePendingReload({
     loaded: status?.loaded === true,
     loading: busy === "loading",
-    build: `${status?.resident_load_id ?? ""}|${status?.repo_id}|${status?.gguf_filename ?? ""}|${resolvedKey}`,
+    // A load that did not start puts the loaded model's settings back into the controls too.
+    build: `${status?.resident_load_id ?? ""}|${status?.repo_id}|${status?.gguf_filename ?? ""}|${resolvedKey}|${failedLoadReseed}`,
     settings: {
       cpuOffload,
       speedMode,
@@ -6050,6 +6072,33 @@ export function ImagesPage({
   const onLocalizedLayer = useCallback((layer: PaintedLayer | null) => setLocalizedLayer(layer), []);
   const onLocalizedColors = useCallback((names: string[]) => setLocalizedColors(names), []);
 
+  // A picture still being read keeps its place in the panel, also when one before it is removed.
+  const readReference = (place: number, read: () => Promise<string>) => {
+    const places = referencePlaces.current;
+    const slot = [...places].find(([, at]) => at === place)?.[0] ?? `reference ${places.size}`;
+    places.set(slot, place);
+    void arriving.pick(slot, read, (dataUrl) => {
+      const at = places.get(slot);
+      flushSync(() =>
+        setReferenceImages((prev) =>
+          at !== undefined && prev[at] === "" ? prev.map((p, j) => (j === at ? dataUrl : p)) : [...prev, dataUrl],
+        ),
+      );
+    });
+  };
+  const controlOn = (read: () => Promise<string>) => void arriving.pick("control", read, setControlImage);
+  const keepReferences = (stays: (img: string, place: number) => boolean, added: string[] = []) => {
+    const kept = referenceImages.flatMap((img, j) => (stays(img, j) ? [j] : []));
+    for (const [slot, at] of referencePlaces.current) {
+      if (at >= 0 && !kept.includes(at)) arriving.drop(slot);
+      referencePlaces.current.set(slot, kept.indexOf(at));
+    }
+    setReferenceImages((prev) => [...prev.filter((_, j) => kept.includes(j)), ...added]);
+  };
+  const filledOrRead = (img: string, place: number) =>
+    img !== "" || arriving.slots.some((slot) => referencePlaces.current.get(slot) === place);
+  const removeReference = (place: number) => keepReferences((_, j) => j !== place);
+
   const renderAdditionalImages = (numberOf: (i: number) => number, hint: string) => (
     <>
       {referenceImages.map((img, i) => (
@@ -6060,6 +6109,7 @@ export function ImagesPage({
               onChange={(v) =>
                 setReferenceImages((prev) => prev.map((p, j) => (j === i ? (v ?? "") : p)))
               }
+              onRead={(read) => readReference(i, read)}
               removeLabel={`Remove ${imageWord.toLowerCase()} ${numberOf(i)}`}
               cropSubject={`${imageWord} ${numberOf(i)}`}
             />
@@ -6068,7 +6118,7 @@ export function ImagesPage({
               variant="secondary"
               size="sm"
               className="w-full"
-              onClick={() => setReferenceImages((prev) => prev.filter((_, j) => j !== i))}
+              onClick={() => removeReference(i)}
             >
               <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
               Remove {imageWord.toLowerCase()} {numberOf(i)}
@@ -7675,7 +7725,7 @@ export function ImagesPage({
   ) => {
     const leftTool = workflow === "create" && from !== "create";
     if (initImage && (takesMoreImages || leftTool) && (!tool || tool === workflow))
-      return setReferenceImages((prev) => [...prev.filter(Boolean), dataUrl]);
+      return keepReferences(filledOrRead, [dataUrl]);
     if (![claimed, addedLast.current].includes(editRequest.current)) return;
     addedLast.current = ++editRequest.current;
     if (tool)
@@ -7765,10 +7815,10 @@ export function ImagesPage({
     };
   });
   const removePicture = (index: number) => {
-    if (index > 0) return setReferenceImages((prev) => prev.filter((_, i) => i !== index - 1));
-    const [next, ...rest] = usesExtras ? referenceImages.filter(Boolean) : [];
-    handleInitChange(next ?? null);
-    if (next) setReferenceImages(rest);
+    if (index > 0) return removeReference(index - 1);
+    const first = usesExtras ? referenceImages.findIndex(Boolean) : -1;
+    handleInitChange(referenceImages[first] ?? null);
+    if (first >= 0) keepReferences((img, j) => j !== first && filledOrRead(img, j));
   };
   const composerImages =
     workflow === "create" || !initImage
@@ -7938,7 +7988,7 @@ export function ImagesPage({
     if (generateButton.action === "queue") return void handleQueue();
     startGenerate();
   };
-  const inputCount = [initImage, ...referenceImages].filter(Boolean).length;
+  const inputCount = [initImage, controlImage, ...referenceImages].filter(Boolean).length;
   const inputsBefore = useRef(0);
   useEffect(() => {
     const removed = inputCount < inputsBefore.current;
@@ -7948,7 +7998,7 @@ export function ImagesPage({
     const queues = pressed.toQueue && canQueue && (busy === "generating" ? compareRun === null : queueWaiting);
     if (busy !== null && !(queues && busy === "generating")) return;
     dropPress();
-    const form = { ...pressed.form, workflow, initImage, initSourceId, maskImage, localizedLayer, referenceImages };
+    const form = { ...pressed.form, workflow, initImage, initSourceId, maskImage, localizedLayer, referenceImages, controlImage };
     if (queues) void handleQueue(form);
     else startGenerate(form);
   });
@@ -9423,7 +9473,12 @@ export function ImagesPage({
                       {controlnetNote && <p className="text-xs text-muted-foreground">{controlnetNote}</p>}
                       {controlnetId && (
                         <>
-                          <ImageDropzone value={controlImage} onChange={setControlImage} cropSubject="Control image" />
+                          <ImageDropzone
+                            value={controlImage}
+                            onChange={setControlImage}
+                            onRead={controlOn}
+                            cropSubject="Control image"
+                          />
                           <div className="flex items-center gap-2">
                             <span className="shrink-0 text-xs text-muted-foreground">Control type</span>
                             <Select value={controlType} onValueChange={setControlType}>

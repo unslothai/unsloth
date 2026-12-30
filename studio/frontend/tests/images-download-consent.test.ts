@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import test from "node:test";
 import ts from "./helpers/typescript.mjs";
 import type { DiffusionDownloadPlan, DiffusionLoadRequest } from "../src/features/images/api.ts";
@@ -20,7 +21,11 @@ import {
   pinnedPipelinePath,
   stagedDownloadLabel,
 } from "../src/lib/diffusion-pipeline-load-target.ts";
+import { loadedSpeedControls } from "../src/features/images/lib/loaded-controls.ts";
 import { readSrc } from "./helpers/kit.ts";
+
+register("./helpers/settings-api-resolver.mjs", import.meta.url);
+const { isFilesNotHereRefusal, isLoadCancelled, loadRequestError } = await import("../src/lib/multi-model-refusal.ts");
 
 type Consent = Parameters<ReturnType<typeof useImageDownloadConsent>["requestConsent"]>[0];
 type Settings = Partial<DiffusionLoadRequest>;
@@ -472,6 +477,94 @@ test("a remembered model or LoRA reload preserves its precision and files throug
       assert.equal(pending.current, null);
     }
   }
+});
+
+function reloadFlow(answer: (request: Settings) => Promise<unknown>, accept: boolean) {
+  const flow = setup({ entries: [{ ...checkpoint, gguf_filename: null, files: ["transformer/model.safetensors"] }] }, {
+    choose: async (request) => accept ? { ...request, upgrade: false } : null,
+  });
+  const requests: Settings[] = [];
+  const failures: unknown[] = [];
+  const controls: Record<string, unknown> = {};
+  const set = (name: string) => (value: unknown) => { controls[name] = value; };
+  const noOp = () => {};
+  const last = { repoId: "org/model" };
+  const lastLoad = { current: last };
+  const scope = {
+    pendingRecalledGeneration: { current: null },
+    replanReloadRef: { current: (id: string, opts: unknown, snapshot: Settings) =>
+      flow.run(id, opts, "hub", undefined, true, undefined, true, snapshot) },
+    status: { loaded: true, resolved: {
+      speed_mode: { requested: null, value: "deferred", source: "auto" },
+      transformer_cache: { requested: "static", value: "static", source: "explicit" },
+      cpu_offload: { requested: null, value: false, source: "auto" },
+    } },
+    setExternalModelId: noOp, pollTimer: { current: null }, cancelSeq: { current: 0 }, loadSeq: { current: 0 },
+    pickSeq: { current: 0 }, pendingStart: { current: null }, dismissLoadAnyway: noOp, dismissLoadToast: noOp,
+    setBusy: set("busy"), lastLoadSig: { current: null }, lastLoad, lastLoadRevert: { current: null }, lastLoadAttempt: { current: null },
+    loadToast: { open: noOp, update: noOp }, pickToast: { take: noOp }, IDLE_PROGRESS: {}, SAVING_PROGRESS: {},
+    currentLoadAdvanced: () => assert.fail("a reload keeps its own settings"), nativeLoadAdvanced: (picked: Settings) => picked,
+    engineFor: () => undefined, engineSelection: { current: {} }, sendsEngine: () => false, sendsTransformerQuant: () => true,
+    bakedLorasOnLoad: { current: false }, componentFileFields: () => ({}), rememberPendingImageLoad: noOp, clearPendingImageLoad: noOp,
+    setCanReapply: noOp, readAllowOversizedLoad: () => false, retryWhileCurrent: noOp, watchSavingPhase: () => ({ stop: noOp }),
+    getDiffusionLoadProgress: noOp, hfApiToken: noOp, getHfToken: noOp, pendingEvicted: { current: [] }, evictedSlotsFrom: () => [], resyncEvicted: noOp,
+    loadDiffusionModel: (request: Settings) => (requests.push(request), answer(request)),
+    pollLoadProgress: noOp, setEngineSeed: noOp, dropRefusedLoras: noOp, offerLoadAnywayFor: () => false,
+    reportLoadFailure: (error: unknown) => failures.push(error), refreshStatus: async () => {}, setFailedLoadReseed: () => { controls.reseeded = true; },
+    setSpeedMode: set("speed"), setTransformerCache: set("cache"), setCpuOffload: set("offload"),
+    isFilesNotHereRefusal, isLoadCancelled, loadedSpeedControls,
+  };
+  const load = new Function(...Object.keys(scope), callbackBody("handleLoad"))(...Object.values(scope));
+  return { flow, load, requests, failures, controls, kept: () => lastLoad.current === last };
+}
+
+const filesNotHere = async () => {
+  throw await loadRequestError(new Response(JSON.stringify({ detail: "org/model needs 7.8 GB of files" }), {
+    status: 409, headers: { "x-unsloth-refusal": "files-not-here" },
+  }));
+};
+
+test("a reload whose files are not here asks for them, and Cancel shows the loaded model's settings again", async () => {
+  const cancelled = reloadFlow(filesNotHere, false);
+  assert.equal(await cancelled.load("org/model", { kind: "pipeline" }, { speed_mode: "off", cpu_offload: true }, undefined, true), false);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(cancelled.requests.length, 1);
+  assert.equal(cancelled.requests[0].local_files_only, true);
+  assert.equal(cancelled.flow.prompts.length, 1);
+  assert.equal(cancelled.flow.staged.length, 0);
+  assert.equal(cancelled.flow.loads.length, 0);
+  assert.deepEqual(cancelled.failures, []);
+  assert.equal(cancelled.kept(), true);
+  assert.deepEqual(cancelled.controls, { busy: null, speed: "auto", cache: "static", offload: false, reseeded: true });
+
+  const accepted = reloadFlow(filesNotHere, true);
+  assert.equal(await accepted.load("org/model", { kind: "pipeline" }, { speed_mode: "off" }, undefined, true), true);
+  assert.equal(accepted.requests.length, 1);
+  assert.equal(accepted.flow.staged.length, 1);
+  assert.equal(accepted.flow.plans[0].speed_mode, "off");
+  assert.equal(accepted.flow.plans[0].local_files_only, undefined);
+  assert.equal(accepted.flow.pendingStagedLoad.current?.advanced.speed_mode, "off");
+  assert.deepEqual(accepted.controls, { busy: null });
+});
+
+test("only a reload refused for its files asks: other loads and other refusals show their error", async () => {
+  const first = reloadFlow(filesNotHere, true);
+  assert.equal(await first.load("org/model", { kind: "pipeline" }, { speed_mode: "off", local_files_only: true }), false);
+  const other = reloadFlow(async () => { throw new Error("no"); }, true);
+  assert.equal(await other.load("org/model", { kind: "pipeline" }, { speed_mode: "off" }, undefined, true), false);
+  for (const flow of [first, other]) {
+    assert.equal(flow.flow.prompts.length, 0);
+    assert.equal(flow.failures.length, 1);
+    assert.equal("speed" in flow.controls, false);
+  }
+});
+
+test("a load that did not start is no pending change once the loaded model's settings are back", () => {
+  assert.match(source, /build: `[^`]*\$\{resolvedKey\}\|\$\{failedLoadReseed\}`/);
+});
+
+test("Load anyway after a refused reload is still a reload, so it asks for missing files too", () => {
+  assert.match(source, /retryLoadRef\.current\?\.\(repoId, opts, \{ \.\.\.picked, allow_oversized_load: true \}, undefined, reload\)/);
 });
 
 test("Auto carries a planned BF16 encoder through both staged and already cached loads", async () => {
