@@ -5493,7 +5493,7 @@ const Composer: FC<{
               : waitingOn === "video"
                 ? translate("chatComposer.toast.waitingForVideo")
                 : waitingOn === "settings"
-                  ? translate("chatComposer.toast.waitingForSettings")
+                  ? translate(threadHistoryLoading ? "common.loading" : "chatComposer.toast.waitingForSettings")
                   : translate("chatComposer.toast.waitingForIndexing");
       waitToastRef.current = toast(title, {
         description: translate("chatComposer.toast.sendsWhenReady"),
@@ -5501,7 +5501,7 @@ const Composer: FC<{
         cancel: { label: translate("common.cancel"), onClick: cancelQueuedSend },
       });
     },
-    [awaitingTranscript, cancelQueuedSend],
+    [awaitingTranscript, cancelQueuedSend, threadHistoryLoading],
   );
 
   const steerParkedSend = useCallback(

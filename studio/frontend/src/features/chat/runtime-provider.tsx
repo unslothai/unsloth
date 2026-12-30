@@ -3090,6 +3090,7 @@ function useStudioRuntimeAdapters(
         let loaded: Awaited<ReturnType<typeof readStoredChatMessages>> | undefined;
         let activeGenerationRuns: ChatGenerationRun[];
         let activeGenerationRunsLoaded: boolean;
+        let retryToast: string | number | undefined;
         const reportFailedLoad = (error: unknown) =>
           toast.error(translate("chatComposer.toast.loadChatFailed"), {
             id: `load-chat-${remoteId}`,
@@ -3109,15 +3110,20 @@ function useStudioRuntimeAdapters(
               ),
             () => mountedRef.current && !isChatThreadDeleted(remoteId),
             (error) => {
+              if (retryToast !== undefined) return;
               completeLoad(undefined, remoteId);
-              reportFailedLoad(error);
+              retryToast = reportFailedLoad(error);
             },
           );
-          toast.dismiss(`load-chat-${remoteId}`);
+          if (retryToast !== undefined) toast.dismiss(retryToast);
           msgs = snapshot.messages;
           activeGenerationRuns = snapshot.activeRuns;
           activeGenerationRunsLoaded = snapshot.activeRunsLoaded;
         } catch (error) {
+          if (!mountedRef.current || isChatThreadDeleted(remoteId)) {
+            if (retryToast !== undefined) toast.dismiss(retryToast);
+            return { messages: [] };
+          }
           if (!isExpectedBackgroundChatStorageError(error)) {
             reportFailedLoad(error);
             throw error;
