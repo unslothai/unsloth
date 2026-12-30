@@ -340,6 +340,10 @@ test("an amount the passage gives to something else is not cited", () => {
     " [1]",
   );
   assert.equal(
+    cited("The Basic plan costs 4500 JPY per month.", "The Basic plan costs 2500 JPY per month initially. The Basic plan costs ¥4500 per month thereafter."),
+    " [1]",
+  );
+  assert.equal(
     cited("The crate weighs 45 pounds with its pallet.", "The crate weighs 25 pounds empty. The crate weighs 45 lb with its pallet."),
     " [1]",
   );
