@@ -111,7 +111,6 @@ def test_no_guarded_function_is_driven_by_a_sentinel():
     assert not undrivable, f"no argument fixture for: {undrivable}"
 
     def always_the_same(func):
-        # Ends at the first other answer: the golden test already drives every text.
         answers = (repr(refactor_guard._drive(func, text)) for text in corpus)
         first = next(answers)
         return all(answer == first for answer in answers)

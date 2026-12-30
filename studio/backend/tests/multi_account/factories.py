@@ -319,7 +319,6 @@ SKIPPED = merge(*(domain.SKIPPED for domain in DOMAINS))
 
 @functools.cache
 def _empty_studio_db() -> bytes:
-    """The seeded file never differs, so it is built once and every account gets its own copy."""
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "studio.db"
         seed_studio_db(path, populated = False)

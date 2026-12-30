@@ -50,11 +50,10 @@ _APPS = {}
 
 
 def _app_for(router):
-    """One app per router, as FastAPI works out every route again for a new app. Only its state can change."""
     if id(router) not in _APPS:
         app = FastAPI()
         app.include_router(router, prefix = "/matrix")
-        # The router is kept, so its id stays its own.
+        # Holding the router stops its id from being reused by a new object.
         _APPS[id(router)] = (router, app)
     app = _APPS[id(router)][1]
     app.state = State()

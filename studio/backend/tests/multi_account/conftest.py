@@ -45,7 +45,6 @@ def _password_hash(username, password):
 @pytest.fixture
 def accounts(isolated_auth):
     for username in ("unsloth", "alice", "bob"):
-        # 100,000 rounds each: only the salted hash is kept between tests; ids and secrets are new every time.
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(hashing, "hash_password", functools.partial(_password_hash, username))
             isolated_auth.create_initial_user(

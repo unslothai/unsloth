@@ -1241,13 +1241,11 @@ def _root(rel):
 
 
 def roots_of(cells):
-    """Top folders of the models these cells load."""
     models = load_manifest()["models"]
     return {_root(models[cell["model"]]["weights"][0]) for cell in cells}
 
 
 def materialize(dest, cells = None):
-    """Every model, or only those of ``cells`` that ``dest`` does not have: all of them take 345 MB of disk."""
     manifest = load_manifest()
     sys.path.insert(0, TESTS)
     from _sparse_file import extend_sparse  # noqa: E402
@@ -1786,7 +1784,6 @@ def _prime_headers(studio, models_dir, files):
     from utils.models import gguf_metadata
     from utils.native_parts import gguf_constants
 
-    # Both are finished on first use, once per process: here instead of in every cell.
     gguf_constants()
     studio[7](model_path = "model")
     # Nothing rewrites the fixtures, so what was read right after they were unpacked holds too.
@@ -2010,7 +2007,6 @@ def _move_home(old, new):
 
 def _lane(run, lane, models_dir, tokens, queue, studio):
     _move_home(os.path.join(run["workdir"], "home"), os.path.join(run["workdir"], f"home{lane}"))
-    # Every cell of a lane uses this database: its tables are made here, not checked again by each cell.
     from storage import studio_db
     from utils import binary_scan
 
@@ -2103,7 +2099,6 @@ def serve(spec):
 
 
 def _library_load_key(args, pa, kw):
-    """Whether a library loads depends only on the file and the variables ld.so reads, not on the cell."""
     if pa or not isinstance(args, (list, tuple)) or str(args[0]) != sys.executable:
         return None
     if not any("ctypes.CDLL(sys.argv[1], os.RTLD_NOW)" in str(a) for a in args):

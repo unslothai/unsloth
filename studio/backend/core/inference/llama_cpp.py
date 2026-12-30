@@ -30669,7 +30669,6 @@ class LlamaCppBackend:
             return frozenset()
         try:
             folder = _llama_lib_dir(binary)
-            # A load asks this many times, so only files with a name that counts are looked at.
             files = [name for name in os.listdir(folder) if "ggml-" in name]
             backends = set()
             for backend in ("base", "cpu", "cuda", "hip", "sycl", "vulkan"):

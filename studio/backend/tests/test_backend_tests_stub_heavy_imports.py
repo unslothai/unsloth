@@ -139,7 +139,6 @@ def _heavy_import_lines(tree: ast.Module, heavy: frozenset[str]) -> list[int]:
         if isinstance(node, (ast.Import, ast.ImportFrom))
         and _module_scope_imports(ast.Module(body = [node], type_ignores = []), "") & heavy
     ]
-    # Most files have none, and the guarded set needs a walk over the whole file.
     guarded = _guarded_by_import_error(tree) if found else set()
     return sorted(node.lineno for node in found if id(node) not in guarded)
 
