@@ -785,7 +785,8 @@ def test_an_attachment_with_no_room_in_the_prompt_is_not_evidence(research_home,
 
 def test_inline_paste_is_verified_and_only_reaches_local_synthesis(research_home, monkeypatch):
     prompts, tools = _run(
-        monkeypatch, [_message("user-1", "user", USER_TEXT + "\n" + HIGH, None)],
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT + "\n" + HIGH, None)],
         inline_pastes = [HIGH, HIGH, LOW],
     )
     assert HIGH not in _query_phases(prompts) and HIGH not in json.dumps(tools)
@@ -797,11 +798,15 @@ def test_inline_paste_is_verified_and_only_reaches_local_synthesis(research_home
 
 
 @pytest.mark.parametrize("included", ["question", "attachment"])
-def test_inline_paste_already_provided_to_research_is_not_duplicated(research_home, monkeypatch, included):
+def test_inline_paste_already_provided_to_research_is_not_duplicated(
+    research_home, monkeypatch, included
+):
     files = [_document(PDF)] if included == "attachment" else []
     prompts, _ = _run(
-        monkeypatch, [_message("user-1", "user", USER_TEXT + "\n" + HIGH, None, files)],
-        inline_pastes = [HIGH], question = HANDOFF + HIGH if included == "question" else HANDOFF,
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT + "\n" + HIGH, None, files)],
+        inline_pastes = [HIGH],
+        question = HANDOFF + HIGH if included == "question" else HANDOFF,
     )
     for phase in ("synthesis_audit", "synthesis"):
         assert _text(prompts, phase).count(HIGH) == 1

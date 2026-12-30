@@ -3963,7 +3963,9 @@ class ResearchSupervisor:
             for text in run["config"].get("inlinePastes") or ():
                 if text and text in user_text and not any(text in body for body in attachments):
                     inline[text] = "Pasted text"
-            attachments.update({text: name for text, name in inline.items() if text not in question})
+            attachments.update(
+                {text: name for text, name in inline.items() if text not in question}
+            )
         attachments_are_only_evidence = pictures_are_only_evidence = False
         documents_are_only_evidence = False
         if not completed_steps and not sources and not document_sources:
