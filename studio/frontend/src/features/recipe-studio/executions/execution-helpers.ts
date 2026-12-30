@@ -13,6 +13,7 @@ export const DATASET_PAGE_SIZE = 20;
 
 const seedRowTexts = new WeakMap<object, string>();
 const SEED_ROWS = "\u0000seed-rows";
+const SEED_ROWS_FIELD = `"seed_preview_rows":${JSON.stringify(SEED_ROWS)}`;
 
 /** Seed rows can hold full-size pictures, so their text is made once. */
 export function buildSignature(name: string, payload: RecipePayload): string {
@@ -28,8 +29,8 @@ export function buildSignature(name: string, payload: RecipePayload): string {
   const [before, after] = JSON.stringify({
     name,
     payload: { ...payload, ui: { ...payload.ui, seed_preview_rows: SEED_ROWS } },
-  }).split(JSON.stringify(SEED_ROWS));
-  return before + text + after;
+  }).split(SEED_ROWS_FIELD);
+  return `${before}"seed_preview_rows":${text}${after}`;
 }
 
 export function formatSavedLabel(savedAt: number | null): string {

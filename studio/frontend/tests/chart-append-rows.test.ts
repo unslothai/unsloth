@@ -41,9 +41,9 @@ test("the rows equal a full rebuild for replaced, inserted, removed and valueles
   const base = points(50);
   const edits: Point[][] = [
     base,
-    base.with(49, { step: 50, value: 99 }),
-    base.with(20, { step: 21 }),
-    base.toSpliced(10, 5),
+    [...base.slice(0, 49), { step: 50, value: 99 }],
+    [...base.slice(0, 20), { step: 21 }, ...base.slice(21)],
+    [...base.slice(0, 10), ...base.slice(15)],
     [...base.slice(0, 30), { step: 30.5, value: 3 }, ...base.slice(30)],
     base.slice(0, 12),
     [],
@@ -90,7 +90,7 @@ test("a new step does not search or sort the whole history", () => {
         reads += 1;
         return step;
       },
-    }) as { step: number; value: number };
+    }) as unknown as { step: number; value: number };
   const history = Array.from({ length: 1_000 }, (_, index) => watched(index + 1));
   store.setState({
     jobId: "job",

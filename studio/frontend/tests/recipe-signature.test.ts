@@ -10,7 +10,7 @@ import { readSrc } from "./helpers/kit.ts";
 
 const payload = (rows: unknown, x = 0) =>
   ({
-    recipe: { columns: [{ prompt: 'a "quote" $& seed-rows' }] },
+    recipe: { columns: [{ prompt: 'a "quote" $& "\u0000seed-rows' }] },
     ui: { nodes: [{ id: "n", x }], seed_preview_rows: rows, seed_total_rows: 3 },
   }) as unknown as RecipePayload;
 
