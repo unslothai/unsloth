@@ -26,12 +26,15 @@ def _loaded(code: str, *names: str) -> dict:
     return json.loads(run.stdout.splitlines()[-1])
 
 
-def test_the_python_versions_take_over():
+@pytest.mark.parametrize("find, sac", [(NO_TORCH, False), ("", True)])
+def test_the_python_versions_take_over(find, sac):
     code = (
-        NO_TORCH
-        + """
+        find
+        + f"""
 from utils.native_parts import skip_optional_native_parts
-skip_optional_native_parts("win32")
+skip_optional_native_parts("win32", {sac})
+"""
+        + """
 import httpx, markupsafe, uvicorn, yaml
 from websockets.frames import apply_mask
 assert yaml.safe_load("a: [1, x]") == {"a": [1, "x"]} and yaml.safe_dump({"a": 1}) == "a: 1\\n"
@@ -53,7 +56,7 @@ import importlib.util, sys
 importlib.util.find_spec = lambda name, package = None: {find}
 before = set(sys.modules)
 from utils.native_parts import skip_optional_native_parts
-skip_optional_native_parts({platform!r})
+skip_optional_native_parts({platform!r}, False)
 assert not [name for name in set(sys.modules) - before if sys.modules[name] is None]
 """
     _loaded(code)

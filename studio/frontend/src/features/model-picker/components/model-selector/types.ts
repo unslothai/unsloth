@@ -28,6 +28,8 @@ export interface MoreModels {
   })[];
   onSearch?: (query: string) => void;
   searching?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
 }
 
 export interface LoraModelOption extends ModelOption {
