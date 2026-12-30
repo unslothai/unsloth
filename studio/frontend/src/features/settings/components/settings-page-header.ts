@@ -3,4 +3,4 @@
 
 /** Puts the buttons beside every settings title at one spot, clear of the close button. */
 export const SETTINGS_PAGE_HEADER =
-  "flex min-w-0 items-start justify-between gap-3 pe-8 group-data-stacked/settings:pe-0";
+  "flex min-w-0 items-center justify-between gap-3 pe-4 group-data-stacked/settings:pe-0";
