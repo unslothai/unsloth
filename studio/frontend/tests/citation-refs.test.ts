@@ -312,7 +312,7 @@ test("an amount the passage gives to something else is not cited", () => {
     " 【source:1】",
   );
   const possessive = "The Basic plan's monthly subscription cost is $45.";
-  assert.equal(cited(possessive, "The Basic plan's monthly subscription cost is $25 for the first month. The Basic plan's current subscription cost is $45 per month."), " [1]");
+  assert.equal(cited(possessive, "The Basic plan's monthly subscription cost is $25 for the first month. The Basic plan's current subscription cost is $45 per month."), " 【source:1】");
   assert.equal(cited(possessive, possessive.replace("$45", "$25") + " " + possessive.replace("Basic", "Family")), "");
   const battery = "The Falcon speaker has a battery life of 14 hours at half volume.";
   const loud = "The Falcon speaker has a battery life of 9 hours at full volume. ";
