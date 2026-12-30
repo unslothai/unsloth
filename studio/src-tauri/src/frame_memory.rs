@@ -15,8 +15,7 @@ const GLIBC_REUSES: usize = 32 << 20;
 /// 8K at 150% scaling is 225 MiB.
 const LARGEST_FRAME: usize = 256 << 20;
 
-/// The block size from which malloc may go to the system, so that this window's frames are reused.
-/// None where glibc reuses them by itself.
+/// None where glibc reuses this window's frames by itself.
 fn mmap_threshold(width: i32, height: i32, scale: i32) -> Option<c_int> {
     let pixels = |points: i32| usize::try_from(points.checked_mul(scale)?).ok();
     let frame = pixels(width)?
@@ -53,6 +52,7 @@ pub fn reuse_frames(window: &gtk::ApplicationWindow) {
             threshold >> 20
         );
     };
+    check(window);
     let on_scale = check.clone();
     window.connect_size_allocate(move |window, _| check(window));
     window.connect_scale_factor_notify(on_scale);
@@ -64,7 +64,7 @@ mod tests {
 
     #[test]
     fn frames_glibc_reuses_by_itself_change_nothing() {
-        // 4K at 100% and at 200% scaling, a small window, and one that has no size yet.
+        // 4K at 100% and at 200% scaling come first.
         for (width, height, scale) in [
             (3840, 2160, 1),
             (1920, 1080, 2),
@@ -94,7 +94,7 @@ mod tests {
             assert!(threshold > frame + 4096, "{threshold} for {frame}");
             assert!(threshold.checked_mul(2).is_some());
         }
-        // Exactly 32 MiB with malloc's header is already too large for glibc.
+        // Exactly 32 MiB: malloc's header makes it too large.
         assert!(mmap_threshold(4096, 2048, 1).is_some());
     }
 
