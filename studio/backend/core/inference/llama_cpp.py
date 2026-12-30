@@ -8179,12 +8179,51 @@ def _windows_host_commit_headroom_mib() -> Optional[int]:
 
 
 class _WindowsPagefile(NamedTuple):
-    """Page file mode ("system", "custom" or "none"); growth_mib is commit they can still add."""
+    """Page file mode; held_back_mib is the part of growth_mib that would leave its drive nearly full: only a load that needs it may use it."""
 
     mode: str
     growth_mib: int
     partly_unread: bool = False
+    held_back_mib: int = 0
+    short_drive: str = ""
+    below_reserve_mib: int = 0
+    # The same two with half the reserve: without the page lock a model runs at down to half its speed.
+    lock_held_back_mib: int = 0
+    lock_below_mib: int = 0
 
+
+def _pagefile_drive_reserve_mib(disk_total_mib: int) -> int:
+    return max(10 * 1024, min(20 * 1024, disk_total_mib // 10))
+
+
+# Windows 11 24H2 grows a managed page file with about 256 MiB of commit left (measured on Server 2025); 1 GB keeps a margin.
+_WINDOWS_PAGEFILE_GROWS_AHEAD_MIB = 1024
+_WINDOWS_11_24H2_BUILD = 26100
+
+
+def _windows_build() -> int:
+    version = getattr(sys, "getwindowsversion", None)
+    return int(version().build) if version is not None else _WINDOWS_11_24H2_BUILD
+
+
+def _windows_commit_limit_mib() -> int:
+    from utils import host_memory
+    try:
+        reading = host_memory.windows_commit_mib()
+    except Exception:  # noqa: BLE001
+        return 0
+    return int(reading[1]) if reading else 0
+
+
+def _pagefile_grows_ahead_mib(growth_mib: int = 0) -> int:
+    """Commit left when Windows grows a managed page file that has grown by growth_mib. Before 24H2 it is a tenth of the commit limit including that growth, and at least 1 GB: https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/introduction-to-the-page-file"""
+    if _windows_build() >= _WINDOWS_11_24H2_BUILD:
+        return _WINDOWS_PAGEFILE_GROWS_AHEAD_MIB
+    limit = _windows_commit_limit_mib()
+    return max(_WINDOWS_PAGEFILE_GROWS_AHEAD_MIB, (limit + growth_mib) // 10 if limit else 0)
+
+
+_SAVED_CHATS_PAGEFILE_MIB = 2048
 
 _MEMORY_MANAGEMENT_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management"
 
@@ -8203,6 +8242,24 @@ def _parse_paging_files(lines: Iterable[str]) -> list[tuple[str, Optional[int]]]
         else:
             entries.append((line, None))
     return entries
+
+
+def _page_files_in_use(lines: Iterable[str]) -> list[str]:
+    paths = (str(raw or "").strip().removeprefix("\\??\\") for raw in lines or ())
+    return [path for path in paths if path and not path.lower().endswith("swapfile.sys")]
+
+
+_PAGEFILE_UNREAD_SAID: set[str] = set()
+
+
+def _say_pagefile_unread(what: str) -> None:
+    if what not in _PAGEFILE_UNREAD_SAID:
+        _PAGEFILE_UNREAD_SAID.add(what)
+        logger.warning(
+            "Windows page file: could not read %s. Its growth is not counted, and launches are not "
+            "adjusted to the Windows commit limit (RAM plus page file).",
+            what,
+        )
 
 
 def _windows_total_ram_mib() -> int:
@@ -8259,6 +8316,10 @@ def _windows_pagefile_state() -> Optional[_WindowsPagefile]:
                 automatic = bool(winreg.QueryValueEx(key, "AutomaticManagedPagefile")[0])
             except (FileNotFoundError, OSError):
                 automatic = False
+            try:
+                in_use = winreg.QueryValueEx(key, "ExistingPageFiles")[0]
+            except OSError:
+                in_use = []
         if isinstance(lines, str):
             lines = [lines]
         entries = _parse_paging_files(lines)
@@ -8269,32 +8330,60 @@ def _windows_pagefile_state() -> Optional[_WindowsPagefile]:
         ram_mib = _windows_total_ram_mib()
         system_drive = (os.environ.get("SystemDrive") or "C:").rstrip("\\")
         managed = unread = False
-        growth = 0
-        for path, maximum in entries:
+        growth = held_back = most = below = lock_held = lock_below = 0
+        short_drive = ""
+        named = {path.lower() for path, _ in entries}
+        chosen = [
+            path
+            for path in _page_files_in_use([in_use] if isinstance(in_use, str) else in_use)
+            if path.lower() not in named
+        ]
+        placed = [
+            (where, maximum)
+            for path, maximum in entries
+            for where in (
+                (chosen or [system_drive + path[2:]]) if path.startswith("?:") else [path]
+            )
+        ]
+        for path, maximum in placed:
             if maximum is None:
                 managed = True
-            if path.startswith("?:"):
-                path = system_drive + path[2:]
             drive = ntpath.splitdrive(path)[0]
-            if not drive:
-                unread = True
-                continue
-            sized = _windows_pagefile_disk(path, drive)
+            sized = _windows_pagefile_disk(path, drive) if drive else None
             if sized is None:
                 unread = True
+                _say_pagefile_unread(path)
                 continue
             current, disk_total, disk_free = sized
             if maximum is None:
                 if not ram_mib:
                     unread = True
+                    _say_pagefile_unread("the size of the RAM")
                     continue
                 maximum = min(max(3 * ram_mib, 4096), disk_total // 8)
             # Keep 1 GB of the drive free, as Windows does when growing for a crash dump.
-            room = disk_free - 1024
-            growth += max(0, min(maximum - current, room))
-        return _WindowsPagefile("system" if managed else "custom", growth, unread)
+            grows = max(0, min(maximum - current, disk_free - 1024))
+            growth += grows
+            reserve = _pagefile_drive_reserve_mib(disk_total)
+            spare, lock_spare = disk_free - reserve, disk_free - reserve // 2
+            held = max(0, grows - max(0, spare))
+            held_back += held
+            lock_held += max(0, grows - max(0, lock_spare))
+            if held > most:
+                most, short_drive, below = held, drive, max(0, -spare)
+                lock_below = max(0, -lock_spare)
+        return _WindowsPagefile(
+            "system" if managed else "custom",
+            growth,
+            unread,
+            held_back,
+            short_drive,
+            below,
+            lock_held,
+            lock_below,
+        )
     except Exception as e:  # noqa: BLE001
-        logger.debug("Could not read the Windows page file setup: %s", e)
+        _say_pagefile_unread(f"its settings ({e})")
         return None
 
 
@@ -17421,6 +17510,31 @@ def _rocm_expert_copy_override(env: Mapping[str, str]) -> Optional[bool]:
     return True if _MOE_CACHE_MATERIALIZE_ENV in env else None
 
 
+_EXPERT_LOCK_LIMIT_ENV = "LLAMA_MOE_CACHE_PIN_MAX_MIB"
+_PARTIAL_EXPERT_LOCK_MIN_MIB = 1024
+
+
+def _before_drive_step(
+    argv: Sequence[str], env: Mapping[str, str], step: Optional[tuple[Optional[str], bool]]
+) -> tuple[list[str], Mapping[str, str]]:
+    if step is None:
+        return list(argv), env
+    limit, added_keep = step
+    at = max((i for i, a in enumerate(argv) if a in _CACHE_RAM_FLAGS), default = None)
+    if at is not None:
+        argv = [*argv[:at], *([] if limit is None else [argv[at], limit]), *argv[at + 2 :]]
+    if added_keep:
+        env = {name: value for name, value in env.items() if name != _HYBRID_KEEP_ENV}
+    return list(argv), env
+
+
+def _expert_lock_typed(env: Mapping[str, str], backend: str) -> bool:
+    if backend == "rocm":
+        return _rocm_expert_copy_override(env) is True
+    names = (_CUDA_REGISTER_HOST_ENV, _MOE_CACHE_DEVICE_ENV, _EXPERT_LOCK_LIMIT_ENV)
+    return backend == "cuda" and any(env.get(name, "0") != "0" for name in names)
+
+
 def _cuda_pins_mapped_experts() -> bool:
     """llama.cpp pins them at load on Windows even with the lookup off; Linux needs the env at 1."""
     return sys.platform == "win32"
@@ -17513,6 +17627,25 @@ _GEMMA4_ARCHS = frozenset({"gemma4"})
 _MOE_EDGE_ARCHS = frozenset({_QWEN35_MOE_ARCH}) | _INKLING2_ARCHS | _GEMMA4_ARCHS
 _GRAMMAR_ARCHS = frozenset({"gemma4", "qwen4exp"})
 _MUSE_GLIMMER_ARCHS = frozenset({"muse-glimmer"})
+
+
+# Without these, Linux moves pages amdgpu has registered and the card stops. HSA_USE_SVM=0 alone did not help.
+_HIP_HOST_MEMORY_ENV = "HSA_USERPTR_FOR_PAGED_MEM"
+_HIP_FIXED_MEMORY = (("HSA_SVM_FOR_PAGED_MEM", "0"), ("GPU_PINNED_MIN_XFER_SIZE", "4096"))
+_HSA_RUNTIME_LIB_GLOBS = ("libhsa-runtime64.so*",)
+
+
+def _hip_model_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Measured with the whole model on the card: an expert cache reads its experts from host memory."""
+    return (
+        _argv_fully_gpu_resident(cmd, env)
+        and env.get("GGML_CUDA_ENABLE_UNIFIED_MEMORY", "0") == "0"
+    )
+
+
+def _linux_kfd() -> bool:
+    """The amdgpu driver of Linux; WSL2 has another one."""
+    return sys.platform.startswith("linux") and os.path.exists("/dev/kfd")
 
 
 @dataclass(frozen = True)
@@ -21274,6 +21407,19 @@ _PIN_OPT_INS = (
         frozenset({"qwen4exp"}) | _GEMMA4_ARCHS | _INKLING2_ARCHS,
         when = _cpu_experts_no_cache,
         host = _linux_amd_x86,
+    ),
+    _PinOptIn(
+        _HIP_HOST_MEMORY_ENV,
+        "UNSLOTH_HIP_FIXED_HOST_MEMORY",
+        _HSA_RUNTIME_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _hip_model_on_the_card,
+        host = _linux_kfd,
+        value = "0",
+        sets = _HIP_FIXED_MEMORY,
+        gpu_only = True,
+        hip_archs = frozenset({"gfx1201"}),
     ),
     # On x86 this covers NVFP4 only; MXFP4 is covered only on ARM NEON, which was never timed.
     _PinOptIn(
@@ -36655,6 +36801,12 @@ class LlamaCppBackend:
                 argv, _env, auto_unmapped = auto_unmapped
             )
             private = spill if reserves_ram else 0
+            cached_in_ram = 0
+            if private and price_displaced and _moe_cache_on(argv, _env):
+                # An expert cache keeps every expert in locked RAM and copies of some on the card.
+                arch, named, expert_bytes = self._gguf_tensor_scan(model_path) or (None, {}, 0)
+                table = max(0, _lazy_read_bytes(arch, named, "auto") - max(0, lazy))
+                cached_in_ram = min(resident, expert_bytes + table)
             # argv wins over LLAMA_ARG_*, as in llama.cpp.
             ctx_raw = _extra_args_device(argv, frozenset({"-c", "--ctx-size"}))
             if ctx_raw is None:
@@ -36732,7 +36884,8 @@ class LlamaCppBackend:
             if not price_gpu:
                 return private, 0
             # WDDM backs GPU allocations with system commit, so the GPU side counts toward it.
-            kv_gpu = max(0, kv - (private - private_before_kv))
+            kv_host = private - private_before_kv
+            kv_gpu = max(0, kv - kv_host)
             compute = 0
             try:
                 n_ubatch = _extra_args_n_ubatch(argv, _env, n_ctx) if n_ctx > 0 else None
@@ -36772,6 +36925,9 @@ class LlamaCppBackend:
                 if not reserves_ram:
                     over = min(over, on_card) * kv_gpu / max(1, on_card)
                 private += int(over)
+            if cached_in_ram:
+                # What --fit moves off the card is experts that are in RAM already.
+                private = max(private, cached_in_ram + kv_host)
             return private, max(0, gpu)
         except Exception as e:  # noqa: BLE001
             logger.debug("Windows launch commit pricing skipped: %s", e)
@@ -37580,9 +37736,8 @@ class LlamaCppBackend:
         )
         return [(idx, room_mib, total_mib)], free_mib - room_mib
 
-    def _saved_chats_in_commit_mib(
-        self, load: Mapping[str, Any], room_mib: int, planned_mib: Optional[int], use_fit: bool
-    ) -> Optional[int]:
+    @staticmethod
+    def _igpu_load_commit_mib(load: Mapping[str, Any], use_fit: bool) -> int:
         host = sum(
             max(0, int(load.get(k) or 0)) for k in ("host_only_bytes", "mmproj_pinned_bytes")
         )
@@ -37601,8 +37756,13 @@ class LlamaCppBackend:
         if use_fit:
             # The fitter fills the GPU; the other weights are read from the file and take no commit.
             rest = min(rest, sum(max(0, int(row[1])) for row in load.get("gpus") or ()) * 1024**2)
+        return (host + rest) // 1024**2
+
+    def _saved_chats_in_commit_mib(
+        self, load: Mapping[str, Any], room_mib: int, planned_mib: Optional[int], use_fit: bool
+    ) -> Optional[int]:
         planned = _LLAMA_CACHE_RAM_DEFAULT_MIB if planned_mib is None else int(planned_mib)
-        left = room_mib - (host + rest) // 1024**2
+        left = room_mib - self._igpu_load_commit_mib(load, use_fit)
         if left >= planned:
             return planned_mib
         return left if left >= _CACHE_RAM_MIN_USEFUL_MIB else 0
@@ -39067,6 +39227,263 @@ class LlamaCppBackend:
             f"crash. Let Windows manage the page file size, or raise it by at least "
             f"{math.ceil(short_mib / 1024)} GiB, under {LlamaCppBackend._GPU_COMMIT_SETTINGS_PATH}."
         )
+
+    def _spare_page_file_drive(
+        self,
+        cmd: list[str],
+        gpus: Iterable[tuple],
+        env: dict,
+        *,
+        binary: Optional[str] = None,
+        backend: str = "",
+        own_cache_ram: bool = False,
+        expert_bytes: int = 0,
+        checkpoint_mib: int = 0,
+        igpu_left_mib: Optional[int] = None,
+        shared_gpu_ids: Iterable[int] = (),
+        integrated_gpu_ids: Iterable[int] = (),
+    ) -> tuple[list[str], list[str]]:
+        """Gives up saved chats and a lookup table in RAM before the page file leaves its drive nearly full, locked weights only at half that free space. Saved chats beyond one never make it larger, whatever the drive has."""
+        if sys.platform != "win32" or _moe_switch(_WINDOWS_COMMIT_PLAN_ENV, env = env) == "off":
+            return cmd, []
+        pagefile, room = _windows_pagefile_state(), self._windows_commit_room_mib()
+        if room is None:
+            return cmd, []
+        if pagefile is None or pagefile.partly_unread:
+            room -= pagefile.growth_mib if pagefile is not None else 0
+            pagefile = _WindowsPagefile("custom", 0)
+        held = pagefile.held_back_mib
+        if not held and not own_cache_ram:
+            return cmd, []
+        allowed = room - held
+        free = room - pagefile.growth_mib
+        early = held > 0 and _windows_build() < _WINDOWS_11_24H2_BUILD
+        if early:
+            grown = pagefile.growth_mib - held
+            allowed = free - _pagefile_grows_ahead_mib()
+            allowed = max(allowed, free + grown - _pagefile_grows_ahead_mib(grown))
+        lock_grown = pagefile.growth_mib - pagefile.lock_held_back_mib
+        lock_allowed = room
+        if pagefile.lock_held_back_mib:
+            lock_allowed = max(allowed, free + lock_grown - _pagefile_grows_ahead_mib(lock_grown))
+        sidecars = (
+            _extra_args_mtp_draft_path(cmd, env = env),
+            _last_flag_value(cmd, frozenset({"--mmproj", "-mm"})),
+        )
+        moe_cache = _moe_cache_on(cmd, env)
+        beside = (
+            sum(self._gguf_read_bytes(path, lenient = True) or 0 for path in sidecars if path)
+            // 1024**2
+            + _WINDOWS_SERVER_COMMIT_MIB
+            + self._windows_sched_commit_mib(moe_cache)
+            + checkpoint_mib
+        )
+
+        def need_mib(argv: list[str]) -> Optional[int]:
+            hidden = getattr(self, "_amd_others_fit_mib", 0)
+            target = fit_target_margin_in(argv, env) if hidden else None
+            if target is not None and target > hidden:
+                argv = [*argv, "--fit-target", str(int(target - hidden))]
+            price = functools.partial(
+                self._windows_launch_commit_bytes,
+                argv,
+                gpus,
+                env,
+                shared_gpu_ids = shared_gpu_ids,
+                integrated_gpu_ids = integrated_gpu_ids,
+                price_gpu = True,
+            )
+            priced = price(price_displaced = True) or price()
+            return None if priced is None else sum(priced) // 1024**2 + beside
+
+        need = need_mib(cmd)
+        if need is None:
+            if igpu_left_mib is None:
+                return cmd, []
+            need = room - igpu_left_mib
+        raw = _last_flag_value(cmd, _CACHE_RAM_FLAGS)
+        chats = int(raw) if str(raw or "").isdigit() else _LLAMA_CACHE_RAM_DEFAULT_MIB
+        mapped_lock = (
+            moe_cache
+            and load_mode_left_auto(cmd, env)
+            and not _extra_args_set_any_flag(cmd, ("--no-host",))
+            and not {"LLAMA_ARG_NO_HOST", "GGML_CUDA_NO_PINNED"} & set(env)
+            and (
+                (_cuda_pins_mapped_experts() and env.get(_CUDA_REGISTER_HOST_ENV) != "0")
+                if backend == "cuda"
+                else backend == "rocm"
+                and self._moe_cache_no_copy_env is None
+                and _rocm_expert_copy_override(env) is not False
+            )
+        )
+        if mapped_lock:
+            lock = expert_bytes
+            if backend == "cuda":
+                lock = _cuda_expert_pin_bytes(
+                    lock, self._host_memory_capacity_mib(), self._host_ram_budget_mib() or 0
+                )
+            lock //= 1024**2
+            fixed = need
+        else:
+            own_mode = list(self._fit_load_mode_flags or ())
+            mapped = _without_subsequence(cmd, own_mode) if own_mode else cmd
+            fixed = need_mib(mapped) if mapped != cmd else need
+            fixed = need if fixed is None else min(need, fixed)
+            lock = need - fixed
+        notices: list[str] = []
+        if held and fixed + lock > allowed:
+            table = (
+                _without_subsequence(cmd, self._lazy_mode_flags) if self._lazy_mode_flags else cmd
+            )
+            if table != cmd:
+                unloaded = need - (need_mib(table) or need)
+                if unloaded > 0:
+                    cmd, self._lazy_mode_flags = table, []
+                    logger.info(
+                        "Lookup tables: read from the file instead of %d MiB of RAM, so that the page file "
+                        "leaves its drive free space.",
+                        unloaded,
+                    )
+                    if mapped_lock:
+                        fixed -= unloaded
+                    elif (still := need_mib(_without_subsequence(cmd, own_mode))) is not None:
+                        lock = need - unloaded - still
+                        fixed = still
+                    else:
+                        fixed -= unloaded
+            short = fixed + lock - lock_allowed
+            if short > 0 and lock > 0 and not _expert_lock_typed(env, backend):
+                grows = 0
+                for _ in range(4):
+                    # The further it grows, the earlier an older Windows makes it larger.
+                    grows = fixed + lock - free + _pagefile_grows_ahead_mib(grows)
+                keep = self._unlock_for_drive(
+                    cmd, env, binary, lock - short, backend = backend, moe_cache = moe_cache
+                )
+                cmd = _without_subsequence(cmd, self._fit_load_mode_flags)
+                self._fit_load_mode_flags = []
+                if backend == "rocm" and moe_cache:
+                    # auto could load the weights without mmap, or lock them, again.
+                    cmd = [*cmd, "--load-mode", "mmap"]
+                logger.info(
+                    "Weights in RAM: %d of %d MiB stay page-locked, so that the page file leaves its drive "
+                    "free space.",
+                    keep,
+                    lock,
+                )
+                lock = keep
+                drive = pagefile.short_drive or "C:"
+                short = grows - lock_grown + pagefile.lock_below_mib
+                notices.append(
+                    f"This model runs slower, down to half the speed, because drive {drive} with the "
+                    f"Windows page file has too little free space. Free about {math.ceil(short / 1024)} GB on {drive}, or move the "
+                    f"page file to another drive, under {self._GPU_COMMIT_SETTINGS_PATH}."
+                )
+        if own_cache_ram:
+            left = allowed - fixed - lock
+            one_chat = min(self._one_saved_chat_mib(cmd, env), _SAVED_CHATS_PAGEFILE_MIB)
+            short = one_chat - left if held and left + held >= one_chat <= chats else 0
+            if pagefile.growth_mib:
+                spare = free - _pagefile_grows_ahead_mib()
+                left = max(spare - fixed - lock, min(left, one_chat))
+            if short > 0 and not notices and fixed + lock <= allowed:
+                drive = pagefile.short_drive or "C:"
+                notices.append(
+                    f"Drive {drive} with the Windows page file has too little free space to keep other chats in "
+                    "memory, so going back to one reads it again. Free about "
+                    f"{math.ceil((short + pagefile.below_reserve_mib) / 1024)} GB on {drive} to avoid that."
+                )
+            if left < chats:
+                left = left if left >= _CACHE_RAM_MIN_USEFUL_MIB else 0
+                cmd = list(cmd)
+                if raw is None:
+                    cmd += ["--cache-ram", str(left)]
+                    self._sized_cache_ram_flags = cmd[-2:]
+                else:
+                    at = max(i for i, a in enumerate(cmd) if a in _CACHE_RAM_FLAGS)
+                    cmd[at + 1] = str(left)
+                    self._sized_cache_ram_flags = cmd[at : at + 2]
+                logger.info(
+                    "Prompt cache: --cache-ram %d -> %d MiB, so that saved chats do not make the Windows "
+                    "page file much larger (%s=0 keeps %d).",
+                    chats,
+                    left,
+                    _WINDOWS_COMMIT_PLAN_ENV,
+                    chats,
+                )
+        if held and fixed + lock > allowed:
+            grows = fixed + lock - free + (_pagefile_grows_ahead_mib() if early else 0)
+            line = (
+                f"Windows will make its page file about {math.ceil(grows / 1024)} GB larger for this "
+                "model, and its drive has little free space left."
+            )
+            if own_cache_ram and chats >= _CACHE_RAM_MIN_USEFUL_MIB:
+                line += " Other chats are not kept in memory, so going back to one reads it again."
+            if not notices:
+                drive = pagefile.short_drive or "C:"
+                short = fixed + lock - allowed + pagefile.below_reserve_mib
+                line += (
+                    f" Free about {math.ceil(short / 1024)} GB on {drive}, or move the page file to "
+                    f"another drive, under {self._GPU_COMMIT_SETTINGS_PATH}."
+                )
+            notices.append(line)
+        return cmd, notices
+
+    def _one_saved_chat_mib(self, cmd: Sequence[str], env: Mapping[str, str]) -> int:
+        """What llama-server saves of one chat that fills the context, with its checkpoints and a title request."""
+        raw = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
+        n_ctx = (int(raw) if str(raw or "").isdigit() else 0) or int(self._context_length or 0)
+        n_parallel = _extra_args_n_parallel(cmd, env) or 1
+        if n_parallel > 1 and not _kv_unified_from_args(cmd, env = env):
+            n_ctx //= n_parallel
+        checkpoints = effective_ctx_checkpoints_for_caps(
+            self.probe_server_capabilities(cmd[0]), cmd, None, env = env
+        )
+
+        def saved(n: int, checkpoints: int) -> int:
+            return max(
+                self._estimate_kv_cache_bytes(
+                    n,
+                    kind,
+                    swa_full = _swa_full_from_args_or_env(cmd, env),
+                    n_parallel = 1,
+                    n_ubatch = _extra_args_n_ubatch(cmd, env, n_ctx),
+                    ctx_checkpoints = checkpoints,
+                    flash_attn = _flash_attn_enabled_from_args(cmd, env = env),
+                )
+                for kind in set(_effective_main_cache_types(cmd, env))
+            )
+
+        # A drafter's K/V is saved too: 0.15 of the chat's own with Qwen4's MTP drafter, counted as a fifth.
+        size = saved(n_ctx, checkpoints) + saved(n_ctx, 0) // 5 + saved(1024, 1)
+        return size // 1024**2
+
+    def _unlock_for_drive(
+        self,
+        cmd: Sequence[str],
+        env: dict,
+        binary: Optional[str],
+        keep_mib: int,
+        *,
+        backend: str,
+        moe_cache: bool,
+    ) -> int:
+        if not moe_cache or backend == "vulkan":
+            return 0
+        if backend == "rocm":
+            env[_MOE_CACHE_MATERIALIZE_ENV] = "0"
+            return 0
+        env.setdefault(_MOE_CACHE_DEVICE_ENV, "0")
+        if (
+            keep_mib >= _PARTIAL_EXPERT_LOCK_MIN_MIB
+            and env.get(_MOE_CACHE_DEVICE_ENV) == "0"
+            # An older llama.cpp ignores the limit and would lock every expert.
+            and _lib_reads_env(_llama_lib_dir(binary), ("llama.dll",), _EXPERT_LOCK_LIMIT_ENV)
+        ):
+            env[_EXPERT_LOCK_LIMIT_ENV] = str(keep_mib)
+            return keep_mib
+        env[_CUDA_REGISTER_HOST_ENV] = "0"
+        return 0
 
     def _expert_lock_dropped_notice(self, more_gb: Optional[int], whole: bool) -> Optional[str]:
         """whole: more_gb brings the page lock back, else it is only a lower limit."""
@@ -50185,6 +50602,7 @@ class LlamaCppBackend:
         _experts_on_gpu: Optional[float] = None
         _moe_resident_share_now: Optional[Callable] = None
         _as_auto = _AS_AUTO_PLAN.plan
+        _drive_step: Optional[tuple[Optional[str], bool]] = None
         _as_auto_try = None if _as_auto is None else _as_auto.now
         _as_auto_trial = _as_auto_try is not None
         _as_auto_open = _as_auto is None and _AS_AUTO_PLAN.compare is not None
@@ -51992,6 +52410,8 @@ class LlamaCppBackend:
                 _moe_cache_ram_ok = False
                 _moe_table_bytes = 0
                 _mapped_commit_spare = None
+                _ckpt_host_bytes = 0
+                _igpu_left_mib: Optional[int] = None
                 self._commit_refused_pin = False
                 self._commit_pin_trial = not _within_commit
                 _pin_commit_growth = None
@@ -63438,6 +63858,9 @@ class LlamaCppBackend:
                             _detected_gpus, is_vulkan_backend
                         )
                         if _igpu_commit_mib is not None and _fit_load_mode_kwargs["model_size"]:
+                            _igpu_left_mib = _igpu_commit_mib - self._igpu_load_commit_mib(
+                                _fit_load_mode_kwargs, use_fit
+                            )
                             _chats_mib = self._saved_chats_in_commit_mib(
                                 _fit_load_mode_kwargs, _igpu_commit_mib, _planned_cache_ram, use_fit
                             )
@@ -67907,6 +68330,17 @@ class LlamaCppBackend:
                     and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == str(_typed_ctx)
                     and not (_as_auto_trial and _typed_kv)
                 )
+                _cache_ram_named = bool(
+                    cache_ram is not None
+                    or _extra_args_set_any_flag(
+                        extra_args, _CACHE_RAM_FLAGS | {"-cdisk", "--cache-disk"}
+                    )
+                    or any(
+                        str(env.get(name) or "").strip()
+                        for name in ("LLAMA_ARG_CACHE_RAM", "LLAMA_ARG_CACHE_DISK")
+                    )
+                    or not server_caps.get("supports_cache_ram")
+                )
                 if not _child_has_no_gpu:
                     _late_cmd, _advice = self._windows_commit_way_out(
                         cmd,
@@ -67916,15 +68350,7 @@ class LlamaCppBackend:
                         avail_mib = _commit_avail_mib,
                         auto_unmapped = _launch_auto_unmapped,
                         own_ctx = _own_ctx,
-                        own_cache_ram = cache_ram is not None
-                        or _extra_args_set_any_flag(
-                            extra_args, _CACHE_RAM_FLAGS | {"-cdisk", "--cache-disk"}
-                        )
-                        or any(
-                            str(env.get(name) or "").strip()
-                            for name in ("LLAMA_ARG_CACHE_RAM", "LLAMA_ARG_CACHE_DISK")
-                        )
-                        or not server_caps.get("supports_cache_ram"),
+                        own_cache_ram = _cache_ram_named,
                         commit_gap_mib = _windows_commit_gap_mib,
                         card_mib = _probed_total_by_idx,
                         shared_gpu_ids = _shared_gpu_ids,
@@ -67955,6 +68381,52 @@ class LlamaCppBackend:
                         # The chat load loop frees a loaded model and retries.
                         raise GpuMemoryShortError(_win_commit_msg, host = True)
                     raise RuntimeError(_win_commit_msg)
+                if not _child_has_no_gpu:
+                    _was = list(cmd)
+                    cmd, _drive_notes = self._spare_page_file_drive(
+                        cmd,
+                        _reachable_gpus,
+                        env,
+                        binary = binary,
+                        backend = "vulkan"
+                        if is_vulkan_backend
+                        else "rocm"
+                        if self._llama_server_runs_on_rocm(binary)
+                        else "cuda",
+                        own_cache_ram = not (
+                            _cache_ram_named
+                            # A trial of Auto's launch leaves the typed values out of extra_args.
+                            or intent.cache_ram is not None
+                            or _extra_args_set_any_flag(intent.extra_args, _CACHE_RAM_FLAGS)
+                        ),
+                        expert_bytes = _moe_expert_bytes
+                        or (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2],
+                        checkpoint_mib = _ckpt_host_bytes // 1024**2,
+                        igpu_left_mib = _igpu_left_mib,
+                        shared_gpu_ids = _shared_gpu_ids,
+                        integrated_gpu_ids = _vulkan_igpu_ids,
+                    )
+                    if cmd != _was:
+                        _keep_before = _HYBRID_KEEP_ENV in env
+                        self._apply_hybrid_keep(
+                            cmd,
+                            env,
+                            binary = binary,
+                            n_parallel = n_parallel,
+                            one_chat_bytes = _one_chat_bytes,
+                            checkpoints = None,
+                            checkpoint_flags = (),
+                        )
+                        _drive_step = (
+                            _last_flag_value(_was, _CACHE_RAM_FLAGS),
+                            _HYBRID_KEEP_ENV in env and not _keep_before,
+                        )
+                        _moe_cache_on_mmap = _moe_cache_on_mmap or not _argv_loads_pinned(cmd, env)
+                        self._record_memory_state(cmd, env)
+                        _mem_policy_for_cmd = _snapshot_policy_for_cmd()
+                    for _note in _drive_notes:
+                        logger.warning(_note)
+                        self._last_load_warning = f"{self._last_load_warning or ''} {_note}".strip()
 
                 if is_vulkan_backend and _vulkan_qsa_view_off(
                     cmd,
@@ -69423,8 +69895,7 @@ class LlamaCppBackend:
                         )
                         if (_as_auto_trial or _as_auto_open) and not label and not _spawn_attempt:
                             _facts = _LaunchFacts.read(
-                                _spawn_argv,
-                                _attempt_env,
+                                *_before_drive_step(_spawn_argv, _attempt_env, _drive_step),
                                 not use_fit,
                                 _experts_on_gpu,
                                 _spec_dropped_moe_spill
@@ -84743,6 +85214,7 @@ _LINKED_LIB_MARKERS = tuple(
 for _globs in (("llama-server", "llama-server.exe"), _LLAMA_SERVER_IMPL_LIB_NAMES):
     _binary_scan.register(_globs, *_FITTER_MARKERS, *_LINKED_LIB_MARKERS)
 _binary_scan.register(_MTMD_LIB_NAMES, *_IMAGE_CAP_MARKERS)
+_binary_scan.register(("llama.dll",), _env_marker(_EXPERT_LOCK_LIMIT_ENV))
 # A static build carries libllama's code in the server itself.
 _binary_scan.register(
     ("llama-server", "llama-server.exe"),

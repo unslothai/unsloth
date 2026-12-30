@@ -299,6 +299,40 @@ def test_the_hidden_frame_does_not_reach_an_export_or_the_next_clip(tmp_path):
     assert times[-1] == pytest.approx(96 / 24, abs = 2e-3) and times == sorted(times)
 
 
+@pytest.mark.parametrize("continued", [True, False])
+def test_an_exported_join_shows_every_picture_once(tmp_path, continued):
+    from PIL import Image
+
+    ids = [
+        _clip(tmp_path, f"k{i}", **({"continued_from": f"k{i - 1}"} if i and continued else {}))
+        for i in range(4)
+    ]
+    first = _join(ids[:3]).json()["id"]
+    joined = _join([first, ids[3]]).json()
+    count = 4 * 33 - 3 * continued
+    assert joined["num_frames"] == count
+    exports = {}
+    with _client(ALICE) as client:
+        for kind in ("webm", "gif"):
+            url = f"/api/inference/video/gallery/{joined['id']}/export?format={kind}"
+            exports[kind] = tmp_path / f"joined.{kind}"
+            exports[kind].write_bytes(client.get(url).content)
+    with av.open(str(exports["webm"])) as clip:
+        shown = [(f.time, f.to_ndarray(format = "gray")) for f in clip.decode(video = 0)]
+    assert [t for t, _ in shown] == pytest.approx([i / 24 for i in range(count)], abs = 6e-4)
+    with av.open(str(_path("k1"))) as clip:
+        want = next(clip.decode(video = 0)).to_ndarray(format = "gray")
+    at = 33 - continued
+    assert np.abs(shown[at][1].astype(int) - want.astype(int)).mean() < 3
+    with Image.open(exports["gif"]) as gif:
+        lengths = []
+        for i in range(gif.n_frames):
+            gif.seek(i)
+            lengths.append(gif.info["duration"])
+    assert len(lengths) == (count + 1) // 2
+    assert max(lengths) <= 90 and sum(lengths) == pytest.approx(1000 * len(lengths) / 12, abs = 20)
+
+
 def test_a_chain_stops_at_a_deleted_clip(tmp_path):
     _clip(tmp_path, "b", sound = False, continued_from = "deleted")
     _clip(tmp_path, "c", sound = False, continued_from = "b")

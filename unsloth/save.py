@@ -4845,6 +4845,97 @@ def _temporary_merge_parent(beside = None):
     return here if not _in_ram(here) and os.access(here, os.W_OK) else temp
 
 
+_KEPT_UPLOAD = "unsloth_kept_upload_"
+
+
+def _drop_kept_upload(repo_id):
+    import glob
+    parent = glob.escape(_temporary_merge_parent())
+    for kept in glob.glob(os.path.join(parent, f"{_KEPT_UPLOAD}*")):
+        with suppress(OSError, ValueError):
+            # The note names its own folder, so a copy made by the user stays.
+            note = Path(kept, ".repo_id").read_text(encoding = "utf-8")
+            if note == f"{repo_id}\n{os.path.basename(kept)}":
+                folder = os.path.join(kept, gguf_folder_name(repo_id))
+                if os.path.isdir(folder):  # before the note: Windows may refuse an open file
+                    shutil.rmtree(folder)
+                shutil.rmtree(kept)
+                print(f"Unsloth: Removed the files kept from the last failed upload to {repo_id}.")
+
+
+def _keep_failed_upload(
+    repo_id,
+    files,
+    temporary,
+    private = None,
+    refused = False,
+    **where,
+):
+    kept, inside = None, os.path.join(os.path.realpath(temporary), "")
+    parent = os.path.dirname(os.path.abspath(temporary))
+    if _in_ram(parent):
+        return (
+            f"Unsloth: The finished files were not kept, because {parent} is in RAM. To keep them next time, "
+            "set the environment variable TMPDIR to a folder on a disk."
+        )
+    try:
+        kept = tempfile.mkdtemp(prefix = _KEPT_UPLOAD, dir = parent)
+        note = f"{repo_id}\n{os.path.basename(kept)}"
+        Path(kept, ".repo_id").write_text(note, encoding = "utf-8")
+        folder = os.path.join(kept, gguf_folder_name(repo_id))
+        os.mkdir(folder)
+        for name, source in files.items():
+            target = os.path.join(folder, name)
+            if isinstance(source, bytes):
+                Path(target).write_bytes(source)
+                continue
+            source = os.path.realpath(source)
+            if source.startswith(inside):
+                with suppress(OSError):  # Windows cannot move an open file, but can copy it
+                    os.replace(source, target)
+            if not os.path.exists(target):
+                (shutil.copytree if os.path.isdir(source) else shutil.copyfile)(source, target)
+    except OSError as error:
+        if kept is not None:
+            shutil.rmtree(kept, ignore_errors = True)
+        return f"Unsloth: The finished files could not be kept ({error})."
+    said = f"Unsloth: The export is finished and only the upload is missing. Its files are kept in {folder}\n"
+    if not refused:
+        options = "".join(f", {name} = {value!r}" for name, value in where.items() if value)
+        said += (
+            "To upload them without exporting again"
+            f"{' (check first that the repo is still private)' if private else ''}:\n"
+            "    from huggingface_hub import HfApi\n"
+            f"    HfApi(token = ...).upload_folder(repo_id = {repo_id!r}, folder_path = {folder!r}{options})\n"
+        )
+    return (
+        said
+        + f"The next export to {repo_id} replaces this folder, so move it if you want to keep it."
+    )
+
+
+def _upload_folder_or_keep(
+    api,
+    temporary,
+    private,
+    folder_path,
+    repo_id,
+    revision = None,
+    create_pr = False,
+    **kwargs,
+):
+    where, refused = dict(revision = revision, create_pr = create_pr), bool(private)
+    try:
+        # Again right before the upload: the repo may have been made public during the export.
+        _refuse_private_push_to_public_repo(repo_id, private, api = api)
+        refused = False
+        return api.upload_folder(folder_path = folder_path, repo_id = repo_id, **where, **kwargs)
+    except Exception:
+        files = {name: os.path.join(folder_path, name) for name in os.listdir(folder_path)}
+        print(_keep_failed_upload(repo_id, files, temporary, private, refused, **where))
+        raise
+
+
 def _destination_holds_torchao_staging(destination, need_bytes, staging_bytes):
     """Torchao staging coexists with the quantized sibling; kept out of need_bytes so fitting exports aren't moved."""
     try:
@@ -5489,6 +5580,10 @@ def _sync_rope_section(target, effective, baseline):
         for key in _GGUF_ROPE_DICT_KEYS:
             if key in target or effective.get(key):
                 target[key] = rope
+        # On transformers 4 the base sits beside rope_scaling, not in it.
+        for key in ("rope_theta", "partial_rotary_factor"):
+            if key not in rope and effective.get(key) is not None:
+                target[key] = effective[key]
         changed = True
     return changed
 
@@ -5501,7 +5596,9 @@ def _sync_staged_rope_config(model, staged_directory):
         effective = config.to_dict()
         with open(path, "r", encoding = "utf-8") as file:
             on_disk = json.load(file)
-        baseline = type(config).from_dict(dict(on_disk)).to_dict()
+        # Read as the load did, so another transformers' file is no override.
+        as_loaded = type(config).get_config_dict(staged_directory)[0]
+        baseline = type(config).from_dict(as_loaded).to_dict()
     except Exception:
         return
     changed = _sync_rope_section(on_disk, effective, baseline)
@@ -7329,6 +7426,61 @@ def _defer_to_main_process(is_main_process, model = None):
     return not fsdp2_gather_active()
 
 
+def _open_gguf_repo(
+    model, repo_id, quantization_method, imatrix_file, private, token, create_pr, revision
+):
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import HfHubHTTPError
+    from unsloth.models.gguf_packed import is_gguf_packed_model
+
+    # The export checks this too, but a misspelled type should not create a repo first.
+    if not _is_gpt_oss(model) and not is_gguf_packed_model(model):
+        _check_gguf_quantization_methods(quantization_method, imatrix_file)
+    try:
+        api = HfApi(token = token)
+        if "/" not in repo_id:
+            repo_id = f"{api.whoami()['name']}/{repo_id}"
+        api.create_repo(
+            repo_id = repo_id,
+            repo_type = "model",
+            private = private,
+            exist_ok = True,
+        )
+        _refuse_private_push_to_public_repo(repo_id, private, api = api)
+        if revision is not None and not revision.startswith("refs/pr/"):
+            try:
+                api.create_branch(
+                    repo_id = repo_id, repo_type = "model", branch = revision, exist_ok = True
+                )
+            except HfHubHTTPError as error:
+                if not create_pr or error.response.status_code != 403:
+                    raise
+    except Exception as e:
+        raise RuntimeError(f"Failed to upload to Hugging Face Hub: {_describe_exception(e)}") from e
+    _drop_kept_upload(repo_id)
+    return api, repo_id
+
+
+class _AskedOnce:
+    def __init__(self, api, revision):
+        self.api, self.revision, self.files = api, revision, None
+
+    def repo_info(self, **kwargs):
+        try:
+            info = self.api.repo_info(revision = self.revision, **kwargs)
+        except Exception:
+            if self.revision is None:
+                raise
+            return self.api.repo_info(**kwargs)
+        self.files = getattr(info, "siblings", None)
+        return info
+
+    def file_exists(self, repo_id, name, **kwargs):
+        if self.files is None:
+            return self.api.file_exists(repo_id, name, **kwargs)
+        return any(file.rfilename == name for file in self.files)
+
+
 @_model_parallel_refuses_save("push_to_hub_gguf")
 @_ddp_export_once("push_to_hub_gguf")
 @_fsdp2_export_on_rank0("push_to_hub_gguf", adapter_only = _gguf_lora_only)
@@ -7381,11 +7533,12 @@ def unsloth_push_to_hub_gguf(
             revision = revision,
         )
 
+    api, full_repo_id = _open_gguf_repo(
+        self, repo_id, quantization_method, imatrix_file, private, token, create_pr, revision
+    )
     model_name = repo_id.split("/")[-1] if "/" in repo_id else repo_id
 
     if use_temp_dir or use_temp_dir is None:
-        import tempfile
-
         temp_dir = tempfile.mkdtemp(prefix = "unsloth_gguf_", dir = _temporary_merge_parent())
         save_directory = os.path.join(temp_dir, gguf_folder_name(model_name))
         cleanup_temp = True
@@ -7430,35 +7583,10 @@ def unsloth_push_to_hub_gguf(
 
     print("Unsloth: Uploading GGUF to Huggingface Hub...")
 
+    operations, refused = [], bool(private)
     try:
-        from huggingface_hub import CommitOperationAdd, HfApi
-        from huggingface_hub.errors import HfHubHTTPError
+        from huggingface_hub import CommitOperationAdd
 
-        api = HfApi(token = token)
-
-        if "/" not in repo_id:
-            username = api.whoami()["name"]
-            full_repo_id = f"{username}/{repo_id}"
-        else:
-            full_repo_id = repo_id
-
-        api.create_repo(
-            repo_id = full_repo_id,
-            repo_type = "model",
-            private = private,
-            exist_ok = True,
-        )
-        _refuse_private_push_to_public_repo(full_repo_id, private, api = api)
-        if revision is not None and not revision.startswith("refs/pr/"):
-            try:
-                api.create_branch(
-                    repo_id = full_repo_id, repo_type = "model", branch = revision, exist_ok = True
-                )
-            except HfHubHTTPError as error:
-                if not create_pr or error.response.status_code != 403:
-                    raise
-
-        operations = []
         for file_location in all_file_locations:
             original_name = os.path.basename(file_location)
             if cleanup_temp:
@@ -7535,7 +7663,10 @@ This model was finetuned and converted to GGUF format using [Unsloth](https://gi
             '[<img src="https://raw.githubusercontent.com/unslothai/unsloth/main/images/unsloth%20made%20with%20love.png" width="200"/>](https://github.com/unslothai/unsloth)\n'
         )
 
-        if _keep_hub_model_card(api, full_repo_id, revision):
+        asked = _AskedOnce(api, revision) if private else api
+        _refuse_private_push_to_public_repo(full_repo_id, private, api = asked)
+        refused = False
+        if _keep_hub_model_card(asked, full_repo_id, revision):
             readme_content = _hub_model_card_with(api, full_repo_id, revision, tags, datasets)
         # Uploaded from memory: the save directory may be the user's checkpoint, whose README must survive.
         if readme_content is not None:
@@ -7572,7 +7703,22 @@ This model was finetuned and converted to GGUF format using [Unsloth](https://gi
         print(f"Unsloth: Successfully uploaded GGUF to {destination}")
 
     except Exception as e:
-        raise RuntimeError(f"Failed to upload to Hugging Face Hub: {_describe_exception(e)}") from e
+        if cleanup_temp:
+            files = {item.path_in_repo: item.path_or_fileobj for item in operations}
+            kept = _keep_failed_upload(
+                full_repo_id,
+                files,
+                temp_dir,
+                private,
+                refused,
+                revision = revision,
+                create_pr = create_pr,
+            )
+        else:
+            kept = f"Unsloth: The GGUF files are in {os.path.dirname(all_file_locations[0])}"
+        raise RuntimeError(
+            f"Failed to upload to Hugging Face Hub: {_describe_exception(e)}\n{kept}"
+        ) from e
 
     finally:
         if cleanup_temp:
@@ -11836,6 +11982,7 @@ def _unsloth_save_compressed_tensors(
                 exist_ok = True,
             )
             _refuse_private_push_to_public_repo(repo_id, merge_kwargs.get("private", None), api = api)
+            _drop_kept_upload(repo_id)
 
         # The subprocess reloads default weight filenames, so never write variant-named shards here.
         variant = merge_kwargs.pop("variant", None)
@@ -12013,7 +12160,10 @@ def _unsloth_save_compressed_tensors(
 
         if push_to_hub:
             print(f"Unsloth: Uploading {scheme} checkpoint to '{repo_id}' ...")
-            api.upload_folder(
+            _upload_folder_or_keep(
+                api,
+                work_tmp,
+                merge_kwargs.get("private", None),
                 folder_path = out_dir,
                 repo_id = repo_id,
                 repo_type = "model",
@@ -12184,6 +12334,7 @@ def _unsloth_save_torchao(
                 exist_ok = True,
             )
             _refuse_private_push_to_public_repo(repo_id, merge_kwargs.get("private", None), api = api)
+            _drop_kept_upload(repo_id)
 
         # The reload reads default weight filenames, so never write variant-named shards here.
         merge_kwargs.pop("variant", None)
@@ -12298,7 +12449,10 @@ def _unsloth_save_torchao(
 
         if push_to_hub:
             print(f"Unsloth: Uploading torchao {kind} checkpoint to '{repo_id}' ...")
-            api.upload_folder(
+            _upload_folder_or_keep(
+                api,
+                work_tmp,
+                merge_kwargs.get("private", None),
                 folder_path = out_dir,
                 repo_id = repo_id,
                 repo_type = "model",
@@ -12676,6 +12830,7 @@ def _unsloth_save_openvino(
             api = HfApi(token = token)
             api.create_repo(repo_id = repo_id, repo_type = "model", private = private, exist_ok = True)
             _refuse_private_push_to_public_repo(repo_id, private, api = api)
+            _drop_kept_upload(repo_id)
 
         print("Unsloth: Merging to 16bit before OpenVINO export...")
         unsloth_generic_save(
@@ -12727,7 +12882,10 @@ def _unsloth_save_openvino(
 
         if push_to_hub:
             print(f"Unsloth: Uploading OpenVINO model to '{repo_id}' ...")
-            api.upload_folder(
+            _upload_folder_or_keep(
+                api,
+                work_tmp,
+                private,
                 folder_path = final_dir,
                 repo_id = repo_id,
                 repo_type = "model",
