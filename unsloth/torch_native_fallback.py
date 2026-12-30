@@ -91,6 +91,7 @@ def _serve_triton_without_compiler():
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         module.serve_without_compiler()
+        _DRIVER["helper"] = module
     except Exception as exc:
         _DRIVER["log"].debug("Unsloth: Triton keeps its own helper: %r", exc)
 

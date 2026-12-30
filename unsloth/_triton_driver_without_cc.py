@@ -35,6 +35,7 @@ _REMEMBER_SECONDS = 30 * 24 * 3600
 _REFUSED = 4551  # An Application Control policy has blocked this file
 _CLUSTER, _SPREAD, _PDL, _COOPERATIVE, _SHARED_MODE = 4, 5, 6, 2, 18  # CUlaunchAttribute ids
 ARG_CONSTEXPR, ARG_KERNEL, ARG_TUPLE = 0, 1, 2
+IN_USE = False  # True once Triton runs on this file
 _INTS = {
     "i8": "b",
     "i16": "h",
@@ -422,6 +423,8 @@ def launch(
 
 
 def _module():
+    global IN_USE
+    IN_USE = True
     module = types.ModuleType("cuda_utils", __doc__)
     for name in (
         "load_binary", "unload_module", "get_device_capability", "get_device_properties", "get_current_device",
