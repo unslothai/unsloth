@@ -136,6 +136,24 @@ def test_the_mlx_worker_resolves_a_studio_dataset_name_before_the_saved_probe(
     ]
 
 
+@pytest.mark.parametrize("with_validation", [False, True])
+def test_eval_saved_dict_uses_validation_then_test(trainer, tmp_path, with_validation):
+    from datasets import Dataset, DatasetDict
+
+    saved = tmp_path / "saved"
+    data = DatasetDict(train = Dataset.from_list(_ROWS), test = Dataset.from_list(_ROWS[:1]))
+    if with_validation:
+        data["validation"] = Dataset.from_list(_ROWS[:2])
+    data.save_to_disk(str(saved))
+
+    train, held = trainer.load_and_format_dataset(
+        None, local_datasets = [str(saved)], local_eval_datasets = [str(saved)], eval_steps = 0.5
+    )
+
+    assert len(train["dataset"]) == 3
+    assert len(held) == (2 if with_validation else 1)
+
+
 def test_a_saved_to_disk_eval_folder_loads_as_saved(trainer, tmp_path):
     from datasets import Dataset
 

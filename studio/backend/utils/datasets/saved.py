@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 
 
-def load_saved_dataset(path):
+def load_saved_dataset(path, splits: tuple[str, ...] = ("train",)):
     path = Path(path)
     if not _is_saved_dataset(path) and not _is_saved_dataset_dict(path):
         return None
@@ -23,7 +23,11 @@ def load_saved_dataset(path):
         view = path
     dataset = load_from_disk(str(view))
     if isinstance(dataset, DatasetDict):
-        dataset = dataset["train"] if "train" in dataset else next(iter(dataset.values()))
+        # Match local data folders. Keep the old fallback for a separately saved source.
+        key = next((name for name in splits if name in dataset), None)
+        if key is None:
+            key = "train" if "train" in dataset else next(iter(dataset))
+        dataset = dataset[key]
     return with_preparation_version(_plain_rows(dataset))
 
 

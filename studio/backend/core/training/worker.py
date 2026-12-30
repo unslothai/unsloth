@@ -3423,7 +3423,7 @@ def _run_mlx_training(
         from utils.datasets.saved import load_saved_dataset
 
         if len(file_paths) == 1:
-            saved = load_saved_dataset(_resolve_mlx_local_dataset_path(file_paths[0]))
+            saved = load_saved_dataset(_resolve_mlx_local_dataset_path(file_paths[0]), splits)
             if saved is not None:
                 return saved
         all_files = _resolve_mlx_local_dataset_files(file_paths, splits)

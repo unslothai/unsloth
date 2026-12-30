@@ -3609,11 +3609,11 @@ class UnslothTrainer:
         return Path(str(resolve_dataset_path(dataset_file)))
 
     @staticmethod
-    def _load_saved_dataset(file_paths: list):
+    def _load_saved_dataset(file_paths: list, splits: tuple[str, ...] = ("train",)):
         if len(file_paths) != 1:
             return None
         from utils.datasets.saved import load_saved_dataset
-        return load_saved_dataset(UnslothTrainer._resolve_local_path(file_paths[0]))
+        return load_saved_dataset(UnslothTrainer._resolve_local_path(file_paths[0]), splits)
 
     @staticmethod
     def _resolve_local_files(file_paths: list, splits: tuple[str, ...] = ("train",)) -> list[str]:
@@ -3791,7 +3791,7 @@ class UnslothTrainer:
                     logger.info(f"[DEBUG] Dataset cache_files: {dataset.cache_files}\n")
 
                 if local_eval_datasets and eval_enabled:
-                    eval_saved = self._load_saved_dataset(local_eval_datasets)
+                    eval_saved = self._load_saved_dataset(local_eval_datasets, EVAL_SPLITS)
                     eval_all_files = (
                         []
                         if eval_saved is not None
