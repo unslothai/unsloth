@@ -23,7 +23,6 @@ if _TESTS_DIR not in sys.path:
 from test_diffusion_routes import client  # noqa: E402,F401  (fixture)
 
 QUEUE = "/api/inference/images/queue"
-GENERATE = "/api/inference/images/generate"
 
 
 @pytest.fixture
