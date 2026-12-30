@@ -5616,6 +5616,17 @@ class FastBaseModel:
         _attn_class, _attn_supports_sdpa = attention_class_for_load(
             model_class, _builds_remote_class, _remote_class, supports_sdpa
         )
+        from .modelopt_fp8 import move_config_overrides_onto_config
+
+        if user_config is None and not auto_config_from_caller:
+            # flex_attention refuses dropout, so the choice below has to see it.
+            move_config_overrides_onto_config(
+                auto_config,
+                kwargs,
+                only = ("attention_dropout",)
+                if fast_inference
+                else ("attention_dropout", "text_config"),
+            )
         attn_impl = resolve_attention_implementation(
             _attn_class,
             auto_config,
@@ -5680,7 +5691,6 @@ class FastBaseModel:
             keep_task_heads_unquantized,
             modelopt_planner_quantization_config,
             modelopt_rewritten,
-            move_config_overrides_onto_config,
             pop_modelopt_key_mapping,
         )
 
