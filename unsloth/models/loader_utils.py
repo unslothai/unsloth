@@ -5190,6 +5190,46 @@ def _dequantize_bnb_linear_(module):
     _keep_input_dtype(module)
 
 
+def _decode_expert_stacks_(module):
+    """Decode the FP8 and bnb 4-bit expert stacks a module holds itself, not in a linear layer."""
+    from .lora_merge import _FP8_STACKS, _densify_fp8_stack
+
+    dtype = getattr(getattr(module, "config", None), "dtype", None)
+    if dtype not in (torch.float16, torch.float32):
+        dtype = torch.bfloat16
+    count = 0
+    for name, param in list(module._parameters.items()):
+        if param is None or name == "weight":
+            continue
+        fp8 = param.element_size() == 1 and f"{name}_scale_inv" in module._parameters
+        state = getattr(param, "quant_state", None)
+        shape = getattr(param, "_original_shape", None) or getattr(state, "shape", None) or ()
+        if not fp8 and not (type(param).__name__ == "Params4bit" and len(shape) == 3):
+            continue
+        # An evicted layer holds a placeholder, a sharded load only this rank's part.
+        if (
+            param.numel() == 0
+            or param.untyped_storage().nbytes() < param.numel() * param.element_size()
+            or any("preload" in key for key in param.__dict__)
+        ):
+            raise ValueError(
+                f"Unsloth: modules_to_save needs the whole `{name}` of {type(module).__name__}, but offload_layers "
+                "or a sharded load keeps it elsewhere. Load the model without them."
+            )
+        if fp8:
+            if not _densify_fp8_stack(module, name, dtype):
+                raise ValueError(f"Unsloth: modules_to_save cannot decode the FP8 weight `{name}`.")
+            module.__dict__.pop(_FP8_STACKS)
+        else:
+            from unsloth_zoo.temporary_patches.moe_utils_bnb4bit import (
+                _dequantize_bnb4bit_expert_weights,
+            )
+            dense = _dequantize_bnb4bit_expert_weights(param, state.dtype)
+            module._parameters[name] = torch.nn.Parameter(dense, requires_grad = False)
+        count += 1
+    return count
+
+
 def _densify_packed_for_modules_to_save(module):
     """Decode packed weights under `module` in place: PEFT's modules_to_save copies and unfreezes the module."""
     if not isinstance(module, torch.nn.Module):
@@ -5232,6 +5272,7 @@ def _densify_packed_for_modules_to_save(module):
             _dequantize_bnb_linear_(sub)
             count += 1
             continue
+        count += _decode_expert_stacks_(sub)
         for name, param in list(sub._parameters.items()):
             if getattr(param, "packed_format", None) in ("nvfp4", "mxfp8", "fp8_block"):
                 dtype = param.packed_dtype

@@ -3188,6 +3188,7 @@ export const cs = {
         datasetsDescription: "Připravit Datasets a jeho závislosti pro náhledy a zpracování.",
         mediaLabel: "Obrazové a video modely",
         mediaDescription: "Připravit Diffusers a sdílené závislosti modelů.",
+        mediaAutomatic: "Zapnuto automaticky, protože v posledních 14 dnech byl načten model pro obrázky nebo video.",
         advanced: "Pokročilé",
         quantizationLabel: "Předběžné kontroly kvantizace obrazových modelů",
         quantizationDescription: "Zkontrolovat podporu před prvním načtením kvantizovaného obrazového modelu. Může krátkodobě zvýšit využití RAM.",
@@ -10027,6 +10028,9 @@ export const cs = {
       updating: "Aktualizace…",
     },
     deleteImpact: {
+      localCounting: "Zjišťuje se, které soubory patří k tomuto modelu…",
+      localFiles: "Soubory ke smazání: {count} ({size})",
+      localKept: "Nepatří k tomuto modelu, zůstane ve složce: {names}",
       namesPair: "{first} a {second}",
       namesMore: "{first}, {second} a další ({count})",
       blocked: "Jde o sdílené prostředky, které stále potřebuje {models}, takže je zatím nelze odstranit. Nejprve smažte tyto modely.",

@@ -907,10 +907,12 @@ export const InventoryRow = memo(function InventoryRow({
                     .
                   </>
                 ),
+                local: { path: localActionPath, id: row.id },
                 successMessage: `Deleted ${title}`,
                 onConfirm: async () => {
-                  await deleteLocalModel(localActionPath, row.loadId);
+                  const result = await deleteLocalModel(localActionPath, row.id);
                   if (pinId) usePinnedModelsStore.getState().unpinRepo(pinId);
+                  return result;
                 },
                 onDeleted: onChange,
               }

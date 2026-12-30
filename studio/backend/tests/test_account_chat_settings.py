@@ -901,6 +901,7 @@ def test_ml_warmup_is_saved_for_owner_and_shared_with_managed_accounts(client, m
     assert client.get("/settings/ml-warmup").json() == {
         "features": [],
         "effective_features": [],
+        "automatic_features": [],
         "disabled_by_env": False,
     }
     response = client.put(
@@ -912,6 +913,7 @@ def test_ml_warmup_is_saved_for_owner_and_shared_with_managed_accounts(client, m
     assert response.json() == {
         "features": ["text"],
         "effective_features": ["hardware", "text"],
+        "automatic_features": [],
         "disabled_by_env": False,
     }
     assert run_as(OWNER, studio_db.get_app_setting, ML_WARMUP_FEATURES_SETTING_KEY) == ["text"]
@@ -922,8 +924,51 @@ def test_ml_warmup_is_saved_for_owner_and_shared_with_managed_accounts(client, m
     assert client.get("/settings/ml-warmup").json() == {
         "features": ["text"],
         "effective_features": ["hardware", "text"],
+        "automatic_features": [],
         "disabled_by_env": True,
     }
+
+
+def test_media_that_is_on_by_itself_is_shown_and_its_switch_ends_it(client, monkeypatch, tmp_path):
+    from core.inference import page_read_ahead
+    from utils import torch_warmup
+
+    for name in (
+        torch_warmup.DISABLE_ENV_VAR,
+        torch_warmup.IDLE_MEDIA_WARM_ENV_VAR,
+        torch_warmup.DIFFUSERS_PREWARM_DISABLE_ENV_VAR,
+    ):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(torch_warmup, "_media_stack_installed", lambda: True)
+    monkeypatch.setattr(page_read_ahead, "enabled", lambda: True)
+    monkeypatch.setattr(
+        page_read_ahead, "_record_path", lambda kind, account: tmp_path / f"{kind}-{account}.json"
+    )
+
+    def shown(features = None, **payload):
+        if features is None:
+            response = client.get("/settings/ml-warmup")
+        else:
+            response = client.put(
+                "/settings/ml-warmup",
+                headers = {"x-test-account": OWNER.username},
+                json = {"features": features, **payload},
+            )
+        assert response.status_code == 200, response.text
+        got = response.json()
+        return got["features"], got["effective_features"], got["automatic_features"]
+
+    assert shown() == ([], [], [])
+    (tmp_path / "images-a.json").write_text("{}")
+    assert shown() == ([], ["media"], ["media"])
+    kept = {"keep_media_automatic": True}
+    assert shown(["datasets"], **kept) == (["datasets"], ["datasets", "media"], ["media"])
+    assert shown() == (["datasets"], ["datasets", "media"], ["media"])
+    assert shown([], **kept) == ([], ["media"], ["media"])
+    assert shown([]) == ([], [], [])
+    (tmp_path / "video-a.json").write_text("{}")
+    assert shown() == ([], [], [])
+    assert shown(["media"], **kept) == (["media"], ["hardware", "media"], [])
 
 
 @pytest.mark.parametrize("invalid", ["text", True, 1, None, ["unknown"], ["text", 1]])
@@ -951,6 +996,7 @@ def test_every_ml_warmup_selection_round_trips_without_persisting_dependencies(
     expected = {
         "features": selected,
         "effective_features": [name for name in names if name in effective],
+        "automatic_features": [],
         "disabled_by_env": False,
     }
     response = client.put(
