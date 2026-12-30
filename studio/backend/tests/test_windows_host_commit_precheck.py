@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import inspect
+import re
 import sys
 
 import pytest
@@ -543,6 +544,9 @@ class TestWayOut:
         head_dim = 128,
         sidecar_gb = 0,
         ram_gb = 64,
+        commit_gap_mib = 0,
+        card_mib = None,
+        shared = (),
     ):
         monkeypatch.setattr(sys, "platform", "win32")
         monkeypatch.setattr(
@@ -589,7 +593,14 @@ class TestWayOut:
             )
 
         way_out = backend._windows_commit_way_out(
-            cmd, [(0, free_mib)], env, refusal, avail_mib = int(ram_gb * _MIB)
+            cmd,
+            [(0, free_mib)],
+            env,
+            refusal,
+            avail_mib = int(ram_gb * _MIB),
+            commit_gap_mib = commit_gap_mib,
+            card_mib = card_mib,
+            integrated_gpu_ids = shared,
         )
         return way_out, refusal(cmd)
 
@@ -677,6 +688,54 @@ class TestWayOut:
         assert "context of 262,144 tokens would fit" in note and "Virtual memory" in note
         fit = ("--fit-target", str(8 * _MIB + 1024))
         assert self._run(monkeypatch, 17, *fit, others_mib = 8 * _MIB)[0] == (None, note)
+        # An NVIDIA card whose free memory was cut to the commit: --fit-target also keeps that part free.
+        assert self._run(monkeypatch, 17, *fit, commit_gap_mib = 8 * _MIB)[0] == (None, note)
+
+    def test_the_context_named_starts_and_fits(self, monkeypatch):
+        named = 0
+        for room in range(6, 34):
+            (cmd, note), refused = self._run(monkeypatch, room)
+            tokens = re.search(r"context of ([\d,]+) tokens would fit", note)
+            if not refused or not tokens:
+                continue
+            named += 1
+            ctx = int(tokens[1].replace(",", ""))
+            (cmd, note), refused = self._run(monkeypatch, room, ctx = ctx)
+            # It fits as f16, or the same check steps it to q8_0.
+            assert note == "" if cmd is None else "q8_0" in cmd
+            assert cmd is not None or refused is None
+        assert named
+
+    def test_the_page_file_named_is_enough(self, monkeypatch):
+        named = 0
+        for room in range(6, 34):
+            for card in (None, {0: 16 * _MIB}):
+                (_cmd_q8, note), refused = self._run(monkeypatch, room, card_mib = card)
+                more = re.search(r"by about (\d+) GB, under", note)
+                if not refused or not more:
+                    continue
+                named += 1
+                free = (card or {0: 8 * _MIB})[0]
+                (cmd, note), refused = self._run(monkeypatch, room + int(more[1]), free_mib = free)
+                assert note == "" if cmd is None else "q8_0" in cmd
+                assert cmd is not None or refused is None
+        assert named
+
+    def test_a_launch_that_only_passes_the_check_of_the_ram(self, monkeypatch):
+        """262,144 tokens as f16: 8 GB in RAM pass with 17 GB, but the card needs 8 GB of the commit too."""
+        (cmd, note), refused = self._run(monkeypatch, 17, ctx = 262144)
+        assert refused is None and cmd[-4:] == ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+        assert "262,144-token context" in note
+        # Where nothing smaller fits, it starts as before.
+        kv = ("--cache-type-k", "f16")
+        (cmd, note), refused = self._run(monkeypatch, 17, *kv, ctx = 262144)
+        assert refused is None and cmd is None
+        # Over by less than 640 MiB: f16 may well load, so it stays.
+        for room, stepped in ((21.6, False), (21, False), (20.5, True)):
+            (cmd, _), refused = self._run(monkeypatch, room, ctx = 262144)
+            assert refused is None and (cmd is not None) is stepped, room
+        # A chip that shares the RAM is counted as one pool elsewhere.
+        assert self._run(monkeypatch, 17, ctx = 262144, shared = {0}) == ((None, ""), None)
 
     def test_a_larger_page_file_is_no_advice_where_ram_is_short(self, monkeypatch):
         assert "page file" in self._run(monkeypatch, 17)[0][1]
