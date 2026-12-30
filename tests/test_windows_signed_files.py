@@ -256,7 +256,6 @@ def test_the_installers_call_fetches_several_packs_at_once(place, load, monkeypa
 
 
 def _environments(place, kept):
-    """What the installers leave during an update: the new environment, and the old one set aside with its copies."""
     home = place.site.parents[1]
     new = home / "unsloth_studio" / "Lib" / "site-packages"
     old = home / "unsloth_studio.rollback.20261230120000.4711" / "Lib" / "site-packages"
