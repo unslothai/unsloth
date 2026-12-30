@@ -20,7 +20,7 @@ import { runSiblings } from "@/features/library/audio-items";
 import {
   playTrack,
   toggleTrack,
-  usePlayback,
+  usePlaybackOf,
 } from "@/features/library/audio-playback";
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { formatActivityTime } from "@/features/library/format";
@@ -33,6 +33,7 @@ import { StopIcon } from "@/lib/media-control-icons";
 import { extended, toggled } from "@/lib/strip-selection";
 import { displayDay, useTimeFormat, useTimeZone } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
+import type { AudioGalleryClip } from "../api";
 import { formatSeconds } from "../components/waveform-peaks";
 import type { RecordStep } from "../records/record-page";
 import {
@@ -135,7 +136,7 @@ function PlainArt({
   size,
   yields,
 }: { item: LibraryItem; size: ArtSize; yields: boolean }) {
-  const { track, playing } = usePlayback();
+  const playing = usePlaybackOf(item.id) === "playing";
   const tool = toolOf(item);
   return (
     <IconTile
@@ -146,7 +147,7 @@ function PlainArt({
       }
       size={size}
       yields={yields}
-      bare={yields && playing && track?.id === item.id}
+      bare={yields && playing}
     />
   );
 }
@@ -164,20 +165,33 @@ export const dayOf = (ts: number) => {
   });
 };
 
-export function clipsFound(items: readonly LibraryItem[], query: string) {
-  const words = query.trim().toLowerCase();
-  if (!words) return items;
-  return items.filter((item) =>
-    [
-      recordTitle(item),
-      item.media?.prompt ?? "",
-      item.audio?.voiceName ?? "",
-      item.audio?.style ?? "",
-    ]
-      .join(" ")
-      .toLowerCase()
-      .includes(words),
+const plain = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
+
+/** The library lists only the start of a long script. */
+export function clipTexts(
+  items: readonly LibraryItem[],
+  clips: readonly Pick<AudioGalleryClip, "id" | "prompt">[],
+): string[] {
+  const scripts = new Map(clips.map(({ id, prompt }) => [`audio:${id}`, prompt]));
+  return items.map((item) =>
+    plain(
+      [
+        recordTitle(item),
+        (item.media?.promptCut && scripts.get(item.id)) || item.media?.prompt,
+        item.audio?.voiceName,
+        item.audio?.style,
+      ].join(" "),
+    ),
   );
+}
+
+export function clipsFound(
+  items: readonly LibraryItem[],
+  texts: readonly string[],
+  query: string,
+) {
+  const words = plain(query);
+  return words ? items.filter((_, i) => texts[i].includes(words)) : items;
 }
 
 export function ClipList({
@@ -339,9 +353,9 @@ const ClipRow = memo(function ClipRow({
   const favorite = useLibraryFavoritesStore((state) => state.ids.has(item.id));
   const all = useMemo(() => members(item, items), [item, items]);
   const track = useMemo(() => recordTrack(item, all), [item, all]);
-  const playback = usePlayback();
-  const loaded = playback.track?.id === track.id && !playback.ended;
-  const playing = loaded && playback.playing;
+  const playback = usePlaybackOf(track.id);
+  const loaded = playback !== "off";
+  const playing = playback === "playing";
   const title = recordTitle(item);
   const [menu, setMenu] = useState(false);
   const plainArt = usePlainArt();

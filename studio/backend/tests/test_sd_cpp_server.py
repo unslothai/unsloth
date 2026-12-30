@@ -8,6 +8,8 @@ from __future__ import annotations
 import base64
 import logging
 import io
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -140,6 +142,7 @@ def patched(monkeypatch):
     monkeypatch.setattr(srv, "forget_pid", lambda pid: None)
     monkeypatch.setattr(srv, "child_popen_kwargs", lambda: {})
     monkeypatch.setattr(srv, "windows_hidden_subprocess_kwargs", lambda: {})
+    monkeypatch.setattr(srv, "listener_is_ours", lambda *a, **k: (True, ""))
     return monkeypatch
 
 
@@ -148,6 +151,13 @@ def _server_with(popen, client):
     s._client = client
     s._process = popen
     s.port = 1234
+    return s
+
+
+def _server_on(child, port):
+    s = SdCppServer("/x/sd-server")
+    s._process = child
+    s.port = port
     return s
 
 
@@ -542,108 +552,43 @@ def test_diagnostic_tail_is_bounded():
     assert len(srv._diagnostic_tail(lines)) <= 1500
 
 
-def test_readiness_refuses_a_port_held_by_another_process(patched):
-    # The free port can be taken before sd-server binds it, and llama.cpp also answers /v1/models 200.
-    import types
+def test_readiness_check_is_best_effort(idle_child, monkeypatch):
+    psutil = pytest.importorskip("psutil")
 
-    popen = _FakePopen(lines = ["loading model"])
-    patched.setattr(srv.subprocess, "Popen", lambda *a, **k: popen)
-    s = _server_with(popen, _FakeClient(get = lambda url: _Resp(200, {"model": {}})))
+    def _denied(*_a, **_k):
+        raise psutil.AccessDenied()
 
-    fake_psutil = types.SimpleNamespace(
-        CONN_LISTEN = "LISTEN",
-        net_connections = lambda kind = "inet": [
-            types.SimpleNamespace(
-                laddr = types.SimpleNamespace(port = s.port),
-                status = "LISTEN",
-                pid = popen.pid + 1000,
-            )
-        ],
-        Process = lambda pid: types.SimpleNamespace(parent = lambda: None),
+    monkeypatch.setattr(psutil.Process, "net_connections", _denied, raising = False)
+    for everyone in (_denied, lambda kind = "inet": [_row("LISTEN", None)]):
+        monkeypatch.setattr(psutil, "net_connections", everyone)
+        assert _server_on(idle_child, _PORT)._port_is_ours() is True
+
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    assert _server_on(idle_child, _PORT)._port_is_ours() is True
+
+
+def test_a_server_that_listens_itself_needs_no_process_scan(monkeypatch):
+    psutil = pytest.importorskip("psutil")
+
+    # Recorded, not raised: the check swallows exceptions.
+    scans = []
+    monkeypatch.setattr(
+        psutil.Process, "children", lambda *_a, **_k: scans.append("children") or []
     )
-    patched.setitem(__import__("sys").modules, "psutil", fake_psutil)
-    assert s._port_is_ours() is False
-
-
-def test_readiness_accepts_our_own_child_and_its_descendants(patched):
-    import types
-
-    popen = _FakePopen()
-    s = _server_with(popen, _FakeClient(get = lambda url: _Resp(200, {})))
-
-    def _conns(owner_pid):
-        return [
-            types.SimpleNamespace(
-                laddr = types.SimpleNamespace(port = s.port), status = "LISTEN", pid = owner_pid
-            )
-        ]
-
-    patched.setitem(
-        __import__("sys").modules,
-        "psutil",
-        types.SimpleNamespace(
-            CONN_LISTEN = "LISTEN",
-            net_connections = lambda kind = "inet": _conns(popen.pid),
-            Process = lambda pid: types.SimpleNamespace(parent = lambda: None),
-        ),
+    monkeypatch.setattr(psutil, "net_connections", lambda *_a, **_k: scans.append("sockets") or [])
+    code = (
+        "import socket, time; s = socket.create_server(('127.0.0.1', 0)); "
+        "print(s.getsockname()[1], flush = True); time.sleep(60)"
     )
-    assert s._port_is_ours() is True
-
-    child_pid = popen.pid + 7
-
-    def _process(pid):
-        if pid == child_pid:
-            return types.SimpleNamespace(
-                parent = lambda: types.SimpleNamespace(pid = popen.pid, parent = lambda: None)
-            )
-        return types.SimpleNamespace(parent = lambda: None)
-
-    patched.setitem(
-        __import__("sys").modules,
-        "psutil",
-        types.SimpleNamespace(
-            CONN_LISTEN = "LISTEN",
-            net_connections = lambda kind = "inet": _conns(child_pid),
-            Process = _process,
-        ),
-    )
-    assert s._port_is_ours() is True
-
-
-def test_readiness_check_is_best_effort(patched):
-    # No psutil, an unreadable owner pid, or a raising lookup must never fail a healthy start.
-    import types
-
-    popen = _FakePopen()
-    s = _server_with(popen, _FakeClient(get = lambda url: _Resp(200, {})))
-
-    patched.setitem(__import__("sys").modules, "psutil", None)
-    assert s._port_is_ours() is True
-
-    def _boom(kind = "inet"):
-        raise PermissionError("not allowed")
-
-    patched.setitem(
-        __import__("sys").modules,
-        "psutil",
-        types.SimpleNamespace(CONN_LISTEN = "LISTEN", net_connections = _boom),
-    )
-    assert s._port_is_ours() is True
-
-    # Owner pid not visible (common for another user's process): unknown, so keep going.
-    patched.setitem(
-        __import__("sys").modules,
-        "psutil",
-        types.SimpleNamespace(
-            CONN_LISTEN = "LISTEN",
-            net_connections = lambda kind = "inet": [
-                types.SimpleNamespace(
-                    laddr = types.SimpleNamespace(port = s.port), status = "LISTEN", pid = None
-                )
-            ],
-        ),
-    )
-    assert s._port_is_ours() is True
+    # A Windows venv's python.exe is only a launcher: the listener would be its child.
+    python = getattr(sys, "_base_executable", None) or sys.executable
+    child = subprocess.Popen([python, "-c", code], stdout = subprocess.PIPE, text = True)
+    try:
+        assert _server_on(child, int(child.stdout.readline()))._port_is_ours() is True
+        assert scans == []
+    finally:
+        child.kill()
+        child.wait()
 
 
 def test_readiness_refuses_a_hidden_owner_when_our_child_is_not_listening(monkeypatch):
@@ -668,9 +613,7 @@ def test_readiness_refuses_a_hidden_owner_when_our_child_is_not_listening(monkey
     threading.Thread(target = squatter.serve_forever, daemon = True).start()
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
-        s = srv.SdCppServer.__new__(srv.SdCppServer)
-        s._process = child
-        s.port = squatter.server_address[1]
+        s = _server_on(child, squatter.server_address[1])
         real = psutil.net_connections
         psutil.net_connections = lambda kind = "inet": [c._replace(pid = None) for c in real(kind = kind)]
         try:
@@ -691,10 +634,7 @@ def test_readiness_refuses_a_child_that_already_exited():
 
     child = subprocess.Popen([sys.executable, "-c", "pass"])
     child.wait()
-    s = srv.SdCppServer.__new__(srv.SdCppServer)
-    s._process = child
-    s.port = 1234
-    assert s._port_is_ours() is False
+    assert _server_on(child, 1234)._port_is_ours() is False
 
 
 # ── Windows: psutil can misdescribe our own live listener (#15022) ──
@@ -735,10 +675,7 @@ def _owner_check(monkeypatch, child, *, own, everyone, windows):
         psutil.Process, "net_connections", lambda self, kind = "inet": own, raising = False
     )
     monkeypatch.setattr(psutil, "net_connections", lambda kind = "inet": everyone)
-    s = srv.SdCppServer.__new__(srv.SdCppServer)
-    s._process = child
-    s.port = _PORT
-    return s._port_is_ours()
+    return _server_on(child, _PORT)._port_is_ours()
 
 
 @pytest.mark.parametrize("windows", [True, False])

@@ -12,7 +12,7 @@ import time
 import weakref
 from pathlib import Path
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
-from typing import Callable, List, Optional
+from typing import Annotated, Callable, List, Literal, Optional
 from loggers import get_logger
 from utils.lazy_model import BaseModel
 from utils.scan_memo import in_scan_memo
@@ -2538,6 +2538,10 @@ async def scan_diffusion_loras(
     family: Optional[str] = Query(
         default = None, description = "Filter to LoRAs compatible with this diffusion family"
     ),
+    h3_task: Annotated[
+        Optional[Literal["fl2va", "ref2va"]],
+        Query(description = "Leave out LoRAs made for the other of the two MiniMax-H3 models"),
+    ] = None,
     current_subject: str = Depends(get_current_subject),
 ):
     """List diffusion image LoRA adapters for the Images workflow.
@@ -2549,7 +2553,7 @@ async def scan_diffusion_loras(
     """
     from core.inference import diffusion_lora
 
-    entries = await asyncio.to_thread(diffusion_lora.list_loras, family = family)
+    entries = await asyncio.to_thread(diffusion_lora.list_loras, family = family, task = h3_task)
     # Two-expert video models take only high/low-noise pairs, others only single adapters.
     two_expert = diffusion_lora.two_expert_family(family)
     entries = [e for e in entries if bool(e.weight_name_2) == two_expert]
@@ -3089,6 +3093,7 @@ async def delete_finetuned_model(
                 else []
             )
             held += list(getattr(backend, "loaded_repo_ids", tuple)())
+            held += list(getattr(backend, "loaded_files", tuple)())
             if any(h and _loaded_model_matches_deleted_path(str(h), target_path) for h in held):
                 raise HTTPException(
                     status_code = 400,
@@ -3096,7 +3101,10 @@ async def delete_finetuned_model(
                 )
             if any(
                 _loading_model_matches_deleted_path(lid, target_path)
-                for lid in getattr(backend, "loading_repo_ids", tuple)()
+                for lid in (
+                    *getattr(backend, "loading_repo_ids", tuple)(),
+                    *getattr(backend, "loading_files", tuple)(),
+                )
             ):
                 raise HTTPException(
                     status_code = 409,

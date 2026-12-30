@@ -862,6 +862,7 @@ export const th = {
     ask: "{tool} ต้องการเชื่อมต่อกับ {host}",
     upload: "{tool} ส่ง {size} ไปยัง {host} แล้ว และต้องการส่งเพิ่ม",
     page: "โมเดลต้องการเปิด {host}",
+    pickSites: "อนุญาตสำหรับข้อความนี้:",
     allow: "อนุญาตในแชตนี้",
     always: "อนุญาตเสมอ",
     deny: "ปฏิเสธ",
@@ -2859,8 +2860,16 @@ export const th = {
           "ขีดจำกัดที่เล็กลงจะใช้หน่วยความจำน้อยลง การบันทึกที่ใส่ไม่พอต้องใช้ขีดจำกัดที่สูงขึ้นหรืออัตโนมัติ ใช้กับ Qwen3-ASR ในเสียงพูดและถอดเสียง",
         sttContextTokens: "{count} โทเค็น",
         sttDeviceAuto: "GPU เมื่อพร้อมใช้งาน",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM ของ CPU",
-        sttDeviceAutoDescription: "ใช้ GPU เมื่อมี หากไม่มีให้ใช้ CPU",
+        sttDeviceAutoDescription:
+          "ใช้ GPU เมื่อมีที่ว่างเหลือจากโมเดลแชต หากไม่มีให้ใช้ CPU",
+        sttDeviceGpuDescription:
+          "ใช้ GPU เสมอ หากโมเดลแชตใช้หน่วยความจำจนเต็มแล้ว แชตจะช้าลงมาก",
+        sttDeviceBesideChat:
+          "ตอนนี้ทำงานบน CPU เพราะโมเดลแชตใช้หน่วยความจำ GPU อยู่ เลือก GPU เพื่อเปลี่ยน",
+        sttDeviceSlowOnCpu:
+          "โมเดลนี้ทำงานช้าบน CPU และอาจใช้เวลานานกว่าความยาวของเสียงหลายเท่า โมเดลที่เล็กกว่าเร็วกว่ามาก",
         sttDeviceCpuDescription:
           "เก็บโมเดลไว้ใน RAM ของระบบ การถอดเสียงจะช้ากว่า แต่ไม่ใช้หน่วยความจำ GPU",
         sttModelSearchPlaceholder: "ค้นหาโมเดลใดก็ได้บน HF",
@@ -3078,6 +3087,7 @@ export const th = {
         datasetsDescription: "เตรียม Datasets และไลบรารีที่จำเป็นสำหรับการแสดงตัวอย่างและการประมวลผล",
         mediaLabel: "โมเดลรูปภาพและวิดีโอ",
         mediaDescription: "เตรียม Diffusers และไลบรารีที่โมเดลใช้ร่วมกัน",
+        mediaAutomatic: "เปิดโดยอัตโนมัติเนื่องจากมีการโหลดโมเดลรูปภาพหรือวิดีโอในช่วง 14 วันที่ผ่านมา",
         advanced: "ขั้นสูง",
         quantizationLabel: "การตรวจสอบเบื้องต้นสำหรับการควอนไทซ์รูปภาพ",
         quantizationDescription: "ตรวจสอบการรองรับก่อนโหลดโมเดลรูปภาพที่ผ่านการควอนไทซ์เป็นครั้งแรก อาจเพิ่มการใช้ RAM ชั่วครู่",
@@ -8458,6 +8468,8 @@ export const th = {
       queueStoppedDescription: "ขั้นตอนเปรียบเทียบล้มเหลว จึงไม่ได้ส่งพรอมต์ที่เหลือ",
       queueProgress: "พรอมต์ {current} / {total}",
       queuePausedDescription: "ส่งพรอมต์ถัดไปไม่ได้ ดำเนินการคิวต่อเพื่อลองอีกครั้ง",
+      messageNotSent: "ยังไม่ได้ส่งข้อความ",
+      documentFailedDescription: "ประมวลผล {name} ไม่สำเร็จ คุณยังส่งโดยไม่มีไฟล์นี้ได้",
       messageNotQueued: "ข้อความไม่ได้ถูกเพิ่มลงในคิว",
       messageNotQueuedDescription: "แชทหรือการตั้งค่ามีการเปลี่ยนแปลง โปรดส่งอีกครั้ง",
       queueStartFailed: "ไม่สามารถเริ่มคิวพรอมต์ได้",
@@ -9709,6 +9721,9 @@ export const th = {
       updating: "กำลังอัปเดต…",
     },
     deleteImpact: {
+      localCounting: "กำลังตรวจสอบว่าไฟล์ใดเป็นของโมเดลนี้…",
+      localFiles: "ไฟล์ที่จะถูกลบ: {count} ({size})",
+      localKept: "ไม่ใช่ส่วนของโมเดลนี้ จะยังอยู่ในโฟลเดอร์: {names}",
       namesPair: "{first} และ {second}",
       namesMore: "{first}, {second} และอีก {count} รายการ",
       blocked: "รายการเหล่านี้เป็นไฟล์ที่ใช้ร่วมกันซึ่ง {models} ยังต้องใช้ จึงยังลบไม่ได้ ให้ลบโมเดลเหล่านั้นก่อน",

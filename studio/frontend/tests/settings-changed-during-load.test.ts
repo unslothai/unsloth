@@ -21,10 +21,11 @@ const {
 } = await import("../src/features/chat/stores/chat-runtime-store.ts");
 const { snapshotQueuedChatRunSettings } = await import("../src/features/chat/utils/queued-chat-run-settings.ts");
 const { withRunThreadScopedSettings } = await import("../src/features/chat/utils/thread-scoped-settings.ts");
-const { BUILTIN_PRESETS, applyPresetForProvider, editedSamplingKey, getPresetSource, mergeBackendRecommendedInference } =
+const { BUILTIN_PRESETS, applyPresetForProvider, editedSamplingKey, getPresetSource, mergeBackendRecommendedInference, recommendedValuesForPick } =
   await import("../src/features/chat/presets/preset-policy.ts");
 const { DEFAULT_INFERENCE_PARAMS } = await import("../src/features/chat/types/runtime.ts");
 const { recommendedSampling } = await import("../src/features/chat/lib/sampling-memory.ts");
+const { resolveQwenThinkingParams } = await import("../src/features/chat/utils/qwen-sampling-table.ts");
 
 type Params = Record<string, unknown>;
 const live = useChatRuntimeStore.getState;
@@ -35,28 +36,39 @@ const elapse = mockElapsedTime(async () => {
   await import("./helpers/store-stubs/chat-history-storage.ts");
 });
 const [A, B, C] = ["northwind/Harbor-4B-GGUF", "northwind/Lantern-7B-GGUF", "northwind/Meadow-2B-GGUF"];
+const QWEN = "unsloth/Qwen3.5-4B-GGUF";
 const RECOMMENDED: Record<string, object> = {
   [A]: { temperature: 0.7, top_p: 0.8, top_k: 20 },
   [B]: { temperature: 1, top_p: 0.95, top_k: 64 },
   [C]: { temperature: 0.4, top_p: 0.5, top_k: 10 },
+  [QWEN]: { temperature: 1, top_p: 0.95, top_k: 20 },
 };
 const PIRATE = {
   name: "Pirate",
   params: { ...DEFAULT_INFERENCE_PARAMS, temperature: 0.15, topK: 7, systemPrompt: "Talk like a pirate." },
 };
 
-function loaded(id: string) {
+function loaded(id: string, context = 32768) {
   live().setParams(
     mergeBackendRecommendedInference({
       current: live().params,
-      response: { inference: RECOMMENDED[id], is_gguf: true, context_length: 32768 },
+      response: { inference: RECOMMENDED[id], is_gguf: true, context_length: context },
       modelId: id,
       presetSource: live().activePresetSource,
       presetEditedKeys: live().presetEditedKeys,
-      loadedContextLength: 32768,
+      loadedContextLength: context,
     }),
-    { fromModelDefaults: true, maxTokensCap: 32768 },
+    { fromModelDefaults: true, maxTokensCap: context },
   );
+}
+
+function arriveWithThinkingOff(id: string) {
+  const context = id === QWEN ? 65536 : 32768;
+  loaded(id, context);
+  useChatRuntimeStore.setState({ supportsReasoning: id === QWEN, reasoningEnabled: false });
+  const { params, activePresetSource, presetEditedKeys } = live();
+  const thinking = recommendedValuesForPick(resolveQwenThinkingParams(id, false), activePresetSource, presetEditedKeys);
+  if (thinking) live().setParams({ ...params, ...thinking }, { fromModelDefaults: true, maxTokensCap: context });
 }
 
 function change(values: Params) {
@@ -439,11 +451,11 @@ const STORED = ["systemPrompt", "systemVariables", "seed", "repetitionPenalty"];
 const only = (values: Params, keys: string[]) => Object.fromEntries(keys.map((key) => [key, values[key]]));
 const row = (id: string) => only((threadRows.rows.get(id) ?? {}) as Params, STORED);
 
-async function during(id: string, act: () => void | Promise<void>, end: "arrives" | "fails" = "arrives") {
+async function during(id: string, act: () => void | Promise<void>, end: "arrives" | "fails" = "arrives", load = () => loaded(id)) {
   const lease = live().beginModelLoading("loading")!;
   pick(id);
   await act();
-  if (end === "arrives") loaded(id);
+  if (end === "arrives") load();
   const { checkpoint } = live().params;
   useChatRuntimeStore.setState({ loadedSampling: recommendedSampling(RECOMMENDED[checkpoint] as Params, DEFAULT_INFERENCE_PARAMS) });
   stop(id);
@@ -702,7 +714,7 @@ for (const [now, end] of [["other", "arrives"], [null, "arrives"], ["other", "fa
   });
 }
 
-async function askThen(id: string, act: () => void | Promise<void>, end: "arrives" | "fails" = "arrives", pickedFirst = id) {
+async function askThen(id: string, act: () => void | Promise<void>, end: "arrives" | "fails" = "arrives", pickedFirst = id, load = () => loaded(id)) {
   let first = live();
   const queued: Array<(id: string) => Params> = [];
   await during(id, async () => {
@@ -714,7 +726,7 @@ async function askThen(id: string, act: () => void | Promise<void>, end: "arrive
     queued.push(queue());
     openNewChat();
     await act();
-  }, end);
+  }, end, load);
   const direct = withLoadedModelOverrides(withRunThreadScopedSettings(live(), first), live()).params as unknown as Params;
   return [direct, ...queued.map((params) => params(live().params.checkpoint))].map((params) => only(params, ALL));
 }
@@ -764,6 +776,41 @@ test("a waiting question gets the recommendation of a new model, not a slider mo
     }
   }
 });
+
+for (const remember of [true, false]) {
+  for (const [id, before] of [[B, {}], [B, OF_A], [QWEN, {}], [QWEN, OF_A]] as const) {
+    const moved = Object.keys(before).length > 0;
+    test(`with Remember settings per model ${remember ? "on" : "off"} a question waiting for ${id} is sent as if nothing was moved${moved ? " again" : ""} after it`, async () => {
+      const answered = async (act: () => void) => {
+        live().setRememberParamsPerModel(remember);
+        openNewChat();
+        pickPreset(BUILTIN_PRESETS[0]);
+        useChatRuntimeStore.setState({ paramsByModel: {}, params: DEFAULT_INFERENCE_PARAMS, reasoningEnabled: false });
+        loaded(A);
+        change(before);
+        return askThen(id, act, "arrives", id, () => arriveWithThinkingOff(id));
+      };
+      const own = await answered(() => {});
+      if (id === QWEN && !moved) assert.deepEqual(only(own[0], ["temperature", "topP", "maxTokens"]), { temperature: 0.7, topP: 0.8, maxTokens: 65536 });
+      assert.deepEqual(await answered(() => change({ maxTokens: 3333 })), own);
+      assert.deepEqual(await answered(() => change(TYPED)), own);
+      assert.deepEqual(await answered(() => pickPreset(PIRATE)), own);
+    });
+  }
+}
+
+for (const changed of [false, true]) {
+  test(`queued questions keep Thinking on when Qwen loads with it off${changed ? " after a preset change" : ""}`, async () => {
+    loaded(A);
+    useChatRuntimeStore.setState({ reasoningEnabled: true });
+    const [first, ...queued] = await askThen(QWEN, () => {
+      if (changed) pickPreset(PIRATE);
+    }, "arrives", QWEN, () => arriveWithThinkingOff(QWEN));
+    const sampling = (p: Params) => [p.temperature, p.topP, p.maxTokens];
+    assert.deepEqual(sampling(first), [0.7, 0.8, 65536]);
+    for (const question of queued) assert.deepEqual(sampling(question), [1, 0.95, 65536]);
+  });
+}
 
 test("a waiting question gets the settings of the third model when that one was picked meanwhile", async () => {
   const ofC = { ...OF_B, systemPrompt: "Of the third.", topK: 5 };

@@ -887,6 +887,7 @@ export const fa = {
     ask: "{tool} می‌خواهد به {host} وصل شود.",
     upload: "{tool} مقدار {size} به {host} فرستاده و می‌خواهد بیشتر بفرستد.",
     page: "مدل می‌خواهد {host} را باز کند.",
+    pickSites: "اجازه برای این پیام:",
     allow: "اجازه در این گفت‌وگو",
     always: "همیشه اجازه بده",
     deny: "رد",
@@ -2937,9 +2938,16 @@ export const fa = {
           "محدودیت‌های کوچک‌تر حافظهٔ کمتری مصرف می‌کنند. ضبط‌هایی که جا نمی‌شوند به محدودیت بالاتر یا خودکار نیاز دارند. برای Qwen3-ASR در صدا و رونویسی اعمال می‌شود.",
         sttContextTokens: "{count} توکن",
         sttDeviceAuto: "GPU در صورت وجود",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM پردازنده (CPU)",
         sttDeviceAutoDescription:
-          "در صورت وجود GPU از آن استفاده می‌شود و در غیر این صورت از CPU.",
+          "اگر کنار مدل گفتگو جا باشد از GPU استفاده می‌شود و در غیر این صورت از CPU.",
+        sttDeviceGpuDescription:
+          "همیشه از GPU استفاده می‌شود. اگر مدل گفتگو آن را پر کرده باشد، گفتگو بسیار کندتر می‌شود.",
+        sttDeviceBesideChat:
+          "فعلاً روی CPU اجرا می‌شود، چون مدل گفتگو از حافظهٔ GPU استفاده می‌کند. برای تغییر، GPU را انتخاب کنید.",
+        sttDeviceSlowOnCpu:
+          "این مدل روی CPU کند است و ممکن است چند برابر مدت ضبط طول بکشد. مدل کوچک‌تر بسیار سریع‌تر است.",
         sttDeviceCpuDescription:
           "مدل در RAM سیستم نگه داشته می‌شود. رونویسی کندتر است، اما از حافظهٔ GPU استفاده نمی‌شود.",
         sttModelSearchPlaceholder: "جستجوی هر مدلی در HF",
@@ -3167,6 +3175,7 @@ export const fa = {
         datasetsDescription: "Datasets و وابستگی‌های آن را برای پیش‌نمایش و پردازش آماده کنید.",
         mediaLabel: "مدل‌های تصویر و ویدیو",
         mediaDescription: "Diffusers و وابستگی‌های مشترک مدل‌ها را آماده کنید.",
+        mediaAutomatic: "به‌طور خودکار روشن است، چون در ۱۴ روز گذشته یک مدل تصویر یا ویدیو بارگذاری شده است.",
         advanced: "پیشرفته",
         quantizationLabel: "بررسی‌های اولیهٔ کوانتیزه‌سازی تصویر",
         quantizationDescription: "پیش از نخستین بارگذاری مدل تصویر کوانتیزه‌شده، پشتیبانی را بررسی کنید. ممکن است مصرف RAM را برای مدت کوتاهی افزایش دهد.",
@@ -8715,6 +8724,8 @@ export const fa = {
       queueStoppedDescription: "یکی از مراحل مقایسه ناموفق بود؛ پرامپت‌های باقی‌مانده ارسال نشدند.",
       queueProgress: "پرامپت {current} / {total}",
       queuePausedDescription: "پرامپت بعدی ارسال نشد. برای تلاش دوباره، صف را از سر بگیرید.",
+      messageNotSent: "پیام ارسال نشد",
+      documentFailedDescription: "پردازش {name} انجام نشد. همچنان می‌توانید بدون آن ارسال کنید.",
       messageNotQueued: "پیام به صف اضافه نشد",
       messageNotQueuedDescription: "گفتگو یا تنظیمات تغییر کرده است. دوباره ارسالش کنید.",
       queueStartFailed: "شروع صف پرامپت ممکن نشد",
@@ -9973,6 +9984,9 @@ export const fa = {
       updating: "در حال به‌روزرسانی…",
     },
     deleteImpact: {
+      localCounting: "در حال بررسی فایل‌های متعلق به این مدل…",
+      localFiles: "فایل‌هایی که حذف می‌شوند: {count} ({size})",
+      localKept: "جزو این مدل نیست و در پوشه می‌ماند: {names}",
       namesPair: "{first} و {second}",
       namesMore: "{first}، {second} و {count} مورد دیگر",
       blocked: "این‌ها دارایی‌های مشترکی هستند که {models} هنوز به آن‌ها نیاز دارد، بنابراین فعلاً حذف نمی‌شوند. ابتدا آن مدل‌ها را حذف کنید.",

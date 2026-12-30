@@ -910,6 +910,24 @@ def test_the_exact_resident_shortcut_never_answers_for_a_gguf(
         assert [p.gguf_filename for _o, p in loads] == [f"flux1-dev-{preferred}.gguf"]
 
 
+@pytest.mark.parametrize(
+    "files, want",
+    [
+        (
+            ("minimax_h3_ref2va_pruned-Q6_K", "minimax_h3_fl2va_pruned-Q4_K"),
+            "minimax_h3_fl2va_pruned-Q4_K",
+        ),
+        (("minimax_h3_ref2va_pruned-Q6_K",), "minimax_h3_ref2va_pruned-Q6_K"),
+    ],
+)
+def test_a_bare_h3_name_is_the_text_and_frames_file(catalog, tmp_path, files, want):
+    for stem in files:
+        (tmp_path / f"{stem}.gguf").write_bytes(b"\0")
+    catalog.append(_gguf_info("unsloth/MiniMax-H3-GGUF", tmp_path, task = mas.VIDEO_TASK))
+    pick = mas.resolve_local_media_model("unsloth/MiniMax-H3-GGUF", task = mas.VIDEO_TASK)
+    assert pick.gguf_filename == f"{want}.gguf"
+
+
 def test_a_bare_single_file_directory_is_planned_as_the_load_reads_it(
     catalog, tmp_path, monkeypatch
 ):
@@ -1528,7 +1546,7 @@ def test_a_pre_switch_refusal_evicts_nothing(flux, enabled, backend, loads):
             ("unsloth/MiniMax-H3-GGUF", "ref2va/minimax_h3_ref2va-Q4_K_M.gguf"),
             {"first_frame": "data:image/png;base64,AAAA"},
             400,
-            "Ref2VA partition",
+            "loaded for references",
         ),
     ],
 )

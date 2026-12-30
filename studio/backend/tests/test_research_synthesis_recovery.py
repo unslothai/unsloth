@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 from types import SimpleNamespace
 
 import pytest
@@ -101,13 +102,59 @@ def _run_synthesis(monkeypatch, *, synthesis, recovery) -> dict:
             return synthesis
         if phase == "synthesis_recovery":
             return recovery
-        return "not json", "", "stop", None
+        return "not json", "", "stop", {"prompt_tokens": 70, "completion_tokens": 7}
 
     monkeypatch.setattr(supervisor, "_stream_completion", fake_stream_completion)
     asyncio.run(supervisor._research(claimed))
     finished = research_db.get_run("run-1")
     finished["phases"] = phases
     return finished
+
+
+@pytest.mark.parametrize(
+    ("recovery_finish", "recovery_usage", "expected"),
+    [
+        ("length", {"prompt_tokens": 8, "completion_tokens": 2}, ["998", "5", "1003"]),
+        ("stop", {"prompt_tokens": 8, "completion_tokens": 2}, ["8", "2", "10"]),
+        ("stop", None, None),
+    ],
+)
+def test_account_counts_only_the_delivered_report(
+    research_home, monkeypatch, recovery_finish, recovery_usage, expected
+):
+    from storage.profile_stats_db import compute_profile_stats, export_usage_csv
+
+    finished = _run_synthesis(
+        monkeypatch,
+        synthesis = (FIRST_DRAFT, "", "length", {"prompt_tokens": 998, "completion_tokens": 5}),
+        recovery = (SHORTER_DRAFT, "", recovery_finish, recovery_usage),
+    )
+    message_id = finished["assistantMessageId"]
+    message = studio_db.get_chat_message("thread-1", message_id)
+    assert "contextUsage" not in message["metadata"]
+    if expected is None:
+        assert "researchUsage" not in message["metadata"]
+        assert len(export_usage_csv().splitlines()) == 1
+        return
+
+    def check_usage():
+        stats = compute_profile_stats(days = 1)
+        assert stats["totals"]["chatTokens"] == stats["daily"][0]["tokens"] == int(expected[2])
+        assert stats["totals"]["apiTokens"] == 0
+        _, row = csv.reader(export_usage_csv().splitlines())
+        assert row[2:] == ["chat", "local-model", *expected, "0"]
+
+    check_usage()
+    studio_db.fork_chat_thread(
+        "thread-1", message_id, "copy", message["createdAt"] + 1, iter(["u", "a"]).__next__
+    )
+    # A fork drops researchRunId, so synthesis counts must stay out of context calibration.
+    copy = studio_db.get_chat_message("copy", "a")
+    assert "contextUsage" not in copy["metadata"]
+    assert copy["metadata"]["researchUsage"] == message["metadata"]["researchUsage"]
+    check_usage()
+    studio_db.delete_chat_threads(["copy", "thread-1"])
+    check_usage()
 
 
 def test_an_empty_recovery_does_not_discard_the_report_it_was_rescuing(research_home, monkeypatch):

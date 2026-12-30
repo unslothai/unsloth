@@ -633,6 +633,36 @@ def test_windows_grows_only_the_launches_timed_on_a_12gb_card(tmp_path):
         assert on[cell][2] == off[cell][2], cell
 
 
+def test_a_chosen_8_bit_cache_keeps_autos_context_on_windows(tmp_path):
+    cell = "cuda-win|qwen4_35b_a3b_iq3xxs_v35|v12|g4|r64|"
+    q8 = {"page": {"kv": "q8_0"}, "typed": {"extra_args": ("-ctk", "q8_0", "-ctv", "q8_0")}}
+    profiles = {
+        f"{card}_{how}": {**have, **asked, "server_runs": 1}
+        for card, have in (("w30", {**W12_30, "free_mib": 10600}), ("w50", W12))
+        for how, asked in q8.items()
+    }
+    profiles["least"] = {**W12_30, "free_mib": 10599, "kv": "q8_0"}
+    cells = [cell + name for name in profiles]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    on, off = H.plan_variants(
+        tmp_path,
+        [(cells, {}, release), (cells, {"UNSLOTH_QWEN4_LONG_CONTEXT_Q8": "0"}, release)],
+        profiles,
+    )
+    for name in profiles:
+        (row, _, argv), was = on[cell + name], off[cell + name][2]
+        assert _flag(was, "-c") == "32768", name
+        if name == "least":
+            assert argv == was
+            continue
+        assert _flag(argv, "-c") == "131072" and _flag(argv, "--fit-target") == "1104", name
+        assert _flag(argv, "-ctk" if "-ctk" in argv else "--cache-type-k") == "q8_0", name
+        assert _flag(argv, "--spec-type") == "draft-mtp", name
+        assert row["env_added"]["LLAMA_KV_LEND"] == "20480", name
+        assert row["env_added"]["LLAMA_KV_LEND_KEEP"] == "2", name
+        assert row["started"]["reused"], name
+
+
 def test_a_32gb_windows_pc_gets_the_prompt_switches_without_the_longer_context(tmp_path):
     iq3, q4 = (f"cuda-win|qwen4_35b_a3b_{q}|v12|g4|r32|" for q in ("iq3xxs", "q4kxl"))
     card = {

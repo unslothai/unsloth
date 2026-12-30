@@ -28,6 +28,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import type { PromptKind } from "@/features/chat/api/prompts-api";
+import { useComposerTextFade } from "@/hooks/use-composer-text-fade";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -39,7 +40,7 @@ import "./create.css";
 export const COMPOSER_CARD =
   "create-composer unsloth-composer-surface @container/composer";
 export const COMPOSER_INPUT =
-  "create-prompt peer block min-h-[calc(42px*var(--ui-space-scale,1))] w-full resize-none overflow-y-auto rounded-none border-0 bg-transparent px-1.5 pt-[calc(5px*var(--ui-space-scale,1))] pb-[calc(11px*var(--ui-space-scale,1))] text-ui-16 font-[450] leading-[1.6] shadow-none md:text-ui-15 outline-none placeholder:text-muted-foreground/80 focus-visible:border-0 focus-visible:ring-0 field-sizing-content focus:!bg-transparent dark:bg-transparent dark:focus:!bg-transparent";
+  "create-prompt composer-text-fade peer block min-h-[calc(42px*var(--ui-space-scale,1))] w-full resize-none overflow-y-auto rounded-none border-0 bg-transparent px-1.5 pt-[calc(5px*var(--ui-space-scale,1))] pb-[calc(11px*var(--ui-space-scale,1))] text-ui-16 font-[450] leading-[1.6] shadow-none md:text-ui-15 outline-none placeholder:text-muted-foreground/80 focus-visible:border-0 focus-visible:ring-0 field-sizing-content focus:!bg-transparent dark:bg-transparent dark:focus:!bg-transparent";
 export const COMPOSER_ROW =
   "flex min-w-0 items-center justify-end gap-1.5 pt-2 @max-[44rem]/composer:grid @max-[44rem]/composer:grid-cols-[minmax(0,max-content)_minmax(auto,1fr)_auto] @max-[25rem]/composer:gap-x-1";
 export const COMPOSER_RUN =
@@ -217,6 +218,7 @@ export function ComposerPrompt({
     const pad = Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom);
     setLong(box.scrollHeight - pad > Number.parseFloat(style.lineHeight) * 2.5);
   }, [text]);
+  useComposerTextFade(frame, text);
   const runs = useCreateView((s) => s.runs.image + s.runs.video);
   const seenRuns = useRef(runs);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a run gives the picture its room back

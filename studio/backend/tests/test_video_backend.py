@@ -1775,6 +1775,24 @@ def test_pipeline_load_uses_logical_identity_for_a_commit_named_snapshot(fake_ru
     assert status["defaults"]["guidance"] == 1.0
 
 
+def test_the_status_says_when_steps_come_from_a_speed_lora(fake_runtime, tmp_path):
+    from core.inference import diffusion_lora, video_lora
+
+    speed = next(e for e in diffusion_lora._CURATED if "TI2V 5B Turbo" in e.display_name)
+    (tmp_path / "Wan2.2-TI2V-5B-Q4_K_M.gguf").write_bytes(b"w")
+    backend = VideoBackend()
+    status = backend.load_pipeline(
+        str(tmp_path),
+        gguf_filename = "Wan2.2-TI2V-5B-Q4_K_M.gguf",
+        base_repo = "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+        family_override = "wan2.2-ti2v-5b",
+    )
+    assert status["defaults"]["from_lora"] is False
+    setattr(backend._state.pipe, video_lora.BAKED_SPECS_ATTR, ((speed.id, 1.0),))
+    defaults = backend.status()["defaults"]
+    assert (defaults["steps"], defaults["guidance"], defaults["from_lora"]) == (4, 1.0, True)
+
+
 def test_the_full_ltx23_model_renders_its_own_recipe(fake_runtime, tmp_path):
     (tmp_path / "ltx-2.3-22b-dev-Q4_K_M.gguf").write_bytes(b"w")
     backend = VideoBackend()
@@ -3540,6 +3558,8 @@ def test_the_checkpoint_entry_is_labelled_when_its_file_is_staged(monkeypatch):
 
 
 def test_h3_native_download_plan_stages_the_complete_runtime(monkeypatch):
+    # Host fit is tested in test_h3_gguf_host_check_before_download.py.
+    monkeypatch.setattr(video_module, "h3_gguf_host_fit", lambda *args, **kwargs: None)
     _plan_api(
         monkeypatch,
         {
@@ -3597,6 +3617,49 @@ def test_h3_native_download_plan_stages_the_complete_runtime(monkeypatch):
         "required_bytes": 43,
         "checkpoint_bytes": 19,
     }
+
+
+def _asked_listings(monkeypatch):
+    from core.inference import hub_reachability
+
+    asked = []
+    ask = hub_reachability.model_info
+
+    def _model_info(api, repo_id, **kwargs):
+        asked.append(repo_id)
+        return ask(api, repo_id, **kwargs)
+
+    monkeypatch.setattr(hub_reachability, "model_info", _model_info)
+    return asked
+
+
+def test_h3_native_plan_lists_its_repo_once(monkeypatch):
+    repo = "unsloth/MiniMax-H3-GGUF"
+    siblings = [
+        _PlanSibling("minimax_h3_fl2va-Q4_K_M.gguf", 19),
+        _PlanSibling("qwen3vl_32b_minimax_h3-Q4_K_M.gguf", 18),
+        _PlanSibling("vae/official/minimax_h3_video_vae_fp16.safetensors", 5),
+        _PlanSibling("vae/official/minimax_h3_audio_vae_fp32.safetensors", 1),
+    ]
+    _plan_api(monkeypatch, {repo: siblings})
+    asked = _asked_listings(monkeypatch)
+
+    def plan():
+        return VideoBackend._h3_native_download_plan(repo, siblings[0].rfilename, hf_token = None)
+
+    assert plan()["total_bytes"] == 43
+    assert asked == [repo]
+
+    # The next plan asks again, so a changed repo is seen.
+    siblings[0].size = 20
+    assert plan()["total_bytes"] == 44
+    assert asked == [repo, repo]
+
+
+def test_h3_native_load_lists_each_repo_once(monkeypatch, tmp_path):
+    asked = _asked_listings(monkeypatch)
+    _load_h3_native_offload(monkeypatch, tmp_path, help_text = _H3_HELP)
+    assert asked == ["leejet/MiniMax-H3-GGUF", "unsloth/MiniMax-H3-GGUF"]
 
 
 def test_h3_native_uses_the_local_bundles_own_text_encoder(monkeypatch, tmp_path):
@@ -9679,11 +9742,11 @@ def test_h3_reference_audio_refuses_a_clip_past_the_window_while_decoding():
 
 def test_h3_partitions_refuse_each_others_conditioning(monkeypatch):
     keyframe_backend = _h3_native_backend(monkeypatch, [])
-    with pytest.raises(ValueError, match = "Load a minimax_h3_ref2va checkpoint"):
+    with pytest.raises(ValueError, match = "takes no references"):
         keyframe_backend.generate(prompt = "p", reference_images = [_data_url(64, 64)])
 
     reference_backend = _h3_ref_backend(monkeypatch, [])
-    with pytest.raises(ValueError, match = "Load a minimax_h3_fl2va checkpoint"):
+    with pytest.raises(ValueError, match = "is loaded for references"):
         reference_backend.generate(prompt = "p", first_frame = _data_url(64, 64))
 
 
@@ -14330,6 +14393,7 @@ def test_download_plan_stages_the_hosted_fp8_dit_for_the_ltx23_distilled_single_
                 _PlanSibling("LTX-2.3-FP8.pt", 19_057_628_489),
                 _PlanSibling("LTX-2.3-INT8.pt", 19_000_000_000),
             ],
+            "unsloth/LTX-2-FP8": [_PlanSibling("LTX-2-FP8.safetensors", 18_900_000_000)],
             "Lightricks/LTX-2": _LTX_BASE_SIBLINGS,
         },
     )
@@ -14356,6 +14420,7 @@ def test_download_plan_stages_the_hosted_fp8_dit_for_the_ltx23_distilled_single_
         e["repo_id"]: e for e in _plan("ltx-2.3-22b-distilled.safetensors", "fp8")["entries"]
     }
     assert by_repo["unsloth/LTX-2.3-FP8"]["files"] == ["LTX-2.3-FP8.pt"]
+    assert "LTX-2-FP8.safetensors" not in by_repo.get("unsloth/LTX-2-FP8", {}).get("files", [])
     assert "ltx-2.3-22b-distilled.safetensors" in by_repo["Lightricks/LTX-2.3"]["files"]
     for filename, quant in (
         ("ltx-2.3-22b-distilled.safetensors", None),

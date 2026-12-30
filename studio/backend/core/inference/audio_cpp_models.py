@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import struct
@@ -311,7 +312,12 @@ def _stable_audio_music(names: Iterable[str]) -> MusicSpec:
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def music_with_spec_bounds(
@@ -1488,6 +1494,7 @@ _EMBEDDED_KEYS = tuple(f"audiocpp.embedded_files.{part}" for part in ("names", "
 _MAX_EMBEDDED_FILES = 1 << 14
 _MAX_EMBEDDED_CONFIG = 1 << 18
 _FAMILY_NAME_RE = re.compile(r"[a-z0-9_]+")
+_CONFIG_DECIDES = frozenset(("qwen3_tts", "kitten_tts", "gigaam_asr"))
 
 
 @dataclass(frozen = True)
@@ -1500,6 +1507,10 @@ class AudioCppHeader:
     source: Optional[str] = field(default = None, compare = False)
     embedded_files: tuple[str, ...] = field(default = (), compare = False)
     config: Optional[dict] = field(default = None, hash = False, compare = False)
+
+    @property
+    def lacks_config(self) -> bool:
+        return not self.complete and self.family in _CONFIG_DECIDES
 
     @property
     def is_audio_cpp(self) -> bool:
@@ -1594,9 +1605,18 @@ def _embedded_config(stream: BinaryIO, start: int, total: int, found: dict) -> O
         raise ValueError("GGUF header is cut off")
     try:
         config = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return config if isinstance(config, dict) else None
+
+
+_SPEC_SECTIONS = {
+    "options": dict,
+    "ui": dict,
+    "capabilities": dict,
+    "tasks": list,
+    "packages": list,
+}
 
 
 def _header(found: dict[str, str], embedded: dict[str, Any], *, complete: bool) -> AudioCppHeader:
@@ -1605,8 +1625,15 @@ def _header(found: dict[str, str], embedded: dict[str, Any], *, complete: bool) 
     if raw:
         try:
             parsed = json.loads(raw)
-            spec = parsed if isinstance(parsed, dict) else None
-        except ValueError:
+            if isinstance(parsed, dict):
+                spec = {
+                    key: value
+                    for key, value in parsed.items()
+                    if isinstance(value, _SPEC_SECTIONS.get(key, object))
+                }
+                if not isinstance((spec.get("options") or {}).get("request", []), list):
+                    del spec["options"]
+        except (ValueError, RecursionError):
             spec = None
     family = found.get("audiocpp.model_spec.family") or (spec or {}).get("family")
     architecture = found.get("general.architecture")
@@ -1632,8 +1659,8 @@ def _cached_header(key: tuple, compute) -> Optional[AudioCppHeader]:
         if key in _header_cache:
             return _header_cache[key]
     value = compute()
-    if value is None:
-        return None
+    if value is None or value.lacks_config:
+        return value
     with _header_lock:
         while len(_header_cache) >= _HEADER_CACHE_MAX:
             _header_cache.pop(next(iter(_header_cache)))
@@ -1679,7 +1706,8 @@ def read_remote_header(
 
         header = None
         for max_bytes in (1 << 16, 1 << 22):
-            if size is not None and 0 < size <= max_bytes // 2 and header is not None:
+            read_whole = size is not None and 0 < size <= max_bytes // 2
+            if header is not None and read_whole and not header.lacks_config:
                 break
             data = _read_gguf_header(
                 repo_id, filename, hf_token, max_bytes = max_bytes, timeout_seconds = 10
@@ -1836,6 +1864,18 @@ def _cached_listing(repo_id: str, folder: str) -> list[RepoFile]:
 
 def _hub_listing(repo_id: str, folder: str, hf_token: Optional[str]) -> list[RepoFile]:
     from huggingface_hub import HfApi
+    from utils.models.model_config import scoped_repo_files
+
+    prefix = f"{folder.strip('/')}/" if folder else ""
+    known = [
+        f for f in scoped_repo_files(repo_id, hf_token) or () if f.rfilename.startswith(prefix)
+    ]
+    if known and all(isinstance(f.size, int) for f in known):
+        files = (
+            RepoFile(f.rfilename, f.size, str(getattr(f.lfs, "sha256", "") or "").lower())
+            for f in known
+        )
+        return sorted(files, key = lambda f: f.path)
 
     api = HfApi(token = hf_token)
     entries = api.list_repo_tree(
@@ -1854,6 +1894,7 @@ def _hub_listing(repo_id: str, folder: str, hf_token: Optional[str]) -> list[Rep
 _listing_cache: dict[tuple, tuple[float, list[RepoFile], bool]] = {}
 _listing_lock = threading.Lock()
 _LISTING_TTL_SECONDS = 300.0
+_LISTING_CACHE_MAX = 512
 
 
 def list_files(
@@ -1876,6 +1917,8 @@ def list_files(
         try:
             files = _hub_listing(repo_id, folder, token)
             with _listing_lock:
+                while len(_listing_cache) >= _LISTING_CACHE_MAX:
+                    _listing_cache.pop(next(iter(_listing_cache)))
                 _listing_cache[key] = (time.monotonic(), files, True)
             return list(files), True
         except Exception as exc:  # noqa: BLE001 - offline, refused or gone: the cache may still hold it
@@ -2560,13 +2603,9 @@ def _clean_option(raw: Any) -> Optional[dict]:
         if len(values) < 2:
             return None
         option["values"] = [str(v) for v in values]
-    for bound in ("min", "max"):
-        if not isinstance(option[bound], (int, float)) or isinstance(option[bound], bool):
+    for bound in ("min", "max", *(["default"] if kind in ("int", "float") else [])):
+        if not _is_number(option[bound]):
             option[bound] = None
-    if kind in ("int", "float") and (
-        isinstance(option["default"], bool) or not isinstance(option["default"], (int, float))
-    ):
-        option["default"] = None
     if kind == "bool" and not isinstance(option["default"], bool):
         option["default"] = None
     if kind in ("string", "enum") and option["default"] is not None:
@@ -2757,7 +2796,7 @@ def validate_options(schema: Sequence[dict], values: Optional[dict]) -> dict:
                 text = str(value)
                 if text.strip():
                     out[name] = text[:_MAX_STRING_OPTION]
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
     return out
 
@@ -3010,6 +3049,21 @@ def filled_options(model: "AudioCppModel", workflow: str, values: Optional[dict]
     return _wire_option_names(out, pairs, model.request_keys)
 
 
+def with_current_voice_name(
+    model: "AudioCppModel", workflow: str, values: dict[str, Any]
+) -> dict[str, Any]:
+    """Saved clips and API clients can still name the built-in speaker the way the GGUF does."""
+    offered = {o["name"]: o for o in workflow_options(model, workflow)}
+    if "voice" not in offered or values.get("voice") is not None:
+        return values
+    speakers = offered["voice"].get("values") or ()
+    for older in SPEAKER_OPTIONS[1:]:
+        if older not in offered and values.get(older) in speakers:
+            kept = {name: value for name, value in values.items() if name != older}
+            return {**kept, "voice": values[older]}
+    return values
+
+
 def _unmet_requirements(model: "AudioCppModel", options: dict) -> set[str]:
     rules = rules_for(model.family, _rule_text(model), Path(model.variant.primary).name)
     return {
@@ -3242,6 +3296,10 @@ def is_audio_cpp_repo(identifier: Optional[str]) -> bool:
     return _holds_audio_cpp(ref.repo_id, snapshot_dirs(ref.repo_id), False)
 
 
+def is_chat_by_name(model: "AudioCppModel", identifier: str) -> bool:
+    return bool(model.others) and not model.folder and split_variant_ref(identifier)[1] is None
+
+
 def is_spec_vouched_id(identifier: Optional[str]) -> bool:
     """Reads the runtime's spec folder: for load paths, not for looks_like_audio_cpp."""
     try:
@@ -3295,7 +3353,8 @@ def resolve(
             ours = header is not None and header.is_audio_cpp
             if not ours and not copied_package_files(f.path for f in files):
                 with _resolve_lock:
-                    _resolve_cache[key] = (time.monotonic(), None, header is not None)
+                    if generation == _forget_generation:
+                        _resolve_cache[key] = (time.monotonic(), None, header is not None)
                 return None
     model, sure = _resolve_uncached(ref, wanted, hf_token, network, tuple(tags))
     with _resolve_lock:
@@ -4405,15 +4464,20 @@ def _scan_downloaded(task: Optional[str]) -> list[AudioCppModel]:
                 # Vouched for without a header read: a partial package is no cached model.
                 continue
             rows = (model.with_variant(v) for v in model.cache_variants)
-            row = next(
-                (
-                    row
-                    for row in rows
-                    if (task is None or (row.transcribes if task == "asr" else row.task == task))
-                    and audio_cpp_files.cached_files(row)
-                ),
-                None,
-            )
+            try:
+                row = next(
+                    (
+                        row
+                        for row in rows
+                        if (
+                            task is None or (row.transcribes if task == "asr" else row.task == task)
+                        )
+                        and audio_cpp_files.cached_files(row)
+                    ),
+                    None,
+                )
+            except Exception:  # noqa: BLE001
+                row = None
             if row is not None:
                 out.append(row)
     return out

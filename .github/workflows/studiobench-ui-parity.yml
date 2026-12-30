@@ -30,6 +30,7 @@ on:
       - 'studio/backend/routes/provider_credentials.py'
       - 'studio/backend/routes/inference.py'
       - 'studio/backend/core/inference/external_provider.py'
+      - 'studio/backend/core/inference/server_models.py'
       - 'studio/backend/core/inference/sse_control_frames.py'
       - 'studio/backend/routes/auth.py'
       - 'studio/backend/main.py'

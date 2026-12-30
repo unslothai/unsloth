@@ -33,7 +33,7 @@ globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
     });
   })) as typeof fetch;
 
-const { inFlightMediaDownloadPlan } = await import(
+const { inFlightMediaDownloadPlan, keptMediaDownloadPlan } = await import(
   "../src/features/hub/lib/media-download-plan.ts"
 );
 const { resolveCompanionBytes } = await import(
@@ -175,6 +175,48 @@ test("each caller keeps its own handling of a shared answer", async () => {
   assert.equal(requests.length, 2);
   requests[1].settle(200, plan());
   assert.equal(await bytes, 9);
+});
+
+test("a list asks each plan once, until the installed files change", async () => {
+  requests.length = 0;
+  const first = keptMediaDownloadPlan("images", body(), 7);
+  await tick();
+  requests[0].settle(200, plan());
+  assert.deepEqual(await first, plan());
+  assert.equal(keptMediaDownloadPlan("images", body(), 7), first);
+  await tick();
+  assert.equal(requests.length, 1);
+  const after = keptMediaDownloadPlan("images", body(), 8);
+  await tick();
+  assert.equal(requests.length, 2);
+  requests[1].settle(200, plan());
+  await after;
+});
+
+test("a list does not repeat a refused or unfinished plan for a minute", async () => {
+  const realNow = Date.now;
+  const start = realNow();
+  try {
+    for (const [status, answer] of [[400, { detail: "gated" }], [200, plan({ plan_failed: true })]] as const) {
+      Date.now = () => start;
+      requests.length = 0;
+      const ask = () => keptMediaDownloadPlan("images", body(`m-${status}.gguf`), 9).catch(() => null);
+      const first = ask();
+      await tick();
+      requests[0].settle(status, answer);
+      await first;
+      await ask();
+      assert.equal(requests.length, 1);
+      Date.now = () => start + 60_001;
+      const again = ask();
+      await tick();
+      assert.equal(requests.length, 2);
+      requests[1].settle(200, plan());
+      await again;
+    }
+  } finally {
+    Date.now = realNow;
+  }
 });
 
 test("both Hub plan callers go through the shared request without new resets", () => {

@@ -891,6 +891,7 @@ export const pl = {
     ask: "{tool} chce połączyć się z {host}.",
     upload: "{tool} wysłał {size} do {host} i chce wysłać więcej.",
     page: "Model chce otworzyć {host}.",
+    pickSites: "Zezwól dla tej wiadomości:",
     allow: "Zezwól w tym czacie",
     always: "Zawsze zezwalaj",
     deny: "Odmów",
@@ -2968,9 +2969,16 @@ export const pl = {
           "Mniejsze limity zużywają mniej pamięci. Nagrania, które się nie mieszczą, wymagają wyższego limitu lub trybu Automatycznie. Dotyczy Qwen3-ASR w sekcjach Głos i Transkrypcja.",
         sttContextTokens: "tokeny: {count}",
         sttDeviceAuto: "GPU, gdy jest dostępny",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM procesora CPU",
         sttDeviceAutoDescription:
-          "Używaj GPU, jeśli jest dostępny, a w przeciwnym razie CPU.",
+          "Używaj GPU, jeśli obok modelu czatu jest miejsce, a w przeciwnym razie CPU.",
+        sttDeviceGpuDescription:
+          "Zawsze używaj GPU. Jeśli model czatu już je wypełnia, czat będzie znacznie wolniejszy.",
+        sttDeviceBesideChat:
+          "Na razie działa na CPU, ponieważ model czatu zajmuje pamięć GPU. Wybierz GPU, aby to zmienić.",
+        sttDeviceSlowOnCpu:
+          "Ten model działa wolno na CPU i może potrzebować kilka razy więcej czasu, niż trwa nagranie. Mniejszy jest znacznie szybszy.",
         sttDeviceCpuDescription:
           "Przechowuj model w systemowej pamięci RAM. Transkrypcja jest wolniejsza, ale nie używa pamięci GPU.",
         sttModelSearchPlaceholder: "Szukaj dowolnego modelu w HF",
@@ -3202,6 +3210,7 @@ export const pl = {
         datasetsDescription: "Przygotuj Datasets i jego zależności do podglądu i przetwarzania.",
         mediaLabel: "Modele obrazu i wideo",
         mediaDescription: "Przygotuj Diffusers i współdzielone zależności modeli.",
+        mediaAutomatic: "Włączone automatycznie, ponieważ w ciągu ostatnich 14 dni wczytano model obrazów lub wideo.",
         advanced: "Zaawansowane",
         quantizationLabel: "Wstępne kontrole kwantyzacji obrazów",
         quantizationDescription: "Sprawdź obsługę przed pierwszym wczytaniem skwantyzowanego modelu obrazu. Może to na krótko zwiększyć zużycie RAM.",
@@ -8800,6 +8809,8 @@ export const pl = {
         "Jeden z kroków porównania się nie powiódł; pozostałe prompty nie zostały wysłane.",
       queueProgress: "Prompt {current} / {total}",
       queuePausedDescription: "Nie udało się wysłać następnego promptu. Wznów kolejkę, aby spróbować ponownie.",
+      messageNotSent: "Wiadomość nie została wysłana",
+      documentFailedDescription: "Nie udało się przetworzyć pliku {name}. Nadal możesz wysłać wiadomość bez niego.",
       messageNotQueued: "Wiadomość nie została dodana do kolejki",
       messageNotQueuedDescription: "Czat lub ustawienia uległy zmianie. Wyślij ją ponownie.",
       queueStartFailed: "Nie udało się uruchomić kolejki promptów",
@@ -10063,6 +10074,9 @@ export const pl = {
       updating: "Aktualizowanie…",
     },
     deleteImpact: {
+      localCounting: "Sprawdzanie, które pliki należą do tego modelu…",
+      localFiles: "Pliki do usunięcia: {count} ({size})",
+      localKept: "Nie należy do tego modelu, zostaje w folderze: {names}",
       namesPair: "{first} i {second}",
       namesMore: "{first}, {second} i {count} więcej",
       blocked: "To zasoby współdzielone, których nadal potrzebuje {models}, więc nie można ich jeszcze usunąć. Najpierw usuń te modele.",

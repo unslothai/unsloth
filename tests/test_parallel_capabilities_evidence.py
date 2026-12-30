@@ -725,7 +725,7 @@ def test_deepseek_v41_lora_under_pp_follows_its_gloo_evidence(memory, expert_lor
     assert set(ids) <= set(parity.CELLS) and any("gc" in i for i in ids), ids
     assert all(parity.CELLS[i]["mode"] == "pp" for i in ids)
     for extra in (
-        {"mode": "qlora"},
+        {"mode": "qlora", "pp": 4},
         {"mode": "full"},
         {"attention": "sdpa"},
         {"memory": "unsloth_gc"},
@@ -733,6 +733,31 @@ def test_deepseek_v41_lora_under_pp_follows_its_gloo_evidence(memory, expert_lor
         {"cp": 2},
     ):
         assert caps.cell_status(caps.Query(**{**kw, **extra}))[0] != "supported", extra
+
+
+_CP2 = dict(cp = 2, cp_backend = "ulysses")
+_PP2 = dict(pp = 2, pp_schedule = "1f1b")
+
+
+@pytest.mark.parametrize(
+    "runs, refused",
+    [
+        (dict(_CP2, family = "qwen3_moe"), dict(family = "glm4_moe")),
+        (dict(_PP2, family = "qwen3_moe"), dict(family = "glm4_moe")),
+        (dict(_CP2, family = "qwen3_moe"), dict(mode = "full")),
+        (dict(_PP2, family = "qwen3_moe"), dict(mode = "full")),
+        (dict(_CP2, family = "qwen3_moe"), dict(cp = 4)),
+        (dict(_PP2, family = "qwen3_moe"), dict(pp = 4)),
+        (dict(_PP2, family = "gemma4"), dict(family = "deepseek_v41")),
+        (dict(_CP2, family = "qwen4_moe"), dict(compile = "block")),
+        (dict(_CP2, family = "qwen4_exp", router_aux_loss = True), dict(compile = "block")),
+    ],
+)
+def test_moe_dpo_in_4bit_outside_the_measured_cells_stays_refused(runs, refused):
+    query = caps.Query(trainer = "dpo", moe = True, mode = "qlora", torch = (2, 14), **runs)
+    caps.check(query)
+    with pytest.raises(NotImplementedError, match = "does not run on this model"):
+        caps.check(dataclasses.replace(query, **refused))
 
 
 def test_native_port_attention_is_not_the_fast_kernels():

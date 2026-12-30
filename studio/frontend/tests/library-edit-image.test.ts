@@ -94,10 +94,11 @@ test("Edit image hands nothing to an account that signed in during the read", as
   assert.deepEqual(navigations, []);
 });
 
-test("Edit image keeps only the newest click when an earlier read finishes last", async () => {
+function slowReads() {
   const offered: string[] = [];
   const reads = new Map<string, (blob: Blob) => void>();
-  const { editLibraryImage } = loadWithStubs<{
+  const actions = loadWithStubs<{
+    openLibraryImage: (item: { name: string }, use: (url: string) => void, current?: () => boolean) => Promise<void>;
     editLibraryImage: (navigate: (to: unknown) => Promise<void>, item: { name: string }) => Promise<void>;
   }>(new URL("../src/features/library/actions.ts", import.meta.url), {
     fflate: {},
@@ -132,6 +133,11 @@ test("Edit image keeps only the newest click when an earlier read finishes last"
     "./file-name": {},
     "./start-chat": {},
   });
+  return { offered, reads, ...actions };
+}
+
+test("Edit image keeps only the newest click when an earlier read finishes last", async () => {
+  const { offered, reads, editLibraryImage } = slowReads();
   const navigate = async () => {};
   const first = editLibraryImage(navigate, { name: "first" });
   const second = editLibraryImage(navigate, { name: "second" });
@@ -140,4 +146,17 @@ test("Edit image keeps only the newest click when an earlier read finishes last"
   reads.get("first")?.(new Blob(["first"]));
   await first;
   assert.deepEqual(offered, ["data:second"]);
+});
+
+test("a picture with its own claim is not dropped by the next picture opened", async () => {
+  const { offered, reads, openLibraryImage } = slowReads();
+  const use = (url: string) => offered.push(url);
+  let wanted = true;
+  const start = openLibraryImage({ name: "start" }, use, () => true);
+  const replaced = openLibraryImage({ name: "replaced" }, use, () => wanted);
+  const end = openLibraryImage({ name: "end" }, use, () => true);
+  wanted = false;
+  for (const name of ["end", "replaced", "start"]) reads.get(name)?.(new Blob([name]));
+  await Promise.all([start, replaced, end]);
+  assert.deepEqual(offered, ["data:end", "data:start"]);
 });

@@ -866,6 +866,7 @@ def test_a_run_saves_the_exchange_as_a_new_chat(monkeypatch):
     ]
     assert assistant["metadata"]["scheduledTask"] == {"taskId": task["id"], "runId": run["id"]}
     assert assistant["metadata"]["responseDetails"]["modelId"] == "gemma-3"
+    assert "contextUsage" not in assistant["metadata"]
     duration = assistant["metadata"]["reasoningDuration"]
     assert isinstance(duration, int) and assistant["metadata"]["reasoningDurations"] == [duration]
 
@@ -5599,6 +5600,111 @@ def test_run_tools_work_in_the_folder_chat_opens_for_the_answer(monkeypatch):
     assert _sent(monkeypatch, id = "task-c", tools = ["code"], threadId = "chat-1").session_id == "chat-1"
 
 
+@pytest.mark.usefixtures("projects_home")
+@pytest.mark.parametrize("chat_project", [None, "other"])
+def test_scheduled_reply_keeps_the_chosen_project_and_each_calls_folder(
+    monkeypatch, tmp_path, chat_project
+):
+    from core.inference.tools import project_session_id
+
+    _project_with("")
+    _project_with("", id = "other", name = "Other")
+    studio_db.set_chat_project_working_folder("proj-1", str(tmp_path))
+    chat = make_chat()
+    studio_db.update_chat_thread(chat, {"projectId": chat_project})
+    task = make_task(tools = ["code"], projectId = "proj-1", threadId = chat)
+    events = []
+    for at in (0, 1):
+        call = {"tool_name": "python", "tool_call_id": f"call_{at}"}
+        result = f'ok\n__FOLDER__:{at}\n__FILES__:[{{"name":"report.txt","size":2}}]'
+        events += [dict(call, type = "tool_start"), dict(call, type = "tool_end", result = result)]
+    producer = FakeProducer(
+        _local_stream(
+            *("data: " + json.dumps(event) + "\n\n" for event in events),
+            _delta("Saved [report](report.txt)."),
+            "data: [DONE]\n\n",
+        )
+    )
+    answer = generate(monkeypatch, producer, task = task)
+    assert producer.payload.session_id == project_session_id("proj-1")
+    assert scheduler_module.save_chat(task, {"id": "run-1"}, answer, 1000, 2000) == chat
+    assert studio_db.get_chat_thread(chat)["projectId"] == chat_project
+    reply = studio_db.list_chat_messages(chat)[-1]
+    details = reply["metadata"]["responseDetails"]
+    assert (details["sessionId"], details["folder"]) == (producer.payload.session_id, 1)
+    rows = [part["result"] for part in reply["content"] if part["type"] == "tool-call"]
+    assert [row["folder"] for row in rows] == [0, 1]
+    assert {row["sessionId"] for row in rows} == {producer.payload.session_id}
+
+
+@pytest.mark.parametrize(
+    "name, result, text, images, files",
+    [
+        ("terminal", "ok", "ok", [], []),
+        (
+            "python",
+            'ok\n__FILES__:[{"name": "a.png", "size": 1}]\n__IMAGES__:["a.png"]',
+            "ok",
+            ["a.png"],
+            ["a.png"],
+        ),
+        ("edit_file", "Edited ./a.txt (1 replacement)", "Edited ./a.txt (1 replacement)", [], []),
+        (
+            "edit_file",
+            'Created a.txt\n__FILES__:[{"name": "a.txt"}]',
+            "Created a.txt",
+            [],
+            ["a.txt"],
+        ),
+    ],
+)
+def test_run_tools_code_results_are_saved_as_chat_saves_them(name, result, text, images, files):
+    row = scheduler_module._tool_result(name, result, "chat-1")
+    assert (row["text"], row["images"], row["sessionId"]) == (text, images, "chat-1")
+    assert [file["name"] for file in row["files"]] == files and "folder" not in row
+
+
+def test_run_tools_a_failed_edit_stays_text():
+    failed = "Error: no match\n__FOLDER__:1"
+    assert scheduler_module._tool_result("edit_file", failed, "project-p") == "Error: no match"
+
+
+@pytest.mark.usefixtures("projects_home")
+def test_scheduled_reply_falls_back_to_chat_project_when_selection_is_gone(monkeypatch):
+    from core.inference.tools import project_session_id
+
+    _project_with("")
+    chat = make_chat()
+    studio_db.update_chat_thread(chat, {"projectId": "proj-1"})
+    sent = _sent(monkeypatch, tools = ["code"], projectId = "gone", threadId = chat)
+    assert sent.session_id == project_session_id("proj-1")
+
+
+@pytest.mark.usefixtures("projects_home")
+def test_legacy_task_keeps_chat_folder_until_project_changes(monkeypatch):
+    from core.inference.tools import project_session_id
+
+    _project_with("")
+    _project_with("", id = "other", name = "Other")
+    chat = make_chat()
+    task = make_task(tools = ["code"], projectId = "proj-1", threadId = chat)
+    # Reopen the schema as it was before project folder routing.
+    with db._connect() as conn:
+        conn.execute("ALTER TABLE scheduled_tasks DROP COLUMN use_project_folder")
+        studio_db._ensure_schema(conn)
+    producer = FakeProducer(completion("Done."))
+    own_chat = _sent(
+        monkeypatch, id = "own", tools = ["code"], projectId = "proj-1", useProjectFolder = False
+    )
+    assert own_chat.session_id == project_session_id("proj-1")
+    edited = db.update_task(task["id"], {"timezone": "Europe/Paris", "projectId": "proj-1"})
+    generate(monkeypatch, producer, task = edited)
+    assert producer.payload.session_id == chat
+    changed = db.update_task(task["id"], {"projectId": "other"})
+    generate(monkeypatch, producer, task = changed)
+    assert producer.payload.session_id == project_session_id("other")
+
+
 def test_run_tools_a_run_chat_opens_the_folder_its_tools_wrote(monkeypatch):
     task, run = claim_manual_run(tools = ["code"])
     producer = FakeProducer(completion("Saved [report](report.csv)."))
@@ -5702,3 +5808,37 @@ def test_a_decoded_object_arguments_delta_does_not_fail_the_run():
 
     reply = asyncio.run(_collect_chat_completion(steps.relay(lines()), "m"))
     assert json.loads(reply.body)["choices"][0]["message"]["content"] == "Done."
+
+
+def test_scheduled_chat_keeps_reported_usage_separate_from_active_context(monkeypatch):
+    from storage.profile_stats_db import compute_profile_stats, export_usage_csv
+
+    _serving_llama(monkeypatch, reasoning = False)
+    usage = {
+        "prompt_tokens": 95,
+        "completion_tokens": 5,
+        "total_tokens": 100,
+        "context_tokens": 80,
+        "cache_creation_input_tokens": 10,
+        "prompt_tokens_details": {"cached_tokens": 30},
+    }
+    task, run = claim_manual_run()
+    final = {"choices": [], "usage": usage}
+    stream = _local_stream(
+        _delta("Done."), "data: " + json.dumps(final) + "\n\n", "data: [DONE]\n\n"
+    )
+    answer = generate(monkeypatch, FakeProducer(stream), task)
+    thread_id = scheduler_module.save_chat(task, run, answer, 1_000, 2_000)
+    metadata = studio_db.list_chat_messages(thread_id)[1]["metadata"]
+    assert metadata["contextUsage"] == {
+        "promptTokens": 95,
+        "completionTokens": 5,
+        "totalTokens": 100,
+        "contextTokens": 80,
+        "cachedTokens": 30,
+        "cacheWriteTokens": 10,
+        "modelId": answer.model,
+    }
+    assert compute_profile_stats()["totals"]["totalTokens"] == 100
+    _, row = export_usage_csv().splitlines()
+    assert row.endswith(f",chat,{answer.model},95,5,100,30")

@@ -892,6 +892,7 @@ export const nl = {
     ask: "{tool} wil verbinding maken met {host}.",
     upload: "{tool} heeft {size} naar {host} verzonden en wil meer verzenden.",
     page: "Het model wil {host} openen.",
+    pickSites: "Toestaan voor dit bericht:",
     allow: "Toestaan in deze chat",
     always: "Altijd toestaan",
     deny: "Weigeren",
@@ -2972,9 +2973,16 @@ export const nl = {
           "Kleinere limieten gebruiken minder geheugen. Opnamen die niet passen hebben een hogere limiet of Automatisch nodig. Geldt voor Qwen3-ASR in Spraak en Transcriberen.",
         sttContextTokens: "{count} tokens",
         sttDeviceAuto: "GPU indien beschikbaar",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU-RAM",
         sttDeviceAutoDescription:
-          "Gebruik de GPU als die er is, en anders de CPU.",
+          "Gebruik de GPU als er naast het chatmodel ruimte is, en anders de CPU.",
+        sttDeviceGpuDescription:
+          "Gebruik altijd de GPU. Als het chatmodel die al vult, wordt de chat veel trager.",
+        sttDeviceBesideChat:
+          "Draait voorlopig op de CPU, omdat het chatmodel het GPU-geheugen gebruikt. Kies GPU om dat te wijzigen.",
+        sttDeviceSlowOnCpu:
+          "Dit model is traag op een CPU en kan een veelvoud van de opnameduur nodig hebben. Een kleiner model is veel sneller.",
         sttDeviceCpuDescription:
           "Houd het model in het systeem-RAM. Transcriptie is trager, maar er wordt geen GPU-geheugen gebruikt.",
         sttModelSearchPlaceholder: "Zoek een model op HF",
@@ -3206,6 +3214,7 @@ export const nl = {
         datasetsDescription: "Datasets en de bijbehorende afhankelijkheden voorbereiden voor voorvertoningen en verwerking.",
         mediaLabel: "Afbeeldings- en videomodellen",
         mediaDescription: "Diffusers en gedeelde modelafhankelijkheden voorbereiden.",
+        mediaAutomatic: "Automatisch ingeschakeld omdat er in de afgelopen 14 dagen een afbeeldings- of videomodel is geladen.",
         advanced: "Geavanceerd",
         quantizationLabel: "Voorafgaande controles voor afbeeldingskwantisatie",
         quantizationDescription: "De ondersteuning controleren voordat een gekwantiseerd afbeeldingsmodel voor het eerst wordt geladen. Kan het RAM-gebruik kort verhogen.",
@@ -8806,6 +8815,8 @@ export const nl = {
         "Een vergelijkingsstap is mislukt; de overige prompts zijn niet verstuurd.",
       queueProgress: "Prompt {current} / {total}",
       queuePausedDescription: "De volgende prompt kon niet worden verzonden. Hervat de wachtrij om het opnieuw te proberen.",
+      messageNotSent: "Bericht niet verzonden",
+      documentFailedDescription: "{name} kon niet worden verwerkt. Je kunt het bericht nog steeds zonder dit bestand verzenden.",
       messageNotQueued: "Bericht is niet in de wachtrij gezet",
       messageNotQueuedDescription: "De chat of instellingen zijn gewijzigd. Verstuur het opnieuw.",
       queueStartFailed: "Kan de promptwachtrij niet starten",
@@ -10079,6 +10090,9 @@ export const nl = {
       updating: "Bijwerken…",
     },
     deleteImpact: {
+      localCounting: "Controleren welke bestanden bij dit model horen…",
+      localFiles: "Bestanden die worden verwijderd: {count} ({size})",
+      localKept: "Hoort niet bij dit model en blijft in de map: {names}",
       namesPair: "{first} en {second}",
       namesMore: "{first}, {second} en {count} meer",
       blocked: "Dit zijn gedeelde onderdelen die {models} nog nodig heeft, dus ze kunnen nog niet worden verwijderd. Verwijder eerst die modellen.",

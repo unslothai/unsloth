@@ -826,6 +826,7 @@ export const ko = {
     ask: "{tool}이(가) {host}에 연결하려고 합니다.",
     upload: "{tool}이(가) {host}에 {size}를 보냈으며 더 보내려고 합니다.",
     page: "모델이 {host}을(를) 열려고 합니다.",
+    pickSites: "이 메시지에서 허용:",
     allow: "이 채팅에서 허용",
     always: "항상 허용",
     deny: "거부",
@@ -2763,9 +2764,15 @@ export const ko = {
           "한도가 작을수록 메모리를 적게 사용합니다. 한도를 초과하는 녹음은 한도를 높이거나 ‘자동’을 선택해야 합니다. ‘음성’과 ‘받아쓰기’에서 사용하는 Qwen3-ASR에 적용됩니다.",
         sttContextTokens: "{count} 토큰",
         sttDeviceAuto: "GPU(사용 가능할 때)",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU RAM",
-        sttDeviceAutoDescription:
-          "GPU가 있으면 GPU를, 없으면 CPU를 사용합니다.",
+        sttDeviceAutoDescription: "채팅 모델 옆에 여유가 있으면 GPU를, 없으면 CPU를 사용합니다.",
+        sttDeviceGpuDescription:
+          "항상 GPU를 사용합니다. 채팅 모델이 이미 GPU를 채우고 있으면 채팅이 훨씬 느려집니다.",
+        sttDeviceBesideChat:
+          "채팅 모델이 GPU 메모리를 사용 중이라 지금은 CPU에서 실행됩니다. 바꾸려면 GPU를 선택하세요.",
+        sttDeviceSlowOnCpu:
+          "이 모델은 CPU에서 느려서 녹음 길이의 몇 배가 걸릴 수 있습니다. 더 작은 모델이 훨씬 빠릅니다.",
         sttDeviceCpuDescription:
           "모델을 시스템 RAM에 유지합니다. 변환은 느리지만 GPU 메모리를 쓰지 않습니다.",
         sttModelSearchPlaceholder: "모델 검색",
@@ -2988,6 +2995,7 @@ export const ko = {
         datasetsDescription: "미리보기와 처리에 사용할 Datasets 및 관련 의존성을 준비합니다.",
         mediaLabel: "이미지 및 동영상 모델",
         mediaDescription: "Diffusers와 모델 간 공유 의존성을 준비합니다.",
+        mediaAutomatic: "최근 14일 이내에 이미지 또는 동영상 모델이 로드되어 자동으로 켜졌습니다.",
         advanced: "고급",
         quantizationLabel: "이미지 양자화 사전 검사",
         quantizationDescription: "양자화된 이미지 모델을 처음 로드하기 전에 지원 여부를 확인합니다. RAM 사용량이 잠시 늘어날 수 있습니다.",
@@ -8304,6 +8312,8 @@ export const ko = {
       queueStoppedDescription: "비교 단계가 실패해 남은 프롬프트는 보내지 않았습니다.",
       queueProgress: "프롬프트 {current} / {total}",
       queuePausedDescription: "다음 메시지를 보내지 못했습니다. 대기열을 재개하여 다시 시도하세요.",
+      messageNotSent: "메시지를 보내지 않았습니다",
+      documentFailedDescription: "{name}을(를) 처리하지 못했습니다. 이 파일 없이도 보낼 수 있습니다.",
       messageNotQueued: "메시지가 대기열에 추가되지 않았습니다",
       messageNotQueuedDescription: "채팅 또는 설정이 변경되었습니다. 다시 보내세요.",
       queueStartFailed: "메시지 대기열을 시작하지 못했습니다",
@@ -9540,6 +9550,9 @@ export const ko = {
       updating: "업데이트하는 중…",
     },
     deleteImpact: {
+      localCounting: "이 모델에 속한 파일을 확인하는 중…",
+      localFiles: "삭제될 파일: {count}개 ({size})",
+      localKept: "이 모델의 파일이 아니므로 폴더에 남습니다: {names}",
       namesPair: "{first} 및 {second}",
       namesMore: "{first}, {second} 외 {count}개",
       blocked: "{models}에서 아직 필요한 공유 자산이므로 지금은 제거할 수 없습니다. 먼저 해당 모델을 삭제하세요.",

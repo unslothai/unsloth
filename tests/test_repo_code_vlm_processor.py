@@ -73,19 +73,25 @@ def _select(
     has_vision_config = True,
     text_only = False,
     auto_model = transformers.AutoModelForCausalLM,
+    model_type = None,
+    whisper_language = None,
+    whisper_task = None,
+    apply_whisper_prefix = lambda processor: processor,
 ):
     calls = []
     fake_processor = _stub(auto_processor_result, calls, "AutoProcessor")
     fake_tokenizer = _stub(_Tokenizer, calls, "AutoTokenizer")
-    config = types.SimpleNamespace()
+    config = types.SimpleNamespace(model_type = model_type)
     if has_vision_config:
         config.vision_config = types.SimpleNamespace()
     namespace = {
         "auto_model": auto_model,
         "auto_config": config,
         "text_only": text_only,
-        "whisper_language": None,
-        "whisper_task": None,
+        "whisper_language": whisper_language,
+        "_apply_whisper_prefix": apply_whisper_prefix,
+        "_keep_whisper_added_ids": lambda *args, **kwargs: None,
+        "whisper_task": whisper_task,
         "AutoModelForVision2Seq": getattr(
             transformers, "AutoModelForVision2Seq", transformers.AutoModelForImageTextToText
         ),
@@ -95,7 +101,7 @@ def _select(
         "_audio_lm_class": lambda *args, **kwargs: None,
         "_revision": None,
         "local_files_only": False,
-        "_config_maps_audio_auto_class": lambda config: False,
+        "_config_maps_audio_auto_class": lambda config: config.model_type == "whisper",
         "_from_pretrained_left_padded": lambda loader, name, **kw: loader.from_pretrained(
             name, padding_side = "left", **kw
         ),
@@ -167,3 +173,50 @@ def test_text_only_vlm_never_tries_autoprocessor():
     tok, err, calls = _select(_Processor, text_only = True)
     assert isinstance(tok, _Tokenizer)
     assert [c[0] for c in calls] == ["AutoTokenizer"]
+
+
+@pytest.mark.parametrize(
+    "auto_model",
+    [transformers.WhisperForConditionalGeneration, transformers.AutoModelForSpeechSeq2Seq],
+)
+def test_partial_whisper_prefix_only_forwards_the_given_option(auto_model):
+    tok, err, calls = _select(
+        _Processor,
+        auto_model = auto_model,
+        has_vision_config = False,
+        model_type = "whisper",
+        whisper_language = "English",
+    )
+    assert err is None and isinstance(tok, _Processor)
+    name, kwargs = calls[0]
+    assert name == "AutoProcessor"
+    assert kwargs["language"] == "English"
+    assert "task" not in kwargs
+
+
+def test_prefix_is_applied_to_whisper_tokenizers_of_other_model_types():
+    """Lite-Whisper has its own model_type and the tokenizer of openai/whisper-large-v3."""
+    applied = []
+    tok, _, _ = _select(
+        _Processor,
+        has_vision_config = False,
+        model_type = "lite-whisper",
+        whisper_language = "English",
+        whisper_task = "transcribe",
+        apply_whisper_prefix = applied.append,
+    )
+    assert applied == [tok]
+
+
+def test_unsupported_language_reaches_the_user():
+    def refuse(processor):
+        raise ValueError("Unsupported language: klingon")
+
+    with pytest.raises(ValueError, match = "Unsupported language: klingon"):
+        _select(
+            _Processor,
+            has_vision_config = False,
+            model_type = "whisper",
+            whisper_language = "klingon",
+            apply_whisper_prefix = refuse,
+        )

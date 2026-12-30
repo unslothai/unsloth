@@ -822,6 +822,11 @@ def _advertises_this_ollama_row(info) -> bool:
     model_id = getattr(info, "model_id", None)
     if not model_id:
         return False
+    # /v1/models asks this per request, so rebuild only for a row the index does not hold.
+    entry = _snapshot()[1].get(model_id.strip().lower()) if index_is_built() else None
+    if entry is not None and entry.load_path == raw_id:
+        warm_index_soon()
+        return True
     resolved = resolve_local_gguf(model_id)
     return bool(resolved and resolved[0] == raw_id)
 
@@ -1266,6 +1271,31 @@ def _resolve_from_index(
         return _result(entry, entry.variants[0] if entry.variants else None)
     except Exception:
         return None
+
+
+def local_gguf_variants(base: str, load_path: str) -> tuple[str, ...]:
+    """Reads the built index, never a scan."""
+    entry = _snapshot()[1].get(base.strip().lower())
+    return entry.variants if entry is not None and entry.load_path == load_path else ()
+
+
+def local_gguf_files(repo_id: str) -> list[tuple[str, str, str]]:
+    from pathlib import Path
+
+    if index_is_built():
+        index = _snapshot()[1]
+        warm_index_soon()
+    else:
+        index = _index()
+    entry = index.get(repo_id.lower())
+    if entry is None:
+        return []
+    root = Path(entry.load_path)
+    return [
+        (variant, Path(path).relative_to(root).as_posix(), path)
+        for variant, path in entry.variant_files
+        if Path(path).is_relative_to(root)
+    ]
 
 
 def local_gguf_pinned_variant(requested: str, allow_scan: bool = True) -> Optional[str]:

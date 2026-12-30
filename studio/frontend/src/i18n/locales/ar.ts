@@ -826,6 +826,7 @@ export const ar = {
     ask: "يريد {tool} الاتصال بـ {host}.",
     upload: "أرسل {tool} {size} إلى {host} ويريد إرسال المزيد.",
     page: "يريد النموذج فتح {host}.",
+    pickSites: "السماح لهذه الرسالة:",
     allow: "السماح في هذه المحادثة",
     always: "السماح دائمًا",
     deny: "رفض",
@@ -2778,9 +2779,16 @@ export const ar = {
           "تستهلك الحدود الأصغر ذاكرة أقل. تحتاج التسجيلات التي تتجاوز الحد إلى حد أعلى أو الوضع التلقائي. ينطبق على Qwen3-ASR في «الصوت» و«تفريغ نصي».",
         sttContextTokens: "{count} توكن",
         sttDeviceAuto: "وحدة معالجة الرسومات عند توفرها",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "ذاكرة المعالج",
         sttDeviceAutoDescription:
-          "استخدم وحدة معالجة الرسومات إن وُجدت، وإلا فالمعالج.",
+          "استخدم وحدة معالجة الرسومات إن بقيت فيها مساحة بجانب نموذج الدردشة، وإلا فالمعالج.",
+        sttDeviceGpuDescription:
+          "استخدم وحدة معالجة الرسومات دائمًا. إذا كان نموذج الدردشة يملؤها بالفعل، تصبح الدردشة أبطأ بكثير.",
+        sttDeviceBesideChat:
+          "يعمل على المعالج حاليًا لأن نموذج الدردشة يستخدم ذاكرة وحدة معالجة الرسومات. اختر GPU لتغيير ذلك.",
+        sttDeviceSlowOnCpu:
+          "هذا النموذج بطيء على المعالج وقد يستغرق عدة أضعاف مدة التسجيل. النموذج الأصغر أسرع بكثير.",
         sttDeviceCpuDescription:
           "احتفظ بالنموذج في ذاكرة النظام. النسخ أبطأ، لكن دون استخدام ذاكرة الرسومات.",
         sttModelSearchPlaceholder: "ابحث عن نموذج",
@@ -3006,6 +3014,7 @@ export const ar = {
         datasetsDescription: "جهّز Datasets وتبعياتها للمعاينة والمعالجة.",
         mediaLabel: "نماذج الصور والفيديو",
         mediaDescription: "جهّز Diffusers وتبعيات النماذج المشتركة.",
+        mediaAutomatic: "مُفعّل تلقائيًا لأنه تم تحميل نموذج صور أو فيديو خلال آخر 14 يومًا.",
         advanced: "خيارات متقدمة",
         quantizationLabel: "فحوصات أولية لتكميم الصور",
         quantizationDescription: "تحقّق من الدعم قبل تحميل نموذج صور مكمّم لأول مرة. قد يزيد ذلك استخدام RAM لفترة وجيزة.",
@@ -8343,6 +8352,8 @@ export const ar = {
       queueStoppedDescription: "فشلت إحدى خطوات المقارنة، فلم تُرسل الرسائل المتبقية.",
       queueProgress: "الرسالة {current} / {total}",
       queuePausedDescription: "تعذّر إرسال الرسالة التالية. استأنف الطابور للمحاولة مجددًا.",
+      messageNotSent: "لم تُرسل الرسالة",
+      documentFailedDescription: "تعذّرت معالجة {name}. لا يزال بإمكانك الإرسال بدونه.",
       messageNotQueued: "لم تُضَف الرسالة إلى الطابور",
       messageNotQueuedDescription: "تغيّرت المحادثة أو الإعدادات. أرسلها مرة أخرى.",
       queueStartFailed: "تعذّر بدء طابور الرسائل",
@@ -9595,6 +9606,9 @@ export const ar = {
       updating: "جارٍ التحديث…",
     },
     deleteImpact: {
+      localCounting: "جارٍ التحقق من الملفات التي تخص هذا النموذج…",
+      localFiles: "الملفات التي ستُحذف: {count} ({size})",
+      localKept: "ليست جزءًا من هذا النموذج وستبقى في المجلد: {names}",
       namesPair: "{first} و{second}",
       namesMore: "{first} و{second} و{count} أخرى",
       blocked: "هذه أصول مشتركة لا يزال {models} يحتاج إليها، لذا لا يمكن إزالتها بعد. احذف تلك النماذج أولًا.",

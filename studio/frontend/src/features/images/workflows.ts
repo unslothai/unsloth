@@ -98,6 +98,15 @@ export function offeredWorkflows(
   return loaded && workflowTabsFor(loaded);
 }
 
+/** What adding a picture opens, best first. */
+export const PICTURE_TOOLS: readonly WorkflowId[] = ["edit", "transform", "reference"];
+
+/** `tool`, or where the model lacks it another one that works from the same picture. */
+export function toolForPicture(tool: WorkflowId, offered: readonly WorkflowId[]): WorkflowId | undefined {
+  if (offered.includes(tool)) return tool;
+  return PICTURE_TOOLS.includes(tool) ? PICTURE_TOOLS.find((id) => offered.includes(id)) : undefined;
+}
+
 export const BACKEND_WORKFLOW_RECIPE_LABELS: Record<string, string> = {
   txt2img: "Create",
   img2img: "Transform",

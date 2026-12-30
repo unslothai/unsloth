@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { handler } from "./helpers/page-code.ts";
+import { PICTURE_TOOLS, toolForPicture } from "../src/features/images/workflows.ts";
+import { effect, handler, passed } from "./helpers/page-code.ts";
 
 const OLD = "turn it into a pencil drawing";
 const TYPED = "make the sky purple";
@@ -26,7 +27,15 @@ const code = (name: string): Run => {
   return run;
 };
 const scope: Record<string, unknown> = {
-  workflow: "create",
+  get workflow() {
+    return now.tool;
+  },
+  initImage: null,
+  editRequest: { current: 0 },
+  addedLast: { current: 0 },
+  addedLanding: { current: Promise.resolve() },
+  sourceLanding: { current: Promise.resolve() },
+  flushSync: (draw: () => void) => draw(),
   usedPrompts: { current: { create: "a red fox", edit: OLD, reference: "", transform: "" } },
   get latestPrompts() {
     return { current: now.words };
@@ -35,8 +44,11 @@ const scope: Record<string, unknown> = {
   get withTypedWords() {
     return code("withTypedWords");
   },
-  get addSource() {
-    return code("addSource");
+  get latestAddSource() {
+    return { current: code("addSource") };
+  },
+  get addPicture() {
+    return code("addPicture");
   },
   useImageWorkflowStore: { getState: () => ({ workflow: now.tool }) },
   setWorkflow: (tool: string) => {
@@ -49,9 +61,11 @@ const scope: Record<string, unknown> = {
     now.words = next(now.words);
   },
   toast: (_said: string, { action }: { action: { onClick: () => void } }) => now.undo.push(action.onClick),
-  readFile: (_file: unknown, onRead: Run) => {
-    now.whileRead();
-    onRead("data:,x");
+  arriving: {
+    pick: (_slot: null, _file: unknown, take: Run) => {
+      now.whileRead();
+      take("data:,x");
+    },
   },
 };
 
@@ -146,4 +160,65 @@ test("Undo keeps edits made after the picture arrived", () => {
   now.words.edit = "make the sky purple and add stars";
   now.undo[0]();
   assert.equal(now.words.edit, "make the sky purple and add stars");
+});
+
+test("a viewer edit follows the picture into the supported workflow and offers guarded Undo", () => {
+  for (const tool of ["edit", "transform", "reference"]) {
+    const draft = "Keep the colours.\nDarken the edges.";
+    let text = OLD;
+    const undo: (() => void)[] = [];
+    const apply = handler<Run>("features/images/images-page.tsx", "applyEditSource", {
+      isWorkflowEnabled: (id: string) => id === tool,
+      PICTURE_TOOLS,
+      latestPrompts: { current: { [tool]: OLD } },
+      setPromptFor: (id: string, value: string | ((before: string) => string)) => {
+        assert.equal(id, tool);
+        text = typeof value === "function" ? value(text) : value;
+      },
+      toast: Object.assign(
+        (_said: string, { action }: { action: { onClick: () => void } }) => undo.push(action.onClick),
+        { success: () => {} },
+      ),
+    });
+    apply("data:,x", undefined, undefined, "  ");
+    assert.equal(text, OLD);
+    assert.equal(undo.length, 0);
+    apply("data:,x", undefined, undefined, draft);
+    assert.equal(text, draft);
+    undo.pop()?.();
+    assert.equal(text, OLD);
+    apply("data:,x", undefined, undefined, draft);
+    text = "New typing";
+    undo.pop()?.();
+    assert.equal(text, "New typing");
+    const select = passed<Run>("features/create/wall-viewer.tsx", "DropdownMenuItem", "onClick", {
+      id: tool,
+      editPrompt: { current: draft },
+      editLibraryImage: (_navigate: unknown, _item: unknown, requested: unknown, prompt: unknown) =>
+        apply("data:,x", undefined, requested, prompt),
+    });
+    select();
+    assert.equal(text, draft);
+  }
+});
+
+test("a picture and its words follow to a tool that the loaded model has", () => {
+  const run = (workflow: string, initImage: string | null, supported: string[]) => {
+    let tool = workflow;
+    let words: Words = { create: "", edit: "wear a hat", reference: OLD };
+    effect("features/images/images-page.tsx", "if (supported.includes(workflow)) return;", {
+      workflow,
+      initImage,
+      supported,
+      pageMode: "create",
+      toolForPicture,
+      setWorkflow: (next: string) => (tool = next),
+      setPrompts: (next: (now: Words) => Words) => (words = next(words)),
+    })();
+    return [tool, words.edit, words.reference];
+  };
+  assert.deepEqual(run("edit", "photo", ["create", "inpaint", "reference"]), ["reference", "", "wear a hat"]);
+  assert.deepEqual(run("edit", null, ["create", "reference"]), ["create", "wear a hat", OLD]);
+  assert.deepEqual(run("upscale", "photo", ["create", "reference"]), ["create", "wear a hat", OLD]);
+  assert.deepEqual(run("edit", "photo", ["create", "edit"]), ["edit", "wear a hat", OLD]);
 });
