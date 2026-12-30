@@ -7,6 +7,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import tempfile
 
 __all__ = [
@@ -19,6 +20,21 @@ _PATCH_FLAG = "_unsloth_reads_transformers_5_tokenizers"
 _GENERIC_CLASS = "TokenizersBackend"
 # How Transformers 5 loaded the tokenizer; Transformers 4 would write them back into its own files.
 _LOADING_FIELDS = ("backend", "is_local", "local_files_only")
+
+
+def _read_post_processor(tokenizer_file):
+    """Reads one field: parsing a whole tokenizer.json can take a second."""
+    with open(tokenizer_file, "rb") as file:
+        data = file.read()
+    # Quotes inside a JSON string are escaped, so this only finds the field itself.
+    field = re.search(rb'"post_processor"\s*:\s*', data)
+    if field is None:
+        return None
+    text = data[field.end() : field.end() + (1 << 16)].decode("utf-8", errors = "ignore")
+    try:
+        return json.JSONDecoder().raw_decode(text)[0]
+    except ValueError:
+        return json.loads(data).get("post_processor")
 
 
 def _adds_token(post_processor, token):
@@ -65,8 +81,7 @@ def _for_transformers_4(config, tokenizer_file):
         if config.get("tokenizer_class") != "PreTrainedTokenizerFast":
             # Transformers 5 reads both from tokenizer.json. The Llama and Gemma classes of
             # Transformers 4 would add a BOS and rebuild the post processor instead.
-            with open(tokenizer_file, encoding = "utf-8") as file:
-                post_processor = json.load(file).get("post_processor")
+            post_processor = _read_post_processor(tokenizer_file)
             for field, side in (("bos", 0), ("eos", 1)):
                 adds = _adds_token(post_processor, _content(config.get(f"{field}_token")))
                 if adds is not None:

@@ -111,3 +111,16 @@ def test_fields_of_the_file_win_over_what_the_tokenizer_json_says(fixed, tmp_pat
     config = fixed._for_transformers_4(config, folder + "/tokenizer.json")
     assert (config["add_bos_token"], config["add_eos_token"]) == (False, False)
     assert not {"backend", "is_local", "local_files_only"} & set(config)
+
+
+@pytest.mark.parametrize("words", [1, 5000])
+def test_only_the_post_processor_is_read(fixed, tmp_path, words):
+    # Longer than the part that is read first, then the whole file is parsed.
+    post_processor = {"type": "Other", "words": ['a "post_processor": word'] * words}
+    data = {"added_tokens": ['"post_processor": 1'], "post_processor": post_processor, "model": {}}
+    path = tmp_path / "tokenizer.json"
+    for indent in (None, 2):
+        path.write_text(json.dumps(data, indent = indent), encoding = "utf-8")
+        assert fixed._read_post_processor(path) == post_processor
+    path.write_text("{}", encoding = "utf-8")
+    assert fixed._read_post_processor(path) is None
