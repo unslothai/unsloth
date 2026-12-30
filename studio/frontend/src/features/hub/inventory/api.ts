@@ -54,6 +54,8 @@ export interface CachedGgufRepo {
   format_variant?: string | null;
   capabilities?: BackendModelCapabilities | null;
   size_bytes: number;
+  total_size_bytes?: number | null;
+  elsewhere_size_bytes?: number | null;
   cache_path?: string;
   /** Epoch seconds. */
   last_modified?: number | null;
@@ -81,6 +83,8 @@ export interface CachedModelRepo {
   format_variant?: string | null;
   capabilities?: BackendModelCapabilities | null;
   size_bytes: number;
+  total_size_bytes?: number | null;
+  elsewhere_size_bytes?: number | null;
   cache_path?: string;
   /** Epoch seconds. */
   last_modified?: number | null;
@@ -133,6 +137,8 @@ export interface LocalModelInfo {
   audio_type?: string | null;
   audio_workflows?: string[] | null;
   audio_tools?: string[] | null;
+  media_family?: string | null;
+  problem?: string | null;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;

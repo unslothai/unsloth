@@ -513,6 +513,15 @@ class LoadRequest(BaseModel):
             "ignores it. Ignored for non-GGUF models."
         ),
     )
+    open_chat_tokens: Optional[int] = Field(
+        None,
+        ge = 0,
+        description = (
+            "Tokens the open chat already holds. With an automatic context, a launch that would "
+            "trade context for a faster drafter is skipped when the chat would not fit. Ignored for "
+            "non-GGUF models."
+        ),
+    )
     cache_ram: Optional[int] = Field(
         None,
         ge = -1,
@@ -2802,6 +2811,11 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
         description = "True while another program holds graphics memory a loaded model needs, so Windows keeps "
         "a part of the model in system RAM; null where this is not watched. Covers every loaded model "
         "unless one is named.",
+    )
+    gpu_memory_squeeze_cause: Optional[Literal["other", "own", "left_over"]] = Field(
+        None,
+        description = "Who took the graphics memory: another program, another model of Unsloth (for example the "
+        "voice model), or left_over: it is free again, but only a reload brings the model back.",
     )
     loading: List[str] = Field(default_factory = list, description = "Models currently being loaded")
     loaded: List[str] = Field(default_factory = list, description = "Models currently loaded")
@@ -9142,6 +9156,13 @@ class VideoGenerateRequest(BaseModel):
         "clip from its final frames; first keeps its opening frames and generates on from there.",
     )
 
+    continued_from: Optional[str] = Field(
+        None,
+        pattern = r"^[A-Za-z0-9_-]{1,128}$",
+        description = "Id of the saved clip whose last frame is first_frame. Only kept with the new "
+        "clip, so that both can be joined later.",
+    )
+
     # Separate lists preserve the model's image, video, then audio packing order.
     reference_images: Optional[list[str]] = Field(
         None,
@@ -9318,6 +9339,12 @@ class GalleryVideo(BaseModel):
         default_factory = list,
         description = "Adapters baked into the denoiser at load time (VideoLoadRequest.loras); empty when "
         "the load baked none or the clip predates the field",
+    )
+    continued_from: Optional[str] = Field(
+        None, description = "Id of the clip whose last frame this one starts with"
+    )
+    joined_from: Optional[list[str]] = Field(
+        None, description = "Ids of the clips this one was joined from, in order"
     )
     created_at: str = Field(..., description = "Creation time (ISO 8601 timestamp)")
     # Library state, not recipe: stored beside the clip, so older sidecars simply read as unset.

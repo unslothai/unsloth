@@ -332,6 +332,12 @@ class LocalModelInfo(BaseModel):
     audio_tools: Optional[List[str]] = Field(
         None, description = "audio.cpp only: the Audio page tools this row's files serve"
     )
+    media_family: Optional[str] = Field(
+        None, description = "Family the Images or Video page would load this row as, e.g. krea-2"
+    )
+    problem: Optional[str] = Field(
+        None, description = "Why this picture or video model cannot run, in words for the person"
+    )
     base_model: Optional[str] = Field(
         None,
         description = "Base model from adapter_config.json when this is an adapter",
@@ -414,6 +420,13 @@ class CachedRepoBase(BaseModel):
 
     repo_id: str
     size_bytes: int = 0
+    total_size_bytes: Optional[int] = Field(
+        None,
+        description = "What a picture, video or audio model uses here, also in other repositories. Delete frees size_bytes.",
+    )
+    elsewhere_size_bytes: Optional[int] = Field(
+        None, description = "The part of total_size_bytes in other repositories."
+    )
     cache_path: Optional[str] = None
     # Opaque stand-in for ``cache_path``, stable for the server's life and not reversible.
     cache_ref: Optional[str] = None

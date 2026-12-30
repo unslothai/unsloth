@@ -1180,6 +1180,10 @@ export const he = {
     title: "המודל הואט",
     description:
       "תוכנה אחרת משתמשת בזיכרון של כרטיס המסך. סגירתה תחזיר את המהירות המלאה.",
+    ownDescription:
+      "מודל אחר של Unsloth, למשל מודל הקול, משתמש בזיכרון של כרטיס המסך. הסירו אותו מהזיכרון או הריצו אותו על המעבד, ואז טענו מחדש את מודל הצ'אט.",
+    reloadDescription:
+      "הזיכרון של כרטיס המסך פנוי שוב, אבל חלק מהמודל עדיין נמצא בזיכרון המערכת. טענו את המודל מחדש כדי לחזור למהירות המלאה.",
   },
   chatMenu: {
     more: "אפשרויות צ'אט",
@@ -3980,6 +3984,8 @@ export const he = {
         title: "התקני GPU",
         memory: "זיכרון GPU",
         sharedWithSystemRam: "משותף עם RAM המערכת",
+        noGgufKernels:
+          "מודלי GGUF אינם משתמשים בכרטיס הזה: במנוע llama.cpp המותקן אין קוד עבורו.",
         estimatedAvailable: "זמין משוער: {value}",
         alsoSystemRam: "יכול לשאול גם עד {value} מ-RAM המערכת",
         llamaCppBuild: "Unsloth optimized llama.cpp, גרסת {backend}",
@@ -7434,6 +7440,7 @@ export const he = {
     selectItem: "בחר את {name}",
     selection: {
       startChat: "התחל צ'אט",
+      joinClips: "חיבור קליפים",
       move: "העברה",
       selectAll: "בחר הכל",
       countOfTotal: "{count} מתוך {total} נבחרו",
@@ -7445,6 +7452,7 @@ export const he = {
       chatWithModel: "שוחח עם מודל זה",
       editImage: "עריכת תמונה",
       makeVideo: "יצירת סרטון",
+      joinBefore: "חיבור עם הקליפ שלפניו",
       addToFavorites: "הוסף למועדפים",
       regenerateTitle: "יצירת כותרת מחדש",
       removeFromFavorites: "הסר מהמועדפים",

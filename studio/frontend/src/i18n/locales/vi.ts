@@ -1240,6 +1240,10 @@ export const vi = {
     title: "Mô hình đang chạy chậm lại",
     description:
       "Một chương trình khác đang dùng bộ nhớ của card đồ họa. Hãy đóng chương trình đó để lấy lại tốc độ tối đa.",
+    ownDescription:
+      "Một mô hình Unsloth khác, chẳng hạn mô hình giọng nói, đang dùng bộ nhớ của card đồ họa. Hãy gỡ mô hình đó khỏi bộ nhớ hoặc chạy nó trên CPU, rồi tải lại mô hình trò chuyện.",
+    reloadDescription:
+      "Bộ nhớ của card đồ họa đã trống trở lại, nhưng một phần mô hình vẫn nằm trong RAM hệ thống. Hãy tải lại mô hình để lấy lại tốc độ tối đa.",
   },
   chatMenu: {
     more: "Tùy chọn cuộc trò chuyện",
@@ -4140,6 +4144,8 @@ export const vi = {
         title: "Thiết bị GPU",
         memory: "Bộ nhớ GPU",
         sharedWithSystemRam: "Dùng chung với RAM hệ thống",
+        noGgufKernels:
+          "Các mô hình GGUF không dùng card này: engine llama.cpp đã cài không có mã cho card này.",
         estimatedAvailable: "Ước tính còn trống: {value}",
         alsoSystemRam: "Có thể mượn thêm tối đa {value} RAM hệ thống",
         llamaCppBuild: "Unsloth optimized llama.cpp bản {backend}",
@@ -7721,6 +7727,7 @@ export const vi = {
     selectItem: "Chọn {name}",
     selection: {
       startChat: "Bắt đầu trò chuyện",
+      joinClips: "Ghép clip",
       move: "Di chuyển",
       selectAll: "Chọn tất cả",
       countOfTotal: "Đã chọn {count} trên {total}",
@@ -7732,6 +7739,7 @@ export const vi = {
       chatWithModel: "Trò chuyện với mô hình này",
       editImage: "Sửa hình ảnh",
       makeVideo: "Tạo video",
+      joinBefore: "Ghép với clip trước đó",
       addToFavorites: "Thêm vào Yêu thích",
       regenerateTitle: "Tạo lại tiêu đề",
       removeFromFavorites: "Xóa khỏi Yêu thích",
