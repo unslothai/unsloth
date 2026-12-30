@@ -6016,10 +6016,10 @@ def _wait_or_pause_bg_compile(
     """Waits for or pauses a bg compile; returns a paused one for the caller to resume, else None."""
     if bg is None or not bg.compiling():
         return None
-    # Group offload keeps the wait: an aborted forward would leave a block group on the card.
     if getattr(bg, "stopped", False) or (
         lora_beside
-        and getattr(state, "offload_policy", OFFLOAD_NONE) in (OFFLOAD_NONE, OFFLOAD_MODEL)
+        and getattr(state, "offload_policy", OFFLOAD_NONE)
+        in (OFFLOAD_NONE, OFFLOAD_MODEL, OFFLOAD_GROUP, OFFLOAD_STREAMING)
     ):
         waited = bg.stop(cancel)
         logger.info(

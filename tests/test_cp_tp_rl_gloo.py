@@ -49,7 +49,7 @@ def _run(tmp, kind, per_device, arch, world, layout, **run):
         env["UNSLOTH_CPU_BF16"] = (
             "0"  # else 4-bit experts compute in bf16: rounding past the limits
         )
-        env["UNSLOTH_NF4_HYBRID_EXPERTS_ONLY"] = "1"  # not by the free memory of each process
+        env["UNSLOTH_NF4_HYBRID_EXPERTS_ONLY"] = "1"
     if layout:
         env["UNSLOTH_PARALLEL"] = layout
     command = [sys.executable]
@@ -168,7 +168,7 @@ def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
         if arch in _MOE and run.get("four"):
             kept = [(r["four_bit"], r["four_bit_experts"]) for r in (one, res)]
             assert kept[0] == kept[1] and any(kept[0]), kept
-        else:  # Adapter and base are both Linear4bit.
+        else:
             assert res["four_bit"] == one["four_bit"] == (14 * LAYERS if run.get("four") else 0)
         ran = "block" if compiled and arch != "deepseek_v41" else "eager"
         assert res["ran"] == dict(one["ran"], compile = ran)
@@ -296,12 +296,14 @@ def test_context_parallel_on_vision_language_and_moe_models_matches_one_process(
         pytest.importorskip("bitsandbytes")
         if arch not in _MOE:
             pytest.skip(reason = "4-bit under cp: the mixture-of-experts models; Qwen3 is below")
-        if arch in ("nemochonk", "deepseek_v41") and run.startswith("block"):
-            pytest.skip(reason = "Unsloth does not compile the layers of these two")
-        if kind == "sft" and arch in _ROUTER_LOSS and run == "block-qlora":
-            pytest.skip(reason = "SFT of these families: with the router loss, which TRL turns on")
-    if run.startswith("eager") and kind != "dpo" and "packed" not in run:
-        pytest.skip(reason = "without block compile: DPO only, to save CI time")
+        if kind == "dpo" and arch.startswith("mm:qwen4") and run.startswith("block"):
+            pytest.skip(
+                reason = "refused: test_moe_dpo_in_4bit_outside_the_measured_cells_stays_refused"
+            )
+    if run.startswith("eager") and kind != "dpo" and "packed" not in run and arch != "Qwen3Moe":
+        pytest.skip(
+            reason = "without block compile: DPO, and SFT / GRPO of Qwen3Moe, to save CI time"
+        )
     if run.endswith("router_loss") and (kind == "grpo" or arch not in _ROUTER_LOSS):
         pytest.skip(reason = "SFT and DPO of the families with a router loss")
     _check(reference, kind, arch, 2, "cp=2", 2, 1, 1, **_DEFAULTS[run])

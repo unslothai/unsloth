@@ -1565,6 +1565,52 @@ def _dataset(rows):
     return datasets.Dataset.from_list(rows)
 
 
+def test_grpo_uses_the_rule_answer_of_a_reward_spec_not_a_saved_completion():
+    g = _grpo_module()
+    prompt = [{"role": "user", "content": "Double 7"}]
+    row = {"prompt": prompt, "reward_spec": {"method": "rule", "ground_truth": 14}}
+    rows = _dataset([row])
+    held = _dataset(
+        [
+            {"prompt": "Double 0", "reward_spec": {"method": "rule", "ground_truth": 0}},
+            {"prompt": "Rate it", "reward_spec": {"method": "reward_model", "ground_truth": 1}},
+        ]
+    )
+    host = _prepare_harness()
+    result = host._prepare_grpo_dataset(rows, _grpo(), eval_dataset = held)
+    assert result is not None, host.progress
+    info, evaluation = result
+    assert info["dataset"][0] == {"prompt": prompt, "answer": "14"}
+    assert list(evaluation["answer"]) == ["0", ""]
+    assert any("reward_spec" in p.get("warning", "") for p in host.progress)
+
+    rows = rows.add_column("completion", ["#### 7"])
+    mapped, _, col = g.build_prompt_dataset(rows, rewards = GSM8K_REWARDS)
+    assert col == "reward_spec"
+    assert _score({"type": "numeric_match"}, ["14", "7"], [mapped[0]["answer"]] * 2) == [1, 0]
+    assert g.build_prompt_dataset(rows, answer_column = "completion")[0][0]["answer"] == "#### 7"
+    assert g.build_prompt_dataset(rows, rewards = [{"type": "xml_format"}])[2] is None
+    for name, label in (("answer", "1"), ("ground_truth", "2"), ("reward_model", {"answer": "3"})):
+        labeled = rows.add_column(name, [label])
+        assert g.build_prompt_dataset(labeled, rewards = GSM8K_REWARDS)[2] == name
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"method": "reward_model", "ground_truth": "14"},
+        {"method": "rule", "ground_truth": ["7", "14"]},
+        {"method": "rule", "ground_truth": '[{"input": "1", "output": "2"}]'},
+        {"method": "rule", "text": "14"},
+    ],
+)
+def test_grpo_does_not_grade_against_a_rollout_when_its_reward_spec_has_no_answer(spec):
+    g = _grpo_module()
+    rows = _dataset([{"prompt": "Double 7", "reward_spec": spec, "completion": "7"}])
+    with pytest.raises(g.GRPOConfigError, match = "none was found"):
+        g.build_prompt_dataset(rows, rewards = GSM8K_REWARDS)
+
+
 def test_grpo_uses_a_prompt_completion_pair_as_the_reference():
     g = _grpo_module()
     prompt = [{"role": "user", "content": "Double 7"}]

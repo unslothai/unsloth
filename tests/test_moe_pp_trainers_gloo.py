@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""SFT, DPO and GRPO of the mixture-of-experts models over two pipeline stages, against one process."""
 
 import os
 import sys
@@ -8,7 +7,7 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_cp_tp_rl_gloo import _close, _run, reference  # noqa: E402,F401  (the fixture)
+from test_cp_tp_rl_gloo import _close, _run, reference  # noqa: E402,F401
 
 pytestmark = pytest.mark.timeout(900)
 CLASSES = {
