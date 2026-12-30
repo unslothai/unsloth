@@ -22,15 +22,6 @@ function readPins(): string[] {
   }
 }
 
-function writePins(pinned: string[]): void {
-  mirrorPins("embedding", pinned);
-  try {
-    localStorage.setItem(EMBEDDING_PINS_STORAGE_KEY, JSON.stringify(pinned));
-  } catch {
-    // No storage.
-  }
-}
-
 export const useEmbeddingPinsStore = create<EmbeddingPinsState>()((set, get) => ({
   pinned: readPins(),
   togglePin: (model) => {
@@ -40,7 +31,7 @@ export const useEmbeddingPinsStore = create<EmbeddingPinsState>()((set, get) => 
     const pinned = current.includes(id)
       ? current.filter((pin) => pin !== id)
       : [...current, id];
-    writePins(pinned);
+    mirrorPins("embedding", pinned);
     set({ pinned });
   },
 }));

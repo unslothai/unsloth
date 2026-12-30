@@ -448,3 +448,24 @@ test("the box under an open story takes its text when the story closes", async (
   await page.press();
   assert.deepEqual(made(page), [["speak", POCKET, "Once upon a time"]]);
 });
+
+test("Create reopens on the side used last, also after Voices, a reload on another tool, and the first look at Speak", async () => {
+  const page = await audioPage();
+  const switchTo = (id: string) => page.act(() => page.find("SideSwitch")[0].props.onPick(id));
+  await switchTo("clone");
+  for (const away of ["music", "voices"]) {
+    await page.tool(away);
+    await page.tool("speak");
+    assert.equal(page.toolNow(), "clone", away);
+  }
+  for (const workflow of ["music", "transcribe"]) {
+    const reloaded = await audioPage({ address: { workflow }, sides: { speak: "clone" } });
+    assert.equal(reloaded.toolNow(), workflow);
+    await reloaded.tool("speak");
+    assert.equal(reloaded.toolNow(), "clone", workflow);
+  }
+  const started = await audioPage({ sides: { speak: "clone" } });
+  assert.equal(started.simple.getState().sides.speak, "clone");
+  await started.tool("speak");
+  assert.equal(started.toolNow(), "speak");
+});

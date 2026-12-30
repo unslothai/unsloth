@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 from typing import Optional, List
+
+from utils.lazy_model import BaseModel
 
 
 class TrainingStopResponse(BaseModel):

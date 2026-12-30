@@ -196,29 +196,58 @@ def reference_size(
     return (w, h), cover, (target_w, target_h)
 
 
+def _area_resize(pixels: Any, height: int, width: int) -> Any:
+    """torch's "area" resize of an (H, W, C) array, for installs without PyTorch."""
+    import numpy as np
+
+    for axis, size in ((0, height), (1, width)):
+        length = pixels.shape[axis]
+        if length == size:
+            continue
+        first = np.arange(size) * length // size
+        end = -(-np.arange(1, size + 1) * length // size)
+        spread = [size if axis == a else 1 for a in range(3)]
+        total = 0
+        for step in range(int((end - first).max())):
+            inside = (first + step < end).reshape(spread)
+            total = (
+                total + np.take(pixels, np.minimum(first + step, length - 1), axis = axis) * inside
+            )
+        pixels = (total / (end - first).reshape(spread)).astype(np.float32)
+    return pixels
+
+
+def _torch_area_resize(pixels: Any, height: int, width: int) -> Any:
+    import torch
+    import torch.nn.functional as F
+
+    batch = torch.from_numpy(pixels).permute(2, 0, 1)[None]
+    return F.interpolate(batch, size = (height, width), mode = "area")[0].permute(1, 2, 0).numpy()
+
+
 def prepare_reference(image: Any) -> bytes:
     """Matches the template: EXIF-upright RGB, alpha dropped, area-resized to 4 MP, cropped to a multiple of 32."""
     import numpy as np
-    import torch
-    import torch.nn.functional as F
     from PIL import Image, ImageOps
 
     from .image_color import condition_srgb
+    from .torch_free import torch_absent
 
+    resize = _area_resize if torch_absent() else _torch_area_resize
     orient = ImageOps.exif_transpose
     if isinstance(image, str):
         image = pup.decode_reference(image)
         if h3_upload_orientation_enabled():
             orient = exif_upright
     image = condition_srgb(orient(image).convert("RGB"), in_place = True)
-    pixels = torch.from_numpy(np.asarray(image, dtype = np.float32) / 255.0).permute(2, 0, 1)[None]
+    pixels = np.asarray(image, dtype = np.float32) / 255.0
     (w, h), (cover_w, cover_h), (target_w, target_h) = reference_size(image.width, image.height)
-    pixels = F.interpolate(pixels, size = (h, w), mode = "area")
+    pixels = resize(pixels, h, w)
     if (cover_w, cover_h) != (w, h) or (target_w, target_h) != (w, h):
-        pixels = F.interpolate(pixels, size = (cover_h, cover_w), mode = "area")
+        pixels = resize(pixels, cover_h, cover_w)
         x0, y0 = (cover_w - target_w) // 2, (cover_h - target_h) // 2
-        pixels = pixels[:, :, y0 : y0 + target_h, x0 : x0 + target_w]
-    array = (pixels[0].permute(1, 2, 0).clamp(0, 1) * 255.0).numpy().astype(np.uint8)
+        pixels = pixels[y0 : y0 + target_h, x0 : x0 + target_w]
+    array = (pixels.clip(0, 1) * 255.0).astype(np.uint8)
     buffer = io.BytesIO()
     Image.fromarray(array).save(buffer, format = "PNG", compress_level = 1)
     return buffer.getvalue()
