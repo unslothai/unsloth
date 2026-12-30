@@ -12,6 +12,7 @@ import math
 import os
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
@@ -153,16 +154,61 @@ def test_preference_reads_the_better_reply_from_accepted(method):
     assert errors == [None] and list(ready[0]["dataset"]) == list(mapped)
 
 
-@pytest.mark.parametrize("flag", [True, 3, 0.5])
-def test_preference_accepted_as_a_flag_or_count_is_no_reply(flag):
+@pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
+@pytest.mark.parametrize("value", [True, 3, 0.5, "label", datetime(2026, 1, 1), [True, False]])
+def test_preference_accepted_without_replies_is_not_the_better_reply(value, method):
+    from datasets import ClassLabel
+
     pref = _pref()
-    row = {"prompt": "q", "accepted": flag, "rejected": "no"}
-    with pytest.raises(pref.PreferenceConfigError, match = "chosen_column"):
-        pref.build_preference_dataset(_dataset([row]), "dpo")
-    rows = _dataset([{**row, "response_chosen": "yes", "best": "best"}])
     build = pref.build_preference_dataset
-    assert build(rows, "dpo")[1]["chosen"] == "response_chosen"
-    assert build(rows, "dpo", {"chosen_column": "best"})[1]["chosen"] == "best"
+    rows = _dataset([{"prompt": "q", "completion": "a", "accepted": value, "rejected": "no"}])
+    if value == "label":
+        rows = rows.cast_column("accepted", ClassLabel(names = ["other", "label"]))
+    # The same advice as for a dataset with no better reply at all.
+    wanted = "label_column" if method == "kto" else "chosen_column"
+    with pytest.raises(pref.PreferenceConfigError, match = wanted):
+        build(rows, method)
+    for name in ("chosen", "chosen_response", "response_chosen"):
+        assert build(rows.add_column(name, ["yes"]), method)[1]["chosen"] == name
+    best = build(rows.add_column("best", ["yes"]), method, {"chosen_column": "best"})
+    assert best[1]["chosen"] == "best"
+
+
+def test_preference_names_before_accepted_still_win():
+    rows = _dataset([{"prompt": "q", "accepted": "a", "rejected": "no"}])
+    build = _pref().build_preference_dataset
+    for name in ("chosen", "chosen_response", "response_chosen"):
+        mapped, columns = build(rows.add_column(name, ["yes"]), "dpo")
+        assert columns["chosen"] == name and mapped[0]["chosen"][0]["content"] == "yes"
+
+
+def test_preference_accepted_as_chat_messages():
+    turns = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "yes"}]
+    rows = _dataset([{"accepted": turns, "rejected": [turns[0], {**turns[1], "content": "no"}]}])
+    row = _pref().build_preference_dataset(rows, "dpo")[0][0]
+    assert row["prompt"] == turns[:1] and row["chosen"] == turns[1:]
+
+
+@pytest.mark.parametrize("known", [{"features": None}, {}])
+def test_preference_accepted_of_a_dataset_without_features(known):
+    rows = _dataset([{"prompt": "q", "accepted": "yes", "rejected": "no"}])
+
+    class Bare(SimpleNamespace):
+        def __len__(self):
+            return len(rows)
+
+    bare = Bare(column_names = rows.column_names, map = rows.map, **known)
+    mapped, columns = _pref().build_preference_dataset(bare, "dpo")
+    assert columns["chosen"] == "accepted" and mapped[0]["chosen"][0]["content"] == "yes"
+
+
+def test_kto_reads_accepted_as_the_label_only_when_picked():
+    pref = _pref()
+    rows = _dataset([{"prompt": "q", "completion": "a", "accepted": True}])
+    with pytest.raises(pref.PreferenceConfigError, match = "label_column"):
+        pref.build_preference_dataset(rows, "kto")
+    mapped, _ = pref.build_preference_dataset(rows, "kto", {"label_column": "accepted"})
+    assert mapped[0]["label"] is True
 
 
 def test_preference_prompt_keeps_the_alpaca_input():

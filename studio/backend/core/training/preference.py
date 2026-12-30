@@ -67,7 +67,23 @@ def _pick(columns: list[str], explicit: Optional[str], candidates: Iterable[str]
     return None
 
 
-def resolve_columns(method: str, column_names: Iterable[str], settings: dict) -> dict:
+def _holds_replies(feature: Any) -> bool:
+    """`accepted` can also be a flag, a vote count or a date; an unknown type goes by its name."""
+    turn = (
+        feature[0] if isinstance(feature, list) and feature else getattr(feature, "feature", None)
+    )
+    if turn is not None:
+        return isinstance(turn, dict) or type(turn).__name__ == "Json"
+    dtype = getattr(feature, "dtype", None)
+    return dtype is None or "string" in str(dtype)
+
+
+def resolve_columns(
+    method: str,
+    column_names: Iterable[str],
+    settings: dict,
+    features: Optional[dict] = None,
+) -> dict:
     """KTO reads {prompt, completion, label}, or paired chosen / rejected columns split into two rows."""
     columns = list(column_names or [])
     settings = settings or {}
@@ -96,6 +112,8 @@ def resolve_columns(method: str, column_names: Iterable[str], settings: dict) ->
             )
 
     chosen = _pick(columns, settings.get("chosen_column"), CHOSEN_COLUMN_CANDIDATES, "chosen")
+    if not settings.get("chosen_column") and str(chosen).lower() == "accepted":
+        chosen = chosen if _holds_replies((features or {}).get(chosen)) else None
     rejected = _pick(
         columns, settings.get("rejected_column"), REJECTED_COLUMN_CANDIDATES, "rejected"
     )
@@ -611,15 +629,7 @@ def build_preference_dataset(
     if method not in METHODS:
         raise PreferenceConfigError(f"Unknown preference method {method!r}.")
     columns = list(getattr(dataset, "column_names", None) or [])
-    cols = resolve_columns(method, columns, settings)
-    if not settings.get("chosen_column") and str(cols.get("chosen")).lower() == "accepted":
-        # `accepted` can also be a flag or a count of votes beside `rejected`.
-        kind = getattr(dataset.features[cols["chosen"]], "dtype", None)
-        if str(kind).startswith(("bool", "int", "uint", "float")):
-            raise PreferenceConfigError(
-                f"The column {cols['chosen']!r} holds no replies. Set preference.chosen_column. "
-                "Columns: " + ", ".join(columns)
-            )
+    cols = resolve_columns(method, columns, settings, getattr(dataset, "features", None))
     if not settings.get("prompt_column") and str(cols["prompt"]).lower() == "instruction":
         # Alpaca rows keep the text an instruction refers to in `input`; SFT and GRPO join them too.
         context = next((c for c in columns if c.lower() == "input"), None)
