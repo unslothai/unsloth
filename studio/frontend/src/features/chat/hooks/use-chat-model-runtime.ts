@@ -57,7 +57,11 @@ import {
   appendSample,
   computeTransferStats,
 } from "@/lib/transfer-stats";
-import { confirmRemoteCodeIfNeeded } from "@/features/security";
+import {
+  confirmGgufReview,
+  confirmRemoteCodeIfNeeded,
+  ggufNotLoadedMessage,
+} from "@/features/security";
 import { defaultInferenceParams } from "../presets/preset-policy";
 import {
   type ReloadHint,
@@ -160,6 +164,7 @@ import {
   loadedGpuMemoryFields,
   noteLoadedModelForNewChat,
   noteLoadedModelReasoningMode,
+  openChatTokens,
   persistGpuMemoryModeOnLoad,
   pinHoldsLiveEffort,
   readLoadedStatus,
@@ -365,6 +370,22 @@ function restoreRollbackConfigForClear(run: ActiveModelLoadRun): void {
 }
 
 const approvedRemoteCodeFingerprints = new Map<string, string>();
+const fileAccessByLoad = new Map<
+  string,
+  { activeNativePathToken: string; activeNativePathExpiresAtMs: number | null }
+>();
+const NO_FILE_ACCESS = { activeNativePathToken: null, activeNativePathExpiresAtMs: null };
+function rememberFileAccess(
+  loadId: string | null | undefined,
+  token: string | null | undefined,
+  expiresAtMs: number | null | undefined,
+): void {
+  if (!(loadId && token)) return;
+  fileAccessByLoad.set(loadId, {
+    activeNativePathToken: token,
+    activeNativePathExpiresAtMs: expiresAtMs ?? null,
+  });
+}
 type PendingReplacementRollback = {
   checkpoint: string | null;
   config?: PerModelConfig;
@@ -821,12 +842,10 @@ export async function syncInferenceStatusToStore(options?: {
         ) {
           useChatRuntimeStore.setState({ activeLoadId: null });
         }
-        // By name only: a file-picked load's quant first arrives in this status.
-        if (checkpointId !== selectedCheckpoint) {
-          useChatRuntimeStore.setState({
-            activeNativePathToken: null,
-            activeNativePathExpiresAtMs: null,
-          });
+        const file = fileAccessByLoad.get(statusRes.native_load_id ?? "");
+        // An unknown load under the same name is the same file, loaded by another window.
+        if (file || checkpointId !== selectedCheckpoint) {
+          useChatRuntimeStore.setState(file ?? NO_FILE_ACCESS);
         }
         setCheckpoint(checkpointId, statusRes.gguf_variant);
         applyActiveModelStatusToStore(statusRes, {
@@ -866,6 +885,7 @@ export async function syncInferenceStatusToStore(options?: {
         modelRequiresTrustRemoteCode: false,
         loadedIsMultimodal: false,
         loadedVisionDisabledByUser: null,
+        loadedVisionNeedsGpu: false,
         loadedIsDiffusion: false,
       });
       if (
@@ -1738,15 +1758,15 @@ export function useChatModelRuntime() {
                 maxSeqLength: pickedMaxSeqLength,
               });
             }
-            const previousGgufVariant =
-              useChatRuntimeStore.getState().activeGgufVariant;
+            const { activeGgufVariant: previousGgufVariant } = restored;
+            const leavesModel =
+              modelId !== selectedCheckpoint ||
+              (previousGgufVariant &&
+                previousGgufVariant !== (confirmedStatus.gguf_variant ?? null));
+            const file = fileAccessByLoad.get(confirmedStatus.native_load_id ?? "");
             useChatRuntimeStore.setState({
               activeLoadId: adoptPath === modelId ? null : adoptPath,
-              ...(modelId !== selectedCheckpoint ||
-              (previousGgufVariant &&
-                previousGgufVariant !== (confirmedStatus.gguf_variant ?? null))
-                ? { activeNativePathToken: null, activeNativePathExpiresAtMs: null }
-                : {}),
+              ...(file ?? (leavesModel ? NO_FILE_ACCESS : {})),
             });
             useChatRuntimeStore
               .getState()
@@ -2447,6 +2467,7 @@ export function useChatModelRuntime() {
               engine: engineForModel(loadEngineFields.engine, isGguf),
               hf_token: hfToken,
               max_seq_length: loadMaxSeqLength,
+              open_chat_tokens: isGguf ? openChatTokens(useChatRuntimeStore.getState()) : undefined,
               load_in_4bit: loadEngineFields.engine === "auto" && loadIn4bitChoice,
               is_lora: isLora,
               gguf_variant: ggufVariant ?? null,
@@ -2642,6 +2663,9 @@ export function useChatModelRuntime() {
                 throw new Error(getTrustRemoteCodeRequiredMessage(displayName));
               }
             }
+            if (validation.gguf_review && !(await confirmGgufReview(validation.gguf_review))) {
+              throw new Error(ggufNotLoadedMessage(validation.gguf_review.model_name));
+            }
             if (abortCtrl.signal.aborted) throw new Error("Cancelled");
             const loadNativePathLease = nativePathToken
               ? (await consumeNativePathToken(nativePathToken, "load-model")).nativePathLease
@@ -2831,6 +2855,7 @@ export function useChatModelRuntime() {
             rememberApprovedRemoteCode(modelId, approvedRemoteCodeFingerprint);
             // A later rollback reads the snapshot path, not the model id.
             rememberApprovedRemoteCode(loadPath, approvedRemoteCodeFingerprint);
+            rememberFileAccess(loadResponse.native_load_id, nativePathToken, nativePathExpiresAtMs);
             useChatRuntimeStore.setState({
               ...loadedModelState(loadResponse),
               modelRequiresTrustRemoteCode:
@@ -2908,7 +2933,7 @@ export function useChatModelRuntime() {
               });
             }
             await readLoadedStatus(async () => {
-              await refresh({ signal: abortCtrl.signal, adopting: modelId });
+              await refresh({ signal: abortCtrl.signal, adopting: loadResponse.native_load_id ?? modelId });
             }, pickedInChat);
             postLoadRefresh.needed = Boolean(
               (loadResponse.is_gguf || isGguf || ggufVariant) &&
@@ -2975,6 +3000,7 @@ export function useChatModelRuntime() {
                     rollbackState.loadedEngine === "auto" &&
                     rollbackConfig?.loadIn4bit !== false,
                   is_lora: previousIsLora,
+                  open_chat_tokens: openChatTokens(useChatRuntimeStore.getState()),
                   gguf_variant: previousVariant,
                   trust_remote_code:
                     previousModelRequiresTrustRemoteCode || trustRemoteCode,
@@ -3033,6 +3059,11 @@ export function useChatModelRuntime() {
                   gpu_ids: rollbackState.loadedGpuIds ?? undefined,
                   force_cancel_active: true,
                 });
+                rememberFileAccess(
+                  rollbackResponse.native_load_id,
+                  previousActiveNativePathToken,
+                  previousActiveNativePathExpiresAtMs,
+                );
                 const rollbackSpeculativeType = normalizeSpeculativeType(
                   rollbackResponse.speculative_type,
                 );
@@ -3105,12 +3136,13 @@ export function useChatModelRuntime() {
                   disableVision: rollbackState.loadedDisableVision ?? false,
                   loadedVisionDisabledByUser:
                     rollbackResponse.vision_disabled_by_user ?? false,
+                  loadedVisionNeedsGpu: rollbackResponse.vision_needs_gpu ?? false,
                   customContextLength:
                     rollbackState.loadedCustomContextLength,
                   loadedCustomContextLength:
                     rollbackState.loadedCustomContextLength,
                 });
-                await refresh();
+                await refresh({ adopting: rollbackResponse.native_load_id ?? undefined });
               } catch {
                 // Rollback also failed; surface the original load error below.
               }
@@ -3440,6 +3472,7 @@ export function useChatModelRuntime() {
         };
 
         let shownPrelaunchWarning: string | null = null;
+        let shownCheck = false;
         const pollLoad = async () => {
           if (abortCtrl.signal.aborted || !loadingModelRef.current) {
             if (progressInterval) clearInterval(progressInterval);
@@ -3482,8 +3515,13 @@ export function useChatModelRuntime() {
             const loadedGb = prog.bytes_loaded / 1e9;
             const totalGb = prog.bytes_total / 1e9;
             const pct = Math.min(99, Math.round(prog.fraction * 100));
+            const checking = prog.phase === "check";
+            if (checking !== shownCheck) {
+              shownCheck = checking;
+              mmapSamples.length = 0;
+            }
             const est = estimate(mmapSamples, prog.bytes_loaded, prog.bytes_total);
-            const base = `${loadedGb.toFixed(1)} of ${totalGb.toFixed(1)} GB loaded`;
+            const base = `${loadedGb.toFixed(1)} of ${totalGb.toFixed(1)} GB ${checking ? "checked" : "loaded"}`;
             const label = est.stable
               ? `${base} • ${formatRate(est.rate)}${
                   formatEta(est.eta) !== "--" ? ` • ${formatEta(est.eta)} left` : ""
@@ -3501,8 +3539,10 @@ export function useChatModelRuntime() {
               id: toastId,
               ...modelLoadToastOptions(
                 renderLoadDescription(
-                  "Starting model…",
-                  "Loading model weights.",
+                  checking ? "Checking the model file…" : "Starting model…",
+                  checking
+                    ? "Checking the model file for damage. This happens once per file."
+                    : "Loading model weights.",
                   pct,
                   label,
                 ),

@@ -169,7 +169,7 @@ export const cs = {
     sizeUnknown: "Stahování se nepodařilo ověřit. Zkontrolujte připojení a otevřete to znovu.",
     downloaded: "Už staženo",
     fits: "Vejde se na tento počítač",
-    fitsWithMemory: "Běží zde i s využitím systémové paměti",
+    fitsWithMemory: "Vejde se, ale je o něco pomalejší",
     download: "Stáhnout",
     load: "Načíst",
     downloading: "Stahuje se {model}",
@@ -888,6 +888,7 @@ export const cs = {
     ask: "{tool} se chce připojit k {host}.",
     upload: "{tool} odeslal {size} na {host} a chce odeslat další.",
     page: "Model chce otevřít {host}.",
+    pickSites: "Povolit pro tuto zprávu:",
     allow: "Povolit v tomto chatu",
     always: "Vždy povolit",
     deny: "Odmítnout",
@@ -1240,6 +1241,10 @@ export const cs = {
     title: "Model je zpomalený",
     description:
       "Paměť grafické karty používá jiný program. Zavřete ho a model poběží zase plnou rychlostí.",
+    ownDescription:
+      "Jiný model Unsloth, například hlasový model, používá paměť grafické karty. Uvolněte ho z paměti nebo ho spusťte na procesoru a pak znovu načtěte model chatu.",
+    reloadDescription:
+      "Paměť grafické karty je opět volná, ale část modelu je stále v paměti RAM. Načtěte model znovu, aby běžel plnou rychlostí.",
   },
   chatMenu: {
     more: "Možnosti chatu",
@@ -1501,6 +1506,8 @@ export const cs = {
       translate: "Překlad",
       characters: "Postavy",
       monitor: "Monitor",
+      usage: "Využití",
+      usageDetails: "Zobrazit podrobnosti využití",
       assistants: "Asistenti",
       imagesDescription: "Generovat obrázky",
       videoDescription: "Generovat videa",
@@ -2455,6 +2462,10 @@ export const cs = {
           label: "Hledat v chatech",
           description: "Otevřít dialog hledání v chatech",
         },
+        openAudioTools: {
+          label: "Zvukové nástroje",
+          description: "Otevřít seznam všech zvukových nástrojů",
+        },
         openMcpServers: {
           label: "Servery MCP",
           description: "Nakonfigurovat servery MCP pro tento chat",
@@ -2956,9 +2967,16 @@ export const cs = {
           "Menší limity používají méně paměti. Nahrávky, které se nevejdou, potřebují vyšší limit nebo Automaticky. Platí pro Qwen3-ASR v sekcích Hlas a Přepis.",
         sttContextTokens: "tokeny: {count}",
         sttDeviceAuto: "GPU, pokud je k dispozici",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM procesoru",
         sttDeviceAutoDescription:
-          "Použít GPU, pokud je k dispozici, jinak CPU.",
+          "Použít GPU, pokud je vedle chatovacího modelu místo, jinak CPU.",
+        sttDeviceGpuDescription:
+          "Vždy použít GPU. Pokud ho chatovací model už zaplňuje, chat se výrazně zpomalí.",
+        sttDeviceBesideChat:
+          "Zatím běží na CPU, protože chatovací model využívá paměť GPU. Chcete-li to změnit, zvolte GPU.",
+        sttDeviceSlowOnCpu:
+          "Tento model je na CPU pomalý a může trvat několikanásobek délky nahrávky. Menší model je mnohem rychlejší.",
         sttDeviceCpuDescription:
           "Ponechat model v systémové RAM. Přepis je pomalejší, ale nevyužívá se paměť GPU.",
         sttModelSearchPlaceholder: "Hledat libovolný model na HF",
@@ -3608,15 +3626,18 @@ export const cs = {
         descriptionCpu:
           "Lehká instalace (GGUF). Nebyla nalezena podporovaná GPU, takže úplná instalace přidává trénování na CPU.",
         action: "Upgradovat na úplnou instalaci",
-        confirmTitle: "Upgradovat na úplnou instalaci?",
+        confirmTitle: "Je potřeba nainstalovat PyTorch",
         confirmDescription:
-          "Tato lehká instalace spouští modely GGUF. Úplná instalace přidává PyTorch pro GPU tohoto počítače, což umožňuje trénování, export, video, modely safetensors a další funkce generování obrázků. Stáhne několik gigabajtů (potřeba je alespoň 5 GB místa na disku) a restartuje server. Chaty, modely a nastavení zůstanou zachovány. Může to trvat několik minut.",
-        confirmDescriptionMlx:
-          "Tato lehká instalace spouští modely GGUF/MLX. Úplná instalace přidává PyTorch pro GPU tohoto počítače, což umožňuje trénování, export, video, modely safetensors a další funkce generování obrázků. Stáhne několik gigabajtů (potřeba je alespoň 5 GB místa na disku) a restartuje server. Chaty, modely a nastavení zůstanou zachovány. Může to trvat několik minut.",
+          "Trénování, export, video a rychlé generování obrázků potřebují PyTorch, který zabere 5 GB místa na disku.",
         confirmDescriptionCpu:
-          "Tato lehká instalace spouští modely GGUF. V tomto počítači nebyla nalezena podporovaná GPU, takže úplná instalace přidává PyTorch pro CPU, což umožňuje trénování na CPU. Trénování na CPU je mnohem pomalejší než na GPU. Je potřeba alespoň 5 GB místa na disku a server se restartuje. Chaty, modely a nastavení zůstanou zachovány. Může to trvat několik minut.",
+          "Trénování na procesoru tohoto počítače potřebuje PyTorch, který zabere 5 GB místa na disku. Je mnohem pomalejší než na grafické kartě.",
         runCommand: "Ukončete Unsloth a pak na počítači, kde je nainstalovaný, spusťte:",
-        confirmAction: "Upgradovat",
+        modelTitle: "Tento model potřebuje PyTorch",
+        modelDescription: "PyTorch zabere 5 GB místa na disku. Verze GGUF funguje bez něj.",
+        modelDescriptionNoGguf:
+          "PyTorch zabere 5 GB místa na disku. Tento model nemá verzi GGUF.",
+        useGguf: "Použít GGUF",
+        installPyTorch: "Nainstalovat PyTorch",
         keywords:
           "úplná instalace upgrade typ instalace pouze chat gguf přidat trénování trénovat doladění fine-tune pytorch torch export video generování obrázků safetensors full install training",
       },
@@ -4062,6 +4083,15 @@ export const cs = {
       monitorWindowOff: "Vypnuto",
       monitorRefresh: "Frekvence obnovování",
       monitorRefreshDescription: "Pomalejší frekvence spotřebuje méně CPU a síťového přenosu přes vzdálené připojení.",
+      monitorHistoryShort: "Zaznamenávat historii",
+      monitorHistory: "Zaznamenávat historii na pozadí",
+      monitorHistoryDescription: "Každých {seconds} sekund uloží měření, dokud Unsloth běží, i když není otevřený žádný monitor, a uchová je {days} dní. Mírně zatěžuje CPU a u některých notebooků může bránit uspání GPU.",
+      monitorHistorySaved: "Uložená historie",
+      monitorHistorySavedDescription: "{size} od {date}",
+      monitorHistoryClear: "Vymazat",
+      monitorHistoryClearTitle: "Vymazat uloženou historii?",
+      monitorHistoryClearDescription: "Všechna zaznamenaná měření se smažou. Tuto akci nelze vrátit zpět.",
+      monitorHistoryError: "Historii monitoru se nepodařilo aktualizovat",
       monitorWindowUnit: "min",
       showFloatingWindow: "Zobrazit plovoucí okno",
       showFloatingWindowDescription:
@@ -4126,6 +4156,8 @@ export const cs = {
         title: "Zařízení GPU",
         memory: "Paměť GPU",
         sharedWithSystemRam: "Sdíleno se systémovou RAM",
+        noGgufKernels:
+          "Modely GGUF tuto kartu nepoužívají: nainstalovaný engine llama.cpp pro ni nemá kód.",
         estimatedAvailable: "Odhadem k dispozici: {value}",
         alsoSystemRam: "Může si navíc půjčit až {value} systémové RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp, sestavení {backend}",
@@ -7723,6 +7755,7 @@ export const cs = {
     selectItem: "Vybrat: {name}",
     selection: {
       startChat: "Zahájit chat",
+      joinClips: "Spojit klipy",
       move: "Přesunout",
       selectAll: "Vybrat vše",
       countOfTotal: "Vybráno {count} z {total}",
@@ -7734,6 +7767,7 @@ export const cs = {
       chatWithModel: "Chatovat s tímto modelem",
       editImage: "Upravit obrázek",
       makeVideo: "Vytvořit video",
+      joinBefore: "Spojit s předchozím klipem",
       addToFavorites: "Přidat do oblíbených",
       regenerateTitle: "Znovu vygenerovat název",
       removeFromFavorites: "Odebrat z oblíbených",
@@ -8271,6 +8305,11 @@ export const cs = {
     notOnModelScopeBody: "{model} není na ModelScope k dispozici, takže bezpečnostní kontroly nemohly proběhnout a odtud jej nelze načíst. Pro použití přepněte zdroj modelů v Nastavení na Hugging Face.",
     checksFailedTitle: "Bezpečnostní kontroly nemohly proběhnout",
     checksFailedBody: "{model} se nepodařilo načíst z {source}, takže bezpečnostní kontroly nemohly být dokončeny a nelze jej načíst. Zkontrolujte připojení a token a zkuste to znovu. {note}",
+    ggufTitle: "Tento soubor modelu byl označen",
+    ggufBlockedTitle: "Soubor modelu zablokován",
+    ggufBody: "{model} obsahuje něco, co v běžném souboru modelu není. {note}",
+    ggufBlockedNote: "Může přimět model, aby vám dával příkazy, které stahují nebo spouštějí škodlivé programy, proto jej nelze načíst. Chcete-li tento model použít, nastavte mu vlastní šablonu chatu.",
+    loadAnyway: "Přesto načíst",
     enableAndContinue: "Povolit a pokračovat",
   },
   tour: {
@@ -9991,7 +10030,7 @@ export const cs = {
     },
     announcement: {
       title: "Seznamte se s novým postranním panelem",
-      createTitle: "Obrázky, zvuk a video v novém pojetí",
+      createTitle: "Seznamte se s Unsloth Creative Studio",
       learnMore: "Další informace",
       description: "Procházejte web, otevírejte soubory a sledujte každý krok přímo vedle chatu.",
       editsTitle: "Zkontrolujte, commitněte a pushněte",
@@ -10031,6 +10070,10 @@ export const cs = {
       localCounting: "Zjišťuje se, které soubory patří k tomuto modelu…",
       localFiles: "Soubory ke smazání: {count} ({size})",
       localKept: "Nepatří k tomuto modelu, zůstane ve složce: {names}",
+      foreign: "Tato složka obsahuje i soubory, které nepocházejí z Unsloth: {names}. Smažou se také.",
+      foreignMore: "{names} a další ({count})",
+      foreignFolder: "{name} (složka, počet souborů: {count})",
+      foreignFolderOne: "{name} (složka, 1 soubor)",
       namesPair: "{first} a {second}",
       namesMore: "{first}, {second} a další ({count})",
       blocked: "Jde o sdílené prostředky, které stále potřebuje {models}, takže je zatím nelze odstranit. Nejprve smažte tyto modely.",
@@ -10039,6 +10082,7 @@ export const cs = {
       deleteAll: "Smazat vše ({count})",
       folder: "Složka: {path}",
       reclaimed: "Uvolní {size} místa na disku.",
+      ownParts: "Zahrnuje to soubory tohoto modelu v {assets} ({size}).",
       retained: "{size} sdílených prostředků zůstane na disku: {assets} stále potřebuje {models}.",
       freeable: "Tím také zůstane {size} sdílených prostředků ({assets}), které nic jiného nepotřebuje. Odstraníte je pomocí Uvolnit místo na kartě V zařízení.",
     },
@@ -10663,6 +10707,8 @@ export const cs = {
       memoryOffHint: "Zapnutí platí pro všechny vaše chaty.",
       apps: "Aplikace a servery MCP",
       appsHint: "Vyberte, co mohou chaty v tomto projektu používat.",
+      appsOwn: "Používat vlastní aplikace projektu",
+      appsOwnHint: "Nové chaty zde začínají s aplikacemi vybranými níže. Ostatních chatů se to netýká.",
       appsNone: "Zatím není zapnutá žádná aplikace ani server MCP.",
       useMemory: "Používat paměť",
       useMemoryHint: "Chaty si zde pamatují užitečné podrobnosti na příště.",

@@ -2,10 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
-  BookOpen02Icon,
   Clock01Icon,
   EarIcon,
-  PodcastIcon,
   QuoteUpIcon,
   SmileIcon,
   TextAlignLeft01Icon,
@@ -21,12 +19,6 @@ import {
   useState,
 } from "react";
 
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import {
   Select,
   SelectContent,
@@ -821,113 +813,43 @@ export function LyricsChip({ lyrics }: { lyrics: Lyrics }) {
   );
 }
 
-export function StartChips({
-  hint,
-  onStory,
-  onPodcast,
-}: {
-  hint: { label: string; title: string; voice: string | null; run: () => void } | null;
-  onStory: () => void;
-  onPodcast: () => void;
-}) {
-  const picked = useRef<(() => void) | null>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
-  useEffect(() => {
-    const button = trigger.current;
-    if (!menuOpen || !button) return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry.contentRect.width === 0) setMenuOpen(false);
-    });
-    observer.observe(button);
-    return () => observer.disconnect();
-  }, [menuOpen]);
-  if (hint)
-    return (
+export interface SpeechHint {
+  label: string;
+  title: string;
+  voice: string | null;
+  run: () => void;
+}
+
+export function SpeechHintBanner({ hint }: { hint: SpeechHint | null }) {
+  if (!hint) return null;
+  const voice = hint.voice?.trim() || null;
+  return (
+    <div className="simple-in flex min-w-0 items-center justify-between gap-2.5 rounded-[14px] bg-wash-4 py-2 ps-3 pe-2.5 text-ui-13p5 text-foreground @max-[27rem]/composer:flex-wrap">
+      <span className="flex min-w-0 flex-1 items-center gap-2 @max-[27rem]/composer:basis-full">
+        {voice ? (
+          <Voice name={voice} size={24} />
+        ) : (
+          <HugeiconsIcon
+            icon={UserMultipleIcon}
+            strokeWidth={1.8}
+            className="size-4 shrink-0 text-muted-foreground"
+          />
+        )}
+        <span role="status" dir="auto" title={hint.title} className="truncate">
+          {hint.title}
+        </span>
+      </span>
       <button
         type="button"
-        title={hint.title}
+        title={hint.label}
         onClick={hint.run}
-        aria-label={hint.label}
-        className={cn(
-          SOFT,
-          "simple-in min-w-9 shrink",
-          hint.voice ? cn("pl-1.5", BARE.small) : BARE.phone,
-        )}
+        className="inline-flex min-h-[calc(30px*var(--ui-space-scale,1))] max-w-[45%] min-w-0 shrink-0 cursor-pointer items-center justify-center rounded-full bg-foreground px-3 py-1 text-ui-12p5 font-medium text-background outline-none transition-opacity [-webkit-tap-highlight-color:transparent] hover:opacity-88 focus-visible:ring-2 focus-visible:ring-ring @max-[27rem]/composer:max-w-full"
       >
-        {hint.voice ? (
-          <Voice name={hint.voice} size={26} />
-        ) : (
-          <HugeiconsIcon icon={UserMultipleIcon} strokeWidth={1.75} />
-        )}
-        <span className="min-w-0 truncate">{hint.label}</span>
+        <span dir="auto" className="truncate">
+          {hint.label}
+        </span>
       </button>
-    );
-  const ways = [
-    {
-      label: "Story",
-      title: "Read a story or a book, everyone in it with their own voice",
-      icon: BookOpen02Icon,
-      run: onStory,
-    },
-    {
-      label: "Podcast",
-      title: "Two or more people talking to each other",
-      icon: PodcastIcon,
-      run: onPodcast,
-    },
-  ];
-  return (
-    <>
-      {ways.map(({ label, title, icon, run }) => (
-        <button
-          key={label}
-          type="button"
-          aria-label={label}
-          title={title}
-          onClick={run}
-          className={cn(SOFT, BARE.wide, "@max-[27rem]/composer:hidden")}
-        >
-          <HugeiconsIcon icon={icon} strokeWidth={1.75} />
-          <span>{label}</span>
-        </button>
-      ))}
-      <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-        <DropdownMenuTrigger asChild={true}>
-          <button
-            ref={trigger}
-            type="button"
-            aria-label="Story or podcast"
-            title="Story or podcast"
-            className={cn(SOFT, "w-9 px-0 @min-[27rem]/composer:hidden")}
-          >
-            <HugeiconsIcon icon={BookOpen02Icon} strokeWidth={1.75} />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent
-          align="start"
-          hideWhenDetached={true}
-          className="create-menu w-44"
-          // A page opened before the menu is gone loses the focus, and Escape with it.
-          onCloseAutoFocus={() => {
-            picked.current?.();
-            picked.current = null;
-          }}
-        >
-          {ways.map(({ label, icon, run }) => (
-            <DropdownMenuItem
-              key={label}
-              onSelect={() => {
-                picked.current = run;
-              }}
-            >
-              <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon" />
-              {label}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </>
+    </div>
   );
 }
 
@@ -935,7 +857,7 @@ export function MannerChip({ says, onClear }: { says: string; onClear: () => voi
   return (
     <Chip
       label={`Style, ${says}`}
-      className={BARE.wide}
+      className={BARE.narrow}
       content={
         <div className="grid max-w-72 justify-items-start gap-3 p-1">
           <p className="min-w-0 max-w-full text-pretty text-ui-14 leading-snug [overflow-wrap:anywhere]">“{says}”</p>
@@ -959,7 +881,7 @@ export function MoodsChip({ onPress }: { onPress: () => void }) {
       title="Laugh, whisper, sigh. Or type [ anywhere in the text"
       onPointerDown={(event) => event.preventDefault()}
       onClick={onPress}
-      className={cn(SOFT, BARE.wide)}
+      className={cn(SOFT, BARE.narrow)}
     >
       <HugeiconsIcon icon={SmileIcon} strokeWidth={1.75} />
       <span>Moods</span>
@@ -1009,7 +931,7 @@ export function VoiceChip({
     <Chip
       label={`Voice, ${voice.name ?? "its own"}`}
       content={voice.list}
-      className={cn("shrink-[999] pl-1.5 @min-[41rem]/composer:shrink", tight ? BARE.wide : BARE.middle)}
+      className={cn("shrink-[999] pl-1.5 @min-[41rem]/composer:shrink-0", tight || !voice.name ? BARE.phone : BARE.small)}
     >
       <Voice name={voice.name} size={26} />
       <span dir="auto" className="min-w-0 max-w-40 truncate @max-[25rem]/composer:max-w-18">

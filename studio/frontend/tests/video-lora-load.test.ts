@@ -190,7 +190,7 @@ test("the video load and Reapply carry the selection; single-file loads never do
     /\.\.\.\(videoLoraKind\(opts\.kind\) && videoLoraSpecs\(opts\.loras, true\) \? \{ loras: videoLoraSpecs\(opts\.loras, true\) \} : \{\}\),/,
   );
   // The download plan needs the LoRAs, so it never stages a hosted quantized denoiser.
-  const plan = page.slice(page.indexOf("const plan = await getVideoDownloadPlan({\n          model_path: opts.displayRepoId ?? repoId,"));
+  const plan = page.slice(page.indexOf("=> getVideoDownloadPlan({\n          model_path: id,"));
   assert.match(
     plan.slice(0, 1400),
     /\.\.\.\(videoLoraKind\(opts\.kind\) && videoLoraSpecs\(opts\.loras, true\) \? \{ loras: videoLoraSpecs\(opts\.loras, true\) \} : \{\}\),\n        \}\);/,
@@ -208,7 +208,7 @@ test("the load panel shows the picker on pipeline loads, the baked set, and Relo
     page,
     /\{!hosted && loraCapable && \(\s*<VideoLoraField\s+catalog=\{loraCapable \? loraCatalog : EMPTY_LORA_CATALOG\}[\s\S]*?baked=\{bakedVideoLoraLabels\(status\)\}\s*mayStay=\{videoLoraMayStay\(loraSelection, status\)\}\s*reloadNeeded=\{loraReloadNeeded\}[\s\S]*?onReload=\{handleReapply\}/,
   );
-  assert.match(page, /listDiffusionLoras\(loraFamily \?\? undefined\)/);
+  assert.match(page, /listDiffusionLoras\(loraFamily \?\? undefined, loraTask\)/);
   const field = readSrc("features/video/video-lora-field.tsx");
   assert.match(field, /Reload to apply/);
   assert.match(field, /Baked into the loaded model: \{baked\.join\(", "\)\}/);

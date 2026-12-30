@@ -595,6 +595,14 @@
       "reason": "Loads unsloth/model_capabilities.py by its fixed name, from the unsloth/ tree beside Studio or the installed unsloth package (find_spec); no model metadata or request input picks the path."
     },
     {
+      "file": "studio/backend/utils/gguf_archs.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4df05e5db23d6424",
+      "count": 1,
+      "reason": "Loads the installed gguf package's own constants.py (plain tables), located via find_spec, without importing the rest of the package."
+    },
+    {
       "file": "studio/backend/utils/hardware/hardware.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
@@ -1521,6 +1529,14 @@
       "digest": "71f24ac068b052d3",
       "count": 1,
       "reason": "Opt-in only (UNSLOTH_TOKENIZERS_V1=1): loads the tokenizers 1.0 extension module from the directory the user installed it into (UNSLOTH_TOKENIZERS_V1_PATH, default ~/.cache/unsloth/tokenizers_v1); never a downloaded or model-supplied file."
+    },
+    {
+      "file": "unsloth/torch_native_fallback.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "78b864cf6acb1555",
+      "count": 1,
+      "reason": "Loads _triton_driver_without_cc.py, a fixed name in this file's own folder."
     },
     {
       "file": "unsloth/trainer.py",

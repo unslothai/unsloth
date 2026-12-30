@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Optional
+from typing import Any, Optional
 
 from core.inference.media_model_index import (
     IMAGE_TASK,
@@ -14,7 +14,9 @@ from core.inference.media_model_index import (
     picks_by_row,
     same_identity,
 )
+from loggers import get_logger
 
+logger = get_logger(__name__)
 
 DRAWS = frozenset({"txt2img"})
 EDITS = frozenset({"edit", "reference"})
@@ -46,16 +48,35 @@ def _loads_for_chat(pick: MediaModelPick, workflows: frozenset[str] = DRAWS) -> 
         )
     except Exception:  # noqa: BLE001 -- whatever the loader refuses is not offered
         return False
-    return not workflows.isdisjoint(_family_workflows(family))
+    if workflows == EDITS and getattr(family, "layer_count", 0):
+        return False
+    return not workflows.isdisjoint(_family_workflows(family)) and _runs_here(pick, family)
+
+
+def _runs_here(pick: MediaModelPick, family: Any) -> bool:
+    from core.inference.diffusion_engine_router import refuse_diffusers_without_torch
+    from core.inference.media_locality import predicted_engine
+
+    kind = pick.model_kind or "pipeline"
+    try:
+        refuse_diffusers_without_torch(family, kind, predicted_engine(pick, family))
+    except (ValueError, RuntimeError):
+        return False
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("engine probe for %s failed: %s", pick.model_id, type(exc).__name__)
+    return True
 
 
 def chat_image_models(workflows: frozenset[str] = DRAWS) -> list[ChatImageModel]:
+    from core.inference.media_auto_switch import _prequant_base_as_repo
     from core.inference.media_locality import normalized_pick
 
     models: dict[tuple[str, Optional[str]], ChatImageModel] = {}
     for info, picks in picks_by_row(IMAGE_TASK):
         repo_id = info.model_id if info.source == "hf_cache" else None
         for pick in map(normalized_pick, picks):
+            if repo_id:
+                pick = _prequant_base_as_repo(pick)
             key = (identity_key(repo_id or pick.model_path), pick.gguf_filename)
             if key in models or not _loads_for_chat(pick, workflows):
                 continue

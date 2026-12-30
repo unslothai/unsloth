@@ -1223,8 +1223,17 @@ def _status_sse(text: str) -> str:
 def _merge_usage(totals: dict[str, Any], usage: Any) -> None:
     if not isinstance(usage, dict):
         return
+    if usage.get("speed") == "fast":
+        totals["speed"] = "fast"
+    # Long prompts cost more, and the sum of several short ones is not a long one.
+    prompts = [
+        _usage_int(each, "largest_prompt_tokens") or _usage_int(each, "prompt_tokens")
+        for each in (totals, usage)
+    ]
+    if all(prompts):
+        totals["largest_prompt_tokens"] = max(prompts)
     for field, value in usage.items():
-        if isinstance(value, bool) or field == "context_tokens":
+        if isinstance(value, bool) or field in ("context_tokens", "largest_prompt_tokens"):
             continue
         if isinstance(value, int):
             totals[field] = totals.get(field, 0) + value
@@ -1244,6 +1253,8 @@ def _update_usage_snapshot(snapshot: dict[str, Any], usage: dict[str, Any]) -> N
         if isinstance(value, bool):
             continue
         if isinstance(value, int):
+            snapshot[field] = value
+        elif field == "speed":
             snapshot[field] = value
         elif field in _USAGE_DETAIL_FIELDS and isinstance(value, dict):
             bucket = snapshot.setdefault(field, {})
@@ -1344,8 +1355,8 @@ def _append_user_turn(conversation: list[dict[str, Any]], content: str) -> None:
     conversation.append(LoopNotice(role = "user", content = content))
 
 
-async def _on_loop(call: Callable[..., Any], **kwargs: Any) -> Any:
-    return call(**kwargs)
+async def _on_loop(call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    return call(*args, **kwargs)
 
 
 def _advance_tool_stream(generator: Any, outcome: dict[str, Any]) -> Any:
@@ -1573,6 +1584,7 @@ async def _stream_with_studio_tools(
     allowed_tool_names = _tool_names(tools)
     tool_call_timeout = policy.timeout
     from state.tool_policy import (
+        OS_SANDBOXED_TOOLS,
         account_tool_stream,
         can_ask_the_user,
         needs_tool_confirmation,
@@ -2256,8 +2268,9 @@ async def _stream_with_studio_tools(
                 permission_mode, bypass_permissions
             )
             python_analyses = PythonCallAnalyses() if name == "python" else None
-            # Computer use looks at the desktop here (window names can take a process to read): off the event loop.
-            off_loop = asyncio.to_thread if name == COMPUTER_TOOL_NAME else _on_loop
+            # These checks can start a process or walk folders: off the event loop.
+            slow_to_check = name == COMPUTER_TOOL_NAME or name in OS_SANDBOXED_TOOLS
+            off_loop = asyncio.to_thread if slow_to_check else _on_loop
             needs_confirmation = await off_loop(
                 needs_tool_confirmation,
                 confirm_tool_calls = confirm_tool_calls,
@@ -2277,7 +2290,8 @@ async def _stream_with_studio_tools(
             needs_confirmation = (
                 needs_confirmation or image_share is not None or paid is not None or quoted
             )
-            strict_isolation = requires_os_isolation(
+            strict_isolation = await off_loop(
+                requires_os_isolation,
                 confirm_tool_calls = confirm_tool_calls,
                 bypass_permissions = bypass_permissions,
                 permission_mode = permission_mode,
@@ -2293,33 +2307,37 @@ async def _stream_with_studio_tools(
             decision_slot = (
                 begin_tool_decision(session_id, approval_id) if needs_confirmation else None
             )
-            bind_permission_upgrade(
-                decision_slot,
-                live_permissions,
-                eligible = image_share is None and paid is None and not quoted,
-            )
-            if needs_confirmation:
-                note_host_access(approval_id, name, arguments)
-
-            connection = bind_mcp_approval(decision_slot, decision.tool_name)
-            start_event = await off_loop(decision.tool_start_event)
-            start_event["approval_id"] = approval_id
-            start_event["awaiting_confirmation"] = needs_confirmation
-            if connection:
-                start_event["mcp_connection"] = connection_token(connection)
-            if quoted and needs_confirmation:
-                start_event["quoted_call"] = True
-            if image_share is not None:
-                start_event["image_disclosure"] = image_share["disclosure"]
-            if paid is not None:
-                paid.asked(decision_slot)
-                start_event["paid_picture"] = await asyncio.to_thread(paid.card)
-            if needs_confirmation:
-                sandbox_paths = sandbox_paths_for_card(name, arguments, session_id, sandbox_level)
-                if sandbox_paths is not None:
-                    start_event["sandbox_paths"] = sandbox_paths
             denied = False
+            # Cancelling a check must drop the slot too.
             try:
+                bind_permission_upgrade(
+                    decision_slot,
+                    live_permissions,
+                    eligible = image_share is None and paid is None and not quoted,
+                )
+                if needs_confirmation:
+                    await off_loop(note_host_access, approval_id, name, arguments)
+
+                connection = bind_mcp_approval(decision_slot, decision.tool_name)
+                start_event = await off_loop(decision.tool_start_event)
+                start_event["approval_id"] = approval_id
+                start_event["awaiting_confirmation"] = needs_confirmation
+                if connection:
+                    start_event["mcp_connection"] = connection_token(connection)
+                if quoted and needs_confirmation:
+                    start_event["quoted_call"] = True
+                if image_share is not None:
+                    start_event["image_disclosure"] = image_share["disclosure"]
+                if paid is not None:
+                    paid.asked(decision_slot)
+                    start_event["paid_picture"] = await asyncio.to_thread(paid.card)
+                sandbox_paths = None
+                if needs_confirmation:
+                    sandbox_paths = await off_loop(
+                        sandbox_paths_for_card, name, arguments, session_id, sandbox_level
+                    )
+                    if sandbox_paths is not None:
+                        start_event["sandbox_paths"] = sandbox_paths.card()
                 yield _status_sse(
                     awaiting_approval_status(name) if needs_confirmation else decision.status_text
                 )
@@ -2382,7 +2400,7 @@ async def _stream_with_studio_tools(
                 continue
 
             # Only a call the user answered: the executor lets it reach the host paths it names.
-            host_access_approved = verdict not in (None, "deny")
+            host_access_approved = verdict not in (None, "deny") and (sandbox_paths or True)
             call_begun = threading.Event()
 
             def _invoke(
@@ -2425,7 +2443,7 @@ async def _stream_with_studio_tools(
                 if accepts_kwarg(execute_tool, "conversation_branch"):
                     kwargs["conversation_branch"] = extend_live_branch()
                 if approved and accepts_kwarg(execute_tool, "host_access_approved"):
-                    kwargs["host_access_approved"] = True
+                    kwargs["host_access_approved"] = approved
                 # 0, not the served window: tools would count with a local GGUF loaded at that window.
                 if accepts_kwarg(execute_tool, "context_tokens"):
                     kwargs["context_tokens"] = 0

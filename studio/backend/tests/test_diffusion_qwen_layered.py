@@ -23,6 +23,7 @@ from core.inference.diffusion_families import (
     detect_family_for_pick,
 )
 
+from ._whole_model_files import write_whole
 from .test_diffusion_backend import (  # noqa: F401
     _FakePipe,
     _FakeTransformer,
@@ -105,7 +106,7 @@ def layered(fake_runtime, tmp_path, monkeypatch):
     diffusers.QwenImageLayeredPipeline = _FakeLayeredPipeline
     diffusers.QwenImageTransformer2DModel = _FakeTransformer
     _FakeLayeredPipe.calls = []
-    (tmp_path / "qwen-image-layered-UD-Q4_K_XL.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "qwen-image-layered-UD-Q4_K_XL.gguf")
     backend = DiffusionBackend()
     _load_into(
         backend,

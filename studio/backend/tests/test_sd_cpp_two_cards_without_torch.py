@@ -122,7 +122,8 @@ def test_the_picture_goes_to_the_card_that_has_the_room(pc, cards):
 def test_a_load_that_keeps_its_weights_on_the_card_leaves_the_choice_to_the_engine(pc):
     flags = pc(CHAT_12, EMPTY_12, memory_mode = "fast")
     assert "--offload-to-cpu" not in flags and _pin(flags) is None
-    assert _pin(pc(CHAT_12, EMPTY_12, memory_mode = "fast", gpu_ordinal = 1)) is not None
+    picked = {"gpu_ordinal": 1, "gpu_explicit": True}
+    assert _pin(pc(CHAT_12, EMPTY_12, memory_mode = "fast", **picked)) is not None
 
 
 def test_with_too_little_ram_the_engine_places_the_weights_itself(pc, monkeypatch):
@@ -136,6 +137,53 @@ def test_with_too_little_ram_the_engine_places_the_weights_itself(pc, monkeypatc
     assert "--offload-to-cpu" not in flags and _pin(flags) is None
 
 
+@pytest.mark.parametrize("planned", [0, 1])
+def test_the_card_planned_for_the_load_draws_unless_it_filled_up(pc, planned):
+    pin = lambda *cards, **mode: _pin(pc(*cards, gpu_ordinal = planned, **mode))
+    assert (
+        pin(DESKTOP_12, (24576, 15))
+        == f"diffusion=CUDA{planned},te=CUDA{planned},vae=CUDA{planned}"
+    )
+    cards = [EMPTY_12, EMPTY_12]
+    cards[planned] = CHAT_12
+    other = 1 - planned
+    assert pin(*cards) == f"diffusion=CUDA{other},te=CUDA{other},vae=CUDA{other}"
+    assert pin(DESKTOP_12, (24576, 15), memory_mode = "fast") is None
+
+
+@pytest.mark.parametrize("mode", [None, "fast"])
+def test_an_old_card_with_more_room_is_never_the_one_that_draws(pc, monkeypatch, mode):
+    monkeypatch.setattr(bk, "cuda_ordinals_older_than_engine", lambda: {0})
+    flags = pc((24576, 15), CHAT_12, gpu_ordinal = 1, memory_mode = mode)
+    assert "CUDA1" in _pin(flags) and "CUDA0" not in _pin(flags)
+
+
+@pytest.mark.parametrize(
+    "cards, mode, held, priced",
+    [
+        ((DESKTOP_12, (24576, 15)), None, {1}, {1: 7_320}),
+        ((EMPTY_12, CHAT_12), None, {0}, {0: 7_320}),  # card 1 filled up since it was chosen
+        ((EMPTY_12, EMPTY_12), "fast", None, {1: 7_320}),  # the engine chooses
+    ],
+)
+def test_a_picture_model_counts_on_the_card_that_draws_it(
+    pc, monkeypatch, cards, mode, held, priced
+):
+    from core.inference import gpu_arbiter as arb
+    from core.inference.gpu_residency import MediaNeed
+    from utils.hardware import hardware as hw
+
+    need = MediaNeed({1: 7_320}, weights_mib = 320, headroom_mib = 7_000, kind = "image", streams = True)
+    monkeypatch.setattr(hw, "get_parent_visible_gpu_ids", lambda: [0, 1])
+    monkeypatch.setattr(arb, "_owner", arb.DIFFUSION)
+    monkeypatch.setattr(arb, "_residents", {arb.CHAT: {0}, arb.DIFFUSION: frozenset({1})})
+    monkeypatch.setattr(arb, "_media_needs", {arb.DIFFUSION: need})
+    pc(*cards, gpu_ordinal = 1, memory_mode = mode)
+    assert arb._residents[arb.DIFFUSION] == held and arb._residents[arb.CHAT] == {0}
+    now = arb._media_needs[arb.DIFFUSION]
+    assert dict(now) == priced and now.streams and now.headroom_mib == 7_000
+
+
 def test_two_full_cards_decode_on_the_processor(pc):
     flags = pc((12288, 12000), (12288, 12100))
     assert _on_processor(flags) and _pin(flags) is None
@@ -146,9 +194,9 @@ def test_a_card_that_was_picked_is_the_one_that_is_read(pc, picked):
     full = (12288, 12000)
     cards = [full, full]
     cards[1 - picked] = EMPTY_12
-    assert _on_processor(pc(*cards, gpu_ordinal = picked))
+    assert _on_processor(pc(*cards, gpu_ordinal = picked, gpu_explicit = True))
     cards.reverse()
-    flags = pc(*cards, gpu_ordinal = picked)
+    flags = pc(*cards, gpu_ordinal = picked, gpu_explicit = True)
     assert not _on_processor(flags)
     assert _pin(flags) == f"diffusion=CUDA{picked},te=CUDA{picked},vae=CUDA{picked}"
 

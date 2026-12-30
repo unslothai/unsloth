@@ -39,6 +39,11 @@ from core.inference.video import (
 )
 from core.inference.video_families import VIDEO_CANCELLED_MSG, VIDEO_NOT_LOADED_MSG
 
+try:
+    from ._whole_model_files import write_whole
+except ImportError:
+    from _whole_model_files import write_whole
+
 
 def _shared_setup_1(tmp_path):
     import core.inference.video as video_mod
@@ -715,7 +720,7 @@ def fake_runtime(monkeypatch, safe_torch_swap):
 
 
 def _load_gguf(backend, tmp_path):
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     return backend.load_pipeline(
         str(tmp_path),
         gguf_filename = "model.gguf",
@@ -839,9 +844,9 @@ def test_validate_rejects_local_file_suffix_kind_mismatch(tmp_path):
     backend = VideoBackend()
     # A local FILE ignores gguf_filename, so its own suffix must match the kind.
     gguf_file = tmp_path / "ltx.gguf"
-    gguf_file.write_bytes(b"weights")
+    write_whole(gguf_file)
     safetensors_file = tmp_path / "ltx.safetensors"
-    safetensors_file.write_bytes(b"weights")
+    write_whole(safetensors_file)
     with pytest.raises(ValueError, match = "not a .safetensors file"):
         backend.validate_load_request(
             str(gguf_file),
@@ -954,7 +959,7 @@ def test_validate_modular_family_requires_modular_manifest(tmp_path, fake_runtim
 def test_validate_rejects_local_file_picked_as_pipeline(tmp_path):
     backend = VideoBackend()
     f = tmp_path / "ltx-2.safetensors"
-    f.write_bytes(b"x")
+    write_whole(f)
     with pytest.raises(ValueError, match = "model_index.json"):
         backend.validate_load_request(str(f), model_kind = "pipeline", family_override = "ltx-2")
 
@@ -1278,7 +1283,7 @@ def test_ltx23_load_forwards_the_precast_encoder(fake_runtime, tmp_path, monkeyp
 
     monkeypatch.setattr(video_ltx2, "load_ltx23_pipeline", _assemble)
 
-    (tmp_path / "ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf").write_bytes(b"w")
+    write_whole(tmp_path / "ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf")
     backend = VideoBackend()
     backend.load_pipeline(
         str(tmp_path),
@@ -1301,7 +1306,7 @@ def test_generate_distilled_custom_steps_keep_scheduler_spacing(fake_runtime, tm
 
 def test_generate_dev_base_never_gets_distilled_sigmas(fake_runtime, tmp_path):
     # The calibrated sigma list is distilled-only; dev keeps scheduler spacing even at 8 steps.
-    (tmp_path / "ltx-2.3-22b-dev-Q4_K_M.gguf").write_bytes(b"w")
+    write_whole(tmp_path / "ltx-2.3-22b-dev-Q4_K_M.gguf")
     backend = VideoBackend()
     backend.load_pipeline(
         str(tmp_path),
@@ -1779,7 +1784,7 @@ def test_the_status_says_when_steps_come_from_a_speed_lora(fake_runtime, tmp_pat
     from core.inference import diffusion_lora, video_lora
 
     speed = next(e for e in diffusion_lora._CURATED if "TI2V 5B Turbo" in e.display_name)
-    (tmp_path / "Wan2.2-TI2V-5B-Q4_K_M.gguf").write_bytes(b"w")
+    write_whole(tmp_path / "Wan2.2-TI2V-5B-Q4_K_M.gguf")
     backend = VideoBackend()
     status = backend.load_pipeline(
         str(tmp_path),
@@ -1794,7 +1799,7 @@ def test_the_status_says_when_steps_come_from_a_speed_lora(fake_runtime, tmp_pat
 
 
 def test_the_full_ltx23_model_renders_its_own_recipe(fake_runtime, tmp_path):
-    (tmp_path / "ltx-2.3-22b-dev-Q4_K_M.gguf").write_bytes(b"w")
+    write_whole(tmp_path / "ltx-2.3-22b-dev-Q4_K_M.gguf")
     backend = VideoBackend()
     status = backend.load_pipeline(
         str(tmp_path),
@@ -2312,7 +2317,7 @@ def test_video_step_cache_auto_from_default_schedule(fake_runtime, tmp_path):
     assert status["resolved"]["transformer_cache"]["source"] == "auto"
     backend.unload()
 
-    (tmp_path / "ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf").write_bytes(b"w")
+    write_whole(tmp_path / "ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf")
     status2 = backend.load_pipeline(
         str(tmp_path),
         gguf_filename = "ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf",
@@ -2340,6 +2345,22 @@ def test_video_step_cache_auto_stays_off_below_max(fake_runtime, speed_mode):
     backend.unload()
 
 
+def test_status_says_what_to_install_for_faster_videos(fake_runtime, monkeypatch):
+    from core import _triton_guard
+    from models.inference import VideoStatusResponse
+
+    monkeypatch.setattr(_triton_guard, "_NOTICE", "Install it: pip install triton")
+    monkeypatch.setattr(_triton_guard, "_COMMAND", "pip install triton")
+    backend = VideoBackend()
+    backend.load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
+    status = VideoStatusResponse(**backend.status())
+    assert status.slower_notice == "Install it: pip install triton"
+    assert status.slower_command == "pip install triton"
+    backend._state = dataclasses.replace(backend._state, engine = "sd_cpp")
+    status = VideoStatusResponse(**backend.status())
+    assert status.slower_notice is None and status.slower_command is None
+
+
 def test_video_explicit_step_cache_is_honoured_on_the_default_tier(fake_runtime):
     backend = VideoBackend()
     status = backend.load_pipeline(
@@ -2357,7 +2378,7 @@ def test_video_auto_toggle_not_armed_when_the_dit_cannot_cache(fake_runtime, tmp
     monkeypatch.setattr(
         "core.inference.video.step_cache_supported", lambda pipe, logger = None: False
     )
-    (tmp_path / "ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf").write_bytes(b"w")
+    write_whole(tmp_path / "ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf")
     backend = VideoBackend()
     status = backend.load_pipeline(
         str(tmp_path),
@@ -2377,7 +2398,7 @@ def test_video_auto_toggle_not_armed_when_the_dit_cannot_cache(fake_runtime, tmp
 
 def test_video_gguf_status_does_not_call_a_bf16_gguf_quantized(fake_runtime, tmp_path):
     filename = "ltx-2.3-22b-distilled-1.1-BF16.gguf"
-    (tmp_path / filename).write_bytes(b"w")
+    write_whole(tmp_path / filename)
     backend = VideoBackend()
     status = backend.load_pipeline(
         str(tmp_path),
@@ -2396,7 +2417,7 @@ def test_video_gguf_status_reports_selected_quant_instead_of_only_compute_dtype(
     fake_runtime, tmp_path
 ):
     filename = "ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf"
-    (tmp_path / filename).write_bytes(b"w")
+    write_whole(tmp_path / filename)
     backend = VideoBackend()
 
     status = backend.load_pipeline(
@@ -2961,7 +2982,7 @@ def test_wan_a14b_gguf_pair_loads_high_as_transformer_and_low_as_transformer_2(
     low = tmp_path / "LowNoise" / "Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf"
     for path in (high, low):
         path.parent.mkdir(parents = True)
-        path.write_bytes(b"weights")
+        write_whole(path)
     loaded = []
 
     def _from_single_file(path, **kwargs):
@@ -2995,7 +3016,7 @@ def test_wan_a14b_comfy_pair_offloaded_reprices_both_experts(fake_runtime, tmp_p
         "wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
     ]
     for name in names:
-        (tmp_path / name).write_bytes(b"weights")
+        write_whole(tmp_path / name)
     priced = []
 
     def _resident_mib(
@@ -3276,7 +3297,7 @@ def test_detect_load_family_arch_fallback_for_local_gguf(tmp_path, monkeypatch):
 
     d = tmp_path / "my-videos"
     d.mkdir()
-    (d / "model.gguf").write_bytes(b"GGUF")
+    write_whole(d / "model.gguf")
 
     assert detect_video_family(str(d)) is None
     assert detect_video_family(f"{d}/model.gguf") is None
@@ -3349,7 +3370,7 @@ def _run_h3_native_load(backend = None):
 
 
 def _load_ltx23_from_dir(tmp_path):
-    (tmp_path / "ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf").write_bytes(b"w")
+    write_whole(tmp_path / "ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf")
     backend = VideoBackend()
     backend.load_pipeline(
         str(tmp_path),
@@ -3619,11 +3640,54 @@ def test_h3_native_download_plan_stages_the_complete_runtime(monkeypatch):
     }
 
 
+def _asked_listings(monkeypatch):
+    from core.inference import hub_reachability
+
+    asked = []
+    ask = hub_reachability.model_info
+
+    def _model_info(api, repo_id, **kwargs):
+        asked.append(repo_id)
+        return ask(api, repo_id, **kwargs)
+
+    monkeypatch.setattr(hub_reachability, "model_info", _model_info)
+    return asked
+
+
+def test_h3_native_plan_lists_its_repo_once(monkeypatch):
+    repo = "unsloth/MiniMax-H3-GGUF"
+    siblings = [
+        _PlanSibling("minimax_h3_fl2va-Q4_K_M.gguf", 19),
+        _PlanSibling("qwen3vl_32b_minimax_h3-Q4_K_M.gguf", 18),
+        _PlanSibling("vae/official/minimax_h3_video_vae_fp16.safetensors", 5),
+        _PlanSibling("vae/official/minimax_h3_audio_vae_fp32.safetensors", 1),
+    ]
+    _plan_api(monkeypatch, {repo: siblings})
+    asked = _asked_listings(monkeypatch)
+
+    def plan():
+        return VideoBackend._h3_native_download_plan(repo, siblings[0].rfilename, hf_token = None)
+
+    assert plan()["total_bytes"] == 43
+    assert asked == [repo]
+
+    # The next plan asks again, so a changed repo is seen.
+    siblings[0].size = 20
+    assert plan()["total_bytes"] == 44
+    assert asked == [repo, repo]
+
+
+def test_h3_native_load_lists_each_repo_once(monkeypatch, tmp_path):
+    asked = _asked_listings(monkeypatch)
+    _load_h3_native_offload(monkeypatch, tmp_path, help_text = _H3_HELP)
+    assert asked == ["leejet/MiniMax-H3-GGUF", "unsloth/MiniMax-H3-GGUF"]
+
+
 def test_h3_native_uses_the_local_bundles_own_text_encoder(monkeypatch, tmp_path):
     local = tmp_path / "MiniMax-H3-GGUF"
     local.mkdir()
-    (local / "minimax_h3_fl2va-Q4_K_M.gguf").write_bytes(b"x")
-    (local / "qwen3vl_32b_minimax_h3-Q4_K_M.gguf").write_bytes(b"x")
+    write_whole(local / "minimax_h3_fl2va-Q4_K_M.gguf")
+    write_whole(local / "qwen3vl_32b_minimax_h3-Q4_K_M.gguf")
 
     assert VideoBackend._h3_text_encoder_repo(
         str(local), "qwen3vl_32b_minimax_h3-Q4_K_M.gguf"
@@ -7003,10 +7067,10 @@ def test_the_native_h3_vaes_come_from_a_local_bundle_when_it_has_them(tmp_path):
     bundle = tmp_path / "MiniMax-H3-GGUF"
     (bundle / "vae").mkdir(parents = True)
     for name in (gguf, qwen):
-        (bundle / name).write_bytes(b"x")
+        write_whole(bundle / name)
     for name in (H3_VIDEO_VAE, H3_AUDIO_VAE):
         (bundle / name).parent.mkdir(parents = True, exist_ok = True)
-        (bundle / name).write_bytes(b"x")
+        write_whole(bundle / name)
 
     requests = VideoBackend._h3_native_requests(str(bundle), gguf, qwen)
     assert [repo for repo, _ in requests] == [str(bundle)] * 4
@@ -7902,7 +7966,7 @@ def test_the_swap_is_undone_when_the_i2v_render_fails(fake_i2v, monkeypatch):
 
 def test_ltx23_first_frame_carries_comfyui_image_crf(fake_i2v, tmp_path):
     backend = VideoBackend()
-    (tmp_path / "ltx-2.3-22b-distilled-Q4_K_M.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "ltx-2.3-22b-distilled-Q4_K_M.gguf")
     backend.load_pipeline(
         str(tmp_path),
         gguf_filename = "ltx-2.3-22b-distilled-Q4_K_M.gguf",
@@ -10252,7 +10316,7 @@ def test_a_failed_te_prefetch_is_logged_by_the_retried_outcome(
 ):
     _allow_te_prequant(monkeypatch, injects = injects)
     lines = _capture_te_quant_lines(monkeypatch)
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     VideoBackend().load_pipeline(
         str(tmp_path),
         gguf_filename = "model.gguf",
@@ -10274,7 +10338,7 @@ def test_gguf_plan_budgets_a_pre_cast_text_encoder_at_its_real_size(
 
     calls = _capture_plan(monkeypatch)
     backend = VideoBackend()
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     backend.load_pipeline(
         str(tmp_path),
         gguf_filename = "model.gguf",
@@ -13707,7 +13771,7 @@ def test_generate_distilled_turns_multimodal_guidance_off(fake_runtime, tmp_path
 
 
 def test_generate_dev_keeps_pipeline_guidance_defaults(fake_runtime, tmp_path, monkeypatch):
-    (tmp_path / "ltx-2.3-22b-dev-Q4_K_M.gguf").write_bytes(b"w")
+    write_whole(tmp_path / "ltx-2.3-22b-dev-Q4_K_M.gguf")
     backend = VideoBackend()
     backend.load_pipeline(
         str(tmp_path),
@@ -14189,7 +14253,7 @@ def _load_ltx23_single_file_fp8(
 
     monkeypatch.setattr(video_ltx2, "load_ltx23_prequant_transformer", _prequant)
     monkeypatch.setattr(video_ltx2, "load_ltx23_pipeline", _assemble)
-    (tmp_path / "ltx-2.3-22b-distilled.safetensors").write_bytes(b"w")
+    write_whole(tmp_path / "ltx-2.3-22b-distilled.safetensors")
     backend = VideoBackend()
     backend.load_pipeline(
         str(tmp_path),
@@ -14350,6 +14414,7 @@ def test_download_plan_stages_the_hosted_fp8_dit_for_the_ltx23_distilled_single_
                 _PlanSibling("LTX-2.3-FP8.pt", 19_057_628_489),
                 _PlanSibling("LTX-2.3-INT8.pt", 19_000_000_000),
             ],
+            "unsloth/LTX-2-FP8": [_PlanSibling("LTX-2-FP8.safetensors", 18_900_000_000)],
             "Lightricks/LTX-2": _LTX_BASE_SIBLINGS,
         },
     )
@@ -14376,6 +14441,7 @@ def test_download_plan_stages_the_hosted_fp8_dit_for_the_ltx23_distilled_single_
         e["repo_id"]: e for e in _plan("ltx-2.3-22b-distilled.safetensors", "fp8")["entries"]
     }
     assert by_repo["unsloth/LTX-2.3-FP8"]["files"] == ["LTX-2.3-FP8.pt"]
+    assert "LTX-2-FP8.safetensors" not in by_repo.get("unsloth/LTX-2-FP8", {}).get("files", [])
     assert "ltx-2.3-22b-distilled.safetensors" in by_repo["Lightricks/LTX-2.3"]["files"]
     for filename, quant in (
         ("ltx-2.3-22b-distilled.safetensors", None),
@@ -14425,7 +14491,7 @@ class _StopAfterPrefetch(Exception):
 def test_the_ltx23_fp8_load_prefetches_the_hosted_dit_under_its_cancel_event(tmp_path, monkeypatch):
     from core.inference import video as video_mod, video_ltx2
 
-    (tmp_path / "ltx-2.3-22b-distilled.safetensors").write_bytes(b"w")
+    write_whole(tmp_path / "ltx-2.3-22b-distilled.safetensors")
     backend = VideoBackend()
     fetched: list = []
 
@@ -14695,7 +14761,7 @@ def test_ltx23_reads_the_checkpoint_onto_the_card_only_for_a_resident_dit(
     monkeypatch.setattr(
         video_mod, "apply_memory_plan", lambda pipe, plan, **k: (plan.offload_policy, True)
     )
-    (tmp_path / filename).write_bytes(b"w")
+    write_whole(tmp_path / filename)
     backend = VideoBackend()
     backend.load_pipeline(
         str(tmp_path),
@@ -15710,7 +15776,7 @@ def test_an_ltx25_gguf_load_offers_its_denoiser_the_int8_multiply(
         video_ltx25, "load_ltx25_transformer", lambda *_a, **_kw: _FakeTransformer()
     )
     monkeypatch.setattr(autoopt, "run_speed_layer", lambda *_a, **_kw: {"compiled_dequant": True})
-    (tmp_path / filename).write_bytes(b"weights")
+    write_whole(tmp_path / filename)
     early: list = []
     monkeypatch.setattr(
         diffusion_gguf_w8a8,
@@ -15761,7 +15827,7 @@ def test_an_ltx23_gguf_load_offers_its_denoiser_the_int8_multiply(
     )
     monkeypatch.setattr(autoopt, "run_speed_layer", lambda *_a, **_kw: {"compiled_dequant": True})
     (tmp_path / name).parent.mkdir(exist_ok = True)
-    (tmp_path / name).write_bytes(b"weights")
+    write_whole(tmp_path / name)
     backend = VideoBackend()
     status = backend.load_pipeline(
         str(tmp_path),
@@ -15803,7 +15869,7 @@ def test_a_wan_gguf_load_offers_every_denoiser_the_int8_multiply(
     files = [name, name.replace("LowNoise", "HighNoise")] if "LowNoise" in name else [name]
     for file in files:
         (tmp_path / file).parent.mkdir(exist_ok = True)
-        (tmp_path / file).write_bytes(b"weights")
+        write_whole(tmp_path / file)
     backend = VideoBackend()
     status = backend.load_pipeline(
         str(tmp_path),

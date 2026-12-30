@@ -266,27 +266,58 @@ def _ensure_project_workspace(root_path: str, *, create_parents: bool = True) ->
     return str(root_resolved)
 
 
+class _ReferenceScan:
+    """Which of these sandboxes a chat still shows, from one read of the messages."""
+
+    def __init__(self, session_ids: Iterable[str]) -> None:
+        self.waiting = {sid for sid in session_ids if isinstance(sid, str) and sid}
+        self.conn: Optional[sqlite3.Connection] = None
+        self._version: Optional[int] = None
+        self._found: set[str] = set()
+
+    def shows(self, session_id: str) -> bool:
+        # Changes with every write of another connection, so a card saved since the scan counts.
+        version = self.conn.execute("PRAGMA data_version").fetchone()[0]
+        if version != self._version:
+            self._found = _referenced_sessions(self.conn, self.waiting)
+            self._version = version
+        self.waiting.discard(session_id)
+        return session_id in self._found
+
+
+_reference_scans = threading.local()
+
+
+@contextmanager
+def one_reference_scan(session_ids: Iterable[str]) -> Iterator[None]:
+    """In this block, sandbox_is_referenced_elsewhere reads the messages once for all these ids."""
+    scan = _reference_scans.current = _ReferenceScan(session_ids)
+    try:
+        yield
+    finally:
+        _reference_scans.current = None
+        if scan.conn is not None:
+            scan.conn.close()
+
+
 def sandbox_is_referenced_elsewhere(
     session_id: str, exclude_thread_id: "str | None" = None
 ) -> bool:
     """Forks keep the source's session id in copied cards, so a surviving chat still needs its sandbox."""
     if not session_id:
         return False
+    scan = getattr(_reference_scans, "current", None)
+    if scan is not None and exclude_thread_id is None and session_id in scan.waiting:
+        if scan.conn is None:
+            scan.conn = get_connection()
+        try:
+            return scan.shows(session_id)
+        except sqlite3.Error:
+            # Ask on a new connection: opening one on a locked db raises, which ends a bulk delete.
+            pass
     conn = get_connection()
     try:
-        # LIKE only narrows, on the JSON-escaped id; every hit is parsed and must be a sessionId value, since a short id is a substring of ordinary prose.
-        escaped = json.dumps(session_id)[1:-1]
-        rows = conn.execute(
-            """
-            SELECT content_json FROM chat_messages
-            WHERE (? IS NULL OR thread_id != ?) AND content_json LIKE ? ESCAPE '\\'
-            """,
-            (exclude_thread_id, exclude_thread_id, f"%{_like_escape(escaped)}%"),
-        )
-        for row in rows:
-            if _mentions_session(row["content_json"], session_id):
-                return True
-        return False
+        return bool(_referenced_sessions(conn, {session_id}, exclude_thread_id))
     except sqlite3.Error:
         # A locked db is not an answer: callers delete on False, so keep the files.
         logger.warning("Could not check references for sandbox %s; keeping it", session_id)
@@ -295,21 +326,64 @@ def sandbox_is_referenced_elsewhere(
         conn.close()
 
 
-def _mentions_session(content_json: str, session_id: str) -> bool:
+_SESSION_REF_RE = re.compile(r'"sessionId"\s*:\s*"([^"]*)')
+
+
+def _referenced_sessions(
+    conn: sqlite3.Connection,
+    session_ids: set[str],
+    exclude_thread_id: "str | None" = None,
+) -> set[str]:
+    # LIKE only narrows, on the JSON-escaped id if there is one; every hit is parsed and must be a sessionId value, since a short id is a substring of ordinary prose.
+    text = json.dumps(next(iter(session_ids)))[1:-1] if len(session_ids) == 1 else '"sessionId"'
+    pattern = f"%{_like_escape(text)}%"
+    found: set[str] = set()
+    # Closed, not left to the collector: an open read would hide later writes from this connection.
+    with closing(
+        conn.execute(
+            """
+            SELECT content_json, metadata_json FROM chat_messages
+            WHERE (? IS NULL OR thread_id != ?)
+              AND (content_json LIKE ? ESCAPE '\\' OR metadata_json LIKE ? ESCAPE '\\')
+            """,
+            (exclude_thread_id, exclude_thread_id, pattern, pattern),
+        )
+    ) as rows:
+        for row in rows:
+            for stored in row:
+                # Most cards name their own chat; parsing them all would cost more than the scan.
+                if stored and any(
+                    "\\" in ref or ref in session_ids or ref.partition("@")[0] in session_ids
+                    for ref in _SESSION_REF_RE.findall(stored)
+                ):
+                    found |= _mentioned_sessions(stored) & session_ids
+            if len(found) == len(session_ids):
+                break
+    return found
+
+
+def split_import_session(session_id: str) -> tuple[str, str]:
+    match = re.fullmatch(r"(unsloth-thread-[0-9a-f]{12})@(workspace-[0-9a-f]{12})", session_id)
+    return match.groups() if match else (session_id, "")
+
+
+def _mentioned_sessions(content_json: str) -> set[str]:
+    found: set[str] = set()
     try:
         content = json.loads(content_json)
     except (TypeError, ValueError):
-        return False
+        return found
     stack = [content]
     while stack:
         node = stack.pop()
         if isinstance(node, dict):
-            if node.get("sessionId") == session_id:
-                return True
+            ref = node.get("sessionId")
+            if isinstance(ref, str):
+                found.update((ref, split_import_session(ref)[0]))
             stack.extend(node.values())
         elif isinstance(node, list):
             stack.extend(node)
-    return False
+    return found
 
 
 def _like_escape(value: str) -> str:
@@ -505,10 +579,37 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             prompt_tokens INTEGER NOT NULL,
             completion_tokens INTEGER NOT NULL,
             total_tokens INTEGER NOT NULL,
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            cached_tokens INTEGER,
+            api_key_id INTEGER,
+            origin TEXT,
+            provider_id TEXT,
+            cache_write_tokens INTEGER,
+            cache_write_hour_tokens INTEGER,
+            largest_prompt_tokens INTEGER,
+            fast INTEGER,
+            provider_model TEXT,
+            provider_name TEXT,
+            provider_type TEXT
         ) WITHOUT ROWID
         """
     )
+    usage_cols = {row[1] for row in conn.execute("PRAGMA table_info(api_usage_events)").fetchall()}
+    for column, kind in (
+        ("cached_tokens", "INTEGER"),
+        ("api_key_id", "INTEGER"),
+        ("origin", "TEXT"),
+        ("provider_id", "TEXT"),
+        ("cache_write_tokens", "INTEGER"),
+        ("cache_write_hour_tokens", "INTEGER"),
+        ("largest_prompt_tokens", "INTEGER"),
+        ("fast", "INTEGER"),
+        ("provider_model", "TEXT"),
+        ("provider_name", "TEXT"),
+        ("provider_type", "TEXT"),
+    ):
+        if column not in usage_cols:
+            conn.execute(f"ALTER TABLE api_usage_events ADD COLUMN {column} {kind}")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_api_usage_events_created_at "
         "ON api_usage_events(created_at)"
@@ -1097,6 +1198,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             allow_model_load INTEGER NOT NULL DEFAULT 0,
             archive_successful INTEGER NOT NULL DEFAULT 0,
             project_id TEXT,
+            use_project_folder INTEGER NOT NULL DEFAULT 0,
             web_search INTEGER NOT NULL DEFAULT 0,
             mcp_server_ids_json TEXT NOT NULL DEFAULT '[]',
             thread_id TEXT,
@@ -1131,6 +1233,11 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
     if "project_id" not in scheduled_task_cols:
         conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN project_id TEXT")
+    if "use_project_folder" not in scheduled_task_cols:
+        # Existing schedules keep writing to their reply chat until the user changes project.
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN use_project_folder INTEGER NOT NULL DEFAULT 0"
+        )
     if "web_search" not in scheduled_task_cols:
         conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN web_search INTEGER NOT NULL DEFAULT 0")
     if "mcp_server_ids_json" not in scheduled_task_cols:
@@ -3770,9 +3877,13 @@ def build_chat_history_export(
         conn.close()
 
 
-def _archive_chat_usage(conn: sqlite3.Connection, thread_ids: set[str]) -> None:
+def _archive_chat_usage(
+    conn: sqlite3.Connection,
+    thread_ids: set[str],
+    pruned: Optional[set[str]] = None,
+) -> None:
     from storage.profile_stats_db import archive_chat_usage
-    archive_chat_usage(conn, thread_ids)
+    archive_chat_usage(conn, thread_ids, pruned)
 
 
 def _reparent_surviving_forks(conn: sqlite3.Connection, deleted_ids: set[str]) -> None:
@@ -5955,6 +6066,18 @@ def sync_chat_messages(
             if pruned
             else {}
         )
+        # Before the upsert reparents survivors: old forks find their originals by ancestry.
+        if pruned and explicitly_deleted_ids:
+            _archive_chat_usage(conn, {thread_id}, pruned)
+        elif (
+            pruned
+            and conn.execute(
+                "SELECT 1 FROM chat_threads WHERE forked_from_thread_id = ? LIMIT 1",
+                (thread_id,),
+            ).fetchone()
+        ):
+            from storage.profile_stats_db import _fork_clones
+            _fork_clones(conn, {thread_id}, pruned)
         conn.executemany(
             """
             INSERT INTO chat_messages
@@ -5981,15 +6104,6 @@ def sync_chat_messages(
             )
         if prune_missing:
             missing_ids = sorted(pruned)
-            if (
-                pruned
-                and conn.execute(
-                    "SELECT 1 FROM chat_threads WHERE forked_from_thread_id = ? LIMIT 1",
-                    (thread_id,),
-                ).fetchone()
-            ):
-                from storage.profile_stats_db import _fork_clones
-                _fork_clones(conn, {thread_id}, pruned)
             if explicitly_deleted_ids:
                 shown_parents = _displayed_parent_ids(stored_rows)
                 conn.executemany(

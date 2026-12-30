@@ -5090,9 +5090,9 @@ for _single_bos_trainer in ("grpo_trainer", "rloo_trainer", "distillation_traine
 
 def _unsloth_own_rollouts(self):
     rollout = getattr(self, "rollout_func", None)
-    return getattr(self, "use_vllm", False) or (
-        rollout is not None and not getattr(rollout, "_unsloth_tp_shared", False)
-    )
+    if rollout is not None:
+        return not getattr(rollout, "_unsloth_tp_shared", False)
+    return getattr(self, "use_vllm", False) and not getattr(self, "_unsloth_tp_shared_vllm", False)
 
 
 def _unsloth_rollout_copies(self):
@@ -10590,10 +10590,12 @@ def grpo_trainer_compute_loss(function_name, function):
             _unsloth_grpo_defer_metric(
                 self, self._metrics[mode]["completion_length"], completion_length
             )
-            _unsloth_grpo_defer_metric(self, self._metrics[mode]["kl"], mean_kl)
+            if self.beta != 0.0:
+                _unsloth_grpo_defer_metric(self, self._metrics[mode]["kl"], mean_kl)
         else:
             _unsloth_grpo_defer_metric(self, self._metrics["completion_length"], completion_length)
-            _unsloth_grpo_defer_metric(self, self._metrics["kl"], mean_kl)
+            if self.beta != 0.0:
+                _unsloth_grpo_defer_metric(self, self._metrics["kl"], mean_kl)
         # Reuses the loss's entropy mean (set only if it scored entropies); no extra vocab pass.
         _entropy_mean = self.__dict__.pop("_unsloth_grpo_entropy_mean", None)
         if _entropy_mean is not None:

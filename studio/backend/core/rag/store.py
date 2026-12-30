@@ -56,8 +56,7 @@ def _scopes(scope) -> list[str]:
 def _f32(vector) -> bytes:
     np = sys.modules.get("numpy")
     if (
-        np is not None
-        and type(vector) is np.ndarray
+        type(vector) is getattr(np, "ndarray", None)
         and vector.ndim == 1
         and vector.dtype == np.float32
         and vector.dtype.isnative

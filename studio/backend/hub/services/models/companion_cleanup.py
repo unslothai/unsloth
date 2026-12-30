@@ -223,8 +223,12 @@ def _delete_impact_blocking(
 ) -> dict:
     scans = _account_scans()
     by_id = _repos_by_id(scans)
-    key = repo_id.strip().lower()
-    all_copies = by_id.get(key, [])
+    # A base listed from its artifact mirror's copy is that copy, not a second user of it.
+    mirror_id = (
+        cache_inventory.artifact_mirror_delete_id(repo_id, cache_path) if variant is None else None
+    )
+    stored_id = mirror_id or repo_id
+    all_copies = by_id.get(stored_id.strip().lower(), [])
     from hub.utils.gguf_sources import cached_gguf_action_path
 
     cache_path = cached_gguf_action_path(repo_id, variant, cache_path, preferred_path)
@@ -235,7 +239,7 @@ def _delete_impact_blocking(
 
         root = resolve_delete_target_root(
             "model",
-            repo_id,
+            stored_id,
             cache_path,
             {Path(repo.repo_path).parent.resolve() for repo in all_copies},
         )
@@ -264,7 +268,7 @@ def _delete_impact_blocking(
                 removes_last_checkpoint = False
                 break
 
-    ignore = [repo_id] if removes_last_checkpoint else []
+    ignore = [repo_id, stored_id] if removes_last_checkpoint else []
     required_after = companion_assets.required_companion_bases(scans, ignore_repo_ids = ignore)
 
     own_bases = companion_assets.required_companion_bases(
@@ -272,6 +276,12 @@ def _delete_impact_blocking(
     )
     retained: list[dict] = []
     freeable: list[dict] = []
+    own_parts: list[dict] = []
+    from hub.utils.model_part_repos import PartRepos
+
+    part_repos = PartRepos(scans)
+    # Leaves out weights of another model of the family, which own_bases does not tell apart.
+    needed = companion_assets.required_companion_bases(scans) if ignore else required_after
     offerable = companion_assets.known_companion_base_ids()
     for base_key in sorted(own_bases):
         base_repos = by_id.get(base_key, [])
@@ -285,14 +295,21 @@ def _delete_impact_blocking(
             retained.append(entry)
         # Must match orphan_companions_response's offerability test, since this row points at that list.
         elif base_key in offerable and any(not _repo_holds_denoiser(r) for r in base_repos):
-            freeable.append(entry)
+            if base_key in needed and part_repos.belongs_to(base_key, [repo_id, stored_id]):
+                own_parts += [
+                    {
+                        "repo_id": str(repo.repo_id),
+                        "size_bytes": _repo_blob_bytes(repo),
+                        "cache_path": str(Path(repo.repo_path)),
+                    }
+                    for repo in base_repos
+                    if not _repo_holds_denoiser(repo)
+                ]
+            else:
+                freeable.append(entry)
 
         # The orphan list is table-only, so never advertise a base known only by a recorded link.
-    # A base listed from its artifact mirror's copy is that copy, not a second user of it.
-    mirror_id = (
-        cache_inventory.artifact_mirror_delete_id(repo_id, cache_path) if variant is None else None
-    )
-    target_ids = [repo_id, mirror_id or repo_id]
+    target_ids = [repo_id, stored_id]
     blocked_by = (
         companion_dependents(repo_id, scans, ignore_repo_ids = target_ids)
         if companion_assets.is_companion_base(repo_id)
@@ -302,7 +319,8 @@ def _delete_impact_blocking(
     return {
         "repo_id": repo_id,
         "variant": variant,
-        "reclaimed_bytes": reclaimed,
+        "reclaimed_bytes": reclaimed + sum(part["size_bytes"] for part in own_parts),
+        "own_parts": own_parts,
         "cache_path": cache_path,
         "retained_companions": retained,
         "freeable_companions": freeable,

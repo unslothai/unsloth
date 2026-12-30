@@ -62,6 +62,9 @@ def _run(world, cases, out_dir):
     return results
 
 
+pytestmark = pytest.mark.xdist_group("test_int8_lora_ddp_gloo")
+
+
 @pytest.fixture(scope = "module")
 def ranks(tmp_path_factory):
     if sys.platform == "win32":

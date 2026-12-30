@@ -115,9 +115,9 @@ _gguf_variant_state_summary = model_common._gguf_variant_state_summary
 _is_diffusers_pipeline_dir = model_common._is_diffusers_pipeline_dir
 
 
-def _prequant_stands_in(model_id: str) -> bool:
-    from core.inference.diffusion_prequant import cached_prequant_stands_in
-    return cached_prequant_stands_in(model_id)
+def _prequant_stands_in(model_id: str, snapshot: Optional[Path]) -> bool:
+    from core.inference.diffusion_prequant import cached_hosted_files_are_the_model
+    return cached_hosted_files_are_the_model(model_id, snapshot)
 
 
 def _account_access():
@@ -482,7 +482,7 @@ def loose_diffusion_checkpoint_rows(
     from hub.utils.comfy_models import loose_diffusion_checkpoints
 
     rows: List[LocalModelInfo] = []
-    for path in loose_diffusion_checkpoints(folder, entry_limit = entry_limit):
+    for path in loose_diffusion_checkpoints(folder, entry_limit = entry_limit, unsupported = True):
         if limit is not None and len(rows) >= limit:
             break
         try:
@@ -816,6 +816,7 @@ def _scan_hf_cache(
             and not gguf_partial
             and not has_gguf_variant_state
             and _hf_cache_contains_only_metadata(repo_dir)
+            and not (active_cache and _prequant_stands_in(model_id, scan_path))
         ):
             continue
         if not rows:
@@ -877,14 +878,34 @@ def _scan_hf_cache(
             snapshot_partial_resumable = snapshot_partial_resumable,
         )
         rows = _precision_folder_rows(model_id, repo_dir, rows)
+        for row in rows:
+            row._scan_unfinished = snapshot_partial or gguf_partial
+            row._scan_gguf_unfinished = gguf_partial and has_gguf_variant_state
         # Denoiser-less pipeline: partial so no picker loads it, flagged so the Hub offers no Continue.
         latest_snapshot = hf_cache_scan.latest_snapshot_dir(repo_dir)
+        no_denoiser = not snapshot_partial and hf_cache_scan.snapshot_pipeline_missing_denoiser(
+            latest_snapshot
+        )
+        # A cached FP8/INT8 denoiser serves only loads by repo id, which needs the active cache.
+        denoiser_absent = no_denoiser and not (
+            active_cache and _prequant_stands_in(model_id, latest_snapshot)
+        )
+        if no_denoiser and not denoiser_absent:
+            rows = [
+                row.model_copy(
+                    update = {
+                        "model_format": "safetensors",
+                        "runtime": model_common._runtime_for_format("safetensors"),
+                        "inventory_id": _local_inventory_id(row.source, "safetensors", model_id),
+                        "partial": False,
+                    }
+                )
+                if row.model_format == "unknown"
+                else row
+                for row in rows
+            ]
         if not snapshot_partial and (
-            (
-                hf_cache_scan.snapshot_pipeline_missing_denoiser(latest_snapshot)
-                # A cached FP8/INT8 denoiser serves only loads by repo id, which needs the active cache.
-                and not (active_cache and _prequant_stands_in(model_id))
-            )
+            denoiser_absent
             or hf_cache_scan.snapshot_is_encoder_companion(model_id, repo_dir, latest_snapshot)
         ):
             # Some denoiser shards on disk means a torn download: partial, but not flagged.
@@ -905,6 +926,11 @@ def _scan_hf_cache(
             updated_at = updated_at,
             active_cache = active_cache,
         )
+        if not snapshot_partial and not gguf_partial:
+            for row in rows:
+                row._scan_holds_parts = row.companion_prefetch or (
+                    row.partial and row.model_format == "unknown"
+                )
         found.extend(rows)
     return found
 
@@ -2170,11 +2196,97 @@ async def list_unsloth_models_response() -> LocalModelListResponse:
     return await _account_local_response(response)
 
 
+def _parts_with_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo]:
+    if not any(getattr(row, "_scan_holds_parts", False) for row in models):
+        return models
+    try:
+        from hub.services.models.catalog_classification import _LOADABLE_MEDIA_GGUF_TASKS
+        from hub.utils.companion_assets import _hosted_component_table
+        from hub.utils.model_part_repos import PartRepos
+
+        hosted = _hosted_component_table()
+
+        def holds_parts(row: LocalModelInfo) -> bool:
+            return (
+                getattr(row, "_scan_holds_parts", False)
+                and not row.one_file_ready
+                and (row.model_id or "").strip().lower() in hosted
+            )
+
+        if not any(map(holds_parts, models)):
+            return models
+        parts = PartRepos(hf_cache_scan.all_hf_cache_scans())
+        listed = [
+            row
+            for row in models
+            if row.source == "hf_cache"
+            and row.model_id
+            and not row.companion_prefetch
+            and not holds_parts(row)
+        ]
+        names = {row.model_id for row in listed}
+        media = {row.model_id for row in listed if row.task in _LOADABLE_MEDIA_GGUF_TASKS}
+        needed = parts.needed(media)
+        kept = []
+        for row in models:
+            if holds_parts(row):
+                key = row.model_id.strip().lower()
+                if key in needed and parts.belongs_to(row.model_id, names, media = media):
+                    continue
+                if not row.companion_prefetch:
+                    if not parts.has_weights(row.model_id):
+                        continue
+                    alone = parts.alone(row.model_id)
+                    row = row.model_copy(
+                        update = {
+                            "part_of": alone.part_of or None,
+                            "missing_parts": list(alone.missing) or row.missing_parts,
+                        }
+                    )
+            kept.append(row)
+        return kept
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Could not match part repositories to their models: %s", scrub_paths(e))
+        return models
+
+
 async def _account_local_response(response):
-    if not _account_access().managed_account():
-        return response
-    models = await asyncio.to_thread(_account_access().filter_model_rows, response.models)
-    return response.model_copy(update = {"models": models})
+    models = response.models
+    if _account_access().managed_account():
+        models = await asyncio.to_thread(_account_access().filter_model_rows, models)
+    models = await asyncio.to_thread(_parts_with_their_model, models)
+    models = _one_file_rows_by_their_model(models)
+    return response if models is response.models else response.model_copy(update = {"models": models})
+
+
+def _one_file_rows_by_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo]:
+    def renamed(row: LocalModelInfo) -> bool:
+        model = getattr(row, "_scan_one_file_of", None)
+        return bool(model) and model.lower() != (row.model_id or "").lower()
+
+    if not any(map(renamed, models)):
+        return models
+    listed: dict[str, bool] = {}
+    for row in models:
+        if row.source == "hf_cache" and row.active_cache and row.model_id:
+            key = row.model_id.lower()
+            listed[key] = listed.get(key, False) or not row.partial or row.one_file_ready
+    found = []
+    for row in models:
+        model = row._scan_one_file_of if renamed(row) else None
+        if model and (
+            model.lower() not in listed or (row.one_file_ready and not listed[model.lower()])
+        ):
+            row = row.model_copy(
+                update = {
+                    "id": model if row.id == row.model_id else row.id,
+                    "load_id": model if row.load_id == row.model_id else row.load_id,
+                    "model_id": model,
+                    "display_name": model.split("/")[-1],
+                }
+            )
+        found.append(row)
+    return found
 
 
 @in_scan_memo
@@ -2196,16 +2308,27 @@ async def list_local_models_response(
             for model in response.models:
                 task, audio_type = catalog_classification._local_model_classification(model)
                 workflows = catalog_classification.local_audio_workflows(model, audio_type)
+                try:
+                    family, problem = catalog_classification.local_media_facts(model, task)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("Could not read a local media model: %s", scrub_paths(e))
+                    family = problem = None
                 models.append(
                     model.model_copy(
                         update = {
                             "task": task,
                             "audio_type": audio_type,
                             "audio_tools": catalog_classification.local_audio_tools(model, task),
+                            "media_family": family,
+                            "problem": problem,
                             **({"audio_workflows": workflows} if workflows else {}),
                         }
                     )
                 )
+            try:
+                models = _with_one_file_sizes(models)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Could not size the one-file models: %s", scrub_paths(e))
             return response.model_copy(update = {"models": models})
         except Exception as e:  # noqa: BLE001 -- classification never breaks the listing
             logger.warning("Could not classify local model tasks: %s", scrub_paths(e))
@@ -2265,6 +2388,44 @@ async def list_local_models_response(
 
     logger.warning("Local inventory kept racing cache invalidations; serving the last scan")
     return await _account_local_response(await asyncio.to_thread(classify, superseded))
+
+
+def _with_one_file_sizes(models: List[LocalModelInfo]) -> List[LocalModelInfo]:
+    from hub.services.models.catalog_classification import _LOADABLE_MEDIA_GGUF_TASKS
+
+    def may_be_one_file(row: LocalModelInfo) -> bool:
+        return (
+            row.source == "hf_cache"
+            and row.model_format == "unknown"
+            and bool(row.model_id)
+            and row.task in _LOADABLE_MEDIA_GGUF_TASKS
+            and not row.companion_prefetch
+        )
+
+    if not any(map(may_be_one_file, models)):
+        return models
+    from hub.utils.model_files_here import ModelFilesHere, one_file_model_id
+
+    files_here = ModelFilesHere(hf_cache_scan.all_hf_cache_scans())
+    found = []
+    for row in models:
+        repo = files_here.holds(row.model_id, row.path) if may_be_one_file(row) else None
+        if repo is not None:
+            own, elsewhere, missing = files_here.one_file_model(row.model_id, repo)
+            # An unfinished file beside a whole model belongs to something else.
+            named = missing is not None and (bool(missing) or not row._scan_unfinished)
+            row = row.model_copy(
+                update = {
+                    "total_size_bytes": own + elsewhere if elsewhere else None,
+                    "elsewhere_size_bytes": elsewhere or None,
+                    "one_file_ready": missing == () and not row._scan_unfinished,
+                    "missing_parts": [] if row._scan_unfinished else list(missing or ()),
+                }
+            )
+            if named and not row._scan_gguf_unfinished and row.active_cache:
+                row._scan_one_file_of = one_file_model_id(row.model_id)
+        found.append(row)
+    return found
 
 
 def get_models_folder_response() -> dict:

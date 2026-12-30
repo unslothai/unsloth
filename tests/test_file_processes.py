@@ -176,3 +176,21 @@ def test_a_broken_conftest_fails_the_run(repo):
         and "no torch" in run.stdout
         and "tests/test_a.py - it never ran to its end" in run.stdout
     )
+
+
+def test_a_folder_with_its_own_conftest_and_modules_loaded_before_the_first_fork(repo):
+    (repo / "tests/part").mkdir()
+    (repo / "tests/part/conftest.py").write_text("import heavy\n", encoding = "utf-8")
+    (repo / "light.py").write_text("open('light', 'a').write('x')\n", encoding = "utf-8")
+    files = ["part/test_a.py", "part/test_b.py", "part/test_c.py"]
+    for name in files:
+        (repo / "tests" / name).write_text("def test_it():\n    import light\n", encoding = "utf-8")
+    options = ["--conftest", "tests/part/conftest.py", "--import", "light"]
+    run = subprocess.run(
+        [sys.executable, "tests/_shared/file_processes.py", "-n", "1", *options]
+        + [f"tests/{name}" for name in files]
+        + ["--", "-q", "-p", "no:cacheprovider"],
+        cwd = repo, env = {**os.environ, "PYTHONPATH": str(repo)}, capture_output = True, text = True, timeout = 240,
+    )  # fmt: skip
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert (repo / "light").read_text(encoding = "utf-8") == "x"
