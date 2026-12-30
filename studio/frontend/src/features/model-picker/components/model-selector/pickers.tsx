@@ -2503,7 +2503,8 @@ const LocalModelDeviceRow = memo(function LocalModelDeviceRow({
                     ),
                     successMessage: `Deleted ${name}`,
                     disabled: deleteDisabled,
-                    onConfirm: () => deleteLocalModel(m.path, m.id),
+                    local: { path: m.path, id: m.inventory_id ?? m.id },
+                    onConfirm: () => deleteLocalModel(m.path, m.inventory_id ?? m.id),
                     onDeleted: () => actions.get().refreshLocalModelsList(),
                   }
                 : undefined
@@ -3003,6 +3004,11 @@ function GgufVariantExpander({
   // The server sizes the shared GPU only, not a card picked beside it.
   const largestMediaGb = hostPooledMemory ? mediaGgufMaxGb?.[repoId.toLowerCase()] : undefined;
 
+  const ladderFitOf = useCallback(
+    (sizeBytes: number) =>
+      classifyMediaGgufFit(sizeBytes, gpuGb ?? 0, mediaRamBudgetGb(systemRamGb ?? 0, hostPooledMemory)),
+    [gpuGb, systemRamGb, hostPooledMemory],
+  );
   const getGgufFit = useCallback(
     (sizeBytes: number): GgufFitClass => {
       // A known zero budget (e.g. Vulkan) means OOM, distinct from not probed yet.
@@ -3067,6 +3073,8 @@ function GgufVariantExpander({
         anyBudget: anyBudgetGb,
         budgetKnown,
         cardGb,
+        largestGb: largestMediaGb,
+        ladderFitOf,
         hostQuantLadder,
         vulkanCardGb,
         repoId,
@@ -3079,6 +3087,8 @@ function GgufVariantExpander({
       budgetKnown,
       getGgufFit,
       cardGb,
+      largestMediaGb,
+      ladderFitOf,
       hostQuantLadder,
       vulkanCardGb,
       repoId,
@@ -4964,6 +4974,7 @@ export function HubModelPicker({
             // Not `&& r.isGguf`: task-page safetensors rows are placed by the diffusion backend too.
             mediaLoad: diffusionLoad,
             hostPooledMemory: gpu.loadDeviceSharesHostMemory,
+            mediaGgufMaxGb: gpu.loadDeviceSharesHostMemory ? gpu.mediaGgufMaxGb : undefined,
             gpuCount: source.deviceCount,
           }))
       );
@@ -5067,6 +5078,7 @@ export function HubModelPicker({
             audioCppCardGb: audioCardGb,
             mediaLoad: diffusionLoad,
             hostPooledMemory: gpu.loadDeviceSharesHostMemory,
+            mediaGgufMaxGb: gpu.loadDeviceSharesHostMemory ? gpu.mediaGgufMaxGb : undefined,
             gpuCount: source.deviceCount,
           }),
       );
@@ -6362,6 +6374,7 @@ export function HubModelPicker({
           diffusionLoad,
           budgetFraction,
           hostPooledMemory: gpu.loadDeviceSharesHostMemory,
+          mediaGgufMaxGb: gpu.loadDeviceSharesHostMemory ? gpu.mediaGgufMaxGb : undefined,
         },
       ),
     [
@@ -7003,9 +7016,8 @@ export function HubModelPicker({
   const searchingMore = moreModels?.searching === true && section === "recommended";
   const communitySearching =
     searchingMore || (communitySearchActive && communityQuerySearch.isLoading);
-  const communitySearchError = communitySearchActive
-    ? communityQuerySearch.error
-    : null;
+  const communitySearchError =
+    (communitySearchActive ? communityQuerySearch.error : null) ?? moreModels?.error ?? null;
   const searchEmpty = recommendedEmptyState({
     isLoading: isLoading || communitySearching,
     error: searchError ?? communitySearchError,
@@ -8898,11 +8910,11 @@ export function HubModelPicker({
                       filteredRecommendedIds.length > 0 ? null : searchEmpty === "failed" ? (
                         <HubFailureHint
                           message={searchError ?? communitySearchError}
-                          onRetry={
-                            searchError
-                              ? retrySearch
-                              : communityQuerySearch.retry
-                          }
+                          onRetry={() => {
+                            if (searchError) retrySearch();
+                            else communityQuerySearch.retry();
+                            moreModels?.onRetry?.();
+                          }}
                         />
                       ) : (
                         <div className="px-2.5 py-2 text-xs text-muted-foreground">

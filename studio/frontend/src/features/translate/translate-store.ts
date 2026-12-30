@@ -475,7 +475,8 @@ export function samplingOverrides(
 }
 
 let controller: AbortController | null = null;
-let autoEntryId: string | null = null;
+// Queued history writes can finish after the next draft has started.
+let draft: { autoEntryId: string | null } = { autoEntryId: null };
 let flushStreamed: (() => void) | null = null;
 
 // One render per frame: a render per streamed token overruns React's nested update limit.
@@ -595,6 +596,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       });
     }
     if (next.trim() === "") {
+      draft = { autoEntryId: null };
       get().stop();
       set({
         source: next,
@@ -703,6 +705,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
 
   translate: async (options) => {
     const auto = options?.auto === true;
+    const runDraft = draft;
     const { source, prefs, clipped } = get();
     const prompt = translatePromptOptions(prefs);
     if (!prompt || source.trim() === "") return;
@@ -784,6 +787,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       await queueHistory(async () => {
         if (!get().prefs.saveHistory) return;
         const stored = get().history;
+        const { autoEntryId } = runDraft;
         const previous =
           auto && autoEntryId
             ? stored.find((entry) => entry.id === autoEntryId)
@@ -818,7 +822,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           if (!historyAllowed()) return;
           const history = parseHistory(saved);
           const stays = history.some((entry) => entry.id === added[0].id);
-          if (stays) autoEntryId = auto ? added[0].id : null;
+          if (stays) runDraft.autoEntryId = auto ? added[0].id : null;
           set({
             history,
             ...(!stays && get().result === request && { historyUnsaved: true }),
@@ -863,6 +867,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   },
 
   clear: () => {
+    draft = { autoEntryId: null };
     resetEdits();
     get().stop();
     set({

@@ -1607,6 +1607,10 @@ if _IS_MLX:
             if name == "DataCollatorForLanguageModeling":
                 # Plain causal padding is fine; MLM masking changes semantics.
                 return not bool(getattr(collator, "mlm", False))
+            if not klass.__module__.startswith("transformers.") and (
+                {"__call__", "torch_call", "numpy_call"} & set(vars(klass))
+            ):
+                return False
         return False
 
     _MLX_VISION_COLLATOR_FORWARDED_KWARGS = frozenset(

@@ -193,6 +193,9 @@ def non_reentrant_checkpointing_only(model) -> Optional[bool]:
         if patched:
             return False
         func = getattr(module, "_gradient_checkpointing_func", None)
+        # offload_layers wraps the function of each layer it swaps; the one inside still does the checkpointing.
+        while getattr(func, "_unsloth_block_swap_wrapper", None) is func and func is not None:
+            func = func.__wrapped__
         if isinstance(func, functools.partial):
             if non_reentrant_wrapper(func.func):
                 continue

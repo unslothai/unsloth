@@ -9,7 +9,7 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { type Track, toggleTrack, usePlayback } from "@/features/library/audio-playback";
@@ -25,7 +25,7 @@ import type { VoiceCard } from "../records/voice-cards";
 import { languageOf } from "../text-language";
 import { useAudioVoicesStore } from "../stores/audio-voices-store";
 import type { GettingReady } from "../records/getting-ready";
-import { RunArrow } from "@/features/create";
+import { RunArrow, useCreateView } from "@/features/create";
 import { Getting } from "../simple/box";
 import {
   LIFTED,
@@ -184,6 +184,7 @@ export function StoryStage({
   onMade: (clipId: string) => void;
 }) {
   const says = WAYS[way];
+  const readButton = useRef<HTMLButtonElement>(null);
   const run = useStoryRun();
   const choices = useStoryDesk((state) => state.choices);
   const picks = useStoryDesk((state) => state.picks);
@@ -603,6 +604,9 @@ export function StoryStage({
               >
                 {writing ? (
                   <Writing
+                    onRead={() => {
+                      if (!useCreateView.getState().dictating) readButton.current?.click();
+                    }}
                     text={text}
                     label={`The ${way}`}
                     hint={says.hint}
@@ -679,6 +683,7 @@ export function StoryStage({
                   </div>
                 )}
                 <Progress
+                  readButton={readButton}
                   job={job}
                   ours={ours}
                   empty={empty}
@@ -729,6 +734,7 @@ function Paper({
 }
 
 function Writing({
+  onRead,
   text,
   label,
   hint,
@@ -740,6 +746,7 @@ function Writing({
   label: string;
   hint: string;
   autoFocus: boolean;
+  onRead: () => void;
   atEnd: number;
   onText: (text: string, pasted: boolean) => void;
 }) {
@@ -760,7 +767,13 @@ function Writing({
       ref={box}
       value={text}
       onKeyDown={(event) => {
-        if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+        if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+        if (event.metaKey || event.ctrlKey) {
+          event.preventDefault();
+          onRead();
+          return;
+        }
+        if (event.shiftKey) return;
         const { value, selectionStart, selectionEnd } = event.currentTarget;
         const answer = selectionStart === selectionEnd ? answerTo(value, selectionStart) : null;
         if (answer && document.execCommand("insertText", false, answer)) event.preventDefault();
@@ -852,6 +865,7 @@ const aboutLong = (seconds: number) => {
 };
 
 function Progress({
+  readButton,
   job,
   ours,
   empty,
@@ -863,6 +877,7 @@ function Progress({
   onGetVoices,
   onRead,
 }: {
+  readButton: RefObject<HTMLButtonElement | null>;
   job: StoryJob;
   ours: boolean;
   empty: boolean;
@@ -994,11 +1009,12 @@ function Progress({
               </button>
             )}
             {done ? (
-              <button type="button" disabled={busy || nothing} onClick={onRead} className={PILL}>
+              <button ref={readButton} type="button" disabled={busy || nothing} onClick={onRead} className={PILL}>
                 Read it again
               </button>
             ) : (
               <RunArrow
+                ref={readButton}
                 label={
                   stopped
                     ? run.ready > 0

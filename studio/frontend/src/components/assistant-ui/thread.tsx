@@ -55,7 +55,7 @@ import { AutoReadAloud } from "@/components/assistant-ui/auto-read-aloud";
 import { VoiceShortcuts } from "@/components/assistant-ui/voice-shortcuts";
 import { SelectionQuoteLayer } from "@/components/assistant-ui/selection-quote-layer";
 import { ComposerQuoteChips } from "@/components/assistant-ui/composer-quote-chips";
-import { createAnnotationsFile } from "@/features/chat/utils/document-annotations";
+import { copyableAnnotationsText, createAnnotationsFile } from "@/features/chat/utils/document-annotations";
 import { useSelectionQuotes } from "@/features/chat/quotes/selection-quotes-store";
 import { CompactionDivider } from "@/components/assistant-ui/compaction-divider";
 import { ModelSwitchCaption } from "@/components/assistant-ui/model-switch-caption";
@@ -529,6 +529,7 @@ import {
 } from "@/features/rag/api/rag-api";
 import { useRagAvailabilityStore } from "@/features/rag/api/rag-availability";
 import { ThreadDocumentsBar } from "@/features/rag/components/thread-documents-bar";
+import type { RagDocumentScope } from "@/features/rag";
 import { KnowledgeBaseComposerButton } from "@/features/rag/components/knowledge-base-composer-button";
 import { useUserProfileStore } from "@/features/profile/stores/user-profile-store";
 import { buildHolidayWelcome, HolidayComposerFrost, HolidayHolly, useHolidayGreetings } from "@/features/holiday";
@@ -548,7 +549,8 @@ import { toast } from "@/lib/toast";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { useChatShortcutClaims } from "@/features/chat/side-chat-focus";
 import { SideChatOriginContext, sendToMainChat, threadOfChat, useThreadOfChat } from "@/features/chat/side-chat-return";
-import { useBrowserStore } from "@/features/browser";
+import { clearSideChatMessages } from "@/features/chat/stores/side-chat-history";
+import { SurfaceTabIdContext, useBrowserStore } from "@/features/browser";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
 import { CreateImageMenuItem, CreateImagePill } from "@/features/chat/create-image-toggle";
 import { CreateImageModelPicker } from "@/features/chat/create-image-model-picker";
@@ -778,12 +780,16 @@ type PromptQueueItem = QueuedPrompt & {
   dispatchRetries: number;
   held?: boolean;
   editDraft?: string;
+  awaitedDocuments?: Set<string>;
+  initialDocumentProbe?: Promise<boolean>;
+  failedDocument?: { id: string; filename: string };
   /** Sent by the queue, not a click: must not scroll the reader. */
   automatic: boolean;
 };
 
 type PromptQueueRun = {
   id: string;
+  acknowledgedFailures?: Set<string>;
   items: PromptQueueItem[];
   index: number;
   generation: number;
@@ -979,37 +985,41 @@ function liveIndexingCoversKnowledgeBases(knowledgeBaseIds: string[]) {
   );
 }
 
-async function targetHasIndexingDocuments(item: PromptQueueItem) {
-  if (item.target.isIndexing()) {
-    return true;
-  }
+async function targetHasIndexingDocuments(item: PromptQueueItem, run?: PromptQueueRun) {
+  const awaited = (item.awaitedDocuments ??= new Set());
+  const waitsFor = (documents: { id: string; filename: string; status: string }[]) => {
+    let active = false;
+    for (const doc of documents) {
+      if (indexingDocument(doc)) {
+        run?.acknowledgedFailures?.delete(doc.id);
+        awaited.add(doc.id);
+        active = true;
+      } else if (awaited.delete(doc.id) && doc.status === "failed" && !run?.acknowledgedFailures?.has(doc.id)) {
+        item.failedDocument ??= { id: doc.id, filename: doc.filename };
+      }
+    }
+    return active;
+  };
+  let waiting = item.target.isIndexing();
   const threadId = item.target.getDocumentThreadId();
   try {
     if (item.target.usesThreadDocuments) {
       for (const id of [threadId, item.target.getBesideThreadId?.()]) {
         if (!id) continue;
-        if (knowledgeBaseUploadCount(id) > 0) {
-          return true;
-        }
+        if (knowledgeBaseUploadCount(id) > 0) waiting = true;
         const documents = await listThreadDocuments(id);
-        if (documents.some(indexingDocument)) {
-          return true;
-        }
+        if (waitsFor(documents)) waiting = true;
       }
     }
     for (const kbId of item.target.knowledgeBaseIds) {
-      if (knowledgeBaseUploadCount(kbId) > 0) {
-        return true;
-      }
+      if (knowledgeBaseUploadCount(kbId) > 0) waiting = true;
       const kbDocuments = await listKnowledgeBaseDocuments(kbId).catch(
         (error: unknown) => {
           if (isRagClientError(error)) return [];
           throw error;
         },
       );
-      if (kbDocuments.some(indexingDocument)) {
-        return true;
-      }
+      if (waitsFor(kbDocuments)) waiting = true;
     }
     // isIndexing() misses background queues; rethrow so an unreadable row is retried.
     const queueProjectId = item.target.getQueueProjectId();
@@ -1020,18 +1030,15 @@ async function targetHasIndexingDocuments(item: PromptQueueItem) {
         })
       : queueProjectId;
     if (!projectId) {
-      return false;
+      return waiting;
     }
-    if (projectWorkCount(projectId) > 0) {
-      return true;
-    }
+    if (projectWorkCount(projectId) > 0) waiting = true;
     try {
-      const projectDocuments = await listProjectDocuments(projectId);
-      return projectDocuments.some(indexingDocument);
+      return waitsFor(await listProjectDocuments(projectId)) || waiting;
     } catch (error) {
       // A project the server will not list is not waited for, else the retry never ends.
       if (isRagClientError(error)) {
-        return false;
+        return waiting;
       }
       throw error;
     }
@@ -1039,6 +1046,39 @@ async function targetHasIndexingDocuments(item: PromptQueueItem) {
     // A failed status probe retries, unless RAG is unavailable on this host.
     return !useRagAvailabilityStore.getState().isUnavailable();
   }
+}
+
+function learnAwaitedDocuments(items: PromptQueueItem[]) {
+  const awaited = new Set<string>();
+  for (const item of items) item.awaitedDocuments = awaited;
+  const probe = targetHasIndexingDocuments(items[0]);
+  for (const item of items) item.initialDocumentProbe = probe;
+}
+
+function noteFailedDocument(threadIds: string[], filename: string, scope: RagDocumentScope | null, id: string) {
+  if (threadIds.length === 0) return;
+  for (const run of getPromptQueueRunsForThreadIds(threadIds)) {
+    if (run.acknowledgedFailures?.has(id)) continue;
+    for (const item of run.items) {
+      if (item.dispatched) continue;
+      if (scope?.type === "kb" && !item.target.knowledgeBaseIds.includes(scope.kbId)) continue;
+      if ((!scope || scope.type === "thread") && !item.target.usesThreadDocuments) continue;
+      item.failedDocument ??= { id, filename };
+    }
+  }
+}
+
+function holdForFailedDocument(run: PromptQueueRun, { id, filename }: { id: string; filename: string }) {
+  (run.acknowledgedFailures ??= new Set()).add(id);
+  for (const item of run.items) {
+    item.awaitedDocuments?.delete(id);
+    if (item.failedDocument?.id === id) item.failedDocument = undefined;
+  }
+  holdPromptQueueRun(run);
+  toast.error(translate("shell.navigation.chatQueuePaused"), {
+    description: translate("chatComposer.toast.documentFailedDescription", { name: filename }),
+  });
+  requestPromptQueuePumpIfReady();
 }
 
 function getActivePromptQueueItem(run: PromptQueueRun) {
@@ -1186,8 +1226,17 @@ async function dispatchQueuedPrompt(
     parkUntilTargetIdle(run);
     return;
   }
-  const hasIndexingDocuments = await targetHasIndexingDocuments(item);
+  if (item.initialDocumentProbe) {
+    await item.initialDocumentProbe;
+    item.initialDocumentProbe = undefined;
+    if (!isActivePromptQueueItem(run, item, generation)) return;
+  }
+  const hasIndexingDocuments = await targetHasIndexingDocuments(item, run);
   if (!isActivePromptQueueItem(run, item, generation)) {
+    return;
+  }
+  if (item.failedDocument !== undefined) {
+    holdForFailedDocument(run, item.failedDocument);
     return;
   }
   if (isPromptQueueTargetRunning(item.target, useChatRuntimeStore.getState().runningByThreadId)) {
@@ -1867,6 +1916,7 @@ function startPromptQueue(
     createQueuedPrompt(prompt, target, steering),
   );
   for (const item of newItems) void readQueuedPromptFiles(item);
+  learnAwaitedDocuments(newItems);
   const openRun = findPromptQueueRunByTarget(target);
   if (openRun) dropTakenOverPrompts(openRun);
   const existingRun = findPromptQueueRunByTarget(target);
@@ -4645,18 +4695,30 @@ const Composer: FC<{
   }, [aui, referenceThreadId]);
   const [pendingSend, setPendingSend] = useState(false);
   const pendingSendRef = useRef(false);
+  const sendAfterDictationRef = useRef(false);
   const cancelReplyRef = useRef<(() => void) | null>(null);
   const pendingFollowUpBehaviorRef = useRef<ComposerFollowUpBehavior>("queue");
   const waitToastRef = useRef<string | number | null>(null);
-  // This chat's settings have not arrived; a send now would use installation defaults.
-  const threadScopedSettingsPending = useChatRuntimeStore(
-    (s) => s.threadScopedSettingsPending,
-  );
+  // Until its messages arrive the chat looks empty, and a send would start a second root.
+  const threadHistoryLoading = useAuiState(({ thread }) => thread.isLoading);
+  const threadScopedSettingsPending =
+    useChatRuntimeStore((s) => s.threadScopedSettingsPending) || threadHistoryLoading;
 
   const handleIndexingChange = useCallback((active: boolean) => {
     indexingActiveRef.current = active;
     setIndexingActive(active);
   }, []);
+  const handleDocumentFailed = useCallback(
+    (filename: string, scope: RagDocumentScope | null, id: string) => {
+      noteFailedDocument(promptQueueThreadIds, filename, scope, id);
+      if (!pendingSendRef.current && !sendAfterDictationRef.current) return;
+      cancelQueuedSendRef.current?.();
+      toast.error(translate("chatComposer.toast.messageNotSent"), {
+        description: translate("chatComposer.toast.documentFailedDescription", { name: filename }),
+      });
+    },
+    [promptQueueThreadIds],
+  );
 
   const createPromptQueueTarget = useCallback(async (): Promise<PromptQueueTarget | null> => {
     const assistantRuntime = aui.threads().__internal_getAssistantRuntime?.();
@@ -5421,7 +5483,6 @@ const Composer: FC<{
     }
   }, []);
 
-  const sendAfterDictationRef = useRef(false);
   const heldTextRef = useRef<string | null>(null);
 
   const cancelQueuedSend = useCallback(() => {
@@ -5493,7 +5554,7 @@ const Composer: FC<{
               : waitingOn === "video"
                 ? translate("chatComposer.toast.waitingForVideo")
                 : waitingOn === "settings"
-                  ? translate("chatComposer.toast.waitingForSettings")
+                  ? translate(threadHistoryLoading ? "common.loading" : "chatComposer.toast.waitingForSettings")
                   : translate("chatComposer.toast.waitingForIndexing");
       waitToastRef.current = toast(title, {
         description: translate("chatComposer.toast.sendsWhenReady"),
@@ -5501,7 +5562,7 @@ const Composer: FC<{
         cancel: { label: translate("common.cancel"), onClick: cancelQueuedSend },
       });
     },
-    [awaitingTranscript, cancelQueuedSend],
+    [awaitingTranscript, cancelQueuedSend, threadHistoryLoading],
   );
 
   const steerParkedSend = useCallback(
@@ -6654,9 +6715,10 @@ const Composer: FC<{
         besideProjectId={detached ? projectScope : undefined}
         besideThreadId={besideThreadId}
         onIndexingChange={handleIndexingChange}
+        onDocumentFailed={handleDocumentFailed}
       />
     ),
-    [referenceThreadId, detached, projectScope, besideThreadId, handleIndexingChange],
+    [referenceThreadId, detached, projectScope, besideThreadId, handleIndexingChange, handleDocumentFailed],
   );
   const researchWebsiteAccessDialog = useMemo(
     () => (
@@ -9493,6 +9555,7 @@ const MessageStopReading: FC = () => {
 };
 
 function useDeleteMessage() {
+  const sideChatTabId = useContext(SurfaceTabIdContext);
   const aui = useAui();
   const messageId = useAuiState(({ message }) => message.id);
   const isRunning = useAuiState(({ thread }) => thread.isRunning);
@@ -9528,7 +9591,10 @@ function useDeleteMessage() {
       await deleteThreadMessage({
         thread: {
           export: () => thread.export(),
-          import: (data) => thread.import(data),
+          import: (data) =>
+            sideChatTabId && data.messages.length === 0
+              ? clearSideChatMessages(sideChatTabId, () => thread.import(data))
+              : thread.import(data),
         },
         messageId,
         remoteId,
@@ -9665,8 +9731,9 @@ const CopyButton: FC = () => {
   const { copied, copy } = useCopyFeedback(COPY_RESET_MS);
 
   const handleCopy = () => {
-    const pasted = attachmentsPastedText(aui.message().getState().attachments);
-    const text = [replyText(aui.message()), pasted]
+    const attachments = aui.message().getState().attachments;
+    const copiedAttachments = attachmentsPastedText(attachments, copyableAnnotationsText);
+    const text = [replyText(aui.message()), copiedAttachments]
       .filter((part) => part.length > 0)
       .join("\n\n");
     void copy(text);

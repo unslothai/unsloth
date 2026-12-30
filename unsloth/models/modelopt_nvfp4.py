@@ -332,26 +332,32 @@ def _files_from_name(config):
     name = getattr(config, "_name_or_path", None) or getattr(config, "name_or_path", None)
     if not name:
         return []
-    if os.path.isdir(name):
-        index = os.path.join(name, "model.safetensors.index.json")
-        if os.path.isfile(index):
-            with open(index, encoding = "utf-8") as f:
-                shards = sorted(set(json.load(f)["weight_map"].values()))
-            return [os.path.join(name, s) for s in shards]
-        return sorted(glob.glob(os.path.join(name, "*.safetensors")))
-    try:
-        from huggingface_hub import try_to_load_from_cache
-    except Exception:
-        return []
-    rev = getattr(config, "_commit_hash", None)
-    index = try_to_load_from_cache(name, "model.safetensors.index.json", revision = rev)
-    if isinstance(index, str):
-        with open(index, encoding = "utf-8") as f:
+    local = os.path.isdir(name)
+    folder = name if local else None
+    if not local:
+        try:
+            from huggingface_hub import try_to_load_from_cache
+        except Exception:
+            return []
+        rev = getattr(config, "_commit_hash", None)
+        for file in ("config.json", "model.safetensors", "model.safetensors.index.json"):
+            hit = try_to_load_from_cache(name, file, revision = rev)
+            if isinstance(hit, str):
+                folder = os.path.dirname(hit)
+                break
+        else:
+            return []
+    from ._weight_file import checkpoint_file_taken
+
+    file = checkpoint_file_taken(folder, config)
+    if file is None:
+        return sorted(glob.glob(os.path.join(folder, "*.safetensors"))) if local else []
+    paths = [os.path.join(folder, file)]
+    if file.endswith(".index.json") and os.path.isfile(paths[0]):
+        with open(paths[0], encoding = "utf-8") as f:
             shards = sorted(set(json.load(f)["weight_map"].values()))
-        paths = [try_to_load_from_cache(name, s, revision = rev) for s in shards]
-        return paths if all(isinstance(p, str) for p in paths) else []
-    single = try_to_load_from_cache(name, "model.safetensors", revision = rev)
-    return [single] if isinstance(single, str) else []
+        paths = [os.path.join(folder, shard) for shard in shards]
+    return paths if all(map(os.path.isfile, paths)) else []
 
 
 def _global_scale_index(files, suffix = ".weight_scale_2") -> dict:
