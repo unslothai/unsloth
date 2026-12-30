@@ -22337,7 +22337,7 @@ _PIN_OPT_INS = (
         markers = (_MOE_CACHE_PLACED_MARKER,),
     ),
     # RTX 3090 at PCIe 4.0 x16, 2026-12-30: 8K / 16K / 32K / 60K prompts 1.09x / 1.10x / 1.10x / 1.09x, writing 1.00x.
-    # The first two alone 1.05x to 1.07x. An RTX 4090 starts without the growing K/V: it has no run.
+    # The first two alone 1.05x to 1.07x. Not on an RTX 4090 (two chats): 1.00x / 1.08x / 1.06x / 1.02x.
     *(
         _PinOptIn(
             name,
