@@ -50,7 +50,6 @@ _TIED_BY_THE_TEXT_PART = (
     "qwen2_vl",
     "video_llama_3",
 )
-# Types with a tied lm_head that some transformers 5 misses unless the top of the file names it.
 _NAME_THE_TIE = _TIED_BY_THE_TEXT_PART + (
     "aria",
     "cohere2_vision",
