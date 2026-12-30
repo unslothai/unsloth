@@ -123,11 +123,16 @@ export function chartOf(table: Element, locale: string): TableNumbers | null {
   const label = (text: string) => text.replaceAll(NO_TEXT, "").trim();
   const names = cells.headers.map((cell) => label(plain(cell)));
   const columns = names.map((_, at) => cells.rows.map((row) => plain(row[at])));
-  const areMonths = (column: string[]) => column.every((text) => MONTH_AND_YEAR.test(asciiDigits(text)) && isWrittenDate(text));
+  // A dot in "9.55 Uhr" says nothing about the decimal mark of neighbouring columns.
+  const dates = (column: string[]) => {
+    const unit = readWrittenNumber(column[0])?.unit ?? "";
+    return (/..|[月월]/.test(unit) || column.every((text) => MONTH_AND_YEAR.test(asciiDigits(text)))) &&
+      column.every(isWrittenDate);
+  };
   const ambiguous = (cell: Element) => find(cell, "br") || find(cell, "del") || find(cell, "s");
   const numbers = readWrittenColumns(
     columns.map((column, at) =>
-      areMonths(column) || column.some((text, row) => text.includes(NO_TEXT) || ambiguous(cells.rows[row][at]))
+      dates(column) || column.some((text, row) => text.includes(NO_TEXT) || ambiguous(cells.rows[row][at]))
         ? [] : column,
     ),
     decimalMarkOf(locale),
@@ -139,9 +144,7 @@ export function chartOf(table: Element, locale: string): TableNumbers | null {
   const areYears = (at: number) =>
     columns[at].every((text) => /^\d{4}$/.test(asciiDigits(text))) &&
     numbers[at]?.values.every((value) => isYearNumber(value, locale)) === true;
-  // "5 Mar", "12 Mar" and "3月" are dates, but "5 M" is an amount.
-  const areDays = (at: number) => /..|[月월]/.test(numbers[at]?.unit ?? "") && columns[at].every(isWrittenDate);
-  const areValues = (at: number) => numbers[at] !== null && !areIds(at) && !areYears(at) && !areDays(at);
+  const areValues = (at: number) => numbers[at] !== null && !areIds(at) && !areYears(at);
 
   const counts = columns[0].every((text, row) => asciiDigits(text).replace(/^#|[.)]$/g, "") === String(row + 1));
   const labelled = counts && names.length > 1 && !areValues(1) ? 1 : 0;
@@ -162,7 +165,7 @@ export function chartOf(table: Element, locale: string): TableNumbers | null {
   const labels = columns[labelled].map(label);
   const distinct = new Set(labels).size === labels.length;
   const dated = distinct && labels.every(isWrittenDate);
-  const own = distinct && !areDays(labelled) ? numbers[labelled]?.values : undefined;
+  const own = distinct ? numbers[labelled]?.values : undefined;
   const steps = own?.slice(1).map((value, before) => Math.sign(value - own[before]));
   const inOrder = steps?.every((step) => step !== 0 && step === steps[0]) === true;
   const ordered = !areIds(labelled) && inOrder;

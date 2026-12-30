@@ -141,6 +141,13 @@ test("an online or downloaded page keeps external scripts that Studio does not s
   }
 });
 
+test("a standalone page's UTF-8 bytes take precedence over the original encoding", async () => {
+  const source = '<meta charset="windows-1252"><p>€15</p>';
+  const { html } = await build(source, standalonePage);
+  assert.deepEqual([...bytes(html).slice(0, 3)], [0xef, 0xbb, 0xbf]);
+  assert.ok(html.includes("€15"));
+});
+
 test("the copy for a file has nothing of Studio in it but the colours and the libraries", async () => {
   const { html } = await build('<p style="color: var(--ink)">Hi</p><script type="module">import "three";</script>', standalonePage);
   assert.doesNotMatch(html, /unsloth:live|localStorage/);

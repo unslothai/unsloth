@@ -123,8 +123,9 @@ test("a chart is a line over dates or an ordered range, otherwise bars", () => {
   }
   const german = chart([["Monat", "Umsatz"], ["11.2024", "1.250"], ["12.2024", "1.430"]], "de");
   assert.deepEqual(german?.panels[0].series[0].values, [1250, 1430]);
-  const hours = chart([["Zeit", "Wert"], ["9.55 Uhr", "1"], ["10.05 Uhr", "2"], ["10.15 Uhr", "3"]], "de");
+  const hours = chart([["Zeit", "Besucher"], ["9.55 Uhr", "980"], ["10.05 Uhr", "1.250"], ["10.15 Uhr", "1.430"]], "de");
   assert.deepEqual(hours?.positions, [0, 1, 2]);
+  assert.deepEqual(hours?.panels[0].series[0].values, [980, 1250, 1430]);
   assert.deepEqual(over("9.55", "10.05", "10.15"), ["line", [9.55, 10.05, 10.15]]);
 });
 

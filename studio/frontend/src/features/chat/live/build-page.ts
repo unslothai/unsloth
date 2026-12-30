@@ -691,9 +691,12 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
         script(pageScript({ data, close, network }));
       return build(block, { front, network, address: addressScripts, signal });
     },
-    standalonePage: (block: PageBlock, { white, signal }: Pick<LivePageOptions, "white" | "signal">) => {
+    standalonePage: async (block: PageBlock, { white, signal }: Pick<LivePageOptions, "white" | "signal">) => {
       const front: Front = (_, css) => styles("light", white, { light: true, css }) + script("window.ask=()=>{}");
-      return build(block, { front, network: true, address: false, signal });
+      const page = await build(block, { front, network: true, address: false, signal });
+      // Downloads are UTF-8 even when the source declared a different encoding.
+      if ("html" in page) page.html = "\uFEFF" + page.html;
+      return page;
     },
   };
 }
