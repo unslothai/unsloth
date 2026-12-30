@@ -294,6 +294,8 @@ def test_windows_strata_launch_gets_utf8_stdio(monkeypatch, tmp_path):
     monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path)
     monkeypatch.setattr(managed_engine, "STARTUP_STALL_S", 0)
     monkeypatch.setattr(managed_engine, "STARTUP_LIMIT_S", 0)
+    # Python reads the Windows certificate store here, which only a real Windows has.
+    monkeypatch.setattr("core.inference.llama_cpp._local_ssl_context", lambda: False)
     monkeypatch.setattr("utils.process_lifetime.spawn_on_lifetime_thread", lambda fn: fn())
     monkeypatch.setattr("utils.process_lifetime.adopt_pid", lambda pid: None)
     monkeypatch.setattr("utils.process_lifetime.is_process_shutting_down", lambda: False)

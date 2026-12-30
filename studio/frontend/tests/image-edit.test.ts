@@ -138,6 +138,7 @@ const models = loadWithStubs<{
   "../image-size": sizes,
   "../lib/connected-models": connected,
   "./edit-download": {},
+  "@/i18n": { translate: (key: string) => key },
   "@/lib/loaded-media-name": mediaNames,
 });
 const { editModels, editRequest, maxReferences } = models;
@@ -162,6 +163,19 @@ test("an edit goes to the picked model at the picture's size, saved under the us
   assert.equal(send(editModels({ ...status, workflows: ["reference"] }, [], [])[0])[0], "reference");
   const remote = { workflows: ["edit"], defaults: { steps: 4, guidance: 1 }, conditioning: {} };
   assert.deepEqual(send(editModels(null, [], [{ ...hosted, remote }])[0]).slice(3), ["add a hat", "p1", 4]);
+});
+
+test("the loaded model must accept all the references in an edit", () => {
+  const request = (limit: number, references: string[]) => {
+    const conditioning = { multi_image_edit: true, max_condition_images: limit + 1 };
+    const [model] = editModels({ ...status, conditioning }, [], []);
+    return editRequest(model, { prompt: "Edit", title: "Edit", image: "data:", width: 768, height: 512, references });
+  };
+  assert.throws(() => request(0, ["a"]), /noReferences/);
+  assert.throws(() => request(2, ["a", "b", "c"]), /referenceLimit/);
+  assert.equal(request(0, []).reference_images, undefined);
+  assert.deepEqual(request(2, ["a", "b"]).reference_images, ["a", "b"]);
+  assert.deepEqual(request(3, ["a", "b", "c"]).reference_images, ["a", "b", "c"]);
 });
 
 test("every edit reaches a model that rewrites prompts as it was sent", () => {
