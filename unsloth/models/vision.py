@@ -3506,6 +3506,23 @@ def _from_pretrained_left_padded(loader, name, **kwargs):
         return loader.from_pretrained(name, **kwargs)
 
 
+def _apply_whisper_prefix(processor):
+    """Re-apply the language and task transformers 4.57 drops; English-only models (eos 50256) get neither."""
+    from transformers import WhisperTokenizer, WhisperTokenizerFast
+
+    tokenizer = getattr(processor, "tokenizer", None)
+    if not isinstance(tokenizer, (WhisperTokenizer, WhisperTokenizerFast)):
+        return processor
+    # CrisperWhisper's vocab has holes: 4.57 looks up wrong ids, so its loaded prefix is kept.
+    loaded = tokenizer("").input_ids[:1]
+    if loaded and loaded != [tokenizer.convert_tokens_to_ids("<|startoftranscript|>")]:
+        return processor
+    if tokenizer.eos_token_id == 50256:
+        tokenizer.language = tokenizer.task = None
+    tokenizer.set_prefix_tokens()
+    return processor
+
+
 def _missing_audio_backend(error):
     """The library an audio processor needed but could not import, else None."""
     if not isinstance(error, ImportError):
@@ -6857,7 +6874,12 @@ class FastBaseModel:
                         local_files_only = lfo,
                         revision = _tok_rev,
                     )
+                    if whisper_language or whisper_task:
+                        _apply_whisper_prefix(_tok)
                 except Exception as _e:
+                    # Without this a misspelled language returns a text tokenizer with no feature extractor.
+                    if str(_e).startswith(("Unsupported language:", "Unsupported task:")):
+                        raise
                     _tok = None
                     _err = _e
             else:
