@@ -46093,7 +46093,7 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
 
 
 def _catalog_is_current(cache: dict) -> bool:
-    """Keyed on 'at', so an empty scan counts too. Studio's own changes end it early."""
+    """Keyed on 'at', so an empty scan counts too."""
     return bool(
         cache["at"]
         and time.monotonic() - cache["at"] <= _CATALOG_TTL_S
@@ -46154,11 +46154,9 @@ def _as_listed(cache: dict, models: list) -> _ListedCatalog:
 
 
 async def _listed_local_catalog() -> tuple[list, float]:
-    """(catalog, stamp) for a model list. Past the TTL it returns the last catalog and rebuilds behind it,
-    so a polling client never waits for the scan (#28279). Lookups use _cached_local_catalog instead."""
+    """(catalog, stamp). An expired catalog is returned and rebuilt behind it (#28279); lookups must not use this."""
     cache = _account_catalog_cache()
     listed = cache.get("listed")
-    # A download or delete through Studio moves the generation: wait for the scan that has it.
     if listed is not None and cache["at"] and listed.generation == _inventory_generation():
         age = time.monotonic() - listed.at
         if age <= _CATALOG_TTL_S:
@@ -46172,7 +46170,6 @@ async def _listed_local_catalog() -> tuple[list, float]:
 
 
 def _refresh_listed_catalog_soon(cache: dict) -> None:
-    """One rebuild per account; the task inherits the caller's account."""
     failed_at = cache.get("failed_at")
     if failed_at is not None and time.monotonic() - failed_at <= _CATALOG_TTL_S:
         return
@@ -46187,7 +46184,6 @@ async def _refresh_listed_catalog(cache: dict) -> None:
         # Keyed on the catalog stamp: unless built first, the next request would build them.
         _validated_media_picks(listed.at)
         _downloaded_custom_stt_ids(listed.at)
-        # Also fills in the capabilities the rows report.
         _servable_catalog_scan(listed.models, listed.at)
 
     models = await _cached_local_catalog()
@@ -46363,8 +46359,7 @@ class _CatalogRows(list):
 
 
 async def _openai_catalog_objects(quant_pins: bool = False, stale_ok: bool = False) -> list[dict]:
-    """Ids are public, never absolute paths; quant_pins adds <id>:<quant> rows for multi-quant GGUF repos.
-    stale_ok is for listings; a lookup that misses must have scanned."""
+    """Ids are public, never absolute paths; quant_pins adds <id>:<quant> rows; stale_ok is for listings only."""
     _created = int(time.time())
     # Loaded models go first.
     by_id: dict[str, dict] = {}
@@ -46583,7 +46578,6 @@ def _pinned_quant_row(
 ) -> Optional[dict]:
     allow_scan = True
     if listing:
-        # As for the pin rows: a polled list reads the last index unless Studio invalidated it.
         from core.inference.local_model_resolver import index_is_built, warm_index_soon
         allow_scan = not index_is_built()
         warm_index_soon()

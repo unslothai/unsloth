@@ -17,7 +17,6 @@ from utils.account_context import AccountContext, arun_as, current_account_id
 
 @pytest.fixture
 def scan(monkeypatch):
-    """A catalog scan that can be held open, counting every scan a request could wait for."""
     state = SimpleNamespace(
         name = "first", calls = [], generation = 1, open = threading.Event(), fail = False
     )
@@ -64,7 +63,6 @@ def scan(monkeypatch):
 
 
 def _age(cache, seconds):
-    """Move the last catalog, its scans and any failed attempt into the past."""
     old = cache["at"]
     for stamped in (
         inf._MEDIA_PICK_CACHE,
@@ -139,9 +137,7 @@ def test_a_change_during_the_refresh_is_in_the_next_list(scan):
 
 
 def test_detecting_the_hardware_does_not_make_the_list_wait(scan, monkeypatch):
-    """The first listing detects it, after the catalog scan."""
     from utils.hardware import hardware as hw
-
     async def _run():
         assert await _listed() == ["first"]
         monkeypatch.setattr(hw, "DETECTION_GENERATION", hw.DETECTION_GENERATION + 1)
@@ -389,7 +385,6 @@ def test_a_listed_alias_never_waits_for_the_resolver_index(scan, pinned_alias, m
         monkeypatch.setattr(pinned_alias, "_index", lambda: scans.append(True) or entry)
         assert await _ids(listing = True) == ["first", "mine"]
         assert scans == [] and "warm" in scan.calls
-        # A lookup, and a list right after a change in Studio, still scan.
         assert await _ids() == ["first", "mine"]
         assert len(scans) == 1
         monkeypatch.setattr(pinned_alias, "_scan", (0.0, {}))
