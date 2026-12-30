@@ -526,17 +526,14 @@ def _open_chat(repo: Any, variant: Optional[str], request: Any) -> Optional[_Cha
 
         from .llama_cpp import cached_gguf_files_known
 
-        # Explicit GGUF selections resolve files in the loader. Never replay
-        # HTTP responses for a different revision or a gated model.
-        if variant:
-            return None
         if not isinstance(repo, str) or repo.count("/") != 1 or is_local_path(repo):
             return None
         if _chat_session() is not None:
             return None
         table = getattr(request, "engram_precision", None)
         known = cached_gguf_files_known(repo, variant, table)
-        opened = _open("chat", request, {"repo": repo}, replay = known is not None)
+        # Never replay HTTP responses for a different revision or a gated model.
+        opened = _open("chat", request, {"repo": repo}, replay = known is not None and not variant)
         if opened is None:
             return None
         if force_hf_offline_state()[1]:
