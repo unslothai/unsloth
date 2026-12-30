@@ -86,6 +86,9 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "LLAMA_MOE_PROMPT_JOIN",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN",
@@ -4608,6 +4611,79 @@ def test_a_user_value_keeps_today_s_groups(tmp_path, linux, name):
     assert _wide_groups(tmp_path, env = {name: "7"}) == {name: "7"}
 
 
+TWO_LONG_CHATS = [
+    *_from_ram("2048"),
+    *("--fit-target", "1344", "--kv-unified", "-c", "157696", "--parallel", "2", *DFLASH),
+]
+ALL_THREE = {EXPERTS_AT: "1", LAYER: "1", JOIN: "2"}
+
+
+def _two_chats(
+    tmp_path,
+    args = TWO_LONG_CHATS,
+    *,
+    lacks = (),
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    kw = {
+        "arch": "qwen4exp",
+        "cuda_sm": 86,
+        "gpu_free_mib": (24092,),
+        "link_gbps": 31.5,
+        **kw,
+        "env": {
+            CHAIN: "1",
+            "LLAMA_KV_LEND": "8192",
+            "LLAMA_KV_LEND_KEEP": "2",
+            **kw.get("env", {}),
+        },
+    }
+    libs = {"libllama.so.1.1.1": tuple(x for x in ALL_THREE if x not in lacks)}
+    env = _run(_build(at, libs), args, **kw)[1]
+    return {k: v for k, v in env.items() if k in ALL_THREE}
+
+
+def test_a_24_gb_rtx_30_reads_the_prompts_of_two_chats_with_all_three_switches(
+    tmp_path, linux, monkeypatch
+):
+    assert _two_chats(tmp_path) == ALL_THREE
+    assert _two_chats(tmp_path, [*TWO_LONG_CHATS, "--parallel", "1", "-c", "204544"]) == ALL_THREE
+    for name, left in ((JOIN, [EXPERTS_AT, LAYER]), (LAYER, [EXPERTS_AT]), (EXPERTS_AT, [])):
+        with monkeypatch.context() as m:
+            m.setenv(name.replace("LLAMA_", "UNSLOTH_", 1), "0")
+            assert [*_two_chats(tmp_path)] == left
+    assert _two_chats(tmp_path, lacks = (JOIN,)) == {EXPERTS_AT: "1", LAYER: "1"}
+    assert _two_chats(tmp_path, lacks = (LAYER,)) == {}
+    assert _two_chats(tmp_path, env = {JOIN: "0"}) == {**ALL_THREE, JOIN: "0"}
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert _two_chats(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"cuda_sm": 120},
+        {"cuda_sm": None},
+        {"link_gbps": 15.76},
+        {"link_gbps": None},
+        {"gpu_free_mib": (22000,)},
+        {"gpu_free_mib": (15900,)},
+        {"env": {CHAIN: "0"}},
+        {"env": {"LLAMA_KV_LEND": "0"}},
+        {"args": [*TWO_LONG_CHATS, "--parallel", "4"]},
+        {"args": [*TWO_LONG_CHATS, "--ubatch-size", "1024"]},
+        {"args": [*TWO_LONG_CHATS, "-c", "65536"]},
+        {"args": [*TWO_LONG_CHATS, "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]},
+        {"args": [*TWO_LONG_CHATS, "-m", "Qwen4-35B-A3B-UD-IQ3_XXS.gguf"]},
+        {"args": [*TWO_LONG_CHATS[: -len(DFLASH)], *MTP]},
+        {"arch": "qwen3moe"},
+    ],
+)
+def test_no_new_prompt_switches_on_24_gb_where_untimed(tmp_path, linux, case):
+    assert _two_chats(tmp_path, **case) == {}
+
+
 KEEP = "LLAMA_KV_LEND_KEEP"
 GIVES_BACK = {
     KEEP: "2",
@@ -5424,7 +5500,7 @@ def test_more_ram_for_larger_prompt_groups_is_counted_with_the_lookup_table(monk
     for free, extra, fits in ((need, 0, True), (need + 299, 300, False), (need + 300, 300, True)):
         monkeypatch.setattr(cls, "_host_ram_budget_mib", lambda self: free)
         assert backend._lookup_table_in_ram(cmd, env, extra) is fits
-    assert {row.table_ram_extra_mib for row in lc._PIN_OPT_INS if row.env == JOIN} == {300}
+    assert {row.table_ram_extra_mib for row in lc._PIN_OPT_INS if row.table_ram_extra_mib} == {300}
 
 
 INKLING_16_GB = [
