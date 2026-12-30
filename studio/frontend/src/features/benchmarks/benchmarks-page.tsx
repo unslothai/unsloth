@@ -9,8 +9,6 @@ import {
   fetchGgufStagedMetadata,
 } from "@/features/chat";
 import { authFetch } from "@/features/auth";
-import { gpuMemoryDisplay } from "@/hooks/gpu-memory-display";
-import { gpuMemoryTotalsGb } from "@/hooks/gpu-vram";
 import { useSystemInfo } from "@/hooks/use-system";
 import { cn } from "@/lib/utils";
 import { ChartAverageIcon, GpuIcon, RamMemoryIcon } from "@hugeicons/core-free-icons";
@@ -44,6 +42,7 @@ import {
   modelShort,
   residentContextTop,
 } from "./lib/bench-math";
+import { machineGpus } from "./lib/machine-gpus";
 import { useBenchmarksStore } from "./stores/benchmarks-store";
 
 function useLoadedModel(paused: boolean): InferenceStatusResponse | null {
@@ -111,12 +110,8 @@ function MachinePills({ polling }: { polling: boolean }): ReactElement {
   const backend = useLlamaBackend();
   // llama.cpp's device list, which differs from torch's when it runs on Vulkan.
   const gpu = sys.inference_gpu?.available ? sys.inference_gpu : sys.gpu;
-  const display = gpuMemoryDisplay(gpu);
-  const devices = display.sharedOnly
-    ? display.sharedDevices
-    : display.usageDevices;
-  const names = devices.map((d) => d.name ?? "GPU");
-  const vramTotal = gpuMemoryTotalsGb(devices).total;
+  const { cards, totalGb: vramTotal, shared } = machineGpus(gpu);
+  const names = cards.map((d) => d.name ?? "GPU");
   const ramTotal = sys.memory.total_gb;
   const ramUsed = Math.max(0, ramTotal - sys.memory.available_gb);
   const threads = sys.cpu.logical_count;
@@ -129,7 +124,7 @@ function MachinePills({ polling }: { polling: boolean }): ReactElement {
           ? `${names.length}× ${names[0]}`
           : names[0]
         : `${names[0]} +${names.length - 1}`;
-  const perDevice = devices
+  const perDevice = (gpu?.devices ?? [])
     .map(
       (d, i) =>
         `GPU ${d.index ?? i}: ${d.name ?? "GPU"}${
@@ -159,7 +154,7 @@ function MachinePills({ polling }: { polling: boolean }): ReactElement {
           value={gpuLabel}
           label={
             vramTotal > 0
-              ? `${gb(vramTotal)} GB${display.sharedOnly ? " shared" : ""}`
+              ? `${gb(vramTotal)} GB${shared ? " shared" : ""}`
               : undefined
           }
           title={machine}
