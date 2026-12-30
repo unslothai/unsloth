@@ -200,8 +200,8 @@ def test_cp_x_pp_preference_trainers_match_one_process(trainer, family, tmp_path
     _same_logs(four, one)
 
 
-@pytest.mark.parametrize("family", ["llama", "qwen3"])
-def test_cp_x_pp_grpo_matches_one_process(family, tmp_path):
+@pytest.mark.parametrize("family, accumulated", [("llama", 1), ("qwen3", 1), ("qwen3", 2)])
+def test_cp_x_pp_grpo_matches_one_process(family, accumulated, tmp_path):
     # Every context parallel peer generates over its own pipeline; the first one's completions train them all.
     pytest.importorskip("trl")
     checkpoint(family, str(tmp_path / "model"))
@@ -213,6 +213,7 @@ def test_cp_x_pp_grpo_matches_one_process(family, tmp_path):
         temperature = 1.0,
         learning_rate = 1e-2,
         beta = 0.1,
+        gradient_accumulation_steps = accumulated,  # one rollout serves all of them
     )
     [one] = train(str(tmp_path), "one", path, trainer = "grpo", args = args)
     four = train(str(tmp_path), "four", path, "pp=2,cp=2", 4, trainer = "grpo", args = args)

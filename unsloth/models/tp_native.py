@@ -9282,6 +9282,12 @@ def _tp_repeated_rows(data_loader, dp_size, split_batches):
     )
 
 
+def _cp_trainer_sizes_the_rows(trainer):
+    """context_parallel.py divides them itself, except under a pipeline, whose trainer runs as without cp."""
+    from .pp_native import is_pipeline_parallel
+    return _env_data_layout() is not None and not is_pipeline_parallel(trainer.model)
+
+
 def _tp_own_rollouts(trainer):
     rollout = getattr(trainer, "rollout_func", None)
     if rollout is not None:
@@ -9301,7 +9307,7 @@ def _tp_refuse_split_groups(trainer, dp_size):
         or not num_generations
         or not steps
         or _tp_own_rollouts(trainer)
-        or _env_data_layout() is not None
+        or _cp_trainer_sizes_the_rows(trainer)
     ):
         return
     rows = (getattr(trainer, "_train_batch_size", None) or args.per_device_train_batch_size) * steps
@@ -9327,7 +9333,7 @@ def _tp_grpo_eval_batch(trainer, dp_size):
         )
         or getattr(trainer, "use_vllm", False)
         or _tp_own_rollouts(trainer)
-        or _env_data_layout() is not None
+        or _cp_trainer_sizes_the_rows(trainer)
     ):
         return
     generations = (

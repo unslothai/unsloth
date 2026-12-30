@@ -383,6 +383,10 @@ def _show(what, errors):
     )
 
 
+# Stages send GPU tensors, which gloo does not carry: NCCL with two ranks per card.
+_SHARE = {"NCCL_MULTI_RANK_GPU_ENABLE": "1"}
+
+
 def _within(what, errors, spread):
     _show(what, errors)
     for name, error in errors["adapter"].items():
@@ -405,16 +409,19 @@ def spread(checkpoints, one_gpu, tmp_path_factory):
         dtype,
         run,
         batch = 2,
+        pipeline = False,
     ):
-        key = arch, dtype, batch, *sorted(run.items())
+        key = arch, dtype, batch, pipeline, *sorted(run.items())
         if key not in known:
             want, want_dir = one_gpu(arch, dtype, batch, run)
             known[key] = {}
+            share = _SHARE if pipeline else {}
             for name, world, env in (
                 ("one GPU again", 1, {}),
                 ("one GPU, no compile", 1, {"UNSLOTH_COMPILE_DISABLE": "1"}),
-                ("tp=2", 2, {"UNSLOTH_PARALLEL": "tp=2"}),
-                ("cp=2", 2, {"UNSLOTH_PARALLEL": "cp=2"}),
+                ("tp=2", 2, {"UNSLOTH_PARALLEL": "tp=2", **share}),
+                ("cp=2", 2, {"UNSLOTH_PARALLEL": "cp=2", **share}),
+                *([("pp=2", 2, {"UNSLOTH_PARALLEL": "pp=2", **share})] if pipeline else []),
             ):
                 out = tmp_path_factory.mktemp("spread") / "out"
                 got = _run(checkpoints / arch, out, dtype, batch, world, **env, **run)[0]
@@ -504,11 +511,14 @@ def _trainer_run(what, layout, checkpoints, one_gpu, spread, tmp_path, **launch)
     flags = {"UNSLOTH_PARALLEL": layout, **launch}
     ranks = _run(checkpoints / "qwen3", out, "float32", 4, 4, **flags, **env)
     want, want_dir = one_gpu("qwen3", "float32", 4, env)
+    pipeline = "pp=" in layout  # drops the padding of SFT rows by itself
     mode = "full" if run.get("full") else "qlora" if _FOUR.items() <= env.items() else "lora"
     for got in ranks:
         query = got["query"]
-        assert query["kernels"] and query["compile"] == "block", query
-        assert query["trainer"] == run["trainer"] and query["packing"] == bool(run.get("packing"))
+        assert query["compile"] == "block", query
+        assert query["kernels"] or (pipeline and mode == "full"), query
+        packed = bool(run.get("packing")) or (pipeline and run["trainer"] == "sft")
+        assert query["trainer"] == run["trainer"] and query["packing"] == packed, query
         assert query["mode"] == mode, query
         # A later pipeline stage embeds no tokens.
         short = max(got["lengths"], default = 0) < 0.75 * max(want["lengths"])
@@ -516,7 +526,8 @@ def _trainer_run(what, layout, checkpoints, one_gpu, spread, tmp_path, **launch)
         for part in ("losses", "grad_norms"):
             assert got[part] == pytest.approx(ranks[0][part], rel = 1e-6)
     errors = _errors(ranks[0], out, want, want_dir)
-    _within(f"{what} {layout}", errors, spread("qwen3", "float32", env, 4))
+    known = spread("qwen3", "float32", env, 4, pipeline = pipeline)
+    _within(f"{what} {layout}", errors, known)
 
 
 @pytest.mark.parametrize("what", list(_RUNS))
@@ -530,9 +541,7 @@ def test_cp_x_tp_trainers_with_default_settings_match_one_gpu(
 def test_cp_x_pp_trainers_with_default_settings_match_one_gpu(
     checkpoints, one_gpu, spread, tmp_path, what
 ):
-    # Stages send GPU tensors, which gloo does not carry: NCCL with two ranks per card.
-    launch = {"NCCL_MULTI_RANK_GPU_ENABLE": "1"}
-    _trainer_run(what, "pp=2,cp=2", checkpoints, one_gpu, spread, tmp_path, **launch)
+    _trainer_run(what, "pp=2,cp=2", checkpoints, one_gpu, spread, tmp_path, **_SHARE)
 
 
 _FAMILY_RUNS = {
