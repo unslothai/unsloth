@@ -235,7 +235,8 @@ def host(monkeypatch, tmp_path):
 
 
 def test_the_small_package_runs_on_the_files_of_llama_cpp(host):
-    host.publish_slim()
+    cpu = ("libggml-cpu-zen4.so", "ggml-cpu-zen4.dll")
+    host.publish_slim(requires_ggml_sonames = [*LINUX_LIBS[:2], *cpu])
     cli = host.install()
     assert cli == host.bin(M._binary_names()[0]) and cli.read_text() == "slim"
     for name in LINUX_LIBS:
@@ -307,6 +308,12 @@ def test_what_does_not_fit_keeps_the_full_package(host, capsys, why):
     assert host.asked("-slim.zip") == []
     said = [t for t in capsys.readouterr().out.splitlines() if "using the full package" in t]
     assert len(said) == 1 and line in said[0]
+
+
+def test_a_damaged_download_is_not_installed(host, capsys):
+    host.publish_slim(sha256 = "0" * 64)
+    host.install()
+    assert host.kind == "full" and "sha256 mismatch" in capsys.readouterr().out
 
 
 def test_an_older_system_keeps_the_full_package(host, monkeypatch, capsys):
@@ -407,7 +414,7 @@ def test_a_refusal_is_kept_when_the_full_download_fails(host):
 
 
 @pytest.mark.parametrize("moment", ["download", "swap"])
-def test_a_cancel_leaves_the_old_install_alone(host, monkeypatch, moment):
+def test_a_cancel_leaves_the_old_install_alone(host, monkeypatch, capsys, moment):
     host.install("vulkan")
     before = host.tree()
     host.publish_slim()
@@ -430,6 +437,7 @@ def test_a_cancel_leaves_the_old_install_alone(host, monkeypatch, moment):
     monkeypatch.setattr(M, step, stop)
     with pytest.raises(Cancelled):
         host.install(check_cancelled = check)
+    assert "using the full package" not in capsys.readouterr().out
     assert host.tree() == before
     assert host.asked("cuda13.zip") == []
 
