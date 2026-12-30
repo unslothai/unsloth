@@ -3062,9 +3062,12 @@ def dense_denoiser_exceeds_host_ram(
         return False
     if denoiser <= 0 or lockable is None:
         return False
-    # Blocks that cannot be page-locked stream from pageable RAM.
-    pageable = torchao_stream_unpinned() or torchao_stream_staged()
-    if int8_mib > (max(lockable, free) if pageable else lockable):
+    room = lockable
+    if torchao_stream_unpinned():
+        room = max(lockable, free)
+    elif torchao_stream_staged():  # WSL2 keeps the reserve _torchao_stream_stageable asks for
+        room = max(lockable, _pin_budget_after_unload_mib(reclaimable_host_mib, pageable = True) or 0)
+    if int8_mib > room:
         return False
     beside = companions if plan.offload_policy != OFFLOAD_GROUP and companions <= lockable else 0
     return denoiser + beside > free

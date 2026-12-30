@@ -168,6 +168,15 @@ def test_int8_blocks_need_free_ram_not_page_locked_ram(
         assert _seed(QWEN) == want
 
 
+@pytest.mark.parametrize("free_mib, want", [(9_216, None), (12_000, "int8")])
+def test_wsl2_keeps_its_reserve_free(pc, monkeypatch, free_mib, want):
+    pc.update(ram = 16, card = 8_188)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: free_mib)
+    monkeypatch.setattr(dm, "_is_wsl2", lambda: True)
+    monkeypatch.setattr(dm, "_is_wsl2_nvidia", lambda: True)
+    assert _seed(QWEN) == want
+
+
 @pytest.mark.parametrize(
     "ram, disk, offline, want",
     [
