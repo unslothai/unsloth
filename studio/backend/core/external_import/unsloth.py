@@ -193,7 +193,7 @@ def copy_sections(home: Path, summary: ImportSummary) -> None:
     order = {"pinned": "pinned", "projects": "projects", **kept, **ids}
 
     def ranked(section, rows):
-        placed = current.get("rowOrder", {}).get(ids[section], ())
+        placed = set(current.get("rowOrder", {}).get(ids[section], ()))
         for row in rows:
             earlier = (
                 thread_id_for(SOURCE, row),
