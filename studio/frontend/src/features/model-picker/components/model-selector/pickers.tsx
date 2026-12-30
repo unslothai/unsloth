@@ -3936,6 +3936,8 @@ export function HubModelPicker({
   externalModels = [],
   value,
   valueLoaded,
+  searchQuery,
+  onSearchQueryChange,
   onSelect: onSelectProp,
   resolveDownloadFootprint,
   onFoldersChange,
@@ -3973,6 +3975,9 @@ export function HubModelPicker({
   value?: string;
   /** False keeps `value` from being stamped as a load. */
   valueLoaded?: boolean;
+  /** Controlled search text lets the parent retain the query across picker remounts. */
+  searchQuery?: string;
+  onSearchQueryChange?: (query: string) => void;
   onSelect: (id: string, meta: ModelSelectorChangeMeta) => void;
   resolveDownloadFootprint?: ModelDownloadFootprintResolver;
   onFoldersChange?: () => void;
@@ -4079,7 +4084,9 @@ export function HubModelPicker({
   const [listScrolled, setListScrolled] = useState(false);
   const [listMoreBelow, setListMoreBelow] = useState(false);
   const hfToken = useHfTokenStore((s) => s.token);
-  const [query, setQuery] = useState("");
+  const [internalQuery, setInternalQuery] = useState("");
+  const query = searchQuery ?? internalQuery;
+  const setQuery = onSearchQueryChange ?? setInternalQuery;
   const debouncedQuery = useDebouncedValue(query);
   const onSearchMore = moreModels?.onSearch;
   useEffect(() => {
