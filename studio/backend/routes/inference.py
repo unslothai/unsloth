@@ -60374,6 +60374,11 @@ _GENERATE_OOM_DETAIL = (
 _GENERATE_OOM_NEEDLES = (
     "out of memory",
     "outofmemory",
+    # How the Vulkan driver spells it.
+    "outofdevicememory",
+    "out_of_device_memory",
+    "outofhostmemory",
+    "out_of_host_memory",
     "oom",
     "cannot make enough memory available",
 )
@@ -61574,6 +61579,7 @@ async def _generate_diffusion_image_run(
                                 "base_shift",
                                 "max_shift",
                                 "embeddings",
+                                "edit_match_source",
                                 "mask_blur",
                                 "inpaint_only_masked",
                                 "inpaint_padding",
