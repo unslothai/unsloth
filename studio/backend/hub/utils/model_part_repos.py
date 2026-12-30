@@ -11,7 +11,12 @@ from functools import lru_cache
 from typing import Any, Optional
 
 from hub.utils import companion_assets as assets
-from hub.utils.model_files_here import ModelFilesHere, _encoder_files, _vae_files
+from hub.utils.model_files_here import (
+    ModelFilesHere,
+    _encoder_files,
+    _vae_files,
+    _weight_folders,
+)
 
 _INDEXES = ("model_index.json", "modular_model_index.json")
 
@@ -114,7 +119,7 @@ class PartRepos:
             return PartRepo("", ())
         fam, base = found[0]
         here, ids = self._here, _model_ids(key) | {key}
-        folders = set().union(*(here._own_parts(model) for model in ids))
+        folders = set().union(*(_weight_folders(here.files(model)) for model in ids))
         encoders = _encoder_files(fam, base)
         has = {
             "model": assets._HOSTED_DENOISER in self._kinds.get(key, ())
