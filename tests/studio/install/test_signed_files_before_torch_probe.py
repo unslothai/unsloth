@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""install.ps1 imports torch, and with it numpy: under Smart App Control the signed copies must be there first."""
-
 import json
 import os
 import shutil
