@@ -756,7 +756,7 @@ def _downloaded_build(pick) -> dict:
     if pick.gguf_filename:
         return {"engine": build} if build in ("diffusers", "sd_cpp") else {}
     if os.path.isdir(pick.model_path) and snapshot_load_repo(DIFFUSION, pick) is None:
-        return {}
+        return dict(_FULL_BUILD) if build == "full" else {}
     if build == "full" and not missing_download_bytes(DIFFUSION, pick, **_FULL_BUILD):
         return dict(_FULL_BUILD)
     missing, overrides = cached_build(DIFFUSION, pick)

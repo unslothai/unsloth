@@ -1428,6 +1428,19 @@ def test_the_swap_loads_the_build_that_was_chosen(monkeypatch, gguf, build, full
         swap.request_image_build.reset(token)
 
 
+@pytest.mark.parametrize("build, loaded", [("full", swap._FULL_BUILD), (None, {})])
+def test_a_complete_pipeline_folder_keeps_the_chosen_build(monkeypatch, tmp_path, build, loaded):
+    from core.inference import media_locality
+    from core.inference.media_model_index import MediaModelPick
+
+    monkeypatch.setattr(media_locality, "snapshot_load_repo", lambda *_args: None)
+    token = swap.request_image_build.set(build)
+    try:
+        assert swap._downloaded_build(MediaModelPick("org/m", str(tmp_path), None, None)) == loaded
+    finally:
+        swap.request_image_build.reset(token)
+
+
 def test_the_swap_load_names_its_engine(monkeypatch):
     from core.inference import media_auto_switch
     from core.inference.gpu_arbiter import DIFFUSION
