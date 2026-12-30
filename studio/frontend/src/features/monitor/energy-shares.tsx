@@ -8,6 +8,7 @@ import {
   type ArchiveDates,
   type HostUsage,
   allDates,
+  canReadArchiveDay,
   validDates,
 } from "./energy-archive.ts";
 import { type Activity, guardUsage, readArchive, readUsage, usePower } from "./energy-collector";
@@ -81,7 +82,7 @@ function ArchivedActivity({ archive, day }: { archive: Archive; day: string }) {
       const page = await readArchive(archive, {first:date,last:date}, 0, signal).catch(() => undefined);
       if (signal.aborted) return;
       const row = page?.days[0];
-      setDetail(row && !row.damaged ? {rows:row.rows ?? [], incomplete:row.incomplete} : null);
+      setDetail(row && canReadArchiveDay(row) ? {rows:row.rows ?? [], incomplete:row.incomplete} : null);
     }, true);
     void reader.update(day);
     return reader.dispose;

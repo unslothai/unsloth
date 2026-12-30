@@ -135,7 +135,7 @@ An estimated energy total and an estimated generation price have separate indica
 
 Server collection continues when no reports are open. After the initial check, a visible meter card or its settings panel requests fresh snapshots. Closing the last view stops those reads. The dashboard requests the account breakdown only while its section is expanded. Unchanged settings and archive summaries can be omitted from subsequent reads. A restart, account change, settings revision or archive deletion invalidates that snapshot. Older clients can still request full snapshots.
 
-If the saved tariff is unreadable, tracking pauses. Check the currency, meter, prices and time ranges before saving replacement settings and enabling tracking. XXX identifies an unknown historical currency. A damaged session can reset the session display while verified daily totals remain available.
+If the saved tariff is unreadable, tracking pauses. Check the currency, meter, prices and time ranges before saving replacement settings and enabling tracking. XXX identifies an unknown historical currency. You can still delete dates from your own history without replacing an unreadable tariff. A damaged session can reset the session display while verified daily totals and user activity remain available.
 
 Only a missing endpoint on the initial check enables the older browser sampler. Temporary errors never switch billing to a second meter.
 

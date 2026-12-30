@@ -4,7 +4,7 @@ import { useT } from "@/i18n";
 import { downloadBlobStreaming, isDownloadCancelled } from "@/lib/native-files";
 import { useEffect, useRef, useState } from "react";
 import {
-  type Archive, type ArchivePage, allDates, archiveCsv, pageSize, validDates,
+  type Archive, type ArchivePage, allDates, archiveCsv, canReadArchiveDay, pageSize, validDates,
 } from "./energy-archive.ts";
 import { guardArchive, readArchive, removeArchiveDays, usePower } from "./energy-collector";
 import { reportReader } from "./energy-reports.ts";
@@ -117,7 +117,7 @@ function ArchiveRows({ archive, onDeleted }: { archive: Archive; onDeleted: () =
       {page && page.count > 0 && !changed && (
         <>
           <div className="max-h-56 divide-y overflow-y-auto" ref={list} tabIndex={0}>
-            {page.days.map(row => row.damaged && !row.knownTotals ? (
+            {page.days.map(row => !canReadArchiveDay(row) ? (
               <div key={row.day} className="space-y-1 py-2">
                 <time className="font-medium tabular-nums">{row.day}</time>
                 <p>{t("electricity.archiveDamaged")}</p>
@@ -134,8 +134,8 @@ function ArchiveRows({ archive, onDeleted }: { archive: Archive; onDeleted: () =
                 </p>
                 {row.unpriced > 0 && <p>{t("electricity.unpriced")} · {kwh(row.unpriced)}</p>}
                 {row.missing > 0 && <p>{t("electricity.missing")} · {fmt(row.missing)} s</p>}
-                {row.damaged ? <p>{t("electricity.archiveDamaged")}</p> :
-                  <UserActivity archived archive={archive} day={row.day} />}
+                {row.damaged && <p>{t("electricity.archiveDamaged")}</p>}
+                <UserActivity archived archive={archive} day={row.day} />
               </div>
             ))}
           </div>

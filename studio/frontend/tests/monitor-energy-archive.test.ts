@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  type Archive, type ArchivePage, archiveCsv, allDates, checkPage, validDates,
+  type Archive, type ArchivePage, archiveCsv, allDates, canReadArchiveDay, checkPage, validDates,
 } from "../src/features/monitor/energy-archive.ts";
 
 const archive: Archive = {
@@ -77,6 +77,22 @@ test("archived activity requires output tokens and active seconds, independent o
   }
   Object.assign(day,{incomplete:"false"});
   assert.throws(()=>checkPage(page, archive, allDates, 0),/server/);
+});
+test("a damaged session still allows validated archived activity, never unknown totals", () => {
+  const page = rows(0, 1);
+  const day = page.days[0];
+  assert.ok(canReadArchiveDay(day));
+  day.damaged = true;
+  assert.equal(canReadArchiveDay(day), false);
+  day.knownTotals = true;
+  checkPage(page, archive, allDates, 0);
+  assert.ok(canReadArchiveDay(day)); // The summary has no user rows yet.
+  day.rows = [{ kind: "user", label: "Ada", tokens: 15, seconds: 1 }];
+  day.incomplete = true;
+  checkPage(page, archive, allDates, 0);
+  assert.ok(canReadArchiveDay(day));
+  day.rows[0].tokens = -1;
+  assert.throws(() => checkPage(page, archive, allDates, 0), /server/);
 });
 test("CSV cannot combine revoked, corrupt, incomplete or repeated archive pages", async () => {
   for (const change of [

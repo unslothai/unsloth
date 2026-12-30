@@ -103,6 +103,31 @@ def test_quarantine_keeps_confirmed_amounts_readable_across_rotation(tmp_path):
     assert json.loads(bytes.fromhex(sealed["_damaged"]))["_recovery"] == marker
 
 
+@pytest.mark.parametrize("bad_usage", [False, True])
+def test_rotation_keeps_verified_activity_after_session_damage(tmp_path, bad_usage):
+    hw, people, service, reopen = setup(tmp_path)
+    hw.window("x", 1, 2, 100)
+    hw.step()
+    service.tick()
+    with service.store.batch() as db:
+        row = json.loads(db.execute("SELECT totals FROM energy_days").fetchone()[0])
+        row["session"] = None
+        if bad_usage:
+            row["usage"]["y"] = [-1, 2]
+        db.execute("UPDATE energy_days SET totals=?", (json.dumps(row),))
+
+    rotated = reopen().configure(OWNER, dict(PLAN, currency = "EUR"), "UTC", 1, archive = True)
+    args = (OWNER[0], rotated["archives"][0]["id"], None, None, 0, 100)
+    store = reopen().store
+    summary = store.archive_page(*args)["days"][0]
+    assert summary["damaged"] and summary["knownTotals"] and "rows" not in summary
+    detail = store.archive_page(*args, people = lambda: people)["days"][0]
+    assert detail["damaged"] and detail["knownTotals"]
+    assert detail["rows"] == [dict(kind = "user", label = "Alice", tokens = 100, seconds = 1)]
+    assert detail.get("incomplete", False) is bad_usage
+    assert "_damaged" not in detail and "usage" not in detail
+
+
 def _sealed(tmp_path):
     t = int(datetime(2026, 1, 1, 23, 59, 59, tzinfo = timezone.utc).timestamp() * 1000)
     hw, _, service, _ = setup(tmp_path, start = t)

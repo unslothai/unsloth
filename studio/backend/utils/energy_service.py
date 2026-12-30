@@ -927,7 +927,7 @@ class EnergyService:
             prev = self._editable(scope, expected, settling = boundary is not None)
             disk = prev.disk
             old = disk["plan"]
-            if disk.get("damagedPlan") and plan is None:
+            if disk.get("damagedPlan") and plan is None and dates is None:
                 raise ValueError("Repair the electricity settings first")
             # Copy only for explicit edits, never on a three-second tick. Leave the live
             # checkpoint and cursor intact if committing the proposed change fails.

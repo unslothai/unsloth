@@ -451,12 +451,12 @@ function ElectricityForm({ server }: { server: boolean }) {
             </label>
           ))}
           <Action
-            disabled={damagedPlan || !from || !to || from > to}
+            disabled={!from || !to || from > to}
             onClick={() => ask("dates")}
           >
             {t("electricity.range")}
           </Action>
-          <Action disabled={damagedPlan} onClick={() => ask("all")}>
+          <Action onClick={() => ask("all")}>
             {t("electricity.reset")}
           </Action>
         </div>

@@ -495,3 +495,35 @@ def test_undecodable_tariff_preserves_history_across_explicit_repair(api, tmp_pa
     assert repaired.status_code == 200
     archived = reopen().view(OWNER)["archives"]
     assert len(archived) == 1 and archived[0]["currency"] == "XXX"
+
+
+def test_member_erases_only_own_days_even_if_previous_tariff_is_unreadable(api, tmp_path):
+    from test_energy_host import OWNER, setup
+    from test_energy_store import disk
+    from utils.energy_store import LIVE
+
+    client, who = api
+    hw, _, srv, reopen = setup(tmp_path)
+    hw.step()
+    srv.tick()
+    other = disk(2)
+    other["plan"]["enabled"] = False
+    srv.store.save(("x", LIVE), other, 0)
+    with srv.store.batch() as db:
+        db.execute("UPDATE energy_meters SET plan=CAST(x'ff' AS TEXT) WHERE account='x'")
+    client.app.state.energy = reopen()
+    who[0] = AccountContext("x", "Alice", "user", "session")
+    view = client.get("http://testserver/api/energy").json()
+    assert view["ownerOnly"] and view["damagedPlan"] and not view["plan"]["enabled"]
+    request = {"from": "2025-01-01", "to": "2025-01-01", "expected": 1}
+    response = client.post("delete", json = request)
+    assert response.status_code == 200 and response.json()["damagedPlan"]
+    assert client.post("delete", json = request).status_code == 409
+    with srv.store.batch() as db:
+        raw = db.execute(
+            "SELECT CAST(plan AS BLOB) FROM energy_meters WHERE account='x'"
+        ).fetchone()
+        assert raw == (bytes([255]),)
+    saved = srv.store.load(("x", LIVE))
+    assert saved["damagedPlan"] and set(saved["history"]["days"]) == {"2025-01-02"}
+    assert reopen().view(OWNER)["totals"]["Today"]["seconds"] == 3

@@ -439,7 +439,7 @@ if(location.search.includes("server")) {
     return Response.json({
       initialized:true,canImport:false,revision,session:"test",history:{...book(),pending:waiting},
       plan:{...initial,enabled:!paused,currency:"USD",rates:["1"]},
-      ownerOnly:member,
+      ownerOnly:member,damagedPlan:member&&location.search.includes("corrupt"),
       activity:compact,
       host:compact?undefined:{rows:[
         {label:capture?"alex":"example_really_long_account_name",kind:"user",tokens:735+mark,seconds:18.25},
@@ -466,7 +466,9 @@ if(location.search.includes("server")) {
     const warning=text.includes(translate("electricity.estimated",{},getLocale()));
     const sensing=text.includes(translate("electricity.waiting",{},getLocale()));
     if(member&&text.includes(translate("electricity.ownerOnly",{},getLocale()))&&text.includes("12.34 $")) {
+      const deletes=container.querySelectorAll(".energy-delete button");
       document.title=container.querySelector(".energy-form")&&
+        deletes.length===2&&[...deletes].every(b=>!b.disabled)&&
         !container.querySelector("input[type=checkbox],.energy-meter,section details")&&
         !text.includes("example_really_long_account_name")&&!text.includes("100.0 W")&&!sampled
         ?"member":"failed";
@@ -889,10 +891,12 @@ try {
           [...args, "--dump-dom", new URL("/test?server&compact", url).href], options);
         assert.equal(compact.stdout.match(/<title>(.*?)<\/title>/)?.[1], "compact",
           "read owner activity only while expanded");
-        const member = await run(process.env.CHROMIUM,
-          [...args, "--dump-dom", new URL("/test?server&member", url).href], options);
-        assert.equal(member.stdout.match(/<title>(.*?)<\/title>/)?.[1], "member",
-          "members can view past totals without the owner table or a second meter");
+        for (const suffix of ["", "&corrupt"]) {
+          const member = await run(process.env.CHROMIUM,
+            [...args, "--dump-dom", new URL("/test?server&member" + suffix, url).href], options);
+          assert.equal(member.stdout.match(/<title>(.*?)<\/title>/)?.[1], "member",
+            "members keep their own history controls without a second meter" + suffix);
+        }
         for (const language of ["en", "ru"]) {
           const card = await run(process.env.CHROMIUM,
             [...args, "--dump-dom", new URL("/test?server&" + language, url).href], options);

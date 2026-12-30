@@ -1061,12 +1061,24 @@ class EnergyStore:
                 )
                 energy_archives.archive(db, scope[0], archive, source)
                 db.execute("DELETE FROM energy_days WHERE account=? AND subject=?", scope)
+            # Erasing dates must not implicitly replace an unreadable tariff.
+            # Members can manage their own history but cannot edit the host meter.
+            preserve_plan = delete_range is not None and bool(disk.get("damagedPlan"))
             db.execute(
                 "INSERT INTO energy_meters VALUES (?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(account, subject) DO UPDATE SET "
                 "revision = excluded.revision, enabled = excluded.enabled, "
-                "timezone = excluded.timezone, plan = excluded.plan, history = excluded.history",
-                (*scope, revision, d["plan"]["enabled"], d["timezone"], plan, history),
+                "timezone = excluded.timezone, history = excluded.history, "
+                "plan = CASE WHEN ? THEN energy_meters.plan ELSE excluded.plan END",
+                (
+                    *scope,
+                    revision,
+                    d["plan"]["enabled"],
+                    d["timezone"],
+                    plan,
+                    history,
+                    preserve_plan,
+                ),
             )
             if replace_days:
                 db.execute("DELETE FROM energy_days WHERE account = ? AND subject = ?", scope)

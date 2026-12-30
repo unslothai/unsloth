@@ -88,6 +88,11 @@ export function checkPage(
     throw Error("server");
 }
 
+// checkPage validates user rows separately. A bad session need not hide settled activity.
+export function canReadArchiveDay(day: ArchiveDay) {
+  return !day.damaged || day.knownTotals === true;
+}
+
 // Export only validated dates, ISO currency codes and numbers. Free-form labels
 // never reach spreadsheet cells. Never save a partial or mixed-revision file.
 export async function archiveCsv(
@@ -114,7 +119,7 @@ export async function archiveCsv(
           for (let i = 1; i < chunks.length; i++) chunks[i] += ",false";
           damaged = true;
         }
-        if (!d.knownTotals) {
+        if (!canReadArchiveDay(d)) {
           chunks.push([d.day, archive.currency, "", "", "", "", "", "", "", "", "true"].join(","));
           continue;
         }
