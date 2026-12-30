@@ -542,3 +542,30 @@ test("pressing Speak again replaces the pending script", async () => {
   await opened(page, POCKET);
   assert.deepEqual(made(page), [["speak", POCKET, "Second"]]);
 });
+
+test("Speech corrected before a model is accepted or chosen is what gets spoken", async () => {
+  for (const accept of [(page: Page) => page.get(), (page: Page) => page.pick(KOKORO)]) {
+    const page = await audioPage();
+    await page.type("The train leeves at three.");
+    await page.press();
+    await page.type("The train leaves at three.");
+    await accept(page);
+    await page.type("Next");
+    await page.act(() => page.world.download?.finish());
+    await page.act(() => page.world.loads.at(-1)?.finish());
+    assert.deepEqual(made(page).map(([, , text]) => text), ["The train leaves at three."]);
+    assert.equal(page.find("SpeechBox")[0].props.text, "Next");
+  }
+});
+
+test("another model picked during the download still speaks the submitted script", async () => {
+  const page = await audioPage();
+  await page.type("Submitted");
+  await page.press();
+  await page.get();
+  await page.type("Next");
+  await page.pick(KOKORO);
+  await page.act(() => page.world.download?.finish());
+  await page.act(() => page.world.loads.at(-1)?.finish());
+  assert.deepEqual(made(page), [["speak", KOKORO, "Submitted"]]);
+});

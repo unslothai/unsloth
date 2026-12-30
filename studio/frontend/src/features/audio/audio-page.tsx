@@ -1535,6 +1535,9 @@ export function AudioPage({
     setOpenedOnce(false);
     setAsk(toolKey, !inputsThere ? "choose" : toolKey === "speak" ? { script: prompt } : "run");
   };
+  const takeScript = () => {
+    if (waiting && toolKey === "speak") setAsk("speak", { script: prompt });
+  };
   const pickStarter = (id: string) => {
     if (busy === "loading") {
       setTried(false);
@@ -2229,6 +2232,7 @@ export function AudioPage({
   };
   const pickSimple = (id: string, meta: Parameters<typeof selectModel>[1]) => {
     setFailedTool("");
+    if (frame.getting === null) takeScript();
     const opening = busy === "loading" && stopOpening();
     if (meta.source === "external") {
       setLater(null);
@@ -2663,8 +2667,8 @@ export function AudioPage({
         : null),
     waits: waiting,
     onGet: () => {
+      takeScript();
       if (!failure) return pickStarter(easy.id);
-      if (waiting && toolKey === "speak") setAsk("speak", { script: prompt });
       setGettingFor(toolKey);
       beginGetting(failure.id, Promise.resolve(failure.retry()));
     },
