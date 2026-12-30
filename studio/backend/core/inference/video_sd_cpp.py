@@ -460,23 +460,6 @@ def _server_slot(
     )
 
 
-def _declined(requested: dict[str, Any]) -> dict[str, tuple]:
-    from .diffusion_auto_policy import RESOLVED_UNSUPPORTED
-
-    out = {}
-    for name in ("speed_mode", "attention_backend", "transformer_cache", "text_encoder_quant"):
-        value = requested.get(name)
-        if value is None or str(value).strip().lower() in ("", "auto", "none", "off"):
-            continue
-        out[name] = (
-            value,
-            "off",
-            "the native engine runs the GGUF as it is; this needs PyTorch",
-            RESOLVED_UNSUPPORTED,
-        )
-    return out
-
-
 def run_load(
     backend: Any,
     *,
@@ -497,6 +480,7 @@ def run_load(
     from .diffusion_auto_policy import build_resolved_record
     from .diffusion_families import _family_override_resolved, resolve_local_gguf_child
     from .diffusion_memory import normalize_memory_mode
+    from .native_unused_settings import VIDEO_SPEEDS, unused_record
     from .sd_cpp_args import SdCppModelFiles
     from .sd_cpp_backend import (
         _install_allowed,
@@ -616,7 +600,7 @@ def run_load(
                         {
                             "family_override": _family_override_resolved(family_override, fam),
                             "memory_mode": (memory_mode, policy, "stable-diffusion.cpp placement"),
-                            **_declined(requested),
+                            **unused_record(requested, VIDEO_SPEEDS),
                         }
                     ),
                     processor_notice = processor_notice(binary, card),
