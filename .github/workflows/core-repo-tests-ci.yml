@@ -85,6 +85,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   core-plan:
     name: What this pull request can affect
@@ -302,6 +306,7 @@ jobs:
               --deselect tests/test_model_registry.py::test_model_registration
               --deselect tests/test_model_registry.py::test_all_model_registration
               --deselect tests/kaggle/test_studio_gpu_harness.py
+              --deselect tests/kaggle/test_studio_mtp_engages.py
               --deselect tests/kaggle/test_studio_tabs.py
               --deselect tests/test_cpu_backend_init.py
               --deselect tests/test_managed_tools_master_root.py

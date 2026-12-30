@@ -1422,12 +1422,13 @@ def test_a_routed_local_single_file_pick_keeps_its_load_kind():
 
 
 def test_video_reapply_recovers_a_resident_pipeline_target_after_remount():
-    src = _read("features/video/video-page.tsx")
-    assert 'status?.model_kind !== "pipeline"' in src
-    assert "displayRepoId: status.display_repo_id ?? undefined," in src
-    assert 'status.h3_task === "fl2va" || status.h3_task === "ref2va"' in src
-    assert "lastLoad.current = {" in src
-    assert "setCanReapply(true);" in src
+    helper = _read("features/video/video-reapply.ts")
+    assert 'if (kind === "pipeline") {' in helper
+    assert "const displayRepoId = status.display_repo_id ?? undefined;" in helper
+    assert 'h3Task: task === "fl2va" || task === "ref2va" ? task : undefined' in helper
+    page = _read("features/video/video-page.tsx")
+    assert "const l = videoReapplyTarget(status);" in page
+    assert "const canReapply = videoReapplyTarget(status) !== null;" in page
 
 
 def test_a_routed_curated_pick_uses_the_same_load_spec_as_a_direct_one():
@@ -2328,7 +2329,9 @@ def test_vulkan_inference_devices_are_the_pickable_set():
     # ROCm reuses torch.cuda.* and physical IDs, so excluding it hides the multi-GPU picker.
     assert (
         "const diffusionBackend = "
-        'data?.device_backend === "cuda" || data?.device_backend === "rocm";' in src
+        'data?.device_backend === "cuda" || data?.device_backend === "rocm" || '
+        '(nativeOnly && inventory?.backend === "cuda" && '
+        "inventory.gguf_gpu_ids_supported === true);" in src
     )
     assert (
         "diffusionPinnable: diffusionBackend && "
@@ -3343,7 +3346,7 @@ def test_every_footprint_group_gets_its_own_resolve_call():
     effect = effect.split("const variantOptionKeys = useMemo(", 1)[0]
     assert "for (const footprintVariant of footprintVariants) {" in effect
     assert "resolveDownloadFootprint(repoId, {" in effect
-    assert "next.set(dependencyKey, companion);" in effect
+    assert "next.set(dependencyKey, known);" in effect
     assert "const next = new Map(previous);" in effect
     assert "setCompanionBytesByKey(new Map());" in effect
 
@@ -3424,13 +3427,13 @@ def test_the_backend_keys_the_footprint_on_family_and_text_encoders():
     assert "dependency_key: Optional[str] = Field(" in schema
 
 
-def test_the_diffusion_gpu_choices_are_memoized():
+def test_the_diffusion_gpu_choices_keep_their_array():
     """A new array each render re-POSTs download plans on every poll."""
     src = " ".join(_read("hooks/use-gpu-info.ts").split())
     choices = src[src.index("export function useDiffusionGpuChoices") :]
     choices = choices[: choices.index("export function gpuDeviceCacheReady(")]
-    assert "return useMemo(() => {" in choices
-    assert "}, [devices]);" in choices
+    assert "const choices = steadyGpuChoices(held, devices);" in choices
+    assert "if (choices !== held) setHeld(choices);" in choices
 
 
 def test_the_media_gpu_pick_survives_a_reload():

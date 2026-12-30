@@ -809,7 +809,8 @@ def check_format_response(
             total_rows = hub_rows()
         preview_slice = _decode_preview_rows_once(preview_slice)
 
-        result = check_dataset_format(preview_slice, is_vlm = request.is_vlm)
+        more_rows = total_rows is None or total_rows > PREVIEW_SIZE
+        result = check_dataset_format(preview_slice, is_vlm = request.is_vlm, more_rows = more_rows)
 
         logger.info(
             f"Format check result: requires_mapping={result['requires_manual_mapping']}, format={result['detected_format']}, is_image={result.get('is_image', False)}"

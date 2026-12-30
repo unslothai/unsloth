@@ -458,6 +458,10 @@ def load_ltx25_transformer(
     state = load_single_file_checkpoint(str(checkpoint_path))
     dit_state = _ltx23_pre_convert({k: v for k, v in state.items() if ltx23_is_dit_key(k)})
     del state
+    row = dit_state.get("keyframes_abs_pos_embedding")
+    if is_gguf and row is not None and row.ndim == 1:
+        # Some GGUF writers drop the leading 1 of this [1, width] row, and diffusers compares the shapes.
+        dit_state["keyframes_abs_pos_embedding"] = row.unsqueeze(0)
     if any(k.endswith((".weight_scale", ".input_scale")) for k in dit_state):
         raise ValueError(
             "This LTX-2.5 checkpoint stores scaled fp8 weights, which this loader does not dequantize. Use the bf16 "
@@ -1844,6 +1848,8 @@ class Ltx25TextEncoderClient:
             while True:
                 msg = self._get(cancel, what, request_id = seq)
                 if msg.get("type") in ("embeds", "own_card_lost") and msg.get("id") == seq:
+                    if msg.get("embed_host_mib") and msg.get("stream_fit_need_mib"):
+                        self.info["stream_fit_need_mib"] = int(msg["stream_fit_need_mib"])
                     self._inflight = None
                     return msg
         except TextEncoderWorkerError:

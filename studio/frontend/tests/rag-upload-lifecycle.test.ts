@@ -4,8 +4,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
+import * as droppedFolders from "../src/lib/dropped-folders.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import * as sourceFolderCopy from "../src/features/rag/components/source-folder-copy.ts";
+import * as documentFailures from "../src/features/rag/lib/document-failures.ts";
 import { isLinkedFolderManaged, terminalJobStatus } from "../src/features/rag/types/rag.ts";
 import type {
   IndexJob,
@@ -61,6 +63,7 @@ function harness(
   const effects: Array<() => void> = [];
   let cursor = 0;
   const errors: string[] = [];
+  const failed: string[] = [];
   const infos: string[] = [];
   const uploads: string[] = [];
   const uploaded = {
@@ -108,7 +111,7 @@ function harness(
     useRagDocuments: (
       scope: RagDocumentScope | null,
       lister: () => Promise<RagDocument[]>,
-      options?: { keepFailed?: boolean },
+      options?: { keepFailed?: boolean; onFailed?: (filename: string) => void },
     ) => Hook;
   }>(
     new URL(
@@ -117,6 +120,7 @@ function harness(
     ),
     {
       react,
+      "@/lib/dropped-folders": droppedFolders,
       "@/features/auth": { getAuthSessionEpoch: options.session ?? (() => 0) },
       "@/features/native-intents": {},
       // No desktop update is running in these: every failure here is a real one and must report.
@@ -132,6 +136,7 @@ function harness(
         },
       },
       "../types/rag": { isLinkedFolderManaged, terminalJobStatus },
+      "../lib/document-failures": documentFailures,
       "./source-folder-copy": sourceFolderCopy,
       "../api/rag-availability": {
         useRagAvailabilityStore: {
@@ -169,6 +174,7 @@ function harness(
   );
   return {
     errors,
+    failed,
     infos,
     uploads,
     setScope(next: RagDocumentScope | null) {
@@ -176,7 +182,10 @@ function harness(
     },
     render() {
       cursor = 0;
-      const result = runHook(scope, lister, { keepFailed: options.keepFailed });
+      const result = runHook(scope, lister, {
+        keepFailed: options.keepFailed,
+        onFailed: (filename) => failed.push(filename),
+      });
       for (const effect of effects.splice(0)) effect();
       return result;
     },
@@ -250,6 +259,7 @@ test("failed scope resolution cannot upload into the previous chat", async () =>
     await flush();
     await hook.upload([report()], Promise.resolve(null));
     assert.deepEqual(app.uploads, []);
+    assert.deepEqual(app.failed, ["report.pdf"]);
     assert.deepEqual(app.errors, ["Couldn't attach documents"]);
   } finally {
     app.dispose();
@@ -293,6 +303,72 @@ test("an ended event stream keeps the file indexing until the job completes", as
   }
 });
 
+test("behind the first eight files being read, the list has the news and each file asks once", async () => {
+  const running = { status: "running", progress: 0.2, stage: "parsing", error: null as string | null };
+  const jobs = Array.from({ length: 30 }, () => ({ ...running }));
+  const asked: string[] = [];
+  let sent = 0;
+  let withJobs = true;
+  const app = harness({
+    events: () => {
+      throw new Error("RAG stream capacity reached");
+    },
+    list: async () =>
+      jobs.map(({ status, progress, stage }, i) => ({
+        id: `doc${i + 1}`,
+        filename: `${i + 1}.pdf`,
+        status,
+        managed: false,
+        ...(withJobs && status === "running" && { job: { stage, progress } }),
+      })) as unknown as RagDocument[],
+    api: {
+      uploadThreadDocument: async () => {
+        sent += 1;
+        return { documentId: `doc${sent}`, jobId: `job${sent}`, filename: `${sent}.pdf` };
+      },
+      getJob: async (jobId: string) => {
+        asked.push(jobId);
+        return { id: jobId, documentId: jobId.replace("job", "doc"), ...jobs[Number(jobId.slice(3)) - 1] };
+      },
+    },
+  });
+  const row = (id: string) =>
+    app.render().documents.find((doc) => doc.id === id) as RagDocument & { progress?: number; stage?: string };
+  const nextRound = () => new Promise((resolve) => setTimeout(resolve, 1600));
+  try {
+    const hook = app.render();
+    await flush();
+    await hook.upload(Array.from({ length: 30 }, (_, i) => report(`${i + 1}.pdf`)));
+    await flush();
+    assert.equal(new Set(asked).size, 30);
+    assert.equal(row("doc30").progress, 0.2);
+    await app.render().refresh();
+    const before = app.render().documents;
+    asked.length = 0;
+    await nextRound();
+    assert.deepEqual(asked, Array.from({ length: 8 }, (_, i) => `job${i + 1}`));
+    assert.equal(app.render().documents, before, "unchanged answers draw nothing");
+
+    jobs[29] = { ...running, progress: 0.7, stage: "embedding" };
+    await app.render().refresh();
+    assert.deepEqual([row("doc30").progress, row("doc30").stage], [0.7, "embedding"]);
+    withJobs = false;
+    await app.render().refresh();
+    assert.equal(row("doc30").progress, 0.7, "an older server's list leaves what is known");
+
+    jobs[28] = { ...running, status: "failed", error: "bad file" };
+    asked.length = 0;
+    await app.render().refresh();
+    await flush();
+    assert.deepEqual(asked, ["job29"]);
+    assert.deepEqual(app.errors, ["Couldn't index 29.pdf"]);
+  } finally {
+    // Leaving the page goes on asking until each file is done.
+    for (const job of jobs) job.status = "completed";
+    app.dispose();
+  }
+});
+
 test("an original job failure is preserved after its event stream ends", async () => {
   let reads = 0;
   const app = harness({
@@ -316,51 +392,90 @@ test("an original job failure is preserved after its event stream ends", async (
       [{ id: "doc", status: "failed", error: "Invalid PDF" }],
     );
     assert.equal(after.canRetry("doc"), true);
+    assert.deepEqual(app.failed, ["report.pdf"]);
     assert.deepEqual(app.errors, ["Couldn't index report.pdf"]);
   } finally {
     app.dispose();
   }
 });
 
-test("a refresh that lists the failure first keeps the row retryable", async () => {
-  let listed = false;
-  let release = () => {};
-  const polled = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+test("a slow running snapshot cannot undo a job failure or cancel a second send", async () => {
+  const failed = deferred<void>();
+  const stale = deferred<RagDocument[]>();
+  let reads = 0;
+  const doc = { id: "doc", filename: "report.pdf" };
   const app = harness({
-    events: async function* () {},
-    // The job poll answers only after the list has already reported the failure.
-    getJob: async () => {
-      await polled;
-      return { id: "job", documentId: "doc", status: "failed", error: "Invalid PDF" };
+    events: async function* () {
+      await failed.promise;
+      yield { type: "error", error: "Invalid PDF" };
     },
-    list: async () =>
-      listed
-        ? ([{ id: "doc", filename: "report.pdf", status: "failed", error: "Invalid PDF" }] as unknown as RagDocument[])
-        : [],
+    list: async () => {
+      if (++reads === 1) return [];
+      if (reads === 2) return stale.promise;
+      return [row({ ...doc, status: "failed" })];
+    },
   });
   try {
-    let hook = app.render();
+    const hook = app.render();
     await flush();
-    const uploading = hook.upload([report()]);
+    await hook.upload([report()]);
+    const pending = hook.refresh({ quiet: true });
+    failed.resolve();
     await flush();
-    listed = true;
-    await app.render().refresh({ quiet: true });
-    await flush();
-    release();
-    await uploading;
-    await flush();
-    hook = app.render();
-    assert.deepEqual(
-      hook.documents.map(({ id, status }) => ({ id, status })),
-      [{ id: "doc", status: "failed" }],
-    );
-    assert.equal(hook.canRetry("doc"), true);
+    stale.resolve([row({ ...doc, status: "running" })]);
+    await pending;
+    const after = app.render();
+    await after.refresh();
+    assert.deepEqual(app.failed, ["report.pdf"]);
+    assert.equal(after.hasIndexing, false);
   } finally {
     app.dispose();
   }
 });
+
+for (const late of ["upload", "job poll"]) {
+  test(`a failure listed before the ${late} response reports once and stays retryable`, async () => {
+    const release = deferred<void>();
+    let listed = false;
+    const app = harness({
+      api: {
+        uploadThreadDocument: async () => {
+          if (late === "upload") await release.promise;
+          return { documentId: "doc", jobId: "job", filename: "report.pdf" };
+        },
+      },
+      events: async function* () {
+        if (late === "upload") yield { type: "error", error: "Invalid PDF" };
+      },
+      getJob: async () => {
+        await release.promise;
+        return { id: "job", documentId: "doc", status: "failed", error: "Invalid PDF" };
+      },
+      list: async () => listed ? [row({ id: "doc", filename: "report.pdf", status: "failed" })] : [],
+    });
+    try {
+      const hook = app.render();
+      await flush();
+      const uploading = hook.upload([report()]);
+      await flush();
+      listed = true;
+      await app.render().refresh({ quiet: true });
+      assert.deepEqual(app.failed, ["report.pdf"]);
+      release.resolve();
+      await uploading;
+      await flush();
+      const after = app.render();
+      assert.deepEqual(app.failed, ["report.pdf"]);
+      assert.deepEqual(
+        after.documents.map(({ id, status }) => ({ id, status })),
+        [{ id: "doc", status: "failed" }],
+      );
+      assert.equal(after.canRetry("doc"), true);
+    } finally {
+      app.dispose();
+    }
+  });
+}
 
 test("a refused upload stays as a failed chip and Retry sends the same file again", async () => {
   const app = harness({ failUploads: 1 });
@@ -373,6 +488,7 @@ test("a refused upload stays as a failed chip and Retry sends the same file agai
     const failed = hook.documents[0];
     assert.equal(failed?.status, "failed");
     assert.equal(failed?.error, "Server busy");
+    assert.deepEqual(app.failed, ["report.pdf"]);
     assert.equal(hook.canRetry(failed!.id), true);
     assert.deepEqual(app.errors, ["Couldn't upload report.pdf"]);
 

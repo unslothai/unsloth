@@ -339,6 +339,31 @@ def test_ignore_list_names_the_frozen_decoder_weights_of_the_wrapped_model(monke
     assert len(model._ddp_params_and_buffers_to_ignore) == len(set(ignored))
 
 
+def test_second_trainer_keeps_swapped_weights_out_of_ddp(monkeypatch):
+    from types import SimpleNamespace
+
+    from tests._ddp_comm_defaults_worker import load_defaults
+
+    pytest.importorskip("accelerate")
+    monkeypatch.setattr(torch._dynamo.config, "optimize_ddp", False)
+    ns, defaults = _ignore_helpers(monkeypatch), load_defaults()
+    model = _tiny_peft_model()
+    model.add_adapter("other", model.peft_config["default"])
+    frozen = {n for n, p in model.named_parameters() if ".layers." in n and "lora_" not in n}
+    for name in frozen:
+        p = model.get_parameter(name)
+        p.data = torch.empty(0, dtype = p.dtype)
+    for adapter in ("default", "other", "default"):
+        model.set_adapter(adapter)
+        ns["_ignore_block_swap_params_for_ddp"](model)
+        defaults._prepare_ddp_handler(SimpleNamespace(ddp_handler = None), model)
+        ignored = set(model._ddp_params_and_buffers_to_ignore)
+        assert frozen <= ignored and "model.rotary_emb.inv_freq" in ignored
+        reduced = {n for n, _ in model.named_parameters()} - ignored
+        assert reduced == {n for n, p in model.named_parameters() if p.requires_grad}
+        assert reduced and all(f".{adapter}." in n for n in reduced)
+
+
 def test_ignore_list_is_the_same_whatever_this_rank_swapped(monkeypatch):
     ns = _ignore_helpers(monkeypatch)
     swapped, resident = _tiny_peft_model(), _tiny_peft_model()

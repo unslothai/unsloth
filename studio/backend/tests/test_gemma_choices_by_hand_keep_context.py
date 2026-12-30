@@ -105,3 +105,36 @@ def test_the_12b_model_on_a_12_gb_card_keeps_its_parked_chats_too(tmp_path):
         ("gemma4_12b_q4kxl", 12, 64, 4, 58368): ((146944, 11566), (169472, 11324)),
     }
     check(tmp_path, cases, "UNSLOTH_GEMMA12_SHARED_MTP_CTX")
+
+
+@linux
+def test_mtp_plus_ngram_chosen_by_hand_prices_the_launched_assistant_and_keeps_parking(tmp_path):
+    profiles = {
+        "g26_np4": {"n_parallel": 4, "avail_mib": 58368, "spec": "mtp+ngram"},
+        "g26_np2_tight": {"n_parallel": 2, "avail_mib": 23552, "spec": "mtp+ngram"},
+        "g12_np4": {"n_parallel": 4, "avail_mib": 58368, "spec": "mtp+ngram"},
+    }
+    ids = [
+        "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|g26_np4",
+        "rocm-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|g26_np4",
+        "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r32|g26_np2_tight",
+        "cuda-linux|gemma4_12b_q4kxl|v12|g4|r64|g12_np4",
+    ]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    switch = "UNSLOTH_GEMMA_CHOSEN_MTP_NGRAM_CTX"
+    off, on = H.plan_variants(
+        tmp_path / "plans",
+        [(ids, {switch: "0"}, release), (ids, {}, release)],
+        profiles,
+    )
+    for cid in ids:
+        c_off, p_off = _facts(off[cid])
+        c_on, p_on = _facts(on[cid])
+        assert H.flag(on[cid][2], "--spec-type") == "ngram-mod,draft-mtp"
+        assert H.flag(on[cid][2], "--spec-draft-n-ubatch") == H.flag(on[cid][2], "--parallel")
+        if "g26_np2_tight" in cid:
+            assert p_off > 0 and p_on > 0 and c_on >= c_off
+        else:
+            assert c_on - c_off >= 19_456
+            if p_off > 0:
+                assert p_on > 0

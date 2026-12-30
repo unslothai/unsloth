@@ -550,6 +550,7 @@ from .import_fixes import (
     patch_peft_token_rows_head_bias,
     fix_peft_stale_torchao_import_error,
     fix_peft_torchao_missing_tensor_subclass,
+    fix_peft_seq2seq_generation_hook,
     fix_transformers_torchao_buffer_init,
     fix_transformers_torchao_checkpoint_message,
     patch_accelerate_recursively_apply,
@@ -621,6 +622,9 @@ fix_rocm_windows_fused_sdpa()
 fix_rocm_wide_head_sdpa()
 raise_open_file_limit()
 fix_triton_compiled_kernel_missing_attrs()
+from .out_of_memory import load_triton_kernels_on_a_full_card
+
+load_triton_kernels_on_a_full_card()
 from .torch_native_fallback import fix_torch_native_triton_fallback
 
 fix_torch_native_triton_fallback()
@@ -665,6 +669,7 @@ patch_peft_slow_adapter_filter()
 fix_peft_stale_torchao_import_error()
 # peft.tuners.lora.model imported dispatch_torchao by value, so both copies must be replaced.
 fix_peft_torchao_missing_tensor_subclass()
+fix_peft_seq2seq_generation_hook()
 fix_transformers_torchao_buffer_init()
 fix_transformers_torchao_checkpoint_message()
 # After the PEFT import shims above: on an import failure the guard would silently not install.
@@ -712,6 +717,7 @@ del fix_rocm_windows_fused_sdpa
 del fix_rocm_wide_head_sdpa
 del raise_open_file_limit
 del fix_triton_compiled_kernel_missing_attrs
+del load_triton_kernels_on_a_full_card
 del fix_dynamo_config_thread_visibility
 del fix_inductor_reduction_readback_race
 del fix_inductor_triton_wrapper_eager_vals
@@ -743,6 +749,7 @@ del patch_peft_token_rows_head_bias
 del patch_peft_slow_adapter_filter
 del fix_peft_stale_torchao_import_error
 del fix_peft_torchao_missing_tensor_subclass
+del fix_peft_seq2seq_generation_hook
 del fix_transformers_torchao_buffer_init
 del fix_transformers_torchao_checkpoint_message
 del patch_accelerate_recursively_apply

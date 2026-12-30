@@ -139,12 +139,11 @@ test("user and assistant roles still map to themselves", () => {
   const toThreadMessage = loadToThreadMessage();
   const exportedItemToRecord = loadExportedItemToRecord();
   for (const role of ["user", "assistant"] as const) {
-    const record = { ...SYSTEM_RECORD, role };
+    const record = { ...SYSTEM_RECORD, role, metadata: { usageSourceId: "source" } };
     assert.equal(toThreadMessage(record).role, role);
-    assert.equal(
-      exportedItemToRecord("t1", null, toThreadMessage(record)).role,
-      role,
-    );
+    const saved = exportedItemToRecord("t1", null, toThreadMessage(record));
+    assert.equal(saved.role, role);
+    assert.equal(saved.metadata?.usageSourceId, "source");
   }
 });
 

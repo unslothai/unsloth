@@ -6,6 +6,7 @@ import {
   consumeNativePathToken,
   type NativeIntent,
 } from "@/features/native-intents";
+import { folderFilePath } from "@/lib/dropped-folders";
 import { toast } from "@/lib/toast";
 import {
   isBackendDownForDesktopUpdate,
@@ -32,11 +33,13 @@ import {
 } from "../api/rag-api";
 import { useRagAvailabilityStore } from "../api/rag-availability";
 import {
+  type ListedDocument,
   type RagDocument,
   type TerminalJobStatus,
   isLinkedFolderManaged,
   terminalJobStatus,
 } from "../types/rag";
+import { createDocumentFailures } from "../lib/document-failures";
 import { UNREAD_PAGES_HELP, unreadPagesNote } from "./source-folder-copy";
 import { resolveVisionOverrides } from "./vision-overrides";
 
@@ -84,12 +87,14 @@ export function sameDocument(a: TrackedDocument, b: TrackedDocument): boolean {
 }
 
 function itemName(item: RagUploadItem): string {
-  return item.kind === "file" ? item.file.name : item.name;
+  return item.kind === "file"
+    ? (folderFilePath(item.file) ?? item.file.name)
+    : item.name;
 }
 
 function itemSignature(item: RagUploadItem): string {
   if (item.kind === "file") {
-    return `${item.file.name}|${item.file.size}|${item.file.lastModified}`;
+    return `${itemName(item)}|${item.file.size}|${item.file.lastModified}`;
   }
   if (item.sizeBytes == null || item.modifiedMs == null) {
     return `${item.name}|native|${item.token}`;
@@ -102,9 +107,12 @@ export type RagDocumentScope =
   | { type: "thread"; threadId: string; temporary?: boolean }
   | { type: "project"; projectId: string };
 
-type Lister = () => Promise<RagDocument[]>;
+type Lister = () => Promise<ListedDocument[]>;
+export type DocumentFailureHandler = (filename: string, scope: RagDocumentScope | null, id: string) => void;
 
 const REFRESH_RETRIES = 3;
+// The list, read anyway, has the news of the files behind these.
+const POLLED_JOBS = 8;
 
 // One job at a time: a stream per file would take the next page's connections.
 let leftJobs = Promise.resolve();
@@ -137,16 +145,23 @@ function reportFailureAfterLeaving(
 export function useRagDocuments(
   scope: RagDocumentScope | null,
   lister: Lister,
-  { keepFailed = false }: { keepFailed?: boolean } = {},
+  { keepFailed = false, onFailed }: { keepFailed?: boolean; onFailed?: DocumentFailureHandler } = {},
 ) {
   const [documents, setDocuments] = useState<TrackedDocument[]>([]);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const trackedJobs = useRef<Map<string, AbortController>>(new Map());
+  /** Per document, its job past POLLED_JOBS: called with true to ask now. */
+  const waitingJobs = useRef<Map<string, (ask: boolean) => void>>(new Map());
   const documentsRef = useRef<TrackedDocument[]>([]);
   useEffect(() => {
     documentsRef.current = documents;
   }, [documents]);
+  const onFailedRef = useRef<((filename: string, id: string) => void) | undefined>(undefined);
+  useEffect(() => {
+    onFailedRef.current = onFailed && ((filename, id) => onFailed(filename, scope, id));
+  }, [onFailed, scope]);
+  const failures = useRef<ReturnType<typeof createDocumentFailures> | null>(null);
   const sigByDocId = useRef<Map<string, string>>(new Map());
   // Files only: a native drop's path token is spent on first use.
   const retryItems = useRef<Map<string, RagUploadItem>>(new Map());
@@ -194,9 +209,14 @@ export function useRagDocuments(
   const refreshRef = useRef<(opts: { quiet: boolean; silentErrors: boolean }) => unknown>(() => {});
   const patchDoc = useCallback(
     (documentId: string, patch: Partial<TrackedDocument>) => {
-      setDocuments((rows) =>
-        rows.map((row) => (row.id === documentId ? { ...row, ...patch } : row)),
-      );
+      setDocuments((rows) => {
+        const was = rows.find((row) => row.id === documentId);
+        if (!was) return rows;
+        const next = { ...was, ...patch };
+        return sameDocument(was, next)
+          ? rows
+          : rows.map((row) => (row === was ? next : row));
+      });
     },
     [],
   );
@@ -204,6 +224,7 @@ export function useRagDocuments(
   const trackJob = useCallback(
     (jobId: string, documentId: string, filename: string) => {
       if (trackedJobs.current.has(jobId)) return;
+      (failures.current ??= createDocumentFailures()).started(documentId, jobId);
       const controller = new AbortController();
       trackedJobs.current.set(jobId, controller);
       const session = getAuthSessionEpoch();
@@ -231,6 +252,7 @@ export function useRagDocuments(
           sigByDocId.current.delete(documentId);
           setDocuments((rows) => rows.filter((row) => row.id !== documentId));
         } else if (status === "failed") {
+          if (failures.current?.failed(documentId)) onFailedRef.current?.(filename, documentId);
           sigByDocId.current.delete(documentId);
           patchDoc(documentId, {
             status: "failed",
@@ -254,7 +276,9 @@ export function useRagDocuments(
             });
           }
         }
-        if (replaced) void refreshRef.current({ quiet: true, silentErrors: true });
+        if (replaced || (status === "failed" && refreshInFlight.current)) {
+          void refreshRef.current({ quiet: true, silentErrors: true });
+        }
         forget();
       };
 
@@ -293,7 +317,16 @@ export function useRagDocuments(
           }
         }
         try {
-          while (!stale()) {
+          for (let asked = false; !stale(); asked = true) {
+            while (asked && [...trackedJobs.current.keys()].indexOf(jobId) >= POLLED_JOBS) {
+              const ask = await new Promise<boolean>((resolve) => {
+                waitingJobs.current.set(documentId, resolve);
+                setTimeout(resolve, 1500, false);
+              });
+              if (ask || stale()) break;
+            }
+            if (stale()) return;
+            waitingJobs.current.delete(documentId);
             const job = await getJob(jobId, controller.signal);
             if (stale()) return forget();
             const terminal = terminalJobStatus(job.status);
@@ -317,6 +350,7 @@ export function useRagDocuments(
         } catch {
           // A list refresh can restart tracking after a request fails.
         } finally {
+          waitingJobs.current.delete(documentId);
           forget();
         }
       })();
@@ -343,15 +377,20 @@ export function useRagDocuments(
               (keepFailed && !isLinkedFolderManaged(row))),
         );
         if (refreshSeq.current !== requestId) return true;
+        const failed = (failures.current ??= createDocumentFailures()).listed(listed);
+        if (failed) onFailedRef.current?.(failed.filename, failed.id);
+        const waiting = new Map(waitingJobs.current);
+        for (const row of listed) {
+          if (row.status === "completed" || row.status === "failed") waiting.get(row.id)?.(true);
+        }
         setDocuments((prev) => {
           const prevById = new Map(prev.map((p) => [p.id, p]));
-          const merged = rows.map((row) => {
+          const merged = rows.map(({ job, ...row }) => {
             const tracked = prevById.get(row.id);
+            const seen = job && waiting.has(row.id) ? job : tracked;
             const next =
-              tracked &&
-              tracked.progress != null &&
-              row.status !== "completed"
-                ? { ...row, progress: tracked.progress, stage: tracked.stage }
+              seen && seen.progress != null && row.status !== "completed"
+                ? { ...row, progress: seen.progress, stage: seen.stage }
                 : row;
             return tracked && sameDocument(tracked, next) ? tracked : next;
           });
@@ -438,6 +477,7 @@ export function useRagDocuments(
       uploadInFlightRef.current = false;
       retryItems.current.clear();
       replacing.current.clear();
+      failures.current = null;
       setUploading(false);
       // Keep synchronous so StrictMode's effect replay cannot cancel the only refresh.
       setDocuments([]);
@@ -638,11 +678,14 @@ export function useRagDocuments(
           if (cancelled() || status === 404 || status === 409) {
             return false;
           }
-        } else if (item.kind === "file") {
-          retryItems.current.set(tempId, item);
-          patchDoc(tempId, { status: "failed", error: message, progress: null });
         } else {
-          setDocuments((rows) => rows.filter((row) => row.id !== tempId));
+          onFailedRef.current?.(name, tempId);
+          if (item.kind === "file") {
+            retryItems.current.set(tempId, item);
+            patchDoc(tempId, { status: "failed", error: message, progress: null });
+          } else {
+            setDocuments((rows) => rows.filter((row) => row.id !== tempId));
+          }
         }
         toast.error(`Couldn't upload ${name}`, { description: message });
       }
@@ -720,6 +763,7 @@ export function useRagDocuments(
           }
         } catch (err) {
           if (generation !== uploadGenerationRef.current) return;
+          onFailedRef.current?.(itemName(fresh[0].item), fresh[0].tempId);
           const tempIds = new Set(fresh.map((f) => f.tempId));
           setDocuments((rows) => rows.filter((row) => !tempIds.has(row.id)));
           toast.error("Couldn't attach documents", {
@@ -817,6 +861,16 @@ export function useRagDocuments(
     [documents, scope],
   );
 
+  const removeMany = useCallback(
+    async (documentIds: string[]): Promise<void> => {
+      for (const id of documentIds) {
+        if (!(await remove(id))) break;
+      }
+      await refresh({ quiet: true });
+    },
+    [remove, refresh],
+  );
+
   const canRetry = useCallback(
     (documentId: string) => {
       if (retryItems.current.has(documentId)) return true;
@@ -872,6 +926,7 @@ export function useRagDocuments(
     refresh,
     upload,
     remove,
+    removeMany,
     retry,
     canRetry,
   };

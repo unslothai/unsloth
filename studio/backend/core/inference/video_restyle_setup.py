@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from loggers import get_logger
-from .torch_free import torch_absent
+from .torch_free import torch_absent, torch_required_for
 from utils.download_capacity import download_free_bytes
 
 logger = get_logger(__name__)
@@ -127,7 +127,7 @@ def hardware_plan(
         return {
             "weights": None,
             "vram_gib": None,
-            "refusal": "Setting up Restyle needs PyTorch, which this install does not have. Upgrade to the full install.",
+            "refusal": torch_required_for("Setting up Restyle"),
         }
     platform = sys.platform if platform is None else platform
     if platform == "darwin":
@@ -724,7 +724,11 @@ def install_accelerator() -> str:
 
 def _ensure_engine(cancel: threading.Event) -> str:
     """The installer verifies the release checksum before extraction."""
-    from core.inference.sd_cpp_backend import _install_allowed, ensure_sd_server_binary
+    from core.inference.sd_cpp_backend import (
+        _install_allowed,
+        ensure_sd_server_binary,
+        install_stops_when,
+    )
     from core.inference.video_restyle import binary_supports_cosmos3, engine_problem
 
     if not _install_allowed():
@@ -732,7 +736,8 @@ def _ensure_engine(cancel: threading.Event) -> str:
             "Installing stable-diffusion.cpp is turned off (UNSLOTH_DIFFUSION_SD_CPP_INSTALL). Unset it, or "
             "point SD_SERVER_PATH at a build with Cosmos3 support."
         )
-    binary = ensure_sd_server_binary(allow_install = True, accelerator = install_accelerator())
+    with install_stops_when(cancel.is_set):
+        binary = ensure_sd_server_binary(allow_install = True, accelerator = install_accelerator())
     if not binary:
         raise SetupError(
             "Could not install the stable-diffusion.cpp server. If an image is generating, try again "

@@ -221,6 +221,24 @@ def test_compiled_replay_with_forward_hook_keeps_down_projection(block):
     assert all(torch.isfinite(v).all() for v in seen)
 
 
+@pytest.mark.skipif(
+    not hasattr(zoo_gc, "forward_hooks_read_output"),
+    reason = "this unsloth_zoo does not mark the hooks of offload_layers",
+)
+def test_compiled_replay_of_offloaded_layers_skips_unless_a_user_hook_reads(block):
+    from unsloth_zoo.block_swap import _reads_no_output
+
+    model, inner = _model()
+    for layer in inner.layers:
+        layer.register_forward_hook(_reads_no_output(lambda module, args, output: output))
+    seen = []
+    inner.layers[1].register_forward_hook(lambda m, a, out: seen.append(out[0].detach()))
+    head = _step(model, inner, skip = True)
+    assert fast_lora.MLP_DOWN_SKIP_STATS["skipped"] == N_LAYERS - 1
+    assert len(seen) == 2 and all(torch.isfinite(v).all() for v in seen)
+    _assert_grads_match(_step(model, inner, skip = False), head)
+
+
 def test_compiled_calls_outside_a_replay_never_skip(block):
     model, inner = _model()
     torch.manual_seed(0)

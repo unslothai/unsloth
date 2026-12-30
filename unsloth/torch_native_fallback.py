@@ -24,6 +24,9 @@ REFUSED_ENV = "UNSLOTH_TRITON_REFUSED"
 
 
 def _is_out_of_memory(exc):
+    # This file has to work before torch does. The driver's own error names it in the text only.
+    if isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower():
+        return True
     torch = sys.modules.get("torch")
     oom = getattr(torch, "OutOfMemoryError", None)
     return isinstance(exc, MemoryError) or (isinstance(oom, type) and isinstance(exc, oom))
@@ -97,7 +100,9 @@ def _driver_ready():
         if _DRIVER["ready"] is None:
             try:
                 from triton.runtime import driver
-                driver.active
+
+                # Triton 3.2 to 3.4 build the driver at the first attribute, not at `active`.
+                getattr(driver.active, "get_current_device", None)
                 _DRIVER["ready"] = True
             except Exception as exc:
                 if _is_out_of_memory(exc):

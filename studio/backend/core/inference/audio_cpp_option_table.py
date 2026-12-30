@@ -488,7 +488,19 @@ OPTION_RULES: Mapping[str, tuple[OptionRule, ...]] = MappingProxyType(
             ),
         ),
         # CosyVoice3 sizes both token limits from the text (20x and 2x) when they are unset.
-        "cosyvoice3": (OptionRule(defaults = {"max_tokens": None, "min_tokens": None}),),
+        "cosyvoice3": (
+            OptionRule(
+                defaults = {"max_tokens": None, "min_tokens": None},
+                hidden = {
+                    "convert": frozenset(
+                        {
+                            *("template_name", "text_chunk_size", "text_chunk_mode"),
+                            *("max_tokens", "min_tokens", "top_k"),
+                        }
+                    )
+                },
+            ),
+        ),
         # DotTTS-Edit: these only mean something on Edit, which claims them.
         "dots_tts": (
             OptionRule(
@@ -820,6 +832,7 @@ OPTION_RULES: Mapping[str, tuple[OptionRule, ...]] = MappingProxyType(
                 },
             ),
         ),
+        "zonos3": (OptionRule(hidden = {"speak": frozenset({"speaker_mode"})}),),
         # ControlFoley: masking applies to a video clip, which the music form never sends.
         "controlfoley": (OptionRule(hidden = {"*": frozenset({"mask_away_clip"})}),),
     }

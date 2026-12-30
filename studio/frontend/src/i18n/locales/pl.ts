@@ -177,6 +177,7 @@ export const pl = {
     modelReady: "{model} jest gotowy do edycji",
     failedModel: "Nie udało się przygotować {model}",
     moreModels: "Edytuj ze wszystkimi modelami i ustawieniami",
+    getAnother: "Pobierz inny model",
     thisComputer: "Ten komputer",
     connected: "Połączono",
     addReference: "Dodaj obraz referencyjny",
@@ -3201,6 +3202,7 @@ export const pl = {
         datasetsDescription: "Przygotuj Datasets i jego zależności do podglądu i przetwarzania.",
         mediaLabel: "Modele obrazu i wideo",
         mediaDescription: "Przygotuj Diffusers i współdzielone zależności modeli.",
+        mediaAutomatic: "Włączone automatycznie, ponieważ w ciągu ostatnich 14 dni wczytano model obrazów lub wideo.",
         advanced: "Zaawansowane",
         quantizationLabel: "Wstępne kontrole kwantyzacji obrazów",
         quantizationDescription: "Sprawdź obsługę przed pierwszym wczytaniem skwantyzowanego modelu obrazu. Może to na krótko zwiększyć zużycie RAM.",
@@ -3284,7 +3286,7 @@ export const pl = {
         idleUnsaved: "Jeszcze nie zapisano.",
         keepKv: "Zachowuj kontekst czatu po zwolnieniu",
         keepKvDescription:
-          "Zapisuj pamięć podręczną KV przed zwolnieniem z powodu bezczynności lub przed zajęciem GPU przez model obrazów lub wideo, aby wznowione czaty nie musiały ponownie wczytywać historii. Do 10 GB na dysku.",
+          "Zapisuj pamięć podręczną KV przed zwolnieniem z powodu bezczynności lub przed zajęciem GPU przez model obrazów lub wideo, aby wznowione czaty nie musiały ponownie wczytywać historii. Do 32 GB na dysku.",
         keepKvKeywords:
           "kv cache context swap resume image video pamięć podręczna kontekst wznów obraz wideo",
         apiOnly: "Zwalniaj tylko modele wczytane przez API",
@@ -3616,19 +3618,20 @@ export const pl = {
       fullInstall: {
         label: "Typ instalacji",
         description:
-          "Tylko czat (GGUF). Pełna instalacja dodaje trenowanie, eksport, wideo, modele safetensors i dodatkowe funkcje generowania obrazów.",
+          "Lekka instalacja (GGUF). Pełna instalacja dodaje trenowanie, eksport, wideo, modele safetensors i dodatkowe funkcje generowania obrazów.",
         descriptionMlx:
-          "Tylko czat (GGUF/MLX). Pełna instalacja dodaje trenowanie, eksport, wideo, modele safetensors i dodatkowe funkcje generowania obrazów.",
+          "Lekka instalacja (GGUF/MLX). Pełna instalacja dodaje trenowanie, eksport, wideo, modele safetensors i dodatkowe funkcje generowania obrazów.",
         descriptionCpu:
-          "Tylko czat (GGUF). Nie znaleziono obsługiwanego GPU, więc pełna instalacja dodaje trenowanie na CPU.",
+          "Lekka instalacja (GGUF). Nie znaleziono obsługiwanego GPU, więc pełna instalacja dodaje trenowanie na CPU.",
         action: "Uaktualnij do pełnej instalacji",
         confirmTitle: "Uaktualnić do pełnej instalacji?",
         confirmDescription:
-          "Ta instalacja Tylko czat uruchamia modele GGUF. Pełna instalacja dodaje PyTorch dla GPU tego komputera, co umożliwia trenowanie, eksport, wideo, modele safetensors i dodatkowe funkcje generowania obrazów. Pobiera kilka gigabajtów (co najmniej 5 GB miejsca na dysku) i uruchamia ponownie serwer. Czaty, modele i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
+          "Ta lekka instalacja uruchamia modele GGUF. Pełna instalacja dodaje PyTorch dla GPU tego komputera, co umożliwia trenowanie, eksport, wideo, modele safetensors i dodatkowe funkcje generowania obrazów. Pobiera kilka gigabajtów (co najmniej 5 GB miejsca na dysku) i uruchamia ponownie serwer. Czaty, modele i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
         confirmDescriptionMlx:
-          "Ta instalacja Tylko czat uruchamia modele GGUF/MLX. Pełna instalacja dodaje PyTorch dla GPU tego komputera, co umożliwia trenowanie, eksport, wideo, modele safetensors i dodatkowe funkcje generowania obrazów. Pobiera kilka gigabajtów (co najmniej 5 GB miejsca na dysku) i uruchamia ponownie serwer. Czaty, modele i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
+          "Ta lekka instalacja uruchamia modele GGUF/MLX. Pełna instalacja dodaje PyTorch dla GPU tego komputera, co umożliwia trenowanie, eksport, wideo, modele safetensors i dodatkowe funkcje generowania obrazów. Pobiera kilka gigabajtów (co najmniej 5 GB miejsca na dysku) i uruchamia ponownie serwer. Czaty, modele i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
         confirmDescriptionCpu:
-          "Ta instalacja Tylko czat uruchamia modele GGUF. Na tym komputerze nie znaleziono obsługiwanego GPU, więc pełna instalacja dodaje PyTorch dla CPU, co umożliwia trenowanie na CPU. Trenowanie na CPU jest znacznie wolniejsze niż na GPU. Wymaga co najmniej 5 GB miejsca na dysku i uruchamia ponownie serwer. Czaty, modele i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
+          "Ta lekka instalacja uruchamia modele GGUF. Na tym komputerze nie znaleziono obsługiwanego GPU, więc pełna instalacja dodaje PyTorch dla CPU, co umożliwia trenowanie na CPU. Trenowanie na CPU jest znacznie wolniejsze niż na GPU. Wymaga co najmniej 5 GB miejsca na dysku i uruchamia ponownie serwer. Czaty, modele i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
+        runCommand: "Zamknij Unsloth, a następnie uruchom to polecenie na komputerze, na którym jest zainstalowany:",
         confirmAction: "Uaktualnij",
         keywords:
           "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors pełna instalacja uaktualnij tylko czat trenowanie dostrajanie eksport wideo generowanie obrazów",
@@ -3641,8 +3644,6 @@ export const pl = {
         confirmTitle: "Naprawić tę instalację?",
         confirmDescription:
           "Zatrzymuje serwer i ponownie uruchamia instalator, który instaluje ponownie PyTorch dla GPU tego komputera w najnowszej obsługiwanej wersji. Czaty i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
-        confirmDescriptionChatOnly:
-          "Zatrzymuje serwer i ponownie uruchamia instalator. To instalacja Tylko czat, więc instalator uaktualni ją również do pełnej instalacji z PyTorch, łącznie kilka gigabajtów. Czaty i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
         confirmAction: "Napraw teraz",
         recommendedTorch:
           "Zalecana naprawa: ta instalacja ma PyTorch {torch}, starszy niż zarządzany {managedTorch}, na którym obsługiwane są karty GPU z serii RTX 50.",
@@ -6986,6 +6987,11 @@ export const pl = {
       knowledgeBaseHint: "Dokumenty, które nowe czaty przeszukują przed odpowiedzią.",
       noKnowledgeBase: "Brak",
       missingKnowledgeBase: "Baza wiedzy, która już nie istnieje",
+      folder: "Folder",
+      folderHint: "Nowe czaty współdzielą pliki, źródła i folder roboczy tego projektu.",
+      noFolder: "Brak",
+      newFolder: "Nowy folder",
+      missingFolder: "Folder, który już nie istnieje",
       replyLanguage: "Język odpowiedzi",
       replyLanguageHint: "Zostaw puste, aby odpowiadać w języku każdej wiadomości.",
       replyLanguagePlaceholder: "Na przykład: hiszpański",
@@ -8337,7 +8343,7 @@ export const pl = {
     checking: "Sprawdzanie...",
     installPrompt: "Aby zainstalować Unsloth, kliknij Rozpocznij.",
     getStarted: "Rozpocznij",
-    chatOnly: "Tylko czat: mniejsza instalacja, bez trenowania",
+    includeTraining: "Zainstaluj też trenowanie (około 5 GB). Możesz dodać je później.",
     installLocation: "Lokalizacja instalacji:",
     changeLocation: "Zmień",
     useDefaultLocation: "Użyj domyślnej",
@@ -8377,6 +8383,7 @@ export const pl = {
         "Pobieranie PyTorch i jego bibliotek dla GPU tego komputera. Może to potrwać kilka minut.",
       wontTakeLong: "To nie potrwa długo.",
       upgradeFailed: "Nie udało się uaktualnić do pełnej instalacji",
+      keepCurrent: "Używaj Unsloth dalej bez tego",
       updateFailed: "Aktualizacja nie powiodła się",
     },
     closing: "Zamykanie Unsloth Desktop...",
@@ -8638,6 +8645,7 @@ export const pl = {
       ram: "{size} GB RAM",
       chat: "Czat",
       train: "Trening",
+      trainLater: "Trenowanie (można dodać później)",
       image: "Obrazy",
       video: "Wideo",
     },
@@ -8793,6 +8801,8 @@ export const pl = {
         "Jeden z kroków porównania się nie powiódł; pozostałe prompty nie zostały wysłane.",
       queueProgress: "Prompt {current} / {total}",
       queuePausedDescription: "Nie udało się wysłać następnego promptu. Wznów kolejkę, aby spróbować ponownie.",
+      messageNotSent: "Wiadomość nie została wysłana",
+      documentFailedDescription: "Nie udało się przetworzyć pliku {name}. Nadal możesz wysłać wiadomość bez niego.",
       messageNotQueued: "Wiadomość nie została dodana do kolejki",
       messageNotQueuedDescription: "Czat lub ustawienia uległy zmianie. Wyślij ją ponownie.",
       queueStartFailed: "Nie udało się uruchomić kolejki promptów",
@@ -9908,6 +9918,7 @@ export const pl = {
       noModels: "Brak modeli",
       ggufMlxOnly: "To urządzenie uruchamia tylko modele GGUF i MLX.",
       ggufOnly: "To urządzenie uruchamia tylko modele GGUF.",
+      needsFullInstall: "Ta instalacja uruchamia modele GGUF. Modele Safetensors wymagają pełnej instalacji.",
     },
     connections: {
       fallbackName: "Dostawca",
@@ -10055,6 +10066,9 @@ export const pl = {
       updating: "Aktualizowanie…",
     },
     deleteImpact: {
+      localCounting: "Sprawdzanie, które pliki należą do tego modelu…",
+      localFiles: "Pliki do usunięcia: {count} ({size})",
+      localKept: "Nie należy do tego modelu, zostaje w folderze: {names}",
       namesPair: "{first} i {second}",
       namesMore: "{first}, {second} i {count} więcej",
       blocked: "To zasoby współdzielone, których nadal potrzebuje {models}, więc nie można ich jeszcze usunąć. Najpierw usuń te modele.",

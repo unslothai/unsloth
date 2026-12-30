@@ -34,6 +34,13 @@ def content_to_text(content: Any) -> str:
     return str(content)
 
 
+def verified_inline_pastes(message: dict, pastes: list[str]) -> list[str]:
+    if not pastes or message.get("role") != "user":
+        return []
+    body = content_to_text(message.get("content"))
+    return [text for text in dict.fromkeys(pastes) if text and text in body]
+
+
 def named_turn(turn: dict, source: Any) -> dict:
     if isinstance(source, dict) and source.get("name"):
         turn["name"] = source["name"]

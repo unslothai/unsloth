@@ -55,6 +55,8 @@ AUTO_DITS = frozenset(
 )
 # Auto routes these only when quantized (measured against INT8-ConvRot); a bf16 load keeps its attention.
 AUTO_QUANTIZED_ONLY = frozenset({"MOSSImageTransformer"})
+# Krea-2 pictures from 16-bit weights changed more than INT8 weights change them.
+ROCM_QUANTIZED_ONLY = frozenset({("Krea2Transformer2DModel", "gfx1151")})
 # On an fp16-only card INT8 was less accurate and barely faster for these.
 FP16_CARD_NATIVE_DITS = frozenset({"Krea2Transformer2DModel"})
 # Wan 2.2 A14B (two experts) drifts to another clip under the CUDA kernel, which rounds P and V to 8 bits.
@@ -959,7 +961,10 @@ def _auto_skip_reason(
     if speed_unset_only and name not in SPEED_UNSET_DITS and not half:
         return "Speed is unset and this load gives it no speed profile"
     if (
-        name in AUTO_QUANTIZED_ONLY
+        (
+            name in AUTO_QUANTIZED_ONLY
+            or (rocm and (name, _I8._gfx_arch(index)) in ROCM_QUANTIZED_ONLY)
+        )
         and not quantized_weights(dit)
         and not (half and is_native_quantised(dit))
         and not (rocm and _native_int8(dit))
@@ -1040,6 +1045,7 @@ def _install(
     candidates = []
     cuda_only = set()
     family: dict = {}
+    ltx2: dict = {}
     skipped: dict = {}
     for dit in _dits(pipe):
         half = fp16_attention_wanted(dit, dev)
@@ -1073,6 +1079,8 @@ def _install(
                 )
         candidates.extend(mods)
         family.update((id(m), type(dit).__name__) for m in mods)
+        if type(dit).__name__ == LTX2_DIT:
+            ltx2.update((id(m), dit) for m in mods)
         if not forced and not rocm and type(dit).__name__ in AUTO_CUDA_ONLY:
             cuda_only.update(id(m) for m in mods)
     _log_skips(skipped, logger)
@@ -1082,6 +1090,8 @@ def _install(
     original = original_dispatch()
     env_force = setting == "force" and I8.env_forced(policy)
     cards = [index] + [c for c in _secondary_cards(index, _dits(pipe)) if c != index]
+    dits = {id(dit): dit for dit in ltx2.values()}.values() if rocm and not forced else ()
+    closed = {(id(dit), card) for dit in dits for card in cards if not _ltx2_int8(dit, card)}
     report: dict = {}
     routed = 0
     for m in candidates:
@@ -1095,6 +1105,8 @@ def _install(
         impl = None
         for card in cards:
             if rocm and not forced and family.get(id(m)) not in _rocm_dispatch_dits(card):
+                continue
+            if (id(ltx2.get(id(m))), card) in closed:
                 continue
             impl_here = I8.implementation(card, head_dim)
             if impl_here is None or (id(m) in cuda_only and impl_here != "cuda"):

@@ -683,6 +683,7 @@ def test_a_precomputed_xa_sharing_the_buffer_is_not_reused_by_any_dispatch(backe
         monkeypatch.setattr(kernel_utils, "Float8Tensor", _FakeF8)
         W = W.as_subclass(_FakeF8)
         W.block_size = (1, W.shape[1])  # Not rowwise after transpose.
+        W.act_quant_kwargs = None
     XA = X @ A.t()
     got = kernel_utils.matmul_lora(X, W, W_quant, A, B, 2.0, XA = XA, out = XA)
     torch.testing.assert_close(got.as_subclass(torch.Tensor), ref, rtol = 1e-5, atol = 1e-5)

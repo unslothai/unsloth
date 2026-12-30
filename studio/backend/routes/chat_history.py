@@ -11,6 +11,7 @@ import threading
 import unicodedata
 from functools import partial
 from typing import Annotated, Any, Iterator, Literal, Optional, Union
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -18,7 +19,6 @@ from fastapi.routing import APIRoute
 from fastapi.responses import StreamingResponse
 from pydantic import (
     AfterValidator,
-    BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
@@ -46,18 +46,21 @@ from core.inference.llama_server_args import (
     PARALLEL_MIN,
 )
 from loggers import get_logger
+from utils.lazy_model import BaseModel
 from utils.reasoning_budget import validate_reasoning_budget_message
 from utils.api_errors import safe_validation_errors
 from utils.account_context import current_account_id, is_owner_context, via_api_key_context
 from utils.paths.project_folder_identity import project_working_folder_stable_identity
 from utils.utils import safe_curated_detail, log_and_http_error
 from storage.studio_db import (
+    StoredJson,
     ChatForkActiveGenerationError,
     MAX_PINNED_CHAT_IDS,
     MAX_PINNED_CHAT_ID_LENGTH,
     ChatMessageConflictError,
     ChatMessageProtectedError,
     ChatMessagesMissingError,
+    ChatNotArchivedError,
     ChatThreadDeletedError,
     ChatThreadPreconditionFailed,
     CorruptSettingsError,
@@ -485,6 +488,7 @@ class StudioDevice(BaseModel):
 
 class ChatProjectCreate(ChatProject):
     nativePathLease: Optional[str] = Field(default = None, min_length = 1)
+    serverPath: Optional[str] = Field(default = None, min_length = 1, max_length = 4096)
     reuseExisting: bool = False
 
 
@@ -651,6 +655,7 @@ class ChatMessageSyncRequest(BaseModel):
 class ChatDeleteRequest(BaseModel):
     ids: list[str]
     delete_files: bool = False
+    archived_only: bool = False
 
 
 class ChatClearRequest(BaseModel):
@@ -1002,6 +1007,7 @@ CONFLICT_KIND_HEADER = "X-Unsloth-Conflict-Kind"
 # Format: thread before,after,history before,after; read inside the write's transaction.
 CHAT_REVISION_HEADER = "X-Unsloth-Chat-Revision"
 CHAT_SOURCE_HEADER = "X-Unsloth-Chat-Source"
+CHAT_AFTER_HEADER = "X-Unsloth-Chat-After"
 
 
 def _set_revision_header(response: Optional[Response], probe: dict) -> None:
@@ -1310,10 +1316,16 @@ async def delete_threads(
     # Before the rows go, so a thread id that comes back in the gap is cut here.
     cutoff = _archive_cutoff()
     files = await run_in_threadpool(chat_attachment_files, payload.ids)
-    deleted_research_run_ids, deleted_chat_run_ids = await run_in_threadpool(
-        delete_chat_threads_with_active_runs,
-        payload.ids,
-    )
+    try:
+        deleted_research_run_ids, deleted_chat_run_ids = await run_in_threadpool(
+            delete_chat_threads_with_active_runs,
+            payload.ids,
+            archived_only = payload.archived_only,
+        )
+    except ChatNotArchivedError as exc:
+        raise HTTPException(
+            status_code = 409, detail = {"code": "chat_not_archived", "message": str(exc)}
+        ) from exc
     _cancel_research_runs(request, deleted_research_run_ids)
     _cancel_chat_generation_runs(request, deleted_chat_run_ids)
     _cancel_active_generations(payload.ids)
@@ -1740,18 +1752,30 @@ def _require_instructions_owner() -> None:
 @router.post("/projects", response_model = ChatProject)
 def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_current_subject)):
     lease = getattr(payload, "nativePathLease", None)
-    if lease is not None and not is_owner_context():
+    server_path = getattr(payload, "serverPath", None)
+    linked = lease is not None or server_path is not None
+    if linked and not is_owner_context():
         raise HTTPException(status_code = 403, detail = "Only the owner can use a local folder.")
     if payload.instructionsFile:
         _require_instructions_owner()
     if payload.skillChoices and get_chat_project(payload.id) is None:
         _require_ui_for_project_skills()
     try:
-        project = payload.model_dump(exclude = {"nativePathLease", "reuseExisting"})
-        if lease is None:
+        project = payload.model_dump(exclude = {"nativePathLease", "serverPath", "reuseExisting"})
+        if not linked:
             ensure_chat_project_workspace(project["id"])
             return _project_out(upsert_chat_project(project))
-        working_folder = _resolve_project_working_folder(lease)
+        if lease is None and get_chat_project(project["id"]) is not None:
+            # Lost-reply retry: set the folder first, so a refusal changes nothing.
+            set_project_working_folder(
+                project["id"], ChatProjectWorkingFolder(serverPath = server_path), current_subject
+            )
+            return _project_out(upsert_chat_project(project))
+        working_folder = (
+            _resolve_project_working_folder(lease)
+            if lease is not None
+            else _resolve_server_working_folder(server_path)
+        )
         if payload.reuseExisting:
             existing = find_chat_project_by_working_folder(working_folder[0])
             if existing is not None:
@@ -1783,7 +1807,7 @@ def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_
             log = logger,
         ) from exc
     except Exception as exc:
-        if lease is None:
+        if not linked:
             raise
         # The grant is spent: HTTPException keeps CORS so the webview does not resend it (#13131).
         raise log_and_http_error(
@@ -1915,11 +1939,11 @@ def _resolve_server_working_folder(server_path: str) -> tuple[str, tuple[int, in
         raise HTTPException(
             status_code = 403,
             detail = (
-                "Choosing a folder from the browser only works on this computer with remote "
-                "access off. Use Unsloth Desktop, or turn off remote access."
+                "This server only accepts a folder while it is reachable from this computer alone. "
+                "Turn off LAN and remote access, then choose the folder again."
             ),
         )
-    target = _resolve_browse_target(server_path, _build_browse_allowlist())
+    target = _resolve_browse_target(server_path, _build_browse_allowlist(), exact = True)
     _refuse_reserved_project_folder(os.path.realpath(str(target)))
     try:
         path = folder_sync.validate_folder_path(str(target))
@@ -2144,8 +2168,6 @@ def read_project_file(
     folder: Optional[int] = Query(None, ge = 0, le = 999_999),
     current_subject: str = Depends(get_current_subject),
 ):
-    from urllib.parse import quote
-
     from core import project_files
     from core.inference.tools import _INTERNAL_SANDBOX_FILES
 
@@ -2408,7 +2430,16 @@ def _append_messages_json(parts: list[bytes], messages: list[ChatMessage]) -> No
     for i, message in enumerate(messages):
         if i:
             parts.append(b",")
-        parts.append(_MESSAGE_JSON.dump_json(message, by_alias = True))
+        content = message.content
+        if not isinstance(content, StoredJson):
+            parts.append(_MESSAGE_JSON.dump_json(message, by_alias = True))
+            continue
+        # Only strings and nulls precede it, with quotes escaped: the first match is the field.
+        around = _MESSAGE_JSON.dump_json(
+            message.model_copy(update = {"content": None}), by_alias = True
+        )
+        before, after = around.split(b',"content":null,', 1)
+        parts += [before, b',"content":', content.encode(), b",", after]
     parts.append(b"]")
 
 
@@ -2433,18 +2464,46 @@ def get_thread_messages(
 ):
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    if page_bytes is not None:
+        # Old tabs ask with `after` here; ignoring it would make them ask forever.
+        return _messages_page(thread_id, after, page_bytes)
     # Read first so a concurrent write can only cause an extra read.
     source = chat_revision_source()
     revision = get_chat_history_revisions([thread_id])[1][thread_id]
     parts = [b'{"messages":']
-    if page_bytes is None:
-        _append_messages_json(parts, [ChatMessage(**m) for m in list_chat_messages(thread_id)])
-        parts.append(b"}")
-        return _messages_response(parts, source, revision)
+    _append_messages_json(parts, [ChatMessage(**m) for m in list_chat_messages(thread_id)])
+    parts.append(b"}")
+    return _messages_response(parts, source, revision)
+
+
+def _messages_page(thread_id: str, after: Optional[str], page_bytes: int) -> Response:
+    source = chat_revision_source()
     page = list_chat_messages_page(thread_id, after, page_bytes)
+    parts = [b'{"messages":']
     _append_messages_json(parts, [ChatMessage(**m) for m in page.messages])
     parts.append(b"," + json.dumps({"digests": page.digests, "more": page.more}).encode()[1:])
-    return _messages_response(parts, source, page.revision)
+    response = _messages_response(parts, source, page.revision)
+    if page.more:
+        response.headers[CHAT_AFTER_HEADER] = quote(page.messages[-1]["id"], safe = "")
+    return response
+
+
+class ChatMessagesAfterRequest(BaseModel):
+    after: str
+    pageBytes: int = Field(ge = 1)
+
+
+# Not a query of the GET: on Desktop every new address costs a preflight.
+@router.post("/threads/{thread_id}/messages:after")
+def get_thread_messages_after(
+    thread_id: str,
+    payload: ChatMessagesAfterRequest,
+    current_subject: str = Depends(get_current_subject),
+):
+    """The pages after the first one, as GET answers with pageBytes."""
+    if get_chat_thread(thread_id) is None:
+        raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    return _messages_page(thread_id, payload.after, payload.pageBytes)
 
 
 class ChatMessagesChangedRequest(BaseModel):
@@ -2473,6 +2532,25 @@ def get_thread_messages_changed(
 # Must match extractText in use-chat-search-index.ts.
 _SEARCH_PART_TYPES = frozenset(("text", "reasoning", "thinking", "tool-call", "source"))
 _PASTED_TEXT_PREFIX = "<pasted_text name="
+_ANNOTATIONS_PREFIX = '<document_annotations file="'
+
+
+def _annotation_requests(text: Any) -> Iterator[str]:
+    if not isinstance(text, str) or not text.startswith(_ANNOTATIONS_PREFIX):
+        return
+    start, end = text.find("\n["), text.rfind("]")
+    if start < 0 or end < start:
+        return
+    try:
+        items = json.loads(text[start + 1 : end + 1], parse_constant = _reject_json_constant)
+    except (ValueError, RecursionError):
+        return
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("selection"), str):
+            continue
+        request = item.get("request")
+        if isinstance(request, str) and request.strip():
+            yield request
 
 
 def _search_view_attachment_part(part: Any) -> bool:
@@ -2616,7 +2694,13 @@ def _search_view_message(message: dict) -> dict:
             if not isinstance(attachment, dict) or not isinstance(attachment.get("content"), list):
                 kept.append(attachment)
                 continue
-            parts = [part for part in attachment["content"] if _search_view_attachment_part(part)]
+            parts = []
+            for part in attachment["content"]:
+                if _search_view_attachment_part(part):
+                    parts.append(part)
+                elif part.get("type") == "text" and isinstance(out.get("content", []), list):
+                    for request in _annotation_requests(part.get("text")):
+                        out.setdefault("content", []).append({"type": "text", "text": request})
             if parts:
                 kept.append({"content": parts})
         attachments = kept
@@ -2731,6 +2815,8 @@ def _searchable_strings(content: Any, attachments: Any) -> Iterator[Any]:
                 text = part.get("text")
                 if isinstance(text, str) and text.startswith(_PASTED_TEXT_PREFIX):
                     yield text[max(text.find("\n"), 0) :].removesuffix(_PASTED_TEXT_CLOSING)
+                else:
+                    yield from _annotation_requests(text)
     for part in content if isinstance(content, list) else ():
         kind = part.get("type") if isinstance(part, dict) else None
         if kind in ("text", "reasoning"):
@@ -2766,7 +2852,7 @@ async def search_messages(
             find_terms_in_chats,
             payload.terms,
             _searchable_text,
-            _PASTED_TEXT_PREFIX,
+            (_PASTED_TEXT_PREFIX, _ANNOTATIONS_PREFIX),
             stop.is_set,
             payload.threadIds,
         )
@@ -3342,7 +3428,7 @@ def get_thread_net_changes(
     current_subject: str = Depends(get_current_subject),
 ):
     from core.inference import file_history
-    from core.project_files import net_file_diff
+    from core.project_files import kept_net_file_diff
 
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
@@ -3351,7 +3437,7 @@ def get_thread_net_changes(
     def changes(edits: list, turn_id: Optional[str] = None) -> list[dict]:
         listed, size = [], 0
         for contents in file_history.store().net_changes(thread_id, edits, turn_id):
-            change = net_file_diff(*contents)
+            change = kept_net_file_diff(*contents)
             if change is None:
                 continue
             length = len(change.get("diff") or "")

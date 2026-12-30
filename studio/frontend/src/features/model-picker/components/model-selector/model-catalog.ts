@@ -8,6 +8,7 @@ import {
   type AudioCppTask,
   SEPARATION_GOAL_LABELS,
   audioCppDisplayName,
+  audioCppWorkflowsFor,
   isAudioCppFolderId,
 } from "../../../audio/audio-cpp-catalog.ts";
 import {
@@ -168,8 +169,8 @@ const AUDIO_GGUF_DESCRIPTIONS: Record<AudioCppTask, string> = {
 
 function audioGgufDescription(model: AudioCppModel): string {
   if (model.task === "sep") return SEPARATION_GOAL_LABELS[model.goal ?? "stems"];
-  const workflows = model.workflows;
-  if (!workflows || workflows.includes("speak")) {
+  const workflows = audioCppWorkflowsFor(model);
+  if (workflows.includes("speak")) {
     return AUDIO_GGUF_DESCRIPTIONS[model.task];
   }
   const clones = workflows.includes("clone");
@@ -1444,6 +1445,7 @@ export function hostImageQuantPick<T extends GgufVariantSizes & { quant: string 
   repoId?: string | null,
   /** 0 when unread, undefined when no card draws through Vulkan. */
   vulkanCardGb?: number,
+  largestGb?: number,
 ): T | null {
   const ladder =
     (repoId ? HOST_IMAGE_QUANT_LADDER_BY_REPO[repoId.toLowerCase()] : undefined) ??
@@ -1456,6 +1458,7 @@ export function hostImageQuantPick<T extends GgufVariantSizes & { quant: string 
       variant &&
       variant.size_bytes > 0 &&
       ggufFitIsComfortable(fitOf(hostImageQuantNeedBytes(variant))) &&
+      (largestGb === undefined || variant.size_bytes / 1024 ** 3 <= largestGb) &&
       (vulkanCardGb === undefined || classifyMediaGgufFit(variant.size_bytes, vulkanCardGb, 0) === "fits")
     ) {
       return variant;

@@ -10,7 +10,6 @@ import collections
 import contextlib
 import os
 import dataclasses
-import datetime
 import functools
 import inspect
 import itertools
@@ -3757,18 +3756,20 @@ class PipelineParallel:
     def _ram_group(self):
         import torch.distributed as dist
 
+        from ..nccl_env import GLOO_BESIDE_NCCL, gloo_group_timeout
+
         if "gloo" in str(dist.get_backend(self.group)):
             return self.group
         if "_unsloth_ram_group" not in self.__dict__:
             group = None
             if self._every_stage(_gloo_opens()):
                 try:
-                    # Below NCCL's 10 minutes, or its watchdog ends the run before the vote.
                     group = dist.new_group(
                         list(self._global_ranks),
                         backend = "gloo",
-                        timeout = datetime.timedelta(minutes = 5),
+                        timeout = gloo_group_timeout(self.group),
                         use_local_synchronization = True,
+                        group_desc = GLOO_BESIDE_NCCL,
                     )
                 except Exception:
                     pass
@@ -3816,10 +3817,12 @@ class PipelineParallel:
         if group is None:
             group, room = self.group, True
             held = self.num_stages + 1 if first else 2
+            from ..out_of_memory import out_of_memory_errors
+
             need = held * (max(most for _, most, _ in plans) + (1 << 20))
             try:
                 torch.empty(need, dtype = torch.uint8, device = self.device)
-            except torch.OutOfMemoryError:
+            except out_of_memory_errors():
                 room = False
             if not self._every_stage(room):
                 raise _LoraNotSaved(

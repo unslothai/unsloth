@@ -177,6 +177,7 @@ export const id = {
     modelReady: "{model} siap mengedit",
     failedModel: "Tidak dapat menyiapkan {model}",
     moreModels: "Edit dengan semua model dan pengaturan",
+    getAnother: "Unduh model lain",
     thisComputer: "Komputer ini",
     connected: "Terhubung",
     addReference: "Tambahkan gambar referensi",
@@ -3179,6 +3180,7 @@ export const id = {
         datasetsDescription: "Siapkan Datasets dan dependensinya untuk pratinjau dan pemrosesan.",
         mediaLabel: "Model gambar dan video",
         mediaDescription: "Siapkan Diffusers dan dependensi yang digunakan bersama oleh model.",
+        mediaAutomatic: "Aktif otomatis karena model gambar atau video dimuat dalam 14 hari terakhir.",
         advanced: "Lanjutan",
         quantizationLabel: "Pemeriksaan awal kuantisasi gambar",
         quantizationDescription: "Periksa dukungan sebelum pertama kali memuat model gambar terkuantisasi. Dapat meningkatkan penggunaan RAM untuk sementara.",
@@ -3257,7 +3259,7 @@ export const id = {
         idleUnsaved: "Belum disimpan.",
         keepKv: "Pertahankan konteks chat saat model dilepas",
         keepKvDescription:
-          "Simpan cache KV sebelum pelepasan karena tidak aktif, atau sebelum model gambar atau video mengambil alih GPU, agar chat yang dilanjutkan tidak perlu membaca ulang riwayat. Hingga 10 GB di disk.",
+          "Simpan cache KV sebelum pelepasan karena tidak aktif, atau sebelum model gambar atau video mengambil alih GPU, agar chat yang dilanjutkan tidak perlu membaca ulang riwayat. Hingga 32 GB di disk.",
         keepKvKeywords:
           "kv cache context swap resume image video konteks lanjutkan gambar",
         apiOnly: "Hanya lepas model yang dimuat oleh API",
@@ -3582,19 +3584,20 @@ export const id = {
       fullInstall: {
         label: "Jenis instalasi",
         description:
-          "Hanya chat (GGUF). Instalasi lengkap menambahkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan.",
+          "Instalasi ringan (GGUF). Instalasi lengkap menambahkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan.",
         descriptionMlx:
-          "Hanya chat (GGUF/MLX). Instalasi lengkap menambahkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan.",
+          "Instalasi ringan (GGUF/MLX). Instalasi lengkap menambahkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan.",
         descriptionCpu:
-          "Hanya chat (GGUF). Tidak ditemukan GPU yang didukung, jadi instalasi lengkap menambahkan pelatihan di CPU.",
+          "Instalasi ringan (GGUF). Tidak ditemukan GPU yang didukung, jadi instalasi lengkap menambahkan pelatihan di CPU.",
         action: "Tingkatkan ke instalasi lengkap",
         confirmTitle: "Tingkatkan ke instalasi lengkap?",
         confirmDescription:
-          "Instalasi Hanya chat ini menjalankan model GGUF. Instalasi lengkap menambahkan PyTorch untuk GPU mesin ini, yang mengaktifkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan. Proses ini mengunduh beberapa gigabyte (minimal 5 GB ruang disk) dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
+          "Instalasi ringan ini menjalankan model GGUF. Instalasi lengkap menambahkan PyTorch untuk GPU mesin ini, yang mengaktifkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan. Proses ini mengunduh beberapa gigabyte (minimal 5 GB ruang disk) dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
         confirmDescriptionMlx:
-          "Instalasi Hanya chat ini menjalankan model GGUF/MLX. Instalasi lengkap menambahkan PyTorch untuk GPU mesin ini, yang mengaktifkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan. Proses ini mengunduh beberapa gigabyte (minimal 5 GB ruang disk) dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
+          "Instalasi ringan ini menjalankan model GGUF/MLX. Instalasi lengkap menambahkan PyTorch untuk GPU mesin ini, yang mengaktifkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan. Proses ini mengunduh beberapa gigabyte (minimal 5 GB ruang disk) dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
         confirmDescriptionCpu:
-          "Instalasi Hanya chat ini menjalankan model GGUF. Tidak ditemukan GPU yang didukung di mesin ini, jadi instalasi lengkap menambahkan PyTorch untuk CPU, yang mengaktifkan pelatihan di CPU. Pelatihan di CPU jauh lebih lambat daripada di GPU. Proses ini memerlukan ruang disk minimal 5 GB dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
+          "Instalasi ringan ini menjalankan model GGUF. Tidak ditemukan GPU yang didukung di mesin ini, jadi instalasi lengkap menambahkan PyTorch untuk CPU, yang mengaktifkan pelatihan di CPU. Pelatihan di CPU jauh lebih lambat daripada di GPU. Proses ini memerlukan ruang disk minimal 5 GB dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
+        runCommand: "Tutup Unsloth, lalu jalankan ini di komputer tempat Unsloth terinstal:",
         confirmAction: "Tingkatkan",
         keywords:
           "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors instalasi lengkap tingkatkan pelatihan latih ekspor gambar",
@@ -3607,8 +3610,6 @@ export const id = {
         confirmTitle: "Perbaiki instalasi ini?",
         confirmDescription:
           "Menghentikan server dan menjalankan ulang penginstal, yang menginstal ulang PyTorch untuk GPU mesin ini ke rilis terbaru yang didukung. Chat dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
-        confirmDescriptionChatOnly:
-          "Menghentikan server dan menjalankan ulang penginstal. Ini adalah instalasi Hanya chat, jadi penginstal juga meningkatkannya ke instalasi lengkap dengan PyTorch, total beberapa gigabyte. Chat dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
         confirmAction: "Perbaiki sekarang",
         recommendedTorch:
           "Perbaikan disarankan: instalasi ini memakai PyTorch {torch}, lebih lama dari {managedTorch} terkelola yang mendukung GPU seri RTX 50.",
@@ -6937,6 +6938,11 @@ export const id = {
       knowledgeBaseHint: "Dokumen yang dicari chat baru sebelum menjawab.",
       noKnowledgeBase: "Tidak ada",
       missingKnowledgeBase: "Basis pengetahuan yang sudah tidak ada",
+      folder: "Folder",
+      folderHint: "Chat baru berbagi file, sumber, dan folder kerja proyek ini.",
+      noFolder: "Tidak ada",
+      newFolder: "Folder baru",
+      missingFolder: "Folder yang sudah tidak ada",
       replyLanguage: "Bahasa balasan",
       replyLanguageHint: "Biarkan kosong agar menjawab dalam bahasa setiap pesan.",
       replyLanguagePlaceholder: "Misalnya: bahasa Spanyol",
@@ -8285,7 +8291,7 @@ export const id = {
     checking: "Memeriksa...",
     installPrompt: "Untuk menginstal Unsloth, klik Mulai.",
     getStarted: "Mulai",
-    chatOnly: "Hanya chat: instalasi lebih kecil, tanpa pelatihan",
+    includeTraining: "Instal juga pelatihan (sekitar 5 GB). Anda dapat menambahkannya nanti.",
     installLocation: "Lokasi instalasi:",
     changeLocation: "Ubah",
     useDefaultLocation: "Gunakan default",
@@ -8326,6 +8332,7 @@ export const id = {
         "Mengunduh PyTorch dan library-nya untuk GPU mesin ini. Proses ini dapat memakan waktu beberapa menit.",
       wontTakeLong: "Ini tidak akan lama.",
       upgradeFailed: "Tidak dapat meningkatkan ke instalasi lengkap",
+      keepCurrent: "Tetap gunakan Unsloth tanpanya",
       updateFailed: "Pembaruan gagal",
     },
     closing: "Menutup Unsloth Desktop...",
@@ -8586,6 +8593,7 @@ export const id = {
       ram: "RAM {size} GB",
       chat: "Obrolan",
       train: "Pelatihan",
+      trainLater: "Pelatihan (tambahkan nanti)",
       image: "Gambar",
       video: "Video",
     },
@@ -8741,6 +8749,8 @@ export const id = {
         "Satu langkah perbandingan gagal; prompt yang tersisa tidak dikirim.",
       queueProgress: "Prompt {current} / {total}",
       queuePausedDescription: "Prompt berikutnya tidak dapat dikirim. Lanjutkan antrean untuk mencoba lagi.",
+      messageNotSent: "Pesan tidak terkirim",
+      documentFailedDescription: "{name} tidak dapat diproses. Anda tetap dapat mengirim tanpanya.",
       messageNotQueued: "Pesan tidak dimasukkan ke antrean",
       messageNotQueuedDescription: "Obrolan atau pengaturan berubah. Kirim lagi.",
       queueStartFailed: "Tidak dapat memulai antrean prompt",
@@ -9856,6 +9866,7 @@ export const id = {
       noModels: "Tidak ada model",
       ggufMlxOnly: "Perangkat ini hanya menjalankan model GGUF dan MLX.",
       ggufOnly: "Perangkat ini hanya menjalankan model GGUF.",
+      needsFullInstall: "Instalasi ini menjalankan model GGUF. Model Safetensors memerlukan instalasi lengkap.",
     },
     connections: {
       fallbackName: "Penyedia",
@@ -10003,6 +10014,9 @@ export const id = {
       updating: "Memperbarui…",
     },
     deleteImpact: {
+      localCounting: "Memeriksa file yang termasuk model ini…",
+      localFiles: "File yang akan dihapus: {count} ({size})",
+      localKept: "Bukan bagian dari model ini, tetap di folder: {names}",
       namesPair: "{first} dan {second}",
       namesMore: "{first}, {second}, dan {count} lainnya",
       blocked: "Ini adalah aset bersama yang masih diperlukan oleh {models}, sehingga belum dapat dihapus. Hapus model tersebut terlebih dahulu.",
