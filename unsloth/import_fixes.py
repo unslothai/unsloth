@@ -4878,8 +4878,14 @@ def _pass_unquantized_through_compressed_tensors_dequantize():
             or "weight_scale" in input_dict
         ):
             return convert(self, input_dict, *args, **kwargs)
+        self = _with_the_experts_scheme(self, args, kwargs)
         plain, mixed = {}, []
         for key in input_dict:
+            if isinstance(key, str) and key.endswith(".weight_packed"):
+                stem = key[: -len("weight_packed")]
+                if f"{stem}weight" not in input_dict and _needs_own_unpacking(input_dict, stem):
+                    plain[key] = _unpacked_experts(self, input_dict, stem, kwargs)
+                continue
             if not isinstance(key, str) or not key.endswith(".weight"):
                 continue
             stem = key[: -len("weight")]
@@ -4906,7 +4912,7 @@ def _pass_unquantized_through_compressed_tensors_dequantize():
         rest = {
             key: value
             for key, value in input_dict.items()
-            if key not in plain and not _belongs_to_int8(key, plain, input_dict)
+            if key not in plain and not _belongs_to_decoded(key, plain, input_dict)
         }
         out = dict(convert(self, rest, *args, **kwargs) or {}) if rest else {}
         out.update(plain)
@@ -4922,10 +4928,92 @@ def _is_int8(value):
     return isinstance(first, torch.Tensor) and first.dtype == torch.int8
 
 
-def _belongs_to_int8(key, plain, input_dict):
+def _with_the_experts_scheme(op, args, kwargs):
+    """transformers up to 5.27 takes the first group that names experts, also when it names those of the MTP layer."""
+    import copy
+    import re
+
+    config = getattr(getattr(op.hf_quantizer, "compressor", None), "quantization_config", None)
+    groups = getattr(config, "config_groups", None)
+    name = kwargs.get("full_layer_name") or (args[2] if len(args) > 2 else None)
+    if (
+        getattr(op, "scheme", None) is not None
+        or not groups
+        or len(groups) < 2
+        or ".experts." not in str(name)
+    ):
+        return op
+    head, _, stack = str(name).partition(".experts.")
+    proj = "gate_proj" if stack.startswith("gate_up") else stack.split(".")[0]
+    expert = f"{head}.experts.0.{proj}"
+    named = [
+        group
+        for group in groups.values()
+        if any(t[:3] == "re:" and re.match(t[3:], expert) for t in group.targets)
+    ]
+    rest = [group for group in groups.values() if "Linear" in group.targets]
+    if not (named or rest):
+        return op
+    op = copy.copy(op)
+    op.scheme = (named or rest)[0]
+    return op
+
+
+def _belongs_to_decoded(key, plain, input_dict):
     stem, _, kind = str(key).rpartition(".")
     weight = f"{stem}.weight"
-    return kind.startswith("weight_") and weight in plain and _is_int8(input_dict.get(weight))
+    if not kind.startswith("weight_"):
+        return False
+    return f"{stem}.weight_packed" in plain or (
+        weight in plain and _is_int8(input_dict.get(weight))
+    )
+
+
+def _first_dtype(value):
+    first = value[0] if isinstance(value, (list, tuple)) and value else value
+    return getattr(first, "dtype", None)
+
+
+def _needs_own_unpacking(input_dict, stem):
+    """transformers up to 5.27 leaves the zero points out, and takes MXFP4 (its scales are exponents) for FP8."""
+    import torch
+
+    if _first_dtype(input_dict.get(f"{stem}weight_zero_point") or None) is not None:
+        return True
+    names = (f"{stem}weight_packed", f"{stem}weight_scale")
+    return all(_first_dtype(input_dict.get(name)) == torch.uint8 for name in names)
+
+
+def _unpacked_experts(op, input_dict, stem, kwargs):
+    """The experts of one projection, stored in packed 4 bits, in the dtype of the stack they are joined into."""
+    parts = {
+        kind: value if isinstance(value, (list, tuple)) else [value]
+        for kind in ("weight_packed", "weight_scale", "weight_zero_point", "weight_shape")
+        if (value := input_dict.get(stem + kind)) is not None and len(value)
+    }
+    dtype = _converter_target_dtype((), kwargs)
+    count = range(len(parts["weight_packed"]))
+    if "weight_zero_point" not in parts:
+        import torch
+
+        from .models.mxfp4_compressed_linear import dequantize_mxfp4_packed
+        return [
+            dequantize_mxfp4_packed(
+                parts["weight_packed"][i], parts["weight_scale"][i], dtype or torch.bfloat16
+            )
+            for i in count
+        ]
+    from compressed_tensors.compressors import BaseCompressor
+    from transformers.integrations.compressed_tensors import get_experts_scheme
+
+    config = op.hf_quantizer.compressor.quantization_config
+    scheme = getattr(op, "scheme", None) or get_experts_scheme(config)
+    compressor = BaseCompressor.get_value_from_registry(scheme.format or config.format)
+    out = []
+    for i in count:
+        dense = compressor.decompress({kind: value[i] for kind, value in parts.items()}, scheme)
+        out.append(dense["weight"] if dtype is None else dense["weight"].to(dtype))
+    return out
 
 
 def _int8_experts(op, input_dict, stem, kwargs):

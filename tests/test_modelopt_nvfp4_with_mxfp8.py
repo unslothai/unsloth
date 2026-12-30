@@ -24,7 +24,7 @@ TABLE = "model.embed_tokens"
 MXFP8 = ("self_attn.o_proj", "mlp.down_proj")
 
 
-def _mxfp8(weight):
+def _mxfp8(weight, scale_name):
     """Stored codes, E8M0 scales, and the values they stand for (from the format's definition, in float64)."""
     rows, cols = weight.shape
     blocks = weight.double().reshape(rows, -1, 32)
@@ -32,13 +32,14 @@ def _mxfp8(weight):
     codes = (blocks / torch.exp2(exponent)[..., None]).float().to(torch.float8_e4m3fn)
     values = codes.double() * torch.exp2(exponent)[..., None]
     return (
-        {"weight": codes.reshape(rows, cols), "weight_scale_inv": (exponent + 127).to(torch.uint8)},
+        {"weight": codes.reshape(rows, cols), scale_name: (exponent + 127).to(torch.uint8)},
         values.reshape(rows, cols).to(torch.bfloat16),
     )
 
 
-@pytest.fixture
-def checkpoint(tmp_path):
+# ModelOpt writes the first name, NVIDIA's FP4-Local checkpoints the second.
+@pytest.fixture(params = ["weight_scale_inv", "weight_scale"])
+def checkpoint(tmp_path, request):
     config = transformers.LlamaConfig(
         vocab_size = 96,
         hidden_size = 64,
@@ -57,7 +58,7 @@ def checkpoint(tmp_path):
             state[name] = value.contiguous()
             continue
         if module.endswith(MXFP8):
-            tensors, want[name] = _mxfp8(value)
+            tensors, want[name] = _mxfp8(value, request.param)
             layers[module] = {"quant_algo": "MXFP8", "group_size": 32}
         else:
             scale = _ws2([value]).reshape(1)
@@ -127,7 +128,7 @@ def test_wrong_block_scales_stop(checkpoint):
     path, _ = checkpoint
     file = os.path.join(path, "model.safetensors")
     state = load_file(file)
-    name = "model.layers.1.mlp.down_proj.weight_scale_inv"
+    (name,) = (key for key in state if key.startswith("model.layers.1.mlp.down_proj.weight_scale"))
     state[name] = state[name][:, :1].contiguous()
     save_file(state, file, metadata = {"format": "pt"})
     with pytest.raises(RuntimeError, match = "in MXFP8 with scales of shape"):
