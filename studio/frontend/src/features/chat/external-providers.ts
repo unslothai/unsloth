@@ -564,6 +564,12 @@ export const CUSTOM_PROVIDER_PRESETS = [
     modelIdsPlaceholder: "gpt-oss:20b\nqwen3:14b",
   },
   {
+    providerType: "splash",
+    displayName: "Splash",
+    baseUrlPlaceholder: "http://127.0.0.1:8000/v1",
+    modelIdsPlaceholder: "mlx-community/Qwen3.8-27B-4bit\nlocal-qwen",
+  },
+  {
     providerType: REMOTE_UNSLOTH_PROVIDER_TYPE,
     displayName: "Remote Unsloth",
     baseUrlPlaceholder: "https://studio.example.com/v1",
@@ -686,6 +692,7 @@ const REMOTE_MODEL_CATALOG_CUSTOM_PROVIDER_TYPES = new Set([
   "ollama",
   "vllm",
   "sglang",
+  "splash",
   "llama_cpp",
   REMOTE_UNSLOTH_PROVIDER_TYPE,
 ]);
@@ -755,8 +762,8 @@ export function toExternalBackendProviderType(
   if (providerType === "llama_cpp") return "llama_cpp";
   if (providerType === REMOTE_UNSLOTH_PROVIDER_TYPE) return providerType;
   if (providerType === "azure" || providerType === "bedrock") return providerType;
-  // "openai" would send SGLang to /v1/responses.
-  if (providerType === "sglang") return LEGACY_CUSTOM_PROVIDER_TYPE;
+  // "openai" would send SGLang and Splash to /v1/responses.
+  if (providerType === "sglang" || providerType === "splash") return LEGACY_CUSTOM_PROVIDER_TYPE;
   if (providerType === "vertex") return "gemini";
   if (providerType === LEGACY_CUSTOM_PROVIDER_TYPE) {
     return LEGACY_CUSTOM_PROVIDER_TYPE;

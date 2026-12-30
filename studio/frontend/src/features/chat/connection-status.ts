@@ -3,9 +3,21 @@
 
 import type {
   ProviderAuthKind,
+  ProviderModelInfo,
   ProviderAuthStatus,
   ProviderTestErrorKind,
 } from "./api/providers-api";
+
+// Splash may announce an alias in replies. Keep every request ID selectable,
+// but only suggest the response name once when multiple IDs share it.
+export function splashResponseNames(models: readonly Pick<ProviderModelInfo, "id" | "root">[]) {
+  const primary = new Set(models.filter((model) => !model.root).map((model) => model.id));
+  const responseNames = new Map<string, string>();
+  for (const { id, root } of models) {
+    if (root && root !== id && primary.has(root)) responseNames.set(id, root);
+  }
+  return responseNames;
+}
 
 export interface ConnectionCheck {
   ok: boolean;

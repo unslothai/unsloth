@@ -80,6 +80,7 @@ export interface ProviderModelInfo {
   id: string;
   display_name: string;
   context_length?: number | null;
+  root?: string | null;
   owned_by?: string | null;
   /** Only the ChatGPT plan catalog reports this. */
   vision?: boolean | null;
