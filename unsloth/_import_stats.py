@@ -61,7 +61,7 @@ def install(owner = None):
     inside = tuple(x + os.sep for x in installed)
     name = getattr(owner, "__name__", None)
     compiled = {"__init__" + x for x in getattr(external, "EXTENSION_SUFFIXES", ())}
-    folders, files, listed = {}, {}, [None, ()]
+    folders, files, last = {}, {}, [(None, ())]
 
     def _path_stat(path):
         if owner is not None and sys.modules.get(name) is not owner:
@@ -70,9 +70,12 @@ def install(owner = None):
         # A package is first asked for three compiled __init__ files, which hardly one has: one listing answers all.
         folder, _, file = path.rpartition(os.sep)
         if file in compiled and folder.startswith(inside):
+            listed = last[
+                0
+            ]  # one pair, so another importing thread cannot swap the listing in between
             if listed[0] != folder:
                 try:
-                    listed[:] = folder, os.listdir(folder)
+                    listed = last[0] = folder, os.listdir(folder)
                 except OSError:
                     return original(path)
             if file not in listed[1]:
