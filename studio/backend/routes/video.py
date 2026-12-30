@@ -2165,6 +2165,9 @@ async def join_gallery_videos(
         )
     )
 
+    # A stopped join ends with an error that nobody reads.
+    task.add_done_callback(lambda ended: ended.cancelled() or ended.exception())
+
     async def _lines():
         try:
             while not task.done():

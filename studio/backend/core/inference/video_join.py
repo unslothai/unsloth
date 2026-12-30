@@ -404,6 +404,8 @@ def join(
     stopped: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
     """Saves the joined clip as a new video; the parts stay."""
+    import av
+
     facts = plan(clips)
     models = {clip.record.get("model") for clip in clips}
     meta = {
@@ -441,6 +443,8 @@ def join(
         if exc.errno == errno.ENOSPC:
             raise JoinError("There is not enough free disk space for the joined clip.") from exc
         raise
+    except av.error.FFmpegError as exc:
+        raise JoinError("One of the clips is damaged and cannot be joined.") from exc
     finally:
         if held:
             _encoding.release()
