@@ -258,6 +258,7 @@ test("an amount the passage gives to something else is not cited", () => {
   const family = "The Family plan costs $45 per month.";
   assert.equal(cited(basic, wrong.replace("month.", "month with no setup fee."), family), "");
   assert.equal(cited(basic, family, wrong), "");
+  assert.equal(cited(basic, "The Basic plan costs $25 per month with no setup fee. Family costs $45.", "The Basic plan includes 10 seats. " + family), "");
   assert.equal(cited(basic, "The Basic plan includes 45 API calls. The Basic plan costs $25 per month."), "");
   assert.equal(cited("The Basic plan includes 45 seats.", "The Basic plan costs $45 per month. The Basic plan includes 10 seats."), "");
   const terse = "The Basic plan costs $25. Family costs $45 per month.";

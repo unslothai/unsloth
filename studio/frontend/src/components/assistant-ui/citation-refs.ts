@@ -321,6 +321,28 @@ function subject(text: string): string[] {
   return found.length ? found : earlier;
 }
 
+/** Whether a sentence gives the amount of the claim, and not to something else. */
+function givesTo(claim: string, wanted: readonly string[]): (sentence: IndexedSentence) => boolean {
+  const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
+  const price = SIGN.test(units(claim)[0]!);
+  const name = subject(claim);
+  const owner = name.map(singular);
+  const known = new Set([...NO_NAME, ...wanted.map(singular)]);
+  return ({ sentence, found, amounts }) => {
+    const before = amounts().before(amount);
+    if (!before) return false;
+    if (price ? !MONEY.test(sentence) : amounts().units.every((unit) => SIGN.test(unit))) return false;
+    if (found.has(name[0]!) || REFERS_BACK.test(sentence)) return true;
+    if (owner.includes(singular(amounts().subject[0] ?? ""))) return true;
+    // "Family plan" stands where the claim has "Basic plan".
+    return !before.some((phrase) =>
+      phrase
+        .slice(0, Math.max(0, phrase.findIndex((term) => owner.includes(singular(term)))))
+        .some((term) => !known.has(singular(term))),
+    );
+  };
+}
+
 /** "Basic costs $25. Family costs $45." does not say that Basic costs $45. */
 function givesAnotherNumber(
   claim: string,
@@ -348,22 +370,7 @@ function givesAnotherNumber(
   );
   const lead = wanted.slice(0, wanted.indexOf(number!));
   if (!other || !lead.some((term) => other.found.has(term))) return false;
-  const name = subject(claim);
-  const owner = name.map(singular);
-  const known = new Set([...NO_NAME, ...wanted.map(singular)]);
-  return !sentences.some(({ sentence, found, amounts }) => {
-    const before = amounts().before(amount);
-    if (!before) return false;
-    if (SIGN.test(unit!) ? !MONEY.test(sentence) : amounts().units.every((u) => SIGN.test(u))) return false;
-    if (found.has(name[0]!) || REFERS_BACK.test(sentence)) return true;
-    if (owner.includes(singular(amounts().subject[0] ?? ""))) return true;
-    // "Family plan" stands where the claim has "Basic plan".
-    return !before.some((phrase) =>
-      phrase
-        .slice(0, Math.max(0, phrase.findIndex((term) => owner.includes(singular(term)))))
-        .some((term) => !known.has(singular(term))),
-    );
-  });
+  return !sentences.some(givesTo(claim, wanted));
 }
 
 function passageMatcher(
@@ -395,7 +402,8 @@ function passageMatcher(
       else [best, most] = [passage, share];
     }
     // "Family costs $45" alone must not replace the rejected passage.
-    if (rejected && !best?.terms.has(subject(sentence)[0]!)) return null;
+    if (rejected && !(best?.terms.has(subject(sentence)[0]!) && best.sentences().some(givesTo(sentence, wanted))))
+      return null;
     return best && !contradicts(sentence, wanted, best) ? best.number : null;
   };
 }
