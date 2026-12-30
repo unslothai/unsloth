@@ -304,6 +304,17 @@ def test_a_path_redirected_after_the_card_is_not_granted(host, monkeypatch, swap
     assert _grants(planned) == [("auto", (sales,) if swap == "link" else (), ())]
 
 
+def test_a_folder_replaced_by_a_file_after_the_card_is_not_granted(host, monkeypatch):
+    reports = os.path.join(host["data"], "reports")
+    os.mkdir(reports)
+    approval = _card(monkeypatch, "terminal", f"echo x > {reports}/out.csv")
+    assert approval.grants() == ((), (reports,), ())
+    os.rmdir(reports)
+    with open(reports, "w") as stream:
+        stream.write("x")
+    assert approval.grants() == ((), (), (reports,))
+
+
 @pytest.mark.parametrize("scoped", [True, False])
 @pytest.mark.parametrize("raises", [True, False])
 def test_only_a_card_that_promised_the_sandbox_stops_when_it_is_gone(

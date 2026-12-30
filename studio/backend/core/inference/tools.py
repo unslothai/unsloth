@@ -11554,10 +11554,13 @@ class ApprovedPaths:
     reads: "tuple[str, ...]"
     writes: "tuple[str, ...]"
     dropped: "tuple[str, ...]"
+    folders: "frozenset[str]" = frozenset()
 
     @classmethod
     def capture(cls, name: str, text: str) -> "ApprovedPaths":
-        return cls(*_approved_host_grants(name, text))
+        reads, writes, dropped = _approved_host_grants(name, text)
+        folders = frozenset(path for path in (*reads, *writes) if os.path.isdir(path))
+        return cls(reads, writes, dropped, folders)
 
     def card(self) -> dict:
         reads, writes = self.reads, self.writes
@@ -11571,21 +11574,20 @@ class ApprovedPaths:
         return {"read": list(reads), "write": list(writes)}
 
     def grants(self) -> "tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]":
-        reads = tuple(path for path in self.reads if _still_grantable(path, False))
-        writes = tuple(path for path in self.writes if _still_grantable(path, True))
+        reads = tuple(path for path in self.reads if self._still_grantable(path, False))
+        writes = tuple(path for path in self.writes if self._still_grantable(path, True))
         gone = (path for path in (*self.reads, *self.writes) if path not in (*reads, *writes))
         return reads, writes, (*self.dropped, *gone)
 
-
-def _still_grantable(path: str, writing: bool) -> bool:
-    try:
-        # The parent also answers for a file that was granted alone.
-        return os.path.realpath(path) == path and _vetted_host_grant(path, writing) in (
-            path,
-            os.path.dirname(path),
-        )
-    except Exception:  # noqa: BLE001
-        return False
+    def _still_grantable(self, path: str, writing: bool) -> bool:
+        try:
+            # MXC grants a file's parent, so a folder replaced by a file would widen the grant.
+            if os.path.realpath(path) != path or os.path.isdir(path) != (path in self.folders):
+                return False
+            # The parent also answers for a file that was granted alone.
+            return _vetted_host_grant(path, writing) in (path, os.path.dirname(path))
+        except Exception:  # noqa: BLE001 - a path that cannot be vetted is not granted
+            return False
 
 
 def _approved_reach(approved: "bool | ApprovedPaths", kind: str, text: str):
