@@ -15,6 +15,8 @@ from core.inference import diffusion_content as dc
 from core.inference import diffusion_families as df
 from hub.services.models import catalog_classification as cc
 
+pytestmark = pytest.mark.usefixtures("stand_in_model_files")
+
 _FIXTURE = json.loads(
     (Path(__file__).parent / "fixtures" / "sdxl_whole_pipeline_gguf_header.json").read_text(
         encoding = "utf-8"

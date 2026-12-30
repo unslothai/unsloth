@@ -14,6 +14,8 @@ import pytest
 from core.inference import diffusion_content as dc
 from core.inference import video_families as vf
 
+pytestmark = pytest.mark.usefixtures("stand_in_model_files")
+
 _HEADERS = json.loads(
     (Path(__file__).parent / "fixtures" / "wan21_checkpoint_headers.json").read_text(
         encoding = "utf-8"

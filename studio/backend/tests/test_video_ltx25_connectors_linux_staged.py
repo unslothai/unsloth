@@ -10,6 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("stand_in_model_files")
+
 torch = pytest.importorskip("torch")
 connectors_mod = pytest.importorskip("diffusers.pipelines.ltx2.connectors")
 

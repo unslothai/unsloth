@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("stand_in_model_files")
+
 torch = pytest.importorskip("torch")
 diffusers = pytest.importorskip("diffusers")
 gguf = pytest.importorskip("gguf")
