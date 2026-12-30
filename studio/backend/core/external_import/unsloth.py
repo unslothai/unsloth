@@ -404,7 +404,18 @@ def _tool_results(message):
                 and isinstance(result.get("sessionId"), str)
                 and isinstance(result.get("files"), list)
             ):
-                yield result
+                names = {
+                    file["name"]
+                    for file in result["files"]
+                    if isinstance(file, dict) and isinstance(file.get("name"), str)
+                }
+                if part.get("toolName") == "edit_file" and isinstance(result.get("text"), str):
+                    receipt = re.match(
+                        r"Edited \./([^\r\n]+) \([1-9]\d* replacements?\)(?:\n|$)", result["text"]
+                    )
+                    if receipt:
+                        names.add(receipt[1])
+                yield result, names
 
 
 def _copy_chat_files(
@@ -417,17 +428,12 @@ def _copy_chat_files(
     summary: ImportSummary,
 ) -> None:
     from core.inference import tools
+    from routes.inference import _sandbox_listing_names
 
     projects = {}
     prefix = tools.project_session_id("")
     files: dict[str, set[str]] = {}
-
-    def names(result):
-        return {
-            file["name"]
-            for file in result["files"]
-            if isinstance(file, dict) and isinstance(file.get("name"), str)
-        }
+    refs: dict[str, list[dict]] = {}
 
     previous = {}
     used = {}
@@ -437,25 +443,14 @@ def _copy_chat_files(
             saved = by_id.get(message["id"])
             if not saved:
                 continue
-            for result, local in zip(_tool_results(message), _tool_results(saved)):
-                if (
-                    local.get("files")
-                    and studio_db.split_import_session(local["sessionId"])[0] == thread_id
-                ):
+            for (result, _), (local, names) in zip(_tool_results(message), _tool_results(saved)):
+                if names and studio_db.split_import_session(local["sessionId"])[0] == thread_id:
                     previous[result["sessionId"]] = local["sessionId"]
-                    used.setdefault(local["sessionId"], set()).update(names(local))
-    writing = {
-        result["sessionId"]
-        for message in messages
-        for result in _tool_results(message)
-        if names(result) & used.get(previous.get(result["sessionId"]), set())
-    }
+                    used.setdefault(result["sessionId"], set()).update(names)
 
     def destination(old):
         if old in previous:
-            if old not in writing:
-                return previous[old]
-            return f"{thread_id}@{stable_id('workspace', old, messages[0]['id'])}"
+            return previous[old]
         owner, workspace = studio_db.split_import_session(old)
         if owner == session_id:
             return thread_id + (f"@{workspace}" if workspace else "")
@@ -468,7 +463,7 @@ def _copy_chat_files(
             return None
         # A deleted intermediate fork drops out of the lineage, not out of the saved cards.
         if not old.startswith(prefix) or old == session_id:
-            record["sessionId"] = destination(old)
+            refs.setdefault(old, []).append(record)
             record.pop("folder", None)
             return old
         if old not in projects:
@@ -485,7 +480,7 @@ def _copy_chat_files(
             folders = project["folders"]
             entry = folders[slot] if type(slot) is int and 0 <= slot < len(folders) else None
             if entry and not entry.get("unsure") and not entry.get("workingFolder"):
-                record["sessionId"] = destination(old)
+                refs.setdefault(old, []).append(record)
                 return old
         record.pop("sessionId")
         return None
@@ -498,16 +493,27 @@ def _copy_chat_files(
         fallback = details.get("folder") if isinstance(details, dict) else None
         if isinstance(details, dict):
             remap(details)
-        for result in _tool_results(message):
+        for result, names in _tool_results(message):
             old = remap(result, fallback)
             if old:
-                files.setdefault(old, set()).update(names(result))
+                files.setdefault(old, set()).update(names)
             elif "sessionId" not in result:
-                summary.missing_documents.extend(sorted(names(result)))
-    for old, downloads in files.items():
+                summary.missing_documents.extend(sorted(names))
+    for old, records in refs.items():
+        downloads = files.get(old, set())
+        target = destination(old)
+        carry = {}
+        if stored and downloads:
+            folder = Path(tools.reply_workdir(target))
+            present = set(_sandbox_listing_names(str(folder)))
+            if downloads & present:
+                target = f"{thread_id}@{stable_id('workspace', old, messages[0]['id'])}"
+                carry = {name: folder for name in (used.get(old, set()) & present) - downloads}
+        for record in records:
+            record["sessionId"] = target
         if downloads:
             _copy_downloads(
-                db, old, projects.get(old), session_id, destination(old), downloads, summary
+                db, old, projects.get(old), session_id, target, downloads, carry, summary
             )
 
 
@@ -577,6 +583,7 @@ def _copy_downloads(
     chat: str,
     thread_id: str,
     files: set[str],
+    carry: dict[str, Path],
     summary: ImportSummary,
 ) -> None:
     from core.backup import contents, restore
@@ -609,11 +616,12 @@ def _copy_downloads(
         summary.missing_documents.extend(sorted(files))
         return
     summary.missing_documents.extend(sorted(files - names))
-    for name in sorted(files & names):
+    for name in sorted((files & names) | carry.keys()):
+        source_folder = carry.get(name, folder)
         if (
             name.startswith((f"{TOOL_TEMP_DIRNAME}/", "Library/Caches/"))
             or Path(name).name.startswith(".")
-            or not include(folder, name)
+            or not include(source_folder, name)
         ):
             continue
         target = destination / name
@@ -621,7 +629,7 @@ def _copy_downloads(
             if target.parent.resolve() != target.parent:
                 raise OSError("Missing or linked file")
             target.parent.mkdir(parents = True, exist_ok = True)
-            with _download_source(home, folder, versions, name) as source:
+            with _download_source(home, source_folder, versions, name) as source:
                 try:
                     output = target.open("xb")
                 except FileExistsError:
