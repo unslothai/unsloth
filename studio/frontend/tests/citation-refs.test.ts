@@ -290,6 +290,12 @@ test("a matching price cannot outweigh a better match for the plan", () => {
     { number: 2, text: data.replace("GB", "Gb") },
   ]), data + " [1]");
   const cents = basic.replace("$45", "$45.00");
+  const history = "Previous pricing\n" + old + "\nCurrent pricing\n" + basic;
+  for (const claim of [current, cents]) {
+    assert.equal(addMissingCitations(claim, [
+      { number: 1, text: history + " Monthly total is $45.00." },
+    ]), claim + " [1]");
+  }
   assert.equal(addMissingCitations(cents, [
     { number: 1, text: basic + " Monthly total: $45.00." },
   ]), cents + " [1]");

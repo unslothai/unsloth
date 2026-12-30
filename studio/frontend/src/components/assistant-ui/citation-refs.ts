@@ -188,7 +188,7 @@ function fact(phrase: string) {
   const decimal = amount.replace(/[.,](?=\d{3}[.,])/g, "").replace(",", ".");
   const value = decimal.replace(/(\.\d*[1-9])0+$|\.0+$/, "$1");
   return {
-    pattern: phrase.replace(/\bcurrently /g, "").replace(/\bper (week|month|year)\b/g, "$1ly")
+    pattern: phrase.replace(/\bcurrently\b\s*/gi, "").replace(/\bper (week|month|year)\b/g, "$1ly")
       .replace(QUANTITY, "#"),
     // A final group of three digits can be either decimals or thousands.
     values: /\.\d{3}$/.test(decimal) ? [value, decimal.replace(".", "")] : [value],
@@ -265,21 +265,26 @@ function numericSupport(
   if (currency && (passage.phrase ??= phrasing(passage.text)) === phrase) return 2;
 
   const evidence = currency ? sentences : [match];
+  const readFact = (entry: IndexedSentence) => entry.fact ??= fact(phrasing(entry.sentence));
+  const sameValue = (source: ReturnType<typeof fact>) =>
+    source.values.some((v) => claim.fact.values.includes(v));
   const conflict = evidence.some((other) => {
     if (other.found.has(single) || !HAS_NUMBER.test(other.sentence)) return false;
-    const source = other.fact ??= fact(phrasing(other.sentence));
-    return source.pattern === claim.fact.pattern && !source.values.some((v) => claim.fact.values.includes(v));
+    const source = readFact(other);
+    return source.pattern === claim.fact.pattern && !sameValue(source);
   });
   // An interior quote may be qualified by a heading, e.g. "Previous pricing".
   if (!conflict)
     return currency && match === sentences[0] && phrasing(match.sentence) === phrase ? 1 : 0;
 
-  const subject = wanted.slice(0, Math.max(1, wanted.indexOf(single) - 1));
-  const supported = sentences.some(({ sentence, found }, i) => {
+  const before = wanted.slice(0, wanted.indexOf(single)).filter((term) => term !== "currently");
+  const subject = before.slice(0, Math.max(1, before.length - 1));
+  const supported = sentences.some((entry, i) => {
+    const { sentence, found } = entry;
     if (NEGATION.test(sentence)) return false;
     if (!currency)
-      return sentences[i] !== match && wanted.every((term) => term === single || found.has(term));
-    if (!found.has(single)) return false;
+      return entry !== match && wanted.every((term) => term === single || found.has(term));
+    if (!found.has(single) && (!HAS_NUMBER.test(sentence) || !sameValue(readFact(entry)))) return false;
     const heading = /^(?:it|this)\s/i.test(sentence) && sentences[i - 1];
     return subject.every((term) => found.has(term) || (heading && heading.found.has(term)));
   });
