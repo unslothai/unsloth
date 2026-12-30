@@ -22,7 +22,12 @@ function letters(text: string): { plain: string; at: number[] } {
 
 // Comparing only folded letters makes 12.5 indistinguishable from 1.25.
 function numbers(value: string): string {
-  const normalized = value.normalize("NFKC").replaceAll("−", "-");
+  // Indexed text can hold "6 _._ 0" where the page reads 6.0.
+  const normalized = value
+    .normalize("NFKC")
+    .replaceAll("−", "-")
+    .replace(/[*_]/g, "")
+    .replace(/(\p{N})[^\S\n]*([.,])[^\S\n]*(?=\p{N})/gu, "$1$2");
   return normalized.match(/[+-]?\p{N}+(?:[.,]\p{N}+)*/gu)?.join("|") ?? "";
 }
 
@@ -34,16 +39,17 @@ export function locateQuote(
   const wanted = letters(quote).plain;
   if (wanted.length < MIN_LETTERS) return null;
   const requested = numbers(quote);
-  function agrees(start: number, length: number): boolean {
+  function agrees(start: number, length: number, opening = false): boolean {
     if (!requested) return true;
     const from = page.at[start]!;
     const to = page.at[start + length - 1]! + 1;
     const before = text.slice(Math.max(0, from - 3), from);
     const after = text.slice(to, to + 3);
     if (/\p{N}/u.test(text[from]!) && /\p{N}[.,]?$/u.test(before)) return false;
-    if (/\p{N}/u.test(text[to - 1]!) && /^[.,]?\p{N}/u.test(after)) return false;
+    if (!opening && /\p{N}/u.test(text[to - 1]!) && /^[.,]?\p{N}/u.test(after)) return false;
     const sign = before.match(/[+−-]$/)?.[0] ?? "";
     const span = sign + text.slice(from, to);
+    if (opening) return requested.startsWith(numbers(span));
     return numbers(span) === requested || numbers(span.replace(/\[\d+\]/g, "")) === requested;
   }
   let start = page.plain.indexOf(wanted);
@@ -62,7 +68,7 @@ export function locateQuote(
       tail < 0 || tail - head > wanted.length * 1.5
         ? PROBE_LETTERS
         : tail + PROBE_LETTERS - head;
-    if (start >= 0 && !agrees(start, length)) return null;
+    if (start >= 0 && !agrees(start, length, length === PROBE_LETTERS)) return null;
   }
   if (start < 0) return null;
   return [page.at[start]!, page.at[start + length - 1]! + 1];
@@ -78,10 +84,12 @@ export type MarkBox = {
 export function quoteBoxes(layer: Element, quote: string): MarkBox[] {
   const nodes: { node: Text; start: number }[] = [];
   let text = "";
-  const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+  const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    nodes.push({ node: node as Text, start: text.length });
-    text += (node as Text).data;
+    if (node instanceof Text) {
+      nodes.push({ node, start: text.length });
+      text += node.data;
+    } else if (node.nodeName === "BR") text += "\n";
   }
   const found = locateQuote(text, quote);
   if (!found) return [];
