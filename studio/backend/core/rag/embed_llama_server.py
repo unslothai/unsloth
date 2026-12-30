@@ -20,7 +20,7 @@ from collections import OrderedDict
 from contextlib import contextmanager, suppress
 from functools import lru_cache
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable, TypeVar
 
 import httpx
 import numpy as np
@@ -111,6 +111,35 @@ def _with_dyld_path(env: dict[str, str], lib_dir: str) -> dict[str, str]:
         existing = [p for p in out.get("DYLD_LIBRARY_PATH", "").split(os.pathsep) if p]
         out["DYLD_LIBRARY_PATH"] = os.pathsep.join(dict.fromkeys([lib_dir, *existing]))
     return out
+
+
+_T = TypeVar("_T")
+
+
+def _find_snapshot_in_hub_caches(
+    repo_id: str, lookup: Callable[[Path], _T | None]
+) -> _T | None:
+    from core.inference import model_cache_search
+    from utils.hf_cache_settings import active_hf_hub_cache
+    from utils.paths import resolve_cached_repo_id_case
+
+    cased = resolve_cached_repo_id_case(repo_id)
+    active = Path(active_hf_hub_cache())
+    seen_active: set[Path] = set()
+    for candidate in dict.fromkeys((cased, repo_id)):
+        for snapshot in model_cache_search.iter_hub_cache_snapshots(active, candidate):
+            if snapshot in seen_active:
+                continue
+            seen_active.add(snapshot)
+            found = lookup(snapshot)
+            if found is not None:
+                return found
+
+    return model_cache_search.find_snapshot_in_other_locations(repo_id, lookup)
+
+
+def _default_cached_snapshot_dir(repo_id: str) -> Path | None:
+    return _find_snapshot_in_hub_caches(repo_id, lambda snapshot: snapshot)
 
 
 class _FailedHelp(str):
@@ -361,31 +390,21 @@ class LlamaServerBackend:
         # Name breaks length ties: directory scan order is not guaranteed.
         return sorted(match, key = lambda n: (len(name_of(n)), name_of(n)))[0]
 
-    @staticmethod
-    def _cached_snapshot_dir(repo_id: str) -> Path | None:
-        """Pins to refs/main: the stored identity records no revision."""
-        from utils.hf_cache_settings import active_hf_hub_cache
-        from utils.paths import resolve_cached_repo_id_case
-
-        cased = resolve_cached_repo_id_case(repo_id)
-        repo_dir = Path(active_hf_hub_cache()) / f"models--{cased.replace('/', '--')}"
-        try:
-            rev = (repo_dir / "refs" / "main").read_text(encoding = "utf-8").strip()
-        except (OSError, ValueError):
-            return None
-        # Security: a separator in the ref would join out of the cache.
-        if not rev or rev in (".", "..") or "/" in rev or "\\" in rev:
-            return None
-        snapshot = repo_dir / "snapshots" / rev
-        return snapshot if snapshot.is_dir() else None
+    _cached_snapshot_dir = staticmethod(_default_cached_snapshot_dir)
 
     @staticmethod
-    def _resolve_cached_gguf(repo_id: str, *, require_variant: bool = True) -> str | None:
+    def _find_cached_snapshot(repo_id: str, lookup: Callable[[Path], _T | None]) -> _T | None:
+        if LlamaServerBackend._cached_snapshot_dir is not _default_cached_snapshot_dir:
+            snapshot = LlamaServerBackend._cached_snapshot_dir(repo_id)
+            return None if snapshot is None else lookup(snapshot)
+        return _find_snapshot_in_hub_caches(repo_id, lookup)
+
+    @staticmethod
+    def _resolve_cached_gguf_in_snapshot(
+        snapshot: Path, repo_id: str, *, require_variant: bool
+    ) -> str | None:
         from utils.models.model_config import colocated_split_shards
 
-        snapshot = LlamaServerBackend._cached_snapshot_dir(repo_id)
-        if snapshot is None:
-            return None
         try:
             # A *.gguf glob is case-sensitive and misses quant-per-directory layouts.
 
@@ -407,6 +426,15 @@ class LlamaServerBackend:
                 return str(pick)
             files = [p for p in files if p != pick]
         return None
+
+    @staticmethod
+    def _resolve_cached_gguf(repo_id: str, *, require_variant: bool = True) -> str | None:
+        return LlamaServerBackend._find_cached_snapshot(
+            repo_id,
+            lambda snapshot: LlamaServerBackend._resolve_cached_gguf_in_snapshot(
+                snapshot, repo_id, require_variant = require_variant
+            ),
+        )
 
     @staticmethod
     def cached_model_path(model: str) -> str | None:
@@ -503,19 +531,23 @@ class LlamaServerBackend:
             planned = get_stored_gguf_files(model)
             if not planned:
                 return None
-            snapshot = LlamaServerBackend._cached_snapshot_dir(repo_id)
-            if snapshot is None:
-                return None
-            paths = []
+            parts_list = []
             for name in planned:
                 relative = PurePosixPath(name)
                 if names_own_place(name) or ".." in relative.parts:
                     return None
-                path = snapshot.joinpath(*relative.parts)
-                if not path.is_file():
-                    return None
-                paths.append(path)
-            return str(paths[0]) if paths else None
+                parts_list.append(relative.parts)
+
+            def _resolve_in_snapshot(snapshot: Path) -> str | None:
+                paths = []
+                for parts in parts_list:
+                    path = snapshot.joinpath(*parts)
+                    if not path.is_file():
+                        return None
+                    paths.append(path)
+                return str(paths[0]) if paths else None
+
+            return LlamaServerBackend._find_cached_snapshot(repo_id, _resolve_in_snapshot)
         except Exception:  # noqa: BLE001 - an unreadable record answers nothing
             return None
 
@@ -529,12 +561,21 @@ class LlamaServerBackend:
             planned = get_stored_gguf_files(model)
             if not planned:
                 return False
-            snapshot = LlamaServerBackend._cached_snapshot_dir(repo_id)
-            if snapshot is None:
-                return False
-            relative = Path(path).relative_to(snapshot)
             names = {PurePosixPath(name).as_posix().casefold() for name in planned}
-            return PurePosixPath(relative.as_posix()).as_posix().casefold() in names
+            candidate = Path(path)
+
+            def _matches_in_snapshot(snapshot: Path) -> bool | None:
+                try:
+                    relative = candidate.relative_to(snapshot)
+                except ValueError:
+                    return None
+                return (
+                    True
+                    if PurePosixPath(relative.as_posix()).as_posix().casefold() in names
+                    else None
+                )
+
+            return bool(LlamaServerBackend._find_cached_snapshot(repo_id, _matches_in_snapshot))
         except Exception:  # noqa: BLE001 - an unreadable record or an outside path answers nothing
             return False
 

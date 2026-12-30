@@ -3981,18 +3981,19 @@ def _cached_embedding_gguf_files(repo: str, files: list[str]) -> bool:
     from utils.paths.path_utils import names_own_place
 
     try:
-        snapshot = LlamaServerBackend._cached_snapshot_dir(repo)
-        if snapshot is None or not files:
+        if not files:
             return False
+        parts_list = []
         for name in files:
             path = PurePosixPath(name)
-            if (
-                names_own_place(name)
-                or ".." in path.parts
-                or not (snapshot / Path(*path.parts)).is_file()
-            ):
+            if names_own_place(name) or ".." in path.parts:
                 return False
-        return True
+            parts_list.append(path.parts)
+
+        def _has_all(snapshot: Path) -> bool | None:
+            return True if all((snapshot / Path(*parts)).is_file() for parts in parts_list) else None
+
+        return bool(LlamaServerBackend._find_cached_snapshot(repo, _has_all))
     except Exception:  # noqa: BLE001 - an unreadable cache is a miss
         return False
 
@@ -4077,11 +4078,12 @@ def _cached_st_source(model: str):
         return None
 
 
-def _cached_st_weight_names(model: str) -> list[str]:
+def _cached_st_weight_names(model: str, snapshot = None) -> list[str]:
     try:
-        from utils.utils import hf_cache_snapshot_dir
+        if snapshot is None:
+            from utils.utils import hf_cache_snapshot_dir
 
-        snapshot = hf_cache_snapshot_dir(model)
+            snapshot = hf_cache_snapshot_dir(model)
         if snapshot is None:
             return []
         return sorted(
@@ -4096,12 +4098,13 @@ def _cached_st_weight_names(model: str) -> list[str]:
 def _safetensors_plan(model: str, hf_token: Optional[str]) -> Optional[tuple[str, list[str]]]:
     if not _st_backend_available():
         return None
-    from utils.utils import cached_st_repo
+    from utils.utils import cached_st_source
 
     # Slashless names cache under sentence-transformers/.
-    cached_repo = cached_st_repo(model)
-    if cached_repo:
-        return (cached_repo, _cached_st_weight_names(cached_repo))
+    source = cached_st_source(model)
+    if source is not None:
+        cached_repo, snapshot = source
+        return (cached_repo, _cached_st_weight_names(cached_repo, snapshot = snapshot))
     return _st_weight_source(model, hf_token)
 
 

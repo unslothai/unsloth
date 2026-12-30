@@ -8,7 +8,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, Optional, TypeVar
+from typing import Callable, Iterable, Iterator, Optional, TypeVar
 
 from loggers import get_logger
 
@@ -22,6 +22,7 @@ _Row = tuple[str, Path, bool, str]
 _location_rows_memo: dict[str, tuple[float, tuple[_Row, ...]]] = {}
 # Keyed by kind too: a known cache that is also a custom folder is listed both ways.
 _location_listings_memo: dict[tuple[str, str, str], tuple[float, "LocationListing"]] = {}
+_location_gen = 0
 _LOCATION_MEMO_MAX = 256
 _T = TypeVar("_T")
 _C = TypeVar("_C")
@@ -59,11 +60,105 @@ def _memo_get(memo: dict, key):
     return None
 
 
-def _memo_put(memo: dict, key, value) -> None:
+def _memo_put(memo: dict, key, value, gen: Optional[int] = None) -> None:
     with _location_lock:
+        if gen is not None and gen != _location_gen:
+            return
         if len(memo) >= _LOCATION_MEMO_MAX:
             memo.clear()
         memo[key] = (time.monotonic(), value)
+
+
+def invalidate_location_memos() -> None:
+    global _location_gen
+    with _location_lock:
+        _location_gen += 1
+        _location_rows_memo.clear()
+        _location_listings_memo.clear()
+
+
+def snapshot_in_repo_dir(repo_dir: Path) -> Optional[Path]:
+    """Pins to refs/main and rejects path-traversal refs."""
+    try:
+        ref = repo_dir / "refs" / "main"
+        if not ref.is_file():
+            return None
+        rev = ref.read_text(encoding = "utf-8").strip()
+        # Security: a separator, drive specifier, or NUL byte in the ref would escape or raise.
+        if (
+            not rev
+            or rev in (".", "..")
+            or "/" in rev
+            or "\\" in rev
+            or ":" in rev
+            or "\x00" in rev
+        ):
+            return None
+        snapshot = repo_dir / "snapshots" / rev
+        return snapshot if snapshot.is_dir() else None
+    # A torn refs file raises UnicodeDecodeError/ValueError and must mean "not cached".
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+
+
+def iter_hub_cache_snapshots(
+    hub_cache: Path, repo_id: str, *, folder_name: Optional[str] = None
+) -> Iterator[Path]:
+    """Yield exact-case snapshot first without scandir, then sorted case-variant siblings."""
+    if folder_name is None:
+        if not repo_id or "\\" in repo_id or "\x00" in repo_id:
+            return
+        folder_name = f"models--{repo_id.replace('/', '--')}"
+    if (
+        not folder_name
+        or folder_name in (".", "..")
+        or "/" in folder_name
+        or "\\" in folder_name
+        or ":" in folder_name
+        or "\x00" in folder_name
+    ):
+        return
+    exact = snapshot_in_repo_dir(hub_cache / folder_name)
+    if exact is not None:
+        yield exact
+    folder_lower = folder_name.lower()
+    matches: list[str] = []
+    try:
+        with os.scandir(hub_cache) as entries:
+            for entry in entries:
+                if entry.name == folder_name or entry.name.lower() != folder_lower:
+                    continue
+                if _entry_is(entry, "dir"):
+                    matches.append(entry.name)
+    except OSError:
+        return
+    for name in sorted(matches):
+        snapshot = snapshot_in_repo_dir(hub_cache / name)
+        if snapshot is not None:
+            yield snapshot
+
+
+def find_snapshot_in_other_locations(
+    repo_id: str,
+    lookup: Callable[[Path], Optional[_T]],
+    *,
+    folder_name: Optional[str] = None,
+) -> Optional[_T]:
+    def _probe(hub_cache: Path) -> Optional[_T]:
+        for snapshot in iter_hub_cache_snapshots(hub_cache, repo_id, folder_name = folder_name):
+            found = lookup(snapshot)
+            if found is not None:
+                return found
+        return None
+
+    return search_other_locations(
+        (
+            lambda listing: listing.hub_caches.get(folder_name.lower(), ())
+            if folder_name is not None
+            else listing.caches_holding(repo_id)
+        ),
+        _probe,
+    )
 
 
 def _list_entries(directory: Path, limit: Optional[int]) -> list[os.DirEntry]:
@@ -219,10 +314,12 @@ def search_other_locations(
 ) -> Optional[_T]:
     """A location whose memoised listing names no candidate is skipped without touching the disk."""
     scope = account_scope()
+    with _location_lock:
+        gen = _location_gen
     rows = _memo_get(_location_rows_memo, scope)
     if rows is None:
         rows = (*_known_cache_rows(), *_custom_folder_rows())
-        _memo_put(_location_rows_memo, scope, rows)
+        _memo_put(_location_rows_memo, scope, rows, gen = gen)
     for raw, path, recursive, kind in rows:
         listing = _memo_get(_location_listings_memo, (scope, kind, raw))
         if listing is not None and not any(True for _ in candidates(listing)):
@@ -234,6 +331,7 @@ def search_other_locations(
             recursive = recursive,
             kind = kind,
             listing = listing,
+            gen = gen,
         ) -> Optional[_T]:
             if listing is None:
                 if kind == "cache":
@@ -242,7 +340,7 @@ def search_other_locations(
                     )
                 else:
                     listing = _build_custom_folder_listing(path, recursive)
-                _memo_put(_location_listings_memo, (scope, kind, raw), listing)
+                _memo_put(_location_listings_memo, (scope, kind, raw), listing, gen = gen)
             for candidate in candidates(listing):
                 found = probe(candidate)
                 if found is not None:

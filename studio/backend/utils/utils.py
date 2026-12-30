@@ -572,6 +572,9 @@ def _hf_cache_roots() -> list:
     return roots
 
 
+_DEFAULT_HF_CACHE_ROOTS = _hf_cache_roots
+
+
 ST_WEIGHT_SUFFIXES = (".safetensors", ".bin")
 
 
@@ -587,20 +590,29 @@ def is_st_weight_name(basename: str) -> bool:
     return False
 
 
+def _has_loadable_st_weights(snapshot: Path, candidate: str) -> bool:
+    try:
+        if not any(is_st_weight_name(p.name) and p.is_file() for p in snapshot.rglob("*")):
+            return False
+    except OSError:
+        return False
+    # An alias lookup could validate another cache root's copy, not the one loaded.
+    return snapshot_is_loadable(snapshot, candidate)
+
+
 def cached_st_source(model_name: str) -> Optional[tuple]:
     """A literal slashless id often does not exist, so try candidates."""
     for candidate in st_repo_id_candidates(model_name):
         # Exact only: alias lookup could pair a snapshot with the wrong repo id.
-        snapshot = hf_cache_snapshot_dir_for_repo(candidate)
-        if snapshot is None:
+        if hf_cache_snapshot_dir_for_repo is not _DEFAULT_HF_CACHE_SNAPSHOT_DIR_FOR_REPO:
+            snapshot = hf_cache_snapshot_dir_for_repo(candidate)
+            if snapshot is not None and _has_loadable_st_weights(snapshot, candidate):
+                return (candidate, snapshot)
             continue
-        try:
-            if not any(is_st_weight_name(p.name) and p.is_file() for p in snapshot.rglob("*")):
-                continue
-        except OSError:
-            continue
-        # An alias lookup could validate another cache root's copy, not the one loaded.
-        if snapshot_is_loadable(snapshot, candidate):
+        snapshot = _find_snapshot_in_roots(
+            candidate, lambda snap, c = candidate: _has_loadable_st_weights(snap, c)
+        )
+        if snapshot is not None:
             return (candidate, snapshot)
     return None
 
@@ -622,44 +634,92 @@ def _repo_folder_name(repo_id: str) -> str:
     return repo_folder_name(repo_id = repo_id, repo_type = "model")
 
 
-def _snapshot_in_repo_dir(repo_dir: Path) -> Optional[Path]:
+def _safe_repo_folder_name(repo_id: str) -> Optional[str]:
     try:
-        ref = repo_dir / "refs" / "main"
-        if not ref.is_file():
-            return None
-        commit = ref.read_text(encoding = "utf-8").strip()
-        if not commit:
-            return None
-        snapshot = repo_dir / "snapshots" / commit
-        return snapshot if snapshot.is_dir() else None
-    # A torn refs file raises UnicodeDecodeError and must mean "not cached".
-    except (OSError, UnicodeDecodeError):
-        return None
-
-
-def _snapshot_in_root(cache_root: Path, repo_id: str) -> Optional[Path]:
-    try:
-        return _snapshot_in_repo_dir(cache_root / _repo_folder_name(repo_id))
+        return _repo_folder_name(repo_id)
     # HFValidationError is a ValueError: audio.cpp three-part ids have no cache dir.
     except (OSError, ValueError):
         return None
 
 
+def _snapshot_in_repo_dir(repo_dir: Path) -> Optional[Path]:
+    from core.inference.model_cache_search import snapshot_in_repo_dir
+
+    return snapshot_in_repo_dir(repo_dir)
+
+
+def _snapshot_in_root(cache_root: Path, repo_id: str) -> Optional[Path]:
+    folder_name = _safe_repo_folder_name(repo_id)
+    if folder_name is None:
+        return None
+    try:
+        return _snapshot_in_repo_dir(cache_root / folder_name)
+    except (OSError, ValueError):
+        return None
+
+
+def _iter_snapshots_in_root(cache_root: Path, repo_id: str):
+    folder_name = _safe_repo_folder_name(repo_id)
+    if folder_name is None:
+        return
+    from core.inference.model_cache_search import iter_hub_cache_snapshots
+
+    yield from iter_hub_cache_snapshots(cache_root, repo_id, folder_name = folder_name)
+
+
+def _find_snapshot_in_roots(repo_id: str, accept: Callable[[Path], bool]) -> Optional[Path]:
+    folder_name = _safe_repo_folder_name(repo_id)
+    if folder_name is None:
+        return None
+    for cache_root in _hf_cache_roots():
+        for snapshot in _iter_snapshots_in_root(cache_root, repo_id):
+            if accept(snapshot):
+                return snapshot
+    if _hf_cache_roots is _DEFAULT_HF_CACHE_ROOTS:
+        from core.inference import model_cache_search
+
+        return model_cache_search.find_snapshot_in_other_locations(
+            repo_id,
+            lambda snapshot: snapshot if accept(snapshot) else None,
+            folder_name = folder_name,
+        )
+    return None
+
+
 def hf_cache_snapshot_dir_for_repo(repo_id: str) -> Optional[Path]:
     """No aliases: naming which repo gave the weights needs this."""
-    for cache_root in _hf_cache_roots():
-        snapshot = _snapshot_in_root(cache_root, repo_id)
-        if snapshot is not None:
-            return snapshot
-    return None
+    return _find_snapshot_in_roots(repo_id, lambda _snap: True)
+
+
+_DEFAULT_HF_CACHE_SNAPSHOT_DIR_FOR_REPO = hf_cache_snapshot_dir_for_repo
 
 
 def hf_cache_snapshot_dir(model_name: str) -> Optional[Path]:
     for cache_root in _hf_cache_roots():
         for repo_id in st_repo_id_candidates(model_name):
-            snapshot = _snapshot_in_root(cache_root, repo_id)
-            if snapshot is not None:
+            for snapshot in _iter_snapshots_in_root(cache_root, repo_id):
                 return snapshot
+    candidates = [
+        repo_id
+        for repo_id in st_repo_id_candidates(model_name)
+        if _safe_repo_folder_name(repo_id) is not None
+    ]
+    if _hf_cache_roots is _DEFAULT_HF_CACHE_ROOTS and candidates:
+        from core.inference import model_cache_search
+
+        def _probe(target: tuple[Path, str]) -> Optional[Path]:
+            for snapshot in _iter_snapshots_in_root(target[0], target[1]):
+                return snapshot
+            return None
+
+        return model_cache_search.search_other_locations(
+            lambda listing: dict.fromkeys(
+                (hub_cache, repo_id)
+                for repo_id in candidates
+                for hub_cache in listing.caches_holding(repo_id)
+            ),
+            _probe,
+        )
     return None
 
 

@@ -54,9 +54,11 @@ def model_size_bytes() -> int | None:
 
 
 def _model_path() -> str | None:
-    snapshot = LlamaServerBackend._cached_snapshot_dir(RERANK_REPO)
-    path = snapshot / model_file() if snapshot is not None else None
-    return str(path) if path is not None and path.is_file() else None
+    target = model_file()
+    return LlamaServerBackend._find_cached_snapshot(
+        RERANK_REPO,
+        lambda snapshot: str(path) if (path := snapshot / target).is_file() else None,
+    )
 
 
 def downloaded() -> bool:

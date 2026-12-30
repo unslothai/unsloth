@@ -895,6 +895,7 @@ export interface LocalModelInfo {
   model_format?: string | null;
   opaque?: boolean;
   partial?: boolean;
+  size_bytes?: number | null;
   updated_at?: number | null;
   task?: string | null;
   audio_type?: string | null;

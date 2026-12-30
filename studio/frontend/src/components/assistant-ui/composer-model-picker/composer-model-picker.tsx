@@ -294,6 +294,7 @@ import {
   SECTION_LABEL,
   canUpdateGgufVariant,
   chooseQuant,
+  customCacheSnapshotOptions,
   dedupeRows,
   discoverListsCheckpoints,
   discoverUsesFallback,
@@ -459,15 +460,17 @@ function loraFormat(lora: LoraModelOption): FormatTone {
     lora.isGguf ||
     lora.ggufBase ||
     lora.exportType === "gguf" ||
-    LOOKS_GGUF.test(lora.id)
+    (lora.isGguf !== false && LOOKS_GGUF.test(lora.id))
   ) {
     return "gguf";
   }
   if (lora.source !== "local" && lora.exportType !== "merged") {
     return "adapter";
   }
-  return MLX_PATH_SEGMENT.test(lora.id) ||
-    localRowIsMlx({ id: lora.id, display_name: lora.name, source: lora.localSource })
+  const mlxTarget =
+    lora.localSource === "hf_cache" ? (lora.modelId ?? lora.name) : lora.id;
+  return MLX_PATH_SEGMENT.test(mlxTarget) ||
+    localRowIsMlx({ id: mlxTarget, display_name: lora.name, source: lora.localSource })
     ? "mlx"
     : "checkpoint";
 }
@@ -483,6 +486,9 @@ function loraDetail(lora: LoraModelOption): string {
 }
 
 function loraNeedsQuant(lora: LoraModelOption): boolean {
+  if (lora.isGguf === false) {
+    return false;
+  }
   return (
     !lora.isDirectGguf &&
     !lora.ggufBase &&
@@ -2736,8 +2742,12 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         resumable: repo.partial_resumable === true,
       });
     }
-    const exportVariants = exportVariantLabels(loraModels ?? []);
-    for (const lora of loraModels ?? []) {
+    const localAndLoraModels: LoraModelOption[] = [
+      ...(loraModels ?? []),
+      ...customCacheSnapshotOptions(inventory.localModels),
+    ];
+    const exportVariants = exportVariantLabels(localAndLoraModels);
+    for (const lora of localAndLoraModels) {
       // Trained native-audio checkpoints load only as merged exports; on-disk full ones always load.
       if (
         (lora.audioType &&
@@ -2908,6 +2918,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     hiddenIds,
     inventory.cachedGguf,
     inventory.cachedModels,
+    inventory.localModels,
     npuModels,
     loraModels,
     loadedModels,
@@ -2983,7 +2994,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new inventory is the trigger, not an input.
   const quantsEpoch = useMemo(
     () => ({ open }),
-    [open, inventory.cachedGguf, loraList],
+    [open, inventory.cachedGguf, inventory.localModels, loraList],
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: cache invalidation restarts the scan.
   useEffect(() => {
@@ -3033,6 +3044,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     };
   }, [online, everOpened, rows, loraList, scanVersion, cachedModelById]);
   const cachedRefresh = useDeviceInventoryStore((s) => s.cachedGguf.refreshedAt);
+  const localModelsRefresh = useDeviceInventoryStore((s) => s.localModels.refreshedAt);
   // A later read of a row replaces an earlier one.
   const quantReads = useRef(new Map<string, QuantRead>());
   useEffect(() => {
@@ -3058,7 +3070,11 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       if (!target || !(local || row.kind === "gguf")) {
         return [];
       }
-      const list = local ? loraList : cachedRefresh;
+      const list = local
+        ? row.lora?.localSource === "hf_cache"
+          ? localModelsRefresh
+          : loraList
+        : cachedRefresh;
       const last = quantReads.current.get(row.key);
       // Null while a rescan is pending: its answer, not this moment, is when to read again.
       if (last && (last.list === list || list === null)) {
@@ -3126,7 +3142,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         () => true,
       );
     })();
-  }, [open, prefetch, rows, cachedRefresh, loraList]);
+  }, [open, prefetch, rows, cachedRefresh, localModelsRefresh, loraList]);
 
   const isFavorite = useCallback(
     (row: Row) =>
@@ -4130,7 +4146,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       downloadUnloadableMlx(row);
       return;
     }
-    if (row.kind === "local" && row.lora?.isStrataPle) return;
+    if ((row.kind === "local" || row.kind === "localGguf") && row.lora?.isStrataPle) return;
     const seq = supersede();
     if (row.npu) {
       pickNpu(row, row.npu, seq);
@@ -5009,7 +5025,9 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     }
     const local =
       row.lora?.source === "local" ? localInfo.get(row.id) : undefined;
-    return local ? () => revealLocalModel(local.path, local.id) : undefined;
+    return local && local.source !== "hf_cache"
+      ? () => revealLocalModel(local.path, local.id)
+      : undefined;
   };
 
   const deleteFor = (row: Row) => {
@@ -5163,7 +5181,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
           (v) => v.quant === row.favoriteQuant?.toLowerCase(),
         )
       : undefined;
-    const pleTable = (row.kind === "gguf" || row.kind === "local") &&
+    const pleTable = (row.kind === "gguf" || row.kind === "local" || row.kind === "localGguf") &&
       (savedVariant?.is_strata_ple ?? row.lora?.isStrataPle);
     const headerUpdates = pickerRowUpdates(
       updateCandidates,
@@ -5239,7 +5257,11 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
             tabIndex={-1}
             id={`${OPTION_ID}-${index}`}
             aria-selected={isChosen}
-            aria-disabled={row.kind === "local" && pleTable ? true : undefined}
+            aria-disabled={
+              (row.kind === "local" || row.kind === "localGguf") && pleTable
+                ? true
+                : undefined
+            }
             data-row-index={index}
             data-active={rowActive ? "true" : undefined}
             data-current={rowCurrent ? "true" : undefined}

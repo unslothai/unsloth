@@ -471,6 +471,9 @@ def _invalidate_cache_views() -> None:
     from utils.cache_inventory import invalidate_hf_rooted_sizes
 
     invalidate_hf_rooted_sizes()
+    from core.inference.model_cache_search import invalidate_location_memos
+
+    invalidate_location_memos()
 
 
 def effective_cache_home() -> Path:
