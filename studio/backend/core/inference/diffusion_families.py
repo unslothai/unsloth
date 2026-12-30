@@ -3152,7 +3152,15 @@ def _small_mac_text_encoder_quant(encoders: tuple[tuple[str, str, str], ...]) ->
     from .diffusion_memory import _system_memory_mib
 
     total, _free = _system_memory_mib()
-    return "Q8_0" if total is not None and total <= _SMALL_MAC_MIB else None
+    if total is None or total > _SMALL_MAC_MIB:
+        return None
+    # A Mac that already has only the complete 16-bit file keeps it: no new download, same pictures for the same seed.
+    from .diffusion import DiffusionBackend
+
+    repo, large, _kind = encoders[0]
+    small = _with_text_encoder_quant(encoders, "Q8_0")[0][1]
+    on_disk = DiffusionBackend._hub_file_is_loadable
+    return None if on_disk(repo, large) and not on_disk(repo, small) else "Q8_0"
 
 
 def _with_text_encoder_quant(

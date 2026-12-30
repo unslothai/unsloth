@@ -14,14 +14,29 @@ from core.inference import diffusion_memory, sd_cpp_args, sd_cpp_backend as bk
 from core.inference.diffusion_families import detect_family
 from core.inference.sd_cpp_engine import SdCppCancelled
 
+from .test_sd_cpp_text_encoder_offline_cached_quant import _cache_file
+
 KLEIN_4B = ("unsloth/FLUX.2-klein-4B-GGUF", "flux-2-klein-4b-Q4_K_M.gguf")
 KLEIN_9B = ("unsloth/FLUX.2-klein-9B-GGUF", "flux-2-klein-9b-Q4_K_M.gguf")
+ENCODER_9B, BF16, Q8 = "unsloth/Qwen3-8B-GGUF", "Qwen3-8B-BF16.gguf", "Qwen3-8B-Q8_0.gguf"
 Z_IMAGE = ("unsloth/Z-Image-Turbo-GGUF", "z-image-turbo-Q4_K_M.gguf")
 KLEIN_3 = ("unsloth/flux-3-image-klein-GGUF", "flux-3-image-klein-Q4_K_M.gguf")
 
 
 @pytest.fixture
-def host(monkeypatch):
+def disk(monkeypatch, tmp_path):
+    """Studio's own model folder, empty; the shared one is empty too."""
+    import huggingface_hub.constants as hub_constants
+
+    live = tmp_path / "live"
+    live.mkdir()
+    monkeypatch.setattr("utils.hf_cache_settings.active_hf_hub_cache", lambda: str(live))
+    monkeypatch.setattr(hub_constants, "HF_HUB_CACHE", str(tmp_path / "empty"))
+    return live
+
+
+@pytest.fixture
+def host(monkeypatch, disk):
     monkeypatch.delenv(families.SD_CPP_TEXT_ENCODER_QUANT_ENV, raising = False)
     monkeypatch.setattr(diffusion_memory, "small_windows_radeon_pc", lambda: False)
     diffusion_compat._reset_inner_dim_cache()
@@ -90,6 +105,62 @@ def test_the_picked_precision_wins(host, monkeypatch):
     host(16)
     monkeypatch.setenv(families.SD_CPP_TEXT_ENCODER_QUANT_ENV, "bf16")
     assert _loaded_encoder(monkeypatch, KLEIN_9B) == "Qwen3-8B-BF16.gguf"
+
+
+def _half_a_file(disk, name):
+    """What an interrupted download leaves: a part under blobs, and a snapshot link to a blob that is not there."""
+    blobs = disk / "models--unsloth--Qwen3-8B-GGUF" / "blobs"
+    blobs.mkdir(parents = True)
+    (blobs / "abc.incomplete").write_bytes(b"gg")
+    link = _cache_file(disk, ENCODER_9B, name)
+    link.unlink()
+    try:
+        link.symlink_to(blobs / "abc")
+    except OSError:
+        pass  # Windows without the right to make links: the snapshot then holds nothing
+
+
+@pytest.mark.parametrize(
+    ("there", "encoder"), [((), Q8), ((BF16,), BF16), ((Q8,), Q8), ((BF16, Q8), Q8)]
+)
+def test_a_small_mac_keeps_the_16_bit_encoder_it_already_has(
+    host, disk, monkeypatch, there, encoder
+):
+    host(16)
+    for name in there:
+        _cache_file(disk, ENCODER_9B, name)
+    assert _loaded_encoder(monkeypatch, KLEIN_9B) == encoder
+
+
+def test_half_a_16_bit_encoder_counts_as_not_there(host, disk, monkeypatch):
+    host(16)
+    _half_a_file(disk, BF16)
+    assert _loaded_encoder(monkeypatch, KLEIN_9B) == Q8
+
+
+def test_the_answer_stays_the_same_while_the_8_bit_encoder_arrives(host, disk):
+    host(16)
+    fam = detect_family(KLEIN_9B[0])
+    ask = lambda: families.sd_cpp_text_encoders_for(fam, *KLEIN_9B)[0][1]
+    before = ask()
+    _half_a_file(disk, Q8)
+    during = ask()
+    (disk / "models--unsloth--Qwen3-8B-GGUF" / "blobs" / "abc").write_bytes(b"gguf")
+    assert (before, during, ask()) == (Q8, Q8, Q8)
+
+
+def test_the_picked_precision_wins_over_the_file_on_the_disk(host, disk, monkeypatch):
+    host(16)
+    _cache_file(disk, ENCODER_9B, BF16)
+    monkeypatch.setenv(families.SD_CPP_TEXT_ENCODER_QUANT_ENV, "q8_0")
+    assert _loaded_encoder(monkeypatch, KLEIN_9B) == Q8
+
+
+@pytest.mark.parametrize(("gib", "mac"), [(36, True), (16, False)])
+def test_the_8_bit_file_on_the_disk_changes_nothing_elsewhere(host, disk, monkeypatch, gib, mac):
+    host(gib, mac = mac)
+    _cache_file(disk, ENCODER_9B, Q8)
+    assert _loaded_encoder(monkeypatch, KLEIN_9B) == BF16
 
 
 def test_an_unread_memory_size_keeps_the_16_bit_encoder(host, monkeypatch):
