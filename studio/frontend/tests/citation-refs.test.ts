@@ -311,7 +311,7 @@ test("an amount the passage gives to something else is not cited", () => {
   );
   const battery = "The Falcon speaker has a battery life of 14 hours at half volume.";
   const loud = "The Falcon speaker has a battery life of 9 hours at full volume. ";
-  assert.equal(cited(battery, loud + "During playback the Falcon speaker lasts for 14 hours at half volume."), " [1]");
+  assert.equal(cited(battery, loud + "During playback the Falcon speaker lasts for 14 hours at half volume."), " 【source:1】");
   assert.equal(cited(battery, loud + "The Harbor speaker has a battery life of 14 hours at half volume."), "");
   assert.equal(cited("The Falcon speaker plays for 14 hours.", "The Falcon speaker plays for 9 hours. The Harbor speaker plays for 14 hours."), "");
   assert.equal(
