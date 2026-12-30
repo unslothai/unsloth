@@ -6,16 +6,17 @@ import test from "node:test";
 
 import type { Element } from "hast";
 import { createMathPlugin } from "@streamdown/math";
-import { createElement } from "react";
+import * as React from "react";
+import * as jsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Streamdown, defaultRehypePlugins } from "streamdown";
 
 import { registerBundlerResolver } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 registerBundlerResolver();
-const { chartOf, datedListOf, figuresIn, galleryOf } = await import(
-  "../src/components/assistant-ui/reply-shapes.ts"
-);
+const shapes = await import("../src/components/assistant-ui/reply-shapes.ts");
+const { chartOf, datedListOf, figuresIn, galleryOf } = shapes;
 const { rehypeAutoDirection } = await import("../src/components/assistant-ui/rehype-auto-direction.ts");
 
 function nodeOf(tag: "ol" | "p" | "table" | "ul", markdown: string): Element {
@@ -26,7 +27,7 @@ function nodeOf(tag: "ol" | "p" | "table" | "ul", markdown: string): Element {
   };
   const rehypePlugins = [...Object.values(defaultRehypePlugins), rehypeAutoDirection];
   renderToStaticMarkup(
-    createElement(Streamdown, {
+    React.createElement(Streamdown, {
       mode: "static", components: { [tag]: seen }, rehypePlugins,
       plugins: { math: createMathPlugin({ singleDollarTextMath: true }) },
     }, markdown),
@@ -52,6 +53,22 @@ test("a table with one short row that holds a number is a group of figures", () 
     "an empty cell": [["a", "b"], ["1", ""]],
   };
   for (const [name, rows] of Object.entries(near)) assert.equal(figures(...rows), 0, name);
+});
+
+test("timeline separators never hide losses", () => {
+  const { ReplyListItem } = loadWithStubs<typeof import("../src/components/assistant-ui/reply-shape-blocks.tsx")>(
+    new URL("../src/components/assistant-ui/reply-shape-blocks.tsx", import.meta.url), {
+      react: React, "react/jsx-runtime": jsxRuntime, "@/lib/utils": { cn: () => "" },
+      "@/i18n": {}, "@hugeicons/core-free-icons": {}, "@hugeicons/react": {},
+      "./reply-shapes": shapes,
+      "./reply-shapes-context": { ReplyShapesContext: React.createContext({ timeline: { items: ["1:1", "2:1", "3:1"] } }) },
+    },
+  );
+  const html = renderToStaticMarkup(React.createElement(Streamdown, {
+    mode: "static", components: { li: ReplyListItem },
+  }, "- **2022:** -12%\n- **2023** -.5%\n- **2024** - loss"));
+  const visible = html.replace(/<span class="aui-timeline-separator">.*?<\/span>/g, "").replace(/<[^>]+>/g, "");
+  assert.match(visible, /2022\s*-12%\s*2023\s*-\.5%\s*2024\s*loss/);
 });
 
 test("a list of three or more items that begin with a bold date is a timeline", () => {

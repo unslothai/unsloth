@@ -50,7 +50,7 @@ function sameBlock(before: BlockProps, after: BlockProps): boolean {
   );
 }
 
-const SEPARATOR = /^\s*[:：–—-]\s*/;
+const SEPARATOR = /^\s*(?:[:：–—]|-(?=\s|$))\s*/;
 const SEPARATOR_IN_DATE = /\s*[:：]\s*$/;
 
 function withDate(content: ReactNode): ReactNode {
@@ -78,7 +78,7 @@ function withDate(content: ReactNode): ReactNode {
     ),
   );
   const text: unknown = children[at + 1];
-  const after = typeof text === "string" ? SEPARATOR.exec(text) : null;
+  const after = !inside && typeof text === "string" ? SEPARATOR.exec(text) : null;
   if (typeof text === "string" && after) {
     children[at + 1] = (
       <Fragment key="text">

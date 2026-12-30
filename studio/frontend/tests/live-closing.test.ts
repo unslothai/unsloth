@@ -56,6 +56,15 @@ test("text that is right, unfinished or no live block stays as it is", () => {
   for (const text of same) assert.equal(closeLiveBlocks(text), text, text);
 });
 
+test("examples inside a live page stay in that page", () => {
+  for (const tag of ["textarea", "pre", "script"]) {
+    const body = `<${tag}>\n${RUN}svg live\n<svg/>\n${RUN}</${tag}>\n<button>Try it</button>`;
+    const reply = block("html live", body);
+    assert.equal(closeLiveBlocks(reply), reply);
+    assert.deepEqual(findLiveFences(reply, true).map((page) => page.source), [body]);
+  }
+});
+
 test("while a reply arrives, a closed block stays closed", () => {
   for (const ending of ["\n\n", RUN + "\n\n", " " + RUN + " ", "\n" + RUN + "\n\n", "\n"]) {
     const reply = `${open("svg live", SVG)}${ending}${WORDS}\n\n${RUN}py\nx\n${RUN}`;

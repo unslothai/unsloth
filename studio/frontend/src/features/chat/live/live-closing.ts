@@ -8,7 +8,7 @@ const FENCE_LINE = "^([ \\t]*(?:(?:[-*+]|\\d{1,9}[.)])[ \\t]+)*)(`{3,}|~{3,}(?!~
 const FILE_NAME_RE = /^\s*[^\s<`][^\r\n<`]*?\.html?(?=[ \t]*(?:`{3,}|~{3,}|\r?\n|$))/i;
 // In a comment, a script or an attribute, </html> isn't the end of the page.
 const PAGE_PART_RE =
-  /<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|title)\b[^<>]*>([\s\S]*?)(?:<\/\1\s*>|$)|<[a-z][^\s/<>"']*(?=[\s/>"'])(?:"[^"]*"|'[^']*'|[^"'<>])*>|<\/(?:html|svg)\s*>/gi;
+  /<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|title|pre|code)\b[^<>]*>([\s\S]*?)(?:<\/\1\s*>|$)|<[a-z][^\s/<>"']*(?=[\s/>"'])(?:"[^"]*"|'[^']*'|[^"'<>])*>|<\/(?:html|svg)\s*>/gi;
 const RUN_BEHIND_RE = /^[ \t]*(?:`{3,}|~{3,})[ \t]*/;
 const RUN_BEHIND_CODE_RE = /(?:<\/[a-z][\w:.-]*\s*>|\/>|-->|[};)])(?=[ \t]*(`{3,}|~{3,})[ \t]*$)/gim;
 const TWO_RUNS_RE = /^[ \t]*(?:`{3,}|~{3,})[^\r\n]*(?:`{3}|~{3})/;
@@ -19,6 +19,14 @@ const WORD_TAG_RE = /^<\/?(?:b|br|code|em|i|kbd|mark|small|strong|sub|sup|u)\s*\
 const PARAGRAPH_RE = /^[ \t]*\r?\n[ \t]*\r?\n/;
 
 type Ending = { at: number; skip: number };
+
+function insideExample(prefix: string): boolean {
+  // The prefix ends in a newline. Only an unfinished tag body or comment can consume it.
+  for (const part of prefix.matchAll(PAGE_PART_RE)) {
+    if (part.index + part[0].length === prefix.length) return true;
+  }
+  return false;
+}
 
 function goesOn(rest: string): boolean {
   for (const [found] of rest.matchAll(TAG_BELOW_RE)) {
@@ -81,14 +89,20 @@ export function closeLiveBlocks(text: string): string {
     const [line, indent, run, info] = open;
     const from = open.index + line.length;
     const isLive = !indent.trim() && mayHoldLive(line);
+    const html = isLive && fenceLanguage(info).toLowerCase() === "html";
     let stop = nextFence(from);
     let closed = false;
+    let example = false;
     while (stop) {
       closed = !stop[1].trim() && !stop[3].trim() && stop[2].startsWith(run) && stop[1].length <= indent.length + 3;
-      if (closed || (isLive && stop[2].startsWith(run) && mayHoldLive(stop[0]))) break;
+      if (closed) break;
+      if (isLive && !example && stop[2].startsWith(run) && mayHoldLive(stop[0])) {
+        example = html && insideExample(text.slice(from, stop.index));
+        if (!example) break;
+      }
       stop = nextFence(stop.index + stop[0].length);
     }
-    const recover = isLive && !(closed && fenceLanguage(info).toLowerCase() === "html");
+    const recover = isLive && !example && !(closed && html);
     const body = recover ? text.slice(from, stop?.index) : "";
     let ending = recover ? endingOf(info, body, run) : null;
     if (isLive && stop && !closed) ending ??= { at: body.trimEnd().length, skip: 0 };
