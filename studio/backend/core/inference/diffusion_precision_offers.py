@@ -19,6 +19,8 @@ from .diffusion_precision import (
 
 H3_VIDEO = "minimax-h3"
 H3_IMAGE = "minimax-h3-image"
+# Its loader's QUANT_SCHEMES; importing that module pulls in diffusers.
+H3_IMAGE_SCHEMES = ("int8", "fp8")
 
 TE_LABELS = {
     TE_QUANT_FP8: "FP8 (storage)",
@@ -178,10 +180,9 @@ def transformer_refusal(
             f"{'is' if len(hosted) == 1 else 'are'} published"
         )
     if name == H3_IMAGE:
-        from .diffusion_minimax_h3_image import QUANT_SCHEMES
-        if scheme in QUANT_SCHEMES:
+        if scheme in H3_IMAGE_SCHEMES:
             return None
-        return f"{_label(fam)} runs {' or '.join(s.upper() for s in QUANT_SCHEMES)} transformer weights only"
+        return f"{_label(fam)} runs {' or '.join(s.upper() for s in H3_IMAGE_SCHEMES)} transformer weights only"
     attr = getattr(fam, "denoiser_attr", "transformer")
     if attr != "transformer":
         return f"{_label(fam)} has a {attr}, and Studio's low precisions cover transformers only"

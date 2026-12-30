@@ -4,6 +4,9 @@
 from __future__ import annotations
 
 import contextlib
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -260,6 +263,35 @@ def test_the_list_needs_no_card_no_hub_and_no_torchao_import(card, monkeypatch):
     h3 = offers.text_encoder_options(VIDEO["minimax-h3"], model_kind = "pipeline", target = None)
     assert h3["int8"] is None and h3["fp8"]
     assert offers.text_encoder_options(None, model_kind = "pipeline") is None
+
+
+def test_the_lists_import_no_media_library():
+    """The plan route asks on the event loop."""
+    code = """
+import sys, torch
+from core.inference import diffusion_families, video_families
+from core.inference import diffusion_precision_offers as offers
+from core.inference.diffusion_device import diffusion_device_target_from_torch_device
+torch.cuda.get_device_capability = lambda *a, **k: (8, 9)
+target = diffusion_device_target_from_torch_device("cuda", torch.bfloat16)
+before = set(sys.modules)
+for module in (video_families, diffusion_families):
+    for fam in next(v for v in vars(module).values() if isinstance(v, tuple) and v and hasattr(v[0], "base_repo")):
+        offers.text_encoder_options(fam, model_kind = "pipeline", base = fam.base_repo, target = target)
+        for scheme in ("int8", "fp8", "mxfp8"):
+            offers.transformer_refusal(fam, scheme, model_kind = "pipeline", base = fam.base_repo, target = target)
+print("NEW", sorted({"torchao", "diffusers", "transformers"} & (set(sys.modules) - before)), torch.cuda.is_initialized())
+"""
+    root = Path(offers.__file__).parents[2]
+    done = subprocess.run(
+        [sys.executable, "-c", code], cwd = root, capture_output = True, text = True, timeout = 300
+    )
+    assert "NEW [] False" in done.stdout, done.stdout + done.stderr
+
+
+def test_the_h3_image_schemes_are_its_loaders():
+    from core.inference.diffusion_minimax_h3_image import QUANT_SCHEMES
+    assert offers.H3_IMAGE_SCHEMES == QUANT_SCHEMES
 
 
 def _transformer(
