@@ -26,6 +26,7 @@ from .hub_reachability import (
 logger = get_logger(__name__)
 
 SERVER_ERROR_SECONDS = 60.0
+# Short: a network that is back must not leave a load with the family's default base.
 DECIDING_SECONDS = 60.0
 SLOW_SECONDS = 5.0
 LISTINGS, FILES = "listings", "files"
