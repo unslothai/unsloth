@@ -16,6 +16,7 @@ __all__ = [
     "no_missing_weight_check",
     "lost_weights",
     "missing_media_parts",
+    "stop_for_mlx_checkpoint",
 ]
 
 # Per thread: the checks that were started, oldest first.
@@ -355,3 +356,30 @@ def adapter_must_fit(adapter_name):
             hook["users"] -= 1
             if hook["users"] == 0:
                 PeftModel.load_adapter = hook["original"]
+
+
+def stop_for_mlx_checkpoint(
+    quant,
+    model_name,
+    token = None,
+):
+    """MLX writes its bits and group size as a quantization_config without a method, which nothing here can read."""
+    if not isinstance(quant, dict) or quant.get("quant_method"):
+        return
+    if "bits" not in quant or "group_size" not in quant:
+        return
+    original = None
+    if not os.path.exists(str(model_name)):
+        try:
+            from huggingface_hub import HfApi
+
+            card = HfApi().model_info(model_name, token = token, timeout = 5).card_data
+            original = getattr(card, "base_model", None)
+            original = original[0] if isinstance(original, list) and original else original
+        except Exception:
+            pass
+    instead = f'"{original}"' if isinstance(original, str) else "the original model"
+    raise ValueError(
+        f"Unsloth: `{model_name}` is quantized for MLX, which only runs on a Mac with Apple Silicon. "
+        f"Load {instead} instead, with `load_in_4bit = True` if memory is short."
+    )
