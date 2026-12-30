@@ -38,6 +38,20 @@ function attr(node: PasteNode, name: string): string {
   return node.getAttribute?.(name) ?? "";
 }
 
+// Wikipedia keeps a formula's TeX beside its MathML, older wikis in a picture's alt text.
+function wikiMath(node: PasteNode): string {
+  let source: unknown = attr(node, "alt");
+  try {
+    source ||= JSON.parse(attr(node, "data-mw")).body.extsrc;
+  } catch {
+    return "";
+  }
+  if (typeof source !== "string") return "";
+  const style = /^\\(?:display|text)style\b\s*/;
+  const tex = source.trim().replace(/^\{(\\(?:display|text)style\b[\s\S]*)\}$/, "$1").replace(style, "").trim();
+  return tex && `$${tex}$`;
+}
+
 function elements(node: PasteNode): PasteNode[] {
   return Array.from(node.childNodes).filter((child) => child.nodeType === 1);
 }
@@ -316,6 +330,8 @@ function convert(node: PasteNode, parent: Ctx): string {
   }
   if (node.nodeType !== 1) return "";
   const tag = node.nodeName.toUpperCase();
+  const formula = (tag === "MATH" || tag === "IMG") && attr(node, "class").includes("mwe-math") && wikiMath(node);
+  if (formula) return formula;
   if (SKIP.has(tag)) return "";
   const style = attr(node, "style").toLowerCase();
   const ctx = resolve(node, parent);

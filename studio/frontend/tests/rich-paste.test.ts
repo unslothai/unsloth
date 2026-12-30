@@ -48,6 +48,18 @@ test("spaces inside a link's tag still separate it from its neighbours", () => {
   assert.equal(htmlNodeToMarkdown(body), "Read [the docs](https://unsloth.ai/docs) now");
 });
 
+test("a Wikipedia formula keeps its TeX, and other pictures stay out", () => {
+  const shown = el("msup", el("mi", "x"), el("mn", "2"));
+  const math = (data: string) => el("math", { class: "mwe-math-element mwe-math-element-inline", "data-mw": data }, shown);
+  const tex = (extsrc: string) => math(JSON.stringify({ name: "math", attrs: {}, body: { extsrc } }));
+  const picture = (alt: string) => el("img", { class: "mwe-math-fallback-image-inline mw-invert", alt });
+  const says = (...kids: Child[]) => htmlNodeToMarkdown(el("body", el("p", "So ", ...kids, ".")));
+  assert.equal(says(tex("\\textstyle ax^2 + bx + c = 0"), " and ", tex("x^2")), "So $ax^2 + bx + c = 0$ and $x^2$.");
+  assert.equal(says(picture("{\\displaystyle \\pi r^{2}}"), " and ", picture("x")), "So $\\pi r^{2}$ and $x$.");
+  assert.equal(says(math(""), " or ", math("{}"), " or ", el("math", shown)), "So x2 or x2 or x2.");
+  assert.equal(says("round", el("img", { alt: "A circle" })), "So round.");
+});
+
 test("unsafe or relative links paste as their text only", () => {
   const body = el("body", el("a", { href: "javascript:alert(1)" }, "click"), " ", el("a", { href: "/relative" }, "here"));
   assert.equal(htmlNodeToMarkdown(body), "click here");
