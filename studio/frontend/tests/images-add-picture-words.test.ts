@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { handler } from "./helpers/page-code.ts";
+import { handler, passed } from "./helpers/page-code.ts";
 
 const OLD = "turn it into a pencil drawing";
 const TYPED = "make the sky purple";
@@ -146,4 +146,43 @@ test("Undo keeps edits made after the picture arrived", () => {
   now.words.edit = "make the sky purple and add stars";
   now.undo[0]();
   assert.equal(now.words.edit, "make the sky purple and add stars");
+});
+
+test("a viewer edit follows the picture into the supported workflow and offers guarded Undo", () => {
+  for (const tool of ["edit", "transform", "reference"]) {
+    const draft = "Keep the colours.\nDarken the edges.";
+    let text = OLD;
+    const undo: (() => void)[] = [];
+    const apply = handler<Run>("features/images/images-page.tsx", "applyEditSource", {
+      isWorkflowEnabled: (id: string) => id === tool,
+      latestPrompts: { current: { [tool]: OLD } },
+      setPromptFor: (id: string, value: string | ((before: string) => string)) => {
+        assert.equal(id, tool);
+        text = typeof value === "function" ? value(text) : value;
+      },
+      toast: Object.assign(
+        (_said: string, { action }: { action: { onClick: () => void } }) => undo.push(action.onClick),
+        { success: () => {} },
+      ),
+    });
+    apply("data:,x", undefined, undefined, "  ");
+    assert.equal(text, OLD);
+    assert.equal(undo.length, 0);
+    apply("data:,x", undefined, undefined, draft);
+    assert.equal(text, draft);
+    undo.pop()?.();
+    assert.equal(text, OLD);
+    apply("data:,x", undefined, undefined, draft);
+    text = "New typing";
+    undo.pop()?.();
+    assert.equal(text, "New typing");
+    const select = passed<Run>("features/create/wall-viewer.tsx", "DropdownMenuItem", "onClick", {
+      id: tool,
+      editPrompt: { current: draft },
+      editLibraryImage: (_navigate: unknown, _item: unknown, requested: unknown, prompt: unknown) =>
+        apply("data:,x", undefined, requested, prompt),
+    });
+    select();
+    assert.equal(text, draft);
+  }
 });

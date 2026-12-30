@@ -1261,12 +1261,21 @@ def _printed_by(call: dict, rows: list[dict]) -> Optional[str]:
     return next((_text_of(m)[:200] for m in own), None)
 
 
+def _document_results(messages) -> tuple[int, ...]:
+    return tuple(
+        hash(_text_of(message))
+        for message in messages
+        if message.get("role") == "tool" and message.get("name") == "search_knowledge_base"
+    )
+
+
 class _Sent(NamedTuple):
     """How a run's prompt began after its newest cut; ``cut`` is the last call that went, if any."""
 
     cut: Optional[dict]
     printed: Optional[str]
     said: list[tuple]
+    documents: tuple[int, ...]
     before: list[dict]
     request: dict
     between: list[dict]
@@ -1372,6 +1381,7 @@ class TurnRecord:
                 cut,
                 _printed_by(cut, results) if cut else None,
                 _said(source, self._unsaved),
+                _document_results(chain(source, turn[:place], results)),
                 sent[:start],
                 sent[start],
                 sent[start + 1 : end],
@@ -1458,6 +1468,8 @@ class TurnRecord:
             return None
         rows = messages[asked + 1 :]
         run = rows_after_cut(rows, sent.cut)
+        if run and sent.documents != _document_results(islice(messages, len(messages) - len(run))):
+            return None
         if run and self._unsaved and sent.cut:
             gone = rows[: len(rows) - len(run)]
             call = next(c for m in reversed(gone) for c in reversed(m.get("tool_calls") or ()))

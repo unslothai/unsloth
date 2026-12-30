@@ -8741,6 +8741,8 @@ export const tr = {
         "Bir karşılaştırma adımı başarısız oldu; kalan istemler gönderilmedi.",
       queueProgress: "İstem {current} / {total}",
       queuePausedDescription: "Sonraki istem gönderilemedi. Yeniden denemek için sırayı sürdürün.",
+      messageNotSent: "Mesaj gönderilmedi",
+      documentFailedDescription: "{name} işlenemedi. Yine de bu dosya olmadan gönderebilirsiniz.",
       messageNotQueued: "Mesaj sıraya alınmadı",
       messageNotQueuedDescription: "Sohbet veya ayarlar değişti. Yeniden gönderin.",
       queueStartFailed: "İstem sırası başlatılamadı",

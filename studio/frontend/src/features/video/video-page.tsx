@@ -1961,6 +1961,11 @@ function VideoGenerator({
     if (has) restoredSizeRef.current = false;
   }, [autoMatchSource, canvasSource, keepsCanvas, matchedResolution]);
 
+  const restoredClipLanded = useCallback(
+    (loaded: VideoStatus | null) =>
+      restoredClip.current !== null && restoredModelLanded(restoredClip.current, loaded, ggufQuantLabel),
+    [],
+  );
   const prevFamilyRef = useRef<string | null>(null);
   const prevFpsRef = useRef(fps);
   useEffect(() => {
@@ -1972,7 +1977,7 @@ function VideoGenerator({
       familySeeded.current,
       videoPresets.storedRecipe,
       pickRecipeSuperseded.current?.() ?? false,
-    );
+    ) && !restoredClipLanded(status);
     if (familyChanged && loadedFamily && applyFamilyDefault && !resolutionChosen.current) {
       const firstSize: [number, number] | null | undefined =
         residentWidth && residentHeight
@@ -2004,8 +2009,9 @@ function VideoGenerator({
     residentHeight,
     residentWidth,
     resolutionPresets,
+    restoredClipLanded,
     showResolution,
-    status?.defaults,
+    status,
     videoPresets.storedRecipe,
   ]);
 
@@ -2028,11 +2034,12 @@ function VideoGenerator({
     if (!modelChanged && loadedModelKey && formerDefaults.current) formerDefaults.current.model = loadedModelId;
     if (modelChanged && loadedModelKey && defaultSteps != null && defaultGuidance != null) {
       setPendingModelDefaults(null);
+      const landed = restoredClipLanded(status);
       const applyDefaults = shouldApplyModelDefaults(
         modelSeeded.current,
         videoPresets.storedRecipe,
         pickRecipeSuperseded.current?.() ?? false,
-      );
+      ) && !landed;
       const former = formerDefaults.current;
       const reloaded = pickRecipeSuperseded.current == null && former?.model === loadedModelId;
       const startsAt = { steps: residentSteps ?? defaultSteps, guidance: residentGuidance ?? defaultGuidance };
@@ -2046,7 +2053,7 @@ function VideoGenerator({
       pickRecipeSuperseded.current = null;
       modelSeeded.current = true;
       const restored = restoredClip.current;
-      if (restored && !applyDefaults && restoredModelLanded(restored, status, ggufQuantLabel)) {
+      if (restored && landed) {
         restoredClip.current = null;
         const { fps: clipFps } = restored.recipe;
         if (clipFps && fpsOptions?.includes(clipFps)) setPickedFps(clipFps);
@@ -2076,6 +2083,7 @@ function VideoGenerator({
     residentSteps,
     loadedModelId,
     loadedModelKey,
+    restoredClipLanded,
     setPickedFps,
     status,
     videoPresets.storedRecipe,
@@ -4402,13 +4410,14 @@ function VideoGenerator({
       }
     },
     tools: [
-      { id: "create", label: "Create", icon: FlimSlateIcon },
-      { id: "animate", label: "Animate", icon: ImageIcon },
-      { id: "continue", label: "Continue", icon: ArrowRight02Icon },
+      { id: "create", label: "Create", icon: FlimSlateIcon, hint: "Generate videos from prompts" },
+      { id: "animate", label: "Animate", icon: ImageIcon, hint: "Turn a picture into a video" },
+      { id: "continue", label: "Continue", icon: ArrowRight02Icon, hint: "Make the next part of a clip" },
       {
         id: "restyle",
         label: "Restyle",
         icon: MagicWand01Icon,
+        hint: "Redraw a clip in another style",
         needsPyTorch: nativeOnly,
         blocked: nativeOnly
           ? "Restyling a video needs the full install."
