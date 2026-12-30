@@ -367,46 +367,49 @@ test("a slow running snapshot cannot undo a job failure or cancel a second send"
   }
 });
 
-test("a refresh that lists the failure first keeps the row retryable", async () => {
-  let listed = false;
-  let release = () => {};
-  const polled = new Promise<void>((resolve) => {
-    release = resolve;
+for (const late of ["upload", "job poll"]) {
+  test(`a failure listed before the ${late} response reports once and stays retryable`, async () => {
+    const release = deferred<void>();
+    let listed = false;
+    const app = harness({
+      api: {
+        uploadThreadDocument: async () => {
+          if (late === "upload") await release.promise;
+          return { documentId: "doc", jobId: "job", filename: "report.pdf" };
+        },
+      },
+      events: async function* () {
+        if (late === "upload") yield { type: "error", error: "Invalid PDF" };
+      },
+      getJob: async () => {
+        await release.promise;
+        return { id: "job", documentId: "doc", status: "failed", error: "Invalid PDF" };
+      },
+      list: async () => listed ? [row({ id: "doc", filename: "report.pdf", status: "failed" })] : [],
+    });
+    try {
+      const hook = app.render();
+      await flush();
+      const uploading = hook.upload([report()]);
+      await flush();
+      listed = true;
+      await app.render().refresh({ quiet: true });
+      assert.deepEqual(app.failed, ["report.pdf"]);
+      release.resolve();
+      await uploading;
+      await flush();
+      const after = app.render();
+      assert.deepEqual(app.failed, ["report.pdf"]);
+      assert.deepEqual(
+        after.documents.map(({ id, status }) => ({ id, status })),
+        [{ id: "doc", status: "failed" }],
+      );
+      assert.equal(after.canRetry("doc"), true);
+    } finally {
+      app.dispose();
+    }
   });
-  const app = harness({
-    events: async function* () {},
-    // The job poll answers only after the list has already reported the failure.
-    getJob: async () => {
-      await polled;
-      return { id: "job", documentId: "doc", status: "failed", error: "Invalid PDF" };
-    },
-    list: async () =>
-      listed
-        ? ([{ id: "doc", filename: "report.pdf", status: "failed", error: "Invalid PDF" }] as unknown as RagDocument[])
-        : [],
-  });
-  try {
-    let hook = app.render();
-    await flush();
-    const uploading = hook.upload([report()]);
-    await flush();
-    listed = true;
-    await app.render().refresh({ quiet: true });
-    await flush();
-    release();
-    await uploading;
-    await flush();
-    hook = app.render();
-    assert.deepEqual(app.failed, ["report.pdf"]);
-    assert.deepEqual(
-      hook.documents.map(({ id, status }) => ({ id, status })),
-      [{ id: "doc", status: "failed" }],
-    );
-    assert.equal(hook.canRetry("doc"), true);
-  } finally {
-    app.dispose();
-  }
-});
+}
 
 test("a refused upload stays as a failed chip and Retry sends the same file again", async () => {
   const app = harness({ failUploads: 1 });

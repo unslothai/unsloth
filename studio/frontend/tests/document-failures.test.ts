@@ -16,17 +16,24 @@ test("a document that had failed before the chat opened is not reported", () => 
 
 test("a failure is reported once, whether the list or the page sees it first", () => {
   const failures = createDocumentFailures();
-  failures.started("doc");
+  failures.started("doc", "job");
   assert.equal(failures.listed([row("doc", "failed")])?.id, "doc");
   assert.equal(failures.failed("doc"), false);
 });
 
 test("a retried document that fails again is reported again", () => {
   const failures = createDocumentFailures();
-  failures.started("doc");
+  failures.started("doc", "first");
   assert.equal(failures.failed("doc"), true);
   assert.equal(failures.listed([row("doc", "failed")]), undefined);
-  failures.started("doc");
+  failures.started("doc", "second");
+  assert.equal(failures.failed("doc"), true);
+});
+
+test("a first list taken during a local upload cannot hide its failure", () => {
+  const failures = createDocumentFailures();
+  assert.equal(failures.listed([row("doc", "failed")]), undefined);
+  failures.started("doc", "job");
   assert.equal(failures.failed("doc"), true);
 });
 

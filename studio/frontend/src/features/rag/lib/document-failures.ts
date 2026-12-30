@@ -4,32 +4,34 @@
 type Row = { id: string; filename: string; status: string };
 
 export function createDocumentFailures() {
-  const reported = new Set<string>();
-  const local = new Set<string>();
+  const failures = new Map<string, "baseline" | "reported">();
+  const jobs = new Map<string, string>();
   let hasList = false;
 
   const failed = (id: string) => {
-    local.delete(id);
-    if (reported.has(id)) return false;
-    reported.add(id);
+    if (failures.has(id)) return false;
+    failures.set(id, "reported");
     return true;
   };
 
   return {
-    started(id: string) {
-      reported.delete(id);
-      local.add(id);
+    started(id: string, jobId: string) {
+      const previous = jobs.get(id);
+      if (failures.get(id) === "baseline" || (previous !== undefined && previous !== jobId)) {
+        failures.delete(id);
+      }
+      jobs.set(id, jobId);
     },
     failed,
     listed: (rows: readonly Row[]) => {
       let found: Row | undefined;
       for (const row of rows) {
         if (row.status === "failed") {
-          const notify = hasList || local.has(row.id);
-          if (failed(row.id) && notify) found ??= row;
+          if (!hasList && !jobs.has(row.id)) failures.set(row.id, "baseline");
+          else if (failed(row.id)) found ??= row;
         } else {
-          reported.delete(row.id);
-          if (row.status === "completed") local.delete(row.id);
+          failures.delete(row.id);
+          if (row.status === "completed") jobs.delete(row.id);
         }
       }
       hasList = true;

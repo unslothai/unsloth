@@ -214,7 +214,7 @@ export function useRagDocuments(
   const trackJob = useCallback(
     (jobId: string, documentId: string, filename: string) => {
       if (trackedJobs.current.has(jobId)) return;
-      (failures.current ??= createDocumentFailures()).started(documentId);
+      (failures.current ??= createDocumentFailures()).started(documentId, jobId);
       const controller = new AbortController();
       trackedJobs.current.set(jobId, controller);
       const session = getAuthSessionEpoch();
