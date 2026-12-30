@@ -235,6 +235,7 @@ from core.inference.llama_server_args import (
     keep_resident_lock_applicable,
     keep_resident_lock_flags,
     load_mode_support,
+    old_load_mode_as_load_mode,
     resolve_launch_load_mode,
     resolve_effective_load_state,
     resolve_effective_memory_state,
@@ -51076,6 +51077,20 @@ class LlamaCppBackend:
         )
         return shorter, ({**env, **rows} if rows else env)
 
+    @staticmethod
+    def _with_known_load_mode(cmd: list[str], env: dict, caps: Mapping) -> tuple[list[str], dict]:
+        found = old_load_mode_as_load_mode(cmd, env, caps.get("flags"))
+        if found is None:
+            return cmd, env
+        logger.info(
+            "Load mode: this llama-server has no --mlock, --mmap, --no-mmap or --direct-io any more, "
+            "so it gets --load-mode %s.",
+            _last_flag_value(found[0], frozenset({"--load-mode"}))
+            or found[1].get("LLAMA_ARG_LOAD_MODE")
+            or "auto",
+        )
+        return found
+
     def _start_llama_process(
         self,
         cmd: list[str],
@@ -51151,6 +51166,8 @@ class LlamaCppBackend:
         if _tsb_env is not None:
             env = _tsb_env
         env = _kv_lend_logits_env(cmd, env) or env
+        cmd, env = self._with_known_load_mode(cmd, env, self.probe_server_capabilities(cmd[0]))
+        self._launched_argv = list(cmd)
         self._follow_swapped_cache_ram(cmd)
         logger.info(f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(cmd))}")
 
@@ -67231,7 +67248,6 @@ class LlamaCppBackend:
                     and not _as_auto_mode
                     and not memory_env_selects_load_mode(_mem_env)
                     and not extra_args_select_load_mode(extra_args)
-                    # A user's --mlock left in the args reaches a llama-server that no longer knows it.
                     and not _extra_args_set_any_flag(extra_args, ("--mlock", "-mlock"))
                     and self._mtp_draft_gpu_backend(binary) == "cuda"
                     # CUDA may not lock host memory where the GPU uses the CPU's page tables (Grace Hopper).
@@ -70909,6 +70925,9 @@ class LlamaCppBackend:
                             _attempt_env = _tsb_env
                         _attempt_env = (
                             _kv_lend_logits_env(_spawn_argv, _attempt_env) or _attempt_env
+                        )
+                        _spawn_argv, _attempt_env = self._with_known_load_mode(
+                            _spawn_argv, _attempt_env, server_caps
                         )
                         if (_as_auto_trial or _as_auto_open) and not label and not _spawn_attempt:
                             _facts = _LaunchFacts.read(
