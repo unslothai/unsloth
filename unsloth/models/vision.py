@@ -5652,6 +5652,17 @@ class FastBaseModel:
             cache_dir = kwargs.get("cache_dir"),
             variant = kwargs.get("variant"),
         )
+        from .modelopt_fp8 import move_config_overrides_onto_config
+
+        if user_config is None and not auto_config_from_caller:
+            # flex_attention refuses dropout, so the attention choice below has to see it.
+            move_config_overrides_onto_config(
+                auto_config,
+                kwargs,
+                only = ("attention_dropout",)
+                if fast_inference
+                else ("attention_dropout", "text_config"),
+            )
         # Remote classes shadowing a native name can differ in attention flags.
         _builds_remote_class, _remote_class = resolve_remote_code_model_class(
             auto_model,
@@ -6415,6 +6426,8 @@ class FastBaseModel:
                 _cfg_val = kwargs.pop("max_position_embeddings", None)
                 if _cfg_val is not None:
                     setattr(model_config, "max_position_embeddings", _cfg_val)
+                if user_config is None and not auto_config_from_caller:
+                    move_config_overrides_onto_config(model_config, kwargs)
                 if "bailing_hybrid" in (model_types or ()):
                     from ..import_fixes import fix_transformers_bailing_hybrid_low_rank_query
                     fix_transformers_bailing_hybrid_low_rank_query()
