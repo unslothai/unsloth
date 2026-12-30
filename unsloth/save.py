@@ -1214,7 +1214,7 @@ def _left_padding_side(tokenizer, model = None):
     # Left padding is for generate(). A BERT classifier reads the first token, and BART positions are absolute.
     if (
         getattr(source_tokenizer, "_unsloth_keep_padding_side", False)
-        or isinstance(source_tokenizer, FeatureExtractionMixin)  # audio, not text
+        or isinstance(source_tokenizer, FeatureExtractionMixin)
     ) or (
         model is not None
         and (

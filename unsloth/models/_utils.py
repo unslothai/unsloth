@@ -17847,7 +17847,7 @@ def _host_first_picks(
 
 
 def _embeddings_or_none(model, getter):
-    """transformers 5 defines the getter on every PreTrainedModel but the base may raise, so hasattr is not enough."""
+    """hasattr is not enough: transformers 5 defines the getter everywhere, but the base may still raise."""
     fn = getattr(model, getter, None)
     if fn is None:
         return None
