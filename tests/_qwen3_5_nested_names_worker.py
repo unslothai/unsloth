@@ -32,7 +32,12 @@ def _nested(name, whole):
     return name
 
 
-def _checkpoint(folder, whole, version):
+def _checkpoint(
+    folder,
+    whole,
+    version,
+    shards = 1,
+):
     from huggingface_hub import snapshot_download
     from safetensors.torch import load_file, save_file
 
@@ -45,12 +50,41 @@ def _checkpoint(folder, whole, version):
     config["transformers_version"] = version
     (folder / "config.json").write_text(json.dumps(config))
     tensors = load_file(source / "model.safetensors")
-    save_file(
-        {_nested(name, whole): tensor for name, tensor in tensors.items()},
-        folder / "model.safetensors",
-        {"format": "pt"},
-    )
+    stored = {_nested(name, whole): tensor for name, tensor in tensors.items()}
+    if shards == 1:
+        save_file(stored, folder / "model.safetensors", {"format": "pt"})
+        return tensors
+    index = {}
+    for shard in range(shards):
+        file = f"model-{shard + 1:05d}-of-{shards:05d}.safetensors"
+        names = sorted(stored)[shard::shards]
+        save_file({name: stored[name] for name in names}, folder / file, {"format": "pt"})
+        index.update(dict.fromkeys(names, file))
+    index = {"metadata": {}, "weight_map": index}
+    (folder / "model.safetensors.index.json").write_text(json.dumps(index))
     return tensors
+
+
+def _load(
+    folder,
+    monkeypatch,
+    loader = "FastVisionModel",
+    **options,
+):
+    import unsloth
+
+    if not hasattr(transformers, "Qwen3_5ForConditionalGeneration"):
+        pytest.skip(reason = "this Transformers has no Qwen3.5")
+    # The harness has no card for the fused layer that Transformers builds at load.
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: torch.device("cpu"))
+    options = {"load_in_4bit": False, "dtype": torch.float32, **options}
+    return getattr(unsloth, loader).from_pretrained(
+        str(folder),
+        max_seq_length = 64,
+        device_map = {"": "cpu"},
+        use_gradient_checkpointing = False,
+        **options,
+    )[0]
 
 
 # 5.5.0 moved all parts, once more with every save, and 5.5.4 only the vision tower. A merge by an older Unsloth kept the names under a new version.
@@ -59,21 +93,11 @@ def _checkpoint(folder, whole, version):
 )
 @pytest.mark.parametrize("how", ["vision", "language", "text_only"])
 def test_every_weight_is_read(tmp_path, monkeypatch, how, version, whole):
-    from unsloth import FastLanguageModel, FastVisionModel
-
-    if not hasattr(transformers, "Qwen3_5ForConditionalGeneration"):
-        pytest.skip(reason = "this Transformers has no Qwen3.5")
-    # The harness has no card for the fused layer that Transformers builds at load.
-    monkeypatch.setattr(torch.cuda, "current_device", lambda: torch.device("cpu"))
     tensors = _checkpoint(tmp_path / "model", whole, version)
-    loader = FastVisionModel if how == "vision" else FastLanguageModel
-    model, _ = loader.from_pretrained(
-        str(tmp_path / "model"),
-        load_in_4bit = False,
-        dtype = torch.float32,
-        max_seq_length = 64,
-        device_map = {"": "cpu"},
-        use_gradient_checkpointing = False,
+    model = _load(
+        tmp_path / "model",
+        monkeypatch,
+        "FastVisionModel" if how == "vision" else "FastLanguageModel",
         **(dict(text_only = True) if how == "text_only" else {}),
     )
     state = model.state_dict()
@@ -97,7 +121,63 @@ def test_every_weight_is_read(tmp_path, monkeypatch, how, version, whole):
             ]
 
 
-def test_usual_names_get_no_key_mapping(tmp_path):
+# A caller who already repairs these names: with the loader's renames on top, one level too many would go.
+@pytest.mark.parametrize(
+    "own", [{r"^model\.language_model\.": "model."}, {r"^other\.": "another."}]
+)
+def test_own_key_mapping_wins(tmp_path, monkeypatch, own):
+    tensors = _checkpoint(tmp_path / "model", 1, "5.5.0")
+    state = _load(tmp_path / "model", monkeypatch, key_mapping = own).state_dict()
+    for name, tensor in tensors.items():
+        assert torch.equal(state[name].float(), tensor.float()), name
+
+
+def test_adapter_on_a_sharded_base(tmp_path, monkeypatch):
+    from unsloth import FastVisionModel
+
+    tensors = _checkpoint(tmp_path / "model", 1, "5.5.0", shards = 3)
+    model = FastVisionModel.get_peft_model(
+        _load(tmp_path / "model", monkeypatch), r = 4, use_gradient_checkpointing = False
+    )
+    model.save_pretrained(tmp_path / "adapter")
+    state = {
+        name.replace("base_model.model.", "").replace(".base_layer.", "."): tensor
+        for name, tensor in _load(tmp_path / "adapter", monkeypatch).state_dict().items()
+    }
+    assert any("lora_" in name for name in state)
+    for name, tensor in tensors.items():
+        assert torch.equal(state[name].float(), tensor.float()), name
+
+
+def test_load_in_4bit(tmp_path, monkeypatch):
+    bnb = pytest.importorskip("bitsandbytes")
+    from unsloth.models import loader
+
+    monkeypatch.setattr(loader, "ALLOW_BITSANDBYTES", True)
+    options = {"load_in_4bit": True, "dtype": torch.bfloat16}
+    _checkpoint(tmp_path / "nested", 1, "5.5.0", shards = 2)
+    _checkpoint(tmp_path / "usual", 0, "5.5.4")
+    _usual_names(tmp_path / "usual")
+    got = _load(tmp_path / "nested", monkeypatch, **options)
+    want = _load(tmp_path / "usual", monkeypatch, **options).state_dict()
+    assert any(isinstance(module, bnb.nn.Linear4bit) for module in got.modules())
+    got = got.state_dict()
+    assert got.keys() == want.keys()
+    for name in want:
+        assert torch.equal(got[name], want[name]), name
+
+
+def _usual_names(folder):
+    from safetensors.torch import load_file, save_file
+    usual = {
+        name.replace("model.language_model.visual.", "model.visual."): tensor
+        for name, tensor in load_file(folder / "model.safetensors").items()
+    }
+    save_file(usual, folder / "model.safetensors", {"format": "pt"})
+
+
+def test_usual_names_get_no_key_mapping(tmp_path, monkeypatch):
+    from unsloth.models import _utils
     from unsloth.models._utils import _nested_qwen3_5_key_mapping
 
     if not hasattr(transformers, "Qwen3_5ForConditionalGeneration"):
@@ -105,13 +185,15 @@ def test_usual_names_get_no_key_mapping(tmp_path):
     _checkpoint(tmp_path / "model", 0, "5.5.4")
     config = transformers.AutoConfig.from_pretrained(tmp_path / "model")
     assert _nested_qwen3_5_key_mapping(config, str(tmp_path / "model"))
-    from safetensors.torch import load_file, save_file
-
-    usual = {
-        name.replace("model.language_model.visual.", "model.visual."): tensor
-        for name, tensor in load_file(tmp_path / "model" / "model.safetensors").items()
-    }
-    save_file(usual, tmp_path / "model" / "model.safetensors", {"format": "pt"})
+    _usual_names(tmp_path / "model")
     assert _nested_qwen3_5_key_mapping(config, str(tmp_path / "model")) is None
-    config.model_type = "another"
+
+    def read(*args, **kwargs):
+        raise AssertionError("no names are read for these")
+
+    monkeypatch.setattr(_utils, "_checkpoint_weight_names", read)
+    for config.transformers_version in ("5.3.0", "5.6.0", "5.27.1", None):
+        assert _nested_qwen3_5_key_mapping(config, "org/repo") is None
+    config.model_type, config.transformers_version = "another", "5.5.4"
+    assert _nested_qwen3_5_key_mapping(config, "org/repo") is None
     assert _nested_qwen3_5_key_mapping(config, str(tmp_path / "model")) is None

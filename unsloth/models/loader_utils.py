@@ -3446,6 +3446,12 @@ def _offline_quantize_to_fp8(
         cache_name += "-rev-" + readable + "-" + digest
     if text_config is not None:
         cache_name += "-text-only"
+    from ._utils import _nested_qwen3_5_key_mapping
+
+    nested_names = _nested_qwen3_5_key_mapping(config, model_name, token = token, revision = revision)
+    if nested_names:
+        # Copies made without the renames hold random weights.
+        cache_name += "-renamed"
     new_model_name = os.path.join(temp_dir, cache_name)
     print(f"Unsloth: Quantizing '{model_name}' to fp8, using model_name='{new_model_name}' instead")
     if os.path.lexists(new_model_name):
@@ -3455,7 +3461,11 @@ def _offline_quantize_to_fp8(
         shutil.rmtree(new_model_name, ignore_errors = True)
     converted = not (os.path.isdir(new_model_name) and _fp8_copies.hold(new_model_name))
     if converted:
-        from ._utils import _apply_text_only_key_mapping
+        from ._utils import (
+            _apply_text_only_key_mapping,
+            _drop_text_only_key_mapping,
+            _merge_key_mapping,
+        )
 
         # Under torchrun every rank converts: keep each on its own GPU, not all of them on "auto".
         local_rank = os.environ.get("LOCAL_RANK")
@@ -3473,6 +3483,8 @@ def _offline_quantize_to_fp8(
         if text_config is not None:
             _apply_text_only_key_mapping(load_kwargs, config, text_config)
             config = text_config
+        if nested_names:
+            _merge_key_mapping(load_kwargs, nested_names)
         auto_model = AutoModelForImageTextToText if is_vlm else AutoModelForCausalLM
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
         skips = None
@@ -3518,6 +3530,7 @@ def _offline_quantize_to_fp8(
                 token = token,
                 **load_kwargs,
             )
+        _drop_text_only_key_mapping(model, nested_names)
         if held is not None and held.disk:
             raise RuntimeError(
                 "Unsloth: load_in_fp8 converts this model through host RAM, and there is not enough of it free. "

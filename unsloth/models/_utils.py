@@ -3922,7 +3922,12 @@ _NESTED_QWEN3_5_KEY_MAPPING = {
 }
 
 
-def _nested_qwen3_5_key_mapping(config, model_name, **where):
+def _nested_qwen3_5_key_mapping(
+    config,
+    model_name,
+    key_mapping = None,
+    **where,
+):
     """Renames for a checkpoint with these names, else None: a key_mapping rules out the sharded 4-bit loader."""
     if getattr(config, "model_type", None) not in ("qwen3_5", "qwen3_5_moe"):
         return None
@@ -3930,10 +3935,10 @@ def _nested_qwen3_5_key_mapping(config, model_name, **where):
     version = str(getattr(config, "transformers_version", None) or "")
     if not os.path.isdir(str(model_name)) and not version.startswith(("5.4.", "5.5.")):
         return None
-    names = _checkpoint_weight_names(model_name, **where)
-    if not any(
-        re.match(pattern, name) for name in names or () for pattern in _NESTED_QWEN3_5_KEY_MAPPING
-    ):
+    names = _checkpoint_weight_names(model_name, **where) or ()
+    nested = [n for n in names if any(re.match(p, n) for p in _NESTED_QWEN3_5_KEY_MAPPING)]
+    # Renames run in turn: after ours, a caller's own fix for these names would strip one level too many.
+    if not nested or any(re.search(p, n) for p in key_mapping or () for n in nested):
         return None
     return dict(_NESTED_QWEN3_5_KEY_MAPPING)
 

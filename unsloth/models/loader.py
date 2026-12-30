@@ -4434,18 +4434,21 @@ class FastModel(FastBaseModel):
                     f"Unsloth: {old_model_name} uses the qwen-asr package layout; "
                     "converting it to transformers' Qwen3-ASR format while loading."
                 )
-        # Read from the repo's own config, before text_only replaces it.
-        _nested_key_mapping = _nested_qwen3_5_key_mapping(
-            model_config,
-            model_name,
-            token = token,
-            revision = base_revision if not is_peft else adapter_base_revision,
-            local_files_only = local_files_only,
-            subfolder = kwargs.get("subfolder"),
-            variant = kwargs.get("variant"),
-            cache_dir = kwargs.get("cache_dir"),
-            use_safetensors = kwargs.get("use_safetensors"),
-        )
+        # Read from the repo's own config, before text_only replaces it. vLLM reads the files itself.
+        _nested_key_mapping = None
+        if not fast_inference:
+            _nested_key_mapping = _nested_qwen3_5_key_mapping(
+                model_config,
+                model_name,
+                key_mapping = kwargs.get("key_mapping"),
+                token = token,
+                revision = base_revision if not is_peft else adapter_base_revision,
+                local_files_only = local_files_only,
+                subfolder = kwargs.get("subfolder"),
+                variant = kwargs.get("variant"),
+                cache_dir = kwargs.get("cache_dir"),
+                use_safetensors = kwargs.get("use_safetensors"),
+            )
         # Capture the user's task attrs before text_only can replace a parent VLM config with its nested text config.
         task_config_attrs = _get_user_task_config_attrs(user_config)
         for _cfg_key in ("num_labels", "id2label", "label2id", "problem_type"):
@@ -4729,8 +4732,8 @@ class FastModel(FastBaseModel):
             )
 
         _allow_perblock_checkpoint(model_config)
-        # First, so that a text-only load finds its layers under the usual names. vLLM reads the files itself.
-        if _nested_key_mapping and not fast_inference:
+        # First, so that a text-only load finds its layers under the usual names.
+        if _nested_key_mapping:
             _merge_key_mapping(kwargs, _nested_key_mapping)
         model, tokenizer = FastBaseModel.from_pretrained(
             model_name = model_name,
