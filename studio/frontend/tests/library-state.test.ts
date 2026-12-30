@@ -534,7 +534,7 @@ function loadDownloads(
     downloadLibraryItems: (
       items: { id?: string; name: string; sizeBytes: number | null; textOnly?: boolean }[],
       examples?: LibraryExample[],
-      read?: (item: { name: string }) => Promise<File>,
+      readerFor?: (item: { name: string }) => ((item: { name: string }) => Promise<File>) | undefined,
     ) => Promise<void>;
   }>(new URL("../src/features/library/actions.ts", import.meta.url), {
     fflate,
@@ -701,14 +701,40 @@ test("a page's own copies are what is saved, alone, zipped and in the desktop ap
     const saved: Blob[] = [];
     const stored: string[] = [];
     const download = loadDownloads(fflate, saved, { uniqueFileNames }, undefined, (name) => stored.push(name), { native });
-    await download(two.slice(0, 1), [], read);
+    await download(two.slice(0, 1), [], () => read);
     assert.equal(await saved[0].text(), "stamped");
-    await download(two, [cat], read);
+    await download(two, [cat], () => read);
     assert.equal(saved.length, 2, "one archive");
     const archive = fflate.unzipSync(new Uint8Array(await saved[1].arrayBuffer()));
     assert.deepEqual(Object.values(archive).map((bytes) => new TextDecoder().decode(bytes)), ["stamped", "stamped", "ab"]);
     assert.deepEqual(stored, []);
   }
+});
+
+test("the desktop app streams what a page does not change and stays quiet when its archive is cancelled", async () => {
+  const clip = { id: "clip", name: "clip.mp4", sizeBytes: 1 };
+  const picture = { id: "a", name: "a.png", sizeBytes: 1 };
+  const readerFor = ({ name }: { name: string }) =>
+    name.endsWith(".png") ? async () => new File(["stamped"], name) : undefined;
+  const saved: File[] = [];
+  const read: string[] = [];
+  const picked: string[] = [];
+  const errors: unknown[] = [];
+  const nativeFiles = {
+    pickNativeDownloadDirectory: async () => "folder",
+    downloadUrlInDirectory: async (_token: string, _url: string, name: string) => void picked.push(name),
+    releaseNativeDownloadDirectory: async () => {},
+  };
+  const download = loadDownloads(fflate, saved, { uniqueFileNames }, undefined, (name) => read.push(name), { native: true, nativeFiles });
+  await download([clip], [], readerFor);
+  await download([clip, clip], [], readerFor);
+  assert.deepEqual([names(saved), picked, read], [["clip.mp4"], ["1-clip.mp4", "2-clip.mp4"], []]);
+
+  const save = async () => {
+    throw cancelledDownload;
+  };
+  await loadDownloads(fflate, saved, { uniqueFileNames }, undefined, undefined, { native: true, save, errors })([picture, picture], [], readerFor);
+  assert.deepEqual(errors, []);
 });
 
 test("a file named __proto__ is kept in a zipped download", async () => {

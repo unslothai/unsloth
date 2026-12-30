@@ -13,7 +13,6 @@ const picture = (workflow = "txt2img"): Item => ({ id: "image:1", name: "fox", m
 const stampedFile = ({ encode = async () => new Blob(["stamped"], { type: "image/png" }), known = true } = {}) =>
   handler<(item: Item, maxBytes?: number) => Promise<File>>("features/images/images-page.tsx", "stampedFile", {
     galleryIdOf: ({ id }: Item) => id.split("image:")[1],
-    madeByHand: ({ workflow }: Item["media"]) => workflow === "markup",
     imageRecord: async () => {
       if (!known) throw new Error("gone");
       return {};
@@ -32,13 +31,20 @@ test("pictures that cannot be stamped are saved as they are", async () => {
   const failing = async () => {
     throw new Error("no canvas");
   };
-  for (const [options, item] of [
-    [{}, picture("markup")],
-    [{}, { ...picture(), id: "upload:1" }],
-    [{ known: false }, picture()],
-    [{ encode: failing }, picture()],
-  ] as const)
-    assert.equal(await (await stampedFile(options)(item)).text(), "original");
+  for (const options of [
+    { known: false },
+    { encode: failing },
+  ])
+    assert.equal(await (await stampedFile(options)(picture())).text(), "original");
+  const stampedCopy = () => {};
+  const readerFor = handler<(item: Item) => unknown>("features/images/images-page.tsx", "stampReader", {
+    galleryIdOf: ({ id }: Item) => id.split("image:")[1],
+    madeByHand: ({ workflow }: Item["media"]) => workflow === "markup",
+    stampedFile: stampedCopy,
+  });
+  assert.equal(readerFor(picture()), stampedCopy);
+  assert.equal(readerFor(picture("markup")), undefined);
+  assert.equal(readerFor({ ...picture(), id: "video:1" }), undefined);
 });
 
 test("a stamped copy that outgrows the zip is refused like any large file", async () => {

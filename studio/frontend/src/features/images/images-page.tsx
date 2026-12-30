@@ -1222,8 +1222,7 @@ async function imageRecord(id: string): Promise<GalleryImage> {
 }
 
 const stampedFile: typeof libraryItemFile = async (item, maxBytes = Infinity) => {
-  const id = galleryIdOf(item);
-  const image = id && !madeByHand(item.media ?? {}) ? await imageRecord(id).catch(() => null) : null;
+  const image = await imageRecord(galleryIdOf(item)!).catch(() => null);
   const original = await libraryItemFile(item, maxBytes);
   if (!image) return original;
   const src = URL.createObjectURL(original);
@@ -1240,7 +1239,9 @@ const stampedFile: typeof libraryItemFile = async (item, maxBytes = Infinity) =>
   return stamped;
 };
 
-const downloadStamped: typeof downloadLibraryItems = (items, examples) => downloadLibraryItems(items, examples, stampedFile);
+const stampReader = (item: LibraryItem) => (galleryIdOf(item) && !madeByHand(item.media ?? {}) ? stampedFile : undefined);
+
+const downloadStamped: typeof downloadLibraryItems = (items, examples) => downloadLibraryItems(items, examples, stampReader);
 
 function ViewerRecipe({ id, onRestore }: { id: string; onRestore: (image: GalleryImage, exactCaption?: boolean) => void }) {
   const [image, setImage] = useState<GalleryImage | null>(null);
