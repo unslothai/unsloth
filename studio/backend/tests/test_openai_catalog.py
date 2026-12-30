@@ -826,3 +826,514 @@ def test_list_builds_the_index_for_quant_pins_only_when_it_never_was(monkeypatch
     monkeypatch.setattr(resolver, "_scan", (0.0, {}))
     monkeypatch.setattr(resolver, "_index", lambda: built)
     assert "publisher/Qwen3:Q4_K_M" in [m["id"] for m in _listed()]
+
+
+def _capture_refresh_threads(monkeypatch):
+    threads = []
+    real_account_thread = inf.account_thread
+
+    def _recording(*args, **kwargs):
+        thread = real_account_thread(*args, **kwargs)
+        threads.append(thread)
+        return thread
+
+    monkeypatch.setattr(inf, "account_thread", _recording)
+    return threads
+
+
+def _join_all(threads):
+    for thread in threads:
+        thread.join(timeout = 5.0)
+        assert not thread.is_alive(), "background catalog refresh thread hung"
+
+
+def _make_catalog_info(model_id, path):
+    info = _Info(path, model_id.rsplit("/", 1)[-1], model_id = model_id)
+    info.path = path
+    info.task = None
+    return info
+
+
+def test_warm_expired_catalog_returns_stale_immediately_then_refreshes(monkeypatch):
+    import threading
+
+    clock = {"t": 1000.0}
+    cache = {"at": 0.0, "models": []}
+    started = threading.Event()
+    release = threading.Event()
+    calls = {"n": 0}
+    threads = _capture_refresh_threads(monkeypatch)
+    monkeypatch.setattr(inf.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(inf, "_CATALOG_CACHE", cache)
+    monkeypatch.setattr(inf, "_classified_catalog", lambda rows: rows)
+
+    def _scan(_root, **_kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return [_make_catalog_info("org/A", "/m/A")]
+        started.set()
+        assert release.wait(timeout = 5.0)
+        return [_make_catalog_info("org/B", "/m/B")]
+
+    monkeypatch.setattr(models_mod, "collect_local_models", _scan)
+    try:
+        first = asyncio.run(inf._cached_local_catalog())
+        assert [m.model_id for m in first] == ["org/A"]
+        assert calls["n"] == 1
+
+        clock["t"] += inf._CATALOG_TTL_S + 1.0
+        second = asyncio.run(inf._cached_local_catalog())
+        assert [m.model_id for m in second] == ["org/A"]
+        assert started.wait(timeout = 5.0)
+        assert len(threads) == 1 and threads[0].is_alive()
+
+        release.set()
+        _join_all(threads)
+
+        third = asyncio.run(inf._cached_local_catalog())
+        assert [m.model_id for m in third] == ["org/B"]
+        assert calls["n"] == 2
+    finally:
+        release.set()
+        _join_all(threads)
+
+
+def test_concurrent_expired_catalog_calls_deduplicate_background_refresh(monkeypatch):
+    import threading
+
+    clock = {"t": 1000.0}
+    cache = {"at": 0.0, "models": []}
+    started = threading.Event()
+    release = threading.Event()
+    calls = {"n": 0}
+    threads = _capture_refresh_threads(monkeypatch)
+    monkeypatch.setattr(inf.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(inf, "_CATALOG_CACHE", cache)
+    monkeypatch.setattr(inf, "_classified_catalog", lambda rows: rows)
+
+    def _scan(_root, **_kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return [_make_catalog_info("org/A", "/m/A")]
+        started.set()
+        assert release.wait(timeout = 5.0)
+        return [_make_catalog_info("org/B", "/m/B")]
+
+    monkeypatch.setattr(models_mod, "collect_local_models", _scan)
+    try:
+        asyncio.run(inf._cached_local_catalog())
+        clock["t"] += inf._CATALOG_TTL_S + 1.0
+
+        barrier = threading.Barrier(6)
+        results: list[list] = []
+        errors: list[BaseException] = []
+        results_lock = threading.Lock()
+
+        def _worker():
+            try:
+                barrier.wait(timeout = 5.0)
+                rows = asyncio.run(inf._cached_local_catalog())
+                with results_lock:
+                    results.append(rows)
+            except BaseException as exc:  # noqa: BLE001
+                with results_lock:
+                    errors.append(exc)
+
+        workers = [threading.Thread(target = _worker) for _ in range(6)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout = 5.0)
+            assert not worker.is_alive()
+        assert not errors, f"concurrent calls failed: {errors}"
+        assert [[m.model_id for m in rows] for rows in results] == [["org/A"]] * 6
+        assert started.wait(timeout = 5.0)
+        assert len(threads) == 1
+        assert calls["n"] == 2
+
+        release.set()
+        _join_all(threads)
+        assert [m.model_id for m in asyncio.run(inf._cached_local_catalog())] == ["org/B"]
+        assert calls["n"] == 2
+    finally:
+        release.set()
+        _join_all(threads)
+
+
+def test_warm_background_refresh_error_preserves_models_and_backs_off(monkeypatch):
+    clock = {"t": 1000.0}
+    cache = {"at": 0.0, "models": []}
+    calls = {"n": 0}
+    threads = _capture_refresh_threads(monkeypatch)
+    monkeypatch.setattr(inf.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(inf, "_CATALOG_CACHE", cache)
+    monkeypatch.setattr(inf, "_classified_catalog", lambda rows: rows)
+
+    def _scan(_root, **_kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return [_make_catalog_info("org/A", "/m/A")]
+        if calls["n"] == 2:
+            raise OSError("transient disk failure")
+        return [_make_catalog_info("org/B", "/m/B")]
+
+    monkeypatch.setattr(models_mod, "collect_local_models", _scan)
+    try:
+        asyncio.run(inf._cached_local_catalog())
+        first_at = cache["at"]
+
+        clock["t"] = first_at + inf._CATALOG_TTL_S + 1.0
+        assert [m.model_id for m in asyncio.run(inf._cached_local_catalog())] == ["org/A"]
+        _join_all(threads)
+
+        assert [m.model_id for m in cache["models"]] == ["org/A"]
+        assert cache["at"] == first_at
+        assert calls["n"] == 2
+
+        assert [m.model_id for m in asyncio.run(inf._cached_local_catalog())] == ["org/A"]
+        assert len(threads) == 1 and calls["n"] == 2
+
+        clock["t"] += inf._CATALOG_TTL_S + 1.0
+        assert [m.model_id for m in asyncio.run(inf._cached_local_catalog())] == ["org/A"]
+        _join_all(threads)
+
+        assert [m.model_id for m in asyncio.run(inf._cached_local_catalog())] == ["org/B"]
+        assert calls["n"] == 3
+    finally:
+        _join_all(threads)
+
+
+@pytest.mark.parametrize("kind", ["resolver", "hf_cache"])
+def test_catalog_invalidation_triggers_background_refresh_within_ttl(monkeypatch, kind):
+    from hub.utils import inventory_scan
+
+    clock = {"t": 1000.0}
+    cache = {"at": 0.0, "models": []}
+    advertised = {"at": None, "paths": {}}
+    calls = {"n": 0}
+    threads = _capture_refresh_threads(monkeypatch)
+    monkeypatch.setattr(inf.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(inf, "_CATALOG_CACHE", cache)
+    monkeypatch.setattr(inf, "_ADVERTISED_CACHE", advertised)
+    monkeypatch.setattr(inf, "_classified_catalog", lambda rows: rows)
+
+    def _scan(_root, **_kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return [_make_catalog_info("org/A", "/m/A")]
+        return [_make_catalog_info("org/B", "/m/B")]
+
+    monkeypatch.setattr(models_mod, "collect_local_models", _scan)
+    try:
+        asyncio.run(inf._cached_local_catalog())
+        assert inf._advertised_local_path("org/A") == "/m/A"
+
+        if kind == "resolver":
+            resolver.invalidate_index()
+        else:
+            inventory_scan.invalidate_hf_cache_scans()
+
+        stale = asyncio.run(inf._cached_local_catalog())
+        assert [m.model_id for m in stale] == ["org/A"]
+        _join_all(threads)
+
+        assert cache["at"] > 1000.0
+        assert [m.model_id for m in asyncio.run(inf._cached_local_catalog())] == ["org/B"]
+        assert inf._advertised_local_path("org/B") == "/m/B"
+        assert inf._advertised_local_path("org/A") is None
+        assert calls["n"] == 2
+    finally:
+        _join_all(threads)
+
+
+def test_invalidation_during_background_refresh_triggers_followup_refresh(monkeypatch):
+    clock = {"t": 1000.0}
+    cache = {"at": 0.0, "models": []}
+    calls = {"n": 0}
+    threads = _capture_refresh_threads(monkeypatch)
+    monkeypatch.setattr(inf.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(inf, "_CATALOG_CACHE", cache)
+    monkeypatch.setattr(inf, "_classified_catalog", lambda rows: rows)
+
+    def _scan(_root, **_kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return [_make_catalog_info("org/A", "/m/A")]
+        if calls["n"] == 2:
+            resolver.invalidate_index()
+            return [_make_catalog_info("org/B", "/m/B")]
+        return [_make_catalog_info("org/C", "/m/C")]
+
+    monkeypatch.setattr(models_mod, "collect_local_models", _scan)
+    try:
+        asyncio.run(inf._cached_local_catalog())
+        resolver.invalidate_index()
+
+        assert [m.model_id for m in asyncio.run(inf._cached_local_catalog())] == ["org/A"]
+        _join_all(threads)
+
+        assert [m.model_id for m in asyncio.run(inf._cached_local_catalog())] == ["org/B"]
+        _join_all(threads)
+
+        assert [m.model_id for m in asyncio.run(inf._cached_local_catalog())] == ["org/C"]
+        assert calls["n"] == 3
+    finally:
+        _join_all(threads)
+
+
+def test_background_catalog_refresh_preserves_account_isolation(monkeypatch):
+    from hub.services.models import account_access
+    from utils.account_context import AccountContext, OWNER, arun_as, current_account_id, run_as
+
+    alice = AccountContext("acct-alice", "alice", "user")
+    bob = AccountContext("acct-bob", "bob", "user")
+    clock = {"t": 1000.0}
+    versions = {"owner": "v1", "acct-alice": "v1", "acct-bob": "v1"}
+    threads = _capture_refresh_threads(monkeypatch)
+    monkeypatch.setattr(inf.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(inf, "_CATALOG_CACHE", {"at": 0.0, "models": []})
+    monkeypatch.setattr(inf, "_ADVERTISED_CACHE", {"at": None, "paths": {}})
+    monkeypatch.setattr(inf, "_managed_catalogs", {})
+    monkeypatch.setattr(inf, "_classified_catalog", lambda rows: rows)
+    monkeypatch.setattr(account_access, "managed_account", lambda: not current_account_id() == OWNER.account_id)
+    monkeypatch.setattr(
+        models_mod,
+        "collect_local_models",
+        lambda *_a, **_kw: [
+            _make_catalog_info("same/name", f"{versions[current_account_id()]}-{current_account_id()}")
+        ],
+    )
+    try:
+        for acct in (OWNER, alice, bob):
+            rows = asyncio.run(arun_as(acct, inf._cached_local_catalog()))
+            assert rows[0].path == f"v1-{acct.account_id}"
+
+        clock["t"] += inf._CATALOG_TTL_S + 1.0
+        versions["acct-alice"] = "v2"
+        versions["acct-bob"] = "v2"
+        versions["owner"] = "v2"
+
+        stale_alice = asyncio.run(arun_as(alice, inf._cached_local_catalog()))
+        assert stale_alice[0].path == "v1-acct-alice"
+        _join_all(threads)
+
+        assert asyncio.run(arun_as(alice, inf._cached_local_catalog()))[0].path == "v2-acct-alice"
+        assert run_as(alice, inf._advertised_local_path, "same/name") == "v2-acct-alice"
+        assert run_as(bob, inf._advertised_local_path, "same/name") == "v1-acct-bob"
+        assert run_as(OWNER, inf._advertised_local_path, "same/name") == "v1-owner"
+
+        assert asyncio.run(arun_as(bob, inf._cached_local_catalog()))[0].path == "v1-acct-bob"
+        _join_all(threads)
+        assert asyncio.run(arun_as(bob, inf._cached_local_catalog()))[0].path == "v2-acct-bob"
+        assert run_as(OWNER, inf._advertised_local_path, "same/name") == "v1-owner"
+    finally:
+        _join_all(threads)
+
+
+def test_background_refresh_prewarms_dependent_caches_without_caching_residency(monkeypatch):
+    import threading
+    from core.inference import (
+        media_model_index as mmi,
+        stt_audiocpp_sidecar,
+        stt_ggml_sidecar,
+        stt_mtmd_sidecar,
+        stt_sidecar,
+    )
+    from hub.services.models import cache_inventory
+    from utils.hardware import hardware as hw
+
+    clock = {"t": 1000.0}
+    counts = {"catalog": 0, "servable": 0, "media": 0, "stt": 0, "resident": 0}
+    resident = {"flag": False}
+    started = threading.Event()
+    release = threading.Event()
+    threads = _capture_refresh_threads(monkeypatch)
+    monkeypatch.setattr(inf.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(inf, "_CATALOG_CACHE", {"at": 0.0, "models": []})
+    monkeypatch.setattr(inf, "_SERVABLE_SCAN_CACHE", {"entry": None})
+    monkeypatch.setattr(inf, "_MEDIA_PICK_CACHE", {"at": None, "picks": {}})
+    monkeypatch.setattr(inf, "_CUSTOM_STT_CACHE", {"at": None, "ids": ()})
+    monkeypatch.setattr(inf, "_classified_catalog", lambda rows: rows)
+    monkeypatch.setattr(inf, "get_llama_cpp_backend", lambda: _FakeLlama(loaded = False))
+    monkeypatch.setattr(inf, "get_inference_backend", lambda: _FakeUnsloth())
+    monkeypatch.setattr(inf, "_peek_inference_backend", lambda: None)
+    monkeypatch.setattr(inf, "_audio_cpp_speech_model_objects", lambda _created: [])
+    monkeypatch.setattr(hw, "ensure_hardware_detected", lambda: None)
+    monkeypatch.setattr(resolver, "local_load_dir", lambda p: p)
+
+    def _scan(_root, **_kwargs):
+        counts["catalog"] += 1
+        if counts["catalog"] == 1:
+            return [_make_catalog_info("org/A", "/m/A")]
+        started.set()
+        assert release.wait(timeout = 5.0)
+        return [_make_catalog_info("org/B", "/m/B")]
+
+    def _servable(_info):
+        counts["servable"] += 1
+        return (True, ("Q4_K_M",))
+
+    def _resident(_key, **_kw):
+        counts["resident"] += 1
+        return resident["flag"]
+
+    def _media_ids(_task):
+        counts["media"] += 1
+        return []
+
+    def _stt_scan():
+        counts["stt"] += 1
+        return []
+
+    monkeypatch.setattr(models_mod, "collect_local_models", _scan)
+    monkeypatch.setattr(resolver, "local_servable_model", _servable)
+    monkeypatch.setattr(inf, "_resolves_to_resident", _resident)
+    monkeypatch.setattr(mmi, "available_media_model_ids", _media_ids)
+    monkeypatch.setattr(mmi, "resolve_local_media_model", lambda *_a, **_kw: None)
+    monkeypatch.setattr(cache_inventory, "_scan_cached_models", _stt_scan)
+    monkeypatch.setattr(stt_sidecar, "get_stt_sidecar", lambda: type("S", (), {"loaded_model": None})())
+    monkeypatch.setattr(stt_sidecar, "is_model_downloaded", lambda _id: False)
+    monkeypatch.setattr(stt_sidecar, "is_available", lambda _id = None: False)
+    monkeypatch.setattr(stt_ggml_sidecar, "is_available", lambda: False)
+    monkeypatch.setattr(stt_mtmd_sidecar, "is_available", lambda: False)
+    monkeypatch.setattr(stt_audiocpp_sidecar, "is_available", lambda: False)
+
+    try:
+        first = {m["id"]: m for m in asyncio.run(inf._openai_catalog_objects())}
+        assert first["org/A"]["loaded"] is False
+        assert counts["catalog"] == 1
+        assert counts["servable"] == 1
+        assert counts["media"] == len(inf._MEDIA_MODEL_TASKS)
+        assert counts["stt"] == 1
+
+        # Refresh the 5 s servable scan inside the 30 s catalog TTL, matching a polling client,
+        # so the next poll crosses only _CATALOG_TTL_S and isolates prewarming.
+        clock["t"] += inf._CATALOG_TTL_S
+        asyncio.run(inf._openai_catalog_objects())
+        assert counts["catalog"] == 1
+        assert counts["servable"] == 2
+
+        clock["t"] += 1.0
+        resident["flag"] = True
+        stale = {m["id"]: m for m in asyncio.run(inf._openai_catalog_objects())}
+        assert stale["org/A"]["loaded"] is True
+        assert started.wait(timeout = 5.0)
+        assert counts["servable"] == 2
+        release.set()
+        _join_all(threads)
+
+        assert counts["catalog"] == 2
+        assert counts["servable"] == 3
+        assert counts["media"] == 2 * len(inf._MEDIA_MODEL_TASKS)
+        assert counts["stt"] == 2
+
+        resident["flag"] = False
+        fresh = {m["id"]: m for m in asyncio.run(inf._openai_catalog_objects())}
+        assert "org/B" in fresh and "org/A" not in fresh
+        assert fresh["org/B"]["loaded"] is False
+        assert counts["servable"] == 3
+        assert counts["media"] == 2 * len(inf._MEDIA_MODEL_TASKS)
+        assert counts["stt"] == 2
+    finally:
+        release.set()
+        _join_all(threads)
+
+
+def test_cold_reset_forces_sync_refresh_and_discards_inflight_background_scan(monkeypatch):
+    import threading
+
+    clock = {"t": 1000.0}
+    cache = {"at": 0.0, "models": []}
+    started = threading.Event()
+    release = threading.Event()
+    calls = {"n": 0}
+    threads = _capture_refresh_threads(monkeypatch)
+    monkeypatch.setattr(inf.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(inf, "_CATALOG_CACHE", cache)
+    monkeypatch.setattr(inf, "_classified_catalog", lambda rows: rows)
+
+    def _scan(_root, **_kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return [_make_catalog_info("org/A", "/m/A")]
+        if calls["n"] == 2:
+            started.set()
+            assert release.wait(timeout = 5.0)
+            return [_make_catalog_info("org/STALE_B", "/m/B")]
+        return [_make_catalog_info("org/C", "/m/C")]
+
+    monkeypatch.setattr(models_mod, "collect_local_models", _scan)
+    try:
+        asyncio.run(inf._cached_local_catalog())
+        clock["t"] += inf._CATALOG_TTL_S + 1.0
+
+        assert [m.model_id for m in asyncio.run(inf._cached_local_catalog())] == ["org/A"]
+        assert started.wait(timeout = 5.0)
+
+        cache.update(at = 0.0, models = [])
+        cold = asyncio.run(inf._cached_local_catalog())
+        assert [m.model_id for m in cold] == ["org/C"]
+
+        release.set()
+        _join_all(threads)
+        assert [m.model_id for m in cache["models"]] == ["org/C"]
+        assert calls["n"] == 3
+    finally:
+        release.set()
+        _join_all(threads)
+
+
+def test_prewarm_stt_error_skips_caching_empty_and_servable_uses_scan_time(monkeypatch):
+    from core.inference import media_model_index as mmi, stt_sidecar
+    from hub.services.models import cache_inventory
+    from utils.hardware import hardware as hw
+
+    clock = {"t": 1000.0}
+    threads = _capture_refresh_threads(monkeypatch)
+    monkeypatch.setattr(inf.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(inf, "_CATALOG_CACHE", {"at": 0.0, "models": []})
+    monkeypatch.setattr(inf, "_SERVABLE_SCAN_CACHE", {"entry": None})
+    monkeypatch.setattr(inf, "_MEDIA_PICK_CACHE", {"at": None, "picks": {}})
+    monkeypatch.setattr(inf, "_CUSTOM_STT_CACHE", {"at": None, "ids": ()})
+    monkeypatch.setattr(inf, "_classified_catalog", lambda rows: rows)
+    monkeypatch.setattr(hw, "ensure_hardware_detected", lambda: None)
+    monkeypatch.setattr(resolver, "local_servable_model", lambda _info: (True, ("Q4_K_M",)))
+    monkeypatch.setattr(mmi, "available_media_model_ids", lambda _task: (clock.update(t = clock["t"] + 4.0) or []))
+    monkeypatch.setattr(mmi, "resolve_local_media_model", lambda *_a, **_kw: None)
+    monkeypatch.setattr(stt_sidecar, "is_model_downloaded", lambda _id: True)
+
+    calls = {"catalog": 0, "stt": 0}
+
+    def _scan(_root, **_kwargs):
+        calls["catalog"] += 1
+        return [_make_catalog_info(f"org/M{calls['catalog']}", f"/m/M{calls['catalog']}")]
+
+    def _stt_scan():
+        calls["stt"] += 1
+        if calls["stt"] == 2:
+            raise OSError("transient stt scan failure")
+        return [{"repo_id": "org/whisper-ok", "task": inf._STT_MODEL_TASK, "partial": False}]
+
+    monkeypatch.setattr(models_mod, "collect_local_models", _scan)
+    monkeypatch.setattr(cache_inventory, "_scan_cached_models", _stt_scan)
+    try:
+        cat1 = asyncio.run(inf._cached_local_catalog())
+        at1 = inf._CATALOG_CACHE["at"]
+        inf._servable_catalog_scan(cat1, at1)
+        inf._validated_media_picks(at1)
+        assert inf._downloaded_custom_stt_ids(at1) == ("org/whisper-ok",)
+
+        clock["t"] += inf._CATALOG_TTL_S + 1.0
+        servable_done_at = clock["t"]
+        asyncio.run(inf._cached_local_catalog())
+        _join_all(threads)
+
+        # Servable scan timestamp must be captured before media prewarm advanced clock["t"].
+        assert inf._SERVABLE_SCAN_CACHE["entry"][3] == servable_done_at
+        assert clock["t"] > servable_done_at
+        # Failed STT prewarm must leave _CUSTOM_STT_CACHE at the prior stamp rather than caching ().
+        assert inf._CUSTOM_STT_CACHE["at"] == at1
+        assert inf._downloaded_custom_stt_ids(inf._CATALOG_CACHE["at"]) == ("org/whisper-ok",)
+        assert calls["stt"] == 3
+    finally:
+        _join_all(threads)

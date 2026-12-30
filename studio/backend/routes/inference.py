@@ -67,7 +67,7 @@ from utils.account_context import (
 )
 from utils.security.consent import MANAGED_REMOTE_CODE_REFUSAL, managed_remote_code_refused
 from loggers import get_logger
-from utils.scan_memo import in_scan_memo
+from utils.scan_memo import in_scan_memo, scan_memo
 from loggers.media_progress import (
     log_media_generation_progress,
     log_media_load_progress,
@@ -45670,21 +45670,34 @@ def _quant_reference_resolves(model_id: Optional[str], quant: str) -> bool:
 
 def _advertised_local_path(model: str) -> Optional[str]:
     """Never scans; a listed model missing from the resolver index means the name isn't the resident."""
-    if _account_advertised_cache()["at"] != _account_catalog_cache()["at"]:
+    cache = _account_catalog_cache()
+    advertised = _account_advertised_cache()
+    with _catalog_refresh_lock:
+        at = cache["at"]
+        models = cache["models"]
+        adv_at = advertised["at"]
+        adv_paths = advertised["paths"]
+    if adv_at != at:
         paths = {}
-        for info in _account_catalog_cache()["models"] or ():
+        for info in models or ():
             cid = getattr(info, "model_id", None) or public_model_id(getattr(info, "id", None))
             path = getattr(info, "path", None)
             if cid and path:
                 paths.setdefault(cid.strip().lower(), path)
-        _account_advertised_cache().update(at = _account_catalog_cache()["at"], paths = paths)
-    return _account_advertised_cache()["paths"].get(model.strip().lower())
+        with _catalog_refresh_lock:
+            if cache["at"] == at and cache["models"] is models:
+                advertised.update(at = at, paths = paths)
+        return paths.get(model.strip().lower())
+    return adv_paths.get(model.strip().lower())
 
 
 _CATALOG_TTL_S = 30.0
 # Per-loop lock: a module-level asyncio.Lock binds to the first loop and can hang others.
 _catalog_locks: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 _catalog_locks_guard = threading.Lock()
+_catalog_refresh_lock = threading.Lock()
+_catalog_refreshing: dict[int, object] = {}
+_catalog_scan_seq = 0
 
 
 _managed_catalogs: dict[str, dict] = {}
@@ -45711,6 +45724,43 @@ def _catalog_lock() -> asyncio.Lock:
         if lock is None:
             lock = _catalog_locks[loop] = asyncio.Lock()
         return lock
+
+
+def _catalog_generation() -> tuple[int, int]:
+    """Tracks every Studio install/delete/scan-folder/cache-purge invalidation."""
+    from core.inference.local_model_resolver import index_generation
+    from hub.utils.inventory_scan import hf_cache_scans_epoch
+
+    return (index_generation(), int(hf_cache_scans_epoch()))
+
+
+def _catalog_is_fresh(cache: dict, now: float, current_gen: tuple[int, int]) -> bool:
+    at = cache["at"]
+    if not at:
+        return False
+    cached_gen = cache.get("generation")
+    if cached_gen is not None and cached_gen != current_gen:
+        return False
+    retry_after = cache.get("retry_after")
+    checked_at = (
+        retry_after[1] if isinstance(retry_after, tuple) and retry_after[0] == at else at
+    )
+    return (now - checked_at) <= _CATALOG_TTL_S
+
+
+def _next_catalog_stamp(prev_at: float) -> float:
+    stamp = time.monotonic()
+    return math.nextafter(prev_at, math.inf) if prev_at and stamp <= prev_at else stamp
+
+
+def _catalog_stamp_for(catalog: list) -> float:
+    cache = _account_catalog_cache()
+    with _catalog_refresh_lock:
+        if cache.get("models") is catalog:
+            return cache["at"]
+        if cache.get("_prev_models") is catalog:
+            return cache["_prev_at"]
+        return cache["at"]
 
 
 def _classified_catalog(models: list) -> list:
@@ -45764,45 +45814,50 @@ _MEDIA_PICK_CACHE: dict = {"at": None, "picks": {}}
 _MEDIA_PICK_CACHE_LOCK = threading.Lock()
 
 
+def _compute_validated_media_picks() -> dict:
+    from core.inference.media_locality import (
+        _PLANNED_ORDINAL,
+        cached_build,
+        catalog_gpu_ranker,
+        is_edit_only,
+    )
+    from core.inference.media_model_index import (
+        available_media_model_ids,
+        resolve_local_media_model,
+    )
+
+    picks: dict = {}
+    planned_card = catalog_gpu_ranker()
+    for task in _MEDIA_MODEL_TASKS:
+        rows = []
+        for model_id in available_media_model_ids(task):
+            pick = resolve_local_media_model(model_id, task = task)
+            if pick is None:
+                continue
+            # Edit-only checkpoints are tagged text-to-image, but switch and /v1/images/generations refuse them.
+            if task == "text-to-image" and is_edit_only(pick):
+                continue
+            owner = _media_owner(task)
+            planned = _PLANNED_ORDINAL.set(planned_card(owner, pick))
+            try:
+                local = cached_build(owner, pick, reuse_miss = True)[0] == 0
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("media locality unavailable for %s: %s", model_id, exc)
+                local = False
+            finally:
+                _PLANNED_ORDINAL.reset(planned)
+            rows.append((model_id, pick, local))
+        picks[task] = rows
+    return picks
+
+
 def _validated_media_picks(catalog_at: float) -> dict:
     if _MEDIA_PICK_CACHE["at"] == catalog_at:
         return _MEDIA_PICK_CACHE["picks"]
     with _MEDIA_PICK_CACHE_LOCK:
         if _MEDIA_PICK_CACHE["at"] == catalog_at:
             return _MEDIA_PICK_CACHE["picks"]
-        from core.inference.media_locality import (
-            _PLANNED_ORDINAL,
-            cached_build,
-            catalog_gpu_ranker,
-            is_edit_only,
-        )
-        from core.inference.media_model_index import (
-            available_media_model_ids,
-            resolve_local_media_model,
-        )
-
-        picks: dict = {}
-        planned_card = catalog_gpu_ranker()
-        for task in _MEDIA_MODEL_TASKS:
-            rows = []
-            for model_id in available_media_model_ids(task):
-                pick = resolve_local_media_model(model_id, task = task)
-                if pick is None:
-                    continue
-                # Edit-only checkpoints are tagged text-to-image, but switch and /v1/images/generations refuse them.
-                if task == "text-to-image" and is_edit_only(pick):
-                    continue
-                owner = _media_owner(task)
-                planned = _PLANNED_ORDINAL.set(planned_card(owner, pick))
-                try:
-                    local = cached_build(owner, pick, reuse_miss = True)[0] == 0
-                except Exception as exc:  # noqa: BLE001
-                    logger.debug("media locality unavailable for %s: %s", model_id, exc)
-                    local = False
-                finally:
-                    _PLANNED_ORDINAL.reset(planned)
-                rows.append((model_id, pick, local))
-            picks[task] = rows
+        picks = _compute_validated_media_picks()
         _MEDIA_PICK_CACHE.update(at = catalog_at, picks = picks)
         return picks
 
@@ -45881,26 +45936,30 @@ _CUSTOM_STT_CACHE: dict = {"at": None, "ids": ()}
 _CUSTOM_STT_CACHE_LOCK = threading.Lock()
 
 
+def _compute_downloaded_custom_stt_ids() -> tuple[str, ...]:
+    from core.inference import stt_sidecar
+    from hub.services.models.cache_inventory import _scan_cached_models
+
+    return tuple(
+        sorted(
+            row["repo_id"]
+            for row in _scan_cached_models()
+            if row.get("task") == _STT_MODEL_TASK
+            and not row.get("partial")
+            and isinstance(row.get("repo_id"), str)
+            and stt_sidecar.is_model_downloaded(row["repo_id"])
+        )
+    )
+
+
 def _downloaded_custom_stt_ids(catalog_at: Optional[float]) -> tuple[str, ...]:
     if catalog_at is not None and _CUSTOM_STT_CACHE["at"] == catalog_at:
         return _CUSTOM_STT_CACHE["ids"]
     with _CUSTOM_STT_CACHE_LOCK:
         if catalog_at is not None and _CUSTOM_STT_CACHE["at"] == catalog_at:
             return _CUSTOM_STT_CACHE["ids"]
-        from core.inference import stt_sidecar
-        from hub.services.models.cache_inventory import _scan_cached_models
-
         try:
-            ids = tuple(
-                sorted(
-                    row["repo_id"]
-                    for row in _scan_cached_models()
-                    if row.get("task") == _STT_MODEL_TASK
-                    and not row.get("partial")
-                    and isinstance(row.get("repo_id"), str)
-                    and stt_sidecar.is_model_downloaded(row["repo_id"])
-                )
-            )
+            ids = _compute_downloaded_custom_stt_ids()
         except Exception as exc:  # noqa: BLE001
             logger.debug("custom stt cache scan unavailable for /v1/models: %s", exc)
             ids = ()
@@ -46033,32 +46092,178 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
     return objects
 
 
+def _schedule_catalog_refresh(cache: dict, prev_at: float, prev_models: list) -> None:
+    """Starts at most one background refresh per cache dict; preserves account context."""
+    global _catalog_scan_seq
+    cache_key = id(cache)
+    token = object()
+    with _catalog_refresh_lock:
+        if cache_key in _catalog_refreshing:
+            return
+        _catalog_refreshing[cache_key] = token
+        _catalog_scan_seq += 1
+        my_seq = _catalog_scan_seq
+
+    def _refresh() -> None:
+        try:
+            with scan_memo():
+                gen_before = _catalog_generation()
+                try:
+                    from routes.models import collect_local_models
+
+                    fresh_models = _classified_catalog(
+                        collect_local_models(
+                            Path("./models").resolve(), materialize_ollama_links = False
+                        )
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("model catalog background refresh failed: %s", exc)
+                    failed_at = time.monotonic()
+                    with _catalog_refresh_lock:
+                        if cache.get("_scan_seq", -1) <= my_seq and cache["at"] == prev_at:
+                            cache["retry_after"] = (prev_at, failed_at)
+                            cache["generation"] = gen_before
+                            cache["_scan_seq"] = my_seq
+                    return
+
+                # Only pre-warm dependent caches that are already warm for this snapshot, so
+                # background refreshes avoid shifting cold-scan work onto callers that never ask.
+                servable_entry = _SERVABLE_SCAN_CACHE["entry"]
+                warm_servable = (
+                    servable_entry is not None
+                    and servable_entry[0] == prev_at
+                    and servable_entry[1] is prev_models
+                )
+                warm_media = _MEDIA_PICK_CACHE["at"] == prev_at
+                warm_stt = _CUSTOM_STT_CACHE["at"] == prev_at
+
+                prewarmed_servable = None
+                servable_scanned_at = None
+                if warm_servable:
+                    try:
+                        prewarmed_servable = _compute_servable_catalog_scan(fresh_models)
+                        servable_scanned_at = time.monotonic()
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("servable catalog prewarm failed: %s", exc)
+
+                prewarmed_media = None
+                if warm_media:
+                    try:
+                        prewarmed_media = _compute_validated_media_picks()
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("media picks prewarm failed: %s", exc)
+
+                prewarmed_stt = None
+                if warm_stt:
+                    try:
+                        prewarmed_stt = _compute_downloaded_custom_stt_ids()
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("custom stt prewarm failed: %s", exc)
+
+                fresh_at = _next_catalog_stamp(prev_at)
+                with _catalog_refresh_lock:
+                    if cache.get("_scan_seq", -1) > my_seq or cache["at"] != prev_at:
+                        return
+
+                # Publish pre-warmed caches before flipping cache["at"] so the first reader
+                # seeing fresh_at hits them instead of computing synchronously.
+                if prewarmed_servable is not None:
+                    servable_gen, servable_rows = prewarmed_servable
+                    with _SERVABLE_SCAN_CACHE_LOCK:
+                        entry = _SERVABLE_SCAN_CACHE["entry"]
+                        if entry is not None and entry[0] == prev_at and entry[1] is prev_models:
+                            _SERVABLE_SCAN_CACHE["entry"] = (
+                                fresh_at,
+                                fresh_models,
+                                servable_gen,
+                                servable_scanned_at,
+                                servable_rows,
+                            )
+                if prewarmed_media is not None:
+                    with _MEDIA_PICK_CACHE_LOCK:
+                        if _MEDIA_PICK_CACHE["at"] == prev_at:
+                            _MEDIA_PICK_CACHE.update(at = fresh_at, picks = prewarmed_media)
+                if prewarmed_stt is not None:
+                    with _CUSTOM_STT_CACHE_LOCK:
+                        if _CUSTOM_STT_CACHE["at"] == prev_at:
+                            _CUSTOM_STT_CACHE.update(at = fresh_at, ids = prewarmed_stt)
+
+                with _catalog_refresh_lock:
+                    if cache.get("_scan_seq", -1) <= my_seq and cache["at"] == prev_at:
+                        cache["_prev_models"] = cache.get("models")
+                        cache["_prev_at"] = prev_at
+                        cache["models"] = fresh_models
+                        cache["at"] = fresh_at
+                        cache["generation"] = gen_before
+                        cache["_scan_seq"] = my_seq
+                        cache.pop("retry_after", None)
+        finally:
+            with _catalog_refresh_lock:
+                if _catalog_refreshing.get(cache_key) is token:
+                    _catalog_refreshing.pop(cache_key, None)
+
+    try:
+        account_thread(
+            target = _refresh, name = "local-model-catalog-refresh", daemon = True
+        ).start()
+    except Exception:
+        with _catalog_refresh_lock:
+            if _catalog_refreshing.get(cache_key) is token:
+                _catalog_refreshing.pop(cache_key, None)
+        raise
+
+
 async def _cached_local_catalog() -> list:
-    """Runs the scan in a worker thread so the event loop is not blocked; a lock collapses bursts."""
-    # Keyed on 'at' so an empty/errored scan is still cached.
+    """Runs cold scans off the loop and refreshes warm expired catalogs in the background."""
+    global _catalog_scan_seq
+    cache = _account_catalog_cache()
     now = time.monotonic()
-    if _account_catalog_cache()["at"] and (now - _account_catalog_cache()["at"]) <= _CATALOG_TTL_S:
-        return _account_catalog_cache()["models"]
+    current_gen = _catalog_generation()
+    with _catalog_refresh_lock:
+        if _catalog_is_fresh(cache, now, current_gen):
+            return cache["models"]
+        at = cache["at"]
+        models = cache["models"]
+    if at:
+        _schedule_catalog_refresh(cache, at, models)
+        return models
+
     async with _catalog_lock():
         now = time.monotonic()
-        if (
-            _account_catalog_cache()["at"]
-            and (now - _account_catalog_cache()["at"]) <= _CATALOG_TTL_S
-        ):
-            return _account_catalog_cache()["models"]
+        current_gen = _catalog_generation()
+        with _catalog_refresh_lock:
+            if _catalog_is_fresh(cache, now, current_gen):
+                return cache["models"]
+            at = cache["at"]
+            models = cache["models"]
+            if not at:
+                _catalog_scan_seq += 1
+                my_seq = _catalog_scan_seq
+        if at:
+            _schedule_catalog_refresh(cache, at, models)
+            return models
+        gen_before = current_gen
         try:
             from routes.models import collect_local_models
-            _account_catalog_cache()["models"] = await asyncio.to_thread(
+
+            scanned = await asyncio.to_thread(
                 lambda: _classified_catalog(
                     collect_local_models(Path("./models").resolve(), materialize_ollama_links = False)
                 )
             )
         except Exception as exc:
             logger.debug("model catalog scan failed: %s", exc)
-            _account_catalog_cache()["models"] = []
+            scanned = []
         # Stamp after the scan, else a scan slower than the TTL leaves the cache already expired.
-        _account_catalog_cache()["at"] = time.monotonic()
-    return _account_catalog_cache()["models"]
+        stamped_at = time.monotonic()
+        with _catalog_refresh_lock:
+            if cache.get("_scan_seq", -1) <= my_seq:
+                cache["models"] = scanned
+                cache["at"] = stamped_at
+                cache["generation"] = gen_before
+                cache["_scan_seq"] = my_seq
+                cache.pop("retry_after", None)
+            return cache["models"]
 
 
 # One-assignment tuple keeps the lock-free read whole; TTL catches file changes outside Studio.
@@ -46069,26 +46274,48 @@ _SERVABLE_SCAN_CACHE_LOCK = threading.Lock()
 
 def _servability_generation() -> tuple[int, int, int]:
     """Nothing is caught, since a missing counter would pin the cache key."""
-    from core.inference.local_model_resolver import index_generation
     from utils.hardware import hardware as hw
 
-    from hub.utils.inventory_scan import hf_cache_scans_epoch
+    return (*_catalog_generation(), int(hw.DETECTION_GENERATION))
 
-    return (
-        index_generation(),
-        int(hf_cache_scans_epoch()),
-        int(hw.DETECTION_GENERATION),
-    )
+
+def _compute_servable_catalog_scan(catalog) -> tuple[tuple[int, int, int], list]:
+    from core.inference.local_model_resolver import local_servable_model
+    from hub.services.models.catalog_classification import _UNSUPPORTED_DIFFUSION_TASK
+    from utils.hardware import hardware as hw
+
+    # Non-GGUF servability needs the device; undetected hardware would list GGUF only.
+    hw.ensure_hardware_detected()
+    # Captured before the scan so an invalidation during it leaves the entry stale.
+    generation = _servability_generation()
+    scanned = []
+    for info in catalog:
+        if getattr(info, "task", None) in (
+            *_MEDIA_MODEL_TASKS,
+            _STT_MODEL_TASK,
+            _TTS_MODEL_TASK,
+            _SEP_MODEL_TASK,
+            _UNSUPPORTED_DIFFUSION_TASK,
+        ):
+            continue
+        servable = local_servable_model(info)
+        if servable is None:
+            continue
+        is_gguf, quants = servable
+        # Source path: HF snapshot pointers can move, making a loaded model look unloaded.
+        row_id = getattr(info, "id", None)
+        scanned.append(
+            (
+                info,
+                is_gguf,
+                quants,
+                row_id if is_ollama_manifest_ref(row_id or "") else getattr(info, "path", None),
+            )
+        )
+    return generation, scanned
 
 
 def _servable_catalog_scan(catalog, catalog_at: Optional[float]):
-    from core.inference.local_model_resolver import (
-        index_generation,
-        local_load_dir,
-        local_servable_model,
-    )
-    from hub.services.models.catalog_classification import _UNSUPPORTED_DIFFUSION_TASK
-
     # Check catalog identity too, not just its stamp, which only the cached scan advances.
     def _fresh():
         """Read the generation before and after: invalidate_index does not take this lock."""
@@ -46111,36 +46338,7 @@ def _servable_catalog_scan(catalog, catalog_at: Optional[float]):
         hit = _fresh()
         if hit is not None:
             return hit
-        from utils.hardware import hardware as hw
-
-        # Non-GGUF servability needs the device; undetected hardware would list GGUF only.
-        hw.ensure_hardware_detected()
-        # Captured before the scan so an invalidation during it leaves the entry stale.
-        generation = _servability_generation()
-        scanned = []
-        for info in catalog:
-            if getattr(info, "task", None) in (
-                *_MEDIA_MODEL_TASKS,
-                _STT_MODEL_TASK,
-                _TTS_MODEL_TASK,
-                _SEP_MODEL_TASK,
-                _UNSUPPORTED_DIFFUSION_TASK,
-            ):
-                continue
-            servable = local_servable_model(info)
-            if servable is None:
-                continue
-            is_gguf, quants = servable
-            # Source path: HF snapshot pointers can move, making a loaded model look unloaded.
-            row_id = getattr(info, "id", None)
-            scanned.append(
-                (
-                    info,
-                    is_gguf,
-                    quants,
-                    row_id if is_ollama_manifest_ref(row_id or "") else getattr(info, "path", None),
-                )
-            )
+        generation, scanned = _compute_servable_catalog_scan(catalog)
         if catalog_at is not None:
             _SERVABLE_SCAN_CACHE["entry"] = (
                 catalog_at,
@@ -46227,7 +46425,7 @@ async def _openai_catalog_objects(quant_pins: bool = False) -> list[dict]:
     resident_id = _orchestrator_public_model_id(orchestrator) if orchestrator else None
 
     catalog = await _cached_local_catalog()
-    catalog_at = _account_catalog_cache()["at"]
+    catalog_at = _catalog_stamp_for(catalog)
     rows = await asyncio.to_thread(_servable_catalog_rows, catalog, catalog_at)
     if account_access.managed_account():
         catalog = await asyncio.to_thread(account_access.filter_model_rows, catalog)
@@ -46280,8 +46478,8 @@ async def _openai_catalog_objects(quant_pins: bool = False) -> list[dict]:
 
     media = await asyncio.to_thread(
         lambda: (
-            _media_model_objects(catalog, _created, _account_catalog_cache()["at"])
-            + _stt_model_objects(_created, _account_catalog_cache()["at"])
+            _media_model_objects(catalog, _created, catalog_at)
+            + _stt_model_objects(_created, catalog_at)
             + _audio_cpp_speech_model_objects(_created)
         )
     )
