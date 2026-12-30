@@ -50,7 +50,6 @@ class _Mixed(tuple):
     __slots__ = ()
 
 
-# Maybe the text in this place: enough to ask, but not to open it for writing.
 class _Maybe(str):
     __slots__ = ()
 
@@ -60,7 +59,6 @@ class _PathText(str):
 
 
 def _identity(value):
-    # Plain equality ignores order and uncertainty markers.
     return type(value), tuple(map(_identity, value)) if isinstance(value, tuple) else value
 
 
@@ -77,7 +75,6 @@ class _Scope:
         )
         self.names: "set[str]" = set()
         self.hidden: dict = {}
-        # name -> {source: (position, values)}; names filled together have lists that line up.
         self.held: dict = {}
         self.defaults: dict = {}
         self.rows: list = []
@@ -413,7 +410,6 @@ class _Values:
             for lines in (self._changed, self._shrunk)[: 1 + drops]:
                 lines.setdefault((home, _name_of(part)), []).append(at)
         for scope in self._scopes.values():
-            # A call passes its values on before the assignment around it reads what comes back.
             scope.steps.sort(key = lambda step: (step[0], step[1] != self._pass_on))
             for stretches in (scope.loops, *scope.hidden.values()):
                 stretches.sort()
@@ -530,7 +526,6 @@ class _Values:
             self._ranks[value] = min([own, *map(self._rank, parts)])
         return self._ranks[value]
 
-    # Of the last loop that starts before here.
     def _loop_end(self, runner, at) -> "tuple[int, int]":
         index = bisect.bisect_right(runner.loops, (at, _NEVER))
         return runner.loops[index - 1][1] if index else (-1, 0)
@@ -565,7 +560,6 @@ class _Values:
             fed_back = source is filling or grows and getattr(source, "grows", False)
             if since <= filled_at <= until and not fed_back:
                 if isinstance(source, (ast.For, ast.AsyncFor)) and len(values) > 1:
-                    # After the loop only the last item is left.
                     values = list(map(_maybe, values)) if at > _end(source.body[-1]) else values
                 if values and isinstance(values[0], _Update):
                     updates.append(values)
@@ -613,7 +607,6 @@ class _Values:
             bases = [v for b in cls.node.bases for v in self._scopes_in(b, cls.outer)]
             todo += [v for v in bases if v.is_class]
             several = several or len(cls.node.bases) > 1
-        # Instances share a scope, and the order of several bases isn't followed.
         return list(map(_maybe, out)) if len(set(out)) > 1 else out
 
     def _window(self, node, scope) -> tuple:
@@ -861,7 +854,6 @@ class _Values:
             *(_rows(group.values()) or [(None,) * len(group)] for group in groups.values())
         )
         roots = [self._roots(next(iter(group)), scope) for key, group in groups.items() if key]
-        # Loops over parts of one batch don't meet the parts of another.
         shared = len(set().union(*roots)) < sum(map(len, roots))
         combined = {part: [] for part in pieces}
         for row in itertools.islice(choices, max(1, _MAX_ITEMS // len(order))):
@@ -955,12 +947,10 @@ class _Values:
     def _hand_any(self, values, args, named, node, scope) -> None:
         callees = dict.fromkeys(v for v in values if isinstance(v, _Scope))
         if callees and len(set(values)) > 1:
-            # Which of them gets which values isn't certain.
             self._unclear.add(node)
         for callee in callees:
             self._hand(callee, args, named, node, scope)
 
-    # With a single candidate a branch only decides whether it is used, as for a path written out.
     def _is_unclear(self, node, rows) -> bool:
         return node in self._unclear or node in self._conditional and len(set(rows)) > 1
 
@@ -1059,7 +1049,6 @@ class _Values:
 
     def _is_sure(self, columns, parts, at: int, scope) -> bool:
         modes = [dict(v).get("mode", "r") if isinstance(v, _Pairs) else v for v in columns[at]]
-        # An unknown mode counts as writing.
         writes = any(_gate._mode_arg_writes(_as_code(mode)) for mode in modes)
         if not writes:
             return True

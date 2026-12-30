@@ -1873,7 +1873,7 @@ def _inline_code_operands(source: str) -> "list[tuple[str, bool]]":
     if source not in seen:
         try:
             seen[source] = _python_followed_operands(ast.parse(source))
-        except Exception:  # noqa: BLE001 - the token scan still applies
+        except Exception:  # noqa: BLE001
             seen[source] = []
     return list(seen[source])
 
