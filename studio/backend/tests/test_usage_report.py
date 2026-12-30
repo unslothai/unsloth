@@ -218,7 +218,7 @@ def test_chats_api_requests_and_studios_own_calls_add_up():
     _reply(NOW, _spent(1000, 100, modelId = "unsloth/Qwen3-4B-GGUF"))
     _reply(NOW, _spent(2000, 200), _claude())
     _use(NOW, 300, 30)
-    _use(NOW, 40, 4, key = None, via_api_key = False, origin = APP, provider_id = "p1")
+    _use(NOW, 40, 4, key = None, via_api_key = False, origin = APP, provider_id = "p1", provider_model = "m")
     providers_db.create_provider("p1", "anthropic", "Work Claude", "https://api.anthropic.com/v1")
     report = _report()
     assert report["totals"]["totalTokens"] == 1100 + 2200 + 330 + 44
@@ -324,6 +324,19 @@ def test_an_api_request_is_filed_under_the_connection_it_used():
     ]
 
 
+@pytest.mark.parametrize("change", [{"is_enabled": False}, {"base_url": "https://b.test/v1"}])
+def test_an_edited_connection_keeps_the_exact_model_name(change):
+    providers_db.create_provider(
+        "p1", "custom", "Box", "https://a.test/v1", models = ["org/model:free"]
+    )
+    (published,) = connection_api.available_models()
+    _use(NOW, model = published, provider_id = "p1", provider_model = "org/model:free")
+    before = _report()
+    providers_db.update_provider("p1", **change)
+    assert _report() == before
+    assert [(m["provider"], m["detail"]) for m in before["models"]] == [("p1", "org/model:free")]
+
+
 def test_a_dated_reply_joins_the_model_that_was_picked():
     details = _claude(responseModelId = "claude-opus-5-20260724")
     _reply(NOW, _spent(10, 1), details)
@@ -363,10 +376,40 @@ def test_an_api_requests_cache_writes_are_priced():
     assert _report()["totals"]["cost"]["total"] == 6.25
 
 
+def test_an_api_request_keeps_its_billing_modifiers():
+    providers_db.create_provider("p1", "anthropic", "Claude", "https://api.anthropic.com/v1")
+    receipts, million = [], 1_000_000
+    monitor = ApiMonitor(terminal_callback = receipts.append)
+    entry = monitor.start(
+        endpoint = "/v1/chat/completions",
+        method = "POST",
+        model = "external::p1::claude-opus-5",
+        prompt = "",
+        subject = "me",
+        via_api_key = True,
+        provider_id = "p1",
+        provider_model = "claude-opus-5",
+    )
+    monitor.set_usage(
+        entry,
+        prompt_tokens = million,
+        included_cache_writes = million,
+        included_hour_cache_writes = million,
+        fast = True,
+        completion_tokens = 0,
+    )
+    monitor.finish(entry)
+    assert record_api_usage(replace(receipts[0], created_at = int(NOW.timestamp() * 1000)))
+    assert _report()["totals"]["cost"]["total"] == 20
+    _use(NOW, million, 0, model = "external::p1::claude-opus-5", cache_write_tokens = million)
+    assert _report()["totals"]["cost"]["total"] == 26.25
+
+
 def test_a_connections_embedder_is_named_without_the_connection():
     providers_db.create_provider("p1", "custom", "Box/one", "http://box.local/v1")
-    _use(NOW, model = "connection:box/one/BAAI/bge-m3", provider_id = "p1")
-    _use(NOW, 1, 1, model = "connection:gone/bge-m3", provider_id = "p2")
+    embedder = {"model": "connection:box/one/BAAI/bge-m3", "provider_model": "BAAI/bge-m3"}
+    _use(NOW, **embedder, provider_id = "p1")
+    _use(NOW, 1, 1, model = "connection:gone/bge-m3", provider_model = "bge-m3", provider_id = "p2")
     assert [(m["provider"], m["detail"]) for m in _report()["models"]] == [
         ("p1", "BAAI/bge-m3"),
         ("removed", "bge-m3"),

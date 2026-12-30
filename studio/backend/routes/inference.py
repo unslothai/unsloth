@@ -4212,7 +4212,12 @@ from core.inference.api_monitor import (
     saved_when_done,
     unsaved_reply,
 )
-from storage.api_usage_db import cache_writes, count_app_lines, request_is_counted
+from storage.api_usage_db import (
+    cache_writes,
+    count_app_lines,
+    hour_cache_writes,
+    request_is_counted,
+)
 from core.inference.image_orientation import exif_upright
 from core.inference.photo_details import drop_photo_details, without_details
 from core.inference.mcp_images import (
@@ -8985,6 +8990,8 @@ def _monitor_usage(
             prompt_tokens = usage.get("prompt_tokens") or usage.get("input_tokens"),
             included_cache_hits = details.get("cached_tokens") if isinstance(details, dict) else None,
             included_cache_writes = cache_writes(usage),
+            included_hour_cache_writes = hour_cache_writes(usage),
+            fast = usage.get("speed") == "fast",
             completion_tokens = usage.get("completion_tokens") or usage.get("output_tokens"),
             total_tokens = usage.get("total_tokens"),
             context_length = context_length,
@@ -36865,6 +36872,7 @@ async def _proxy_to_external_provider(
             context_length = managed.context_length if managed is not None else None,
             subject = current_subject,
             provider_id = None if managed is not None else payload.provider_id,
+            provider_model = None if managed is not None else model,
         )
 
     _non_stream_custom_responses = (
@@ -38032,6 +38040,7 @@ def _relay_to_remote_unsloth(
             prompt = _monitor_prompt_from_messages(payload.messages),
             subject = current_subject,
             provider_id = payload.provider_id,
+            provider_model = model,
         )
     if not payload.stream:
         _expect_terminal_usage(monitor_id)
@@ -48342,7 +48351,7 @@ async def _studio_embeddings(
     )
     from core.rag import config as rag_config
     from core.rag import embeddings as rag_embeddings
-    from core.rag.embed_connection import connection_provider_id
+    from core.rag.embed_connection import connection_target
 
     # Untrack before encoding, or a 2xx claims the llama slot and blocks preview swaps.
     _scope = getattr(request, "scope", None)
@@ -48366,9 +48375,9 @@ async def _studio_embeddings(
             detail = "Studio's embedding model runs on a saved connection, which needs a UI session.",
         )
     label = _public_embedding_name(model_name)
-    monitor_id = provider_id = None
+    monitor_id = provider_id = provider_model = None
     if rag_config.is_connection_model(model_name):
-        provider_id = await asyncio.to_thread(connection_provider_id, model_name)
+        provider_id, provider_model = await asyncio.to_thread(connection_target, model_name)
 
     def _embed():
         request_is_counted.set(
@@ -48412,6 +48421,7 @@ async def _studio_embeddings(
             prompt = _flatten_monitor_prompt(body.get("input", "")),
             subject = current_subject,
             provider_id = provider_id,
+            provider_model = provider_model,
             generates_text = False,
         )
     # Release on the worker's lifetime: cancelling does not stop the to_thread worker.
@@ -51533,6 +51543,7 @@ async def openai_responses(
                 context_length = None if connection else _monitor_context_length(),
                 subject = current_subject,
                 provider_id = connection[0] if connection else None,
+                provider_model = connection[1] if connection else None,
                 server_model = None if connection else _monitor_serving_model(),
             )
         try:

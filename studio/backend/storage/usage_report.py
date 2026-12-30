@@ -18,7 +18,6 @@ from urllib.parse import unquote
 
 from auth import storage as auth_storage
 from core.inference import connection_api, pricing
-from core.rag.config import CONNECTION_MODEL_PREFIX, is_connection_model
 from storage import providers_db
 from storage.api_usage_db import APP, NO_API_KEY, canonical_api_subject
 from storage.profile_stats_db import (
@@ -350,23 +349,26 @@ class _Reader:
         wanted = {API: "AND origin IS NULL", UNSLOTH: "AND origin IS NOT NULL"}
         rows = conn.execute(
             f"""
-            SELECT model, api_key_id, endpoint, origin, provider_id,
+            SELECT model, api_key_id, endpoint, origin, provider_id, provider_model,
+                   COALESCE(fast, 0) AS fast,
                    prompt_tokens > ? AS long_request,
                    COUNT(*) AS requests, SUM(prompt_tokens) AS input,
                    SUM(completion_tokens) AS output, SUM(total_tokens) AS total,
                    SUM(cached_tokens) AS cached,
                    SUM(CASE WHEN cached_tokens IS NULL THEN 0 ELSE prompt_tokens END)
                        AS cache_known,
-                   COALESCE(SUM(cache_write_tokens), 0) AS cache_written
+                   COALESCE(SUM(cache_write_tokens), 0) AS cache_written,
+                   COALESCE(SUM(cache_write_hour_tokens), 0) AS hour_writes
             FROM api_usage_events
             WHERE subject = ? AND created_at >= ? AND created_at < ? {wanted.get(self.source, "")}
-            GROUP BY model, api_key_id, endpoint, origin, provider_id, long_request
+            GROUP BY model, api_key_id, endpoint, origin, provider_id, provider_model,
+                     COALESCE(fast, 0), long_request
             """,
             (_LONG_CONTEXT, self.subject, since_ms, until_ms),
         ).fetchall()
         for row in rows:
             in_app = row["origin"] == APP
-            provider, model = self._served_by(row["provider_id"], row["model"], row["endpoint"])
+            provider, model = self._served_by(row)
             tokens = _Tokens(
                 row["requests"],
                 row["input"],
@@ -376,7 +378,13 @@ class _Reader:
                 row["cache_known"],
                 row["cache_written"],
             )
-            tokens.price(self.providers[provider].kind, model, bool(row["long_request"]))
+            tokens.price(
+                self.providers[provider].kind,
+                model,
+                bool(row["long_request"]),
+                hour_writes = row["hour_writes"],
+                fast = bool(row["fast"]),
+            )
             yield _Row(
                 bucket,
                 UNSLOTH if in_app else API,
@@ -387,33 +395,26 @@ class _Reader:
                 row["endpoint"],
             )
 
-    def _served_by(self, provider_id: Optional[str], model: str, endpoint: str) -> tuple[str, str]:
-        if connection_api.is_published_id(model):
-            if self._published is None:
-                self._published = connection_api.available_models()
-            entry = self._published.get(model)
-            if entry:
-                return entry["provider_id"], entry["model"]
-            label = model.removeprefix(connection_api.PREFIX).rpartition("-")[0]
-            provider_id, model = provider_id or REMOVED, label or model
-        elif external := _external_model(model):
-            provider_id, model = external
-        elif provider_id and is_connection_model(model):
-            model = self._embedder_name(model, provider_id)
-        elif endpoint == "data-recipe":
-            provider_id = "recipe"
-            self.providers.setdefault("recipe", _Provider("recipe", "Data Recipes endpoint"))
-        if not provider_id:
-            return LOCAL, _row_model_id(model)
+    def _served_by(self, row) -> tuple[str, str]:
+        provider_id, model = row["provider_id"], row["provider_model"]
+        if not model:
+            model = row["model"]
+            if connection_api.is_published_id(model):
+                if self._published is None:
+                    self._published = connection_api.available_models()
+                entry = self._published.get(model)
+                if entry:
+                    return entry["provider_id"], entry["model"]
+                label = model.removeprefix(connection_api.PREFIX).rpartition("-")[0]
+                return REMOVED, label or model
+            if external := _external_model(model):
+                provider_id, model = external
+            elif row["endpoint"] == "data-recipe":
+                provider_id = "recipe"
+                self.providers.setdefault("recipe", _Provider("recipe", "Data Recipes endpoint"))
+            else:
+                return LOCAL, _row_model_id(model)
         return (provider_id if provider_id in self.providers else REMOVED), model
-
-    def _embedder_name(self, model: str, provider_id: str) -> str:
-        name = model.strip()[len(CONNECTION_MODEL_PREFIX) :].strip()
-        known = self.providers.get(provider_id, _GONE)
-        for label in (known.label, provider_id):
-            if name.lower().startswith(f"{label.lower()}/"):
-                return name[len(label) + 1 :].strip()
-        return name.partition("/")[2].strip() or name
 
 
 def _key_names(subject: str) -> dict[int, dict[str, Any]]:

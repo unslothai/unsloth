@@ -57,11 +57,12 @@ def _find_connection(name: str) -> tuple[dict, str, str]:
     return provider, label, model
 
 
-def connection_provider_id(name: str) -> str | None:
+def connection_target(name: str) -> tuple[str | None, str | None]:
     try:
-        return _find_connection(name)[0].get("id")
+        provider, _label, model = _find_connection(name)
     except ConnectionEmbedderError:
-        return None
+        return None, None
+    return provider.get("id"), model
 
 
 def resolve_connection_model(name: str) -> tuple[dict, str]:

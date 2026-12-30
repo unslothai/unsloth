@@ -207,6 +207,9 @@ class ApiMonitorEntry:
     )
     saved_when_done: bool = field(default_factory = saved_when_done.get)
     provider_id: Optional[str] = None
+    provider_model: Optional[str] = None
+    cache_write_hour_tokens: Optional[int] = None
+    fast: bool = False
     # True for sk-unsloth callers only: the panel auto-opens on these.
     via_api_key: bool = False
     started_monotonic: float = 0.0
@@ -516,6 +519,7 @@ class ApiMonitor:
         subject: Optional[str] = None,
         via_api_key: bool = False,
         provider_id: Optional[str] = None,
+        provider_model: Optional[str] = None,
         server_model: Optional[str] = None,
         generates_text: bool = True,
     ) -> str:
@@ -535,6 +539,7 @@ class ApiMonitor:
             subject = subject,
             via_api_key = via_api_key,
             provider_id = provider_id,
+            provider_model = provider_model,
             started_monotonic = time.monotonic(),
             context_length = context_length,
             server_model = server_model,
@@ -996,6 +1001,8 @@ class ApiMonitor:
         prompt_tokens: Optional[int] = None,
         included_cache_hits: Optional[int] = None,
         included_cache_writes: Optional[int] = None,
+        included_hour_cache_writes: Optional[int] = None,
+        fast: bool = False,
         uncached_prompt_tokens: Optional[int] = None,
         cached_prompt_tokens: Optional[int] = None,
         cache_creation_prompt_tokens: Optional[int] = None,
@@ -1038,6 +1045,8 @@ class ApiMonitor:
                     and 0 < included_cache_writes <= prompt_tokens
                 ):
                     entry.cache_creation_prompt_tokens = included_cache_writes
+                    entry.cache_write_hour_tokens = _token_count_or_none(included_hour_cache_writes)
+            entry.fast = entry.fast or fast
             if completion_tokens is not None:
                 entry.completion_tokens = completion_tokens
             if total_tokens is not None:
@@ -1201,6 +1210,9 @@ class ApiMonitor:
                 origin = None if from_api else APP,
                 provider_id = entry.provider_id,
                 cache_write_tokens = entry.cache_creation_prompt_tokens,
+                cache_write_hour_tokens = entry.cache_write_hour_tokens,
+                fast = entry.fast,
+                provider_model = entry.provider_model,
             ),
         )
 

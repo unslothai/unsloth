@@ -27,6 +27,7 @@ from core.scheduled_tasks.schedule import next_run_after, parse_schedule, resolv
 from core.training.account_jobs import job_accounts
 from loggers import get_logger
 from storage import scheduled_tasks_db as db
+from storage.api_usage_db import hour_cache_writes
 from utils.account_context import AccountContext, arun_as, current_account_id, run_as
 from utils.reasoning_levels import closest_effort
 
@@ -1971,10 +1972,8 @@ def _answer_parts(
             "cacheWriteTokens": written
             if written is not None
             else details.get("cache_write_tokens"),
+            "cacheWriteHourTokens": hour_cache_writes(usage) or None,
         }
-        by_age = usage.get("cache_creation")
-        if isinstance(by_age, dict) and by_age.get("ephemeral_1h_input_tokens"):
-            counts["cacheWriteHourTokens"] = by_age["ephemeral_1h_input_tokens"]
         reported = {k: v for k, v in counts.items() if type(v) is int and v >= 0}
         if not reported.keys().isdisjoint(("promptTokens", "completionTokens", "totalTokens")):
             metadata["contextUsage"] = {"modelId": model, **reported}

@@ -161,7 +161,7 @@ def test_an_embeddings_request_over_a_connection_counts_once(monkeypatch, api_ke
         note_app_usage("/v1/embeddings", "bge", {"prompt_tokens": 6}, "p1")
         return [[1.0]] * len(texts), "tag"
 
-    monkeypatch.setattr(embed_connection, "connection_provider_id", lambda _name: "p1")
+    monkeypatch.setattr(embed_connection, "connection_target", lambda _name: ("p1", "bge"))
     monkeypatch.setattr(embeddings, "encode_with_identity", encode)
     monkeypatch.setattr(embeddings, "max_tokens", lambda _name: None)
     monkeypatch.setattr(embeddings, "token_counter", lambda _name: lambda _text: 6)

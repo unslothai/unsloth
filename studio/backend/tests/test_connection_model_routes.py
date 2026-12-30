@@ -298,7 +298,7 @@ def test_the_monitor_knows_which_connection_answered(v1, monkeypatch, path, stre
     resp = v1.post(path, json = {**asked, "model": CONNECTION_MODEL, "stream": stream})
     assert resp.status_code == 200, resp.text
     [receipt] = receipts
-    assert receipt.provider_id == CONNECTION_MODEL.split("::")[1]
+    assert [receipt.provider_id, receipt.provider_model] == CONNECTION_MODEL.split("::")[1:]
     assert receipt.prompt_tokens == 11
 
 

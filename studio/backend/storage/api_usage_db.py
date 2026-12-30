@@ -60,6 +60,9 @@ class ApiUsageReceipt:
     origin: Optional[str] = None
     provider_id: Optional[str] = None
     cache_write_tokens: Optional[int] = None
+    cache_write_hour_tokens: Optional[int] = None
+    fast: bool = False
+    provider_model: Optional[str] = None
 
 
 def _valid_token_count(value: object) -> bool:
@@ -128,8 +131,9 @@ def _insert_api_usage(receipt: ApiUsageReceipt) -> bool:
             INSERT OR IGNORE INTO api_usage_events
                 (id, subject, endpoint, model, status,
                  prompt_tokens, completion_tokens, total_tokens, created_at,
-                 cached_tokens, api_key_id, origin, provider_id, cache_write_tokens)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 cached_tokens, api_key_id, origin, provider_id, cache_write_tokens,
+                 cache_write_hour_tokens, fast, provider_model)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 receipt_id,
@@ -146,6 +150,9 @@ def _insert_api_usage(receipt: ApiUsageReceipt) -> bool:
                 receipt.origin,
                 receipt.provider_id,
                 _part_of_prompt(receipt.cache_write_tokens, receipt.prompt_tokens),
+                _part_of_prompt(receipt.cache_write_hour_tokens, receipt.prompt_tokens),
+                int(receipt.fast),
+                _canonical_text(receipt.provider_model, MAX_MODEL_CHARS),
             ),
         )
         conn.commit()
@@ -174,6 +181,11 @@ def cache_writes(usage: dict[str, Any]) -> Any:
     if reported is None and isinstance(details, dict):
         reported = details.get("cache_write_tokens")
     return reported
+
+
+def hour_cache_writes(usage: dict[str, Any]) -> Any:
+    by_age = usage.get("cache_creation")
+    return by_age.get("ephemeral_1h_input_tokens") if isinstance(by_age, dict) else None
 
 
 def _account_username() -> str:
@@ -212,6 +224,9 @@ def app_receipt(
         origin = APP,
         provider_id = provider_id,
         cache_write_tokens = cache_writes(usage),
+        cache_write_hour_tokens = hour_cache_writes(usage),
+        fast = usage.get("speed") == "fast",
+        provider_model = model if provider_id else None,
     )
 
 
