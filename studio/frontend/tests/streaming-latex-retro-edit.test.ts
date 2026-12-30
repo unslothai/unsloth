@@ -279,16 +279,22 @@ test("a reply with math streams near the cost of one without", () => {
   const mathTimes: number[] = [];
   const plainTimes: number[] = [];
 
+  // CPU time: on a busy host the short plain run finds a free core more often than the long one.
+  const cpuMs = (): number => {
+    const { user, system } = process.cpuUsage();
+    return (user + system) / 1000;
+  };
+
   streamReply(reply, 24);
   streamReply(plain, 24);
 
   for (let repeat = 0; repeat < 5; repeat += 1) {
-    let started = performance.now();
+    let started = cpuMs();
     const math = streamReply(reply, 24);
-    mathTimes.push(performance.now() - started);
-    started = performance.now();
+    mathTimes.push(cpuMs() - started);
+    started = cpuMs();
     streamReply(plain, 24);
-    plainTimes.push(performance.now() - started);
+    plainTimes.push(cpuMs() - started);
     assert.ok(math.retained > reply.length * 0.8);
   }
 
@@ -298,6 +304,6 @@ test("a reply with math streams near the cost of one without", () => {
   assert.ok(
     ratio < 4,
     `math reply cost ${ratio.toFixed(1)}x the plain reply ` +
-      `(math ${fastest(mathTimes).toFixed(0)} ms, plain ${fastest(plainTimes).toFixed(0)} ms)`,
+      `(math ${fastest(mathTimes).toFixed(0)} ms, plain ${fastest(plainTimes).toFixed(0)} ms of CPU)`,
   );
 });
