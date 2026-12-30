@@ -1019,9 +1019,9 @@ export function AudioPage({
     [transitionWorkflow, runBusy, handleSendToConvert, takeTranscribeSource, ttsWorkflow, arrive],
   );
   const writeInCreate = useCallback(
-    (text: string) =>
+    (text: string, before = readLastPrompt(ttsDraftKey("prompt", "speak"))) =>
       replaceText({
-        before: readLastPrompt(ttsDraftKey("prompt", "speak")),
+        before,
         text,
         put: (words) => setPrompt(words, "speak"),
       }),
@@ -1972,7 +1972,7 @@ export function AudioPage({
     setAsk("transcribe", "run");
   };
   generateShortcut.current = () => {
-    if (useCreateView.getState().dictating) return;
+    if (storyOpen || useCreateView.getState().dictating) return;
     if (mode === "transcribe") {
       if (transcribeSource && (!sttHere || busy === "generating")) pressTranscribe();
       else if (canTranscribe) handleTranscribe();
@@ -3268,6 +3268,7 @@ export function AudioPage({
                 onView={setViewing}
                 onUse={(text) => {
                   if (job === "design") useSimpleMode.getState().setVoice(text);
+                  else if (ttsWorkflow === "speak") writeInCreate(text, prompt);
                   else setIdeasPrompt(text);
                   focusText(ttsWorkflow);
                 }}
