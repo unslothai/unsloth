@@ -98,7 +98,7 @@ export function latestScores(
     bars.push({ model, label: labels.get(model) ?? model, ...s, run });
     byTask.set(run.task, bars);
   }
-  // Level scores keep the models' own order, so two groups never list them differently by chance.
+  // Best first in each group. A tie falls back to the models' own order, not to which one ran last.
   const groups = [...byTask.entries()].map(([task, bars]) => ({
     task,
     bars: bars.sort(
