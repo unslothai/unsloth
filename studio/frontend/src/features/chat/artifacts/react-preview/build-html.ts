@@ -81,7 +81,9 @@ export function pageModule(code: string, file: string, deps: readonly string[]):
   const lookup = (id) => modules[id];
   const P = ${MODULE_RUNNER};
   ${compiledScope(file)}
+  return (async () => {
 ${code}
+  })();
 })();`;
 }
 

@@ -73,6 +73,14 @@ test("boxes and arrows find their places, with nothing on top of the words", () 
   for (const name of ["box", "arrow"]) assert.equal(all(name).length, 0);
 });
 
+test("a pie keeps zero results in the labels, not the slices", () => {
+  for (const passed of [100, 0]) {
+    const pie = draw(`<svg class="chart pie" unit="%"><bar text="Passed" value="${passed}"/><bar text="Failed" value="0"/></svg>`);
+    assert.deepEqual(pie.words.map(({ text }) => text).sort(), ["Failed 0%", `Passed ${passed}%`]);
+    assert.doesNotMatch(pie.drawing.svg.toString(), /NaN|Infinity/);
+  }
+});
+
 test("a thousands separator does not split one bar into two series", () => {
   const chart = (amount: string) => draw('<svg class="chart"><bar text="A" value="' + amount + '"/><bar text="B" value="500"/></svg>');
   for (const amount of ["1\u202f000", "1\u00a0000", "1 000"]) {

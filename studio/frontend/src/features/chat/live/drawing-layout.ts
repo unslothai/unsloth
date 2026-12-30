@@ -686,9 +686,12 @@ function drawPie(page: Element, svg: Element, bars: Element[]): ViewBox {
   const unit = svg.getAttribute("unit") ?? "";
   const shares = bars.map((bar) => amountsIn(bar)[0] ?? "");
   const amounts = readAmounts(shares);
+  const zeros: string[] = [];
   const parts = bars.flatMap((bar, i) => {
     const [written, value] = [shares[i], amounts[i]];
-    return value > 0 ? [{ bar, value, text: `${wordsOf(bar)} ${written.replace(/%$/, "")}${/^%?$/.test(unit) ? "" : " "}${unit}` }] : [];
+    const text = `${wordsOf(bar)} ${unit === "%" ? written.replace(/%$/, "") : written}${/^%?$/.test(unit) ? "" : " "}${unit}`;
+    if (value === 0) zeros.push(text);
+    return value > 0 ? [{ bar, value, text }] : [];
   });
   const whole = sum(parts.map(({ value }) => value));
   let before = 0;
@@ -711,9 +714,15 @@ function drawPie(page: Element, svg: Element, bars: Element[]): ViewBox {
     }
     return add(page, "label", { x, y, text });
   });
-  const size = drawLabels(page, names, [0, 0, radius * 2, radius * 2]);
+  const [left, top, width, height] = drawLabels(page, names, [0, 0, radius * 2, parts.length ? radius * 2 : 0]);
   for (const name of names) page.removeChild(name);
-  return size;
+  let bottom = height;
+  for (const text of zeros) {
+    const lines = wrap(text, 14, width - 12);
+    write(page, lines, left + width / 2, top + bottom + 6, "middle", "var(--ink)");
+    bottom += lines.h + 8;
+  }
+  return [left, top, width, bottom || radius * 2];
 }
 
 function drawTimeline(page: Element, events: Element[]): Rect[] {
