@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { seedMatchResolution, seedReferenceResolution } from "../src/features/images/edit-conditioning.ts";
+import { raiseToEditResolution, seedMatchResolution, seedReferenceResolution } from "../src/features/images/edit-conditioning.ts";
 import * as imageDefaults from "../src/features/images/image-generation-defaults.ts";
 import { DEFAULT_SIZE_LIMITS, fitSize, sizeLimitsFrom } from "../src/features/images/image-size.ts";
 import { loraPresetRecipe, pickRecipe } from "../src/features/images/lib/lora-preset.ts";
@@ -150,7 +150,7 @@ function images() {
   Object.assign(form, restoredPrecisionOver(form));
   const page = openPage(
     "features/images/images-page.tsx",
-    /^(restoredRecipe|pickDefaults|samplerKeyOf|setStatusIfNewest|keepRestoredOn|heldLoraRecipe|pickRecipeSuperseded|revertPick|applyImagePresetParams|applyImageModelDefaults|restoreSettings|pollLoadProgress|prevLoraFamilyRef|bakedLorasFor|currentLoadAdvanced)$/,
+    /^(restoredRecipe|pickDefaults|samplerKeyOf|buildKeyOf|setStatusIfNewest|keepRestoredOn|heldLoraRecipe|pickRecipeSuperseded|revertPick|applyImagePresetParams|applyImageModelDefaults|restoreSettings|pollLoadProgress|prevLoraFamilyRef|bakedLorasFor|currentLoadAdvanced)$/,
     { familyLanded: "prevLoraFamilyRef.current = fam", cutSteps: "setSteps(maxSteps)", otherModel: "[residentKey]", reseed: "handledFailedLoadReseed.current = failedLoadReseed" },
     form,
   );
@@ -269,7 +269,6 @@ const OTHER = { repo_id: "org/other", family: "other", supports_prompt_upsampler
 const OWN = { repo_id: SDXL, family: "own", supports_prompt_upsampler: true, conditioning: { dimension_multiple: 32, max_output_side: 2752, max_output_pixels: 2400 * 1792, reference_resolutions: [512, 1024, 2048] } };
 const BIG_EDIT = { ...image, workflow: "edit", width: 2752, height: 1536, reference_resolution: 2048, max_shift: 1.5 };
 
-/** What the form asks for once `next` is loaded over `before`; `change` is what the user set after the restore. */
 async function modelBound(next: Scope, before: Scope | null, change: Scope = {}) {
   const { form, restore, pick, loaded } = images();
   Object.assign(form, {
@@ -291,7 +290,7 @@ async function modelBound(next: Scope, before: Scope | null, change: Scope = {})
     form.enhanceTrackKey = form.enhanceFamilyKey;
     return openPage(
       "features/images/images-page.tsx",
-      /^(buildKey|samplerKeyOf|samplerModelKey|shiftValue|setShiftValue|setEnhanceOverride)$/,
+      /^(buildKeyOf|buildKey|samplerKeyOf|samplerModelKey|shiftValue|setShiftValue|setEnhanceOverride)$/,
       { familyChanged: "overrideAfterFamilyChange(prev, enhanceTrackKey)" },
       form,
       ["buildKey !== seededBuild", "keepReferenceDetail"],
@@ -319,6 +318,28 @@ test("Images: what was fitted to the model loaded before comes back with the res
   const kept = { size: "2752x1536", sizing: "custom", maxShift: "1.5", enhance: false, detail: 2048 };
   assert.deepEqual(await modelBound(OWN, OTHER), kept);
   assert.deepEqual(await modelBound(OWN, null), kept);
+});
+
+test("Images: a restored Reference picture keeps its size on a model that raises small ones", async () => {
+  const raising = (repo_id: string) => ({ ...OWN, loaded: true, repo_id, conditioning: { ...OWN.conditioning, edit_output_resolution: 2048 } });
+  const opened = (form: Scope) => {
+    form.workflow = "reference";
+    form.fittedWidth = form.width;
+    form.fittedHeight = form.height;
+    openPage("features/images/images-page.tsx", /^(buildKeyOf|buildKey|referenceKey)$/, {}, form, ["referenceKey !== null && referenceKey !== referenceRaise?.key"]);
+    return [form.width, form.height];
+  };
+  const picture = { ...image, workflow: "reference", width: 512, height: 512 };
+  for (const before of [raising(SDXL), raising("org/other"), null]) {
+    const { form, restore, loaded } = images();
+    Object.assign(form, { status: before, recipeWorkflowTab: () => "reference", raiseToEditResolution, referenceRaise: null });
+    restore(picture);
+    if (before) assert.deepEqual(opened(form), [512, 512]);
+    await loaded(raising(SDXL));
+    assert.deepEqual(opened(form), [512, 512]);
+    form.status = raising("org/third");
+    assert.deepEqual(opened(form), [2048, 2048], "another model still raises it");
+  }
 });
 
 test("Images: a value changed after the restore stays, and what the model cannot do stays out", async () => {
