@@ -1588,7 +1588,6 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
             why + " The model does not fit one GPU, so its layers are split across them.",
         )
 
-    # The worker applies a VRAM budget only with Auto, so 0 would drop it.
     budget = request.get("offload_vram_gb") or any(request.get("offload_vram_gb_per_device") or [])
 
     def _auto_expert_parallel(offload_off: bool = False) -> Optional[dict]:
@@ -1609,7 +1608,6 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                 ep_size = None
                 optim = str(request.get("optim") or "").lower()
                 if "muon" in optim:
-                    # Blame Muon only when AdamW 8-bit passes the same check.
                     try:
                         _core_check(
                             _sizes_for(EP, world, experts, min_per_rank),

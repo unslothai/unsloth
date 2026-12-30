@@ -239,7 +239,6 @@ def test_auto_with_offload_streams_under_ddp_within_cores_limits():
 
 
 def test_auto_with_offload_takes_expert_parallel_before_streaming():
-    """As Core does; a mixture of experts trains faster this way and needs no host RAM."""
     request = {"parallel_mode": "auto", "offload_layers": "auto"}
     moe = dict(weights = 18.0, safetensors = True)
     for ram in (64.0, 8.0):
@@ -250,7 +249,6 @@ def test_auto_with_offload_takes_expert_parallel_before_streaming():
     for host in (mixed, {**mixed, "pins_gpu_ids": False}):
         plan = pp.plan(request, host, _moe(13.0, 7.0, expert_gb = 9.0, **moe))
         assert plan["mode"] != "ep" and "offload_layers" not in plan, plan
-    # Not when the experts' halves do not fit, and never over a layer count or a VRAM budget of the user.
     small = pp.plan(request, _host(), _moe(20.0, 11.0, expert_gb = 4.0, **moe))
     assert small["mode"] == "ddp" and "offload_layers" not in small, small
     own = (
