@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 import types
 
@@ -336,6 +337,50 @@ def test_the_answer_before_a_download_is_never_stricter_than_the_load(
     assert (True, False) not in answers
     assert (False, False) in answers and (True, True) in answers
     assert answers.count((False, True)) <= 1  # the allowance of 1 GB
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "asked on Linux only")
+def test_what_another_program_keeps_on_the_gpu_is_not_freed(monkeypatch):
+    import utils.hardware as hardware
+
+    monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)
+    memory = DeviceMemory("rocm", "cuda", "unified_memory", 20 * GIB, 32 * GIB)
+    asked = []
+
+    def staying(loaded_servers):
+        asked.append(loaded_servers())
+        return (12 * GIB) << 20
+
+    monkeypatch.setattr(hardware, "linux_staying_bytes", lambda _servers: None)
+    all_of_it = dm.replaceable_ram_mib(memory)
+    monkeypatch.setattr(hardware, "linux_staying_bytes", staying)
+    assert abs(all_of_it - dm.replaceable_ram_mib(memory) - 12 * GIB) < 64
+    assert asked == [()]  # a chat model of Studio does leave
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "asked on Linux only")
+@pytest.mark.parametrize(
+    "pool_gib, free_gib, refused",
+    [(32, 32, True), (32, 20, True), (48, 20, False), (62, 62, False), (0, 0, False)],
+)
+def test_a_64_gb_ryzen_hears_before_the_download_that_h3_does_not_fit(
+    fake_runtime, monkeypatch, pool_gib, free_gib, refused
+):
+    """Linux gives the GPU half of the RAM: 29,492 of the 30,181 MiB that the smallest plan needs."""
+    memory = DeviceMemory(
+        "rocm", "cuda", "unified_memory" if pool_gib else "discrete_vram", free_gib * GIB, 32 * GIB
+    )
+    if pool_gib:
+        memory = dataclasses.replace(memory, total_mib = pool_gib * GIB)
+    monkeypatch.setattr(V, "snapshot_device_memory", lambda *_a, **_k: memory)
+    monkeypatch.setattr(V, "_h3_auto_precision_ok", lambda _target: True)
+    monkeypatch.setattr(V, "_evictable_before_video_load_mib", lambda _target: 0)
+    monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)
+    H3 = "MiniMaxAI/MiniMax-H3"
+    said = _early("minimax-h3", H3, scheme = "int8")
+    assert (said is not None) is refused, said
+    assert not refused or "unified memory" in said
+    assert _early("minimax-h3", H3, scheme = None) is None  # the file is not known: the load decides
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "asked on Linux only")

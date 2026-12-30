@@ -1798,7 +1798,8 @@ def _h3_load_released_gb(fam: Any, target: Any, **request: Any) -> Optional[floa
 
 
 def _h3_streamed_load_card_gb(fam: Any, target: Any, **request: Any) -> Optional[float]:
-    from .diffusion_memory import snapshot_device_memory
+    from .diffusion_memory import snapshot_device_memory, staying_programs_mib
+    from .video_minimax_h3 import H3_RELEASED_CARD_OTHER_GB
     from .video_minimax_h3_te import h3_te_stream_enabled
 
     speed = resolve_speed_mode(
@@ -1811,7 +1812,9 @@ def _h3_streamed_load_card_gb(fam: Any, target: Any, **request: Any) -> Optional
     if memory.memory_kind != "discrete_vram" or te_scheme is None or scheme is None:
         return None
     total = int(memory.total_mib) << 20
-    usable = total - _user_reserve_bytes(target.device, total)
+    # Studio's own models leave the card, other programs do not; a desktop's share is taken off later.
+    staying = (staying_programs_mib() << 20) - int(H3_RELEASED_CARD_OTHER_GB * 1e9)
+    usable = total - _user_reserve_bytes(target.device, total) - max(0, staying)
     others = _h3_others_bytes(
         fam, fam.bf16_components_gb, te_scheme = te_scheme, dtype = target.dtype, rotating = True
     )
@@ -13898,6 +13901,55 @@ class VideoBackend:
                 result["incompatible_code"] = UNIFIED_OVERSIZE_REFUSAL_CODE
         return result
 
+    def _modular_shortfall_before_download(
+        self,
+        fam: Any,
+        *,
+        base: Optional[str],
+        scheme: str,
+        text_encoder_quant: Optional[str],
+        memory_mode: Optional[str],
+        gpu_ordinal: Optional[int],
+        before_eviction: bool,
+    ) -> Optional[str]:
+        """MiniMax-H3 on a Ryzen: the load's own refusal, when not even the empty pool holds the smallest plan."""
+        try:
+            with diffusion_device_scope(gpu_ordinal):
+                target = (
+                    resolve_diffusion_device_target()
+                    if gpu_ordinal is None
+                    else resolve_diffusion_device_target(ordinal = gpu_ordinal)
+                )
+                now = snapshot_device_memory(target)
+                if now.memory_kind != "unified_memory" or None in (now.total_mib, now.free_mib):
+                    return None
+                free = int(now.free_mib) + self._outgoing_device_mib(target, before_eviction)
+                te_scheme = self._h3_te_quant_scheme(fam, text_encoder_quant, base, target)
+                message = None
+                # The reserve can be smaller now than for an empty pool: refused only when both are too small.
+                for memory in (
+                    unified_capacity_memory(now),
+                    dataclasses.replace(now, free_mib = min(free, int(now.total_mib))),
+                ):
+                    try:
+                        self._raise_on_modular_unified_shortfall(
+                            fam,
+                            target = target,
+                            dtype = None,
+                            device = target.device,
+                            memory_mode = memory_mode,
+                            scheme = scheme,
+                            te_scheme = te_scheme,
+                            device_memory = memory,
+                        )
+                        return None
+                    except UnifiedMemoryShortfallError as exc:
+                        message = message or str(exc)
+                return message
+        except Exception as exc:  # noqa: BLE001 -- failed sizing must not refuse a load
+            logger.debug("video.memory: size check before the download skipped: %r", exc)
+            return None
+
     def _shortfall_before_download(
         self,
         fam: Any,
@@ -13916,8 +13968,20 @@ class VideoBackend:
         before_eviction: bool = False,
     ) -> Optional[str]:
         """The load's unified-memory refusal, given before any fetch; never stricter than the load: unknown sizes pass."""
-        if fam is None or getattr(fam, "modular_workflow", None):
+        if fam is None:
             return None
+        if getattr(fam, "modular_workflow", None):
+            if kind != "pipeline" or scheme is None or sys.platform != "linux":
+                return None
+            return self._modular_shortfall_before_download(
+                fam,
+                base = base,
+                scheme = scheme,
+                text_encoder_quant = text_encoder_quant,
+                memory_mode = memory_mode,
+                gpu_ordinal = gpu_ordinal,
+                before_eviction = before_eviction,
+            )
         # Unlisted (offline, a local folder): the stored denoiser may be smaller than the family's bf16 one.
         known = {
             "gguf": checkpoint_bytes > 0,
