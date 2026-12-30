@@ -36,14 +36,12 @@ def test_a_measured_file_is_known_by_its_size_and_architecture(tmp_path):
         ("Qwen4-35B-A3B-Uncensored-v6-Q4_K_M-GSQ.gguf", "qwen4exp", 36241797696),
     ):
         assert L._model_file_name(_gguf(tmp_path / name, arch, size)) == name.lower()
-    # The name wins, also for a file that is not there.
     assert L._model_file_name("/gone/Qwen4-35B-A3B-UD-IQ3_XXS.gguf").startswith(iq3)
     assert L._model_file_name("/gone/Mine.gguf") == "mine.gguf"
     assert L._model_file_name(None) == ""
 
 
 def test_a_renamed_file_is_launched_like_the_original(tmp_path):
-    # A drafter in a file of its own is still found by the model's name, so it is left out here.
     arms = {
         "plain": {"hide": ("mtp-gemma*",)},
         "mine": {"hide": ("mtp-gemma*",), "rename": "mine"},
@@ -68,7 +66,6 @@ def test_a_renamed_file_is_launched_like_the_original(tmp_path):
         row, _summary, argv = plans[cid]
         at = argv.index("-m") + 1
         env = {k: v for k, v in row["env_added"].items() if not k.endswith("_DIR")}
-        # Every arm has a folder of its own.
         files = [a.rsplit("/", 1)[1] if a.endswith(".gguf") else a for a in argv]
         return files[at], files[:at] + files[at + 1 :], env
 

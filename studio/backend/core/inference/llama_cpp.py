@@ -4478,7 +4478,6 @@ def _gguf_set_bytes(path: Path) -> int:
     return total
 
 
-# Architecture and bytes (new and old upload) of the files launches were measured with, by the start of their name.
 _MEASURED_FILES = {
     "qwen4-35b-a3b-ud-iq2_m": ("qwen4exp", (26612994336,)),
     "qwen4-35b-a3b-ud-iq3_xxs": ("qwen4exp", (28822122784, 28735222048)),
@@ -4496,20 +4495,19 @@ _MEASURED_FILES = {
 def _measured_file_name(path: str, size: int) -> Optional[str]:
     from utils.models.gguf_metadata import read_gguf_architecture
     for name, (arch, sizes) in _MEASURED_FILES.items():
-        # Room for another chat template; Inkling 2 Mini IQ4_NL and NVFP4 are only 1.8 MB from UD-Q4_K_XL.
+        # 512 KB leaves room for a chat template; Inkling 2 Mini IQ4_NL and NVFP4 sit 1.8 MB from UD-Q4_K_XL.
         if any(abs(size - s) <= 512 * 1024 for s in sizes) and read_gguf_architecture(path) == arch:
             return name
     return None
 
 
 def _model_file_name(path: Optional[str]) -> str:
-    """Lower case. A renamed copy of a measured file gets that file's name, so it is launched like it."""
     name = os.path.basename(path or "").lower()
     if not path or name.startswith(tuple(_MEASURED_FILES)):
         return name
     from utils.models.gguf_metadata import _cached
 
-    # The size is in the key: a missing part may arrive later, and the first part does not change then.
+    # Sizes are in the key: a missing part can arrive later without the first part changing.
     return _cached(_measured_file_name, path, _gguf_set_bytes(Path(path))) or name
 
 
