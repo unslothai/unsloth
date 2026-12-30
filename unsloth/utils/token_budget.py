@@ -607,23 +607,24 @@ def _repeat_length_groups_after_a_resume(sampler):
     """The groups came from torch's global random state, so a run resumed inside a later epoch drew the first epoch's."""
     import functools
 
-    if sampler is None or hasattr(sampler, "set_epoch"):
+    if sampler is None or hasattr(sampler, "set_epoch") or hasattr(sampler, "_unsloth_epoch"):
         return
-    init, order = sampler.__init__, sampler.__iter__
-    sampler._unsloth_epoch = 0
+    try:
+        from accelerate.data_loader import DataLoaderDispatcher, DataLoaderShard
+        from transformers import Trainer
+    except ImportError:
+        return
+    init, order, eval_sampler = sampler.__init__, sampler.__iter__, Trainer._get_eval_sampler
+    sampler._unsloth_epoch, sampler._unsloth_seed = 0, None
 
     @functools.wraps(init)
     def __init__(self, *args, **kwargs):
         init(self, *args, **kwargs)
         self._unsloth_seed = torch.initial_seed()
 
-    def set_epoch(self, epoch):
-        # Never back: accelerate < 1.15 sends a late set_epoch(0) after a resume.
-        self._unsloth_epoch = max(int(epoch), self._unsloth_epoch)
-
     @functools.wraps(order)
     def __iter__(self):
-        if self.generator is not None or not self._unsloth_epoch:
+        if self.generator is not None or self._unsloth_seed is None or not self._unsloth_epoch:
             return order(self)
         self.generator = torch.Generator().manual_seed(self._unsloth_seed + self._unsloth_epoch)
         try:
@@ -631,27 +632,32 @@ def _repeat_length_groups_after_a_resume(sampler):
         finally:
             self.generator = None
 
-    sampler.__init__, sampler.set_epoch, sampler.__iter__ = __init__, set_epoch, __iter__
+    @functools.wraps(eval_sampler)
+    def _get_eval_sampler(self, *args, **kwargs):
+        built = eval_sampler(self, *args, **kwargs)
+        if type(built) is sampler:
+            built._unsloth_seed = None
+        return built
 
-    try:
-        from accelerate.data_loader import BatchSamplerShard
-    except ImportError:
-        return
-    if hasattr(BatchSamplerShard, "__getattr__"):
-        return
+    def forwarding(set_epoch):
+        # The sampler gets no set_epoch of its own: accelerate would then stop telling the dataset.
+        @functools.wraps(set_epoch)
+        def wrapper(self, epoch):
+            set_epoch(self, epoch)
+            found = getattr(self, "batch_sampler", None)
+            while hasattr(found, "batch_sampler"):
+                found = found.batch_sampler
+            found = getattr(found, "sampler", None)
+            if type(found) is sampler:
+                # Never back: accelerate < 1.15 sends a late set_epoch(0) after a resume.
+                found._unsloth_epoch = max(int(epoch), found._unsloth_epoch)
 
-    # accelerate gives its random sampler this name on several GPUs, and sends the epoch of a resumed run there.
-    def __getattr__(self, name):
-        found = (
-            getattr(self.__dict__.get("batch_sampler"), "sampler", None)
-            if name == "sampler"
-            else None
-        )
-        if type(found) is sampler:
-            return found
-        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+        return wrapper
 
-    BatchSamplerShard.__getattr__ = __getattr__
+    sampler.__init__, sampler.__iter__ = __init__, __iter__
+    Trainer._get_eval_sampler = _get_eval_sampler
+    for loader in (DataLoaderShard, DataLoaderDispatcher):
+        loader.set_epoch = forwarding(loader.set_epoch)
 
 
 def _dataset_lengths(dataset):

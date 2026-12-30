@@ -10,24 +10,31 @@ import torch
 from accelerate.data_loader import prepare_data_loader, skip_first_batches
 from datasets import Dataset
 from transformers import Trainer, TrainerCallback, TrainingArguments
-from transformers.trainer_pt_utils import LengthGroupedSampler
+from transformers.trainer_pt_utils import LengthGroupedSampler, get_length_grouped_indices
 
 from unsloth.utils.token_budget import patch_length_grouped_samplers
 
 patch_length_grouped_samplers()
 _LENGTHS = [3 + (row * 7) % 23 for row in range(32)]
+_NEW = "train_sampling_strategy" in {field.name for field in dataclasses.fields(TrainingArguments)}
+_GROUPED = {"train_sampling_strategy": "group_by_length"} if _NEW else {"group_by_length": True}
 
 
-def _loader(rank, processes):
+class _Rows(list):
+    def set_epoch(self, epoch):
+        self.epochs = getattr(self, "epochs", []) + [epoch]
+
+
+def _loader(rank, processes, **kwargs):
     torch.manual_seed(321)
-    sampler = LengthGroupedSampler(2, lengths = _LENGTHS)
-    loader = torch.utils.data.DataLoader(list(range(32)), batch_size = 2, sampler = sampler)
+    sampler = LengthGroupedSampler(2, lengths = _LENGTHS, generator = kwargs.pop("generator", None))
+    loader = torch.utils.data.DataLoader(_Rows(range(32)), batch_size = 2, sampler = sampler)
     return prepare_data_loader(
         loader,
         num_processes = processes,
         process_index = rank,
-        put_on_device = False,
         use_seedable_sampler = True,  # as the Trainer does
+        **{"put_on_device": False, **kwargs},
     )
 
 
@@ -35,12 +42,15 @@ def _batches(loader):
     return [batch.tolist() for batch in loader]
 
 
-@pytest.mark.parametrize("processes", [1, 2])
+@pytest.mark.parametrize("processes", [1, 2, "dispatch"])
 @pytest.mark.parametrize("late_zero", [False, True], ids = ["", "accelerate_before_1.15"])
 def test_a_resumed_loader_goes_on_in_its_epoch(processes, late_zero):
-    second_epoch = []
+    second_epoch, kwargs = [], {}
+    if processes == "dispatch":
+        processes = 1
+        kwargs = {"dispatch_batches": True, "put_on_device": True, "device": torch.device("cpu")}
     for rank in range(processes):
-        loader = _loader(rank, processes)
+        loader = _loader(rank, processes, **kwargs)
         first = _batches(loader)
         torch.rand(5)  # training moves the global random state
         loader.set_epoch(1)
@@ -48,7 +58,7 @@ def test_a_resumed_loader_goes_on_in_its_epoch(processes, late_zero):
         assert first != second
         second_epoch += second
 
-        resumed = _loader(rank, processes)
+        resumed = _loader(rank, processes, **kwargs)
         if late_zero:
             resumed.set_epoch(1)
         resumed = skip_first_batches(resumed, 3)
@@ -58,18 +68,21 @@ def test_a_resumed_loader_goes_on_in_its_epoch(processes, late_zero):
 
 
 def test_the_first_epoch_and_a_given_generator_are_as_before():
-    order = lambda sampler: (torch.manual_seed(3), list(sampler))[1]
-    sampler = LengthGroupedSampler(4, lengths = _LENGTHS)
-    from transformers.trainer_pt_utils import get_length_grouped_indices
-
-    torch.manual_seed(3)
-    want = get_length_grouped_indices(_LENGTHS, 4)
-    assert order(sampler) == want
-    own = LengthGroupedSampler(4, lengths = _LENGTHS, generator = torch.Generator().manual_seed(3))
+    torch.manual_seed(321)
+    want = get_length_grouped_indices(_LENGTHS, 2)
+    torch.manual_seed(321)
+    assert list(LengthGroupedSampler(2, lengths = _LENGTHS)) == want
+    own = _loader(0, 1, generator = torch.Generator().manual_seed(321))
     own.set_epoch(1)
-    assert list(own) == want
-    sampler.set_epoch(1)
-    assert order(sampler) == list(sampler) != want and sampler.generator is None
+    assert sum(_batches(own), []) == want
+
+
+@pytest.mark.parametrize("processes", [1, 2])
+def test_the_dataset_still_hears_the_epoch(processes):
+    loader = _loader(0, processes)
+    loader.set_epoch(1)
+    _batches(loader)
+    assert set(loader.dataset.epochs) == {1}
 
 
 class _Model(torch.nn.Module):
@@ -92,13 +105,24 @@ class _Stop(TrainerCallback):
         control.should_training_stop = state.global_step == 24
 
 
+def test_an_evaluation_sampler_is_left_alone(tmp_path):
+    args = TrainingArguments(output_dir = str(tmp_path), use_cpu = True, report_to = "none", **_GROUPED)
+    rows = Dataset.from_dict({"input_ids": [[row] * n for row, n in enumerate(_LENGTHS)]})
+    trainer = Trainer(_Model(), args, train_dataset = rows, eval_dataset = rows)
+    sampler = trainer._get_eval_sampler(rows)
+    assert type(sampler) is LengthGroupedSampler
+    sampler.generator, sampler._unsloth_epoch = None, 1
+    torch.manual_seed(5)
+    got = list(sampler)
+    torch.manual_seed(5)
+    assert got == get_length_grouped_indices(_LENGTHS, sampler.batch_size)
+
+
+@pytest.mark.parametrize("dispatch", [False, True])
 @pytest.mark.parametrize("accumulation", [1, 2])
-def test_a_resumed_training_run_sees_every_row_once(tmp_path, accumulation):
+def test_a_resumed_training_run_sees_every_row_once(tmp_path, accumulation, dispatch):
     rows = Dataset.from_dict({"input_ids": [[row] * n for row, n in enumerate(_LENGTHS)]})
     collate = lambda batch: {"input_ids": torch.tensor([row["input_ids"][:1] for row in batch])}
-    names = {field.name for field in dataclasses.fields(TrainingArguments)}
-    new = "train_sampling_strategy" in names
-    grouped = {"train_sampling_strategy": "group_by_length"} if new else {"group_by_length": True}
 
     def train(resume = None, callbacks = None):
         args = TrainingArguments(
@@ -111,7 +135,8 @@ def test_a_resumed_training_run_sees_every_row_once(tmp_path, accumulation):
             use_cpu = True,
             seed = 321,
             disable_tqdm = True,
-            **grouped,
+            accelerator_config = {"dispatch_batches": dispatch},
+            **_GROUPED,
         )
         trainer = Trainer(
             _Model(), args, train_dataset = rows, data_collator = collate, callbacks = callbacks
