@@ -823,3 +823,12 @@ def test_a_tool_task_compacted_partway_keeps_its_thinking(monkeypatch):
     _, question, working, result = (turn["content"] for turn in calls[-1]["messages"])
     assert _block(calls[-1]) is not None and "latest question" in json.dumps(question)
     assert working[0]["signature"] == "signed" and "row row" in json.dumps(result)
+
+
+def test_thinking_refusal_requires_provider_validation_event():
+    reason = "The block is bound to a different conversation."
+    for code in (401, 403, 429, 500):
+        assert not ep_mod._thinking_refusal(ep_mod._error_sse_line(code, reason, "anthropic"))
+    assert not ep_mod._thinking_refusal(json.dumps({"choices": [{"error": reason}]}))
+    assert not ep_mod._thinking_refusal(ep_mod._error_sse_line(400, "Invalid input", "anthropic"))
+    assert ep_mod._thinking_refusal(ep_mod._error_sse_line(400, reason, "anthropic"))
