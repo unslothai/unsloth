@@ -88,6 +88,7 @@ def _select(
         "text_only": text_only,
         "whisper_language": whisper_language,
         "_apply_whisper_prefix": lambda processor: processor,
+        "_keep_whisper_added_ids": lambda *args, **kwargs: None,
         "whisper_task": None,
         "AutoModelForVision2Seq": getattr(
             transformers, "AutoModelForVision2Seq", transformers.AutoModelForImageTextToText
