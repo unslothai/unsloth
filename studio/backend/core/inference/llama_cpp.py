@@ -31252,6 +31252,7 @@ class LlamaCppBackend:
 
     def _spill_ubatch_tuning(
         self,
+        rows: Sequence[load_tuning.SpillTuning],
         *,
         model_path: Optional[str],
         detected_gpus,
@@ -31261,7 +31262,7 @@ class LlamaCppBackend:
         env: Optional[Mapping[str, str]] = None,
         **facts: Any,
     ) -> tuple[load_tuning.SpillTuning, ...]:
-        """Measured micro-batch rows for this card and model; an unreadable link or card matches none."""
+        """Those of ``rows`` measured on this card and model; an unreadable link or card matches none."""
         cards = list(detected_gpus or ())
         return load_tuning.matching(
             load_tuning.SpillFacts(
@@ -31278,7 +31279,8 @@ class LlamaCppBackend:
                     pattern, [idx for idx, _free in cards], need_torch = False
                 ),
                 **facts,
-            )
+            ),
+            rows,
         )
 
     @staticmethod
@@ -55084,17 +55086,18 @@ class LlamaCppBackend:
                     if getattr(self, "_qsa_compact", False) and _experts_spill:
                         self._qsa_compact = False
                         self._moe_reduce_inplace = False
-                    _q8_like_auto = _requested_kv_type(
-                        intent.cache_type_kv
-                    ) == "q8_0" and load_tuning.QWEN4_PICKED_Q8 in self._spill_ubatch_tuning(
-                        model_path = model_path,
-                        detected_gpus = _detected_gpus,
-                        gpu_indices = gpu_indices,
-                        tensor_parallel = tensor_parallel,
-                        binary = binary,
-                        picked_q8 = True,
-                        # The drafter and the chat count are only settled later.
-                        block_drafter = True,
+                    _q8_like_auto = _requested_kv_type(intent.cache_type_kv) == "q8_0" and bool(
+                        self._spill_ubatch_tuning(
+                            (load_tuning.QWEN4_PICKED_Q8,),
+                            model_path = model_path,
+                            detected_gpus = _detected_gpus,
+                            gpu_indices = gpu_indices,
+                            tensor_parallel = tensor_parallel,
+                            binary = binary,
+                            picked_q8 = True,
+                            # The drafter and the chat count are only settled later.
+                            block_drafter = True,
+                        )
                     )
                     _one_key_ok = bool(
                         _experts_spill
@@ -58346,18 +58349,28 @@ class LlamaCppBackend:
                         # The expert cache serves evicted experts, so losing their residency is not a decode loss.
                         _cache_switch_now = _moe_switch(_MOE_CACHE_ENV)
 
-                        def _tuning_now(**facts) -> tuple[load_tuning.SpillTuning, ...]:
+                        def _tuning_now(rows, **facts) -> tuple[load_tuning.SpillTuning, ...]:
                             return self._spill_ubatch_tuning(
+                                rows,
                                 model_path = model_path,
                                 detected_gpus = _detected_gpus,
                                 gpu_indices = gpu_indices,
                                 tensor_parallel = tensor_parallel,
                                 binary = binary,
                                 slots = n_parallel,
-                                picked_q8 = _q8_like_auto,
                                 block_drafter = bool(_block_draft_path),
                                 **facts,
                             )
+
+                        def _full_step_tuning() -> tuple[load_tuning.SpillTuning, ...]:
+                            if (
+                                _q8_like_auto
+                                and _block_draft_path
+                                and n_parallel <= load_tuning.QWEN4_PICKED_Q8.max_slots
+                            ):
+                                # Settled before the context was planned; a failed probe now must not undo it.
+                                return (load_tuning.QWEN4_PICKED_Q8,)
+                            return _tuning_now(load_tuning.FULL_STEP_TUNING)
 
                         _ubatch_limits = load_planner.UbatchLimits(
                             full = _MOE_SPILL_N_UBATCH,
@@ -58378,7 +58391,7 @@ class LlamaCppBackend:
                                 and not (_q8_untimed and ub == _MOE_SPILL_N_UBATCH)
                             ):
                                 return True
-                            kept = _ubatch_limits.min_kept(ub, _tuning_now())
+                            kept = _ubatch_limits.min_kept(ub, _full_step_tuning)
                             return after >= kept * _share_before and not (
                                 _mtp_will_engage
                                 and _spill_mtp_below_floor(after, cached = True)
@@ -58520,20 +58533,10 @@ class LlamaCppBackend:
                                 if _pre_raise[1] is not None
                                 else _DEFAULT_LLAMA_N_UBATCH
                             )
-                            _tuning = _tuning_now(
-                                kv_type = _scratch_cache_type_kv,
-                                ctx = effective_ctx,
-                                experts = (
-                                    getattr(self, "_n_experts", None),
-                                    getattr(self, "_expert_used_count", None),
-                                ),
-                                resident_share = _share_before,
-                            )
                             widths = _MOE_SPILL_PARTIAL_N_UBATCHES
                             # On a Gemma spill, price both target and assistant prompt reserves wide, so fit gates stay conservative.
                             if (
-                                load_tuning.GEMMA_PAIR in _tuning
-                                and cached
+                                cached
                                 and _cache_switch_now != "off"
                                 and not _user_named_batch
                                 and _pre_raise[:2] == (None, None)
@@ -58552,6 +58555,16 @@ class LlamaCppBackend:
                                 and not any(
                                     os.environ.get(key) for key in _MOE_CACHE_USER_OWNED_ENV
                                 )
+                                and _tuning_now(
+                                    (load_tuning.GEMMA_PAIR,),
+                                    kv_type = _scratch_cache_type_kv,
+                                    ctx = effective_ctx,
+                                    experts = (
+                                        getattr(self, "_n_experts", None),
+                                        getattr(self, "_expert_used_count", None),
+                                    ),
+                                    resident_share = _share_before,
+                                )
                                 and _gemma_shared_assistant(
                                     _mtp_draft_for_budget, server_caps, extra_args, os.environ
                                 )
@@ -58566,7 +58579,7 @@ class LlamaCppBackend:
                                     for _ub in widths
                                     if _default_ub < _ub < _spill_n_ubatch + _spill_capped
                                 ),
-                                _tuning,
+                                _tuning_now(load_tuning.SMALLER_STEP_TUNING, ctx = effective_ctx),
                             )
                             for _row in _ub_ruled_out:
                                 logger.info(

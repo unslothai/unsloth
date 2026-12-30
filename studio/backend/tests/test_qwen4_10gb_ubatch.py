@@ -42,6 +42,7 @@ def _keeps(
     backend = LlamaCppBackend()
     backend._architecture = arch
     return load_tuning.QWEN4_10GB in backend._spill_ubatch_tuning(
+        load_tuning.SPILL_TUNING,
         model_path = model,
         detected_gpus = detected if detected is not None else [(0, free_mib)],
         gpu_indices = gpu_indices,
@@ -108,6 +109,31 @@ def test_an_unreadable_link_or_ordinal_ids_keep_1536(links):
     assert not _keeps(9928)
     links({0: GEN3_X16}, pci = False)
     assert not _keeps(9928)
+
+
+def test_the_full_step_does_not_read_the_link_of_a_10gb_card(monkeypatch):
+    # An extra reading that fails can change the launch: a narrow link is read again each time.
+    reads = []
+    monkeypatch.setattr(LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", True)
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_nvidia_host_links",
+        staticmethod(lambda: reads.append(1) or {0: GEN3_X16 / 2}),
+    )
+    backend = LlamaCppBackend()
+    backend._architecture = "qwen4exp"
+    ask = lambda rows: backend._spill_ubatch_tuning(  # noqa: E731
+        rows,
+        model_path = Q4,
+        detected_gpus = [(0, 9928)],
+        gpu_indices = None,
+        tensor_parallel = False,
+        binary = None,
+        block_drafter = True,
+        env = {},
+    )
+    assert ask(load_tuning.FULL_STEP_TUNING) == () and reads == []
+    assert ask(load_tuning.SMALLER_STEP_TUNING) == (load_tuning.QWEN4_10GB,) and reads == [1]
 
 
 def test_only_1536_is_skipped():

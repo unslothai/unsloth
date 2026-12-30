@@ -32,6 +32,10 @@ def _facts(**kw):
     return lt.SpillFacts(**{**facts, **kw})
 
 
+def _matching(**kw):
+    return lt.matching(_facts(**kw), lt.SPILL_TUNING)
+
+
 GEMMA = dict(
     architecture = "gemma4",
     file_name = "gemma-4-26b-a4b-it-ud-q4_k_xl.gguf",
@@ -75,12 +79,12 @@ Q8 = dict(cards = [(0, 24100)], picked_q8 = True, slots = 2)
     ],
 )
 def test_the_rows_a_load_matches(facts, rows):
-    assert lt.matching(_facts(**facts)) == rows
+    assert _matching(**facts) == rows
 
 
 @pytest.mark.parametrize("facts, row", [({}, lt.QWEN4_4090), (Q8, lt.QWEN4_PICKED_Q8)])
 def test_a_switch_turns_its_row_off(facts, row):
-    assert lt.matching(_facts(**facts, switched_off = lambda name: name == row.switch)) == ()
+    assert _matching(**facts, switched_off = lambda name: name == row.switch) == ()
 
 
 def test_a_load_that_no_row_describes_runs_no_probe():
@@ -90,15 +94,28 @@ def test_a_load_that_no_row_describes_runs_no_probe():
     probes = dict.fromkeys(
         ("switched_off", "backend", "linux_x86", "link_gbps", "card_named"), probe
     )
-    assert lt.matching(_facts(architecture = "llama", **probes)) == ()
+    assert _matching(architecture = "llama", **probes) == ()
 
 
 def test_a_row_changes_only_the_full_step():
-    kept = lambda ub, *rows: LIMITS.min_kept(ub, rows)  # noqa: E731
+    kept = lambda ub, *rows: LIMITS.min_kept(ub, lambda: rows)  # noqa: E731
     assert (kept(2048), kept(1536), kept(1024)) == (0.9, 0.9, 0.8)
     assert kept(2048, lt.QWEN4_4090) == 0.88 and kept(2048, lt.QWEN4_PICKED_Q8) == 0.86
     assert kept(1536, lt.QWEN4_4090) == 0.9 and kept(1024, lt.QWEN4_4090) == 0.8
     assert kept(2048, lt.QWEN4_10GB) == 0.9
+
+
+def test_only_the_full_step_looks_at_the_card():
+    asked = []
+    for ubatch in (512, 896, 1024, 1536, 2048):
+        LIMITS.min_kept(ubatch, lambda ub = ubatch: asked.append(ub) or ())
+    assert asked == [2048]
+
+
+def test_the_groups_cover_every_row_once():
+    added = tuple(row for row in lt.SPILL_TUNING if row.add_ubatches)
+    grouped = [*lt.FULL_STEP_TUNING, *lt.SMALLER_STEP_TUNING, *added]
+    assert sorted(row.name for row in grouped) == sorted(row.name for row in lt.SPILL_TUNING)
 
 
 def test_steps_a_row_rules_out():

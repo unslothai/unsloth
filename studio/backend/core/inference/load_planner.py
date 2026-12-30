@@ -415,11 +415,12 @@ class UbatchLimits:
     full_min_kept: float
     smallest_min_kept: float
 
-    def min_kept(self, ubatch: int, tuning: Iterable[SpillTuning]) -> float:
+    def min_kept(self, ubatch: int, tuning: Callable[[], Iterable[SpillTuning]]) -> float:
+        """``tuning`` may probe the card, so it runs only for the full step, the one a row changes."""
         if ubatch == min(self.steps, default = 0):
             return self.smallest_min_kept
         if ubatch == self.full:
-            for row in tuning:
+            for row in tuning():
                 if row.min_kept is not None:
                     return row.min_kept
         return self.full_min_kept

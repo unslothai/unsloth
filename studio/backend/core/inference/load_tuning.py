@@ -192,9 +192,10 @@ GEMMA_PAIR = SpillTuning(
 )
 
 SPILL_TUNING = (QWEN4_10GB, QWEN4_PICKED_Q8, QWEN4_4090, QWEN4_ROCM_LONG_CTX, GEMMA_PAIR)
+FULL_STEP_TUNING = tuple(row for row in SPILL_TUNING if row.min_kept is not None)
+SMALLER_STEP_TUNING = tuple(row for row in SPILL_TUNING if row.skip_ubatches or row.divides)
 
 
-def matching(
-    facts: SpillFacts, rows: Sequence[SpillTuning] = SPILL_TUNING
-) -> tuple[SpillTuning, ...]:
+def matching(facts: SpillFacts, rows: Sequence[SpillTuning]) -> tuple[SpillTuning, ...]:
+    """The rows that describe this load. Ask only for rows the decision can use: a failed probe is not kept."""
     return tuple(row for row in rows if row.matches(facts))
