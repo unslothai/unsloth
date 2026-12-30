@@ -202,7 +202,6 @@ async def _all_queued(sent, count) -> None:
     try:
         await _until(lambda: _waiting() >= count)
     except AssertionError:
-        # A request that was answered or refused before it queued says why.
         answers = [
             repr(task.exception() or task.result().text) if task.done() else "no answer yet"
             for task in sent

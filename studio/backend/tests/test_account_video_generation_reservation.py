@@ -183,7 +183,7 @@ def test_the_real_backend_records_the_account_inside_the_locked_reservation():
         run_as(BOB, functools.partial(backend.begin_generate, prompt = "p", steps = 5))
     finally:
         video_module.validate_video_request_shape = original
-    assert started.wait(20)  # begin_generate returns before its thread runs
+    assert started.wait(20)
     assert seen["at_start"] == BOB.account_id
     assert backend.generate_job_account() == BOB.account_id
 
