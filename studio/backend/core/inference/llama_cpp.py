@@ -19499,6 +19499,9 @@ _WINDOWS_RADEON_ROOMS = {
         20: _WindowsRadeonRoom(),
         24: _WindowsRadeonRoom(),
     },
+    "qwen4-35b-a3b-ud-q4_k_m": {
+        16: _WindowsRadeonRoom(grow_floor_mib = _WINDOWS_RADEON_GROW_FLOOR_MIB),
+    },
     "qwen4-35b-a3b-ud-iq3_xxs": {
         8: _WindowsRadeonRoom(784, 400),
         12: _WindowsRadeonRoom(608),
@@ -19527,7 +19530,7 @@ def _windows_radeon_room(
         or _env_switch_off(_WINDOWS_AMD_COUNTS_OTHERS_ENV)
     ):
         return None
-    if size == 16 and model.startswith(_QWEN4_LONG_CTX_QUANTS[0]):
+    if size == 16 and model.startswith((_QWEN4_LONG_CTX_QUANTS[0], _QWEN4_Q4_K_M)):
         low, high = _KV_LEND_FREE_MIB_16
         fits = len(card_free_mib or ()) == 1 and low < card_free_mib[0] <= high
         return room if fits and _lends_kv(env) else None
@@ -19642,9 +19645,10 @@ def _qwen4_rocm_lends_in_steps(
     """Needs lending in steps and the wait for freed memory: without the wait the card was full at each growth."""
     low, high = _KV_LEND_FREE_MIB_16
     lib_dir = _llama_lib_dir(binary) if binary else None
+    name = _model_file_name(model_path)
     return (
         not is_vulkan
-        and "ud-q4_k_xl" in _model_file_name(model_path)
+        and ("ud-q4_k_xl" in name or name.startswith(_QWEN4_Q4_K_M))
         and low < card_free_mib <= high
         and _moe_switch("UNSLOTH_KV_LEND") != "off"
         and "LLAMA_KV_LEND" not in os.environ
@@ -19879,6 +19883,13 @@ def _kv_lend_q4_k_xl_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """Only this quant was measured; a smaller one caches most experts without lending."""
     model = _last_flag_value(cmd, frozenset({"-m", "--model"})) or ""
     return "ud-q4_k_xl" in _model_file_name(model) and _kv_lend_launch(cmd, env)
+
+
+def _kv_lend_rocm_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    return _kv_lend_q4_k_xl_launch(cmd, env) or (
+        sys.platform == "win32" and model.startswith(_QWEN4_Q4_K_M) and _kv_lend_launch(cmd, env)
+    )
 
 
 def _kv_lend_q4_k_m_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -21362,7 +21373,7 @@ _PIN_OPT_INS = (
         _LLAMA_LIB_GLOBS,
         _QWEN4_ARCHS,
         backends = frozenset({"rocm"}),
-        when = _kv_lend_q4_k_xl_launch,
+        when = _kv_lend_rocm_launch,
         value = str(_KV_LEND_CELLS),
         free_mib = _KV_LEND_FREE_MIB_16,
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),

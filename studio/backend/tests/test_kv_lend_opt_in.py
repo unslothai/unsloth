@@ -564,7 +564,7 @@ def test_every_lend_row_keeps_the_shared_conditions():
         q4 = r.archs == lc._QWEN4_ARCHS
         small = r.free_mib == lc._KV_LEND_FREE_MIB_8
         assert r.when is (
-            lc._kv_lend_q4_k_xl_launch
+            lc._kv_lend_rocm_launch
             if q4
             else lc._kv_lend_pinned_launch
             if small

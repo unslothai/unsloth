@@ -18,6 +18,7 @@ SMALL = 600
 LOW_RAM_MIB = 18 * 1024
 KEPT = rocm_pal_env.LLAMA_RESOURCE_CACHE_ENV
 OLDER_LIB = {"lib_without": ["GGML_HIP_FREE_WAIT_MS"]}
+Q4_K_M = {"hide": ["dflash-*"], "rename": "Qwen4-35B-A3B-UD-Q4_K_M"}
 
 
 def _cid(
@@ -43,9 +44,10 @@ def plans(tmp_path_factory):
         profiles[f"held{held}"] = {"wddm": counters}
         profiles[f"held{held}low"] = {"wddm": counters, "avail_mib": LOW_RAM_MIB}
         profiles[f"held{held}older"] = {"wddm": counters, **OLDER_LIB}
+        profiles[f"held{held}q4_k_m"] = {"wddm": counters, **Q4_K_M}
     cids = [_cid(m, held) for m in (*SPILLS, DENSE) for held in HELD]
     cids += [_cid(m, SMALL) for m in NO_LEND]
-    cids += [_cid(QWEN, held, 32, low) for held in HELD for low in ("", "low", "older")]
+    cids += [_cid(QWEN, held, 32, low) for held in HELD for low in ("", "low", "older", "q4_k_m")]
     rows = H.plan_variants(
         tmp_path_factory.mktemp("plans"), [(cids, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles
     )[0]
@@ -115,7 +117,8 @@ def test_the_long_context_needs_a_llama_cpp_that_grows_the_kv_safely(monkeypatch
     path, free = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", 16239
     lends = L._qwen4_rocm_lends_in_steps
     assert lends(path, "bin", False, free)
-    assert not lends(path.replace("Q4_K_XL", "Q4_K_M"), "bin", False, free)
+    assert lends(path.replace("Q4_K_XL", "Q4_K_M"), "bin", False, free)
+    assert not lends(path.replace("Q4_K_XL", "IQ4_XS"), "bin", False, free)
     assert not lends(path, "bin", True, free)
     assert not lends(path, "bin", False, 12 * 1024)
     monkeypatch.setenv("UNSLOTH_KV_LEND", "off")
@@ -160,6 +163,19 @@ def test_a_prompt_buffer_made_on_a_full_card_stays_in_video_memory(plans, held):
     want = L._QWEN4_ROCM_LEND_FIT_TARGET + L._KV_LEND_PROMPT_ROOM_MIB + others
     assert int(_flag(row, "--fit-target")) == want + L._WINDOWS_RADEON_UNSEEN_MIB
     assert row[0]["env_added"][KEPT] == "64"
+
+
+@pytest.mark.parametrize("held", HELD)
+def test_ud_q4_k_m_gets_the_launch_of_ud_q4_k_xl(plans, held):
+    # #23388: it kept 1,024 MiB of freed memory, and lost context beside other programs.
+    row, same = plans[_cid(QWEN, held, 32, "q4_k_m")], plans[_cid(QWEN, held, 32)]
+    assert "UD-Q4_K_M" in _flag(row, "-m")
+    for name in ("-c", "--fit-target", "--cache-type-k", "--parallel", "--moe-cache-mib"):
+        assert _flag(row, name) == _flag(same, name)
+    assert _drafts(row) == _drafts(same)
+    names = KEPT, "LLAMA_KV_LEND", L._KV_LEND_STEP_ENV, L._LM_POOL_ENV, L._LM_GROW_FLOOR_ENV
+    env, want = row[0]["env_added"], same[0]["env_added"]
+    assert [env.get(name) for name in names] == [want[name] for name in names]
 
 
 @pytest.mark.parametrize("model", [*NO_LEND, *KEEPS_CTX])
@@ -218,13 +234,14 @@ def test_only_the_measured_launches_get_the_extra_reserve(monkeypatch):
     # UD-Q4_K_XL at 8 GB is not measured with enough room yet.
     assert room(iq3, 8) == (784, 400, None) and room(qwen, 8) is None
     others = (
-        "qwen4-35b-a3b-ud-q4_k_m",
+        "qwen4-35b-a3b-ud-q4_k_s",
         "qwen3.8-flash-next-ud-q4_k_xl",
         "gemma-4-31b-it-ud-q4_k_xl",
     )
     assert not any(room(name, gb, lending) for name in others for gb in (8, 12, 16, 20, 24))
     assert room() and not room(cache = "0")
-    assert not room(qwen, 16) and not room(qwen, 16, lending, held = 1700)
+    for name in (qwen, L._QWEN4_Q4_K_M):
+        assert not room(name, 16) and not room(name, 16, lending, held = 1700)
     cmd = ["-m", f"/m/{iq3}.gguf", "--moe-cache-mib", "auto"]
     for totals in (None, (), (12272, 12272)):
         assert not L._windows_radeon_room(cmd, {}, totals, (12135,))
