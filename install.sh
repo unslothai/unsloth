@@ -480,12 +480,6 @@ _warn_bnb_no_rocm_binary() {
 _install_bnb_rocm() {
     _label="$1"
     _venv_py="$2"
-    if ! "$_venv_py" -m pip --version >/dev/null 2>&1; then
-        if ! run_maybe_quiet "$_venv_py" -m ensurepip --upgrade; then
-            run_maybe_quiet uv pip install --python "$_venv_py" pip || \
-                substep "[WARN] could not bootstrap pip; bitsandbytes install will likely fail" "$C_WARN"
-        fi
-    fi
     # A migrated venv keeps a bnb that meets the floor, except bnb's continuous-release_main (rebuilt per commit).
     _bnb_force=""
     if "$_venv_py" -I -c "
@@ -493,11 +487,11 @@ import sys
 from importlib.metadata import distribution
 sys.exit('/releases/download/continuous-release' not in (distribution('bitsandbytes').read_text('direct_url.json') or ''))
 " >/dev/null 2>&1; then
-        _bnb_force="--force-reinstall"
+        _bnb_force="--reinstall-package=bitsandbytes"
     fi
     substep "installing bitsandbytes for AMD ROCm ($_BNB_ROCM_PYPI_FALLBACK)..."
-    run_install_cmd "$_label" "$_venv_py" -m pip install \
-        $_bnb_force --no-cache-dir --no-deps "$_BNB_ROCM_PYPI_FALLBACK"
+    run_install_cmd "$_label" uv pip install --python "$_venv_py" \
+        $_bnb_force --no-deps "$_BNB_ROCM_PYPI_FALLBACK"
     _bnb_pypi_rc=$?
     _warn_bnb_no_rocm_binary
     return $_bnb_pypi_rc
