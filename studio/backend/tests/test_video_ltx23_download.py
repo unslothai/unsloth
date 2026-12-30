@@ -77,6 +77,7 @@ def _plan(
     repo,
     quant = None,
     names = (DIT, *PARTS),
+    file = FILE,
     **more,
 ):
     _plan_api(
@@ -98,7 +99,7 @@ def _plan(
     )
     plan = VideoBackend().download_plan(
         repo,
-        gguf_filename = FILE,
+        gguf_filename = file,
         model_kind = "single_file",
         transformer_quant = quant,
         allow_device_probe = True,
@@ -227,6 +228,11 @@ def test_a_full_checkpoint_needs_no_extras(monkeypatch, card):
 def test_other_checkpoints_keep_their_extras(monkeypatch, card, names):
     card(24)
     assert set(EXTRA_FILES) <= _plan(monkeypatch, FULL, names = names)
+
+
+def test_a_pick_without_a_file_name_still_gets_a_plan(monkeypatch, card):
+    card(24)
+    assert set(EXTRA_FILES) <= _plan(monkeypatch, FULL, file = None)
 
 
 def test_only_the_missing_parts_are_fetched():

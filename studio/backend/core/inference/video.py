@@ -13922,7 +13922,7 @@ class VideoBackend:
                     on_disk = _cached_checkpoint_file(repo_id, gguf_filename or "")
                 except Exception:  # noqa: BLE001 -- the name decides
                     on_disk = None
-                if on_disk is None and kind != "gguf" and not local:
+                if on_disk is None and gguf_filename and kind != "gguf" and not local:
                     commit = getattr(info, "sha", None) if fetch_repo == listing else None
                     names = _hub_tensor_names(fetch_repo, sizes, commit, hf_token)
                 # A local path can say 2.3 for another reason.
