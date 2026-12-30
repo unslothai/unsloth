@@ -3718,6 +3718,15 @@ def native_full_state_dict(
         )
         if is_writer or not cpu_offload:
             state.update(full_frozen_table_state(model))
+    return _share_tied_tensors(model, state)
+
+
+def _share_tied_tensors(model, state):
+    """One gathered tensor per tied weight again: save_pretrained writes a shared tensor once, a copy twice."""
+    first = {}
+    for name, param in model.named_parameters(remove_duplicate = False):
+        if name in state and first.setdefault(id(param), name) != name:
+            state[name] = state[first[id(param)]]
     return state
 
 
