@@ -6626,7 +6626,8 @@ export function HubModelPicker({
         .filter((id) => !isHiddenModelId(id))
         .filter(owned)
         // Otherwise search re-lands curated rows the host would refuse at load.
-        .filter(curatedOfferable)
+        // Wan 2.2 5B GGUF is only left out of the recommended rows: it runs here, and people type its name.
+        .filter((id) => curatedOfferable(id) || Boolean(catalog && groupForRepoId(id, catalog)?.torchFreeOnly))
         .filter((id) => !recommendedSet.has(id.toLowerCase()))
         .filter(
           (id) =>
@@ -6653,6 +6654,7 @@ export function HubModelPicker({
         ),
     [
       recommendedSet,
+      catalog,
       chatOnly,
       isKnownGgufRepo,
       chatSupportedCheckpointQuant,

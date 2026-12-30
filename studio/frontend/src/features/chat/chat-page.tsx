@@ -214,6 +214,7 @@ import {
   subscribeChatHistoryUpdated,
 } from "./api/chat-api";
 import { subscribeChatImageToolSettled } from "./api/chat-image-tool-events";
+import { watchProjectApps } from "./api/project-apps";
 import {
   clearAutoOpenedArtifacts,
   useChatArtifactsStore,
@@ -3140,6 +3141,7 @@ export function ChatPage({
     (s) => s.showContextWindowUsage,
   );
   const navigate = useNavigate();
+  useEffect(watchProjectApps, []);
 
   const [editorPreviewOpen, setEditorPreviewOpen] = useState(false);
   const closeEditorPreview = useCallback(() => setEditorPreviewOpen(false), []);

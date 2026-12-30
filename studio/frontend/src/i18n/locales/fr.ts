@@ -10370,6 +10370,8 @@ export const fr = {
       memoryOffHint: "L’activer s’applique à toutes vos discussions.",
       apps: "Applications et serveurs MCP",
       appsHint: "Choisissez ce que les discussions de ce projet peuvent utiliser.",
+      appsOwn: "Utiliser des applications propres à ce projet",
+      appsOwnHint: "Ici, les nouvelles discussions démarrent avec les applications choisies ci-dessous. Les autres discussions ne changent pas.",
       appsNone: "Aucune application ni aucun serveur MCP activé pour l’instant.",
       useMemory: "Utiliser la mémoire",
       useMemoryHint: "Les discussions retiennent ici des détails utiles pour la prochaine fois.",

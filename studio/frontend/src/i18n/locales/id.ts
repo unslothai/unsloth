@@ -10663,6 +10663,8 @@ export const id = {
       memoryOffHint: "Mengaktifkannya berlaku untuk semua chat Anda.",
       apps: "Aplikasi dan server MCP",
       appsHint: "Pilih apa yang boleh dipakai chat di proyek ini.",
+      appsOwn: "Gunakan aplikasi khusus proyek ini",
+      appsOwnHint: "Chat baru di sini dimulai dengan aplikasi yang dipilih di bawah. Chat lain tidak terpengaruh.",
       appsNone: "Belum ada aplikasi atau server MCP yang aktif.",
       useMemory: "Gunakan memori",
       useMemoryHint: "Chat di sini mengingat detail berguna untuk lain kali.",

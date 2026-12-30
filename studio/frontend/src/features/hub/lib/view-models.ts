@@ -16,7 +16,8 @@ import type {
   DiscoverRow,
   ModelFormatFilter,
 } from "../types";
-import { estimateSizeFromDtypes, isGgufLike } from "./hf-model-meta";
+import { estimateSizeFromDtypes } from "./hf-model-meta";
+import { hubRepoIsGguf } from "./model-identifiers";
 import { ggufRepoParams } from "@/lib/model-size";
 import {
   type CapabilityKey,
@@ -169,9 +170,12 @@ export function toHfModelResult(raw: unknown): HfModelResult | null {
 
   if (!model.name) return null;
 
-  const isGguf =
-    Boolean(model.tags?.some((tag) => tag.toLowerCase() === "gguf")) ||
-    isGgufLike(model.name);
+  const isGguf = hubRepoIsGguf({
+    name: model.name,
+    gguf: model.gguf,
+    tags: model.tags,
+    library_name: model.library_name,
+  });
   const updatedAt =
     model.updatedAt instanceof Date
       ? model.updatedAt.toISOString()
