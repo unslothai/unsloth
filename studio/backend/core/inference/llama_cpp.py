@@ -38101,6 +38101,30 @@ class LlamaCppBackend:
             f"{math.ceil(short_mib / 1024)} GiB, under {LlamaCppBackend._GPU_COMMIT_SETTINGS_PATH}."
         )
 
+    def _expert_lock_dropped_notice(self, more_gb: Optional[int], whole: bool) -> Optional[str]:
+        """For a load that cannot page-lock its experts. whole: more_gb of free commit brings the lock back."""
+        room = self._windows_commit_room_mib()
+        if room is None or not more_gb:
+            return None
+        pagefile = _windows_pagefile_state()
+        if pagefile is not None and pagefile.mode == "system":
+            how = "close other programs, or free space on the drive that holds the page file"
+        else:
+            how = (
+                f"let Windows manage the page file size, or make it {more_gb} GB larger, under "
+                f"{self._GPU_COMMIT_SETTINGS_PATH}"
+            )
+        # Without the expert cache the next plan spends the new room on context first.
+        gain = (
+            f"about {more_gb} GB more it runs at full speed"
+            if whole
+            else f"at least {more_gb} GB more it runs faster"
+        )
+        return (
+            f"This model runs slower because Windows has only {max(0, room) / 1024:.1f} GB of RAM plus "
+            f"page file free. With {gain}: {how}."
+        )
+
     @staticmethod
     def _gpu_commit_prelaunch_message(
         gpu_mib: int,
@@ -65481,10 +65505,25 @@ class LlamaCppBackend:
                             _pin_mib,
                             _pin_cram,
                         )
-                        if (
+                        _short_of_cache = (
                             _mapped_commit_spare - _LLAMA_SERVER_HOST_MIB
                             < -_HOST_RAM_HEADROOM_MIB - _ckpt_host_bytes // (1024 * 1024)
-                        ):
+                        )
+                        if _pin_mib >= _MOE_PIN_SIZED_CACHE_MIN_MIB:
+                            self._record_load_warning(
+                                self._expert_lock_dropped_notice(
+                                    next(
+                                        (
+                                            gb
+                                            for gb in range(1, 65)
+                                            if _pin_cram <= _cram_beside_lock(_pin_mib - 1024 * gb)
+                                        ),
+                                        None,
+                                    ),
+                                    whole = not _short_of_cache,
+                                )
+                            )
+                        if _short_of_cache:
                             cmd = self._drop_moe_cache(cmd, "Windows commit limit")
                             self._moe_cache_flags = []
                 # Don't re-run the earlier speculative fit: it could pick a different drafter or KV type.

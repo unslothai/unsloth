@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -432,3 +433,56 @@ def test_the_context_stays_when_the_lock_goes(tmp_path):
     assert int(_flags(on[cells[0]], "-c")[0]) > 131_072
     assert int(_flags(on[cells[1]], "-c")[0]) > 200_000
     assert int(_flags(on[cells[2]], "-c")[0]) == 131_072
+
+
+def test_a_dropped_page_lock_says_how_much_page_file_brings_it_back(tmp_path):
+    H.needs_fork()
+    rooms = (18_000, 22_000, 24_000)
+
+    def plan(
+        rooms,
+        size = "v08",
+        **card,
+    ):
+        profiles = {
+            f"c{mib}": {**TI3060, "avail_mib": avail, "commit_mib": (mib, mib + 12_000), **card}
+            for mib, avail in rooms
+        }
+        cells = [f"cuda-win|qwen4_35b_a3b_q4kxl|{size}|g4|r32|{name}" for name in profiles]
+        (rows,) = H.plan_variants(tmp_path, [(cells, {}, RELEASE)], profiles)
+        return [
+            ("GGML_CUDA_REGISTER_HOST" not in rows[c][0]["env_added"], rows[c][0]["warning"])
+            for c in cells
+        ]
+
+    # A PC with enough of everything locks as before and gets no notice.
+    assert plan([(60_000, 28_000), (90_000, 28_000)]) == [(True, None)] * 2
+    # The expert cache itself does not fit: the next plan spends new room on context first.
+    ((locked, warning),) = plan([(14_000, 25_600)], "v12", total_mib = 12_288, free_mib = 11_300)
+    assert not locked
+    assert re.search(r"With at least \d+ GB more it runs faster", warning)
+    for avail in (25_600, 28_000):
+        more = []
+        for mib, (locked, warning) in zip(rooms, plan([(mib, avail) for mib in rooms])):
+            assert not locked, mib
+            assert f"only {mib / 1024:.1f} GB of RAM plus page file free" in warning
+            more.append(int(re.search(r"With about (\d+) GB more", warning).group(1)))
+        assert (
+            plan([(mib + 1024 * gb, avail) for mib, gb in zip(rooms, more)]) == [(True, None)] * 3
+        )
+
+
+@pytest.mark.parametrize("mode", ["system", "custom", "none", None])
+def test_the_notice_of_a_dropped_page_lock_names_the_way_out(monkeypatch, mode):
+    backend = _backend(monkeypatch, commit_mib = 20_480)
+    state = None if mode is None else lc._WindowsPagefile(mode, 0)
+    monkeypatch.setattr(lc, "_windows_pagefile_state", lambda: state)
+    text = backend._expert_lock_dropped_notice(6, True)
+    assert "only 20.0 GB of RAM plus page file free" in text
+    assert "With about 6 GB more it runs at full speed" in text
+    assert "With at least 6 GB more it runs faster" in backend._expert_lock_dropped_notice(6, False)
+    assert ("let Windows manage the page file size" in text) == (mode != "system")
+    assert ("close other programs" in text) == (mode == "system")
+    assert backend._expert_lock_dropped_notice(None, True) is None
+    monkeypatch.setattr(lc, "_windows_host_commit_headroom_mib", lambda: None)
+    assert backend._expert_lock_dropped_notice(6, True) is None
