@@ -4219,13 +4219,15 @@ async def stream_training_progress(
             elapsed_seconds = getattr(progress, "elapsed_seconds", None) if progress else None
             eta_seconds = getattr(progress, "eta_seconds", None) if progress else None
             session_start_step = getattr(progress, "session_start_step", None) if progress else None
+            # The snapshot's metrics belong to its own step: a replayed step without a value gets none.
+            snapshot = progress if getattr(progress, "step", None) == step else None
             grad_norm = grad_norm_override
-            if grad_norm is None and progress:
-                grad_norm = getattr(progress, "grad_norm", None)
+            if grad_norm is None:
+                grad_norm = getattr(snapshot, "grad_norm", None)
             num_tokens = getattr(progress, "num_tokens", None) if progress else None
             eval_loss = eval_loss_override
-            if eval_loss is None and progress:
-                eval_loss = getattr(progress, "eval_loss", None)
+            if eval_loss is None:
+                eval_loss = getattr(snapshot, "eval_loss", None)
 
             return TrainingProgress(
                 job_id = job_id,
@@ -4244,7 +4246,7 @@ async def stream_training_progress(
                 memory_peaks = getattr(progress, "memory_peaks", None) if progress else None,
                 rl_metrics = rl_metrics_override
                 if rl_metrics_override is not None
-                else (getattr(progress, "rl_metrics", None) if progress else None),
+                else getattr(snapshot, "rl_metrics", None),
             )
 
         def format_sse(
@@ -4277,6 +4279,12 @@ async def stream_training_progress(
                     getattr(backend, "grad_norm_history", []),
                 )
             }
+            eval_loss_by_step = dict(
+                zip(
+                    getattr(backend, "eval_step_history", []),
+                    getattr(backend, "eval_loss_history", []),
+                )
+            )
             rl_by_step = {
                 record.get("step"): {k: v for k, v in record.items() if k != "step"}
                 for record in getattr(backend, "rl_metric_history", [])
@@ -4302,6 +4310,7 @@ async def stream_training_progress(
                         epoch_replay,
                         progress = tp_replay,
                         grad_norm_override = grad_norm_by_step.get(step_val),
+                        eval_loss_override = eval_loss_by_step.get(step_val),
                         rl_metrics_override = rl_by_step.get(step_val),
                     )
                     if not is_current_job():
