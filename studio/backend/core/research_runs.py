@@ -3955,9 +3955,6 @@ class ResearchSupervisor:
                 documents, inventory = await asyncio.to_thread(_thread_documents, run, question)
             except Exception:
                 logger.warning("research.documents_unreadable run_id=%s", run["id"], exc_info = True)
-        # A local handoff can summarize away details pasted into the last message.
-        # Admit only text from that message, after search decisions, under the same
-        # untrusted-material and size limits as files attached to the composer.
         inline = {}
         if not _external_provider_run(_run_inference_request(run)):
             for text in run["config"].get("inlinePastes") or ():
