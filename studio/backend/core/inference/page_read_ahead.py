@@ -333,6 +333,9 @@ def _lowest_priority() -> None:
                 kernel.GetCurrentThread(), 0x10000
             )  # THREAD_MODE_BACKGROUND_BEGIN
             return
+        if sys.platform == "darwin":
+            os.setpriority(3, 0, 0x1000)  # PRIO_DARWIN_THREAD, PRIO_DARWIN_BG
+            return
         thread = threading.get_native_id()
         os.setpriority(os.PRIO_PROCESS, thread, 19)
         import platform
@@ -378,8 +381,8 @@ def _busy() -> str:
     return "training needs the PC" if _training_needs_the_pc() else ""
 
 
-def _open_shared(path: str) -> Any:
-    """On Windows the file can still be deleted while it is open (not replaced)."""
+def _open_shared(path: str, flush: bool = False) -> Any:
+    """On Windows the file can still be deleted while it is open (not replaced); a flush needs write access."""
     if sys.platform != "win32":
         return open(path, "rb", buffering = 0)
     import ctypes
@@ -397,8 +400,8 @@ def _open_shared(path: str) -> Any:
         wintypes.DWORD,
         wintypes.HANDLE,
     ]
-    # GENERIC_READ; share read, write and delete; OPEN_EXISTING
-    handle = create(path, 0x80000000, 7, None, 3, 0x80, None)
+    # GENERIC_READ (| GENERIC_WRITE); share read, write and delete; OPEN_EXISTING
+    handle = create(path, 0xC0000000 if flush else 0x80000000, 7, None, 3, 0x80, None)
     if handle in (None, ctypes.c_void_p(-1).value):
         raise ctypes.WinError(ctypes.get_last_error())
     return os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDONLY), "rb", buffering = 0)
