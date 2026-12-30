@@ -120,7 +120,8 @@ export function ResearchMessage(): ReactElement | null {
             )}
           </span>
           <span>
-            {`Deep research ${failed ? "failed" : "completed"} · ${sourceCount} ${sourceCount === 1 ? "source" : "sources"}`}
+            {failed ? "Deep research failed" : "Deep research completed"}
+            {` · ${sourceCount} ${sourceCount === 1 ? "source" : "sources"}`}
           </span>
           <span className="text-primary">View activity</span>
         </button>
