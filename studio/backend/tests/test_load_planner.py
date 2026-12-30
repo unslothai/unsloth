@@ -38,9 +38,6 @@ def test_the_planner_cannot_reach_the_host(module):
     }
 
 
-# ---- Context size and GPU placement ----
-
-
 def _subset(
     usable,
     *,
@@ -126,9 +123,6 @@ def test_a_subset_is_given_up_for_the_longer_context_of_a_spill():
     assert none == lp.ResidentPlan(None, 0)
 
 
-# ---- Drafter ----
-
-
 def _slots(ctx_at, **kw):
     """``ctx_at``: slots -> context beside the drafter, for a model that reaches 100,000 alone."""
     facts = dict(
@@ -192,9 +186,6 @@ def test_the_drafter_is_dropped_only_when_it_costs_a_resident_model(
 ):
     got = lp.plan_drafter(model_fits = model_fits, both_fit = both_fit, may_shrink_ctx = may_shrink)
     assert got is fit
-
-
-# ---- MoE expert cache ----
 
 
 def _never(*_a):

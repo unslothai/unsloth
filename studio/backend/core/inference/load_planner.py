@@ -25,9 +25,6 @@ Gpu = tuple[int, int]
 Subset = tuple[int, list[Gpu]]
 
 
-# ---- Context size and GPU placement ----
-
-
 def every_gpu_holds_reserve(usable_mib: Iterable[float], reserve_bytes: int) -> bool:
     """Each card must hold its own reserve: a pooled sum lets a roomy card mask a small card's OOM."""
     reserve_mib = reserve_bytes / MIB
@@ -253,9 +250,6 @@ def pick_kv_type(
     return picked, reaches
 
 
-# ---- Drafter ----
-
-
 def slots_for_ctx(
     cands: Sequence[tuple[int, int]],
     goal: int,
@@ -403,9 +397,6 @@ def plan_drafter(*, model_fits: bool, both_fit: bool, may_shrink_ctx: bool) -> D
     return DrafterFit.SHRINK_CTX if may_shrink_ctx else DrafterFit.DROP
 
 
-# ---- MoE micro-batch ----
-
-
 @dataclass(frozen = True)
 class UbatchLimits:
     """The raised micro-batch, its smaller steps, and the resident-expert share each must keep."""
@@ -440,9 +431,6 @@ def spill_ubatch_steps(
         else:
             ruled_out.append(row)
     return steps, ruled_out
-
-
-# ---- MoE expert cache ----
 
 
 class CacheHost(enum.Enum):
