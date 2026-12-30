@@ -863,6 +863,8 @@ def _kept_bytes(change: dict) -> int:
 def kept_net_file_diff(
     path: str, before: Optional[bytes], after: Optional[bytes]
 ) -> Optional[dict]:
+    """``net_file_diff``, kept for the same contents: a running chat asks for all of its files after
+    each tool call, and lines that moved take over a second to compare."""
     global _net_diffs_bytes
     if before == after:
         return net_file_diff(path, before, after)
