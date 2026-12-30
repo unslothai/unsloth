@@ -6484,9 +6484,6 @@ def _check_pp_tp_composition(model, tp_mesh):
             "Unsloth: tensor parallelism does not compose with Unsloth pipeline parallelism "
             "(apply_pipeline_parallel) here: pass the model apply_pipeline_parallel was given."
         )
-    if stage.ctx.moe is not None:
-        from .pp_native import _PP_MOE_COMPOSED
-        raise ValueError(_PP_MOE_COMPOSED)
     if stage.dp_mesh is not None:
         raise ValueError(
             "Unsloth: apply_tensor_parallel must come before shard_model on a pipeline parallel model "
@@ -10063,6 +10060,13 @@ def _tp_unpack_adam_shards(inner, saved):
 
 
 def _load_optimizer_local_state(optimizer, saved):
+    from .fsdp2_native import _inner_optimizer
+    from .portable_resume import saved_muon_groups
+    with saved_muon_groups(None, _inner_optimizer(optimizer), saved):
+        _load_local_state(optimizer, saved)
+
+
+def _load_local_state(optimizer, saved):
     from .fsdp2_native import _inner_optimizer
 
     from .portable_resume import _adapt_torchao_adam

@@ -310,7 +310,7 @@ def test_masked_gpus_are_covered_first(monkeypatch):
 
 
 def test_env_override_of_compute_capability(monkeypatch):
-    monkeypatch.setattr(sdmod, "_HOST_SMS_CACHE", [])
+    monkeypatch.setattr(sdmod, "_HOST_CACHE", [])
     monkeypatch.setenv("UNSLOTH_SD_CPP_CUDA_SMS", "7.5, 8.9")
     assert sdmod.host_cuda_sms() == (["75", "89"], ["75", "89"])
 

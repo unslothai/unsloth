@@ -6975,6 +6975,34 @@ def warn_if_bitsandbytes_quantized_nothing(
     return True
 
 
+def stop_for_mlx_checkpoint(
+    model_config,
+    model_name,
+    token = None,
+):
+    """MLX writes its bits and group size as a quantization_config without a method, which nothing here can read."""
+    quant = getattr(model_config, "quantization_config", None)
+    if not isinstance(quant, dict) or quant.get("quant_method"):
+        return
+    if "bits" not in quant or "group_size" not in quant:
+        return
+    original = None
+    if not os.path.exists(str(model_name)):
+        try:
+            from huggingface_hub import HfApi
+
+            card = HfApi().model_info(model_name, token = token, timeout = 5).card_data
+            original = getattr(card, "base_model", None)
+            original = original[0] if isinstance(original, list) and original else original
+        except Exception:
+            pass
+    instead = f'"{original}"' if isinstance(original, str) else "the original model"
+    raise ValueError(
+        f"Unsloth: `{model_name}` is quantized for MLX, which only runs on a Mac with Apple Silicon. "
+        f"Load {instead} instead, with `load_in_4bit = True` if memory is short."
+    )
+
+
 def check_and_disable_bitsandbytes_loading(
     model_config,
     load_in_4bit = True,
@@ -7032,6 +7060,8 @@ def check_and_disable_bitsandbytes_loading(
         ):
             quant_method = get_quant_type(model_config)
 
+    if quant_method is None:
+        stop_for_mlx_checkpoint(model_config, model_name, token)
     if quant_method is None or quant_method == "bitsandbytes":
         return load_in_4bit, load_in_8bit, quant_method
 

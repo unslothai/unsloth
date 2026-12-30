@@ -9727,6 +9727,7 @@ export const he = {
       deleteAll: "מחיקת כל ה-{count}",
       folder: "תיקייה: {path}",
       reclaimed: "משחרר {size} של שטח דיסק.",
+      ownParts: "זה כולל את הקבצים של המודל הזה ב-{assets} ({size}).",
       retained: "{size} של נכסים משותפים נשארים בדיסק: {models} עדיין צריך את {assets}.",
       freeable: "פעולה זו גם משאירה {size} של נכסים משותפים ({assets}) ששום דבר אחר לא צריך. הסר אותם באמצעות פינוי מקום בלשונית במכשיר.",
     },

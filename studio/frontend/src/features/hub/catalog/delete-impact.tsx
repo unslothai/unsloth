@@ -193,6 +193,7 @@ export function DeleteImpactSummary({ impact }: { impact: DeleteImpact | null })
   }
   const retained = impact.retained_companions.reduce((sum, c) => sum + c.size_bytes, 0);
   const freeable = impact.freeable_companions.reduce((sum, c) => sum + c.size_bytes, 0);
+  const ownParts = impact.own_parts ?? [];
   return (
     <span className="mt-2 block space-y-1 text-ui-12p5">
       {impact.cache_path && (
@@ -203,6 +204,14 @@ export function DeleteImpactSummary({ impact }: { impact: DeleteImpact | null })
       <span className="block text-foreground" data-testid="delete-impact-reclaimed">
         {t("composerModelPicker.deleteImpact.reclaimed", { size: formatBytes(impact.reclaimed_bytes) })}
       </span>
+      {ownParts.length > 0 ? (
+        <span className="block text-muted-foreground" data-testid="delete-impact-own-parts">
+          {t("composerModelPicker.deleteImpact.ownParts", {
+            size: formatBytes(ownParts.reduce((sum, part) => sum + part.size_bytes, 0)),
+            assets: joinNames([...new Set(ownParts.map((part) => part.repo_id))]),
+          })}
+        </span>
+      ) : null}
       {retained > 0 ? (
         <span className="block text-muted-foreground" data-testid="delete-impact-retained">
           {t("composerModelPicker.deleteImpact.retained", {
