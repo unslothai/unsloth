@@ -2969,15 +2969,23 @@ class InferenceBackend:
 
         audio_messages, tools, _ = neutralize_for_render(processor, audio_messages, tools)
 
-        inputs = processor.apply_chat_template(
-            audio_messages,
-            add_generation_prompt = True,
-            tokenize = True,
-            return_dict = True,
-            return_tensors = "pt",
-            truncation = False,
-            **({"tools": tools} if tools else {}),
-        ).to(model.device)
+        from utils.datasets.audio_chat import audio_prompt_inputs, is_voxtral, takes_plain_turns
+
+        template_kwargs = {"tools": tools} if tools else {}
+        if is_voxtral(processor) or takes_plain_turns(processor):
+            clips = [audio_array, *(extra_audio_arrays or ())]
+            inputs = audio_prompt_inputs(processor, [audio_messages], [clips], **template_kwargs)
+        else:
+            inputs = processor.apply_chat_template(
+                audio_messages,
+                add_generation_prompt = True,
+                tokenize = True,
+                return_dict = True,
+                return_tensors = "pt",
+                truncation = False,
+                **template_kwargs,
+            )
+        inputs = inputs.to(model.device)
 
         try:
             from queue import Empty

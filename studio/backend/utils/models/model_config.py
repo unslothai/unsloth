@@ -1940,6 +1940,24 @@ def _classify_audio_tokenizer(tok_config: dict, read_model_config) -> Tuple[Opti
     return ("audio_vlm" if model_config.get("audio_config") or mlx_hears_thinker else None), True
 
 
+def _is_voxtral_config(model_config) -> bool:
+    """Voxtral ships tekken.json and no tokenizer_config.json, so only config.json shows that it hears."""
+    return isinstance(model_config, dict) and model_config.get("model_type") == "voxtral"
+
+
+def is_voxtral_model(
+    model_name: str,
+    hf_token: Optional[str] = None,
+    local_files_only: bool = False,
+    revision: Optional[str] = None,
+) -> bool:
+    try:
+        config = _read_raw_config_json(model_name, hf_token, local_files_only, revision)
+    except Exception:
+        return False
+    return _is_voxtral_config(config)
+
+
 def _detect_audio_from_tokenizer(
     model_name: str,
     hf_token: Optional[str] = None,
@@ -2029,6 +2047,8 @@ def _detect_audio_from_tokenizer(
                     root_read.add(tok_path)
                 except Exception as e:
                     logger.debug(f"Could not read {tok_file} for {model_name}: {e}")
+            if not root_read and _is_voxtral_config(_read_local_model_config(root, local_model)):
+                return "audio_vlm", True
             # Negatives are cached for the process, so only answer negatively after reading every path.
             if root_read and not is_local_path(model_name):
                 if not current:
@@ -2114,6 +2134,8 @@ def _detect_audio_from_tokenizer(
             continue
         read_any = True
 
+    if not (read_any or transient or unresolved) and _is_voxtral_config(_fetch_model_config()):
+        return "audio_vlm", True
     return None, (read_any or not transient) and not unresolved
 
 
