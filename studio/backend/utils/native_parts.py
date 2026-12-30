@@ -3,10 +3,14 @@
 
 """Windows Smart App Control can refuse a native file when it is loaded, and shows a notification for each."""
 
+from __future__ import annotations
+
 import functools
 import importlib.util
 import os
 import sys
+
+from utils.code_integrity import smart_app_control_is_on
 
 # Each has a Python version or a fallback in the package that imports it.
 _OPTIONAL = (
@@ -20,10 +24,13 @@ _OPTIONAL = (
 on_first_use = False
 
 
-def skip_optional_native_parts(platform: str = sys.platform) -> None:
+def skip_optional_native_parts(platform: str = sys.platform, sac: bool | None = None) -> None:
     """Call before the first of them is imported."""
     global on_first_use
-    if platform != "win32" or importlib.util.find_spec("torch") is not None:
+    if platform != "win32":
+        return
+    sac = smart_app_control_is_on() if sac is None else sac
+    if not sac and importlib.util.find_spec("torch") is not None:
         return
     on_first_use = True
     for name in _OPTIONAL:

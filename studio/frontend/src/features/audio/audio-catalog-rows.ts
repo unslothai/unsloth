@@ -51,6 +51,7 @@ export interface AudioCatalogRow {
 export interface AudioSearchResponse {
   models: AudioCatalogRow[];
   pending: number;
+  complete?: boolean;
 }
 
 export interface AudioCatalogResponse {
@@ -320,12 +321,18 @@ export interface AudioSearchSnapshot {
   rows: readonly AudioCatalogRow[];
   byId: ReadonlyMap<string, AudioCatalogEntry>;
   searching: boolean;
+  error: string | null;
 }
 
 export function createAudioSearchStore(
   fetchSearch: (query: string) => Promise<AudioSearchResponse>,
 ) {
-  let snapshot: AudioSearchSnapshot = { rows: [], byId: new Map(), searching: false };
+  let snapshot: AudioSearchSnapshot = {
+    rows: [],
+    byId: new Map(),
+    searching: false,
+    error: null,
+  };
   let last: string | null = null;
   let answeredAt = 0;
   let asked = 0;
@@ -348,11 +355,13 @@ export function createAudioSearchStore(
       if (same && (snapshot.searching || Date.now() - answeredAt < 300_000)) return;
       const turn = ++asked;
       last = query;
-      show({ searching: true, ...(same ? {} : { rows: [] }) });
+      show({ searching: true, error: null, ...(same ? {} : { rows: [] }) });
       try {
+        let whole = false;
         for (let round = 0; round < 20; round += 1) {
-          const { models, pending } = await fetchSearch(query);
+          const { models, pending, complete } = await fetchSearch(query);
           if (turn !== asked) return;
+          whole = pending === 0 && complete !== false;
           show({
             rows: models,
             byId: new Map([...snapshot.byId, ...catalogById(models)]),
@@ -362,12 +371,15 @@ export function createAudioSearchStore(
           await new Promise((done) => setTimeout(done, 1500));
           if (turn !== asked) return;
         }
-        answeredAt = Date.now();
+        answeredAt = whole ? Date.now() : 0;
         show({ searching: false });
-      } catch {
+      } catch (error) {
         if (turn !== asked) return;
         last = null;
-        show({ searching: false });
+        show({
+          searching: false,
+          error: error instanceof Error ? error.message : "Could not search Hugging Face.",
+        });
       }
     },
   };

@@ -10,7 +10,14 @@ transformers = pytest.importorskip("transformers")
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
-NAMES = ("_block_swap_targets", "block_swap_shaped", "_block_swap_shaped_fallback")
+NAMES = (
+    "_block_swap_targets",
+    "_dora_reads_offloaded_weights",
+    "_holds_swapped",
+    "_shaped_between_reads",
+    "block_swap_shaped",
+    "_block_swap_shaped_fallback",
+)
 
 
 def _ns():

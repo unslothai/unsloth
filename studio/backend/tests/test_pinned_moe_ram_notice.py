@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import re
+import sys
 
 import pytest
 
@@ -50,7 +51,8 @@ def test_the_reported_host_names_its_free_and_needed_ram(backend):
     notice = backend._pinned_moe_ram_notice([({"model_size": 1}, 7 * MIB)])
     assert re.fullmatch(
         r"Loaded in slower mode: 33\.8 GB of RAM free, about 36\.[01] GB needed to keep the "
-        r"model's experts in RAM\. Close other programs and reload for full speed\.",
+        r"model's experts in RAM\. Close other programs and pages in the Unsloth browser, or choose "
+        r"a file about 3 GB smaller, and reload for full speed\.",
         notice,
     )
     assert "\u2014" not in notice
@@ -142,7 +144,7 @@ def test_replay_the_mapped_fallback_says_so(replay, avail):
     assert "--load-mode" not in argv
     notice = row.get("warning") or ""
     assert notice.startswith(f"Loaded in slower mode: {avail}.0 GB of RAM free, about ")
-    assert notice.endswith("Close other programs and reload for full speed.")
+    assert notice.endswith(" GB smaller, and reload for full speed.")
     assert avail < _needed_gb(notice) <= 40
 
 
@@ -159,3 +161,39 @@ def test_replay_a_need_past_reachable_ram_says_nothing(replay):
     assert row["argv"], row.get("error")
     assert "--load-mode" not in row["argv"]
     assert row.get("warning") is None
+
+
+# RTX 3060 Ti with 32 GB of RAM (#28207).
+def _small_card(
+    tmp_path,
+    *avail,
+    env = None,
+):
+    import _launch_plan_harness as H
+
+    profiles = {f"free{mib}": {"avail_mib": mib} for mib in avail}
+    cells = [f"cuda-win|qwen4_35b_a3b_q4kxl|v08|g4|r32|{tag}" for tag in profiles]
+    (plans,) = H.plan_variants(tmp_path, [(cells, env or {})], profiles = profiles)
+    rows = [plans[cell] for cell in cells]
+    return [(H.flag(argv, "--moe-cache-mib"), row.get("warning") or "") for row, _, argv in rows]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_dropped_expert_cache_says_how_much_ram_brings_it_back(tmp_path):
+    (short_cache, short), (tight_cache, tight) = _small_card(tmp_path / "a", 22000, 24000)
+    assert short_cache is None and tight_cache is None
+    for notice in (short, tight):
+        assert notice.startswith("Loaded in slower mode: "), notice
+    assert 24 < _needed_gb(short) <= 27
+    named = int(_needed_gb(short) * 1024) + 512
+    ((cache, warning),) = _small_card(tmp_path / "b", named)
+    assert cache == "auto"
+    assert "slower mode" not in warning
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_build_that_drops_the_cache_anyway_promises_nothing(tmp_path):
+    # Without pageable reuse, 26.2 GB (the amount the notice would name) still launches without the cache.
+    rows = _small_card(tmp_path, 22000, 26850, env = {"UNSLOTH_MOE_CACHE_PAGEABLE": "off"})
+    assert [cache for cache, _ in rows] == [None, None]
+    assert not any("slower mode" in warning for _, warning in rows)

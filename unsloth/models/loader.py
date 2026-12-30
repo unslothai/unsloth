@@ -113,6 +113,8 @@ from .loader_utils import (
     _load_probe_memo_scope,
     _memo_config_probe,
     _resolved_revision,
+    _checkpoint_config_kwargs,
+    _checkpoint_subfolder,
     _cached_missing_adapter_error,
     _probed_adapter_commit,
     _restore_load_scoped_env,
@@ -2127,6 +2129,7 @@ def _probe_checkpoint_configs(
                 revision = base_revision,
                 trust_remote_code = trust_remote_code,
                 local_files_only = local_files_only,
+                **_checkpoint_config_kwargs(model_name, kwargs, token, base_revision),
             )
         except ImportError:
             raise
@@ -2241,7 +2244,7 @@ def _probe_checkpoint_configs(
     if (
         pin is None
         and peft_config is not None
-        and (base != named or (isinstance(token, str) and token))
+        and (base != named or (isinstance(token, str) and token) or _checkpoint_subfolder(kwargs))
     ):
         model_type_config = _adapter_base_config(base, token, trust_remote_code, kwargs)
     model_types = get_transformers_model_type(
@@ -2264,7 +2267,10 @@ def _adapter_base_config(
         token = token,
         trust_remote_code = trust_remote_code,
         local_files_only = kwargs.get("local_files_only", False),
-        cache_dir = kwargs.get("cache_dir"),
+        **{
+            "cache_dir": kwargs.get("cache_dir"),
+            **_checkpoint_config_kwargs(model_name, kwargs, token, revision),
+        },
         **({"revision": revision} if revision is not None else {}),
     )
 

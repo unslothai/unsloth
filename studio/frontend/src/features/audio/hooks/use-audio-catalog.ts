@@ -59,6 +59,8 @@ export function useAudioSearch(query: string | null): AudioSearchSnapshot {
   return snapshot;
 }
 
+export const searchAudioAgain = (query: string) => void found.search(query);
+
 export function useAudioModelLookup(id: string | null): void {
   useEffect(() => {
     if (id) void looked.search(id);

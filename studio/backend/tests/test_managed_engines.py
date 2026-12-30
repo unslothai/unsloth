@@ -962,7 +962,7 @@ def test_chat_completions_hand_structured_output_and_continuation_to_the_engine(
         active_model_name = "m"
         models = {"m": {"engine": engine, "context_length": 2048}}
 
-        def generate_chat_response(self, **kwargs):
+        async def stream_managed_chat(self, **kwargs):
             calls.append(kwargs)
             yield '{"city": "Tokyo"}'
 

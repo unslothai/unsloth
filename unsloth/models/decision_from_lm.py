@@ -186,6 +186,12 @@ def load_lm_as_decision_model(
         use_gradient_checkpointing,
         kwargs,
     )
+    if full_finetuning and hasattr(backbone, "peft_config"):
+        # Its saves would name the base model but not hold the base weights this run trains.
+        raise ValueError(
+            f"Unsloth: {model_name} holds LoRA adapters. Save it with save_pretrained_merged and "
+            "full finetune the merged folder instead."
+        )
     backbone.config.use_cache = False
     tokenizer = getattr(processor, "tokenizer", processor)
     if tokenizer.pad_token_id is None:
@@ -210,12 +216,17 @@ def load_lm_as_decision_model(
             head = JointSchemaHead(**config)
     device = compute_device(backbone)
     model = ClefDecisionModel(backbone, head.to(device = device, dtype = torch.float32))
+    # A LoRA folder trains on in place, so saves must name its base model, not the folder.
+    base, base_revision = model_name, revision
+    adapter = getattr(backbone, "active_peft_config", None)
+    if getattr(adapter, "base_model_name_or_path", None):
+        base, base_revision = adapter.base_model_name_or_path, adapter.revision
     model.decision_config = {
         "layout": "clef",
         "max_len": max_len,
         "temperature": [1.0] * 3,
-        "base_model": str(model_name),
-        **({"base_revision": revision} if revision else {}),
+        "base_model": str(base),
+        **({"base_revision": base_revision} if base_revision else {}),
         # How the backbone loaded, so a server puts saved adapters back on the same base.
         "load_in_4bit": bool(load_in_4bit),
     }

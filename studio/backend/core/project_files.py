@@ -406,6 +406,9 @@ def _run_git(
     confinement = _account_confinement()
     preexec = None
     if confinement is not None:
+        if confinement.mechanism == "sandbox-exec" and git == "/usr/bin/git":
+            from core.inference.sandbox_macos import xcode_tools_first
+            argv[0] = shutil.which("git", path = xcode_tools_first("/usr/bin")) or git
         argv = confinement.wrap(argv)
         preexec = confinement.preexec
         # The confined child cannot read the service user's git config or ignore file; unreadable is fatal.
