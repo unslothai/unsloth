@@ -2161,13 +2161,15 @@ jobs:
   # The zoo suite in its own job over the same combos, to shorten the critical path.
   consolidated-zoo:
     needs: resolve-zoo-ref
-    # An empty answer (an error) runs it.
-    if: needs.resolve-zoo-ref.outputs.zoo_suite != 'false' && needs.resolve-zoo-ref.outputs.zoo_suite != 'affected'
+    # An empty answer (an error) runs it. Where the nightly records, recorded-zoo runs the same files.
+    if: >-
+      needs.resolve-zoo-ref.outputs.zoo_suite != 'false' && needs.resolve-zoo-ref.outputs.zoo_suite != 'affected'
+      && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
     # Must match consolidated's matrix; test_zoo_suite_parallel_isolation.py enforces it.
     strategy:
       fail-fast: false
       matrix:
-        combo:
+        combo: &zoo_combos
           - id: t4576-trl0latest
             label: "HF=4.57.6 + TRL<1"
             transformers_spec: "transformers==4.57.6"
@@ -2252,7 +2254,7 @@ jobs:
           restore-keys: zoo-inductor-v2-${{ matrix.combo.id }}-s${{ matrix.shard }}-${{ steps.inductor-stack.outputs.stack }}-${{ hashFiles('pyproject.toml') }}-
 
       - name: Record what each test file runs
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        if: matrix.record
         run: |
           site="$(python -c 'import site; print(site.getsitepackages()[0])')"
           cp tests/_shared/ran_record.py .github/scripts/zoo_ran_record.py "$site/"
@@ -2269,14 +2271,14 @@ jobs:
 
       # In a shared process a value kept from an earlier file hides what the next file needs from the record.
       - name: unsloth_zoo @ ${{ env.UNSLOTH_ZOO_REF }} — every test file in a process of its own, recorded (CPU)
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        if: matrix.record
         env:
           PYTEST_TIMEOUT: 300
         working-directory: ${{ runner.temp }}/unsloth-zoo
-        run: python "$GITHUB_WORKSPACE/.github/scripts/zoo_files.py" --shard ${{ matrix.shard }}/2
+        run: python "$GITHUB_WORKSPACE/.github/scripts/zoo_files.py" --shard ${{ matrix.shard }}/3
 
       - name: unsloth_zoo @ ${{ env.UNSLOTH_ZOO_REF }} — full pytest (CPU)
-        if: ${{ !matrix.files && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
+        if: ${{ !matrix.files && !matrix.record }}
         # PYTEST_TIMEOUT applies to every pytest run in this step, so a hung test is named before the job cap.
         env:
           PYTEST_TIMEOUT: 300
@@ -2324,7 +2326,7 @@ jobs:
           exit "$rc"
 
       - name: Pack the record
-        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ !cancelled() && matrix.record }}
         env:
           PYTEST_ADDOPTS: ''
         run: |
@@ -2335,7 +2337,7 @@ jobs:
             "$(python -c 'import site; print(site.getsitepackages()[0])')" > "$out/${{ matrix.shard }}.versions.json"
 
       - name: Hand the record to the job that joins them
-        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ !cancelled() && matrix.record }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: zoo-ran-${{ matrix.combo.id }}-${{ matrix.shard }}
@@ -2387,11 +2389,28 @@ jobs:
     env: *zoo_env
     steps: *zoo_steps
 
+  # The nightly's full suite, a process per file: three shards, as a file cannot use what an earlier one compiled.
+  recorded-zoo:
+    needs: resolve-zoo-ref
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        combo: *zoo_combos
+        shard: [1, 2, 3]
+        record: [true]
+        exclude: ${{ fromJSON(needs.resolve-zoo-ref.outputs.exclude) }}
+    name: "Core zoo (${{ matrix.combo.label }}, ${{ matrix.shard }}/3)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env: *zoo_env
+    steps: *zoo_steps
+
   # Joins the shards' records for the pull requests that follow (a pull request reads only main's caches).
   zoo-record:
     name: Record what each unsloth_zoo test runs
-    needs: [resolve-zoo-ref, consolidated-zoo]
-    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    needs: [resolve-zoo-ref, recorded-zoo]
+    if: ${{ !cancelled() && needs.recorded-zoo.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

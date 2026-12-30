@@ -263,7 +263,7 @@ def merge(folder: str, zoo: str, out: str) -> None:
     uses = {path: sorted(by) for path, by in _uses(mentions(zoo, git.tree("HEAD"))).items()}
     for parts in sorted(path for path in Path(folder).iterdir() if path.is_dir()):
         versions = [json.loads(path.read_text()) for path in sorted(parts.glob("*.versions.json"))]
-        if len(versions) != SHARDS or versions[0] != versions[1]:
+        if not versions or any(v != versions[0] for v in versions):
             print(f"::warning::{parts.name}: no record from {versions}")
             continue
         target = Path(out, f"{parts.name}.json.gz")

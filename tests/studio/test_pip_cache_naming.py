@@ -19,6 +19,7 @@ SAVE_SUFFIX = "actions/pip-cache-save"
 READ_ONLY_BORROWERS = {
     "consolidated-tests-ci.yml:consolidated-zoo": "consolidated",
     "consolidated-tests-ci.yml:affected-zoo": "consolidated",
+    "consolidated-tests-ci.yml:recorded-zoo": "consolidated",
 }
 
 

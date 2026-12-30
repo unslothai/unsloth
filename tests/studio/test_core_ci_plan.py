@@ -203,16 +203,21 @@ def test_the_changed_files_come_from_the_merge_commit(tmp_path, monkeypatch, cap
 
 def test_the_gated_jobs_and_nothing_else_follow_the_answer():
     suite = "needs.resolve-zoo-ref.outputs.zoo_suite"
+    records = "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+    other = "github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'"
     gates = {
         # An empty answer, from a step that failed, runs both.
-        "consolidated-zoo": f"{suite} != 'false' && {suite} != 'affected'",
+        "consolidated-zoo": f"{suite} != 'false' && {suite} != 'affected' && {other}",
+        # The same files on the events the other leaves out.
+        "recorded-zoo": records,
         "llama-cpp-smoke": "needs.resolve-zoo-ref.outputs.llama_cpp != 'false'",
         "affected-zoo": f"{suite} == 'affected' && needs.resolve-zoo-ref.outputs.zoo_jobs != '[]'",
     }
     gated = {name: job["if"] for name, job in JOBS.items() if job.get("if")}
-    record = gated.pop("zoo-record")
+    assert (
+        gated.pop("zoo-record") == "${{ !cancelled() && needs.recorded-zoo.result != 'skipped' }}"
+    )
     assert gated == gates
-    assert "github.event_name == 'schedule'" in record and "pull_request" not in record
     for name in gates:
         assert JOBS[name]["needs"] == "resolve-zoo-ref"
     steps = JOBS["resolve-zoo-ref"]["steps"]

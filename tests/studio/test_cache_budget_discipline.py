@@ -16,6 +16,7 @@ PIP_CACHE_JOBS = {
     # Read-only borrowers of consolidated's pip cache: they restore, never save.
     ("consolidated-tests-ci.yml", "consolidated-zoo"),
     ("consolidated-tests-ci.yml", "affected-zoo"),
+    ("consolidated-tests-ci.yml", "recorded-zoo"),
     ("consolidated-tests-ci.yml", "llama-cpp-smoke"),
     ("mlx-ci.yml", "dispatch"),
     ("notebooks-ci.yml", "api-introspect"),
@@ -32,6 +33,7 @@ PARTIAL_SAVE_JOBS = {("prebuilt-cuda-wheels.yml", "warm")}
 PIP_CACHE_READ_ONLY_JOBS = {
     ("consolidated-tests-ci.yml", "consolidated-zoo"),
     ("consolidated-tests-ci.yml", "affected-zoo"),
+    ("consolidated-tests-ci.yml", "recorded-zoo"),
 }
 
 HEAVY = re.compile(

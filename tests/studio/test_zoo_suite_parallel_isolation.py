@@ -241,10 +241,20 @@ def test_every_zoo_file_is_collected_by_the_zoo_job() -> None:
     assert " tests/ " in _zoo_parallel() and "-k " not in _zoo_parallel()
 
 
-def test_the_affected_job_is_the_zoo_job_with_another_matrix() -> None:
-    full, affected = _job("consolidated-zoo"), _job("affected-zoo")
+@pytest.mark.parametrize("jid", ["affected-zoo", "recorded-zoo"])
+def test_the_other_zoo_jobs_are_the_zoo_job_with_another_matrix(jid: str) -> None:
+    full, other = _job("consolidated-zoo"), _job(jid)
     for key in ("steps", "env", "runs-on", "timeout-minutes"):
-        assert full[key] == affected[key], key
+        assert full[key] == other[key], key
+
+
+def test_the_nightly_runs_every_combo_and_every_file() -> None:
+    full, recorded = (_job(j)["strategy"]["matrix"] for j in ("consolidated-zoo", "recorded-zoo"))
+    assert recorded["combo"] == full["combo"] and recorded["exclude"] == full["exclude"]
+    shards = recorded["shard"]
+    assert shards == list(range(1, len(shards) + 1)) and recorded["record"] == [True]
+    runs = " ".join(str(s.get("run", "")) for s in _job("recorded-zoo")["steps"])
+    assert 'zoo_files.py" --shard ${{ matrix.shard }}/' + str(len(shards)) in runs
 
 
 def test_a_zoo_job_runs_exactly_one_of_selection_record_and_full_suite() -> None:
@@ -254,11 +264,9 @@ def test_a_zoo_job_runs_exactly_one_of_selection_record_and_full_suite() -> None
         for s in steps
         if re.search("zoo_files.py|" + ZOO_MARKER, s.get("run", ""))
     }
-    nightly = "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
-    full = "${{ !matrix.files && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}"
-    assert set(run) == {"matrix.files", nightly, full}
-    assert 'zoo_files.py" $ZOO_FILES' in run["matrix.files"]
-    assert 'zoo_files.py" --shard ${{ matrix.shard }}/2' in run[nightly] and ZOO_MARKER in run[full]
+    full = "${{ !matrix.files && !matrix.record }}"
+    assert set(run) == {"matrix.files", "matrix.record", full}
+    assert 'zoo_files.py" $ZOO_FILES' in run["matrix.files"] and ZOO_MARKER in run[full]
 
 
 def test_the_zoo_job_runs_every_zoo_step_that_left_the_cell() -> None:
