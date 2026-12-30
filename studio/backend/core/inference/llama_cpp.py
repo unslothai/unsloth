@@ -6295,9 +6295,8 @@ class _FileCheck:
         self._sizes: dict[Path, int] = {}
         self._done: dict[Path, int] = {}
         self.awaited = False
-        self._pending = False
+        self.pending = False
         self._reads_alone = False
-        self._closed_port: Optional[socket.socket] = None
 
     def add(
         self, paths: Iterable[Optional[str]], unused_shard: Optional[str], variant: Optional[str]
@@ -6339,7 +6338,7 @@ class _FileCheck:
         self._reads_alone = self._reads_alone or not fast
         readers = min(4, len(unread)) if fast else 1
         with self._changed:
-            self._pending = True
+            self.pending = True
             self._queue.extend(unread)
             self._sizes.update((path, path.stat().st_size) for path in unread)
             start = max(0, min(len(self._queue), readers - self._readers))
@@ -6447,7 +6446,7 @@ class _FileCheck:
                 waited = True
         if not self._stopped():
             self._refuse_damaged()
-            self._open_port()
+            self.pending = False
         self.awaited = False
         return waited
 
@@ -6456,28 +6455,9 @@ class _FileCheck:
         if self._reads_alone:
             self.wait()
 
-    def hold_port(self) -> None:
-        """Requests of a chat that outlives the former model must not reach a server with unchecked files."""
-        with self._changed:
-            if self._pending and self._closed_port is None:
-                # Bound but not listening: refuses connections, and no other program can take it.
-                held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                held.bind(("127.0.0.1", 0))
-                self._closed_port = held
-
-    def _open_port(self) -> None:
-        with self._changed:
-            held, self._closed_port, self._pending = self._closed_port, None, False
-        if held is not None:
-            held.close()
-
-    def port_for_requests(self) -> Optional[int]:
-        with self._changed:
-            return self._closed_port and self._closed_port.getsockname()[1]
-
     def close(self) -> None:
         self._closed = True
-        self._open_port()
+        self.pending = False
 
 
 def _with_gguf_load_marker(load: Callable):
@@ -26527,8 +26507,9 @@ class LlamaCppBackend:
     @property
     def base_url(self) -> str:
         check = getattr(self, "_file_check", None)
-        port = check.port_for_requests() if check is not None else None
-        return f"http://127.0.0.1:{port or self._port}"
+        # A chat may outlive the former model: until the new files have passed it gets a port nothing listens on.
+        unchecked = check is not None and check.pending and not self._healthy
+        return f"http://127.0.0.1:{1 if unchecked else self._port}"
 
     def _final_pass_call_opener_id(self) -> Optional[int]:
         """Single-token LFM call opener id to ban on the tool_choice "none" final pass (#18802), else None."""
@@ -43477,10 +43458,7 @@ class LlamaCppBackend:
     def _take_new_port(self) -> None:
         self._port = self._find_free_port()
         recovering = getattr(_AUTO_RECOVERY_LOAD, "active", False)
-        self._crash_recovery_url = self.base_url if recovering else None
-        check = getattr(self, "_file_check", None)
-        if check is not None:
-            check.hold_port()
+        self._crash_recovery_url = f"http://127.0.0.1:{self._port}" if recovering else None
 
     @staticmethod
     def _health_listener_is_ours(
@@ -75761,7 +75739,6 @@ class LlamaCppBackend:
         check = getattr(self, "_file_check", None)
         if check is None:
             return self._wait_for_health(cancelled = cancelled, **wait)
-        check.hold_port()
         cancelled = cancelled or self._cancel_event.is_set
         healthy = self._wait_for_health(cancelled = lambda: cancelled() or check.damaged, **wait)
         if getattr(self, "_health_wait_cancelled", False) and not check.damaged:

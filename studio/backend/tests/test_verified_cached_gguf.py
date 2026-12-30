@@ -502,6 +502,22 @@ def test_no_request_reaches_the_server_before_the_check_has_passed(backend, monk
         assert backend.base_url == f"http://127.0.0.1:{backend._port}"
 
 
+def test_the_former_server_can_be_asked_until_it_has_stopped(
+    cache, backend, monkeypatch, slow_read
+):
+    """Before it is stopped, it is asked whether its last reply has ended."""
+    slow_read.read.set()
+    _load(backend, monkeypatch, speculative_type = "off")
+    slow_read.path.write_bytes(slow_read.path.read_bytes())
+    kill, asked = backend._kill_process, []
+    backend._kill_process = lambda **kw: asked.append((backend.base_url, backend._port)) or kill(
+        **kw
+    )
+    _reload(backend)
+    assert asked[0][0] == f"http://127.0.0.1:{asked[0][1]}"
+    assert slow_read.events.count("read ends") == 2
+
+
 @pytest.mark.parametrize("when", ["read", "known"])
 def test_a_file_that_is_replaced_during_the_load_is_refused(backend, monkeypatch, slow_read, when):
     if when == "known":
