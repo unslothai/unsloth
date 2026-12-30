@@ -2243,10 +2243,14 @@ def int8_lora_from_env(
                     f"Unsloth: UNSLOTH_LORA_BASE_INT8=1 is ignored here: the base stays 4-bit ({why})."
                 )
         elif why == INT8_LORA_AUTO_PER_BLOCK_SWAP:
-            print(
-                f"Unsloth: the automatic int8 LoRA base is off: {why}; training stays in 16 bit. "
-                "UNSLOTH_LORA_BASE_INT8=1 turns it on anyway."
-            )
+            kind = _loaded_base_kind(model)
+            is_fp8 = kind == "quantized" and _fp8_base_convertible(model)
+            # On a 4-bit base the variable turns nothing on, so there is nothing to tell.
+            if kind is None or is_fp8:
+                print(
+                    f"Unsloth: the automatic int8 LoRA base is off: {why}; training stays in "
+                    f"{'FP8' if is_fp8 else '16 bit'}. UNSLOTH_LORA_BASE_INT8=1 turns it on anyway."
+                )
         if why is not None:
             return None
         try:

@@ -100,6 +100,16 @@ def test_auto_reason_takes_a_block_fp8_base(geforce):
     assert "FP8 checkpoint" in f8t.int8_lora_auto_reason(_fp8_model())
 
 
+def test_layers_offloaded_one_by_one_are_said_to_stay_fp8(geforce, monkeypatch, capsys):
+    model = _fp8_model()
+    model.__dict__["_unsloth_block_swap_per_block"] = True
+    assert f8t.int8_lora_from_env(model) is None
+    assert "stays in FP8. UNSLOTH_LORA_BASE_INT8=1 turns it on" in capsys.readouterr().out
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
+    monkeypatch.setattr(f8t, "int8_lora_unavailable", lambda gpu = "current", device = None: None)
+    assert f8t.int8_lora_from_env(model) == f8t.INT8_LORA_RECIPE
+
+
 def test_the_notice_names_the_fp8_checkpoint_and_its_host_ram(geforce, monkeypatch, capsys):
     """It called an FP8 checkpoint "LoRA's frozen 16-bit base" and never named the copy in host RAM."""
     monkeypatch.setattr(f8t, "int8_lora_auto_reason", lambda *args, **kwargs: None)

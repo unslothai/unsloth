@@ -564,6 +564,7 @@ def test_per_block_block_swap_keeps_the_automatic_int8_base_off(geforce, capsys)
     assert f8t.int8_lora_from_env(model) is None
     out = capsys.readouterr().out
     assert "automatic int8 LoRA base is off" in out and "UNSLOTH_LORA_BASE_INT8=1" in out
+    assert "training stays in 16 bit" in out
     wrapper = types.SimpleNamespace(base_model = types.SimpleNamespace(model = model))
     assert f8t.int8_lora_auto_reason(wrapper) == f8t.INT8_LORA_AUTO_PER_BLOCK_SWAP
 
