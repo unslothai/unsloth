@@ -461,7 +461,6 @@ def test_first_rows_come_early_and_later_ones_only_join_at_the_end(monkeypatch):
         first = audio_cpp_search.search("voice")
         assert time.monotonic() - started < 5
         assert [m.id for m in first.models] == ["ann/a"] and first.pending == 1
-        # One slow repo holds back the rows below it for a while only.
         monkeypatch.setattr(audio_cpp_search, "_IN_ORDER_SECONDS", 0.0)
         assert [m.id for m in audio_cpp_search.search("voice").models] == ["ann/a", "ann/c"]
     finally:
@@ -540,13 +539,10 @@ def test_after_a_restart_an_unchanged_public_repo_is_not_listed_again(tmp_path, 
 
     both = after_restart()
     assert [m[0] for m in both] == ["ann/a", "ann/b"]
-    # Files and headers are those of the commit the list is saved under.
     assert sorted(asked) == sorted(headers) == [("ann/a", "1" * 40), ("ann/b", "2" * 40)]
     assert after_restart() == both and asked == []
-    # A new commit is listed again.
     public[0] = _found("a", "3", 9)
     assert after_restart() == both and asked == [("ann/a", "3" * 40)]
-    # A repo that is no longer public is not shown, saved list or not.
     gone = public.pop(0)
     assert [m[0] for m in after_restart()] == ["ann/b"] and asked == []
     public.insert(0, gone)

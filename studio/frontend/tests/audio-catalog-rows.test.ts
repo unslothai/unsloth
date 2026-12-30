@@ -374,7 +374,6 @@ test("rows show at once, settled rows all together, and a repeated search never 
     { models: [a, b], pending: 0 },
   ];
   await run(6000);
-  // A slow Hugging Face: after 6 seconds the settled list takes what is there.
   assert.deepEqual(seen, ["0/0", "1/0", "2/0", "2/2", "1/1", "2/2"]);
 });
 

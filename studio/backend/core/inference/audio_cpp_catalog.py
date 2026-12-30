@@ -357,14 +357,12 @@ def _build(network: bool, specs_dir: Optional[Path]) -> tuple[AudioCatalogRespon
             return *acm.list_files(repo, "", False, network = False), ""
         return acm.list_public_files(repo, (commits or {}).get(repo.lower(), ""))
 
-    # The community half needs nothing from the umbrella half, so the two ask the Hub side by side.
     with ThreadPoolExecutor(1, thread_name_prefix = "audio-catalog") as pool:
         others = pool.submit(_read_community, repos, listed, network)
         return _build_with(network, specs_dir, listed, others)
 
 
 def _public_commits(repos: Sequence[str]) -> Optional[dict[str, str]]:
-    """What each public audio.cpp repo is at now, in one request; None if there is no answer."""
     if hf_env_offline() or not any(acm._saved_listing(repo) for repo in repos):
         return None
     with _cache_lock:

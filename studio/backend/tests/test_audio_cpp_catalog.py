@@ -520,7 +520,6 @@ def test_a_build_looks_for_the_runtime_a_few_times_not_per_variant(env, monkeypa
         audio_cpp_server, "find_audio_cpp_server_binary", lambda: looked.append(1) or find()
     )
     catalog.audio_catalog_payload()
-    # env stands in for the finder itself, so only the specs are remembered here.
     assert len(looked) < 40
 
 
@@ -559,7 +558,6 @@ def test_a_refresh_and_a_restart_ask_only_for_repos_that_changed(env, monkeypatc
     shas[AUDIO_CPP_REPO] = "3" * 40
     env["umbrella"].append(RepoFile("Extra-GGUF/new-tts-q8_0.gguf", 300))
     assert len(later()) == len(first) + 1 and asked == ["commits", AUDIO_CPP_REPO]
-    # A repo the Hub's list does not name may have been deleted or made private: it is asked for.
     tagged = {AUDIO_CPP_REPO: shas[AUDIO_CPP_REPO]}
     monkeypatch.setattr(
         Api,
@@ -575,7 +573,6 @@ def test_a_refresh_and_a_restart_ask_only_for_repos_that_changed(env, monkeypatc
     sizes = {row["id"]: row["size_bytes"] for row in later()}
     assert not sizes["Jmica/Drama-3-GGUF"]
     monkeypatch.setattr(acm, "_public_files", files)
-    # No list of commits: every repo is asked for, as when nothing was saved.
     monkeypatch.setattr(Api, "list_models", lambda _self, **_kw: 1 / 0)
     later()
     assert sorted(asked) == ["Jmica/Drama-3-GGUF", AUDIO_CPP_REPO]

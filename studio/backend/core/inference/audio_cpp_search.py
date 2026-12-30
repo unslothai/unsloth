@@ -29,7 +29,6 @@ _FIELDS = ["downloads", "gated", "gguf", "lastModified", "likes", "sha", "siblin
 _MAX_REPOS = 60
 _READERS = 12
 _ANSWER_SECONDS = 1.0
-# How long an unread repo holds back the rows below it, so that new rows only appear at the end.
 _IN_ORDER_SECONDS = 6.0
 _QUERY_TTL_SECONDS = 300.0
 _MAX_QUERIES = 64
@@ -89,7 +88,6 @@ def _key(info: Any) -> tuple[str, str]:
 
 
 def _answers(keys: Sequence[tuple[str, str]]) -> tuple[list[AudioCatalogModel], int, int]:
-    """The rows to show in the order found, how many repos are still read, how many failed."""
     late = time.monotonic() - _IN_ORDER_SECONDS
     rows, in_order = [], True
     with _lock:

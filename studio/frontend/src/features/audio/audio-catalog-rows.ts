@@ -319,14 +319,12 @@ export function createAudioCatalogStore(
 
 export interface AudioSearchSnapshot {
   rows: readonly AudioCatalogRow[];
-  /** For a list with other rows below these: all at once, or at most every SETTLE_MS. */
   settledRows: readonly AudioCatalogRow[];
   byId: ReadonlyMap<string, AudioCatalogEntry>;
   searching: boolean;
   error: string | null;
 }
 
-// One answer takes about a second while Hugging Face is still read: 150 seconds in all.
 const SEARCH_ROUNDS = 120;
 const SEARCH_PAUSE_MS = 250;
 const SETTLE_MS = 6000;

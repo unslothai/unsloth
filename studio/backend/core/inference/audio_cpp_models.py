@@ -1722,7 +1722,6 @@ def read_remote_header(
             header = parse_header(io.BytesIO(data))
             if header is None or not header.is_audio_cpp or header.complete:
                 return header
-            # The same bytes end at the same place the next time.
             read_in_full = len(data) in (size, 1 << 22)
         return header
 
@@ -1914,10 +1913,7 @@ _LISTING_CACHE_MAX = 512
 
 
 def list_public_files(repo_id: str, commit: str = "") -> tuple[list[RepoFile], bool, str]:
-    """(files, whether the Hub named them, their commit) of a public repo, read anonymously and saved.
-
-    ``commit`` is what the Hub names to an anonymous caller today: only that proves the repo is still
-    public, so a saved list is never used without it."""
+    """(files, whether the Hub named them, commit) of a public repo; a saved list needs the Hub's commit."""
     if hf_env_offline():
         return *list_files(repo_id, "", False), ""
     key = (repo_id.lower(), "", _token_id(False), commit)
@@ -1931,7 +1927,7 @@ def list_public_files(repo_id: str, commit: str = "") -> tuple[list[RepoFile], b
     else:
         try:
             files, sha = _public_files(repo_id, commit)
-        except Exception as exc:  # noqa: BLE001 - as in list_files
+        except Exception as exc:  # noqa: BLE001
             logger.debug("audio.cpp: Hub listing of %s failed: %s", repo_id, exc)
             return _cached_listing(repo_id, ""), False, ""
         if sha:
@@ -1946,7 +1942,7 @@ def _public_files(repo_id: str, commit: str = "") -> tuple[list[RepoFile], str]:
     from huggingface_hub import HfApi
     from utils.models.model_config import _HUB_MODEL_INFO_TIMEOUT, _MAX_COMPLETE_LISTING
 
-    # One request however many files, where a tree is read in pages, and it names the commit.
+    # One request names the commit, which a paged tree listing does not.
     info = HfApi(token = False).model_info(
         repo_id, revision = commit or None, files_metadata = True, timeout = _HUB_MODEL_INFO_TIMEOUT
     )
@@ -1979,7 +1975,7 @@ def _saved_listing(repo_id: str) -> Optional[dict]:
             return None
         files = [RepoFile(str(name), int(size), str(sha)) for name, size, sha in data["files"]]
         return {"commit": str(data["commit"]), "files": files}
-    except Exception:  # noqa: BLE001 - missing or damaged: ask the Hub
+    except Exception:  # noqa: BLE001
         return None
 
 
