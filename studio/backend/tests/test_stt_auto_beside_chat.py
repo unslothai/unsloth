@@ -6,6 +6,7 @@
 import os
 import sys
 import types
+from dataclasses import replace
 
 import pytest
 
@@ -39,15 +40,13 @@ class _Process:
 @pytest.fixture
 def card(monkeypatch):
     """A 16 GB card that Qwen4 filled with its expert cache."""
-    state = {"free": 1700, "chat": True, "loading": False, "filled": True, "reads": 0}
+    state = {"free": 1700, "chat": True, "loading": False, "filled": True}
 
     def rows():
-        state["reads"] += 1
-        if state["free"] is None:
+        free = state["free"]() if callable(state["free"]) else state["free"]
+        if free is None:
             return None, "probe_error"
-        if state["free"] == "unified":
-            return {0: {"unified": True}}, None
-        return {0: {"free_mib": state["free"], "total_mib": 16384}}, None
+        return {0: free if isinstance(free, dict) else {"free_mib": free}}, None
 
     server = types.SimpleNamespace(
         is_active = True,
@@ -158,7 +157,6 @@ def test_auto_leaves_the_card_to_the_chat_model_that_filled_it(voice, card):
     load, sidecar, started = voice
     load()
     assert started == ["cpu"] and sidecar.yielded_gpu is True
-    assert card["reads"] == 0
     # Kept there: a second look would reload the voice model between two dictations.
     load()
     load(None)
@@ -184,16 +182,55 @@ def test_a_choice_by_hand_moves_a_voice_model_auto_kept_off_the_card(voice):
         {"chat": False},
         {"filled": False, "free": 9000},
         {"filled": False, "free": None},
-        {"filled": False, "free": "unified"},
+        {"free": {"unified": True}},
+        {"free": {"free_mib": 100, "apu_pool": True}},
+        {"free": {"unified": True}, "loading": True},
     ],
-    ids = ["no chat model", "room for both", "unreadable", "unified memory"],
+    ids = ["no chat model", "room for both", "unreadable", "unified", "APU", "unified, loading"],
 )
 def test_auto_keeps_the_gpu(voice, card, change):
     load, sidecar, started = voice
     card.update(change)
     load()
     assert started == ["gpu"] and sidecar.yielded_gpu is False
-    assert card["reads"] == (0 if change == {"chat": False} else 1)
+
+
+def test_the_voice_model_being_replaced_counts_as_room(voice, card):
+    load, sidecar, started = voice
+    card.update(filled = False, free = lambda: 100 if sidecar.loaded_model else 9000)
+    load()
+    sidecar._model_id = "another"
+    if hasattr(sidecar, "_model"):
+        sidecar._model = types.SimpleNamespace(id = "another")
+    assert sidecar.loaded_model
+    load()
+    assert started == ["gpu", "gpu"]
+
+
+@pytest.mark.parametrize("voice", ["audio.cpp"], indirect = True)
+@pytest.mark.parametrize(("timestamps", "device"), [(False, "gpu"), (True, "cpu")])
+def test_the_timestamp_aligner_needs_room_too(
+    voice, card, monkeypatch, tmp_path, timestamps, device
+):
+    _, sidecar, started = voice
+    aligner = tmp_path / "aligner.gguf"
+    aligner.write_bytes(b"0")
+    os.truncate(aligner, _VOICE_MIB << 20)
+    session = {audiocpp.QWEN3_ALIGNER.session_option: str(aligner)}
+    monkeypatch.setattr(audiocpp, "_ALIGNED_FAMILIES", {"moonshine_asr"})
+    monkeypatch.setattr(sidecar, "_ensure_aligner_downloaded", lambda *args: None)
+    monkeypatch.setattr(
+        sidecar,
+        "_with_aligner",
+        lambda entry: replace(entry, model_options = {"session_options": session}),
+    )
+    card.update(filled = False, free = 1728 + _VOICE_MIB + 1024)
+    sidecar.load(
+        "audio-cpp/audio.cpp-gguf/Moonshine-Streaming-GGUF",
+        device = "auto",
+        timestamps = timestamps,
+    )
+    assert started == [device]
 
 
 def test_a_chat_model_still_loading_counts_as_filling_the_card(voice, card):
@@ -214,8 +251,10 @@ def test_what_the_chat_server_keeps_free_is_not_room(voice, card):
 
 def test_apple_keeps_the_gpu(card, monkeypatch, tmp_path):
     from core.inference.audio_device import stt_auto_yields_gpu
+
+    assert stt_auto_yields_gpu("auto", tmp_path) is True
     monkeypatch.setattr(sys, "platform", "darwin")
-    assert stt_auto_yields_gpu("auto", tmp_path) is False and card["reads"] == 0
+    assert stt_auto_yields_gpu("auto", tmp_path) is False
 
 
 @pytest.mark.parametrize(("chat_gpus", "device"), [((1,), "gpu"), ((0,), "cpu"), ((0, 1), "cpu")])

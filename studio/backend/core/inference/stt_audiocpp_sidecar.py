@@ -840,10 +840,13 @@ class AudioCppSttSidecar:
                 self._schedule_idle_unload_locked()
                 return
             model_path = self._ensure_model_downloaded(entry)
-            served = entry
+            served, weights = entry, [model_path]
             if aligned:
                 self._ensure_aligner_downloaded(entry, on_phase, request_cancel_event)
                 served = self._with_aligner(entry)
+                weights.append(
+                    served.model_options["session_options"][QWEN3_ALIGNER.session_option]
+                )
             cancel_event = (
                 request_cancel_event if request_cancel_event is not None else threading.Event()
             )
@@ -857,9 +860,9 @@ class AudioCppSttSidecar:
                     raise SttLoadCancelledError("Dictation model loading was cancelled.")
                 # Decide under the loading flag: training admission reads is_loading() without the lock.
                 must_use_cpu = _launches_on_cpu(entry, force_cpu) or runtime_runs_on_cpu()
-                yields = not must_use_cpu and stt_auto_yields_gpu(device, model_path)
-                run_on_cpu = must_use_cpu or yields or _training_active()
                 self._release_locked()
+                yields = not must_use_cpu and stt_auto_yields_gpu(device, *weights)
+                run_on_cpu = must_use_cpu or yields or _training_active()
                 _notify(on_phase, "loading")
 
                 def _track(process: subprocess.Popen) -> None:

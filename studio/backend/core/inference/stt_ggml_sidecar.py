@@ -783,6 +783,7 @@ class GgmlSttSidecar:
             try:
                 if cancel_event.is_set():
                     raise SttLoadCancelledError("GGUF STT model loading was cancelled.")
+                self._release_locked()
                 # Decided under the loading flag: training reads is_loading() without this lock.
                 yields = False
                 if force_cpu:
@@ -800,7 +801,6 @@ class GgmlSttSidecar:
                     model_id,
                     port,
                 )
-                self._release_locked()
                 reservation.close()
                 # No shutdown step stops this sidecar, so refuse to spawn once shutdown has begun.
                 if is_process_shutting_down():

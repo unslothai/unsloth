@@ -1726,9 +1726,6 @@ class WhisperSttSidecar:
                     if model_id not in STT_MODELS:
                         ensure_stt_available()
                     device, dtype = _pick_device(preference)
-                    yields = device != "cpu" and stt_auto_yields_gpu(preference, snapshot_path)
-                    if yields:
-                        device, dtype = _pick_device("cpu")
                 if not self._release_engine_locked():
                     # Never start a second child beside one that did not exit: both would hold memory.
                     raise SttModelBusyError(
@@ -1736,6 +1733,10 @@ class WhisperSttSidecar:
                         "memory. Try again shortly."
                     )
                 resident_released = True
+                if device != "cpu" and not cached.is_mlx:
+                    yields = stt_auto_yields_gpu(preference, snapshot_path)
+                    if yields:
+                        device, dtype = _pick_device("cpu")
                 logger.info("Loading STT model %s (%s) on %s", model_id, snapshot_path, device)
 
                 def not_downloaded(cause: BaseException) -> SttModelNotDownloadedError:

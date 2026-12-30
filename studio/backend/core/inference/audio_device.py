@@ -108,7 +108,7 @@ def stt_auto_yields_gpu(value: Optional[str], *paths: Any) -> bool:
     """On Auto a voice model that does not fit beside the loaded chat model runs on the CPU.
 
     Windows would make room by moving the chat model's weights to system RAM instead of failing.
-    Unreadable memory keeps the GPU.
+    Call it once the previous voice model is gone, or its memory counts as taken.
     """
     if sys.platform == "darwin" or (
         (stt_device_default() if value is None else normalize_audio_device(value)) != "auto"
@@ -122,13 +122,15 @@ def stt_auto_yields_gpu(value: Optional[str], *paths: Any) -> bool:
         chat = summarize_resident_chat()
         if not chat["any"]:
             return False
+        # A voice engine takes the first GPU this process may use.
+        gpu = next(iter(get_parent_visible_gpu_ids() or ()), 0)
+        row = (gpu_residency._free_mib_by_gpu()[0] or {}).get(gpu, {})
+        # The CPU would use the same RAM.
+        if row.get("unified") or row.get("apu_pool"):
+            return False
         if not chat["loading"]:
-            # A voice engine takes the first GPU this process may use.
-            gpu = next(iter(get_parent_visible_gpu_ids() or ()), 0)
             kept = _chat_servers_reserve_mib(gpu)
-            rows = (gpu_residency._free_mib_by_gpu()[0] or {}) if kept is not None else {}
-            # Unified memory has no free figure here: the CPU would use the same RAM.
-            free = rows.get(gpu, {}).get("free_mib")
+            free = row.get("free_mib")
             if kept is not None and (
                 free is None or free - kept >= _loaded_weights_mib(paths) + _STT_WORK_MIB
             ):
