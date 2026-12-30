@@ -317,7 +317,6 @@ def _picked(
     dtype = "torch.bfloat16",
     device = "cuda",
 ):
-    """The weight files of the page's download plan for a device that computes in ``dtype``."""
     backend = DiffusionBackend()
     target = types.SimpleNamespace(
         device = device,

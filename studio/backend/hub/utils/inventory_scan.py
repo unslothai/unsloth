@@ -1679,7 +1679,6 @@ def _component_weights_complete(component: Path) -> bool:
 
 
 def _loads_from_fp16_files(unet: Path) -> bool:
-    """SDXL as a bf16 / fp16 card downloads it: Studio reads the .fp16 files when every part has only those."""
     if unet.name != "unet" or not (unet / _FP16_DENOISER).is_file():
         return False
     for part in unet.parent.iterdir():

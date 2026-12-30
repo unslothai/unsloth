@@ -3224,13 +3224,12 @@ def test_an_unsharded_dtype_twin_alone_is_not_the_default_weight(tmp_path):
 @pytest.mark.parametrize(
     "changed, missing",
     [
-        ({}, False),  # what a bf16 or fp16 card downloads
+        ({}, False),
         ({"unet/diffusion_pytorch_model.fp16.safetensors": None}, True),
         (
             {"vae/diffusion_pytorch_model.fp16.safetensors": None},
             False,
-        ),  # judged elsewhere, as before
-        # one part has only 32-bit files: the .fp16 set cannot load
+        ),
         (
             {
                 "text_encoder/model.fp16.safetensors": None,
