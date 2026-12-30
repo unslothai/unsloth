@@ -28,6 +28,7 @@ import {
   totalQueue,
   niceCeiling,
   partialRateCoverage,
+  popupNames,
   popupRate,
   recentRequests,
   requestStatus,
@@ -1022,6 +1023,27 @@ test("the floating readout matches its sparkline across transitions and missing 
   assert.equal(popupRate(done, { ...point, decode: 0 }, true), 0);
   assert.equal(popupRate(live, point, false), 42.14);
   assert.equal(popupRate(done, undefined, false), 95);
+});
+
+test("the popup names the connected model behind the rate of an idle local one", () => {
+  const idle = modelNow(response([], { active_model: "org/Local-GGUF:Q4" }));
+  assert.ok(idle);
+  const at = (rates: [string, number][]) => ({
+    ...sample(1),
+    byModel: new Map(
+      rates.map(([model, decode]) => [model, { decode, prefill: 0 }]),
+    ),
+  });
+  const both: [string, number][] = [
+    ["org/Local-GGUF:Q4", 0],
+    ["gpt-9", 50],
+  ];
+  assert.deepEqual(popupNames(idle, at(both)), ["gpt-9"]);
+  assert.deepEqual(popupNames(idle, at([["org/Local-GGUF:Q4", 9]])), [
+    "Local-GGUF",
+  ]);
+  assert.deepEqual(popupNames(idle, at([])), ["Local-GGUF"]);
+  assert.deepEqual(popupNames(idle, undefined), ["Local-GGUF"]);
 });
 
 test("a missing prefill measurement does not become a zero or a partial sum", () => {

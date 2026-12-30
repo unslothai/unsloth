@@ -620,6 +620,18 @@ function shortName(model: string): string {
   return withoutQuant(model).split(/[/\\]/).pop() || model;
 }
 
+/** Names behind the popup's total rate: a connected model can answer beside an idle local one. */
+export function popupNames(
+  now: ModelNow,
+  sample: MonitorSample | undefined,
+): string[] {
+  const idle = now.phase.kind === "ready" && now.others.length === 0;
+  const names = [...(idle ? (sample?.byModel ?? []) : [])]
+    .filter(([, rates]) => rates.decode > 0)
+    .map(([model]) => shortName(model));
+  return names.length > 0 ? names : [now.name];
+}
+
 export function modelNow(response: ApiMonitorResponse | null): ModelNow | null {
   const phase = modelPhase(response);
   const requests = recentRequests(response, Number.POSITIVE_INFINITY);
