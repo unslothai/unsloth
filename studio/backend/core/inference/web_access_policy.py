@@ -27,7 +27,6 @@ _SITE_SEPARATOR = re.compile(r"""[\s<>"`(){}\[\]]+""")
 
 
 def selected_sites(text: str, metadata: Any) -> set[str]:
-    """The websites the user picked for exactly this text. A mention alone picks none."""
     submitted = metadata.get("submission") if isinstance(metadata, dict) else None
     if not isinstance(submitted, dict) or submitted.get("text") != text.strip():
         return set()

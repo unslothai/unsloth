@@ -89,7 +89,6 @@ def pending_question(
 
 
 def selected_in_chat(request_id: str, message_id: str, account_id: str) -> bool:
-    """Whether the user picked the asked website on the saved message this request answers."""
     from core.inference.message_content import content_to_text
     from core.inference.web_access_policy import selected_sites
     from storage.studio_db import get_chat_message

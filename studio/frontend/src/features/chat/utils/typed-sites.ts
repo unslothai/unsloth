@@ -10,7 +10,6 @@ const MAX_SITES = 8;
 const FILE_NAME =
   /\.(?:csv|xlsx?|md|txt|docx?|pptx?|json|ya?ml|toml|ini|cfg|xml|html?|css|log|pdf|zip|gz|py|ipynb|[jt]sx?|cpp|hpp|rs|go|sh|gguf|safetensors|png|jpe?g|gif|webp|svg|mp[34]|wav)$/;
 
-/** Websites in the text that the user may pick. Finding one allows nothing. */
 export function suggestedHosts(text: string): string[] {
   const hosts = new Set<string>();
   for (const token of text.split(/[\s<>"(){}‘’“”[\]`]+/u)) {
@@ -31,7 +30,6 @@ export function suggestedHosts(text: string): string[] {
   return [...hosts];
 }
 
-/** What the user picked, as long as `raw` is still the text it was picked for. */
 export function submissionOf(choice: SiteChoice, raw: string, sent = raw): Submission | undefined {
   if (choice.sites.length === 0 || choice.text.trim() !== raw.trim()) return undefined;
   return { text: sent.trim(), sites: choice.sites };
@@ -58,7 +56,6 @@ export function attachSubmission(message: SentMessage, thread: string): void {
   if (submission && custom && submission.text === sentMessageTexts([message])[0]) custom.submission = submission;
 }
 
-/** The last user message, if its picked websites include this host. */
 export function messageAllowing<T extends SentMessage>(host: string, messages: readonly T[]): T | undefined {
   const message = [...messages].reverse().find(({ role }) => role === "user");
   const submission = message?.metadata?.custom?.submission as Submission | undefined;

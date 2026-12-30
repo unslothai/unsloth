@@ -26828,9 +26828,7 @@ async def browser_action_result(
 
 @studio_router.post("/network-sites")
 def network_sites(body: NetworkSitesRequest, current_subject: str = Depends(get_current_subject)):
-    """Which of these websites a message could be asked about, by the name it approves."""
     from utils import network_firewall
-
     asked = (host for host in body.hosts if network_firewall.decide(host) == "ask")
     return {"sites": list(dict.fromkeys(host.removeprefix("www.") for host in asked))}
 
@@ -26862,7 +26860,6 @@ async def network_decision(
                 account_id,
             )
         ):
-            # A missing or edited message still needs the ordinary approval card.
             return {"resolved": False}
         decision = "selected"
     if body.decision == "always":
