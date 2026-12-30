@@ -10094,6 +10094,38 @@ print(*pair)
         }
     }
 
+    # Twins of install.sh's _read_newest_unsloth and _warn_if_unsloth_stayed_behind.
+    function Get-NewestUnsloth {
+        if ($PackageName -ne "unsloth") { return "" }
+        $probeOut = Join-Path $VenvDir ".unsloth-index-probe.txt"
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            Remove-Item -LiteralPath $probeOut -Force -ErrorAction SilentlyContinue
+            $null = @("unsloth", "unsloth-zoo") | & $script:UvExe pip compile --python $VenvPython --no-deps --resolution highest --no-header --no-annotate --quiet --output-file $probeOut --refresh-package unsloth --refresh-package unsloth-zoo - 2>$null
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $probeOut)) { return "" }
+            foreach ($line in @(Get-Content -LiteralPath $probeOut)) {
+                if ("$line".Trim() -match '^unsloth==([0-9][0-9A-Za-z.+!-]*)') { return $Matches[1] }
+            }
+        } catch {
+        } finally {
+            Remove-Item -LiteralPath $probeOut -Force -ErrorAction SilentlyContinue
+            $ErrorActionPreference = $prevEap
+        }
+        return ""
+    }
+    function Write-UnslothStayedBehind {
+        param([string]$Installed, [string]$Newest)
+        if (-not $Newest -or $StudioLocalInstall) { return }
+        try {
+            $have = [version](($Installed -replace '[^0-9.].*$', '').Trim('.'))
+            $want = [version](($Newest -replace '[^0-9.].*$', '').Trim('.'))
+        } catch { return }
+        if ($have -ge $want) { return }
+        substep "[WARN] unsloth $Newest is out, but $Installed stays installed: a package that the newer version needs" "Yellow"
+        substep "is not available for this setup yet. Run `"unsloth studio update`" again later." "Yellow"
+    }
+
     function Resolve-UnslothFloorsForIndex {
         param([string]$ReleaseSpec, [string]$ZooSpec, [string]$DesktopVersion, [string]$Marker, [bool]$NoTorch = $false)
         $result = @{ Release = $ReleaseSpec; Zoo = $ZooSpec; Available = $null }
@@ -10153,6 +10185,7 @@ print(*pair)
         }
         return $result
     }
+    $_newestUnsloth = Get-NewestUnsloth
     $_floors = Resolve-UnslothFloorsForIndex -ReleaseSpec $_unslothReleaseInstallSpec -ZooSpec $_unslothZooInstallSpec `
         -DesktopVersion $_desktopMinVer -Marker (Join-Path $VenvDir "unsloth_feed_ceiling.json") -NoTorch ($SkipTorch -and $PackageName -eq "unsloth")
     $_unslothReleaseInstallSpec = $_floors.Release
@@ -10574,6 +10607,7 @@ sys.exit(2 if conflict else (0 if installed else 1))
             $_installedPackageChange = " (was $($script:PrevPackageVersion))"
         }
         step $PackageName "$installedPackageVersion installed$_installedPackageChange"
+        Write-UnslothStayedBehind $installedPackageVersion $_newestUnsloth
     } else {
         substep "[WARN] installed $PackageName version could not be determined" "Yellow"
     }

@@ -8019,12 +8019,32 @@ _unsloth_zoo_install_spec="unsloth-zoo>=2026.12.15"
 _UNSLOTH_FEED_CEILING_MARKER="$VENV_DIR/unsloth_feed_ceiling.json"
 # --output-file stops a uv.toml output-file being overwritten by every probe.
 _rfi_newest() {
+    _rfi_name=$1
+    shift
     _rfi_out="$VENV_DIR/.unsloth-index-probe.txt"
     rm -f "$_rfi_out"
     uv pip compile --python "$_VENV_PY" --no-deps --resolution highest --no-header --no-annotate --quiet \
-        --output-file "$_rfi_out" - > /dev/null 2>&1 || { rm -f "$_rfi_out"; return 1; }
-    sed -n "s/^$1==\([0-9][0-9A-Za-z.+!-]*\).*/\1/p" "$_rfi_out"
+        --output-file "$_rfi_out" "$@" - > /dev/null 2>&1 || { rm -f "$_rfi_out"; return 1; }
+    sed -n "s/^$_rfi_name==\([0-9][0-9A-Za-z.+!-]*\).*/\1/p" "$_rfi_out"
     rm -f "$_rfi_out"
+}
+# uv reuses a package list for 10 minutes. With an unsloth-zoo list from before a release, it keeps the
+# old unsloth and reports success. A probe of its own: with UV_OFFLINE uv refuses --refresh-package.
+_read_newest_unsloth() {
+    _newest_unsloth=""
+    [ "${PACKAGE_NAME:-unsloth}" = unsloth ] || return 0
+    _newest_unsloth=$(printf 'unsloth\nunsloth-zoo\n' | _rfi_newest unsloth \
+        --refresh-package unsloth --refresh-package unsloth-zoo) || _newest_unsloth=""
+}
+_warn_if_unsloth_stayed_behind() {
+    [ -n "${_newest_unsloth:-}" ] && [ "${STUDIO_LOCAL_INSTALL:-false}" != true ] || return 0
+    "$_VENV_PY" -I -c '
+import re, sys
+a, b = ([int(n) for n in re.findall("[0-9]+", v.split("+")[0])] for v in sys.argv[1:])
+sys.exit(a >= b)
+' "$1" "$_newest_unsloth" 2>/dev/null || return 0
+    substep "[WARN] unsloth $_newest_unsloth is out, but $1 stays installed: a package that the newer version needs" "$C_WARN"
+    substep "is not available for this setup yet. Run \"unsloth studio update\" again later." "$C_WARN"
 }
 _rfi_no_torch_pair() {
     "$_VENV_PY" -I - "$1" "$2" <<'UNSLOTH_PAIR_PY'
@@ -8140,6 +8160,7 @@ _relax_unsloth_floors_to_index() {
             > "$_UNSLOTH_FEED_CEILING_MARKER" 2>/dev/null || true
     fi
 }
+_read_newest_unsloth
 _relax_unsloth_floors_to_index
 
 if [ "$_MIGRATED" = true ]; then
@@ -8487,6 +8508,7 @@ elif [ -n "$_installed_package_version" ]; then
         _installed_package_change=" (was $_PREV_PACKAGE_VERSION)"
     fi
     step "$PACKAGE_NAME" "$_installed_package_version installed$_installed_package_change"
+    _warn_if_unsloth_stayed_behind "$_installed_package_version"
 else
     substep "[WARN] installed $PACKAGE_NAME version could not be determined" "$C_WARN"
 fi
