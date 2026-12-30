@@ -45,6 +45,11 @@ export async function loadRequestError(
   );
 }
 
+/** The server kept the loaded model: this load's files are not on this computer (files_not_here.py). */
+export function isFilesNotHereRefusal(failure: unknown): boolean {
+  return refusalHeaderValue(refusalHeadersOf(failure)) === "files-not-here";
+}
+
 export async function parseLoadJson<T>(response: Response): Promise<T> {
   if (!response.ok) throw await loadRequestError(response);
   return (await response.json()) as T;
