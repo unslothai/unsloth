@@ -125,8 +125,15 @@ def shard(proj, style, parts, mesh, rank, tp):
             tpn._set_dtensor(layer, "weight", full, mesh, "shard", parts, 0, rank, tp)
         if pending:
             with torch.no_grad():
-                value = _norm(proj, adapter, style, torch.float32, mesh.get_group())
+                # Rounded like the norm of each pass, so that a new adapter scales by exactly 1, as on one GPU.
+                value = _norm(proj, adapter, style, _weight_dtype(proj), mesh.get_group())
                 layer.weight._local_tensor.copy_(value)
+
+
+def _weight_dtype(proj):
+    weight = _tpn()._weight(proj)[1]._parameters["weight"]
+    dtype = weight.quant_state.dtype if _tpn()._is_params4bit(weight) else weight.dtype
+    return dtype if dtype in _FLOATS else torch.float32
 
 
 def _raw(t):

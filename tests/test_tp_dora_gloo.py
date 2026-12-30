@@ -191,6 +191,50 @@ def _case_slices(rank, world, tmp, ckpt):
     }
 
 
+def _case_start(rank, world, tmp, ckpt, bits, dtype):
+    """The magnitudes a new DoRA adapter starts with: one process, then a model loaded in slices."""
+    from peft import LoraConfig, get_peft_model
+    from test_sharded_load_bnb4_gloo import _load
+    from torch.distributed.device_mesh import init_device_mesh
+    from transformers import AutoModelForCausalLM
+
+    from unsloth.kernels.dora import patch_peft_dora_factored_norm
+
+    assert patch_peft_dora_factored_norm()
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))["tp"]
+
+    def fresh(model):
+        torch.manual_seed(1)
+        config = LoraConfig(r = 4, target_modules = "all-linear", use_dora = True)
+        return get_peft_model(model, config).eval()
+
+    if bits == 4:
+        ref = _load(ckpt, dtype)
+        with tpn.sharded_loading(mesh):
+            model = _load(ckpt, dtype)
+    else:
+        kw = dict(torch_dtype = dtype, attn_implementation = "eager")
+        ref = AutoModelForCausalLM.from_pretrained(ckpt, **kw)
+        model = tpn.load_tensor_parallel(
+            ckpt, mesh, loader = AutoModelForCausalLM.from_pretrained, **kw
+        )
+    ref, model = fresh(ref), fresh(model)
+    tpn.apply_tensor_parallel(model, mesh)
+    from unsloth.models import tp_dora
+
+    scales = []
+    for proj in [m for m in model.modules() if "_unsloth_tp_dora_group" in m.__dict__]:
+        with torch.no_grad():
+            norm = tp_dora._norm(proj, "default", proj._unsloth_tp_style, dtype, mesh.get_group())
+        scales.append(tpn._local(tp_dora.magnitudes(proj)["default"].weight) / norm)
+    state = tpn.tp_full_state_dict(model, adapters_only = True)
+    return {
+        "scales": scales,
+        "pairs": [(v.detach(), state[k]) for k, v in ref.named_parameters() if "magnitude" in k],
+    }
+
+
+kv.CASES["start"] = _case_start
 kv.CASES["slices"] = _case_slices
 kv.CASES["qdora"] = _case_qdora
 kv.CASES["one_rank_moves"] = _case_one_rank_moves
@@ -245,6 +289,27 @@ def test_dora_on_4bit_slices_is_complete_before_the_first_step(kv_heads, monkeyp
         ref, new, old = res["logits"]
         torch.testing.assert_close(new, ref, rtol = 1e-4, atol = 1e-4)
         torch.testing.assert_close(old, ref, rtol = 1e-4, atol = 1e-4)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+@pytest.mark.parametrize("bits", [4, 16])
+def test_a_new_dora_adapter_on_slices_changes_nothing(bits, dtype, tmp_path):
+    # Each pass divides the magnitudes by a norm in the weight's dtype: rounded alike, the scale starts at 1.
+    if bits == 4:
+        if not kv._bnb_cpu():
+            pytest.skip("bitsandbytes not installed")
+        import test_sharded_load_bnb4_gloo as bnb4
+        ckpt = bnb4.make_checkpoint("llama", str(tmp_path), dtype = dtype)
+    else:
+        ckpt = str(tmp_path)
+        _save_checkpoint("llama", ckpt, {})
+    for res in _spawn("start", ckpt = ckpt, bits = bits, dtype = dtype):
+        assert res["scales"] and all(torch.equal(s, torch.ones_like(s)) for s in res["scales"])
+        # As on one process, up to one rounding step where a norm lies between two numbers of the dtype.
+        for one, tp in res["pairs"]:
+            torch.testing.assert_close(
+                tp.float(), one.float(), rtol = 2 * torch.finfo(dtype).eps, atol = 0
+            )
 
 
 @pytest.mark.skipif(not kv._bnb_cpu(), reason = "bitsandbytes not installed")
