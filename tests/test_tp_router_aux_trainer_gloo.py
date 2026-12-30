@@ -177,7 +177,7 @@ def test_tp_trainer_with_bf16_stored_frozen_projections_matches_one_process():
 
 @pytest.mark.parametrize("size", ["UNSLOTH_TP_SIZE", "UNSLOTH_CP_SIZE"])
 def test_router_loss_that_zoo_weights_by_tokens_is_counted_whole(size):
-    """The default on a CPU. TRL before 1.15 leaves the term to the forward: it was divided by the peers twice."""
+    """Regression: TRL < 1.15 left the router term to the forward, which divided it by the peers twice."""
     pytest.importorskip("trl")
     if size == "UNSLOTH_CP_SIZE":  # refused with one module per expert
         pytest.importorskip("transformers", minversion = "5.0")

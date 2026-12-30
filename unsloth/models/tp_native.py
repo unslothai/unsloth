@@ -10545,7 +10545,7 @@ def _forward_weights_router_aux(owner):
                 break
             if fn not in seen:
                 seen.append(fn)
-                # A closure names it as a free variable: the forward that Zoo installs without a GPU.
+                # Zoo's forward is a closure, so the name is in co_freevars, not co_names.
                 if "unsloth_ga_scale_aux_loss" in code.co_names + code.co_freevars:
                     return True
                 scope = getattr(fn, "__globals__", None) or {}
