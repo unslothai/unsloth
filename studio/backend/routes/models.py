@@ -12,7 +12,7 @@ import time
 import weakref
 from pathlib import Path
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
-from typing import Callable, List, Literal, Optional
+from typing import Annotated, Callable, List, Literal, Optional
 from loggers import get_logger
 from utils.lazy_model import BaseModel
 from utils.scan_memo import in_scan_memo
@@ -2538,9 +2538,10 @@ async def scan_diffusion_loras(
     family: Optional[str] = Query(
         default = None, description = "Filter to LoRAs compatible with this diffusion family"
     ),
-    h3_task: Optional[Literal["fl2va", "ref2va"]] = Query(
-        default = None, description = "Leave out LoRAs made for the other of the two MiniMax-H3 models"
-    ),
+    h3_task: Annotated[
+        Optional[Literal["fl2va", "ref2va"]],
+        Query(description = "Leave out LoRAs made for the other of the two MiniMax-H3 models"),
+    ] = None,
     current_subject: str = Depends(get_current_subject),
 ):
     """List diffusion image LoRA adapters for the Images workflow.
