@@ -3722,8 +3722,9 @@ class ResearchSupervisor:
         )
         for position in range(start_position, max_steps):
             await self._check_active(run["id"])
-            # References in a pasted article only take steps that no planned search needs.
-            spare = max_steps - position > len(_unused_seed_actions(run["plan"], used_queries))
+            # References in a pasted article leave the last third of the steps to planned searches.
+            waiting = len(_unused_seed_actions(run["plan"], used_queries))
+            spare = max_steps - position > min(waiting, max(1, max_steps // 3))
             linked_url = (
                 next(
                     (

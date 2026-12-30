@@ -110,6 +110,7 @@ def _run(
     report: str = "## Findings\n\nBIRCH-114 had the highest yield.",
     finish: str = "stop",
     inline_pastes: list[str] | None = None,
+    max_steps: int = 2,
 ):
     from core import research_runs as worker
 
@@ -131,7 +132,7 @@ def _run(
             "question": question,
             **({"inlinePastes": inline_pastes, "pastedText": True} if inline_pastes else {}),
             "budgets": {
-                "maxSteps": 2,
+                "maxSteps": max_steps,
                 "maxSources": 5,
                 "modelTimeoutSeconds": 900,
                 "toolTimeoutSeconds": 10,
@@ -847,6 +848,15 @@ def test_pasted_link_list_is_read_in_full(research_home, monkeypatch, line, inli
     )
     _, calls = _run(monkeypatch, [message], inline_pastes = [listed] if inline else None)
     assert calls == [{"url": url} for url in urls]
+
+
+def test_pasted_links_are_read_even_when_the_plan_fills_every_step(research_home, monkeypatch):
+    steps = [{**PLAN["steps"][0], "id": f"step-{n}", "query": f"yields {n}"} for n in range(6)]
+    monkeypatch.setitem(PLAN, "steps", steps)
+    listed = "Sources:\n" + "\n".join(f"- https://docs.test/{n}" for n in range(6))
+    message = _message("user-1", "user", "Read every page.", None, [_paste(listed)])
+    _, calls = _run(monkeypatch, [message], question = "", max_steps = 6)
+    assert [next(iter(call)) for call in calls] == ["url"] * 4 + ["query"] * 2
 
 
 def test_links_in_a_fully_pasted_request_are_read(research_home, monkeypatch):
