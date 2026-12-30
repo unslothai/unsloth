@@ -229,12 +229,12 @@ function phrases(text: string): string[][] {
 /** "Basic plan" in "The cost of the Basic plan is $45" and in "The Basic plan has a cost of $45". */
 function subject(text: string): string[] {
   let found: string[] = [];
-  let earlier = found;
+  let earlier: string[] = [];
   for (const [word] of text.toLowerCase().matchAll(/[\p{L}\p{M}]+|[,;:\p{N}]/gu)) {
     const amount = HAS_NUMBER.test(word);
     const said = amount || COMMON.has(word) ? [] : terms(word);
     if (said.length) found.push(...said);
-    else if (word === "of" || word === "for") [earlier, found] = [found, []];
+    else if (word === "of" || (word === "for" && !earlier.length)) [earlier, found] = [found, []];
     else if (found.length || (amount && earlier.length)) break;
   }
   return found.length ? found : earlier;
