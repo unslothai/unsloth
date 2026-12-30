@@ -226,10 +226,9 @@ test("Run settings has one Save: the page's Save and Load also save the Sampling
   const section = read("features/model-picker/components/model-generation-defaults.tsx");
   assert.match(page, /registerSave=\{registerSamplingSave\}\s*onDirtyChange=\{setSamplingDirty\}/);
   assert.match(page, /const onSaveClick = \(\) => \{\s*void saveSampling\(\);\s*if \(!canSave\) return;/);
-  // Load waits for the Sampling write, so the load reads the values it just saved.
-  assert.match(page, /if \(samplingDirty\) \{\s*runAfterSampling\.current = true;\s*void saveSampling\(\)\.finally\(\(\) => \{\s*runAfterSampling\.current = false;\s*startLoad\(\);/);
-  assert.match(page, /if \(budgetSettling \|\| runAfterSampling\.current\) \{/);
-  assert.match(page, /const startLoad = \(\) => \{\s*const \{ effectiveRuntimeConfig, effectiveMaxSeqLengthValue \} = commitDraft\(\);/);
+  // Load waits for the Sampling write, including one Save already started.
+  assert.match(page, /if \(samplingWrite\.current\) return samplingWrite\.current;/);
+  assert.match(page, /if \(samplingDirty \|\| samplingWrite\.current\) \{[^}]*setBudgetSettling\(true\);\s*void saveSampling\(\)\.finally\(\(\) => \{\s*setBudgetSettling\(false\);\s*load\(\);/);
   assert.match(page, /!\(canSave \|\| samplingDirty\)/);
   assert.match(page, /const saveStatusKey: TranslationKey \| null = !naming && samplingDirty\s*\? "modelConfigPage\.saveStatus\.unsaved"/);
   // Closing the section hides it but keeps its edits for that Save.

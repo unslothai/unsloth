@@ -3540,10 +3540,17 @@ export function ModelConfigPage({
   const registerSamplingSave = useCallback((save: (() => Promise<void>) | null) => {
     samplingSave.current = save;
   }, []);
-  const saveSampling = (): Promise<void> =>
-    (samplingDirty && samplingSave.current?.()) || Promise.resolve();
-  // A failed write toasts and keeps its edits; the load goes ahead, as with load settings.
-  const runAfterSampling = useRef(false);
+  // One write at a time: Save then Load joins the write already in flight.
+  const samplingWrite = useRef<Promise<void> | null>(null);
+  const saveSampling = (): Promise<void> => {
+    if (samplingWrite.current) return samplingWrite.current;
+    if (!samplingDirty || !samplingSave.current) return Promise.resolve();
+    const write = samplingSave.current().finally(() => {
+      samplingWrite.current = null;
+    });
+    samplingWrite.current = write;
+    return write;
+  };
   const [infoExpanded, setInfoExpanded] = useState(false);
   const infoRepoId = hubRepoIdFor(target.id);
   const samplingCheckpointIds = useMemo(
@@ -4798,101 +4805,101 @@ export function ModelConfigPage({
     if (pleTable) {
       return;
     }
-    if (budgetSettling || runAfterSampling.current) {
+    if (budgetSettling) {
       return;
     }
-    if (samplingDirty) {
-      runAfterSampling.current = true;
+    const load = () => {
+      const { effectiveRuntimeConfig, effectiveMaxSeqLengthValue } = commitDraft();
+      let loadSet = selectedSet ?? committedCustomName(effectiveRuntimeConfig);
+      if (loadSet !== null && !saveSharedSet(loadSet, effectiveRuntimeConfig)) {
+        toast.error(`${saveSetError(loadSet)} ${t("modelConfigPage.toasts.loadingAnyway")}`);
+        if (loadSet !== selectedSet) {
+          loadSet = null;
+        }
+      }
+      const onceOnly = pinnedSet !== null && loadSet !== pinnedSet;
+      const { saved } = onceOnly
+        ? { saved: true }
+        : persistConfig(effectiveRuntimeConfig, loadSet !== null);
+      if (onceOnly) {
+        setPickedSet(loadSet);
+      } else if (saved) {
+        keepSelection(loadSet);
+      }
+      if (!saved) {
+        toast.error(t("modelConfigPage.toasts.couldNotSaveLoadingAnyway"));
+      }
+      const effectiveLoadConfig =
+        target.isGguf || pinsContextLength
+          ? effectiveRuntimeConfig
+          : { ...effectiveRuntimeConfig, maxSeqLength: effectiveMaxSeqLengthValue };
+      // Save the budget before onRun stages the load (lock first); record inherited speculative mode as resolved.
+      const onceSent = {
+        ...effectiveLoadConfig,
+        speculativeType:
+          normalizeSpeculativeType(effectiveLoadConfig.speculativeType) ??
+          readPersistedSpeculativeType(),
+      };
+      noteRunSettingsLoadedOnce(
+        configId,
+        target.ggufVariant,
+        onceOnly ? { name: loadSet, sent: onceSent } : null,
+      );
+      // The load strips arguments that became managed after they were saved, so record what it submits.
+      const onceArgs = onceSent.llamaExtraArgs;
+      if (onceOnly && target.isGguf && classifiedIsDiffusion !== true && onceArgs?.length) {
+        void loadManagedLlamaFlags()
+          .then((managed) => {
+            const cleaned = sanitizeStoredExtraArgs(
+              onceArgs,
+              managed?.managed ?? new Set<string>(),
+              {
+                maxBytes: managed?.maxBytes,
+                windowsCommandBudget: managed?.windowsCommandBudget,
+              },
+            );
+            if (cleaned.length === onceArgs.length) return;
+            noteRunSettingsLoadedOnce(configId, target.ggufVariant, {
+              name: loadSet,
+              sent: { ...onceSent, llamaExtraArgs: cleaned },
+            });
+          })
+          .catch(() => undefined);
+      }
+      setVramBudgetLocked(true);
+      const stagedBudget = settleVramBudgetSave();
+      if (stagedBudget) {
+        // Stay busy during the round trip, or a second click runs onRun twice.
+        setBudgetSettling(true);
+        // Caught, not voided: finally alone re-rejects as an unhandled rejection.
+        void stagedBudget
+          .catch((error: unknown) => {
+              // Drop the retry, or the teardown flush would race this load's request.
+            dropVramBudgetRetry();
+            toast.error(
+              error instanceof Error ? error.message : t("modelConfigPage.vramBudget.saveFailed"),
+            );
+          })
+          .finally(() => {
+            setVramBudgetLocked(false);
+            setBudgetSettling(false);
+            onRun(effectiveLoadConfig, classifiedIsDiffusion);
+          });
+        return;
+      }
+      setVramBudgetLocked(false);
+      onRun(effectiveLoadConfig, classifiedIsDiffusion);
+    };
+    if (samplingDirty || samplingWrite.current) {
+      // Busy until the Sampling write lands, so the load reads what it saved.
+      setBudgetSettling(true);
       void saveSampling().finally(() => {
-        runAfterSampling.current = false;
-        startLoad();
+        setBudgetSettling(false);
+        load();
       });
       return;
     }
-    startLoad();
-  };
-
-  const startLoad = () => {
-    const { effectiveRuntimeConfig, effectiveMaxSeqLengthValue } = commitDraft();
-    let loadSet = selectedSet ?? committedCustomName(effectiveRuntimeConfig);
-    if (loadSet !== null && !saveSharedSet(loadSet, effectiveRuntimeConfig)) {
-      toast.error(`${saveSetError(loadSet)} ${t("modelConfigPage.toasts.loadingAnyway")}`);
-      if (loadSet !== selectedSet) {
-        loadSet = null;
-      }
-    }
-    const onceOnly = pinnedSet !== null && loadSet !== pinnedSet;
-    const { saved } = onceOnly
-      ? { saved: true }
-      : persistConfig(effectiveRuntimeConfig, loadSet !== null);
-    if (onceOnly) {
-      setPickedSet(loadSet);
-    } else if (saved) {
-      keepSelection(loadSet);
-    }
-    if (!saved) {
-      toast.error(t("modelConfigPage.toasts.couldNotSaveLoadingAnyway"));
-    }
-    const effectiveLoadConfig =
-      target.isGguf || pinsContextLength
-        ? effectiveRuntimeConfig
-        : { ...effectiveRuntimeConfig, maxSeqLength: effectiveMaxSeqLengthValue };
-    // Save the budget before onRun stages the load (lock first); record inherited speculative mode as resolved.
-    const onceSent = {
-      ...effectiveLoadConfig,
-      speculativeType:
-        normalizeSpeculativeType(effectiveLoadConfig.speculativeType) ??
-        readPersistedSpeculativeType(),
-    };
-    noteRunSettingsLoadedOnce(
-      configId,
-      target.ggufVariant,
-      onceOnly ? { name: loadSet, sent: onceSent } : null,
-    );
-    // The load strips arguments that became managed after they were saved, so record what it submits.
-    const onceArgs = onceSent.llamaExtraArgs;
-    if (onceOnly && target.isGguf && classifiedIsDiffusion !== true && onceArgs?.length) {
-      void loadManagedLlamaFlags()
-        .then((managed) => {
-          const cleaned = sanitizeStoredExtraArgs(
-            onceArgs,
-            managed?.managed ?? new Set<string>(),
-            {
-              maxBytes: managed?.maxBytes,
-              windowsCommandBudget: managed?.windowsCommandBudget,
-            },
-          );
-          if (cleaned.length === onceArgs.length) return;
-          noteRunSettingsLoadedOnce(configId, target.ggufVariant, {
-            name: loadSet,
-            sent: { ...onceSent, llamaExtraArgs: cleaned },
-          });
-        })
-        .catch(() => undefined);
-    }
-    setVramBudgetLocked(true);
-    const stagedBudget = settleVramBudgetSave();
-    if (stagedBudget) {
-      // Stay busy during the round trip, or a second click runs onRun twice.
-      setBudgetSettling(true);
-      // Caught, not voided: finally alone re-rejects as an unhandled rejection.
-      void stagedBudget
-        .catch((error: unknown) => {
-            // Drop the retry, or the teardown flush would race this load's request.
-          dropVramBudgetRetry();
-          toast.error(
-            error instanceof Error ? error.message : t("modelConfigPage.vramBudget.saveFailed"),
-          );
-        })
-        .finally(() => {
-          setVramBudgetLocked(false);
-          setBudgetSettling(false);
-          onRun(effectiveLoadConfig, classifiedIsDiffusion);
-        });
-      return;
-    }
-    setVramBudgetLocked(false);
-    onRun(effectiveLoadConfig, classifiedIsDiffusion);
+    load();
   };
 
   return (
