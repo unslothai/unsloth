@@ -59,25 +59,24 @@ test("Settings search finds the row by what a Chat only user would type", () => 
   }
 });
 
-test("the Chat only confirm copy states the download and does not claim a reinstall", () => {
+test("the question is one short sentence: what PyTorch is for, and its size", () => {
   const full = en.settings.general.fullInstall;
-  assert.match(full.confirmDescription, /gigabytes/);
-  assert.doesNotMatch(full.confirmDescription, /reinstall/i);
-  for (const unlocked of ["training", "export", "video", "safetensors", "image generation"]) {
-    assert.match(full.confirmDescription, new RegExp(unlocked));
+  assert.equal(full.confirmTitle, "PyTorch needs to be installed");
+  for (const word of ["Training", "exporting", "video", "image generation", "PyTorch", "5 GB of disk space"]) {
+    assert.ok(full.confirmDescription.includes(word), word);
   }
+  assert.ok(full.confirmDescription.length < 110);
 });
 
 test("the CPU-only Chat only copy offers CPU training and none of the GPU features", () => {
   const full = en.settings.general.fullInstall;
   for (const text of [full.descriptionCpu, full.confirmDescriptionCpu]) {
-    assert.match(text, /training on the CPU/);
+    assert.match(text, /training on (the|this computer's) CPU/i);
     for (const gpuOnly of ["export", "video", "safetensors"]) {
       assert.doesNotMatch(text, new RegExp(gpuOnly));
     }
   }
-  assert.match(full.confirmDescriptionCpu, /at least 5 GB of disk space/);
-  assert.doesNotMatch(full.confirmDescriptionCpu, /reinstall/i);
+  assert.match(full.confirmDescriptionCpu, /5 GB of disk space/);
 });
 
 test("the greyed Train row points at the Install type row, not at Danger zone", async () => {
@@ -112,8 +111,9 @@ test("the greyed Train row opens the full install dialog when the upgrade is off
   assert.match(row[0], /if \(trainBlocked\) \{[\s\S]*?return;\n        \}\n        navigateFromRow/);
   assert.match(row[0], /onIntent: \(\) => \{\n        if \(trainBlocked\) return;/);
   assert.match(source, /<FullInstallDialog\s+open=\{fullInstallOpen\}/);
-  assert.match(source, /onConfirm=\{\(\) => void fullInstall\.upgradeToFull\(openAfterFullInstall\)\}/);
-  assert.match(en.settings.general.fullInstall.confirmDescription, /at least 5 GB of disk space/);
+  assert.match(source, /onConfirm=\{\(\) => void askedInstall\.upgradeToFull\(openAfterFullInstall\)\}/);
+  // A training-only blocker on a Mac must not drop the question for a picked image or video model.
+  assert.match(source, /const askedInstall = fullInstall \?\? \(pyTorchModel \? videoInstall : null\);/);
 });
 
 test("the Train hint and the Export banner both carry an Install Training button", async () => {

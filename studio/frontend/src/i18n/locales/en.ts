@@ -3431,15 +3431,19 @@ export const en = {
         descriptionCpu:
           "Light install (GGUF). No supported GPU was found, so the full install adds training on the CPU.",
         action: "Upgrade to full install",
-        confirmTitle: "Upgrade to the full install?",
+        confirmTitle: "PyTorch needs to be installed",
         confirmDescription:
-          "This light install runs GGUF models. The full install adds PyTorch for this machine's GPU, which enables training, export, video, safetensors models and additional image generation features. It downloads several gigabytes (at least 5 GB of disk space) and restarts the server. Chats, models and settings are kept. This can take several minutes.",
-        confirmDescriptionMlx:
-          "This light install runs GGUF and MLX models. The full install adds PyTorch for this machine's GPU, which enables training, export, video, safetensors models and additional image generation features. It downloads several gigabytes (at least 5 GB of disk space) and restarts the server. Chats, models and settings are kept. This can take several minutes.",
+          "Training, exporting, video and fast image generation need PyTorch, which needs 5 GB of disk space.",
         confirmDescriptionCpu:
-          "This light install runs GGUF models. No supported GPU was found on this machine, so the full install adds PyTorch for the CPU, which enables training on the CPU. CPU training is much slower than GPU training. It needs at least 5 GB of disk space and restarts the server. Chats, models and settings are kept. This can take several minutes.",
+          "Training on this computer's CPU needs PyTorch, which needs 5 GB of disk space. It is much slower than on a graphics card.",
         runCommand: "Quit Unsloth, then run this on the computer it is installed on:",
-        confirmAction: "Upgrade",
+        modelTitle: "This model needs PyTorch",
+        modelDescription:
+          "PyTorch takes 5 GB of disk space. The GGUF version works without it.",
+        modelDescriptionNoGguf:
+          "PyTorch takes 5 GB of disk space. This model has no GGUF version.",
+        useGguf: "Use GGUF",
+        installPyTorch: "Install PyTorch",
         keywords:
           "full install upgrade install type light install chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors",
       },
