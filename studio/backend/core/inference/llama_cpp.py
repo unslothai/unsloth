@@ -17370,6 +17370,23 @@ def _inkling_mapped_fits(
     return expert_bytes <= room_mib * 1024 * 1024
 
 
+# Locked experts no longer count as available RAM, so llama.cpp reads them from disk again (#28207).
+_MOE_CACHE_LOCKED_RAM_ENV = "UNSLOTH_MOE_CACHE_LOCKED_RAM"
+
+
+def _moe_cache_reads_locked_experts(argv: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The cache runs over a memory-mapped model that --mlock holds in RAM, and the user left direct I/O alone."""
+    if (
+        _moe_switch(_MOE_CACHE_LOCKED_RAM_ENV, env) == "off"
+        or _moe_switch(_MOE_CACHE_DIRECT_IO_GUARD_ENV, env) == "off"
+        or env.get(_MOE_CACHE_DIRECT_IO_ENV)
+        or not _moe_cache_on(argv, env)
+    ):
+        return False
+    mlock, reserves_ram, direct_io = resolve_effective_load_state(list(argv), env)
+    return mlock and not reserves_ram and not direct_io
+
+
 def _prebuilt_moe_cache_direct_io_broken(binary: Optional[str]) -> bool:
     if not binary:
         return False
@@ -52008,6 +52025,7 @@ class LlamaCppBackend:
                 _pin_ram_notice: Optional[str] = None
                 _pin_cache_ram_cap = False
                 _moe_cache_on_mmap = _moe_cache_uncopied = False
+                _moe_cache_mapped_in_ram = False
                 _moe_expert_bytes = 0
                 _moe_cache_on_mmap_rocm = False
                 _rocm_pin_spare_bytes = 0
@@ -62692,7 +62710,7 @@ class LlamaCppBackend:
                             # RAM holds all mapped routed experts plus the server's baseline: no disk thrash.
                             _moe_cache_ram_ok = True
                             _moe_cache_lazy_table = _mapped_cache_lazy
-                            _moe_cache_on_mmap = True
+                            _moe_cache_on_mmap = _moe_cache_mapped_in_ram = True
                             # Check llama-server's device list, so a CUDA server misread as ROCm keeps its copy.
                             _moe_cache_on_mmap_rocm = _moe_on_rocm and self._lists_only_rocm_gpus(
                                 binary, _fit_env
@@ -62819,6 +62837,7 @@ class LlamaCppBackend:
                                     # On CUDA in this band, auto beats a fixed cache that fits RAM.
                                     _moe_cache_fixed_mib = None
                                     _moe_cache_fixed_host_bytes = 0
+                                    _moe_cache_mapped_in_ram = _lowram_short_frac <= 0
                             _moe_cache_on_mmap_rocm = _moe_on_rocm and self._lists_only_rocm_gpus(
                                 binary, _fit_env
                             )
@@ -63511,7 +63530,7 @@ class LlamaCppBackend:
                     _managed_lazy_flags = None
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
                     _moe_cache_on_mmap = _moe_cache_on_mmap_rocm = _moe_cache_copy_cuda = False
-                    _moe_cache_uncopied = False
+                    _moe_cache_uncopied = _moe_cache_mapped_in_ram = False
                     _moe_cache_fixed_mib = None
                     _moe_cache_fixed_host_bytes = 0
                     _rocm_copy_peak = _rocm_cache_fit = None
@@ -69249,6 +69268,16 @@ class LlamaCppBackend:
                                 "(llama.cpp prices each loop pass; set %s=0 to keep its choice).",
                                 _MOE_CACHE_DIRECT_IO_ENV,
                                 _INKLING_MAPPED_ONCE_ENV,
+                            )
+                        if _moe_cache_mapped_in_ram and _moe_cache_reads_locked_experts(
+                            run_cmd, _attempt_env
+                        ):
+                            _attempt_env = {**_attempt_env, _MOE_CACHE_DIRECT_IO_ENV: "0"}
+                            logger.info(
+                                "MoE cache: 'Keep model in GPU memory' holds the experts in RAM, launching "
+                                "with %s=0 so they are not read from disk again (%s=0 skips it).",
+                                _MOE_CACHE_DIRECT_IO_ENV,
+                                _MOE_CACHE_LOCKED_RAM_ENV,
                             )
                         # The argv as launched: a managed "--lazy-mode off" leaves no table on disk.
                         _lazy_read_env = _lazy_table_read_env(
