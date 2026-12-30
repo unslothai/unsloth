@@ -245,7 +245,7 @@ def _run(
                 "WORLD_SIZE": str(world),
                 "MASTER_ADDR": "127.0.0.1",
                 "MASTER_PORT": str(port),
-                "CP_TP_SHARED": str(int(world > count)),
+                "CP_TP_SHARED": str(int(world > count and "NCCL_MULTI_RANK_GPU_ENABLE" not in env)),
             }
         with open(out / f"rank{rank}.log", "w") as log:
             command = rank_command(
@@ -480,6 +480,8 @@ def test_cp_x_tp_fast_model_matches_one_gpu(
 
 _FOUR = {"CP_TP_4BIT": "1"}
 _RUNS = {
+    "sft": ({"trainer": "sft"}, {}),
+    "sft_4bit": ({"trainer": "sft"}, _FOUR),
     "sft_4bit_packed": ({"trainer": "sft", "packing": True}, _FOUR),
     "sft_full": ({"trainer": "sft", "full": True}, {}),
     "dpo": ({"trainer": "dpo"}, {}),
@@ -491,29 +493,46 @@ _RUNS = {
 }
 
 
-@pytest.mark.parametrize("what", list(_RUNS))
-def test_cp_x_tp_trainers_with_default_settings_match_one_gpu(
-    checkpoints, one_gpu, spread, tmp_path, what
-):
+def _trainer_run(what, layout, checkpoints, one_gpu, spread, tmp_path, **launch):
     """Fused kernels, block compile and Unsloth's checkpointing on, as FastLanguageModel leaves them."""
     if _TORCH < (2, 13):
-        pytest.skip(reason = "block compile under cp x tp needs torch 2.13 (BLOCK_COMPILE_TORCH)")
+        pytest.skip(
+            reason = "block compile under cp x tp / pp needs torch 2.13 (BLOCK_COMPILE_TORCH)"
+        )
     run, env = _RUNS[what]
     env, out = {**env, "CP_TP_RUN": json.dumps(run)}, tmp_path / "out"
-    ranks = _run(checkpoints / "qwen3", out, "float32", 4, 4, UNSLOTH_PARALLEL = "tp=2,cp=2", **env)
+    flags = {"UNSLOTH_PARALLEL": layout, **launch}
+    ranks = _run(checkpoints / "qwen3", out, "float32", 4, 4, **flags, **env)
     want, want_dir = one_gpu("qwen3", "float32", 4, env)
+    mode = "full" if run.get("full") else "qlora" if _FOUR.items() <= env.items() else "lora"
     for got in ranks:
         query = got["query"]
         assert query["kernels"] and query["compile"] == "block", query
         assert query["trainer"] == run["trainer"] and query["packing"] == bool(run.get("packing"))
-        assert query["mode"] == (
-            "full" if run.get("full") else "qlora" if _FOUR.items() <= env.items() else "lora"
-        )
-        assert max(got["lengths"]) < 0.75 * max(want["lengths"]), (got["lengths"], want["lengths"])
+        assert query["mode"] == mode, query
+        # A later pipeline stage embeds no tokens.
+        short = max(got["lengths"], default = 0) < 0.75 * max(want["lengths"])
+        assert short, (got["lengths"], want["lengths"])
         for part in ("losses", "grad_norms"):
             assert got[part] == pytest.approx(ranks[0][part], rel = 1e-6)
     errors = _errors(ranks[0], out, want, want_dir)
-    _within(what, errors, spread("qwen3", "float32", env, 4))
+    _within(f"{what} {layout}", errors, spread("qwen3", "float32", env, 4))
+
+
+@pytest.mark.parametrize("what", list(_RUNS))
+def test_cp_x_tp_trainers_with_default_settings_match_one_gpu(
+    checkpoints, one_gpu, spread, tmp_path, what
+):
+    _trainer_run(what, "tp=2,cp=2", checkpoints, one_gpu, spread, tmp_path)
+
+
+@pytest.mark.parametrize("what", list(_RUNS))
+def test_cp_x_pp_trainers_with_default_settings_match_one_gpu(
+    checkpoints, one_gpu, spread, tmp_path, what
+):
+    # Stages send GPU tensors, which gloo does not carry: NCCL with two ranks per card.
+    launch = {"NCCL_MULTI_RANK_GPU_ENABLE": "1"}
+    _trainer_run(what, "pp=2,cp=2", checkpoints, one_gpu, spread, tmp_path, **launch)
 
 
 _FAMILY_RUNS = {
