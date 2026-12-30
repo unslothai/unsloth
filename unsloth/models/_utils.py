@@ -18509,6 +18509,27 @@ def record_checkpoint_files(saved, model_name):
     return files, undo
 
 
+def _holds_a_module(value):
+    """A callable tied to one module through its arguments, closure or __self__: on another layer it runs that module."""
+    todo, seen = [value], set()
+    while todo:
+        value = todo.pop()
+        if isinstance(value, torch.nn.Module):
+            return True
+        if id(value) in seen or not callable(value):
+            continue
+        seen.add(id(value))
+        if isinstance(value, functools.partial):
+            todo += (value.func, *value.args, *value.keywords.values())
+        for cell in getattr(value, "__closure__", None) or ():
+            try:
+                todo.append(cell.cell_contents)
+            except ValueError:  # a cell not filled yet
+                pass
+        todo += (getattr(value, "__self__", None), getattr(value, "__wrapped__", None))
+    return False
+
+
 def attach_offload_layers(
     model,
     saved,
@@ -18564,9 +18585,9 @@ def attach_offload_layers(
             for key, value in vars(ref).items():
                 if key.startswith("_") or key in vars(module):
                     continue
-                if key == "forward" and not isinstance(value, types.MethodType):
+                if not isinstance(value, types.MethodType) and _holds_a_module(value):
                     # accelerate's hooks wrap forward around layers[0]'s module: carry over only what they wrapped.
-                    value = vars(ref).get("_old_forward")
+                    value = vars(ref).get("_old_forward") if key == "forward" else None
                     if getattr(value, "__func__", None) in (None, type(ref).forward):
                         continue
                 if isinstance(value, types.MethodType):

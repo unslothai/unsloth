@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 """Methods bound to layers[0] modules must not be copied: tail layers would run layers[0]'s weights."""
 
-import ast, os, types
+import ast, functools, os, types
 
 import torch
 
@@ -11,12 +11,12 @@ UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
 LOADER = os.path.join(HERE, "unsloth", "models", "loader.py")
 
 
-def _function(path, name):
-    tree = ast.parse(open(path, encoding = "utf-8").read())
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name == name:
-            return node
-    raise AssertionError(f"{name} not found in {path}")
+def _functions(path):
+    return [
+        node
+        for node in ast.parse(open(path, encoding = "utf-8").read()).body
+        if isinstance(node, ast.FunctionDef)
+    ]
 
 
 class _Layer(torch.nn.Module):
@@ -40,16 +40,17 @@ def _patched_forward(self, x):
 
 
 def _attach(tail):
-    node = _function(UTILS, "attach_offload_layers")
     ns = {
         "torch": torch,
+        "functools": functools,
         "types": types,
         "find_decoder_layers": lambda model: model.layers,
         "_checkpoint_tensors": lambda name, **kw: ({}, None),
         "build_host_layers": lambda make, first, count, tensors, **kw: tail,
         "_new_block_swap": lambda layers, n, depth, device, placement: types.SimpleNamespace(n = n),
     }
-    exec(compile(ast.Module([node], []), UTILS, "exec"), ns)
+    nodes = [n for n in _functions(UTILS) if n.name in ("_holds_a_module", "attach_offload_layers")]
+    exec(compile(ast.Module(nodes, []), UTILS, "exec"), ns)
     return ns["attach_offload_layers"]
 
 
@@ -114,6 +115,21 @@ def test_tail_still_gets_the_method_accelerate_wrapped_on_the_head():
     _attach([tail])(model, {"num_hidden_layers": 2}, "m", torch.float32, False)
     assert tail.q_proj.forward.__self__ is tail.q_proj
     assert torch.equal(model.layers[1].q_proj(torch.ones(1, 4)), torch.full((1, 4), -8.0))
+
+
+def test_other_callables_tied_to_a_head_module_stay_there():
+    head = _Layer(1.0)
+    proj = head.q_proj
+    proj.partial_of_module = functools.partial(_patched_forward, proj)
+    proj.closure_of_module = lambda x: _patched_forward(proj, x)
+    proj.wrapper_of_method = functools.partial(proj.forward)
+    proj.act = functools.partial(torch.nn.functional.gelu, approximate = "tanh")
+    tail = _Layer(-1.0)
+    _attach([tail])(_model(head), {"num_hidden_layers": 2}, "m", torch.float32, False)
+    assert tail.q_proj.act is proj.act
+    assert not {"partial_of_module", "closure_of_module", "wrapper_of_method"} & set(
+        vars(tail.q_proj)
+    )
 
 
 def test_fp4_offload_loads_are_delegated_to_fastmodel():
