@@ -191,7 +191,6 @@ def _save(load: _Load) -> None:
 
 
 def loaded_within(days: float) -> bool:
-    """Whether any account of this install finished an image or video load in that time."""
     now = time.time()
     with contextlib.suppress(OSError):
         for record in _record_path("images", "").parent.glob("*.json"):

@@ -52,7 +52,7 @@ def get_ml_warmup_features() -> frozenset[str]:
 
 
 def media_warmup_was_chosen() -> bool:
-    """Whether a saved list chose media, "all off" included; unreadable counts as chosen."""
+    """Unreadable settings count as chosen, so media never starts on its own."""
     try:
         from storage.studio_db import get_app_setting
         if get_app_setting(ML_WARMUP_FEATURES_SETTING_KEY, None) is None:

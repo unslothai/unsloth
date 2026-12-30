@@ -209,7 +209,7 @@ def test_a_page_opened_during_an_idle_import_still_does_its_card_checks_once(idl
     assert torch_warmup.warm_media_imports_on_page_open() is True
     page = torch_warmup._media_page_warm_thread
     assert torch_warmup.warm_media_imports_on_page_open() is False
-    assert "card checks" not in idle.calls  # never two importers
+    assert "card checks" not in idle.calls
     go_on.set()
     worker.join(30)
     page.join(30)
@@ -243,7 +243,6 @@ def test_switched_off_during_the_wait_nothing_is_imported(idle, monkeypatch):
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "reads the priority from Linux")
 def test_the_import_keeps_its_normal_priority(idle, monkeypatch):
-    """At a low one it can lose its core while it holds the GIL, and the whole server waits."""
     idle.loaded(0)
     seen = []
 

@@ -800,7 +800,6 @@ _media_page_warm_lock = threading.Lock()
 _media_page_warm_thread: Optional[threading.Thread] = None
 _media_load_started = False
 _media_page_opened = False
-# Imported while idle: an opened page still has its Radeon checks to do.
 _media_idle_warmed = False
 _media_idle_thread: Optional[threading.Thread] = None
 # A smaller download ends before the import would.
@@ -892,7 +891,7 @@ def warm_media_imports_while_idle(stop: Callable[[], bool]) -> bool:
             with _media_page_warm_lock:
                 if _media_page_opened or _media_load_started:
                     return False
-                # Normal priority: a low one can lose its core while it holds the GIL, which stalls the server.
+                # Normal priority: a low one can lose its core while holding the GIL, stalling the server.
                 _media_page_warm_thread = _media_idle_thread = thread = threading.Thread(
                     target = _warm_media_idle, args = (stop,), name = "media-idle-warm", daemon = True
                 )
@@ -907,7 +906,6 @@ def warm_media_imports_while_idle(stop: Callable[[], bool]) -> bool:
 
 
 def _warm_media_idle(stop: Callable[[], bool]) -> None:
-    """Never touches the card: no kernel checks, no Radeon libraries."""
     global _media_idle_warmed
 
     def wanted_elsewhere() -> bool:
