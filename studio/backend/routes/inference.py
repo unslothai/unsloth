@@ -60961,6 +60961,7 @@ async def _enhance_generate_prompts(
                 family_name = family,
                 enhance_prompt = request.enhance_prompt,
                 reference_images = references or None,
+                pixels = request.width * request.height,
             )
     except pup.UpsamplerCancelledError:
         raise HTTPException(status_code = 409, detail = DIFFUSION_CANCELLED_MSG)
@@ -61036,16 +61037,15 @@ async def _generate_direct_image(
     stops = _direct_stops
     finished = False
     try:
-        if request.xy is not None:
-            response = await _generate_xy_grid(request)
-        elif expected is None:
-            response = await _generate_diffusion_image_core(request, coalesce = True)
-        else:
-            from core.inference.diffusion_families import pin_checkpoint
+        from core.inference.diffusion_families import pin_checkpoint
 
-            # A model swapped in while the prompt is enhanced is refused as well.
-            with pin_checkpoint(expected[1]):
-                response = await _generate_diffusion_image_core(request, expected[0], coalesce = True)
+        load, checkpoint = expected or (None, None)
+        # A model swapped in while the prompt is enhanced, or between the cells of a grid, is refused as well.
+        with pin_checkpoint(checkpoint) if expected else nullcontext():
+            if request.xy is not None:
+                response = await _generate_xy_grid(request, load)
+            else:
+                response = await _generate_diffusion_image_core(request, load, coalesce = True)
         finished = True
         return response
     finally:
@@ -61110,7 +61110,9 @@ def _loaded_diffusion_layer_count() -> int:
     return int(getattr(family, "layer_count", 0) or 0)
 
 
-async def _generate_xy_grid(request: DiffusionGenerateRequest) -> DiffusionGenerateResponse:
+async def _generate_xy_grid(
+    request: DiffusionGenerateRequest, pinned_load = None
+) -> DiffusionGenerateResponse:
     """A Stop or failing cell ends the grid; earlier cells stay in the gallery."""
     from core.inference import diffusion_xy, image_gallery
     from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
@@ -61144,7 +61146,7 @@ async def _generate_xy_grid(request: DiffusionGenerateRequest) -> DiffusionGener
                 # Cells after the first continue the grid, so they go first in line.
                 with generation_ticket(ticket), _follow_up_pass() if position else nullcontext():
                     result = await _generate_diffusion_image_run(
-                        plan.cells[index].request, captured = captured
+                        plan.cells[index].request, captured = captured, pinned_load = pinned_load
                     )
                 records[index] = result.images[0]
                 pictures[index] = await asyncio.to_thread(diffusion_xy.fit_cell, captured[0], plan)

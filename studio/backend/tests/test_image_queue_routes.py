@@ -23,7 +23,6 @@ if _TESTS_DIR not in sys.path:
 from test_diffusion_routes import client  # noqa: E402,F401  (fixture)
 
 QUEUE = "/api/inference/images/queue"
-GENERATE = "/api/inference/images/generate"
 
 
 @pytest.fixture
@@ -1080,6 +1079,30 @@ def test_a_model_swapped_in_while_the_prompt_is_enhanced_is_refused(gated, monke
     client.post(GENERATE, json = {"prompt": "x"}, params = {"expect_model": shown})
     # The engine compares this with what it holds under its own lock.
     assert seen["expected_load"].repo_id == "unsloth/Z-Image-Turbo-GGUF"
+
+
+def test_every_cell_of_a_grid_is_held_to_the_model_that_was_checked(gated, monkeypatch):
+    client, gates, order, backend = gated
+    _names(backend)
+    shown = client.get("/api/inference/images/status").json()["model_ref"]
+    seen = []
+
+    def generate(**kwargs):
+        from core.inference.diffusion_families import _pinned_checkpoint
+        seen.append((kwargs["expected_load"].repo_id, _pinned_checkpoint.get()))
+        raise ValueError("seen")
+
+    monkeypatch.setattr(backend, "generate", generate)
+    run = inference_routes._generate_diffusion_image_run
+
+    async def swapped(*args, **kwargs):
+        _names(backend, repo_id = "unsloth/another-model")
+        return await run(*args, **kwargs)
+
+    monkeypatch.setattr(inference_routes, "_generate_diffusion_image_run", swapped)
+    grid = {"x": {"field": "seed", "values": [1, 2]}}
+    client.post(GENERATE, json = {"prompt": "x", "xy": grid}, params = {"expect_model": shown})
+    assert seen == [("unsloth/Z-Image-Turbo-GGUF", ("z-image-turbo-Q4_K_S.gguf",))]
 
 
 def test_with_nothing_loaded_the_page_reads_that_and_not_a_changed_model(client, monkeypatch):

@@ -719,6 +719,37 @@ class _SharedExpertMoeModel(torch.nn.Module):
         self.model.layers = torch.nn.ModuleList([_Layer(), _Layer()])
 
 
+@pytest.mark.parametrize(
+    "target_modules",
+    [
+        r"^(?!.*\.experts\.).*_proj$",
+        r"^(?!.*expert).*mlp\.(gate_proj|up_proj|down_proj)$",
+        r"^(?!.*\.experts\.).*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)$",
+        r"^(?!.*mlp).*_proj$",
+        r".*mlp\.shared_expert\..*proj",
+    ],
+)
+def test_a_regex_that_leaves_the_experts_out_does_not_train_them(target_modules):
+    from unsloth.models._utils import get_moe_target_modules, get_moe_target_parameters
+    assert get_moe_target_parameters(_SharedExpertMoeModel(), target_modules) is None
+    assert get_moe_target_modules(_per_expert_linear_moe_model(), target_modules) == []
+
+
+@pytest.mark.parametrize(
+    "target_modules",
+    [
+        r".*mlp.*proj",
+        r".*(self_attn|mlp)\..*_proj",
+        r"^(?!.*visual).*(self_attn|mlp|experts).*_proj$",
+        r"^(?!.*shared_experts).*mlp\.(gate_proj|up_proj|down_proj)$",
+    ],
+)
+def test_a_regex_that_reaches_the_experts_still_trains_them(target_modules):
+    from unsloth.models._utils import get_moe_target_parameters
+    names = get_moe_target_parameters(_SharedExpertMoeModel(), target_modules)
+    assert names == ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+
+
 def test_generated_regex_is_not_read_for_experts_once_a_family_is_scoped_off():
     from unsloth_zoo.peft_utils import get_peft_regex
     from unsloth.models._utils import (
