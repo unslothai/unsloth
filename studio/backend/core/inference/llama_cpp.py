@@ -59870,7 +59870,7 @@ class LlamaCppBackend:
                                 ),
                             )
                         )
-                        # Measured on an RTX 4090; skipped after an OOM or under a smaller VRAM budget.
+                        # Measured on an RTX 4090.
                         _res_typed_24gb = bool(
                             explicit_ctx
                             and _res_grows
