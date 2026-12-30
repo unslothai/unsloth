@@ -605,7 +605,6 @@ export function StoryStage({
                 {writing ? (
                   <Writing
                     onRead={() => {
-                      // Wait for the current text to be parsed before reading it.
                       if (read === page && !useCreateView.getState().dictating) readButton.current?.click();
                     }}
                     text={text}
