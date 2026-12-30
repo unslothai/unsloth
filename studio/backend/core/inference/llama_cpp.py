@@ -17485,9 +17485,7 @@ _GRAMMAR_ARCHS = frozenset({"gemma4", "qwen4exp"})
 _MUSE_GLIMMER_ARCHS = frozenset({"muse-glimmer"})
 
 
-# The amdgpu driver stops the card when Linux moves, packs or swaps a page that is registered with it. By default that is
-# ordinary memory: what hipHostMalloc returns, and a checkpoint or saved chat while it is copied (GPU_PINNED_MIN_XFER_SIZE,
-# in MiB). At these values the driver owns it. HSA_USE_SVM=0 alone did not help.
+# Without these, Linux moves pages amdgpu has registered and the card stops. HSA_USE_SVM=0 alone did not help.
 _HIP_HOST_MEMORY_ENV = "HSA_USERPTR_FOR_PAGED_MEM"
 _HIP_FIXED_MEMORY = (("HSA_SVM_FOR_PAGED_MEM", "0"), ("GPU_PINNED_MIN_XFER_SIZE", "4096"))
 _HSA_RUNTIME_LIB_GLOBS = ("libhsa-runtime64.so*",)
