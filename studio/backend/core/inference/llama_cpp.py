@@ -66820,6 +66820,11 @@ class LlamaCppBackend:
                     _mem_extra_args,
                 )
                 _lock_settings = _mem_settings
+                _lock_experts = (
+                    _moe_expert_bytes or (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
+                    if _moe_cache_on_mmap
+                    else 0
+                )
                 if (
                     _mem_should_mlock
                     and _mem_host_resident
@@ -66836,6 +66841,9 @@ class LlamaCppBackend:
                     and self._mtp_draft_gpu_backend(binary) == "cuda"
                     # CUDA may not lock host memory where the GPU uses the CPU's page tables (Grace Hopper).
                     and _x86_64_linux_or_windows()
+                    and not _extra_args_set_any_flag(cmd, ("--no-host",))
+                    and not _extra_args_set_any_flag(extra_args, ("--no-host",))
+                    and not {"LLAMA_ARG_NO_HOST", "GGML_CUDA_NO_PINNED"} & set(_mem_env)
                     and (
                         (
                             self._mlock_fits_ram(
@@ -66846,6 +66854,17 @@ class LlamaCppBackend:
                             )
                             and _cuda_pins_mapped_experts()
                             and _mem_env.get(_CUDA_REGISTER_HOST_ENV) != "0"
+                            # GPU lookups lock every expert, host lookups only what this budget holds.
+                            and (
+                                _moe_cache_copy_cuda
+                                or _cuda_expert_pin_bytes(
+                                    _lock_experts,
+                                    self._host_memory_capacity_mib(),
+                                    self._host_ram_budget_mib() or 0,
+                                )
+                                // max(1, len(gpu_indices or _detected_gpus or ()))
+                                >= _lock_experts
+                            )
                         )
                         if _moe_cache_on_mmap
                         else _fit_load_mode == self._FIT_LOAD_MODE

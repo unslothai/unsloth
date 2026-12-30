@@ -55,6 +55,7 @@ SAME = {
     "picked_mmap": {**_RTX3070, "avail_mib": 29760, "load_mode": "mmap"},
     "picked_dio": {**_RTX3070, "avail_mib": 29760, "load_mode": "dio"},
     "typed_mmap": {**_RTX3070, "avail_mib": 29760, "extra_args": ["--load-mode", "mmap"]},
+    "typed_no_host": {**_RTX3070, "avail_mib": 29760, "extra_args": ["--no-host"]},
     "typed_mlock": {**_RTX3070, "avail_mib": 29760, "extra_args": ["--mlock"]},
     "drive_picked_mmap": {**_RTX3070, "avail_mib": 26624, **_DRIVE_SHORT, "load_mode": "mmap"},
     "drive_typed_chats": {
@@ -173,6 +174,28 @@ def test_a_full_page_file_drive_keeps_the_lookups_on_the_card(tmp_path):
     assert new[cell][0]["env_added"] == old[cell][0]["env_added"]
     assert H.flag(new[cell][2], "--load-mode") == "mmap+mlock", new[cell][1]
     assert not {REGISTER, "LLAMA_MOE_CACHE_DEVICE"} & set(new[cell][0]["env_added"]), new[cell][1]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_host_lookups_keep_the_lock_where_half_the_ram_is_too_small(tmp_path):
+    card = {
+        "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6"),
+        "total_mib": 12288,
+        "free_mib": 11254,
+        "avail_mib": 20000,
+        "keep_resident": True,
+    }
+    profiles = {"ram_32": {**card, "ram_mib": 31868}, "ram_40": {**card, "ram_mib": 40000}}
+    cells = [f"cuda-win|gemma4_26b_a4b_q4kxl|v12|g4|r32|{name}" for name in profiles]
+    new, old = H.plan_variants(
+        tmp_path, [(cells, {}), (cells, {PIN_IS_LOCK: "0"})], profiles = profiles
+    )
+    small, large = cells
+    assert H.flag(new[small][2], "--load-mode") == "mmap+mlock", new[small][1]
+    assert sorted(new[small][2]) == sorted(old[small][2]), (new[small][1], old[small][1])
+    assert new[small][0]["env_added"] == old[small][0]["env_added"]
+    assert H.flag(new[large][2], "--load-mode") is None, new[large][1]
+    assert H.flag(new[large][2], "--moe-cache-mib") == "auto", new[large][1]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
