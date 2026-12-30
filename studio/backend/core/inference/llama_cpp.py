@@ -8177,25 +8177,21 @@ def _windows_host_commit_headroom_mib() -> Optional[int]:
 
 
 class _WindowsPagefile(NamedTuple):
-    """Page file mode ("system", "custom" or "none"); growth_mib is commit they can still add.
-
-    held_back_mib is the part of it that would leave a drive nearly full: only a load that needs it may use it."""
+    """Page file mode; held_back_mib is the part of growth_mib that would leave its drive nearly full: only a load that needs it may use it."""
 
     mode: str
     growth_mib: int
     partly_unread: bool = False
     held_back_mib: int = 0
-    # The drive that holds most of it back, and what it lacks to its own reserve.
     short_drive: str = ""
     below_reserve_mib: int = 0
 
 
 def _pagefile_drive_reserve_mib(disk_total_mib: int) -> int:
-    """Free space that Studio's own choices leave on a drive with a page file: 20 GB or 10 %, at least 10 GB."""
     return max(10 * 1024, min(20 * 1024, disk_total_mib // 10))
 
 
-# Since Windows 11 24H2 a managed page file grows when about 256 MiB of commit are left (measured on Server 2025), kept with a margin.
+# Windows 11 24H2 grows a managed page file with about 256 MiB of commit left (measured on Server 2025); 1 GB keeps a margin.
 _WINDOWS_PAGEFILE_GROWS_AHEAD_MIB = 1024
 _WINDOWS_11_24H2_BUILD = 26100
 
@@ -8215,17 +8211,13 @@ def _windows_commit_limit_mib() -> int:
 
 
 def _pagefile_grows_ahead_mib(growth_mib: int = 0) -> int:
-    """Commit still free when Windows makes a managed page file larger, once it has grown by growth_mib.
-
-    Before Windows 11 24H2 a tenth of the commit limit (measured on Server 2022):
-    https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/introduction-to-the-page-file"""
+    """Commit left when Windows grows a managed page file that has grown by growth_mib. Before 24H2 it is a tenth of the commit limit including that growth: https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/introduction-to-the-page-file"""
     if _windows_build() >= _WINDOWS_11_24H2_BUILD:
         return _WINDOWS_PAGEFILE_GROWS_AHEAD_MIB
     limit = _windows_commit_limit_mib()
     return max(_WINDOWS_PAGEFILE_GROWS_AHEAD_MIB, (limit + growth_mib) // 10 if limit else 0)
 
 
-# Saved chats may make the page file larger by one chat of the whole context, at most by this.
 _SAVED_CHATS_PAGEFILE_MIB = 2048
 
 _MEMORY_MANAGEMENT_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management"
@@ -8248,7 +8240,6 @@ def _parse_paging_files(lines: Iterable[str]) -> list[tuple[str, Optional[int]]]
 
 
 def _page_files_in_use(lines: Iterable[str]) -> list[str]:
-    r"""ExistingPageFiles without the NT prefix: \??\D:\pagefile.sys is D:\pagefile.sys."""
     paths = (str(raw or "").strip().removeprefix("\\??\\") for raw in lines or ())
     return [path for path in paths if path and not path.lower().endswith("swapfile.sys")]
 
@@ -17477,7 +17468,6 @@ def _rocm_expert_copy_override(env: Mapping[str, str]) -> Optional[bool]:
     return True if _MOE_CACHE_MATERIALIZE_ENV in env else None
 
 
-# llama.cpp page-locks at most this many MiB of mapped experts.
 _EXPERT_LOCK_LIMIT_ENV = "LLAMA_MOE_CACHE_PIN_MAX_MIB"
 _PARTIAL_EXPERT_LOCK_MIN_MIB = 1024
 
@@ -17485,7 +17475,6 @@ _PARTIAL_EXPERT_LOCK_MIN_MIB = 1024
 def _before_drive_step(
     argv: Sequence[str], env: Mapping[str, str], step: Optional[tuple[Optional[str], bool]]
 ) -> tuple[list[str], Mapping[str, str]]:
-    """The launch with the prompt cache it had before _spare_page_file_drive: two plans are compared with that."""
     if step is None:
         return list(argv), env
     limit, added_keep = step
@@ -17498,7 +17487,7 @@ def _before_drive_step(
 
 
 def _expert_lock_typed(env: Mapping[str, str], backend: str) -> bool:
-    """Whether the user asked for experts in locked RAM. Studio itself only ever turns these switches off."""
+    """Whether the user asked for experts in locked RAM. Studio itself only ever sets these to "0" or a lower limit."""
     if backend == "rocm":
         return _rocm_expert_copy_override(env) is True
     names = (_CUDA_REGISTER_HOST_ENV, _MOE_CACHE_DEVICE_ENV, _EXPERT_LOCK_LIMIT_ENV)
@@ -38899,9 +38888,7 @@ class LlamaCppBackend:
         shared_gpu_ids: Iterable[int] = (),
         integrated_gpu_ids: Iterable[int] = (),
     ) -> tuple[list[str], list[str]]:
-        """(argv, notices): gives up saved chats, a lookup table in RAM and locked weights, in this order, before the
-        page file leaves its drive nearly full. Saved chats beyond one never make it larger, whatever the drive has.
-        The rest of the plan stays as it is."""
+        """Gives up saved chats, a lookup table in RAM and locked weights, in this order, before the page file leaves its drive nearly full. Saved chats beyond one never make it larger, whatever the drive has."""
         if sys.platform != "win32" or _moe_switch(_WINDOWS_COMMIT_PLAN_ENV, env = env) == "off":
             return cmd, []
         pagefile, room = _windows_pagefile_state(), self._windows_commit_room_mib()
@@ -38949,7 +38936,6 @@ class LlamaCppBackend:
                 integrated_gpu_ids = integrated_gpu_ids,
                 price_gpu = True,
             )
-            # With --fit off nothing moves to RAM, so the card is priced as full.
             priced = price(price_displaced = True) or price()
             return None if priced is None else sum(priced) // 1024**2 + beside
 
@@ -38961,7 +38947,6 @@ class LlamaCppBackend:
             need = room - igpu_left_mib
         raw = _last_flag_value(cmd, _CACHE_RAM_FLAGS)
         chats = int(raw) if str(raw or "").isdigit() else _LLAMA_CACHE_RAM_DEFAULT_MIB
-        # llama.cpp page-locks (or copies) the experts of a mapped expert cache.
         mapped_lock = (
             moe_cache
             and load_mode_left_auto(cmd, env)
@@ -38995,7 +38980,6 @@ class LlamaCppBackend:
                 _without_subsequence(cmd, self._lazy_mode_flags) if self._lazy_mode_flags else cmd
             )
             if table != cmd:
-                # Read from its file, the table takes no commit.
                 unloaded = need - (need_mib(table) or need)
                 if unloaded > 0:
                     cmd, self._lazy_mode_flags = table, []
@@ -39038,7 +39022,6 @@ class LlamaCppBackend:
         if own_cache_ram:
             left = allowed - fixed - lock
             one_chat = min(self._one_saved_chat_mib(cmd, env), _SAVED_CHATS_PAGEFILE_MIB)
-            # Without the reserve of the drive that chat would fit.
             short = one_chat - left if held and left + held >= one_chat <= chats else 0
             if pagefile.growth_mib:
                 spare = free - _pagefile_grows_ahead_mib()
@@ -39104,7 +39087,7 @@ class LlamaCppBackend:
                 for kind in set(_effective_main_cache_types(cmd, env))
             )
 
-        # A drafter's K/V is saved too: 0.15 of the chat's own with Qwen4's MTP drafter.
+        # A drafter's K/V is saved too: a fifth of the chat's own with Qwen4's MTP drafter.
         size = saved(n_ctx, checkpoints) + saved(n_ctx, 0) // 5 + saved(1024, 1)
         return size // 1024**2
 
@@ -39118,7 +39101,6 @@ class LlamaCppBackend:
         backend: str,
         moe_cache: bool,
     ) -> int:
-        """Sets what stops llama.cpp from page-locking or copying mapped experts; returns the MiB it still locks."""
         if not moe_cache or backend == "vulkan":
             return 0
         if backend == "rocm":
@@ -50253,7 +50235,6 @@ class LlamaCppBackend:
         _experts_on_gpu: Optional[float] = None
         _moe_resident_share_now: Optional[Callable] = None
         _as_auto = _AS_AUTO_PLAN.plan
-        # What the free space of the page file's drive changed on the finished launch, see _before_drive_step.
         _drive_step: Optional[tuple[Optional[str], bool]] = None
         _as_auto_try = None if _as_auto is None else _as_auto.now
         _as_auto_trial = _as_auto_try is not None
@@ -68028,7 +68009,6 @@ class LlamaCppBackend:
                             _last_flag_value(_was, _CACHE_RAM_FLAGS),
                             _HYBRID_KEEP_ENV in env and not _keep_before,
                         )
-                        # The expert cache keeps its place in the plan beside mapped experts.
                         _moe_cache_on_mmap = _moe_cache_on_mmap or not _argv_loads_pinned(cmd, env)
                         self._record_memory_state(cmd, env)
                         _mem_policy_for_cmd = _snapshot_policy_for_cmd()

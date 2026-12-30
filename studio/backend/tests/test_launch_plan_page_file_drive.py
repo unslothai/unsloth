@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows (#28524): what a load can do without must not make Windows fill the drive with its page file."""
-
 from __future__ import annotations
 
 import math
@@ -24,13 +22,11 @@ LINE = "Windows will make its page file about"
 SLOWER = re.compile(
     r"runs slower, down to half the speed, because drive C: .* Free about (\d+) GB on C:"
 )
-# 25 GB free on a 500 GB drive: the page file can grow by 24 GB, 19 GB of that would leave under 20 GB.
 SHORT = {"pagefile_growth": 24 * 1024, "pagefile_held": 19 * 1024}
 ROOM = {"pagefile_growth": 24 * 1024, "pagefile_held": 0}
 
 
 def _drive(free_gb):
-    """What the page file can grow by on a 500 GB drive with this much free space (64 GB of RAM)."""
     growth = min(56 * 1024, (free_gb - 1) * 1024)
     spare = (free_gb - 20) * 1024
     return {
@@ -109,17 +105,14 @@ def test_a_short_drive_costs_only_what_the_load_can_do_without(tmp_path):
             assert _value(room["argv"], flag) == _value(short["argv"], flag), (name, flag)
         assert LINE not in (room["warning"] or "")
 
-    # The saved chats go first, the experts stay locked in RAM.
     for drive in ("room", "short"):
         assert _value(plan["experts", drive]["argv"], "--load-mode") == "none"
     chats = [int(_value(plan["experts", d]["argv"], "--cache-ram")) for d in ("room", "short")]
     assert chats[1] <= chats[0]
 
-    # Saved chats may not make the page file much larger, whatever the drive has: about one chat is left.
     for drive in ("room", "short"):
         assert 256 <= int(_value(plan["chats", drive]["argv"], "--cache-ram")) <= 2048
 
-    # The model alone needs the space: it still loads, and Studio says so.
     assert LINE in plan["needed", "short"]["warning"]
 
     assert _value(plan["typed_chats", "short"]["argv"], "--cache-ram") == "8192"
@@ -181,7 +174,6 @@ def test_the_rest_of_the_plan_stays_as_it_is(tmp_path):
             for flag in (*CARD_ARGS, "--moe-cache-mib", "--ubatch-size", "--fit"):
                 assert _value(old["argv"], flag) == _value(new["argv"], flag), (name, free, flag)
             chats = [int(_value(r["argv"], "--cache-ram") or 8192) for r in (old, new)]
-            # Experts that are no longer locked leave room for the chats that the plan had.
             assert chats[1] <= chats[0] or SLOWER.search(new["warning"] or ""), (name, free)
     off = [plan["off", 8, rule] for rule in ("old", "new")]
     assert off[0]["env_added"].keys() == off[1]["env_added"].keys()
@@ -233,7 +225,6 @@ def test_a_typed_lock_stays(tmp_path, backend, name):
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_the_pc_of_issue_28524_keeps_20_gb_free(tmp_path):
-    """RTX 5080, 32 GB of RAM: 36.6 of 42.1 GB committed with the model loaded, 13 GB of RAM free, 26 GB on C:."""
     models = str(tmp_path / "models")
     H.materialize(models)
     ram, page_file, others = 31846, 3072, 18534
@@ -267,7 +258,7 @@ def test_the_pc_of_issue_28524_keeps_20_gb_free(tmp_path):
             assert _value(room, flag) == _value(short, flag), (name, flag)
 
 
-RAM, PAGE_FILE, OTHERS = 31846, 3072, 18534  # MiB; 36.6 of 42.1 GB committed with the model loaded
+RAM, PAGE_FILE, OTHERS = 31846, 3072, 18534
 CHAT_NOTICE = re.compile(r"Drive (\w:) .* going back to one reads it again\. Free about (\d+) GB")
 
 
@@ -277,7 +268,6 @@ def _page_file(
     mode = "system",
     drive = "C:",
 ):
-    """What _windows_pagefile_state reads for one page file of 3 GB on a drive with this much free space."""
     from core.inference import llama_cpp as L
 
     limit = min(3 * RAM, disk_gb * 1024 // 8) if mode == "system" else 0
@@ -296,7 +286,6 @@ def _step(
     typed = False,
     **more,
 ):
-    """(--cache-ram, notices) of the launch from issue 28524: RTX 5080 with 32 GB of RAM."""
     from core.inference import llama_cpp as L
 
     monkeypatch.setattr(L.sys, "platform", "win32")
@@ -322,16 +311,13 @@ def _step(
 @pytest.mark.parametrize(
     ("load", "limit"),
     [
-        # Inkling 2 Mini, 237,568 tokens: one saved chat of the whole context is larger than the constant.
         ({}, 2048),
-        # Qwen4 UD-IQ2_XXS, 101,888 tokens.
         ({"card_mib": 13970, "chat_mib": 3370}, 2048),
         ({"chat_mib": 700}, 700),
         ({"chat_mib": 200}, 0),
         # What the user typed stays, and so does main's launch with the switch.
         ({"typed": True}, 8192),
         ({"env": {"UNSLOTH_WINDOWS_COMMIT_PLAN": "0"}}, 8192),
-        # Enough RAM: nothing changes.
         ({"card_mib": 2000}, 8192),
     ],
 )
@@ -347,10 +333,8 @@ def test_the_limit_shrinks_with_the_free_space_of_the_drive(monkeypatch, disk_gb
     for free_gb in (30, 26, 23, 22, 21, 20, 15, 5):
         size, notices = _step(monkeypatch, _page_file(free_gb, disk_gb))
         limits.append(size)
-        # One short notice, and only where less than one chat is left.
         assert len(notices) == (size < 2048), (free_gb, notices)
         assert all(CHAT_NOTICE.match(note) for note in notices)
-    # 164 MiB are free beside the model without a larger page file, the drive adds what it has over 20 GB.
     assert limits == [2048, 2048, 2048, 2048, 1188, 0, 0, 0]
 
 
@@ -368,7 +352,6 @@ def test_no_step_is_larger_than_the_space_that_is_gone(monkeypatch):
         pagefile = L._WindowsPagefile("system", 24 * 1024, False, 24 * 1024 - spare, "C:", 0)
         sizes.append(_step(monkeypatch, pagefile)[0])
     steps = [b - a for a, b in zip(sizes, sizes[1:])]
-    # Under 256 MiB the server keeps nothing, so that is the only larger step.
     assert sizes[0] == 0 and sizes[-1] == 2048 and min(steps) >= 0
     assert sorted(steps)[-2] <= 128 and max(steps) < 256 + 128
 
@@ -443,10 +426,8 @@ def test_an_older_windows_leaves_the_same_free_space(monkeypatch, card_mib, free
     monkeypatch.setattr(L, "_windows_build", lambda: 19045)
     old, notices = _step(monkeypatch, page_file, card_mib = card_mib)
     assert old <= new
-    # Windows keeps a tenth of the limit free, so the page file grows by what is missing to that.
     used = OTHERS + card_mib + L._WINDOWS_SERVER_COMMIT_MIB + old
     grown = max(0, math.ceil((used - 0.9 * total) / 0.9)) if used > 0.9 * total else 0
     keeps = grown <= page_file.growth_mib - page_file.held_back_mib + 1
     assert keeps or old == 0 and any(LINE in note for note in notices)
-    # With room on the drive one chat stays.
     assert free_gb < 200 or old >= 2048

@@ -309,7 +309,6 @@ PC32 = {"avail_mib": 25 * 1024, "commit_mib": (26 * 1024, 36 * 1024)}
 
 
 def _rest(plan):
-    """The launch without the limit of the saved chats."""
     argv = list(plan[2])
     while "--cache-ram" in argv:
         at = argv.index("--cache-ram")
@@ -333,7 +332,6 @@ def test_a_page_file_with_room_to_grow_or_unread_changes_nothing(tmp_path):
             off[cell][0]["env_added"],
         )
         assert same == (not cell.endswith("fixed")), cell
-        # Saved chats do not make it larger by more than 2,048 MiB.
         if not cell.endswith("fixed"):
             assert _cache_ram(on[cell]) <= min(2048, _cache_ram(off[cell])), cell
 
@@ -351,7 +349,6 @@ def test_a_radeon_card_keeps_its_launch(tmp_path):
     for cell in cells:
         assert _rest(on[cell]) == _rest(off[cell]), cell
         assert on[cell][0]["env_added"] == off[cell][0]["env_added"], cell
-        # The load takes what is free and this page file cannot grow.
         assert _cache_ram(on[cell]) == 0, cell
 
 

@@ -278,22 +278,17 @@ class TestPageFile:
         self._disk(monkeypatch, 4 * _MIB, 1024 * _MIB, 500 * _MIB)
         assert llama_cpp_module._windows_pagefile_state() == _WindowsPagefile("custom", 0)
 
-    # (page file, volume, free) in GiB of each drive, paging_files, growth, held back; 32 GiB of RAM.
     @pytest.mark.parametrize(
         "drives, paging_files, growth, held",
         [
-            # Room on the drive: nothing is held back, 20 GB or 10 % stay free.
             ({"C:": (4, 400, 100)}, ["?:\\pagefile.sys"], 46, 0),
             ({"C:": (4, 2000, 150)}, ["?:\\pagefile.sys"], 92, 0),
             # #28524: 27 GB free of 400, growth to 1 GB of free space is 26 GB, 7 GB of it leave 20 GB.
             ({"C:": (2, 400, 27)}, ["?:\\pagefile.sys"], 26, 19),
-            # 10 % of a small drive is under 10 GB.
             ({"C:": (2, 80, 14)}, ["?:\\pagefile.sys"], 8, 4),
             ({"C:": (4, 400, 8)}, ["?:\\pagefile.sys"], 7, 7),
-            # The page file is on D:, so C: does not matter.
             ({"C:": (0, 400, 3), "D:": (4, 1000, 300)}, ["D:\\pagefile.sys 0 0"], 92, 0),
             ({"C:": (0, 400, 300), "D:": (4, 1000, 25)}, ["D:\\pagefile.sys 0 0"], 24, 19),
-            # Several page files: each drive on its own.
             (
                 {"C:": (2, 400, 27), "D:": (0, 1000, 300)},
                 ["C:\\pagefile.sys 0 0", "D:\\pagefile.sys 0 0"],
@@ -306,7 +301,6 @@ class TestPageFile:
                 26 + 16,
                 19 + 14,
             ),
-            # A fixed size never grows, on a full drive either.
             ({"C:": (8, 400, 3)}, ["C:\\pagefile.sys 8192 8192"], 0, 0),
         ],
     )
@@ -335,7 +329,6 @@ class TestPageFile:
         self._disk(monkeypatch, 4 * _MIB, 1024 * _MIB, 500 * _MIB, ram_mib = 0)
         assert llama_cpp_module._windows_pagefile_state().partly_unread
 
-    # Paths in PagingFiles and in ExistingPageFiles, drives that have a page file (4 GiB), growth in GiB.
     @pytest.mark.parametrize(
         "paging_files, in_use, found, growth",
         [
@@ -343,7 +336,6 @@ class TestPageFile:
             (["?:\\pagefile.sys"], ["\\??\\D:\\pagefile.sys"], "D", 44),
             (["?:\\pagefile.sys"], ["\\??\\C:\\pagefile.sys"], "C", 44),
             (["?:\\pagefile.sys"], "\\??\\D:\\pagefile.sys", "D", 44),
-            # Without that value it is the system drive, as before.
             (["?:\\pagefile.sys"], None, "C", 44),
             (["?:\\pagefile.sys"], [], "C", 44),
             (
