@@ -1220,6 +1220,8 @@ def test_fewer_chats_than_auto_keep_the_context_of_all_of_them():
 ONE_CHAT = {
     "cuda-win|qwen4_35b_a3b_iq3xxs_v35|v16|g4|r32|": (16380, 15000, 24000),
     "cuda-linux|qwen4_35b_a3b_q4kxl_v35|v16|g4|r64|": (16380, 15000, 55000),
+    # Here Auto itself steps the K/V cache to 8 bits.
+    "cuda-win|qwen4_35b_a3b_q4kxl_v35|v16|g4|r32|": (16380, 15000, 24000),
 }
 
 
@@ -1233,7 +1235,7 @@ def test_one_chat_on_a_16_gb_card_has_autos_context(tmp_path):
             "free_mib": free,
             "avail_mib": ram,
         }
-        profiles[f"auto{i}"] = {**AUTO, **card}
+        profiles[f"auto{i}"] = {**AUTO, **card, "server_runs": 1}
         profiles[f"one{i}"] = {**AUTO, **card, "n_parallel": 1, "server_runs": 1}
         cells += [f"{cell}auto{i}", f"{cell}one{i}"]
     f16 = "cuda-linux|qwen4_35b_a3b_iq3xxs_v35|v12|g4|r64|"
@@ -1253,7 +1255,13 @@ def test_one_chat_on_a_16_gb_card_has_autos_context(tmp_path):
         assert H.flag(one, "-c") == H.flag(auto, "-c") == "65536"
         assert H.flag(one, "--spec-type") == H.flag(auto, "--spec-type")
         assert H.flag(off[f"{cell}one{i}"][2], "-c") == "32768"
-        assert on[f"{cell}one{i}"][0]["started"]["reused"]
+        now, ran = (on[f"{cell}{n}{i}"][0]["started"] for n in ("auto", "one"))
+        assert ran["reused"]
+        for key in ("cache_type_kv", "effective_cache_type_kv", "cache_type_kv_auto_stepped"):
+            assert ran[key] == now[key], key
+        assert ran["cache_type_kv"] is None
+        assert ran["cache_type_kv_auto_stepped"] is (H.flag(one, "--cache-type-k") == "q8_0")
+    assert ran["cache_type_kv_auto_stepped"], "the last case is the one with 8 bits"
 
 
 def test_the_arguments_that_stay_beside_autos_plan():
