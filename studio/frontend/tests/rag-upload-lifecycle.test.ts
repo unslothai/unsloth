@@ -308,7 +308,7 @@ test("many files being read ask the server for the first few only, and unchanged
   let status = "running";
   const asked: string[] = [];
   const app = harness({
-    events: async function* () {
+    events: () => {
       throw new Error("RAG stream capacity reached");
     },
     api: {
