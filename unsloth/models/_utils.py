@@ -19159,7 +19159,7 @@ def get_moe_target_modules(model, target_modules = None) -> List[str]:
             if meant & target_set & set(leaves):
                 asked += [f"{name}.{expert_index}" for expert_index in range(len(module))]
 
-    # A regex for some layers names their experts by full path, since a short name reaches every layer.
+    # A regex for some layers needs full expert paths; a short name reaches every layer.
     if asked and len({path.rpartition(".")[0] for path in asked}) < len(every):
         return sorted(asked)
     return sorted(targets)
