@@ -159,13 +159,12 @@ def wrap(stock: Any) -> Any:
             with torch.autocast("cuda", enabled = False):
                 q, k, v = query.float(), key.float(), value.float()
                 return stock(q, k, v, **kwargs).to(torch.float16)
-        mask = attn_mask
-        if mask is not None and mask.is_floating_point():
-            mask = mask.float()
-        per_head = mask is not None and mask.dim() >= 3 and mask.shape[-3] > 1
+        per_head = attn_mask is not None and attn_mask.dim() >= 3 and attn_mask.shape[-3] > 1
 
         def attend(q, k, v, part):
-            few = mask[..., part, :, :] if per_head else mask
+            few = attn_mask[..., part, :, :] if per_head else attn_mask
+            if few is not None and few.is_floating_point():
+                few = few.float()  # here, or every layer keeps a float32 copy until its backward
             return stock(q, k, v, **{**kwargs, "attn_mask": few})
 
         same = query.dim() == key.dim() == value.dim() == 4

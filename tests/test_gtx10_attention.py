@@ -228,6 +228,14 @@ def test_backward_keeps_no_float32_copy(monkeypatch, on_a_gtx10):
     assert sorted(t.data_ptr() for t in kept) == sorted(t.data_ptr() for t in qkv)
 
 
+def test_a_float16_mask_is_kept_as_it_came(monkeypatch, on_a_gtx10):
+    qkv, mask = _qkv(grad = True), torch.zeros(20, 28, dtype = torch.float16)
+    out = G.wrap(STOCK)(*qkv, attn_mask = mask)
+    held = [c.cell_contents for c in out.grad_fn.attend.__closure__]
+    held = [t for t in held if isinstance(t, torch.Tensor)]
+    assert held and all(t is mask for t in held)
+
+
 @pytest.mark.parametrize(
     "trained", [(True, False, False), (False, False, True), (True, True, False)]
 )
