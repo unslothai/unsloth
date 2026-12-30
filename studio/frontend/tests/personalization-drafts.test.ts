@@ -66,6 +66,7 @@ beforeEach(() => {
     {},
   );
   const chat: Props = {
+    getPromptVariablesError: () => null,
     forgetAgentsMd: () => {},
     refreshContextUsage: async () => {},
     useGlobalSystemPromptStore: promptStore,
@@ -212,6 +213,20 @@ test("a value saved elsewhere does not replace the unsaved text, and shows after
     await view.click("cancel");
     assert.equal(view.text(), "from another window");
   }
+});
+
+test("editing a refreshed prompt back to its previous text with a variables draft", async () => {
+  let view = await reopen(sections.prompt);
+  view.find("SystemPromptEditorDialog")[0].props.onDraftChange({ systemVariables: "{}" });
+  await view.settle();
+  view.close();
+  saved.prompt = "new text";
+  view = await reopen(sections.prompt);
+  assert.equal(view.text(), "new text");
+  await view.type("saved prompt");
+  await view.click("save");
+  assert.equal(saved.prompt, "saved prompt");
+  assert.equal(view.has("cancel"), false);
 });
 
 test("Cancel in the prompt's own window brings back what the text box held", async () => {

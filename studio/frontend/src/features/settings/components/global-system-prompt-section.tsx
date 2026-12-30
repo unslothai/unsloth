@@ -47,13 +47,23 @@ export function GlobalSystemPromptSection() {
   );
   const base = usePersonalizationDraftsStore((state) => state.promptBase);
   const refused = usePersonalizationDraftsStore((state) => state.promptConflict);
-  const original = base ?? { systemPrompt, systemVariables: savedVariables };
+  const promptEdited = draft !== null || editorDraft?.systemPrompt !== undefined;
+  const variablesEdited = editorDraft?.systemVariables !== undefined;
+  const editBase = (opened = { systemPrompt, systemVariables: savedVariables }) => ({
+    systemPrompt: promptEdited && base ? base.systemPrompt : opened.systemPrompt,
+    systemVariables: variablesEdited && base ? base.systemVariables : opened.systemVariables,
+  });
+  const original = editBase();
   const text = editorDraft?.systemPrompt ?? draft ?? systemPrompt;
   const systemVariables = editorDraft?.systemVariables ?? savedVariables;
   const variablesDirty = systemVariables !== savedVariables;
   const dirty = text !== systemPrompt || variablesDirty;
 
-  const save = async (value: SystemPromptEditorValue) => {
+  const save = async (input: SystemPromptEditorValue) => {
+    const value = {
+      systemPrompt: promptEdited ? input.systemPrompt : original.systemPrompt,
+      systemVariables: variablesEdited ? input.systemVariables : original.systemVariables,
+    };
     if (variablesDirty && getPromptVariablesError(value.systemVariables)) {
       setEditorOpen(true);
       return;
@@ -174,7 +184,7 @@ export function GlobalSystemPromptSection() {
         onDraftChange={(next) => {
           if (!next) return;
           setDrafts({
-            promptBase: base ?? next.over ?? original,
+            promptBase: editBase(next.over),
             systemPromptEditor: next.systemPrompt === undefined && draft !== null
               ? { ...next, systemPrompt }
               : next,

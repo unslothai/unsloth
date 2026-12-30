@@ -752,11 +752,43 @@ test("a refresh started during initialization wins even when it finishes last", 
   }
 });
 
-for (const update of ["save", "storage", "refresh", "migration", "late save"] as const) {
+test("a direct save retires a failed migration before the next refresh or background write", async () => {
+  freshBrowser();
+  const { saveGlobalPrompt, refreshGlobalPrompt } = await import(
+    "../src/features/settings/hooks/use-device-settings-sync.ts"
+  );
+  useGlobalSystemPromptStore.setState(original);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) =>
+    init?.method === "PUT" ? Response.error() : Response.json(empty);
+  const stop = startClientPreferencesSync();
+  try {
+    await settle();
+    assert.ok(readPending().globalSystemPrompt);
+    globalThis.fetch = realFetch;
+    account = { ...empty, globalSystemPrompt: updated };
+    await saveGlobalPrompt(updated, original);
+    account = { ...empty, globalSystemPrompt: original };
+    await refreshGlobalPrompt();
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "Before");
+    useChatPreferencesStore.getState().setSendShortcut("mod-enter");
+    await settle();
+    assert.deepEqual(puts.slice(1), [{ chat: { sendShortcut: "mod-enter" } }]);
+  } finally {
+    globalThis.fetch = realFetch;
+    stop();
+  }
+});
+
+for (const update of ["save", "storage", "refresh", "migration", "partial", "late save"] as const) {
   test(`a delayed prompt response cannot undo ${update}`, async () => {
     freshBrowser();
     account = { ...empty, globalSystemPrompt: updated };
     const local = update === "migration";
+    if (update === "partial") {
+      account = { ...empty, globalSystemPrompt: { systemPrompt: "After" } };
+      useGlobalSystemPromptStore.setState({ systemVariables: "{}" });
+    }
     if (local) {
       account = empty;
       useGlobalSystemPromptStore.setState(updated);
@@ -786,6 +818,7 @@ for (const update of ["save", "storage", "refresh", "migration", "late save"] as
       await settle();
       assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "After");
       if (local) assert.deepEqual(puts, [{ globalSystemPrompt: updated }]);
+      if (update === "partial") assert.deepEqual(puts, [{ globalSystemPrompt: { systemVariables: "{}" } }]);
     } finally {
       globalThis.fetch = realFetch;
       stop();
