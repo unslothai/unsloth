@@ -10328,6 +10328,13 @@ def _user_chat_template(
         return ""
 
 
+def launched_chat_template(
+    extra_args: Optional[Iterable[str]], override: Optional[str]
+) -> Optional[str]:
+    """The user's template llama-server starts with: arguments beat the model's setting, which beats the env."""
+    return _user_chat_template(extra_args, {}) or override or _user_chat_template((), os.environ)
+
+
 def _reasoning_effort_from_env(env: Mapping[str, str]) -> Optional[str]:
     value = env.get("LLAMA_ARG_REASONING_EFFORT")
     return None if value == "default" else value
@@ -50357,7 +50364,7 @@ class LlamaCppBackend:
             require_reviewed_gguf(
                 model_path,
                 hf_repo or hf_cache_repo_id(model_path),
-                own_template = _user_chat_template(extra_args, os.environ) or chat_template_override,
+                own_template = launched_chat_template(extra_args, chat_template_override),
             )
 
             # Fail fast before killing the live server; an explicit reload retries.

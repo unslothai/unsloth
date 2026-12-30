@@ -230,7 +230,7 @@ def _expression_end(text: str, at: int, close: str) -> int:
 
 
 def _without_comments(text: str) -> str:
-    """Blanks Jinja comments, which are never rendered. Same length, so line numbers stay right."""
+    """Blanks Jinja comments, which are never rendered; one inside a word goes, since the word is rendered whole."""
     if "{#" not in text:
         return text
     parts, kept, at = [], 0, 0
@@ -240,7 +240,9 @@ def _without_comments(text: str) -> str:
             if (end := text.find("#}", start + 2)) < 0:
                 break
             at = end + 2
-            parts += (text[kept:start], re.sub(r"[^\n]", " ", text[start:at]))
+            in_word = start and text[start - 1].isalnum() and text[at : at + 1].isalnum()
+            blank = "" if in_word else re.sub(r"[^\n]", " ", text[start:at])
+            parts += (text[kept:start], blank)
             kept = at
         elif mark in ("{{", "{%"):
             if (at := _expression_end(text, start + 2, "}}" if mark == "{{" else "%}")) < 0:
