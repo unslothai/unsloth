@@ -122,6 +122,15 @@ def test_only_affected_rocm_builds_are_patched(monkeypatch, registry, version, r
     assert torch.compiler.config.cache_key_tag == (CACHE_TAG if installed else "")
 
 
+def test_an_older_unsloth_zoo_keeps_torchs_plan(monkeypatch, registry):
+    from unsloth_zoo import torch_config
+
+    monkeypatch.delattr(torch_config, "tag_inductor_cache")
+    _install(monkeypatch)
+    assert OP not in registry
+    assert torch.compiler.config.cache_key_tag == ""
+
+
 def test_a_failed_probe_keeps_torchs_plan(monkeypatch, registry):
     _install(monkeypatch)
     monkeypatch.setattr(
