@@ -2,16 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Refuse a Studio backend test that names a file whose change does not start its workflow.
-
-Such a file is unreadable in CI (ci_lock_untriggered_paths.py), so the test fails there for every
-pull request once it is merged. #28408 added one this way.
-
-Only a path written as one string is seen, like "frontend/src/lib/source-marks.ts".
-
-Exit codes: 0 = every file is listed, 1 = findings, 2 = usage error.
-Run from repo root: python3 scripts/lint_backend_test_paths.py
-"""
+"""Refuse a Studio backend test that names a file whose change does not start its workflow."""
 
 from __future__ import annotations
 
@@ -28,10 +19,8 @@ from ci_lock_untriggered_paths import trigger_paths, untriggered  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = "studio-backend-ci.yml"
-# Tests that another workflow runs.
 ELSEWHERE = {"test_sandbox_files_and_storage_roots.py": "studio-cross-tests-ci.yml"}
 TEST = re.compile(r"studio/backend/(?:tests|hub/tests)/.+\.py")
-# Where a test starts its paths from.
 BASES = ("", "studio/", "studio/backend/", "studio/frontend/", "studio/frontend/src/")
 PATH = re.compile(r"[\w@.-]+(?:/[\w@.-]+)+")
 QUOTED = re.compile(rf"""["']({PATH.pattern})["']""")
@@ -42,7 +31,6 @@ def _resolve(name: str, files: set[str]) -> list[str]:
 
 
 def named_files(source: str, files: set[str]) -> dict[str, int]:
-    """Those of the files that a string of the source names, with its line."""
     # To parse all the tests takes half a minute.
     if not any(_resolve(name, files) for name in QUOTED.findall(source)):
         return {}
