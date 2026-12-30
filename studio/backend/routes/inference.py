@@ -13190,7 +13190,6 @@ def _remembered_quant(base: str, resolved: tuple) -> tuple:
 
 
 def _resolve_unnamed_quant(base: str, resolved: tuple, current) -> tuple:
-    """Current quant of the repo, else the only one with remembered settings, else the preferred."""
     from core.inference.local_model_resolver import (
         local_gguf_companion_roots,
         resolve_local_gguf_for_switch,
