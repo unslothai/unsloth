@@ -1556,7 +1556,7 @@ def test_unsloth_import_keeps_generated_media(other, monkeypatch, kind):
     assert (Path(tools.reply_workdir(session)) / name).read_bytes() == b"media"
 
 
-@pytest.mark.parametrize("kind", ["relative", "route", "query"])
+@pytest.mark.parametrize("kind", ["relative", "route", "query", "angle", "reference"])
 def test_unsloth_import_keeps_a_link_without_its_original_tool_call(other, monkeypatch, kind):
     from core.inference import tools
 
@@ -1568,20 +1568,25 @@ def test_unsloth_import_keeps_a_link_without_its_original_tool_call(other, monke
         "relative": "my%20report.csv",
         "route": "/api/inference/sandbox/t1/my%20report.csv",
         "query": "/api/inference/sandbox/_/my%20report.csv?session=t1",
-    }[kind]
+    }.get(kind, "/api/inference/sandbox/t1/my%20report.csv")
     sample = f"`[example]({href})`"
+    link, imported = {
+        "angle": ("[report](<{}>)", "my report.csv"),
+        "reference": ("[report][1]\n\n[1]: {}\n\n", "my%20report.csv"),
+    }.get(kind, ("[report]({})", "my%20report.csv"))
+    shown = href.replace("%20", " ") if kind == "angle" else href
     _add_source_reply(
         other,
         monkeypatch,
         "t1-m2",
-        _text(f"[report]({href}) {sample}"),
+        _text(f"{link.format(shown)} {sample}"),
         metadata = None if kind == "route" else {"responseDetails": {"sessionId": "t1"}},
     )
     run_import(unsloth.SOURCE, home = other)
     tid = thread_id_for(unsloth.SOURCE, "t1")
     reply = studio_db.list_chat_messages(tid)[-1]
     session = reply["metadata"]["responseDetails"]["sessionId"]
-    assert reply["content"][0]["text"] == f"[report](my%20report.csv) {sample}"
+    assert reply["content"][0]["text"] == f"{link.format(imported)} {sample}"
     copied = Path(tools.reply_workdir(session))
     assert (copied / "my report.csv").read_bytes() == b"kept"
     assert not (copied / "unrelated.csv").exists()

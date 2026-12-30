@@ -405,8 +405,9 @@ def _relative_routes(text, session, folder):
         scopes.add(f"{session}@{folder or 0}")
 
     def relative(match):
-        path, _, query = match[2].partition("#")[0].partition("?")
-        named = parse_qs(query).get("session", [unquote(match[1])])[0]
+        prefix, owner, target = match.groups()
+        path, _, query = target.partition("#")[0].partition("?")
+        named = parse_qs(query).get("session", [unquote(owner)])[0]
         if (
             named not in scopes
             or ":" in path
@@ -414,11 +415,17 @@ def _relative_routes(text, session, folder):
             or not is_plain_name(unquote(path))
         ):
             return match[0]
-        return path
+        return prefix + path
 
     code = {}
     masked = _mask_code(text, code)
-    updated = re.sub(r"(?<=\]\()/api/inference/sandbox/([^/\s]+)/([^\s)]+)", relative, masked)
+    # Inline, <angle-bracketed> and reference-style destinations.
+    updated = re.sub(
+        r"(\]\(<?|^ {0,3}\[[^\]\n]+\]:[ \t]*<?)/api/inference/sandbox/([^/\s]+)/([^\s)>]+)",
+        relative,
+        masked,
+        flags = re.MULTILINE,
+    )
     return _restore_placeholders(updated, code) if updated != masked else text
 
 
