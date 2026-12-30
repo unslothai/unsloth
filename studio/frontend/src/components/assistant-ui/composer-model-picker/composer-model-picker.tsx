@@ -4997,7 +4997,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         }),
         successMessage: t("composerModelPicker.dialogs.deleted", { model: row.label }),
         disabled: row.loaded || source?.deleteDisabled,
-        onConfirm: () => deleteLocalModel(local.path, local.id),
+        local: { path: local.path, id: local.inventory_id ?? local.id },
+        onConfirm: () => deleteLocalModel(local.path, local.inventory_id ?? local.id),
         onDeleted: () => {
           void inventory.refreshInventory();
           source?.onFoldersChange();

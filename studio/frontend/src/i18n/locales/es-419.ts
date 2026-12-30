@@ -3201,6 +3201,7 @@ export const es419 = {
         datasetsDescription: "Preparar Datasets y sus dependencias para las vistas previas y el procesamiento.",
         mediaLabel: "Modelos de imagen y video",
         mediaDescription: "Preparar Diffusers y las dependencias compartidas de los modelos.",
+        mediaAutomatic: "Se activó automáticamente porque se cargó un modelo de imagen o video en los últimos 14 días.",
         advanced: "Avanzado",
         quantizationLabel: "Verificaciones previas de cuantización de imagen",
         quantizationDescription: "Verificar la compatibilidad antes de cargar por primera vez un modelo de imagen cuantizado. Puede aumentar brevemente el uso de RAM.",
@@ -3285,7 +3286,7 @@ export const es419 = {
         idleUnsaved: "Aún no se guardó.",
         keepKv: "Conservar el contexto del chat entre descargas de memoria",
         keepKvDescription:
-          "Guarda la caché KV antes de liberar el modelo por inactividad, o antes de que un modelo de imagen o video ocupe la GPU, para que los chats reanudados no tengan que volver a leer el historial. Hasta 10 GB en disco.",
+          "Guarda la caché KV antes de liberar el modelo por inactividad, o antes de que un modelo de imagen o video ocupe la GPU, para que los chats reanudados no tengan que volver a leer el historial. Hasta 32 GB en disco.",
         keepKvKeywords:
           "kv cache caché contexto cambio swap reanudar imagen video",
         apiOnly: "Liberar solo los modelos cargados por la API",
@@ -8842,6 +8843,8 @@ export const es419 = {
         "Falló un paso de la comparación; los mensajes restantes no se enviaron.",
       queueProgress: "Mensaje {current} / {total}",
       queuePausedDescription: "No se pudo enviar el siguiente mensaje. Reanuda la cola para volver a intentarlo.",
+      messageNotSent: "Mensaje no enviado",
+      documentFailedDescription: "No se pudo procesar {name}. Aún puedes enviar el mensaje sin ese archivo.",
       messageNotQueued: "El mensaje no se agregó a la cola",
       messageNotQueuedDescription: "El chat o la configuración cambiaron. Envíalo de nuevo.",
       queueStartFailed: "No se pudo iniciar la cola de mensajes",
@@ -10107,6 +10110,9 @@ export const es419 = {
       updating: "Actualizando…",
     },
     deleteImpact: {
+      localCounting: "Comprobando qué archivos pertenecen a este modelo…",
+      localFiles: "Archivos que se eliminarán: {count} ({size})",
+      localKept: "No es parte de este modelo y se queda en la carpeta: {names}",
       namesPair: "{first} y {second}",
       namesMore: "{first}, {second} y {count} más",
       blocked: "Son recursos compartidos que {models} todavía necesita, así que aún no se pueden eliminar. Elimina primero esos modelos.",

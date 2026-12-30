@@ -3053,6 +3053,7 @@ export const zhTW = {
         datasetsDescription: "準備 Datasets 及其相依套件，以供預覽和處理使用。",
         mediaLabel: "圖片與影片模型",
         mediaDescription: "準備 Diffusers 及模型共用的相依套件。",
+        mediaAutomatic: "過去 14 天內載入過圖片或影片模型，因此已自動開啟。",
         advanced: "進階",
         quantizationLabel: "圖片量化預先檢查",
         quantizationDescription: "在首次載入量化圖片模型前檢查支援情況。可能短暫增加 RAM 用量。",
@@ -3125,7 +3126,7 @@ export const zhTW = {
         idleUnsaved: "尚未儲存。",
         keepKv: "卸載後保留聊天上下文",
         keepKvDescription:
-          "在閒置卸載前，或在圖片或影片模型佔用 GPU 前儲存 KV 快取，讓恢復的聊天不必重新讀取記錄。最多佔用 10 GB 磁碟空間。",
+          "在閒置卸載前，或在圖片或影片模型佔用 GPU 前儲存 KV 快取，讓恢復的聊天不必重新讀取記錄。最多佔用 32 GB 磁碟空間。",
         keepKvKeywords:
           "KV 快取 上下文 交換 恢復 圖片 影片 kv cache context swap resume image video",
         apiOnly: "只卸載由 API 載入的模型",
@@ -8384,6 +8385,8 @@ export const zhTW = {
       queueStoppedDescription: "某個比較步驟失敗，其餘提示詞未傳送。",
       queueProgress: "提示詞 {current} / {total}",
       queuePausedDescription: "無法傳送下一則提示詞。請繼續佇列以重試。",
+      messageNotSent: "訊息未傳送",
+      documentFailedDescription: "無法處理 {name}。你仍可以不附上此檔案傳送。",
       messageNotQueued: "訊息未加入佇列",
       messageNotQueuedDescription: "聊天或設定已變更。請重新傳送。",
       queueStartFailed: "無法啟動提示詞佇列",
@@ -9608,6 +9611,9 @@ export const zhTW = {
       updating: "正在更新…",
     },
     deleteImpact: {
+      localCounting: "正在檢查哪些檔案屬於此模型…",
+      localFiles: "將刪除的檔案：{count} 個（{size}）",
+      localKept: "不屬於此模型，會留在資料夾中：{names}",
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 及其他 {count} 個",
       blocked: "這些是 {models} 仍需要的共用資源，因此暫時無法移除。請先刪除那些模型。",

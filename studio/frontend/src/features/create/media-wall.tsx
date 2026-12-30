@@ -39,7 +39,7 @@ import { recordKind, recordTitle } from "@/features/audio/records/use-record";
 import { ClipArt, members } from "@/features/audio/simple/clip-list";
 import { useSeenSound } from "@/features/audio/simple/item-wave";
 import { Wave } from "@/features/audio/simple/wave";
-import { usePlayback } from "@/features/library/audio-playback";
+import { usePlaybackOf } from "@/features/library/audio-playback";
 import {
   downloadLibraryItems,
   editLibraryImage,
@@ -142,6 +142,7 @@ export interface WallPending {
   ratio: number;
   label: string;
   progress: number | null;
+  run?: string;
   steps?: readonly [done: number, total: number];
   left?: string;
   preview?: string;
@@ -174,7 +175,7 @@ export function PendingTile({
   tile,
   onOpen,
 }: { tile: WallPending; onOpen?: () => void }) {
-  const { progress, steps, left, preview, label } = tile;
+  const { progress, run, steps, left, preview, label } = tile;
   return (
     <div
       data-testid="wall-pending"
@@ -197,6 +198,12 @@ export function PendingTile({
         <span aria-hidden={true} className="min-w-0 truncate">
           {steps ? (
             <>
+              {run && (
+                <span className="@max-[20rem]/tile:hidden">
+                  <span className="inline-block max-w-56 truncate align-bottom">{run}</span>
+                  {" · "}
+                </span>
+              )}
               <span className="@max-[12rem]/tile:hidden">{`Step ${steps[0]} of ${steps[1]}`}</span>
               <span className="@min-[12rem]/tile:hidden">{steps.join("/")}</span>
               {left && ` · ${left}`}
@@ -560,9 +567,8 @@ const WallTile = memo(function WallTile({
 function SoundTile({ item }: { item: LibraryItem }) {
   const items = useLibraryStore((s) => s.items);
   const all = useMemo(() => members(item, items), [item, items]);
-  const { track, playing, ended } = usePlayback();
+  const playback = usePlaybackOf(item.id);
   const [box, sound] = useSeenSound(item);
-  const loaded = track?.id === item.id && !ended;
   const length = item.audio?.durationS ?? item.media?.durationS ?? sound?.seconds ?? null;
   return (
     <span ref={box} className="absolute inset-0 block text-white">
@@ -571,8 +577,8 @@ function SoundTile({ item }: { item: LibraryItem }) {
       <Wave
         sound={sound}
         length={length}
-        loaded={loaded}
-        playing={loaded && playing}
+        loaded={playback !== "off"}
+        playing={playback === "playing"}
         height={64}
         name={recordTitle(item)}
         className="absolute! inset-x-4 top-[38%] -translate-y-1/2 [&>div:first-child]:opacity-55!"
@@ -1238,6 +1244,15 @@ export function MediaWall({
     () => inOwnOrder && new Set(order.map(wallMedia)).size === 1,
     [order, inOwnOrder],
   );
+  const moving = useRef(false);
+  const move = useCallback((id: string, afterId: string | null) => {
+    const stack = stacks.find(({ item }) => item.id === id);
+    if (!stack || moving.current) return;
+    moving.current = true;
+    void moveOnWall(tileMoves(stack, afterId, all)).finally(() => {
+      moving.current = false;
+    });
+  }, [stacks, all]);
   const dragProps = (id: string) => ({
     draggable: true,
     onDragStart: (event: DragEvent<HTMLElement>) => {
@@ -1273,9 +1288,7 @@ export function MediaWall({
       const rest = order.filter((other) => other !== from);
       const at = rest.indexOf(cue.id) + (cue.after ? 1 : 0);
       if (cue.id === from || order[at] === from) return;
-      const stack = stacks.find(({ item }) => item.id === from);
-      if (!stack) return;
-      void moveOnWall(tileMoves(stack, rest[at - 1] ?? null, all));
+      move(from, rest[at - 1] ?? null);
     },
   });
 
@@ -1368,6 +1381,7 @@ export function MediaWall({
         onPick={pickOne}
         onExample={onExample && takeExample}
         onLeave={leaveOne}
+        onMove={sortable ? move : null}
         onRemove={() => {
           if (example) void removeExample(example.id);
           else if (item) void deleteFromWall(tileMembers(item, all));
@@ -1605,10 +1619,7 @@ export function MediaWall({
                   ),
                 );
             }}
-            onDownload={() => {
-              if (pickedItems.length > 0) void downloadLibraryItems(pickedItems);
-              pickedExamples.forEach(downloadExample);
-            }}
+            onDownload={() => void downloadLibraryItems(pickedItems, pickedExamples)}
             onArchive={
               pickedItems.length > 0
                 ? () =>

@@ -337,6 +337,36 @@ PROFILES = {
             "Shared Usage": 300,
         },
     },
+    "radeon_commit": {
+        "ctx": 524288,
+        "total_mib": 8176,
+        "free_mib": 8026,
+        "ram_mib": 65143,
+        "avail_mib": 20153,
+        "commit_mib": (24000, 68990),
+        "pagefile_growth": 0,
+        "wddm": {
+            "own": 8176,
+            "Dedicated Usage": 3100,
+            "Shared Usage": 0,
+            "Total Committed": 3100,
+        },
+    },
+    "commit_none": {
+        "load_mode": "none",
+        "total_mib": 8176,
+        "free_mib": 8026,
+        "ram_mib": 65143,
+        "avail_mib": 49007,
+        "commit_mib": (20000, 65143),
+        "pagefile_growth": 0,
+        "wddm": {
+            "own": 8176,
+            "Dedicated Usage": 3100,
+            "Shared Usage": 0,
+            "Total Committed": 3100,
+        },
+    },
     "xtx_filled": {
         "total_mib": 24560,
         "free_mib": 24410,
@@ -1099,6 +1129,10 @@ def cells(full = None):
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 32, 4, 64, "vk_nvidia_64k")
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 112, 4, 32, "strix_win")
     add("rocm-win", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "xtx_filled")
+    for group in ("rocm-win", "vulkan-win"):
+        add(group, "qwen38_27b_q4kxl", 8, 4, 64, "radeon_commit")
+        add(group, "qwen4_35b_a3b_q4kxl", 8, 4, 64, "commit_none")
+    add("rocm-win", "nemochonk_95b_a7b_q4kxl", 8, 4, 64, "commit_none")
     for model in (
         "nemochonk_95b_a7b_q4kxl",
         "qwen4_35b_a3b_q4kxl",
@@ -2120,19 +2154,31 @@ def _hide_sidecars(
     def _hidden(name):
         return any(fnmatch.fnmatchcase(name, pat) for pat in hide)
 
+    stem = re.sub(r"(-00001-of-\d+)?\.gguf$", "", rel.rsplit("/", 1)[1])
+
+    def _renamed(name):
+        own = prof.get("rename")
+        return own + name[len(stem) :] if own and name.startswith(stem) else name
+
     for here, dirs, files in os.walk(src):
         dirs[:] = [d for d in dirs if not _hidden(d)]
         target = os.path.join(dst, os.path.relpath(here, src))
         os.makedirs(target, exist_ok = True)
         for name in files:
-            if not _hidden(name) and not os.path.exists(os.path.join(target, name)):
-                os.link(os.path.join(here, name), os.path.join(target, name))
+            as_name = _renamed(name)
+            if not _hidden(name) and not os.path.exists(os.path.join(target, as_name)):
+                os.link(os.path.join(here, name), os.path.join(target, as_name))
     q8 = os.path.join(dst, "mmproj-Q8_0.gguf")
     if prof.get("q8_mmproj") and not os.path.exists(q8):
         from _sparse_file import extend_sparse
         with open(q8, "wb") as f:
             extend_sparse(f, 640 * MIB)
-    return os.path.join(os.path.dirname(dst), rel)
+    return os.path.join(os.path.dirname(dst), os.path.dirname(rel), _renamed(os.path.basename(rel)))
+
+
+def _torch_device():
+    from utils.hardware import get_device
+    return get_device().value
 
 
 def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadRequest, ModelConfig, B):
@@ -2167,6 +2213,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     other_cache = PROFILES[cell["profile"]].get("other_cache_mib")
     if other_cache:
         L.LlamaCppBackend._other_sized_cache_mib = lambda self: other_cache
+    if PROFILES[cell["profile"]].get("other_server"):
+        L.LlamaCppBackend._other_servers_running = lambda self: True
 
     if torch is not None:
         if vendor == "cuda":
@@ -2213,6 +2261,28 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             fakes = dict(is_available = lambda: False, device_count = lambda: 0)
         for fn, v in fakes.items():
             setattr(torch.cuda, fn, v)
+        if PROFILES[cell["profile"]].get("torch_xpu"):
+            import types
+
+            import utils.hardware.hardware as xpu_hw
+
+            props = types.SimpleNamespace(
+                name = "Intel(R) Arc(TM) Graphics", total_memory = total * MIB, device_id = 0x7D55
+            )
+            torch.xpu = types.SimpleNamespace(
+                is_available = lambda: True,
+                device_count = lambda: 1,
+                current_device = lambda: 0,
+                get_device_properties = lambda *x, **k: props,
+                get_device_name = lambda *x, **k: props.name,
+                mem_get_info = lambda *x, **k: (free * MIB, total * MIB),
+                memory_allocated = lambda *x, **k: 0,
+                memory_reserved = lambda *x, **k: 0,
+                is_initialized = lambda: False,
+                is_bf16_supported = lambda *x, **k: True,
+                empty_cache = lambda: None,
+            )
+            xpu_hw.DEVICE = xpu_hw.DeviceType.XPU
 
     vm = collections.namedtuple(
         "svmem", "total available percent used free active inactive buffers cached shared slab"
@@ -2238,6 +2308,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         # (available, limit) MiB of Windows commit.
         HM.windows_commit_mib = lambda *x, **k: tuple(commit)
         L._windows_host_commit_headroom_mib = lambda *x, **k: commit[0]
+    if "commit_over_mib" in PROFILES[cell["profile"]]:
+        L._WINDOWS_COMMIT_CLEARLY_OVER_MIB = PROFILES[cell["profile"]]["commit_over_mib"]
     NV._nvidia_smi_executable = lambda: "nvidia-smi"
     if vendor == "cuda":
         integrated = bool(PROFILES[cell["profile"]].get("integrated"))
@@ -2875,6 +2947,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             reused = backend.adopt_load_intent_if_matched(intent),
             requested_n_ctx = backend.requested_n_ctx,
             cache_type_kv = backend.cache_type_kv,
+            effective_cache_type_kv = backend.effective_cache_type_kv,
+            cache_type_kv_auto_stepped = backend.cache_type_kv_auto_stepped,
             context_length = backend.context_length,
             max_context_length = backend.max_context_length,
             warning = backend.last_load_warning,
@@ -2887,6 +2961,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         cell = cell,
         argv = caught.get("argv"),
         env_added = caught.get("env_added"),
+        torch_device = _torch_device(),
         env_removed = caught.get("env_removed"),
         droppable_load_mode = list(backend._fit_load_mode_flags),
         retry_argv = caught.get("retry_argv"),

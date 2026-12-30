@@ -2,7 +2,13 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Badge } from "@/components/ui/badge";
-import { type ReactElement, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactElement,
+  memo,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { AvailableVariableEntry } from "../../utils/variables";
 
 type AvailableReferencesInlineProps = {
@@ -11,7 +17,7 @@ type AvailableReferencesInlineProps = {
 
 const MAX_ROWS = 2;
 
-export function AvailableReferencesInline({
+export const AvailableReferencesInline = memo(function AvailableReferencesInline({
   entries,
 }: AvailableReferencesInlineProps): ReactElement | null {
   const [expanded, setExpanded] = useState(false);
@@ -129,4 +135,4 @@ export function AvailableReferencesInline({
       </div>
     </div>
   );
-}
+});

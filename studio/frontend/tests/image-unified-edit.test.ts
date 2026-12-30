@@ -10,12 +10,14 @@ import {
   conditionedRequestFields,
   maxAdditionalImages,
   presetsWithin,
+  processorEditNote,
   raiseToEditResolution,
   resolveEditSize,
   restoreInputsNote,
   seedMatchResolution,
   seedReferenceResolution,
   sizeAfterReference,
+  smallEditStart,
   withLocalizedHint,
   withTransparencyPrompt,
 } from "../src/features/images/edit-conditioning.ts";
@@ -176,6 +178,41 @@ test("an edit's Match Image 1 size seeds from the family's edit resolution, not 
   assert.equal(seedMatchResolution(512, undefined, 2048), 512);
 });
 
+type EditingStatus = NonNullable<Parameters<typeof smallEditStart>[0]>;
+const onProcessor = (family: string, editResolution: number | null = 512, small = true): EditingStatus => ({
+  loaded: true,
+  device: "cpu",
+  family,
+  default_size: small ? { width: 512, height: 512 } : null,
+  conditioning: { edit_output_resolution: editResolution } as EditingStatus["conditioning"],
+});
+
+test("on the processor an edit starts at 512, on a card at the model's own edit size", () => {
+  const start = (status: EditingStatus) =>
+    seedMatchResolution(smallEditStart(status) ?? 1024, status.conditioning?.edit_output_resolution, 2752);
+  const onCard = (family: string, editResolution: number | null) => ({
+    ...onProcessor(family, editResolution, false),
+    device: "cuda",
+  });
+  assert.equal(start(onProcessor("flux.3-klein")), 512);
+  assert.equal(start(onProcessor("qwen-image-2.1")), 512);
+  assert.equal(start(onProcessor("qwen-image-edit", null, false)), 1024);
+  assert.equal(start(onCard("flux.3-klein", null)), 1024);
+  assert.equal(start(onCard("qwen-image-2.1", 2048)), 2048);
+  assert.equal(smallEditStart(onProcessor("minimax-h3-image", null)), null);
+});
+
+test("the page says before the run how long an edit takes, only on the processor", () => {
+  const note = (status: EditingStatus, width: number, height: number) => processorEditNote(status, { width, height });
+  assert.match(note(onProcessor("flux.3-klein"), 448, 576)?.title ?? "", /start small, at about 512 px/);
+  assert.match(note(onProcessor("flux.3-klein"), 1024, 1024)?.description ?? "", /At 1024x1024 an edit takes roughly 6 times/);
+  assert.match(note(onProcessor("qwen-image-2.1"), 2048, 2048)?.description ?? "", /roughly 37 times .* more memory/);
+  assert.match(note(onProcessor("minimax-h3-image", null), 2048, 2048)?.description ?? "", /always edits at a large size/);
+  assert.match(note(onProcessor("qwen-image-edit", null, false), 1024, 1024)?.description ?? "", /smaller picture is much quicker/);
+  assert.equal(note({ ...onProcessor("flux.3-klein"), device: "cuda" }, 1024, 1024), null);
+  assert.equal(note({ ...onProcessor("flux.3-klein"), loaded: false }, 512, 512), null);
+});
+
 test("Reference raises a size below the family's edit resolution once, keeping the aspect", () => {
   const limits = { multiple: 32, maxSide: 2752, maxPixels: 2400 * 1792 };
   assert.deepEqual(raiseToEditResolution(1024, 1024, 2048, limits), { width: 2048, height: 2048 });
@@ -184,6 +221,7 @@ test("Reference raises a size below the family's edit resolution once, keeping t
   assert.equal(raiseToEditResolution(2048, 2048, 2048, limits), null);
   assert.equal(raiseToEditResolution(2400, 1792, 2048, limits), null);
   assert.equal(raiseToEditResolution(1024, 1024, null, limits), null);
+  assert.equal(raiseToEditResolution(512, 512, 512, limits), null);
 });
 
 test("leaving Reference puts back the Create size the raise replaced, unless it was changed", () => {

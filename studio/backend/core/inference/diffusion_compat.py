@@ -335,8 +335,9 @@ def klein_base_for_pick(
     if got in (None, want):
         return base
     fits = [b for b in (fam.base_repo, *fam.named_variant_bases) if flux2_base_inner_dim(b) == got]
-    leaf = Path(str(gguf_filename)).name.lower()
-    undistilled = "klein-base" in (base or "").lower() or "base" in re.split(r"[^a-z0-9]+", leaf)
+    from .diffusion_file_recipe import named_base
+
+    undistilled = "klein-base" in (base or "").lower() or named_base(gguf_filename)
     return next((b for b in fits if ("klein-base" in b.lower()) == undistilled), base)
 
 

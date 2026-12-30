@@ -2986,6 +2986,7 @@ export const ja = {
         datasetsDescription: "プレビューや処理に使用する Datasets とその依存ライブラリを準備します。",
         mediaLabel: "画像・動画モデル",
         mediaDescription: "Diffusers とモデルで共有する依存ライブラリを準備します。",
+        mediaAutomatic: "過去 14 日以内に画像または動画モデルが読み込まれたため、自動的にオンになっています。",
         advanced: "詳細設定",
         quantizationLabel: "画像量子化の事前チェック",
         quantizationDescription: "量子化された画像モデルを初めて読み込む前に、対応状況を確認します。RAM 使用量が一時的に増える場合があります。",
@@ -3052,7 +3053,7 @@ export const ja = {
           "API リクエストで指定された未ダウンロードの GGUF を取得します。API キーを持つ人なら誰でもディスクと帯域を消費できるようになります。",
         keepKv: "アンロードをまたいでチャットのコンテキストを保持",
         keepKvDescription:
-          "アイドル時の自動アンロードの前、または画像や動画のモデルが GPU を使う前に KV キャッシュを保存し、再開したチャットが履歴を読み直さずに済むようにします。ディスク使用量は最大 10 GB です。",
+          "アイドル時の自動アンロードの前、または画像や動画のモデルが GPU を使う前に KV キャッシュを保存し、再開したチャットが履歴を読み直さずに済むようにします。ディスク使用量は最大 32 GB です。",
         keepKvKeywords: "kv キャッシュ コンテキスト 切り替え 再開 画像 動画",
         apiOnly: "API が読み込んだモデルのみアンロード",
         apiOnlyDescription:
@@ -8267,6 +8268,8 @@ export const ja = {
       queueStoppedDescription: "比較のステップが失敗したため、残りのプロンプトは送信されませんでした。",
       queueProgress: "プロンプト {current} / {total}",
       queuePausedDescription: "次のメッセージを送信できませんでした。キューを再開してもう一度お試しください。",
+      messageNotSent: "メッセージは送信されていません",
+      documentFailedDescription: "{name} を処理できませんでした。このファイルなしでも送信できます。",
       messageNotQueued: "メッセージをキューに追加できませんでした",
       messageNotQueuedDescription: "チャットまたは設定が変更されました。もう一度送信してください。",
       queueStartFailed: "メッセージキューを開始できませんでした",
@@ -9502,6 +9505,9 @@ export const ja = {
       updating: "更新中…",
     },
     deleteImpact: {
+      localCounting: "このモデルのファイルを確認しています…",
+      localFiles: "削除されるファイル: {count} ({size})",
+      localKept: "このモデルのものではないため、フォルダーに残ります: {names}",
       namesPair: "{first} と {second}",
       namesMore: "{first}、{second} ほか {count} 件",
       blocked: "これらは {models} がまだ必要とする共有アセットのため、まだ削除できません。先にそれらのモデルを削除してください。",

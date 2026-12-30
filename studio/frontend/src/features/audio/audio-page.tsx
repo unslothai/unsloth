@@ -178,7 +178,7 @@ import {
   toolsOf,
   toolsOfLoaded,
 } from "./model-tools";
-import { useAudioCatalog, useAudioSearch } from "./hooks/use-audio-catalog";
+import { searchAudioAgain, useAudioCatalog, useAudioSearch } from "./hooks/use-audio-catalog";
 import {
   referenceTranscript,
   useAudioCloneStore,
@@ -380,6 +380,10 @@ const NOT_MAKING: readonly WallPending[] = [];
 const READY_MADE = STARTERS.speak[0];
 const ANY_LANGUAGE_STT = `${AUDIO_CPP_REPO}/Qwen3-ASR-0.6B-GGUF`;
 const SPOKEN: ReadonlySet<string> = new Set(["speak", "clone", "music", "edit"]);
+const keepSide = (tool: SimpleTool) => {
+  if (pairOf(tool))
+    useSimpleMode.setState(({ sides }) => ({ sides: { ...sides, [tabOf(tool)]: tool } }));
+};
 const focusText = (tool: AudioWorkflowId) =>
   setTimeout(() => {
     const id = tool === "edit" ? EDIT_CHANGES_FIELD_ID : MAIN_FIELD;
@@ -423,12 +427,12 @@ export function AudioPage({
   toolRef.current = toolKey;
   const transcriptWaits = useRef(false);
   const sttFetchStopped = useRef(() => {});
+  const voicesOpen = useVoicesPage(({ open }) => open);
+  const chosen = useAudioWorkspaceStore((state) => state.workflowChosen);
   useEffect(() => {
-    if (pairOf(toolKey))
-      useSimpleMode.setState(({ sides }) => ({
-        sides: { ...sides, [tabOf(toolKey)]: toolKey },
-      }));
-  }, [toolKey]);
+    // The page starts on speak and Voices runs on it: neither is a side anyone picked.
+    if (chosen && !voicesOpen) keepSide(toolKey);
+  }, [toolKey, voicesOpen, chosen]);
   const { rootStyle: railRootStyle } = useMediaRailWidth("audio");
   const tourSteps = useMemo(
     () => buildAudioTourSteps(pageWorkflow === "transcribe"),
@@ -1014,9 +1018,9 @@ export function AudioPage({
     [transitionWorkflow, runBusy, handleSendToConvert, takeTranscribeSource, ttsWorkflow, arrive],
   );
   const writeInCreate = useCallback(
-    (text: string) =>
+    (text: string, before = readLastPrompt(ttsDraftKey("prompt", "speak"))) =>
       replaceText({
-        before: readLastPrompt(ttsDraftKey("prompt", "speak")),
+        before,
         text,
         put: (words) => setPrompt(words, "speak"),
       }),
@@ -1416,7 +1420,6 @@ export function AudioPage({
   useEffect(() => {
     if (!transcribeRepo && firstHere) setLastSttRepo(firstHere);
   }, [transcribeRepo, firstHere, setLastSttRepo]);
-  const voicesOpen = useVoicesPage(({ open }) => open);
   const setVoicesOpen = showVoices;
   const [voiceLine, setVoiceLine] = useState("");
   const [asks, setAsks] = useState<Partial<Record<SimpleTool, "choose" | "run">>>({});
@@ -1968,7 +1971,7 @@ export function AudioPage({
     setAsk("transcribe", "run");
   };
   generateShortcut.current = () => {
-    if (useCreateView.getState().dictating) return;
+    if (storyOpen || useCreateView.getState().dictating) return;
     if (mode === "transcribe") {
       if (transcribeSource && (!sttHere || busy === "generating")) pressTranscribe();
       else if (canTranscribe) handleTranscribe();
@@ -2033,12 +2036,18 @@ export function AudioPage({
       ],
       onSearch: setPickerQuery,
       searching: audioSearch.searching,
+      error: audioSearch.error,
+      onRetry: () => {
+        if (pickerQuery !== null) searchAudioAgain(pickerQuery);
+      },
     };
   }, [
     audioCatalog.rows,
     audioCatalog.runtimeSpecs,
     audioSearch.rows,
     audioSearch.searching,
+    audioSearch.error,
+    pickerQuery,
     toolKey,
     pagePrefs,
   ]);
@@ -2457,6 +2466,7 @@ export function AudioPage({
     },
     value: wallOpen ? "" : tabOf(pageTool),
     onPick: (id: string) => {
+      if (!voicesOpen) keepSide(toolKey);
       const pair = pairOf(id as PageTool);
       openTool(pair ? (useSimpleMode.getState().sides[id] ?? pair[0].id) : id);
     },
@@ -2979,12 +2989,10 @@ export function AudioPage({
                 event.target.value = "";
               }}
             />
-            {simpleVoice && <VoiceChip
-              voice={simpleVoice}
-              tight={speechHint !== null || saysHow || connection !== null} />}
+            {sideSwitch}
+            {simpleVoice && <VoiceChip voice={simpleVoice} tight={speechHint !== null} />}
             <StartChips
               hint={speechHint}
-              tight={marks.toggle !== null || saysHow || longName}
               onStory={() => setStoryOpen("story")}
               onPodcast={() => setStoryOpen("podcast")}
             />
@@ -3257,6 +3265,7 @@ export function AudioPage({
                 onView={setViewing}
                 onUse={(text) => {
                   if (job === "design") useSimpleMode.getState().setVoice(text);
+                  else if (ttsWorkflow === "speak") writeInCreate(text, prompt);
                   else setIdeasPrompt(text);
                   focusText(ttsWorkflow);
                 }}

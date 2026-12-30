@@ -24,7 +24,8 @@ const {
 const { copyChatEditedSamplingKeys } = await import(
   "../src/features/chat/utils/chat-edited-sampling-keys.ts"
 );
-const { sanitizeThreadScopedSettings } = await import(
+const { resolveQwenThinkingParams } = await import("../src/features/chat/utils/qwen-sampling-table.ts");
+const { sanitizeThreadScopedSettings, withRunThreadScopedSettings } = await import(
   "../src/features/chat/utils/thread-scoped-settings.ts"
 );
 
@@ -40,6 +41,7 @@ const QWEN_PARAMS_URL = new URL(
 const GEMMA = "unsloth/gemma-4-E2B-it-GGUF";
 const LLAMA = "unsloth/Llama-3.2-1B-Instruct-GGUF";
 const QWEN = "unsloth/Qwen3.5-9B-GGUF";
+const CONNECTED = "external::provider::model";
 const CONTEXT = 8192;
 const RECOMMENDED: Record<string, Record<string, number>> = {
   [GEMMA]: { temperature: 1, top_p: 0.95, top_k: 64, min_p: 0, presence_penalty: 0 },
@@ -55,6 +57,10 @@ type State = Record<string, (...args: never[]) => unknown> & {
 
 interface Store {
   useChatRuntimeStore: { getState: () => State };
+  CROSS_WINDOW_EDIT_KEY: string;
+  withChatOwnedSettings: (state: State) => State;
+  withLoadedModelOverrides: (run: State, live: State) => State;
+  takeTemporaryChatSettings: (threadId: string) => unknown;
   beginThreadScopedPairing: (threadId: string) => void;
   awaitStartedThreadScopedSettingsWrites: () => Promise<void>;
 }
@@ -187,6 +193,404 @@ test("a temperature set with no chat open still carries over to the next model",
   await w.drain();
   assert.equal(w.state().params.temperature, 0.2);
   assert.deepEqual(w.state().presetEditedKeys, ["temperature"]);
+});
+
+for (const startup of [true, false]) {
+  test(`a slider edited before sending in ${startup ? "the startup draft" : "New chat"} stays with that chat`, async (t) => {
+    const w = await world(t);
+    w.load(QWEN);
+    if (startup) w.state().setActiveThreadId("A" as never);
+    const value = startup ? 0 : 0.7;
+    w.moveTemperature(value);
+    if (!startup) {
+      w.state().setActiveThreadId("A" as never, { fromDraft: true, draftMaterialized: true } as never);
+    }
+    w.open("A");
+    await w.drain();
+
+    const saved = threadRows.rows.get("A");
+    assert.equal(saved?.temperature, value);
+    assert.equal(saved?.temperatureEdited, true);
+    assert.equal(saved?.topP, undefined);
+    assert.equal(saved?.topPEdited, undefined);
+
+    w.newChat();
+    assert.equal(w.state().params.temperature, value);
+    w.moveTemperature(1.75);
+    await w.drain();
+    w.open("A");
+    assert.equal(w.state().params.temperature, value);
+    w.think(false);
+    await w.drain();
+    assert.equal(w.state().params.temperature, value);
+    assert.equal(w.state().params.topP, 0.8);
+    w.newChat();
+    assert.equal(w.state().params.temperature, 1.75);
+  });
+}
+
+type World = Awaited<ReturnType<typeof world>>;
+
+function sendUnread(w: World, id = "A") {
+  w.state().setActiveThreadId(id as never, { fromDraft: true, draftMaterialized: true } as never);
+  w.mod.beginThreadScopedPairing(id);
+}
+
+function sendFirst(w: World, id = "A") {
+  sendUnread(w, id);
+  w.open(id);
+}
+
+function moveBack(w: World) {
+  w.moveTemperature(0.2);
+  w.state().setActivePresetSource("builtin-default" as never, "temperature" as never);
+  w.state().setParams({ ...w.state().params, temperature: 1 } as never);
+}
+
+function startLoading(w: World, id: string) {
+  const pick = { id, ggufVariant: null, nativePathToken: null };
+  const lease = w.state().beginModelLoading("load" as never);
+  assert.ok(lease);
+  w.state().setLoadingModelPick(pick as never);
+  return ({ stopped = false } = {}) => {
+    if (!stopped) w.load(id);
+    w.state().clearLoadingModelPick(pick as never);
+    w.state().endModelLoading(lease as never);
+  };
+}
+
+test("every slider moved in the draft is saved, and a released one is not", async (t) => {
+  const w = await world(t);
+  w.load(QWEN);
+  const moved = { temperature: 0.2, topP: 0.5, topK: 30, minP: 0.05, presencePenalty: 0.4 };
+  for (const [key, value] of Object.entries(moved)) w.move(key, value);
+  w.state().releasePresetEditedKeys(["topK"] as never);
+  sendFirst(w);
+  await w.drain();
+  const { topK, ...kept } = moved;
+  const saved = threadRows.rows.get("A") as Record<string, unknown>;
+  for (const [key, value] of Object.entries(kept)) {
+    assert.equal(saved[key], value, key);
+    assert.equal(saved[`${key}Edited`], true, key);
+  }
+  assert.equal(saved.topK, undefined);
+});
+
+function rememberFor(w: World, id = QWEN) {
+  if (id === QWEN) w.load(id);
+  else w.state().setCheckpoint(id as never);
+  w.moveTemperature(0.8);
+  w.load(GEMMA);
+  w.state().resetDraftChatSettings();
+}
+
+const DRAFTS: Record<string, { run: (w: World) => void; saved: number | undefined; edited?: boolean }> = {
+  "moved, then another model picked": {
+    run: (w) => { w.load(GEMMA); w.moveTemperature(0.2); w.load(QWEN); sendFirst(w); },
+    saved: 0.2,
+  },
+  "moved, then a model with its own value tried and left again": {
+    run: (w) => { rememberFor(w); w.moveTemperature(0.2); w.load(QWEN); w.load(GEMMA); sendFirst(w); },
+    saved: 0.2,
+  },
+  "moved before any model is loaded": {
+    run: (w) => { w.moveTemperature(0.2); w.load(QWEN); sendFirst(w); },
+    saved: 0.2,
+  },
+  "moved and sent with no model, before one with its own value loads": {
+    run: (w) => { rememberFor(w); w.state().clearCheckpoint(); w.moveTemperature(0.2); sendFirst(w); w.load(QWEN); },
+    saved: 0.2,
+  },
+  "moved during a load and sent after it": {
+    run: (w) => { w.load(GEMMA); const end = startLoading(w, QWEN); w.moveTemperature(0.2); end(); sendFirst(w); },
+    saved: 0.2,
+  },
+  "moved and sent during a load": {
+    run: (w) => { w.load(GEMMA); const end = startLoading(w, QWEN); w.moveTemperature(0.2); sendFirst(w); end(); },
+    saved: 0.2,
+  },
+  "moved and sent during a load that is then stopped": {
+    run: (w) => { w.load(GEMMA); const end = startLoading(w, QWEN); w.moveTemperature(0.2); sendFirst(w); end({ stopped: true }); },
+    saved: 0.2,
+  },
+  "moved and sent during a load, then left before it ends": {
+    run: (w) => {
+      w.load(GEMMA);
+      const end = startLoading(w, QWEN);
+      w.moveTemperature(0.2);
+      sendFirst(w);
+      w.newChat();
+      end();
+    },
+    saved: 0.2,
+  },
+  "moved, then a connected model picked": {
+    run: (w) => { w.load(GEMMA); w.moveTemperature(0.2); w.state().setCheckpoint(CONNECTED as never); sendFirst(w); },
+    saved: 0.2,
+  },
+  "moved back, then moved again before the chat's settings are read": {
+    run: (w) => {
+      w.load(GEMMA);
+      moveBack(w);
+      sendUnread(w);
+      w.moveTemperature(0.5);
+      w.open("A");
+    },
+    saved: 0.5,
+  },
+  "moved in the startup draft, then another page visited": {
+    run: (w) => {
+      w.load(GEMMA);
+      w.state().setActiveThreadId("A" as never);
+      w.moveTemperature(0.2);
+      w.newChat();
+      w.open("A");
+    },
+    saved: 0.2,
+  },
+  "moved back to where it was": {
+    run: (w) => { w.load(GEMMA); moveBack(w); sendFirst(w); },
+    saved: 1,
+    edited: false,
+  },
+  "moved back, then moved there again before the chat's settings are read": {
+    run: (w) => {
+      w.load(GEMMA);
+      moveBack(w);
+      sendUnread(w);
+      w.moveTemperature(0.5);
+      w.moveTemperature(1);
+      w.open("A");
+    },
+    saved: 1,
+  },
+  "moved back and sent while another model loads": {
+    run: (w) => {
+      w.load(GEMMA);
+      moveBack(w);
+      const end = startLoading(w, QWEN);
+      sendFirst(w);
+      end();
+      assert.equal(w.state().params.temperature, 0.6);
+    },
+    saved: undefined,
+  },
+  "moved during a load that was stopped": {
+    run: (w) => { w.load(GEMMA); const end = startLoading(w, QWEN); w.moveTemperature(0.2); end({ stopped: true }); sendFirst(w); },
+    saved: undefined,
+  },
+  "moved back and sent with no model loaded": {
+    run: (w) => {
+      w.load(GEMMA);
+      w.state().clearCheckpoint();
+      moveBack(w);
+      sendFirst(w);
+      w.load(QWEN);
+      assert.equal(w.state().params.temperature, 0.6);
+    },
+    saved: undefined,
+  },
+  "replaced by the next model's own value": {
+    run: (w) => { rememberFor(w); w.moveTemperature(0.2); w.load(QWEN); sendFirst(w); },
+    saved: undefined,
+  },
+  "replaced by a connected model's own value": {
+    run: (w) => {
+      rememberFor(w, CONNECTED);
+      w.moveTemperature(0.2);
+      w.state().setCheckpoint(CONNECTED as never);
+      assert.equal(w.state().params.temperature, 0.8);
+      sendFirst(w);
+    },
+    saved: undefined,
+  },
+  "sent during a load, then replaced by that model's own value": {
+    run: (w) => { rememberFor(w); w.moveTemperature(0.2); const end = startLoading(w, QWEN); sendFirst(w); end(); },
+    saved: undefined,
+  },
+  "replaced by the thinking switch": {
+    run: (w) => {
+      w.load(QWEN);
+      w.moveTemperature(0.2);
+      w.state().setActivePresetSource("builtin-default" as never, "temperature" as never);
+      w.state().setParams({ ...w.state().params, temperature: 0.6 } as never);
+      w.think(false);
+      assert.notEqual(w.state().params.temperature, 0.6);
+      sendFirst(w);
+    },
+    saved: undefined,
+  },
+  "left for another chat before sending": {
+    run: (w) => { w.load(GEMMA); w.moveTemperature(0.2); w.open("B"); w.newChat(); sendFirst(w); },
+    saved: undefined,
+  },
+  "then changed in another window": {
+    run: (w) => {
+      w.load(GEMMA);
+      w.moveTemperature(0.2);
+      const newValue = JSON.stringify({
+        key: "inferenceParams", raw: JSON.stringify({ temperature: 0.9 }), checkpoint: GEMMA, at: Date.now() + 1000, by: "other",
+      });
+      localStorageFake.set(w.mod.CROSS_WINDOW_EDIT_KEY, newValue);
+      fireWindowEvent("storage", { key: w.mod.CROSS_WINDOW_EDIT_KEY, newValue });
+      assert.equal(w.state().params.temperature, 0.9);
+      sendFirst(w);
+    },
+    saved: undefined,
+  },
+};
+for (const [name, { run, saved, edited = saved === undefined ? undefined : true }] of Object.entries(DRAFTS)) {
+  test(`a draft's temperature ${name}: the chat ${saved === undefined ? "follows the defaults" : "keeps it"}`, async (t) => {
+    const w = await world(t);
+    run(w);
+    await w.drain();
+    assert.equal(threadRows.rows.get("A")?.temperature, saved);
+    assert.equal(threadRows.rows.get("A")?.temperatureEdited, edited);
+    // B is the other chat one of the drafts opens.
+    assert.equal(threadRows.rows.get("B")?.temperature, undefined);
+    w.newChat();
+    sendFirst(w, "C");
+    await w.drain();
+    assert.equal(threadRows.rows.get("C")?.temperature, undefined);
+    assert.equal(threadRows.rows.get("C")?.temperatureEdited, undefined);
+  });
+}
+
+for (const [when, start] of [
+  ["while a model loads", (w: World) => { const end = startLoading(w, QWEN); w.moveTemperature(0.2); return end; }],
+  ["with no model loaded", (w: World) => { w.state().clearCheckpoint(); w.moveTemperature(0.2); return () => w.load(QWEN); }],
+] as const) {
+  test(`the first request sent ${when} carries the draft's temperature`, async (t) => {
+    const w = await world(t);
+    w.load(GEMMA);
+    rememberFor(w);
+    const arrive = start(w);
+    sendFirst(w);
+    const atSend = w.mod.withChatOwnedSettings(w.state());
+    arrive();
+    const run = withRunThreadScopedSettings(w.state() as never, atSend as never) as unknown as State;
+    assert.equal(w.mod.withLoadedModelOverrides(run, w.state()).params.temperature, 0.2);
+  });
+}
+
+test("a slider moved back and one left moved are marked separately, and only a replaced one is dropped", async (t) => {
+  const w = await world(t);
+  w.load(GEMMA);
+  const end = startLoading(w, QWEN);
+  w.move("topK", 30);
+  end({ stopped: true });
+  moveBack(w);
+  w.move("topP", 0.5);
+  sendFirst(w);
+  await w.drain();
+  const { temperature, temperatureEdited, topP, topPEdited, topK } = threadRows.rows.get("A") as Record<string, unknown>;
+  assert.deepEqual({ temperature, temperatureEdited, topP, topPEdited, topK },
+    { temperature: 1, temperatureEdited: false, topP: 0.5, topPEdited: true, topK: undefined });
+});
+
+test("saving a draft's slider keeps the chat's permission level under Full access", async (t) => {
+  const w = await world(t);
+  w.load(GEMMA);
+  w.state().setPermissionMode("ask" as never);
+  w.state().setPermissionMode("full" as never);
+  w.moveTemperature(0.2);
+  sendFirst(w);
+  await w.drain();
+  assert.equal(threadRows.rows.get("A")?.temperature, 0.2);
+  assert.equal(threadRows.rows.get("A")?.permissionMode, "ask");
+});
+
+test("a temporary chat keeps a slider moved before its first message", async (t) => {
+  const w = await world(t);
+  w.load(GEMMA);
+  w.moveTemperature(0.2);
+  w.state().setIncognito(true as never);
+  w.state().setActiveThreadId("T" as never, { fromDraft: true } as never);
+  w.mod.beginThreadScopedPairing("T");
+  w.state().applyThreadScopedSettings("T" as never, null as never, { temporary: true } as never);
+  await w.drain();
+  w.state().setIncognito(false as never);
+  w.newChat();
+  w.moveTemperature(1.75);
+  w.state().setActiveThreadId("T" as never);
+  w.state().applyThreadScopedSettings("T" as never, w.mod.takeTemporaryChatSettings("T") as never, { temporary: true } as never);
+  assert.equal(w.state().params.temperature, 0.2);
+  assert.equal(threadRows.rows.has("T"), false);
+});
+
+for (const send of ["regular", "temporary"] as const) {
+  test(`a slider moved while the draft is temporary stays with the temporary chat: ${send} chat sent`, async (t) => {
+    const w = await world(t);
+    w.load(GEMMA);
+    w.moveTemperature(0.2);
+    w.state().setIncognito(true as never);
+    w.moveTemperature(0.5);
+    if (send === "regular") {
+      w.state().setIncognito(false as never);
+      w.newChat();
+      assert.equal(w.state().params.temperature, 0.2);
+      sendFirst(w);
+      await w.drain();
+      assert.equal(threadRows.rows.get("A")?.temperature, 0.2);
+      return;
+    }
+    sendUnread(w, "T");
+    w.state().applyThreadScopedSettings(null as never, null as never);
+    w.state().applyThreadScopedSettings("T" as never, w.mod.takeTemporaryChatSettings("T") as never, { temporary: true } as never);
+    assert.equal(w.state().params.temperature, 0.5);
+  });
+}
+
+test("a draft's Min P is kept when the loaded quant shows it instead of the value remembered for another quant", async (t) => {
+  const w = await world(t);
+  w.load(QWEN);
+  w.state().setParams({ ...w.state().params, ...resolveQwenThinkingParams(QWEN, true, "IQ1_S") } as never);
+  assert.equal(w.state().params.minP, 0.01);
+  w.load(GEMMA);
+  w.state().resetDraftChatSettings();
+  w.move("minP", 0.05);
+  w.state().setActivePresetSource("builtin-default" as never, "minP" as never);
+  w.state().setParams({ ...w.state().params, minP: 0 } as never);
+  w.load(QWEN);
+  assert.equal(w.state().params.minP, 0);
+  sendFirst(w);
+  await w.drain();
+  assert.equal(threadRows.rows.get("A")?.minP, 0);
+});
+
+test("a chat's saved slider wins over one moved while its settings could not be read", async (t) => {
+  const w = await world(t);
+  w.load(GEMMA);
+  threadRows.rows.set("A", { topK: 42, topKEdited: true });
+  w.state().setActiveThreadId("A" as never);
+  w.move("topK", 30);
+  w.open("A");
+  await w.drain();
+  assert.equal(w.state().params.topK, 42);
+  assert.equal(threadRows.rows.get("A")?.topK, 42);
+});
+
+test("abandoning a draft or choosing a preset leaves no slider edit for the next send", async (t) => {
+  const w = await world(t);
+  w.load(GEMMA);
+  w.moveTemperature(0.2);
+  w.state().resetDraftChatSettings();
+  w.move("topK", 30);
+  w.state().setActiveThreadId("A" as never, { fromDraft: true } as never);
+  w.open("A");
+  await w.drain();
+  assert.equal(threadRows.rows.get("A")?.temperature, undefined);
+  assert.equal(threadRows.rows.get("A")?.topK, 30);
+
+  w.newChat();
+  w.moveTemperature(0.3);
+  w.state().setParams({ ...w.state().params, temperature: 0.5 } as never, { fromPreset: true } as never);
+  w.state().setActivePresetSource("custom" as never);
+  w.state().setActiveThreadId("B" as never, { fromDraft: true } as never);
+  w.open("B");
+  await w.drain();
+  assert.equal(threadRows.rows.get("B")?.temperature, undefined);
+  assert.equal(threadRows.rows.get("B")?.temperatureEdited, undefined);
 });
 
 test("the Qwen thinking switch keeps a temperature set in the open chat", async (t) => {

@@ -3202,6 +3202,7 @@ export const pl = {
         datasetsDescription: "Przygotuj Datasets i jego zależności do podglądu i przetwarzania.",
         mediaLabel: "Modele obrazu i wideo",
         mediaDescription: "Przygotuj Diffusers i współdzielone zależności modeli.",
+        mediaAutomatic: "Włączone automatycznie, ponieważ w ciągu ostatnich 14 dni wczytano model obrazów lub wideo.",
         advanced: "Zaawansowane",
         quantizationLabel: "Wstępne kontrole kwantyzacji obrazów",
         quantizationDescription: "Sprawdź obsługę przed pierwszym wczytaniem skwantyzowanego modelu obrazu. Może to na krótko zwiększyć zużycie RAM.",
@@ -3285,7 +3286,7 @@ export const pl = {
         idleUnsaved: "Jeszcze nie zapisano.",
         keepKv: "Zachowuj kontekst czatu po zwolnieniu",
         keepKvDescription:
-          "Zapisuj pamięć podręczną KV przed zwolnieniem z powodu bezczynności lub przed zajęciem GPU przez model obrazów lub wideo, aby wznowione czaty nie musiały ponownie wczytywać historii. Do 10 GB na dysku.",
+          "Zapisuj pamięć podręczną KV przed zwolnieniem z powodu bezczynności lub przed zajęciem GPU przez model obrazów lub wideo, aby wznowione czaty nie musiały ponownie wczytywać historii. Do 32 GB na dysku.",
         keepKvKeywords:
           "kv cache context swap resume image video pamięć podręczna kontekst wznów obraz wideo",
         apiOnly: "Zwalniaj tylko modele wczytane przez API",
@@ -8800,6 +8801,8 @@ export const pl = {
         "Jeden z kroków porównania się nie powiódł; pozostałe prompty nie zostały wysłane.",
       queueProgress: "Prompt {current} / {total}",
       queuePausedDescription: "Nie udało się wysłać następnego promptu. Wznów kolejkę, aby spróbować ponownie.",
+      messageNotSent: "Wiadomość nie została wysłana",
+      documentFailedDescription: "Nie udało się przetworzyć pliku {name}. Nadal możesz wysłać wiadomość bez niego.",
       messageNotQueued: "Wiadomość nie została dodana do kolejki",
       messageNotQueuedDescription: "Czat lub ustawienia uległy zmianie. Wyślij ją ponownie.",
       queueStartFailed: "Nie udało się uruchomić kolejki promptów",
@@ -10063,6 +10066,9 @@ export const pl = {
       updating: "Aktualizowanie…",
     },
     deleteImpact: {
+      localCounting: "Sprawdzanie, które pliki należą do tego modelu…",
+      localFiles: "Pliki do usunięcia: {count} ({size})",
+      localKept: "Nie należy do tego modelu, zostaje w folderze: {names}",
       namesPair: "{first} i {second}",
       namesMore: "{first}, {second} i {count} więcej",
       blocked: "To zasoby współdzielone, których nadal potrzebuje {models}, więc nie można ich jeszcze usunąć. Najpierw usuń te modele.",

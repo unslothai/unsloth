@@ -82,6 +82,17 @@ def test_large_tensors_go_through_one_buffer_and_keep_their_values(monkeypatch):
     assert [m.weight.data_ptr() for m in layers] == host
 
 
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32, torch.int8])
+def test_a_large_tensor_goes_through_a_small_buffer_in_parts(monkeypatch, dtype):
+    _direct, buffers = _watch(monkeypatch)
+    monkeypatch.setattr(h3i, "_STAGED_UPLOAD_BYTES", 100_000)
+    host = (torch.randn(301, 257) * 50).to(dtype)
+    moved = h3i.StagedUploads("cpu").copy(host)
+    assert torch.equal(moved, host) and moved.dtype == dtype and moved.shape == host.shape
+    assert moved.data_ptr() != host.data_ptr()
+    assert buffers == [min(100_000, host.numel() * host.element_size())]
+
+
 def test_a_refused_pinned_buffer_falls_back_to_direct_copies(monkeypatch):
     layers = _layers(2)
     streamer = h3i.ModuleListStreamer(layers, "cpu", 0)

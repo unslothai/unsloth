@@ -3174,6 +3174,7 @@ export const tr = {
         datasetsDescription: "Önizleme ve işleme için Datasets'i ve bağımlılıklarını hazırlayın.",
         mediaLabel: "Görüntü ve video modelleri",
         mediaDescription: "Diffusers'ı ve ortak model bağımlılıklarını hazırlayın.",
+        mediaAutomatic: "Son 14 gün içinde bir görüntü veya video modeli yüklendiği için otomatik olarak açık.",
         advanced: "Gelişmiş",
         quantizationLabel: "Görüntü kuantizasyonu ön kontrolleri",
         quantizationDescription: "Kuantize edilmiş bir görüntü modeli ilk kez yüklenmeden önce desteği kontrol edin. RAM kullanımını kısa süreliğine artırabilir.",
@@ -3252,7 +3253,7 @@ export const tr = {
         idleUnsaved: "Henüz kaydedilmedi.",
         keepKv: "Bellekten kaldırmalar arasında sohbet bağlamını koru",
         keepKvDescription:
-          "Boşta bellekten kaldırmadan veya bir görüntü ya da video modeli GPU'yu almadan önce KV önbelleğini kaydedin; böylece devam ettirilen sohbetler geçmişi yeniden okumaz. Diskte en fazla 10 GB.",
+          "Boşta bellekten kaldırmadan veya bir görüntü ya da video modeli GPU'yu almadan önce KV önbelleğini kaydedin; böylece devam ettirilen sohbetler geçmişi yeniden okumaz. Diskte en fazla 32 GB.",
         keepKvKeywords:
           "kv cache context swap resume image video önbellek bağlam devam görüntü",
         apiOnly: "Yalnızca API tarafından yüklenen modelleri bellekten kaldır",
@@ -8741,6 +8742,8 @@ export const tr = {
         "Bir karşılaştırma adımı başarısız oldu; kalan istemler gönderilmedi.",
       queueProgress: "İstem {current} / {total}",
       queuePausedDescription: "Sonraki istem gönderilemedi. Yeniden denemek için sırayı sürdürün.",
+      messageNotSent: "Mesaj gönderilmedi",
+      documentFailedDescription: "{name} işlenemedi. Yine de bu dosya olmadan gönderebilirsiniz.",
       messageNotQueued: "Mesaj sıraya alınmadı",
       messageNotQueuedDescription: "Sohbet veya ayarlar değişti. Yeniden gönderin.",
       queueStartFailed: "İstem sırası başlatılamadı",
@@ -10000,6 +10003,9 @@ export const tr = {
       updating: "Güncelleniyor…",
     },
     deleteImpact: {
+      localCounting: "Bu modele ait dosyalar kontrol ediliyor…",
+      localFiles: "Silinecek dosyalar: {count} ({size})",
+      localKept: "Bu modelin parçası değil, klasörde kalır: {names}",
       namesPair: "{first} ve {second}",
       namesMore: "{first}, {second} ve {count} tane daha",
       blocked: "Bunlar {models} için hâlâ gereken paylaşılan varlıklar, bu yüzden henüz kaldırılamaz. Önce o modelleri silin.",

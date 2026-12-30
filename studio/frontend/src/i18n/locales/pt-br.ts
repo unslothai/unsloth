@@ -3019,6 +3019,7 @@ export const ptBR = {
         datasetsDescription: "Preparar o Datasets e suas dependências para prévias e processamento.",
         mediaLabel: "Modelos de imagem e vídeo",
         mediaDescription: "Preparar o Diffusers e as dependências compartilhadas dos modelos.",
+        mediaAutomatic: "Ativado automaticamente porque um modelo de imagem ou vídeo foi carregado nos últimos 14 dias.",
         advanced: "Avançado",
         quantizationLabel: "Verificações prévias de quantização de imagem",
         quantizationDescription: "Verificar a compatibilidade antes de carregar um modelo de imagem quantizado pela primeira vez. Pode aumentar brevemente o uso de RAM.",
@@ -3089,7 +3090,7 @@ export const ptBR = {
           "Busca um GGUF indicado em uma requisição da API que ainda não foi baixado. Com isso, qualquer pessoa com uma chave de API pode consumir disco e largura de banda.",
         keepKv: "Manter o contexto do chat entre descarregamentos",
         keepKvDescription:
-          "Salva o cache KV antes de um descarregamento por inatividade, ou antes que um modelo de imagem ou vídeo ocupe a GPU, para que chats retomados não releiam o histórico. Até 10 GB em disco.",
+          "Salva o cache KV antes de um descarregamento por inatividade, ou antes que um modelo de imagem ou vídeo ocupe a GPU, para que chats retomados não releiam o histórico. Até 32 GB em disco.",
         keepKvKeywords: "kv cache contexto troca retomar imagem video",
         apiOnly: "Descarregar apenas modelos carregados pela API",
         apiOnlyDescription:
@@ -8382,6 +8383,8 @@ export const ptBR = {
         "Uma etapa da comparação falhou; as mensagens restantes não foram enviadas.",
       queueProgress: "Mensagem {current} / {total}",
       queuePausedDescription: "Não foi possível enviar a próxima mensagem. Retome a fila para tentar novamente.",
+      messageNotSent: "Mensagem não enviada",
+      documentFailedDescription: "Não foi possível processar {name}. Você ainda pode enviar a mensagem sem esse arquivo.",
       messageNotQueued: "A mensagem não foi colocada na fila",
       messageNotQueuedDescription: "O chat ou as configurações mudaram. Envie-a novamente.",
       queueStartFailed: "Não foi possível iniciar a fila de mensagens",
@@ -9648,6 +9651,9 @@ export const ptBR = {
       updating: "Atualizando…",
     },
     deleteImpact: {
+      localCounting: "Verificando quais arquivos pertencem a este modelo…",
+      localFiles: "Arquivos que serão excluídos: {count} ({size})",
+      localKept: "Não faz parte deste modelo e fica na pasta: {names}",
       namesPair: "{first} e {second}",
       namesMore: "{first}, {second} e mais {count}",
       blocked: "Estes são recursos compartilhados de que {models} ainda precisa, então ainda não podem ser removidos. Exclua esses modelos primeiro.",

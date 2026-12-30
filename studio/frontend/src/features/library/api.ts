@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch, getAuthSessionEpoch, getAuthToken } from "@/features/auth";
+import type { WallExample } from "@/features/create/example-viewer";
 import { type TranslationKey, translate } from "@/i18n";
 import { apiUrl } from "@/lib/api-base";
 import { readFastApiError } from "@/lib/format-fastapi-error";
@@ -352,6 +353,16 @@ export function deleteLibraryFolder(id: string): Promise<void> {
 }
 
 export class LibraryFileTooLarge extends Error {}
+
+export type LibraryExample = Pick<WallExample, "id" | "name" | "src" | "bytes">;
+
+export async function libraryExampleFile(example: LibraryExample, budget: number): Promise<File> {
+  const response = await fetch(example.src);
+  if (!response.ok) throw new Error(translate("library.toast.downloadFailed", { name: example.name }));
+  const blob = await readLimitedBlob(response, budget);
+  if (!blob) throw new LibraryFileTooLarge(example.name);
+  return new File([blob], `${example.id}.webp`, { type: blob.type });
+}
 
 export async function fetchLibraryBlob(
   item: LibraryItem,

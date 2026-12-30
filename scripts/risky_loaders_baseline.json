@@ -603,6 +603,14 @@
       "reason": "Loads dataset_num_proc.py from the installed unsloth package, located via find_spec."
     },
     {
+      "file": "studio/backend/utils/hardware/torch_facts.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "7b373ee3bc437d67",
+      "count": 1,
+      "reason": "Imports torch, torch.cuda or torch.xpu: the only three names, written out in unloaded_torch() of the same file."
+    },
+    {
       "file": "studio/backend/utils/hf_xet_fallback.py",
       "rule": "dynamic-import",
       "sink": "import_module",

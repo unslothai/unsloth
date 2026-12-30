@@ -610,18 +610,13 @@ def reference_match_disabled() -> bool:
 
 
 def reference_matches(source: tuple, width: Optional[int], height: Optional[int]) -> bool:
-    import math
+    from .diffusion_conditioning import off_by_rounding
 
-    source_w, source_h = source
-    if not width or not height or not source_w or not source_h or reference_match_disabled():
+    if not width or not height or not all(source) or reference_match_disabled():
         return False
-    scale = math.sqrt(int(width) * int(height) / float(source_w * source_h))
-    return (
-        width % REFERENCE_GRID == 0
-        and height % REFERENCE_GRID == 0
-        and abs(source_w * scale - width) <= REFERENCE_GRID
-        and abs(source_h * scale - height) <= REFERENCE_GRID
-    )
+    if width % REFERENCE_GRID or height % REFERENCE_GRID:
+        return False
+    return off_by_rounding(source, int(width), int(height), REFERENCE_GRID)
 
 
 def match_reference(image: Any, width: Optional[int], height: Optional[int]) -> Any:

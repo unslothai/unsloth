@@ -251,6 +251,40 @@ def test_a_llama_cpp_connection_dates_a_served_template_with_no_default(monkeypa
     ]
 
 
+@pytest.mark.parametrize(
+    "picked,listed,shown",
+    [("xhigh", ["low", "high", "max"], "max"), ("xhigh", [], "high"), ("low", None, "low")],
+)
+def test_the_dated_system_turn_states_the_effort_that_is_sent(monkeypatch, picked, listed, shown):
+    inf = _install(monkeypatch, "llama_cpp")
+    monkeypatch.setattr(
+        FakeExternalClient,
+        "served_template",
+        "{% if messages[0]['role'] == 'system' %}{% set turns = messages %}{% else %}"
+        "{% set own = 'Reasoning: ' ~ (reasoning_effort | default('medium')) %}"
+        "{% set turns = [{'role': 'system', 'content': own}] + messages %}{% endif %}"
+        "{% for m in turns %}<|im_start|>{{ m['role'] }}\n{{ m['content'] }}<|im_end|>\n{% endfor %}",
+    )
+
+    async def published_efforts(self, model):
+        assert listed is not None, "a common level does not read the list"
+        return listed
+
+    monkeypatch.setattr(FakeExternalClient, "published_efforts", published_efforts, raising = False)
+    monkeypatch.setattr(
+        inf,
+        "current_date_prompt_line",
+        lambda **_kwargs: "The current date is 2026-08-15.",
+    )
+
+    _run(inf, _payload(reasoning_effort = picked))
+
+    assert FakeExternalClient.last["passthrough"]["messages"][0] == {
+        "role": "system",
+        "content": f"The current date is 2026-08-15.\n\nReasoning: {shown}",
+    }
+
+
 def test_an_ollama_connection_still_dates_a_studio_composed_system_prompt(monkeypatch):
     inf = _install(monkeypatch, "ollama")
     monkeypatch.setattr(

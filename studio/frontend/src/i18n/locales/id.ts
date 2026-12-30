@@ -3180,6 +3180,7 @@ export const id = {
         datasetsDescription: "Siapkan Datasets dan dependensinya untuk pratinjau dan pemrosesan.",
         mediaLabel: "Model gambar dan video",
         mediaDescription: "Siapkan Diffusers dan dependensi yang digunakan bersama oleh model.",
+        mediaAutomatic: "Aktif otomatis karena model gambar atau video dimuat dalam 14 hari terakhir.",
         advanced: "Lanjutan",
         quantizationLabel: "Pemeriksaan awal kuantisasi gambar",
         quantizationDescription: "Periksa dukungan sebelum pertama kali memuat model gambar terkuantisasi. Dapat meningkatkan penggunaan RAM untuk sementara.",
@@ -3258,7 +3259,7 @@ export const id = {
         idleUnsaved: "Belum disimpan.",
         keepKv: "Pertahankan konteks chat saat model dilepas",
         keepKvDescription:
-          "Simpan cache KV sebelum pelepasan karena tidak aktif, atau sebelum model gambar atau video mengambil alih GPU, agar chat yang dilanjutkan tidak perlu membaca ulang riwayat. Hingga 10 GB di disk.",
+          "Simpan cache KV sebelum pelepasan karena tidak aktif, atau sebelum model gambar atau video mengambil alih GPU, agar chat yang dilanjutkan tidak perlu membaca ulang riwayat. Hingga 32 GB di disk.",
         keepKvKeywords:
           "kv cache context swap resume image video konteks lanjutkan gambar",
         apiOnly: "Hanya lepas model yang dimuat oleh API",
@@ -8748,6 +8749,8 @@ export const id = {
         "Satu langkah perbandingan gagal; prompt yang tersisa tidak dikirim.",
       queueProgress: "Prompt {current} / {total}",
       queuePausedDescription: "Prompt berikutnya tidak dapat dikirim. Lanjutkan antrean untuk mencoba lagi.",
+      messageNotSent: "Pesan tidak terkirim",
+      documentFailedDescription: "{name} tidak dapat diproses. Anda tetap dapat mengirim tanpanya.",
       messageNotQueued: "Pesan tidak dimasukkan ke antrean",
       messageNotQueuedDescription: "Obrolan atau pengaturan berubah. Kirim lagi.",
       queueStartFailed: "Tidak dapat memulai antrean prompt",
@@ -10011,6 +10014,9 @@ export const id = {
       updating: "Memperbarui…",
     },
     deleteImpact: {
+      localCounting: "Memeriksa file yang termasuk model ini…",
+      localFiles: "File yang akan dihapus: {count} ({size})",
+      localKept: "Bukan bagian dari model ini, tetap di folder: {names}",
       namesPair: "{first} dan {second}",
       namesMore: "{first}, {second}, dan {count} lainnya",
       blocked: "Ini adalah aset bersama yang masih diperlukan oleh {models}, sehingga belum dapat dihapus. Hapus model tersebut terlebih dahulu.",
