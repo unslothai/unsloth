@@ -260,6 +260,7 @@ def test_the_expert_copy_needs_available_ram_and_commit(monkeypatch):
     fit = {"host_only_bytes": (816 + 3251) * mib, "mmproj_pinned_bytes": 3184 * mib}
     env = {}
     toolkit = commit = None
+    monkeypatch.setattr(lc, "_windows_commit_plan_on", lambda *a: True)
     pagefile = lc._WindowsPagefile("custom", 4096)
     monkeypatch.setattr(lc, "_windows_host_commit_headroom_mib", lambda: commit)
     monkeypatch.setattr(lc, "_windows_pagefile_state", lambda: pagefile)
@@ -277,7 +278,11 @@ def test_the_expert_copy_needs_available_ram_and_commit(monkeypatch):
     assert not has_room(None)
     assert has_room(int(59.4 * 1024), 4096) and not has_room(int(59.3 * 1024), 4096)
     # A small Windows page file means the commit must also hold the GPU memory.
+    commit = 90_000
+    assert has_room(64 * 1024)
     commit = 86_000
+    assert not has_room(64 * 1024)
+    backend._sched_commit_fits = True
     assert has_room(64 * 1024)
     commit = 76_000
     assert not has_room(64 * 1024)

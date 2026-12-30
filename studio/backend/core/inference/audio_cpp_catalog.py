@@ -455,4 +455,4 @@ def _community_headers(
     for (repo, path), header in answered.items():
         if header is not None:
             out.setdefault(repo, {})[path] = header
-    return out, len(answered) == len(jobs)
+    return out, len(answered) == len(asked)
