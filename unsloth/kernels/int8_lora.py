@@ -1848,6 +1848,8 @@ class Int8StreamedBaseState(Int8LoRABaseState):
     def arrived(self, weight, host):
         """`weight` just came to the card, `host` is its master."""
         place = weight.data
+        if place.data_ptr() == host.data_ptr():
+            return False  # never write over the master
         try:
             self.wq.data, self.ws.data = _codes_in_place(place)
         except torch.cuda.OutOfMemoryError:

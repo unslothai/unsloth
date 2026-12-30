@@ -109,6 +109,17 @@ def test_codes_live_only_while_the_layer_is_there():
     assert [s.quantizations for s in states] == [2, 2]
 
 
+def test_the_weight_in_host_ram_is_never_written():
+    layers = [_linear()]
+    (state,), swapper = _streamed(*layers)
+    swapper.enter(0)
+    host = swapper.host[0][0]
+    want = host.clone()
+    state.left()
+    assert not state.arrived(layers[0].weight, host) and not state.ready
+    assert torch.equal(host, want)
+
+
 def test_new_weights_are_used_at_once():
     layer = _linear()
     (state,), swapper = _streamed(layer)
