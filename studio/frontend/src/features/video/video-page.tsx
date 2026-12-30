@@ -2043,10 +2043,13 @@ function VideoGenerator({
     if (has === hadKeyframeRef.current) return;
     if (has && !matchedResolution && !shapeRefused) return;
     hadKeyframeRef.current = has;
-    // A restored MiniMax-H3 clip's own size stays when its picture is added again.
-    setMatchSource(has && autoMatchSource && !(keepsCanvas && restoredSizeRef.current));
+    // A restored clip's own size stays when its picture is added again, where this model can draw it.
+    const drawable = videoSize[0] === resolutionIntent[0] && videoSize[1] === resolutionIntent[1];
+    const matches = matchedResolution?.[0] === videoSize[0] && matchedResolution[1] === videoSize[1];
+    const keepsRestored = restoredSizeRef.current && (keepsCanvas || (drawable && !matches));
+    setMatchSource(has && autoMatchSource && !keepsRestored);
     if (has) restoredSizeRef.current = false;
-  }, [autoMatchSource, canvasSource, keepsCanvas, matchedResolution, shapeRefused]);
+  }, [autoMatchSource, canvasSource, keepsCanvas, matchedResolution, resolutionIntent, shapeRefused, videoSize]);
 
   const restoredClipLanded = useCallback(
     (loaded: VideoStatus | null) =>
