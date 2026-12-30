@@ -10,8 +10,12 @@ import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 
-const { hubAudioRunRefused, hubModelRunsOnAudioPage, isHubModelRunEligible } =
-  await import("../src/features/hub/lib/model-run-selection.ts");
+const {
+  hubAudioRunRefused,
+  hubModelRunsOnAudioPage,
+  isHubModelRunEligible,
+  ownFileProblem,
+} = await import("../src/features/hub/lib/model-run-selection.ts");
 const { taskForMediaPick } = await import(
   "../src/features/model-picker/components/model-selector/audio-picker-policy.ts"
 );
@@ -110,6 +114,18 @@ test("an own sound model runs on the Audio page as its own model menu lists it",
   assert.equal(opens(own({ task: "text-to-audio" })), true);
   assert.equal(opens(own({ task: "automatic-speech-recognition" })), false);
   assert.equal(opens(own({ task: "text-generation" })), false);
+  // No page takes these, and they are no chat models.
+  for (const model of [
+    own({ task: "text-to-speech", audioType: "csm" }),
+    own({ task: "audio-to-audio" }),
+    own({ task: "speech-recognition-unsupported" }),
+  ]) {
+    assert.equal(mediaRunEligible({ ...model, runtimeCanChat: true }), false);
+    assert.match(ownFileProblem(model) ?? "", /cannot run this kind of sound model/);
+  }
+  const chat = own({ task: "text-generation", runtimeCanChat: true });
+  assert.equal(ownFileProblem(chat), null);
+  assert.equal(mediaRunEligible(chat), true);
 });
 
 test("complete Hub-backed diffusion rows stay runnable on their page", () => {

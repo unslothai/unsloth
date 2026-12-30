@@ -727,7 +727,14 @@ def _unsupported_media_reason(file: Optional[Path], family: Optional[str]) -> st
 
 def local_media_facts(model, task: Optional[str]) -> tuple[Optional[str], Optional[str]]:
     """(family, why it cannot run) of a picture or video model of the person's own, as its page would load it."""
-    if model.source == "hf_cache" or task not in (
+    if model.source == "hf_cache":
+        return None, None
+    if task is None and str(model.artifact_kind).startswith("diffusers_"):
+        return None, (
+            "Unsloth cannot tell which model family this folder holds. Choose it under Family on the Images or "
+            "Video page, then pick the folder there."
+        )
+    if task not in (
         *_LOADABLE_MEDIA_GGUF_TASKS,
         _UNSUPPORTED_DIFFUSION_TASK,
     ):

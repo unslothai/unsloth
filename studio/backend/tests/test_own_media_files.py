@@ -160,6 +160,19 @@ def test_a_model_of_no_known_family_is_listed_with_the_reason(listed):
     assert comfy_models.loose_diffusion_checkpoints(files) == []
 
 
+def test_a_pipeline_folder_of_no_known_family_says_where_to_name_it(listed):
+    files, rows = listed
+    folder = files / "my-pipeline"
+    (folder / "transformer").mkdir(parents = True)
+    (folder / "model_index.json").write_text(
+        json.dumps({"_class_name": "MyPipeline", "transformer": ["diffusers", "MyTransformer"]})
+    )
+    _safetensors(folder / "transformer" / "diffusion_pytorch_model.safetensors", {"a": [1]})
+    row = rows()["my-pipeline"]
+    assert row.task is None and row.media_family is None
+    assert "under Family" in row.problem
+
+
 def test_loras_encoders_and_chat_models_get_no_media_row(listed):
     files, rows = listed
     lora = next(key for key in sorted(_HEADERS) if "/loras/" in key)

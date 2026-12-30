@@ -68,6 +68,7 @@ import {
   hubSelectionRunsInChat,
   isEmbeddingOnly,
   isHubModelRunEligible,
+  ownFileProblem,
 } from "../lib/model-run-selection";
 import {
   fp8MayRunDequantized,
@@ -869,7 +870,7 @@ export const ModelInspector = memo(function ModelInspector({
               isStrataPle={model.isStrataPle}
               path={model.path ?? model.displayId}
               sizeBytes={model.cachedBytes}
-              problem={model.problem}
+              problem={ownFileProblem(model)}
               isGguf={model.isGguf}
               requiresVariant={model.requiresVariant}
               modelFormat={model.modelFormat}
