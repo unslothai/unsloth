@@ -52,13 +52,14 @@ def test_template_mapping_trains_the_squad_answer_not_the_dict():
     assert result["dataset"]["text"][0].endswith("<assistant>Saint Bernadette Soubirous")
 
 
-def test_race_question_keeps_labeled_options_in_the_user_turn():
+@pytest.mark.parametrize("source", ["article", "paragraph"])
+def test_race_question_keeps_labeled_options_in_the_user_turn(source):
     from hub.utils import dataset_format
 
     for name in ("options", "choices"):
         rows = Dataset.from_list(
             [
-                {"article": "It rained.", "question": "Weather?", name: choices, "answer": label}
+                {source: "It rained.", "question": "Weather?", name: choices, "answer": label}
                 for choices, label in [(["Dry", "Wet"], "B"), (["Wet", "Dry"], "A")]
             ]
         )
@@ -70,13 +71,13 @@ def test_race_question_keeps_labeled_options_in_the_user_turn():
                 assert system["content"].endswith("It rained.")
                 assert question == {"role": "user", "content": "Weather?\n\n" + expected}
                 assert answer["content"] == ("B" if expected.startswith("A. Dry") else "A")
-        manual = {"article": "system", "question": "user", "answer": "assistant"}
+        manual = {source: "system", "question": "user", "answer": "assistant"}
         data = format_dataset(rows, custom_format_mapping = manual)["dataset"]
         assert data[0]["conversations"][1]["content"] == "Weather?"
 
     mixed = Dataset.from_list(
         [
-            {"options": opts, "article": "It rained.", "question": q, "answer": "B"}
+            {"options": opts, source: "It rained.", "question": q, "answer": "B"}
             for q, opts in [
                 ("Weather?", ["A. Dry", "B. Wet"]),
                 ("Weather?\n\nA. Dry\nB. Wet", ["Dry", "Wet"]),

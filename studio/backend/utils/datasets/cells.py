@@ -148,7 +148,8 @@ def join_question_options(examples, mapping):
         return examples
     if mapping.get("answer") not in ("assistant", "gpt", "output"):
         return examples
-    if not any(mapping.get(k) in ("system", "input") for k in ("article", "passage", "context")):
+    material = ("article", "passage", "paragraph", "context")
+    if not any(mapping.get(k) in ("system", "input") for k in material):
         return examples
     keys = [k for k in ("options", "choices") if mapping.get(k) == role and k in examples]
     if len(keys) != 1:

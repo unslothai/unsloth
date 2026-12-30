@@ -1676,8 +1676,9 @@ def _final_assistant(value: Any) -> Optional[str]:
 
 _ALPACA_PROMPT = ("instruction", "input")
 _CONTEXT_QA = ("context", "question")
-_READING_PAIRS = (("passage", "question"), ("article", "question"))
-_OPTION_CONTEXTS = ("premise", "goal", "sentence", "startphrase", "context", "passage", "article")
+_READING_COLUMNS = ("passage", "article", "paragraph")
+_READING_PAIRS = tuple((name, "question") for name in _READING_COLUMNS)
+_OPTION_CONTEXTS = ("premise", "goal", "sentence", "startphrase", "context", *_READING_COLUMNS)
 _OPTION_PAIRS = tuple((name, "question") for name in _OPTION_CONTEXTS[:4])
 _PROMPT_PAIRS = (_ALPACA_PROMPT, _CONTEXT_QA, *_READING_PAIRS, *_OPTION_PAIRS)
 _CHOICE_COLUMNS = ("choices", "options")
