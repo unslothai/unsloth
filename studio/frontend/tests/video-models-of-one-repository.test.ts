@@ -33,6 +33,7 @@ seedServerRecipes();
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- page closure harness
 type Scope = Record<string, any>;
+type Load = { repoId: string; opts: Scope };
 
 function openPage() {
   const path = "features/video/video-page.tsx";
@@ -58,7 +59,7 @@ function openPage() {
   const { outputText } = ts.transpileModule(src, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
 
   let claimId = 0;
-  let loaded: { repoId: string; opts: Scope } | null = null;
+  let loaded: Load | null = null;
   const state: Scope = {
     status: { loaded: false }, steps: VIDEO_DEFAULT_GEN.steps, guidance: VIDEO_DEFAULT_GEN.guidance,
     flowShift: null, audioFlowShift: null, loraSelection: [], seededLoraKey: "|[]", pendingModelDefaults: null,
@@ -116,13 +117,13 @@ function openPage() {
       page.syncStatus();
     },
     restore(recipe: Scope) { page.restoredClip.current = { recipe, step: "waiting" }; },
-    choose(repoId: string, task: string) {
+    choose(repoId: string, task: string): Load | null {
       state.pendingH3Load = { repoId, opts: { kind: "pipeline" }, source: "hub", token: 1 };
       loaded = null;
       page.chooseH3Task(task);
       return loaded;
     },
-    reapply() { loaded = null; page.handleReapply(); return loaded; },
+    reapply(): Load | null { loaded = null; page.handleReapply(); return loaded; },
   };
 }
 
