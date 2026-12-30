@@ -626,6 +626,11 @@ def test_a_slow_card_ends_the_watch_and_the_next_load_starts_none(idle):
     assert idle.start() is None
 
 
+def test_a_model_without_a_served_denoiser_never_waits_for_the_card_check(idle):
+    idle.pipe = types.SimpleNamespace(unet = idle.root)
+    assert idle.start() is None and idle.steps == []
+
+
 def test_a_second_load_of_the_same_files_starts_from_the_exact_weights(card):
     first = spread(net())
     files = {k: v.clone() for k, v in first.state_dict().items()}
