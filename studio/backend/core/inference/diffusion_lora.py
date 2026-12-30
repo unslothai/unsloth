@@ -1164,7 +1164,7 @@ _KOHYA_LAYER_NAMES = {
         r"|(?:all_)?final_layer|to_[qkv]|to_out|norm_[qk]|[qk]_norm)"
     ),
 }
-# The engine splits these names at every underscore, and finds only a LyCORIS file's transformer blocks.
+# Names the engine splits wrongly. Of a lycoris_ file it finds only the transformer blocks.
 _LYCORIS_LOST = r"^lycoris_(?!(?:single_)?transformer_blocks_)|"
 _KOHYA_SPLIT_BY_ENGINE = {
     "flux.1": re.compile(
@@ -1352,7 +1352,6 @@ def native_lora_key(key: str, family: Optional[str]) -> str:
     from .diffusion_lora_files import _strip
 
     fam = _native_lora_family(family)
-    # The engine knows lora_A / lora_B only.
     key = re.sub(r"\.lora_([ab])(?=\.)", lambda m: f".lora_{m[1].upper()}", key)
     if fam in ("moss-image", "flux.3"):
         key = key.replace(".lora.down.", ".lora_A.").replace(".lora.up.", ".lora_B.")
