@@ -84649,6 +84649,7 @@ _binary_scan.register(
         for name in (
             _LM_BATCH_ENV,
             _SPEC_LONG_ROWS_ENV,
+            _MTP_PROMPT_TAIL_ENV,
             *(n for e in _QWEN4_SPILL_PREFILL_CLASSES for n in e.get("common_markers", ())),
         )
     ),
@@ -84669,6 +84670,7 @@ _binary_scan.register(
             _LM_POOL_ENV,
             _LM_GROW_FLOOR_ENV,
             _KV_LEND_STEP_ENV,
+            _MTP_KV_WINDOW_ENV,
             _VK_GDN_PENDING_ENV,
         )
     ),
