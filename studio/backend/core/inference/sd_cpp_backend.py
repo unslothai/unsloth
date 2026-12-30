@@ -6951,12 +6951,17 @@ class SdCppDiffusionBackend:
                                 state, str(exc), cancel
                             )
                             vram_restarted = server is not None
-                        if server is None and not chat_unloaded:
-                            chat_unloaded = self._chat_made_room(str(exc), cancel)
-                            if chat_unloaded:
-                                state = replace(state, vram_budget = None)
-                                server = self._respawn_server(state, cancel)
-                                slower = False
+                        # Marked first: a status poll during the unload would drop a load whose server died.
+                        if server is None and not chat_unloaded and self._begin_replacement(state):
+                            try:
+                                chat_unloaded = self._chat_made_room(str(exc), cancel)
+                                if chat_unloaded:
+                                    state = replace(state, vram_budget = None)
+                                    server = self._respawn_server(state, cancel)
+                                    slower = False
+                            finally:
+                                if server is None:
+                                    self._end_replacement(state.server)
                         if server is None:
                             raise _with_low_vram_budget_hint(state, exc)
                         old_server = state.server

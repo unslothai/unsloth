@@ -169,6 +169,30 @@ def test_a_picture_that_runs_out_of_memory_beside_a_chat_model_is_still_made(bot
     assert backend._state.vram_budget is None
 
 
+@pytest.mark.parametrize("unloads", [True, False])
+def test_a_status_poll_during_the_unload_keeps_the_load_of_a_dead_server(
+    both, monkeypatch, unloads
+):
+    backend, events = _vram_refusal_backend(monkeypatch, refusals = 1, error = OUT_OF_MEMORY)
+    dead = backend._state.server
+    dead.is_alive = lambda: False
+
+    def unload(_cancel):
+        assert backend.status()["loaded"]
+        return unloads
+
+    monkeypatch.setattr(gpu_residency, "unload_chat_for_picture", unload)
+    if unloads:
+        images, _seeds = backend._generate_server(backend._state, **_gen_kwargs())
+        assert len(images) == 1 and backend._state.server is not dead
+    else:
+        with pytest.raises(RuntimeError):
+            backend._generate_server(backend._state, **_gen_kwargs())
+        assert not events
+    assert backend._replacing_server is None
+    assert backend.status()["loaded"] is unloads
+
+
 def test_the_one_picture_program_also_starts_again(both, monkeypatch):
     engine = _FakeEngine()
     made = engine.generate
