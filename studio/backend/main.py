@@ -3240,7 +3240,7 @@ def _probe_media_gguf_limits() -> dict[str, float]:
     return limits
 
 
-def _probe_media_cards() -> dict[str, dict]:
+def _probe_media_cards(with_offers: bool = True) -> dict[str, dict]:
     try:
         from core.inference.diffusion_device import (
             physical_gpu_id_for_ordinal,
@@ -3267,8 +3267,9 @@ def _probe_media_cards() -> dict[str, dict]:
                 "dense_quant_supported": dense,
                 "dense_quant_schemes": list(auto_scheme_candidates_cached(target)) if dense else [],
                 "slow_media_rows": slow_media_rows(target),
-                "media_offers": media_offers(target),
             }
+            if with_offers:
+                cards[str(index)]["media_offers"] = media_offers(target)
         first = next(iter(cards.values()), None)
         return cards if any(card != first for card in cards.values()) else {}
     except Exception:  # noqa: BLE001 -- a capability probe must never fail a status request
@@ -3343,21 +3344,29 @@ _dense_quant_scheme_ladder: list[str] = []
 _slow_media_rows: dict[str, bool] = {}
 _media_cards: dict[str, dict] = {}
 _media_gguf_limits: dict[str, float] = {}
-_media_offers: list[dict] = []
+_media_offers: Optional[list[dict]] = None
 
 
 def _refresh_dense_quant_capability() -> bool:
     """Imports torch/torchao: only for routes that already loaded them."""
     global _dense_quant_capability, _dense_quant_scheme_ladder, _slow_media_rows, _media_cards
-    global _media_gguf_limits, _media_offers
+    global _media_gguf_limits
     _dense_quant_capability = _probe_dense_quant_supported()
     _dense_quant_scheme_ladder = _probe_dense_quant_schemes() if _dense_quant_capability else []
     _refresh_image_gguf_vulkan()
     _slow_media_rows = _probe_slow_media_rows()
-    _media_cards = _probe_media_cards()
+    if _media_offers is None:
+        _media_cards = _probe_media_cards(with_offers = False)
     _media_gguf_limits = _probe_media_gguf_limits()
-    _media_offers = _probe_media_offers()
     return _dense_quant_capability
+
+
+def _refresh_media_offers() -> None:
+    """Never inside background_media_import: this imports a module that waits for that window, and a
+    download plan importing the same module at that moment would wait for this thread."""
+    global _media_cards, _media_offers
+    _media_cards = _probe_media_cards()
+    _media_offers = _probe_media_offers()
 
 
 _DENSE_QUANT_REPROBE_S = 5.0
@@ -3375,7 +3384,10 @@ def _dense_quant_supported() -> bool:
             or now - _dense_quant_probed_at >= _DENSE_QUANT_REPROBE_S
         ):
             _dense_quant_probed_at = now
-            return _refresh_dense_quant_capability()
+            capable = _refresh_dense_quant_capability()
+            if _media_offers is not None:
+                _refresh_media_offers()
+            return capable
     return bool(_dense_quant_capability)
 
 
@@ -3642,6 +3654,8 @@ def get_system_info(
                 except Exception as exc:
                     _media_probe_failed = True
                     logger.debug("quantised streaming capability unavailable: %s", exc)
+        if _media_offers is None and not _media_capabilities_pending():
+            _refresh_media_offers()
 
     gpu_info, inference_gpu_info = _get_cached_system_gpu_info(
         logger,

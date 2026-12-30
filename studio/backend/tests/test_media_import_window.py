@@ -160,6 +160,16 @@ def test_the_post_warm_probes_import_inside_the_window():
     assert "_refresh_dense_quant_capability" in inside
 
 
+def test_the_media_offers_are_worked_out_after_the_window():
+    """They import the MiniMax-H3-Image module, which waits for the window while a download plan imports it."""
+    probe = _function("get_system_info")
+    assert "_refresh_media_offers" not in _calls_inside_window(probe)
+    assert "_refresh_media_offers" in ast.unparse(probe)
+    inside = ast.unparse(_function("_refresh_dense_quant_capability"))
+    assert "_probe_media_offers" not in inside
+    assert "_probe_media_cards(with_offers=False)" in inside
+
+
 def test_close_dynamo_import_window_claims_the_media_window():
     """Every media load path calls it first (pinned by test_dynamo_import_window.py)."""
     src = ast.get_source_segment(
