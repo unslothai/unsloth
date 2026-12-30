@@ -5031,7 +5031,7 @@ function VideoGenerator({
                 <ComposerDrop active={active} targets={dropTargets} onDrop={dropPicture} />
                 <ComposerPrompt
                   hint={(hosted ? null : status)?.prompt_hint || undefined}
-                  save={{ text: prompt, kind: "video" }}
+                  text={prompt}
                   pictures={
                     <>
                       <IdeasLine ideas={ideas} />

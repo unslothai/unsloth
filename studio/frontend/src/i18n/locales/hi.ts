@@ -9597,7 +9597,7 @@ export const hi = {
     },
     announcement: {
       title: "नए साइड पैनल से मिलिए",
-      createTitle: "इमेज, ऑडियो और वीडियो, नए अंदाज़ में",
+      createTitle: "Unsloth Creative Studio से मिलिए",
       learnMore: "और जानें",
       description: "अपनी चैट के ठीक बगल में वेब ब्राउज़ करें, फ़ाइलें खोलें और हर चरण देखें।",
       editsTitle: "देखें, कमिट करें और पुश करें",
