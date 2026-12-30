@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The first load of a downloaded GGUF model finds the digests Studio computed after the download."""
-
 from __future__ import annotations
 
 import hashlib
@@ -60,7 +58,6 @@ def _model(
     variant = VARIANT,
     blocks = 3,
 ):
-    """What the download worker leaves behind."""
     repo = root / "models--unsloth--Tiny-GGUF"
     snapshot = repo / "snapshots" / COMMIT
     (repo / "blobs").mkdir(parents = True, exist_ok = True)
@@ -79,7 +76,6 @@ def _model(
         else:
             path.write_bytes(data)
         expected.append(ExpectedFile(name, len(data), digest))
-    # Not LFS: the load has nothing to compare it with.
     (snapshot / "small.gguf").write_bytes(b"x")
     assert write_manifest(
         "model",
@@ -149,8 +145,6 @@ def _check(snapshot, names = NAMES):
 
 @pytest.fixture
 def read_bytes(monkeypatch):
-    """Bytes read by anyone; hold() stops the reader after its next block."""
-
     class Reads:
         total = 0
         at = threading.Event()
@@ -263,7 +257,6 @@ def test_a_load_goes_on_where_the_background_was(root, read_bytes):
     load.join(30)
     assert done == [None]
     _wait_for_digests()
-    # Only the block in hand when the load came in is read twice.
     assert size <= read_bytes.total <= size + BLOCK
     known = snapshot_reuse._load_digest_cache()
     assert len(known) == len(NAMES)
@@ -293,7 +286,6 @@ def test_the_background_stops_for(root, read_bytes, how):
 
 @pytest.fixture
 def held(root, read_bytes):
-    """The background has read one block of the first file and waits."""
     snapshot = _model(root)
     read_bytes.held = True
     registry = _finish_download(root)

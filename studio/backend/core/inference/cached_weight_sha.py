@@ -151,7 +151,7 @@ def read_blocks(
     block: int,
     ahead: bool = True,
 ):
-    """Yields an unbuffered file's blocks, each valid until the next. Reads can overlap hashing: both release the GIL."""
+    """Yields blocks of an unbuffered file; each is reused, so it is valid only until the next."""
     if hasattr(os, "posix_fadvise"):
         try:
             os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
@@ -182,7 +182,7 @@ def read_blocks(
                 full.put((buf, got))
                 if got < block:
                     return
-        except Exception as exc:  # noqa: BLE001 - handed to the hashing thread
+        except Exception as exc:  # noqa: BLE001
             full.put((exc, 0))
 
     worker = None
@@ -226,7 +226,7 @@ def _digest_file(real: str) -> Optional[str]:
             with contextlib.closing(read_blocks(handle, _CHUNK)) as blocks:
                 for chunk in blocks:
                     digest.update(chunk)
-    except Exception:  # noqa: BLE001 - unread is unverified
+    except Exception:  # noqa: BLE001
         return None
     return digest.hexdigest()
 

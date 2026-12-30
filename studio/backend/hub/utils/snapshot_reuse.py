@@ -37,7 +37,6 @@ _PATHS_INFO_BATCH = 100
 _REMOTE_DIGEST_COMMITS = 3
 _digest_cache_lock = threading.Lock()
 
-# A background hash stands back while anyone else hashes, and hands on how far it got.
 _turn = threading.Condition()
 _callers = 0
 _quiet_from = 0.0
@@ -84,7 +83,6 @@ def file_digest(
     position: Optional[_Position] = None,
     ahead: bool = True,
 ) -> str:
-    """progress gets (bytes done, bytes in all) after each block."""
     from core.inference.cached_weight_sha import read_blocks
     from core.inference.page_read_ahead import _open_shared
 
@@ -111,12 +109,10 @@ def file_digest(
 
 
 def digest_workers(paths: Iterable[str | Path]) -> int:
-    """How many of these files to hash at once: up to 4 on an SSD, one on a hard disk or an unknown drive."""
     from core.inference.page_read_ahead import _drive_is_fast
 
     files = [os.path.realpath(path) for path in paths]
     if sys.platform == "darwin":
-        # Every Apple Silicon Mac has an SSD; other drives are mounted here.
         fast = platform.machine() == "arm64" and not any(f.startswith("/Volumes/") for f in files)
     else:
         fast = all(map(_drive_is_fast, files))
@@ -228,7 +224,6 @@ def cached_file_digest(
 
 @contextlib.contextmanager
 def _before_background(key: str) -> Iterator[Optional[_Position]]:
-    """Yields how far the background hash of this unchanged file got, or None."""
     global _callers, _quiet_from
     with _turn:
         _callers += 1
@@ -239,12 +234,10 @@ def _before_background(key: str) -> Iterator[Optional[_Position]]:
     finally:
         with _turn:
             _callers -= 1
-            # The caller stores its digests after its last file.
             _quiet_from = time.monotonic() + 1
 
 
 def digest_in_background(path: Path, stopped: Callable[[], bool], busy: Callable[[], bool]) -> None:
-    """Stores the sha256 of a new file unless a caller of cached_file_digest does it first."""
     global _background_key
     while not stopped():
         quiet = not busy()
@@ -289,7 +282,6 @@ def digest_in_background(path: Path, stopped: Callable[[], bool], busy: Callable
         if digest is None and left:
             continue
         if left:
-            # A load may name the file through the real folder of a linked cache.
             real = Path(os.path.realpath(path.parent)) / path.name
             with contextlib.suppress(OSError):
                 _flush(path)
@@ -300,7 +292,7 @@ def digest_in_background(path: Path, stopped: Callable[[], bool], busy: Callable
 
 
 def _flush(path: Path) -> None:
-    """The bytes hashed may still be only in RAM: a record must not outlive them in a power cut."""
+    """Fsync first: a power cut must not keep a digest whose bytes were still only in RAM."""
     from core.inference.page_read_ahead import _open_shared
     with _open_shared(str(path), flush = True) as f:
         os.fsync(f.fileno())

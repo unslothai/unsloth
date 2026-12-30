@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hashes a downloaded GGUF model in the background, so its first load need not read it all."""
-
 from __future__ import annotations
 
 import os
@@ -27,11 +25,10 @@ class _Job:
         self.ended = threading.Event()
 
 
-_jobs: deque[_Job] = deque()  # the first one is being read
+_jobs: deque[_Job] = deque()
 
 
 def digest_download_soon(repo_id: str, variant: Optional[str], hub_cache: Optional[str]) -> None:
-    # "@" names the files of an image or audio page, which load_model never checks.
     if not repo_id or not variant or variant.startswith("@"):
         return
     with _lock:
@@ -50,7 +47,6 @@ def stop_digests(
     variant: Optional[str] = None,
     wait: bool = True,
 ) -> None:
-    """Windows cannot remove a folder while a file in it is open, so wait for the block being read."""
     with _lock:
         jobs = [
             job
@@ -73,7 +69,7 @@ def _work() -> None:
             job = _jobs[0]
         try:
             _digest(job)
-        except Exception as exc:  # noqa: BLE001 - the load hashes what is missing here
+        except Exception as exc:  # noqa: BLE001 - the load hashes what is missing
             logger.debug("could not hash %s [%s]: %s", job.repo_id, job.variant, exc)
         finally:
             with _lock:
@@ -82,7 +78,6 @@ def _work() -> None:
 
 
 def _busy() -> bool:
-    """A chat, training, a model load or an image or video job goes first. Only asks modules already imported."""
     from core.inference import page_read_ahead
 
     if page_read_ahead._busy():
@@ -101,7 +96,7 @@ def _digest(job: _Job) -> None:
     record = read_manifest("model", job.repo_id, job.variant, hub_cache = job.hub_cache)
     if record is None or not record.commit_hash:
         return
-    _lowest_priority()  # of this thread
+    _lowest_priority()
     snapshot = repo_cache_dir("model", job.repo_id, job.hub_cache) / "snapshots"
     for item in record.expected_files:
         if (

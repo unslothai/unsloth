@@ -637,7 +637,7 @@ def finalize_worker_exit(
                 forget()
             except Exception:
                 logger.debug("audio.cpp resolve cache was not cleared", exc_info = True)
-            # Queued before a delete can be accepted, so that a delete always finds and stops it.
+            # Queued before a delete can be accepted, so a delete always finds and stops it.
             download_digests.digest_download_soon(
                 repo_id,
                 download_registry.variant_from_key(key),

@@ -334,7 +334,7 @@ def _lowest_priority() -> None:
             )  # THREAD_MODE_BACKGROUND_BEGIN
             return
         if sys.platform == "darwin":
-            os.setpriority(3, 0, 0x1000)  # PRIO_DARWIN_THREAD, PRIO_DARWIN_BG
+            os.setpriority(3, 0, 0x1000)
             return
         thread = threading.get_native_id()
         os.setpriority(os.PRIO_PROCESS, thread, 19)
@@ -382,7 +382,6 @@ def _busy() -> str:
 
 
 def _open_shared(path: str, flush: bool = False) -> Any:
-    """On Windows the file can still be deleted while it is open (not replaced), and only a flush asks to write."""
     if sys.platform != "win32":
         return open(path, "rb", buffering = 0)
     import ctypes
@@ -400,7 +399,6 @@ def _open_shared(path: str, flush: bool = False) -> Any:
         wintypes.DWORD,
         wintypes.HANDLE,
     ]
-    # GENERIC_READ (| GENERIC_WRITE); share read, write and delete; OPEN_EXISTING
     handle = create(path, 0xC0000000 if flush else 0x80000000, 7, None, 3, 0x80, None)
     if handle in (None, ctypes.c_void_p(-1).value):
         raise ctypes.WinError(ctypes.get_last_error())
