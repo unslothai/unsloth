@@ -242,6 +242,7 @@ test("the Images page applies the loaded family recipe only to an untouched fall
   assert.match(ready, /!pickRecipeSuperseded\.current\?\.\(\)/);
   assert.match(ready, /cur === picked\.steps \? loadedRecipe\.steps : cur/);
   assert.match(ready, /picked = pickDefaults\.current \?\? DEFAULT_GEN/);
+  assert.match(ready, /if \(heldLoraRecipe\.current\) heldLoraRecipe\.current\.model = loadedRecipe;\s*else \{\s*setSteps/);
   assert.match(src, /pickDefaults\.current = saved \? null : recommended/);
 });
 
