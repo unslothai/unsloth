@@ -332,6 +332,10 @@ test("an amount the passage gives to something else is not cited", () => {
   const both = "The Basic subscription plan costs $10 and includes 10 seats.";
   assert.equal(cited(both, both.replace("10 seats", "5 seats"), both.replace("10 seats", "seats")), " 【source:1】");
   assert.equal(cited("Our Basic plan costs $45 per month.", rejected.replace("The Basic", "Our Basic"), "Your Basic plan costs $45 per month."), "");
+  const lucas = "Lucas earns $45 per hour.";
+  assert.equal(cited(lucas, "Lucas earns $25 per hour without a contract. Alice earns $45.", lucas.replace("Lucas", "Luca")), "");
+  const ratio = "The product cost is 45% of the price.";
+  assert.equal(cited(ratio, "The product cost is 25% of the price without shipping. The delivery cost is 45%.", "The product price is 45% of the cost."), "");
   const costco = "The Costco membership costs $45 per year.";
   assert.equal(cited(costco, "The Costco membership costs $25 per year with no setup fee. The PriceSmart membership is $45.", costco.replace("Costco", "PriceSmart")), "");
   const plus = "The Basic Plus plan costs $45 per month.";
