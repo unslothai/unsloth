@@ -38,10 +38,16 @@ def checkpoint(tmp_path_factory):
     return released, converted, ids, reference.run(released, ids[0].tolist())
 
 
-def load(path, dtype = torch.float64):
+def load(
+    path,
+    dtype = torch.float64,
+    **kwargs,
+):
     from transformers import AutoModelForCausalLM
 
-    model, info = AutoModelForCausalLM.from_pretrained(path, dtype = dtype, output_loading_info = True)
+    model, info = AutoModelForCausalLM.from_pretrained(
+        path, dtype = dtype, output_loading_info = True, **kwargs
+    )
     assert not info["missing_keys"] and not info["unexpected_keys"]
     return model.eval()
 
@@ -100,21 +106,17 @@ def test_mixed_padding_in_one_batch(checkpoint):
 @pytest.mark.parametrize("lengths", [[31, 30, 29], [31] + [2] * 20], ids = ["padded", "compact"])
 def test_packed_rows_train_with_the_layers_split_over_two_gpus(checkpoint, lengths):
     """The last hidden state is on another GPU than the embeddings, whose index picks the real tokens."""
-    from accelerate import dispatch_model
-
     positions = torch.cat([torch.arange(n) for n in lengths])[None]
     ids = (positions * 7 + 5) % 100 + 4
+    with open(os.path.join(checkpoint[1], "config.json")) as f:
+        layers = json.load(f)["num_hidden_layers"]
+    places = {"model.embed_tokens": 0, "model.streams_read": 1, "model.norm": 1, "lm_head": 1}
+    places |= {f"model.layers.{i}": int(i >= layers // 2) for i in range(layers)}
 
     def run(split):
-        model = load(checkpoint[1], torch.float32).train()
-        half = len(model.model.layers) // 2
-        parts = [n for n, _ in model.model.named_children() if n != "layers"]
-        places = {f"model.{n}": int(split and n != "embed_tokens") for n in parts}
-        places |= {f"model.layers.{i}": int(split and i >= half) for i in range(2 * half)}
-        places |= {
-            f"model.layers.{i}": int(split) for i in range(2 * half, len(model.model.layers))
-        }
-        model = dispatch_model(model, places | {"lm_head": int(split)}, force_hooks = True)
+        # Loaded in place: moving a loaded model would drop the scales of the packed experts.
+        model = load(checkpoint[1], torch.float32, device_map = places if split else {"": 0}).train()
+        assert {p.device.index for p in model.parameters()} == ({0, 1} if split else {0})
         out = model(
             ids.cuda(), position_ids = positions.cuda(), use_cache = False, output_hidden_states = True
         )
