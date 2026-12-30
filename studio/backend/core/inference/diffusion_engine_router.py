@@ -153,8 +153,8 @@ def off_torch_sd_cpp_device(backend: Optional[str] = None) -> Optional[OffTorchD
     if cuda_build_lacks_card(accelerator):
         _warn_off_torch_once(
             raw,
-            "UNSLOTH_DIFFUSION_SD_CPP_DEVICE=%s: the CUDA stable-diffusion.cpp build has no code for "
-            "this graphics card; ignoring it",
+            "UNSLOTH_DIFFUSION_SD_CPP_DEVICE=%s: the CUDA stable-diffusion.cpp build does not run on "
+            "this graphics card or its driver; ignoring it",
             raw,
         )
         return None
