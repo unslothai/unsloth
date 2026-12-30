@@ -10732,8 +10732,7 @@ def _flash_backward_dv_follows_key(device):
 
     aten = torch.ops.aten
     try:
-        # Called while a compile is tracing: the probe must run on real tensors.
-        # Autocast casts the forward op but not the backward one: their dtypes would differ.
+        # Real tensors outside compile's dispatch modes; autocast casts the forward op but not the backward one.
         with (
             _disable_current_modes(),
             torch.inference_mode(False),
@@ -10759,13 +10758,13 @@ def _fake_flash_backward(fake_mode, func, grad_out, query, key, value, *args, **
         return NotImplemented
     import torch
 
-    # Kernel order (batch, tokens, heads, dim), as unsloth_zoo's rule for a repeated key head plans it.
+    # Kernel order (batch, tokens, heads, dim), per unsloth_zoo's plan for a repeated key head.
     with fake_mode:
         return tuple(torch.empty_like(t.transpose(1, 2)).transpose(1, 2) for t in (query, key, key))
 
 
 def fix_rocm_flash_backward_layout():
-    """torch 2.7 - 2.11 ROCm allocates flash dv as empty_like(key); its fake kernel says empty_like(value) (#17548)."""
+    """ROCm torch allocates flash dv as empty_like(key), but its fake kernel says empty_like(value) (#17548)."""
     try:
         import torch
 
