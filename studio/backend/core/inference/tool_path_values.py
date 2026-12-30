@@ -6,6 +6,7 @@
 import ast
 import collections
 import dataclasses
+import functools
 import itertools
 import math
 import types
@@ -220,8 +221,19 @@ class _Walk:
         return made
 
     def _list(self, values, ordered, whole) -> _Obj:
+        return self._new("list", self._filled(values, ordered, whole))
+
+    def _filled(self, values, ordered, whole) -> _Items:
         self.partial = self.partial or len(values) > _MAX_ITEMS
-        return self._new("list", _Items(tuple(values)[:_MAX_ITEMS], ordered, whole))
+        return _Items(tuple(values)[:_MAX_ITEMS], ordered, whole)
+
+    def _tuple(self, values):
+        """Deep nesting becomes a list, since comparing nested tuples can take forever."""
+        inner = [value for value in values if isinstance(value, tuple)]
+        self._step(sum(map(len, inner)) // 64)
+        if len(values) > _MAX_ITEMS or any(isinstance(v, tuple) for part in inner for v in part):
+            return self._list(values, True, True)
+        return tuple(values)
 
     def _merge(self, held, new) -> None:
         old = self.state[held]
@@ -229,6 +241,16 @@ class _Walk:
         if _OTHERS in new:
             old = {k: self._one_of(v, new[_OTHERS]) for k, v in old.items()}
         self.state[held] = {**old, **new}
+
+    def _either(self, acts):
+        """Each alternative starts from the same state."""
+        before, found, states = self.state, [], []
+        for act in acts:
+            self.state = dict(before)
+            found.append(act())
+            states.append(self.state)
+        self.state = self._joined(states)
+        return self._one_of(*found)
 
     def _on_each(self, holders, act):
         before = dict(self.state)
@@ -285,7 +307,7 @@ class _Walk:
                     continue
                 if obj.kind == "list":
                     values = dict.fromkeys((*mine.values, *held.values))
-                    out[obj] = _Items(tuple(values), False, False)
+                    out[obj] = self._filled(values, False, False)
                     continue
                 self._step(len(held) // 64)
                 out[obj] = both = dict(mine)
@@ -298,14 +320,17 @@ class _Walk:
         return out
 
     def _items(self, value) -> "_Items | None":
+        found = _Items(value) if isinstance(value, tuple) else None
         if isinstance(value, _OneOf):
             parts = [part for part in map(self._items, value) if part]
             values = dict.fromkeys(v for part in parts for v in part.values)
-            return _Items(tuple(values), False, False) if parts else None
-        if isinstance(value, _Obj) and value.kind in ("list", "dict"):
-            held = self.state[value]
-            return held if value.kind == "list" else _Items(tuple(self._unopened(k) for k in held))
-        return _Items(value) if isinstance(value, tuple) else None
+            found = _Items(tuple(values), False, False) if parts else None
+        elif isinstance(value, _Obj) and value.kind == "list":
+            found = self.state[value]
+        elif isinstance(value, _Obj) and value.kind == "dict":
+            found = _Items(tuple(self._unopened(key) for key in self.state[value]))
+        self._step(len(found.values) // 64 if found else 0)
+        return found
 
     def _unopened(self, key):
         return _UNKNOWN if key is _OTHERS else key
@@ -563,14 +588,13 @@ class _Walk:
             self._bind(node.target, item)
             self._block(node.body)
 
-        self._repeat(items, turn, None)
+        left = self._repeat(items, turn, None)
         if self.state is not None:
             look()
             if changed:
                 items = _Items((*changed,), False, False)
-                self._repeat(items, turn, None)
-        if self.state is not None:
-            self._block(node.orelse)
+                left += self._repeat(items, turn, None)
+        self._finish(node, left)
 
     _do_AsyncFor = _do_For
 
@@ -578,11 +602,15 @@ class _Walk:
         def test():
             return self._truth(self._value(node.test))
 
-        self._repeat(None, lambda _item: self._block(node.body), test)
+        self._finish(node, self._repeat(None, lambda _item: self._block(node.body), test))
+
+    def _finish(self, node, left) -> None:
         if self.state is not None:
             self._block(node.orelse)
+        self.state = self._joined([self.state, *left])
 
-    def _repeat(self, items, turn, test) -> None:
+    def _repeat(self, items, turn, test) -> list:
+        """Runs the turns and returns the states a `break` left with."""
         outer = self.now.loop, self.now.guarded, self.now.skipping, self.room
         self.now.loop, self.now.skipping, ends = ([], []), False, []
         room = max(2, min(_MAX_ROWS, self.room))
@@ -622,10 +650,11 @@ class _Walk:
             if items and not items.ordered:
                 # Any turn may be the last. Lists only grow, so the final one holds them all.
                 ends.append({o: held for o, held in self.state.items() if o.kind != "list"})
-        self.state = self._joined([self.state, *self.now.loop[0], *ends])
+        self.state, left = self._joined([self.state, *ends]), self.now.loop[0]
         self.now.loop, self.now.guarded, self.now.skipping, self.room = outer
         self.now.skipping = self.now.skipping or self.now.leaving
         self.now.guarded = self.now.guarded or self.now.skipping
+        return left
 
     def _value(self, node):
         self._step()
@@ -750,7 +779,7 @@ class _Walk:
             else:
                 found.append(value)
         if isinstance(node, ast.Tuple) and ordered and whole:
-            return tuple(found)
+            return self._tuple(found)
         return self._list(found, ordered and not isinstance(node, ast.Set), whole)
 
     _on_List = _on_Set = _on_Tuple
@@ -766,13 +795,9 @@ class _Walk:
         return made
 
     def _update(self, held, value) -> None:
-        states, before = [], self.state
-        for option in _options(value):
-            self.state = dict(before)
-            known = isinstance(option, _Obj) and option.kind == "dict"
-            self._merge(held, before[option] if known else {_OTHERS: _UNKNOWN})
-            states.append(self.state)
-        self.state = self._joined(states)
+        dicts = [v if isinstance(v, _Obj) and v.kind == "dict" else None for v in _options(value)]
+        new = [self.state[v] if v else {_OTHERS: _UNKNOWN} for v in dicts]
+        self._either([functools.partial(self._merge, held, more) for more in new])
 
     def _on_ListComp(self, node):
         found: list = []
@@ -841,6 +866,7 @@ class _Walk:
         for row in self._rows(pieces.values()):
             self._step()
             known = {part: text for part, text in zip(pieces, row) if isinstance(text, str)}
+            self._step(sum(map(len, known.values())) // 4096)
             text = _gate._folded_path(node, None, self.ctors, self.joins, known)
             whole = text and "\x00" not in text and "\x02" not in text
             whole = whole and len(text) <= _MAX_TEXT_CHARS
@@ -857,16 +883,20 @@ class _Walk:
         given = [self._value(part) for part in (*node.args, *(k.value for k in node.keywords))]
         own = [c for c in _options(callee) if self._is_callable(c)]
         ways, maybe, links = self._signatures(node, given), self.maybe, self.links
-        if not own:
+        if not own and getattr(receiver, "kind", "") not in ("list", "dict"):
             self._record(node, [receiver if isinstance(receiver, (str, _OneOf)) else None, *given])
-        elif self.now.guarded:
+        elif own and self.now.guarded:
             self.sent[node].add(tuple(tuple(self._plain(v, 3)[0]) for v in given))
             self.links = links | {node}
         self.maybe = maybe or len(_options(callee)) > 1 or len(ways) > 1
         try:
             if own:
-                return self._one_of(*(self._invoke(c, *way) for way in ways for c in own))
-            return self._one_of(*(self._outside(node, receiver, *way) for way in ways))
+                return self._either(
+                    [functools.partial(self._invoke, c, *w) for w in ways for c in own]
+                )
+            return self._either(
+                [functools.partial(self._outside, node, receiver, *w) for w in ways]
+            )
         finally:
             self.maybe, self.links = maybe, links
 
@@ -951,7 +981,7 @@ class _Walk:
         held.update(zip(names, args))
         held.update((k, v) for k, v in named.items() if k in by_name)
         if spec.vararg:
-            held[spec.vararg.arg] = _UNKNOWN if opaque else tuple(args[len(names) :])
+            held[spec.vararg.arg] = _UNKNOWN if opaque else self._tuple(args[len(names) :])
         if spec.kwarg:
             rest = {k: v for k, v in named.items() if k not in by_name}
             rest.update({_OTHERS: _UNKNOWN} if opaque else {})
@@ -981,14 +1011,17 @@ class _Walk:
             ways.append((named["target"], items.values if items else (), options))
         for value, following, options in ways:
             for callee in filter(self._is_callable, _options(value)):
-                self._invoke(callee, following, options, False)
+                call = functools.partial(self._invoke, callee, following, options, False)
+                self._either([lambda: None, call])
         if name in self.folds:
             return self._text(node)
         if name in _TEXT_CHANGES and (name != "replace" or len(args) == 2):
             texts = [*_options(receiver), *args]
-            if all(isinstance(t, str) for t in texts) and math.prod(map(len, texts)) < 1 << 20:
-                return self._one_of(*(getattr(t, name)(*args) for t in _options(receiver)))
-            return _UNKNOWN
+            if all(isinstance(t, str) for t in texts):
+                longest = max(map(len, _options(receiver))) + 1
+                if longest * (len(texts[-1]) + 1) <= _MAX_TEXT_CHARS * 16:
+                    return self._one_of(*(getattr(t, name)(*args) for t in _options(receiver)))
+            return self._one_of(receiver, _UNKNOWN)
         if name == "shuffle" and args and isinstance(args[0], _Obj):
             return self._method(args[0], name, [], {})
         return self._one_of(*(self._built(name, v, args, named) for v in _options([*args, ()][0])))
@@ -1034,9 +1067,11 @@ class _Walk:
         size = min(len(column.values) for column in known)
         whole = all(column.whole for column in known)
         rows = [
-            tuple(
-                self._picked(value, i, _UNKNOWN) if column else _UNKNOWN
-                for value, column in zip(lists, columns)
+            self._tuple(
+                [
+                    self._picked(value, i, _UNKNOWN) if column else _UNKNOWN
+                    for value, column in zip(lists, columns)
+                ]
             )
             for i in range(size)
         ]
@@ -1051,10 +1086,13 @@ class _Walk:
         items = self.state[held]
         values, exact = [*items.values], items.ordered and items.whole
         name = {"add": "append", "popleft": "pop", "discard": "remove"}.get(name, name)
-        if name in ("extend", "update"):
+        if name == "__setitem__" and isinstance(first, slice):
+            more = self._items(rest[0]) or _Items()
+            self.state[held] = self._filled((*values, *more.values), False, False)
+        elif name in ("extend", "update"):
             more = self._items(first) or _Items((), False, False)
             joined = items.ordered and more.ordered, items.whole and more.whole
-            self.state[held] = _Items((*values, *more.values), *joined)
+            self.state[held] = self._filled((*values, *more.values), *joined)
         elif name in ("sort", "shuffle"):
             self.state[held] = items._replace(ordered = len(values) < 2)
         elif name == "copy":
@@ -1064,11 +1102,11 @@ class _Walk:
                 found = getattr(values, name)(*args)
             except (IndexError, TypeError, ValueError):
                 return _UNKNOWN
-            self.state[held] = items._replace(values = tuple(values))
+            self.state[held] = self._filled(values, *items[1:])
             return _UNKNOWN if found is None else found
         elif name in _CHANGES:
             values += args[1:] if name in ("insert", "__setitem__") else ()
-            self.state[held] = _Items(tuple(values), False, False)
+            self.state[held] = self._filled(values, False, False)
             return self._one_of(*values) if name == "pop" else _UNKNOWN
         return _UNKNOWN
 
@@ -1101,6 +1139,7 @@ class _Walk:
         items = self._items(value)
         if items is None or not depth:
             return [None], True
+        self._step(len(items.values) // 4)
         exact = items.whole and (items.ordered or len(items.values) < 2)
         values = items.values
         if isinstance(value, _Obj) and value.kind == "dict":

@@ -2640,7 +2640,7 @@ def _python_names_above(tree, ctors, joins) -> "dict[str, str]":
     for node in _tree_nodes(tree):
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value:
             text = _folded_path(node.value, names, ctors, joins)
-            if text and "\x00" not in text:
+            if text and len(text) < 1 << 16 and "\x00" not in text:
                 for target in getattr(node, "targets", None) or [node.target]:
                     if isinstance(target, ast.Name) and ("\x02" in text or target.id not in names):
                         names[target.id] = text

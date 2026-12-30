@@ -77,6 +77,8 @@ _ASKS = [
     + f"p = 'a.txt'\ntry:\n    p = '{_FILE}'\n    work()\n    p = 'b.txt'\nexcept OSError:\n    read(p)",
     _READ
     + f"found = defaultdict(list)\nfound['a'].append('{_FILE}')\nfor p in found['a']: read(p)",
+    f"import os\ndef read(p):\n    p = p.rstrip(os.sep)\n    return open(p)\nread('{_FILE}')",
+    _READ + f"names = ['a.txt']\nnames[0:1] = ['{_FILE}']\nfor p in names: read(p)",
     f"last = 'a.txt'\nfor p in {{'{_FILE}', 'b.txt'}}:\n    print(open(last).read())\n    last = p",
     f"names = ['a.txt']\nfor n in names:\n    print(open(n).read())\n    if n == 'a.txt':\n        names.append('{_FILE}')\n        continue",
     f"names = ['{_FILE}', 'a.txt']\nfor n in names: names.reverse()\nprint(open(n).read())",
@@ -86,6 +88,10 @@ _ASKS = [
 ]
 
 _ASKED_BEFORE = [
+    f"p = '{_FILE}'\nfor i in [1]: break\nelse: p = 'a.txt'\nopen(p)",
+    f"p = '{_FILE}'\nwhile flag: break\nelse: p = 'a.txt'\nopen(p)",
+    f"paths = ['{_FILE}']\ndef clear(): paths.clear()\ndef leave(): pass\nf = clear if flag else leave\nf()\nfor p in paths: open(p)",
+    f"paths = ['{_FILE}']\nregister(lambda: paths.clear())\nfor p in paths: open(p)",
     f"paths = ['{_FILE}']\npaths.clear() if flag else None\nfor p in paths: open(p)",
     f"paths = ['{_FILE}']\nflag and paths.clear()\nfor p in paths: open(p)",
     f"names = {[f'{i}.txt' for i in range(32)] + [_FILE]}\nopen(names[i], ['r', 'rb', 'w', 'a'][j])",
@@ -443,6 +449,18 @@ def _methods(count):
     return f"class A:\n{lines}A().m0('/')"
 
 
+def _replaced_text(count):
+    return "p = 'aaaaaaaaaa'\n" + "p = p.replace('', p)\n" * count + "open(p)"
+
+
+def _doubled_lists(count):
+    return "x = y = ['a']\n" + "x.extend(x)\ny = [*y, *y]\n" * count + "open(x[0])"
+
+
+def _nested_tuples(count):
+    return "x = 'a'\n" + "x = (x, x)\nif flag: y = x\n" * count + "open(x[0])"
+
+
 def _names_and_loops(count):
     names = "".join(f"v{i} = 'a{i}'\n" for i in range(count))
     return names + "for p in {'a', 'b', 'c'}: v0 = p\n" * count + "print(open(v0))"
@@ -458,6 +476,9 @@ def _names_and_loops(count):
         _growing_text,
         _methods,
         _names_and_loops,
+        _replaced_text,
+        _doubled_lists,
+        _nested_tuples,
     ],
 )
 def test_long_scripts_stay_cheap(write):
