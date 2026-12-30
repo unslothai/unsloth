@@ -38,7 +38,6 @@ def pc(monkeypatch):
         replaced = False,
         metal = False,
         chip = "gfx1151",
-        free = 56.0,
     ):
         import torch
 
@@ -65,10 +64,6 @@ def pc(monkeypatch):
             torch.cuda,
             "get_device_properties",
             lambda *a: SimpleNamespace(total_memory = int(card * 1024**3), gcnArchName = chip),
-        )
-        monkeypatch.setattr(
-            "core.inference.video_minimax_h3.h3_native_host_budgets",
-            lambda: (None, 0) if free is None else (int((free - 4) * 1024**3), 4 << 30),
         )
 
     return _set
@@ -115,10 +110,8 @@ def _listed(names, downloaded = ()):
         (dict(ram = 46.5, shares_ram = True), Q3),
         (dict(ram = 31, shares_ram = True, from_disk = True), Q3),
         # Only measured chips read files from the disk; another one must hold them all.
-        (dict(ram = 62, shares_ram = True, free = 40.0), Q4),
-        (dict(ram = 62, shares_ram = True, chip = "gfx1103", free = 51.0), Q3),
-        (dict(ram = 62, shares_ram = True, chip = "gfx1103", free = None), Q3),
-        (dict(ram = 62, shares_ram = True, chip = "gfx1103"), Q4),
+        (dict(ram = 62, shares_ram = True, chip = "gfx1103"), Q3),
+        (dict(ram = 92, shares_ram = True, chip = "gfx1103"), Q4),
         (dict(ram = 62, shares_ram = None), Q3),
         (dict(ram = 62, backend = "cuda"), Q3),
         (dict(ram = 62, backend = "mps"), Q3),
@@ -239,7 +232,8 @@ def test_an_unmeasured_shared_chip_loads_what_the_list_picks(name):
         return fit.refusal is not None
 
     assert refused(51.0) is (name == Q4)
-    assert refused(gd._H3_LARGER_SHARED_FREE_GIB) is False
+    # The system and other programs took 11 GiB of that PC.
+    assert refused(gd._H3_LARGER_SHARED_UNMAPPED_RAM_GIB - 11) is False
 
 
 def test_other_repos_read_neither_hardware_nor_disk(monkeypatch):

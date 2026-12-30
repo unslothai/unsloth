@@ -55,8 +55,8 @@ H3_LARGER_DEFAULT_ENV = "UNSLOTH_VIDEO_H3_GGUF_Q4K"
 _H3_LARGER_RAM_GIB = 42.0
 # A Radeon sharing the RAM keeps a text encoder copy there too.
 _H3_LARGER_SHARED_RAM_GIB = 59.0
-# Shared chips that must hold every file: free RAM plus swap, 33.0 + 10.6 + 5.4 + 3 GiB.
-_H3_LARGER_SHARED_FREE_GIB = 52.5
+# Unmeasured shared chips hold every file: 52.1 GiB free, and a PC with 62 GiB had 51 free.
+_H3_LARGER_SHARED_UNMAPPED_RAM_GIB = 64.0
 # Files mapped from disk: only the denoiser has to stay in RAM.
 _H3_LARGER_MAPPED_RAM_GIB = 28.0
 _H3_LARGER_CARD_GIB = 11.0
@@ -103,12 +103,11 @@ def _h3_larger_file_fits() -> bool:
         if shares_ram is not False:
             if shares_ram is not True or ram < _H3_LARGER_SHARED_RAM_GIB:
                 return False
-            from .video_minimax_h3 import h3_mapping_radeon_shares_ram, h3_native_host_budgets
-
-            if h3_mapping_radeon_shares_ram() is True:
+            if ram >= _H3_LARGER_SHARED_UNMAPPED_RAM_GIB:
                 return True
-            free, swap = h3_native_host_budgets()
-            return free is not None and free + swap >= _H3_LARGER_SHARED_FREE_GIB * 1024**3
+            from .video_minimax_h3 import h3_mapping_radeon_shares_ram
+
+            return h3_mapping_radeon_shares_ram() is True
 
         import torch
 
