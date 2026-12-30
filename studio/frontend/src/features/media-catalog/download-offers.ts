@@ -150,7 +150,7 @@ export function downloadOffersFor(
     const own = listed[0].repoId.toLowerCase() === wanted && listed[0].format === "bf16" ? listed[0] : null;
     return own ?? pipeline ?? listed.find((a) => a.format === "bf16");
   };
-  const in8Bits =model.fullIn8Bits && artifactFor("full")?.loadKind === "pipeline";
+  const in8Bits = model.fullIn8Bits && artifactFor("full")?.loadKind === "pipeline";
   const order = model.fullIn8Bits && !in8Bits ? ggufFirst(model.offers, (kind) => kind === "gguf") : model.offers;
   const built = order.flatMap((kind) => {
     const artifact = artifactFor(kind);

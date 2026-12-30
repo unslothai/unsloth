@@ -88,6 +88,7 @@ def _empty_card(target: Any) -> Any:
 
 
 def _video_auto_build(model: _Model, target: Any, scheme: Optional[str]) -> Optional[str]:
+    """As _video_planned_auto_denoiser_scheme decides, on an empty card: sizes come from the family, never the Hub."""
     from . import video
 
     fam = model.family
@@ -122,6 +123,7 @@ def _video_auto_build(model: _Model, target: Any, scheme: Optional[str]) -> Opti
 
 
 def _image_auto_build(model: _Model, target: Any, scheme: str) -> Optional[str]:
+    """As _pipeline_planned_denoiser_scheme decides, on an empty card."""
     from . import diffusion
 
     fam, base = model.family, model.base
@@ -149,6 +151,7 @@ def _image_auto_build(model: _Model, target: Any, scheme: str) -> Optional[str]:
 
 
 def _auto_build(model: _Model, target: Any) -> Optional[str]:
+    """FAST_FP8 if Auto fetches an 8-bit file, CONVERTED if it converts the 16-bit one, None if it runs 16 bits."""
     from . import diffusion_transformer_quant as tq
 
     name = getattr(model.family, "name", None)
