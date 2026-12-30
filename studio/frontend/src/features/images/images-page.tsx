@@ -405,6 +405,7 @@ import {
 } from "@/lib/diffusion-route-search";
 import { createMediaLoadToast } from "@/lib/media-load-toast";
 import { type RunProgress, createRunProgress, useRunProgress } from "@/lib/run-progress";
+import { showSlowerNotice } from "@/lib/slower-notice-toast";
 import { toast } from "@/lib/toast";
 import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
@@ -3910,12 +3911,7 @@ export function ImagesPage({
             duration: 15000,
           });
         }
-        if (loaded.slower_notice) {
-          toast.warning("Pictures take longer on this computer", {
-            description: loaded.slower_notice,
-            duration: 30000,
-          });
-        }
+        showSlowerNotice("Pictures take longer on this computer", loaded);
         if (loaded.processor_notice) {
           toast.warning("Graphics card not used", {
             description: loaded.processor_notice,

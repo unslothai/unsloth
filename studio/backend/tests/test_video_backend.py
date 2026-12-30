@@ -2350,12 +2350,15 @@ def test_status_says_what_to_install_for_faster_videos(fake_runtime, monkeypatch
     from models.inference import VideoStatusResponse
 
     monkeypatch.setattr(_triton_guard, "_NOTICE", "Install it: pip install triton")
+    monkeypatch.setattr(_triton_guard, "_COMMAND", "pip install triton")
     backend = VideoBackend()
     backend.load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
     status = VideoStatusResponse(**backend.status())
     assert status.slower_notice == "Install it: pip install triton"
+    assert status.slower_command == "pip install triton"
     backend._state = dataclasses.replace(backend._state, engine = "sd_cpp")  # needs no Triton
-    assert VideoStatusResponse(**backend.status()).slower_notice is None
+    status = VideoStatusResponse(**backend.status())
+    assert status.slower_notice is None and status.slower_command is None
 
 
 def test_video_explicit_step_cache_is_honoured_on_the_default_tier(fake_runtime):
