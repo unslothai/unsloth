@@ -365,7 +365,6 @@ function restoreRollbackConfigForClear(run: ActiveModelLoadRun): void {
 }
 
 const approvedRemoteCodeFingerprints = new Map<string, string>();
-// By load, not name: two dropped files can share a name.
 const fileAccessByLoad = new Map<
   string,
   { activeNativePathToken: string; activeNativePathExpiresAtMs: number | null }

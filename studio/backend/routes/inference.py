@@ -11439,7 +11439,6 @@ _native_model_labels: dict[tuple[str, str], str] = {}
 
 
 def _native_model_label(path: str, label: str) -> str:
-    # Reload can tear down the entire slot. Chats still name the same file.
     account = current_account_id()
     key = (account, os.path.normcase(path))
     if key in _native_model_labels:
@@ -22963,7 +22962,7 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
 
     keeps = await asyncio.to_thread(get_multi_model_enabled)
     if request.native_path_lease and not is_ollama_manifest_ref(request.model_path):
-        # A display label is not unique. Only the load itself consumes the lease.
+        # Only the load itself consumes the lease.
         path, _, _ = await asyncio.to_thread(
             _resolve_model_identifier_for_request, request, operation = "load-model", consume = False
         )
