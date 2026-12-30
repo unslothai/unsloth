@@ -515,6 +515,7 @@ from .import_fixes import (
     fix_cudnn_sdpa_known_bad_shapes,
     fix_rocm_windows_fused_sdpa,
     fix_rocm_wide_head_sdpa,
+    fix_rocm_flash_backward_layout,
     raise_open_file_limit,
     fix_triton_compiled_kernel_missing_attrs,
     fix_dynamo_config_thread_visibility,
@@ -626,6 +627,7 @@ fix_cudnn_sdpa_known_bad_shapes()
 fix_rocm_windows_fused_sdpa()
 # Windows ROCm, and gfx11 cards on Linux: fused SDPA miscomputes heads wider than 256.
 fix_rocm_wide_head_sdpa()
+fix_rocm_flash_backward_layout()
 raise_open_file_limit()
 fix_triton_compiled_kernel_missing_attrs()
 from .out_of_memory import load_triton_kernels_on_a_full_card
@@ -724,6 +726,7 @@ del fix_cudnn_sdpa_backward_grad_layout
 del fix_cudnn_sdpa_known_bad_shapes
 del fix_rocm_windows_fused_sdpa
 del fix_rocm_wide_head_sdpa
+del fix_rocm_flash_backward_layout
 del raise_open_file_limit
 del fix_triton_compiled_kernel_missing_attrs
 del load_triton_kernels_on_a_full_card
