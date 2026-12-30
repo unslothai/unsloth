@@ -4756,7 +4756,6 @@ def _rocm_fp32_fault_devices():
         return frozenset()
 
 
-# UNSLOTH_GDN_AUTOCAST=0 keeps float32 linear attention in float32 under bf16 autocast.
 _GDN_AUTOCAST = [os.environ.get("UNSLOTH_GDN_AUTOCAST", "1") != "0"]
 
 
@@ -4850,7 +4849,7 @@ def _gdn_fp32_fn_id(original):
 
 
 def _gdn_autocast_bf16(dtype, device):
-    """True for float32 inputs under bf16 autocast, where the float32 kernels are about 100 times slower."""
+    """Under bf16 autocast, fla's float32 kernels run about 100 times slower, so float32 is lowered."""
     return (
         dtype == torch.float32
         and device.type == "cuda"
@@ -5361,7 +5360,7 @@ def _gdn_check_inputs(
     # fla's float32 kernels fault on gfx11, where a float32 check would leave the op off.
     if dt == torch.float32 and dev.type == "cuda" and dev.index in _GDN_FP32_FAULTS[0]:
         dt = torch.bfloat16
-    # Check what the op will get: unsloth_zoo runs fla's own kernel in bf16 here too, so float32 would not compare equal.
+    # unsloth_zoo runs fla's own kernel in bf16 here too, so check bf16: float32 would not compare equal.
     elif _gdn_autocast_bf16(dt, dev):
         dt = torch.bfloat16
 

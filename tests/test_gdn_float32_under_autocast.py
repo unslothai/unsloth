@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A 4-bit model loaded in float32 ran fla's float32 kernels under bf16 autocast: about 100 times slower backward."""
-
 import contextlib
 import types
 
@@ -16,8 +14,6 @@ bf16, fp32 = torch.bfloat16, torch.float32
 
 
 class _Cuda(torch.Tensor):
-    """A CPU tensor that says it is on a CUDA card."""
-
     device = property(lambda self: torch.device("cuda", 0))
 
 
@@ -47,7 +43,6 @@ def _inputs(dtype = fp32):
 
 @pytest.fixture
 def run(monkeypatch):
-    """The adapter inside a compiled block, with an op and a kernel that write down the dtypes they get."""
     seen = []
 
     def op(
@@ -89,7 +84,6 @@ LOWERED, EXACT = (bf16, bf16, bf16, fp32, bf16), (fp32,) * 5
 @pytest.mark.parametrize("packed", [False, True])
 @pytest.mark.parametrize("faults", [False, True])
 def test_float32_inputs_take_the_bf16_op_under_bf16_autocast(run, monkeypatch, packed, faults):
-    # On an AMD card whose float32 kernels fault, bf16 takes the fast op too.
     monkeypatch.setattr(B, "_GDN_FP32_FAULTS", [frozenset({0} if faults else ())])
     q, k, v, g, beta = _inputs()
     v.requires_grad_()
@@ -120,7 +114,6 @@ def test_other_calls_stay_as_they_are(run, monkeypatch):
 
 @pytest.fixture
 def trace(monkeypatch):
-    """Compiles a chain of three layers on fake CUDA tensors and returns each op's input dtypes and the guards."""
     from torch._dynamo.eval_frame import _debug_get_cache_entry_list
     from torch._subclasses.fake_tensor import FakeTensorMode
 
@@ -187,7 +180,6 @@ def test_a_half_precision_block_gets_no_new_guard(trace, dtype, autocast):
     with _autocast(dtype, enabled = autocast):
         dtypes, guards = trace(dtype)
     assert dtypes == [(dtype, dtype, dtype, fp32, dtype)] * 3
-    # The text after "  # " quotes the source line.
     checks = "".join(line.split("  # ")[0] for line in guards.splitlines())
     assert "_gdn_fp32_faults" in checks
     assert "_gdn_autocast_bf16" not in checks
