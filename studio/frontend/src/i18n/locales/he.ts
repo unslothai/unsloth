@@ -170,7 +170,7 @@ export const he = {
     sizeUnknown: "לא ניתן לבדוק את ההורדה. בדקו את החיבור ופתחו שוב.",
     downloaded: "כבר הורד",
     fits: "מתאים למחשב הזה",
-    fitsWithMemory: "פועל כאן, תוך שימוש גם בזיכרון המערכת",
+    fitsWithMemory: "מתאים, אבל קצת איטי יותר",
     download: "הורדה",
     load: "טעינה",
     downloading: "מוריד את {model}",

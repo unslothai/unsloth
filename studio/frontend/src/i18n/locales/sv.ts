@@ -167,7 +167,7 @@ export const sv = {
     sizeUnknown: "Det gick inte att kontrollera nedladdningen. Kontrollera anslutningen och öppna detta igen.",
     downloaded: "Redan nedladdad",
     fits: "Får plats på den här datorn",
-    fitsWithMemory: "Körs här och använder även systemminnet",
+    fitsWithMemory: "Får plats men är lite långsammare",
     download: "Ladda ner",
     load: "Läs in",
     downloading: "Laddar ner {model}",

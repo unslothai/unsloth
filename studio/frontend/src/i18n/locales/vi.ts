@@ -169,7 +169,7 @@ export const vi = {
     sizeUnknown: "Không thể kiểm tra bản tải xuống. Hãy kiểm tra kết nối rồi mở lại.",
     downloaded: "Đã tải xuống",
     fits: "Phù hợp với máy tính này",
-    fitsWithMemory: "Chạy được ở đây, dùng thêm bộ nhớ hệ thống",
+    fitsWithMemory: "Phù hợp nhưng chậm hơn một chút",
     download: "Tải xuống",
     load: "Tải",
     downloading: "Đang tải xuống {model}",

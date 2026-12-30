@@ -277,6 +277,27 @@ test("the glow of a running picture stands still once a preview covers it", asyn
   assert.equal(await covered("data:image/png;base64,"), "");
 });
 
+test("a running picture shows its step large, and the time left under it once there is one", async () => {
+  const { load } = createShell({
+    "./run-viewer": { previewBlur: () => ({}), runText: () => "" },
+    "./wall-items": { wallMedia: () => "image" },
+  });
+  const { PendingTile } = load<{ PendingTile: (props: Props) => unknown }>("media-wall.tsx");
+  const shown = async (tile: object) => {
+    const page = open(PendingTile, () => ({ tile: { id: "1", ratio: 1, label: "", progress: 0.4, ...tile } }));
+    await page.settle();
+    const lines = page.find("div", { "data-testid": "run-status" })[0].props.children.slice(1);
+    const text = (node: any): string =>
+      typeof node === "string" ? node : node?.props ? `${node.props.style?.["--count"] ?? ""}${text(node.props.children)}` : "";
+    return lines.filter(Boolean).map(text);
+  };
+  assert.deepEqual(await shown({ steps: [8, 20], left: "41s left" }), ["8/20", "41s left"]);
+  assert.deepEqual(await shown({ steps: [1, 20] }), ["1/20"]);
+  assert.deepEqual(await shown({ steps: [1, 3], run: "Cell 1/2: Steps: 3" }), ["Cell 1/2: Steps: 3", "1/3"]);
+  assert.deepEqual(await shown({ label: "Decoding… \u2022 40%", left: "3s left" }), ["40%", "3s left"]);
+  assert.deepEqual(await shown({ label: "Starting…", progress: null }), ["Starting…"]);
+});
+
 test("a queued job that starts leaves the search, Favorites and the place on the wall alone", async () => {
   const { world, view, settle } = await wall();
   view.getState().setFavorites(true);

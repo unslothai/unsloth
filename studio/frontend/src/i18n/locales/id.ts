@@ -169,7 +169,7 @@ export const id = {
     sizeUnknown: "Tidak dapat memeriksa unduhan. Periksa koneksi Anda, lalu buka lagi.",
     downloaded: "Sudah diunduh",
     fits: "Cocok untuk komputer ini",
-    fitsWithMemory: "Berjalan di sini, juga memakai memori sistem",
+    fitsWithMemory: "Cocok, tetapi sedikit lebih lambat",
     download: "Unduh",
     load: "Muat",
     downloading: "Mengunduh {model}",

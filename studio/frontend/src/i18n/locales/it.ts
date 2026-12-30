@@ -166,7 +166,7 @@ export const it = {
     sizeUnknown: "Impossibile controllare il download. Verifica la connessione, poi riapri.",
     downloaded: "Già scaricato",
     fits: "Adatto a questo computer",
-    fitsWithMemory: "Funziona qui, usando anche la memoria di sistema",
+    fitsWithMemory: "Adatto, ma un po' più lento",
     download: "Scarica",
     load: "Carica",
     downloading: "Download di {model}",

@@ -1072,11 +1072,6 @@ function RunWall({
   return <MediaWall {...wall} pending={pending} />;
 }
 
-function RunTimeLeft({ progress }: { progress: RunProgress<DiffusionGenerateProgress> }) {
-  const left = useRunProgress(progress, timeLeft);
-  return left && <span data-testid="images-time-left" className={COMPOSER_ESTIMATE}>{left}</span>;
-}
-
 function RunStopRing({ progress }: { progress: RunProgress<DiffusionGenerateProgress> }) {
   return <StopRing progress={useRunProgress(progress, stepFraction)} />;
 }
@@ -8525,7 +8520,6 @@ export function ImagesPage({
                       {[drafting && "Draft", shownEstimate !== null && estimateLabel(shownEstimate).replace("About ", "~")].filter(Boolean).join(", ")}
                     </span>
                   )}
-                  {busy === "generating" && <RunTimeLeft progress={genProgress} />}
                   {modelPicker}
                   <div className={cn(COMPOSER_RUN, busy === "loading" ? NARROW_HIDDEN : choosing && busy !== "generating" && RUN_AWAY)}>
                     <DictateButton active={active} className={PHONE_HIDDEN} />

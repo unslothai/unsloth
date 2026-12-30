@@ -169,7 +169,7 @@ export const ko = {
     sizeUnknown: "다운로드를 확인할 수 없습니다. 연결을 확인한 후 다시 여세요.",
     downloaded: "이미 다운로드됨",
     fits: "이 컴퓨터에 적합",
-    fitsWithMemory: "시스템 메모리도 사용하여 여기서 실행",
+    fitsWithMemory: "적합하지만 조금 느림",
     download: "다운로드",
     load: "불러오기",
     downloading: "{model} 다운로드 중",

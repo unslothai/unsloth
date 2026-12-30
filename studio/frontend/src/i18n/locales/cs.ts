@@ -169,7 +169,7 @@ export const cs = {
     sizeUnknown: "Stahování se nepodařilo ověřit. Zkontrolujte připojení a otevřete to znovu.",
     downloaded: "Už staženo",
     fits: "Vejde se na tento počítač",
-    fitsWithMemory: "Běží zde i s využitím systémové paměti",
+    fitsWithMemory: "Vejde se, ale je o něco pomalejší",
     download: "Stáhnout",
     load: "Načíst",
     downloading: "Stahuje se {model}",
