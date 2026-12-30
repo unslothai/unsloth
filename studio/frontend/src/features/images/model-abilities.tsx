@@ -3,7 +3,6 @@
 
 import {
   Edit03Icon,
-  ImageIcon,
   Stairs01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -40,11 +39,9 @@ function Ability({ icon, label }: { icon: IconSvgElement; label: string }) {
 export function ModelAbilities({ creates, edits, steps }: ModelNote) {
   return (
     <span className="flex items-center gap-2 self-center text-muted-foreground">
-      <span className="flex w-3.5 justify-center">
-        {creates && <Ability icon={ImageIcon} label="Creates pictures" />}
-      </span>
-      <span className="flex w-3.5 justify-center">
-        {edits && <Ability icon={Edit03Icon} label="Edits pictures" />}
+      {/* The fixed height keeps a row without the pencil on the same line. */}
+      <span className="flex size-3.5 justify-center">
+        {edits && <Ability icon={Edit03Icon} label={creates ? "Also edits pictures" : "Only edits pictures"} />}
       </span>
       <span className="flex w-9 justify-end">
         {steps && (
