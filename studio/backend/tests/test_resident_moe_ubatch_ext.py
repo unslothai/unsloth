@@ -88,8 +88,7 @@ def _run_harness_cells(
 ) -> dict:
     H.needs_fork()
     models_dir = tmp_path / "models"
-    if not models_dir.exists():
-        H.materialize(str(models_dir))
+    H.materialize(str(models_dir), cells)
     cdir = tmp_path / f"run_{group}_{len(list(tmp_path.iterdir()))}"
     cdir.mkdir(parents = True, exist_ok = True)
     spec = cdir / "cells.json"

@@ -17,6 +17,7 @@ import torch
 from datasets import Dataset
 
 from utils.datasets.audio_rows import ArrowRows, text_with_speaker
+from utils.datasets.cells import cell_text
 
 _TRAINER = Path(__file__).resolve().parents[1] / "core" / "training" / "trainer.py"
 
@@ -165,6 +166,7 @@ def _run(method, rows, *, stop_after, dtype, events, monkeypatch):
         "gc": types.SimpleNamespace(collect = lambda: None),
         "clear_gpu_cache": lambda: None,
         "text_with_speaker": text_with_speaker,
+        "cell_text": cell_text,
         "require_audio_columns": lambda dataset, mapping, label: ("audio", "text", "speaker"),
     }
     exec(method, namespace)

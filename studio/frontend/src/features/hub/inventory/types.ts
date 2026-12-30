@@ -86,6 +86,9 @@ export interface LocalInventoryRow {
   displayName?: string;
   path: string;
   bytes?: number | null;
+  totalBytes?: number;
+  elsewhereBytes?: number;
+  oneFileReady?: boolean;
   isGguf: boolean;
   modelFormat: ModelInventoryFormat;
   artifact: LocalArtifactKind;

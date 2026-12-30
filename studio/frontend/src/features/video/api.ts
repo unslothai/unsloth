@@ -63,6 +63,7 @@ export interface VideoStatus {
   loaded: boolean;
   precision_options?: Record<string, string | null> | null;
   text_encoder_options?: Record<string, string | null> | null;
+  native_unused_settings?: Record<string, Record<string, string>> | null;
   precision_options_card?: number | null;
   repo_id: string | null;
   display_repo_id?: string | null;
