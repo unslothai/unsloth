@@ -200,6 +200,20 @@ _OWN_PROMPT_TEMPLATE = (
         ("{{ if .System }}{{ .System }}{{ else }}Be concise.{{ end }}{{ .Prompt }}", None),
         ("{{ if not .System }}日本語で答えて{{ end }}{{ .Prompt }}", None),
         ("{{ if not .System }}<|im_end|>{{ end }}{{ .Prompt }}", ""),
+        ('{{ if ne (index .Messages 0).Role "system" }}You are a tutor.{{ end }}', None),
+        (
+            '{{ $m := index .Messages 0 }}{{ if eq "system" $m.Role }}{{ $m.Content }}{{ else }}Help.{{ end }}',
+            None,
+        ),
+        (
+            '{{ $role := (index .Messages 0).Role }}{{ if eq $role "user" }}Use French.{{ end }}',
+            None,
+        ),
+        ('{{ range .Messages }}{{ if eq .Role "user" }}User: {{ .Content }}{{ end }}{{ end }}', ""),
+        (
+            '{{ if eq (index .Messages 0).Role "system" }}{{ (index .Messages 0).Content }}{{ end }}',
+            "",
+        ),
     ],
 )
 def test_an_ollama_template_says_if_the_model_has_its_own_prompt(template, own):
