@@ -1680,9 +1680,7 @@ def note_longest_int8_batch(trainer):
         state = getattr(trainer, "state", None)
         total, done = getattr(state, "max_steps", None), getattr(state, "global_step", 0)
         if isinstance(total, int) and isinstance(done, int) and total > done:
-            per_step = getattr(
-                getattr(trainer, "args", None), "gradient_accumulation_steps", 1
-            )
+            per_step = getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", 1)
             left = (total - done) * max(int(per_step or 1), 1)
             _fp8_lora_owner(model).__dict__[_STREAMED_INT8_RUN] = left
     if _model_attr(model, "_unsloth_int8_lora_nf4", str) != INT8_LORA_NF4_PENDING:
