@@ -60237,6 +60237,9 @@ _GENERATE_OOM_DETAIL = (
 _GENERATE_OOM_NEEDLES = (
     "out of memory",
     "outofmemory",
+    # How the Vulkan driver spells it.
+    "outofdevicememory",
+    "out_of_device_memory",
     "oom",
     "cannot make enough memory available",
 )
