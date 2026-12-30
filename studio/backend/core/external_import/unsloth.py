@@ -410,8 +410,7 @@ def _copy_chat_extras(
     from core.inference.os_sandbox import TOOL_TEMP_DIRNAME
     from routes.inference import _sandbox_listing_names
 
-    # Only ordinary files named by this chat's tool results. Never follow a source
-    # project folder, copy a whole environment, or overwrite a destination edit.
+    # Never follow a source project folder, copy a whole environment, or overwrite a destination edit.
     folder = db.parent.resolve() / contents.CHAT_FILES / tools._sandbox_name(session_id)
     try:
         if folder.resolve() != folder:

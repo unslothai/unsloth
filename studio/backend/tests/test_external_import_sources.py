@@ -1480,7 +1480,6 @@ def test_unsloth_leaves_a_deleted_empty_project_deleted(other, monkeypatch):
         assert studio_db.get_chat_project(deleted) is None
         assert studio_db.get_chat_project(kept)
 
-    # Like chats, it returns when an emptied Studio is filled by hand.
     for thread in studio_db.list_chat_threads():
         studio_db.delete_chat_threads([thread["id"]])
     run_import(unsloth.SOURCE, home = other, lift_tombstones = False)

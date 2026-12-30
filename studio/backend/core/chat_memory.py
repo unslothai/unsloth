@@ -173,7 +173,6 @@ def copy_project(source_id, project_id):
 
 
 def import_project(project_id, entries, map_thread):
-    """Import a single project atomically, retaining order and the original fact dates."""
     if not isinstance(entries, dict):
         raise ValueError("Invalid memory")
     if not entries:
