@@ -4256,9 +4256,10 @@ def _torchao_decodes(weight):
 
 
 def _torchao_lora_add(self, x):
-    weight = self.weight
+    weight, slots = self.weight, self.__dict__
     if (
-        weight.requires_grad
+        ("forward" in slots and "_hf_hook" not in slots)  # replaced after the load: it must run
+        or weight.requires_grad
         or x.dtype is not torch.bfloat16
         or weight.device != x.device
         or not _torchao_decodes(weight)

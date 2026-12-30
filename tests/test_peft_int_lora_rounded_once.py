@@ -154,6 +154,40 @@ def test_generation_keeps_the_fused_kernel():
     assert base.eval()._unsloth_lora_add(rows) is None
 
 
+@pytest.mark.parametrize("compiled", [False, True])
+@pytest.mark.parametrize("kind", KINDS)
+def test_every_layer_of_a_chain_adds_the_lora_first(kind, compiled):
+    if compiled and tuple(int(v) for v in torch.__version__.split(".")[:2]) < (2, 10):
+        pytest.skip("torch < 2.10 keeps PEFT's order under compile")
+    layers, taken = [_wrap(*_base(kind, False)) for _ in range(4)], []
+    for i, layer in enumerate(layers):
+        base = layer.base_layer
+        add = base._unsloth_lora_add
+        base._unsloth_lora_add = lambda x, i = i, add = add: (taken.append(i), add(x))[1]
+        assert add(torch.zeros(2, K, dtype = BF16)) is not None
+
+    def chain(x):
+        for layer in layers:
+            x = x + torch.nn.functional.pad(torch.tanh(layer(x)), (0, K - N))
+        return x
+
+    run = torch.compile(chain, backend = "aot_eager") if compiled else chain
+    run(torch.randn(1, 32, K, dtype = BF16, requires_grad = True)).float().sum().backward()
+    assert sorted(set(taken)) == [0, 1, 2, 3]
+    assert all(layer.lora_B["default"].weight.grad.abs().sum() > 0 for layer in layers)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_forward_replaced_after_the_load_still_runs(kind):
+    base, dense = _base(kind, False)
+    layer = _wrap(base, dense, size = 0.0)
+    x = torch.randn(1, 32, K, dtype = BF16)
+    want = 2 * base(x)
+    forward = base.forward
+    base.forward = lambda x: 2 * forward(x)
+    assert torch.equal(layer(x), want)
+
+
 def test_torchao_layers_that_quantize_their_input_are_left_alone():
     quantization = pytest.importorskip("torchao.quantization")
     model = nn.Sequential(nn.Linear(K, N, bias = False))
