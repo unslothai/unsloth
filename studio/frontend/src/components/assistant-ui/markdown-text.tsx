@@ -1488,10 +1488,6 @@ function useCoalescedStreamingText(
   const yieldsRef = useRef(0);
   const activeMessageIdRef = useRef(messageId);
   const shown = useChatActive();
-  const shownRef = useRef(shown);
-  useLayoutEffect(() => {
-    shownRef.current = shown;
-  }, [shown]);
 
   const cancelScheduledRender = useCallback(() => {
     if (rafRef.current !== null) {
@@ -1511,7 +1507,10 @@ function useCoalescedStreamingText(
       return;
     }
 
-    if (rafRef.current !== null) {
+    if (
+      rafRef.current !== null ||
+      (!shown && performance.now() - renderedAtRef.current < HIDDEN_RENDER_MS)
+    ) {
       return;
     }
 
@@ -1529,7 +1528,6 @@ function useCoalescedStreamingText(
         Math.max(
           16 - Math.min(frameIntervalRef.current, 16) / 2,
           STREAMING_RENDER_DUTY * costRef.current,
-          shownRef.current ? 0 : HIDDEN_RENDER_MS,
         )
       ) {
         rafRef.current = requestAnimationFrame(render);
@@ -1549,7 +1547,7 @@ function useCoalescedStreamingText(
       });
     };
     rafRef.current = requestAnimationFrame(render);
-  }, [cancelScheduledRender, messageId, text, isStreaming]);
+  }, [cancelScheduledRender, messageId, text, isStreaming, shown]);
 
   useEffect(() => {
     return cancelScheduledRender;
