@@ -2135,6 +2135,11 @@ def _hide_sidecars(
     return os.path.join(os.path.dirname(dst), rel)
 
 
+def _torch_device():
+    from utils.hardware import get_device
+    return get_device().value
+
+
 def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadRequest, ModelConfig, B):
     import collections
     import inspect
@@ -2213,6 +2218,28 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             fakes = dict(is_available = lambda: False, device_count = lambda: 0)
         for fn, v in fakes.items():
             setattr(torch.cuda, fn, v)
+        if PROFILES[cell["profile"]].get("torch_xpu"):
+            import types
+
+            import utils.hardware.hardware as xpu_hw
+
+            props = types.SimpleNamespace(
+                name = "Intel(R) Arc(TM) Graphics", total_memory = total * MIB, device_id = 0x7D55
+            )
+            torch.xpu = types.SimpleNamespace(
+                is_available = lambda: True,
+                device_count = lambda: 1,
+                current_device = lambda: 0,
+                get_device_properties = lambda *x, **k: props,
+                get_device_name = lambda *x, **k: props.name,
+                mem_get_info = lambda *x, **k: (free * MIB, total * MIB),
+                memory_allocated = lambda *x, **k: 0,
+                memory_reserved = lambda *x, **k: 0,
+                is_initialized = lambda: False,
+                is_bf16_supported = lambda *x, **k: True,
+                empty_cache = lambda: None,
+            )
+            xpu_hw.DEVICE = xpu_hw.DeviceType.XPU
 
     vm = collections.namedtuple(
         "svmem", "total available percent used free active inactive buffers cached shared slab"
@@ -2887,6 +2914,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         cell = cell,
         argv = caught.get("argv"),
         env_added = caught.get("env_added"),
+        torch_device = _torch_device(),
         env_removed = caught.get("env_removed"),
         droppable_load_mode = list(backend._fit_load_mode_flags),
         retry_argv = caught.get("retry_argv"),

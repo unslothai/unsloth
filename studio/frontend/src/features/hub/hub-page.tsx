@@ -2141,7 +2141,8 @@ export function ModelsPage() {
         inventoryError,
         inventoryWarning,
         query,
-        searchError,
+        searchError:
+          searchError ?? (listRows.length === 0 && !hasMore ? audioCppModels.error : null),
         searchFailure,
         online,
         isDataset: isDatasetMode,
@@ -2176,6 +2177,7 @@ export function ModelsPage() {
       selectedId,
       isLoading,
       audioCppModels.searching,
+      audioCppModels.error,
       downloadedReady,
       inventoryError,
       inventoryWarning,
@@ -2215,12 +2217,17 @@ export function ModelsPage() {
     [scrollRef, sentinelRef, isLoadingMore],
   );
 
+  const retryAudioCpp = audioCppModels.retry;
+  const retrySearches = useCallback(() => {
+    handleRetrySearch();
+    retryAudioCpp();
+  }, [handleRetrySearch, retryAudioCpp]);
   const catalogHandlers = useMemo<ModelsCatalogHandlers>(
     () => ({
       onSelect: handleSelect,
       onFetchMore: fetchMoreDiscoverManually,
       onClearFilters: handleClearFilters,
-      onRetry: handleRetrySearch,
+      onRetry: retrySearches,
       onInventoryChange: refreshInventory,
       onSwitchDevice: handleSwitchDevice,
       onConfigure: handleConfigureRow,
@@ -2230,7 +2237,7 @@ export function ModelsPage() {
       handleSelect,
       fetchMoreDiscoverManually,
       handleClearFilters,
-      handleRetrySearch,
+      retrySearches,
       refreshInventory,
       handleSwitchDevice,
     ],
