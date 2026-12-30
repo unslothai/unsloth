@@ -311,6 +311,69 @@ def test_a_bf16_plan_is_unchanged(monkeypatch, tmp_path):
     assert resident == SDXL_DEFAULTS
 
 
+def _picked(
+    monkeypatch,
+    repo = SDXL,
+    dtype = "torch.bfloat16",
+):
+    """The weight files of the page's download plan for a card that computes in ``dtype``."""
+    backend = DiffusionBackend()
+    target = types.SimpleNamespace(
+        device = "cuda", backend = "cuda", dtype = dtype, ordinal = None, is_cuda_torch_device = True
+    )
+    monkeypatch.setattr(backend, "_target_for_ordinal", lambda *a, **k: target)
+    monkeypatch.setattr(diffusion_mod, "_assert_base_repo_accessible", lambda *a, **k: None)
+    plan = backend.download_plan(repo, model_kind = "pipeline", memory_verdict = False)
+    files = {f for entry in plan["entries"] for f in entry["files"]}
+    return files & {*SDXL_DEFAULTS, *SDXL_TWINS}
+
+
+@pytest.mark.parametrize("dtype", ["torch.bfloat16", "torch.float16"])
+@pytest.mark.parametrize("repo", [SDXL, "stabilityai/sdxl-turbo"])
+def test_sdxl_downloads_the_half_size_files_on_every_16_bit_card(
+    monkeypatch, tmp_path, repo, dtype
+):
+    _stub_hub(monkeypatch, tmp_path)
+    assert _picked(monkeypatch, repo, dtype) == set(SDXL_TWINS)
+
+
+def test_sdxl_in_32_bit_and_the_kill_switch_read_the_32_bit_files(monkeypatch, tmp_path):
+    _stub_hub(monkeypatch, tmp_path)
+    assert _picked(monkeypatch, dtype = "torch.float32") == set(SDXL_DEFAULTS)
+    monkeypatch.setenv(fv.FP16_VARIANT_ENV, "0")
+    assert _picked(monkeypatch) == set(SDXL_DEFAULTS)
+
+
+def test_sdxl_files_already_here_are_kept_on_a_bf16_card(monkeypatch, tmp_path):
+    _stub_hub(monkeypatch, tmp_path, cached = SDXL_DEFAULTS)
+    assert not _picked(monkeypatch) & set(SDXL_TWINS)
+
+
+@pytest.mark.parametrize(
+    "family, dtype, twins",
+    [
+        ("sdxl", "torch.bfloat16", True),
+        ("z-image", "torch.bfloat16", False),
+        ("z-image", "torch.float16", True),
+        ("sdxl", "torch.float32", False),
+        (None, "torch.bfloat16", False),
+    ],
+)
+def test_only_sdxl_reads_twins_in_bf16(family, dtype, twins):
+    assert fv.load_takes_twins(family, dtype) is twins
+
+
+def test_defaults_of_an_older_commit_are_not_downloaded_again(monkeypatch, tmp_path):
+    _stub_hub(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        "huggingface_hub.try_to_load_from_cache",
+        lambda repo_id, filename, revision = None, **k: (
+            f"/cache/{filename}" if revision is None and filename in SDXL_DEFAULTS else None
+        ),
+    )
+    assert set(SDXL_DEFAULTS) <= _plan(True)[1]
+
+
 def test_cached_defaults_are_not_downloaded_again_as_twins(monkeypatch, tmp_path):
     _stub_hub(monkeypatch, tmp_path, cached = SDXL_DEFAULTS)
     _total, files, _resident = _plan(True)

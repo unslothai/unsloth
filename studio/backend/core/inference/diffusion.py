@@ -648,8 +648,8 @@ from .diffusion_hosted_vae import (
 )
 from .diffusion_fp16_variant import (
     fp16_variant_enabled,
-    is_fp16_dtype,
     is_fp16_twin,
+    load_takes_twins,
     local_fp16_variant,
     plan_fp16_twins,
     twin_of,
@@ -7998,7 +7998,8 @@ class DiffusionBackend:
         if not fp16_variant_enabled():
             return False
         try:
-            return is_fp16_dtype(getattr(self._target_for_ordinal(fam, ordinal), "dtype", None))
+            dtype = getattr(self._target_for_ordinal(fam, ordinal), "dtype", None)
+            return load_takes_twins(getattr(fam, "name", None), dtype)
         except Exception:  # noqa: BLE001 - no target: the defaults always load
             return False
 
@@ -26326,10 +26327,14 @@ def _swap_in_fp16_twins(repo_id: str, info: Any, picked: list[Any], hf_token: An
             return picked
 
         def _cached(name: str) -> bool:
-            hit = try_to_load_from_cache(
-                repo_id, name, cache_dir = hub_cache_dir(), revision = revision
+            # An older commit counts: its unchanged files are not downloaded again.
+            return any(
+                isinstance(
+                    try_to_load_from_cache(repo_id, name, cache_dir = hub_cache_dir(), revision = r),
+                    str,
+                )
+                for r in dict.fromkeys((revision, None))
             )
-            return isinstance(hit, str)
 
         if all(_cached(n) for n in defaults) and not all(_cached(t) for t in plan.values()):
             return picked
