@@ -62163,13 +62163,18 @@ async def update_gallery_image_flags(
 
 
 @studio_router.delete("/images/gallery/{image_id}")
-async def delete_gallery_image(image_id: str, current_subject: str = Depends(get_current_subject)):
+async def delete_gallery_image(
+    image_id: str,
+    current_subject: str = Depends(get_current_subject),
+    archived_only: bool = False,
+):
     from core.inference import image_gallery
+    from routes.gallery_delete import delete_gallery_item
 
-    deleted = await asyncio.to_thread(image_gallery.delete, image_id)
-    if not deleted:
-        raise HTTPException(status_code = 404, detail = "Image not found.")
-    return {"deleted": True}
+    deleted = await asyncio.to_thread(
+        delete_gallery_item, image_gallery, image_id, archived_only, "Image not found."
+    )
+    return {"deleted": deleted}
 
 
 @studio_router.delete("/images/gallery")
@@ -62402,13 +62407,18 @@ async def add_gallery_audio_to_project(
 
 
 @studio_router.delete("/audio/gallery/{audio_id}")
-async def delete_gallery_audio(audio_id: str, current_subject: str = Depends(get_current_subject)):
+async def delete_gallery_audio(
+    audio_id: str,
+    current_subject: str = Depends(get_current_subject),
+    archived_only: bool = False,
+):
     from core.inference import audio_gallery
+    from routes.gallery_delete import delete_gallery_item
 
-    deleted = await asyncio.to_thread(audio_gallery.delete, audio_id)
-    if not deleted:
-        raise HTTPException(status_code = 404, detail = "Audio not found.")
-    return {"deleted": True}
+    deleted = await asyncio.to_thread(
+        delete_gallery_item, audio_gallery, audio_id, archived_only, "Audio not found."
+    )
+    return {"deleted": deleted}
 
 
 @studio_router.delete("/audio/gallery/group/{group_id}")
@@ -62825,21 +62835,39 @@ async def archive_gallery_transcript(
 
 @studio_router.delete("/audio/transcripts/{transcript_id}")
 async def delete_gallery_transcript(
-    transcript_id: str, current_subject: str = Depends(get_current_subject)
+    transcript_id: str,
+    current_subject: str = Depends(get_current_subject),
+    archived_only: bool = False,
 ):
     from core.inference import transcript_gallery
-    if not await asyncio.to_thread(transcript_gallery.delete, transcript_id):
-        raise HTTPException(status_code = 404, detail = "Transcript not found.")
-    return {"deleted": True}
+    from routes.gallery_delete import delete_gallery_item
+
+    deleted = await asyncio.to_thread(
+        delete_gallery_item,
+        transcript_gallery,
+        transcript_id,
+        archived_only,
+        "Transcript not found.",
+    )
+    return {"deleted": deleted}
+
+
+class TranscriptClearRequest(BaseModel):
+    ids: list[str] = Field(max_length = 200_000)
 
 
 @studio_router.delete("/audio/transcripts")
-async def clear_gallery_transcripts(current_subject: str = Depends(get_current_subject)):
+async def clear_gallery_transcripts(
+    payload: Optional[TranscriptClearRequest] = None,
+    current_subject: str = Depends(get_current_subject),
+):
     from core.inference import transcript_gallery
     from core.inference.gallery_flags import FlagsUnavailable
 
     try:
-        removed = await asyncio.to_thread(transcript_gallery.clear)
+        removed = await asyncio.to_thread(
+            transcript_gallery.clear, None if payload is None else payload.ids
+        )
     except FlagsUnavailable as exc:
         logger.warning("transcript_gallery.clear_blocked: %s", exc)
         raise HTTPException(
