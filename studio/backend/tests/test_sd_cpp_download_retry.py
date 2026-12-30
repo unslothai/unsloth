@@ -184,6 +184,64 @@ def test_a_cancelled_restyle_setup_stops_the_engine_download(first_install, monk
     assert stopped_cleanly()
 
 
+@pytest.mark.parametrize("server", ["not runnable", "fails to start", "lost after the download"])
+def test_cancel_stops_the_engine_download_of_a_load_whose_server_failed(
+    first_install, monkeypatch, server
+):
+    from core.inference.diffusion_families import detect_family
+
+    bk, serve, stopped_cleanly = first_install
+    cancel = threading.Event()
+    serve(cancel.set)
+
+    class BadServer:
+        def __init__(self, binary):
+            pass
+
+        def start(self, *a, **k):
+            raise RuntimeError("sd-server broken")
+
+        def stop(self):
+            pass
+
+    fetched = []
+    runnable = {
+        "not runnable": lambda: False,
+        "fails to start": lambda: True,
+        "lost after the download": lambda: not fetched,
+    }[server]
+    monkeypatch.setattr(bk, "_server_binary_runnable", lambda *a, **k: runnable())
+    monkeypatch.setattr(bk, "find_sd_server_binary", lambda: "/x/sd-server")
+    monkeypatch.setattr(bk, "_install_allowed", lambda: True)
+    monkeypatch.setattr(bk, "SdCppServer", BadServer)
+    strikes = []
+    monkeypatch.setattr(
+        bk, "note_unlaunchable_accelerator_build", lambda *a, **k: strikes.append(a)
+    )
+    b = bk.SdCppDiffusionBackend()
+    monkeypatch.setattr(b, "_asset_specs", lambda *a, **k: [])
+    monkeypatch.setattr(b, "_set_expected_bytes", lambda *a, **k: None)
+    monkeypatch.setattr(
+        b, "_fetch_assets", lambda *a, **k: fetched.append(1) or {"diffusion_model": "/m/z.gguf"}
+    )
+    fam = detect_family("z-image")
+    repo = "unsloth/Z-Image-Turbo-GGUF"
+    b._load_token = 1
+    b._loading = bk._SdLoading(repo_id = repo, base_repo = fam.base_repo)
+    b._run_load(
+        repo_id = repo,
+        gguf_filename = "z.gguf",
+        base = fam.base_repo,
+        fam = fam,
+        hf_token = None,
+        _load_token = 1,
+        _cancel_event = cancel,
+    )
+    assert stopped_cleanly()
+    assert bool(fetched) == (server != "not runnable")
+    assert not strikes and b._loading.error is None and b._pending_server is None
+
+
 def test_a_cancelled_load_does_not_wait_for_the_install_of_another_one(first_install):
     bk, _serve, _stopped = first_install
     cancel, held, done = threading.Event(), threading.Event(), threading.Event()

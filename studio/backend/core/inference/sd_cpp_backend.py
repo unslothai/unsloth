@@ -5154,8 +5154,11 @@ class SdCppDiffusionBackend:
                     # Resolve once: an install between calls could mean two binaries.
                     fallback: Optional[SdCppEngine] = None
                     try:
-                        fallback = self._resolve_engine()
+                        with install_stops_when(cancel_event.is_set):
+                            fallback = self._resolve_engine()
                         usable = fallback.version() is not None
+                    except SdCppCancelled:
+                        raise
                     except Exception:  # noqa: BLE001
                         usable = False
                     if not usable or fallback is None:
@@ -5485,7 +5488,12 @@ class SdCppDiffusionBackend:
                                 "sd-server is no longer usable after the asset download; "
                                 "falling back to one-shot sd-cli."
                             )
-                            mode, server_binary, engine = "oneshot", None, self._resolve_engine()
+                            with install_stops_when(cancel_event.is_set):
+                                mode, server_binary, engine = (
+                                    "oneshot",
+                                    None,
+                                    self._resolve_engine(),
+                                )
                             engine_accelerator = _installed_accelerator_of(
                                 getattr(engine, "binary", None)
                             )
@@ -5577,8 +5585,11 @@ class SdCppDiffusionBackend:
                             # The failure just recorded can move the preferred build off a cached sd-cli.
                             self._engine = None
                         try:
-                            fallback = self._resolve_engine()
+                            with install_stops_when(cancel_event.is_set):
+                                fallback = self._resolve_engine()
                             usable = fallback.version() is not None
+                        except SdCppCancelled:
+                            raise
                         except Exception:  # noqa: BLE001
                             usable = False
                         if not usable or fallback is None:
