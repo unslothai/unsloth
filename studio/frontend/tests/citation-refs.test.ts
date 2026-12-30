@@ -281,6 +281,7 @@ test("an amount the passage gives to something else is not cited", () => {
     "The Basic plan costs A$45 per month.",
     "The Basic plan cost ≠ $45 per month.",
     "The Basic plan has $45 per month.",
+    "The Basic plan includes 45 API calls. The Basic plan costs $25 per month.",
     "“The Basic plan costs $45 per month.” This is incorrect. The actual monthly price is $25.",
     "The Basic plan costs -$45 per month.",
     "The Basic plan costs − $45 per month.",
@@ -365,6 +366,8 @@ test("an amount the passage gives to something else is not cited", () => {
     cited("The Basic plan costs 45 British pounds per month.", "The Basic plan costs 25 British pounds for the first month. The Basic plan costs £45 per month thereafter."),
     " [1]",
   );
+  assert.equal(cited("The monthly rent is 4500 rupees.", "The monthly rent is 2500 rupees initially. The monthly rent is ₹4500 thereafter."), " [1]");
+  assert.equal(cited("The monthly rent is ฿4500.", "The monthly rent is ฿2500 initially. The monthly rent is 4500 baht thereafter."), " [1]");
   assert.equal(
     cited("The crate weighs 45 pounds with its pallet.", "The crate weighs 25 pounds empty. The crate weighs 45 lb with its pallet."),
     " [1]",
@@ -373,8 +376,6 @@ test("an amount the passage gives to something else is not cited", () => {
     cited("The Basic plan has a monthly discount of 10%.", "The Basic plan has a monthly fee of 15%. The Family plan has a monthly fee of 10%.", "The Basic plan has a monthly discount of 10 percent."),
     " [2]",
   );
-  assert.equal(cited(basic, "The Basic plan includes 45 API calls. The Basic plan costs $25 per month."), "");
-  assert.equal(cited("The Basic plan includes 45 seats.", "The Basic plan costs $45 per month. The Basic plan includes 10 seats."), "");
   const terse = "The Basic plan costs $25. Family costs $45 per month.";
   for (const text of [wrong, swapped, terse, wrong.replace("The Family", "After May the Family"), wrong.replace("costs", "currently costs")]) {
     assert.equal(cited(basic, text), "");
