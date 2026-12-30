@@ -10733,7 +10733,13 @@ def _flash_backward_dv_follows_key(device):
     aten = torch.ops.aten
     try:
         # Called while a compile is tracing: the probe must run on real tensors.
-        with _disable_current_modes(), torch.inference_mode(False), torch.no_grad():
+        # Autocast casts the forward op but not the backward one: their dtypes would differ.
+        with (
+            _disable_current_modes(),
+            torch.inference_mode(False),
+            torch.no_grad(),
+            torch.autocast("cuda", enabled = False),
+        ):
             q = torch.zeros(1, 16, 2, 64, device = device, dtype = torch.float16).transpose(1, 2)
             k = q.contiguous()
             out, lse, cum_q, cum_k, max_q, max_k, seed, offset, _ = (

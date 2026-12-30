@@ -131,6 +131,33 @@ def test_a_failed_probe_keeps_torchs_plan(monkeypatch, registry):
     assert grads == [q, k, v]
 
 
+def test_the_probe_runs_with_autocast_off(monkeypatch, registry):
+    seen = []
+
+    def zeros(*args, **kwargs):
+        seen.append(torch.is_autocast_enabled("cuda"))
+        raise RuntimeError("no GPU")
+
+    monkeypatch.setattr(torch, "zeros", zeros)
+    previous = torch.is_autocast_enabled("cuda")
+    torch.set_autocast_enabled("cuda", True)
+    try:
+        fixes._flash_backward_dv_follows_key(torch.device("cuda:0"))
+        assert torch.is_autocast_enabled("cuda")
+    finally:
+        torch.set_autocast_enabled("cuda", previous)
+    assert seen == [False]
+
+
+@needs_rocm
+def test_the_probe_answers_the_same_under_autocast(registry):
+    probe, device = fixes._flash_backward_dv_follows_key, torch.device("cuda:0")
+    want = probe(device)
+    probe.cache_clear()
+    with torch.autocast("cuda", dtype = torch.bfloat16):
+        assert probe(device) == want
+
+
 @needs_rocm
 @pytest.mark.parametrize("layouts", LAYOUTS, ids = "-".join)
 def test_real_and_planned_layouts_agree(registry, layouts):
