@@ -17676,6 +17676,11 @@ def _estimate_host_has_no_gpu() -> bool:
     return devices is not None and len(devices) == 0
 
 
+def _estimate_sees_a_gpu() -> bool:
+    """The CUDA count is zero on a Vulkan build, so the cards of the last /api/system answer count too."""
+    return LlamaCppBackend._effective_gpu_count() > 0 or bool(_cached_inference_devices())
+
+
 def _cached_inference_devices() -> Optional[list[tuple[int, int, int]]]:
     """Never refresh the /api/system snapshot here: the Vulkan probe runs a subprocess."""
     try:
@@ -18074,7 +18079,7 @@ def _estimate_draft_n_max(
     if dspark and str(dspark) == drafter_path:
         return 3
     try:
-        gpus = LlamaCppBackend._effective_gpu_count() > 0
+        gpus = _estimate_sees_a_gpu()
     except Exception:
         gpus = False
     return _mtp_default_draft_n_max(
@@ -18088,6 +18093,7 @@ def _embedded_mtp_engages(
     speculative_type,
     extras,
     gguf_path = None,
+    small_mtp_keeps: Optional[Callable[[], bool]] = None,
 ) -> bool:
     """Mirrors _build_speculative_flags' no-MTP outcomes; an embedded head has no file to weigh."""
     if not getattr(probe, "_nextn_predict_layers", None):
@@ -18125,7 +18131,11 @@ def _embedded_mtp_engages(
     if _trained_drafter_sidecar(gguf_path or getattr(config, "gguf_file", None))[1]:
         return True
     size_b = _extract_model_size_b(getattr(config, "identifier", None))
-    if size_b is not None and size_b < _MTP_MIN_SIZE_B:
+    if (
+        size_b is not None
+        and size_b < _MTP_MIN_SIZE_B
+        and not (small_mtp_keeps is not None and small_mtp_keeps())
+    ):
         return False
     if (
         getattr(probe, "_kv_lora_rank", None) is not None
@@ -18320,8 +18330,37 @@ def _gguf_memory_breakdown(
     )
     probe = _probe_backend()
     probe._read_gguf_metadata(gguf_path)
+
+    def _small_mtp_keeps() -> bool:
+        from core.inference.llama_cpp import _extra_args_spec_draft_n_max, _small_mtp_stands_down
+
+        if gpu_memory_mode == "manual" or tensor_parallel or _small_mtp_stands_down(extras):
+            return False
+
+        typed_depth = _extra_args_spec_draft_n_max(extras)
+        if not probe._small_mtp_pays(
+            getattr(config, "identifier", None), gpus = _estimate_sees_a_gpu()
+        ):
+            return False
+        mmproj = None if disable_vision else getattr(config, "gguf_mmproj_file", None)
+        return probe._small_mtp_fits(
+            gguf_path,
+            str(mmproj) if mmproj else None,
+            n_ctx,
+            cache_type_kv,
+            n_parallel,
+            n_ubatch,
+            draft_n_max = spec_draft_n_max if typed_depth is None else typed_depth,
+            draft_cache_type = spec_draft_cache_type,
+        )
+
     mtp_engages = _embedded_mtp_engages(
-        probe, config, speculative_type, extras, gguf_path = gguf_path
+        probe,
+        config,
+        speculative_type,
+        extras,
+        gguf_path = gguf_path,
+        small_mtp_keeps = _small_mtp_keeps,
     )
     embedded_mtp = bool(not charged_drafter and mtp_engages)
     nextn_unloaded = 0
