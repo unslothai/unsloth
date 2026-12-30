@@ -109,6 +109,7 @@ export interface DiffusionStatus {
   textual_inversion?: string | null;
   resolved?: Record<string, DiffusionResolvedControl> | null;
   load_notice?: string | null;
+  processor_notice?: string | null;
   generation_defaults?: { steps?: number; guidance?: number } | null;
   /** The file says which model it is, so its name does not decide the recipe. */
   generation_defaults_from_header?: boolean;

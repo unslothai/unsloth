@@ -701,7 +701,11 @@ def test_safetensors_chat_route_sends_only_efforts_a_python_renderer_accepts(
         }
 
         def generate_chat_response(self, **kwargs):
-            captured.update(kwargs)
+            captured.update(kwargs, managed = False)
+            yield "done"
+
+        async def stream_managed_chat(self, **kwargs):
+            captured.update(kwargs, managed = True)
             yield "done"
 
         def reset_generation_state(self, caller_cancel_event = None):
@@ -727,6 +731,7 @@ def test_safetensors_chat_route_sends_only_efforts_a_python_renderer_accepts(
     asyncio.run(inference_route.openai_chat_completions(payload, _Request(), "test-user"))
 
     assert (captured["enable_thinking"], captured.get("reasoning_effort")) == expected
+    assert captured["managed"] is (engine is not None)
 
 
 @pytest.mark.parametrize(

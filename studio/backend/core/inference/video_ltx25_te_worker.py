@@ -829,7 +829,8 @@ FIT_HOST_TABLE_ENV = "UNSLOTH_LTX25_TE_FIT_HOST_TABLE"
 
 def _hold_embedding_on_host(config: dict, model: Any, device: str) -> None:
     """Runs before the plan prices the streamed need; a table that is not a file view may stay on the host too."""
-    if "_embed_host_bytes" in config or not _discrete_card(device) or not _onloads_whole(model):
+    # A 0 is no answer: an earlier prompt with more room asked for a file view only, which Windows never has.
+    if config.get("_embed_host_bytes") or not _discrete_card(device) or not _onloads_whole(model):
         return
     from core.inference.diffusion_te_embed_host import keep_on_host
 
@@ -2659,6 +2660,7 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
                     "owned_host": bool(config.get("_owned_host")),
                     "owned_host_mib": int(config.get("_owned_host_bytes") or 0) >> 20,
                     "embed_host_mib": int(config.get("_embed_host_bytes") or 0) >> 20,
+                    "stream_fit_need_mib": _stream_fit_need_mib_or_none(config, model),
                     "bounced_mib": int(_BOUNCED["bytes"]) >> 20,
                     **{f"plan_{k}": v for k, v in (config.get("_plan") or {}).items()},
                     **_memory_stats(config.get("device") or ""),
