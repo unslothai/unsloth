@@ -9,6 +9,7 @@ import {
   activeEncoderDenials,
   activePrecisionDenials,
   deniedSelectionFallback,
+  setAsideSelection,
   encoderChoiceHints,
   gpuSelectionKey,
   precisionResidentKey,
@@ -194,7 +195,19 @@ for (const path of ["features/images/images-page.tsx", "features/video/video-pag
     assert.match(block, /withPrecisionDenials\(\s*withNvfp4Option\([\s\S]*encoderDenials,\s*\)/);
     assert.match(block, /encoderChoiceHints\(encoderDenials, nvfp4Diffusion\)/);
     assert.doesNotMatch(block, /safe pick/);
-    assert.match(src, /useOfferedPrecision\("Text encoder precision", "Default", textEncoderQuant, setTextEncoderQuant, encoderDenials\);/);
+    assert.match(src, /useOfferedPrecision\("Text encoder precision", "Default", textEncoderQuant, setTextEncoderQuant, encoderDenials(?:, asideFor)?\);/);
     assert.equal(src.match(/\? selectedGpu : "auto",\s*restoredModel,\s*\);/g)?.length, 2);
   });
 }
+
+test("a choice put back to Auto returns with the engine, not on another model", () => {
+  const native = { sage: "unused" };
+  const aside = { value: "sage", resident: "a" } as const;
+  assert.deepEqual(setAsideSelection(aside, "auto", native, "a"), { aside, restore: null });
+  assert.deepEqual(setAsideSelection(aside, "auto", null, "a"), { aside: null, restore: "sage" });
+  assert.deepEqual(setAsideSelection(aside, "auto", null, "b"), { aside: null, restore: null });
+  // The native model was loaded meanwhile: Diffusers for that model brings it back.
+  const moved = setAsideSelection(aside, "auto", native, "b").aside;
+  assert.equal(setAsideSelection(moved, "auto", null, "b").restore, "sage");
+  assert.deepEqual(setAsideSelection<string>(aside, "flash3", null, "a"), { aside: null, restore: null });
+});

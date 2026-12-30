@@ -1091,3 +1091,64 @@ def test_nothing_to_train_still_stops(target_modules, off, monkeypatch):
             finetune_attention_modules = False,
             **flags,
         )
+
+
+def _split_expert_gpt_oss(layers = 3):
+    from transformers import GptOssConfig, GptOssForCausalLM
+
+    config = GptOssConfig(
+        vocab_size = 64,
+        hidden_size = 8,
+        intermediate_size = 16,
+        num_hidden_layers = layers,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        head_dim = 4,
+        num_local_experts = 2,
+        num_experts_per_tok = 2,
+        pad_token_id = 0,
+    )
+    model = GptOssForCausalLM(config)
+    for layer in model.model.layers:
+        layer.mlp.experts = _per_expert_linear_moe_model().mlp.experts
+    model.max_seq_length = 64
+    model._saved_temp_tokenizer = None
+    return model
+
+
+@pytest.mark.parametrize(
+    "regex, expected",
+    [
+        (r"model\.layers\.1\.(?:self_attn|mlp)\..*proj", {(1, "gate_up"), (1, "down")}),
+        (
+            r"model\.layers\.[12]\.mlp\..*proj(?:s\.\d+)?",
+            {(i, j) for i in (1, 2) for j in ("gate_up", "down")},
+        ),
+        (r"model\.layers\.(?:0\.mlp\.up_proj|2\.mlp\.down_proj)", {(0, "gate_up"), (2, "down")}),
+        (
+            r".*mlp\.(?:gate_proj|up_proj|down_proj)",
+            {(i, j) for i in range(3) for j in ("gate_up", "down")},
+        ),
+    ],
+    ids = ["one layer", "matches the experts itself", "leaf by layer", "every layer"],
+)
+def test_a_regex_for_some_layers_leaves_the_other_split_experts_alone(monkeypatch, regex, expected):
+    from transformers.trainer import Trainer
+    from unsloth.models.vision import FastBaseModel
+
+    def _fast_inner_training_loop(*args, **kwargs):
+        raise AssertionError
+
+    # Loading a checkpoint patches the trainer; this model is built from a config.
+    monkeypatch.setattr(Trainer, "_inner_training_loop", _fast_inner_training_loop)
+    model = FastBaseModel.get_peft_model(
+        _split_expert_gpt_oss(), r = 2, target_modules = regex, use_gradient_checkpointing = False
+    )
+    found = {
+        re.search(r"layers\.(\d+)\.mlp\.experts\.(\w+)_projs\.(\d+)\.lora_A", name)
+        for name, _ in model.named_parameters()
+        if "experts" in name and "lora_A" in name
+    }
+    assert {(int(m[1]), m[2], int(m[3])) for m in found} == {
+        (layer, leaf, expert) for layer, leaf in expected for expert in range(2)
+    }
