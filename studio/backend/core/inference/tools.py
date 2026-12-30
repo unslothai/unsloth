@@ -184,7 +184,7 @@ from core.research.redaction import _sanitize_public_query
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
 from integrations.unreal import mcp_adapter as unreal_mcp_adapter
 from integrations.editors import hosted_runtime
-from pathlib import Path, PurePath
+from pathlib import Path
 from utils.paths.storage_roots import RetiredAccountError, ensure_dir, shared_tmp_root, tmp_root
 from utils.windows_power import full_speed_without_window
 from utils.windows_power_children import follow_children
@@ -5875,13 +5875,6 @@ def _folded_path(
             return literals.get(node.id)
         if isinstance(node, ast.Attribute) and node.attr in ("parent", "parents"):
             # `.parent`/`.parents` escape the workdir without '..'; \x02 is the escape sentinel.
-            if node.attr == "parent" and _path_gate._PLAIN_PARENTS_KEY in literals:
-                base = fold(node.value)
-                if base and "\x00" not in base and "\x02" not in base:
-                    folder = str(PurePath(base).parent)
-                    # The folder that holds the workspaces is above this chat's own.
-                    if _path_gate._normalized_fs_text(folder) not in _path_gate._silent_roots()[1]:
-                        return folder
             return "\x02"
         if (
             isinstance(node, ast.Subscript)
@@ -12468,32 +12461,42 @@ def _delete_recorded_workspace(project_id: str, workspace: str, root: "str | Non
 
 def collect_orphaned_project_workspaces() -> None:
     """Only pending records; skipped while a tool call is still running there or a chat shows its files."""
-    from storage.studio_db import sandbox_is_referenced_elsewhere
-    for record_id, workspace, root, pending, is_chat in list_orphaned_projects():
-        if not pending:
-            continue
-        try:
-            session = record_id if is_chat else project_session_id(record_id)
-            # The id can be reused by a newer chat or project that now owns the folder.
-            recreated = (
-                _thread_exists(record_id, unknown = True)
-                if is_chat
-                else live_project_owns(record_id, workspace, root)
-            )
-            if recreated:
-                logger.info("Kept %s: it was created again", record_id)
-                continue
-            if not wait_for_sessions_idle([session], timeout = 0.0):
-                continue
-            if sandbox_is_referenced_elsewhere(session):
-                continue
-            if is_chat:
-                remove_session_sandbox(session, delete_files = True)
-            else:
-                _delete_recorded_workspace(record_id, workspace, root)
-            forget_orphaned_project_if_gone(record_id, workspace, root, is_chat)
-        except Exception:  # noqa: BLE001 - a stuck record must not break a delete
-            logger.warning("Could not collect workspace for %s", record_id, exc_info = True)
+    from storage.studio_db import one_reference_scan, sandbox_is_referenced_elsewhere
+
+    records = [
+        (
+            record_id if is_chat else project_session_id(record_id),
+            record_id,
+            workspace,
+            root,
+            is_chat,
+        )
+        for record_id, workspace, root, pending, is_chat in list_orphaned_projects()
+        if pending
+    ]
+    with one_reference_scan([record[0] for record in records]):
+        for session, record_id, workspace, root, is_chat in records:
+            try:
+                # The id can be reused by a newer chat or project that now owns the folder.
+                recreated = (
+                    _thread_exists(record_id, unknown = True)
+                    if is_chat
+                    else live_project_owns(record_id, workspace, root)
+                )
+                if recreated:
+                    logger.info("Kept %s: it was created again", record_id)
+                    continue
+                if not wait_for_sessions_idle([session], timeout = 0.0):
+                    continue
+                if sandbox_is_referenced_elsewhere(session):
+                    continue
+                if is_chat:
+                    remove_session_sandbox(session, delete_files = True)
+                else:
+                    _delete_recorded_workspace(record_id, workspace, root)
+                forget_orphaned_project_if_gone(record_id, workspace, root, is_chat)
+            except Exception:  # noqa: BLE001 - a stuck record must not break a delete
+                logger.warning("Could not collect workspace for %s", record_id, exc_info = True)
 
 
 def finish_workspace_delete_when_idle(

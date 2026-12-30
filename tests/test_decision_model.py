@@ -59,6 +59,14 @@ QUESTIONS = {
 }
 
 
+@pytest.fixture(autouse = True)
+def _no_denormal_numbers():
+    """The tiny Qwen3.5 decays its states below 1e-38, where a CPU multiplies 10 times slower."""
+    torch.set_flush_denormal(True)
+    yield
+    torch.set_flush_denormal(False)
+
+
 def _row(i):
     outage = i % 2 == 0
     return {

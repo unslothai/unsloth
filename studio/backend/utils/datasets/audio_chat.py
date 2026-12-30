@@ -147,19 +147,24 @@ def prompt_answer_batch(processor, conversations, clips, completions_only):
     prompts = [messages[:-1] for messages in conversations]
     batch = dict(audio_prompt_inputs(processor, prompts, [[clip] for clip in clips]))
     ids, mask = batch["input_ids"], batch["attention_mask"]
-    answers = []
-    for messages in conversations:
+    # SFTTrainer pads on the right: an answer put after a padded prompt starts behind pad tokens.
+    rows, starts = [], []
+    for messages, prompt, valid in zip(conversations, ids, mask):
         text = "".join(part["text"] for part in _parts(messages[-1]))
         answer = tokenizer.encode(text, add_special_tokens = False) + [tokenizer.eos_token_id]
-        answers.append(ids.new_tensor(answer))
-    pad = torch.nn.utils.rnn.pad_sequence
-    answer_ids = pad(answers, batch_first = True, padding_value = tokenizer.pad_token_id)
-    answer_mask = pad([torch.ones_like(row) for row in answers], batch_first = True)
-    batch["input_ids"] = torch.cat([ids, answer_ids], dim = 1)
-    batch["attention_mask"] = torch.cat([mask, answer_mask.to(mask.dtype)], dim = 1)
-    batch["labels"] = batch["input_ids"].masked_fill(batch["attention_mask"] == 0, -100)
+        prompt = prompt[valid.bool()]
+        starts.append(prompt.numel())
+        rows.append(torch.cat([prompt, ids.new_tensor(answer)]))
+
+    batch["input_ids"] = torch.nn.utils.rnn.pad_sequence(
+        rows, batch_first = True, padding_value = tokenizer.pad_token_id
+    )
+    positions = torch.arange(batch["input_ids"].shape[1], device = ids.device)
+    keep = positions < ids.new_tensor([row.numel() for row in rows])[:, None]
+    batch["attention_mask"] = keep.to(mask.dtype)
     if completions_only:
-        batch["labels"][:, : ids.shape[1]] = -100
+        keep = keep & (positions >= ids.new_tensor(starts)[:, None])
+    batch["labels"] = batch["input_ids"].masked_fill(~keep, -100)
     for token_id in audio_token_ids(processor):
         batch["labels"][batch["labels"] == token_id] = -100
     return batch

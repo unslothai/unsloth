@@ -42,6 +42,8 @@ export interface CachedInventoryRow {
   formatVariant?: string | null;
   capabilities: ModelInventoryCapabilities;
   bytes: number;
+  totalBytes?: number;
+  elsewhereBytes?: number;
   cachePath?: string | null;
   loadCachePath?: string | null;
   lastModified?: number | null;
@@ -84,6 +86,9 @@ export interface LocalInventoryRow {
   displayName?: string;
   path: string;
   bytes?: number | null;
+  totalBytes?: number;
+  elsewhereBytes?: number;
+  oneFileReady?: boolean;
   isGguf: boolean;
   modelFormat: ModelInventoryFormat;
   artifact: LocalArtifactKind;

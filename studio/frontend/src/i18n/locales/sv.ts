@@ -4070,6 +4070,8 @@ export const sv = {
         title: "GPU-enheter",
         memory: "GPU-minne",
         sharedWithSystemRam: "Delas med systemets RAM",
+        noGgufKernels:
+          "GGUF-modeller använder inte det här kortet: den installerade llama.cpp-motorn saknar kod för det.",
         estimatedAvailable: "Uppskattat tillgängligt: {value}",
         alsoSystemRam: "Kan även låna upp till {value} system-RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend}-bygge",

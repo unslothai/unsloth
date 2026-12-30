@@ -5,6 +5,7 @@
 import ast, functools, logging, os
 import pytest
 import torch
+from source_segments import top_level_code
 from real_accelerator import has_real_cuda
 
 transformers = pytest.importorskip("transformers")
@@ -109,12 +110,10 @@ def _load():
         "_FLEX_PREFERRED_MODELS": (),
         **the_test_itself(),
     }
-    found = set()
-    for n in ast.parse(src).body:
-        if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in NAMES:
-            exec(ast.get_source_segment(src, n), ns)
-            found.add(n.name)
-    return ns, found
+    code = top_level_code(src, NAMES)
+    for _, function in code:
+        exec(function, ns)
+    return ns, {name for name, _ in code}
 
 
 def _base(model):
