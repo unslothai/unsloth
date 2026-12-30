@@ -37,13 +37,14 @@ class Attention(GradientCheckpointingLayer):
         self.q_proj = nn.Linear(16, 16, bias = False)
         self.k_proj = nn.Linear(16, 16, bias = False)
         self.v_proj = nn.Linear(16, 16, bias = False)
+        self.k_norm = nn.LayerNorm(16)
         self.indexer = Indexer()
-        self.is_kv_shared_layer = False
+        self.is_kv_shared_layer = self.reuses_kv = False
 
     def forward(self, x):
-        if self.is_kv_shared_layer:
+        if self.reuses_kv:
             return self.q_proj(x)  # the keys and values of an earlier layer; its own never run
-        scores = self.q_proj(x) @ self.k_proj(x).transpose(-1, -2)
+        scores = self.q_proj(x) @ self.k_norm(self.k_proj(x)).transpose(-1, -2)
         mask = torch.full_like(scores, -10.0).scatter(-1, self.indexer(x), 0.0)
         return torch.softmax(scores + mask, -1) @ self.v_proj(x)
 
@@ -87,7 +88,10 @@ def main(mode, out_dir):
     unused = (".indexer.",)
     if mode.startswith("shared_kv"):
         model.layers[1].is_kv_shared_layer = True
-        unused += ("layers.1.k_proj.", "layers.1.v_proj.")
+        # Without a cache, older transformers versions run the layer's own weights after all.
+        model.layers[1].reuses_kv = "own" not in mode
+        if model.layers[1].reuses_kv:
+            unused += ("layers.1.k_proj.", "layers.1.v_proj.", "layers.1.k_norm.")
     if mode.endswith("lora"):
         import peft.tuners.lora.torchao as peft_torchao
         from peft import LoraConfig, get_peft_model

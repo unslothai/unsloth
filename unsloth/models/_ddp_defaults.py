@@ -438,12 +438,12 @@ def _tower_params(model):
 
 def _token_selector_params(model):
     """Weights that never get a gradient: sparse attention indexers pick tokens with an integer top-k, and a layer
-    that reuses the keys and values of an earlier one (Gemma 3n, Gemma 4) skips its own k_proj / v_proj."""
+    that reuses the keys and values of an earlier one (Gemma 3n, Gemma 4) never runs its own."""
     skipped = tuple(
         f"{name}.{part}."
         for name, module in model.named_modules()
         if getattr(module, "is_kv_shared_layer", False) is True
-        for part in ("k_proj", "v_proj")
+        for part in ("k_proj", "v_proj", "k_norm", "v_norm")
     )
     named = [
         (name, p)
