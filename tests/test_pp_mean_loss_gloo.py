@@ -3,6 +3,8 @@
 
 """Forwards that average the loss over one micro-batch under pipeline parallel: Gemma 4 on Transformers 5.5, Gemma 3, Qwen3-VL and Qwen3.5 before 5.17."""
 
+import importlib.util
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -91,8 +93,69 @@ def test_micro_batches_of_unequal_length_add_up_to_the_mean():
         total = total + _token_share_of_mean_loss(out, mean([row]), kwargs, items, True)
     torch.testing.assert_close(total, mean([0, 1, 2, 3]))
 
+    # Context parallel cuts rows and labels after the shift: the forward's own mean over such a shard is not used.
+    kept = torch.where(mask[:, 1:] != 0, labels[:, 1:], -100)
+    shifted = torch.nn.functional.pad(kept, (0, 1), value = -100)
+    halves = [
+        _token_share_of_mean_loss(
+            SimpleNamespace(logits = logits[:, at]),
+            None,
+            dict(labels = labels[:, at], shift_labels = shifted[:, at]),
+            items,
+            True,
+        )
+        for at in (slice(0, 5), slice(5, 9))
+    ]
+    torch.testing.assert_close(sum(halves), mean([0, 1, 2, 3]))
+
     filler = dict(labels = torch.full((1, 9), -100), attention_mask = None)
     out = SimpleNamespace(logits = logits[:1])
     loss = _token_share_of_mean_loss(out, torch.tensor(float("nan")), filler, items, False)
     loss.backward()
     assert loss == 0 and torch.isfinite(logits.grad).all()
+
+
+OWN_MEAN = """
+import torch
+def forward(self, logits, targets, **kwargs):
+    return torch.nn.functional.cross_entropy(logits, targets)
+"""
+SUMMED = """
+def forward(self, logits, labels, **kwargs):
+    return self.loss_function(logits, labels, **kwargs)
+"""
+WRAPPER = """
+def wrap(original):
+    def forward(self, *args, **kwargs):
+        return original(self, *args, **kwargs)
+    forward.__wrapped__ = original
+    return forward
+"""
+
+
+def _load(tmp_path, monkeypatch, name, source):
+    path = tmp_path / f"{name}.py"
+    path.write_text(source)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids = ["plain", "wrapped"])
+@pytest.mark.parametrize("source, stops", [(OWN_MEAN, True), (SUMMED, False)], ids = ["mean", "sum"])
+def test_a_wrapper_does_not_hide_an_unknown_mean(tmp_path, monkeypatch, source, stops, wrapped):
+    from unsloth.models import pp_native
+
+    forward = _load(tmp_path, monkeypatch, "stock_model", source).forward
+    if wrapped:
+        wrap = _load(tmp_path, monkeypatch, "unsloth_compiled_wrapper", WRAPPER).wrap
+        forward = wrap(forward)
+        assert pp_native._is_unsloth_function(forward)
+    model = type("Model", (torch.nn.Module,), {"forward": forward})()
+    if stops:
+        with pytest.raises(ValueError, match = "take num_items_in_batch"):
+            pp_native._check_loss_normalization(model)
+    else:
+        pp_native._check_loss_normalization(model)

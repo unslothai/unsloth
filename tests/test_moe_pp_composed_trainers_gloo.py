@@ -60,9 +60,11 @@ def test_pp2_shared_with_tp_or_fsdp2_matches_one_process(
         pytest.importorskip("bitsandbytes")
     axes, replicas = LAYOUTS[layout]
     run = dict(RUNS[run], gc = "unsloth")
-    # The router loss is not linear in the rows: one process takes each replica's rows as a micro-batch.
-    alone = dict(run, args = dict(run["args"], gradient_accumulation_steps = replicas))
-    tmp, one = reference(kind, arch, 4, **alone)
+    # The router loss is not linear in the rows: one process takes each replica's rows as a micro-batch. Without it one
+    # batch: a forward that takes its own mean weighs accumulated micro-batches equally, not by their tokens.
+    parts = replicas if router_loss else 1
+    alone = dict(run, args = dict(run["args"], gradient_accumulation_steps = parts))
+    tmp, one = reference(kind, arch, 4 * replicas // parts, **alone)
     ranks = _run(tmp, kind, 4, arch, 4, axes, **run)
     whole = dict(ranks[-1], grads = {}, state = {})
     owned = {0: set(), 1: set()}
