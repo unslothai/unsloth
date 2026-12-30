@@ -7,7 +7,9 @@ import test from "node:test";
 import { chooseStarter } from "../src/features/media-catalog/starter-choice.ts";
 import {
   type DownloadOffersHost,
+  bestOffer,
   downloadOffersFor,
+  offerRows,
   offerTitle,
   offersOfPick,
 } from "../src/features/media-catalog/download-offers.ts";
@@ -27,6 +29,7 @@ const QWEN = ["qwen/qwen-image-2.1", "unsloth/qwen-image-2.1", "unsloth/qwen-ima
 const SDXL = ["stabilityai/stable-diffusion-xl-base-1.0"];
 const H3 = ["minimaxai/minimax-h3", "unsloth/minimax-h3-gguf"];
 const row = (offers: OfferKind[], models: string[], needs_card = false) => ({ offers, models, needs_card });
+const in8Bits = (offers: OfferKind[], models: string[]) => ({ ...row(offers, models), full_in_8_bits: true });
 const host = (hostClass: DownloadOffersHost["hostClass"], ...rows: object[]): DownloadOffersHost => ({
   hostClass,
   mediaOffers: normalizeMediaOffers(rows),
@@ -71,6 +74,79 @@ test("a GGUF that also belongs to another base of the model keeps the offers of 
   );
   for (const id of ["Lightricks/LTX-2.5-Diffusers", "unsloth/LTX-2.5-GGUF"])
     assert.deepEqual(told(id, two, VIDEO_CATALOG).map(([title]) => title), ["Fast FP8", "GGUF", "Full model, 16-bit"]);
+});
+
+test("a GGUF that is listed apart from its model is still one of its builds", () => {
+  const ids = ["wan-ai/wan2.2-ti2v-5b-diffusers", "unsloth/wan2.2-ti2v-5b-gguf"];
+  for (const id of ["Wan-AI/Wan2.2-TI2V-5B-Diffusers", "unsloth/Wan2.2-TI2V-5B-GGUF"]) {
+    const builds = (...offers: OfferKind[]) => told(id, host("accelerated", row(offers, ids)), VIDEO_CATALOG).map(([title, best, repo]) => [title, best, repo]);
+    const gguf = ["GGUF", true, "unsloth/Wan2.2-TI2V-5B-GGUF"];
+    assert.deepEqual(builds("gguf", "full"), [gguf, ["Full model, 16-bit", false, "Wan-AI/Wan2.2-TI2V-5B-Diffusers"]]);
+    assert.deepEqual(builds("gguf"), [gguf]);
+  }
+});
+
+test("each model of a group has its own offers", () => {
+  const on = host("dense-quant", row(["fast_fp8", "full"], ["hidream-ai/hidream-i1-full"]), in8Bits(["full"], ["hidream-ai/hidream-i1-dev", "unsloth/hidream-i1-dev"]));
+  const name = (id: string) => curatedRowLabelFor(id, IMAGE_CATALOG, on.hostClass, ["int8"], undefined, on.mediaOffers)?.name;
+  assert.deepEqual([name("unsloth/HiDream-I1-Full"), name("unsloth/HiDream-I1-Dev")], ["HiDream I1 (Fast FP8)", "HiDream I1 (Dev (distilled))"]);
+  const titles = (id: string) => downloadOffersFor(id, IMAGE_CATALOG, on).map(({ title }) => title);
+  assert.deepEqual([titles("unsloth/HiDream-I1-Full"), titles("unsloth/HiDream-I1-Dev")], [["Fast FP8", "Full model, 16-bit"], ["Full model, 16-bit"]]);
+});
+
+test("a 16-bit download that runs in 8 bits is not called Fast FP8, and stays the best where it leads", () => {
+  const on = host("dense-quant", in8Bits(["full", "gguf"], ["qwen/qwen-image-edit-2511", "unsloth/qwen-image-edit-2511-gguf"]));
+  const id = "unsloth/Qwen-Image-Edit-2511-GGUF";
+  const [full, gguf] = downloadOffersFor(id, IMAGE_CATALOG, on);
+  assert.deepEqual([full.title, full.best, gguf.title, gguf.best], ["Full model, 16-bit", true, "GGUF", false]);
+  assert.match(full.note, /turns them into Fast FP8/);
+  assert.equal(full.precision, undefined, "taking it keeps Auto");
+  // Precision Off by hand is the plain 16-bit model.
+  const [byHand] = offersOfPick({ repoId: full.repoId, kind: "pipeline", precision: "none" }, IMAGE_CATALOG, on)?.offers ?? [];
+  assert.deepEqual([byHand.best, byHand.precision, /Fast FP8/.test(byHand.note)], [false, "none", false]);
+  assert.equal(downloadOffersFor("unsloth/Qwen-Image-2.1", IMAGE_CATALOG, RTX)[2].precision, "none");
+  assert.equal(downloadOffersFor(SDXL[0], IMAGE_CATALOG, RTX)[0].precision, undefined, "the only row loads as its list row does");
+});
+
+test("two rows that fetch the same files are one, named after them", () => {
+  const offers = downloadOffersFor("unsloth/Qwen-Image-2.1", IMAGE_CATALOG, RTX);
+  const rows = (files: Partial<Record<OfferKind, string>>, picked: OfferKind) =>
+    offerRows(offers, ({ kind }) => files[kind] ?? null, picked).map(({ kind, title }) => [kind, title]);
+  const all = [["fast_fp8", "Fast FP8"], ["gguf", "GGUF"], ["full", "Full model, 16-bit"]];
+  assert.deepEqual(rows({ fast_fp8: "a", full: "b" }, "gguf"), all);
+  assert.deepEqual(rows({}, "gguf"), all, "nothing left to fetch, or not planned yet");
+  assert.deepEqual(rows({ fast_fp8: "a", full: "a" }, "fast_fp8"), [["fast_fp8", "Full model, 16-bit"], ["gguf", "GGUF"]]);
+  assert.deepEqual(rows({ fast_fp8: "a", full: "a" }, "full"), [["gguf", "GGUF"], ["full", "Full model, 16-bit"]]);
+});
+
+test("the GGUF of a GTX 10 leads, is the best and is not called slow", () => {
+  const gtx = host("accelerated", { ...row(["gguf", "full"], QWEN), weigh_engines: true });
+  const [gguf, full] = downloadOffersFor("unsloth/Qwen-Image-2.1", IMAGE_CATALOG, gtx);
+  assert.deepEqual([gguf.kind, gguf.best, gguf.note, full.best], ["gguf", true, "Smaller files.", false]);
+  assert.deepEqual([gguf.weighEngines, full.weighEngines], [true, false]);
+  const name = (on: DownloadOffersHost) =>
+    curatedRowLabelFor("unsloth/Qwen-Image-2.1-GGUF", IMAGE_CATALOG, on.hostClass, [], undefined, on.mediaOffers)?.name;
+  assert.deepEqual([name(gtx), name(TURING)].map((n) => /Slow/.test(n ?? "")), [false, true]);
+  // Its load takes our INT8 file of some models; that build is not called the quickest there.
+  const [, fast] = told("unsloth/Qwen-Image-2.1", host("accelerated", row(["gguf", "fast_fp8", "full"], QWEN)));
+  assert.deepEqual([fast[0], fast[1], fast[3]], ["Fast FP8", false, "The full model in 8 bits."]);
+});
+
+test("the next build is the best one where the first cannot be had", () => {
+  const models = ["qwen/qwen-image-edit-2511", "unsloth/qwen-image-edit-2511-gguf", "lightricks/ltx-2.3", "unsloth/ltx-2.3-gguf"];
+  const on = host("dense-quant", in8Bits(["full", "gguf"], models));
+  const offers = downloadOffersFor("unsloth/Qwen-Image-Edit-2511", IMAGE_CATALOG, on);
+  const not = (...kinds: OfferKind[]) => bestOffer(offers, (o) => kinds.includes(o.kind))?.kind;
+  assert.deepEqual([not(), not("full"), not("full", "gguf")], ["full", "gguf", undefined]);
+  // Studio lists LTX-2.3 as a single file, which runs in 16 bits.
+  assert.deepEqual(told("Lightricks/LTX-2.3", on, VIDEO_CATALOG).map(([title, best, , note]) => [title, best, note]), [
+    ["GGUF", true, "Smaller files."],
+    ["Full model, 16-bit", false, "The original weights. Needs the most memory."],
+  ]);
+  // A full model that runs in 16 bits never claims it.
+  const fast = downloadOffersFor("unsloth/Qwen-Image-2.1", IMAGE_CATALOG, RTX);
+  assert.equal(bestOffer(fast, (o) => o.kind !== "full"), undefined);
+  assert.equal(bestOffer(downloadOffersFor("MiniMaxAI/MiniMax-H3", VIDEO_CATALOG, NO_CARD), () => false), undefined);
 });
 
 test("another owner's copy, and a PC that is not measured yet, get no offers", () => {

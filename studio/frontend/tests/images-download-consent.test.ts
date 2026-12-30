@@ -489,19 +489,21 @@ test("Auto carries a planned BF16 encoder through both staged and already cached
 test("another build taken in the window loads with the precisions it was planned with", () => {
   for (const file of ["features/images/images-page.tsx", "features/video/video-page.tsx"]) {
     const body = readSrc(file).match(/takeOfferRef\.current = \(offer\) => \{([\s\S]*?)\n    \};/)![1];
-    const shownFor = (kind: string, transformerQuant: string, textEncoderQuant: string) => {
+    const shownFor = (kind: string, transformerQuant: string, textEncoderQuant: string, precision?: string) => {
       const shown: object[] = [];
       new Function("offer", "precisionFor", "showPrecisionOf", "handleModelSelect", "offerPickMeta", body)(
-        { kind, repoId: "org/m", loadKind: "pipeline" },
+        { kind, repoId: "org/m", loadKind: "pipeline", precision },
         () => ({ transformerQuant, textEncoderQuant }),
-        (_of: object, precision: object) => shown.push(precision),
+        (_of: object, now: object) => shown.push(now),
         () => undefined,
         () => undefined,
       );
       return shown;
     };
-    assert.deepEqual(shownFor("full", "none", "int8"), [{ transformerQuant: "none", textEncoderQuant: "none" }]);
+    assert.deepEqual(shownFor("full", "none", "int8", "none"), [{ transformerQuant: "none", textEncoderQuant: "none" }]);
     assert.deepEqual(shownFor("fast_fp8", "auto", "none"), [{ transformerQuant: "auto", textEncoderQuant: "auto" }]);
-    assert.deepEqual(shownFor("full", "none", "none"), []);
+    assert.deepEqual(shownFor("full", "none", "none", "none"), []);
+    // The 16-bit files that Studio turns into 8 bits keep Auto.
+    assert.deepEqual(shownFor("full", "auto", "auto"), []);
   }
 });

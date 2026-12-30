@@ -3343,7 +3343,7 @@ function VideoGenerator({
                 { repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
                 async (offer) => {
                   const target = { kind: offer.loadKind, filename: offer.filename };
-                  const precision = offer.kind === "full" ? "none" : undefined;
+                  const { precision } = offer;
                   const found = await planFor(offer.repoId, target, {
                     ...currentLoadAdvanced(offer.repoId, target, familyOverrideRequired),
                     ...(offer.kind !== "gguf" && { transformer_quant: precision, text_encoder_quant: precision }),
@@ -3847,7 +3847,7 @@ function VideoGenerator({
   useEffect(() => {
     takeOfferRef.current = (offer) => {
       if (offer.kind !== "gguf") {
-        const precision = offer.kind === "full" ? "none" : "auto";
+        const precision = offer.precision ?? "auto";
         const set = precisionFor(offer.repoId);
         if (set.transformerQuant !== precision || set.textEncoderQuant !== precision) {
           showPrecisionOf(

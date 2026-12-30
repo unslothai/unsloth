@@ -45,6 +45,11 @@ export function readEngineChoices(): Record<string, PickedEngine> {
   }
 }
 
+/** The engine a person chose for this file. */
+export function pickedEngine(repoId: string, filename: string | null | undefined): PickedEngine | undefined {
+  return readEngineChoices()[engineModelKey(repoId, filename)];
+}
+
 export function withEngineChoice(
   choices: Record<string, PickedEngine>,
   modelKey: string,
@@ -93,6 +98,31 @@ export async function otherEnginePlan<
   // A server that pins the engine answers with its own.
   if (!found || found.plan.engine !== engine) return null;
   return found.plan.plan_failed || found.plan.incompatible_reason ? null : found;
+}
+
+interface SizedPlan {
+  engine?: string | null;
+  plan_failed?: boolean;
+  incompatible_reason?: string | null;
+  required_bytes?: number;
+}
+
+/** Files this much larger need that much more RAM too, which outweighs 70 s against 84 s a picture. */
+const MUCH_LARGER = 1.5;
+
+export function nativeLeads(diffusers: SizedPlan | null | undefined, native: SizedPlan | null | undefined): boolean {
+  if (diffusers?.engine !== "diffusers" || native?.engine !== "sd_cpp") return false;
+  const [larger, smaller] = [diffusers.required_bytes ?? 0, native.required_bytes ?? 0];
+  return smaller > 0 && larger >= MUCH_LARGER * smaller;
+}
+
+/** Where a PC runs a GGUF about as fast in both engines: the native plan if it leads, else the one Auto made. */
+export async function leadingEnginePlan<T extends { plan: SizedPlan }>(
+  auto: T,
+  ask: (engine: PickedEngine) => Promise<T>,
+): Promise<T> {
+  const native = auto.plan.engine === "diffusers" ? await otherEnginePlan(auto.plan.engine, ask, 60_000) : null;
+  return native && nativeLeads(auto.plan, native.plan) ? native : auto;
 }
 
 interface EngineStatus {

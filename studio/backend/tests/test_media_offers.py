@@ -4,6 +4,7 @@
 """Which builds of a model a PC is offered, best first: Hub card, download window and lists all read this."""
 
 import ast
+import dataclasses
 import re
 import types
 from pathlib import Path
@@ -13,9 +14,11 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from core.inference import diffusion_families, diffusion_minimax_h3_image, diffusion_speed
+from core.inference import diffusion_families, diffusion_memory, diffusion_minimax_h3_image
+from core.inference import diffusion_speed
 from core.inference import media_offers, video
 from core.inference import diffusion_transformer_quant as tq
+from core.inference.diffusion_device import DiffusionDeviceTarget
 
 _CATALOG = (
     Path(__file__).resolve().parents[2]
@@ -26,14 +29,20 @@ FAST, GGUF, FULL = media_offers.FAST_FP8, media_offers.GGUF, media_offers.FULL
 
 def _target(backend, dtype = torch.bfloat16):
     device = backend if backend in ("cpu", "mps") else "cuda"
-    return types.SimpleNamespace(
+    return DiffusionDeviceTarget(
         device = device,
-        torch_device = device,
-        backend = backend,
         dtype = dtype,
-        ordinal = None,
+        backend = backend,
+        vendor = None,
+        supports_model_cpu_offload = device == "cuda",
         supports_default_torch_compile = backend == "cuda",
+        supports_pinned_transfer = device == "cuda",
     )
+
+
+def _in_8_bits(target):
+    rows = media_offers.media_offers(target)
+    return {model for row in rows if row["full_in_8_bits"] for model in row["models"]}
 
 
 def _offers(target, **kwargs):
@@ -69,8 +78,16 @@ def card(monkeypatch, h3_plans):
     monkeypatch.setattr(diffusion_speed, "torch_compile_runtime_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
 
-    def of(capability, dtype = torch.bfloat16):
+    def of(
+        capability,
+        dtype = torch.bfloat16,
+        gib = 24,
+    ):
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *_a: capability)
+        memory = diffusion_memory.DeviceMemory(
+            "cuda", "cuda", "discrete_vram", 1024, gib and gib * 1024
+        )
+        monkeypatch.setattr(diffusion_memory, "snapshot_device_memory", lambda _t: memory)
         monkeypatch.setattr(tq, "torchao_unavailable_reason", lambda: None)
         monkeypatch.setattr(tq, "is_stubbed", lambda _name: False)
         return _offers(_target("cuda", dtype))
@@ -95,6 +112,35 @@ def test_an_rtx_card_is_offered_fast_fp8_first_then_gguf_then_the_full_model(car
     assert offers["wan-ai/wan2.1-t2v-14b-diffusers"] == ([FULL], False)
 
 
+def test_only_a_build_that_fetches_8_bit_files_is_called_fast_fp8(card):
+    offers = card((8, 9))
+    converted = _in_8_bits(_target("cuda"))
+    # Their file belongs to another model or precision, so Auto fetches the 16-bit one.
+    for model, order in {
+        "qwen/qwen-image-edit-2511": [FULL, GGUF],
+        "black-forest-labs/flux.2-klein-9b": [FULL, GGUF],
+        "lightricks/ltx-2.3": [FULL, GGUF],
+        "lightricks/ltx-2": [FULL],
+        "krea/krea-2-raw": [FULL],
+    }.items():
+        assert offers[model] == (order, False), model
+        assert model in converted, model
+    # A UNet keeps its 16 bits.
+    assert offers["stabilityai/sdxl-turbo"] == ([FULL], False)
+    assert "stabilityai/sdxl-turbo" not in converted
+    assert "qwen/qwen-image-2.1" not in converted
+
+
+@pytest.mark.parametrize(
+    "gib, order, in_8_bits",
+    [(8, [FULL, GGUF], True), (24, [FAST, GGUF, FULL], False), (80, [FULL, GGUF], False)],
+)
+def test_wan_5b_follows_what_the_size_of_the_card_makes_auto_fetch(card, gib, order, in_8_bits):
+    wan = "wan-ai/wan2.2-ti2v-5b-diffusers"
+    assert card((8, 9), gib = gib)[wan] == (order, False)
+    assert (wan in _in_8_bits(_target("cuda"))) is in_8_bits
+
+
 def test_a_card_without_torchao_int8_keeps_it_where_auto_loads_our_int8_files(card):
     offers = card((7, 5), torch.float16)
     assert offers["qwen/qwen-image-2.1"] == ([FAST, GGUF, FULL], False)
@@ -117,9 +163,29 @@ def test_an_fp16_card_reads_our_moss_int8_file_where_the_ram_holds_it(
     assert offers["qwen/qwen-image"] == ([FULL, GGUF], False)
 
 
+def test_a_gtx_10_leads_with_the_gguf(card, h3_plans):
+    h3_plans("int8", None)
+    offers = card((6, 1), torch.float16)
+    assert offers["tongyi-mai/z-image-turbo"] == ([GGUF, FULL], False)
+    rows = media_offers.media_offers(_target("cuda", torch.float16))
+    weighed = {model for row in rows if row["weigh_engines"] for model in row["models"]}
+    assert "tongyi-mai/z-image-turbo" in weighed
+    assert not weighed & {"stabilityai/sdxl-turbo", "lightricks/ltx-2.5-diffusers"}
+    # The load takes our INT8 file of this one where the 16-bit model does not fit.
+    assert offers["minimaxai/minimax-h3-image"] == ([GGUF, FAST, FULL], False)
+    for clip in ("lightricks/ltx-2.5-diffusers", "minimaxai/minimax-h3"):
+        assert offers[clip] == ([GGUF, FULL], False)
+    # Loading its GGUF takes too much RAM on a card that computes in float16.
+    assert offers["wan-ai/wan2.2-ti2v-5b-diffusers"] == ([FULL, GGUF], False)
+    assert offers["stabilityai/sdxl-turbo"] == ([FULL], False)
+    # A P100 is fast at float16, and older cards were not measured.
+    for capability in ((6, 0), (5, 2)):
+        assert card(capability, torch.float16)["tongyi-mai/z-image-turbo"] == ([FULL, GGUF], False)
+
+
 def test_a_card_that_runs_no_int8_keeps_the_order_it_had(card, h3_plans):
     h3_plans(None, None)
-    offers = card((6, 1), torch.float16)
+    offers = card((7, 0), torch.float16)
     assert offers["qwen/qwen-image-2.1"] == ([FULL, GGUF], False)
     assert not any(FAST in order for order, _ in offers.values())
 
@@ -135,6 +201,16 @@ def test_a_radeon_follows_what_auto_runs_on_it(monkeypatch, h3_plans):
     assert offers["qwen/qwen-image"] == ([FULL, GGUF], False)
     assert offers["minimaxai/minimax-h3-image"] == ([FAST, GGUF, FULL], False)
     assert offers["minimaxai/minimax-h3"] == ([FULL, GGUF], False)
+
+
+@pytest.mark.parametrize("gib, order", [(24, [FAST, GGUF, FULL]), (128, [FULL, GGUF])])
+def test_a_radeon_that_streams_a_video_model_fetches_our_int8_file(
+    monkeypatch, h3_plans, gib, order
+):
+    memory = diffusion_memory.DeviceMemory("rocm", "cuda", "discrete_vram", 1024, gib * 1024)
+    monkeypatch.setattr(diffusion_memory, "snapshot_device_memory", lambda _t: memory)
+    monkeypatch.setattr(video, "_video_rocm_hosted_scheme", lambda *_a, **_k: "int8")
+    assert _offers(_target("rocm"))["lightricks/ltx-2.5-diffusers"] == (order, False)
 
 
 def test_without_a_card_only_what_the_load_accepts_is_offered(monkeypatch):
@@ -154,8 +230,6 @@ def test_without_a_card_only_what_the_load_accepts_is_offered(monkeypatch):
 @pytest.mark.parametrize("host_gib, order", [(64, [GGUF, FULL]), (512, [FULL, GGUF])])
 def test_h3_without_bf16_leads_with_what_fits_the_ram(card, h3_plans, monkeypatch, host_gib, order):
     h3_plans("int8", None)
-    from core.inference import diffusion_memory
-
     monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: host_gib * 1024)
     assert card((7, 5), torch.float16)["minimaxai/minimax-h3"] == (order, False)
 
@@ -248,7 +322,14 @@ def test_the_h3_image_offer_is_worked_out_on_the_card_it_is_for(monkeypatch, car
     monkeypatch.setattr(
         diffusion_minimax_h3_image, "planned_dit_scheme", lambda *_a: "int8" if on == [1] else None
     )
-    targets = {ordinal: _target("cuda") for ordinal in (0, 1)}
-    for ordinal, target in targets.items():
-        target.ordinal = ordinal
+    sized = []
+    empty_card = media_offers._empty_card
+    monkeypatch.setattr(
+        media_offers,
+        "_empty_card",
+        lambda target: sized.append((target.ordinal, *on)) or empty_card(target),
+    )
+    for ordinal in (0, 1):
+        target = dataclasses.replace(_target("cuda"), ordinal = ordinal)
         assert (_offers(target)["minimaxai/minimax-h3-image"][0][0] == FAST) is (ordinal == 1)
+    assert sized and all(mine == current for mine, current in sized)

@@ -6,7 +6,7 @@ import type { diffusionStagingEntries } from "@/lib/diffusion-pipeline-load-targ
 import type { OfferKind } from "@/lib/media-offers";
 import { formatDownloadBytes } from "../hub/download-manager/required-assets";
 import type { DiffusionDownloadPlan } from "../images/api";
-import { type PickedEngine, otherEnginePlan } from "../images/lib/engine-choice";
+import { type PickedEngine, nativeLeads, otherEnginePlan, pickedEngine } from "../images/lib/engine-choice";
 import type { DownloadOffer } from "./download-offers";
 
 export type { PickedEngine };
@@ -41,7 +41,7 @@ export function useOfferPlans(request: DownloadOffersRequest | null, known: Offe
   const [answers, setAnswers] = useState<Answers>(() => (request ? { [request.picked]: known } : {}));
   const needsCard = request?.offers.some((o) => o.needsCard) === true;
   const [kind, setKind] = useState<OfferKind | null>(needsCard ? null : (request?.picked ?? null));
-  const [otherEngine, setOtherEngine] = useState(false);
+  const [switched, setOtherEngine] = useState<boolean | null>(null);
   const start = useRef({ request, known });
   useEffect(() => {
     const { request, known } = start.current;
@@ -73,16 +73,31 @@ export function useOfferPlans(request: DownloadOffersRequest | null, known: Offe
     };
   }, []);
   const offer = request?.offers.find((o) => o.kind === kind) ?? null;
+  const gguf = answers.gguf?.offer ?? request?.offers.find((o) => o.kind === "gguf");
+  const weigh = gguf?.weighEngines === true && !pickedEngine(gguf.repoId, gguf.filename);
+  const otherEngine = switched ?? (weigh && nativeLeads(answers.gguf?.plan, answers.other_engine?.plan));
+  // Its size and engine show once, when both plans are there.
+  const weighing =
+    weigh &&
+    answers.other_engine === undefined &&
+    answers.gguf?.plan.engine === "diffusers" &&
+    !refused(answers.gguf);
+  const shown: Answers = weighing ? { ...answers, gguf: undefined } : answers;
   const other = offer?.kind === "gguf" && otherEngine ? answers.other_engine : null;
-  const answer = other ?? (kind ? answers[kind] : null) ?? null;
+  const answer = other ?? (kind ? shown[kind] : null) ?? null;
   // A row can be chosen while it is checked, and refused after.
   const plan = answer && !refused(answer) ? answer : null;
   return {
-    answers,
+    answers: shown,
     kind,
     setKind,
-    otherEngine: Boolean(other),
+    otherEngine,
     setOtherEngine,
+    /** Set only when the engine Auto did not take was chosen. */
+    engine:
+      other || (offer?.weighEngines && plan?.plan.engine === "sd_cpp")
+        ? (plan?.plan.engine as PickedEngine | undefined)
+        : undefined,
     offer: plan?.offer ?? offer,
     plan,
   };

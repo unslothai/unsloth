@@ -6,16 +6,20 @@
 from __future__ import annotations
 
 import re
+from contextlib import nullcontext
 from functools import lru_cache
 from typing import Any, NamedTuple, Optional
 
 FAST_FP8 = "fast_fp8"
 GGUF = "gguf"
 FULL = "full"
+CONVERTED = "converted"
 
 _NOT_IN_LEAF = re.compile(r"-(?:gguf|fp8|diffusers)$", re.I)
 _EIGHT_BIT = ("int8", "fp8", "mxfp8")
 _CARDS = ("cuda", "rocm", "xpu")
+# What the screen and other programs usually hold of a card.
+_DESKTOP_MIB = 1024
 # Their 16-bit pipelines cannot be placed without a card.
 _FULL_NEEDS_A_CARD = frozenset({"minimax-h3", "minimax-h3-image"})
 
@@ -66,44 +70,122 @@ def _models() -> tuple[_Model, ...]:
     return tuple(found.values())
 
 
-def _hosted_eight_bit(model: _Model) -> bool:
-    base = model.base.lower()
-    variants = (row[1] for row in model.family.prequant_variant_repos if row[0].lower() == base)
-    return any(
-        s in _EIGHT_BIT for s in (*(row[0] for row in model.family.prequant_repos), *variants)
-    )
+def _hosted(model: _Model, scheme: str) -> bool:
+    """A file made from another base is refused by its header, so a family row counts for the family's own base."""
+    base, fam = model.base.lower(), model.family
+    if any(row[0].lower() == base and row[1] == scheme for row in fam.prequant_variant_repos):
+        return True
+    return base == fam.base_repo.lower() and any(row[0] == scheme for row in fam.prequant_repos)
 
 
-def _runs_fast_fp8(model: _Model, target: Any) -> bool:
-    """Whether Auto runs this model in INT8 or FP8 on this card; reads recorded probes only."""
+def _empty_card(target: Any) -> Any:
+    """The card without a model on it, so an answer does not change with what else is loaded."""
+    from dataclasses import replace
+
+    from .diffusion_memory import snapshot_device_memory
+
+    memory = snapshot_device_memory(target)
+    total = memory.total_mib
+    return replace(memory, free_mib = total and max(0, total - _DESKTOP_MIB))
+
+
+def _video_auto_build(model: _Model, target: Any, scheme: Optional[str]) -> Optional[str]:
+    """As _video_planned_auto_denoiser_scheme decides, on an empty card: sizes come from the family, never the Hub."""
+    from . import video
+
+    fam = model.family
+
+    def resident(of: Optional[str], plan_out: Optional[list] = None) -> bool:
+        return video._video_seed_stays_resident(
+            fam,
+            target = target,
+            scheme = of,
+            memory_mode = None,
+            text_encoder_quant = fam.te_quant_auto,
+            base_repo = fam.base_repo,
+            device_memory_reader = lambda: _empty_card(target),
+            plan_out = plan_out,
+        )
+
+    if scheme is None:
+        streamed = video._video_rocm_hosted_scheme(fam, "auto", target, offload_auto = True)
+        return FAST_FP8 if streamed and _hosted(model, streamed) and not resident(None) else None
+    if video._auto_seed_yields_to_resident_bf16(scheme, None, fam, target) and resident(None):
+        return None
+    plans: list = []
+    if _hosted(model, scheme) and (
+        resident(scheme, plans)
+        or video._video_native_hosted_scheme(fam, scheme, target) is not None
+        or (
+            plans and video._video_torchao_seed_placement(fam, scheme, target, plans[0]) is not None
+        )
+    ):
+        return FAST_FP8
+    return CONVERTED
+
+
+def _image_auto_build(model: _Model, target: Any, scheme: str) -> Optional[str]:
+    """As _pipeline_planned_denoiser_scheme decides, on an empty card."""
+    from . import diffusion
+
+    fam, base = model.family, model.base
+    if getattr(fam, "denoiser_attr", "transformer") != "transformer":
+        return None
+    hosted = _hosted(model, scheme)
+    if not hosted and diffusion._pipeline_quant_uncompilable_reason(
+        target, fam, None, model_kind = "pipeline", scheme = scheme
+    ):
+        return None
+    if diffusion._auto_keeps_bf16_reason(fam, base = base, target = target) is not None:
+        plan = diffusion.get_diffusion_backend()._bf16_table_plan(
+            target,
+            fam,
+            base,
+            None,
+            False,
+            kind = "pipeline",
+            repo_id = base,
+            device_memory_override = _empty_card(target),
+        )
+        if diffusion._auto_quant_eager_reason(fam, plan, base = base, target = target) is not None:
+            return None
+    return FAST_FP8 if hosted else CONVERTED
+
+
+def _auto_build(model: _Model, target: Any) -> Optional[str]:
+    """FAST_FP8 where Auto fetches an INT8 or FP8 model, CONVERTED where it fetches the 16-bit one and
+    turns it into 8 bits, None where it runs 16 bits. Reads recorded probes only."""
     from . import diffusion_transformer_quant as tq
 
     name = getattr(model.family, "name", None)
     if name == "minimax-h3":
         from .video import _h3_load_schemes
-        return _h3_load_schemes(model.family, target)[1] in _EIGHT_BIT
+        return FAST_FP8 if _h3_load_schemes(model.family, target)[1] in _EIGHT_BIT else None
     if name == "minimax-h3-image":
-        from .diffusion_device import diffusion_device_scope
         from .diffusion_minimax_h3_image import planned_dit_scheme
-        with diffusion_device_scope(target.ordinal):
-            return planned_dit_scheme(None, target.device) in _EIGHT_BIT
+        return FAST_FP8 if planned_dit_scheme(None, target.device) in _EIGHT_BIT else None
     if getattr(target, "backend", None) == "rocm":
-        return not model.video and tq.rdna_auto_w8a8_reason(target, name) is not None
+        if model.video:
+            return _video_auto_build(model, target, None)
+        fast = tq.rdna_auto_w8a8_reason(target, name) is not None and _hosted(model, "int8")
+        return FAST_FP8 if fast else None
     if tq.dense_quant_host_capable(target):
-        if model.video and not _hosted_eight_bit(model):
-            return False
-        return any(s in _EIGHT_BIT for s in tq.auto_scheme_candidates_cached(target, name))
+        scheme = next(iter(tq.auto_scheme_candidates_cached(target, name)), None)
+        if scheme not in _EIGHT_BIT:
+            return None
+        build = _video_auto_build if model.video else _image_auto_build
+        return build(model, target, scheme)
     if model.video:
         from .video import _video_fp16_card_hosted_int8
-        return _video_fp16_card_hosted_int8(model.family, target)
+        return FAST_FP8 if _video_fp16_card_hosted_int8(model.family, target) else None
     if tq.turing_auto_int8_reason(target, name, base = model.base) is not None:
-        return True
+        return FAST_FP8 if _hosted(model, "int8") else CONVERTED
     from . import diffusion_fp16_hosted_int8 as hosted
 
-    return (
-        name in hosted.FP16_CARD_HOSTED_INT8_AUTO_FAMILIES
-        and hosted.small_host_hosted_int8_reason(model.family, target, base = model.base) is not None
-    )
+    if name not in hosted.FP16_CARD_HOSTED_INT8_AUTO_FAMILIES:
+        return None
+    reason = hosted.small_host_hosted_int8_reason(model.family, target, base = model.base)
+    return FAST_FP8 if reason is not None else None
 
 
 def _native_gguf(model: _Model) -> bool:
@@ -143,7 +225,19 @@ def _on_a_vulkan_card(model: _Model) -> bool:
     return card is None or card.renders
 
 
-def _order(model: _Model, target: Any) -> list[str]:
+def _is_gtx_10(target: Any) -> bool:
+    """Its GGUF comes first: a GTX 1080 Ti drew Z-Image-Turbo from the Q4_K_M in 70 s, or 84 s with sd.cpp, and from the full model in 307 s."""
+    from .diffusion_transformer_quant import _target_capability
+    return getattr(target, "backend", None) == "cuda" and _target_capability(target) == (6, 1)
+
+
+def _on_its_card(target: Any) -> Any:
+    """Memory is read from the current card."""
+    from .diffusion_device import diffusion_device_scope
+    return diffusion_device_scope(target.ordinal)
+
+
+def _order(model: _Model, target: Any, auto: Optional[str]) -> list[str]:
     from .diffusion_engine_router import cpu_gguf_rule_enabled
 
     gguf = [GGUF] if model.gguf else []
@@ -156,9 +250,12 @@ def _order(model: _Model, target: Any) -> list[str]:
             backend == "cpu" and cpu_gguf_rule_enabled() and _full_refused_on_cpu(model)
         )
         return gguf + ([] if refused else [FULL])
-    if _runs_fast_fp8(model, target):
-        return [FAST_FP8, *gguf, FULL]
-    return [*gguf, FULL] if _full_cannot_load(model, target) else [FULL, *gguf]
+    if auto == FAST_FP8:
+        return [*gguf, FAST_FP8, FULL] if _is_gtx_10(target) else [FAST_FP8, *gguf, FULL]
+    gguf_first = (_is_gtx_10(target) and name != "wan2.2-ti2v-5b") or _full_cannot_load(
+        model, target
+    )
+    return [*gguf, FULL] if gguf_first else [FULL, *gguf]
 
 
 def media_offers(target: Any, *, native_gpu: bool = False) -> list[dict]:
@@ -167,12 +264,26 @@ def media_offers(target: Any, *, native_gpu: bool = False) -> list[dict]:
     rows: dict[tuple, dict] = {}
     for model in _models():
         try:
-            offers = _order(model, target)
+            on_a_card = getattr(target, "backend", None) in _CARDS
+            with _on_its_card(target) if on_a_card else nullcontext():
+                auto = _auto_build(model, target) if on_a_card else None
+                offers = _order(model, target, auto)
         except Exception:  # noqa: BLE001 -- a model without an answer keeps the list's own order
             continue
         needs_card = model.video and no_card and not (target and _on_a_vulkan_card(model))
+        # Both engines draw about as fast there: the page starts with the one that downloads far less.
+        weigh_engines = (
+            offers[:1] == [GGUF] and not model.video and _native_gguf(model) and _is_gtx_10(target)
+        )
         row = rows.setdefault(
-            (*offers, needs_card), {"offers": offers, "needs_card": needs_card, "models": []}
+            (*offers, needs_card, auto == CONVERTED, weigh_engines),
+            {
+                "offers": offers,
+                "needs_card": needs_card,
+                "full_in_8_bits": auto == CONVERTED,
+                "weigh_engines": weigh_engines,
+                "models": [],
+            },
         )
         row["models"].extend(model.ids)
     return list(rows.values())

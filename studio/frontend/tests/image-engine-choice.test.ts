@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  leadingEnginePlan,
   otherEnginePlan,
   ENGINE_OPTIONS,
   diffusersEngineOffered,
@@ -388,6 +389,19 @@ test("the other engine is offered only when its own plan came back in time", asy
   assert.equal(await otherEnginePlan("diffusers", plan("sd_cpp", { incompatible_reason: "no" })), null);
   assert.equal(await otherEnginePlan(undefined, plan("sd_cpp")), null);
   assert.equal(await otherEnginePlan("diffusers", () => new Promise<never>(() => undefined), 5), null);
+});
+
+test("on a GTX 10 the native engine starts where the Diffusers build is at least 1.5 times as large", async () => {
+  const sized = (engine: string, required_bytes?: number, more = {}) => ({ plan: { engine, required_bytes, ...more } });
+  const starts = async (diffusers?: number, native?: number, more = {}) =>
+    (await leadingEnginePlan(sized("diffusers", diffusers), async () => sized("sd_cpp", native, more))).plan.engine;
+  assert.equal(await starts(23.1, 11.2), "sd_cpp", "Qwen-Image 2.1");
+  assert.equal(await starts(12.1, 12.2), "diffusers", "Z-Image-Turbo");
+  assert.deepEqual([await starts(15, 10), await starts(14.9, 10)], ["sd_cpp", "diffusers"]);
+  assert.deepEqual([await starts(), await starts(23.1), await starts(undefined, 11.2)], ["diffusers", "diffusers", "diffusers"], "sizes not known");
+  assert.equal(await starts(23.1, 11.2, { plan_failed: true }), "diffusers");
+  const native = sized("sd_cpp", 11.2);
+  assert.equal(await leadingEnginePlan(native, async () => sized("diffusers", 1)), native, "a server that pins the engine");
 });
 
 test("a build refused after it was chosen cannot be confirmed", async () => {
