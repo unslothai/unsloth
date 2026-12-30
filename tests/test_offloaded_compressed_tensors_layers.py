@@ -6,6 +6,7 @@
 import json
 import os
 import sys
+from importlib.metadata import version
 
 import pytest
 import torch
@@ -24,7 +25,10 @@ from _nvfp4_fixtures import (  # noqa: E402
 )
 
 import unsloth  # noqa: E402, F401
-from unsloth.models.loader_utils import _prepare_compressed_tensors_model  # noqa: E402
+from unsloth.models.loader_utils import (  # noqa: E402
+    _leave_compressed_tensors_out,
+    _prepare_compressed_tensors_model,
+)
 
 ONE_LAYER = dict.fromkeys(
     ("model.embed_tokens", "model.layers.0", "model.norm", "model.rotary_emb", "lm_head"), "cpu"
@@ -122,6 +126,21 @@ def _logits(model):
         return model(input_ids = torch.tensor([[1, 2, 3, 4]])).logits.float()
 
 
+def _converts_offloading(kind):
+    from compressed_tensors.compressors import ModelCompressor
+    names = ModelCompressor.decompress_model.__code__.co_names
+    return kind != "nvfp4" and "from_accelerate" in names
+
+
+def _offload_to_host_memory(layer):
+    """What a device_map with "cpu" does."""
+    from accelerate.hooks import attach_align_device_hook
+    from accelerate.utils import OffloadedWeightsLoader
+
+    store = OffloadedWeightsLoader(state_dict = dict(layer.state_dict()))
+    attach_align_device_hook(layer, execution_device = "cpu", offload = True, weights_map = store)
+
+
 def _is_an_ordinary_offloaded_layer(layer, dtype):
     module = layer.self_attn.q_proj
     weight = module._parameters["weight"]
@@ -141,20 +160,89 @@ def test_a_layer_on_disk_answers_like_one_in_memory(tmp_path, kind, dtype):
     want = _logits(_load(path, dtype))
     model = _load(path, dtype, device_map = ONE_LAYER, offload_folder = str(tmp_path / "offload"))
     assert torch.equal(_logits(model), want)
-    _is_an_ordinary_offloaded_layer(model.model.layers[1], dtype)
-    assert model.hf_device_map["model.layers.1"] == "disk"
+    if not _converts_offloading(kind):
+        _is_an_ordinary_offloaded_layer(model.model.layers[1], dtype)
+        assert model.hf_device_map["model.layers.1"] == "disk"
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16], ids = ["bf16", "fp16"])
 @pytest.mark.parametrize("kind", ["fp8", "nvfp4", "int4", "int8"])
 def test_a_layer_in_host_memory_answers_like_one_on_the_card(tmp_path, kind, dtype):
-    from accelerate import cpu_offload
-
     if kind == "nvfp4" and dtype == torch.float16:
         pytest.skip("plain transformers unpacks NVFP4 to bf16 only")
     path = _checkpoint(tmp_path, kind)
     want = _logits(_load(path, dtype))
     model = _load(path, dtype)
-    cpu_offload(model.model.layers[1], execution_device = "cpu")
+    _offload_to_host_memory(model.model.layers[1])
     assert torch.equal(_logits(model), want)
-    _is_an_ordinary_offloaded_layer(model.model.layers[1], dtype)
+    if not _converts_offloading(kind):
+        _is_an_ordinary_offloaded_layer(model.model.layers[1], dtype)
+
+
+def test_an_nvfp4_layer_left_in_16_bit_can_lose_its_offloading(tmp_path):
+    from accelerate.hooks import remove_hook_from_submodules
+
+    model = _load(_checkpoint(tmp_path, "nvfp4"), torch.bfloat16)
+    layer = model.model.layers[1]
+    _offload_to_host_memory(layer)
+    _prepare_compressed_tensors_model(model)
+    for module in layer.modules():
+        if hasattr(module, "quantization_scheme"):
+            _leave_compressed_tensors_out(module)
+    want = _logits(model)
+    remove_hook_from_submodules(layer)
+    assert layer.self_attn.q_proj.weight.device.type == "cpu"
+    assert torch.equal(_logits(model), want)
+
+
+@pytest.mark.skipif(
+    not _converts_offloading("int4") or version("compressed-tensors").startswith("0.19"),
+    reason = "LoRA cannot train on accelerate's own offloading, nor on that of compressed-tensors 0.19",
+)
+def test_lora_trains_on_a_layer_on_disk_as_on_one_in_memory(tmp_path):
+    peft = pytest.importorskip("peft")
+    path = _checkpoint(tmp_path, "int4")
+    ids = torch.tensor([[1, 2, 3, 4]])
+
+    def losses(**kwargs):
+        model = _load(path, torch.bfloat16, **kwargs)
+        _prepare_compressed_tensors_model(model)
+        torch.manual_seed(0)
+        model = peft.get_peft_model(model, peft.LoraConfig(r = 4, target_modules = ["q_proj"]))
+        optimizer = torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr = 0.5)
+        out = []
+        for _ in range(3):
+            loss = model(input_ids = ids, labels = ids).loss
+            loss.backward()
+            optimizer.step()
+            optimizer.zero_grad()
+            out.append(loss.item())
+        return out
+
+    want = losses()
+    assert want[2] < want[0]
+    assert losses(device_map = ONE_LAYER, offload_folder = str(tmp_path / "offload")) == want
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids = ["one_hook", "two_hooks"])
+def test_an_offloaded_packed_mxfp4_layer_stays_packed(wrapped):
+    from accelerate import cpu_offload
+    from accelerate.hooks import ModelHook, add_hook_to_module
+
+    from unsloth.models.mxfp4_compressed_linear import Mxfp4PackedLinear, make_mxfp4_packed_linear
+
+    layer = make_mxfp4_packed_linear(64, 32, dtype = torch.bfloat16)
+    torch.manual_seed(0)
+    layer.weight_packed.data.random_(0, 256)
+    layer.weight_scale.data.random_(118, 122)
+    model = torch.nn.Sequential(layer)
+    x = torch.randn(3, 64, dtype = torch.bfloat16)
+    with torch.no_grad():
+        want = model(x)
+        cpu_offload(model, execution_device = "cpu")
+        if wrapped:
+            add_hook_to_module(layer, ModelHook(), append = True)
+        _prepare_compressed_tensors_model(model)
+        assert type(layer) is Mxfp4PackedLinear
+        assert layer._parameters["weight_packed"].device.type == "meta"
+        assert torch.equal(model(x), want)

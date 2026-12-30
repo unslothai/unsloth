@@ -4895,8 +4895,11 @@ def _decompress_like_a_full_load(module, dense = None):
 
 
 def _leave_compressed_tensors_out(module):
+    hook = _accelerate_offload_hook(module)
     for name in _CT_QUANT_PARAMS:
         module._parameters.pop(name, None)
+        if hook is not None:
+            hook.original_devices.pop(name, None)  # Else taking the hook off fails.
     for attr in ("quantization_scheme", "quantization_status"):
         module.__dict__.pop(attr, None)
     for p in module.parameters(recurse = False):
@@ -6101,7 +6104,11 @@ def _decompress_compressed_tensors_model(model):
     preloaded = any(
         getattr(p, "_unsloth_fsdp2_preload", None) is not None for p in model.parameters()
     )
-    if preloaded or (offloaded and _has_decompress_module()):
+    if preloaded or (
+        offloaded
+        and _has_decompress_module()
+        and not _compressed_tensors_converts_offloading(model)
+    ):
         # Not decompress_model: under torch.distributed it broadcasts rank 0's tensors, not each rank's rows, and it
         # replaces accelerate's offloading.
         try:
@@ -6295,12 +6302,30 @@ def _store_offloaded_tensors(module, hook, old_names):
     return store
 
 
+def _compressed_tensors_converts_offloading(model):
+    """compressed-tensors >= 0.19 takes over accelerate's offloading, and LoRA trains only on that. Its NVFP4 layers
+    cannot use it: the ones on the card stay packed, so the whole model is never decompressed."""
+    compressor = getattr(getattr(model, "hf_quantizer", None), "compressor", None)
+    decompress = inspect.unwrap(getattr(type(compressor), "decompress_model", len))
+    if "from_accelerate" not in getattr(getattr(decompress, "__code__", None), "co_names", ()):
+        return False
+    return os.environ.get("UNSLOTH_COMPRESSED_TENSORS_NVFP4_KERNELS", "1") == "0" or not any(
+        _nvfp4_scheme_supported(module.__dict__.get("quantization_scheme"))
+        for module in model.modules()
+    )
+
+
 def _unpack_offloaded_compressed_tensors(model):
-    """compressed-tensors 0.15 to 0.18 reads an offloaded layer as garbage, and newer ones move it in a way that
-    torch.compile cannot follow. Unpacked here, it stays an ordinary offloaded 16-bit layer."""
-    hooks = {m: _accelerate_offload_hook(m) for m in model.modules() if _is_compressed(m)}
+    """compressed-tensors 0.15 to 0.18 reads an offloaded layer as garbage. Unpacked here, it stays an ordinary
+    offloaded 16-bit layer."""
+    # Packed MXFP4 layers run from their bytes and have no weight to unpack into.
+    hooks = {
+        module: _accelerate_offload_hook(module)
+        for module in model.modules()
+        if _is_compressed(module) and not getattr(module, "_unsloth_mxfp4_packed_linear", False)
+    }
     hooks = {module: hook for module, hook in hooks.items() if hook is not None}
-    if not hooks:
+    if not hooks or _compressed_tensors_converts_offloading(model):
         return ()
     try:
         from accelerate.utils import named_module_tensors
