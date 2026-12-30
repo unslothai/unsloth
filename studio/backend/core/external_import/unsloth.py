@@ -417,7 +417,6 @@ def _relative_routes(text, session, folder):
 
     code = {}
     masked = _mask_code(text, code)
-    # Inline, <angle-bracketed>, reference-style and HTML image destinations.
     updated = re.sub(
         r"(\]\(<?|^ {0,3}\[[^\]\n]+\]:[ \t]*<?|<img\s[^<>]*?\bsrc=[\"'])"
         r"/api/inference/sandbox/([^/\s]+)/([^\s)>\"']+)",
@@ -428,7 +427,6 @@ def _relative_routes(text, session, folder):
     return _restore_placeholders(updated, code) if updated != masked else text
 
 
-# Links the chat opens as a site although they have no scheme.
 _HOST = re.compile(
     r"(?:[\w-]+\.)+(?:[^\W\d_]{2,}(?::\d+)?/|(?:com|org|net|io|ai|dev|app|co|gov|edu)(?::\d+)?$)",
     re.IGNORECASE,
@@ -604,7 +602,6 @@ def _copy_chat_files(
     local_refs = set()
 
     def unavailable(old):
-        # An empty scope of its own: without one, links open a local file of the same name.
         return f"{thread_id}@{stable_id('workspace', old, 'unavailable')}"
 
     if stored:
@@ -777,7 +774,6 @@ def _download_folder(db: Path, session_id: str, project: Optional[dict]) -> tupl
     owner, workspace = studio_db.split_import_session(session_id)
     folder = home / contents.CHAT_FILES / tools._sandbox_name(owner) / workspace
     if project:
-        # Never follow paths supplied by its database.
         root = project["rootPath"]
         leaf = PureWindowsPath(root).name if isinstance(root, str) else ""
         if contents.is_plain_name(leaf):

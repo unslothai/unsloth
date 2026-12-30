@@ -1700,7 +1700,6 @@ def test_unsloth_import_links_the_latest_version_of_a_file(other, monkeypatch, c
             pytest.skip("this system does not allow links")
         (folder / "report.csv").write_bytes(b"third")
     else:
-        # The file cards of a reply are capped, so only its link may name a rewritten file.
         (folder / "report.csv").write_bytes(b"third")
     session = reply(5, _text("[report](report.csv)"))[-1]["metadata"]["responseDetails"][
         "sessionId"
@@ -1882,7 +1881,6 @@ def test_unsloth_project_downloads_only_from_the_selected_install(
     assert "folder" not in saved
     assert studio_db.split_import_session(saved["sessionId"])[0] == tid
     if linked:
-        # Neither a local file nor a later copy may answer for the one left behind.
         (Path(tools.get_sandbox_workdir(tid)) / "plan.csv").write_bytes(b"unrelated")
         with monkeypatch.context() as m:
             m.setenv("UNSLOTH_STUDIO_HOME", str(other))
