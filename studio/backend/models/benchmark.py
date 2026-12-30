@@ -3,10 +3,11 @@
 
 """Pydantic schemas for Benchmark API."""
 
+from typing import Any, Optional
+
 from pydantic import ConfigDict, Field
 
 from utils.lazy_model import BaseModel
-from typing import Optional, Any
 
 
 class BenchmarkTaskInfo(BaseModel):
