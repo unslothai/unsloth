@@ -19,7 +19,7 @@ from PIL import ImageFile
 from utils.datasets import format_conversion as fc
 from utils.datasets import vision_rows
 
-SIZE = (320, 240)
+SIZE = (512, 384)
 CALLER = contextvars.ContextVar("caller", default = None)
 
 
@@ -273,7 +273,7 @@ def test_pictures_decoded_ahead_count_towards_the_ram_share(room, tmp_path, thre
 
 
 def test_small_pictures_are_read_without_threads(tmp_path, threads, monkeypatch):
-    convert, kwargs = _flat(tmp_path, 24, size = (64, 48))
+    convert, kwargs = _flat(tmp_path, 24, size = (256, 256))
     threads(4)
     monkeypatch.setattr(fc, "_in_order", None)
     assert len(convert(**kwargs)) == 23

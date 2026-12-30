@@ -682,7 +682,7 @@ def _read_ahead(dataset, first_image, keeper):
     if (
         num_workers <= 1
         or not isinstance(first_image, Image.Image)
-        or first_image.width * first_image.height < 256 * 256  # threads cost more than they save
+        or first_image.width * first_image.height < 512 * 384  # threads save nothing at 256 x 256
         or not _is_plain_dataset(dataset)
     ):
         return dataset
