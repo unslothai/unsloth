@@ -997,7 +997,7 @@ def test_a_failed_staging_restores_the_callers_chat_template(monkeypatch, tmp_pa
         tok.chat_template = "x"
         return True, None
 
-    def _no_room(*_args):
+    def _no_room(*_args, **_kwargs):
         raise OSError("cannot create the GGUF folder")
 
     monkeypatch.setattr(save_mod, "_is_vlm", lambda _model: False)
