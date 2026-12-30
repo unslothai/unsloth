@@ -27799,7 +27799,6 @@ def _ends_with_a_value(code: str) -> bool:
 
 
 def _last_value(path: str, written: os.stat_result) -> "tuple[str, str]":
-    """The value's text, and the table sentinel the page draws for a DataFrame."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as stream:

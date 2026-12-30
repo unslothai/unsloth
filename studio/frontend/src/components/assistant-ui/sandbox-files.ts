@@ -7,7 +7,6 @@ export type SandboxFile = {
   modified?: number;
 };
 
-/** The start of a DataFrame. Only the page gets it: the model reads the printed text. */
 export type TablePreview = {
   shape: [rows: number, columns: number];
   index: string[];
@@ -59,7 +58,6 @@ function isSandboxFile(entry: unknown): entry is SandboxFile {
   );
 }
 
-/** Saved chats and scripts can carry anything, so the card checks this too. */
 export function isTablePreview(value: unknown): value is TablePreview {
   if (typeof value !== "object" || value === null) return false;
   const { shape, index, columns, dtypes, rows } = value as Record<string, unknown>;

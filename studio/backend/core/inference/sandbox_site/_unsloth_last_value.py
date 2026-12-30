@@ -55,7 +55,6 @@ except BaseException as error:
 
 
 def _table(value):
-    """A bounded preview for the page, in pandas' own formatting. The model reads the repr."""
     pandas = sys.modules.get("pandas")
     if type(value) is not getattr(pandas, "DataFrame", None):
         return ""
