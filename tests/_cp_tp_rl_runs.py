@@ -48,7 +48,8 @@ def run_worker(
 ):
     from tests._rendezvous_port import free_port
 
-    env = {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_")}
+    # An earlier test's TrainingArguments(bf16 = True) leaves ACCELERATE_MIXED_PRECISION behind.
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("UNSLOTH_", "ACCELERATE_"))}
     for key in ("RANK", "WORLD_SIZE", "LOCAL_RANK", "MASTER_ADDR", "MASTER_PORT"):
         env.pop(key, None)
     env.update(

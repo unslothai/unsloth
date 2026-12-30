@@ -47,6 +47,15 @@ def test_pp2_shared_with_tp_or_fsdp2_matches_one_process(
         pytest.skip(reason = "GRPO trains without a router loss, and Gemma 4 has none")
     if run == "lora" and arch != "mm:gemma4_moe":
         pytest.skip(reason = "without the router loss these are checked in 4-bit only")
+    trl = pytest.importorskip("trl")
+    if kind == "grpo" and not hasattr(trl.GRPOTrainer, "_generate_single_turn"):
+        pytest.skip(reason = "the worker records the rollouts of a newer TRL")
+    if (
+        router_loss
+        and arch == "mm:qwen3_5_moe"
+        and not hasattr(trl.SFTConfig, "router_aux_loss_coef")
+    ):
+        pytest.skip(reason = "TRL 0.23 stops: Transformers 5.5 returns no router loss for this model")
     if RUNS[run]["four"]:
         pytest.importorskip("bitsandbytes")
     axes, replicas = LAYOUTS[layout]
