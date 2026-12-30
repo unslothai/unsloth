@@ -388,7 +388,7 @@ class LoadRequest(BaseModel):
             "Speculative decoding mode for GGUF models. Canonical values: "
             "'auto' (platform-aware: DSpark when the model ships a sidecar, "
             "else DFlash when it ships one, else MTP on MTP GGUFs, ngram-mod "
-            "fallback for sub-3B), "
+            "fallback for sub-3B models without a Radeon GPU (ROCm) that holds the head too), "
             "'mtp' (force draft-mtp only on both GPU and CPU), "
             "'dspark' (force a draft-dspark sidecar), "
             "'dflash' (force a draft-dflash sidecar), "

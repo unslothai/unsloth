@@ -1720,6 +1720,19 @@ def _resolver_backend(
     return backend
 
 
+def _vulkan_devices(monkeypatch, names):
+    rows = [
+        {"index": i, "name": n, "is_igpu": "8060S" in n, "type_known": True, "free_bytes": 8 << 30}
+        for i, n in enumerate(names)
+    ]
+    monkeypatch.setattr(
+        LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda binary = None: rows)
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda binary = None: bool(names))
+    )
+
+
 def _flags_dict(flags):
     out = {}
     i = 0
@@ -2645,22 +2658,173 @@ def test_sub3b_gemma_separate_drafter_engages_mtp(monkeypatch):
     assert backend.speculative_type == "draft-mtp"
 
 
-def test_sub3b_qwen_embedded_head_still_drops_to_ngram(monkeypatch):
+@pytest.mark.parametrize("name", ["unsloth/Qwen3.5-2B-MTP-GGUF", "/exports/Qwen3.5-2B-Q8_0.gguf"])
+@pytest.mark.parametrize("keeps", [False, True])
+def test_a_sub3b_embedded_head_runs_only_where_the_plan_kept_it(monkeypatch, keeps, name):
     backend = _resolver_backend(monkeypatch)
+    backend._nextn_predict_layers = 1
     flags = backend._build_speculative_flags(
         speculative_type = "auto",
         spec_draft_n_max = None,
         extra_args = None,
-        model_identifier = "unsloth/Qwen3.5-2B-MTP-GGUF",
+        model_identifier = name,
         model_path = None,
         gpus = True,
         binary = "/fake/llama-server",
         mtp_draft_path = None,
+        small_mtp_keeps = keeps,
+        auto_ngram_match = 64 if keeps else None,
     )
     parsed = _flags_dict(flags)
-    assert parsed.get("--spec-type") == "ngram-mod"
+    assert parsed.get("--spec-type") == ("ngram-mod,draft-mtp" if keeps else "ngram-mod")
+    assert parsed.get("--spec-draft-n-max") == ("2" if keeps else None)
+    assert backend.speculative_type == ("draft-mtp" if keeps else "ngram-mod")
     assert "--model-draft" not in parsed
-    assert backend.speculative_type == "ngram-mod"
+
+
+_ARC, _GEFORCE = "Intel(R) Arc(tm) A770 Graphics", "NVIDIA GeForce RTX 3060"
+
+
+@pytest.mark.parametrize(
+    "card, names, pays",
+    [
+        ("cuda", [], False),
+        ("rocm", [], True),
+        ("unified", [], True),
+        ("vulkan", ["AMD Radeon RX 7600 (RADV NAVI33)"], False),
+        ("vulkan", ["AMD Radeon(TM) 8060S Graphics"], False),
+        ("vulkan", ["AMD Radeon RX 7600", _GEFORCE], False),
+        ("vulkan", [_ARC], False),
+        ("vulkan", [_GEFORCE], False),
+        ("sycl", [], False),
+        ("metal", [], False),
+    ],
+)
+def test_small_models_draft_with_their_head_on_rocm(monkeypatch, card, names, pays):
+    backend = _resolver_backend(monkeypatch)
+    reads = {
+        ("libllama", "LLAMA_MTP_KV_WINDOW"),
+        ("libllama-common", "LLAMA_MTP_PROMPT_TAIL"),
+        ("libllama-common", "LLAMA_SPEC_LONG_ROWS"),
+    }
+    has = lambda _dir, globs, name: (globs[0].split(".")[0], name) in reads
+    monkeypatch.setattr(mod, "_lib_reads_env", has)
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: card)
+    monkeypatch.setattr(backend, "_integrated_cuda_unified_memory", lambda: False)
+    _vulkan_devices(monkeypatch, names)
+    assert backend._small_mtp_pays("/fake/llama-server") is pays
+    assert not backend._small_mtp_pays("/fake/llama-server", gpus = False)  # the processor
+    # A llama.cpp whose head reads whole prompts, or cannot copy beside the n-gram drafter.
+    for name in tuple(reads):
+        reads.remove(name)
+        assert not backend._small_mtp_pays("/fake/llama-server")
+        reads.add(name)
+    if card == "unified":  # an NVIDIA chip with shared memory stays as it is
+        monkeypatch.setattr(backend, "_integrated_cuda_unified_memory", lambda: True)
+        assert not backend._small_mtp_pays("/fake/llama-server")
+        monkeypatch.setattr(backend, "_integrated_cuda_unified_memory", lambda: False)
+    monkeypatch.setenv("UNSLOTH_SMALL_MODEL_MTP", "0")
+    assert not backend._small_mtp_pays("/fake/llama-server")
+
+
+@pytest.mark.parametrize(
+    "name, rows, extend",
+    [
+        ("unsloth/Qwen3.5-0.8B-MTP-GGUF", "128", "16"),
+        ("unsloth/Qwen3.5-2B-MTP-GGUF", "192", "0"),
+        ("/exports/Qwen3.5-2B-Q8_0.gguf", "192", "0"),
+        (None, "128", "16"),
+    ],
+)
+def test_the_small_head_copies_as_measured(name, rows, extend):
+    env = mod._small_mtp_head_env(name)
+    assert (env["LLAMA_SPEC_LONG_ROWS"], env["LLAMA_SPEC_EXTEND"]) == (rows, extend)
+    assert env["LLAMA_MTP_PROMPT_TAIL"] == "512"
+
+
+@pytest.mark.parametrize(
+    "ctx, slots, free, fits",
+    [
+        (0, 4, 8000, True),
+        (0, 4, 5000, False),  # the full context of 65,536 needs more
+        (8192, 4, 5000, True),
+        (0, 1, 5000, True),  # as do four chats
+        (0, 4, 0, False),
+    ],
+)
+def test_the_small_head_never_costs_context_or_chats(monkeypatch, ctx, slots, free, fits):
+    backend = LlamaCppBackend()
+    backend._context_length = 65536
+    monkeypatch.setattr(backend, "_get_gguf_size_bytes", lambda _p: 1 << 30)
+    monkeypatch.setattr(
+        backend, "_estimate_kv_cache_bytes", lambda n, *_a, n_parallel, **_k: n * n_parallel << 14
+    )
+    monkeypatch.setattr(backend, "_estimate_mtp_overhead_bytes", lambda n, **_k: n << 11)
+    monkeypatch.setattr(backend, "_estimate_compute_buffer_bytes", lambda **_k: 0)
+    monkeypatch.setattr(backend, "_compute_buffer_ctx_bytes", lambda *_a, **_k: 0)
+    monkeypatch.setattr("core.inference.llama_cpp._metal_capable_host", lambda: False)
+    args = ("m.gguf", None, ctx, None, slots, 512)
+    assert backend._small_mtp_fits(*args, float(free)) is fits
+    # Without a number the largest card counts as empty.
+    monkeypatch.setattr(backend, "_get_gpu_memory", lambda **_k: [(0, 10, 2000), (1, 10, 24576)])
+    assert backend._small_mtp_fits(*args)
+    # Every draft adds rows to the output, so a deeper one than the default 2 can cost the head its place.
+    deep = lambda n, *, spec_draft_n_max, **_k: n * (spec_draft_n_max - 1) << 11
+    monkeypatch.setattr(backend, "_estimate_mtp_overhead_bytes", deep)
+    assert backend._small_mtp_fits(*args, float(free)) is fits
+    assert backend._small_mtp_fits(*args, float(free), draft_n_max = 2) is fits
+    assert not backend._small_mtp_fits(*args, float(free), draft_n_max = 400)
+    # A wider K/V cache for the head counts too.
+    wide = lambda n, *, draft_cache_type_k, **_k: n << (40 if draft_cache_type_k == "f32" else 11)
+    monkeypatch.setattr(backend, "_estimate_mtp_overhead_bytes", wide)
+    assert backend._small_mtp_fits(*args, float(free)) is fits
+    assert not backend._small_mtp_fits(*args, float(free), draft_cache_type = "f32")
+    # The n-gram drafter keeps its own rows beside the head.
+    monkeypatch.setattr(backend, "_spec_verify_output_bytes", lambda **_k: 8 << 30)
+    assert not backend._small_mtp_fits(*args, float(free))
+    monkeypatch.setattr(backend, "_spec_verify_output_bytes", lambda **_k: 0)
+    # A head of unknown size is not kept.
+    monkeypatch.setattr(backend, "_estimate_mtp_overhead_bytes", lambda n, **_k: None)
+    assert not backend._small_mtp_fits(*args, float(free))
+
+
+@pytest.mark.parametrize(
+    "args, env, stands_down",
+    [
+        ([], {}, False),
+        (["--ctx-size", "8192", "--spec-draft-n-max", "3", "-b", "1024"], {}, False),
+        (["-ngl", "10"], {}, True),
+        (["--n-gpu-layers=all"], {}, True),
+        (["--device", "none"], {}, True),
+        (["-ot", "blk=CPU"], {}, True),
+        (["--no-kv-offload"], {}, True),
+        (["-fa", "off"], {}, True),
+        (["--spec-type", "none"], {}, True),
+        (["--spec-draft-ngl", "0"], {}, True),
+        ([], {"LLAMA_ARG_N_GPU_LAYERS": "10"}, True),
+        ([], {"LLAMA_ARG_DEVICE": "none"}, True),
+        (["-ctkd", "f32"], {}, True),
+        ([], {"LLAMA_ARG_CACHE_TYPE_K": "q4_0"}, True),
+        ([], {"LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K": "f32"}, True),
+        ([], {"LLAMA_ARG_UBATCH": "2048"}, True),
+    ],
+)
+def test_typed_placement_starts_a_small_model_without_its_head(args, env, stands_down):
+    assert mod._small_mtp_stands_down(args, env) is stands_down
+
+
+def test_the_small_head_leaves_256_mib_free(monkeypatch):
+    backend = LlamaCppBackend()
+    monkeypatch.setattr("core.inference.llama_cpp._active_vram_fraction", lambda: 1.0)
+    monkeypatch.setattr("core.inference.llama_cpp._vram_reserve_floor_mib", lambda *_a, **_k: 100.0)
+    monkeypatch.setattr(backend, "_get_gpu_memory", lambda **_k: [(0, 10, 6144)])
+    monkeypatch.setattr(backend, "_estimate_mtp_overhead_bytes", lambda *_a, **_k: 1)
+    room = []
+    monkeypatch.setattr(
+        backend, "_built_mtp_head_fits", lambda *a, **_k: room.append(a[-1]) or True
+    )
+    assert backend._small_mtp_fits("m.gguf", None, 4096, None, 1, 512)
+    assert room == [6144 - 256]
 
 
 def test_auto_mode_drops_mtp_exempts_separate_drafter():
@@ -2668,6 +2832,7 @@ def test_auto_mode_drops_mtp_exempts_separate_drafter():
 
     assert _auto_mode_drops_mtp("auto", 2.0) is True
     assert _auto_mode_drops_mtp("auto", 2.0, has_separate_drafter = True) is False
+    assert _auto_mode_drops_mtp("auto", 2.0, small_pays = True) is False
     assert _auto_mode_drops_mtp("auto", 4.0) is False
     assert _auto_mode_drops_mtp("mtp", 2.0) is False
 

@@ -1223,6 +1223,11 @@ def cells(full = None):
     for group in ("cuda-linux", "cuda-win"):
         for vram in (16, 24):
             add(group, "qwen36_35b_a3b_mtp_q4kxl", vram, 4, 32)
+    for group in ("cuda-linux", "cuda-win", "rocm-linux", "vulkan-linux"):
+        for vram in (6, 8, 12):
+            add(group, "qwen35_2b_mtp_q4kxl", vram, 4, 32)
+    add("vulkan-linux", "qwen35_2b_mtp_q4kxl", 32, 4, 32, "vk_nvidia")
+    add("cpu-linux", "qwen35_2b_mtp_q4kxl", 0, 0, 32)
     for group, model, vram, profile in two_card_cells():
         add(group, model, vram, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
