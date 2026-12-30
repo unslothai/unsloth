@@ -1519,9 +1519,13 @@ def test_a_tool_at_work_in_a_chat_does_not_stop_the_backup(root, monkeypatch):
     assert archive.inspect(made)
 
 
-def _tracked_creation(root, folder, name = "trip.txt", turn = "question"):
+def _tracked_creation(
+    root,
+    folder,
+    name = "trip.txt",
+    turn = "question",
+):
     from core.inference.file_history import FileHistory
-
     history = FileHistory(str(root / "file_history"))
     with closing(history._db):
         folder.mkdir(parents = True, exist_ok = True)

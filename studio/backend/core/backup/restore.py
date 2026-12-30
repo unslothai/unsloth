@@ -482,7 +482,9 @@ def _point_history_here(staged: Path, account_id: Optional[str]) -> None:
             owners = conn.execute("SELECT chat_id FROM chat_workdirs WHERE workdir=?", (old,))
             if owners.fetchall() != [(thread,)]:
                 continue
-            names = {path.relative_to(chat).as_posix() for path in chat.rglob("*") if path.is_file()}
+            names = {
+                path.relative_to(chat).as_posix() for path in chat.rglob("*") if path.is_file()
+            }
             tracked = conn.execute("SELECT rel_path FROM workdir_state WHERE workdir=?", (old,))
             if not any(name in names for (name,) in tracked.fetchall()):
                 continue
@@ -492,7 +494,8 @@ def _point_history_here(staged: Path, account_id: Optional[str]) -> None:
                 continue  # The file restore will report the unavailable destination.
             if new == old or any(
                 conn.execute(f"SELECT 1 FROM {table} WHERE workdir=?", (new,)).fetchone()
-                for table in related if table in tables
+                for table in related
+                if table in tables
             ):
                 continue  # Never merge two histories.
             for table in related:

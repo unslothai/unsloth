@@ -306,9 +306,9 @@ def _chat_files(prefix: str, include_media: bool) -> Iterator[Source]:
                 thread = item["threadId"]
                 workdir = os.path.realpath(tools.managed_workdir(thread))
                 folders[chat] = Path(workdir)
-                if tools._contained_in_root(workdir, tools.sandbox_root()) and tools._owned_by_session(
-                    workdir, thread
-                ):
+                if tools._contained_in_root(
+                    workdir, tools.sandbox_root()
+                ) and tools._owned_by_session(workdir, thread):
                     managed[chat] = (thread, workdir)
             path = folders[chat] / relative
             if not include(folders[chat], relative):
