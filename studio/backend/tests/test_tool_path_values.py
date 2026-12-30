@@ -447,6 +447,45 @@ def test_positional_only_name_is_also_available_in_keyword_rest():
     assert set(_host_path_operands("python", code)) == {(_A, True), (_B, False)}
 
 
+@pytest.mark.parametrize(
+    "use",
+    [
+        "f(p)",
+        "pool.submit(f, p)",
+        "Thread(target = f, args = (p,)).start()",
+        "Thread(target = f, kwargs = {'p': p}).start()",
+    ],
+)
+def test_a_callback_picked_from_several_gets_no_definite_write(use):
+    code = (
+        "from threading import Thread\ndef load(p): open(p)\ndef save(p): open(p, 'w')\n"
+        f"for f, p in [(load, '{_A}'), (save, '{_B}')]: {use}"
+    )
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
+    own = code.replace("/media/alice/", "")
+    assert _host_path_operands("python", own) == []
+
+
+def test_a_path_from_one_of_several_functions_is_not_a_definite_write():
+    code = (
+        f"def source(): return '{_A}'\ndef target(): return '{_B}'\n"
+        "for f, mode in [(source, 'r'), (target, 'w')]: open(f(), mode)"
+    )
+    found = _host_path_operands("python", code)
+    assert {_A, _B} <= {path for path, _writing in found}
+    assert not any(writing for _path, writing in found)
+
+
+def test_a_class_picked_from_several_gets_no_definite_write():
+    code = (
+        "from dataclasses import dataclass\n"
+        "@dataclass\nclass Load:\n    p: str\n    def run(self): open(self.p)\n"
+        "@dataclass\nclass Save:\n    p: str\n    def run(self): open(self.p, 'w')\n"
+        f"for job, p in [(Load, '{_A}'), (Save, '{_B}')]: job(p).run()"
+    )
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
+
+
 def test_ambiguous_instance_paths_do_not_get_write_access():
     code = (
         "class Notes:\n    def __init__(self, path): self.path = path\n"

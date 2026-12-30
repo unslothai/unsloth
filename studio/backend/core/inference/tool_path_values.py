@@ -687,7 +687,8 @@ class _Values:
         own = self._scopes_in(func, scope)
         if own:
             back = [[v] if v.is_class else self._given_back(v, node, scope) for v in own]
-            return [value for values in back for value in values]
+            found = list(itertools.chain.from_iterable(back))
+            return list(map(_maybe, found)) if len(set(own)) > 1 else found
         given = [self._values(argument, scope) for argument in node.args]
         first = given[0] if given else []
         if name in ("str", "fspath"):
@@ -867,15 +868,13 @@ class _Values:
                 for pairs, *row in _rows((base, *named.values()))
             ]
             self._bind(node.func.value, changes, node, scope, at)
-        for callee in own:
-            self._hand(callee, args, named, node, scope)
         if own:
+            self._hand_any(own, args, named, node, scope)
             return
         for name, values in named.items():
             positional = _positionals(named.get("args", [()])) if name == "target" else []
             options = _keywords(named.get("kwargs", [_Pairs()])) if name == "target" else {}
-            for callee in values:
-                self._hand(callee, positional, options, node, scope)
+            self._hand_any(values, positional, options, node, scope)
         for index, values in enumerate(args):
             if not any(isinstance(v, _Scope) for v in values):
                 continue
@@ -887,12 +886,17 @@ class _Values:
                 rest = list(zip(*mapped))
                 if not rest:
                     continue
-            for callee in values:
-                self._hand(callee, rest, named, node, scope)
+            self._hand_any(values, rest, named, node, scope)
+
+    def _hand_any(self, values, args, named, node, scope) -> None:
+        callees = dict.fromkeys(v for v in values if isinstance(v, _Scope))
+        if len(callees) > 1:
+            # Which of them gets which values isn't certain.
+            self._conditional.add(node)
+        for callee in callees:
+            self._hand(callee, args, named, node, scope)
 
     def _hand(self, callee, args, named, node, scope) -> None:
-        if not isinstance(callee, _Scope):
-            return
         if callee.is_class:
             made = [v for v in self._member(callee, "__init__", scope) if isinstance(v, _Scope)]
             for function in made:
@@ -903,6 +907,8 @@ class _Values:
                     *zip((_name_of(s.target) for s in body), args),
                     *named.items(),
                 ):
+                    if node in self._conditional:
+                        values = list(map(_maybe, values))
                     self._put(callee, name, node, _START, values)
             return
         spec = callee.node.args
