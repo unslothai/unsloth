@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import unsloth  # noqa: E402,F401
 import _nemochonk_reference as reference  # noqa: E402
+from real_accelerator import has_real_cuda  # noqa: E402
 
 from unsloth.models.nemochonk import register_nemochonk  # noqa: E402
 from unsloth.models.nemochonk.convert import convert_checkpoint, is_released_dir  # noqa: E402
@@ -95,7 +96,7 @@ def test_mixed_padding_in_one_batch(checkpoint):
     assert (rows - want).abs().max() < 1e-12
 
 
-@pytest.mark.skipif(torch.cuda.device_count() < 2, reason = "needs two GPUs")
+@pytest.mark.skipif(not has_real_cuda() or torch.cuda.device_count() < 2, reason = "needs two GPUs")
 @pytest.mark.parametrize("lengths", [[31, 30, 29], [31] + [2] * 20], ids = ["padded", "compact"])
 def test_packed_rows_train_with_the_layers_split_over_two_gpus(checkpoint, lengths):
     """The last hidden state is on another GPU than the embeddings, whose index picks the real tokens."""
