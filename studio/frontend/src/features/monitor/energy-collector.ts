@@ -618,7 +618,10 @@ export function EnergyCollector() {
       unsubscribe();
       unwatch();
       window.clearTimeout(timer);
-      if (usePower.getState().source !== "legacy") clearSession();
+      // Auth routes unmount the collector. A login change while the listeners
+      // are detached must not expose the previous browser meter on remount.
+      // The next probe reopens the signed-in account's persisted history.
+      clearSession();
       window.removeEventListener("storage", onStorage);
       window.removeEventListener(AUTH_SESSION_CLEARED_EVENT, clearSession);
       window.removeEventListener(AUTH_SESSION_STORED_EVENT, startSession);

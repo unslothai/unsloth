@@ -102,9 +102,16 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
   }
   async function begin() {
     effects.length=0;
+    const checking=state().source==="checking";
     EnergyCollector();
     const clean=effects.map(fn=>fn());
     await waitForAccount();
+    // React runs the sampler effect again when the account probe resolves.
+    if (checking && state().plan.enabled) {
+      EnergyCollector();
+      clean.push(effects.at(-1)!());
+      await wait();
+    }
     return ()=>clean.forEach(fn=>fn?.());
   }
   async function advance() {
@@ -171,9 +178,10 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
   const cost=state().history.generation;
   entries=[];
   await plan(false);
+  const pausedRevision=state().revision;
   stop();
   now+=60000;
-  await plan(true);
+  await changePlan({...initial,rates:["10"],enabled:true},pausedRevision);
   stop=await begin();
   await advance();
   const sum=state().history.days[day(now)].sum;
@@ -192,6 +200,7 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
   usePower.setState({session:"",tracking:false});
   EnergyCollector();
   const dispose=effects.at(-2)!();
+  await waitForAccount();
   assert.equal(Math.round(total(state().history,"Session",state().session,now).seconds),12);
   dispose?.();
 
@@ -622,5 +631,29 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
       assert.equal(state().plan.rates[0],"11");
       assert.ok(state().backupFailed);
     } finally {rejectBackup=false;}
+  });
+  await t.test("a login change while unmounted cannot expose another browser meter",async()=>{
+    await reset(now,"gpu");
+    await advance();
+    const date=day(now);
+    const seconds=state().history.days[date].sum.seconds;
+    assert.ok(seconds>0);
+    stop();
+    // An auth route removed the collector and its storage listener.
+    epoch++; account="bob"; role="member";
+    const beforeMount=state();
+    stop=await begin();
+    assert.deepEqual(beforeMount.plan.rates,initial.rates);
+    assert.deepEqual(beforeMount.history.days,{});
+    assert.equal(state().ownerOnly,true);
+    assert.deepEqual(state().plan.rates,initial.rates);
+    assert.deepEqual(state().history.days,{});
+    assert.equal(callbacks.size,0);
+    stop();
+    epoch++; account="alice"; role="owner";
+    stop=await begin();
+    assert.equal(state().ownerOnly,false);
+    assert.equal(state().plan.rates[0],"10");
+    assert.equal(state().history.days[date].sum.seconds,seconds);
   });
 });
