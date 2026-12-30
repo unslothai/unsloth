@@ -2059,7 +2059,7 @@ function VideoGenerator({
   ]);
 
   const loadedModelId = loadedCheckpointKey(status);
-  // Each load is one, so a pick ends when it lands; only another loadedModelId resets edited settings.
+  // A pick ends when its load lands; only another loadedModelId resets edited settings.
   const loadedModelKey = status?.loaded
     ? `${loadedModelId}|${status.resident_load_id ?? status.gguf_filename ?? ""}|${defaultSteps ?? ""}|${defaultGuidance ?? ""}|${defaultFlowShift ?? ""}|${defaultAudioFlowShift ?? ""}`
     : null;
@@ -3476,7 +3476,6 @@ function VideoGenerator({
       setPendingH3Load(null);
       if (!pending || !pickGuard.holds(pending.token)) return;
       const revert = quantRevert.current;
-      // The pick kept a restored clip's settings before the mode was known.
       const restored = restoredClip.current;
       if (restored?.step === "loading" && otherH3Mode(restored.recipe, task)) {
         restored.step = "passed";
