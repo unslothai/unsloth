@@ -850,6 +850,30 @@ def test_pasted_link_list_is_read_in_full(research_home, monkeypatch, line, inli
     assert calls == [{"url": url} for url in urls]
 
 
+@pytest.mark.parametrize("inline", [False, True])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Our trial improved yields ({0}).",
+        "- Yields rose again, as {0} reports.",
+        "[Our trial]({0}) improved yields.",
+    ],
+)
+def test_article_with_one_link_per_paragraph_leaves_a_step_for_the_planned_search(
+    research_home, monkeypatch, line, inline
+):
+    urls = ["https://docs.test/one", "https://docs.test/two"]
+    article = "\n\n".join(line.format(url) for url in urls)
+    request = "How do these yields compare with independent reports?"
+    message = (
+        _message("user-1", "user", request + "\n" + article, None)
+        if inline
+        else _message("user-1", "user", request, None, [_paste(article)])
+    )
+    _, calls = _run(monkeypatch, [message], inline_pastes = [article] if inline else None)
+    assert calls == [{"url": urls[0]}, {"query": PLAN["steps"][0]["query"]}]
+
+
 def test_pasted_links_are_read_even_when_the_plan_fills_every_step(research_home, monkeypatch):
     steps = [{**PLAN["steps"][0], "id": f"step-{n}", "query": f"yields {n}"} for n in range(6)]
     monkeypatch.setitem(PLAN, "steps", steps)

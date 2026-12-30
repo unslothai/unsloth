@@ -159,6 +159,7 @@ _QUESTION_URL = re.compile(
     r"https?://[^\s<>\"`\x00\[\]{}|\\^\u00ab\u00bb\u2018-\u201f\u3000-\u303f\uff00-\uffef]+",
     re.IGNORECASE,
 )
+_LINK_MARKUP = re.compile(r"^\s*\d+[.)]\s|\[[^\[\]]*\]\((?=https?://)", re.IGNORECASE)
 _QUESTION_URL_PAIRS = {('"', '"'), ("`", "`"), ("<", ">")}
 _WALL_CLOCK_TIMEOUT_CANCEL_MESSAGE = "research-wall-clock-timeout"
 _MAX_ERROR_CHARS = 500
@@ -407,8 +408,13 @@ def _linked_pages(*texts: str) -> list[str]:
     )
 
 
+def _is_link_entry(line: str) -> bool:
+    beside = _QUESTION_URL.sub("", _LINK_MARKUP.sub("", line))
+    return len(_linked_pages(line)) == 1 and not re.search(r"\w", beside)
+
+
 def _is_link_list(text: str) -> bool:
-    return all(len(_linked_pages(line)) == 1 for line in text.splitlines() if line.strip())
+    return all(_is_link_entry(line) for line in text.splitlines() if line.strip())
 
 
 def _typed_text(message: dict) -> str:
