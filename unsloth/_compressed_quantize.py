@@ -94,6 +94,34 @@ def linears_beside_the_text_model(model):
     ]
 
 
+# Last part of a class name: AutoModel plus it is the auto class that loads the trained head.
+TASK_CLASSES = (
+    "ForSequenceClassification",
+    "ForTokenClassification",
+    "ForQuestionAnswering",
+    "ForMultipleChoice",
+)
+
+
+def task_head(model):
+    """Top-level parts of a classifier beside its text model: `score`, or DeBERTa's `pooler` and `classifier`."""
+    import torch
+
+    if not type(model).__name__.endswith(TASK_CLASSES) or not hasattr(model, "named_children"):
+        return []
+    text = getattr(model, getattr(model, "base_model_prefix", None) or "", None)
+    return [
+        name
+        for name, part in model.named_children()
+        if any(isinstance(x, torch.nn.Linear) for x in part.modules())
+        and (
+            name in ("score", "classifier", "classification_head", "qa_outputs")
+            if text is None
+            else part is not text
+        )
+    ]
+
+
 def _ignored_layers(config, model, scheme):
     """Also ignores layers whose rows don't divide into the scheme's groups, else llm-compressor refuses export."""
     import torch
@@ -106,8 +134,7 @@ def _ignored_layers(config, model, scheme):
     except Exception:
         size = None
     ignore += _shards().own_linears(model)
-    if type(model).__name__.endswith("Classification"):
-        ignore.append(r"re:(?:.*\.)?(?:score|classifier|classification_head)(?:\..*)?$")
+    ignore += [rf"re:{name}(?:\..*)?$" for name in task_head(model)]
     kept = lambda name: name in ignore or any(
         re.match(x[3:], name) for x in ignore if x.startswith("re:")
     )
@@ -811,7 +838,7 @@ def main():
     ap.add_argument("--is-vlm", action = "store_true")
     ap.add_argument(
         "--classifier",
-        choices = ["AutoModelForSequenceClassification", "AutoModelForTokenClassification"],
+        choices = [f"AutoModel{name}" for name in TASK_CLASSES],
         help = "the auto class of a classifier: as a text model it would lose its head",
     )
     ap.add_argument("--trust-remote-code", action = "store_true")
