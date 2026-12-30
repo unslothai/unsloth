@@ -19853,8 +19853,7 @@ class DiffusionBackend:
         local_files_only: bool = False,
         planned_stored: bool = False,
     ) -> bool:
-        """`text_encoder_ready`: the pre-cast encoder is already in the host reading. `planned_stored`: the memory plan
-        counted the denoiser at its stored size."""
+        """`text_encoder_ready`: the pre-cast encoder is already in the host reading."""
         if not ideogram4_repo_is_fp8(str(source), hf_token, local_files_only = local_files_only):
             return False
         table = family_bf16_components_gb(fam, fam.base_repo)

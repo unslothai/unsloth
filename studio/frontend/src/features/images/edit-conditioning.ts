@@ -191,7 +191,6 @@ function isIdeogram46(family: string | null | undefined): boolean {
   return (family ?? "").trim().toLowerCase() === "ideogram-4.6";
 }
 
-/** Mirrors diffusion_ideogram4_6.reference_snap_size; the backend reads it as no size given. */
 /** An edit comes back at the picture's exact size; one with a side under 256 px is enlarged first. */
 export function ideogram46OutputSize(width: number, height: number): { width: number; height: number } {
   const short = Math.min(width, height);
@@ -215,6 +214,7 @@ export function editOutputSize(
   return ideogram46OutputSize(source.width, source.height);
 }
 
+/** Mirrors diffusion_ideogram4_6.reference_snap_size; the backend reads it as no size given. */
 export function ideogram46SourceSize(sourceWidth: number, sourceHeight: number): { width: number; height: number } {
   const { width, height } = ideogram46OutputSize(sourceWidth, sourceHeight);
   const m = 32;

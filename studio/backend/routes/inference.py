@@ -61791,7 +61791,6 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
 
 
 def _picture_before_marks(request: DiffusionGenerateRequest) -> Any:
-    """The picture init_image's notes were drawn on."""
     import base64
 
     from core.inference import image_gallery
