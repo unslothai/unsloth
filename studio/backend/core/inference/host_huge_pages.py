@@ -6,13 +6,14 @@ which slowed page-locking from 1341 to 193 MiB/s and to 4 MiB/s in the worst cas
 
 from __future__ import annotations
 
-import logging
 import sys
 import threading
 import time
 from typing import Callable, Optional
 
-logger = logging.getLogger(__name__)
+from loggers import get_logger
+
+logger = get_logger(__name__)
 
 _LOOK_EVERY_S = 0.25
 _OFF_FOR_S = 60.0
