@@ -6544,8 +6544,14 @@ def patch_enable_input_require_grads():
 
         @functools.wraps(original)
         def _patched_single_enable_input_require_grads(self):
-            handle = self.get_input_embeddings().register_forward_hook(make_inputs_require_grads)
-            _set_input_grad_hooks(self, [handle])
+            try:
+                embeddings = self.get_input_embeddings()
+            except NotImplementedError:  # Speech encoders have none; transformers 5 skips them too.
+                embeddings = None
+            hooks = []
+            if embeddings is not None:
+                hooks.append(embeddings.register_forward_hook(make_inputs_require_grads))
+            _set_input_grad_hooks(self, hooks)
 
         original_disable = PreTrainedModel.disable_input_require_grads
 
@@ -6555,7 +6561,8 @@ def patch_enable_input_require_grads():
             for hook in getattr(self, "_require_grads_hooks", ()):
                 hook.remove()
             self._require_grads_hooks = []
-            original_disable(self)
+            if hasattr(self, "_require_grads_hook"):
+                original_disable(self)
 
         PreTrainedModel.enable_input_require_grads = _patched_single_enable_input_require_grads
         PreTrainedModel.disable_input_require_grads = _patched_single_disable_input_require_grads

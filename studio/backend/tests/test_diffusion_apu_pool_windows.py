@@ -12,7 +12,7 @@ from core.inference.diffusion_memory import DeviceMemory, UnifiedMemoryShortfall
 from utils import rocm_pal_env
 from utils.hardware import hardware as hw
 
-from .test_diffusion_apu_pool_offload import GIB, _backend, _pc, fake_runtime  # noqa: F401 - fixture
+from .test_diffusion_apu_pool_offload import GIB, _backend, _gguf_plan, _pc, fake_runtime  # noqa: F401 - fixture
 from .test_diffusion_backend import _load_into
 
 ROCM = lambda: "2.11.0+rocm7.14.0"  # noqa: E731
@@ -190,6 +190,26 @@ def test_the_check_before_the_download_agrees_with_the_load(
         estimates = dict(model_dense_mib = weights_mib, base_overhead_mib = 2048),
     )
     assert dm.apu_pool_offload_fits(plan, family) is fits
+
+
+@pytest.mark.parametrize("on_disk", [True, False])
+@pytest.mark.parametrize("ram_free_gib, loads", [(34, True), (31, False)])
+def test_files_on_the_disk_need_no_room_for_a_download(monkeypatch, on_disk, ram_free_gib, loads):
+    import psutil
+
+    from core.inference.diffusion import DiffusionBackend
+
+    _windows_pc(monkeypatch, ram_free_gib = ram_free_gib, server_mib = 1600, commit_gib = 60)
+    process = types.SimpleNamespace(memory_info = lambda: types.SimpleNamespace(rss = 1600 << 20))
+    monkeypatch.setattr(psutil, "Process", lambda *a: process)
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_files_already_cached",
+        staticmethod(lambda _repo, files, *_a: set(files) if on_disk else set()),
+    )
+    plan = _gguf_plan(monkeypatch, 4)
+    assert bool(plan["entries"]) is not on_disk
+    assert (plan["incompatible_reason"] is None) is (on_disk and loads)
 
 
 def test_a_request_is_checked_against_the_share(monkeypatch):
