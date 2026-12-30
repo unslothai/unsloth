@@ -415,8 +415,8 @@ export function SafetensorsDownloadCard({
             className={repoPeerActive ? "opacity-70" : undefined}
           />
         )}
-        {showDownloadAction && !downloading && !checkpoint && plannedBytes && repositoryBytes &&
-          repositoryBytes > plannedBytes ? (
+        {assetRuntime && !checkpoint && showDownloadAction && !downloading && (
+          plannedBytes && repositoryBytes && repositoryBytes > plannedBytes ? (
           <MediaDownloadChoices
             repoId={repoId}
             disabled={downloadAction.disabled || assets.checking}
@@ -444,7 +444,11 @@ export function SafetensorsDownloadCard({
               start: downloadAction.onClick,
             }}
           />
-        ) : null}
+          ) : (
+            // Keeps Download in place while the sizes come in.
+            <span aria-hidden="true" className="mr-1 size-7 shrink-0" />
+          )
+        )}
         {hubPlan && <span className="px-3 text-ui-12 text-muted-foreground">Downloading…</span>}
         {showRunAction && run && (
           <ModelRunActionButton
