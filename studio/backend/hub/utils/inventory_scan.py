@@ -13,7 +13,16 @@ import threading
 import time
 from dataclasses import dataclass, fields, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import TYPE_CHECKING, Awaitable, Callable, Hashable, NamedTuple, Optional, TypeVar
+from typing import (
+    TYPE_CHECKING,
+    Awaitable,
+    Callable,
+    Hashable,
+    NamedTuple,
+    Optional,
+    Sequence,
+    TypeVar,
+)
 
 from loggers import get_logger
 from utils.checkpoint_config import (
@@ -25,10 +34,12 @@ from utils.scan_listing import (
     folder_entries,
     note_unreadable,
     relative_name,
+    scan_bytes,
     scan_is_dir,
     scan_is_file,
     scan_resolve,
     scan_stat,
+    scan_text,
     tree_entries,
 )
 from utils.scan_memo import in_scan_memo, invalidate_scan_memos
@@ -96,13 +107,54 @@ _hf_cache_scans_epoch: int = 0
 _T = TypeVar("_T")
 
 
+# How long one scan may keep the next one waiting: a dead network folder must not block every list.
+_SCAN_TURN_SECONDS = 3.0
+
+
+class _ScanTurn:
+    def __init__(self, kind: Hashable) -> None:
+        self.kind = kind
+        self.started_at = 0.0
+        self.started = asyncio.Event()
+        self.ended = asyncio.Event()
+
+
+_last_scan_turn: dict[asyncio.AbstractEventLoop, _ScanTurn] = {}
+
+
+async def _in_turn(kind: Hashable, factory: Callable[[], Awaitable[_T]]) -> _T:
+    """Scans that run at once fight for the interpreter lock: together they take twice as long as in turn."""
+    loop = asyncio.get_running_loop()
+    before, turn = _last_scan_turn.get(loop), _ScanTurn(kind)
+    _last_scan_turn[loop] = turn
+    try:
+        # A new scan of the same list replaces one that a change on disk has made worthless.
+        if before is not None and before.kind != kind:
+            await before.started.wait()
+            left = before.started_at + _SCAN_TURN_SECONDS - time.monotonic()
+            try:
+                await asyncio.wait_for(before.ended.wait(), max(left, 0))
+            except asyncio.TimeoutError:
+                pass
+        turn.started_at = time.monotonic()
+        turn.started.set()
+        return await factory()
+    finally:
+        turn.started.set()
+        turn.ended.set()
+        if _last_scan_turn.get(loop) is turn:
+            del _last_scan_turn[loop]
+
+
 async def shared_scan(
-    flights: dict[Hashable, asyncio.Task[_T]], key: Hashable, factory: Callable[[], Awaitable[_T]]
+    flights: dict[Hashable, asyncio.Task[_T]],
+    key: Sequence[Hashable],
+    factory: Callable[[], Awaitable[_T]],
 ) -> _T:
     flight_key = (asyncio.get_running_loop(), key)
     flight = flights.get(flight_key)
     if flight is None or flight.done():
-        flight = asyncio.create_task(factory())
+        flight = asyncio.create_task(_in_turn((id(flights), key[:1]), factory))
         flights[flight_key] = flight
 
         def clear(task: asyncio.Task[_T]) -> None:
@@ -277,7 +329,7 @@ def _read_refs_by_commit(refs_dir: Path) -> Optional[dict[str, set[str]]]:
         try:
             if ref_path.is_dir() or ref_path.name in _CACHE_ENTRIES_TO_IGNORE:
                 continue
-            commit = ref_path.read_text(encoding = "utf-8")
+            commit = scan_text(ref_path)
         except (OSError, UnicodeDecodeError):
             return None
         refs_by_commit.setdefault(commit, set()).add(str(ref_path.relative_to(refs_dir)))
@@ -493,7 +545,7 @@ def default_ref_snapshot(repo_dir: Path) -> Optional[Path]:
     ref_path = repo_dir / "refs" / "main"
     try:
         # No strip: huggingface_hub matches raw ref contents to the dir name.
-        commit = ref_path.read_text(encoding = "utf-8")
+        commit = scan_text(ref_path)
     except (OSError, UnicodeDecodeError):
         return None
     if not commit:
@@ -637,7 +689,7 @@ def _default_ref_names_an_absent_snapshot(repo_cache_dir: Path) -> bool:
     """A missing refs/main does not count as naming an absent snapshot: commit-pinned fetches never write one."""
     ref_path = repo_cache_dir / "refs" / "main"
     try:
-        commit = ref_path.read_text(encoding = "utf-8")
+        commit = scan_text(ref_path)
     except (OSError, UnicodeDecodeError):
         return False
     if not commit:
@@ -921,8 +973,7 @@ def _required_config_is_unreadable(path: Path, empty: bool) -> bool:
     if empty:
         return True
     try:
-        with path.open("rb") as handle:
-            return not isinstance(json.load(handle), dict)
+        return not isinstance(json.loads(scan_bytes(path)), dict)
     except OSError:
         note_unreadable(path)
         return True

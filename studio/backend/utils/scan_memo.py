@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -17,13 +18,19 @@ _scope: ContextVar[Optional[dict]] = ContextVar("studio_scan_memo", default = No
 # Marks an ended scope so outliving tasks or threads stop using it.
 _CLOSED = object()
 _STARTED = object()
+_ASKED = object()
 # Stops a same-scope retry reusing old roots.
 _generation = 0
+# What scans that overlap have read from disk, with the time it was read at: {key: (time, value)}.
+_shared: dict = {}
+_open_scopes = 0
+_shared_lock = threading.Lock()
 
 
 def invalidate_scan_memos() -> None:
     global _generation
     _generation += 1
+    _shared.clear()
 
 
 @contextmanager
@@ -33,13 +40,20 @@ def scan_memo(*, fresh: bool = False) -> Iterator[None]:
     if not fresh and current is not None and _CLOSED not in current:
         yield
         return
-    memo: dict = {_STARTED: time.time_ns()}
+    global _open_scopes
+    memo: dict = {_STARTED: time.time_ns(), _ASKED: time.perf_counter_ns()}
     token = _scope.set(memo)
+    with _shared_lock:
+        _open_scopes += 1
     try:
         yield
     finally:
         memo[_CLOSED] = True
         _scope.reset(token)
+        with _shared_lock:
+            _open_scopes -= 1
+            if not _open_scopes:
+                _shared.clear()
 
 
 def scan_memo_active() -> bool:
@@ -69,6 +83,22 @@ def memoized(key: Hashable, compute: Callable[[], _T]) -> _T:
     value = compute()
     memo[key] = value
     return value
+
+
+def read_from_disk(key: Hashable, read: Callable[[], _T]) -> _T:
+    """``memoized``, also with the scans of other requests: a lookup made after this one was asked is new enough."""
+    memo = _scope.get()
+    if memo is None or _CLOSED in memo:
+        return read()
+
+    def shared() -> _T:
+        generation, now = _generation, time.perf_counter_ns()
+        found = _shared.get((generation, key))
+        if found is None or found[0] < memo[_ASKED]:
+            found = _shared[(generation, key)] = (now, read())
+        return found[1]
+
+    return memoized(key, shared)
 
 
 def in_scan_memo(fn: Callable[..., Any]) -> Callable[..., Any]:
