@@ -520,9 +520,11 @@ function SideChatView({ active, tabId, chat, onPickerOpen }: { active: boolean; 
       >
         <SideChatEmpty tabId={tabId} chat={chat} />
         <SideChatBar tabId={tabId} chat={chat} />
-        <ComposerModelPickerContext.Provider value={pickerSource}>
-          <Thread hideWelcome={true} />
-        </ComposerModelPickerContext.Provider>
+        <SurfaceTabIdContext.Provider value={tabId}>
+          <ComposerModelPickerContext.Provider value={pickerSource}>
+            <Thread hideWelcome={true} />
+          </ComposerModelPickerContext.Provider>
+        </SurfaceTabIdContext.Provider>
       </div>
     </ChatActiveContext.Provider>
   );

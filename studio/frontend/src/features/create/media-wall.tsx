@@ -1605,10 +1605,7 @@ export function MediaWall({
                   ),
                 );
             }}
-            onDownload={() => {
-              if (pickedItems.length > 0) void downloadLibraryItems(pickedItems);
-              pickedExamples.forEach(downloadExample);
-            }}
+            onDownload={() => void downloadLibraryItems(pickedItems, pickedExamples)}
             onArchive={
               pickedItems.length > 0
                 ? () =>

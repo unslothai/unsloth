@@ -326,6 +326,7 @@ from .diffusion_memory import (
     guard_release_graphs_enabled,
     raise_on_unified_memory_shortfall,
     apu_pool_takes,
+    pool_after_unloading,
     shared_pool_memory,
     replans_on_apu_pool,
     other_programs_mib,
@@ -9777,6 +9778,12 @@ class DiffusionBackend:
                 kwargs.get("hf_token"),
                 allow_network = not local_files_only,
             )
+            base_file_sizes = planned_sizes.get(base) or planned_sizes.get(kwargs["repo_id"]) or {}
+            checkpoint_file = [
+                (kwargs["repo_id"], name, size)
+                for name, size in resident_sizes
+                if name == kwargs.get("gguf_filename")
+            ]
             shortfall = self.declared_footprint_shortfall(
                 fam,
                 kwargs["repo_id"],
@@ -9794,6 +9801,27 @@ class DiffusionBackend:
                 gpu_ordinal = kwargs.get("gpu_ordinal"),
                 memory_mode = kwargs.get("memory_mode"),
                 cpu_offload = bool(kwargs.get("cpu_offload")),
+                all_on_disk = lambda: (
+                    local_files_only
+                    or (
+                        bool(resident_sizes)
+                        and self._load_files_on_disk(
+                            [
+                                *(
+                                    (fetch_base, name, base_file_sizes.get(name))
+                                    for name in base_files
+                                ),
+                                *checkpoint_file,
+                                *fetch_te_files,
+                                *((dit_prequant,) if dit_prequant is not None else ()),
+                            ],
+                            planned_revisions,
+                            component_overrides,
+                            kwargs,
+                            fam,
+                        )
+                    )
+                ),
             )
             if shortfall is not None:
                 logger.error(
@@ -12164,6 +12192,7 @@ class DiffusionBackend:
                 gpu_ordinal = load_kwargs.get("gpu_ordinal"),
                 memory_mode = load_kwargs.get("memory_mode"),
                 cpu_offload = bool(load_kwargs.get("cpu_offload")),
+                all_on_disk = lambda: not entries and not plan_failures,
             )
             if incompatible is not None:
                 incompatible_code = UNIFIED_OVERSIZE_REFUSAL_CODE
@@ -12309,6 +12338,44 @@ class DiffusionBackend:
         return not DiffusionBackend._hub_file_is_cached(
             repo_id, filename, revision, None, roots = (live,)
         )
+
+    @staticmethod
+    def _load_files_on_disk(
+        files: Sequence[tuple[str, str, Optional[int]]],
+        revisions: dict[str, str],
+        component_overrides: Any,
+        load_kwargs: dict[str, Any],
+        fam: Any,
+    ) -> bool:
+        wanted = list(files)
+        if component_overrides:
+            wanted += [
+                (ref.repo_id, ref.filename, None)
+                for ref in component_overrides.files.values()
+                if ref.is_hub
+            ]
+        if _has_active_lora(load_kwargs.get("loras")):
+            from .diffusion_lora import lora_plan_files
+            try:
+                adapters = lora_plan_files(
+                    load_kwargs["loras"],
+                    family = getattr(fam, "name", None),
+                    hf_token = load_kwargs.get("hf_token"),
+                )
+            except Exception:  # noqa: BLE001
+                return False
+            wanted += [(repo, name, None) for repo, names in adapters.items() for name in names]
+        live_root = (hub_cache_dir(),)
+        in_live: dict[str, bool] = {}
+        for repo, name, size in wanted:
+            revision = revisions.get(repo)
+            if not DiffusionBackend._hub_file_is_loadable(repo, name, revision, size):
+                return False
+            live = DiffusionBackend._hub_file_is_cached(repo, name, revision, size, roots = live_root)
+            # A repo split over two cache folders is downloaded into one.
+            if in_live.setdefault(repo, live) != live:
+                return False
+        return True
 
     @staticmethod
     def _hub_file_is_cached(
@@ -19366,6 +19433,7 @@ class DiffusionBackend:
         gpu_ordinal: Optional[int] = None,
         memory_mode: Optional[str] = None,
         cpu_offload: bool = False,
+        all_on_disk: Optional[Callable[[], bool]] = None,
     ) -> Optional[str]:
         """Check capacity before download, allowing for models this load will replace."""
         if fam is None or kind not in ("pipeline", "gguf"):
@@ -19433,8 +19501,13 @@ class DiffusionBackend:
             # As for video, credit the RAM a model being replaced can give back.
             from .diffusion_memory import replaceable_ram_mib
             plan.estimates["replaced_ram_mib"] = replaceable_ram_mib(device_memory)
-        if message is not None and apu_pool_takes(plan, family = fam.name, logger = logger):
+        if message is None or apu_pool_takes(plan, family = fam.name, logger = logger):
             return None
+        # On Windows a download may still take some of the free memory.
+        if sys.platform.startswith("linux") or (all_on_disk is not None and all_on_disk()):
+            now = replace(plan, device_memory = pool_after_unloading(device_memory))
+            if apu_pool_takes(now, family = fam.name, logger = logger):
+                return None
         return message
 
     def _ideogram4_fp8_storage(

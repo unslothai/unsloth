@@ -742,6 +742,18 @@ const labelOf = (labels: Record<string, string>, id: string) =>
   Object.hasOwn(labels, id) ? labels[id] : id;
 
 const samplerKeyOf = (s: DiffusionStatus): string => `${s.repo_id ?? ""}|${s.gguf_filename ?? ""}`;
+const buildKeyOf = (s: DiffusionStatus | null): string | null =>
+  s?.loaded
+    ? [
+        s.repo_id,
+        s.base_repo,
+        s.model_kind,
+        s.transformer_quant,
+        s.resolved?.transformer_quant?.source ?? "",
+        (s.conditioning?.reference_resolutions ?? []).join(","),
+        s.conditioning?.edit_output_resolution ?? "",
+      ].join("|")
+    : null;
 const onlyMaskedKeyOf = (s: DiffusionStatus): string => `${s.repo_id ?? ""}|${s.family ?? ""}`;
 // The load an import started under: model plus the engine and build, so a reload of the same repo on
 // another engine or quant counts as a change. Status carries no per-load id; an identical reload leaves
@@ -3225,6 +3237,8 @@ export function ImagesPage({
     if (typeof image.reference_resolution === "number") {
       setReferenceResolution(image.reference_resolution);
     }
+    // The recorded size is the picture's own, so opening Reference must not raise it.
+    if (reopened === "reference") setReferenceRaise({ key: buildKeyOf(status) ?? "" });
     if (reopened === "edit") showSnapback(typeof image.snapback === "boolean");
     setLocalizedMode(reopened === "edit" ? (image.localized_edit ?? null) : null);
     setLocalizedLayer(null);
@@ -3559,8 +3573,6 @@ export function ImagesPage({
   pageActive.current = active;
   // Only the newest status ticket may write: an older read can answer after an eject.
   const statusTicket = useRef(0);
-  // Once the restored picture's own model is loaded, the picture's values outrank that model's defaults. What was
-  // fitted to the model loaded before is fitted to this one; a value changed after the restore stays.
   const keepRestoredOn = useCallback((loaded: DiffusionStatus) => {
     const restored = restoredRecipe.current;
     if (!restored || !restoredModelLanded(restored, loaded, ggufQuantLabel)) return;
@@ -3574,10 +3586,10 @@ export function ImagesPage({
       setEnhanceOverrideState((cur) => cur && { ...cur, family: loaded.family ?? "" });
     }
     setKeepReferenceDetail(typeof recipe.reference_resolution === "number");
+    if (recipeWorkflowTab(recipe.workflow) === "reference") setReferenceRaise({ key: buildKeyOf(loaded) ?? "" });
     const own = recipeForm(recipe, sizeLimitsFrom(loaded.conditioning), loaded.hires);
     setHires((cur) => (cur === shown.hires ? own.hires : cur));
     setEditSizing((cur) => (own.editSizing && cur === shown.editSizing ? own.editSizing : cur));
-    // Without a model the size may have been cut to the page's own limits.
     if ([shown.size, fitSize(shown.size.width, shown.size.height)].some((size) => sameSize(size, formSize.current))) {
       setWidth(own.size.width);
       setHeight(own.size.height);
@@ -4426,33 +4438,33 @@ export function ImagesPage({
     [pickVersion],
   );
   const applyEditSource = useCallback(
-    (dataUrl: string, galleryId?: string, tool?: ImageEditTool) => {
-      if (tool) {
-        if (!isWorkflowEnabled(tool, supported)) {
-          toast.info("The loaded model cannot do this. Pick another model.");
-          return false;
-        }
-        setWorkflow(tool);
-        handleInitChange(dataUrl, galleryId);
-        showSource(galleryId, (image) => tool === "upscale" && setPromptFor("upscale", image.prompt));
-        return true;
+    (dataUrl: string, galleryId?: string, tool?: ImageEditTool, instruction?: string) => {
+      if (tool && !isWorkflowEnabled(tool, supported)) {
+        toast.info("The loaded model cannot do this. Pick another model.");
+        return false;
       }
-      showSource(galleryId);
-      // FLUX.2 klein edits through Reference; without this fallback the source hides on Create.
-      const target: WorkflowId | null = isWorkflowEnabled("edit", supported)
-        ? "edit"
-        : isWorkflowEnabled("transform", supported)
-          ? "transform"
-          : isWorkflowEnabled("reference", supported)
-            ? "reference"
-            : null;
+      const target = tool ?? (["edit", "transform", "reference"] as const).find((id) => isWorkflowEnabled(id, supported));
       if (target) setWorkflow(target);
+      if (instruction?.trim()) {
+        const next = target ?? "edit";
+        const before = latestPrompts.current[next];
+        setPromptFor(next, instruction);
+        if (before.trim() && before !== instruction) {
+          toast("Your text was replaced", {
+            action: {
+              label: "Undo",
+              onClick: () => setPromptFor(next, (now) => now === instruction ? before : now),
+            },
+          });
+        }
+      }
       handleInitChange(dataUrl, galleryId);
-      if (target === "transform") {
+      showSource(galleryId, tool === "upscale" ? (image) => setPromptFor("upscale", image.prompt) : undefined);
+      if (!tool && target === "transform") {
         toast.success("Image added to Transform", {
           description: "The loaded model cannot follow edit instructions, so it redraws the image from your prompt.",
         });
-      } else if (target === null) {
+      } else if (!target) {
         toast.info("Image set as the source", {
           description: "The loaded model cannot edit images. Load an edit model, then pick Edit.",
         });
@@ -4471,7 +4483,7 @@ export function ImagesPage({
     const source = useImageEditHandoffStore.getState().take();
     if (!source) return;
     editRequest.current += 1;
-    if (applyEditSource(source.dataUrl, source.galleryId, source.tool)) setViewing(null);
+    if (applyEditSource(source.dataUrl, source.galleryId, source.tool, source.prompt)) setViewing(null);
   }, [pendingLibraryEdit, capabilitiesKnown, applyEditSource, setViewing]);
   const handleStarter = (entry: StarterEntry, option: StarterOption) => {
     if (busy !== null) return;
@@ -5568,17 +5580,7 @@ export function ImagesPage({
     loadToast.setCancel(() => void handleCancelLoad());
   }, [loadToast, handleCancelLoad]);
 
-  const buildKey = status?.loaded
-    ? [
-        status.repo_id,
-        status.base_repo,
-        status.model_kind,
-        status.transformer_quant,
-        status.resolved?.transformer_quant?.source ?? "",
-        (status.conditioning?.reference_resolutions ?? []).join(","),
-        status.conditioning?.edit_output_resolution ?? "",
-      ].join("|")
-    : null;
+  const buildKey = buildKeyOf(status);
   const [seededBuild, setSeededBuild] = useState<string | null>(null);
   if (buildKey !== seededBuild) {
     setSeededBuild(buildKey);
