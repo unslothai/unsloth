@@ -630,7 +630,6 @@ function ProjectFiles({
     [projectId, t],
   );
 
-  // The rows get handlers that never change, so that only changed rows are drawn again.
   const opens = useRef({ onOpenFile, onOpenChange });
   useLayoutEffect(() => {
     opens.current = { onOpenFile, onOpenChange };

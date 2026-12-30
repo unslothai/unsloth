@@ -14,7 +14,6 @@ import { startVisibilityPoll } from "@/features/hub/download-manager/visibility-
 import { engineDisplayName } from "../../../lib/managed-engine.ts";
 import { enginePollDelayMs } from "./engine-poll-delay";
 
-/** False inside a panel that stays mounted while closed: its poll slows down, and asks at once on opening. */
 export const EnginesInViewContext = createContext(true);
 
 export function useEngines(enabled = true, unseen = false) {

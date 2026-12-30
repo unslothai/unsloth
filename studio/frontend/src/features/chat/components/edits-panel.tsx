@@ -176,7 +176,6 @@ function folderFiles(
   }));
 }
 
-/** An unchanged file stays the same object, so its row is not drawn again. */
 function fileKeeper() {
   let known = new Map<string, ChangedFile>();
   return (files: ChangedFile[]): ChangedFile[] => {
@@ -213,15 +212,12 @@ function useFolderChanges(
 
 type Asked = {
   refresh: string;
-  /** The stamps are of this refresh, or there are none to wait for. */
   settled: boolean;
   stamps?: Record<string, string>;
 };
 
-/** A context, so that a new refresh does not draw every row again. */
 const AskedContext = createContext<Asked>({ refresh: "", settled: false });
 
-/** The refresh a diff is read for: at once while near; far away only for a file that changed. */
 function useDiffRefresh(path: string, near: boolean) {
   const { refresh, settled, stamps } = useContext(AskedContext);
   const stamp = stamps?.[path];
@@ -242,7 +238,6 @@ function useDiffRefresh(path: string, near: boolean) {
   return { refresh: read.refresh, forget };
 }
 
-/** Draws nothing until first near. */
 function WhenNear({
   path,
   watch,
@@ -315,7 +310,6 @@ const FileDiff = memo(function FileDiff({
   file: ChangedFile;
   scope: Scope;
   refresh: string;
-  /** Has the next refresh read it again, although the file is the same. */
   onFailed: () => void;
   on: RefObject<RowActions>;
 }) {
@@ -496,7 +490,6 @@ type RowActions = {
   jumpTo: (file: ChangedFile) => void;
 };
 
-/** `on` holds the newest actions; a tick or a fold draws only the rows it changes. */
 const FileSection = memo(function FileSection({
   file,
   open,

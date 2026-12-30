@@ -29,7 +29,6 @@ afterEach(() => react.act(async () => {
 const COUNT = 40;
 const paths = Array.from({ length: COUNT }, (_, i) => `f${i}.py`);
 
-// Any other name: a component that shows its children, or a function that does nothing.
 const standIns = (own: object) =>
   new Proxy(own, {
     get: (target, name: string) =>
@@ -40,7 +39,6 @@ const standIns = (own: object) =>
           : () => undefined,
   });
 
-/** The real components in real React; only the server, the icons and the menus are stand-ins. */
 function studio() {
   const asked: string[] = [];
   const drawn: string[] = [];

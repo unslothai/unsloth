@@ -188,7 +188,6 @@ def test_a_stamp_changes_with_the_diff_of_its_file_and_only_then(repo):
     assert moved(c_txt = "new") == {"c.txt"}
     repo.git("add a.txt")
     assert moved(b_txt = "3") == {"b.txt"}
-    # The same change in another commit is another diff only for the file that was in it.
     before, _ = seen()
     repo.record("a.txt")
     now, _ = seen()

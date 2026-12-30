@@ -52,7 +52,6 @@ type Question = {
 };
 let question: Question | null = null;
 
-/** Views that ask in the same moment share one request; it stops once none of them waits. */
 function askGitState(projectId: string) {
   if (question?.projectId !== projectId) {
     const controller = new AbortController();
