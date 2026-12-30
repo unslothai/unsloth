@@ -205,7 +205,7 @@ function bestSentence(
 }
 
 const UNBROKEN = new Set(["inlineCode", "link", "linkReference", "image"]);
-const HIDDEN_IN_HTML = /<[^<>]*$|<(a|code|pre|script|style)\b(?:(?!<\/\1)[^])*$/i;
+const HIDDEN_IN_HTML = /<\/?[a-z][^<>]*$|<(a|code|pre|script|style)\b(?:(?!<\/\1)[^])*$/i;
 const UNBROKEN_TAG = /^<(\/?)(a|code|pre)(?=[\s/>])/i;
 
 function unbrokenHtml(nodes: readonly Nodes[]): [number, number][] {
@@ -280,7 +280,10 @@ export function withoutSourceMarks(
     if (node.type === "html")
       for (const { 0: tag, index } of text.matchAll(/<\/?[a-z][^<>]*>/gi)) {
         const [from, to] = [start + index, start + index + tag.length];
-        if (tag.startsWith("</")) labelEnds.set(to, from);
+        if (tag.startsWith("</")) {
+          labelEnds.set(to, from);
+          closing.set(from, to);
+        }
         else opening.set(from, to);
       }
     const spans: [number, number][] = [];
