@@ -50,8 +50,7 @@ def mapped_host_mib(modules: Any) -> int:
     if not ranges:
         return 0
     starts = [r[0] for r in ranges]
-    seen: set = set()
-    total = 0
+    spans = []
     values = modules.values() if isinstance(modules, dict) else (modules or ())
     for module in values:
         try:
@@ -61,16 +60,18 @@ def mapped_host_mib(modules: Any) -> int:
         for tensor in tensors:
             for part in _host_parts(tensor):
                 try:
-                    # Its own bytes: a file mapped whole is one storage behind every weight in it.
                     ptr = part.data_ptr()
-                    if not ptr or ptr in seen:
-                        continue
-                    seen.add(ptr)
                     i = bisect.bisect_right(starts, ptr) - 1
-                    if i >= 0 and ptr < ranges[i][1]:
-                        total += int(part.numel()) * int(part.element_size())
+                    if ptr and part.numel() and i >= 0 and ptr < ranges[i][1]:
+                        last = sum((n - 1) * step for n, step in zip(part.shape, part.stride()))
+                        spans.append((ptr, ptr + (last + 1) * part.element_size()))
                 except Exception:  # noqa: BLE001
                     continue
+    # Not whole storages: a file mapped whole is one storage behind every weight in it.
+    total = end = 0
+    for start, stop in sorted(spans):
+        total += max(0, stop - max(start, end))
+        end = max(end, stop)
     return total // _MIB
 
 
