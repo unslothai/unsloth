@@ -3390,7 +3390,6 @@ if [ "$_SKIP_PYTHON_DEPS" = true ] && [ -x "$VENV_DIR/bin/python" ]; then
     fi
 fi
 
-# Only the dependency pass runs _ensure_xpu_torch, which fixes a non-XPU torch on Intel GPUs.
 if [ "$_SKIP_PYTHON_DEPS" = true ] && [ -x "$VENV_DIR/bin/python" ]; then
     _setup_xpu_torch_stale=false
     if command -v timeout >/dev/null 2>&1; then

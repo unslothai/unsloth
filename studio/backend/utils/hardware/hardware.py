@@ -1979,7 +1979,6 @@ _WHEEL_LABEL_OTHER_VENDOR_RE = re.compile(r"\+[a-z]*(?:cu\d|xpu)")
 
 
 def _intel_xpu_pin_hint(vendors: "set[str]") -> str:
-    """Only where install.sh's _intel_xpu_auto_gpu_id declines; elsewhere Repair installation fixes it."""
     if vendors != {"intel"} or platform.system() != "Linux":
         return ""
     blocker = _intel_xpu_auto_route_blocker()

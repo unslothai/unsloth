@@ -1269,8 +1269,6 @@ def _probe_torch_runtime(
     on-disk fallback ran. One probe per repair point bounds that at a single 90s wait.
 
     A policy refusal is retried in a new process; if it stays refused, the wheel is not broken, so no reinstall.
-
-    ask_xpu_card starts the Intel driver, so only the move to XPU asks.
     """
     global _TORCH_RUNTIME_PROBE, _TORCH_RUNTIME_XPU, _TORCH_RUNTIME_XPU_CARD
     if _TORCH_RUNTIME_PROBE is not None:
@@ -3764,7 +3762,6 @@ def _record_torch_choice(tag: str, pinned: bool) -> None:
 
 
 def _unchosen_cpu_torch_on_intel_xpu(probe_only: bool) -> bool:
-    """An older installer put CPU torch on an Intel GPU that install.sh now gives XPU torch (#28205)."""
     if (
         _explicit_torch_index_family() is not None
         or _TORCH_BACKEND
@@ -3784,12 +3781,10 @@ def _unchosen_cpu_torch_on_intel_xpu(probe_only: bool) -> bool:
         return False
     label = _version.lower()
     if _is_gpu_torch_label(label) or _hip or _cuda or _TORCH_RUNTIME_XPU:
-        # A pass killed after the switch left the old record.
         if "+xpu" in label and not opted_out and not probe_only:
             _record_torch_choice("xpu", False)
         return False
     if opted_out:
-        # As install.sh does: remembered, so a later update without the variable keeps CPU too.
         if not probe_only:
             _record_torch_choice("cpu", True)
         return False
@@ -3799,7 +3794,6 @@ def _unchosen_cpu_torch_on_intel_xpu(probe_only: bool) -> bool:
     return re.fullmatch(r"\d+\.\d+\.\d+\+cpu", label) is not None
 
 
-# Wheels plus the installed files, measured for torch 2.10.0+xpu: 7.1 GB.
 _XPU_TORCH_DISK_BYTES = 8 * 1024**3
 _XPU_MOVE_TRIED_KEY = "xpu_move_tried"
 _XPU_MOVE_DECLINED = False
@@ -3810,7 +3804,6 @@ def _xpu_move_version() -> str:
 
 
 def _xpu_move_was_tried() -> bool:
-    """One try per Unsloth version, or every update would download it again and lose the fast path."""
     return _XPU_MOVE_DECLINED or bool(_XPU_MOVE_TRIED) and _XPU_MOVE_TRIED == _xpu_move_version()
 
 
@@ -3851,7 +3844,6 @@ def _torch_trio_versions() -> dict[str, str]:
 
 
 def _move_cpu_torch_to_xpu() -> None:
-    """Nobody asked for this move, so a failed move keeps the working CPU build and the update goes on."""
     pin = _pytorch_whl_leaf_url("xpu")
     if pin is None:
         return _keep_cpu_torch("this mirror has no XPU index")
@@ -3902,7 +3894,6 @@ def _move_cpu_torch_to_xpu() -> None:
 
 
 def _restore_cpu_torch(versions: dict[str, str]) -> None:
-    """pip_install stops the update if this fails too: a pass without a working torch is no success."""
     left = _torch_trio_versions()
     for name in versions:
         # A copy cut off by a full disk has no metadata, so uv would leave its files and need their space.

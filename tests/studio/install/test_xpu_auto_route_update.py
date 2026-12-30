@@ -284,7 +284,6 @@ def _update(
             results.append(stack._ensure_cpu_torch())
         tag = stack._recordable_torch_flavor_tag(stack._expected_torch_flavor_tag())
         record = (tag, bool(tag) and stack._expected_torch_flavor_was_pinned(tag))
-        # The next run starts from the manifest alone.
         with patch.object(stack, "_XPU_MOVE_DECLINED", False, create = True):
             again = stack._xpu_torch_needs_dependency_pass()
         tried = stack._XPU_MOVE_TRIED
@@ -399,7 +398,6 @@ def test_an_offline_pass_leaves_the_cpu_build(monkeypatch, capsys):
     monkeypatch.setenv("UV_OFFLINE", "1")
     got = _update()
     assert got["installs"] == [] and got["needs"] is True and got["record"] == ("cpu", False)
-    # Not a failed try: the next online update makes the move.
     assert got["tried"] is None and got["again"] is True
     assert capsys.readouterr().out.count("waits for an online update") == 1
 
