@@ -6927,6 +6927,29 @@ def _uncovered_rocm_gpu_takes_vulkan(host: HostInfo) -> bool:
     )
 
 
+def _nvcc_available() -> bool:
+    return bool(
+        shutil.which("nvcc")
+        or os.access("/usr/local/cuda/bin/nvcc", os.X_OK)
+        or glob.glob("/usr/local/cuda-*/bin/nvcc")
+    )
+
+
+_NVIDIA_PCI_VENDOR = 0x10DE
+
+
+def _old_nvidia_driver_takes_vulkan(host: HostInfo) -> bool:
+    """A driver below the CUDA floor whose own Vulkan reaches the card; with nvcc the source build still gives CUDA."""
+    return (
+        host.is_linux
+        and host.is_x86_64
+        and driver_below_cuda_prebuilt_floor(host)
+        and not _vulkan_visible_device_mask_set()
+        and not _nvcc_available()
+        and any(getattr(d, "vendor", None) == _NVIDIA_PCI_VENDOR for d in _vulkan_gpu_devices())
+    )
+
+
 def _linux_published_attempts(host: HostInfo, bundle: PublishedReleaseBundle) -> list[AssetChoice]:
     attempts: list[AssetChoice] = []
     if host.has_usable_nvidia:
@@ -6940,6 +6963,12 @@ def _linux_published_attempts(host: HostInfo, bundle: PublishedReleaseBundle) ->
         )
         if selection is not None:
             attempts.extend(selection.attempts)
+        elif _old_nvidia_driver_takes_vulkan(host):
+            # As on Windows (#13129): the source build would end on the CPU without a CUDA toolkit.
+            vulkan_choice = published_asset_choice_for_kind(bundle, "linux-vulkan", host = host)
+            if vulkan_choice is not None:
+                log(f"{cuda_driver_floor_message(host)} Installing the Vulkan bundle for now.")
+                attempts.append(vulkan_choice)
     elif host.has_rocm:
         # No CPU asset for ROCm-only hosts: an uncovered GPU must trigger the HIP source build.
         published_rocm = published_rocm_choice_for_host(bundle, host, "linux-rocm")
@@ -11319,7 +11348,7 @@ def resolve_backends_payload(
                 reason = "unavailable" if isinstance(exc, BackendUnavailable) else "no_prebuilt"
                 entry.update(available = False, reason = reason, detail = str(exc))
                 if backend == "cuda":
-                    entry["hint"] = _no_cuda_prebuilt_reason(
+                    entry["hint"] = _old_driver_hint(host) or _no_cuda_prebuilt_reason(
                         host, requested_tag, args.published_repo, pinned_to, str(exc)
                     )
             except Exception as exc:  # noqa: BLE001 - one backend must not sink the list
@@ -11469,6 +11498,17 @@ def _published_arm64_cuda_lines(
 
 # setup.sh reads the sentence after this marker into its summary.
 NO_CUDA_PREBUILT_NOTICE = "no CUDA prebuilt for the NVIDIA card: "
+
+
+def _old_driver_hint(host: HostInfo) -> str | None:
+    """For the engine list in Settings."""
+    if not host.has_usable_nvidia or not driver_below_cuda_prebuilt_floor(host):
+        return None
+    version = ".".join(map(str, host.driver_cuda_version[:2]))
+    return (
+        f"the NVIDIA driver on this computer supports CUDA {version}, and the CUDA build needs "
+        "12.4: update the driver to version 550 or newer, then update the engine"
+    )
 
 
 def _no_cuda_prebuilt_reason(

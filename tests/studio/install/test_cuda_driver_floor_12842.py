@@ -207,6 +207,7 @@ def _release_with(*kinds):
     rows = {
         "windows-vulkan": ("windows-vulkan-x64", 60),
         "windows-cpu": ("windows-cpu-x64", 1000),
+        "linux-vulkan": ("linux-vulkan-x64", 60),
     }
     extra = []
     for kind in kinds:
@@ -342,3 +343,53 @@ class TestAStoredCudaChoiceBelowTheFloorFallsBackToDetection:
         with pytest.raises(m.PrebuiltFallback) as excinfo:
             self._select(monkeypatch, (12, 8))
         assert not isinstance(excinfo.value, m.BackendUnavailable)
+
+
+class TestLinuxBelowTheFloorTakesTheVulkanBundle:
+    """A Linux PC with driver 535 compiled llama.cpp for the processor; Windows already took Vulkan."""
+
+    @staticmethod
+    def _kinds(
+        monkeypatch,
+        driver = (12, 2),
+        vendors = (0x10DE,),
+        nvcc = False,
+        **changes,
+    ):
+        monkeypatch.setattr(m, "_nvcc_available", lambda: nvcc)
+        monkeypatch.setattr(
+            m, "_vulkan_gpu_devices", lambda: tuple(m._VulkanGpuName("card", v, 4) for v in vendors)
+        )
+        pc = m.dataclasses_replace(host("Linux", driver), **changes)
+        return [
+            a.install_kind for a in m._linux_published_attempts(pc, _release_with("linux-vulkan"))
+        ]
+
+    @pytest.mark.parametrize("driver", [(12, 0), (12, 2), (12, 3), (11, 4)])
+    def test_with_a_working_vulkan_driver(self, monkeypatch, driver):
+        monkeypatch.delenv("GGML_VK_VISIBLE_DEVICES", raising = False)
+        assert self._kinds(monkeypatch, driver) == ["linux-vulkan"]
+
+    def test_else_the_source_build_as_before(self, monkeypatch):
+        monkeypatch.delenv("GGML_VK_VISIBLE_DEVICES", raising = False)
+        assert self._kinds(monkeypatch, vendors = ()) == []
+        # Only the integrated GPU answers Vulkan.
+        assert self._kinds(monkeypatch, vendors = (0x8086,)) == []
+        # A CUDA toolkit builds an engine that loads on this driver.
+        assert self._kinds(monkeypatch, nvcc = True) == []
+        assert self._kinds(monkeypatch, is_x86_64 = False, is_arm64 = True) == []
+        monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", "0")
+        assert self._kinds(monkeypatch) == []
+
+    @pytest.mark.parametrize("driver", [(12, 4), (12, 8), (13, 0)])
+    def test_newer_drivers_keep_cuda(self, monkeypatch, driver):
+        monkeypatch.delenv("GGML_VK_VISIBLE_DEVICES", raising = False)
+        assert set(self._kinds(monkeypatch, driver)) == {"linux-cuda"}
+
+
+@pytest.mark.parametrize("system", ["Windows", "Linux"])
+def test_settings_name_the_driver_that_brings_cuda_back(system):
+    hint = m._old_driver_hint(host(system, (12, 2)))
+    assert "supports CUDA 12.2" in hint and "550 or newer" in hint
+    assert m._old_driver_hint(host(system, (12, 4))) is None
+    assert m._old_driver_hint(host(system, None)) is None
