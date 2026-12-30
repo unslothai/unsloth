@@ -94,7 +94,6 @@ def test_text_without_spaces_is_cut_between_sentences():
 
 def test_hash_prefixes_stay_with_their_lines_in_rendered_passages():
     from core.rag import tool
-
     class BatchWords:
         def __call__(self, text):
             return WORDS(text)
