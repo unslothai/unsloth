@@ -3,6 +3,7 @@ import ast, contextlib, os, sys, types
 
 import pytest
 import torch
+from source_segments import top_level_code
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
@@ -18,18 +19,13 @@ NAMES = (
 
 def _load():
     src = open(UTILS, encoding = "utf-8").read()
-    nodes = {
-        n.name: n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name in NAMES
-    }
+    nodes = dict(top_level_code(src, NAMES))
     assert set(nodes) == set(NAMES)
     ns = {"contextlib": contextlib}
-    for node in ast.parse(src).body:
-        if isinstance(node, ast.Assign) and any(
-            getattr(t, "id", None) == "RESIDUAL_INIT_LORA_WEIGHTS" for t in node.targets
-        ):
-            exec(ast.get_source_segment(src, node), ns)
+    for _, code in top_level_code(src, ("RESIDUAL_INIT_LORA_WEIGHTS",)):
+        exec(code, ns)
     for name in NAMES:
-        exec(ast.get_source_segment(src, nodes[name]), ns)
+        exec(nodes[name], ns)
     for name in ("_block_swap_shaped_fallback", "_shaped_between_reads"):
         ns[name] = contextlib.contextmanager(ns[name])
     return ns

@@ -453,6 +453,18 @@ def child_env(binary: str) -> dict[str, str]:
     return env
 
 
+# The oldest compute capability the CUDA package has code for, as in install_audio_cpp_prebuilt.py.
+_CUDA_MIN_CAPABILITY = (7, 5)
+
+
+def _leave_out_old_cards(env: dict[str, str]) -> None:
+    """The server takes the first card, which can be a GTX 10 beside an RTX one."""
+    from utils.hardware import nvidia
+    if kept := nvidia.cards_with_capability(_CUDA_MIN_CAPABILITY):
+        env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+        env["CUDA_VISIBLE_DEVICES"] = ",".join(str(i) for i in kept)
+
+
 # eSpeak-ng's data dir buffer is 160 bytes on POSIX, 230 on Windows; audio.cpp adds ~65.
 _MAX_CHILD_HOME_LEN = 150 if sys.platform == "win32" else 85
 
@@ -691,6 +703,8 @@ class AudioCppServer:
                 "Unsloth is shutting down; not starting audiocpp_server."
             )
         env = child_env(binary)
+        if backend == "cuda":
+            _leave_out_old_cards(env)
         if model.family in _NO_CUDA_GRAPH_FAMILIES:
             env.setdefault("GGML_CUDA_DISABLE_GRAPHS", "1")
         if backend == "vulkan" and audio_cpp_full_runtime.is_slim(binary):

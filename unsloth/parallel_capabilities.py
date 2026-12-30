@@ -319,10 +319,11 @@ RULES = (
     ),
     Rule(
         "tp x adapter",
-        "tensor parallel with DoRA adapters (use_dora = True)",
-        lambda q: q.tp > 1 and q.dora,
-        "DoRA scales by the norm of whole weight rows, and each GPU holds only a part of the o_proj / down_proj rows",
-        "plain LoRA (use_dora = False), or DDP / UNSLOTH_FSDP2=1 without tp for DoRA",
+        "tensor parallel with DoRA adapters (use_dora = True) and FSDP2, pipeline or expert parallel",
+        lambda q: q.tp > 1 and q.dora and (q.fsdp2 or q.pp > 1 or q.ep > 1),
+        "DoRA scales by the norm of whole weight rows, which only tensor parallel alone or with DDP / context "
+        "parallel puts together",
+        "tp alone or with DDP, plain LoRA (use_dora = False), or DDP / UNSLOTH_FSDP2=1 without tp for DoRA",
     ),
     Rule(
         "tp x model",

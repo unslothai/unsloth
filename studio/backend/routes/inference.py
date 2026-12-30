@@ -4206,7 +4206,18 @@ from core.inference.model_ids import (
     model_id_matches,
     public_model_id,
 )
-from core.inference.api_monitor import api_monitor
+from core.inference.api_monitor import (
+    REPLY_SAVED_HEADER,
+    api_monitor,
+    saved_when_done,
+    unsaved_reply,
+)
+from storage.api_usage_db import (
+    cache_writes,
+    count_app_lines,
+    hour_cache_writes,
+    request_is_counted,
+)
 from core.inference.image_orientation import exif_upright
 from core.inference.photo_details import drop_photo_details, without_details
 from core.inference.mcp_images import (
@@ -8978,12 +8989,20 @@ def _monitor_usage(
             monitor_id,
             prompt_tokens = usage.get("prompt_tokens") or usage.get("input_tokens"),
             included_cache_hits = details.get("cached_tokens") if isinstance(details, dict) else None,
+            included_cache_writes = cache_writes(usage),
+            included_hour_cache_writes = hour_cache_writes(usage),
+            largest_prompt_tokens = usage.get("largest_prompt_tokens"),
+            fast = usage.get("speed") == "fast",
             completion_tokens = usage.get("completion_tokens") or usage.get("output_tokens"),
             total_tokens = usage.get("total_tokens"),
             context_length = context_length,
         )
     tok_per_sec = prompt_tok_per_sec = prompt_ms = decode_ms = predicted_n = None
+    engine_prompt_tokens = engine_output_tokens = None
     if isinstance(timings, dict):
+        if type(timings.get("prompt_n")) is int and type(timings.get("cache_n", 0)) is int:
+            engine_prompt_tokens = timings["prompt_n"] + timings.get("cache_n", 0)
+        engine_output_tokens = timings.get("predicted_n")
         tok_per_sec = timings.get("predicted_per_second")
         prompt_tok_per_sec = timings.get("prompt_per_second")
         prompt_ms = timings.get("prompt_ms")
@@ -9020,6 +9039,8 @@ def _monitor_usage(
             decode_ms = decode_ms,
             predicted_n = predicted_n,
             stop_reason = stop_reason,
+            engine_prompt_tokens = engine_prompt_tokens,
+            engine_output_tokens = engine_output_tokens,
         )
 
 
@@ -15411,16 +15432,17 @@ async def _maybe_auto_switch_model(
         ) from exc
     except HTTPException as exc:
         path = getattr(getattr(fastapi_request, "url", None), "path", None)
+        cause = exc.detail if isinstance(exc.detail, dict) else {}
+        code = cause.get("error") or cause.get("error_kind")
         if (
             path
             and path.startswith("/v1/")
-            and isinstance(exc.detail, dict)
-            and exc.detail.get("error") == "gpu_busy"
+            and code in ("gpu_busy", "gguf_review_required", "gguf_blocked")
         ):
             raise HTTPException(
                 status_code = 409,
                 detail = error_body_for_path(
-                    path, exc.detail["message"], status = 409, code = "gpu_busy", param = "model"
+                    path, cause["message"], status = 409, code = code, param = "model"
                 ),
                 headers = exc.headers,
             ) from exc
@@ -23629,6 +23651,8 @@ async def _load_model_impl(
             }
         return message
 
+    from utils.security.gguf_scan import GgufReviewRequired
+
     _reset_load_progress_step()
 
     _load_event = api_monitor.record_lifecycle(
@@ -24949,6 +24973,8 @@ async def _load_model_impl(
 
     except HTTPException:
         raise
+    except GgufReviewRequired as e:
+        raise HTTPException(status_code = 409, detail = e.review.payload()) from e
     except ValueError as e:
         redacted_msg = redact_native_paths(str(e))
         _unsupported_quantization = _unsupported_quantization_detail(
@@ -25200,6 +25226,37 @@ def _mlx_base_for_config(config) -> Optional[str]:
         if base:
             return base
     return None
+
+
+def _gguf_review_for_validate(
+    request, config, model_identifier: str, extra_args, *, label: str, native_grant_backed: bool
+) -> Optional[dict]:
+    try:
+        from core.inference.llama_cpp import _user_chat_template
+        from hub.utils.gguf import resolve_local_gguf_path
+        from utils.security.gguf_scan import review_gguf
+
+        path = (
+            model_identifier
+            if native_grant_backed
+            else config.gguf_file or resolve_local_gguf_path(model_identifier, request.gguf_variant)
+        )
+        if not path:
+            return None
+        review = review_gguf(
+            str(path),
+            getattr(config, "gguf_hf_repo", None),
+            label = None if os.path.isabs(label) else label,
+            own_template = _user_chat_template(extra_args, {})
+            or resolve_effective_chat_template_override(
+                model_identifier = model_identifier,
+                user_override = getattr(request, "chat_template_override", None),
+            ),
+        )
+        return review.payload() if review else None
+    except Exception as e:  # noqa: BLE001
+        logger.debug("GGUF check failed for %s: %s", label, e)
+        return None
 
 
 @router.post("/validate", response_model = ValidateModelResponse)
@@ -25567,6 +25624,18 @@ async def validate_model(
                             chat_template = raw_template
             except Exception as e:
                 logger.debug("Header probe failed for %s: %s", model_log_label, e)
+        gguf_review = None
+        if is_gguf and not (request.include_context_length or request.include_chat_template):
+            # Asked here, before the picker unloads the resident; /load checks again.
+            gguf_review = await asyncio.to_thread(
+                _gguf_review_for_validate,
+                request,
+                config,
+                model_identifier,
+                effective_extra_args,
+                label = model_log_label,
+                native_grant_backed = native_grant_backed,
+            )
 
         managed_engine_offer = None
         if request.engine == "auto" and not is_gguf:
@@ -25607,6 +25676,7 @@ async def validate_model(
                 if transformers_upgrade is not None
                 else None,
                 requires_security_review = requires_security_review,
+                gguf_review = gguf_review,
                 context_length = context_length,
                 layer_count = layer_count,
                 moe_layer_count = moe_layer_count,
@@ -27638,6 +27708,9 @@ async def get_status(current_subject: str, model: Optional[str] = None):
                     other_squeezed = model_slots.in_slot(other, _slot_memory_squeezed)
                     if response.gpu_memory_squeezed is None or other_squeezed:
                         response.gpu_memory_squeezed = other_squeezed
+                        response.gpu_memory_squeeze_cause = model_slots.in_slot(
+                            other, _slot_memory_squeeze_cause
+                        )
                 for e in entries:
                     # By checkpoint: two local files can share a label.
                     key = (checkpoints.get(e["id"]) or e["id"], quant.get(e["id"]))
@@ -27760,6 +27833,10 @@ def _npu_resident_mib() -> "tuple[Optional[int], Optional[bool]]":
 
 def _slot_memory_squeezed() -> Optional[bool]:
     return getattr(get_llama_cpp_backend(), "gpu_memory_squeezed", None)
+
+
+def _slot_memory_squeeze_cause() -> Optional[str]:
+    return getattr(get_llama_cpp_backend(), "gpu_memory_squeeze_cause", None)
 
 
 def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[str, str]]":
@@ -27957,6 +28034,7 @@ async def _slot_status(current_subject: str):
                 gguf_variant = llama_backend.hf_variant,
                 memory_warning = _status_load_warning(llama_backend),
                 gpu_memory_squeezed = _slot_memory_squeezed(),
+                gpu_memory_squeeze_cause = _slot_memory_squeeze_cause(),
                 loading = _loading,
                 # A GGUF load unloads only the ACTIVE model; registry-cached ones stay in VRAM.
                 loaded = ([_display_model_id] if _display_model_id else [])
@@ -35564,25 +35642,30 @@ async def _finish_external_compaction(
 
         async def _summarise(request: list[dict], limit: int, first_line_timeout: float) -> str:
             return await cloud_compaction.collect_summary(
-                client.stream_chat_completion(
-                    messages = request,
-                    model = model,
-                    temperature = None,
-                    top_p = None,
-                    max_tokens = limit,
-                    tool_choice = "none",
-                    enable_prompt_caching = False,
-                    enable_thinking = cloud_compaction.summary_thinking(
-                        getattr(client, "provider_type", None),
-                        getattr(client, "api_type", None),
+                count_app_lines(
+                    client.stream_chat_completion(
+                        messages = request,
+                        model = model,
+                        temperature = None,
+                        top_p = None,
+                        max_tokens = limit,
+                        tool_choice = "none",
+                        enable_prompt_caching = False,
+                        enable_thinking = cloud_compaction.summary_thinking(
+                            getattr(client, "provider_type", None),
+                            getattr(client, "api_type", None),
+                        ),
+                        thread_id = (
+                            None
+                            if getattr(client, "provider_type", None) == "claude_agent"
+                            else payload.thread_id
+                        ),
+                        # Past collect_summary's own timers, so a stall reads as timed out.
+                        read_timeout = first_line_timeout + cloud_compaction.SUMMARY_IDLE_TIMEOUT_S,
                     ),
-                    thread_id = (
-                        None
-                        if getattr(client, "provider_type", None) == "claude_agent"
-                        else payload.thread_id
-                    ),
-                    # Past collect_summary's own timers, so a stall reads as timed out.
-                    read_timeout = first_line_timeout + cloud_compaction.SUMMARY_IDLE_TIMEOUT_S,
+                    "compaction",
+                    model,
+                    payload.provider_id,
                 ),
                 first_line_timeout = first_line_timeout,
                 total_timeout = cloud_compaction.summary_total_timeout(limit),
@@ -36846,6 +36929,8 @@ async def _proxy_to_external_provider(
             prompt = _monitor_prompt_from_messages(payload.messages),
             context_length = managed.context_length if managed is not None else None,
             subject = current_subject,
+            provider_id = None if managed is not None else payload.provider_id,
+            provider_model = None if managed is not None else model,
         )
 
     _non_stream_custom_responses = (
@@ -38012,6 +38097,8 @@ def _relay_to_remote_unsloth(
             model = model,
             prompt = _monitor_prompt_from_messages(payload.messages),
             subject = current_subject,
+            provider_id = payload.provider_id,
+            provider_model = model,
         )
     if not payload.stream:
         _expect_terminal_usage(monitor_id)
@@ -39585,6 +39672,15 @@ async def produce_openai_chat_completions(
     if payload.temporary_chat and payload.temporary_chat_draft and payload.thread_id:
         from core.inference.temporary_media import name_draft
         await asyncio.to_thread(name_draft, payload.temporary_chat_draft, payload.thread_id)
+    # Chats always send a thread or cancel id.
+    saved_when_done.set(
+        getattr(getattr(request, "state", None), "reply_is_saved", False)
+        or REPLY_SAVED_HEADER in (getattr(request, "headers", None) or ())
+    )
+    unsaved_reply.set(
+        not (payload.thread_id or payload.cancel_id or payload.temporary_chat)
+        and not saved_when_done.get()
+    )
     _ui_events = _ui_stream_events_enabled(request)
     usage_cap.begin_reply(in_chat = _ui_events and bool(payload.thread_id))
     # Only a chat that can show the question asks it.
@@ -48313,6 +48409,7 @@ async def _studio_embeddings(
     )
     from core.rag import config as rag_config
     from core.rag import embeddings as rag_embeddings
+    from core.rag.embed_connection import connection_target
 
     # Untrack before encoding, or a 2xx claims the llama slot and blocks preview swaps.
     _scope = getattr(request, "scope", None)
@@ -48336,8 +48433,14 @@ async def _studio_embeddings(
             detail = "Studio's embedding model runs on a saved connection, which needs a UI session.",
         )
     label = _public_embedding_name(model_name)
+    monitor_id = provider_id = provider_model = None
+    if rag_config.is_connection_model(model_name):
+        provider_id, provider_model = await asyncio.to_thread(connection_target, model_name)
 
     def _embed():
+        request_is_counted.set(
+            bool(monitor_id) and (_request_used_api_key(request) or current_account().via_api_key)
+        )
         # Pass the captured model: defaults re-read the live setting and can mix models.
         limit = rag_embeddings.max_tokens(model_name)
         count = rag_embeddings.token_counter(model_name)
@@ -48367,7 +48470,6 @@ async def _studio_embeddings(
         )
         return vectors, identity, prompt_tokens, limit
 
-    monitor_id = None
     if not getattr(request.state, "skip_api_monitor", False):
         monitor_id = api_monitor.start(
             endpoint = request.url.path,
@@ -48376,6 +48478,8 @@ async def _studio_embeddings(
             model = label,
             prompt = _flatten_monitor_prompt(body.get("input", "")),
             subject = current_subject,
+            provider_id = provider_id,
+            provider_model = provider_model,
             generates_text = False,
         )
     # Release on the worker's lifetime: cancelling does not stop the to_thread worker.
@@ -51496,6 +51600,8 @@ async def openai_responses(
                 prompt = _monitor_prompt_from_messages(messages),
                 context_length = None if connection else _monitor_context_length(),
                 subject = current_subject,
+                provider_id = connection[0] if connection else None,
+                provider_model = connection[1] if connection else None,
                 server_model = None if connection else _monitor_serving_model(),
             )
         try:
@@ -59198,6 +59304,7 @@ async def _selected_gpu_ordinal(
         resolve_selected_cuda_ordinal,
     )
     from core.inference.diffusion_memory import snapshot_upcoming_load_budget
+    from core.inference.torch_free import torch_absent
 
     snapshot_upcoming_load_budget()
     if not gpu_ids:
@@ -59222,7 +59329,7 @@ async def _selected_gpu_ordinal(
                 diffusion_device._PLANNED_ORDINAL.set(ordinal)
             return ordinal
         device = await asyncio.to_thread(lambda: resolve_diffusion_device_target().device)
-        if device != "cuda":
+        if device != "cuda" and not torch_absent():
             return None
         # The auto-picked ordinal is pinned for this request, so begin_load's fallback reuses it, even None (#8235).
         rule = {}
@@ -59645,6 +59752,7 @@ async def diffusion_download_plan(
             # Forced accumulate the checkpoint cannot bake declines the seed, else the plan stages a refused file
             transformer_quant_fast_accum = request.transformer_quant_fast_accum,
             loras = request.loras,
+            **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
             **_component_file_kwargs(request),
             # The probe only reads capability, never allocates; without it a GGUF pick's plan reports 21 GB short.
             memory_verdict = not training,
@@ -63425,7 +63533,9 @@ def _may_offer_peer_models() -> bool:
 async def peer_image_model_list(current_subject: str = Depends(get_current_subject)):
     """For another Unsloth holding a key of this one: the downloaded image models it may load here."""
     if not _may_offer_peer_models():
-        return PeerImageModelsResponse()
+        several = account_access.account_scope() is not None and _loads_anything()
+        problem = remote_unsloth_images.SEVERAL_ACCOUNTS if several else None
+        return PeerImageModelsResponse(problem = problem)
     from core.inference import peer_image_models
 
     def read() -> dict:
@@ -63449,7 +63559,6 @@ async def load_peer_image_model(
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.media_auto_switch import _start_load
     from core.inference.media_locality import cached_build
-    from core.inference.media_switch_errors import incomplete_message
 
     def refuse_if_busy() -> None:
         why = peer_image_models.in_use(body.load_token, _image_queue)
@@ -63463,7 +63572,7 @@ async def load_peer_image_model(
             raise HTTPException(status_code = 404, detail = "That model is no longer there.")
         missing, build = await asyncio.to_thread(cached_build, DIFFUSION, pick)
         if missing:
-            detail = incomplete_message(body.model, missing, "image")
+            detail = await asyncio.to_thread(peer_image_models.files_missing, pick)
             raise HTTPException(status_code = 409, detail = detail)
         await _start_load(
             DIFFUSION,
@@ -63510,8 +63619,10 @@ async def computer_image_models(
         found = await remote_unsloth_images.read_peer_models(
             _external_http_client(), base_url, headers
         )
-        if found is None or not found.models:
+        if found is None or not (found.models or found.problem):
             return None
+        if found.problem:
+            found.problem = remote_unsloth_images.problem_text(found.problem)
         return ComputerImageModels(
             provider_id = row["id"],
             provider_name = row.get("display_name") or row["provider_type"],

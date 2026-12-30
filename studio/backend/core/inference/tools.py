@@ -12664,8 +12664,15 @@ def managed_workdir(session_id: str) -> str:
 
 
 def reply_workdir(session_id: str) -> str:
-    from storage.studio_db import ProjectWorkspaceUnavailableError
+    from storage.studio_db import ProjectWorkspaceUnavailableError, split_import_session
 
+    owner, workspace = split_import_session(session_id)
+    if workspace:
+        root = os.path.realpath(resolve_sandbox_workdir(owner))
+        path = os.path.join(root, workspace)
+        if os.path.realpath(path) != path:
+            raise ProjectWorkspaceUnavailableError(path, OSError("Linked workspace"))
+        return path
     session, named = split_folder_session(session_id)
     if named == "managed":
         return managed_workdir(session)
@@ -15040,9 +15047,11 @@ DEEP_RESEARCH_TOOL = {
 
 ASK_USER_MAX_OPTIONS = 4
 _ASK_USER_OPTION_CHARS = 400
-_ASK_USER_QUESTION_CHARS = 200
+_ASK_USER_QUESTION_CHARS = 800
 _ASK_USER_MULTI_PART = re.compile(
-    r"\n[^\S\n]*(?:[-*\u2022]|\d+[.)])\s|[?\uff1f\u061f].*\n(?s:.*)[?\uff1f\u061f]"
+    r"\n[^\S\n]*\d+[.)]\s"
+    r"|\n[^\S\n]*[-*\u2022]\s(?:.*[?\uff1f\u061f]|(?!(?s:.*)[?\uff1f\u061f]))"
+    r"|[?\uff1f\u061f].*\n(?s:.*)[?\uff1f\u061f]"
 )
 
 # Not in ALL_TOOLS: only the Studio chat can show the card.
@@ -15174,7 +15183,13 @@ def _ask_user_result(arguments: dict) -> str:
     options = ask_user_options(arguments.get("options"))
     if not question:
         return "Error: ask_user needs a short question for the user."
-    if len(question) > _ASK_USER_QUESTION_CHARS or _ASK_USER_MULTI_PART.search(asked):
+    if len(question) > _ASK_USER_QUESTION_CHARS:
+        return (
+            f"Error: ask_user questions can have at most {_ASK_USER_QUESTION_CHARS} characters, "
+            "and this one was not shown. Ask again with one shorter question, or answer without "
+            "asking."
+        )
+    if _ASK_USER_MULTI_PART.search(asked):
         return (
             "Error: ask_user takes one short question, and this one was not shown. "
             "Ask only the most important question, or answer without asking."
@@ -27253,6 +27268,13 @@ _MAX_HISTORY_DIRS = 20000
 
 def _user_path_parts(parts: "list[str]", root: "str | None" = None) -> "list[str]":
     """Pass root so links and wrong-case names are not discounted."""
+    if (
+        parts
+        and parts[0].startswith("workspace-")
+        and re.fullmatch(r"workspace-[0-9a-f]{12}", parts[0])
+    ):
+        if root is None or re.fullmatch(r"unsloth-thread-[0-9a-f]{12}", os.path.basename(root)):
+            parts = parts[1:]
     if not parts or parts[0] != _SANDBOX_TEMP_DIRNAME:
         return parts
     if root is not None and not _is_sandbox_temp_dir(

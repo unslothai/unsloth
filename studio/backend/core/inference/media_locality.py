@@ -630,6 +630,26 @@ def missing_download_bytes(
     return missing
 
 
+def missing_parts(owner: str, pick: MediaModelPick) -> list[str]:
+    target = normalized_pick(pick)
+    try:
+        plans = [
+            planner.download_plan(
+                target.model_path,
+                gguf_filename = target.gguf_filename,
+                model_kind = target.model_kind,
+                memory_verdict = False,
+            )
+            or {}
+            for planner in planners_for(owner, target)
+        ]
+    except Exception as exc:  # noqa: BLE001 -- only words for a refusal that stands anyway
+        logger.debug("media auto-switch: missing parts of %s unknown: %s", pick.model_id, exc)
+        return []
+    entries = [entry for plan in plans for entry in plan.get("entries") or ()]
+    return sorted({part for entry in entries for part in entry.get("missing_parts") or ()})
+
+
 _CACHED_BUILD_AXES = (
     ("transformer_quant", ("fp8", "int8", "mxfp8", "nvfp4", "none")),
     ("text_encoder_quant", ("int8", "fp8", "nvfp4", "none")),
@@ -706,6 +726,7 @@ __all__ = [
     "seeded_family_override",
     "snapshot_load_repo",
     "missing_download_bytes",
+    "missing_parts",
     "normalized_pick",
     "pin_planned_gpu_ordinal",
     "plan_gpu_ordinal",

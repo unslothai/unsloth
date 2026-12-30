@@ -20,6 +20,25 @@ interface SnippetRowResponse {
   match_end?: number;
 }
 
+interface FindingResponse {
+  severity: string;
+  file: string;
+  check: string;
+  evidence?: string;
+  line?: number | null;
+  snippet?: SnippetRowResponse[];
+}
+
+export interface GgufReviewResponse {
+  error_kind: "gguf_review_required" | "gguf_blocked";
+  model_name: string;
+  approvable: boolean;
+  fingerprint: string;
+  max_severity: string;
+  findings: FindingResponse[];
+  findings_summary?: string;
+}
+
 interface RemoteCodeScanResponse {
   block_cause?: string | null;
   block_source?: string;
@@ -29,14 +48,7 @@ interface RemoteCodeScanResponse {
   approvable?: boolean;
   max_severity?: string | null;
   fingerprint?: string | null;
-  findings?: Array<{
-    severity: string;
-    file: string;
-    check: string;
-    evidence?: string;
-    line?: number | null;
-    snippet?: SnippetRowResponse[];
-  }>;
+  findings?: FindingResponse[];
   findings_summary?: string;
   code_sources?: Array<{ source: string; files: string[] }>;
   model_name?: string;
@@ -46,6 +58,58 @@ interface RemoteCodeScanResponse {
   security_blocked?: boolean;
   already_approved?: boolean;
   provider?: string | null;
+}
+
+function parseFindings(findings: FindingResponse[] | undefined): RemoteCodeFinding[] {
+  return (findings ?? []).map((f) => ({
+    severity: f.severity as RemoteCodeSeverity,
+    file: f.file,
+    check: f.check,
+    evidence: f.evidence,
+    line: f.line ?? null,
+    snippet: (f.snippet ?? []).map(
+      (r): RemoteCodeSnippetRow => ({
+        number: r.number,
+        text: r.text,
+        isMatch: r.is_match,
+        matchStart: r.match_start,
+        matchEnd: r.match_end,
+      }),
+    ),
+  }));
+}
+
+export function ggufReviewScan(review: GgufReviewResponse): RemoteCodeScan {
+  return {
+    blockCause: "gguf_flagged",
+    blockSource: "",
+    blockTarget: null,
+    requiresTrustRemoteCode: false,
+    approvable: review.approvable,
+    maxSeverity: review.max_severity as RemoteCodeSeverity,
+    fingerprint: review.fingerprint,
+    findings: parseFindings(review.findings),
+    findingsSummary: review.findings_summary ?? "",
+    codeSources: [],
+    modelName: review.model_name,
+    createdByScan: false,
+    scanCreatedRepos: [],
+    unsafeFiles: [],
+    securityBlocked: false,
+    alreadyApproved: false,
+    provider: null,
+  };
+}
+
+export async function approveGgufReview(fingerprint: string): Promise<void> {
+  const response = await authFetch("/api/models/gguf-review/approve", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fingerprint }),
+  });
+  if (!response.ok) {
+    throw new Error(await readFastApiError(response));
+  }
 }
 
 /** The token rides in the POST body, never the URL. */
@@ -75,22 +139,7 @@ export async function getRemoteCodeScan(
     throw new Error(await readFastApiError(response));
   }
   const data = (await response.json()) as RemoteCodeScanResponse;
-  const findings: RemoteCodeFinding[] = (data.findings ?? []).map((f) => ({
-    severity: f.severity as RemoteCodeSeverity,
-    file: f.file,
-    check: f.check,
-    evidence: f.evidence,
-    line: f.line ?? null,
-    snippet: (f.snippet ?? []).map(
-      (r): RemoteCodeSnippetRow => ({
-        number: r.number,
-        text: r.text,
-        isMatch: r.is_match,
-        matchStart: r.match_start,
-        matchEnd: r.match_end,
-      }),
-    ),
-  }));
+  const findings = parseFindings(data.findings);
   const unsafeFiles: UnsafeFile[] = (data.unsafe_files ?? []).map((u) => ({
     path: u.path ?? "",
     level: u.level ?? "unsafe",
