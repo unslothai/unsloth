@@ -95,9 +95,15 @@ test("the host advertises each server method the bridge proxies", () => {
 test("Always allow is granted only after the approved call went through", () => {
   assert.match(
     frame,
-    /const choiceVersion = [^\n]+\n\s*if \(!allow\) \{[\s\S]{0,120}const result = await send\(true\);[\s\S]{0,300}if \(always && runtime\.chatPermissionChoiceVersion === choiceVersion\) \{\n\s*runtime\.allowToolAlways\(scope, toolKey, connection\);/,
+    /const choiceVersion = [^\n]+\n\s*if \(!allow\) \{[\s\S]{0,120}const result = await send\(true\);[\s\S]{0,300}if \(always && !byRule && runtime\.chatPermissionChoiceVersion === choiceVersion\) \{\n\s*runtime\.allowToolAlways\(scope, toolKey, connection\);/,
   );
   assert.equal(frame.match(/allowToolAlways\(/g)?.length, 1);
+});
+
+test("a call an Ask rule stops offers no Always allow and remembers nothing", () => {
+  assert.match(frame, /byRule = reason === "approval_required_by_rule";/);
+  assert.match(frame, /\{asking\.link \|\| asking\.byRule \? null : \(/);
+  assert.match(frame, /if \(always && !byRule && /);
 });
 
 test("server-bound bridge requests are capped per frame", () => {

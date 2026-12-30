@@ -3698,6 +3698,8 @@ type ChatRuntimeStore = {
       mcpConnection?: string;
       quoted?: boolean;
       paidPicture?: PaidPicture;
+      /** The owner's tool rule that asked: answered by hand every time, never from memory. */
+      toolRule?: string;
       rememberedApproval?: "pending" | "retry" | "gone";
     }
   >;
@@ -3978,6 +3980,7 @@ type ChatRuntimeStore = {
     mcpConnection?: string,
     quoted?: boolean,
     paidPicture?: PaidPicture,
+    toolRule?: string,
   ) => void;
   clearToolConfirmation: (toolCallId: string) => void;
   setToolNetworkRequest: (
@@ -7859,6 +7862,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     mcpConnection,
     quoted,
     paidPicture,
+    toolRule,
   ) =>
     set((state) => ({
       toolConfirmations: {
@@ -7876,6 +7880,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           mcpConnection,
           quoted,
           paidPicture,
+          ...(toolRule ? { toolRule } : {}),
         },
       },
     })),

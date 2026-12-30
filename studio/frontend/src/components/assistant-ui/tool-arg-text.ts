@@ -32,6 +32,7 @@ export const isToolCallCancelled = (
 ): boolean => status?.type === "incomplete" && status.reason === "cancelled";
 
 const APPROVAL_OUTCOME_LABELS = {
+  blocked: "Blocked by rule",
   cancelled: "Cancelled tool",
   connection_changed: "Cancelled tool",
   denied: "Denied tool",

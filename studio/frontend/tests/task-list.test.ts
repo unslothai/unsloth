@@ -19,6 +19,16 @@ test("the chat shows the latest accepted list, and only the finished steps of a 
   assert.deepEqual(latestTaskList([live], live), [step("Read", "in_progress")]);
 });
 
+test("a list a tool rule or the user refused never replaces the accepted one", () => {
+  const accepted = message([[step("Plan", "in_progress")], "ok"]);
+  for (const outcome of ["blocked", "denied"]) {
+    const refused = message([[step("Plan")], "nothing ran"]);
+    Object.assign(refused.content[0], { provenance: { approval_outcome: outcome } });
+    assert.deepEqual(latestTaskList([accepted, refused]), [step("Plan", "in_progress")]);
+    assert.equal(updatesTaskList(refused), false);
+  }
+});
+
 test("only the reply that sent the list is working on it", () => {
   assert.deepEqual([message([[step("a")]]), message(), undefined].map(updatesTaskList), [true, false, false]);
 });

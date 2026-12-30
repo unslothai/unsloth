@@ -144,6 +144,7 @@ export type RecoveredToolConfirmations = {
     mcpConnection?: string,
     quoted?: boolean,
     paidPicture?: PaidPicture,
+    toolRule?: string,
   ) => void;
   resolve: (partId: string) => void;
   network?: (partId: string, request: NetworkRequest | null, requestId?: string) => void;
@@ -186,6 +187,7 @@ export function createGenerationToolRecovery(
         typeof part?.mcpConnection === "string" ? part.mcpConnection : undefined,
         part?.quotedCall === true,
         paidPictureFrom(part?.paidPicture),
+        typeof part?.toolRule === "string" ? part.toolRule : undefined,
       );
     }
   };
@@ -520,6 +522,7 @@ export function createGenerationToolRecovery(
         ...(typeof event.approval_id === "string" && event.approval_id
           ? { toolApprovalId: event.approval_id, mcpConnection: event.mcp_connection, paidPicture: event.paid_picture, ...(event.quoted_call === true ? { quotedCall: true } : {}) }
           : {}),
+        ...(typeof event.tool_rule === "string" ? { toolRule: event.tool_rule } : {}),
         toolName,
         args,
         argsText: toolCallArgumentsText(event.arguments_text, args),

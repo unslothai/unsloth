@@ -1964,6 +1964,8 @@ async def complete_pending_oauth_signin(payload: McpOauthComplete):
 
 _UI_TIMEOUT = 60.0
 UI_TOOL_APPROVAL_REQUIRED = "approval_required"
+# An Ask rule is answered on every call, so the app must not offer "Always allow" for it.
+UI_TOOL_RULE_APPROVAL_REQUIRED = "approval_required_by_rule"
 
 
 def _ui_server_or_404(server_id: str, via_api_key: bool) -> dict:
@@ -2116,9 +2118,11 @@ async def call_mcp_ui_tool(
         MCP_TOOL_PREFIX,
         _mcp_arguments_reference_studio_credential,
         is_potentially_unsafe_tool_call,
+        mcp_catalog_name,
         mcp_tool_definition,
     )
     from state.tool_approvals import connection_token
+    from state.tool_hooks import denied_message, evaluate as evaluate_tool_hooks
     from state.tool_policy import get_tool_policy, tools_off_message
 
     if get_tool_policy() is False:
@@ -2144,6 +2148,14 @@ async def call_mcp_ui_tool(
     arguments = payload.arguments or {}
     if _mcp_arguments_reference_studio_credential(arguments):
         raise HTTPException(status_code = 403, detail = _STUDIO_CREDENTIAL_BLOCKED)
+    hook = await asyncio.to_thread(
+        evaluate_tool_hooks,
+        mcp_catalog_name(server, tool_name),
+        arguments,
+        session_id = payload.session_id,
+    )
+    if hook is not None and hook.action == "deny":
+        raise HTTPException(status_code = 403, detail = denied_message(hook))
     mode = payload.permission_mode
     # An unstated or unknown mode asks; "auto" asks only for what the model's call would be asked for.
     needs_approval = mode not in ("off", "full") and (
@@ -2152,8 +2164,17 @@ async def call_mcp_ui_tool(
     )
     connection = connection_token(mcp_servers_db.approval_identity(server))
     approved = payload.approved and payload.connection in (None, connection)
+    if hook is not None:
+        needs_approval = True
+        # A remembered approval names its connection, and an ask rule is answered by hand each time.
+        approved = payload.approved and payload.connection is None
     if needs_approval and not approved:
-        raise HTTPException(status_code = 409, detail = UI_TOOL_APPROVAL_REQUIRED)
+        raise HTTPException(
+            status_code = 409,
+            detail = UI_TOOL_RULE_APPROVAL_REQUIRED
+            if hook is not None
+            else UI_TOOL_APPROVAL_REQUIRED,
+        )
     try:
         result = await asyncio.to_thread(
             call_tool_structured_sync,

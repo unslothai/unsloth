@@ -1572,6 +1572,11 @@ async def _stream_with_studio_tools(
     tool_choice = run.tool_choice if run.tool_choice is not None else "auto"
     allowed_tool_names = _tool_names(tools)
     tool_call_timeout = policy.timeout
+    from state.tool_hooks import (
+        asking_rule as asking_tool_rule,
+        denial as tool_hook_denial,
+        may_restrict,
+    )
     from state.tool_policy import (
         account_tool_stream,
         can_ask_the_user,
@@ -1632,8 +1637,12 @@ async def _stream_with_studio_tools(
     )
     transport_sanitizes = bool(getattr(transport, "sanitizes_provider_frames", False))
 
-    skip_autoinject = run.continue_final_message or (
-        confirm_tool_calls and not bypass_permissions and permission_mode not in ("auto", "off")
+    skip_autoinject = (
+        run.continue_final_message
+        or (
+            confirm_tool_calls and not bypass_permissions and permission_mode not in ("auto", "off")
+        )
+        or may_restrict("search_knowledge_base", session_id = session_id)
     )
     autoinject = (
         None
@@ -2256,6 +2265,12 @@ async def _stream_with_studio_tools(
                 permission_mode, bypass_permissions
             )
             python_analyses = PythonCallAnalyses() if name == "python" else None
+            hook_refusal = tool_hook_denial(
+                name,
+                arguments,
+                confirm_tool_calls = bool(confirm_tool_calls),
+                session_id = session_id,
+            )
             # Computer use looks at the desktop here (window names can take a process to read): off the event loop.
             off_loop = asyncio.to_thread if name == COMPUTER_TOOL_NAME else _on_loop
             needs_confirmation = await off_loop(
@@ -2276,7 +2291,7 @@ async def _stream_with_studio_tools(
             paid = await asyncio.to_thread(ask_before_paid, name)
             needs_confirmation = (
                 needs_confirmation or image_share is not None or paid is not None or quoted
-            )
+            ) and hook_refusal is None
             strict_isolation = requires_os_isolation(
                 confirm_tool_calls = confirm_tool_calls,
                 bypass_permissions = bypass_permissions,
@@ -2316,6 +2331,9 @@ async def _stream_with_studio_tools(
                 start_event["paid_picture"] = await asyncio.to_thread(paid.card)
             sandbox_paths = None
             if needs_confirmation:
+                rule = asking_tool_rule(name, arguments, session_id = session_id)
+                if rule is not None:
+                    start_event["tool_rule"] = rule
                 sandbox_paths = sandbox_paths_for_card(name, arguments, session_id, sandbox_level)
                 if sandbox_paths is not None:
                     start_event["sandbox_paths"] = sandbox_paths.card()
@@ -2352,7 +2370,9 @@ async def _stream_with_studio_tools(
                 )
                 if bypass_permissions:
                     strict_isolation = False
-                if verdict == "deny":
+                if hook_refusal is not None:
+                    denied = True
+                elif verdict == "deny":
                     # Read before the slot is dropped: it tells a refusal from an unanswered approval.
                     denied_reason = decision_reason(decision_slot)
                     decision_slot = None
@@ -2367,7 +2387,7 @@ async def _stream_with_studio_tools(
                     abort_tool_decision(decision_slot, approval_id)
 
             if denied:
-                denial = decision.tool_denied_event(denied_reason)
+                denial = decision.tool_denied_event(denied_reason, hook_refusal)
                 controller.record_refusal(denied_reason, decision.key)
                 yield _sse(denial)
                 denied_message: dict[str, Any] = {

@@ -4066,6 +4066,10 @@ from auth.authentication import (
 )
 from state import active_generations, resumable_streams
 from state.resumable_streams import RESUMABLE_STREAM_HEADER
+from state.tool_hooks import (
+    may_restrict,
+    set_card_channel as set_tool_hook_card_channel,
+)
 
 
 def _request_api_key_token(request: Any) -> Optional[str]:
@@ -36010,6 +36014,7 @@ async def _proxy_to_external_provider(
     )
     codex_studio_tool_loop = studio_tool_loop and provider_type == "openai_codex"
     _ui_events = _ui_stream_events_enabled(request)
+    set_tool_hook_card_channel(bool(_ui_events) and bool(getattr(payload, "stream", False)))
     _recall_only_loop = (
         not studio_tool_loop
         and not tools_only_there
@@ -36843,6 +36848,7 @@ async def _proxy_to_external_provider(
         **({"managed_loopback": True} if managed is not None else {}),
         **_first_token_override(saved_row, provider_type),
     )
+    client.withholds_tool = lambda name: may_restrict(name, session_id = payload.session_id)
     from core.inference.tools import set_local_tokenizer_applies
 
     set_local_tokenizer_applies(False)
@@ -38017,6 +38023,11 @@ def _only_this_machine_reason(payload, *, ui_events: bool, shared_by_owner: bool
         )
     if _sandbox_has_user_files(payload.session_id):
         return "This chat or project has files kept on this computer. Start a new chat to use tools there."
+    if may_restrict(None, session_id = payload.session_id):
+        return (
+            "Your Ask and Block tool rules are checked only on this computer. Turn off the ones that "
+            "apply to this chat to use tools there."
+        )
     return None
 
 
@@ -39635,6 +39646,7 @@ async def produce_openai_chat_completions(
         from core.inference.temporary_media import name_draft
         await asyncio.to_thread(name_draft, payload.temporary_chat_draft, payload.thread_id)
     _ui_events = _ui_stream_events_enabled(request)
+    set_tool_hook_card_channel(bool(_ui_events) and bool(getattr(payload, "stream", False)))
     usage_cap.begin_reply(in_chat = _ui_events and bool(payload.thread_id))
     # Only a chat that can show the question asks it.
     paid_question.set(

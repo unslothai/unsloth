@@ -72,6 +72,8 @@ interface PendingToolCall {
   toolKey: string;
   /** Opened in the Open click, so the browser sees a user gesture. */
   link?: string;
+  /** An Ask rule covers it: answered on every call, never remembered. */
+  byRule?: boolean;
   decide: (allow: boolean, always: boolean) => void;
 }
 
@@ -190,12 +192,17 @@ export function McpAppFrame(props: McpAppFrameProps) {
       const { alwaysAllowToolsBySession } = useChatRuntimeStore.getState();
       const grant = alwaysAllowToolsBySession.get(scope)?.get(toolKey);
       const alwaysAllowed = grant !== undefined;
+      let byRule = false;
+      // A saved grant is always offered and never dropped here: only the server knows the
+      // current rules and which arguments they match, and the grant counts again once a rule goes.
       try {
         return await send(alwaysAllowed, grant);
       } catch (err) {
-        if (!(err instanceof Error && err.message === "approval_required")) {
+        const reason = err instanceof Error ? err.message : "";
+        if (reason !== "approval_required" && reason !== "approval_required_by_rule") {
           throw err;
         }
+        byRule = reason === "approval_required_by_rule";
       }
       if (pendingRef.current.length >= MAX_PENDING_TOOL_CALLS) {
         throw new RpcError("Too many tool requests are waiting");
@@ -209,6 +216,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
             argsPreview: preview,
             scope,
             toolKey,
+            byRule,
             decide: (a, b) => done([a, b]),
           },
         ]),
@@ -220,7 +228,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
       const result = await send(true);
       // After the call: a failed press must not auto-approve later calls.
       const runtime = useChatRuntimeStore.getState();
-      if (always && runtime.chatPermissionChoiceVersion === choiceVersion) {
+      if (always && !byRule && runtime.chatPermissionChoiceVersion === choiceVersion) {
         runtime.allowToolAlways(scope, toolKey, connection);
       }
       return result;
@@ -488,7 +496,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
             <Button size="xs" onClick={() => answer(true)}>
               {asking.link ? "Open" : "Allow"}
             </Button>
-            {asking.link ? null : (
+            {asking.link || asking.byRule ? null : (
               <Button
                 size="xs"
                 variant="outline"
