@@ -70,7 +70,7 @@ def _rows_of_typed_paths(rows: list) -> list:
     from hub.services.models.catalog_classification import _LOADABLE_MEDIA_GGUF_TASKS
 
     listed = {os.path.realpath(row.path) for row in rows if row.task in _LOADABLE_MEDIA_GGUF_TASKS}
-    listed |= {os.path.dirname(path) for path in listed}
+    listed |= {os.path.dirname(path) for path in listed if os.path.isfile(path)}
     found = []
     for raw in read_local_folders():
         folder = Path(raw)
