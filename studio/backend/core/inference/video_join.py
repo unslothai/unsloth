@@ -31,7 +31,7 @@ _encoding = threading.Lock()
 
 
 class JoinError(ValueError):
-    """The message is written for the person who joins the clips."""
+    pass
 
 
 class JoinStopped(Exception):
@@ -97,7 +97,7 @@ def _read(clip_id: str, number: int) -> Clip:
             turn = display_rotation_degrees(next(src.decode(video)), video)
             width, height = codec.width, codec.height
             aspect = pixel_aspect(video)
-            # A clip that a cloud service cut short with an edit list has more frames than it shows.
+            # A cloud clip cut short by an edit list has more frames than it shows.
             steady = abs(frames / rate - seconds) * rate < Fraction(1, 2)
             layout = None
             copyable = steady and not turn and aspect == 1.0 and codec.name in ("h264", "hevc")

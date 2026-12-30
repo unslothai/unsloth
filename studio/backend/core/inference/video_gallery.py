@@ -44,7 +44,6 @@ logger = get_logger(__name__)
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _JOB_OUTCOME_KEY = "_worker_outcome"
 _job_lock = threading.Lock()
-# New clip id -> the clip it continues, until save() writes it down.
 _continued: dict[str, str] = {}
 _THUMBNAIL_WIDTH = 192
 # A frame PNG is decoded and encoded whole, so refuse anything past 8K square.

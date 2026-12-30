@@ -158,7 +158,6 @@ def test_sound_does_not_drift_over_ten_continued_clips(tmp_path):
     joined = _join(["k9"], with_previous = True).json()
     shown, seconds = _frames(joined["id"])
     assert seconds == pytest.approx(321 / 24, abs = 1e-3)
-    # Nothing is encoded again: the doubled frame lasts one clock tick.
     gaps = [b - a for (a, _), (b, _) in zip(shown, shown[1:])]
     assert len(shown) == 330 and sum(0 < gap < 1e-3 for gap in gaps) == 9
     assert _clicks(joined["id"]) == pytest.approx([0.5 + i * 32 / 24 for i in range(10)], abs = 1e-3)
