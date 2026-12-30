@@ -1507,6 +1507,32 @@ def test_unsloth_import_keeps_chat_downloads(other, monkeypatch, reimport):
     )
 
 
+def test_unsloth_import_keeps_plots_beyond_the_file_card_limit(other, monkeypatch):
+    from core.inference import tools
+
+    folder = other / "sandbox" / "t1"
+    folder.mkdir(parents = True)
+    for i in range(tools._MAX_REPORTED_FILES):
+        (folder / f"{i}.csv").write_bytes(b"data")
+    (folder / "plot.png").write_bytes(b"plot")
+    files, images = tools._created_file_sentinels(str(folder), {}).strip().splitlines()
+    result = {
+        "sessionId": "t1",
+        "text": "",
+        "files": json.loads(files.removeprefix("__FILES__:")),
+        "images": json.loads(images.removeprefix("__IMAGES__:")),
+    }
+    assert result["images"] == ["plot.png"] and all(
+        f["name"] != "plot.png" for f in result["files"]
+    )
+    call = {"type": "tool-call", "toolCallId": "plot", "toolName": "python", "result": result}
+    _add_source_reply(other, monkeypatch, "t1-m2", [call])
+    run_import(unsloth.SOURCE, home = other)
+    tid = thread_id_for(unsloth.SOURCE, "t1")
+    session = studio_db.list_chat_messages(tid)[-1]["content"][0]["result"]["sessionId"]
+    assert (Path(tools.reply_workdir(session)) / "plot.png").read_bytes() == b"plot"
+
+
 @pytest.mark.parametrize("kind", ["relative", "route", "query"])
 def test_unsloth_import_keeps_a_link_without_its_original_tool_call(other, monkeypatch, kind):
     from core.inference import tools
@@ -1719,11 +1745,14 @@ def test_unsloth_project_downloads_only_from_the_selected_install(
             "files": [{"name": "plan.csv"}],
         }
         call = {"type": "tool-call", "toolCallId": "a", "toolName": "python", "result": result}
-        _add_source_reply(other, monkeypatch, "t1-m2", [call])
+        href = f"/api/inference/sandbox/{session}%40{result['folder']}/plan.csv"
+        _add_source_reply(other, monkeypatch, "t1-m2", [call, *_text(f"[plan]({href})")])
     summary = run_import(unsloth.SOURCE, home = other)
     assert summary.missing_documents == ([] if included and not linked else ["plan.csv"])
     tid = _thread(unsloth.SOURCE, "t1")["id"]
-    saved = studio_db.list_chat_messages(tid)[-1]["content"][0]["result"]
+    parts = studio_db.list_chat_messages(tid)[-1]["content"]
+    saved = parts[0]["result"]
+    assert parts[1]["text"] == "[plan](plan.csv)"
     assert "folder" not in saved
     if linked:
         assert "sessionId" not in saved

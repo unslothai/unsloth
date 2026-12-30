@@ -396,15 +396,19 @@ def copy_documents(
         studio_db.remap_chat_thread_document_ids(thread_id, copies)
 
 
-def _relative_routes(text, session):
+def _relative_routes(text, session, folder):
     from core.backup.contents import is_plain_name
     from core.research.citations import _mask_code, _restore_placeholders
+
+    scopes = {session}
+    if session.startswith("project-"):
+        scopes.add(f"{session}@{folder or 0}")
 
     def relative(match):
         path, _, query = match[2].partition("#")[0].partition("?")
         named = parse_qs(query).get("session", [unquote(match[1])])[0]
         if (
-            named != session
+            named not in scopes
             or ":" in path
             or "%2f" in path.lower()
             or not is_plain_name(unquote(path))
@@ -421,6 +425,7 @@ def _relative_routes(text, session):
 def _reply_links(
     message,
     session,
+    folder = None,
     *,
     native_only = False,
 ):
@@ -433,7 +438,7 @@ def _reply_links(
         if not isinstance(text, str) or "]" not in text:
             continue
         if "/api/inference/sandbox/" in text:
-            text = _relative_routes(text, session)
+            text = _relative_routes(text, session, folder)
         if native_only and text == part["text"]:
             continue
         part["text"] = text
@@ -482,7 +487,7 @@ def _file_refs(message, session = None):
         yield (
             None,
             details,
-            set(_reply_links(message, details["sessionId"])) if links else set(),
+            set(_reply_links(message, details["sessionId"], fallback)) if links else set(),
             fallback,
         )
         links = False
@@ -492,15 +497,22 @@ def _file_refs(message, session = None):
             if (
                 isinstance(result, dict)
                 and isinstance(result.get("sessionId"), str)
-                and isinstance(result.get("files"), list)
+                and (
+                    isinstance(result.get("files"), list) or isinstance(result.get("images"), list)
+                )
             ):
+                files, images = result.get("files"), result.get("images")
                 names = {
                     file["name"]
-                    for file in result["files"]
+                    for file in (files if isinstance(files, list) else ())
                     if isinstance(file, dict) and isinstance(file.get("name"), str)
                 }
+                if isinstance(images, list):
+                    names.update(image for image in images if isinstance(image, str))
                 if links:
-                    names.update(_reply_links(message, result["sessionId"]))
+                    names.update(
+                        _reply_links(message, result["sessionId"], result.get("folder", fallback))
+                    )
                     links = False
                 if part.get("toolName") == "edit_file" and isinstance(result.get("text"), str):
                     receipt = re.match(
