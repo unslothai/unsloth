@@ -365,7 +365,7 @@ export function useMediaGenerationPresets<Params extends object>({
       const previousClaim = formClaim.current;
       const claim = claimForm(formClaim);
       try {
-        const copy = trimmed === DEFAULT_PRESET_NAME && kind !== "training";
+        const copy = trimmed === DEFAULT_PRESET_NAME;
         const saved = await upsertMediaGenerationPreset(kind, preset, copy);
         if (saved.name) {
           name = saved.name;

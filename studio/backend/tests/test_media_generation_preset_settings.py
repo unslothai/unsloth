@@ -697,7 +697,7 @@ def test_a_save_of_another_server_on_this_home_is_kept(monkeypatch, save, read):
     assert read() == {"ours", "theirs"}
 
 
-@pytest.mark.parametrize("kind", ["image", "video"])
+@pytest.mark.parametrize("kind", ["image", "video", "training"])
 def test_save_copy_allocates_a_name_from_stored_presets(monkeypatch, kind):
     client = _client(monkeypatch)
     url = f"/api/settings/generation-presets/{kind}"

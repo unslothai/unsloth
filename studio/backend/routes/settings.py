@@ -704,9 +704,9 @@ def upsert_custom_video_generation_preset(
 
 @_account_settings_router.put("/generation-presets/training/custom")
 def upsert_custom_training_preset(
-    payload: TrainingPreset, current_subject: str = Depends(get_current_subject)
-) -> dict[str, bool]:
-    return _upsert_custom_generation_preset("training", payload)
+    payload: TrainingPreset, current_subject: str = Depends(get_current_subject), copy: bool = False
+) -> dict[str, bool | str]:
+    return _upsert_custom_generation_preset("training", payload, copy)
 
 
 @_account_settings_router.delete("/generation-presets/{kind}/custom")
