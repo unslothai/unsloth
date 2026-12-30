@@ -207,7 +207,7 @@ function contradicts(
 const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
 const QUANTITY = /^\p{N}/u;
-const REFERS_BACK = /(?<!\p{L})(?:its?|this|they|these|their|same)(?!\p{L})/iu;
+const REFERS_BACK = /(?<!\p{L})(?:its?|s?he|his|hers?|this|they|these|their|same)(?!\p{L})/iu;
 
 const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{L}+)?/gu;
 
