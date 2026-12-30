@@ -25,7 +25,6 @@ DIR_ENV = "UNSLOTH_COSMOS3_TRANSFER_DIR"
 SETUP_DIRNAME = "cosmos3_sim_transfer"
 RECORD_NAME = "setup.json"
 RECORD_VERSION = 1
-# The sources fetched so far, so that a repeated setup removes those of the one that did not end.
 FETCHED_NAME = "setup.fetched.json"
 TRANSFORMER_INDEX = "transformer/diffusion_pytorch_model.safetensors.index.json"
 # Wan-AI's original Wan2.2 VAE (fp32 state dict, loaded weights-only).
@@ -358,7 +357,6 @@ def _outputs(root: Path) -> list[Path]:
 
 
 def _discard_unrecorded_outputs(root: Path) -> None:
-    """Without a record the outputs of an earlier setup are of no use."""
     if (root / RECORD_NAME).exists():
         return
     for path in _outputs(root):
@@ -386,7 +384,6 @@ def _source(repo_dir: Optional[Path], revision: str, filename: str) -> Optional[
 
 
 def _read_fetched(root: Path) -> list[Any]:
-    """The ``_source`` of each; only compared, never used as a path."""
     try:
         fetched = json.loads((root / FETCHED_NAME).read_text(encoding = "utf-8"))
         return [s for s in fetched if s] if isinstance(fetched, list) else []
@@ -462,7 +459,6 @@ def _remove_cached(path: str, repo_dir: Optional[Path] = None) -> None:
 
 
 def _remove_blob(blob: Path, repo_dir: Path) -> None:
-    """A file in the shared store goes only when no other repo links it."""
     from hub.services.models.deletion import _is_own_blob, _unlink_variant_blob
     if _is_own_blob(blob, repo_dir):
         _unlink_variant_blob(blob, repo_dir.parent)
@@ -663,8 +659,6 @@ class RestyleSetup:
         try:
             self._write_outputs(root, local, shard_names, transformer_bytes, weights, revision)
         except BaseException:
-            # No record means no usable setup: drop the outputs, which would be unreachable. What cannot be
-            # removed now is removed by the next setup.
             with contextlib.suppress(OSError):
                 _discard_unrecorded_outputs(root)
             raise

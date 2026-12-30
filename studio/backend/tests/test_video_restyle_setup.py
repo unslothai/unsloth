@@ -564,9 +564,6 @@ def test_setup_cleans_only_the_cache_it_checked(tmp_path, clean_env, monkeypatch
 
 
 class _StoredHub(_FakeHub):
-    """_FakeHub with the files where huggingface_hub puts them: linked into its shared store, or, where Windows
-    allows no links, moved into the snapshot."""
-
     def __init__(
         self,
         tmp_path,
@@ -608,7 +605,6 @@ class _StoredHub(_FakeHub):
         return str(self.store(repo, revision, filename, source.read_bytes()))
 
     def payloads(self):
-        """Sizes of the real files, without the store's own small ones."""
         own = (".lock", ".refs", ".huggingface-shared-blobs")
         files = (p for p in self.cache.rglob("*") if p.is_file() and not p.is_symlink())
         return sorted(
@@ -784,7 +780,6 @@ def test_a_setup_that_ended_in_the_8bit_copy_can_be_repeated(
         phase = "cancelled" if ended == "cancel" else "error"
         assert runner.start(background = False)["phase"] == phase
         assert [p.name for p in clean_env.iterdir()] == [rs.FETCHED_NAME]
-        # The repeated setup does not download again, and still removes all that the first one fetched.
         assert len(hub.payloads()) == 3
     assert runner.start(background = False)["phase"] == "done"
     assert not os.path.lexists(work) and (clean_env / rs.MODEL_Q8).read_bytes() == b"GGUF"
