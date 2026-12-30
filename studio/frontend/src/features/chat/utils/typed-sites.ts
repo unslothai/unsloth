@@ -29,7 +29,7 @@ export function suggestedSites(text: string): string[] {
   for (const token of text.split(/[\s<>"(){}‘’“”\[\]`]+/u)) {
     if (sites.size === 8) break;
     const link = Math.max(0, token.search(/https?:\/\//i));
-    const value = token.slice(link).replace(/^[*_~]+|[.,!?。！？*_~]+$/gu, "");
+    const value = token.slice(link).replace(/^[*_~',;:，；：、]+|[.,;:'!?。，；：、！？*_~]+$/gu, "");
     if (!value.includes(".") && !value.includes("。")) continue;
     try {
       const url = new URL(
@@ -41,6 +41,7 @@ export function suggestedSites(text: string): string[] {
         !["http:", "https:"].includes(url.protocol)
       )
         continue;
+      if (!/^[a-z0-9.-]+$/.test(url.hostname)) continue;
       if (!url.hostname.includes(".") || /^\d+(\.\d+)*$/.test(url.hostname))
         continue;
       if (

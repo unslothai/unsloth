@@ -126,6 +126,10 @@ test("a link written straight after other words can be selected", async () => {
     ["请阅读https://iana.org.evil.test/", ["iana.org.evil.test"]],
     ["请阅读https://alice:secret@iana.org/", []],
     ["https://iana.org/?next=https://example.com/", ["iana.org"]],
+    ["Read 'https://iana.org' and 'example.com'", ["iana.org", "example.com"]],
+    ["Read https://iana.org; then https://example.com: now", ["iana.org", "example.com"]],
+    ["请阅读https://iana.org，谢谢", []],
+    ["https://bücher.example", ["xn--bcher-kva.example"]],
   ] as const) {
     assert.deepEqual(page.suggestedSites(text), sites, text);
   }
