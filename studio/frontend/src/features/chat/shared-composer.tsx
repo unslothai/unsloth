@@ -2045,7 +2045,9 @@ export function SharedComposer({
         if (ownConfig.speculativeType == null && !targetIsMlx) {
           saveSpeculativeType(effectiveSpeculativeType);
         }
-        persistGpuMemoryModeOnLoad(resp, effectiveGpuMemoryMode);
+        if (ownConfig.gpuMemoryMode !== "manual") {
+          persistGpuMemoryModeOnLoad(resp, effectiveGpuMemoryMode);
+        }
         const compareOffload = offloadWarning(offloadCountsFrom(resp));
         if (compareOffload) {
           toast.warning(
