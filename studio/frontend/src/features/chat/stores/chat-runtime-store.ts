@@ -1177,13 +1177,13 @@ function appsDefaultSave(enabled: boolean, ids: string[] | undefined, defaults: 
     const idsChanged = raw !== undefined && raw !== readStorageValue(CHAT_MCP_SERVER_IDS_KEY);
     // First: other windows read the list when the switch below publishes.
     if (raw !== undefined) persistGlobalSetting(CHAT_MCP_SERVER_IDS_KEY, raw);
-    rememberModelPill(CHAT_MCP_ENABLED_KEY, enabled);
+    rememberModelPill(CHAT_MCP_ENABLED_KEY, enabled, params.checkpoint);
     const changed = idsChanged || mcpEnabledForChat !== enabled;
     persistGlobalSetting(CHAT_MCP_ENABLED_KEY, String(enabled), changed, true, params.checkpoint);
     // Research left on as the default would pause MCP in the next new chat.
     if (researchSetSince) defaults = { mcpEnabledForChat: enabled };
     else if (enabled) {
-      rememberModelPill(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
+      rememberModelPill(CHAT_DEEP_RESEARCH_ENABLED_KEY, false, params.checkpoint);
       persistGlobalSetting(CHAT_DEEP_RESEARCH_ENABLED_KEY, "false", deepResearchEnabled, false);
     }
     if (globalThreadScopedDefaults) globalThreadScopedDefaults = { ...globalThreadScopedDefaults, ...defaults };
@@ -1588,9 +1588,12 @@ let modelPillsAppliedFor: string | null = null;
 let modelPillsUnderneath: ModelPills = {};
 let pillsUnpairedOn: string | null = null;
 
-function rememberModelPill(storageKey: string, value: boolean): void {
+function rememberModelPill(
+  storageKey: string,
+  value: boolean,
+  checkpoint = useChatRuntimeStore.getState().params.checkpoint,
+): void {
   const key = MODEL_PILL_BY_STORAGE_KEY.get(storageKey);
-  const checkpoint = useChatRuntimeStore.getState().params.checkpoint;
   if (!key || !checkpoint) return;
   saveModelPills(checkpoint, { ...loadModelPills()[checkpoint], [key]: value });
   // On New chat the click also set the installation default.

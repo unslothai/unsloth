@@ -904,3 +904,21 @@ test("Research turned on after MCP while the project is being read stays the def
     state().setMcpEnabledForChat(false);
   }
 });
+
+test("MCP set while the project is being read is remembered for the model it was set on", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const { gate, settle } = await projectApps(t, store, { plain: null });
+  const state = store.getState;
+  const use = (checkpoint: string) => store.setState({ params: { ...state().params, checkpoint } });
+  let release = () => {};
+  gate.hold = new Promise((resolve) => (release = resolve));
+  use("org/a");
+  state().setActiveProjectId("plain");
+  state().setMcpEnabledForChat(true);
+  use("org/b");
+  release();
+  await settle();
+  const pills = JSON.parse(storage.get("unsloth_chat_pills_by_model") ?? "{}");
+  assert.equal(pills["org/a"]?.mcpEnabledForChat, true);
+  assert.equal(pills["org/b"], undefined);
+});
