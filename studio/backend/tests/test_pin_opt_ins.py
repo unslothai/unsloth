@@ -6049,7 +6049,11 @@ def test_early_uploads_stay_on_beside_the_pictures_of_muse_glimmer(tmp_path, lin
     tight = [*PICTURES, "--no-mmproj-offload", "--fit", "on", "--fit-target", "512"]
     card = dict(arch = "muse-glimmer", cuda_sm = 86)
 
-    def value(args = tight, env = None, **kw):
+    def value(
+        args = tight,
+        env = None,
+        **kw,
+    ):
         return _run(binary, args, env = env, **{**card, **kw})[1].get(HEADROOM)
 
     assert value() == "384"
