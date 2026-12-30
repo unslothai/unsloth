@@ -186,6 +186,7 @@ function bestSentence(
   wanted: Iterable<string>,
   sentences: readonly IndexedSentence[],
   singleNumber?: string,
+  subject?: string,
 ) {
   let best: IndexedSentence | undefined;
   let most = 1;
@@ -206,14 +207,20 @@ function bestSentence(
       conflict = shared;
   }
   if (!best) return null;
-  if (singleNumber) {
-    if (best.found.has(singleNumber)) {
-      // A price for another plan must not outweigh a closer match on words.
-      if (conflict > most - 2) return null;
-      most--;
-    } else if (HAS_NUMBER.test(best.sentence)) return null;
+  let support = 0;
+  if (singleNumber && best.found.has(singleNumber)) {
+    // A price for another plan must not outweigh a closer match on words.
+    if (conflict > most - 2) return null;
+    support = most;
+  } else if (singleNumber && HAS_NUMBER.test(best.sentence)) {
+    if (!subject || numberSubjects(best.sentence).includes(subject)) return null;
   }
-  return { sentence: best.sentence.trim(), support: most };
+  return { sentence: best.sentence.trim(), support };
+}
+
+function numberSubjects(text: string): string[] {
+  const labels = /(?<![\p{L}\p{M}])(?:[\p{L}\p{M}]+|(?:section|chapter|article|year|page|part)\s+)(?=\p{N})/gu;
+  return text.normalize("NFKC").toLowerCase().match(labels)?.map((s) => s.trim()) ?? [];
 }
 
 const NEGATION =
@@ -257,30 +264,34 @@ function passageMatcher(
     let most = MIN_SHARE;
     const numbers = wanted.filter((term) => HAS_NUMBER.test(term));
     const single = numbers.length === 1 ? numbers[0] : undefined;
+    const subject = single && numberSubjects(sentence)[0];
+    const negative = NEGATION.test(sentence);
     let bestSupport = 0;
-    let highlight = "";
     for (const passage of indexed) {
       let held = 0;
       for (let i = 0; i < wanted.length; i++)
         if (passage.terms.has(wanted[i]!)) held += weights[i]!;
       const share = held / total;
       if (share < most || (single && !passage.terms.has(single))) continue;
-      const match = single ? bestSentence(wanted, passage.sentences(), single) : null;
-      if (single && !match) continue;
-      const support = match?.support ?? 0;
+      let support = 0;
+      if (single) {
+        const match = bestSentence(wanted, passage.sentences(), single, subject);
+        if (!match || negative !== NEGATION.test(match.sentence)) continue;
+        support = match.support;
+      }
       if (share === most && best) {
         if (support < bestSupport || (support === bestSupport && best.number < passage.number))
           continue;
       }
-      highlight = match?.sentence ?? "";
       [best, most, bestSupport] = [passage, share, support];
     }
     if (!best) return null;
     if (!single) {
       if (numbers.some((term) => !best.terms.has(term))) return null;
-      highlight = bestSentence(wanted, best.sentences())?.sentence ?? "";
+      const highlight = bestSentence(wanted, best.sentences())?.sentence ?? "";
+      if (negative !== NEGATION.test(highlight)) return null;
     }
-    return NEGATION.test(sentence) === NEGATION.test(highlight) ? best.number : null;
+    return best.number;
   };
 }
 

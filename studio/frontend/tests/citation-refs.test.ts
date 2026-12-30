@@ -271,9 +271,26 @@ test("a matching price cannot outweigh a better match for the plan", () => {
   }
 });
 
-test("a number that names the subject keeps its citation when the supporting sentence has no number", () => {
+test("direct evidence beats a numberless or negated sentence", () => {
+  const claim = "The Basic subscription plan costs $45 per month.";
+  const direct = "Basic subscription plan. It costs $45 per month.";
+  for (const wrong of [
+    "Basic subscription plan costs are calculated per month. The Family plan costs $45.",
+    "The Basic subscription plan never costs $45 per month.",
+  ]) {
+    for (const pair of [[direct, wrong], [wrong, direct]]) {
+      const passages = pair.map((text, i) => ({ number: i + 1, text }));
+      assert.equal(addMissingCitations(claim, passages), claim + ` [${pair.indexOf(direct) + 1}]`);
+    }
+  }
+});
+
+test("a number naming the subject need not be repeated in the supporting sentence", () => {
   for (const [claim, text] of [
     ["Qwen3 supports tool calling and long context windows.", "Qwen3 is a model family. It supports tool calling and long context windows."],
+    ["Qwen3 supports tool calling and long context windows.", "Qwen3 is a model family. It supports tool calling and long context windows with up to 128K tokens."],
+    ["Section 7 lets the tenant end the lease early after giving written notice.", "Section 7. Termination\nThe tenant may end the lease early after giving 30 days of written notice."],
+    ["Revenue grew strongly in fiscal year 2023 thanks to cloud subscriptions.", "Fiscal year 2023 results. Revenue grew strongly by 15% thanks to cloud subscriptions."],
     ["Revenue grew strongly in fiscal year 2023 thanks to cloud subscriptions.", "Fiscal year 2023 results. Revenue grew strongly thanks to cloud subscriptions."],
     ["Section 7 lets the tenant end the lease early after giving written notice.", "Section 7. Termination\nThe tenant may end the lease early after giving written notice."],
   ]) assert.equal(addMissingCitations(claim, [{ number: 1, text }]), claim + " [1]");
