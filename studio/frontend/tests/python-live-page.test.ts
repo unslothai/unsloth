@@ -67,6 +67,21 @@ test("a saved page uses the same HTML decoding as the file preview", async () =>
   assert.deepEqual(await loadSavedPage([PAGE], read), { ...PAGE, source });
 });
 
+test("an oversized or unreadable page never resolves to a later file of the same name", async () => {
+  for (const file of [
+    { name: "beam.html", size: 8 * 1024 * 1024 + 1 },
+    { name: "beam.html", size: 5, version: "unavailable" },
+    { name: "detail.html", otherPages: { "beam.html": "too-large" } },
+  ]) {
+    const result = { text: "", images: [], sessionId: "chat", files: [file] };
+    const messages = [{ id: "m", parts: [{ type: "tool-call", toolName: "python", result }] }];
+    const pages = savedPages("beam.html", messages, "m", 1);
+    assert.ok(pages);
+    const fault = await loadSavedPage(pages, async () => new Response("replacement"));
+    assert.equal(fault, file.version ? "fileMissing" : "fileTooLarge");
+  }
+});
+
 test("a page is loaded in its version, or not at all", async () => {
   const asked: string[] = [];
   const answer = (status: number) => async (address: string) => {

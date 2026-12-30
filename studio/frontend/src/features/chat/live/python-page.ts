@@ -10,10 +10,11 @@ import {
 } from "../../../components/assistant-ui/sandbox-files.ts";
 import { embedSandboxImages } from "../../../components/assistant-ui/sandbox-html-images.ts";
 import type { SandboxHtmlTarget } from "../../../components/assistant-ui/sandbox-html-open.ts";
+import { EXTERNAL_PAGE_MAX_BYTES } from "../../../components/assistant-ui/sandbox-html-preview.ts";
 import { findLiveFences } from "./live-fences.ts";
 import { fileNameOf, pageFileName } from "./live-text.ts";
 
-export type SavedPage = SandboxHtmlTarget & { version?: string };
+export type SavedPage = SandboxHtmlTarget & { version?: string; fault?: PageFault };
 export type LoadedPage = SavedPage & { source: string };
 export type PageFault = "fileMissing" | "fileTooLarge" | "failed";
 
@@ -28,9 +29,16 @@ function listedFiles(part: unknown): SavedPage[] {
   if (typeof toolName !== "string" || !SANDBOX_FILE_TOOLS.has(toolName) || !isSandboxToolResult(result)) return [];
   const sessionId = folderSession(result);
   const { files } = result as { files?: SandboxFile[] | null };
-  const page = (file: string, version?: string | null) =>
-    typeof version === "string" && VERSION_RE.test(version) ? { sessionId, file, version } : { sessionId, file };
-  const pages = (files ?? []).map(({ name, version }) => page(name, version));
+  const page = (file: string, version?: string | null, size?: number | null): SavedPage => {
+    if (version === "too-large" || (size ?? 0) > EXTERNAL_PAGE_MAX_BYTES) {
+      return { sessionId, file, fault: "fileTooLarge" };
+    }
+    if (version === undefined) return { sessionId, file };
+    return typeof version === "string" && VERSION_RE.test(version)
+      ? { sessionId, file, version }
+      : { sessionId, file, fault: "fileMissing" };
+  };
+  const pages = (files ?? []).map(({ name, version, size }) => page(name, version, size));
   const other = files?.[0]?.otherPages;
   if (other && typeof other === "object" && !Array.isArray(other)) {
     for (const [name, version] of Object.entries(other)) pages.push(page(name, version));
@@ -101,6 +109,7 @@ export async function loadSavedPage(
 ): Promise<LoadedPage | PageFault> {
   try {
     for (const page of pages) {
+      if (page.fault) return page.fault;
       const { sessionId, file, version } = page;
       const query = new URLSearchParams({ session_id: sessionId, filename: file, ...(version && { version }) });
       const response = await fetchFile(`/api/inference/sandbox-page?${query}`);

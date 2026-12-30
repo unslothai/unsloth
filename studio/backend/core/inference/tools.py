@@ -13999,14 +13999,17 @@ def _is_page(name: str) -> bool:
     return name.lower().endswith(_PAGE_SUFFIXES)
 
 
-def _page_version(workdir: "str | None", name: str, size: "int | None") -> "str | None":
-    if not workdir or size is None or size > _SANDBOX_PAGE_MAX_BYTES:
-        return None
+def _page_version(workdir: "str | None", name: str, size: "int | None") -> str:
+    # Omitting a version tells older replies to load the current file by name.
+    if not workdir or size is None:
+        return "unavailable"
+    if size > _SANDBOX_PAGE_MAX_BYTES:
+        return "too-large"
     try:
         page = _read_changed_file(workdir, name, size)
     except OSError:
-        return None
-    return hashlib.sha256(page).hexdigest() if len(page) == size else None
+        return "unavailable"
+    return hashlib.sha256(page).hexdigest() if len(page) == size else "unavailable"
 
 
 def _file_entry(
@@ -27749,9 +27752,13 @@ def _created_file_sentinels(
     budget = file_history.CALL_BUDGET_BYTES
     for name in dict.fromkeys([*pages, *html]):
         size = after[name][1]
-        if size <= min(budget, _SANDBOX_PAGE_MAX_BYTES):
+        if size > _SANDBOX_PAGE_MAX_BYTES:
+            versions[name] = "too-large"
+        elif size <= budget:
             versions[name] = _page_version(workdir, name, size)
             budget -= size
+        else:
+            versions[name] = "unavailable"
     for name in listed:
         try:
             size = os.stat(os.path.join(workdir, name)).st_size
@@ -27761,7 +27768,7 @@ def _created_file_sentinels(
     # File cards are capped; a live block can still name a page beyond the cap.
     if len(listed) < len(changed) and html:
         shown = set(listed)
-        other = {name: versions.get(name) for name in html if name not in shown}
+        other = {name: versions[name] for name in html if name not in shown}
         if other:
             entries[0]["otherPages"] = other
 

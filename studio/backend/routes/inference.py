@@ -36672,11 +36672,6 @@ async def _proxy_to_external_provider(
         )
     run_studio_tool_loop = bool(external_studio_tools)
     _refuse_unused_mcp_image(_mcp_image, _catalog_names(external_studio_tools))
-    if run_studio_tool_loop:
-        # Check after the catalog is known: MCP with no tools skips the loop and needs no channel.
-        _reject_confirm_gate_without_channel(
-            payload, _ui_events, monitor_id, _catalog_names(external_studio_tools)
-        )
     _tools_beside_guide = external_studio_tools
     if _asks_for_live_pages(payload):
         _tools_beside_guide = [
@@ -36721,6 +36716,10 @@ async def _proxy_to_external_provider(
     if _live_guide and run_studio_tool_loop:
         external_studio_tools = _tools_beside_guide
         run_studio_tool_loop = bool(external_studio_tools)
+    if run_studio_tool_loop:
+        _reject_confirm_gate_without_channel(
+            payload, _ui_events, monitor_id, _catalog_names(external_studio_tools)
+        )
     _external_fit_tools = external_studio_tools or payload.tools
     _date_asks_server = (
         not _live_guide

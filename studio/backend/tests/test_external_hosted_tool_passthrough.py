@@ -128,9 +128,15 @@ def _payload(**overrides):
     return ChatCompletionRequest(**base)
 
 
-def _run(inf, payload):
+def _run(
+    inf,
+    payload,
+    request = None,
+):
     async def go():
-        resp = await inf._proxy_to_external_provider(payload, _request(), current_subject = "t")
+        resp = await inf._proxy_to_external_provider(
+            payload, request or _request(), current_subject = "t"
+        )
         return [chunk async for chunk in resp.body_iterator]
 
     return _drive(go())
@@ -380,6 +386,27 @@ def test_the_page_guide_can_replace_the_only_studio_tool(monkeypatch, provider):
     assert not sent.get("tools")
     if provider == "llama_cpp":
         assert sent["messages"][0]["content"].endswith("Keep it brief.")
+
+
+def test_only_tools_left_after_the_page_guide_require_a_confirmation_channel(monkeypatch):
+    from fastapi import HTTPException
+
+    inf = _install(monkeypatch, "openai")
+    request = _request()
+    request.headers.clear()
+    options = dict(
+        enable_tools = True,
+        run_tools_locally = True,
+        permission_mode = "ask",
+        live_replies = True,
+        live_pages = "offline",
+    )
+    with pytest.raises(HTTPException) as exc:
+        _run(inf, _payload(**options, enabled_tools = ["python", "render_html"]), request)
+    assert exc.value.status_code == 400 and "X-Unsloth-Events" in str(exc.value.detail)
+    _run(inf, _payload(**options, enabled_tools = ["render_html"]), request)
+    sent = FakeExternalClient.last["passthrough"]
+    assert "html live" in str(sent["messages"]) and not sent.get("tools")
 
 
 def test_a_hosted_code_execution_is_not_dropped(monkeypatch):

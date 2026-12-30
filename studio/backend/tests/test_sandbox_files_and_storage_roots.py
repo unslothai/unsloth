@@ -939,6 +939,9 @@ def test_only_pages_inside_the_folder_and_up_to_8_mb_come_from_the_page_route(
     limit = 8 * 1024 * 1024
     (workdir / "fits.HTM").write_bytes(b"x" * limit)
     (workdir / "large.html").write_bytes(b"x" * (limit + 1))
+    output = tools._created_file_sentinels(str(workdir), {})
+    files = json.loads(output.partition("__FILES__:")[2])
+    assert next(f for f in files if f["name"] == "large.html")["version"] == "too-large"
 
     def status(filename, version = None):
         params = {"session_id": session, "filename": filename}
