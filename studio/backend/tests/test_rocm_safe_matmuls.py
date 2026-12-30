@@ -59,13 +59,16 @@ def zoo(tmp_path, monkeypatch):
     package.mkdir()
     (package / "__init__.py").write_text("raise RuntimeError('the package was imported')")
     (package / "rocm_gemm_tables.py").write_text(TABLES.format(body = "pass"))
-    monkeypatch.delitem(sys.modules, "unsloth_zoo", raising = False)
+    for name in [n for n in sys.modules if n.partition(".")[0] == "unsloth_zoo"]:
+        monkeypatch.delitem(sys.modules, name)
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.setenv(LIBPATH, "")
     monkeypatch.delenv(LIBPATH)
     monkeypatch.setattr(rocm_blas_env, "_PROTECTED", [], raising = False)
     monkeypatch.setattr(rocm_blas_env, "_SETTING", {}, raising = False)
-    return package
+    yield package
+    for name in [n for n in sys.modules if n.partition(".")[0] == "unsloth_zoo"]:
+        del sys.modules[name]
 
 
 def test_the_safe_tables_are_set_before_the_card_is_used(zoo):
@@ -107,6 +110,48 @@ def test_an_older_unsloth_zoo_changes_nothing(zoo):
     assert rocm_bf16_supported(torch) is True
     assert rocm_blas_env.protect_torch_matmuls(torch) is None
     assert torch.events == [("card used", None)]
+
+
+ZOO = """
+import torch
+from . import rocm_gemm_tables as tables
+tables.protect(torch, ["gfx1201"])
+tables.check_late(torch)
+"""
+CHECK = """
+def check_late(torch_module, environ = None, say = print):
+    torch_module.events.append(("matmul", threading.current_thread().name))
+"""
+
+
+@pytest.mark.parametrize("used", [True, False])
+def test_the_first_import_of_unsloth_zoo_runs_no_matmul(zoo, monkeypatch, used):
+    """The compile warm-up imports it beside a picture: on a full card that matmul ended the server."""
+    import threading
+
+    from core.inference import diffusion_bg_compile as bg
+
+    tables = "import threading" + TABLES.format(body = "pass") + CHECK
+    (zoo / "rocm_gemm_tables.py").write_text(tables)
+    (zoo / "__init__.py").write_text(ZOO)
+    (zoo / "temporary_patches").mkdir()
+    (zoo / "temporary_patches" / "__init__.py").write_text("")
+    (zoo / "temporary_patches" / "utils.py").write_text("")
+    torch = fake_torch("gfx1201")
+    torch.cuda.is_initialized = lambda: True
+    torch.cuda.max_memory_allocated = lambda _i: 512 if used else 0
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    assert rocm_blas_env.protect_torch_matmuls(torch) == "tables"
+    warm = threading.Thread(target = bg.warm_engage_imports, name = "warm-up")
+    warm.start()
+    warm.join(60)
+    assert "unsloth_zoo.temporary_patches.utils" in sys.modules
+    assert [e[0] for e in torch.events] == ["protect", "protect"]
+    # Read by the first matmul, then taken out for child programs that bring another ROCm.
+    assert os.environ.get(LIBPATH) == (None if used else "/safe/tables")
+    from unsloth_zoo import rocm_gemm_tables
+
+    assert rocm_gemm_tables is sys.modules["unsloth_zoo.rocm_gemm_tables"]
 
 
 def test_a_failing_table_file_does_not_stop_the_load(zoo):

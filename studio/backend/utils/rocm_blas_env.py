@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import sys
 import threading
 from typing import Any, MutableMapping, Optional, Sequence
 
@@ -36,6 +37,29 @@ def _gemm_tables_module() -> Optional[Any]:
     return None
 
 
+def _hand_to_unsloth_zoo(tables: Any) -> None:
+    """unsloth_zoo's import asks with a matmul whether its tables came too late. Set here, they did not, and a thread
+    without library handles that multiplies on a full card ends the process."""
+
+    def check_late(
+        torch: Any,
+        environ: Optional[MutableMapping[str, str]] = None,
+        **_: Any,
+    ) -> None:
+        try:
+            cuda = torch.cuda
+            used = cuda.is_initialized() and any(
+                cuda.max_memory_allocated(i) for i in range(int(cuda.device_count()))
+            )
+        except Exception:  # noqa: BLE001 - perhaps not read yet: the setting stays
+            return
+        if used:
+            strip_torch_blas_env(os.environ if environ is None else environ)
+
+    tables.check_late = check_late
+    sys.modules.setdefault("unsloth_zoo.rocm_gemm_tables", tables)
+
+
 def protect_torch_matmuls(torch: Any) -> Optional[str]:
     """Call before this process's first Radeon matmul: ROCm reads the setting only once; never raises."""
     if _PROTECTED:
@@ -54,6 +78,8 @@ def protect_torch_matmuls(torch: Any) -> Optional[str]:
                     if how in ("tables", "rocblas"):
                         names = (HIPBLASLT_LIBPATH_ENV, "ROCBLAS_USE_HIPBLASLT")
                         _SETTING.update({k: os.environ[k] for k in names if k in os.environ})
+                    if how == "tables" and "unsloth_zoo" not in sys.modules:
+                        _hand_to_unsloth_zoo(tables)
         except Exception as exc:  # noqa: BLE001 - the matmuls run as they did before
             logger.warning("ROCm matmul kernels left as they are: %r", exc)
         _PROTECTED.append(how)
