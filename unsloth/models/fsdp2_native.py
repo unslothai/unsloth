@@ -4707,7 +4707,6 @@ def _split_mixed_param_groups(optimizer):
         optimizer.param_groups[:] = split_param_groups(groups)
     layouts = optimizer.__dict__.get("_legacy_layouts")
     if layouts:
-        # Older Muon checkpoints had their own groups split the same way.
         layouts[:] = [
             [
                 (g["use_muon"], g["params"])
@@ -5591,7 +5590,6 @@ def native_load_optimizer(
 
 
 def _dcp_muon_routes(inner, directory):
-    """The two routes of a Muon checkpoint, read off the names of its state tensors."""
     if not hasattr(inner, "routed_as_saved"):
         return {}
     routes = {}

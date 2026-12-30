@@ -1388,8 +1388,6 @@ def _adamw_only_ids(
     heads = None,
     filters = None,
 ):
-    # legacy: routing before norms, biases, task heads and convolutions moved to AdamW.
-    # heads / filters = False: task heads / convolutions and one-row gates stay on Muon.
     ids = set(_embedding_weight_ids(model))
     if heads is None:
         heads = not legacy
@@ -1792,8 +1790,7 @@ class UnslothMuon(torch.optim.Optimizer):
             )
         defaults = {"lr": lr, "weight_decay": weight_decay}
         super().__init__(groups, defaults)
-        # Newest first: a checkpoint loads through the first layout that matches it. Every pipeline stage keeps
-        # the same number of layouts, also those equal to its groups: portable_resume compares them across stages.
+        # Newest first: the first matching layout loads; every stage keeps all layouts, even those equal to its groups.
         self._legacy_layouts = legacy_layouts
 
     def __setstate__(self, state):
@@ -1858,7 +1855,6 @@ class UnslothMuon(torch.optim.Optimizer):
         saved,
         names = None,
     ):
-        """Within it the groups are those of a checkpoint saved when some AdamW weights of today were on Muon."""
         if names is not None and any(isinstance(n, str) for g in saved for n in g["params"]):
             routes = {n: g["use_muon"] for g in saved if "use_muon" in g for n in g["params"]}
 
@@ -1876,7 +1872,6 @@ class UnslothMuon(torch.optim.Optimizer):
         return contextlib.nullcontext() if legacy is None else self._regrouped(legacy)
 
     def older_param_groups(self):
-        """This run's groups as each older routing would have built them, newest first."""
         return [self._groups_of(layout) for layout in self.__dict__.get("_legacy_layouts", [])]
 
     def _groups_of(self, legacy):
@@ -1904,7 +1899,6 @@ class UnslothMuon(torch.optim.Optimizer):
             self.param_groups = current
             raise
         where = {id(p): g for g in self.param_groups for p in g["params"]}
-        # Each saved group's index, for portable_resume.remap_scheduler_state.
         count = len(self.param_groups)
         origin, saved = self.__dict__.get("_unsloth_portable_groups") or (range(count), count)
         index = {id(g): i for g, i in zip(self.param_groups, origin)}

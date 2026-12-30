@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""optim = "muon" trains convolutions and one-row gates with AdamW; every other weight keeps its optimizer."""
-
 import copy
 
 import pytest
@@ -51,7 +49,6 @@ def _step(
 ):
     g = torch.Generator().manual_seed(seed)
     for p in model.parameters():
-        # Filters and gates with gradients of very different sizes.
         p.grad = torch.randn(p.shape, generator = g) * torch.logspace(-6, 0, len(p)).view(
             -1, *[1] * (p.ndim - 1)
         )
@@ -110,7 +107,6 @@ def test_lora_stays_on_muon():
     model.lora_B = torch.nn.Parameter(torch.randn(16, 1))
     model.lora_A_experts = torch.nn.Parameter(torch.randn(4, 1, 16))
     model.lora_B_experts = torch.nn.Parameter(torch.randn(4, 16, 1))
-    # PEFT builds the LoRA of a convolution from convolutions.
     model.conv1d = torch.nn.Module()
     model.conv1d.lora_A = torch.nn.ModuleDict({"default": torch.nn.Conv1d(16, 4, 4, bias = False)})
     model.conv1d.lora_B = torch.nn.ModuleDict({"default": torch.nn.Conv1d(4, 16, 1, bias = False)})
@@ -132,7 +128,6 @@ def test_models_without_such_layers_keep_their_groups():
 
 
 def _older(model):
-    """The optimizer of a run from before filters and gates moved to AdamW."""
     names = {id(p): n for n, p in model.named_parameters()}
     ids = {i for i in M._adamw_only_ids(model) if names[i] not in ON_ADAMW}
     return _muon(model, ids)
@@ -199,7 +194,6 @@ def one_rank(tmp_path):
 
 
 def test_an_older_checkpoint_resumes_when_shards_split_the_groups(one_rank):
-    # Tensor parallel puts sharded and whole weights into groups of their own once the optimizer is built.
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.tensor import Replicate, distribute_tensor
 
@@ -231,7 +225,6 @@ def test_an_older_checkpoint_resumes_when_shards_split_the_groups(one_rank):
 
 
 def test_an_older_one_device_checkpoint_names_its_weights_on_pipeline_stages(monkeypatch):
-    # A stage holds a part of the weights, and here only the first one holds filters and gates.
     def build(*stages):
         torch.manual_seed(0)
         model = torch.nn.ModuleDict(
@@ -280,7 +273,6 @@ def test_an_older_one_device_checkpoint_names_its_weights_on_pipeline_stages(mon
 
 
 def test_the_schedule_resumes_when_the_filters_open_a_new_group():
-    # Without trained embeddings the older run had no AdamW group with weight decay.
     def build(older):
         torch.manual_seed(0)
         model = torch.nn.Sequential(torch.nn.Linear(16, 16), torch.nn.Conv1d(16, 16, 4))
