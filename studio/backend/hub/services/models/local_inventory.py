@@ -2268,7 +2268,7 @@ def _one_file_rows_by_their_model(models: List[LocalModelInfo]) -> List[LocalMod
         return models
     listed: dict[str, bool] = {}
     for row in models:
-        if row.source == "hf_cache" and row.model_id:
+        if row.source == "hf_cache" and row.active_cache and row.model_id:
             key = row.model_id.lower()
             listed[key] = listed.get(key, False) or not row.partial or row.one_file_ready
     found = []

@@ -741,3 +741,27 @@ def test_a_second_cache_does_not_add_to_ltx25_or_take_its_name(tmp_path, monkeyp
         ("Lightricks/LTX-2.5", None, 706),
         (LTX25_HOME, None, 706),
     ]
+
+
+def test_a_copy_in_an_inactive_cache_does_not_keep_the_name(tmp_path, monkeypatch):
+    from hub.services.models import local_inventory
+    from hub.utils import inventory_scan
+    from huggingface_hub import scan_cache_dir
+
+    hubs = [tmp_path / "active", tmp_path / "other"]
+    hub_folder(hubs[0], LTX25_HOME, LTX25_WHOLE)
+    hub_folder(hubs[1], "Lightricks/LTX-2.5", LTX25_WHOLE)
+    scans = [scan_cache_dir(hub) for hub in hubs]
+    monkeypatch.setattr(inventory_scan, "all_hf_cache_scans", lambda: scans)
+    rows = [
+        *local_inventory._scan_hf_cache(hubs[0], active_cache = True),
+        *local_inventory._scan_hf_cache(hubs[1], active_cache = False),
+    ]
+    for row in rows:
+        row.task = "text-to-video"
+    rows = local_inventory._one_file_rows_by_their_model(local_inventory._with_one_file_sizes(rows))
+    assert [(row.model_id, row.active_cache, row.one_file_ready) for row in rows] == [
+        ("Lightricks/LTX-2.5", True, True),
+        ("Lightricks/LTX-2.5", False, True),
+    ]
+    assert len({row.inventory_id for row in rows}) == 2
