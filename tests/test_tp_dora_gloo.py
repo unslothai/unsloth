@@ -83,6 +83,9 @@ def _case_qdora(rank, world, tmp, dtype, kv_heads):
         for _ in range(3):
             model(input_ids = ids, use_cache = False)
     out["evaluated"] = len(calls) - out["trained"]
+    # Generation gathers the whole model again; the weights the norm has read must still know their layout.
+    ask = dict(input_ids = ids[:1, :4], max_new_tokens = 4, do_sample = False, pad_token_id = 0)
+    out["generated"] = [m.eval().generate(**ask).tolist() for m in (ref, model)]
     return out
 
 
@@ -130,6 +133,7 @@ def test_dora_on_a_model_loaded_in_slices():
 )
 def test_dora_on_4bit_weights_matches_one_process(dtype, kv_heads):
     for res in _spawn("qdora", dtype = dtype, kv_heads = kv_heads):
+        assert res["generated"][0] == res["generated"][1]
         logits, grads, losses, norms = res["tp"]
         ref_logits, ref_grads, ref_losses, ref_norms = res["ref"]
         torch.testing.assert_close(logits, ref_logits, rtol = 1e-4, atol = 1e-4)

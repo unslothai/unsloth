@@ -3906,9 +3906,8 @@ def _tp_projection_compute(self, x):
         mode = _one_gpu_lora_mode(self)
     if torch.is_autocast_enabled():  # the generated forward's own (CUDA) query
         mode = None
-    from . import tp_dora
-
     out_dtype = out.dtype
+    magnitudes = self._modules.get("lora_magnitude_vector")
     autocast = torch.is_autocast_enabled()
     active = _active_adapter(self) or ()
     for adapter in active:
@@ -3919,7 +3918,9 @@ def _tp_projection_compute(self, x):
         if rows is not None:
             B = _kv_rows(B, rows)
         scaling = self.scaling[adapter]
-        if tp_dora.is_dora(self, adapter):
+        if magnitudes is not None and adapter in magnitudes:
+            from . import tp_dora
+
             x_lora = x if autocast else x.to(A.dtype)
             out = tp_dora.add(self, adapter, out, x_lora, A, B, scaling, bias)
             if autocast and _is_params4bit(W):
