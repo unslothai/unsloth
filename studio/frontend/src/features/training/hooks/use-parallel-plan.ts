@@ -55,6 +55,7 @@ export function buildParallelPlanRequest(
   const { capabilities } = useTrainingParallelStore.getState();
   const request: Record<string, unknown> = {};
   for (const field of PLAN_FIELDS) request[field] = payload[field];
+  if (config.trainingMethod === "grpo") request.use_vllm = config.grpo.useVllm;
   const fields = parallelRequestFields(override, capabilities);
   request.offload_layers = offloadForLayout(
     request.offload_layers as number | "auto",
@@ -80,6 +81,8 @@ export function useParallelPlan(systemGpuCount: number): void {
       ? JSON.stringify([
           s.selectedModel,
           s.trainingMethod,
+          s.preference.method,
+          s.grpo.useVllm,
           s.batchSize,
           s.contextLength,
           s.loraRank,

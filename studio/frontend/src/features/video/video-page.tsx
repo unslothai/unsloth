@@ -377,6 +377,7 @@ import {
   type Int8AttentionChoice,
 } from "@/lib/int8-attention";
 import {
+  askedModelName,
   diffusionPipelineLoadTarget,
   diffusionStagingEntries,
   needsOnlyAssets,
@@ -3270,8 +3271,10 @@ function VideoGenerator({
       const owns = () => token === undefined || pickGuard.holds(token);
       if (!owns()) return true;
       let advanced = currentLoadAdvanced(repoId, opts, familyOverrideRequired);
-      if (source !== "hub") return handleLoadRef.current(repoId, opts, advanced);
-      const showPickToast = () => pickToast.show(downloadRepoIdFor(opts.displayRepoId ?? repoId, currentMediaCatalog().video));
+      if (source !== "hub" && (source !== "local" || opts.kind === "pipeline")) {
+        return handleLoadRef.current(repoId, opts, advanced);
+      }
+      const showPickToast = () => pickToast.show(downloadRepoIdFor(askedModelName(repoId, opts, source), currentMediaCatalog().video));
       let pickToastId = showPickToast();
       // Read before the await: a newer pick replaces quantRevert.
       const ownRevert = quantRevert.current;
@@ -3337,7 +3340,7 @@ function VideoGenerator({
           const agreed = agreedOffer.current;
           agreedOffer.current = null;
           const companionsOnly = needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser);
-          const offers = opts.displayRepoId || opts.baseRepo || companionsOnly
+          const offers = opts.displayRepoId || opts.baseRepo || companionsOnly || source !== "hub"
             ? null
             : await offersOf(
                 { repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
@@ -3352,7 +3355,7 @@ function VideoGenerator({
                 },
               );
           const choice = agreed === JSON.stringify(entries) ? { plan, entries, upgrade: false } : await requestConsent({
-            model: opts.displayRepoId ?? repoId,
+            model: askedModelName(repoId, opts, source),
             plan,
             entries,
             offers,
@@ -3764,8 +3767,8 @@ function VideoGenerator({
         setQuant(filename);
         applyVideoModelDefaults(id, nextFamilyOverride);
         const opts = { kind: "gguf", filename } as const;
-        void handleLoad(dir, opts, currentLoadAdvanced(dir, opts, false)).then((started) => {
-          if (!started) {
+        void loadOrStage(dir, opts, meta.source, token).then((started) => {
+          if (!started && pickGuard.holds(token)) {
             revertPick(revert);
             quantRevert.current = null;
           }
@@ -3783,8 +3786,8 @@ function VideoGenerator({
         setQuant(filename);
         applyVideoModelDefaults(id, nextFamilyOverride);
         const opts = { kind: "single_file", filename } as const;
-        void handleLoad(dir, opts, currentLoadAdvanced(dir, opts, false)).then((started) => {
-          if (!started) {
+        void loadOrStage(dir, opts, meta.source, token).then((started) => {
+          if (!started && pickGuard.holds(token)) {
             revertPick(revert);
             quantRevert.current = null;
           }
@@ -3833,8 +3836,6 @@ function VideoGenerator({
       beginPick,
       busy,
       clipHere,
-      currentLoadAdvanced,
-      handleLoad,
       familyOverride,
       loadGgufRepoPick,
       loadOrStage,

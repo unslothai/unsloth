@@ -228,6 +228,7 @@ export const es = {
     noResult: "El modelo no devolvió ninguna imagen. Inténtalo de nuevo.",
     loadFailed: "No se pudo cargar {model}. Ábrelo una vez en la página Imágenes y vuelve a intentarlo.",
     cannotEdit: "{model} solo puede crear imágenes nuevas. Elige otro modelo para editar esta.",
+    pickGone: "{model} no está disponible en este momento. Elige otro modelo para esta edición.",
     notExtended: "No se pudo ampliar la imagen",
     notExtendedHint: "El modelo dejó vacíos los bordes nuevos. No se cambió nada.",
     notExtendedPaid: "El modelo dejó vacíos los bordes nuevos. El proveedor cobra igualmente este pedido. Su imagen aparecerá en tu galería en unos minutos, marcada como «{mark}».",
@@ -9755,6 +9756,8 @@ export const es = {
       ownParts: "Esto incluye los archivos de este modelo en {assets} ({size}).",
       retained: "{size} de recursos compartidos se quedan en el disco: {models} todavía necesita {assets}.",
       freeable: "También quedan {size} de recursos compartidos ({assets}) que nada más necesita. Elimínalos con Liberar espacio en la pestaña En el dispositivo.",
+      unread: "Unsloth no puede leer {path} ahora. Un modelo que esté ahí puede necesitar estos archivos.",
+      ownFiles: "{names} está en una de tus propias carpetas. Unsloth también deja de contarlo si quitas esa carpeta de las carpetas de modelos.",
     },
     transport: {
       title: "Modo de transferencia diferente",

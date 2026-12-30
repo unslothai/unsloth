@@ -1511,11 +1511,19 @@ _DOCS_ASSETS_DIR = Path(__file__).parent / "assets" / "docs_ui"
 
 import importlib.util as _importlib_util
 
-_IS_COLAB = os.path.isdir("/content") and (
-    bool(os.environ.get("COLAB_BACKEND_URL"))
-    or bool(os.environ.get("COLAB_JUPYTER_IP"))
-    or _importlib_util.find_spec("google.colab") is not None
-)
+
+def _runs_in_colab() -> bool:
+    if not os.path.isdir("/content"):
+        return False
+    if os.environ.get("COLAB_BACKEND_URL") or os.environ.get("COLAB_JUPYTER_IP"):
+        return True
+    try:
+        return _importlib_util.find_spec("google.colab") is not None
+    except ImportError:  # find_spec raises when there is no google package at all
+        return False
+
+
+_IS_COLAB = _runs_in_colab()
 
 
 def _reportable_hf_endpoints(request) -> dict:

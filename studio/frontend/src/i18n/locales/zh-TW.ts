@@ -227,6 +227,7 @@ export const zhTW = {
     noResult: "模型沒有傳回圖片。請再試一次。",
     loadFailed: "無法載入 {model}。請先在圖片頁面開啟一次，然後再試一次。",
     cannotEdit: "{model} 只能產生新圖片。請選擇其他模型來編輯這張圖片。",
+    pickGone: "{model} 目前無法使用。請為這次編輯選擇其他模型。",
     notExtended: "無法擴展圖片",
     notExtendedHint: "模型沒有填滿新的邊緣。未做任何變更。",
     notExtendedPaid: "模型沒有填滿新的邊緣。供應商仍會對此訂單收費。圖片會在幾分鐘後出現在圖庫中，並標記為「{mark}」。",
@@ -9665,6 +9666,8 @@ export const zhTW = {
       ownParts: "其中包括此模型在 {assets} 中的檔案（{size}）。",
       retained: "{size} 的共用資源會保留在磁碟上：{models} 仍需要 {assets}。",
       freeable: "這也會留下 {size} 不再被其他項目需要的共用資源（{assets}）。可在「裝置上」分頁中使用「釋放空間」將其移除。",
+      unread: "Unsloth 目前無法讀取 {path}。其中的模型可能需要這些檔案。",
+      ownFiles: "{names} 位於您自己的資料夾中。將該資料夾從模型資料夾中移除後，Unsloth 也不再計入它。",
     },
     transport: {
       title: "傳輸模式不同",

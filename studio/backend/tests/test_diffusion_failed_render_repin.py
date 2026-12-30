@@ -323,7 +323,14 @@ def test_only_a_stop_leaves_the_encoder_to_the_background(loaded, monkeypatch, e
 def test_a_retry_after_running_out_of_memory_keeps_no_second_card_copies(loaded, monkeypatch):
     engine, card = loaded
     pipe = engine._state.pipe
-    router = types.SimpleNamespace(kv_mirrors = {}, kv_declined = {}, end_render = lambda: None)
+    router = types.SimpleNamespace(
+        kv_mirrors = {},
+        kv_declined = {},
+        end_render = lambda: None,
+        module_ref = lambda: card.model,
+        between_pictures = True,
+        timing_owed = None,
+    )
     monkeypatch.setitem(multigpu._CFG_ROUTERS, pipe, router)
     held = []
 

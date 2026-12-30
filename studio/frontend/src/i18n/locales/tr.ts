@@ -228,6 +228,7 @@ export const tr = {
     noResult: "Model bir görsel döndürmedi. Yeniden deneyin.",
     loadFailed: "{model} yüklenemedi. Görseller sayfasında bir kez açıp yeniden deneyin.",
     cannotEdit: "{model} yalnızca yeni görseller oluşturabilir. Bunu düzenlemek için başka bir model seçin.",
+    pickGone: "{model} şu anda kullanılamıyor. Bu düzenleme için başka bir model seçin.",
     notExtended: "Görsel genişletilemedi",
     notExtendedHint: "Model yeni kenarları boş bıraktı. Hiçbir şey değiştirilmedi.",
     notExtendedPaid: "Model yeni kenarları boş bıraktı. Sağlayıcı bu siparişi yine de ücretlendirir. Görsel birkaç dakika içinde galerinizde “{mark}” işaretiyle görünür.",
@@ -10062,6 +10063,8 @@ export const tr = {
       ownParts: "Buna bu modelin {assets} içindeki dosyaları da dahildir ({size}).",
       retained: "{size} paylaşılan varlık diskte kalır: {assets}, {models} için hâlâ gerekli.",
       freeable: "Bu işlem ayrıca başka hiçbir şeyin ihtiyaç duymadığı {size} paylaşılan varlık ({assets}) bırakır. Bunları Cihazda sekmesindeki Alan boşalt ile kaldırın.",
+      unread: "Unsloth şu anda {path} konumunu okuyamıyor. Oradaki bir model bu dosyalara ihtiyaç duyabilir.",
+      ownFiles: "{names} kendi klasörlerinizden birinde. Bu klasörü model klasörlerinden kaldırırsanız Unsloth onu da hesaba katmaz.",
     },
     transport: {
       title: "Farklı aktarım modu",

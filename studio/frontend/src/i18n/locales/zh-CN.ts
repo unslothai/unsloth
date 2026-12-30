@@ -228,6 +228,7 @@ export const zhCN = {
     noResult: "模型没有返回图片。请重试。",
     loadFailed: "无法加载 {model}。请先在图像页面打开一次，然后重试。",
     cannotEdit: "{model} 只能生成新图片。请选择其他模型来编辑这张图片。",
+    pickGone: "{model} 目前不可用。请为这次编辑选择其他模型。",
     notExtended: "无法扩展图片",
     notExtendedHint: "模型没有填充新的边缘。未做任何更改。",
     notExtendedPaid: "模型没有填充新的边缘。提供商仍会对此订单收费。图片会在几分钟后出现在图库中，并标记为“{mark}”。",
@@ -9494,6 +9495,8 @@ export const zhCN = {
       ownParts: "其中包括此模型在 {assets} 中的文件（{size}）。",
       retained: "{size} 的共享资源会保留在磁盘上：{models} 仍需要 {assets}。",
       freeable: "这还会留下 {size} 不再被其他内容需要的共享资源（{assets}）。可在“本机”标签页中使用“释放空间”将其删除。",
+      unread: "Unsloth 目前无法读取 {path}。其中的模型可能需要这些文件。",
+      ownFiles: "{names} 位于您自己的文件夹中。将该文件夹从模型文件夹中移除后，Unsloth 也不再计入它。",
     },
     transport: {
       title: "传输模式不同",

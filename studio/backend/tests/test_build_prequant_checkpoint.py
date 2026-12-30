@@ -192,6 +192,9 @@ def test_the_recorded_base_must_be_the_canonical_id_not_just_the_same_tail(capsy
         except AttributeError as exc:
             assert fam.transformer_class in str(exc), exc
             continue
+        except OSError as exc:  # with diffusers installed: the folder does not exist
+            assert "./temp/qwen_image_21" in str(exc), exc
+            continue
         assert rc != 2 or "is not" not in capsys.readouterr().out, accepted
 
 
