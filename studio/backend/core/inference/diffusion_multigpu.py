@@ -7596,10 +7596,12 @@ def begin_image_render(pipe: Any, guided: Optional[bool], model: Callable[[], st
         return
     from .diffusion_cfg_batch import PIPELINE_BATCHED, compiled_denoiser
 
-    if compiled_denoiser(router.module_ref()) is not None:
+    module = router.module_ref()
+    # whole-module offload has the weights in RAM between pictures: nothing to time there
+    if compiled_denoiser(module) is not None or _paged_call(module) is not None:
         return
     if guided is not None:
-        batched = type(router.module_ref()).__name__ in PIPELINE_BATCHED
+        batched = type(module).__name__ in PIPELINE_BATCHED
         router.expect_single = batched or not guided
     if not router.between_pictures and card_trial.applies(router.primary):
         router.between_pictures = True

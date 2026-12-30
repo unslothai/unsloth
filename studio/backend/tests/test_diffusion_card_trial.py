@@ -337,6 +337,15 @@ def test_a_compiled_load_keeps_its_way(pictures, monkeypatch):
     assert router.expect_single is None and not router.between_pictures
 
 
+def test_a_load_with_its_weights_in_ram_between_pictures_keeps_its_way(pictures):
+    _times, _kept, load = pictures
+    router, _picture, _idle = load()
+    pipe = next(p for p, r in mg._CFG_ROUTERS.items() if r is router)
+    router.module_ref().__dict__["_old_forward"] = mg._PagedCall(router)
+    mg.begin_image_render(pipe, False, lambda: pytest.fail("nothing to time"))
+    assert router.expect_single is None and not router.between_pictures
+
+
 def test_a_failed_timing_is_not_tried_again(pictures, monkeypatch):
     _times, _kept, load = pictures
     router, picture, _idle = load()

@@ -7,7 +7,7 @@ import math
 import threading
 import time
 import weakref
-from typing import Any, Callable, Hashable, Optional
+from typing import Any, Hashable, Optional
 
 # Max two-card share of one card's step time.
 MARGIN = 0.95
