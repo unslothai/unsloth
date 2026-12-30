@@ -3,6 +3,9 @@
 
 """INT8 models of torchao compute in float16 without running past its largest value."""
 
+import copy
+import inspect
+
 import pytest
 import torch
 
@@ -113,3 +116,95 @@ def test_torchao_alone_still_overflows(kind):
         assert not torch.isfinite(layer(_input().half())).all()
     finally:
         table[torch.nn.functional.linear] = ours
+
+
+@pytest.mark.parametrize("kind", list(CONFIGS))
+def test_a_float32_bias_and_meta_tensors_still_run(kind):
+    layer, dense = _layer(kind, True)
+    layer.bias.data = layer.bias.data.float()
+    x = _input()
+    got = layer(x.half())
+    assert got.dtype == torch.float16
+    assert (got.float() - dense(x)).norm() / dense(x).norm() < 0.02
+    layer = _layer(kind, False)[0].to("meta")
+    for dtype in (torch.float16, torch.float32):
+        out = layer(torch.empty(2, 20, 1024, dtype = dtype, device = "meta"))
+        assert out.shape == (2, 20, 64) and out.dtype == dtype
+
+
+def test_every_layer_of_a_chain_takes_the_scaled_product(monkeypatch):
+    model = torch.nn.Sequential(
+        *(torch.nn.Linear(64, 64, bias = i % 2 == 0) for i in range(8))
+    ).half()
+    quantize_(model, Int8WeightOnlyConfig(version = 2))
+    calls, scaled = [], torchao_int8._scaled_linear
+    monkeypatch.setattr(
+        torchao_int8, "_scaled_linear", lambda *args: (calls.append(1), scaled(*args))[1]
+    )
+    x = torch.randn(2, 5, 64).half()
+    model(x)
+    assert len(calls) == 8
+    with torch.autocast("cpu", dtype = torch.float16):
+        model(x.float())
+    assert len(calls) == 16
+    model.bfloat16()(x.bfloat16())
+    assert len(calls) == 16
+
+
+@pytest.mark.skipif(
+    inspect.signature(Int8WeightOnlyConfig).parameters["version"].default != 1,
+    reason = "torchao 0.18 removed version 1",
+)
+@pytest.mark.parametrize("bias", [False, True])
+def test_version_1_weights(bias):
+    from torchao.dtypes import affine_quantized_tensor_ops as ops
+
+    torch.manual_seed(0)
+    layer = torch.nn.Linear(1024, 64, bias = bias)
+    with torch.no_grad():
+        layer.weight.normal_(0, 0.05)
+    dense, x = copy.deepcopy(layer), _input()
+    quantize_(layer.half(), Int8WeightOnlyConfig(version = 1))
+    a, b = x.half().requires_grad_(), x.clone().requires_grad_()
+    got, want = layer(a), dense(b)
+    assert got.dtype == torch.float16
+    assert (got.float() - want).norm() / want.norm() < 0.02
+    got.float().square().mean().backward()
+    want.square().mean().backward()
+    assert (a.grad.float() - b.grad).norm() / b.grad.norm() < 0.02
+
+    table, check = ops._AQT_QLINEAR_DISPATCH_TABLE, ops._linear_fp_act_int8_weight_check
+    layer = torch.nn.Linear(1024, 64, bias = bias).bfloat16()
+    quantize_(layer, Int8WeightOnlyConfig(version = 1))
+    ours, got = table[check], layer(x.bfloat16())
+    table[check] = ours._unsloth_original
+    try:
+        assert torch.equal(got, layer(x.bfloat16()))
+    finally:
+        table[check] = ours
+
+
+@pytest.mark.parametrize("rows", [1, 16, 17, 40])
+def test_compiled_short_batches_pad_and_long_ones_do_not(rows, monkeypatch):
+    from types import SimpleNamespace
+
+    from unsloth import import_fixes
+
+    def mm(op, dtype, a, b):  # as torch._int_mm: more than 16 rows, or an error
+        assert a.shape[0] > 16
+        seen.append(a.shape[0])
+        return a.to(dtype) @ b.to(dtype)
+
+    seen = []
+    monkeypatch.setattr(import_fixes, "_is_fake_tensor", lambda x: False, raising = False)
+    mod = SimpleNamespace(out_dtype = mm, dynamo_is_compiling = lambda: True)
+    shim = import_fixes._make_safe_int_mm(mod, lambda a, b: None)
+
+    class OnCard(torch.Tensor):
+        device = SimpleNamespace(type = "cuda")
+
+    a = torch.randint(-128, 128, (rows, 64), dtype = torch.int8)
+    b = torch.randint(-128, 128, (64, 8), dtype = torch.int8)
+    got = shim(a.as_subclass(OnCard), b)
+    assert torch.equal(got.as_subclass(torch.Tensor), a.int() @ b.int())
+    assert seen == [24 if rows <= 16 else rows]
