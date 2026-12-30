@@ -2840,8 +2840,16 @@ export const he = {
           "מגבלות קטנות יותר צורכות פחות זיכרון. להקלטות שחורגות מהמגבלה יש לבחור מגבלה גבוהה יותר או מצב אוטומטי. חל על Qwen3-ASR ב״קול״ וב״תמלול״.",
         sttContextTokens: "{count} טוקנים",
         sttDeviceAuto: "GPU כאשר זמין",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "זיכרון RAM של ה-CPU",
-        sttDeviceAutoDescription: "השתמש ב-GPU כאשר קיים, וב-CPU במקרים אחרים.",
+        sttDeviceAutoDescription:
+          "השתמש ב-GPU כשיש בו מקום לצד מודל הצ'אט, וב-CPU במקרים אחרים.",
+        sttDeviceGpuDescription:
+          "השתמש תמיד ב-GPU. אם מודל הצ'אט כבר ממלא אותו, הצ'אט יהיה איטי בהרבה.",
+        sttDeviceBesideChat:
+          "פועל כרגע על ה-CPU, כי מודל הצ'אט משתמש בזיכרון ה-GPU. בחר GPU כדי לשנות זאת.",
+        sttDeviceSlowOnCpu:
+          "המודל הזה איטי על CPU ועשוי לקחת פי כמה מאורך ההקלטה. מודל קטן יותר מהיר בהרבה.",
         sttDeviceCpuDescription:
           "שמור את המודל ב-RAM של המערכת. התמלול איטי יותר, אך אינו תופס זיכרון GPU.",
         sttModelSearchPlaceholder: "חפש כל מודל ב-HF",
@@ -7938,6 +7946,11 @@ export const he = {
     notOnModelScopeBody: "{model} אינו זמין ב-ModelScope, ולכן לא ניתן היה להריץ את בדיקות האבטחה ולא ניתן לטעון אותו משם. כדי להשתמש בו, החליפו את מקור המודלים ל-Hugging Face בהגדרות.",
     checksFailedTitle: "לא ניתן היה להריץ את בדיקות האבטחה",
     checksFailedBody: "לא ניתן היה לקרוא את {model} מ-{source}, ולכן לא ניתן היה להשלים את בדיקות האבטחה ולא ניתן לטעון אותו. בדקו את החיבור ואת האסימון ונסו שוב. {note}",
+    ggufTitle: "קובץ המודל הזה סומן כחשוד",
+    ggufBlockedTitle: "קובץ המודל נחסם",
+    ggufBody: "{model} מכיל משהו שאין בקובץ מודל רגיל. {note}",
+    ggufBlockedNote: "הוא עלול לגרום למודל לתת לך פקודות שמורידות או מפעילות תוכנות מזיקות, ולכן אי אפשר לטעון אותו. כדי להשתמש במודל הזה, הגדירו לו תבנית צ'אט משלכם.",
+    loadAnyway: "לטעון בכל זאת",
     enableAndContinue: "הפעל והמשך",
   },
   tour: {

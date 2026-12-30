@@ -2957,9 +2957,16 @@ export const cs = {
           "Menší limity používají méně paměti. Nahrávky, které se nevejdou, potřebují vyšší limit nebo Automaticky. Platí pro Qwen3-ASR v sekcích Hlas a Přepis.",
         sttContextTokens: "tokeny: {count}",
         sttDeviceAuto: "GPU, pokud je k dispozici",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM procesoru",
         sttDeviceAutoDescription:
-          "Použít GPU, pokud je k dispozici, jinak CPU.",
+          "Použít GPU, pokud je vedle chatovacího modelu místo, jinak CPU.",
+        sttDeviceGpuDescription:
+          "Vždy použít GPU. Pokud ho chatovací model už zaplňuje, chat se výrazně zpomalí.",
+        sttDeviceBesideChat:
+          "Zatím běží na CPU, protože chatovací model využívá paměť GPU. Chcete-li to změnit, zvolte GPU.",
+        sttDeviceSlowOnCpu:
+          "Tento model je na CPU pomalý a může trvat několikanásobek délky nahrávky. Menší model je mnohem rychlejší.",
         sttDeviceCpuDescription:
           "Ponechat model v systémové RAM. Přepis je pomalejší, ale nevyužívá se paměť GPU.",
         sttModelSearchPlaceholder: "Hledat libovolný model na HF",
@@ -8272,6 +8279,11 @@ export const cs = {
     notOnModelScopeBody: "{model} není na ModelScope k dispozici, takže bezpečnostní kontroly nemohly proběhnout a odtud jej nelze načíst. Pro použití přepněte zdroj modelů v Nastavení na Hugging Face.",
     checksFailedTitle: "Bezpečnostní kontroly nemohly proběhnout",
     checksFailedBody: "{model} se nepodařilo načíst z {source}, takže bezpečnostní kontroly nemohly být dokončeny a nelze jej načíst. Zkontrolujte připojení a token a zkuste to znovu. {note}",
+    ggufTitle: "Tento soubor modelu byl označen",
+    ggufBlockedTitle: "Soubor modelu zablokován",
+    ggufBody: "{model} obsahuje něco, co v běžném souboru modelu není. {note}",
+    ggufBlockedNote: "Může přimět model, aby vám dával příkazy, které stahují nebo spouštějí škodlivé programy, proto jej nelze načíst. Chcete-li tento model použít, nastavte mu vlastní šablonu chatu.",
+    loadAnyway: "Přesto načíst",
     enableAndContinue: "Povolit a pokračovat",
   },
   tour: {

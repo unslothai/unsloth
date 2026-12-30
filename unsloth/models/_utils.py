@@ -140,6 +140,11 @@ __all__ = [
     "_raise_if_no_lora_targets_left",
     "_resolve_ensure_weight_tying",
     "_vllm_unmovable_embedding_modules",
+    "_own_embedding_names",
+    "_modules_for_new_tokens",
+    "_save_new_tokens",
+    "_keep_embedding_output_dtype",
+    "_train_embedding_in_float32",
     "_drop_tied_output_module",
     "_cover_untied_new_token_rows",
     "_raise_if_fast_inference_modules_to_save",
@@ -6578,7 +6583,7 @@ def offload_to_disk(
     os.makedirs(file_location, exist_ok = True)
 
     filename = os.path.join(file_location, f"{name}.pt")
-    W = W.weight if hasattr(W, "weight") else W
+    W = getattr(W, "weight", W)  # read once: a packed GGUF head decodes all of it on every read
     offloaded_W, filename = map_through_disk(W, filename)
     offloaded_W._offloaded_file_location = filename
     return offloaded_W
@@ -6601,7 +6606,12 @@ def offload_output_embeddings(model, temporary_location: str = "_unsloth_tempora
 
     new_output_embeddings = torch.nn.Linear(1, 1, bias = None)
     del new_output_embeddings.weight
-    new_output_embeddings.weight = offloaded_W
+    # A packed GGUF head gives a plain tensor, and PEFT trains, moves and saves only registered weights.
+    new_output_embeddings.weight = (
+        offloaded_W
+        if isinstance(offloaded_W, torch.nn.Parameter)
+        else torch.nn.Parameter(offloaded_W, requires_grad = False)
+    )
     new_output_embeddings.in_features = offloaded_W.shape[1]
     new_output_embeddings.out_features = offloaded_W.shape[0]
 
@@ -8623,6 +8633,10 @@ def _kept_outputs_step(trainer, inputs):
 
         swap = _live_swap(getattr(trainer, "model", None))
         swap = swap if getattr(swap, "blocks", None) else None
+        packed = swap is None and _trains_packed_gguf(trainer.model)
+        if packed:
+            # With every layer on the card the copies of a packed model's outputs have the link for themselves.
+            swap = trainer.model
         if swap is not _KEPT_OUTPUTS_SWAP[0]():
             kept.reset_kept_outputs()
             _KEPT_OUTPUTS_KIND.update(windows = False, others = [])
@@ -8647,9 +8661,26 @@ def _kept_outputs_step(trainer, inputs):
                 "sized_for": state.sized_for,
             },
         )
+        if packed:
+            # Once the trial has rejected it, replays reuse their decoded weights for the backward again.
+            return state.phase != "off" and kept._setting() != "off"
         return kept.LINEARS[0]
     except Exception:
         return False
+
+
+def _trains_packed_gguf(model):
+    if model is None:
+        return False
+    known = model.__dict__.get("_unsloth_trains_packed_gguf")
+    if known is None:
+        from .gguf_packed import UnslothGGUFLinear
+        known = model.__dict__["_unsloth_trains_packed_gguf"] = any(
+            isinstance(m, UnslothGGUFLinear)
+            or any(getattr(p, "packed_format", None) == "gguf" for p in m._parameters.values())
+            for m in model.modules()
+        )
+    return known
 
 
 def _unsloth_model_parallel_marker(model, flag):
@@ -8952,6 +8983,16 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
 
     layout = env_layout()
     training_args = _trainer_init_args(trainer, init, args, kwargs)
+    if (
+        getattr(layout, "tp", 1) > 1
+        and getattr(training_args, "teacher_model_kind", None) == "ema"
+        and hasattr(model, "peft_config")
+    ):
+        raise NotImplementedError(
+            f"Unsloth: tp x teacher: {type(trainer).__name__} with teacher_model_kind = 'ema' keeps an averaged copy of "
+            "the adapter, which cannot be built from tensor parallel shards. Instead: set teacher_model_kind = 'live' "
+            "or 'base', or use pipeline parallel (pp) or DDP."
+        )
     if layout is None:
         from .ep_native import ep_env_size
 
@@ -9180,10 +9221,11 @@ def _unsloth_tp_skip_ref_adapter(model, trainer = "DPOTrainer"):
     if not (_is_unsloth_tensor_parallel(model) or _unsloth_env_size("UNSLOTH_TP_SIZE") > 1):
         return _unsloth_fresh_adapter_is_reference(model, trainer)
     if any("lora_magnitude_vector" in name for name, _ in model.named_parameters()):
-        # Whatever the adapter holds: apply_tensor_parallel refuses DoRA right after this.
+        # A fresh DoRA adapter is not checked against the base model.
         raise ValueError(
-            f"Unsloth: tensor parallelism does not support DoRA ({trainer}, use_dora = True). Use plain LoRA "
-            "(use_dora = False), or train DoRA with DDP or FSDP2 (unset UNSLOTH_TP_SIZE, or tp in UNSLOTH_PARALLEL)."
+            f"Unsloth: {trainer} under tensor parallelism does not support DoRA (use_dora = True): its frozen "
+            "reference cannot be copied from the shards. Use plain LoRA (use_dora = False), or train DoRA with DDP "
+            "or FSDP2 (unset UNSLOTH_TP_SIZE, or tp in UNSLOTH_PARALLEL)."
         )
     nonzero = _unsloth_adapter_departures(model)
     if nonzero:
@@ -19294,6 +19336,105 @@ def _embedding_leaf(name):
 
 def _embedding_leaves(names):
     return {leaf for leaf in map(_embedding_leaf, names or ()) if leaf is not None}
+
+
+def _own_embedding_names(model):
+    """Paths of the embedding and the head if not called embed_tokens and lm_head (else None), and whether lm_head exists."""
+    names, leaves = {}, set()
+    # T5 also has its `shared` table as encoder.embed_tokens.
+    for name, module in model.named_modules(remove_duplicate = False):
+        names.setdefault(id(module), name)
+        leaves.add(name.rsplit(".", 1)[-1])
+
+    def path(getter, usual):
+        if usual in leaves:
+            return None
+        try:
+            return names.get(id(getattr(model, getter)())) or None
+        except Exception:
+            return None
+
+    return (
+        path("get_input_embeddings", "embed_tokens"),
+        path("get_output_embeddings", "lm_head"),
+        "lm_head" in leaves,
+    )
+
+
+def _modules_for_new_tokens(
+    model,
+    modules_to_save,
+    ensure_weight_tying = None,
+):
+    """`modules_to_save` with what new tokens need, and whether PEFT must tie the head to the embedding."""
+    if modules_to_save is None:
+        modules_to_save = []
+    elif isinstance(modules_to_save, str):
+        modules_to_save = [modules_to_save]
+    saved = _embedding_leaves(modules_to_save)
+    embedding, head, usual_head = _own_embedding_names(model)
+    heads = ["lm_head"] if usual_head else [head] if head else []
+    tie = None
+    if embedding is None:
+        names = ["embed_tokens", *(heads or ["lm_head"])]
+    elif heads and ensure_weight_tying is not False and _model_ties_embeddings(model):
+        # PEFT rebuilds the head from the embedding, but only if the list has the usual name too.
+        names, tie = [embedding, "embed_tokens"], "lm_head" not in saved or None
+    else:
+        names = [embedding, *heads]
+    missing = [
+        name
+        for name in names
+        if name not in saved
+        and not any(name == str(x) or name.endswith("." + str(x)) for x in modules_to_save)
+    ]
+    if missing:
+        print(
+            "Unsloth: You added new tokens but did not specify if you wanted to "
+            f"train {' and '.join(reversed(missing))}.\nWe must turn it on for you."
+        )
+    return [*modules_to_save, *missing], tie
+
+
+def _save_new_tokens(
+    model,
+    modules_to_save,
+    trainable_token_indices = None,
+):
+    """For models that get their LoRA from PEFT directly: `modules_to_save` that also trains the added tokens."""
+    if trainable_token_indices or not getattr(model, "_need_to_train_embeddings", False):
+        return modules_to_save
+    return _modules_for_new_tokens(model, modules_to_save)[0]
+
+
+def _cast_to_frozen_dtype(module, args, output):
+    return output.to(module.original_module.weight.dtype)
+
+
+def _keep_embedding_output_dtype(model):
+    """Without autocast, the 16-bit layers behind a table trained in float32 refuse its rows."""
+    from peft.utils.other import ModulesToSaveWrapper
+
+    embedding = model.get_input_embeddings()
+    if (
+        isinstance(embedding, ModulesToSaveWrapper)
+        and embedding.original_module.weight.dtype in (torch.float16, torch.bfloat16)
+        and any(copy.weight.dtype == torch.float32 for copy in embedding.modules_to_save.values())
+        and _cast_to_frozen_dtype not in embedding._forward_hooks.values()
+    ):
+        embedding.register_forward_hook(_cast_to_frozen_dtype)
+
+
+def _train_embedding_in_float32(model):
+    """Small updates of new tokens vanish in a 16-bit table."""
+    from peft.utils.other import ModulesToSaveWrapper
+
+    embedding = model.get_input_embeddings()
+    if isinstance(embedding, ModulesToSaveWrapper) and getattr(
+        model.get_base_model(), "_need_to_train_embeddings", False
+    ):
+        embedding.modules_to_save.to(torch.float32)
+    _keep_embedding_output_dtype(model)
 
 
 def _vllm_unmovable_embedding_modules(model, target_modules):

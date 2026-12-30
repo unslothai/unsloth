@@ -286,7 +286,7 @@ test("Run settings open inside the composer picker, not the header picker", () =
   assert.match(picker, /<ModelConfigPage/);
   assert.match(picker, /forceReload: true/);
   // The Hub's Run lands here too, now that chat has no header picker.
-  assert.match(picker, /source\?\.configRequest/);
+  assert.match(picker, /rawSource\?\.configRequest/);
   assert.match(
     picker,
     /onConfigRequestAdopted\?\.\(configRequest\.requestId\)/,
@@ -1431,7 +1431,7 @@ test("a partial quant beside loadable ones is listed with its delete menu", () =
     picker,
     /partials: listed\.filter\(\(v\) => v\.partial === true\)/,
   );
-  assert.match(picker, /renderPartialQuants\(row, partials\)/);
+  assert.match(picker, /renderPartialQuants\(row, partials, index, allButtons\)/);
   assert.match(
     picker,
     /variant\.partial === true && row\.gguf && row\.tab === DEVICE_TAB/,

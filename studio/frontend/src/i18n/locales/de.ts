@@ -2796,9 +2796,16 @@ export const de = {
           "Kleinere Grenzen benötigen weniger Speicher. Für Aufnahmen, die nicht hineinpassen, ist eine höhere Grenze oder Auto nötig. Gilt für Qwen3-ASR unter „Sprachfunktionen“ und „Transkribieren“.",
         sttContextTokens: "{count} Token",
         sttDeviceAuto: "GPU, wenn verfügbar",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU-RAM",
         sttDeviceAutoDescription:
-          "Die GPU verwenden, sofern vorhanden, sonst die CPU.",
+          "Die GPU verwenden, wenn neben dem Chat-Modell Platz ist, sonst die CPU.",
+        sttDeviceGpuDescription:
+          "Immer die GPU verwenden. Wenn das Chat-Modell sie schon füllt, wird der Chat deutlich langsamer.",
+        sttDeviceBesideChat:
+          "Läuft vorerst auf der CPU, weil das Chat-Modell den GPU-Speicher belegt. Wähle GPU, um das zu ändern.",
+        sttDeviceSlowOnCpu:
+          "Dieses Modell ist auf einer CPU langsam und kann ein Mehrfaches der Aufnahmedauer brauchen. Ein kleineres ist viel schneller.",
         sttDeviceCpuDescription:
           "Das Modell im Arbeitsspeicher halten. Die Transkription ist langsamer, belegt aber keinen GPU-Speicher.",
         sttModelSearchPlaceholder: "Modell suchen",
@@ -7939,6 +7946,11 @@ export const de = {
     notOnModelScopeBody: "{model} ist auf ModelScope nicht verfügbar, daher konnten die Sicherheitsprüfungen nicht laufen und es kann von dort nicht geladen werden. Wechsle in den Einstellungen die Modellquelle zu Hugging Face, um es zu verwenden.",
     checksFailedTitle: "Sicherheitsprüfungen konnten nicht laufen",
     checksFailedBody: "{model} konnte nicht von {source} gelesen werden. Die Sicherheitsprüfungen konnten daher nicht abgeschlossen werden und es kann nicht geladen werden. Prüfe deine Verbindung und dein Token und versuche es erneut. {note}",
+    ggufTitle: "Diese Modelldatei wurde beanstandet",
+    ggufBlockedTitle: "Modelldatei blockiert",
+    ggufBody: "{model} enthält etwas, das in einer normalen Modelldatei nicht vorkommt. {note}",
+    ggufBlockedNote: "Das Modell kann Ihnen dadurch Befehle geben, die schädliche Programme herunterladen oder starten. Deshalb kann es nicht geladen werden. Um dieses Modell zu verwenden, legen Sie eine eigene Chat-Vorlage dafür fest.",
+    loadAnyway: "Trotzdem laden",
     enableAndContinue: "Aktivieren und fortfahren",
   },
   tour: {

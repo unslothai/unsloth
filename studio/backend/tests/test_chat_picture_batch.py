@@ -350,6 +350,57 @@ def test_stop_of_one_picture_brings_chat_back(monkeypatch, studio, when):
     assert reply.end()
 
 
+def _slow_tool_thread(monkeypatch):
+    wait = swap._wait_in_tool
+    monkeypatch.setattr(swap, "_wait_in_tool", lambda *args: (time.sleep(0.5), wait(*args))[1])
+
+
+@pytest.mark.parametrize("in_a_batch", [True, False])
+def test_a_stop_before_the_picture_never_unloads_chat(monkeypatch, studio, in_a_batch):
+    _slow_tool_thread(monkeypatch)
+    studio.cancel.set()
+    if in_a_batch:
+        reply = Reply(studio, _calls("a"))
+        assert reply.run(0) == swap.ERR_STOPPED
+        assert reply.end()
+    else:
+        assert studio.execute("generate_image", {"prompt": "a"}) == swap.ERR_STOPPED
+    assert studio.steps() == [] and studio.drawn == []
+    assert studio.box["chat"].resident
+
+
+@pytest.mark.parametrize("during", ["snapshot", "save_kv"])
+def test_a_stop_while_the_swap_starts_never_unloads_chat(monkeypatch, studio, during):
+    step = getattr(FakeChat, during)
+
+    async def stop_then_step(self, *args):
+        studio.cancel.set()
+        return await step(self, *args)
+
+    _slow_tool_thread(monkeypatch)
+    monkeypatch.setattr(FakeChat, during, stop_then_step)
+    reply = Reply(studio, _calls("a"))
+    assert reply.run(0) == swap.ERR_STOPPED
+    assert reply.end()
+    assert studio.steps() == [] and studio.drawn == []
+
+
+def test_a_stop_between_two_pictures_never_draws_the_second(monkeypatch, studio):
+    accept = swap.RoundTrip.accept
+
+    def stop_then_accept(trip, picture):
+        studio.cancel.set()
+        return accept(trip, picture)
+
+    _slow_tool_thread(monkeypatch)
+    monkeypatch.setattr(swap.RoundTrip, "accept", stop_then_accept)
+    reply = Reply(studio, _calls("a", "b"))
+    assert reply.run(0) == "Generated a"
+    assert reply.run(1) == swap.ERR_STOPPED
+    assert reply.end()
+    assert studio.drawn == ["a"]
+
+
 def test_one_picture_whose_model_does_not_load_brings_chat_back(monkeypatch, studio):
     async def broken(self, name, should_abort):
         raise RuntimeError("out of memory")

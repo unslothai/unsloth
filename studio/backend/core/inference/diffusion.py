@@ -575,6 +575,12 @@ from .diffusion_precision import (
     te_quant_unsupported_reason,
     torchao_quantize_importable,
 )
+from .diffusion_precision_offers import (
+    te_family_refusal,
+    te_loads_its_own_file,
+    text_encoder_options_on_card,
+    transformer_refusal,
+)
 from .diffusion_te_lean import lean_text_encode
 from .diffusion_te_prequant import (
     _dense_component_cached,
@@ -7868,6 +7874,20 @@ class DiffusionBackend:
                         off_label = "Off to run the checkpoint as-is",
                     )
                 )
+        # Before the card check, so a missing encoder file is reported before a card reason.
+        refusal = te_family_refusal(fam, te_mode, model_kind = model_kind, base = base_repo)
+        if refusal is not None:
+            raise RuntimeError(
+                precision_refusal_message(
+                    "text_encoder_quant",
+                    te_mode,
+                    refusal.reason,
+                    off_label = refusal.remedy,
+                    auto_available = False,
+                )
+            )
+        if te_loads_its_own_file(fam, model_kind):
+            return
         # Check the mode the loader will attempt: explicit int8 without keep-bf16 becomes layerwise fp8.
         te_effective = effective_te_quant(te_mode, getattr(fam, "name", None))
         if te_effective is not None and normalize_te_quant(te_mode) == "int8":
@@ -20440,8 +20460,11 @@ class DiffusionBackend:
         import diffusers
 
         pipe = self._from_pipe_no_recast(state.pipe, getattr(diffusers, class_name))
+        from .diffusion_qwen_vl_mm_types import forward_mm_token_type_ids
+
         # from_pipe copies components, not the base pipe's wrapped methods.
         lean_text_encode(pipe, logger = logger)
+        forward_mm_token_type_ids(pipe, logger = logger)
         prompt_cache.install(
             pipe,
             identity = {
@@ -20584,6 +20607,9 @@ class DiffusionBackend:
                 state.pipe, getattr(diffusers, pipe_cls_name), controlnet = cn_model
             )
             # from_pipe copies components, not the base pipe's wrapped encode_prompt.
+            from .diffusion_qwen_vl_mm_types import forward_mm_token_type_ids
+
+            forward_mm_token_type_ids(pipe, logger = logger)
             prompt_cache.install(
                 pipe,
                 identity = {
@@ -25328,6 +25354,7 @@ class DiffusionBackend:
                 "resolved": None,
                 "generation_defaults": None,
                 "precision_options": None,
+                "text_encoder_options": None,
                 "precision_options_card": None,
             }
         from core.inference import diffusion_controlnet, diffusion_lora
@@ -25374,6 +25401,8 @@ class DiffusionBackend:
             **lora_gate
         )
         baked_loras, baked_lora_specs = _visible_baked_loras(state.pipe)
+        card = state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal
+        next_load_target = precision_target(state.device, state.dtype, card)
         return {
             "loaded": True,
             "repo_id": state.repo_id,
@@ -25420,14 +25449,24 @@ class DiffusionBackend:
                 state.base_repo,
                 state.device,
                 # The probe only judges a load that runs torchao on this card, not a native path.
-                target = precision_target(
-                    state.device,
-                    state.dtype,
-                    state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal,
-                ),
+                target = next_load_target,
                 model_kind = state.kind,
                 # These verdicts describe the NEXT load, which may offload, so the resident's policy is not assumed.
                 offload = None,
+                refusal = lambda scheme: transformer_refusal(
+                    state.family,
+                    scheme,
+                    model_kind = state.kind,
+                    base = state.base_repo,
+                    target = next_load_target,
+                ),
+            ),
+            "text_encoder_options": text_encoder_options_on_card(
+                state.family,
+                card,
+                model_kind = state.kind,
+                base = state.base_repo,
+                target = next_load_target,
             ),
             # The card those verdicts were judged on, so a pick for another card does not inherit them.
             "precision_options_card": physical_gpu_id_for_ordinal(

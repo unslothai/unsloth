@@ -2968,9 +2968,16 @@ export const es419 = {
           "Los límites más pequeños usan menos memoria. Las grabaciones que no caben necesitan un límite mayor o Automático. Se aplica a Qwen3-ASR en Voz y Transcribir.",
         sttContextTokens: "{count} tokens",
         sttDeviceAuto: "GPU cuando esté disponible",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM de la CPU",
         sttDeviceAutoDescription:
-          "Usar la GPU cuando haya una y, si no, la CPU.",
+          "Usar la GPU cuando haya espacio junto al modelo de chat y, si no, la CPU.",
+        sttDeviceGpuDescription:
+          "Usar siempre la GPU. Si el modelo de chat ya la llena, el chat será mucho más lento.",
+        sttDeviceBesideChat:
+          "Por ahora se ejecuta en la CPU, porque el modelo de chat ocupa la memoria de la GPU. Elige GPU para cambiarlo.",
+        sttDeviceSlowOnCpu:
+          "Este modelo es lento en una CPU y puede tardar varias veces lo que dura la grabación. Uno más pequeño es mucho más rápido.",
         sttDeviceCpuDescription:
           "Mantener el modelo en la RAM del sistema. La transcripción es más lenta, pero no se usa memoria de GPU.",
         sttModelSearchPlaceholder: "Buscar cualquier modelo en HF",
@@ -8343,6 +8350,11 @@ export const es419 = {
     notOnModelScopeBody: "{model} no está disponible en ModelScope, por lo que no se pudieron ejecutar sus comprobaciones de seguridad y no se puede cargar desde allí. Cambia la fuente de modelos a Hugging Face en Configuración para usarlo.",
     checksFailedTitle: "No se pudieron ejecutar las comprobaciones de seguridad",
     checksFailedBody: "No se pudo leer {model} desde {source}, así que sus comprobaciones de seguridad no pudieron terminar y no se puede cargar. Revisa tu conexión y tu token e inténtalo de nuevo. {note}",
+    ggufTitle: "Se marcó este archivo de modelo",
+    ggufBlockedTitle: "Archivo de modelo bloqueado",
+    ggufBody: "{model} contiene algo que un archivo de modelo normal no tiene. {note}",
+    ggufBlockedNote: "Puede hacer que el modelo te dé comandos que descargan o inician programas dañinos, por lo que no se puede cargar. Para usar este modelo, define tu propia plantilla de chat.",
+    loadAnyway: "Cargar de todos modos",
     enableAndContinue: "Activar y continuar",
   },
   tour: {

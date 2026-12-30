@@ -2314,10 +2314,11 @@ async def _stream_with_studio_tools(
             if paid is not None:
                 paid.asked(decision_slot)
                 start_event["paid_picture"] = await asyncio.to_thread(paid.card)
+            sandbox_paths = None
             if needs_confirmation:
                 sandbox_paths = sandbox_paths_for_card(name, arguments, session_id, sandbox_level)
                 if sandbox_paths is not None:
-                    start_event["sandbox_paths"] = sandbox_paths
+                    start_event["sandbox_paths"] = sandbox_paths.card()
             denied = False
             try:
                 yield _status_sse(
@@ -2382,7 +2383,7 @@ async def _stream_with_studio_tools(
                 continue
 
             # Only a call the user answered: the executor lets it reach the host paths it names.
-            host_access_approved = verdict not in (None, "deny")
+            host_access_approved = verdict not in (None, "deny") and (sandbox_paths or True)
             call_begun = threading.Event()
 
             def _invoke(
@@ -2425,7 +2426,7 @@ async def _stream_with_studio_tools(
                 if accepts_kwarg(execute_tool, "conversation_branch"):
                     kwargs["conversation_branch"] = extend_live_branch()
                 if approved and accepts_kwarg(execute_tool, "host_access_approved"):
-                    kwargs["host_access_approved"] = True
+                    kwargs["host_access_approved"] = approved
                 # 0, not the served window: tools would count with a local GGUF loaded at that window.
                 if accepts_kwarg(execute_tool, "context_tokens"):
                     kwargs["context_tokens"] = 0

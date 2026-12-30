@@ -2973,9 +2973,16 @@ export const nl = {
           "Kleinere limieten gebruiken minder geheugen. Opnamen die niet passen hebben een hogere limiet of Automatisch nodig. Geldt voor Qwen3-ASR in Spraak en Transcriberen.",
         sttContextTokens: "{count} tokens",
         sttDeviceAuto: "GPU indien beschikbaar",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU-RAM",
         sttDeviceAutoDescription:
-          "Gebruik de GPU als die er is, en anders de CPU.",
+          "Gebruik de GPU als er naast het chatmodel ruimte is, en anders de CPU.",
+        sttDeviceGpuDescription:
+          "Gebruik altijd de GPU. Als het chatmodel die al vult, wordt de chat veel trager.",
+        sttDeviceBesideChat:
+          "Draait voorlopig op de CPU, omdat het chatmodel het GPU-geheugen gebruikt. Kies GPU om dat te wijzigen.",
+        sttDeviceSlowOnCpu:
+          "Dit model is traag op een CPU en kan een veelvoud van de opnameduur nodig hebben. Een kleiner model is veel sneller.",
         sttDeviceCpuDescription:
           "Houd het model in het systeem-RAM. Transcriptie is trager, maar er wordt geen GPU-geheugen gebruikt.",
         sttModelSearchPlaceholder: "Zoek een model op HF",
@@ -8306,6 +8313,11 @@ export const nl = {
     notOnModelScopeBody: "{model} is niet beschikbaar op ModelScope, dus de beveiligingscontroles konden niet worden uitgevoerd en het kan daar niet worden geladen. Stel in Instellingen Hugging Face in als modelbron om het te gebruiken.",
     checksFailedTitle: "Beveiligingscontroles konden niet worden uitgevoerd",
     checksFailedBody: "{model} kon niet worden gelezen van {source}, dus de beveiligingscontroles konden niet worden voltooid en het kan niet worden geladen. Controleer je verbinding en token en probeer het opnieuw. {note}",
+    ggufTitle: "Dit modelbestand is gemarkeerd",
+    ggufBlockedTitle: "Modelbestand geblokkeerd",
+    ggufBody: "{model} bevat iets wat een normaal modelbestand niet heeft. {note}",
+    ggufBlockedNote: "Het kan het model opdrachten laten geven die schadelijke programma's downloaden of starten, dus het kan niet worden geladen. Stel een eigen chatsjabloon in om dit model te gebruiken.",
+    loadAnyway: "Toch laden",
     enableAndContinue: "Inschakelen en doorgaan",
   },
   tour: {

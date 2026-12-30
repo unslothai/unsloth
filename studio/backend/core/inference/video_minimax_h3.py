@@ -658,12 +658,12 @@ def h3_gguf_host_advice(room_bytes: Optional[int], maps_from_disk: Optional[bool
     if q2_need <= room_bytes:
         return (
             f" The GGUF artifact's default quant (UD-Q3_K_XL) needs about {_gib(auto_need)} of system RAM, so it does"
-            f" not fit here either; only the Q2_K denoiser (with its Q2_K_M encoder) fits, at about {_gib(q2_need)}."
-            " Auto never picks it, as its output is visibly worse, so to run it here choose Q2_K in the GGUF"
+            f" not fit here either; only the UD-Q2_K_XL denoiser (with its Q2_K_M encoder) fits, at about {_gib(q2_need)}."
+            " Auto never picks it, as its output is visibly worse, so to run it here choose UD-Q2_K_XL in the GGUF"
             " artifact's quant list."
         )
     return (
-        f" The GGUF artifact does not fit either: even its smallest pair, the Q2_K denoiser with its Q2_K_M encoder,"
+        f" The GGUF artifact does not fit either: even its smallest usable pair, the UD-Q2_K_XL denoiser with its Q2_K_M encoder,"
         f" needs about {_gib(q2_need)} of system RAM."
     )
 
@@ -1607,10 +1607,10 @@ def _fit_h3_video_frame(
     from PIL import Image
 
     from .video_color import sdr_image
-    from .video_frames import pixel_aspect
+    from .video_frames import frame_rotation, pixel_aspect
 
     image = h3_video_frame_rgb(frame, alignment = alignment)
-    rotation = getattr(frame, "rotation", 0)
+    rotation = frame_rotation(frame, stream)
     if fitted_size is None:
         shown = (image.width * pixel_aspect(stream), image.height)
         if h3_rotation_quarter_turns(rotation) % 2:
@@ -2525,8 +2525,8 @@ H3_NATIVE_METAL_MIN_RAM_BYTES = 10 << 30
 H3_NATIVE_SHARED_CARD_MIN_BYTES = 6 << 30
 H3_NATIVE_SHARED_CARD_LAYER_BYTES = H3_NATIVE_SHARED_CARD_MIN_BYTES - H3_NATIVE_DIT_COMPUTE_BYTES_H1
 H3_NATIVE_FIT_ENV = "UNSLOTH_H3_NATIVE_FIT_CHECK"
-# Published sizes of the smallest pair: pruned Q2_K and its Q2_K_M encoder.
-H3_NATIVE_Q2_PAIR_BYTES = (int(6.26 * 1024**3), int(12.2 * 1024**3))
+# Exact file sizes: rounded ones let a refused UD-Q2_K_XL load suggest itself.
+H3_NATIVE_Q2_PAIR_BYTES = (8_063_029_344, 13_102_161_024)
 
 
 def _sysfs_int(path: Path) -> Optional[int]:
@@ -2713,9 +2713,10 @@ def h3_native_memory_fit(
     reserve_pinned: bool = False,
     pageable_offload: bool = False,
     mappable: bool = False,
+    references: bool = False,
     env: Optional[dict] = None,
 ) -> H3NativeFit:
-    """Pinned weights must fit RAM alone; swap cannot hold them."""
+    """Pinned weights must fit RAM alone; swap cannot hold them. ``references``: that file has no UD-Q2_K_XL to suggest."""
     flags = tuple(flags)
     if not h3_native_fit_check_enabled(env):
         return H3NativeFit(flags)
@@ -2918,9 +2919,9 @@ def h3_native_memory_fit(
         )
     if problem == "total":
         smaller = (
-            f" The Q2_K denoiser (with its Q2_K_M encoder) needs about {_gib(q2_total)}; Auto never picks it, as its"
-            f" output is visibly worse, so to run it here choose Q2_K in the model's quant list."
-            if q2_total < total + gpu_copy + overhead
+            f" The UD-Q2_K_XL denoiser (with its Q2_K_M encoder) needs about {_gib(q2_total)}; Auto never picks it, as its"
+            f" output is visibly worse, so to run it here choose UD-Q2_K_XL in the model's quant list."
+            if not references and q2_total < total + gpu_copy + overhead
             else ""
         )
         return H3NativeFit(
@@ -2933,8 +2934,8 @@ def h3_native_memory_fit(
         )
     if problem == "pinned":
         smaller = (
-            f" The Q2_K denoiser locks about {_gib(q2_pinned + overhead)} with Memory mode Low VRAM."
-            if q2_pinned < pinned(True)
+            f" The UD-Q2_K_XL denoiser locks about {_gib(q2_pinned + overhead)} with Memory mode Low VRAM."
+            if not references and q2_pinned < pinned(True)
             else ""
         )
         return H3NativeFit(
@@ -2946,8 +2947,8 @@ def h3_native_memory_fit(
             ),
         )
     smaller = (
-        f" The Q2_K denoiser needs about {_gib(q2_pinned)} with Memory mode Low VRAM."
-        if budget is not None and q2_pinned <= budget
+        f" The UD-Q2_K_XL denoiser needs about {_gib(q2_pinned)} with Memory mode Low VRAM."
+        if not references and budget is not None and q2_pinned <= budget
         else ""
     )
     return H3NativeFit(
@@ -2976,6 +2977,7 @@ class H3NativeFitInputs:
     pageable_offload: bool = False
     mappable: bool = False
     plain_attn_bytes: int = 0
+    references: bool = False
     split: Any = field(default = None, compare = False, hash = False)
 
 
@@ -3045,6 +3047,7 @@ def h3_native_live_fit(
         reserve_pinned = inputs.check_gtt and inputs.uma,
         pageable_offload = inputs.check_gtt and inputs.pageable_offload,
         mappable = inputs.mappable,
+        references = inputs.references,
     )
 
 

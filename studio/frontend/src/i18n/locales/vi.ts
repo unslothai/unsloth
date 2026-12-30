@@ -2957,8 +2957,16 @@ export const vi = {
           "Giới hạn nhỏ hơn dùng ít bộ nhớ hơn. Bản ghi không vừa cần giới hạn cao hơn hoặc Tự động. Áp dụng cho Qwen3-ASR trong Giọng nói và Chép lời.",
         sttContextTokens: "{count} token",
         sttDeviceAuto: "GPU khi có sẵn",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM của CPU",
-        sttDeviceAutoDescription: "Dùng GPU nếu có, nếu không thì dùng CPU.",
+        sttDeviceAutoDescription:
+          "Dùng GPU khi còn chỗ bên cạnh mô hình trò chuyện, nếu không thì dùng CPU.",
+        sttDeviceGpuDescription:
+          "Luôn dùng GPU. Nếu mô hình trò chuyện đã chiếm hết, trò chuyện sẽ chậm hơn nhiều.",
+        sttDeviceBesideChat:
+          "Hiện chạy trên CPU vì mô hình trò chuyện đang dùng bộ nhớ GPU. Chọn GPU để thay đổi.",
+        sttDeviceSlowOnCpu:
+          "Mô hình này chạy chậm trên CPU và có thể mất gấp nhiều lần độ dài bản ghi. Mô hình nhỏ hơn nhanh hơn nhiều.",
         sttDeviceCpuDescription:
           "Giữ mô hình trong RAM hệ thống. Chép lời chậm hơn, nhưng không dùng bộ nhớ GPU.",
         sttModelSearchPlaceholder: "Tìm kiếm bất kỳ mô hình nào trên HF",
@@ -8248,6 +8256,11 @@ export const vi = {
     notOnModelScopeBody: "{model} không có trên ModelScope nên không thể chạy kiểm tra bảo mật và không thể tải từ đó. Hãy chuyển nguồn mô hình sang Hugging Face trong Cài đặt để sử dụng.",
     checksFailedTitle: "Không thể chạy kiểm tra bảo mật",
     checksFailedBody: "Không thể đọc {model} từ {source} nên không thể hoàn tất kiểm tra bảo mật và không thể tải. Hãy kiểm tra kết nối và token rồi thử lại. {note}",
+    ggufTitle: "Tệp mô hình này đã bị gắn cờ",
+    ggufBlockedTitle: "Đã chặn tệp mô hình",
+    ggufBody: "{model} chứa thứ mà một tệp mô hình bình thường không có. {note}",
+    ggufBlockedNote: "Nó có thể khiến mô hình đưa ra các lệnh tải xuống hoặc khởi chạy chương trình độc hại, nên không thể tải. Để dùng mô hình này, hãy đặt mẫu trò chuyện của riêng bạn.",
+    loadAnyway: "Vẫn tải",
     enableAndContinue: "Bật và tiếp tục",
   },
   tour: {

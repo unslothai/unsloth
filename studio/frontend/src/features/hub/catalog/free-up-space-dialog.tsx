@@ -20,14 +20,14 @@ import {
 } from "../inventory";
 import { useHfTokenStore } from "@/features/hub/stores/hf-token-store";
 import { toast } from "@/lib/toast";
-import { useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useState } from "react";
 
 /** Every row is opt-in; removal uses the normal delete endpoint's shared-asset guard. */
 /** Keyed per cache root: a repo cached twice needs two distinct rows. */
 const companionIdentity = (companion: CachedCopyInfo) =>
   `${companion.repo_id}\u0000${companion.cache_path ?? ""}`;
 
-export function FreeUpSpaceDialog({
+export const FreeUpSpaceDialog = memo(function FreeUpSpaceDialog({
   open,
   onOpenChange,
   onChange,
@@ -179,4 +179,4 @@ export function FreeUpSpaceDialog({
       </DialogContent>
     </Dialog>
   );
-}
+});

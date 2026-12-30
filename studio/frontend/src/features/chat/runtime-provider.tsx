@@ -3456,8 +3456,12 @@ function useStudioRuntimeAdapters(
   );
 
   const dictation = useMemo(
-    () => new StudioDictationAdapter({ unlinkHistory: detached }),
-    [detached],
+    () =>
+      new StudioDictationAdapter({
+        unlinkHistory: detached,
+        getThreadId: () => aui.threadListItem().getState().id,
+      }),
+    [aui, detached],
   );
   const temporaryEnds = useTemporaryEnds(aui);
   const speech = useMemo(
@@ -3476,7 +3480,7 @@ function useStudioRuntimeAdapters(
       new PreStreamAwareAttachmentAdapter(
         new CompositeAttachmentAdapter([
           new VisionImageAdapter(),
-          new AudioAttachmentAdapter(),
+          new AudioAttachmentAdapter(() => aui.threadListItem().getState().id),
           // Before document adapters, or first match lets .mkv/.mov fall through.
           new VideoAttachmentAdapter(),
           // Before text (claims .mht) and tool-only (lists .epub/.docm/.odp).

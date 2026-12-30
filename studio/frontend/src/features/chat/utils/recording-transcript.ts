@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { composerTargets } from "./composer-targets.ts";
+
 export interface RecordingProgress {
   percent: number;
   minutesLeft: number | null;
@@ -27,15 +29,22 @@ export function transcriptFileName(recordingName: string): string {
 }
 
 type OpenRecording = (file: File) => void;
-let openRecording: OpenRecording | null = null;
+const targets = composerTargets<{ owner: string; open: OpenRecording }>();
 
-export function setRecordingTranscriptTarget(open: OpenRecording): () => void {
-  openRecording = open;
-  return () => {
-    if (openRecording === open) openRecording = null;
-  };
+export function setRecordingTranscriptTarget(
+  threadId: string,
+  owner: string,
+  open: OpenRecording,
+): () => void {
+  return targets.set(threadId, { owner, open });
 }
 
-export function recordingTranscriptTarget(): OpenRecording | null {
-  return openRecording;
+export function recordingTranscriptTarget(threadId: string): OpenRecording | null {
+  const added = targets.get(threadId);
+  if (!added) return null;
+  return (file) => {
+    // The next draft can reuse this one's thread id.
+    const current = targets.get(threadId);
+    if (current?.owner === added.owner) current.open(file);
+  };
 }
