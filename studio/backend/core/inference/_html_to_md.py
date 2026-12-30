@@ -3727,8 +3727,26 @@ class _Microdata(HTMLParser):
 
 
 # Any other key makes it the price of a quantity, a period or a kind of customer.
+_VALID_KEYS = ("validFrom", "validThrough")
+_OFFER_KEYS = (
+    "sku",
+    "size",
+    "color",
+    "itemCondition",
+    "availability",
+    "priceValidUntil",
+    *_VALID_KEYS,
+)
 _PLAIN_PRICE_KEYS = frozenset(
-    {"@type", "@id", "price", "priceCurrency", "priceType", "valueAddedTaxIncluded", "validThrough"}
+    {
+        "@type",
+        "@id",
+        "price",
+        "priceCurrency",
+        "priceType",
+        "valueAddedTaxIncluded",
+        *_VALID_KEYS,
+    }
 )
 _PRICE_CONDITIONS = frozenset(
     {
@@ -3764,26 +3782,24 @@ def _offers(product, name):
             if not isinstance(offer, dict) or offer.keys() & _PRICE_CONDITIONS:
                 continue
             context = {"product": _field(variant.get("name")) or name}
-            for key in ("sku", "size", "color", "availability", "priceValidUntil"):
+            for key in _OFFER_KEYS:
                 if value := _field(offer.get(key)) or _field(variant.get(key)):
-                    context[key] = _term(value) if key == "availability" else value
+                    context[key] = _term(value)
             seller = offer.get("seller")
             if isinstance(seller, dict) and (value := _field(seller.get("name"))):
                 context["seller"] = value
             yield from _prices(offer, context)
             for spec in _items(offer.get("priceSpecification")):
                 if isinstance(spec, dict) and spec.keys() <= _PLAIN_PRICE_KEYS:
-                    until = spec.get("validThrough") or context.get("priceValidUntil")
                     spec = {"priceCurrency": offer.get("priceCurrency"), **spec}
-                    yield from _prices(
-                        spec, {**context, **({"priceValidUntil": _field(until)} if until else {})}
-                    )
+                    yield from _prices(spec, context)
 
 
 def _prices(spec, context):
     currency = _field(spec.get("priceCurrency"))
     if not re.fullmatch("[A-Z]{3}", currency):
         return
+    context = {**context, **{key: day for key in _VALID_KEYS if (day := _field(spec.get(key)))}}
     if (tax := spec.get("valueAddedTaxIncluded")) is not None:
         context = {**context, "valueAddedTaxIncluded": _field(str(tax)).lower()}
     if kind := _term(spec.get("priceType")):

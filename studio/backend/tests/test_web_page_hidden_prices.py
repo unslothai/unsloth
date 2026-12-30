@@ -394,9 +394,11 @@ def test_text_inside_a_metadata_value_belongs_to_it():
 
 def test_metadata_is_readable_in_any_script_and_can_be_sent():
     page = _json_ld(_product("防水ブーツ", 89, availability = "https://schema.org/InStock"))
-    out = _read(page + _json_ld(_product("Pan \ud800", 12, availability = "In stock / ships today")))
+    out = _read(
+        page + _json_ld(_product("Pan \ud800", 12, itemCondition = "http://schema.org/UsedCondition"))
+    )
     assert '"product": "防水ブーツ", "availability": "InStock"' in out
-    assert '"product": "Pan ?", "availability": "In stock / ships today"' in out
+    assert '"product": "Pan ?", "itemCondition": "UsedCondition"' in out
     assert out.encode("utf-8")
 
 
@@ -471,14 +473,20 @@ def test_a_price_specification_is_a_price_unless_it_has_conditions():
             {**spec, "price": "15.00", "validForMemberTier": {"name": "Gold"}},
         ]
     }
+    later = {"price": "12.00", "priceCurrency": "GBP", "validFrom": "2099-01-01"}
+    later["priceSpecification"] = {**spec, "price": "11.00", "validThrough": "2099-02-01"}
     bulk = {"price": "9.00", "priceCurrency": "GBP", "eligibleQuantity": {"minValue": 10}}
-    out = _read(_json_ld({"@type": "Product", "name": "Coffee", "offers": [offer, bulk]}))
+    out = _read(_json_ld({"@type": "Product", "name": "Coffee", "offers": [offer, later, bulk]}))
     assert re.findall('"role": "(.*?)", "offer": "(.*?)"', out) == [
         ("price", "18.00 GBP"),
         ("price", "15.00 GBP"),
         ("price", "20.00 GBP"),
         ("previousPrice", "25.00 GBP"),
+        ("price", "12.00 GBP"),
+        ("price", "11.00 GBP"),
     ]
+    assert '"validFrom": "2099-01-01", "role": "price", "offer": "12.00 GBP"' in out
+    assert '"validFrom": "2099-01-01", "validThrough": "2099-02-01", "role": "price"' in out
     assert re.findall('"valueAddedTaxIncluded": "(.*?)", .*"offer": "(.*?)"', out) == [
         ("false", "15.00 GBP")
     ]
