@@ -201,7 +201,7 @@ function DownloadChoice({ checking = false, pending, onConfirm, modelLabel }: As
             onConfirm(includeAssets || assets.length === 0, {
               entries,
               offer: builds.offer ?? undefined,
-              engine: builds.otherEngine ? (builds.plan?.plan.engine as PickedEngine) : undefined,
+              engine: builds.engine,
             });
           }}
         >

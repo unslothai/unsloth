@@ -391,7 +391,7 @@ export default function ImageEditBar({
   const session = useEditSession();
   const { mode, marks, erased, pins, color, shape, extend, set, clear, leaveTool } = session;
   const job = useEditJob((state) => state.job);
-  const { models, model, known, pick } = useEditModels(job !== null);
+  const { models, model, known, gone, pick } = useEditModels(job !== null);
   const [text, setText] = useState("");
   useImperativeHandle(promptRef, () => text, [text]);
   const [references, setReferences] = useState<{ id: number; url: string }[]>([]);
@@ -423,6 +423,7 @@ export default function ImageEditBar({
       run(model);
       return;
     }
+    if (gone) toast.info(t("imageEdit.pickGone", { model: gone }));
     setWaiting({ needs, run });
     setModelsOpen(true);
   };
