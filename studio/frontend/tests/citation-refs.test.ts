@@ -286,6 +286,7 @@ test("a matching price cannot outweigh a better match for the plan", () => {
   const plan = "Basic plan costs $45 per month.";
   for (const text of [
     "Basic plan is free. Family plan costs $45 per month.",
+    "Basic plan costs $45 per month. Basic plan costs $25 per month now, not $45.",
     "Basic plan is free, but Family plan requires a monthly payment. It costs $45 per month.",
   ]) assert.equal(addMissingCitations(plan, [
     { number: 1, text: "Basic plan never costs $45 per month." },
@@ -347,6 +348,7 @@ test("direct evidence beats a numberless or negated sentence", () => {
     "Current pricing\nThe Basic subscription plan currently costs $45 per month.\nPrevious pricing\nThe Basic subscription plan costs $25 per month.",
     "Previous pricing\nThe Basic subscription plan costs $25 per month.\nCurrent Basic subscription plan pricing\nIt costs $45 per month.",
     "Previous pricing\nThe Basic subscription plan costs $25 per month.\nCurrent pricing\nThe current monthly price for the Basic subscription plan is $45.",
+    "Previous pricing\nThe Basic subscription plan costs $25 per month.\nCurrent pricing\nThe Basic subscription costs $45 per month.",
   ]) assert.equal(addMissingCitations(claim, [{ number: 1, text }]), claim + " [1]");
   for (const price of ["more than $45", "€45", "−$45"]) {
     assert.equal(addMissingCitations(claim, [

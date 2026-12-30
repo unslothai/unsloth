@@ -251,19 +251,21 @@ const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
 const BOUND = /[<>≤≥]|\b(?:than|at least|at most|under|over|up to|minimum|maximum)\b/iu;
 const PREDICATE = /\s+(?:costs?|charges?|includes?|is|are|has|have|offers?)\s+/iu;
+const PRICE_ROW = /^\p{L}+\s+(?:costs?|charges?)\s+\p{Sc}\p{N}+(?:[.,]\p{N}+)*(?: per (?:week|month|year))?\.?$/iu;
+type Support = "denied" | "conflict" | "neutral" | "direct" | "exact";
 
 function numericSupport(
   passage: IndexedPassage,
   wanted: readonly string[],
   claim: { single: string; phrase: string; fact: ReturnType<typeof fact> },
-) {
+): Support {
   const { single, phrase } = claim;
   const sentences = passage.sentences();
   const match = bestSentence(wanted, sentences);
-  if (!match || NEGATION.test(match.sentence)) return -1;
+  if (!match || NEGATION.test(match.sentence)) return "denied";
   const currency = /\p{Sc}/u.test(phrase);
-  if (!currency && (match.found.has(single) || !HAS_NUMBER.test(match.sentence))) return 0;
-  if (currency && (passage.phrase ??= phrasing(passage.text)) === phrase) return 2;
+  if (!currency && (match.found.has(single) || !HAS_NUMBER.test(match.sentence))) return "neutral";
+  if (currency && (passage.phrase ??= phrasing(passage.text)) === phrase) return "exact";
 
   const evidence = currency ? sentences : [match];
   const readFact = (entry: IndexedSentence) => entry.fact ??= fact(phrasing(entry.sentence));
@@ -274,29 +276,34 @@ function numericSupport(
     const source = readFact(other);
     return source.pattern === claim.fact.pattern && !sameValue(source);
   });
-  // A quote in a price history or a correction is not a standalone offer.
+  if (!conflict && (!currency || match !== sentences[0] || phrasing(match.sentence) !== phrase))
+    return "neutral";
+  const subject = claim.fact.pattern.split(PREDICATE, 1)[0]!;
+  const names = terms(subject);
+  const differentSubject = (entry: IndexedSentence) => {
+    const [prefix, predicate] = entry.sentence.split(PREDICATE, 2);
+    if (!predicate || /^(?:it|this|they|these)\b/i.test(prefix!)) return false;
+    const other = terms(prefix!);
+    return names.some((term) => !entry.found.has(term)) &&
+      other.some((term) => !names.includes(term));
+  };
   if (!conflict) {
-    if (!currency || match !== sentences[0] || phrasing(match.sentence) !== phrase) return 0;
-    return sentences.slice(1).every(({ sentence }) =>
-      /^\p{L}+\s+(?:costs?|charges?)\s+\p{Sc}\p{N}/iu.test(sentence)
-    ) ? 1 : 0;
+    return sentences.slice(1).every((entry) =>
+      differentSubject(entry) && PRICE_ROW.test(entry.sentence)
+    ) ? "direct" : "neutral";
   }
 
   if (/^\p{L}/u.test(single)) {
     return sentences.some((entry) => entry !== match && !NEGATION.test(entry.sentence) &&
-      wanted.every((term) => term === single || entry.found.has(term))) ? 0 : -1;
+      wanted.every((term) => term === single || entry.found.has(term))) ? "neutral" : "conflict";
   }
 
-  // A previous value is not a conflict unless the requested value names a different subject.
-  const subject = claim.fact.pattern.split(PREDICATE, 1)[0]!;
-  if (subject.includes("#")) return 0;
-  const names = terms(subject);
+  if (subject.includes("#")) return "neutral";
   for (const entry of sentences) {
     if (!entry.found.has(single) && (!HAS_NUMBER.test(entry.sentence) || !sameValue(readFact(entry)))) continue;
-    if (/^(?:it|this|they|these)\b/i.test(entry.sentence) || !PREDICATE.test(entry.sentence) ||
-        names.every((term) => entry.found.has(term))) return 0;
+    if (!differentSubject(entry)) return "neutral";
   }
-  return -1;
+  return "conflict";
 }
 
 function passageMatcher(
@@ -323,7 +330,7 @@ function passageMatcher(
       ? numbers[0] : undefined;
     const phrase = single ? phrasing(sentence) : "";
     const claim = single ? { single, phrase, fact: fact(phrase) } : null;
-    let support = 0;
+    let support: Support = "neutral";
     let fallback: number | undefined;
     for (const passage of indexed) {
       let held = 0;
@@ -334,11 +341,11 @@ function passageMatcher(
       // A fallback needs direct support, not just the absence of a contradiction.
       if (claim && share === 1) {
         const score = numericSupport(passage, wanted, claim);
-        if (score > 0 && (fallback === undefined || passage.number < fallback))
+        if (score === "direct" && (fallback === undefined || passage.number < fallback))
           fallback = passage.number;
         if (share === most && best) {
-          const exact = score === 2;
-          if (exact !== (support === 2) ? !exact : best.number < passage.number) continue;
+          const exact = score === "exact";
+          if (exact !== (support === "exact") ? !exact : best.number < passage.number) continue;
         }
         support = score;
       } else if (share === most && best && best.number < passage.number) {
@@ -351,7 +358,8 @@ function passageMatcher(
     if (numbers.some((term) => !best.terms.has(term))) return null;
     if (claim) {
       if (most < 1) support = numericSupport(best, wanted, claim);
-      return support < 0 ? fallback ?? null : best.number;
+      if (support === "denied") return null;
+      return support === "conflict" ? fallback ?? null : best.number;
     }
     const highlight = bestSentence(wanted, best.sentences())?.sentence ?? "";
     return negative === NEGATION.test(highlight) ? best.number : null;
