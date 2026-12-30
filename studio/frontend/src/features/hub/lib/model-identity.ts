@@ -80,7 +80,8 @@ export function ggufVariantsMatch(
   );
 }
 
-const HUB_REPO_ID_RE = /^[^/:\\\s]+\/[^/:\\\s]+$/;
+const HUB_REPO_ID_RE =
+  /^(?:[^/:\\\s]+|audio-cpp\/audio\.cpp-gguf)\/[^/:\\\s]+$/i;
 
 export function withoutNamedQuant(
   id: string,
@@ -207,7 +208,7 @@ export function publicModelId(identifier: string): string {
   return name.replace(GGUF_SUFFIX_RE, "") || trimmed;
 }
 
-function isHubRepoId(identifier: string): boolean {
+export function isHubRepoId(identifier: string): boolean {
   if (identifier.split("/").length - 1 !== 1) {
     return false;
   }

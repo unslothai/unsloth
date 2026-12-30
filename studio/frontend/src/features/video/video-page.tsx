@@ -44,6 +44,7 @@ import {
   AdvancedSettings,
   COMPOSER_CARD,
   COMPOSER_CHIPS,
+  COMPOSER_ESTIMATE,
   COMPOSER_INPUT,
   COMPOSER_MODEL,
   COMPOSER_MODEL_CHOOSE,
@@ -168,7 +169,7 @@ import { LoadedModelDetails } from "./loaded-model-details";
 import { NativeVideoNotice } from "./native-video-notice";
 import { useConnectedVideoModels } from "./use-connected-video-models";
 import { CloudVideoPicker, ConnectedVideoChips, ConnectedVideoFields, VideoRunOn, askForCloudVideo } from "./video-run-on";
-import { type MoreClip, runSeeds } from "./more-clips";
+import { type MoreClip, clipUnknown, runSeeds, watchForLoss } from "./more-clips";
 import { useMoreClips } from "./use-more-clips";
 import { galleryVideoFrame } from "./video-frame-api";
 import { VideoQueuePanel } from "./video-queue-panel";
@@ -200,7 +201,7 @@ import {
   saveLastPrompt,
 } from "@/lib/last-prompt";
 
-import { useDiffusionGpuChoices } from "@/hooks/use-gpu-info";
+import { NATIVE_GPU_HINT, useDiffusionGpuChoices } from "@/hooks/use-gpu-info";
 import { useHardwareInfo } from "@/hooks/use-hardware-info";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
 import { usePendingReload } from "@/hooks/use-pending-reload";
@@ -351,12 +352,13 @@ import {
   engagedAttentionBackend,
   formatResolvedValue,
   isPrecisionRefusal,
-  loadedTransformerPrecisionLabel,
   resolvedBadge,
   resolvedRequestSelectValue,
   resolvedSeedKey,
   resolvedSelectValue,
 } from "@/lib/resolved-precision";
+import { loadedMediaName } from "@/lib/loaded-media-name";
+import { loadedMediaVariant } from "@/lib/loaded-media-variant";
 import {
   ATTENTION_SELECT_HINT,
   INT8_ATTENTION_HINT,
@@ -492,6 +494,7 @@ function useVideoModels(
 }
 
 const FAILURE_WITH_REASON_TOAST_MS = 10_000;
+const STATUS_RETRY_MS = 1000;
 
 function showVideoFailureToast(error: string | null | undefined, tryAgain?: () => void): boolean {
   const failure = videoFailureToast(error);
@@ -601,7 +604,12 @@ function genStepLabel(p: VideoGenerateProgress, hasAudio: boolean): string {
   return generatePhaseLabel(p, { hasAudio, formatEta });
 }
 
+const CLIP_LOST =
+  "This clip has ended. Studio was restarted while making it, or it was archived or deleted.";
+
 const wholeStep = (p: VideoGenerateProgress | null) => p;
+const timeLeft = (p: VideoGenerateProgress | null) => (p?.eta_seconds ? formatEta(p.eta_seconds) : null);
+const decodesAfter = (p: VideoGenerateProgress | null) => Boolean(p?.eta_without_decode);
 const drawn = (p: VideoGenerateProgress | null) =>
   p && (p.phase === "denoise" || p.provider) && p.total > 0 ? p.step / p.total : null;
 
@@ -639,6 +647,7 @@ function RunWall({
                 !queued && step && !step.provider && drawn(step) !== null
                   ? [Math.min(step.step, step.total), step.total]
                   : undefined,
+              left: queued ? undefined : (timeLeft(step) ?? undefined),
               preview: preview ? (step?.preview ?? undefined) : undefined,
             },
           ]
@@ -646,6 +655,12 @@ function RunWall({
     [running, queued, ratio, step, hasAudio, preview],
   );
   return <MediaWall {...wall} pending={pending} />;
+}
+
+function RunTimeLeft({ progress }: { progress: RunProgress<VideoGenerateProgress> }) {
+  const left = useRunProgress(progress, timeLeft);
+  const decodes = useRunProgress(progress, decodesAfter);
+  return left && <span data-testid="video-time-left" title={decodes ? `${left}, then decoding` : undefined} className={COMPOSER_ESTIMATE}>{left}</span>;
 }
 
 function RunStopRing({ progress, queued }: { progress: RunProgress<VideoGenerateProgress>; queued: boolean }) {
@@ -951,7 +966,7 @@ function RecipePopover({
   active: boolean;
 }) {
   // PopoverContent portals to body, escaping the inert page wrapper.
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() => useCreateView.getState().recipeOpen);
   useEffect(() => {
     if (!active) setOpen(false);
   }, [active]);
@@ -964,6 +979,9 @@ function RecipePopover({
         align="end"
         side="top"
         collisionPadding={12}
+        onFocusOutside={(event) => {
+          if ((event.target as HTMLElement).matches("[role=menu], [role=dialog]")) event.preventDefault();
+        }}
         className="flex max-h-[var(--radix-popover-content-available-height)] w-80 flex-col gap-0 overflow-hidden p-0"
       >
         <div className="shrink-0 border-b border-border/60 px-4 py-2.5">
@@ -1178,7 +1196,7 @@ export function VideoPage({
   }
 
   const refusal = offerFullInstall
-    ? "Video generation was left out of this install (Chat only). Upgrade to the full install to add it."
+    ? "Video generation was left out of this install. Upgrade to the full install to add it."
     : (hardware.videoUnsupportedMessage ?? "Video generation is not supported on this machine.");
 
   // Only an explicit false means unsupported; older backends send null.
@@ -1201,7 +1219,7 @@ export function VideoPage({
                 <FullInstallDialog
                   open={fullInstallOpen}
                   onOpenChange={setFullInstallOpen}
-                  onConfirm={() => void fullInstall.repairInstall()}
+                  onConfirm={() => void fullInstall.upgradeToFull()}
                 />
               </>
             )}
@@ -1216,7 +1234,7 @@ export function VideoPage({
             </Button>
           </div>
         ) : (
-          hardware.videoNativeOnly && <NativeVideoNotice active={active} repair={fullInstall} />
+          hardware.videoNativeOnly && <NativeVideoNotice active={active} repair={isTauri ? fullInstall : null} />
         )
       }
       onInitialReady={onInitialReady}
@@ -1455,6 +1473,10 @@ function VideoGenerator({
   const hostClass = useHostClass(mediaCard);
   const videoModels = useVideoModels(hostClass, useDenseQuantSchemes(mediaCard), useSlowMediaRows(mediaCard));
   const [pageMode, setPageMode] = useState<"create" | "restyle" | "train">("create");
+  const recipeOpen = useCreateView((s) => s.recipeOpen);
+  useEffect(() => {
+    if (active && recipeOpen) setPageMode("create");
+  }, [active, recipeOpen]);
   const [trainMounted, setTrainMounted] = useState(false);
   if (pageMode === "train" && !trainMounted) setTrainMounted(true);
   // Restyle stays mounted: its poll saves finished restyles to the gallery.
@@ -2318,6 +2340,8 @@ function VideoGenerator({
     [importSettings],
   );
 
+  const pageActive = useRef(active);
+  pageActive.current = active;
   const statusTicket = useRef(0);
   const setStatusIfNewest = useCallback(
     (ticket: number, next: VideoStatus) => {
@@ -2327,7 +2351,7 @@ function VideoGenerator({
   );
 
   // null when the read failed or was superseded.
-  const refreshStatus = useCallback(async (): Promise<VideoStatus | null> => {
+  const refreshStatus = useCallback(async function read(): Promise<VideoStatus | null> {
     // A teardown-time read can still see the resident and supersede the unload response.
     if (pendingUnload.current) await pendingUnload.current;
     const ticket = ++statusTicket.current;
@@ -2336,6 +2360,10 @@ function VideoGenerator({
       setStatusIfNewest(ticket, next);
       return ticket === statusTicket.current ? next : null;
     } catch {
+      // Asked again until answered: Studio may be restarting, and then no model is loaded.
+      setTimeout(() => {
+        if (isMounted.current && pageActive.current && ticket === statusTicket.current) void read();
+      }, STATUS_RETRY_MS);
       return null;
     }
   }, [setStatusIfNewest]);
@@ -2569,6 +2597,7 @@ function VideoGenerator({
   const startGenPoll = useCallback((videoId: string | null = null, provider: string | null = null) => {
     stopGenPoll();
     genVideoId.current = videoId;
+    const lost = watchForLoss();
     let pollInFlight = false;
     const pollGenerateOnce = async () => {
       if (pollInFlight) return;
@@ -2577,6 +2606,29 @@ function VideoGenerator({
         // By id: the queue may start the next clip before we read our outcome.
         const p = await getVideoGenerateProgress(videoId ?? undefined);
         if (genPollTimer.current !== timer) return;
+        if (videoId && lost(clipUnknown(p, videoId))) {
+          // Asked once more: between leaving the queue and its first progress a clip is in neither.
+          const waits = (await getVideoQueue()).some((job) => job.video_id === videoId);
+          const known = waits || !clipUnknown(await getVideoGenerateProgress(videoId), videoId);
+          const saved = known ? undefined : (await getVideoGallery()).videos.find((clip) => clip.id === videoId);
+          if (genPollTimer.current !== timer) return;
+          if (known) {
+            lost(false);
+            if (waits) {
+              stopGenPoll();
+              startQueuePollRef.current({ videoId, position: null, etaSeconds: null, ...(provider && { provider }) });
+            }
+            return;
+          }
+          stopGenPoll();
+          storeVideoJob(null, videoId);
+          if (!isMounted.current) return;
+          endFollowed();
+          if (saved) showNewClip(saved);
+          else toast.info(CLIP_LOST, { id: "video-clip-lost" });
+          void resyncAfterGenerateRefusal();
+          return;
+        }
         // The prior job's record can linger until ours takes the engine.
         if (!progressIsForVideo(p, videoId)) return;
         if (p.active && p.stopped_late && videoId) {
@@ -2621,7 +2673,7 @@ function VideoGenerator({
     const timer = setInterval(() => void pollGenerateOnce(), provider === null ? 300 : 1500);
     genPollTimer.current = timer;
     if (provider !== null) void pollGenerateOnce();
-  }, [setGenStep, endFollowed, keepLateClip, showNewClip, stopGenPoll, storeVideoJob, tryClipAgain]);
+  }, [setGenStep, endFollowed, keepLateClip, resyncAfterGenerateRefusal, showNewClip, stopGenPoll, storeVideoJob, tryClipAgain]);
 
   const stopQueuePoll = useCallback(() => {
     if (queuePollTimer.current) clearInterval(queuePollTimer.current);
@@ -4239,10 +4291,12 @@ function VideoGenerator({
           ["static", "Static skip"],
         ]}
       />
+      </>
+      )}
       {gpuChoices.length > 0 && (
         <PanelSelect
           label="GPU"
-          hint={`Which card this model loads on. Auto takes the card with the most free memory, or a clearly faster one that holds the model, and on a computer with several GPUs may put the text encoder, or a copy of the model for the guidance pass, on a second card. Picking a card keeps the whole model on that card. Multi-GPU means the cards inside this one computer: using two machines (for example two DGX Sparks) for one clip is not part of this release. ${MULTI_GPU_BATCH_NOTE}`}
+          hint={gpuChoices.some((d) => d.nativeOnly) ? NATIVE_GPU_HINT : `Which card this model loads on. Auto takes the card with the most free memory, or a clearly faster one that holds the model, and on a computer with several GPUs may put the text encoder, or a copy of the model for the guidance pass, on a second card. Picking a card keeps the whole model on that card. Multi-GPU means the cards inside this one computer: using two machines (for example two DGX Sparks) for one clip is not part of this release. ${MULTI_GPU_BATCH_NOTE}`}
           value={selectedGpu}
           onChange={setSelectedGpu}
           options={[
@@ -4256,8 +4310,6 @@ function VideoGenerator({
             ),
           ]}
         />
-      )}
-      </>
       )}
     </>
   );
@@ -4284,6 +4336,8 @@ function VideoGenerator({
         status !== null &&
         (!status.loaded || (Boolean(heldStart) && !supportsFirstFrame && modelKnown))));
   const opening = busy === "loading" && !hosted && !generating;
+  const loadedName = useMemo(() => loadedMediaName(status), [status]);
+  const loadedVariant = loadedMediaVariant(status);
   const modelPicker = (
     <ComposerModel
       choosing={needsModel}
@@ -4302,7 +4356,8 @@ function VideoGenerator({
           externalModels={externalModels}
           value={hosted ? generator : selectorModelId}
           loadedModelIdOverride={selectorModelId}
-          loadedPrecisionOverride={!hosted && busy !== "unloading" ? loadedTransformerPrecisionLabel(status) : null}
+          loadedName={!hosted && busy !== "unloading" ? loadedName : null}
+          loadedGgufVariantOverride={loadedVariant}
           activeGgufVariant={quant}
           onValueChange={handleModelSelect}
           resolveDownloadFootprint={resolveDownloadFootprint}
@@ -4359,6 +4414,7 @@ function VideoGenerator({
     apart: {
       ...TRAIN_TOOL,
       blocked: canTrain ? undefined : "Training a video model needs the full install.",
+      needsPyTorch: nativeOnly,
       onOpen: () => setPageMode("train"),
     },
     value: picking ?? (continuationClip ? "continue" : hasStart ? startFrom : "create"),
@@ -4381,6 +4437,7 @@ function VideoGenerator({
         id: "restyle",
         label: "Restyle",
         icon: MagicWand01Icon,
+        needsPyTorch: nativeOnly,
         blocked: nativeOnly
           ? "Restyling a video needs the full install."
           : localRefusal !== null
@@ -4986,6 +5043,7 @@ function VideoGenerator({
                   {heldStart && !supportsFirstFrame && modelKnown && (
                     <p className={COMPOSER_NOTE}>This model cannot start from a picture.</p>
                   )}
+                  {generating && queuedVideo === null && <RunTimeLeft progress={genProgress} />}
                   {modelPicker}
                   <div className={cn(COMPOSER_RUN, opening ? NARROW_HIDDEN : needsModel && !generating && RUN_AWAY)}>
                     <DictateButton active={active && pageMode === "create"} className={PHONE_HIDDEN} />

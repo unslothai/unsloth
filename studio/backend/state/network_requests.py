@@ -28,6 +28,7 @@ def begin_request(
     slot = {
         "event": threading.Event(),
         "decision": None,
+        "clicked": False,
         "session": session_id or "",
         "account_id": account_id,
         "host": host,
@@ -83,7 +84,11 @@ def pending_question(
 
 
 def resolve_request(
-    request_id: str, decision: str, session_id: Optional[str], account_id: str
+    request_id: str,
+    decision: str,
+    session_id: Optional[str],
+    account_id: str,
+    clicked: bool = False,
 ) -> bool:
     with _lock:
         slot = _pending.get(request_id)
@@ -95,12 +100,15 @@ def resolve_request(
         ):
             return False
         slot["decision"] = decision
+        slot["clicked"] = clicked
         slot["event"].set()
     return True
 
 
 def _chat(account_id: str, chat: str) -> dict:
-    state = _chats.setdefault((account_id, chat), {"hosts": set(), "uploads": set(), "sent": {}})
+    state = _chats.setdefault(
+        (account_id, chat), {"hosts": set(), "clicked": set(), "uploads": set(), "sent": {}}
+    )
     _chats.move_to_end((account_id, chat))
     while len(_chats) > _MAX_CHATS:
         _chats.popitem(last = False)

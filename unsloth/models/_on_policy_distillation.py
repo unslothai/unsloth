@@ -90,6 +90,11 @@ def _dropout_off(dropouts):
             m.training = True
 
 
+def _draws_attention_dropout(module):
+    p = getattr(module, "attention_dropout", None)
+    return isinstance(p, (int, float)) and p > 0
+
+
 @contextlib.contextmanager
 def neftune_off(model):
     """NEFTune's hook adds its noise while the input embedding (or PEFT's wrapper of it) is in training mode."""
@@ -126,9 +131,12 @@ class AdapterOffTeacher(torch.nn.Module):
             cached = tuple(
                 m
                 for name, m in self._unsloth_student.named_modules()
-                if isinstance(m, torch.nn.modules.dropout._DropoutNd)
-                and m.p > 0
-                and ".lora_dropout." not in f".{name}."
+                if (
+                    isinstance(m, torch.nn.modules.dropout._DropoutNd)
+                    and m.p > 0
+                    and ".lora_dropout." not in f".{name}."
+                )
+                or _draws_attention_dropout(m)
             )
             object.__setattr__(self, "_unsloth_dropouts", cached)
         return cached
@@ -893,7 +901,7 @@ def _refuse_unreconstructable_sampler(trainer, rescoring = False):
         "min_p": (None, 0, 0.0),
         "repetition_penalty": (None, 1, 1.0),
     }
-    temperature = getattr(args, "temperature", 1.0)
+    temperature = getattr(trainer, "temperature", getattr(args, "temperature", 1.0))
     used = set()
     for source in (
         args,
@@ -953,6 +961,7 @@ _VISION_KEYS = (
     "pixel_attention_mask",
     "image_sizes",
     "pixel_values_videos",
+    "images",
 )
 
 
@@ -1137,7 +1146,9 @@ def grpo_add_distillation_advantages(trainer, output):
                 prompt_mask[rows],
                 completion_ids[rows],
                 completion_mask[rows],
-                temperature = getattr(trainer.args, "temperature", 1.0),
+                temperature = getattr(
+                    trainer, "temperature", getattr(trainer.args, "temperature", 1.0)
+                ),
                 autocast_dtype = dtype,
                 sync_chunks = sync,
                 terminal_ids = terminal,
@@ -1193,7 +1204,10 @@ def wrap_grpo_on_policy_distillation(trainer_cls):
     def _generate_and_score_completions(self, *args, **kwargs):
         output = original(self, *args, **kwargs)
         if getattr(self, "_unsloth_distillation_coef", 0.0):
-            output = grpo_add_distillation_advantages(self, output)
+            from unsloth.utils.packing import allow_overlength
+            teacher = getattr(self, "_unsloth_distillation_teacher", None)
+            with allow_overlength(self.model, teacher):
+                output = grpo_add_distillation_advantages(self, output)
         return output
 
     _generate_and_score_completions._unsloth_distillation_wrapped = True

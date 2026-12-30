@@ -45,7 +45,7 @@ import {
 } from "../lib/commit-graph";
 import { timeAgo } from "../lib/time-ago";
 import { useDiffPrefsStore } from "../stores/diff-prefs-store";
-import { rereadProject } from "./chat-files-menu";
+import { rereadProject } from "../stores/files-project-store";
 import { MenuIcon, MoreMenu, RowAction } from "./edits";
 import { LoadFailed, undoLastCommit, useGitAction } from "./git-common";
 

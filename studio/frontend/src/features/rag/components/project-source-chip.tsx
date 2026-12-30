@@ -7,17 +7,19 @@ import type { TrackedDocument } from "./use-rag-documents";
 
 export function ProjectSourceChip({
   doc,
+  label = doc.filename,
   onRemove,
   onRetry,
 }: {
   doc: TrackedDocument;
+  label?: string;
   onRemove?: () => void;
   onRetry?: () => void;
 }) {
   const ready = doc.status === "completed" && !doc.id.startsWith("pending_");
   return (
     <DocumentStatusChip
-      filename={doc.filename}
+      filename={label}
       status={doc.status}
       progress={doc.progress}
       stage={doc.stage}

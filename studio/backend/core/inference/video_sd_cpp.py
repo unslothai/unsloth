@@ -17,7 +17,7 @@ from typing import Any, Callable, NamedTuple, Optional
 
 from loggers import get_logger
 
-from .torch_free import TorchRequiredError, torch_absent, torch_required
+from .torch_free import TorchRequiredError, torch_absent, torch_required, torch_required_for
 from .video_families import VIDEO_CANCELLED_MSG, ltx25_is_dev, ltx_pick_version
 
 logger = get_logger(__name__)
@@ -170,15 +170,9 @@ def host_renders_video() -> bool:
 
 
 def _local_or_hub(repo_id: str, item: NativeFile) -> NativeFile:
-    root = Path(repo_id).expanduser()
-    if root.is_dir():
-        from .diffusion_families import resolve_local_gguf_child
-        try:
-            resolve_local_gguf_child(root, item.filename)
-        except Exception:  # noqa: BLE001
-            return item
-        return item._replace(repo = repo_id)
-    return item
+    from .video_release_files import companion_folder
+    folder = companion_folder(repo_id, item.filename)
+    return item if folder is None else item._replace(repo = str(folder))
 
 
 def native_files(fam: Any, repo_id: str, gguf_filename: Optional[str]) -> tuple[NativeFile, ...]:
@@ -186,7 +180,8 @@ def native_files(fam: Any, repo_id: str, gguf_filename: Optional[str]) -> tuple[
     picked = local.name if local.is_file() else str(gguf_filename or "")
     checkpoint = [NativeFile("diffusion_model", repo_id, picked)]
     if getattr(fam, "is_moe", False):
-        from .video_moe_pair import moe_expert_pair, moe_partner_filename
+        from .video_moe_pair import moe_expert_pair
+        from .video_release_files import local_partner
 
         pair = moe_expert_pair(picked)
         if pair is None:
@@ -195,14 +190,12 @@ def native_files(fam: Any, repo_id: str, gguf_filename: Optional[str]) -> tuple[
             )
         high, low = pair
 
+        partner = local_partner(repo_id, gguf_filename)
+
         def expert(role: str, name: str) -> NativeFile:
-            if not local.is_file():
+            if name == picked or not (partner or local.is_file()):
                 return NativeFile(role, repo_id, name)
-            beside = local.with_name(name)
-            if not beside.is_file():
-                swapped = Path(moe_partner_filename(str(local)) or beside)
-                beside = swapped if swapped.is_file() else beside
-            return NativeFile(role, str(beside), name)
+            return NativeFile(role, str(partner or local.with_name(name)), name)
 
         checkpoint = [
             expert("diffusion_model", low),

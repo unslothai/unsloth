@@ -3529,6 +3529,11 @@ def gguf_packed_config_scope(fn):
             except Exception as error:
                 # Before the recorded GGUF retry: a failure of the retry would hide this error.
                 raise_if_transformers_too_old_in_chain(error, handling)
+                # The Hub's repo of the same name can be someone else's.
+                if os.environ.get("UNSLOTH_USE_MODELSCOPE", "0") == "1" and not os.path.exists(
+                    model_name
+                ):
+                    raise
                 # An adapter trained on a GGUF records the file, as its base may hold only GGUFs.
                 retry = recorded_gguf_retry_kwargs(model_name, kwargs)
                 if retry is not None:
@@ -7772,7 +7777,8 @@ def _base_state_items(
     base = model.get_base_model() if hasattr(model, "get_base_model") else model
     resident = _ResidentLayers(base)
     try:
-        yield from _base_state_items_of(base, dtype, resident, stream_to)
+        items = _base_state_items_of(base, dtype, resident)
+        yield from _with_frozen_tables(base, dtype, stream_to, items)
     finally:
         resident.close()
 
@@ -7789,12 +7795,7 @@ def _frozen_tiles(module, dtype, row_bytes, start, stop):
         yield lo, module.frozen_table_store.gather(ids, dtype = dtype).detach().cpu()
 
 
-def _base_state_items_of(
-    base,
-    dtype,
-    resident,
-    stream_to = None,
-):
+def _with_frozen_tables(base, dtype, stream_to, items):
     # Before any dequantizing: a table that cannot fit should fail now, not after the whole base is written.
     tables = _frozen_tables(base, dtype)
     direct, buffered = set(), []
@@ -7812,12 +7813,38 @@ def _base_state_items_of(
                 f"{stream_to[0]}, and {free / 2**30:.1f} GiB are free. Save the LoRA adapter instead, or save to a larger disk."
             )
     _check_disk_room(buffered)
+    seen = set()
+    for name, value in items:
+        if name not in seen:
+            seen.add(name)
+            yield name, value
+        del value
+    # state_dict() omits these tables outside a full save_pretrained, so without their decoded rows the reload is random.
+    for name, module, out_dtype, nbytes in tables:
+        if name in seen:
+            continue
+        seen.add(name)
+        if name in direct:
+            stream_to[1].append((name, module, out_dtype, nbytes))
+            continue
+        _check_host_room(name, out_dtype, nbytes)
+        value = _decoded_table_buffer((module.num_embeddings, *module.row_shape), out_dtype)
+        row_bytes = math.prod(module.row_shape) * value.element_size()
+        for lo, tile in _frozen_tiles(module, out_dtype, row_bytes, 0, module.num_embeddings):
+            value[lo : lo + len(tile)] = tile
+            del tile
+        # A tensor over a mapped file cannot be resized, one in RAM can.
+        value._unsloth_in_file = not value.untyped_storage().resizable()
+        yield name, value
+        del value
+
+
+def _base_state_items_of(base, dtype, resident):
     modules = dict(base.named_modules())
     densified = _merge_densified_bases(base)
     densified_experts = _merge_densified_expert_params(base)
     merged_dense = _merged_dense_bases(base)
     adapted = _adapted_weights(base) if _REQUANT_STEP.get() is not None else {}
-    seen = set()
     # Disk/compressed swapped weights are stand-ins read per layer: a plain state_dict() would host-copy them all.
     with _deferred_swapped_reads() as resolve:
         state = base.state_dict(keep_vars = True)
@@ -7882,28 +7909,6 @@ def _base_state_items_of(
         layer = adapted.get((id(owner), leaf.removesuffix("_packed")))
         if layer is not None:
             value = _moved_for_requant(value, layer, tensor, name)
-        if name not in seen:
-            seen.add(name)
-            yield name, value
-        # Freed before the next weight is decoded: the card never holds two.
-        del value
-    # GGUF frozen n-gram / engram tables hold no tensor, so state_dict() leaves them out outside a full
-    # save_pretrained: without their decoded rows the saved model reloads a random table.
-    for name, module, out_dtype, nbytes in tables:
-        if name in seen:
-            continue
-        seen.add(name)
-        if name in direct:
-            stream_to[1].append((name, module, out_dtype, nbytes))
-            continue
-        _check_host_room(name, out_dtype, nbytes)
-        value = _decoded_table_buffer((module.num_embeddings, *module.row_shape), out_dtype)
-        row_bytes = math.prod(module.row_shape) * value.element_size()
-        for lo, tile in _frozen_tiles(module, out_dtype, row_bytes, 0, module.num_embeddings):
-            value[lo : lo + len(tile)] = tile
-            del tile
-        # A tensor over a mapped file cannot be resized, one in RAM can.
-        value._unsloth_in_file = not value.untyped_storage().resizable()
         yield name, value
         del value
 
@@ -8135,6 +8140,7 @@ def _write_gguf_dense_base(
     directory,
     dtype = None,
     max_shard_bytes = 4 << 30,
+    state_items = None,
 ):
     import json
 
@@ -8181,6 +8187,7 @@ def _write_gguf_dense_base(
     release_dtypes = dtype != torch.float32 and is_inkling2_config(base.config)
     # Only the shard being filled is held in host memory.
     shards, shard, size, weight_map, total = [], {}, 0, {}, 0
+    storages = set()
     ngram_parts = getattr(base.config.get_text_config(), "split_ngram_parts", None) or 1
     ngram_written = None
     model_type = getattr(base.config, "model_type", None)
@@ -8194,6 +8201,7 @@ def _write_gguf_dense_base(
             for name in shard:
                 weight_map[name] = file
         shard, size = {}, 0
+        storages.clear()
 
     deferred = []
     stream_to = None
@@ -8203,7 +8211,11 @@ def _write_gguf_dense_base(
         and os.environ.get("UNSLOTH_GGUF_STREAM_TABLES", "1") != "0"
     ):
         stream_to = (directory, deferred)
-    for name, value in _base_state_items(model, dtype, stream_to):
+    if state_items is None:
+        state_items = _base_state_items(model, dtype, stream_to)
+    else:
+        state_items = _with_frozen_tables(base, dtype, stream_to, state_items)
+    for name, value in state_items:
         if tied and name == "lm_head.weight":
             continue
         if release_dtypes and value.is_floating_point():
@@ -8217,8 +8229,11 @@ def _write_gguf_dense_base(
             _ngram_table_shards(name, value.contiguous(), ngram_parts), 1
         ):
             nbytes = value.numel() * value.element_size()
-            if size and size + nbytes > max_shard_bytes:
+            # Safetensors cannot store aliases (e.g. T5's shared embeddings) in the same shard.
+            storage = value.untyped_storage().data_ptr()
+            if size and (size + nbytes > max_shard_bytes or storage in storages):
                 flush()
+            storages.add(storage)
             # Together in one shard: a shard holding part of a stack would keep all of it in host memory.
             shard.update(_release_tensors(piece, value, model_type))
             size += nbytes
@@ -8357,9 +8372,12 @@ def gguf_dense_base_for_merge(
     save_directory,
     dtype = None,
 ):
-    """Yields a merge-base resolver for a temporary dequantized copy, or None when the model is not GGUF-loaded."""
+    """Yields a merge-base resolver for a temporary 16-bit copy, or None when the base's checkpoint holds its weights."""
+    from ..save import base_changed_since_load, write_changed_base
+
     dense = not is_gguf_packed_model(model)
-    if dense and not is_gguf_dense_load(model):
+    changed = dense and not is_gguf_dense_load(model)
+    if changed and not base_changed_since_load(model):
         yield None
         return
     import shutil
@@ -8375,11 +8393,13 @@ def gguf_dense_base_for_merge(
         in_use = _hold_merge_base(root)
         os.mkdir(directory)
         print(
-            "Unsloth: writing the GGUF-loaded 16-bit base for the merge..."
+            "Unsloth: the base changed since it was loaded, so its current weights are written for the merge..."
+            if changed
+            else "Unsloth: writing the GGUF-loaded 16-bit base for the merge..."
             if dense
             else "Unsloth: dequantizing the packed GGUF base to 16-bit for the merge..."
         )
-        write_gguf_dense_base(model, directory, dtype = dtype)
+        (write_changed_base if changed else write_gguf_dense_base)(model, directory, dtype = dtype)
 
         def resolver(
             model_name = None,

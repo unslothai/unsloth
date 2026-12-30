@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { notePastedText } from "./typed-sites.ts";
+
 export interface PasteNode {
   nodeType: number;
   nodeName: string;
@@ -423,6 +425,7 @@ export function richPasteMarkdown(
   const markdown = htmlNodeToMarkdown(root).trim();
   const plain = data.getData("text/plain");
   if (!markdown || squash(markdown) === squash(plain)) return null;
+  notePastedText(markdown, plain);
   return `${plain.slice(0, plain.length - plain.trimStart().length)}${markdown}${plain.slice(plain.trimEnd().length)}`;
 }
 

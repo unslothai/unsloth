@@ -370,7 +370,7 @@ def float8_block_linear(
 ):
     """X @ W.t() for 128 x 128 block scales, else None; torchao's own kernel compiles 48 variants per weight shape."""
     if W.ndim != 2 or tuple(W.block_size) != (128, 128) or W.act_quant_kwargs is None:
-        return None
+        return float8_row_linear(X, W, bias)
     codes, scale = W.qdata, W.scale
     if _nvfp4_is_transposed_view(codes):
         # fp8_linear takes the scales in the stored layout and reads the orientation off the codes.
@@ -379,6 +379,47 @@ def float8_block_linear(
         X = X.to(torch_bfloat16)  # torchao's block kernel answers in bf16 too
     out = fp8_linear(X, codes, scale)
     return out if bias is None else out + bias.to(out.dtype)
+
+
+@functools.lru_cache(maxsize = None)
+def _mslk_multiplies_rows(device):
+    return (
+        device.type == "cuda"
+        and torch.cuda.get_device_capability(device) >= (9, 0)
+        and hasattr(torch.ops.mslk, "f8f8bf16_rowwise")
+    )
+
+
+def _torchao_has_own_row_kernel(W, device):
+    """mslk quantizes with another smallest scale than torch, so its layers stay with torchao."""
+    choice = getattr(W, "kernel_preference", None)
+    choice = getattr(choice, "value", choice)
+    if choice in (None, "auto"):
+        return _mslk_multiplies_rows(device)
+    return choice != "torch"
+
+
+def float8_row_linear(
+    X,
+    W,
+    bias = None,
+):
+    if _is_compiling() or type(X) is not torch_Tensor:
+        return None
+    operands = _fp8_add_operands(W, None)
+    if operands is None:
+        return None
+    from .fp8 import fp8_rowwise_eager_linear
+
+    act = W.act_quant_kwargs
+    if (
+        getattr(act, "hp_value_ub", None) is not None
+        or getattr(act, "float8_dtype", torch.float8_e4m3fn) != torch.float8_e4m3fn
+        or _torchao_has_own_row_kernel(W, X.device)
+    ):
+        return None
+    fast = getattr(W.mm_config, "use_fast_accum", False)
+    return fp8_rowwise_eager_linear(X, *operands, bias, fast, getattr(act, "hp_value_lb", None))
 
 
 def _fp8_add_operands(W, W_quant):
@@ -700,12 +741,17 @@ def get_lora_parameters_bias(proj, _master = False):
     if not isinstance(adapter, str):
         if len(adapter) > 1:
             raise ValueError("Unsloth: LoRA parameter extraction requires a single active adapter.")
-        adapter = adapter[0]
+        adapter = adapter[0] if adapter else None
 
+    # A different active adapter may not target this projection. PEFT then runs just its base.
+    try:
+        A = proj.lora_A[adapter].weight
+    except KeyError:
+        return W, W_quant, None, None, None, base_layer.bias
     return (
         W,
         W_quant,
-        proj.lora_A[adapter].weight,
+        A,
         proj.lora_B[adapter].weight,
         proj.scaling[adapter],
         base_layer.bias,
@@ -879,7 +925,7 @@ def _lora_first_decode(device, rows):
     )
 
 
-_NF4_LORA_ROWS = 32
+_NF4_LORA_ROWS = 64
 _INT8_DECODE = False
 try:
     from . import int8_decode as _int8_decode_mod
@@ -2264,6 +2310,11 @@ _SHIM_ROWS = (
     and bool(getattr(bnb, "__unsloth_shim__", False))
     and os.environ.get("UNSLOTH_SHIM_ROWS", "1") != "0"
 )
+_SHIM_AGAIN = _SHIM_ROWS or (
+    _is_rocm_torch(torch)
+    and bool(getattr(bnb, "__unsloth_shim__", False))
+    and os.environ.get("UNSLOTH_SHIM_ROWS", "1") != "0"
+)
 # The rows GEMV unrolls at most 8 rows per program.
 _SHIM_ROWS_MAX = max(2, min(8, int(os.environ.get("UNSLOTH_SHIM_ROWS_MAX", "8"))))
 _SHIM_MMA = _SHIM_ROWS and os.environ.get("UNSLOTH_SHIM_MMA", "1") != "0"
@@ -2378,9 +2429,11 @@ def _fusable_bias(X, bias, N):
 
 
 # Compute capabilities where nf4_lora_rows_cuda.py without a LoRA was timed against bitsandbytes.
-_SHIM_ONE_LAUNCH = (75, 86, 89, 120)
+_SHIM_ONE_LAUNCH = (75, 80, 86, 89, 120)
 _SHIM_MOST_ROWS = {}
-_SHIM_T4 = set()  # its dequantized weight wins earlier for large layers
+# Their dequantized weight wins at other sizes than on GeForce cards.
+_SHIM_T4 = set()
+_SHIM_A100 = set()
 
 
 def shim_most_rows(X):
@@ -2395,6 +2448,8 @@ def shim_most_rows(X):
             rows = 256 if 10 * major + minor in _SHIM_ONE_LAUNCH else 16
             if major == 7:
                 _SHIM_T4.add(index)
+            elif (major, minor) == (8, 0):
+                _SHIM_A100.add(index)
         except Exception:
             rows = 16
         _SHIM_MOST_ROWS[index] = rows
@@ -2408,10 +2463,12 @@ def _one_launch_rows(
 ):
     """Above this many rows a dequantized weight is faster; it is slow to write where it leaves the caches."""
     size = N * K
+    if index in _SHIM_T4 and size >= 3 << 20:
+        return 160 if size <= 1 << 22 else 96 if size < 20_000_000 else 128
     if size <= 1 << 22:
         return 256
-    if index in _SHIM_T4:
-        return 80
+    if index in _SHIM_A100:
+        return 200 if size < 10_000_000 else 128 if size < 25_000_000 else 96
     return 64 if size < 25_000_000 else 200
 
 
@@ -2430,11 +2487,12 @@ def _shim_one_launch(
         or not X.is_cuda
         or type(quant_state) is list
         or X.dtype not in (torch.float16, torch.bfloat16)
+        or shim_most_rows(X) < 256
+        # Before the slower questions: longer prompts end here.
+        or X.shape[0] > _one_launch_rows(*quant_state.shape, X.device.index)
         or _shim_autocast_mismatch(X)
         or _shim_rows_declined(X, W)
     ):
-        return None
-    if shim_most_rows(X) < 256 or X.shape[0] > _one_launch_rows(*quant_state.shape, X.device.index):
         return None
     from .nf4_lora_rows_cuda import nf4_lora_linear
 
@@ -2452,15 +2510,37 @@ def _shim_one_launch(
     return rows
 
 
+def base_in_one_launch(
+    X,
+    W,
+    quant_state,
+    bias = None,
+    out = None,
+):
+    rows = _nf4_lora_linear(X, W, quant_state, None, None, 0.0, bias, out, True)
+    if rows is not None and torch.version.cuda is not None and not torch.is_grad_enabled():
+        _shim_remember(X, W, quant_state, bias)
+    return rows
+
+
 _AGAIN = "_unsloth_one_launch"
 _PLAIN_METHODS = torch._C.DisableTorchFunctionSubclass
 _NOTHING = {}
 
 
+def _one_launch_kernel():
+    if _is_rocm_torch(torch):
+        from . import nf4_rows_hip as kernel
+    else:
+        from . import nf4_lora_rows_cuda as kernel
+    return kernel
+
+
 def _shim_remember(X, W, quant_state, bias):
     """The next token has as many rows: keep what shim_one_launch_again needs, in quant_state."""
-    from .nf4_lora_rows_cuda import _FAILED, _address, _Kept, _tensors, base_plan
+    from .nf4_lora_rows_cuda import _address, _Kept, _tensors
 
+    kernel = _one_launch_kernel()
     tensors = _tensors(quant_state)
     now = (W.data_ptr(), _address(bias), X.dtype, X.device, *tensors)
     kept = quant_state.__dict__.get(_AGAIN)
@@ -2471,9 +2551,9 @@ def _shim_remember(X, W, quant_state, bias):
         or any(a is not b for a, b in zip(kept["of"][4:9], now[4:]))
     ):
         N, K = (int(n) for n in quant_state.shape)
-        kept = quant_state.__dict__[_AGAIN] = _Kept(of = (*now, N, K, _FAILED, type(W)))
+        kept = quant_state.__dict__[_AGAIN] = _Kept(of = (*now, N, K, kernel._FAILED, type(W)))
     if X.numel() not in kept:
-        plan = base_plan(X.shape[0], quant_state, X.device, X.dtype, *now[:2], tensors)
+        plan = kernel.base_plan(X.shape[0], quant_state, X.device, X.dtype, *now[:2], tensors)
         if plan is not None:
             kept[X.numel()] = plan
 
@@ -2491,6 +2571,9 @@ def small_layers_unpacked():
         yield
     finally:
         _UNPACK_SMALL = None
+
+
+_LARGE_LAYER = 5 << 20  # packed bytes: from here one row of the base alone beats fast_gemv (RTX 30)
 
 
 def shim_one_launch_again(
@@ -2575,8 +2658,7 @@ def shim_one_launch_again(
     try:
         launch(start, out.data_ptr(), N, K, rows, blocks)
     except Exception as error:
-        from .nf4_lora_rows_cuda import _failed
-        _failed(error)
+        _one_launch_kernel()._failed(error)
         return None
     SHIM_ROWS_STATS["one"] += 1
     return out
@@ -2871,13 +2953,21 @@ def fast_linear_forward(
         return result
 
     unpack = False
-    if _SHIM_ROWS and lora_A is None and W_quant is not None and bsz > 1 and not _is_compiling():
+    if (
+        lora_A is None
+        and W_quant is not None
+        and (bsz > 1 if _SHIM_ROWS else _AGAIN in getattr(W_quant, "__dict__", _NOTHING))
+        and not _is_compiling()
+    ):
         # Only where the one launch is ready: a recording must not build its kernel.
-        unpack = (
-            _UNPACK_SMALL is not None
-            and _UNPACK_SMALL == threading.get_ident()
-            and bsz * in_dim in getattr(W_quant, "__dict__", _NOTHING).get(_AGAIN, _NOTHING)
-            and in_dim * W_quant.shape[0] <= 1 << 22
+        unpack = bsz * in_dim in getattr(W_quant, "__dict__", _NOTHING).get(_AGAIN, _NOTHING) and (
+            (
+                _UNPACK_SMALL is not None
+                and _UNPACK_SMALL == threading.get_ident()
+                and in_dim * W_quant.shape[0] <= 1 << 22
+            )
+            # One row beside bitsandbytes: a plain step waits for Python, and fast_gemv needs less of it.
+            or (bsz == 1 and not _SHIM_ROWS and not torch.cuda.is_current_stream_capturing())
         )
         rows = None if unpack else shim_one_launch_again(X, W, W_quant, bias, out)
         if rows is not None:
@@ -2921,11 +3011,16 @@ def fast_linear_forward(
         if (
             _nf4_lora_linear is not None
             and temp_lora is None
+            and not (_SHIM_ROWS and lora_A is None)
+            and not unpack
+            and (bsz > 1 or lora_A is not None or W.numel() >= _LARGE_LAYER)
             and _nf4_lora_takes(bsz, X.device.index, lora_A is not None)
         ):
-            if lora_A is not None:
+            if lora_A is None:
+                fused = base_in_one_launch(X, W, W_quant, bias, out)
+            else:
                 A, B = lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
-            fused = _nf4_lora_linear(X, W, W_quant, A, B, lora_S, bias, out)
+                fused = _nf4_lora_linear(X, W, W_quant, A, B, lora_S, bias, out)
         if (
             fused is None
             and lora_A is not None

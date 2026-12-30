@@ -24,6 +24,11 @@ type Status = Record<string, unknown>;
 const toastCalls: { kind: string; title: string }[] = [];
 let statuses: { byModel: Record<string, Status>; primary: Status } = { byModel: {}, primary: {} };
 const loads: Record<string, unknown>[] = [];
+const statusReads: (string | undefined)[] = [];
+async function getInferenceStatus(_signal: AbortSignal, model?: string) {
+  statusReads.push(model);
+  return (model && statuses.byModel[model]) || statuses.primary;
+}
 let onLoad: (request: Record<string, unknown>) => void = () => {
   throw new Error("not on disk");
 };
@@ -32,9 +37,7 @@ const { restoreDisplacedChatModel, speakerModelRun } = loadWithStubs<typeof impo
   new URL("../src/features/characters/speaker-model-run.ts", import.meta.url),
   {
     "@/features/chat/api/chat-api": {
-      getInferenceStatus: async (_signal: AbortSignal, model?: string) => {
-        return (model && statuses.byModel[model]) || statuses.primary;
-      },
+      getInferenceStatus,
       loadModel: async (request: Record<string, unknown>, options: { runtime?: string }) => {
         loads.push({ ...request, runtime: options.runtime });
         onLoad(request);
@@ -141,6 +144,16 @@ function chatRuntime() {
     loadedModels: [],
   } as never;
 }
+
+test("an explicit match uses the speaker's model without displacing the chat", async () => {
+  const model = { id: buildExternalModelId("conn-1", "gpt") };
+  const runtime = Object.assign(chatRuntime(), { params: { checkpoint: model.id } });
+  for (const id of ["mira", "otto"]) {
+    const run = await speakerModelRun(turnOf({ mira: model, otto: null }, id), runtime, new AbortController().signal);
+    assert.equal(Boolean(run.matchedAssignment), id === "mira");
+    assert.equal(run.chatModel, undefined);
+  }
+});
 
 test("each group turn runs on the speaker's own loaded model and the chat keeps its pick", async () => {
   serveStatus({ [GEMMA]: gemmaStatus }, primaryStatus);
@@ -501,4 +514,128 @@ test("a speaker's own model thinks as the chat chose, not as the chat's model al
   for (const own of [null, { id: kimi }]) {
     assert.equal((await speakerModelRun(turnOf({ mira: own }, "mira"), chat, signal, true)).runtime.reasoningEnabled, false);
   }
+});
+
+const CLOUD = buildExternalModelId("conn-1", "gpt");
+const OTHER_CLOUD = buildExternalModelId("conn-2", "mistral-large");
+let openTurn: unknown = null;
+let picked: { checkpoint: string; variant: string | null } = { checkpoint: CLOUD, variant: null };
+const rewrites: Record<string, unknown>[] = [];
+const onlyQwen = { ...primaryStatus, serving: [QWEN], serving_checkpoints: [QWEN], serving_quants: ["Q4_K_M"] };
+const { ownAnsweringModel } = loadWithStubs<typeof import("../src/features/characters/answering-model.ts")>(
+  new URL("../src/features/characters/answering-model.ts", import.meta.url),
+  {
+    "@/features/chat/utils/chat-title": {
+      resolveExternalRouting: (id: string) => ({ kind: id.includes("conn-off") ? "unavailable" : "external" }),
+    },
+    "./prompt/round": {},
+    "./speaker-model": speakerModel,
+    "./store": {},
+  },
+);
+const { enhancePrompt } = loadWithStubs<typeof import("../src/features/chat/prompt-enhance.ts")>(
+  new URL("../src/features/chat/prompt-enhance.ts", import.meta.url),
+  {
+    "@/features/characters/answering-model": { ownAnsweringModel },
+    "@/features/characters/chat-runtime": {
+      resolveCharacterTurn: async ({ threadId }: { threadId?: string }) => (threadId ? openTurn : null),
+    },
+    "@/features/characters/speaker-model-run": { restoreDisplacedChatModel, speakerModelRun },
+    "@/features/hub/lib/model-identity": modelIdentity,
+    "@/i18n": { getLocale: () => "en", translate: (key: string, { name }: { name: string }) => `${key} ${name}` },
+    zustand: await import("zustand"),
+    "zustand/middleware": await import("zustand/middleware"),
+    "../../lib/sync-across-windows.ts": { syncAcrossWindows: () => {} },
+    "./api/chat-api": {
+      getInferenceStatus,
+      streamChatCompletions: async function* (request: Record<string, unknown>) {
+        rewrites.push(request);
+        yield { choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] };
+      },
+    },
+    "./external-providers": externalProviders,
+    "./utils/enhance-max-tokens": { enhanceMaxTokens: () => 100 },
+    "./stores/chat-runtime-store": {
+      useChatRuntimeStore: {
+        getState: () => ({
+          ...(chatRuntime() as object),
+          activeThreadId: "t1",
+          params: { checkpoint: picked.checkpoint },
+          activeGgufVariant: picked.variant,
+        }),
+      },
+    },
+    "./utils/chat-title": { buildShortRequest: async (model: string) => ({ model }) },
+    "./utils/pasted-text": await import("../src/features/chat/utils/pasted-text.ts"),
+  },
+);
+
+async function rewrittenBy(
+  turn: unknown,
+  pick: string,
+  signal = new AbortController().signal,
+  threadId?: null,
+): Promise<unknown> {
+  openTurn = turn;
+  picked = { checkpoint: pick, variant: pick === QWEN ? "Q4_K_M" : null };
+  rewrites.length = 0;
+  await enhancePrompt("draft", "Improve", signal, () => {}, { threadId });
+  return rewrites[0]?.model;
+}
+
+test("Enhance prompt and commit messages use the model the composer names in a 1:1 chat", async () => {
+  const diary = turnOf({ diary: { id: GEMMA, variant: "Q8_0" } }, "diary");
+  serveStatus({ [GEMMA]: gemmaStatus }, primaryStatus);
+  for (const pick of [CLOUD, QWEN]) {
+    statusReads.length = 0;
+    assert.equal(await rewrittenBy(diary, pick), `${GEMMA}:Q8_0`);
+    assert.deepEqual(statusReads, [undefined, GEMMA]);
+  }
+  const writer = turnOf({ writer: { id: OTHER_CLOUD } }, "writer");
+  assert.equal(await rewrittenBy(writer, QWEN), OTHER_CLOUD);
+  assert.equal(await rewrittenBy(writer, QWEN, undefined, null), `${QWEN}:Q4_K_M`);
+
+  const hinted = turnOf({ tutor: null }, "tutor", { tutor: { preferredModel: GEMMA } });
+  assert.equal(await rewrittenBy(hinted, CLOUD), `${GEMMA}:Q8_0`);
+  serveStatus({}, onlyQwen);
+  assert.equal(await rewrittenBy(hinted, CLOUD), CLOUD);
+
+  const group = turnOf({ diary: { id: GEMMA, variant: "Q8_0" }, otto: null }, "diary");
+  const offline = turnOf({ writer: { id: buildExternalModelId("conn-off", "gpt") } }, "writer");
+  for (const turn of [null, turnOf({ plain: null }, "plain"), group, offline]) {
+    assert.equal(await rewrittenBy(turn, CLOUD), CLOUD);
+    assert.equal(await rewrittenBy(turn, QWEN), `${QWEN}:Q4_K_M`);
+  }
+});
+
+test("a rewrite loads the character's local model, and stops rather than reach a connection without it", async () => {
+  const diary = turnOf({ diary: { id: GEMMA, variant: "Q8_0" } }, "diary");
+  const gemmaOnly = { ...gemmaStatus, serving: [GEMMA], serving_checkpoints: [GEMMA], serving_quants: ["Q8_0"] };
+  serveStatus({}, onlyQwen);
+  loads.length = 0;
+  onLoad = () => serveStatus({ [GEMMA]: gemmaOnly }, gemmaOnly);
+  assert.equal(await rewrittenBy(diary, QWEN), `${GEMMA}:Q8_0`);
+  assert.deepEqual(loads.map((load) => load.model_path), [GEMMA]);
+  onLoad = () => serveStatus({}, onlyQwen);
+  assert.equal(await rewrittenBy(null, QWEN), `${QWEN}:Q4_K_M`);
+  assert.deepEqual(loads.map((load) => load.model_path), [GEMMA, QWEN]);
+
+  onLoad = () => {
+    throw new Error("out of memory");
+  };
+  const toasts = toastCalls.length;
+  for (let press = 0; press < 2; press += 1) {
+    await assert.rejects(rewrittenBy(diary, CLOUD), /characters\.speakerModel\.fallbackTitle DIARY/);
+    assert.equal(rewrites.length, 0);
+  }
+  assert.equal(await rewrittenBy(diary, QWEN), `${QWEN}:Q4_K_M`);
+  assert.equal(toastCalls.length, toasts);
+
+  const cancelled = new AbortController();
+  onLoad = () => {
+    cancelled.abort();
+    throw new Error("cancelled");
+  };
+  await assert.rejects(rewrittenBy(diary, CLOUD, cancelled.signal), { name: "AbortError" });
+  assert.equal(rewrites.length, 0);
 });
