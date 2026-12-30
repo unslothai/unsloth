@@ -51,7 +51,7 @@ const NUMBERS = numbersWith("?");
 const TWO_DIGITS = numbersWith("");
 
 const DAY_ENDING = "(?:st|nd|rd|th|er|e|º|\\.º)?";
-const ENGLISH_ERAS = ["\\d{1,4}\\s+B?CE", "AD\\s+\\d{1,4}"];
+const ENGLISH_ERAS = ["(?<bce>\\d{1,4})\\s+BCE", "(?<year>\\d{1,4})\\s+CE", "AD\\s+(?<year>\\d{1,4})"];
 
 const UNITS = ["year", "month", "day", "hour", "minute", "second"];
 const captured = (unit: string, re: string) => `(?<${unit}>${re})`;
@@ -273,15 +273,18 @@ function matchesWrittenDate(text: string): boolean {
   });
 }
 
-const OTHER_FORMS_RE =
-  /^(?:\d{4}-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?|(?:[01]?\d|2[0-3])(?:h[0-5]\d|\.[0-5]\d\s*Uhr))$/i;
+const ISO_DATE = /^(?<year>\d{4})-(?<month>0[1-9]|1[0-2])(?:-(?<day>0[1-9]|[12]\d|3[01]))?$/;
+const CLOCKS = [
+  /^(?<hour>[01]?\d|2[0-3])h(?<minute>[0-5]\d)$/i,
+  /^(?<hour>[01]?\d|2[0-3])\.(?<minute>[0-5]\d)\s*Uhr$/i,
+];
 
 function isSingle(text: string, thai: boolean): boolean {
   if (/^\d{4}$/.test(text)) {
     const year = Number(text);
     return (year >= 1000 && year <= 2100) || (thai && year >= 2400 && year <= 2700);
   }
-  return OTHER_FORMS_RE.test(text) || matchesWrittenDate(text);
+  return ISO_DATE.test(text) || CLOCKS.some((clock) => clock.test(text)) || matchesWrittenDate(text);
 }
 
 function isPair(left: string, right: string, thai: boolean): boolean {
@@ -306,6 +309,7 @@ const YEAR_ALONE = regExpFor(captured("year", "\\d{4}"));
 function timeIn(pattern: RegExp, text: string): number | null {
   const groups = pattern.exec(text)?.groups;
   if (!groups || groups.other) return null;
+  if (groups.bce) return -Number(groups.bce);
   return UNITS.reduce((time, unit) => {
     const value = groups[unit] ?? "0";
     return time * 100 + (/^\d+$/.test(value) ? Number(value) : (monthNumbers.get(withoutDot(value).toLowerCase()) ?? 0));
@@ -314,7 +318,7 @@ function timeIn(pattern: RegExp, text: string): number | null {
 
 function readings(texts: string[]): number[][] {
   const { dates, decades } = withDigits();
-  return [YEAR_ALONE, ...dates, ...decades].flatMap((pattern) => {
+  return [YEAR_ALONE, ISO_DATE, ...CLOCKS, ...dates, ...decades].flatMap((pattern) => {
     const times: number[] = [];
     for (const text of texts) {
       const time = timeIn(pattern, text);
@@ -331,21 +335,22 @@ export function isYearOrDecade(text: string): boolean {
   return /\d{4}/.test(whole) && withDigits().decades.some((decade) => decade.test(whole));
 }
 
-export function runsBackwards(texts: string[]): boolean {
-  const ends = texts.map((text) => {
+export function datePositions(texts: string[]): number[] | null {
+  const starts = texts.map((text) => {
     const whole = trimmed(text);
     const [separator] = isSingle(whole, false) ? [] : whole.matchAll(SEPARATOR);
-    if (!separator) return [whole, whole];
-    return [whole.slice(0, separator.index), whole.slice(separator.index + separator[0].length)].map(trimmed);
+    return separator ? trimmed(whole.slice(0, separator.index)) : whole;
   });
-  const [found = []] = [0, 1].map((end) => readings(ends.map((both) => both[end]))).filter((all) => all.length > 0);
-  return (
-    found.length > 0 &&
-    found.every((times) => {
-      const known = texts.length > 2 || times.every((time) => time >= 100 ** (UNITS.length - 1));
-      return known && times.slice(1).every((time, before) => time < times[before]);
-    })
-  );
+  let positions: number[] | null = null;
+  for (const times of readings(starts)) {
+    const rank = new Map([...times].sort((a, b) => a - b).map((time, i) => [time, i]));
+    if (rank.size !== times.length) return null;
+    const order = times.map((time) => rank.get(time)!);
+    // Day-first and month-first can both parse but disagree about the trend.
+    if (positions && order.some((at, row) => at !== positions?.[row])) return null;
+    positions = order;
+  }
+  return positions;
 }
 
 export function isYearNumber(value: number, locale: string): boolean {

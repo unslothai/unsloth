@@ -7511,8 +7511,6 @@ def _asks_for_live_pages(payload: Any) -> bool:
 
 
 def _local_model_takes_guide(payload: Any, tool_loop: bool) -> bool:
-    if _has_system_turn(payload.messages):
-        return True
     today, controls = _request_local_date(None), _template_controls(payload)
     own = _local_own_prompt(
         today,
@@ -7527,6 +7525,7 @@ def _local_model_takes_guide(payload: Any, tool_loop: bool) -> bool:
 async def _local_request_tools(
     payload,
     *,
+    system_prompt: str,
     cached_mcp = None,
     **kwargs,
 ) -> list[dict]:
@@ -7538,7 +7537,7 @@ async def _local_request_tools(
     # Dropping the last tool switches back to the template's own system prompt.
     others = [t for t in tools if t["function"]["name"] != "render_html"]
     tool_loop = bool(others or _client_tools_beside_studio_tools(payload, others))
-    if await asyncio.to_thread(_local_model_takes_guide, payload, tool_loop):
+    if system_prompt or await asyncio.to_thread(_local_model_takes_guide, payload, tool_loop):
         return others
     payload.live_pages = None
     return tools
@@ -40838,6 +40837,7 @@ async def produce_openai_chat_completions(
             )
             tools_to_use = await _local_request_tools(
                 payload,
+                system_prompt = _user_system_prompt,
                 supports_vision = bool(getattr(llama_backend, "is_vision", False)),
                 tools_on = _tools_on,
                 mcp_allowed = _mcp_allowed,
@@ -43120,6 +43120,7 @@ async def produce_openai_chat_completions(
         )
         _sf_tools_to_use = await _local_request_tools(
             payload,
+            system_prompt = _user_system_prompt,
             tools_on = _sf_tools_on,
             mcp_allowed = _sf_mcp_allowed,
             supports_vision = bool(_sf_model_info.get("is_vision")),
@@ -52156,6 +52157,7 @@ async def _mlx_count_chat_tokens(
                 )
         _tools_to_use = await _local_request_tools(
             payload,
+            system_prompt = _user_system_prompt,
             tools_on = _tools_on,
             mcp_allowed = False,
             cached_mcp = _mcp_tools,
@@ -52945,6 +52947,7 @@ async def chat_count_tokens(
     ):
         tools_to_use = await _local_request_tools(
             payload,
+            system_prompt = _user_system_prompt,
             tools_on = _tools_on,
             mcp_allowed = _mcp_allowed,
             cached_mcp = _mcp_tools,

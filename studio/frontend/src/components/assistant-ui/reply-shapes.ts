@@ -3,7 +3,7 @@
 
 import type { Element, ElementContent } from "hast";
 import { isSignedGalleryMediaUrl, protectedBackendMediaPath } from "../../lib/api-base.ts";
-import { isWrittenDate, isYearNumber, isYearOrDecade, runsBackwards } from "../../lib/written-dates.ts";
+import { datePositions, isWrittenDate, isYearNumber, isYearOrDecade } from "../../lib/written-dates.ts";
 import {
   asciiDigits,
   decimalMarkOf,
@@ -175,17 +175,12 @@ export function chartOf(table: Element, locale: string): TableNumbers | null {
   const ordered = !ids && inOrder;
   // "11.24" can be a month or a time and "10.25" a number: these count as numbers only if they are in order.
   const placed = !dated || labels.every(isYearOrDecade) || (inOrder && own?.some((value) => !Number.isInteger(value)));
+  const positions = own && placed ? own : dated ? datePositions(labels) : null;
   return {
     labels,
     panels,
-    get positions() {
-      if (own && placed) return own;
-      const backwards = this.kind === "line" && runsBackwards(labels);
-      return labels.map((_, row) => (backwards ? labels.length - 1 - row : row));
-    },
-    get kind() {
-      return ordered || dated ? "line" : "bars";
-    },
+    positions: positions ?? labels.map((_, row) => row),
+    kind: positions && (ordered || dated) ? "line" : "bars",
   };
 }
 

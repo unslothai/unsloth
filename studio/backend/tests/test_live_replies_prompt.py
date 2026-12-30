@@ -98,6 +98,47 @@ def test_client_tools_keep_the_same_undated_prompt_in_count_and_generation(monke
     assert counted[0]["content"] == sent["messages"][0]["content"] == expected
 
 
+@pytest.mark.parametrize("endpoint", ["count_tokens", "completions"])
+def test_live_pages_use_the_resident_ollama_system_prompt(tmp_path, monkeypatch, endpoint):
+    from .llama_backend_double import FakeLlamaCppBackend
+    from .test_ollama_modelfile_system_prompt import _SYSTEM, _client, _ollama_ref_with_system
+
+    backend = FakeLlamaCppBackend()
+    backend.model_identifier = _ollama_ref_with_system(tmp_path, monkeypatch)
+    backend.supports_tools = True
+    backend.context_length = 65536
+    backend.extra_args = ["--chat-template", "chatml"]
+    backend._request_reasoning_kwargs = lambda *_: None
+    client = _client(backend, monkeypatch)
+    messages = []
+
+    def generate(with_tools = False, **kwargs):
+        messages.extend(kwargs["messages"])
+        yield {"type": "content", "text": "Hi"} if with_tools else "Hi"
+
+    def count(_backend, _payload, turns, *_):
+        messages.extend(turns)
+        return 1, None, None
+
+    backend.generate_chat_completion = generate
+    backend.generate_chat_completion_with_tools = lambda **kw: generate(True, **kw)
+    monkeypatch.setattr(inference, "_enabled_agent_skills", lambda: [])
+    monkeypatch.setattr(inference, "_count_chat_context_tokens", count)
+    response = client.post(
+        "/chat/" + endpoint,
+        json = dict(
+            messages = [_HELLO],
+            enable_tools = True,
+            enabled_tools = ["render_html"],
+            live_replies = True,
+            live_pages = "offline",
+            stream = False,
+        ),
+    )
+    assert response.status_code == 200, response.text
+    assert _guide("offline") + "\n\n" + _SYSTEM in messages[0]["content"]
+
+
 def test_the_guide_names_what_the_page_builder_styles():
     root = Path(__file__).parents[2] / "frontend/src/features/chat/live"
     builder = (root / "build-page.ts").read_text(encoding = "utf-8")
@@ -337,7 +378,9 @@ def test_a_template_override_keeps_the_last_page_tool(monkeypatch, local, reques
         live_pages = "offline",
     )
     tools = asyncio.run(
-        inference._local_request_tools(payload, tools_on = True, mcp_allowed = False, engine = local)
+        inference._local_request_tools(
+            payload, system_prompt = "", tools_on = True, mcp_allowed = False, engine = local
+        )
     )
     names = inference._catalog_names(tools)
     assert ("render_html" in names) is ("python" not in other)
@@ -347,14 +390,19 @@ def test_a_template_override_keeps_the_last_page_tool(monkeypatch, local, reques
 
 @pytest.mark.parametrize(
     "template, system, has_tool",
-    [(_CHATML, None, False), (_REFUSES_SYSTEM, None, True), (_REFUSES_SYSTEM, "Be terse.", False)],
+    [
+        (_CHATML, None, False),
+        (_REFUSES_SYSTEM, None, True),
+        (_REFUSES_SYSTEM, "", True),
+        (_REFUSES_SYSTEM, "Be terse.", False),
+    ],
 )
 def test_a_local_model_that_gets_no_guide_keeps_the_tool_that_makes_pages(
     monkeypatch, local, template, system, has_tool
 ):
     monkeypatch.setattr(inference, "_enabled_agent_skills", lambda: [])
     local.chat_template = template
-    turns = [{"role": "system", "content": system}] if system else []
+    turns = [{"role": "system", "content": system}] if system is not None else []
     payload = ChatCompletionRequest(
         messages = [*turns, _HELLO],
         enabled_tools = ["python", "render_html"],
@@ -362,6 +410,8 @@ def test_a_local_model_that_gets_no_guide_keeps_the_tool_that_makes_pages(
         live_pages = "offline",
     )
     tools = asyncio.run(
-        inference._local_request_tools(payload, tools_on = True, mcp_allowed = False, engine = local)
+        inference._local_request_tools(
+            payload, system_prompt = system or "", tools_on = True, mcp_allowed = False, engine = local
+        )
     )
     assert ("render_html" in inference._catalog_names(tools)) is has_tool
