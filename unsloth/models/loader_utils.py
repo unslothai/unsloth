@@ -3446,12 +3446,21 @@ def _offline_quantize_to_fp8(
         cache_name += "-rev-" + readable + "-" + digest
     if text_config is not None:
         cache_name += "-text-only"
-    from ._utils import _nested_qwen3_5_key_mapping
+    from ._utils import (
+        RaiseUninitialized,
+        _has_split_qwen3_5_experts,
+        _nested_qwen3_5_key_mapping,
+        _qwen3_5_split_experts,
+    )
 
+    split_experts = _qwen3_5_split_experts(config, model_name, token = token, revision = revision)
     nested_names = _nested_qwen3_5_key_mapping(config, model_name, token = token, revision = revision)
     if nested_names:
         # Copies made without the renames hold random weights.
         cache_name += "-renamed"
+    if _has_split_qwen3_5_experts(config, model_name, token = token, revision = revision) != False:
+        # Copies made without the check below, on Transformers 5.5.2 to 5.6.0, may hold random experts.
+        cache_name += "-checked"
     new_model_name = os.path.join(temp_dir, cache_name)
     print(f"Unsloth: Quantizing '{model_name}' to fp8, using model_name='{new_model_name}' instead")
     if os.path.lexists(new_model_name):
@@ -3522,14 +3531,23 @@ def _offline_quantize_to_fp8(
         from .onthefly_quant import no_expert_packing
 
         # The copy keeps the experts in 16 bit: a merged save and other settings read them from it.
-        with sync_load_when_quantizing(qconfig, config), to_host as held, no_expert_packing():
-            model = auto_model.from_pretrained(
-                model_name,
-                config = config,
-                revision = revision,
-                token = token,
-                **load_kwargs,
-            )
+        with (
+            sync_load_when_quantizing(qconfig, config),
+            to_host as held,
+            no_expert_packing(),
+            split_experts,
+        ):
+            check = RaiseUninitialized(unused = False)
+            try:
+                model = auto_model.from_pretrained(
+                    model_name,
+                    config = config,
+                    revision = revision,
+                    token = token,
+                    **load_kwargs,
+                )
+            finally:
+                check.remove()
         _drop_text_only_key_mapping(model, nested_names)
         if held is not None and held.disk:
             raise RuntimeError(
@@ -4220,6 +4238,56 @@ def _float8_tensor_lora_add(self, x):
     return add
 
 
+class _TorchaoLinearAdd(torch.autograd.Function):
+    """delta + X @ W.T for a torchao integer weight, rounded once: a LoRA term nothing else reads."""
+
+    @staticmethod
+    def forward(ctx, delta, X, weight):
+        W = _torchao_decode(weight, X.dtype)
+        if ctx.needs_input_grad[1]:
+            ctx.save_for_backward(W)  # as torchao's own linear does
+        ctx.mark_dirty(delta)
+        return delta.addmm_(X, W.t())
+
+    @staticmethod
+    def backward(ctx, dY):
+        dX = dY @ ctx.saved_tensors[0] if ctx.needs_input_grad[1] else None
+        return dY, dX, None
+
+
+def _torchao_decode(weight, dtype):
+    codes, scale = getattr(weight, "qdata", None), getattr(weight, "scale", None)
+    if type(weight).__name__ == "Int8Tensor" and scale.numel() == codes.shape[0]:
+        # torchao's linear ignores the zero point here too.
+        return codes.to(dtype).mul_(scale.reshape(-1, 1).to(dtype))
+    return weight.dequantize().to(dtype)
+
+
+def _torchao_decodes(weight):
+    """True for weight-only integer weights, which torchao's linear decodes in the input dtype."""
+    return (
+        type(weight).__name__ in ("Int8Tensor", "IntxUnpackedToInt8Tensor")
+        and getattr(weight, "act_quant_kwargs", None) is None
+        and getattr(weight, "act_pre_scale", None) is None
+        and getattr(weight, "activation_quantization", None) is None
+    )
+
+
+def _torchao_lora_add(self, x):
+    weight, slots = self.weight, self.__dict__
+    if (
+        ("forward" in slots and "_hf_hook" not in slots)  # replaced after the load: it must run
+        or weight.requires_grad
+        or x.dtype is not torch.bfloat16
+        or weight.device != x.device
+        or not _torchao_decodes(weight)
+    ):
+        return None
+    if torch.compiler.is_compiling():
+        return lambda delta: torch.addmm(delta, x, _torchao_decode(weight, x.dtype).t())
+    return lambda delta: _TorchaoLinearAdd.apply(delta, x, weight.data)
+
+
 def _enable_float8_tensor_backward(model: torch.nn.Module):
     from ..kernels.utils import Float8Tensor
     from ._mamba_lora import (
@@ -4248,6 +4316,8 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
             setattr(module, forward_slot(module), forward)
             if isinstance(getattr(weight, "data", weight), Float8Tensor):
                 module._unsloth_lora_add = types.MethodType(_float8_tensor_lora_add, module)
+        elif _is_torchao(weight) and _torchao_decodes(weight.data):
+            module._unsloth_lora_add = types.MethodType(_torchao_lora_add, module)
 
 
 def _tag_model_with_fp8_torchao_config(model: torch.nn.Module, fp8_mode: str):

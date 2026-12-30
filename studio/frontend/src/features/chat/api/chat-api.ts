@@ -867,7 +867,7 @@ export async function getDatasetDownloadProgress(
   return parseJsonOrThrow(response);
 }
 
-export type ModelLoadPhase = "fit" | "mmap" | "ready" | null;
+export type ModelLoadPhase = "fit" | "mmap" | "check" | "ready" | null;
 
 export interface LoadProgressResponse {
   phase: ModelLoadPhase | "starting" | "downloading" | "loading_weights" | "warming_up";

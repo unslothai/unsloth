@@ -100,6 +100,41 @@ def test_auto_reason_takes_a_block_fp8_base(geforce):
     assert "FP8 checkpoint" in f8t.int8_lora_auto_reason(_fp8_model())
 
 
+def test_layers_offloaded_one_by_one_are_said_to_stay_fp8(geforce, monkeypatch, capsys):
+    model = _fp8_model()
+    model.__dict__["_unsloth_block_swap_per_block"] = True
+    assert f8t.int8_lora_from_env(model) is None
+    assert "stays in FP8. UNSLOTH_LORA_BASE_INT8=1 turns it on" in capsys.readouterr().out
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
+    monkeypatch.setattr(f8t, "int8_lora_unavailable", lambda gpu = "current", device = None: None)
+    assert f8t.int8_lora_from_env(model) == f8t.INT8_LORA_RECIPE
+
+
+def test_an_fp8_checkpoint_the_loader_dequantizes_is_said_to_train_in_16bit(geforce, capsys):
+    model = _fp8_model()
+    model.__dict__["_unsloth_block_swap_per_block"] = True
+    recipe = f8t.int8_lora_from_env(model, fp8_to_16bit = True)
+    f8t.fp8_checkpoint_kept_for_int8(model, recipe)
+    out = capsys.readouterr().out
+    assert recipe is None and all(m.weight.dtype == torch.bfloat16 for m in model)
+    assert "training stays in 16 bit" in out and "dequantized to 16 bit" in out
+    assert "stays in FP8" not in out
+
+
+def test_both_loaders_tell_the_line_about_a_kept_fp8_checkpoint():
+    import ast
+    from pathlib import Path
+
+    source = Path(f8t.__file__).with_name("loader.py").read_text(encoding = "utf-8")
+    calls = [
+        {k.arg: ast.unparse(k.value) for k in node.keywords}
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "int8_lora_from_env"
+    ]
+    assert len(calls) == 2
+    assert all(c.get("fp8_to_16bit") == "fp8_kept_for_int8" for c in calls)
+
+
 def test_the_notice_names_the_fp8_checkpoint_and_its_host_ram(geforce, monkeypatch, capsys):
     """It called an FP8 checkpoint "LoRA's frozen 16-bit base" and never named the copy in host RAM."""
     monkeypatch.setattr(f8t, "int8_lora_auto_reason", lambda *args, **kwargs: None)

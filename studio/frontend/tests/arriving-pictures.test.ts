@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { loadWithStubs } from "./helpers/module-stubs.ts";
-import { effect, handler } from "./helpers/page-code.ts";
+import { effect, handler, passed } from "./helpers/page-code.ts";
 
 type Pick = (
   slot: string | null,
@@ -18,6 +18,7 @@ type Hook = { busy: boolean; slots: string[]; note: string | null; pick: Pick; d
 function arriving(onLost?: () => void) {
   const cells: unknown[] = [];
   let at = 0;
+  const toasts: unknown[] = [];
   const reads = new Map<string, (url: string | null) => void>();
   const read = (name: string) => new Promise<string | null>((resolve) => reads.set(name, resolve));
   const { useArrivingPictures, arrivingNote } = loadWithStubs<{
@@ -51,7 +52,7 @@ function arriving(onLost?: () => void) {
       },
     },
     "@/lib/image-fit": { MAX_UPLOAD_IMAGE_SIDE: 4096 },
-    "@/lib/toast": { toast: { error: () => {} } },
+    "@/lib/toast": { toast: { error: (...said: unknown[]) => void toasts.push(said) } },
     "@/lib/utils": {},
   });
   const view = () => {
@@ -65,7 +66,7 @@ function arriving(onLost?: () => void) {
     reads.get(name)?.(url);
     await new Promise((resolve) => setTimeout(resolve, 0));
   };
-  return { view, got, pick, answer, arrivingNote };
+  return { view, got, pick, answer, arrivingNote, toasts };
 }
 
 const file = (name: string) => new File([], name);
@@ -185,6 +186,129 @@ test("Images: a second reference picked while the first still loads keeps both, 
       assert.deepEqual([page.initImage, page.refs], ["a", ["b", "c"]], `${opens} ${tool}`);
       assert.equal(view().busy, false);
     }
+});
+
+test("Images: a reference that cannot be read does not let a later one pass an earlier one", async () => {
+  const { page, answer, add } = imagesPage("reference");
+  for (const name of ["first", "a", "broken", "c"]) add(file(name));
+  await answer("first");
+  await answer("broken", null);
+  await answer("c");
+  await answer("a");
+  assert.deepEqual([page.initImage, page.refs], ["first", ["a", "c"]]);
+});
+
+const VIDEO = "features/video/video-page.tsx";
+
+test("Video: references are numbered in the order picked, also when one between them cannot be read", async () => {
+  for (const broken of [false, true]) {
+    const { view, answer } = arriving();
+    let refs: string[] = [];
+    const scope: Record<string, unknown> = {
+      get arriving() {
+        return view();
+      },
+      referenceLanding: { current: Promise.resolve() },
+      liveInputs: { current: { refusesReferences: false } },
+      hasReferenceRoom: true,
+      stageReferenceImage: (url: string) => url,
+      setReferenceImages: (next: (prev: string[]) => string[]) => void (refs = next(refs)),
+    };
+    const add = handler<(source: unknown) => void>(VIDEO, "addReference", scope);
+    add({ name: "a" });
+    add(file("b"));
+    add(file("c"));
+    await answer("b", broken ? null : "b");
+    await answer("c");
+    assert.deepEqual([refs, view().busy], [[], true]);
+    await answer("a");
+    assert.deepEqual([refs, view().busy], [broken ? ["a", "c"] : ["a", "b", "c"], false]);
+  }
+});
+
+test("Video: a reference that arrives after a switch to a model without references is left out", async () => {
+  const { view, answer } = arriving();
+  let refs: string[] = [];
+  const liveInputs = { current: { refusesReferences: false } };
+  const add = handler<(source: unknown) => void>(VIDEO, "addReference", {
+    arriving: view(),
+    referenceLanding: { current: Promise.resolve() },
+    liveInputs,
+    hasReferenceRoom: true,
+    stageReferenceImage: (url: string) => url,
+    setReferenceImages: (next: (prev: string[]) => string[]) => void (refs = next(refs)),
+  });
+  add(file("a"));
+  await answer("a");
+  add(file("late"));
+  liveInputs.current = { refusesReferences: true };
+  await answer("late");
+  assert.deepEqual([refs, view().busy], [["a"], false]);
+});
+
+test("Video: a picture put into the settings panel is one the page waits for", async () => {
+  const { view } = arriving();
+  let start: string | null = null;
+  const scope: Record<string, unknown> = {
+    get arriving() {
+      return view();
+    },
+    supportsFirstFrame: true,
+    setFirstFrame: (url: string) => (start = url),
+  };
+  scope.startOn = handler(VIDEO, "startOn", scope);
+  let read: (url: string) => void = () => {};
+  passed<(read: () => Promise<string>) => void>(VIDEO, "ImageDropzone", "onRead", scope)(
+    () => new Promise((resolve) => (read = resolve)),
+  );
+  assert.deepEqual([view().busy, view().slots, start], [true, ["start"], null]);
+  read("cat");
+  await settled();
+  assert.deepEqual([view().busy, start], [false, "cat"]);
+});
+
+test("the picture field hands its read to the page, or keeps the newest one itself", async () => {
+  const ZONE = "components/image-dropzone.tsx";
+  type Take = (read: () => Promise<string>, id?: string) => Promise<void>;
+  const got: unknown[] = [];
+  const scope: Record<string, unknown> = {
+    onRead: undefined,
+    selection: { current: 0 },
+    mounted: { current: true },
+    onChange: (url: string, id?: string) => got.push([url, id]),
+  };
+  const take = handler<Take>(ZONE, "take", scope);
+  let slow: (url: string) => void = () => {};
+  const old = take(() => new Promise((resolve) => (slow = resolve)));
+  await take(async () => "new", "id");
+  slow("old");
+  await old;
+  assert.deepEqual(got, [["new", "id"]]);
+  const handed: unknown[] = [];
+  scope.onRead = (read: unknown) => handed.push(read);
+  const read = async () => "mine";
+  await handler<Take>(ZONE, "take", scope)(read);
+  assert.deepEqual([handed, got.length], [[read], 1]);
+});
+
+test("a read handed over by the picture field says why it failed, unless it was given up", async () => {
+  const { view, got, pick, toasts } = arriving();
+  const refuse = async () => Promise.reject(new Error("Try a JPEG or PNG."));
+  await pick("start", refuse);
+  assert.deepEqual(toasts, [["Could not read the image", { description: "Try a JPEG or PNG." }]]);
+  void pick("start", refuse);
+  view().drop();
+  await settled();
+  assert.deepEqual([toasts.length, got], [1, []]);
+});
+
+test("the same file can be picked again after Cancel", () => {
+  const picked: unknown[] = [];
+  const target = { files: ["cat.png"], value: "cat.png" };
+  passed<(e: unknown) => void>("components/image-dropzone.tsx", "input", "onChange", {
+    readFile: (one: unknown) => picked.push(one),
+  })({ target });
+  assert.deepEqual([picked, target.value], [["cat.png"], ""]);
 });
 
 test("Images: a picture added while the picture to work on still loads comes after it", async () => {
@@ -379,8 +503,6 @@ test("Images: the Queue arrow remembers one press while a picture is read", () =
   queue({ pictureComing: false });
   assert.deepEqual(calls, [{ form: "form", toQueue: true }, "queued"]);
 });
-
-const VIDEO = "features/video/video-page.tsx";
 
 function videoPage() {
   const runs: unknown[] = [];

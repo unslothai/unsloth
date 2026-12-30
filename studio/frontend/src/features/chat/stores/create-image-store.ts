@@ -27,14 +27,19 @@ export function connectedGeneratorName(state: Pick<CreateImageState, "generator"
   return state.generatorLabel ?? parseExternalModelId(state.generator)?.modelId ?? null;
 }
 
+/** What Auto would not load by itself: the 16-bit model, or a GGUF on a named engine. */
+export type GeneratorBuild = "full" | "diffusers" | "sd_cpp";
+
 export interface CreateImageState {
   enabled: boolean;
   generator: string | null;
+  generatorBuild?: GeneratorBuild | null;
   generatorLabel?: string | null;
   askBeforePaid: boolean;
   setAskBeforePaid: (ask: boolean) => void;
   setEnabled: (enabled: boolean) => void;
-  setGenerator: (generator: string | null, label?: string | null) => void;
+  /** Without a `build` the one of the same generator stays. */
+  setGenerator: (generator: string | null, label?: string | null, build?: GeneratorBuild | null) => void;
 }
 
 export const useCreateImageStore = create<CreateImageState>()(
@@ -45,7 +50,12 @@ export const useCreateImageStore = create<CreateImageState>()(
       askBeforePaid: true,
       setAskBeforePaid: (askBeforePaid) => set({ askBeforePaid }),
       setEnabled: (enabled) => set({ enabled }),
-      setGenerator: (generator, generatorLabel = null) => set({ generator, generatorLabel }),
+      setGenerator: (generator, generatorLabel = null, build) =>
+        set((s) => ({
+          generator,
+          generatorLabel,
+          generatorBuild: build === undefined && s.generator === generator ? s.generatorBuild : (build ?? null),
+        })),
     }),
     { name: CREATE_IMAGE_STORAGE_KEY, version: 1 },
   ),
@@ -77,6 +87,8 @@ export type CreateImagePick = {
   displayRepoId?: string;
   quant?: string;
   replacingImage?: boolean;
+  fullModel?: boolean;
+  engine?: "diffusers" | "sd_cpp";
 };
 
 export interface CreateImageConfirmState {
