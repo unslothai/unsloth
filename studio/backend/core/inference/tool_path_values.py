@@ -56,6 +56,8 @@ class _Items(NamedTuple):
 
 
 class _Obj:
+    """`_Walk.state` holds the contents, so branches can differ."""
+
     outer = cls = None
     bases = fields = ()
 
@@ -156,6 +158,7 @@ class _Walk:
         self.ran: set = set()
         self.trying = False
         self.raised: list = []
+        # Per file call: {the values it got: [(are they certain, the guarded calls around it)]}.
         self.rows = collections.defaultdict(lambda: collections.defaultdict(set))
         self.sent = collections.defaultdict(set)
         self.maybe, self.links = False, frozenset()
@@ -193,6 +196,7 @@ class _Walk:
         return handed, unsure
 
     def _run_unasked(self) -> None:
+        """What a decorator, `with` or a base class from elsewhere calls, then what may be unused."""
         left = [(node, func) for node, func in self.made.items() if node not in self.ran]
         for node, func in left:
             owner, asked = func.owner, node.decorator_list or node.name[:2] == "__"
@@ -505,6 +509,7 @@ class _Walk:
         self.raised += [start] if self.trying else []
         self._branches(start, [handler.body for handler in node.handlers], [self.state])
         if node.finalbody:
+            # Errors, `return` and `break` pass through here too.
             reached, self.state = self.state, dict(start)
             self._block(node.finalbody)
             self.state = reached
@@ -570,6 +575,7 @@ class _Walk:
             # A library call may have filled a list that looks empty here.
             rounds = [*items.values] or [_UNKNOWN]
             if not items.ordered:
+                # Any turn may follow any other.
                 rounds.append(rounds[0])
             if len(rounds) > room:
                 first = self._kept(rounds)[: room - 1]
@@ -597,6 +603,7 @@ class _Walk:
             if self.state is None:
                 break
             if items and not items.ordered:
+                # Any turn may be the last. Lists only grow, so the final one holds them all.
                 ends.append({o: held for o, held in self.state.items() if o.kind != "list"})
         self.state = self._joined([self.state, *self.now.loop[0], *ends])
         self.now.loop, self.now.guarded, self.now.skipping, self.room = outer
