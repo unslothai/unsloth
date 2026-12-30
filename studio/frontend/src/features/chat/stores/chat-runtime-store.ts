@@ -1127,7 +1127,6 @@ function defaultChatApps(
 }
 
 const projectAppLists = new WeakSet<string[]>();
-/** MCP or Research was set by hand in this draft: a late project read must not undo it. */
 let draftAppsEdited = false;
 
 function holdsProjectApps(state: ChatRuntimeStore): boolean {
@@ -1150,7 +1149,6 @@ function temporaryChatHoldsPill(state: ChatRuntimeStore, key: string): boolean {
   return state.incognito && temporaryPillEdits.has(key);
 }
 
-/** Waits for the project's app list: with one, the pick stays in its chat. */
 let heldAppsDefault: ((researchSetSince: boolean) => void) | null = null;
 let researchSetSinceHeld = false;
 
@@ -1180,7 +1178,7 @@ function appsDefaultSave(enabled: boolean, ids: string[] | undefined, defaults: 
     rememberModelPill(CHAT_MCP_ENABLED_KEY, enabled, params.checkpoint);
     const changed = idsChanged || mcpEnabledForChat !== enabled;
     persistGlobalSetting(CHAT_MCP_ENABLED_KEY, String(enabled), changed, true, params.checkpoint);
-    // Research left on as the default would pause MCP in the next new chat.
+    // Research left on as default would pause MCP in new chats.
     if (researchSetSince) defaults = { mcpEnabledForChat: enabled };
     else if (enabled) {
       rememberModelPill(CHAT_DEEP_RESEARCH_ENABLED_KEY, false, params.checkpoint);
@@ -3689,7 +3687,7 @@ type ChatRuntimeStore = {
   mcpEnabledForChat: boolean;
   mcpChatServerIds?: string[];
   mcpChatEpoch: number;
-  /** The shown project's own apps: null if it has none, undefined until read. */
+  /** null: project has no own apps; undefined: not read yet. */
   projectMcpServerIds: string[] | null | undefined;
   selectMcpServers: (ids: string[]) => void;
   includeMcpServer: (id: string) => boolean;
