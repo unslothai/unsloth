@@ -11,6 +11,7 @@ import {
   fitImageDataUrl,
   fitOutputType,
   fitWithinMaxSide,
+  referenceUploadSide,
 } from "../src/lib/image-fit.ts";
 
 test("the upload cap matches the backend decode limit", () => {
@@ -177,4 +178,17 @@ test("a picture that neither the browser nor the server can open is refused, not
   } finally {
     page.Image = before;
   }
+});
+
+test("a reference picture is shrunk only when the server would refuse its size", async () => {
+  const backend = readFileSync(new URL("../../backend/core/inference/video_minimax_h3.py", import.meta.url), "utf8");
+  assert.match(backend, /H3_REF_IMAGE_SOURCE_MAX_SIDE = 8192\nH3_REF_IMAGE_SOURCE_MAX_PIXELS = 32_000_000\n/);
+  const fit = (w: number, h: number) => fitWithinMaxSide(w, h, referenceUploadSide(w, h));
+  for (const [w, h] of [[5712, 4284], [8000, 4000], [8192, 3000]]) assert.equal(fit(w, h), null);
+  assert.deepEqual(fit(8064, 6048), { width: 4096, height: 3072 });
+  assert.deepEqual(fit(9000, 3000), { width: 4096, height: 1365 });
+  await onPage([8064, 6048], { "image/jpeg": "data:image/jpeg;base64," }, async () => {
+    const photo = "data:image/jpeg;base64,AAAA";
+    assert.equal(await fitImageDataUrl(photo, referenceUploadSide), "data:image/jpeg;base64,4096x3072");
+  });
 });

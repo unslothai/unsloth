@@ -6,6 +6,12 @@ export const MAX_UPLOAD_IMAGE_SIDE = 4096;
 // Matches init_image and first_frame max_length.
 export const MAX_UPLOAD_DATA_URL_LENGTH = 32 * 1024 * 1024;
 
+export type ImageSideLimit = number | ((width: number, height: number) => number);
+
+/** A reference picture of a video may be larger than a start picture: only one that the server refuses is shrunk. */
+export const referenceUploadSide = (width: number, height: number): number =>
+  Math.max(width, height) > 8192 || width * height > 32_000_000 ? MAX_UPLOAD_IMAGE_SIDE : Infinity;
+
 export function fitWithinMaxSide(
   width: number,
   height: number,
@@ -62,7 +68,7 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
 /** `redraw` leaves out what a file says besides the picture: its prompt, or where a photo was taken. */
 export async function fitImageDataUrl(
   dataUrl: string,
-  maxSide: number,
+  maxSide: ImageSideLimit,
   redraw: boolean | { width: number; height: number } = false,
 ): Promise<string> {
   let image: HTMLImageElement;
@@ -79,8 +85,9 @@ export async function fitImageDataUrl(
   }
   const { naturalWidth: width, naturalHeight: height } = image;
   const target = typeof redraw === "object" ? redraw : { width, height };
+  const limit = typeof maxSide === "number" ? maxSide : maxSide(width, height);
   const refused = needsDrawing(dataUrl) || dataUrl.length > MAX_UPLOAD_DATA_URL_LENGTH;
-  const size = fitWithinMaxSide(target.width, target.height, maxSide) ?? (redraw || refused ? target : null);
+  const size = fitWithinMaxSide(target.width, target.height, limit) ?? (redraw || refused ? target : null);
   if (!size) return dataUrl;
   const canvas = document.createElement("canvas");
   canvas.width = size.width;

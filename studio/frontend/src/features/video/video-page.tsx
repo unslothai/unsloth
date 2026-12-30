@@ -110,6 +110,7 @@ import {
 import type { LibraryItem } from "@/features/library";
 import { useLibraryStore } from "@/features/library/store";
 import { openPicture, useArrivingPictures, type PictureSource } from "./arriving-pictures";
+import { referenceUploadSide } from "@/lib/image-fit";
 import { flushSync } from "react-dom";
 import {
   ReloadPendingNote,
@@ -5267,7 +5268,7 @@ function VideoGenerator({
                           }
                           label="Add"
                           className="h-24"
-                          maxSide={null}
+                          maxSide={referenceUploadSide}
                         />
                       </div>
                     )}
