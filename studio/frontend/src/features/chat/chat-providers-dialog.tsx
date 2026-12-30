@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { SETTINGS_PAGE_HEADER } from "@/features/settings/components/settings-page-header";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -66,6 +67,8 @@ import { ApiProviderLogo } from "./api-provider-logo";
 import { ConnectionGallery, buildConnectionGallery } from "./connection-gallery";
 import { ConnectionModelList } from "./connection-model-list";
 import { ProviderUsageLink, useProviderUsage } from "@/features/usage/provider-usage";
+import { openUsage } from "@/features/usage/usage-dialog-store";
+import { UsageIcon } from "@/lib/hugeicons-derived";
 import { ConnectionRow, ConnectionStatusLine } from "./connection-row";
 import { ConnectionServerModels } from "./connection-server-models";
 import { mayManageServerModels } from "./server-models";
@@ -376,7 +379,7 @@ function shouldShowProviderApiType(providerType: string): boolean {
 }
 
 const PROVIDERS_INTRO =
-  "Use cloud providers, your own servers or other computers running Unsloth in chat, Images and Video.";
+  "Use cloud providers, your own servers or other computers running Unsloth.";
 
 type FormCheck =
   | { state: "checking" }
@@ -3673,7 +3676,13 @@ export function ChatProvidersSettings({
 
   return (
     <div ref={pageTopRef} className="settings-page min-h-0">
-      <header className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-1">
+      <header
+        className={cn(
+          SETTINGS_PAGE_HEADER,
+          "max-w-[calc(760px*var(--ui-space-scale,1))]",
+        )}
+      >
+        <div className="flex min-w-0 flex-col gap-1">
         <h1 className="text-xl font-semibold font-heading">Model providers</h1>
         <p className="text-xs text-muted-foreground">
           {PROVIDERS_INTRO}{" "}
@@ -3691,6 +3700,17 @@ export function ChatProvidersSettings({
             </button>
           )}
         </p>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="shrink-0 gap-1.5 rounded-full"
+          onClick={() => openUsage()}
+        >
+          <HugeiconsIcon icon={UsageIcon} strokeWidth={1.75} className="size-4" />
+          {t("shell.navigation.usage")}
+        </Button>
       </header>
 
       <div className="max-w-[calc(760px*var(--ui-space-scale,1))]">

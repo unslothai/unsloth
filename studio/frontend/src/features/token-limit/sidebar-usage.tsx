@@ -190,7 +190,8 @@ export function SidebarUsage(): ReactElement | null {
           side="top"
           align="start"
           sideOffset={8}
-          className="max-h-(--radix-popover-content-available-height) w-80 overflow-y-auto"
+          collisionPadding={12}
+          className="max-h-(--radix-popover-content-available-height) w-92 max-w-[calc(100vw-1.5rem)] overflow-y-auto"
           aria-label={t("shell.navigation.usage")}
         >
           <Suspense fallback={<Skeleton className="h-40 w-full rounded-lg" />}>
