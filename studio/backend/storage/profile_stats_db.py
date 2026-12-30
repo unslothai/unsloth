@@ -447,7 +447,7 @@ def _profile_metadata(metadata: dict) -> dict:
     prompt, completion, total, cached = _token_counts(
         fields("contextUsage"), fields("serverTimings"), fields("timing")
     )
-    report_prompt, report_completion, report_total, _ = _token_counts(report, {}, {})
+    report_prompt, report_completion, report_total, report_cached = _token_counts(report, {}, {})
     handoff_model = fields("responseDetails").get("responseModelId") or fields("contextUsage").get(
         "modelId"
     )
@@ -461,7 +461,7 @@ def _profile_metadata(metadata: dict) -> dict:
             "promptTokens": prompt + report_prompt,
             "completionTokens": completion + report_completion,
             "totalTokens": total + report_total,
-            "cachedTokens": cached,
+            "cachedTokens": cached + report_cached,
         },
     }
 

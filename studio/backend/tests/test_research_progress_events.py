@@ -303,7 +303,7 @@ def test_report_usage_names_the_model_that_answered_a_routed_request(research_ho
 
     async def lines(self):
         yield 'data: {"model":"vendor/real","choices":[{"delta":{"content":"report"}}]}'
-        yield 'data: {"model":"vendor/real","choices":[],"usage":{"prompt_tokens":8}}'
+        yield 'data: {"model":"vendor/real","choices":[],"usage":{"prompt_tokens":8,"prompt_tokens_details":{"cached_tokens":6}}}'
         yield "data: [DONE]"
 
     def usage(inference):
@@ -322,5 +322,5 @@ def test_report_usage_names_the_model_that_answered_a_routed_request(research_ho
         "providerType": "openrouter",
         "externalModel": "openrouter/auto",
     }
-    assert usage(routed) == {"prompt_tokens": 8, "model": "vendor/real"}
-    assert usage({"model": "local-model"}) == {"prompt_tokens": 8}
+    assert usage(routed) == {"prompt_tokens": 8, "cached_tokens": 6, "model": "vendor/real"}
+    assert usage({"model": "local-model"}) == {"prompt_tokens": 8, "cached_tokens": 6}

@@ -1110,6 +1110,10 @@ def _normalize_completion_usage(raw: Any) -> dict[str, int] | None:
         value = raw.get(key)
         if isinstance(value, (int, float)):
             usage[key] = int(value)
+    details = raw.get("prompt_tokens_details")
+    cached = details.get("cached_tokens") if isinstance(details, dict) else None
+    if usage and isinstance(cached, (int, float)) and cached:
+        usage["cached_tokens"] = int(cached)
     return usage or None
 
 
@@ -1928,13 +1932,11 @@ def _report_model_id(run: dict) -> str:
         return inference.get("externalModel") or inference.get("model") or ""
     model = inference.get("model") or run["config"].get("model") or ""
     # Research pins the local quant for routing. Account groups replies by checkpoint.
-    if ":" in model:
+    repo, pinned, _ = model.partition(":")
+    if pinned and "/" in repo:
         from hub.utils.paths import is_valid_repo_id
-        from utils.openai_auto_switch_settings import split_quant_suffix
-
-        named = split_quant_suffix(model)
-        if named and "/" in named[0] and is_valid_repo_id(named[0]):
-            return named[0]
+        if is_valid_repo_id(repo):
+            return repo
     return model
 
 
@@ -2000,6 +2002,7 @@ def _update_assistant(
             "promptTokens": synthesis_usage.get("prompt_tokens"),
             "completionTokens": synthesis_usage.get("completion_tokens"),
             "totalTokens": synthesis_usage.get("total_tokens"),
+            "cachedTokens": synthesis_usage.get("cached_tokens"),
         }
     else:
         metadata.pop("researchUsage", None)
@@ -2952,6 +2955,9 @@ class ResearchSupervisor:
                             )
                             if normalized_usage is not None:
                                 usage = normalized_usage
+                                timings = chunk.get("timings")
+                                if isinstance(timings, dict) and timings.get("cache_n"):
+                                    usage.setdefault("cached_tokens", int(timings["cache_n"]))
                             if isinstance(chunk.get("model"), str) and chunk["model"]:
                                 response_model = chunk["model"]
                             choice = chunk.get("choices", [{}])[0]
