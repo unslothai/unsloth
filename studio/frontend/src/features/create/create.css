@@ -92,7 +92,7 @@ html:not(.dark) :is([data-media-rail-root], .create-popover) {
     var(--create-edge)
   );
   --wide: min(
-    960px * var(--ui-space-scale, 1),
+    820px * var(--ui-space-scale, 1),
     100% - var(--from) - var(--create-edge)
   );
   width: var(--wide);
