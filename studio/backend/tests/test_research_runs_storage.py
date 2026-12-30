@@ -3446,6 +3446,32 @@ def test_update_assistant_still_waits_for_an_active_generation(research_home):
         _update_assistant(run, "final report", "completed")
 
 
+def test_report_usage_replaces_only_the_synthesis_on_a_handoff(research_home):
+    from core.research_runs import _update_assistant
+    from storage.profile_stats_db import export_usage_csv
+
+    run = _hand_off_from_generation("completed")
+    run["config"]["inferenceRequest"]["model"] = "qa/Alpha-GGUF:Q4_K_M"
+    message = studio_db.get_chat_message("thread-1", "assistant-1")
+    handoff = {"modelId": "qa/Alpha-GGUF", "promptTokens": 10, "completionTokens": 2}
+    message["metadata"]["contextUsage"] = handoff
+    studio_db.upsert_chat_message(message, allow_research_update = True)
+
+    usage = {"prompt_tokens": 998, "completion_tokens": 5, "total_tokens": 1003}
+    for _ in range(2):
+        _update_assistant(run, "final report", "completed", synthesis_usage = usage)
+    _, row = export_usage_csv().splitlines()
+    assert row.endswith(",chat,qa/Alpha-GGUF,1008,7,1015,0")
+
+    # Cancellation can win after the provisional completion was saved.
+    _update_assistant(run, "Research cancelled.", "cancelled")
+    saved = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
+    assert saved["contextUsage"] == handoff
+    assert "researchUsage" not in saved
+    _, row = export_usage_csv().splitlines()
+    assert row.endswith(",chat,qa/Alpha-GGUF,10,2,12,0")
+
+
 def test_update_assistant_replaces_report_parts_without_duplication(research_home):
     from core.research_runs import _update_assistant
 

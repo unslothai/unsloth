@@ -396,6 +396,34 @@ def _usage_owner(conn, source: str):
     ).fetchone()
 
 
+def _profile_metadata(metadata: dict) -> dict:
+    """Count the delivered synthesis alongside any handoff on the same assistant row."""
+    report = metadata.get("researchUsage")
+    if not isinstance(report, dict):
+        return metadata
+
+    def fields(key):
+        value = metadata.get(key)
+        return value if isinstance(value, dict) else {}
+
+    prompt, completion, total, cached = _token_counts(
+        fields("contextUsage"), fields("serverTimings"), fields("timing")
+    )
+    report_prompt, report_completion, report_total, _ = _token_counts(report, {}, {})
+    return {
+        **metadata,
+        # responseDetails belongs to the handoff. Attribute this row to the delivered answer.
+        "responseDetails": {},
+        "contextUsage": {
+            "modelId": report.get("modelId"),
+            "promptTokens": prompt + report_prompt,
+            "completionTokens": completion + report_completion,
+            "totalTokens": total + report_total,
+            "cachedTokens": cached,
+        },
+    }
+
+
 def _usage_json(raw: Optional[str]) -> Optional[str]:
     try:
         metadata = json.loads(raw) if raw else None
@@ -403,6 +431,7 @@ def _usage_json(raw: Optional[str]) -> Optional[str]:
         return None
     if not isinstance(metadata, dict):
         return None
+    metadata = _profile_metadata(metadata)
     usage = {}
     for name, fields in _USAGE_FIELDS.items():
         data = metadata.get(name)
@@ -680,6 +709,7 @@ def _fold_messages(
                     metadata = None
 
         if isinstance(metadata, dict):
+            metadata = _profile_metadata(metadata)
             usage = metadata.get("contextUsage")
             timing = metadata.get("timing")
             usage = usage if isinstance(usage, dict) else {}

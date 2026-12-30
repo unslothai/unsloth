@@ -1922,6 +1922,22 @@ class _ReportDraft(NamedTuple):
     reason: str = ""
 
 
+def _report_model_id(run: dict) -> str:
+    inference = _run_inference_request(run)
+    if _external_provider_run(inference):
+        return inference.get("externalModel") or inference.get("model") or ""
+    model = inference.get("model") or run["config"].get("model") or ""
+    # Research pins the local quant for routing. Account groups replies by checkpoint.
+    if ":" in model:
+        from hub.utils.paths import is_valid_repo_id
+        from utils.openai_auto_switch_settings import split_quant_suffix
+
+        named = split_quant_suffix(model)
+        if named and "/" in named[0] and is_valid_repo_id(named[0]):
+            return named[0]
+    return model
+
+
 def _update_assistant(
     run: dict,
     text: str,
@@ -1929,6 +1945,7 @@ def _update_assistant(
     sources: list[dict] | None = None,
     reasoning: str = "",
     completion_worker_id: str | None = None,
+    synthesis_usage: dict[str, int] | None = None,
 ) -> None:
     if account_is_retired():
         return
@@ -1975,6 +1992,17 @@ def _update_assistant(
             }
         )
     metadata = dict(existing.get("metadata") or {})
+    # The report prompt is not the chat context, even on a detached fork. Keep any
+    # handoff's usage intact and remove provisional counts if cancellation wins.
+    if status == "completed" and synthesis_usage:
+        metadata["researchUsage"] = {
+            "modelId": _report_model_id(run),
+            "promptTokens": synthesis_usage.get("prompt_tokens"),
+            "completionTokens": synthesis_usage.get("completion_tokens"),
+            "totalTokens": synthesis_usage.get("total_tokens"),
+        }
+    else:
+        metadata.pop("researchUsage", None)
     metadata.update(
         {
             "researchRunId": run["id"],
@@ -4711,6 +4739,7 @@ class ResearchSupervisor:
             sources,
             reasoning,
             self.worker_id,
+            synthesis_usage = synthesis_usage,
         )
         actual_status = await self._finish_terminal(run["id"], "completed", None, report)
         if actual_status is None:
