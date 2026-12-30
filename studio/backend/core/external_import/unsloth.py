@@ -454,7 +454,9 @@ def _copy_instructions(db: Path, slug: str, project_id: str, summary: ImportSumm
                 raise
     except (OSError, RuntimeError, TypeError, ValueError):
         # The chats did arrive, so this is a missing file and not a failed conversation.
-        summary.missing_documents.append(f"{project['name']}: {old.get('instructions_file') or 'instructions file'}")
+        summary.missing_documents.append(
+            f"{project['name']}: {old.get('instructions_file') or 'instructions file'}"
+        )
 
 
 def copy_documents(
