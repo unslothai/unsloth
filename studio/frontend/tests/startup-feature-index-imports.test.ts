@@ -100,8 +100,14 @@ test("the project dialogs load on first open, not in the startup graph", () => {
 
 test("the server meter starts with the shell without the browser-only accounting engine", () => {
   const parent = startupGraph();
-  assert.ok(parent.has(join(SRC, "features/monitor/energy-collector.ts")));
-  const reached = ["energy-browser.ts", "electricity.ts", "electricity-ui.tsx"].flatMap((name) => {
+  const bootstrap = join(SRC, "features/monitor/energy-bootstrap.tsx");
+  assert.ok(parent.has(bootstrap));
+  const mount = readFileSync(join(SRC, "features/settings/settings-dialog-mount.tsx"), "utf8");
+  assert.match(mount, /<EnergyBootstrap \/>/);
+  const entry = readFileSync(bootstrap, "utf8");
+  assert.match(entry, /import\("\.\/energy-collector"\)/);
+  assert.match(entry, /<EnergyCollector \/>/);
+  const reached = ["energy-collector.ts", "energy-browser.ts", "electricity.ts", "electricity-ui.tsx"].flatMap((name) => {
     const file = join(SRC, "features/monitor", name);
     return parent.has(file) ? [chain(parent, file)] : [];
   });
