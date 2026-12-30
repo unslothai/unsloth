@@ -3869,7 +3869,15 @@ def _move_cpu_torch_to_xpu() -> None:
     )
     before = _torch_trio_versions()
     with _install_heartbeat("XPU PyTorch"):
-        installed = pip_install_try(*_xpu_torch_install_args(pin), constrain = False)
+        installed = pip_install_try(
+            "XPU torch repair",
+            "--force-reinstall",
+            "--no-cache-dir",
+            *_XPU_TORCH_PKG_SPEC,
+            "--index-url",
+            pin,
+            constrain = False,
+        )
     _invalidate_torch_runtime_probe()
     ran, importable, version, _hip, _cuda = _probe_torch_runtime(ask_xpu_card = True)
     works = bool(ran and importable and version)
@@ -3975,17 +3983,14 @@ def _ensure_xpu_torch(probe_only: bool = False) -> "bool | None":
         f"   {_why} but {_source} -- reinstalling XPU torch from "
         f"{_strip_index_url_credentials(pin)}"
     )
-    pip_install(*_xpu_torch_install_args(pin), constrain = False)
-
-
-def _xpu_torch_install_args(pin: str) -> tuple[str, ...]:
-    return (
+    pip_install(
         "XPU torch repair",
         "--force-reinstall",
         "--no-cache-dir",
         *_XPU_TORCH_PKG_SPEC,
         "--index-url",
         pin,
+        constrain = False,
     )
 
 
