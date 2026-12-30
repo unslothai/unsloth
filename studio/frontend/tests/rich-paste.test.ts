@@ -270,6 +270,29 @@ test("a copy holding only a code block or styled spans still converts", () => {
   );
 });
 
+test("a styled strike reaches Markdown once, including a paste with no other formatting", () => {
+  const struck = (child: Child, style = "") => ({
+    ...el("span", { style }, child),
+    style: { textDecorationLine: "underline line-through" },
+  });
+  for (const property of ["text-decoration", "text-decoration-line"]) {
+    const css = property + ": underline line-through";
+    const data = clipboard('<span style="' + css + '">deposit</span>', "deposit");
+    assert.equal(richPasteMarkdown(data, () => struck("deposit", css)), "~~deposit~~");
+  }
+  assert.equal(htmlNodeToMarkdown(struck("9 AM", "font-weight:bold")), "~~**9 AM**~~");
+  assert.equal(htmlNodeToMarkdown(el("s", struck("9 AM"))), "~~9 AM~~");
+  assert.equal(htmlNodeToMarkdown(struck(el("del", "9 AM"))), "~~9 AM~~");
+  assert.equal(htmlNodeToMarkdown(el("ul", el("li", struck("done")), el("li", "next"))), "- ~~done~~\n- next");
+});
+
+test("use the browser's resolved decoration when a later declaration cancels a strike", () => {
+  for (const line of ["underline", "none"]) {
+    const span = el("span", { style: "text-decoration:line-through;text-decoration:" + line }, "deposit");
+    assert.equal(htmlNodeToMarkdown({ ...span, style: { textDecorationLine: line } }), "deposit");
+  }
+});
+
 test("a table caption and line breaks inside code survive", () => {
   assert.equal(
     htmlNodeToMarkdown(el("table", el("caption", "Use these limits"), el("tr", el("th", "A")), el("tr", el("td", "1")))),

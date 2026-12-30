@@ -3,6 +3,7 @@
 
 export interface PasteNode {
   nodeType: number;
+  style?: { textDecorationLine?: string };
   nodeName: string;
   childNodes: ArrayLike<PasteNode>;
   textContent: string | null;
@@ -10,12 +11,12 @@ export interface PasteNode {
 }
 
 type Ctx = {
-  space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean;
+  space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean; strike?: boolean;
   buttons: "disclosure" | "all" | "none"; labels: boolean; scoped: boolean;
 };
 
 const STRUCTURE =
-  /<a\s[^>]*\bhref|<(?:table|ul|ol|h[1-6]|blockquote|pre|strong|em|del|s|b|i)[\s>]|font-weight:\s*(?:bold|[6-9]00)|font-style:\s*italic/i;
+  /<a\s[^>]*\bhref|<(?:table|ul|ol|h[1-6]|blockquote|pre|strong|em|del|s|b|i)[\s>]|font-weight:\s*(?:bold|[6-9]00)|font-style:\s*italic|text-decoration(?:-line)?\s*:[^;"'<>]*\bline-through\b/i;
 const SKIP = new Set([
   "SCRIPT", "STYLE", "HEAD", "TITLE", "META", "LINK", "NOSCRIPT", "TEMPLATE",
   "SVG", "INPUT", "SELECT", "TEXTAREA", "IMG", "PICTURE", "VIDEO",
@@ -319,6 +320,9 @@ function convert(node: PasteNode, parent: Ctx): string {
   if (SKIP.has(tag)) return "";
   const style = attr(node, "style").toLowerCase();
   const ctx = resolve(node, parent);
+  // The DOM resolves shorthand, mixed decorations and later overrides.
+  const strike = tag === "SPAN" && !ctx.strike &&
+    node.style?.textDecorationLine?.split(/\s+/).includes("line-through");
   switch (tag) {
     case "BR":
       return "\n";
@@ -357,7 +361,7 @@ function convert(node: PasteNode, parent: Ctx): string {
     case "DEL":
     case "S":
     case "STRIKE":
-      return wrap("~~", children(node, ctx));
+      return ctx.strike ? children(node, ctx) : wrap("~~", children(node, { ...ctx, strike: true }));
     case "CODE":
       return `${FENCE_OPEN}${CODE}${codeSpan(text(node))}${FENCE_CLOSE}`;
     case "PRE":
@@ -384,12 +388,13 @@ function convert(node: PasteNode, parent: Ctx): string {
     case "SPAN": {
       let inner = children(node, {
         ...ctx,
+        strike: ctx.strike || strike,
         bold: ctx.bold || /font-weight:\s*(?:bold|[6-9]00)/.test(style),
         italic: ctx.italic || /font-style:\s*italic/.test(style),
       });
       if (!ctx.italic && /font-style:\s*italic/.test(style)) inner = wrap("*", inner);
       if (!ctx.bold && /font-weight:\s*(?:bold|[6-9]00)/.test(style)) inner = wrap("**", inner);
-      return inner;
+      return strike ? wrap("~~", inner) : inner;
     }
     default:
       if (!BLOCK.has(tag)) return children(node, ctx);
