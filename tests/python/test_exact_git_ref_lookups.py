@@ -31,12 +31,10 @@ PUBLISH_STEPS = [
     for workflow in ("docker-publish.yml", "docker-publish-rocm.yml")
     for step in ("unsloth_ref", "zoo_ref", "notebooks")
 ]
-# These leave the commit empty rather than failing; their GPU job reports it and starts nothing.
 KAGGLE_STEPS = [
     ("kaggle-t4-notebook-ci.yml", "ref"),
     ("kaggle-t4-studio-gpu-ci.yml", "ref"),
 ]
-# Its remote is the zoo, and a branch goes before a tag of the same name.
 CONSOLIDATED = ("consolidated-tests-ci.yml", "resolve")
 
 pytestmark = pytest.mark.skipif(
@@ -199,7 +197,6 @@ def test_the_consolidated_tests_take_only_the_exact_zoo_ref(
         ("vX", "vX"),
         ("release/vZ", "release/vZ"),
         ("refs/tags/vY", "refs/tags/vY"),
-        # Only release/vZ and nothing named vZ: pip would be sent for a name the zoo lacks.
         ("vZ", "main"),
     ],
 )
