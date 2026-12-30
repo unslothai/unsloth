@@ -22,6 +22,7 @@ INDEX = [
     ("torch", "2.3.0", []),
     ("torch", "2.8.1", []),
     ("torch", "2.9.1+rocm6.4", []),
+    ("torch", "2.9.1+cpu", []),
     ("torch", "2.11.0+cu128", []),
     ("torch", "2.16.0", ["cuda-toolkit"]),
     ("cuda-toolkit", "13.2", []),
@@ -33,6 +34,15 @@ INDEX = [
     ("unsloth", "2.0", ["unsloth-zoo", "xformers", "torch>=2.4,<2.17"]),
     ("unsloth-zoo", "1.0", []),
     ("unsloth-zoo", "2.0", []),
+]
+
+
+MOVES_TORCH = [
+    "_cuda_torch_needs_dependency_pass",
+    "_amd_torch_needs_dependency_pass",
+    "_xpu_torch_needs_dependency_pass",
+    "_explicit_cpu_torch_index_url",
+    "_rocm_miscomputing_host",
 ]
 
 
@@ -78,6 +88,9 @@ def update(monkeypatch, tmp_path):
             check = True,
         )
         return dict(line.split("==") for line in listed.stdout.split())
+
+    for step in MOVES_TORCH:
+        monkeypatch.setattr(ips, step, lambda: False)
 
     def run(
         *installed,
@@ -157,6 +170,22 @@ def test_a_torch_that_nothing_fits_moves_as_before(update, torch):
 def test_a_torch_that_does_not_import_moves_as_before(update):
     specs, after = update("torch==2.9.1+rocm6.4", "unsloth==1.0", broken = True)
     assert specs == [] and after["torch"] == "2.16.0"
+
+
+@needs_uv
+@pytest.mark.parametrize("step", MOVES_TORCH)
+def test_a_pass_that_moves_torch_anyway_resolves_as_before(update, monkeypatch, step):
+    # As after a change of the card: the xformers for the old torch would have to go again.
+    monkeypatch.setattr(ips, step, lambda: "https://download.pytorch.org/whl/cpu")
+    specs, after = update("torch==2.9.1+rocm6.4", "unsloth==1.0")
+    assert specs == [] and after["xformers"] == "0.0.36"
+
+
+@needs_uv
+def test_a_cpu_torch_stays_where_the_cpu_index_is_chosen(update, monkeypatch):
+    monkeypatch.setattr(ips, "_explicit_cpu_torch_index_url", lambda: "https://x/whl/cpu")
+    specs, after = update("torch==2.9.1+cpu", "unsloth==1.0")
+    assert specs and after["torch"] == "2.9.1+cpu"
 
 
 @needs_uv
