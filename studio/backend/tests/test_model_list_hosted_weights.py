@@ -58,11 +58,7 @@ def hub(monkeypatch, tmp_path):
         for name, content in files.items():
             path = snap / name
             path.parent.mkdir(parents = True, exist_ok = True)
-            if isinstance(content, str):
-                path.write_text(content)
-            else:
-                with open(path, "wb") as f:
-                    f.truncate(content)
+            path.write_bytes(content.encode() if isinstance(content, str) else bytes(content))
             listed.append(
                 SimpleNamespace(
                     file_name = path.name,
