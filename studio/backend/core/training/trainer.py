@@ -1477,6 +1477,7 @@ class UnslothTrainer:
             # Throttled republish: without HF's tqdm bar a long eval looks stalled after the last step log.
             _eval_seen = 0
             _eval_last_report = 0.0
+            _num_tokens = None
 
             def on_train_begin(self, args, state, control, **kwargs):
                 restore_substep_hook(self)
@@ -1586,7 +1587,11 @@ class UnslothTrainer:
                     trainer_ref.training_progress.total_steps,
                 )
 
-                num_tokens = getattr(state, "num_input_tokens_seen", None)
+                # Transformers' count stays 0 unless asked for. DPO and KTO in newer TRL log their own running total, but
+                # not in the summary, so the last one is kept. None: this trainer counts no tokens.
+                counted = getattr(state, "num_input_tokens_seen", None) or logs.get("num_tokens")
+                if isinstance(counted, (int, float)) and 0 < counted < math.inf:
+                    self._num_tokens = int(counted)
                 rl_metrics = merged_rl_metrics(logs)
                 if is_preference_log(logs):
                     # DPO / ORPO / KTO log rewards/chosen and friends, not GRPO's reward.
@@ -1603,7 +1608,7 @@ class UnslothTrainer:
                     eta_seconds = eta_seconds,
                     session_start_step = trainer_ref.session_start_step,
                     grad_norm = grad_norm,
-                    num_tokens = num_tokens,
+                    num_tokens = self._num_tokens,
                     eval_loss = logs.get("eval_loss", None),
                     rl_metrics = rl_metrics,
                     is_run_summary = is_run_summary,
@@ -6100,8 +6105,9 @@ class UnslothTrainer:
             self.trainer.add_callback(self._create_progress_callback())
             _drop_hf_stdout_callbacks(self.trainer)
 
+            # The trainer's own rows: TRL drops those whose prompt fills max_length.
             total_steps = total_preference_steps(
-                len(train_dataset),
+                len(self.trainer.train_dataset),
                 self.batch_size,
                 self.gradient_accumulation_steps,
                 training_args.get("num_epochs", 3),

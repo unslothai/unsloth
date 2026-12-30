@@ -476,7 +476,8 @@ export function ProgressSection({
                       value: stepsPerSecond.toFixed(2),
                     })}
                 </span>
-                {data.currentNumTokens != null && (
+                {/* 0 is no count: runs saved by older versions stored it. */}
+                {!!data.currentNumTokens && (
                   <span>{t("studio.progress.tokens", { value: data.currentNumTokens })}</span>
                 )}
               </>
