@@ -65,7 +65,7 @@ def _append_mcp_images_owned(
     )
 
 
-from core.inference.repeat_gate import RepeatGate
+from core.inference.repeat_gate import RepeatGate, repeat_words
 from core.inference.usage_cap import TokenLimitReached
 from core.inference.tool_facts import ASK_USER_TOOL_NAME
 from core.inference.tool_loop_controller import (
@@ -1695,6 +1695,7 @@ async def _stream_with_studio_tools(
     last_reprompt_text = ""
     # The reply a nudge followed, until a tool runs.
     nudged_reply = ""
+    nudged_counts: dict[str, int] = {}
     thought_nudged = False
     reply_before_tools = ""
     provider_turns = 0
@@ -2115,6 +2116,8 @@ async def _stream_with_studio_tools(
                     if thought_only
                     # Asked once and still no call: the reply was the answer (#28572).
                     else not nudged_reply
+                    and nudged_counts.get(" ".join(repeat_words(visible_answer)), 0)
+                    < MAX_ACT_REPROMPTS
                     and is_short_intent_without_action(visible_answer)
                 )
                 and not is_reprompt_repeat(intent_text, last_reprompt_text)
@@ -2124,6 +2127,8 @@ async def _stream_with_studio_tools(
                 last_reprompt_text = intent_text
                 if not thought_only:
                     nudged_reply = visible_answer
+                    said = " ".join(repeat_words(visible_answer))
+                    nudged_counts[said] = nudged_counts.get(said, 0) + 1
                 prompt = reprompt_to_act_message(tool_hint)
                 stalled_hosted = turn.hosted_replay_text()
                 if stalled_hosted or visible_answer.strip():
