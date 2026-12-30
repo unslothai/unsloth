@@ -40,7 +40,11 @@ class _Backend(FakeLlamaCppBackend):
         self.erased += 1
         return self.erase_answers.pop(0)
 
-    def generate_chat_completion_with_tools(self, on_decode_slot = None, **kwargs):
+    def generate_chat_completion_with_tools(
+        self,
+        on_decode_slot = None,
+        **kwargs,
+    ):
         on_decode_slot(self.base_url, 0)
         yield {
             "type": "tool_start",
