@@ -24,7 +24,7 @@ const noop = () => undefined;
 type Plan = { required_bytes: number; total_bytes: number } | null | undefined;
 
 function card(props: Record<string, unknown>, plan: Plan) {
-  const seen: { choices?: StubElement["props"]; whole: number } = { whole: 0 };
+  const seen: { choices?: StubElement["props"]; run?: () => void; whole: number } = { whole: 0 };
   let states = 0;
   const { SafetensorsDownloadCard } = loadWithStubs<{ SafetensorsDownloadCard: (props: object) => never }>(
     new URL("../src/features/hub/catalog/safetensors-download-card.tsx", import.meta.url),
@@ -79,7 +79,10 @@ function card(props: Record<string, unknown>, plan: Plan) {
         DeleteConfirmDialog: () => null,
         DownloadActionButton: () => createElement("button", null, "Download"),
         DownloadCard: part,
-        ModelRunActionButton: () => createElement("button", null, "Run"),
+        ModelRunActionButton: ({ onClick }: { onClick: () => void }) => {
+          seen.run = onClick;
+          return createElement("button", null, "Run");
+        },
         useConfigureIntent: noop,
       },
       "./gguf-download-card": { QuantOptionsMenu: () => null },
@@ -135,6 +138,23 @@ test("without a plan the size is not known, and the whole repository is still of
   assert.deepEqual([needed, readDense, repository.bytes], [null, null, REPOSITORY]);
   repository.start();
   assert.equal(seen.whole, 1);
+});
+
+test("a model with nothing left to download runs, also when the inventory does not list it", () => {
+  let ran = 0;
+  const onRunPlanned = () => ran++;
+  const complete = card({ assetRuntime: "images", onRunPlanned }, { required_bytes: 17.3e9, total_bytes: 0 });
+  assert.equal(complete.text, "On device Safetensors 17.3 GB Run");
+  complete.seen.run?.();
+  assert.equal(ran, 1);
+  const missing = card({ assetRuntime: "images", onRunPlanned }, { required_bytes: 17.3e9, total_bytes: 9e9 });
+  assert.equal(missing.text, "Safetensors 9.0 GB Download");
+  assert.equal(missing.seen.run, undefined);
+  assert.match(card({ assetRuntime: "images", onRunPlanned }, null).text, /Size not known Download$/);
+  assert.match(
+    readSrc("features/hub/catalog/model-inspector.tsx"),
+    /routableToMediaPage\(model\.kind, model\.localSource\)\s*\? \(\) => onRun\(\{\}, mediaRunPage\)/,
+  );
 });
 
 test("a model with nothing left to download has no Download button", () => {

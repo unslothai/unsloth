@@ -77,6 +77,7 @@ import {
 } from "../lib/format-filters";
 import { audioCppHubPath, isAudioCppFolderId } from "../../audio/audio-cpp-catalog";
 import { useHubPageUrl } from "../lib/hub-page-url";
+import { routableToMediaPage } from "../lib/local-path";
 import { studioPageForTask } from "../lib/unsloth-support";
 import {
   formatLibrary,
@@ -739,6 +740,12 @@ export const ModelInspector = memo(function ModelInspector({
             audioPage && !hubSelectionRunsInChat(model, selection) ? "audio" : mediaPage,
           )
       : undefined;
+  // The inventory may not list a model whose weights lie in another repository; the card's plan knows.
+  const mediaRunPage = audioPage ? "audio" : mediaPage;
+  const plannedRunAction =
+    onRun && mediaRunPage && model.hubRepoId && routableToMediaPage(model.kind, model.localSource)
+      ? () => onRun({}, mediaRunPage)
+      : undefined;
   const precisionRunAction =
     isMlx &&
     onRun &&
@@ -931,6 +938,7 @@ export const ModelInspector = memo(function ModelInspector({
               foldersOnly={isMlx && !model.isGguf && model.requiresVariant === true}
               onRunPrecision={precisionRunAction}
               loadId={model.loadId}
+              onRunPlanned={plannedRunAction}
               onRunCheckpoint={mediaPage === "images" && onRun && model.hubRepoId
                 ? (checkpointFilename) => onRun({ checkpointFilename }, "images")
                 : undefined}

@@ -89,6 +89,7 @@ export function SafetensorsDownloadCard({
   onConfigure,
   configureIntent,
   onRunCheckpoint,
+  onRunPlanned,
   runPending = false,
   onChange,
   assetRuntime,
@@ -112,6 +113,8 @@ export function SafetensorsDownloadCard({
   onConfigure?: () => void;
   configureIntent?: number;
   onRunCheckpoint?: (filename: string) => void;
+  /** Run for a model whose download plan has nothing left. */
+  onRunPlanned?: () => void;
   runPending?: boolean;
   onChange?: () => void;
   assetRuntime?: AssetRuntime;
@@ -177,7 +180,7 @@ export function SafetensorsDownloadCard({
     ? assets.checkpointInstalled
     : isDownloaded || plannedBytes === 0;
   const partial = !checkpoint && isPartial && plannedBytes !== 0;
-  const run = checkpoint ? onRunCheckpoint?.bind(null, checkpoint.filename) : onRun;
+  const run = checkpoint ? onRunCheckpoint?.bind(null, checkpoint.filename) : onRun ?? (plannedBytes === 0 ? onRunPlanned : undefined);
   const modelTotalBytes =
     knownBytes && knownBytes > 0
       ? knownBytes
