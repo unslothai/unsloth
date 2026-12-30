@@ -8782,8 +8782,8 @@ class DiffusionBackend:
         # Ahead of the per-format refusals, which would each advise the other format.
         if kind in ("gguf", "single_file") and fam.pipeline_only:
             raise ValueError(
-                f"'{fam.name}' loads only as a full diffusers pipeline, not from a single-file or GGUF "
-                f"checkpoint; select the pipeline repo ({fam.base_repo})."
+                f"Unsloth cannot run {fam.label or fam.name} from a GGUF or a single file. "
+                f"Pick the full repository instead, for example {fam.base_repo}."
             )
         # Imported here: the router imports this module's siblings.
         from .diffusion_engine_router import (
