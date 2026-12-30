@@ -294,6 +294,10 @@ def test_same_calls_as_the_compiled_helper(tools, tmp_path, key):
     ):  # Triton 3.7 never asks for more shared memory than a card has by default
         for name, (_, value, calls) in python.items():
             python[name] = [name, value, calls.replace("func 17=3;", "").replace("attr 18=3;", "")]
+    if (
+        WINDOWS
+    ):  # C's long has 32 bits there, so the compiled helper refuses numbers that Linux shortens
+        compiled = [c for c in compiled if c[0] != "integers that wrap"]
     different = [(c, python.get(c[0])) for c in compiled if c != python.get(c[0])]
     assert not different, "\n".join(f"compiled {c}\npython   {p}" for c, p in different)
 
