@@ -7512,6 +7512,17 @@ class FastBaseModel:
         checkpoint_skip_layers = 0,
         **kwargs,
     ):
+        _call = dict(locals())
+        del _call["model"]
+        if isinstance(model, PeftModel):
+            if getattr(model, "_unsloth_lora_call", None) == _call:
+                # A notebook cell that runs again, as FastLanguageModel accepts it for Llama and Qwen3.
+                logger.warning("Unsloth: Already have LoRA adapters! We shall skip this step.")
+                if random_state is not None:
+                    transformers_set_seed(random_state)
+                return model
+        else:
+            _call = copy.deepcopy(_call)
         refuse_training_all_cpu_load(model)
         offload_layers = legacy_offload_layers(kwargs, offload_layers)
         prefetch_depth = prefetch_depth_arg(kwargs)
@@ -7614,7 +7625,10 @@ class FastBaseModel:
             raise TypeError(f"Unsloth: Rank of {str(r)} must be larger than 0.")
 
         if isinstance(model, PeftModel):
-            raise RuntimeError("Unsloth: You already added LoRA adapters to your model!")
+            raise RuntimeError(
+                "Unsloth: You already added LoRA adapters to your model! Train it as it is, without "
+                "`get_peft_model`. For a LoRA with other settings, load the base model again."
+            )
         if task_type == TaskType.CAUSAL_LM and _is_seq2seq_lm_config(
             getattr(model, "config", None)
         ):
@@ -8201,6 +8215,7 @@ class FastBaseModel:
         model = _exclude_rope_inv_freq_from_ddp(model)
         # Not at load: the frozen set matches across ranks only after PEFT; custom loops skip Trainer.
         _ignore_block_swap_params_for_ddp(model)
+        model._unsloth_lora_call = _call
         return model
 
     @staticmethod
