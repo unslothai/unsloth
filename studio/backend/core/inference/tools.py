@@ -13998,24 +13998,23 @@ def _is_page(name: str) -> bool:
     return name.lower().endswith(_PAGE_SUFFIXES)
 
 
-def _page_version(workdir: "str | None", name: str) -> "str | None":
-    if not workdir or file_history.current_turn() is None:
-        return None
+def _page_versions(workdir: "str | None", names: "list[str]") -> "dict[str, str]":
+    if not names or not workdir or file_history.current_turn() is None:
+        return {}
     try:
-        return file_history.store().stored_version(workdir, name)
+        return file_history.store().stored_versions(workdir, names)
     except Exception:
-        logger.warning("file history: could not read a page's version", exc_info = True)
-        return None
+        logger.warning("file history: could not read page versions", exc_info = True)
+        return {}
 
 
 def _file_entry(
-    workdir: "str | None",
     name: str,
     size: "int | None",
+    version: "str | None",
     edited: bool = False,
 ) -> dict:
     entry = {"name": name, "size": size}
-    version = _page_version(workdir, name) if _is_page(name) else None
     if version is not None:
         entry["version"] = version
     if edited:
@@ -14036,7 +14035,8 @@ def _edit_file_sentinel(
         size = os.stat(target).st_size
     except OSError:
         return ""
-    return "\n__FILES__:" + json.dumps([_file_entry(workdir, name, size, edited)])
+    version = _page_versions(workdir, [name]).get(name) if _is_page(name) else None
+    return "\n__FILES__:" + json.dumps([_file_entry(name, size, version, edited)])
 
 
 def _edit_file_parent(
@@ -27744,12 +27744,19 @@ def _created_file_sentinels(
     images = [n for n in changed if os.path.splitext(n)[1].lower() in _IMAGE_EXTS]
     images = _card_rows(images, after)
     entries = []
+    versions = _page_versions(workdir, html)
     for name in listed:
         try:
             size = os.stat(os.path.join(workdir, name)).st_size
         except OSError:
             size = None
-        entries.append(_file_entry(workdir, name, size))
+        entries.append(_file_entry(name, size, versions.get(name)))
+    # File cards are capped; a live block can still name a page beyond the cap.
+    if len(listed) < len(changed) and html:
+        shown = set(listed)
+        other = {name: versions.get(name) for name in html if name not in shown}
+        if other:
+            entries[0]["otherPages"] = other
 
     # __IMAGES__ stays last: older clients slice from it to the end.
     out = f"{folder}\n__FILES__:{_json.dumps(entries)}"

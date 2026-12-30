@@ -1126,6 +1126,7 @@ def _go_template_has_a_prompt(template: Any) -> bool:
 
     blocks: list[str] = []
     starts: list[int] = []
+    aliases: set[str] = set()
     end = 0
     while (start := template.find("{{", end)) >= 0 and len(blocks) <= _MAX_GO_BLOCKS:
         close = template.find("}}", start + 2)
@@ -1134,6 +1135,11 @@ def _go_template_has_a_prompt(template: Any) -> bool:
         text, code = template[end:start], template[start + 2 : close]
         end = close + 2
         code = code.removeprefix("-").removesuffix("-").strip()
+        assignment = re.match(r"(\$\w+)\s*:?=", code)
+        if aliases:
+            code = re.sub(r"\$\w+", lambda m: ".System" if m[0] in aliases else m[0], code)
+        if assignment and re.search(_GO_SYSTEM, code, re.IGNORECASE):
+            aliases.add(assignment[1])
         literals = _GO_STRING_RE.findall(code)
         if (
             re.search(r"\bor\s", code)

@@ -43,6 +43,18 @@ test("a calculation with no output files keeps the version from the earlier repl
   assert.deepEqual(savedPages("beam.html", messages, "1", 1), [PAGE]);
 });
 
+test("a regenerated report outside the visible file cards beats the old version", () => {
+  const result = { text: "", images: [], sessionId: "chat" };
+  const version = "b".repeat(64);
+  const messages = [[{ name: "beam.html", version: VERSION }], [
+    { name: "detail.html", otherPages: { "beam.html": version } },
+  ]].map((files, i) => ({
+    id: String(i),
+    parts: [{ type: "tool-call", toolName: "python", result: { ...result, files } }],
+  }));
+  assert.deepEqual(savedPages("beam.html", messages, "1", 1), [{ ...PAGE, version }]);
+});
+
 test("a listed project page stays in its original folder", () => {
   const result = { text: "", images: [], sessionId: "project-p", folder: 3, files: [{ name: "beam.html", version: VERSION }] };
   const messages = [{ id: "m", parts: [{ type: "tool-call", toolName: "python", result }] }];

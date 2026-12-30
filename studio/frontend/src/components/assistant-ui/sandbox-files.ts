@@ -6,6 +6,7 @@ export type SandboxFile = {
   size: number | null;
   modified?: number;
   version?: string;
+  otherPages?: Record<string, string | null>;
   edited?: true;
 };
 

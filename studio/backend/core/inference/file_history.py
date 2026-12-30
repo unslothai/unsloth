@@ -746,18 +746,18 @@ class FileHistory:
                 wrote.setdefault(rel, set()).add(digest)
         return wrote
 
-    def stored_version(self, workdir: str, rel: str) -> Optional[str]:
+    def stored_versions(self, workdir: str, names: list[str]) -> dict[str, str]:
         workdir = os.path.realpath(workdir)
+        versions = {}
         with self._lock:
-            entry = self._load_state(workdir).get(rel)
-            if entry is None or entry.blob is None:
-                return None
-            found = _probe(workdir, [rel]).get(rel)
-            if found is None or found[:2] != (entry.mtime_ns, entry.size):
-                return None
-            if entry.fresh and _content_digest(workdir, rel, entry.size) != entry.blob:
-                return None
-            return entry.blob
+            state = self._load_state(workdir)
+            for rel, found in _probe(workdir, names).items():
+                entry = state.get(rel)
+                if entry is None or entry.blob is None or found[:2] != (entry.mtime_ns, entry.size):
+                    continue
+                if not entry.fresh or _content_digest(workdir, rel, entry.size) == entry.blob:
+                    versions[rel] = entry.blob
+        return versions
 
     def read_version(self, workdir: str, rel: str, digest: str) -> Optional[bytes]:
         workdir = os.path.realpath(workdir)

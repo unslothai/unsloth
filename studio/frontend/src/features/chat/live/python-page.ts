@@ -28,9 +28,14 @@ function listedFiles(part: unknown): SavedPage[] {
   if (typeof toolName !== "string" || !SANDBOX_FILE_TOOLS.has(toolName) || !isSandboxToolResult(result)) return [];
   const sessionId = folderSession(result);
   const { files } = result as { files?: SandboxFile[] | null };
-  return (files ?? []).map(({ name, version = "" }) =>
-    VERSION_RE.test(version) ? { sessionId, file: name, version } : { sessionId, file: name },
-  );
+  const page = (file: string, version?: string | null) =>
+    typeof version === "string" && VERSION_RE.test(version) ? { sessionId, file, version } : { sessionId, file };
+  const pages = (files ?? []).map(({ name, version }) => page(name, version));
+  const other = files?.[0]?.otherPages;
+  if (other && typeof other === "object" && !Array.isArray(other)) {
+    for (const [name, version] of Object.entries(other)) pages.push(page(name, version));
+  }
+  return pages;
 }
 
 export function savedPages(
