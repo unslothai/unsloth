@@ -20,6 +20,12 @@ function letters(text: string): { plain: string; at: number[] } {
   return { plain, at };
 }
 
+// Comparing only folded letters makes 12.5 indistinguishable from 1.25.
+function numbers(value: string): string {
+  const normalized = value.normalize("NFKC").replaceAll("−", "-");
+  return normalized.match(/[+-]?\p{N}+(?:[.,]\p{N}+)*/gu)?.join("|") ?? "";
+}
+
 export function locateQuote(
   text: string,
   quote: string,
@@ -27,7 +33,25 @@ export function locateQuote(
   const page = letters(text);
   const wanted = letters(quote).plain;
   if (wanted.length < MIN_LETTERS) return null;
+  const requested = numbers(quote);
+  function agrees(start: number, length: number): boolean {
+    if (!requested) return true;
+    const from = page.at[start]!;
+    const to = page.at[start + length - 1]! + 1;
+    const before = text.slice(Math.max(0, from - 3), from);
+    const after = text.slice(to, to + 3);
+    if (/\p{N}/u.test(text[from]!) && /\p{N}[.,]?$/u.test(before)) return false;
+    if (/\p{N}/u.test(text[to - 1]!) && /^[.,]?\p{N}/u.test(after)) return false;
+    const sign = before.match(/[+−-]$/)?.[0] ?? "";
+    const span = sign + text.slice(from, to);
+    return numbers(span) === requested || numbers(span.replace(/\[\d+\]/g, "")) === requested;
+  }
   let start = page.plain.indexOf(wanted);
+  if (start >= 0) {
+    while (start >= 0 && !agrees(start, wanted.length))
+      start = page.plain.indexOf(wanted, start + 1);
+    if (start < 0) return null;
+  }
   let length = wanted.length;
   if (start < 0 && wanted.length > PROBE_LETTERS) {
     const head = page.plain.indexOf(wanted.slice(0, PROBE_LETTERS));
@@ -38,6 +62,7 @@ export function locateQuote(
       tail < 0 || tail - head > wanted.length * 1.5
         ? PROBE_LETTERS
         : tail + PROBE_LETTERS - head;
+    if (start >= 0 && !agrees(start, length)) return null;
   }
   if (start < 0) return null;
   return [page.at[start]!, page.at[start + length - 1]! + 1];
