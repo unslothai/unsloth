@@ -103,11 +103,15 @@ export async function searchAudioModels(query: string): Promise<AudioSearchRespo
 // The speech model kept beside the chat model; null when it is the active one.
 let audioSlotModel: string | null = null;
 let audioSlotLabel: string | null = null;
+// The model the page shows. The server refuses a run when another window has loaded a different one.
+let audioModelShown: string | null = null;
 
 export function setAudioSlotModel(
   model: string | null,
   label: string | null = model,
+  shown: string | null = null,
 ): void {
+  audioModelShown = shown;
   audioSlotModel = model;
   audioSlotLabel = model ? label : null;
 }
@@ -124,12 +128,16 @@ function withAudioSlotModel<T extends object>(body: T): T {
   return audioSlotModel ? { ...body, model: audioSlotModel } : body;
 }
 
+function forShownModel(path: string): string {
+  return audioModelShown ? `${path}?expect_model=${encodeURIComponent(audioModelShown)}` : path;
+}
+
 export async function generateAudio(
   text: string,
   options: GenerateAudioOptions = {},
 ): Promise<GenerateAudioResponse> {
   const { signal, ...sampling } = options;
-  const response = await authFetch("/api/inference/audio/generate", {
+  const response = await authFetch(forShownModel("/api/inference/audio/generate"), {
     method: "POST",
     headers: { "Content-Type": "application/json", ...PADDED_REPLY_HEADER },
     body: JSON.stringify(
@@ -541,7 +549,7 @@ export async function runAudio(
   request: AudioRunRequest,
   signal?: AbortSignal,
 ): Promise<AudioRunResponse> {
-  const response = await authFetch("/api/inference/audio/run", {
+  const response = await authFetch(forShownModel("/api/inference/audio/run"), {
     method: "POST",
     headers: { "Content-Type": "application/json", ...PADDED_REPLY_HEADER },
     body: JSON.stringify(withAudioSlotModel(buildAudioRunBody(request))),

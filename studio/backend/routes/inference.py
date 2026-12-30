@@ -27430,6 +27430,8 @@ async def inference_status(
 async def get_status(current_subject: str, model: Optional[str] = None):
     slot = await _route_to_extra_slot(model, touch = False)
     response = await _slot_status(current_subject)
+    if isinstance(response, InferenceStatusResponse):
+        response.model_ref = await asyncio.to_thread(_loaded_model_ref)
     if isinstance(response, InferenceStatusResponse) and response.is_gguf:
         (
             response.resident_mib,
@@ -27471,6 +27473,35 @@ async def get_status(current_subject: str, model: Optional[str] = None):
         if active and response.model_identifier:
             response.model_identifier = response.serving_checkpoints[0]
     return response
+
+
+def _loaded_model_ref() -> Optional[str]:
+    """Opaque: a local model's identity is a path on this computer."""
+    llama = get_llama_cpp_backend()
+    if getattr(llama, "is_loaded", False):
+        fields = ("model_identifier", "hf_variant", "_gguf_path")
+        parts = ("gguf", *(getattr(llama, field, None) for field in fields))
+    else:
+        name = getattr(get_inference_backend(), "active_model_name", None)
+        if not name:
+            return None
+        parts = ("model", name)
+    return _hashlib.sha256(json.dumps(parts, default = str).encode()).hexdigest()[:16]
+
+
+# Set by the audio routes; read once the request's model, kept models included, is settled.
+_EXPECTED_AUDIO_MODEL: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "expected_audio_model", default = None
+)
+
+
+async def _require_expected_audio_model() -> None:
+    expected = _EXPECTED_AUDIO_MODEL.get()
+    if expected is None:
+        return
+    loaded = await asyncio.to_thread(_loaded_model_ref)
+    if loaded is not None and loaded != expected:
+        raise HTTPException(status_code = 409, detail = model_changed_msg("audio"))
 
 
 def _llama_resident() -> "tuple[Optional[int], Optional[bool], Optional[dict[int, int]]]":
@@ -28185,6 +28216,7 @@ async def _generate_tts_wav(
     )
     if requested_model == _RELOAD_ONLY_MODEL:
         await _route_to_kept_audio_model(workflow or "speak")
+    await _require_expected_audio_model()
     # Recheck after loading: with nothing loaded, the earlier check passes everything.
     _raise_if_prompt_leaves_no_speech_budget(text)
 
@@ -28453,9 +28485,13 @@ async def generate_audio(
     payload: AudioGenerateRequest,
     request: Request,
     current_subject: str = Depends(get_current_subject),
+    expect_model: Annotated[Optional[str], Query(max_length = 64)] = None,
 ):
     """Generate audio (TTS) from the latest user message, as base64 WAV.
-    Works with both GGUF (llama-server) and Unsloth/transformers backends."""
+    Works with both GGUF (llama-server) and Unsloth/transformers backends.
+
+    ``expect_model`` (``model_ref`` of GET /status) refuses the request when another model would speak."""
+    _EXPECTED_AUDIO_MODEL.set(expect_model)
     return await _padded_for_page(
         request, _generate_audio(payload, request, current_subject), label = "Audio generation"
     )
@@ -29072,6 +29108,7 @@ async def _run_music_workflow(
     )
     if not body.model:
         await _route_to_kept_audio_model("music")
+    await _require_expected_audio_model()
     backend = await asyncio.to_thread(get_inference_backend)
     if not backend.active_model_name:
         raise HTTPException(
@@ -29363,10 +29400,14 @@ async def run_audio_workflow(
     body: AudioRunRequest,
     request: Request,
     current_subject: str = Depends(get_current_subject),
+    expect_model: Annotated[Optional[str], Query(max_length = 64)] = None,
 ):
     """Run one Audio page workflow (Clone, Speak in a saved voice, Edit, Convert, Music or
     Separate); clips go to history. Audio is named by id and resolved here in the caller's account;
-    the worker gets a prepared copy's path, never bytes."""
+    the worker gets a prepared copy's path, never bytes.
+
+    ``expect_model`` (``model_ref`` of GET /status) refuses the run when another model would make it."""
+    _EXPECTED_AUDIO_MODEL.set(expect_model)
     if not request.url.path.startswith("/v1/"):
         return await _padded_for_page(
             request, _dispatch_audio_run(body, request, current_subject), label = "Audio run"
@@ -29764,6 +29805,7 @@ async def _run_separation(
     )
     if not body.model:
         await _route_to_kept_audio_model("separate")
+    await _require_expected_audio_model()
     backend = await asyncio.to_thread(get_inference_backend)
     model_info = (
         backend.models.get(backend.active_model_name, {}) if backend.active_model_name else {}

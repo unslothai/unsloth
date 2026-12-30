@@ -58,6 +58,7 @@ import {
   sttModelSize,
 } from "@/features/settings/stores/stt-model-catalog";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
+import { useOnReturn } from "@/hooks/use-on-return";
 import { useSteadyActions } from "@/hooks/use-steady-actions";
 import {
   subscribeModelDeleted,
@@ -492,7 +493,7 @@ export function AudioPage({
         selectedSpeaker.current,
       );
       if (generation !== ttsStatusRefreshGeneration.current) return;
-      setAudioSlotModel(view.slotModel, view.slotLabel);
+      setAudioSlotModel(view.slotModel, view.slotLabel, view.status.model_ref ?? null);
       setStatus(view.status);
     } catch {
       if (generation !== ttsStatusRefreshGeneration.current) return;
@@ -501,6 +502,8 @@ export function AudioPage({
       setStatus(null);
     }
   }, []);
+
+  useOnReturn(active && busy === null, refreshStatus);
 
   const isMac = usePlatformStore((s) => s.deviceType) === "mac";
   const trainBlocked = useTrainBlocked();
