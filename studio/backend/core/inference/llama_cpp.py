@@ -22891,8 +22891,7 @@ _PIN_OPT_INS = (
         value = "320",
         cuda_sms = frozenset({86}),
     ),
-    # The same launch had 449 MiB free at llama.cpp's check for early weight uploads, which wants 512. Up to 116 MiB
-    # more go in use later, so 384 leaves at least 256; prompts 12% faster on an RTX 3060.
+    # Early-upload check wants 512 MiB; 449 is free here. Up to 116 MiB more is used later, so 384 leaves >= 256.
     _PinOptIn(
         "GGML_SCHED_PREFETCH_HEADROOM_MIB",
         "UNSLOTH_QWEN38_PREFETCH_HEADROOM",

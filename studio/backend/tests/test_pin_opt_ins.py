@@ -6058,7 +6058,6 @@ def test_early_uploads_stay_on_beside_the_pictures_of_muse_glimmer(tmp_path, lin
 
     assert value() == "384"
     assert value([*tight, "--spec-type", "ngram-mod"]) == "384"
-    # the launch with a drafter sets 256 by itself, later
     assert value([*tight, "--spec-type", "ngram-mod,draft-dflash"]) is None
     assert value([*tight, "--spec-type", "draft-dflash", "--spec-type", "ngram-mod"]) is None
     assert value([*PICTURES, "--no-mmproj-offload", "--fit", "on", "--fit-target", "1024"]) is None
