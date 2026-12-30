@@ -31,7 +31,6 @@ _PARAM_WRAPPER_BLOCKERS = (
 )
 _MOE_MLP_LEAVES = frozenset(("gate_proj", "up_proj", "down_proj", "gate_up_proj", "w1", "w2", "w3"))
 
-# The Linear layers each stacked weight was built from: excluding all of them excludes the stack.
 _STACKED_FROM = {
     "gate_up_proj": (("gate_proj", "up_proj"), ("w1", "w3")),
     "down_proj": (("w2",),),
@@ -96,7 +95,6 @@ def expert_targets_not_excluded(model, target_parameters, exclude_modules):
             if f"{owner}.{name}" == target or f"{owner}.{name}".endswith("." + target)
         ]
         left = [f"{owner}.{name}" for owner, name in paths if not left_out(owner, name)]
-        # The short name reaches every layer: keep it unless a layer has to stay out.
         kept += [target] if len(left) == len(paths) else left
     return kept or None
 
@@ -108,10 +106,6 @@ def drop_blocked_expert_targets(
     lora_kwargs,
     user_given = False,
 ):
-    """Drops MoE expert targets that exclude_modules names, and all if a LoRA option has no ParamWrapper form.
-
-    Explicit target_parameters stay as they are, and raise for such an option.
-    """
     if not user_given:
         target_parameters = expert_targets_not_excluded(
             model, target_parameters, lora_kwargs.get("exclude_modules")

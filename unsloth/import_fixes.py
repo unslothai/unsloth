@@ -12905,7 +12905,6 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
                                 current[key] = previous[key]
                             else:
                                 current.pop(key)
-        # The conversion names an expert stack in every layer; exclude_modules may leave some of them out.
         if getattr(peft_config, "exclude_modules", None):
             from .models._moe_lora_dropout import expert_targets_not_excluded
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""exclude_modules keeps LoRA off the stacked expert weights that Unsloth finds, as off any other layer."""
-
 import pytest
 import torch
 
@@ -52,8 +50,6 @@ class _Captured(Exception):
 
 
 def _trained(monkeypatch, loader, kind, **kwargs):
-    """Layer and part of every LoRA weight that gets a gradient."""
-
     def capture(model, lora_config, *args, **kw):
         raise _Captured(model, lora_config)
 
@@ -117,10 +113,8 @@ def test_weights_the_caller_names_stay_as_they_are():
     )
     assert drop(["experts"]) == (SEVEN, None)
     assert drop(["experts"], user_given = True) == (SEVEN, names)
-    # An exclusion that names no expert keeps the short names, which the saved adapter then carries.
     assert drop(["q_proj"]) == (SEVEN, names)
     assert drop(["down_proj"]) == (SEVEN, names[:1])
-    # One half of a merged weight cannot be left out alone; both halves leave it out.
     assert drop(["gate_proj", "down_proj"]) == (SEVEN, names[:1])
     for exclude in (
         ["gate_proj", "up_proj", "down_proj"],
