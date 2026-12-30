@@ -434,6 +434,8 @@ export async function deleteChatItem(
   return deleteChatItems([item], activeId, onSelect, args);
 }
 
+const ARCHIVED_DELETE_GROUP = 50;
+
 /** Deletes chats listed as archived. One that another window took out of the archive stays; returns the deleted ones. */
 export async function deleteArchivedChatItems(
   items: SidebarItem[],
@@ -442,13 +444,17 @@ export async function deleteArchivedChatItems(
   args: { deleteFiles?: boolean } = {},
 ): Promise<SidebarItem[]> {
   const deleted: SidebarItem[] = [];
-  for (const item of items) {
+  const remove = async (group: SidebarItem[]) => {
     try {
-      await deleteChatItems([item], activeId, onSelect, { ...args, archivedOnly: true });
-      deleted.push(item);
+      await deleteChatItems(group, activeId, onSelect, { ...args, archivedOnly: true });
+      deleted.push(...group);
     } catch (error) {
       if (!isChatNotArchived(error)) throw error;
+      // The refusal deleted nothing of the group.
+      if (group.length > 1) for (const item of group) await remove([item]);
     }
-  }
+  };
+  for (let i = 0; i < items.length; i += ARCHIVED_DELETE_GROUP)
+    await remove(items.slice(i, i + ARCHIVED_DELETE_GROUP));
   return deleted;
 }

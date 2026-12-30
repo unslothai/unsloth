@@ -136,21 +136,19 @@ export function ArchivedChatsView() {
     closeSettings();
   }
 
-  async function handleDelete(item: SidebarItem, deleteFiles: boolean) {
-    const deleted = await deleteArchivedChatItems(
-      [item],
+  function deleteItems(items: SidebarItem[], deleteFiles: boolean) {
+    const project = items.find((item) => item.id === openChatId)?.projectId;
+    return deleteArchivedChatItems(
+      items,
       openChatId,
       (view) => {
         navigate({
           to: "/chat",
-          search: item.projectId
-            ? { project: item.projectId }
-            : { new: view.newThreadNonce },
+          search: project ? { project } : { new: view.newThreadNonce },
         });
       },
       { deleteFiles },
     );
-    return deleted.length > 0;
   }
 
   async function run(
@@ -161,13 +159,17 @@ export function ArchivedChatsView() {
     if (running.current || items.length === 0) return;
     running.current = true;
     setBusy(true);
-    let completed = 0;
+    let completed = items.length;
     try {
-      for (const item of items) {
-        if (action === "restore") await unarchiveChatItem(item);
-        else if (!(await handleDelete(item, deleteFiles))) continue;
-        setRemoved((previous) => new Set([...previous, item.id]));
-        completed += 1;
+      if (action === "delete") {
+        const deleted = await deleteItems(items, deleteFiles);
+        setRemoved((previous) => new Set([...previous, ...deleted.map(({ id }) => id)]));
+        completed = deleted.length;
+      } else {
+        for (const item of items) {
+          await unarchiveChatItem(item);
+          setRemoved((previous) => new Set([...previous, item.id]));
+        }
       }
       toast.success(
         t(

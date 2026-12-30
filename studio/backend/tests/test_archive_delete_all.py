@@ -79,6 +79,15 @@ def test_a_file_is_kept_when_the_archive_cannot_be_read(client):
     assert client.get(url + "/file").status_code == 200
 
 
+def test_a_picture_archived_after_the_archive_was_damaged_can_be_deleted(client):
+    before, after = (f"/api/inference/images/gallery/{_picture()['id']}" for _ in range(2))
+    assert client.patch(before, json = {"archived": True}).status_code == 200
+    (image_gallery.gallery_dir() / ".flags.json").write_text("{broken")
+    assert client.patch(after, json = {"archived": True}).status_code == 200
+    assert client.delete(before + "?archived_only=true").json() == {"deleted": False}
+    assert client.delete(after + "?archived_only=true").json() == {"deleted": True}
+
+
 def test_a_restored_chat_is_kept_with_every_chat_of_its_request(client):
     for id, archived in (("a", True), ("b", False), ("c", True)):
         thread = {"id": id, "title": id, "modelType": "base", "archived": archived, "createdAt": 1}

@@ -19,8 +19,7 @@ def delete_gallery_item(
         try:
             # Restore takes the same lock. All windows share this process, so a disk without file locks is fine.
             with gallery_flags.exclusive(directory):
-                flags = gallery_flags.read_trusted(directory)
-                if not gallery_flags.on_shelf(flags, item_id, True):
+                if not gallery_flags.read_archived(directory, item_id):
                     return False
                 deleted = gallery.delete(item_id)
         except gallery_flags.FlagsUnavailable as exc:
