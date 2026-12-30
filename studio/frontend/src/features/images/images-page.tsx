@@ -2078,6 +2078,8 @@ export function ImagesPage({
   const leftPaint = useRef(new Map<object, PaintMemory | null>());
   const [stageView, setStageView] = useState<"paint" | "result">("paint");
   const [uploadOnStage, setUploadOnStage] = useState(false);
+  // An upload left the stage only so that another picture could be looked at. A run's result ends it.
+  const uploadAside = useRef(false);
   const [pendingMask, setPendingMask] = useState<AppliedMask | null>(null);
   const onMaskApplied = useCallback(() => setPendingMask(null), []);
   const onTextMask = useCallback(
@@ -3210,6 +3212,7 @@ export function ImagesPage({
           if (select && loaded && !pickedDuringRunRef.current) {
             setSelectedId(select);
             setUploadOnStage(false);
+            uploadAside.current = false;
           }
           return;
         }
@@ -3239,6 +3242,7 @@ export function ImagesPage({
     setInitImage(dataUrl);
     setInitSourceId(dataUrl ? (galleryId ?? null) : null);
     setUploadOnStage(Boolean(dataUrl) && !galleryId);
+    uploadAside.current = false;
     setMaskImage(null);
     for (const paint of [inpaintPaint, editPaint]) {
       const { now, left } = paintForSource(paint.current, leftPaint.current.get(paint) ?? null, dataUrl);
@@ -6599,6 +6603,7 @@ export function ImagesPage({
         if (visibleImages[0] && !pickedDuringRunRef.current) {
           setSelectedId(visibleImages[0].id);
           setUploadOnStage(false);
+          uploadAside.current = false;
         }
         const runSeed = lastSeedOf(res.images);
         const runAt = Math.max(0, ...res.images.map((image) => image.created_at));
@@ -7486,10 +7491,16 @@ export function ImagesPage({
     blocked: isWorkflowEnabled(id, supported) ? undefined : "The loaded model cannot do this. Pick another model.",
   })),
   ];
+  const [stageExample, setStageExample] = useState<{ id: string; key: string; dataUrl: string } | null>(null);
+  const onExample = Boolean(initImage) && stageExample?.dataUrl === initImage;
+  const holdsUpload = Boolean(initImage) && initSourceId === null && !onExample;
+  const latestHoldsUpload = useRef(holdsUpload);
+  latestHoldsUpload.current = holdsUpload;
+  const pickShowsOnly = stripPickShowsOnly(workflow, holdsUpload);
   const takePicture = (picture: StagePicture) =>
     void readSource(picture.read, (dataUrl) => handleInitChange(dataUrl, picture.id));
   const stageButton = stagePicture &&
-    offersStagePicture({ workflow, hasSource: Boolean(initImage), sourceOnStage, generating: busy === "generating" }) && (
+    offersStagePicture({ pickShowsOnly, hasSource: Boolean(initImage), sourceOnStage, generating: busy === "generating" }) && (
       <Button
         size="sm"
         variant="ghost"
@@ -7504,7 +7515,6 @@ export function ImagesPage({
       </Button>
     );
   const pictureAwaited = useRef(false);
-  const [stageExample, setStageExample] = useState<{ id: string; key: string; dataUrl: string } | null>(null);
   const { marks: exampleMarks, loaded: examplesReady } = useLoadedExampleMarks(active);
   const noPictures =
     useLibraryStore(
@@ -7534,15 +7544,15 @@ export function ImagesPage({
       useLibraryStore.getState().items.some((item) => item.archived && item.id === `image:${id}`);
     if (olderVersion && archived(olderVersion.id)) setOlderVersion(null);
     if (initSourceId === null || !archived(initSourceId)) return;
-    pictureAwaited.current = !stripPickShowsOnly(workflow);
+    pictureAwaited.current = !pickShowsOnly;
     handleInitChange(null);
-  }, [watched, shelved, initSourceId, olderVersion, workflow, handleInitChange]);
+  }, [watched, shelved, initSourceId, olderVersion, pickShowsOnly, handleInitChange]);
   const pickTool = (id: string) => {
     const next = id as WorkflowId;
     dropPress();
     setWorkflow(next);
     pictureAwaited.current = next !== "create" && !stagePicture;
-    const source = initImage ? { id: initSourceId, onStage: stageUpload !== null } : null;
+    const source = initImage ? { id: initSourceId, onStage: stageUpload !== null, aside: uploadAside.current } : null;
     if (stagePicture && toolTakesStage({ next, open: workflow, stageId: stagePicture.id, source })) takePicture(stagePicture);
   };
   const tools = {
@@ -7558,7 +7568,6 @@ export function ImagesPage({
     showSource(galleryId);
   };
   const usesExtras = workflow === "reference" || (workflow === "edit" && (unifiedEdit || multiImageEdit));
-  const onExample = Boolean(initImage) && stageExample?.dataUrl === initImage;
   const takesMoreImages = usesExtras && !onExample && referenceImages.filter(Boolean).length < maxExtras;
   const withTypedWords = (openTool: () => void) => {
     const { workflow: from } = useImageWorkflowStore.getState();
@@ -7665,15 +7674,21 @@ export function ImagesPage({
     const claimed = ++previewRequest.current;
     pictureAwaited.current = false;
     void imageRecord(galleryId).then(
-      (image) =>
-        edit === editRequest.current &&
-        claimed === previewRequest.current &&
-        stripPickShowsOnly(useImageWorkflowStore.getState().workflow) &&
-        pickVersion(image),
+      (image) => {
+        const upload = latestHoldsUpload.current;
+        if (
+          edit !== editRequest.current ||
+          claimed !== previewRequest.current ||
+          !stripPickShowsOnly(useImageWorkflowStore.getState().workflow, upload)
+        )
+          return;
+        uploadAside.current = upload;
+        pickVersion(image);
+      },
       () => toast.error("Could not open the image"),
     );
   };
-  const pickStripItem = (item: LibraryItem) => (stripPickShowsOnly(workflow) ? showItem(item) : void readSource(item, workOn));
+  const pickStripItem = (item: LibraryItem) => (pickShowsOnly ? showItem(item) : void readSource(item, workOn));
   useEffect(() => {
     takeDrop.current = (file, onComposer) => {
       if (onComposer) addPicture(file);
@@ -8174,7 +8189,7 @@ export function ImagesPage({
               <PictureStrip
                 active={active}
                 current={
-                  onExample && !stagePreviewShown && (stageUpload || !stripPickShowsOnly(workflow))
+                  onExample && !stagePreviewShown && (stageUpload || !pickShowsOnly)
                     ? stageExample?.id
                     : stagePreviewShown || stageUpload || !selected
                       ? null
@@ -8186,7 +8201,7 @@ export function ImagesPage({
                       progress={genProgress}
                       current={stagePreviewShown}
                       onPick={() => {
-                        if (stripPickShowsOnly(workflow)) previewRequest.current += 1;
+                        if (pickShowsOnly) previewRequest.current += 1;
                         else editRequest.current += 1;
                         setPickedDuringRun(false);
                         setStageView("result");
