@@ -29131,7 +29131,9 @@ class LlamaCppBackend:
         if support.backend != "vulkan" or not (support.multi_seq_dense and support.build_known):
             return False
         return (cache_type_kv or "f16").strip().lower() in ("f16", "bf16", "f32") or (
-            not _env_switch_off(_INKLING2_VULKAN_QUANTIZED_FIT_ENV)
+            # A type Auto stepped to keeps the plan it was measured with.
+            getattr(self, "_kv_type_picked", False)
+            and not _env_switch_off(_INKLING2_VULKAN_QUANTIZED_FIT_ENV)
         )
 
     def _inkling2_metal_indexed_priced(self, flash_attn: bool) -> bool:
@@ -43393,6 +43395,9 @@ class LlamaCppBackend:
         )
         return int(max(chunked, copies) + fixed)
 
+    # A long prompt makes the compute buffer again while the card still holds the old one (W6800: 1.1 GiB went to
+    # system memory at 283,392 tokens). The planner's own margin covers this much of it.
+    _INKLING2_VK_REGROW_ROOM_BYTES = 1560 * 1024 * 1024
     # With flash attention the Vulkan scheduler copies only f16 mask rows and i32 distances.
     _INKLING2_VK_CHUNK_MASK_BYTES = 2
     _INKLING2_VK_REL_POS_BYTES = 4
@@ -43772,9 +43777,19 @@ class LlamaCppBackend:
                 )
                 if not cache_type_kv or _kv_bytes_per_elem(cache_type_kv) >= 2.0:
                     return chunked
+                copies = self._inkling2_vulkan_chunk_copy_bytes(
+                    n_ctx,
+                    ub,
+                    n_head,
+                    n_parallel = n_parallel,
+                    kv_unified = kv_unified,
+                    swa_full = swa_full,
+                )
                 # Prompts read a quantized cache through an f16 copy of one layer; short contexts are not cut.
                 return min(
-                    chunked + self._attention_dequant_width() * 2 * _pad_kv_cells(n_ctx),
+                    chunked
+                    + self._attention_dequant_width() * 2 * _pad_kv_cells(n_ctx)
+                    + max(0, copies - self._INKLING2_VK_REGROW_ROOM_BYTES),
                     int(
                         (
                             mask_rate
@@ -52375,6 +52390,7 @@ class LlamaCppBackend:
             self._inkling2_one_slot = False
             self._inkling2_dense_margins = (0, 0)
             self._inkling2_dspark_priced = False
+            self._kv_type_picked = _typed_kv
             self._inkling2_hip_prompts = self._inkling2_hip_maskless = False
             if self._architecture in _INKLING2_ARCHS:
                 self._inkling2_banded_support = self.inkling2_banded_support(binary)
@@ -56184,6 +56200,16 @@ class LlamaCppBackend:
                             and not _dflash_keeps_plan
                             # The large projector would have kept them.
                             and not (_mm_as_f16 and _qwen4_ctx_shrink)
+                            # As with 16-bit K/V, the drafter costs context here, not chats.
+                            and not (
+                                _qwen4_ctx_shrink
+                                and cache_type_kv
+                                and _kv_bytes_per_elem(cache_type_kv) < 2.0
+                                and getattr(self, "_architecture", None) in _INKLING2_ARCHS
+                                and self._inkling2_vulkan_chunked_priced(
+                                    cache_type_kv, planned_flash_attn
+                                )
+                            )
                         ):
                             _mtp_slots = _mtp_slots_ctx = 0
                             _slot_cands = []

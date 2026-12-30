@@ -38,19 +38,22 @@ def _price(
     kv,
     ctx,
     ub = 512,
-    flash_attn = True,
+    picked = True,
 ):
-    return _inkling2_mini(VULKAN)._compute_buffer_ctx_bytes(
-        ctx, ub, kv, flash_attn = flash_attn, n_parallel = 4, kv_unified = True
-    )
+    b = _inkling2_mini(VULKAN)
+    b._kv_type_picked = picked
+    return b._compute_buffer_ctx_bytes(ctx, ub, kv, flash_attn = True, n_parallel = 4, kv_unified = True)
 
 
 @pytest.mark.parametrize("kv", ["q8_0", "q4_0"])
-@pytest.mark.parametrize("ctx", [65536, 111616, 283392, 1048576])
-def test_inkling_quantized_cache_adds_one_layers_f16_copy(kv, ctx):
-    width = _inkling2_mini(VULKAN)._attention_dequant_width()
-    assert width > 0
-    assert _price(kv, ctx) == _price("f16", ctx) + 2 * width * ctx
+@pytest.mark.parametrize("ctx", [65536, 111616, 246528, 524288])
+def test_inkling_quantized_cache_adds_one_layers_copy_and_the_second_buffer(kv, ctx):
+    b = _inkling2_mini(VULKAN)
+    copy = 2 * b._attention_dequant_width() * ctx
+    second = b._inkling2_vulkan_chunk_copy_bytes(ctx, 512, 24, n_parallel = 4, kv_unified = True)
+    second = max(0, second - b._INKLING2_VK_REGROW_ROOM_BYTES)
+    assert copy > 0 and (second > 0) == (ctx > 200000)
+    assert _price(kv, ctx) == _price("f16", ctx) + copy + second
 
 
 @pytest.mark.parametrize("ub", [256, 512, 1024])
@@ -61,6 +64,13 @@ def test_inkling_price_never_rises_above_the_old_one(monkeypatch, ub):
     old = [_price("q8_0", c, ub) for c in ctxs]
     assert all(n <= o for n, o in zip(new, old))
     assert old[0] == new[0]
+
+
+def test_inkling_type_that_auto_stepped_to_keeps_the_old_price(monkeypatch):
+    auto = _price("q8_0", 262144, picked = False)
+    assert _price("f16", 262144, picked = False) == _price("f16", 262144)
+    monkeypatch.setenv(_INKLING2_VULKAN_QUANTIZED_FIT_ENV, "0")
+    assert auto == _price("q8_0", 262144)
 
 
 def test_inkling_switch_restores_the_uncut_bias(monkeypatch):
