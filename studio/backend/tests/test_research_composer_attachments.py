@@ -811,3 +811,31 @@ def test_inline_paste_already_provided_to_research_is_not_duplicated(
     for phase in ("synthesis_audit", "synthesis"):
         assert _text(prompts, phase).count(HIGH) == 1
         assert _text(prompts, phase).count(LOW) == 1
+
+
+@pytest.mark.parametrize("inline", [False, True])
+def test_links_in_pasted_notes_leave_a_step_for_the_planned_search(
+    research_home, monkeypatch, inline
+):
+    notes = "Yield targets are up. See https://docs.test/one and https://docs.test/two"
+    request = "Compare https://farm.test/results with independent yield reports."
+    message = (
+        _message("user-1", "user", notes + "\n" + request, None)
+        if inline
+        else _message("user-1", "user", request, None, [_paste(notes)])
+    )
+    prompts, calls = _run(
+        monkeypatch, [message], question = "", inline_pastes = [notes] if inline else None
+    )
+
+    assert calls[0] == {"url": "https://farm.test/results"}
+    assert calls[1]["query"] == PLAN["steps"][0]["query"]
+    assert "Yield targets" in _text(prompts, "synthesis")
+    assert "https://example.test/yield" in _text(prompts, "synthesis")
+
+
+def test_pasted_url_list_still_takes_priority(research_home, monkeypatch):
+    urls = ["https://docs.test/one", "https://docs.test/two"]
+    message = _message("user-1", "user", "Compare these pages.", None, [_paste("\n".join(urls))])
+    _, calls = _run(monkeypatch, [message])
+    assert calls == [{"url": url} for url in urls]

@@ -397,6 +397,16 @@ def _extract_text(message: dict) -> str:
     return message_text_with_pastes(message).strip()
 
 
+def _linked_pages(*texts: str) -> list[str]:
+    return list(
+        dict.fromkeys(
+            _question_url(text, match)
+            for text in dict.fromkeys(texts)
+            for match in _QUESTION_URL.finditer(text)
+        )
+    )
+
+
 def _typed_text(message: dict) -> str:
     return content_to_text(message.get("content")).strip()
 
@@ -3573,13 +3583,31 @@ class ResearchSupervisor:
         )
         question_urls = [
             url
-            for url in dict.fromkeys(
-                _question_url(text, match)
-                for text in dict.fromkeys((user_text, question))
-                for match in _QUESTION_URL.finditer(text)
-            )
+            for url in _linked_pages(user_text, question)
             if check_url_access(url, website_policy)[0]
         ]
+        # Don't let references in a pasted article displace the approved searches.
+        # The user's own links and any links in a separate brief still go first.
+        planned = len(_unused_seed_actions(run["plan"], set()))
+        available = max(0, min(max_steps, max_sources) - planned)
+        if len(question_urls) > available:
+            message = await asyncio.to_thread(get_chat_message, run["threadId"], run["userMessageId"])
+            if message:
+                typed = _typed_text(message)
+                for paste in run["config"].get("inlinePastes") or ():
+                    if _QUESTION_URL.sub("", paste).strip():
+                        typed = typed.replace(paste, " ")
+                # A pasted URL list is itself a request to read those pages.
+                for attachment in message.get("attachments") or ():
+                    if not isinstance(attachment, dict):
+                        continue
+                    body = pasted_text_body(content_to_text(attachment.get("content")))
+                    if body and not _QUESTION_URL.sub("", body).strip():
+                        typed += "\n" + body
+                explicit = set(_linked_pages(typed, question if question != user_text else ""))
+                first = [url for url in question_urls if url in explicit]
+                other = [url for url in question_urls if url not in explicit]
+                question_urls = first + other[: max(0, available - len(first))]
         reset = db.prepare_execution_resume if resuming else db.reset_execution_steps
         written = await asyncio.to_thread(reset, run["id"], self.worker_id)
         await self._check_worker_write(run["id"], written)
