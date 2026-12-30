@@ -577,3 +577,90 @@ def test_the_source_numbers_of_a_file_read_whole_are_counted():
         for n, page in enumerate(pages, 1)
     )
     assert worker._prompt_cost(worker._unlisted_citations(pages, "")) >= worker._prompt_cost(sent)
+
+
+def _tokenizer(monkeypatch, chars_per_token = 6):
+    from routes import inference
+
+    counted = []
+
+    def count_chat_tokens(messages, *args, **kwargs):
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        text = "".join(message["content"] for message in messages)
+        counted.append(text)
+        return len(text) // chars_per_token
+
+    llama = SimpleNamespace(is_loaded = True, count_chat_tokens = count_chat_tokens)
+    monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: llama)
+    return counted
+
+
+def test_a_long_file_the_tokenizer_admits_leaves_room_for_the_web_and_the_answer(
+    research_home, monkeypatch
+):
+    from core import research_runs as worker
+
+    clauses = [f"Clause {n}. " + "alpha beta " * 180 for n in range(226)]
+    counted = _tokenizer(monkeypatch)
+    _add_file(clauses = clauses)
+    prompts, _, _ = _run(monkeypatch, 131_072, found = [])
+
+    assert len(counted) == 1
+    local, provider = {"model": "local-model"}, {"providerType": "openai"}
+    for phase, wanted in (
+        ("synthesis_audit", worker._SYNTHESIS_AUDIT_MAX_TOKENS),
+        ("synthesis", worker._SYNTHESIS_MAX_TOKENS),
+    ):
+        messages = prompts[phase][-1]
+        assert len(_text(prompts, phase)) > 450_000
+        assert _missing(prompts, phase, clauses) == []
+        assert "tenancy law" in _text(prompts, phase)
+        assert worker._resolve_max_tokens(wanted, local, messages) == wanted
+        assert worker._resolve_max_tokens(wanted, provider, messages) == 1
+
+
+def test_a_call_counts_a_long_prompt_off_the_event_loop_and_a_short_one_not_at_all(monkeypatch):
+    from core import research_runs as worker
+
+    counted = _tokenizer(monkeypatch)
+    supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))
+    sent = []
+
+    def serve(request):
+        sent.append(json.loads(request.content)["max_tokens"])
+        done = {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+        return httpx.Response(200, text = f"data: {json.dumps(done)}\n\ndata: [DONE]\n\n")
+
+    async def noop(*args, **kwargs):
+        pass
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        worker.httpx,
+        "AsyncClient",
+        lambda **kwargs: client(transport = httpx.MockTransport(serve), **kwargs),
+    )
+    monkeypatch.setattr(supervisor, "_check_active", noop)
+    monkeypatch.setattr(supervisor, "_note_phase", noop)
+    monkeypatch.setattr(worker, "_loaded_context_length", lambda _inference = None: 131_072)
+    monkeypatch.setattr(worker.auth_storage, "create_api_key", lambda **kwargs: ("key", {"id": 1}))
+    monkeypatch.setattr(worker.auth_storage, "revoke_internal_api_key", lambda _id: None)
+    run = {
+        "id": "run-1",
+        "ownerSubject": "alice",
+        "config": {"model": "local-model", "budgets": {"modelTimeoutSeconds": 10}},
+    }
+    for size in (3_000, 450_000):
+        asyncio.run(
+            supervisor._stream_completion(
+                run,
+                [{"role": "user", "content": "a" * size}],
+                report_progress = False,
+                phase = "synthesis",
+                max_tokens = 16_384,
+            )
+        )
+
+    assert sent == [16_384, 16_384]
+    assert [len(text) for text in counted] == [450_000]

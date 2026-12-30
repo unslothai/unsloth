@@ -996,6 +996,30 @@ def _estimate_prompt_tokens(messages: list[dict]) -> int:
     return max(1, tokens + len(messages) * 4)
 
 
+def _local_prompt_tokens(messages: list[dict], inference: dict[str, Any] | None) -> int | None:
+    """The loaded GGUF tokenizer's count, memoized by the backend. Blocks: call it off the event loop."""
+    if _external_provider_run(inference):
+        return None
+    texts, pictures = [], 0
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, list):
+            parts = [part for part in content if isinstance(part, dict)]
+            pictures += sum(_picture_tokens(p) for p in parts if p.get("type") == "image_url")
+            content = "".join(p["text"] for p in parts if isinstance(p.get("text"), str))
+        texts.append({**message, "content": content})
+    try:
+        from routes.inference import get_llama_cpp_backend
+        llama = get_llama_cpp_backend()
+        if llama.is_loaded:
+            tokens = llama.count_chat_tokens(texts)
+            if isinstance(tokens, int) and tokens > 0:
+                return tokens + pictures
+    except Exception:
+        logger.debug("research.tokenizer_unavailable", exc_info = True)
+    return None
+
+
 def _clamp_max_tokens_for_context(
     requested: int,
     messages: list[dict],
@@ -1006,8 +1030,11 @@ def _clamp_max_tokens_for_context(
     ctx = context_length if context_length is not None else _loaded_context_length(inference)
     if not ctx:
         return requested
-    available = max(1, ctx - _estimate_prompt_tokens(messages))
-    return max(1, min(requested, available))
+    used = _estimate_prompt_tokens(messages)
+    if used + requested > ctx:
+        # The estimate overcounts prose, so check it before cutting the answer short.
+        used = _local_prompt_tokens(messages, inference) or used
+    return max(1, min(requested, ctx - used))
 
 
 def _resolve_max_tokens(
@@ -1633,16 +1660,9 @@ def _prompt_cost(text: str) -> int:
 
 def _document_cost(text, inference):
     """Price complete pages with the active tokenizer, including template overhead."""
-    if not _external_provider_run(inference):
-        try:
-            from routes.inference import get_llama_cpp_backend
-            llama = get_llama_cpp_backend()
-            if llama.is_loaded:
-                tokens = llama.count_chat_tokens([{"role": "user", "content": text}])
-                if isinstance(tokens, int) and tokens > 0:
-                    return math.ceil(tokens * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
-        except Exception:
-            logger.debug("Document tokenizer unavailable", exc_info = True)
+    tokens = _local_prompt_tokens([{"role": "user", "content": text}], inference)
+    if tokens:
+        return math.ceil(tokens * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
     return _prompt_cost(text)
 
 
@@ -2883,7 +2903,8 @@ class ResearchSupervisor:
                                     _synthesis_max_tokens, inference, model_timeout
                                 ),
                             )
-                        payload["max_tokens"] = _resolve_max_tokens(
+                        payload["max_tokens"] = await asyncio.to_thread(
+                            _resolve_max_tokens,
                             max_tokens,
                             inference,
                             messages,
@@ -4193,7 +4214,7 @@ class ResearchSupervisor:
             pictures_are_only_evidence = True
 
         found_notes, found_catalog = notes, document_source_catalog
-        texts, read_whole, cut_file = [], [], ()
+        texts, read_whole, cut_file, documents_cost = [], [], (), 0
         if documents:
             if window is None and _external_provider_run(_run_inference_request(run)):
                 file_room = math.inf
@@ -4214,6 +4235,7 @@ class ResearchSupervisor:
                 if used + cost <= max(file_room - candidate_cost, attachment_floor):
                     notes, note_cost = candidate, candidate_cost
                     used += cost
+                    documents_cost += cost
                     texts.append(text)
                     read_whole += pages
             if documents_are_only_evidence and not texts:
@@ -4233,6 +4255,10 @@ class ResearchSupervisor:
             documents_block = _shield_untrusted(
                 f"\n\n### The user's documents\nKnowledge base:\n{documents_block}"
             )
+        # Budgets count a space as one unit, so this stands in for files the tokenizer priced lower.
+        documents_charge = (
+            " " * documents_cost if 0 < documents_cost < len(documents_block) else documents_block
+        )
 
         made_text = made_block = ""
 
@@ -4269,7 +4295,8 @@ class ResearchSupervisor:
             if not made:
                 return [system, user]
             prompt = "" if attachments else _ATTACHMENTS_PROMPT
-            used = "".join((system["content"], prompt, user["content"]))
+            charged = user["content"].replace(documents_block, documents_charge, 1)
+            used = "".join((system["content"], prompt, charged))
             chars = 3 * len(used) - 2 * len(used.encode("ascii", "ignore"))
             room = max(
                 min((window or 0) - _prompt_cost(used), _MAX_MADE_FILES_CHARS),
@@ -4307,13 +4334,14 @@ class ResearchSupervisor:
                 return True
             if documents_are_only_evidence and len(read_whole) > 1:
                 # The runtime rejected a complete fit. Rebuild from ordered pages.
-                nonlocal documents_block, cut_file
+                nonlocal documents_block, documents_charge, cut_file
                 removed = read_whole[len(read_whole) // 2 :]
                 del read_whole[len(read_whole) // 2 :]
                 cut_file = tuple(dict.fromkeys((*cut_file, *(s["filename"] for s in removed))))
                 documents_block = _shield_untrusted(
                     "\n\n### The user's documents\nKnowledge base:\n" + _passages_text(read_whole)
                 )
+                documents_charge = documents_charge[: len(documents_block)]
                 messages[1]["content"] = _render(evidence)
                 return True
             if attachment_floor <= 0 or len(attachment_text) <= attachment_floor:
@@ -4360,11 +4388,11 @@ class ResearchSupervisor:
         def _drop_documents(
             messages: list[dict], evidence: str, payloads: list[dict], scaffold: str
         ) -> str:
-            nonlocal notes, documents_block, document_source_catalog
+            nonlocal notes, documents_block, documents_charge, document_source_catalog
             logger.warning("research.documents_dropped run_id=%s", run["id"], exc_info = True)
             fixed = (
                 len(scaffold)
-                - len(documents_block)
+                - len(documents_charge)
                 - len(document_source_catalog)
                 + len(found_catalog)
             )
@@ -4376,7 +4404,7 @@ class ResearchSupervisor:
                 expand = False,
             )
             document_source_catalog = found_catalog
-            notes, documents_block = found_notes, ""
+            notes, documents_block, documents_charge = found_notes, "", ""
             read_whole.clear()
             messages[1]["content"] = _render(fitted)
             return fitted
@@ -4430,6 +4458,8 @@ class ResearchSupervisor:
                             count.cancel()
                     # Re-read: the model can be loaded or changed between audit and report.
                     loaded = _prompt_char_budget(synthesis_max_tokens, _run_inference_request(run))
+                    if loaded is not None:
+                        loaded += len(documents_block) - len(documents_charge)
                     shown, included_evidence = _with_pictures(
                         messages, pictures, notes, evidence, loaded, _render
                     )
@@ -4456,7 +4486,7 @@ class ResearchSupervisor:
         audit_scaffold = (
             audit_system
             + attachments_block
-            + documents_block
+            + documents_charge
             + question
             + plan_json
             + source_catalog
@@ -4536,7 +4566,7 @@ class ResearchSupervisor:
             report_system
             + language_prompt
             + attachments_block
-            + documents_block
+            + documents_charge
             + question
             + plan_json
             + source_catalog
@@ -4572,7 +4602,7 @@ class ResearchSupervisor:
         if window is not None:
             # Files were fitted by cost; for the rest, 3 bytes of UTF-8 are about one token.
             beside_bytes = sum(len(part.encode("utf-8", "replace")) for part in beside_history)
-            report_room = window - _prompt_cost(attachments_block + documents_block) - beside_bytes
+            report_room = window - _prompt_cost(attachments_block + documents_charge) - beside_bytes
         synthesis_conversation_context = _fit_conversation_context(
             conversation_context,
             _trimmable_budget(
@@ -4749,7 +4779,8 @@ class ResearchSupervisor:
                 },
                 synthesis_messages[1],
             ]
-            recovery_max_tokens = _resolve_max_tokens(
+            recovery_max_tokens = await asyncio.to_thread(
+                _resolve_max_tokens,
                 synthesis_max_tokens,
                 _run_inference_request(run),
                 recovery_messages,
@@ -4802,7 +4833,8 @@ class ResearchSupervisor:
                 synthesis_usage = recovery_usage
             else:
                 included_evidence = prior_evidence
-                requested_max_tokens = _resolve_max_tokens(
+                requested_max_tokens = await asyncio.to_thread(
+                    _resolve_max_tokens,
                     synthesis_max_tokens,
                     _run_inference_request(run),
                     synthesis_messages,
