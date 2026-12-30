@@ -98,7 +98,7 @@ import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { isTauri } from "@/lib/api-base";
 import { useTauriRepairController } from "@/hooks/tauri-repair-context";
-import { useFullInstallOffered, useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
+import { useFullInstallBringsVideo, useFullInstallOffered, useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
 import { closeFullInstall, openFullInstall, useFullInstallPrompt } from "@/lib/full-install-prompt";
 import { SidebarUpdateButton } from "@/components/sidebar-update-button";
 import {
@@ -1441,16 +1441,19 @@ export function AppSidebar() {
   // chatOnly is a platform guess until /api/health answers; gate rows on a measured verdict.
   const capabilitiesUnknown = usePlatformStore((s) => s.capabilitiesUnknown());
   const fullInstallOffered = useFullInstallOffered();
-  const { open: fullInstallOpen, openAfter: openAfterFullInstall } = useFullInstallPrompt();
+  const { open: fullInstallOpen, openAfter: openAfterFullInstall, model: pyTorchModel } = useFullInstallPrompt();
+  // A Mac whose training is blocked still gets PyTorch for a picked image or video model.
+  const videoInstall = useFullInstallBringsVideo();
+  const askedInstall = fullInstall ?? (pyTorchModel ? videoInstall : null);
   useEffect(() => {
     useFullInstallPrompt.setState({ offerable: fullInstallOffered });
   }, [fullInstallOffered]);
   // Asked for before the hardware was looked at: find out first, then ask or drop it.
   useEffect(() => {
-    if (!fullInstallOpen || fullInstall) return;
+    if (!fullInstallOpen || askedInstall) return;
     if (capabilitiesUnknown) void fetchDeviceType({ detectHardware: true }).catch(() => undefined);
     else closeFullInstall();
-  }, [fullInstallOpen, fullInstall, capabilitiesUnknown]);
+  }, [fullInstallOpen, askedInstall, capabilitiesUnknown]);
   const chatOnlyMeasured = chatOnly && !capabilitiesUnknown;
   const trainBlocked = trainUnavailable && !capabilitiesUnknown;
   const trainDisabledHint: string | undefined = !trainBlocked
@@ -7406,13 +7409,14 @@ export function AppSidebar() {
     </Sidebar>
     </TooltipProvider>
     <ChatSearchDialog />
-    {fullInstall && (
+    {askedInstall && (
       <FullInstallDialog
         open={fullInstallOpen}
+        model={pyTorchModel}
         onOpenChange={(open) => {
           if (!open) closeFullInstall();
         }}
-        onConfirm={() => void fullInstall.upgradeToFull(openAfterFullInstall)}
+        onConfirm={() => void askedInstall.upgradeToFull(openAfterFullInstall)}
       />
     )}
     {!isTauri && (
