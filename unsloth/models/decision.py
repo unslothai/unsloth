@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import torch
+from accelerate.utils import recursively_apply
 from transformers import Trainer, TrainingArguments
 from transformers.training_args import ParallelMode
 
@@ -35,6 +36,7 @@ from .loader_utils import is_distributed
 from ..device_type import xpu_keeps_explicit_bf16
 from ._decision_fast import compiled_encoder, pad_length
 from ._lean_lora import apply_lean_lora as _lean_lora, lean_lora_forward as _lean_lora_forward
+from .hub_saves import copy_for_hub
 from ._decision_common import *  # noqa: F401,F403
 
 HEAD_LEARNING_RATE = 1e-4
@@ -1146,6 +1148,8 @@ class _LengthGroupedBatches(torch.utils.data.Sampler):
 
 
 class DecisionTrainer(Trainer):
+    _pushes = False
+
     def __init__(
         self,
         model = None,
@@ -1263,6 +1267,56 @@ class DecisionTrainer(Trainer):
             if permute:
                 collator.permute_fields = True
 
+    _gathers_loss, _batch_questions = False, None
+
+    def prediction_step(self, model, inputs, *args, **kwargs):
+        self._batch_questions = [len(record.questions) for record in inputs.get("records", ())]
+        step = super().prediction_step(model, inputs, *args, **kwargs)
+        self._gathers_loss = step[0] is not None
+        return step
+
+    def _gather_questions(self, value):
+        accelerator, questions = self.accelerator, self._batch_questions
+        if accelerator.num_processes == 1:
+            return accelerator.gather(value)
+
+        def sizes(count):
+            return accelerator.gather(torch.tensor([count], device = accelerator.device)).tolist()
+
+        keep, state = len(questions), accelerator.gradient_state
+        before = sum(sizes(keep)[: accelerator.process_index])
+        if state.end_of_dataloader and state.remainder > 0:
+            keep = min(keep, max(state.remainder - before, 0))
+        kept_rows = {sum(questions): sum(questions[:keep]), len(questions): keep}
+
+        def gather(tensor):
+            if not tensor.ndim:
+                return accelerator.gather(tensor)
+            tensor = tensor[: kept_rows.get(len(tensor), len(tensor))]
+            rows = sizes(len(tensor))
+            padded = accelerator.gather(accelerator.pad_across_processes(tensor, dim = 0))
+            return torch.cat([part[:n] for part, n in zip(padded.chunk(len(rows)), rows)])
+
+        return recursively_apply(gather, value, error_on_other_type = True)
+
+    def evaluation_loop(self, *args, **kwargs):
+        if not getattr(self.model, "is_clef", False):
+            return super().evaluation_loop(*args, **kwargs)
+        trimmed = self.gather_function
+
+        def gather(value):
+            # Trainer trims to records: fits the loss, not Clef logits (one row per question).
+            if self._gathers_loss or self._batch_questions is None:
+                self._gathers_loss = False
+                return trimmed(value)
+            return self._gather_questions(value)
+
+        self.gather_function = gather
+        try:
+            return super().evaluation_loop(*args, **kwargs)
+        finally:
+            self.gather_function = trimmed
+
     def evaluate(self, *args, **kwargs):
         with self._dataset_field_order():
             return super().evaluate(*args, **kwargs)
@@ -1289,19 +1343,52 @@ class DecisionTrainer(Trainer):
         output_dir = None,
         state_dict = None,
     ):
-        if not getattr(self.model, "is_clef", False):
+        clef = getattr(self.model, "is_clef", False)
+        if not clef and not self._pushes:
             return super()._save(output_dir, state_dict)
         # transformers >= 5.23 calls _save on every process.
         if not self.args.should_save:
             return
-        # Adapters plus the head, not one state dict holding the (shared-weight) backbone.
         output = Path(self.args.output_dir if output_dir is None else output_dir)
         tokenizer = self.processing_class or self.model._saved_temp_tokenizer
+        if not clef:
+            # The hub upload is the end product: a folder from_pretrained and Laya open.
+            self.model.save_pretrained_merged(output, tokenizer)
+            torch.save(self.args, str(output / "training_args.bin"))
+            return
         if hasattr(self.model.encoder, "peft_config"):
             _save_clef_adapter(self.model, output, tokenizer, exact = True)
         else:
             _save_clef(self.model, output, tokenizer, exact = True)
         torch.save(self.args, str(output / "training_args.bin"))
+
+    def _push_from_checkpoint(self, checkpoint_folder):
+        # Trainer copies a fixed list of files from the checkpoint to the upload; the decision head is not on it.
+        clef = getattr(self.model, "is_clef", False)
+        names = (*_CLEF_HEAD_FILES, _DECISION_CONFIG, *_CLEF_EXTRA_FILES) if clef else ()
+        if not copy_for_hub(self, checkpoint_folder, names):
+            return
+        return super()._push_from_checkpoint(checkpoint_folder)
+
+    def push_to_hub(self, *args, **kwargs):
+        self._pushes = True
+        try:
+            return super().push_to_hub(*args, **kwargs)
+        finally:
+            self._pushes = False
+
+    def create_model_card(self, *args, **kwargs):
+        # push_to_hub writes the card before it uploads, from two attributes that only the encoder has.
+        base = self.model.decision_config.get("base_model")
+        shown = {"config": types.SimpleNamespace(**({"_name_or_path": base} if base else {}))}
+        if hasattr(self.model.encoder, "create_or_update_model_card"):
+            shown["create_or_update_model_card"] = self.model.encoder.create_or_update_model_card
+        vars(self.model).update(shown)
+        try:
+            return super().create_model_card(*args, **kwargs)
+        finally:
+            for name in shown:
+                del vars(self.model)[name]
 
     def _load_from_checkpoint(
         self,

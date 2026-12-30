@@ -13,6 +13,7 @@ os.environ.setdefault("ACCELERATE_MIXED_PRECISION", "no")
 
 import functools
 import importlib.util
+import multiprocessing
 import re
 import sys
 from pathlib import Path
@@ -217,6 +218,155 @@ def test_plain_unsloth_vision_collator_honours_assistant_only_loss(tmp_path, rep
     assert _first_batch(trainer)["labels"].tolist() == _reference_labels(repo, rows).tolist()
 
 
+def test_assistant_only_loss_does_not_change_another_vision_trainer(tmp_path):
+    from trl import SFTTrainer
+    from unsloth.trainer import UnslothVisionDataCollator
+
+    model, processor = _load(VLMS[2])
+    collator = UnslothVisionDataCollator(model, processor)
+    rows = _vision_rows()
+
+    def trainer(only):
+        return SFTTrainer(
+            model = model,
+            processing_class = processor,
+            args = _config(tmp_path, only),
+            data_collator = collator,
+            train_dataset = rows,
+        )
+
+    full = trainer(False)
+    before = _first_batch(full)["labels"].tolist()
+    replies = trainer(True)
+    kept = _kept(processor, _first_batch(replies))
+    assert "It is red." in kept and "What color is it?" not in kept
+    assert _first_batch(full)["labels"].tolist() == before
+    assert _first_batch(trainer(False))["labels"].tolist() == before
+    assert collator.train_on_responses_only is None
+
+
+@pytest.mark.parametrize("from_zoo", [False, True])
+def test_responses_only_does_not_change_another_vision_trainer(tmp_path, from_zoo):
+    from trl import SFTTrainer
+    from unsloth import trainer as unsloth_trainer
+    from unsloth.chat_templates import train_on_responses_only
+    from unsloth_zoo import vision_utils
+
+    if not hasattr(vision_utils, "_own_collator"):
+        pytest.skip("this unsloth_zoo masks the shared collator")
+    model, processor = _load(VLMS[2])
+    collator = (vision_utils if from_zoo else unsloth_trainer).UnslothVisionDataCollator(
+        model, processor
+    )
+    collator.max_seq_length = 8192
+
+    def trainer(only = False, max_length = None):
+        args = _config(tmp_path, only)
+        args.max_length = max_length
+        return SFTTrainer(
+            model = model,
+            processing_class = processor,
+            args = args,
+            data_collator = collator,
+            train_dataset = _vision_rows(),
+        )
+
+    full, replies = trainer(), trainer(max_length = 4096)
+    # SFTConfig's max_length already gave this trainer a copy, so the mask goes on a copy of a copy.
+    assert (replies.data_collator is collator) == from_zoo
+    before = _first_batch(full)["labels"].tolist()
+    parts = ("<start_of_turn>user\n", "<start_of_turn>model\n")
+    train_on_responses_only(replies, *parts)
+    kept = _kept(processor, _first_batch(replies))
+    assert "It is red." in kept and "What color is it?" not in kept
+    assert _first_batch(full)["labels"].tolist() == before
+    asked = trainer(True)
+    collator.pad_to_multiple_of = 512
+    for each in (full, replies, asked):
+        assert _first_batch(each)["input_ids"].shape[1] == 512
+
+
+def _collate_in_worker(collator, rows):
+    # Unpickling this name first makes a new process import this module, which applies the CUDA spoof.
+    return dict(collator(rows))
+
+
+@pytest.mark.parametrize("start_method", multiprocessing.get_all_start_methods())
+def test_a_number_set_on_the_trainers_own_collator_holds_in_workers(start_method):
+    from torch.utils.data import DataLoader
+    from unsloth.trainer import UnslothVisionDataCollator, _own_collator
+
+    rows = _vision_rows()
+    collator = UnslothVisionDataCollator(*_load(VLMS[2]), max_seq_length = 2048)
+    own = _own_collator(collator)
+    longest = own(rows)["input_ids"].shape[1]
+    # 300 and up: CPython shares smaller ints, which hides a comparison by identity.
+    collator.max_seq_length = own.max_seq_length = 300
+    own(rows)
+    own.max_seq_length, own.ignore_index = longest - 2, -700
+    collator.pad_to_multiple_of = 512
+    loader = DataLoader(
+        rows,
+        batch_size = 2,
+        collate_fn = functools.partial(_collate_in_worker, own),
+        num_workers = 1,
+        multiprocessing_context = start_method,
+    )
+    batch = next(iter(loader))
+    assert batch["attention_mask"].sum(-1).tolist() == [longest - 2] * 2
+    assert batch["input_ids"].shape[1] == 512
+    assert (batch["labels"] == -700).any() and not (batch["labels"] == -100).any()
+
+
+@pytest.mark.parametrize("max_length", [None, 4096])
+def test_settings_changed_on_the_collator_later_reach_the_batches(tmp_path, max_length):
+    from trl import SFTTrainer
+    from unsloth.trainer import UnslothVisionDataCollator
+
+    class Counting(UnslothVisionDataCollator):
+        __slots__ = ("tag", "__dict__")
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.batches, self.tag = 0, "old"
+
+        def __call__(self, examples):
+            self.batches += 1
+            return {**super().__call__(examples), "tag": self.tag}
+
+        def __copy__(self):
+            raise TypeError("not copyable")
+
+        def __getstate__(self):
+            return {"batches": self.batches}
+
+    model, processor = _load(VLMS[2])
+    rows = _vision_rows()
+    for cls in (UnslothVisionDataCollator, Counting):
+        collator = cls(model, processor)
+        collator.max_seq_length, collator._own_max_seq_length = 8192, False
+        args = _config(tmp_path, True)
+        args.max_length = max_length
+        trainer = SFTTrainer(
+            model = model,
+            processing_class = processor,
+            args = args,
+            data_collator = collator,
+            train_dataset = rows,
+        )
+        assert trainer.data_collator is not collator
+        assert _first_batch(trainer)["input_ids"].shape[1] < 512
+        collator.pad_to_multiple_of = 512
+        trainer.data_collator.ignore_index = -7
+        if cls is Counting:
+            collator.tag = "new"
+        batch = _first_batch(trainer)
+        assert batch["input_ids"].shape[1] == 512
+        assert (batch["labels"] == -7).any() and not (batch["labels"] == -100).any()
+        if cls is Counting:
+            assert batch["tag"] == "new" and collator.batches == 2
+
+
 def test_a_masking_collator_is_not_masked_twice_and_args_can_be_reused(tmp_path):
     from trl import SFTTrainer
     from unsloth.trainer import UnslothVisionDataCollator
@@ -308,6 +458,72 @@ def test_no_chat_template_leaves_trl_in_charge(tmp_path, capsys):
             str(raised.value),
         )
     assert "Unsloth" not in str(raised.value)
+
+
+def _collated(tmp_path, collator, rows, completion_only_loss):
+    from trl import SFTTrainer
+
+    args = _config(tmp_path, False)
+    args.completion_only_loss = completion_only_loss
+    trainer = SFTTrainer(
+        model = _load(VLMS[2])[0],
+        processing_class = collator.processor,
+        args = args,
+        data_collator = collator,
+        train_dataset = rows,
+        eval_dataset = rows,
+    )
+    batch = _first_batch(trainer)
+    evaluated = next(iter(trainer.get_eval_dataloader()))
+    assert batch["labels"].tolist() == evaluated["labels"].tolist()
+    return batch
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_vision_full_loss_keeps_earlier_answers_unless_collator_overrides(tmp_path, explicit):
+    from unsloth.trainer import UnslothVisionDataCollator
+
+    model, processor = _load(VLMS[2])
+    rows = [
+        {
+            "images": row["images"],
+            "prompt": row["messages"][:-1],
+            "completion": row["messages"][-1:],
+        }
+        for row in _vision_rows()
+    ]
+    options = {"completion_only_loss": True} if explicit else {}
+    collator = UnslothVisionDataCollator(model, processor, **options)
+    kept = _kept(processor, _collated(tmp_path, collator, rows, False))
+    assert "It is red." in kept
+    assert ("A red square." in kept) == (not explicit)
+    assert ("What color is it?" in kept) == (not explicit)
+    assert collator.completion_only_loss is True
+    alone = collator(rows)["labels"].tolist()
+    for setting in (None, True):
+        assert _collated(tmp_path, collator, rows, setting)["labels"].tolist() == alone
+
+
+def test_vision_full_loss_leaves_chats_split_by_the_collator_alone(tmp_path):
+    """Chats split at the generation prompt: its last token must stay untrained."""
+    from unsloth.trainer import UnslothVisionDataCollator
+
+    model, processor = _load(VLMS[2])
+    rows = [dict(row, messages = row["messages"][:2]) for row in _vision_rows()]
+    collator = UnslothVisionDataCollator(
+        model,
+        processor,
+        train_on_responses_only = True,
+        instruction_part = "<start_of_turn>user",
+        response_part = "<start_of_turn>model",
+    )
+    if not hasattr(collator, "split_generation_prompt"):
+        pytest.skip("this unsloth_zoo does not split chats")
+    collator.split_generation_prompt = True
+    unset, full = (
+        _collated(tmp_path, collator, rows, setting)["labels"].tolist() for setting in (None, False)
+    )
+    assert full == unset
 
 
 def test_vision_without_assistant_only_loss_is_unchanged(tmp_path):

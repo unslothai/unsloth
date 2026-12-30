@@ -275,6 +275,9 @@ def _tiny_peft_model(model_type, num_hidden_layers = 1):
     )
     if model_type == "cohere":
         config, model_cls = transformers.CohereConfig(**small), transformers.CohereForCausalLM
+    elif model_type == "gemma":
+        config = transformers.GemmaConfig(**small, head_dim = 16)
+        model_cls = transformers.GemmaForCausalLM
     elif model_type == "falcon_h1":
         config_cls = getattr(transformers, "FalconH1Config", None)
         if config_cls is None:
@@ -337,6 +340,17 @@ def test_swiglu_checks_the_activation_of_each_layer(monkeypatch, activation):
     assert second.mlp.forward.__func__ is fast_lora.apply_lora_mlp_swiglu
     assert first.self_attn.apply_qkv is fast_lora.apply_lora_qkv
     assert first.self_attn.apply_o is fast_lora.apply_lora_o
+
+
+def test_geglu_checks_the_activation_of_each_layer(monkeypatch):
+    model = _tiny_peft_model("gemma", num_hidden_layers = 2)
+    first, second = model.base_model.model.model.layers
+    first.mlp.act_fn = torch.nn.ReLU()
+    original = first.mlp.forward
+    _patch_peft_model(monkeypatch, model)
+
+    assert first.mlp.forward == original
+    assert second.mlp.forward.__func__ is fast_lora.apply_lora_mlp_geglu_approx
 
 
 def test_layers_without_a_fused_kernel_add_a_small_lora_first(monkeypatch):

@@ -278,6 +278,34 @@ def test_a_gguf_gets_its_answer_before_the_download(monkeypatch, gguf_gb, pc, re
     assert (plan["incompatible_code"] == dm.UNIFIED_OVERSIZE_REFUSAL_CODE) is refused
 
 
+def _busy_gpu(monkeypatch, free_gib, pool_gib):
+    import utils.hardware as hardware
+    memory = (int(free_gib * GIB) << 20, int(pool_gib * GIB) << 20)
+    monkeypatch.setattr(hardware, "trusted_mem_get_info", lambda *_a: memory)
+
+
+@pytest.mark.parametrize("ram_free_gib, refused", [(34, False), (30, True)])
+def test_a_container_with_a_busy_gpu_is_asked_what_the_load_asks(
+    monkeypatch, ram_free_gib, refused
+):
+    _pc(monkeypatch, ram_gib = 36, pool_gib = 31, ram_free_gib = ram_free_gib)
+    _busy_gpu(monkeypatch, 20, 31)
+    klein = types.SimpleNamespace(headroom = lambda _tiled: 2947)
+    monkeypatch.setattr(dm, "calibrated_image_activation", lambda *_a, **_k: klein)
+    assert (_gguf_plan(monkeypatch, 9)["incompatible_reason"] is not None) is refused
+
+
+def test_room_the_outgoing_model_leaves_on_the_gpu_is_not_room_beside_it(monkeypatch):
+    from core.inference import gpu_residency
+
+    _pc(monkeypatch, ram_gib = 36, pool_gib = 31, ram_free_gib = 34)
+    _busy_gpu(monkeypatch, 20, 31)
+    monkeypatch.setattr(gpu_residency, "media_load_frees_vram_mib", lambda: {0: 11 * GIB})
+    klein = types.SimpleNamespace(headroom = lambda _tiled: 2947)
+    monkeypatch.setattr(dm, "calibrated_image_activation", lambda *_a, **_k: klein)
+    assert _gguf_plan(monkeypatch, 9)["incompatible_reason"] is not None
+
+
 @pytest.mark.parametrize("dtype, refused", [("bfloat16", False), ("float32", True)])
 def test_a_gguf_is_priced_at_the_dtype_its_encoders_load_in(monkeypatch, dtype, refused):
     _pc(monkeypatch, ram_gib = 64, platform = "win32")

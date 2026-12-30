@@ -995,6 +995,16 @@ def arm_graphs_after_placement(
                     "block's upload instead)"
                 )
             return applied
+        from .diffusion_multigpu import paged_replica_planned  # noqa: PLC0415 - import cycle
+
+        if paged_replica_planned(pipe):
+            # the router takes the slot a whole-module graph replays from
+            cuda_graph.uninstall_all(getattr(pipe, "_unsloth_cuda_graphs", ()) or ())
+            pipe._unsloth_cuda_graphs = ()
+            pipe._unsloth_cuda_graph_after_placement = False
+            pipe._unsloth_cuda_graph_reason = "a second card runs the other guidance branch"
+            applied["cuda_graph"] = False
+            return applied
         from .diffusion_memory import planned_graphs_off  # noqa: PLC0415 - import cycle
 
         if planned_graphs_off(pipe):
@@ -2600,6 +2610,24 @@ def _fuse_qkv(pipe: Any, logger: Any) -> bool:
             except Exception as exc:  # noqa: BLE001 - optimisation only
                 _warn(logger, "fuse_qkv_projections", exc)
     return engaged
+
+
+def unfuse_qkv(pipe: Any) -> None:
+    unet = _denoiser_unet(pipe)
+    vae = getattr(pipe, "vae", None)
+    for module in (*(_denoiser_dits(pipe) if unet is None else [unet]), vae):
+        if not callable(getattr(module, "unfuse_qkv_projections", None)):
+            continue
+        parts = [m for m in module.modules() if m.__dict__.get("fused_projections") is True]
+        if not parts:
+            continue
+        restore_unfused_projections(module)
+        module.unfuse_qkv_projections()
+        for part in parts:
+            for name in ("to_qkv", "to_kv", "to_added_qkv"):
+                if hasattr(part, name):
+                    delattr(part, name)
+            part.fused_projections = False
 
 
 DROP_UNFUSED_QKV_ENV = "UNSLOTH_DIFFUSION_DROP_UNFUSED_QKV"

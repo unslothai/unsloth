@@ -4616,6 +4616,7 @@ function Install-UnslothStudio {
             [string[]]$Arguments = @()
         )
 
+        $ErrorActionPreference = "Continue"   # PowerShell ISE turns warnings into errors
         # No -I, which implies -E. Matches build_managed_cli_command in the desktop app.
         $pythonArgs = @("-X", "utf8", "-c", $script:UnslothCliTrampoline) + $Arguments
         $script:ManagedUnslothCliExit = $null

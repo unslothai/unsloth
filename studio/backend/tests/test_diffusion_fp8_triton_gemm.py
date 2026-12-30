@@ -1596,6 +1596,43 @@ def test_a_weight_with_a_host_copy_is_left_alone(monkeypatch):
     assert seen == [{id(model[0].weight)}]
 
 
+@pytest.mark.parametrize("bad", [None, "_TILE16_SMALL", "_TILE16_LARGE"])
+def test_a_nan_from_either_short_sum_tile_fails_the_check(monkeypatch, bad):
+    if not tg.available():
+        pytest.skip("no triton")
+    monkeypatch.setitem(tg._STATE, "acc16", {})
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (12, 0))
+    monkeypatch.setattr(tg, "_on_card", lambda index: contextlib.nullcontext())
+    monkeypatch.setattr(tg, "_device", lambda index: "cpu")
+    monkeypatch.setattr(tg, "_ACC_SHAPES", ((64, 256, 128),))
+    monkeypatch.setattr(tg, "verified", lambda *a: True)
+    monkeypatch.setattr(tg, "_persisted", lambda *a: None)
+    monkeypatch.setattr(tg, "_ConfigLaunch", lambda *a: None)
+    monkeypatch.setattr(tg, "_fp8_rowwise_gemm", types.SimpleNamespace(configs = [None] * 3))
+    stored = []
+    monkeypatch.setattr(tg, "_persist", lambda *a: stored.append(a))
+
+    def launch(
+        a,
+        sa,
+        b,
+        sb,
+        bias,
+        dtype,
+        tile = None,
+    ):
+        out = (a.float() * sa) @ (b.float() * sb) + (0 if bias is None else bias.float())
+        out = out.to(dtype)
+        if bad is not None and a.shape == (64, 256) and tile == getattr(tg, bad):
+            out[0, 0] = float("nan")
+        return out
+
+    monkeypatch.setattr(tg, "_launch16", launch)
+    monkeypatch.setattr(tg, "_launch", lambda cfg, *a: launch(*a))
+    assert tg.verify_acc16(0) is (bad is None)
+    assert bool(stored) is (bad is None)
+
+
 def test_each_short_sum_tile_is_compiled_before_a_capture(monkeypatch):
     if not tg.available():
         pytest.skip("no triton")

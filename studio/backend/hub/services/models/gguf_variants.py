@@ -81,6 +81,7 @@ from hub.utils.paths import (
 # Use the loader's path normalizer: the hub's disagrees on WSL about what the load opens.
 from utils.paths import normalize_path as _loader_normalize_path
 from utils.paths import is_unfinished_hf_local_dir
+from utils.hidden_models import is_audio_cpp_repo_id
 from utils.utils import hf_env_offline
 from utils.scan_memo import in_scan_memo
 from hub.services.models.common import (
@@ -2224,6 +2225,16 @@ def _in_active_cache(repo_id: str, local_path: str) -> bool:
     )
 
 
+def _mark_task_defaults(repo_id: str, variants) -> None:
+    from core.inference.video_gguf_default import h3_default_file
+
+    names = [v.filename for v in variants]
+    ready = [v.filename for v in variants if v.downloaded and not v.partial]
+    picks = {h3_default_file(names, task, repo_id, ready) for task in ("fl2va", "ref2va")}
+    for v in variants:
+        v.task_default = v.filename in picks
+
+
 async def get_gguf_variants_answer(
     repo_id: str,
     prefer_local_cache: bool = False,
@@ -2245,7 +2256,8 @@ async def get_gguf_variants_answer(
     # Umbrella and package-repo On Device rows send their row id as local_path.
     row_id = bool(local_path) and local_path.strip().lower() == (repo_id or "").strip().lower()
     umbrella = acm.is_umbrella_id(repo_id)
-    if not umbrella and not _is_valid_repo_id(repo_id or ""):
+    whole_umbrella = is_audio_cpp_repo_id(repo_id)
+    if whole_umbrella or not (umbrella or _is_valid_repo_id(repo_id or "")):
         return await _listed_variants_answer(*request)
     if not (umbrella or row_id or not local_path) and not await listing_thread(
         True, _in_active_cache, repo_id, local_path
@@ -2265,7 +2277,15 @@ async def get_gguf_variants_answer(
     )
 
 
-async def _listed_variants_answer(
+async def _listed_variants_answer(repo_id: str, *request) -> VariantsAnswer:
+    answer = await _scanned_variants_answer(repo_id, *request)
+    rows = answer.response.variants
+    if any("minimax_h3_" in str(v.filename).lower() for v in rows):
+        await listing_thread(True, _mark_task_defaults, repo_id, rows)
+    return answer
+
+
+async def _scanned_variants_answer(
     repo_id: str,
     prefer_local_cache: bool = False,
     offline: bool = False,

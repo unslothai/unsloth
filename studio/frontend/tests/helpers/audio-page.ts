@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { type Element, jsxRuntime, open, react, zustandCreate } from "./component-view.ts";
+import * as lastPrompt from "../../src/lib/last-prompt.ts";
 import ts from "./typescript.mjs";
 
 const SRC = fileURLToPath(new URL("../../src/", import.meta.url));
@@ -52,10 +53,12 @@ const withPlain = (given: object) => {
 
 interface Load { id: string; finish: () => void; fail: (message: string) => void }
 
-export async function audioPage({ here = [], opened = null, ahead = false }: {
+export async function audioPage({ here = [], opened = null, ahead = false, address = {}, sides = {} }: {
   here?: string[];
   opened?: string | null;
   ahead?: boolean;
+  address?: Record<string, unknown>;
+  sides?: Record<string, string>;
 } = {}) {
   const world = {
     here: new Set(here),
@@ -68,9 +71,10 @@ export async function audioPage({ here = [], opened = null, ahead = false }: {
     lookup: null as Promise<void> | null,
     openStory: (_way: string) => {},
     notes: [] as string[],
+    actions: [] as { label: string; onClick: () => void }[],
     listening: { here: new Set<string>(), fetching: null as string | null, cancelled: null as string | null, error: null as string | null, open: null as string | null, opening: null as Promise<void> | null, reads: 0, broken: 0 },
     active: true,
-    address: {} as Record<string, unknown>,
+    address,
   };
   const kept = new Map<string, string>();
   const storage = { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key) };
@@ -89,7 +93,10 @@ export async function audioPage({ here = [], opened = null, ahead = false }: {
     if (world.hold) await new Promise<void>((done) => (world.release = done));
     world.made.push(made);
   };
-  const note = (text: unknown) => void world.notes.push(String(text));
+  const note = (text: unknown, options?: { action?: (typeof world.actions)[number] }) => {
+    world.notes.push(String(text));
+    if (options?.action) world.actions.push(options.action);
+  };
   const toast = Object.assign(note, { info: note, error: note, success: note, warning: note, loading: note, dismiss: () => {} });
   const chat = withPlain({
     useChatRuntimeStore: create(() => ({ beginModelLoading: () => 1, endModelLoading: () => {}, keepModelsLoaded: false, setCheckpoint: () => {} })),
@@ -179,6 +186,7 @@ export async function audioPage({ here = [], opened = null, ahead = false }: {
     "@/features/hub/download-manager/download-manager-state": withPlain({ useDownloadManagerStore: create(() => ({ jobs: {} })) }),
     "@/config/env": withPlain({ usePlatformStore: create(() => ({ deviceType: "linux" })) }),
     "@/hooks/use-persisted-choice": { usePersistedChoice: (_key: string, usual: string) => { const [value, set] = react.useState(usual); return [value, react.useCallback(set, [])]; } },
+    "@/hooks/use-steady-actions": { useSteadyActions: (actions: unknown) => actions },
     "@/hooks/use-media-rail-width": withPlain({ useMediaRailWidth: () => ({ rootStyle: {} }) }),
     "@/hooks/use-llama-update-check": { useLlamaUpdateCheck: () => ({ status: null, apply: async () => ({ ok: true }) }) },
     "@/features/tour": withPlain({ useGuidedTourController: () => ({ tourProps: {} }) }),
@@ -187,7 +195,7 @@ export async function audioPage({ here = [], opened = null, ahead = false }: {
     "@/features/library/store": withPlain({ useLibraryStore: create(() => ({ items: [], refresh: async () => {} })) }),
     "@/lib/gallery-flags": { subscribeGalleryChanged: () => () => {} },
     "@/lib/model-lifecycle-events": withPlain({ subscribeModelLifecycle: () => () => {}, subscribeModelDeleted: () => () => {} }),
-    "@/lib/last-prompt": { readLastPrompt: () => "", saveLastPrompt: () => {} },
+    "@/lib/last-prompt": lastPrompt,
     "@/lib/toast": { toast },
     "@/lib/model-error-message": { modelErrorParts: (summary: string) => ({ summary }) },
     "@/lib/evicted-toast": withPlain({ evictedSlotsFrom: () => [], evictedToastOptions: () => ({}) }),
@@ -278,6 +286,7 @@ export async function audioPage({ here = [], opened = null, ahead = false }: {
   const songs = audio("stores/audio-music-store.ts").useAudioMusicStore;
   const heard = audio("stores/audio-transcribe-store.ts").useAudioTranscribeStore;
 
+  simple.setState({ sides });
   const view = open(AudioPage, () => ({ active: world.active }));
   const settle = async () => {
     for (let i = 0; i < 3; i++) {

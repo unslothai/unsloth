@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  MAX_UPLOAD_DATA_URL_LENGTH,
   MAX_UPLOAD_IMAGE_SIDE,
   fitImageDataUrl,
   fitOutputType,
@@ -77,4 +78,82 @@ test("a picture for someone else is drawn again even when it fits, so its file d
   } finally {
     Object.assign(page, before);
   }
+});
+
+type Encoded = Partial<Record<"image/png" | "image/jpeg" | "image/webp", string>>;
+
+async function onPage(size: [number, number], encoded: Encoded, run: (filled: string[]) => Promise<void>) {
+  const page = globalThis as unknown as Record<string, unknown>;
+  const before = { Image: page.Image, document: page.document };
+  const filled: string[] = [];
+  page.Image = class {
+    naturalWidth = size[0];
+    naturalHeight = size[1];
+    onload = () => undefined;
+    set src(_: string) {
+      queueMicrotask(() => this.onload());
+    }
+  };
+  page.document = {
+    createElement: () => ({
+      width: 0,
+      height: 0,
+      getContext: () => ({
+        drawImage: () => undefined,
+        fillStyle: "",
+        fillRect() {
+          filled.push(this.fillStyle);
+        },
+      }),
+      toDataURL(type: keyof Encoded) {
+        return `${encoded[type] ?? encoded["image/png"]}${this.width}x${this.height}`;
+      },
+    }),
+  };
+  try {
+    await run(filled);
+  } finally {
+    Object.assign(page, before);
+  }
+}
+
+const PNG = "data:image/png;base64,";
+const pngOf = (length: number) => PNG + "A".repeat(length - PNG.length);
+
+test("a photo that fits 4096 px but not the request is sent as WebP at its own size", async () => {
+  const over = pngOf(MAX_UPLOAD_DATA_URL_LENGTH + 1);
+  await onPage([4032, 3024], { "image/png": over, "image/webp": "data:image/webp;base64," }, async (filled) => {
+    const fits = pngOf(MAX_UPLOAD_DATA_URL_LENGTH);
+    assert.ok((await fitImageDataUrl(fits, MAX_UPLOAD_IMAGE_SIDE)) === fits, "a photo at the limit goes as it is");
+    for (const side of [MAX_UPLOAD_IMAGE_SIDE, Infinity])
+      assert.equal(await fitImageDataUrl(over, side), "data:image/webp;base64,4032x3024");
+    assert.deepEqual(filled, []);
+  });
+});
+
+test("Safari writes no WebP, so such a photo is sent as JPEG on white", async () => {
+  const over = pngOf(MAX_UPLOAD_DATA_URL_LENGTH + 1);
+  await onPage([4032, 3024], { "image/png": over, "image/jpeg": "data:image/jpeg;base64," }, async (filled) => {
+    assert.equal(await fitImageDataUrl(over, MAX_UPLOAD_IMAGE_SIDE), "data:image/jpeg;base64,4032x3024");
+    assert.deepEqual(filled, ["#fff"]);
+  });
+});
+
+test("a format the server cannot open is sent as PNG, every other file as it is", async () => {
+  await onPage([640, 480], { "image/png": PNG }, async () => {
+    for (const type of ["svg+xml", "heic", "heif"])
+      assert.equal(await fitImageDataUrl(`data:image/${type};base64,AAAA`, 1024), `${PNG}640x480`, type);
+    for (const type of ["png", "jpeg", "webp", "gif", "avif", "bmp"]) {
+      const file = `data:image/${type};base64,AAAA`;
+      assert.equal(await fitImageDataUrl(file, 1024), file);
+    }
+  });
+});
+
+test("the length cap matches the backend's picture fields", () => {
+  const models = readFileSync(new URL("../../backend/models/inference.py", import.meta.url), "utf8");
+  const match = /first_frame: Optional\[str\] = Field\([\s\S]*?max_length = ([\d* ]+),/.exec(models);
+  assert.ok(match, "first_frame max_length not found");
+  const cap = match[1].split("*").reduce((product, factor) => product * Number(factor), 1);
+  assert.equal(MAX_UPLOAD_DATA_URL_LENGTH, cap);
 });

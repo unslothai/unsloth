@@ -162,10 +162,10 @@ from models.training import (
 )
 from models.responses import TrainingStopResponse, TrainingMetricsResponse
 from pydantic import (
-    BaseModel as PydanticBaseModel,
     Field as PydanticField,
     ValidationError,
 )
+from utils.lazy_model import BaseModel as PydanticBaseModel
 from utils.paths.path_utils import drop_appledouble_metadata, is_appledouble_metadata
 
 
@@ -1459,18 +1459,20 @@ def _reject_untrainable_model_request(
     )
 
 
+def _refuse_training_without_torch() -> None:
+    """The CPU backend (unsloth/_cpu_init.py) imports PyTorch too, so a host without a GPU is no exception."""
+    from core.inference.torch_free import torch_absent, torch_required_for
+    from utils.hardware import hardware
+
+    # A Mac goes by its install record: there a missing PyTorch can be an MLX repair still running.
+    absent = hardware.chat_only_mac_install() if hardware.is_apple_silicon() else torch_absent()
+    if absent:
+        raise HTTPException(status_code = 400, detail = torch_required_for("Training"))
+
+
 def _validate_training_platform(request: TrainingStartRequest) -> None:
     from utils.hardware import hardware
 
-    if hardware.chat_only_mac_install():
-        raise HTTPException(
-            status_code = 400,
-            detail = (
-                "This install was set up without the training stack (Chat only), so training is "
-                "disabled. Reinstall Unsloth Studio without --no-torch, or use Upgrade to full "
-                "install in Settings, to enable training."
-            ),
-        )
     if hardware.DEVICE == hardware.DeviceType.CPU and hardware.trains_on_cpu(
         hardware.current_chat_only_verdict()[0]
     ):
@@ -1970,6 +1972,8 @@ def _prepare_resume_resource_provenance(
     for field in TrainingStartRequest.model_fields:
         setattr(request, field, getattr(validated_request, field))
     overrides: dict[str, Any] = {}
+    if stored.get("auto_vision_targets") is True:
+        overrides["auto_vision_targets"] = True
     stream_revision = streamed_dataset_revision(stored)
     if stream_revision is not None:
         # Replay the streamed commit, not the moving branch, even if the run never attested.
@@ -2490,6 +2494,10 @@ def _background_video_generation_active() -> bool:
 
 
 async def _prepare_training_request(request: TrainingStartRequest, via_api_key: bool) -> None:
+    await asyncio.to_thread(_refuse_training_without_torch)
+    from utils.hardware import hardware
+
+    await asyncio.to_thread(hardware.confirm_torch)
     await asyncio.to_thread(_validate_decision_request, request, via_api_key)
     _validate_grpo_request(request)
     _validate_preference_request(request)
@@ -4805,6 +4813,22 @@ def _preflight_diffusion_resume(
         config["resume_from_checkpoint"] = path
 
 
+def _diffusion_start_refusal(cfg) -> Optional[str]:
+    from core.training.diffusion_block_swap import block_swap_start_error
+    from core.training.diffusion_train_common import (
+        h3_train_unsupported_reason,
+        training_pipeline_import_error,
+        training_precision_preflight_error,
+    )
+    return (
+        h3_train_unsupported_reason(cfg)
+        or training_precision_preflight_error(cfg.resolved_family, cfg.base_precision, cfg = cfg)
+        or block_swap_start_error(cfg)
+        # The trainer child uses this interpreter: refuse a broken import before GPU teardown.
+        or training_pipeline_import_error(cfg.resolved_family)
+    )
+
+
 @router.post(
     "/diffusion/start",
     response_model = DiffusionTrainingStartResponse,
@@ -4816,6 +4840,14 @@ async def start_diffusion_training(
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """Start an SDXL LoRA training job from an image + caption dataset."""
+    from core.inference.torch_free import torch_absent, torch_required_for
+
+    # Not _refuse_training_without_torch: this trainer has no MLX path, so a Mac needs PyTorch too.
+    if torch_absent():
+        raise HTTPException(
+            status_code = 400, detail = torch_required_for("Training an image or video LoRA")
+        )
+
     from core.training.diffusion_training_service import get_diffusion_training_service
 
     if via_api_key is True:
@@ -4930,32 +4962,9 @@ async def start_diffusion_training(
         default_cache = default_cond_cache_dir()
         config["cond_cache_dir"] = str(default_cache) if default_cache is not None else "off"
 
-    from core.training.diffusion_train_common import h3_train_unsupported_reason
-
-    _h3_reason = h3_train_unsupported_reason(normalized_cfg)
-    if _h3_reason:
-        raise HTTPException(status_code = 400, detail = _h3_reason)
-
-    from core.training.diffusion_train_common import training_precision_preflight_error
-
-    _precision_reason = training_precision_preflight_error(
-        normalized_cfg.resolved_family, normalized_cfg.base_precision, cfg = normalized_cfg
-    )
-    if _precision_reason:
-        raise HTTPException(status_code = 400, detail = _precision_reason)
-
-    from core.training.diffusion_block_swap import block_swap_start_error
-
-    _swap_reason = block_swap_start_error(normalized_cfg)
-    if _swap_reason:
-        raise HTTPException(status_code = 400, detail = _swap_reason)
-
-    # The trainer child uses this interpreter, so refuse a broken pipeline import before GPU teardown.
-    from core.training.diffusion_train_common import training_pipeline_import_error
-
-    _pipeline_reason = training_pipeline_import_error(normalized_cfg.resolved_family)
-    if _pipeline_reason:
-        raise HTTPException(status_code = 400, detail = _pipeline_reason)
+    _refusal = await asyncio.to_thread(_diffusion_start_refusal, normalized_cfg)
+    if _refusal:
+        raise HTTPException(status_code = 400, detail = _refusal)
 
     from core.training.diffusion_checkpoint import (
         ResumeError,
@@ -4966,7 +4975,9 @@ async def start_diffusion_training(
 
     resuming = bool(normalized_cfg.resume_from_checkpoint)
     # Resume only: identity_for_config scans the local Hub cache.
-    resume_identity = identity_for_config(normalized_cfg) if resuming else None
+    resume_identity = (
+        await asyncio.to_thread(identity_for_config, normalized_cfg) if resuming else None
+    )
     if resuming:
         try:
             # Resolve a relative resume path here, not against the trainer subprocess cwd.
@@ -4993,7 +5004,8 @@ async def start_diffusion_training(
 
     try:
         # A local MiniMax-H3 pipeline is modular (modular_model_index.json, no model_index.json).
-        _assert_trusted_base_model(
+        await asyncio.to_thread(
+            _assert_trusted_base_model,
             config.get("base_model", ""),
             allow_modular = normalized_cfg.resolved_family in MODULAR_BASE_FAMILIES,
             family = normalized_cfg.resolved_family,
