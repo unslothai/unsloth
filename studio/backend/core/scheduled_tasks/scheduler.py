@@ -1963,7 +1963,10 @@ def _answer_parts(
             details = {}
         cached = details.get("cached_tokens")
         written = usage.get("cache_creation_input_tokens")
+        prior = usage.get("prior_tool_prompts") or {}
         counts = {
+            "priorToolInput": prior.get("input"),
+            "priorToolCache": prior.get("cached"),
             "promptTokens": usage.get("prompt_tokens"),
             "completionTokens": usage.get("completion_tokens"),
             "totalTokens": usage.get("total_tokens"),
