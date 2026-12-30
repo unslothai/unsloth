@@ -35862,7 +35862,6 @@ class LlamaCppBackend:
         avail_mib: Optional[int] = None,
         auto_unmapped: bool = False,
     ) -> tuple[Optional[list[str]], str]:
-        """For a refused launch: its argv with a q8_0 KV cache where that fits (and a notice), else what would fit."""
         room = self._windows_commit_room_mib()
         raw = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
         if room is None or not str(raw or "").isdigit():
@@ -35879,7 +35878,7 @@ class LlamaCppBackend:
             avail_mib = self._available_system_memory_mib()
 
         def price(argv: list[str]) -> Optional[tuple[int, int]]:
-            # Windows charges GPU memory to commit too. The free memory read here is already net of other programs.
+            # The free memory read here is already net of other programs.
             hidden = getattr(self, "_amd_others_fit_mib", 0)
             target = fit_target_margin_in(argv, env) if hidden else None
             if target is not None and target > hidden:
@@ -35934,7 +35933,6 @@ class LlamaCppBackend:
         priced = price(small or cmd)
         need = need_mib(priced) if priced else 0
         if need > room:
-            # With more commit the plan also puts more on the card.
             gb = math.ceil((need - room) / 1024) + 4
             pagefile = _windows_pagefile_state()
             managed = pagefile is not None and pagefile.mode == "system"

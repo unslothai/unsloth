@@ -529,8 +529,6 @@ def test_load_model_refuses_before_the_spawn():
 
 
 class TestWayOut:
-    """Before a refusal: a q8_0 KV cache where that fits, else the context and page file that would."""
-
     def _run(
         self,
         monkeypatch,
@@ -644,7 +642,6 @@ class TestWayOut:
     def test_what_the_card_cannot_take_counts_in_ram(
         self, monkeypatch, mode, card_gb, ram_gb, need_gb
     ):
-        # 16 GB of weights (mapped ones are free) and 17 GB of KV cache; 1 GB of the card stays free.
         for room, fits in ((need_gb - 0.2, False), (need_gb + 0.2, True)):
             (cmd, _), refused = self._run(
                 monkeypatch, room, *mode, free_mib = card_gb * _MIB, ram_gb = ram_gb
@@ -652,7 +649,6 @@ class TestWayOut:
             assert refused and (cmd is not None) is fits
 
     def test_what_the_card_cannot_take_must_fit_in_free_ram(self, monkeypatch):
-        # 13.4 GB of KV cache in RAM, and 2 GB stay free.
         for ram, fits in ((12, False), (15.2, False), (15.6, True)):
             (cmd, _), refused = self._run(monkeypatch, 40, ram_gb = ram)
             assert refused and (cmd is not None) is fits
@@ -662,11 +658,9 @@ class TestWayOut:
         assert self._run(monkeypatch, 23, ram_gb = 17.8)[0][0] is None
 
     def test_the_card_memory_counts_too(self, monkeypatch):
-        # 14 GB of the KV cache in RAM alone would pass; with 7 GB on the card it does not fit.
         (cmd, note), refused = self._run(monkeypatch, 17)
         assert refused and cmd is None
         assert "context of 262,144 tokens would fit" in note and "Virtual memory" in note
-        # The same card where another program holds 8 GB, which --fit-target also keeps free.
         fit = ("--fit-target", str(8 * _MIB + 1024))
         assert self._run(monkeypatch, 17, *fit, others_mib = 8 * _MIB)[0] == (None, note)
 

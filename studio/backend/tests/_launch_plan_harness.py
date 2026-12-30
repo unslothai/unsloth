@@ -337,7 +337,6 @@ PROFILES = {
             "Shared Usage": 300,
         },
     },
-    # A typed context whose f16 KV cache is over the RAM beside a Radeon card, but not its q8_0 one.
     "radeon_commit": {
         "ctx": 524288,
         "total_mib": 8176,
