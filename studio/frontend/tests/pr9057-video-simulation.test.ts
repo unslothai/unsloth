@@ -394,6 +394,38 @@ test("connected follow-ups replay only the latest clip accepted by this model an
   assert.equal(replay(), undefined);
 });
 
+test("an earlier clip is not sent again once the connection's saved address has changed", async () => {
+  const provider = { id: "one", baseUrl: "http://a.test/v1", apiType: "chat_completions" };
+  const row = { id: "one", base_url: provider.baseUrl, api_type: "chat_completions" };
+  let list = async (): Promise<unknown[]> => [row];
+  const source = ts.transpileModule(
+    lift("unlessConnectionMoved", "async function unlessConnectionMoved<"),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const unlessConnectionMoved = new Function(
+    "listProviderConfigs",
+    "savedConnectionFields",
+    "providerCompactionConnectionKey",
+    `${source}\nreturn unlessConnectionMoved;`,
+  )(
+    () => list(),
+    (saved: typeof row) => ({ baseUrl: saved.base_url, apiType: saved.api_type }),
+    (...parts: unknown[]) => JSON.stringify(parts),
+  );
+  const clip = { id: "clip" };
+  assert.equal(await unlessConnectionMoved(clip, provider), clip);
+  assert.equal(await unlessConnectionMoved(undefined, provider), undefined);
+  row.base_url = "http://b.test/v1";
+  assert.equal(await unlessConnectionMoved(clip, provider), undefined);
+  list = async () => [];
+  assert.equal(await unlessConnectionMoved(clip, provider), undefined);
+  list = async () => {
+    throw new Error("offline");
+  };
+  assert.equal(await unlessConnectionMoved(clip, provider), undefined);
+  assert.match(adapterSource, /const replayVideo = externalProvider\s+\? await unlessConnectionMoved\(/);
+});
+
 test("a text follow-up replays the earlier clip on its original turn for a video GGUF", () => {
   const state = {
     params: { checkpoint: "model.gguf" },

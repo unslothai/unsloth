@@ -262,6 +262,7 @@ import {
   CLAUDE_AGENT_PROVIDER_TYPE,
   type ExternalProviderConfig,
   externalModelTakesVideo,
+  savedConnectionFields,
   isExternalModelId,
   isPromptCacheTtl,
   loadExternalProviders,
@@ -620,7 +621,7 @@ import {
   createOpenAIContainer,
   listOpenAIContainers,
 } from "./openai-containers";
-import { isProviderKeyRotationError } from "./providers-api";
+import { isProviderKeyRotationError, listProviderConfigs } from "./providers-api";
 import { watchSandboxCheck } from "./sandbox-capability";
 import {
   beginExternalResearchFollow,
@@ -2497,6 +2498,21 @@ function previousVideoTurn(
     }
   }
   return undefined;
+}
+
+// The backend sends to the saved address, which may have changed since this page loaded.
+async function unlessConnectionMoved<T>(
+  replay: T | undefined,
+  provider: ExternalProviderConfig,
+): Promise<T | undefined> {
+  if (!replay) return undefined;
+  const saved = (await listProviderConfigs().catch(() => [])).find((row) => row.id === provider.id);
+  if (!saved) return undefined;
+  const { baseUrl, apiType } = savedConnectionFields(saved);
+  return providerCompactionConnectionKey(saved.id, baseUrl, apiType) ===
+    providerCompactionConnectionKey(provider.id, provider.baseUrl, provider.apiType)
+    ? replay
+    : undefined;
 }
 
 export function hasUncountableChatVideo(messages: RunMessages): boolean {
@@ -6436,7 +6452,10 @@ export function createOpenAIStreamAdapter(
           ? previousAudioTurn(survivingMessages, !queuedRunSettings && !continuation)
           : undefined;
       const replayVideo = externalProvider
-        ? previousVideoTurn(survivingMessages, { checkpoint: params.checkpoint, provider: externalProvider })
+        ? await unlessConnectionMoved(
+            previousVideoTurn(survivingMessages, { checkpoint: params.checkpoint, provider: externalProvider }),
+            externalProvider,
+          )
         : isGgufForCompaction && activeModel?.hasVideoInput
           ? previousVideoTurn(survivingMessages)
           : undefined;

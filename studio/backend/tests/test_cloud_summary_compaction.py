@@ -1836,6 +1836,27 @@ def test_a_summarised_plain_chat_gets_the_room_its_fitted_prompt_leaves(monkeypa
     assert abs(sent["max_tokens"] - room) < 256
 
 
+@pytest.mark.parametrize("too_long", [False, True])
+def test_a_clip_on_an_earlier_turn_is_summarised_only_if_the_server_refuses_it(too_long):
+    class Handler(_SummarisingHandler):
+        overflow_chars = 100_000 if too_long else None
+
+    clip = {"type": "video_url", "video_url": {"url": "data:video/mp4;base64," + "AAAA" * 50_000}}
+    chat = [
+        {"role": "user", "content": [{"type": "text", "text": "Which colour is it?"}, clip]},
+        {"role": "assistant", "content": "Red."},
+        {"role": "user", "content": "Light or dark?"},
+    ]
+    chunks, summaries, chats = _bodies(
+        Handler, provider_type = "vllm", messages = chat, **_SMALL_TRIGGER
+    )
+    assert not [chunk for chunk in chunks if "error" in chunk]
+    assert ["video_url" in json.dumps(sent["messages"]) for sent in chats] == (
+        [True, False] if too_long else [True]
+    )
+    assert bool(summaries) == too_long
+
+
 def test_a_prompt_the_fit_cannot_shrink_below_the_threshold_still_fits_with_its_reply(monkeypatch):
     monkeypatch.setattr(ri, "_ui_stream_events_enabled", lambda request: True)
     chat = [{"role": "user", "content": "word " * 12_000}]
