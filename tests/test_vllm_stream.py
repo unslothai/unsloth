@@ -43,7 +43,6 @@ class _Stream:
 
 @pytest.fixture
 def cuda(monkeypatch):
-    """torch.cuda's current stream, which is a setting of each thread."""
     current = threading.local()
     default = _Stream("default")
     monkeypatch.setattr(torch.cuda, "Stream", _Stream)
@@ -61,8 +60,6 @@ class _Runner:
 
 
 class _Engine:
-    """In-process vLLM: a request loses its token when its step is not on the engine's stream."""
-
     def __init__(self, cuda, main_stream):
         self.cuda, self.requests, self.seen = cuda, {}, []
         self.runner = _Runner() if main_stream is not None else types.SimpleNamespace()
@@ -147,7 +144,6 @@ def test_a_new_thread_steps_on_the_stream_of_the_engine(cuda):
         engine.seen.clear(), main.waited.clear()
         assert _in_a_new_thread(trainer) == [5]
         assert engine.seen == [main, main]
-        # Work the thread had queued before, such as an optimizer step, comes first; and only once.
         assert main.waited == [cuda.default]
 
 
@@ -160,7 +156,7 @@ def test_the_first_step_of_all_may_come_from_a_new_thread(cuda):
         return engine.step()[0].outputs[0].token_ids
 
     assert _in_a_new_thread(generate) == [5]
-    assert generate() == [5]  # the thread that built the engine
+    assert generate() == [5]
     assert engine.seen == [main, main]
 
 
@@ -196,7 +192,7 @@ def test_the_async_grpo_server_steps_on_the_stream_of_the_engine(cuda):
         with urllib.request.urlopen(request, timeout = 10) as response:
             return json.loads(response.read())
 
-    for _ in range(2):  # each trainer starts a server, and a thread, of its own
+    for _ in range(2):
         llm.llm_engine.seen.clear()
         server = server_module.UnslothAsyncVLLMServer(
             model, sampling_params = lambda **kwargs: types.SimpleNamespace(**kwargs)

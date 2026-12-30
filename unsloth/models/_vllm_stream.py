@@ -10,7 +10,6 @@ __all__ = ["keep_vllm_on_its_stream"]
 
 def _engine_stream(llm_engine):
     # LLMEngine -> InprocClient -> EngineCore -> UniProcExecutor -> WorkerWrapperBase -> Worker -> model runner.
-    # None: vLLM runs in its own processes, or this version copies from the calling thread's stream.
     core = getattr(llm_engine, "engine_core", None)
     core = getattr(core, "engine_core", core)
     worker = getattr(getattr(core, "model_executor", None), "driver_worker", None)
@@ -19,8 +18,7 @@ def _engine_stream(llm_engine):
 
 
 def keep_vllm_on_its_stream(llm):
-    """Call it in the thread that built the engine. vLLM computes on a CUDA stream that is current only in that thread,
-    and its copies to the CPU wait for that stream: a step on another one read tokens before they were ready."""
+    """Call it in the thread that built the engine: vLLM's CUDA stream is current only there."""
     import torch
 
     engine = getattr(llm, "llm_engine", llm)
