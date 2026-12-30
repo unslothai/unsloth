@@ -4,6 +4,7 @@
 import { useMemo } from "react";
 import { useHubName } from "@/lib/hf-endpoint";
 import { detectCapabilities, detectLicense } from "../lib/model-capabilities";
+import { ownFileRowProblem } from "../lib/missing-parts.ts";
 import { shownTaskTag } from "../lib/own-media-model.ts";
 import {
   buildSummary,
@@ -39,11 +40,7 @@ function ownFileFields(row: LocalInventoryRow) {
     audioType: row.audioType ?? null,
     audioTools: row.audioTools ?? null,
     mediaFamily: row.mediaFamily ?? null,
-    problem:
-      row.problem ??
-      (row.partial && row.source !== "hf_cache"
-        ? "Some files of this model are missing or not complete. Copy or download it again."
-        : null),
+    problem: ownFileRowProblem(row),
     cachedBytes: row.bytes ?? undefined,
   };
 }
@@ -215,7 +212,7 @@ export function useSelectedModelView({
         totalParams: selectedDiscoverRow.result.totalParams,
         estimatedSizeBytes: selectedDiscoverRow.result.estimatedSizeBytes,
         cachedBytes: selectedCachedRow?.bytes,
-        cachedTotalBytes: selectedCachedRow?.totalBytes,
+        cachedTotalBytes: (selectedCachedRow ?? selectedLocalRow)?.totalBytes,
         updatedAt: selectedDiscoverRow.result.updatedAt,
         createdAt: selectedDiscoverRow.result.createdAt,
         tags: selectedDiscoverRow.result.tags,
@@ -337,9 +334,11 @@ export function useSelectedModelView({
           title: selectedLocalRow.title,
           summary: selectedHfResult
             ? buildSummary(selectedHfResult)
-            : isCompanionPrefetch
-              ? "Holds only the files a GGUF borrowed. Download the full model from the card below."
-              : "Partial download. Finish it from the card below, or delete it to free space.",
+            : selectedLocalRow.oneFileReady
+              ? "Cached model file, ready to use."
+              : isCompanionPrefetch
+                ? "Holds only the files a GGUF borrowed. Download the full model from the card below."
+                : "Partial download. Finish it from the card below, or delete it to free space.",
           sourceLabel: "Hub cache",
           path: selectedLocalRow.path,
           isLocal: false,
@@ -373,6 +372,7 @@ export function useSelectedModelView({
           likes: selectedHfResult?.likes,
           totalParams: selectedHfResult?.totalParams,
           estimatedSizeBytes: selectedHfResult?.estimatedSizeBytes,
+          cachedTotalBytes: selectedLocalRow.totalBytes,
           updatedAt: selectedHfResult?.updatedAt,
           createdAt: selectedHfResult?.createdAt,
           localUpdatedAt: selectedLocalRow.updatedAt,

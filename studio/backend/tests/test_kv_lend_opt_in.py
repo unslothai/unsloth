@@ -531,9 +531,11 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
+        (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
     ]
-    q4_k_m = rows.pop(12)
+    windows, q4_k_m = rows.pop(12), rows.pop(12)
+    assert windows == dataclasses.replace(rows[11], when = lc._kv_lend_windows_q4_k_m_launch)
     assert q4_k_m.when is lc._kv_lend_q4_k_m_launch and q4_k_m.hip_archs == {"gfx1200"}
     assert q4_k_m == dataclasses.replace(rows[11], when = q4_k_m.when, hip_archs = q4_k_m.hip_archs)
     q4_rtx50 = rows.pop(6)
