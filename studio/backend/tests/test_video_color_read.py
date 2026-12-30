@@ -226,7 +226,7 @@ def _training_keys(tmp_path, path):
 
 @pytest.mark.parametrize("name", _CLIPS)
 def test_training_prepares_a_clip_again_if_its_colours_were_wrong(tmp_path, monkeypatch, name):
-    path = _write(tmp_path / "c.mp4", name, frames = 2)
+    path = _write(tmp_path / "c.mp4", name)
     now, before = _training_keys(tmp_path, path)
     assert (now == before) is (name in _SAME_CLIPS)
     monkeypatch.setenv(SWITCH, "0")
@@ -238,7 +238,7 @@ def test_training_prepares_a_clip_again_if_its_colours_were_wrong(tmp_path, monk
     "x, y, again", [(-1, 1, True), (-1, -1, False), (1, -1, False), (1, 1, False)]
 )
 def test_training_prepares_a_mirrored_clip_again(tmp_path, x, y, again):
-    path = _write(tmp_path / "c.mp4", "untagged", frames = 2)
+    path = _write(tmp_path / "c.mp4", "untagged")
     blob = bytearray(path.read_bytes())
     at = blob.index(b"tkhd") + 4 + 40
     one = 1 << 16
