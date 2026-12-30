@@ -85,7 +85,8 @@ def test_an_approved_read_of_a_named_file_grants_exactly_that_file(host, monkeyp
     sales = os.path.join(host["data"], "sales.csv")
     code = f"print(open({sales!r}).read())"
     assert tools._reaches_host_paths("python", code)
-    tools._python_exec(code, None, 60, _SESSION, host_access_approved = True)
+    approval = tools.ApprovedPaths.capture("python", code)
+    tools._python_exec(code, None, 60, _SESSION, host_access_approved = approval)
     assert _grants(planned) == [("auto", (sales,), ())]
     record = tools._last_tool_execution_record
     assert record.os_isolation and f"approved_read:{sales}" in record.limitations
@@ -98,24 +99,28 @@ def test_an_approved_document_grants_exactly_that_file(host, monkeypatch):
         f.write(b"%PDF-1.4")
     code = f"import fitz\nprint(fitz.open({report!r})[0].get_text())"
     assert tools._reaches_host_paths("python", code)
-    tools._python_exec(code, None, 60, _SESSION, host_access_approved = True)
+    approval = tools.ApprovedPaths.capture("python", code)
+    tools._python_exec(code, None, 60, _SESSION, host_access_approved = approval)
     assert _grants(planned) == [("auto", (report,), ())]
 
 
-def test_an_approved_write_to_a_new_file_grants_its_folder(host, monkeypatch):
+def test_a_new_file_does_not_grant_its_parent_folder(host, monkeypatch):
     planned = _jailed(monkeypatch, host["workdir"])
     target = os.path.join(host["data"], "out.csv")
-    tools._bash_exec(f"echo x > {target}", None, 60, _SESSION, host_access_approved = True)
-    assert _grants(planned) == [("auto", (), (host["data"],))]
+    command = f"echo x > {target}"
+    approval = tools.ApprovedPaths.capture("terminal", command)
+    assert approval.paths == ((), (), (target,))
+    tools._bash_exec(command, None, 60, _SESSION, host_access_approved = approval)
+    assert not planned
 
 
-def test_an_approved_rm_of_a_host_file_grants_a_removable_target(host, monkeypatch):
+def test_a_file_removal_never_grants_the_parent_directory(host, monkeypatch):
     planned = _jailed(monkeypatch, host["workdir"])
     target = os.path.join(host["data"], "sales.csv")
-    tools._bash_exec(f"rm {target}", None, 60, _SESSION, host_access_approved = True)
-    # Linux binds a file grant onto itself, which rm cannot unlink: the vetted folder is granted instead.
-    expected = host["data"] if sys.platform.startswith("linux") else target
-    assert _grants(planned) == [("auto", (), (expected,))]
+    command = f"rm {target}"
+    approval = tools.ApprovedPaths.capture("terminal", command)
+    tools._bash_exec(command, None, 60, _SESSION, host_access_approved = approval)
+    assert _grants(planned) == [("auto", (), (target,))]
 
 
 @pytest.mark.parametrize("exists", [True, False])
@@ -126,8 +131,9 @@ def test_the_reported_cache_dir_call_stays_jailed_without_the_home(host, monkeyp
         os.rmdir(cache)
     command = f"./preflight.sh --cache-dir {cache}"
     assert tools._reaches_host_paths("terminal", command)
-    tools._bash_exec(command, None, 60, _SESSION, host_access_approved = True)
-    assert _grants(planned) == [("auto", (cache,) if exists else (), ())]
+    approval = tools.ApprovedPaths.capture("terminal", command)
+    tools._bash_exec(command, None, 60, _SESSION, host_access_approved = approval)
+    assert _grants(planned) == ([("auto", (cache,), ())] if exists else [])
     for plan in planned:
         for path in (*plan.approved_read_paths, *plan.approved_write_paths):
             assert not os_sandbox._is_within(host["home"], path)
@@ -195,7 +201,7 @@ def test_the_card_names_the_grants_only_when_the_os_sandbox_works(host, monkeypa
     sales = os.path.join(host["data"], "sales.csv")
     arguments = {"command": f"cat {sales}"}
     monkeypatch.setattr(os_sandbox, "cached_tool_capability", lambda tool: (True, "bubblewrap", ""))
-    assert sandbox_paths_for_card("terminal", arguments, _SESSION, "high") == {
+    assert sandbox_paths_for_card("terminal", arguments, _SESSION, "high").card() == {
         "read": [sales],
         "write": [],
     }
@@ -205,16 +211,15 @@ def test_the_card_names_the_grants_only_when_the_os_sandbox_works(host, monkeypa
     assert sandbox_paths_for_card("terminal", arguments, _SESSION, "high") is None
 
 
-def test_the_windows_card_names_the_folder_mxc_grants_for_a_file(host, monkeypatch):
+def test_the_windows_card_cannot_expand_a_file_to_its_parent_folder(host, monkeypatch):
     from state.tool_approvals import sandbox_paths_for_card
 
     sales = os.path.join(host["data"], "sales.csv")
     monkeypatch.setattr(os_sandbox, "cached_tool_capability", lambda tool: (True, "mxc", ""))
     monkeypatch.setattr(tools.sys, "platform", "win32")
-    assert sandbox_paths_for_card("terminal", {"command": f"cat {sales}"}, _SESSION, "high") == {
-        "read": [host["data"]],
-        "write": [],
-    }
+    approval = sandbox_paths_for_card("terminal", {"command": f"cat {sales}"}, _SESSION, "high")
+    assert approval.paths == ((), (), (sales,))
+    assert approval.card() == {"read": [], "write": []}
 
 
 def test_backends_never_receive_a_root_home_or_ancestor_grant(tmp_path, monkeypatch):
@@ -237,15 +242,33 @@ def test_scoped_approval_requires_isolated_launch(host, monkeypatch, kind):
         argv = ("true",), workdir = str(host["workdir"]), env = {}, execution_kind = kind
     )
 
+    approval = tools.ApprovedPaths.capture(*call)
+
     def unavailable(plan):
         raise os_sandbox.SandboxUnavailableError("unavailable")
 
     monkeypatch.setattr(os_sandbox, "prepare_tool_launch", unavailable)
     with pytest.raises(os_sandbox.SandboxUnavailableError):
-        tools._prepare_tool_launch(plan, host_access_approved = True, host_paths = call)
+        tools._prepare_tool_launch(plan, host_access_approved = approval, host_paths = call)
     monkeypatch.setattr(
         os_sandbox, "prepare_tool_launch",
         lambda plan: tools._software_safeguards_launch(plan, "test"),
     )
     with pytest.raises(os_sandbox.SandboxBuildError, match = "Scoped file access"):
-        tools._prepare_tool_launch(plan, host_access_approved = True, host_paths = call)
+        tools._prepare_tool_launch(plan, host_access_approved = approval, host_paths = call)
+
+
+def test_replacing_a_file_after_approval_prevents_launch(host, monkeypatch):
+    planned = _jailed(monkeypatch, host["workdir"])
+    target = os.path.join(host["data"], "sales.csv")
+    call = ("terminal", f"cat {target}")
+    approval = tools.ApprovedPaths.capture(*call)
+    os.rename(target, target + ".old")
+    with open(target, "w") as stream:
+        stream.write("new file")
+    plan = ToolLaunchPlan(
+        argv = ("true",), workdir = str(host["workdir"]), env = {}, execution_kind = "terminal"
+    )
+    with pytest.raises(os_sandbox.SandboxBuildError, match = "approved paths changed"):
+        tools._prepare_tool_launch(plan, host_access_approved = approval, host_paths = call)
+    assert not planned
