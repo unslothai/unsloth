@@ -247,6 +247,7 @@ async function resetAllPrefs() {
     spellcheck: true,
     material: true,
     globalSystemPrompt: true,
+    promptMigration: false,
   });
   window.location.reload();
 }

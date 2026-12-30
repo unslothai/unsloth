@@ -530,6 +530,27 @@ test("a field edit not yet sent survives a reload as that field alone", async ()
   assert.equal(readPending().chat, false);
 });
 
+for (const migration of [false, true]) {
+  test(`pending prompt intent survives reload (migration=${migration})`, async () => {
+    freshBrowser();
+    useGlobalSystemPromptStore.setState({ systemPrompt: "Local" });
+    if (migration) {
+      account = empty;
+      const stop = startClientPreferencesSync();
+      await elapse(100);
+      stop();
+    } else {
+      markPending(["globalSystemPrompt"], ["systemPrompt"]);
+    }
+    account = { ...empty, globalSystemPrompt: { systemPrompt: "Remote" } };
+    const stop = startClientPreferencesSync();
+    await settle();
+    stop();
+    assert.deepEqual(puts[0].globalSystemPrompt, migration ? {} : { systemPrompt: "Local" });
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, migration ? "Remote" : "Local");
+  });
+}
+
 test("resetting preferences clears both prompt fields on the account after reload", async () => {
   freshBrowser();
   markPending(["globalSystemPrompt"], true);

@@ -199,7 +199,7 @@ export function GlobalSystemPromptSection() {
           setDrafts({
             promptBase: editBase(next.over),
             systemPromptEditor: next.systemPrompt === undefined && draft !== null
-              ? { ...next, systemPrompt }
+              ? { ...next, systemPrompt: next.over?.systemPrompt ?? systemPrompt }
               : next,
           });
         }}

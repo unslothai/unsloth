@@ -315,8 +315,7 @@ export function startClientPreferencesSync(): () => void {
   let cancelled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const touched = readPending();
-  let promptEdited = touched.globalSystemPrompt === true &&
-    same(all.globalSystemPrompt.read(), all.globalSystemPrompt.fallback);
+  let promptEdited = !!touched.globalSystemPrompt && !touched.promptMigration;
   const restoreKey = accountDatabaseName("unsloth_client_prefs_restore");
   const previousRestore = localStorage.getItem(restoreKey);
   const initialPrompt = beginPromptRead();
@@ -328,7 +327,7 @@ export function startClientPreferencesSync(): () => void {
     touched[section] = addPending(touched[section], fields);
     if (!loaded) duringLoad[section] = addPending(duringLoad[section] ?? false, fields);
     edits++;
-    markPending([section], fields);
+    markPending([section], fields, section === "globalSystemPrompt" && !promptEdited);
   };
 
   const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);

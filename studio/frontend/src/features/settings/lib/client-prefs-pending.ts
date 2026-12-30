@@ -20,29 +20,32 @@ export type PendingSection = (typeof PENDING_SECTIONS)[number];
 // true means all fields.
 export type PendingFields = true | string[];
 export type Pending = Record<PendingSection, PendingFields | false>;
+type StoredPending = Pending & { promptMigration?: boolean };
 
 const pendingKey = () => accountDatabaseName("unsloth_client_prefs_pending");
 
-export function readPending(): Pending {
+export function readPending(): StoredPending {
   let saved: Record<string, unknown> | null = null;
   try {
     saved = JSON.parse(localStorage.getItem(pendingKey()) ?? "{}");
   } catch {
     // nothing pending
   }
-  return Object.fromEntries(
+  const pending = Object.fromEntries(
     PENDING_SECTIONS.map((section) => {
       const value = saved?.[section];
       const fields =
         Array.isArray(value) && value.every((key) => typeof key === "string");
       return [section, value === true || fields ? value : false];
     }),
-  ) as Pending;
+  ) as StoredPending;
+  if (saved?.promptMigration === true && pending.globalSystemPrompt) pending.promptMigration = true;
+  return pending;
 }
 
-export function writePending(pending: Pending): void {
+export function writePending(pending: StoredPending): void {
   try {
-    if (Object.values(pending).some((value) => value !== false)) {
+    if (PENDING_SECTIONS.some((section) => pending[section] !== false)) {
       localStorage.setItem(pendingKey(), JSON.stringify(pending));
     } else {
       localStorage.removeItem(pendingKey());
@@ -62,9 +65,14 @@ export function addPending(
 export function markPending(
   sections: readonly PendingSection[],
   value: PendingFields | false,
+  migration = false,
 ): void {
   const pending = readPending();
   for (const section of sections) {
+    if (section === "globalSystemPrompt") {
+      if (!migration) delete pending.promptMigration;
+      else if (!pending.globalSystemPrompt) pending.promptMigration = true;
+    }
     pending[section] = value === false ? false : addPending(pending[section], value);
   }
   writePending(pending);

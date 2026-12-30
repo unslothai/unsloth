@@ -313,6 +313,27 @@ function holdSave() {
   return finish;
 }
 
+test("editing variables in the reopened dialog keeps the submitted inline prompt", async () => {
+  const first = await reopen(sections.prompt);
+  await first.type("submitted");
+  const finish = holdSave();
+  await first.click("save");
+  first.close();
+  const next = await reopen(sections.prompt);
+  const editor = () => next.find("SystemPromptEditorDialog")[0].props;
+  const over = { systemPrompt: editor().systemPrompt, systemVariables: "" };
+  assert.equal(over.systemPrompt, "submitted");
+  editor().onDraftChange({ over, systemVariables: "{}" });
+  await next.settle();
+  finish();
+  await next.settle();
+  editor().onOpenChange(false);
+  await next.settle();
+  await next.click("save");
+  assert.equal(saved.prompt, "submitted");
+  assert.deepEqual(writes.at(-1), { systemPrompt: "submitted", systemVariables: "{}" });
+});
+
 test("a reopened prompt draft can revert a completed save", async () => {
   const first = await reopen(sections.prompt);
   await first.type("submitted");
