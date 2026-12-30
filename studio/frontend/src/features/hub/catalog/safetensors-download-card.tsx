@@ -262,7 +262,9 @@ export function SafetensorsDownloadCard({
     : assetRuntime && installed
       ? knownBytes
       : modelTotalBytes;
-  const sizeLabel = !installed && planned === undefined
+  // Without a plan the size of the download is not known; the repository's would be wrong.
+  const unknown = Boolean(assetRuntime) && !discovering && !planned;
+  const sizeLabel = !installed && unknown
     ? null
     : !installed && plannedBytes
       ? formatDownloadBytes(plannedBytes)

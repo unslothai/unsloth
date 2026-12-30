@@ -144,6 +144,7 @@ export function useRequiredAssetsDownload({
     try {
       const p = await (dense ? fetchPlan(inventoryVersion, true) : resolvePlan());
       if (sequence.current !== id) return;
+      if (!dense) setKnown({ asked: resolvePlan, plan: p });
       const entries = p.entries.map((e) => ({
         repoId: e.repo_id,
         files: e.files,

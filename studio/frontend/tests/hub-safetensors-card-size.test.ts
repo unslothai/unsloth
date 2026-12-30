@@ -122,8 +122,9 @@ test("files that are already here are taken off the size", () => {
   assert.match(card({ assetRuntime: "video" }, { required_bytes: 53.2e9, total_bytes: 5.2e9 }).text, / 5\.2 GB /);
 });
 
-test("no wrong size is shown while the plan is asked for", () => {
-  assert.equal(card({ assetRuntime: "images" }, undefined).text, "Safetensors Download");
+test("no wrong size is shown while the plan is asked for, or when it cannot be had", () => {
+  for (const plan of [undefined, null])
+    assert.equal(card({ assetRuntime: "images" }, plan).text, "Safetensors Download");
 });
 
 test("a model with nothing left to download has no Download button", () => {
@@ -131,8 +132,8 @@ test("a model with nothing left to download has no Download button", () => {
   assert.equal(text, "On device Safetensors");
 });
 
-test("without a plan, and for a chat model, the repository is what Download fetches", () => {
-  for (const [assetRuntime, plan] of [["images", null], ["images", { required_bytes: 0, total_bytes: 0 }], [undefined, undefined]] as const) {
+test("with an empty plan, and for a chat model, the repository is what Download fetches", () => {
+  for (const [assetRuntime, plan] of [["images", { required_bytes: 0, total_bytes: 0 }], [undefined, undefined]] as const) {
     const { text, seen } = card({ assetRuntime }, plan);
     assert.equal(text, "Safetensors 204 GB Download");
     assert.equal(seen.choices, undefined);
