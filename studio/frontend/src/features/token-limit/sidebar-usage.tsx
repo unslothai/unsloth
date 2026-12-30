@@ -35,12 +35,17 @@ import { isCloudConnection } from "./cloud-connection";
 import { type LimitDialog, LimitDialogs } from "./limit-dialogs";
 import { LimitMeters, periodAndReset } from "./limit-meters";
 import { continueStoppedReply } from "./stopped-reply";
-import { useTokenLimit, useTokenLimitIsOn } from "./store";
+import {
+  useTokenLimit,
+  useTokenLimitIsOn,
+  useTokenLimitSettled,
+} from "./store";
 import { SubscriptionMeters } from "./subscription-meters";
 import {
   currentWindows,
   refreshSubscriptionUsage,
   useSubscriptionUsage,
+  useSubscriptionsSettled,
   useWatchSubscriptionUsage,
   windowLabel,
   windowPercent,
@@ -71,7 +76,10 @@ export function SidebarUsage(): ReactElement | null {
   const connected = useSubscriptionUsage();
   useWatchSubscriptionUsage(connected);
   useTimeFormat();
-  const visible = useSidebarUsageShown();
+  const limitSettled = useTokenLimitSettled();
+  const subscriptionsSettled = useSubscriptionsSettled(connected);
+  const visible =
+    useSidebarUsageShown() && limitSettled && subscriptionsSettled;
   const { isMobile, state, setOpenMobile } = useSidebar();
   const trigger = useRef<HTMLButtonElement>(null);
   const [shown, setShown] = useState(false);
