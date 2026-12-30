@@ -16,6 +16,7 @@ def _source() -> str:
 
 
 def _arguments(call: str) -> dict[str, str]:
+    """Each argument of the `name({ ... })` a text starts with, on however many lines it is written."""
     text = re.sub(r"/\*.*?\*/|//[^\n]*", "", call, flags = re.S)
     parts, depth = [""], 0
     for char in text[text.index("({") + 2 :]:
