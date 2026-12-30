@@ -918,7 +918,6 @@ Q8_ALONE = (*Q8, "--spec-type", "none")
 Q4_8 = ("Q4_K_XL", 7300, "32768", "1024", "512", (*Q8_ALONE, *LOCKED))
 IQ3_8 = ("IQ3_XXS", 6900, *Q4_8[2:])
 PARTIAL = {"LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "224"}
-# The plan would leave less than 256 MiB.
 LOW_REST = ("288", "224")
 
 
@@ -976,7 +975,6 @@ def test_qwen4_keeps_256_mib_beside_its_long_prompts(tmp_path, monkeypatch, laun
     (tmp_path / "old").mkdir()
     old = _build(tmp_path / "old", FLOOR_LIBS)
     args, free = _qwen4(*launch), launch[1]
-    # Only the rule for launches that would leave too little free.
     low = want == LOW_REST and free < 15360
 
     def env_of(
@@ -3743,7 +3741,6 @@ def test_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
         kw["env"] = {**PARTIAL, **kw.get("env", {})}
         return _run(binary, _qwen4(*launch), **kw)[1]
 
-    # Its --fit-target of 512 gets the room without the switches too.
     low = lc._prompt_rest_too_low(_qwen4(*launch), PARTIAL, int(room[POOL]), int(room[GRAPHS]))
     want = {**room, CHAIN: "1", EXPERTS_AT: "1"}
     on_rtx_50 = launch[1:3] == (11700, "131072")
@@ -4080,7 +4077,6 @@ def test_a_16_gb_card_with_a_desktop_keeps_the_room_too(tmp_path, linux):
     binary = _build(
         tmp_path, {"libllama.so.1.1.1": (FLOOR, CHAIN), "libggml-cuda.so.1.2.0": (GRAPHS,)}
     )
-    # Up to 14,848 MiB the rule for launches that would leave too little sets the same room.
     for free, on in (
         (13312, False),
         (13313, True),
@@ -6475,7 +6471,6 @@ def test_experts_partly_iq4_xs_get_the_prompt_chain_on_a_16_gb_rtx_50(tmp_path, 
         base = dict(PARTIAL, **case.get("env", {}))
         env = b._pin_opt_in_spawn_env(cmd, base, (0,), user_args = user) or base
         out = b._cache_fit_target_spawn_argv(cmd, env, (0,), user)
-        # Without the chain, the rule for launches that would leave too little free sets the room alone.
         room = not {"typed", "user", "off"} & set(case)
         want = {**(ROOM_16 if room else {}), **({CHAIN: "1", EXPERTS_AT: "1"} if on else {})}
         assert {k: v for k, v in env.items() if k not in base} == want, case

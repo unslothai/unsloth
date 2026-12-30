@@ -99,14 +99,12 @@ SMALL = {"cuda_card": H.CUDA_CARDS[8], "total_mib": 8192, "free_mib": 6500}
 LOW = {
     "low_q4": ("qwen4_35b_a3b_q4kxl_v35|v16", DESKTOP),
     "low_q4_one": ("qwen4_35b_a3b_q4kxl_v35|v16", {**DESKTOP, "n_parallel": 1}),
-    # Lending K/V memory was measured with 16-bit K/V only at this free memory.
     "low_q4_8bit": (
         "qwen4_35b_a3b_q4kxl_v35|v16",
         {**DESKTOP, "cuda_card": ("NVIDIA GeForce RTX 5070 Ti", "12.0"), "kv": "q8_0"},
     ),
     "low_iq3": ("qwen4_35b_a3b_iq3xxs_v35|v16", {**DESKTOP, "free_mib": 14000}),
 }
-# Enough room, or a card that was not measured.
 ROOMY = {
     "roomy_iq3": ("qwen4_35b_a3b_iq3xxs_v35|v16", DESKTOP),
     "low_8gb": ("qwen4_35b_a3b_q4kxl_v35|v8", SMALL),
