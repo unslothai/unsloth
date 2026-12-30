@@ -395,6 +395,7 @@ import {
   type Int8AttentionChoice,
 } from "@/lib/int8-attention";
 import {
+  askedModelName,
   diffusionPipelineLoadTarget,
   canChooseImageEncoder,
   needsOnlyAssets,
@@ -5078,7 +5079,7 @@ export function ImagesPage({
                   planOffer,
                 );
             const choice = agreed === planKey(entries) ? { plan, entries, upgrade: false } : await requestConsent({
-              model: opts.displayRepoId ?? repoId,
+              model: askedModelName(repoId, opts, source),
               plan,
               entries,
               offers,

@@ -377,6 +377,7 @@ import {
   type Int8AttentionChoice,
 } from "@/lib/int8-attention";
 import {
+  askedModelName,
   diffusionPipelineLoadTarget,
   diffusionStagingEntries,
   needsOnlyAssets,
@@ -3340,7 +3341,7 @@ function VideoGenerator({
           const agreed = agreedOffer.current;
           agreedOffer.current = null;
           const companionsOnly = needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser);
-          const offers = opts.displayRepoId || opts.baseRepo || companionsOnly
+          const offers = opts.displayRepoId || opts.baseRepo || companionsOnly || source !== "hub"
             ? null
             : await offersOf(
                 { repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
@@ -3355,7 +3356,7 @@ function VideoGenerator({
                 },
               );
           const choice = agreed === JSON.stringify(entries) ? { plan, entries, upgrade: false } : await requestConsent({
-            model: opts.displayRepoId ?? repoId,
+            model: askedModelName(repoId, opts, source),
             plan,
             entries,
             offers,

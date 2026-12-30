@@ -15,6 +15,7 @@ import { pickReleasedWhileNewest } from "../src/features/images/lib/generate-gat
 import type { DownloadOffer } from "../src/features/media-catalog/download-offers.ts";
 import { createPickGuard } from "../src/lib/diffusion-gguf-pick.ts";
 import {
+  askedModelName,
   canChooseImageEncoder,
   diffusionStagingEntries,
   needsOnlyAssets,
@@ -140,6 +141,7 @@ function setup(
       prompts.push(request);
       return options.choose ? options.choose(request) : { ...request, upgrade: false };
     },
+    askedModelName,
     canChooseImageEncoder,
     needsOnlyAssets,
     agreedOffer,
