@@ -61,6 +61,9 @@ def _linux(monkeypatch, tmp_path):
     _pci(monkeypatch, tmp_path, ("0x8086", "0x56a0", "0x030000"))
     plenty = type("Usage", (), {"free": 100 * 1024**3})()
     monkeypatch.setattr(stack.shutil, "disk_usage", lambda _path: plenty)
+    # The restore deletes a half copied torch: never the one these tests run beside.
+    site = str(tmp_path / "site")
+    monkeypatch.setattr(stack.sysconfig, "get_path", lambda _name: site)
     stack._invalidate_torch_runtime_probe()
     yield
     stack._invalidate_torch_runtime_probe()
@@ -497,7 +500,6 @@ def test_a_restore_first_removes_a_half_copied_torch(monkeypatch, tmp_path):
     site = tmp_path / "site"
     for name in ("torch", "torchvision"):
         (site / name).mkdir(parents = True)
-    monkeypatch.setattr(stack.sysconfig, "get_path", lambda _key: str(site))
     monkeypatch.setattr(stack, "_torch_trio_versions", lambda: {"torchvision": "0.25.0+xpu"})
     seen = []
     monkeypatch.setattr(
