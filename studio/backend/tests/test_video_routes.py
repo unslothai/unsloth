@@ -577,6 +577,34 @@ def test_a_page_that_shows_another_model_gets_no_clip_of_it(client, monkeypatch)
     assert client.post(url, json = {"prompt": "c"}).status_code == 200
 
 
+def test_a_clip_is_not_queued_for_the_model_another_window_is_loading(client):
+    _shared_setup_1(client)
+    url = "/api/inference/video/generate"
+    shown = client.get("/api/inference/video/status").json()["model_ref"]
+    backend = video_module.get_video_backend()
+    backend.loaded, backend.loading = False, ("unsloth/other-video-model",)
+    refused = client.post(url, json = {"prompt": "a"}, params = {"expect_model": shown})
+    assert refused.status_code == 409 and "The video model changed" in refused.json()["detail"]
+    assert client.get("/api/inference/video/queue").json()["jobs"] == []
+
+
+def test_a_video_model_swapped_in_after_the_check_is_refused(client, monkeypatch):
+    _shared_setup_1(client)
+    shown = client.get("/api/inference/video/status").json()["model_ref"]
+    backend = video_module.get_video_backend()
+    start = video_routes._start_page_video
+
+    async def swapped(*args, **kwargs):
+        backend._state.repo_id = "unsloth/other-video-model"
+        return await start(*args, **kwargs)
+
+    monkeypatch.setattr(video_routes, "_start_page_video", swapped)
+    refused = client.post(
+        "/api/inference/video/generate", json = {"prompt": "a"}, params = {"expect_model": shown}
+    )
+    assert refused.status_code == 409 and "model changed" in refused.json()["detail"]
+
+
 def test_generate_accepts_a_half_specified_size_without_a_keyframe(client):
     """A half-given size is only ambiguous with a keyframe; the route must accept it without one."""
     backend = video_module.get_video_backend()

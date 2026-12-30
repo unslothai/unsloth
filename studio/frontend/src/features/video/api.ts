@@ -394,7 +394,6 @@ export async function generateVideo(
   body: VideoGenerateRequest,
   expectModel?: string | null,
 ): Promise<VideoGenerateResponse> {
-  // Refused then when another window or device has loaded another model.
   const query = expectModel ? `?expect_model=${encodeURIComponent(expectModel)}` : "";
   const response = await authFetch(`/api/inference/video/generate${query}`, {
     method: "POST",

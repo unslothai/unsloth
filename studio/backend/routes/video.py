@@ -1246,11 +1246,10 @@ async def generate_video(
                 else uuid.uuid4().hex
             )
             return await _generate_with_connection(request, video_id)
+        pinned = None
         if expect_model is not None:
-            status = await asyncio.to_thread(_video_backend().status)
-            if status.get("loaded") and _model_ref(status) != expect_model:
-                raise HTTPException(status_code = 409, detail = model_changed_msg("video"))
-        return await _generate_here(request, current_subject, hf_token, uuid.uuid4().hex)
+            pinned = await asyncio.to_thread(_require_expected_video_model, expect_model)
+        return await _generate_here(request, current_subject, hf_token, uuid.uuid4().hex, pinned)
 
     if request.request_id:
         return await _answered_once(request.request_id, start, hosted = bool(request.generator))
@@ -1263,17 +1262,40 @@ def _model_ref(status: dict) -> str:
     return ":".join(filter(None, (model_id(status), status.get("h3_task"))))
 
 
+def _require_expected_video_model(expect_model: str) -> Optional[tuple]:
+    """The checked model, for the start or the queue to pin; None when nothing is loaded."""
+    backend = _video_backend()
+    snapshot, state = backend.generation_snapshot()
+    status = backend.status()
+    # While another model loads nothing is resident, and the clip would wait for that one.
+    changed = (
+        _model_ref(status) != expect_model if status.get("loaded") else backend.loading_repo_ids()
+    )
+    if changed:
+        raise HTTPException(status_code = 409, detail = model_changed_msg("video"))
+    return _resident_identity(snapshot, state) if state is not None else None
+
+
 async def _generate_here(
-    request: VideoGenerateRequest, current_subject: str, hf_token: Optional[str], video_id: str
+    request: VideoGenerateRequest,
+    current_subject: str,
+    hf_token: Optional[str],
+    video_id: str,
+    pinned_model: Optional[tuple] = None,
 ) -> VideoGenerateResponse:
     arrival = next(_arrivals)
     started, _ = await _start_now(
-        lambda: _start_page_video(request, current_subject, hf_token, video_id), arrival
+        lambda: _start_page_video(
+            request, current_subject, hf_token, video_id, pinned_model = pinned_model
+        ),
+        arrival,
     )
     if started:
         return VideoGenerateResponse(video_id = video_id)
     try:
-        return await _queue_page_video(request, current_subject, hf_token, video_id, arrival)
+        return await _queue_page_video(
+            request, current_subject, hf_token, video_id, arrival, pinned_model
+        )
     finally:
         _end_admission(arrival)
 
@@ -1284,6 +1306,7 @@ async def _queue_page_video(
     hf_token: Optional[str],
     video_id: str,
     arrival: int,
+    pinned_model: Optional[tuple] = None,
 ) -> VideoGenerateResponse:
     display = await asyncio.to_thread(_page_queue_display, request)
     entry = _QueuedVideo(
@@ -1307,7 +1330,7 @@ async def _queue_page_video(
         batch_guidance = display.batch_guidance,
         batch_fps = display.batch_fps,
         arrival = arrival,
-        pinned_model = display.pinned_model,
+        pinned_model = pinned_model or display.pinned_model,
         batch_shifts = display.batch_shifts,
         payload_bytes = _payload_bytes(request.model_dump()),
     )
