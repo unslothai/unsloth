@@ -558,10 +558,12 @@ from .import_fixes import (
     fix_transformers_torchao_checkpoint_message,
     patch_accelerate_recursively_apply,
 )
+from ._config_versions import fix_transformers_configs_of_other_versions
 
 fix_transformers5_legacy_config_types()
 # transformers >= 5.18 no longer stamps config._commit_hash; Unsloth pins loads and probes to it.
 fix_transformers_config_commit_hash()
+fix_transformers_configs_of_other_versions()
 # Must run first: guards PretrainedConfig before vLLM defines its config classes.
 fix_transformers5_bare_annotation_configs()
 # Must run before model imports so plain generate is covered.
@@ -685,6 +687,7 @@ patch_accelerate_recursively_apply()
 del fix_transformers5_bare_annotation_configs
 del fix_transformers5_legacy_config_types
 del fix_transformers_config_commit_hash
+del fix_transformers_configs_of_other_versions
 del fix_transformers_untrusted_config_fields
 del fix_transformers_chat_template_path_traversal
 del fix_transformers_tokenizer_config_vocab_file_override
@@ -1105,6 +1108,12 @@ from unsloth_zoo.rl_environments import (
 try:
     from ._accelerate_amp_scope import install_accelerate_amp_scope
     install_accelerate_amp_scope()
+except Exception:
+    pass
+
+try:
+    from ._full_clock import install_full_clock
+    install_full_clock()
 except Exception:
     pass
 

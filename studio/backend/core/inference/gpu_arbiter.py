@@ -372,10 +372,12 @@ def refuse_replacing_media(
     """``requested``: model paths the image or video load reads, never a display label."""
     if owner not in (DIFFUSION, VIDEO):
         return []
+    from core.inference.diffusion_families import canonical_base
     from core.inference.model_ids import hf_cache_repo_id
 
     def aliases(name: Optional[str]) -> set:
-        return {alias for alias in (name, hf_cache_repo_id(name) if name else None) if alias}
+        known = [alias for alias in (name, hf_cache_repo_id(name) if name else None) if alias]
+        return {*known, *(canonical_base(alias) for alias in known)}
 
     names = {alias for name in requested for alias in aliases(name)}
     try:

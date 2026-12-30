@@ -9,6 +9,7 @@ import importlib.util
 import json
 import math
 import os
+import random
 import sys
 import time
 from pathlib import Path
@@ -2925,7 +2926,9 @@ def _prepare_harness():
         "build_prompt_dataset": grpo.build_prompt_dataset,
         "GRPOConfigError": grpo.GRPOConfigError,
         "check_answers": getattr(grpo, "check_answers", None),
+        "unseen_options": getattr(grpo, "unseen_options", None),
         "GRPO_EVAL_MAX_PROMPTS": grpo.GRPO_EVAL_MAX_PROMPTS,
+        "hold_out_problems": getattr(grpo, "hold_out_problems", None),
     }
     module = ast.Module(
         body = [
@@ -3560,6 +3563,151 @@ def test_prepare_grpo_dataset_lists_the_options_of_a_class_label_after_the_passa
         g.build_prompt_dataset(rows.remove_columns("choices"), selector, answer_col)
 
 
+_COPA = {"premise": "It melted.", "question": "cause", "choice1": "Cold.", "choice2": "Heat."}
+_SIQA = {"context": "Read.", "question": "Why?", "answerA": "x", "answerB": "y", "answerC": "z"}
+_WINO = {"sentence": "The _ is small.", "option1": "yard", "option2": "shed"}
+
+
+@pytest.mark.parametrize(
+    "row, answers, prompt",
+    [
+        ({**_COPA, "idx": 3}, {"label": [0, 1]}, "It melted.\n\ncause\n\n0. Cold.\n1. Heat."),
+        (_SIQA, {"label": [0, 1, 2]}, "Read.\n\nWhy?\n\n0. x\n1. y\n2. z"),
+        (_SIQA, {"label": [1, 2, 3]}, "Read.\n\nWhy?\n\n1. x\n2. y\n3. z"),
+        (_WINO, {"answer": ["1", "2"]}, "The _ is small.\n\n1. yard\n2. shed"),
+        (
+            {"goal": "Boil it", "sol1": "in a pot", "sol2": "in a hat"},
+            {"label": [0, 1]},
+            "Boil it\n\n0. in a pot\n1. in a hat",
+        ),
+        (
+            {"startphrase": "She", "sent1": "x", "ending0": "a b", "ending1": "c d"},
+            {"label": [0, 1]},
+            "She\n\n0. a b\n1. c d",
+        ),
+        (
+            {"question": "Which?", "A": "x", "B": "y", "C": "z", "D": None},
+            {"answer": ["A", "C"]},
+            "Which?\n\nA. x\nB. y\nC. z",
+        ),
+    ],
+    ids = ["copa", "siqa", "siqa from 1", "winogrande", "piqa", "swag", "letters"],
+)
+def test_grpo_prompts_list_the_options_of_numbered_columns(row, answers, prompt):
+    ((name, values),) = answers.items()
+    rows = _dataset([{**row, name: value} for value in values])
+    host = _prepare_harness()
+    info, held = host._prepare_grpo_dataset(rows, _grpo(), eval_dataset = rows.select([1]))
+    assert [p[-1]["content"] for p in info["dataset"]["prompt"]] == [prompt] * len(values)
+    assert info["dataset"]["answer"] == [str(value) for value in values]
+    assert held[0] == info["dataset"][1]
+    assert not any("warning" in update for update in host.progress)
+
+
+def test_grpo_eval_rows_need_every_option_column():
+    g = _grpo_module()
+    rows = _dataset([{**_SIQA, "label": i} for i in range(3)])
+    _, columns, answer = g.build_prompt_dataset(rows)
+    with pytest.raises(g.GRPOConfigError, match = "answerB"):
+        g.build_prompt_dataset(rows.remove_columns("answerB"), columns, answer)
+
+
+@pytest.mark.parametrize(
+    "rows, hidden",
+    [
+        ([{**_COPA, "label": 1}] * 2, "'choice1', 'choice2'"),
+        ([{**_COPA, "label": i} for i in (0, 1, 2)], "'choice1', 'choice2'"),
+        (
+            [
+                {"question": f"q{i}?", "sentence": f"fact number {i}", "label": i % 2}
+                for i in range(4)
+            ],
+            "'sentence'",
+        ),
+    ],
+    ids = ["numbering unknown", "label without an option", "other text column"],
+)
+def test_grpo_says_when_the_prompt_hides_what_the_answer_names(rows, hidden):
+    host = _prepare_harness()
+    info, _ = host._prepare_grpo_dataset(_dataset(rows), _grpo())
+    assert info["dataset"][0]["prompt"][-1]["content"] == rows[0]["question"]
+    (warning,) = [update["warning"] for update in host.progress if "warning" in update]
+    assert f"does not see {hidden}." in warning
+    host = _prepare_harness()
+    info, _ = host._prepare_grpo_dataset(_dataset(rows), _grpo(prompt_column = "question"))
+    assert info["dataset"][0]["prompt"][-1]["content"] == rows[0]["question"]
+    assert not any("warning" in update for update in host.progress)
+
+
+def test_grpo_does_not_show_reference_solutions_or_warn_about_plain_answers():
+    g = _grpo_module()
+    rows = _dataset(
+        [
+            {
+                "problem": f"{i} + 1?",
+                "solution1": f"It is {i + 1}",
+                "solution2": f"So {i + 1}",
+                "answer": i + 1,
+            }
+            for i in range(30)
+        ]
+    )
+    mapped, selector, answer = g.build_prompt_dataset(rows)
+    assert (selector, answer) == ("problem", "answer")
+    assert mapped[3]["prompt"][-1]["content"] == "3 + 1?"
+    assert g.unseen_options(rows, selector, answer) is None
+    reviews = _dataset([{"prompt": f"p {i}", "label": i % 2, "source": "web"} for i in range(4)])
+    assert g.unseen_options(reviews, "prompt", "label") is None
+    with pytest.raises(g.GRPOConfigError, match = "Could not find a prompt column"):
+        g.build_prompt_dataset(_dataset([{**_WINO, "answer": "1"}]))
+
+
+@pytest.mark.parametrize("cast", [int, str])
+@pytest.mark.parametrize("first", [0, 1])
+@pytest.mark.parametrize("parsed", [1.0, 0.7])
+@pytest.mark.parametrize("end", ["\\boxed{%d}", "it is %d."])
+def test_grpo_never_shows_worked_solutions_of_small_numeric_answers(cast, first, parsed, end):
+    g = _grpo_module()
+    rows = []
+    for i in range(20):
+        answer = first + i % 2
+        last = end % answer if i < 20 * parsed else "the value above."
+        rows.append(
+            {
+                "problem": f"Remainder of {i}?",
+                "solution1": f"Halve it, so {last}",
+                "solution2": f"Look at the last digit, so {last}",
+                "answer": cast(answer),
+            }
+        )
+    rows = _dataset(rows)
+    mapped, selector, answer_col = g.build_prompt_dataset(rows)
+    assert (selector, answer_col) == ("problem", "answer")
+    assert [p[-1]["content"] for p in mapped["prompt"]] == rows["problem"][:]
+    assert g.unseen_options(rows, selector, answer_col) is None
+
+
+def test_grpo_preview_warns_only_about_what_ten_rows_can_show():
+    g = _grpo_module()
+    assert g.auto_columns_warning(_dataset([{**_COPA, "label": 1}])) is None
+    assert g.auto_columns_warning(_dataset([{"text": "x"}])) is None
+    rows = [
+        {"question": f"q{i}?", "sentence": f"fact number {i}", "label": i % 2} for i in range(4)
+    ]
+    assert "'sentence'" in g.auto_columns_warning(_dataset(rows))
+
+
+def test_grpo_preview_check_writes_nothing_next_to_the_dataset(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    rows = [
+        {"question": f"q{i}?", "sentence": f"fact number {i}", "label": i % 2} for i in range(4)
+    ]
+    _dataset(rows).save_to_disk(tmp_path)
+    before = sorted(tmp_path.iterdir())
+    assert _grpo_module().auto_columns_warning(datasets.load_from_disk(tmp_path))
+    assert sorted(tmp_path.iterdir()) == before
+
+
 def test_prepare_grpo_dataset_keeps_alpaca_instructions():
     dataset = pytest.importorskip("datasets").Dataset.from_list
     train = dataset(
@@ -3861,6 +4009,106 @@ def test_prepare_grpo_dataset_holds_out_train_prompts_when_asked():
     assert len(info["dataset"]) + len(eval_mapped) == 400
     held_out = {row["prompt"][-1]["content"] for row in eval_mapped}
     assert not held_out & {row["prompt"][-1]["content"] for row in info["dataset"]}
+
+
+def _split_grpo(rows, eval_dataset = None):
+    host = _prepare_harness()
+    info, evaluation = host._prepare_grpo_dataset(
+        _dataset(rows), _grpo(), eval_dataset = eval_dataset, split_for_eval = eval_dataset is None
+    )
+    warnings = [p["warning"] for p in host.progress if "warning" in p]
+    return list(info["dataset"]), None if evaluation is None else list(evaluation), warnings
+
+
+def _problems(rows):
+    return {json.dumps([row["prompt"], row.get("tools")]) for row in rows}
+
+
+def test_a_problem_with_several_solutions_is_either_trained_on_or_evaluated():
+    # Every fourth problem has two or three rows, each with another answer.
+    rows = [
+        {"question": f"q{i}", "answer": f"#### {k}"}
+        for i in range(1000)
+        for k in range(1 if i % 4 else 2 + i % 3)
+    ]
+    random.Random(0).shuffle(rows)
+    train, evaluation, warnings = _split_grpo(rows)
+    assert len(evaluation) == _grpo_module().GRPO_EVAL_MAX_PROMPTS
+    assert not _problems(train) & _problems(evaluation)
+    from core.training.eval_dataset import split_dataset_for_evaluation
+
+    before, _ = split_dataset_for_evaluation(_dataset(rows))
+    evaluated = {row["prompt"][-1]["content"] for row in evaluation}
+    # Only the evaluated problems' other rows are gone, and the rest keeps its order.
+    kept = [
+        (row["question"], row["answer"][5:]) for row in before if row["question"] not in evaluated
+    ]
+    assert [(row["prompt"][-1]["content"], row["answer"].split()[-1]) for row in train] == kept
+    assert 0 < len(before) - len(train) <= len(rows) // 20
+    assert [
+        w
+        for w in warnings
+        if w.startswith(f"Left {len(before) - len(train)} of {len(rows):,} rows out")
+    ]
+
+
+def test_a_split_without_repeats_is_the_same_as_before():
+    from core.training.eval_dataset import split_dataset_for_evaluation
+
+    train, evaluation, warnings = _split_grpo(_qa_rows(3000))
+    before, held = split_dataset_for_evaluation(_dataset(_qa_rows(3000)))
+    questions = lambda rows: [row["prompt"][-1]["content"] for row in rows]
+    assert questions(train) == before["question"][:]
+    assert questions(evaluation) == held["question"][:64]
+    assert not warnings
+
+
+def test_problems_with_too_many_rows_stay_in_training():
+    # A twentieth of 2,000 rows is held out; giving up the 1,500 copies of q0 for that would cost the training.
+    rows = _qa_rows(500) + [{"question": "q0", "answer": str(i)} for i in range(1500)]
+    train, evaluation, _ = _split_grpo(rows)
+    assert not _problems(train) & _problems(evaluation) and len(evaluation) > 10
+    assert sum(row["prompt"][-1]["content"] == "q0" for row in train) > 1300
+
+    # One problem only: nothing can be held out, so no row is lost and the run says why it has no evaluation.
+    rows = [{"question": "same", "answer": str(i)} for i in range(48)]
+    train, evaluation, warnings = _split_grpo(rows)
+    assert len(train) == 48 and evaluation is None
+    assert [w for w in warnings if "no evaluation" in w and "separate evaluation file" in w]
+
+
+@pytest.mark.parametrize("problems", [1, 2, 4, 7, 16])
+def test_a_small_dataset_keeps_half_of_its_training_rows(problems):
+    # 16 of 32 rows are held out, so the 16 others could all repeat them.
+    train, evaluation, _ = _split_grpo(
+        [{"question": f"q{i % problems}", "answer": str(i)} for i in range(32)]
+    )
+    assert len(train) >= 8
+    assert not _problems(train) & _problems(evaluation or [])
+
+
+def test_an_evaluation_file_of_the_user_is_not_changed():
+    rows = [{"question": f"q{i % 50}", "answer": "4"} for i in range(200)]
+    train, evaluation, warnings = _split_grpo(rows, eval_dataset = _dataset(rows[:20]))
+    assert len(train) == 200 and len(evaluation) == 20 and not warnings
+
+
+def test_problems_are_compared_as_whole_chats():
+    def chat(*texts, system = None):
+        turns = [{"role": "system", "content": system}] if system else []
+        return turns + [
+            {"role": ("user", "assistant")[i % 2], "content": text} for i, text in enumerate(texts)
+        ]
+
+    # The same last turn after different chats, or under another system prompt, is another problem.
+    different = [chat(f"topic {i}", "ok", "and why?") for i in range(300)]
+    different += [chat("and why?", system = f"schema {i}") for i in range(300)]
+    train, evaluation, warnings = _split_grpo([{"prompt": p, "answer": "4"} for p in different])
+    assert len(train) == 570 and len(evaluation) == 30 and not warnings
+    train, evaluation, warnings = _split_grpo(
+        [{"prompt": p, "answer": str(k)} for p in different for k in range(2)]
+    )
+    assert not _problems(train) & _problems(evaluation) and len(evaluation) > 50 and warnings
 
 
 def test_prepare_grpo_dataset_without_evaluation_returns_no_eval():

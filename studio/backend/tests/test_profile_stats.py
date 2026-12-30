@@ -2618,3 +2618,20 @@ def test_delete_keeps_usage_outside_sqlite_integer_range(stats_db):
     before = _usage_view()
     studio_db.clear_chat_history()
     assert _usage_view() == before
+
+
+def test_a_store_without_forks_is_not_walked_for_them(stats_db):
+    start = datetime.now() - timedelta(hours = 1)
+    with closing(studio_db.get_connection()) as conn:
+        for chat in ("one", "two"):
+            _seed_thread(conn, chat, "m", [(start, _metadata(100, 50))])
+        conn.commit()
+        walks = []
+        conn.set_trace_callback(lambda sql: walks.append(sql) if "FROM ancestry" in sql else None)
+        assert profile_stats_db._fork_clones(conn) == ({}, {})
+        assert profile_stats_db._fork_clones(conn, {"one"}) == ({}, {})
+        assert walks == []
+    studio_db.fork_chat_thread("one", None, "fork", _ms(start) + 20000, iter("ab").__next__)
+    with closing(studio_db.get_connection()) as conn:
+        assert set(profile_stats_db._fork_clones(conn)[0]) == {"a", "b"}
+    assert _usage_view()["totals"]["totalTokens"] == 300
