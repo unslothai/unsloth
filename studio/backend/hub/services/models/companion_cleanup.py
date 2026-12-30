@@ -287,7 +287,6 @@ def _delete_impact_blocking(
     own_bases = companion_assets.required_companion_bases(
         [_SingleRepoScan(repos)] if repos else [],
     )
-    # Any other model, such as one for chat, shares no parts, so no folder is read for it.
     is_base = companion_assets.is_companion_base(repo_id)
     own = own_model_files(scans) if is_base or own_bases else OwnFiles()
     required_after = companion_assets.required_companion_bases(

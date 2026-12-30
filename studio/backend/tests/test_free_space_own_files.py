@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Free up space and Delete count the model files that lie outside the Hugging Face cache."""
-
 import asyncio
 import json
 from pathlib import Path
@@ -322,7 +320,6 @@ def test_a_released_pipeline_in_such_a_cache_keeps_the_hosted_files(pc):
     (
         ("mix", (PICK,), False),
         ("Qwen-Image-2.1", (PICK, "other.safetensors"), False),
-        # Listed without a task, so only a load by path tells what it holds.
         ("mix", (PICK, "other.safetensors"), True),
     ),
 )

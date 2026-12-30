@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Picture and video models outside the Hugging Face caches, which share the text encoders and VAEs in them."""
-
 from __future__ import annotations
 
 import asyncio
@@ -20,13 +18,11 @@ from utils.paths.scan_folder_health import unread_scan_path
 
 logger = get_logger(__name__)
 
-# Only what is shown may be this old: a delete always looks at the folders again.
 _REUSE_SECONDS = 120.0
 
 
 class OwnFiles(NamedTuple):
     files: tuple[OwnFile, ...] = ()
-    # Registered folders that could not be read at all, and folders below a readable one.
     unread: tuple[str, ...] = ()
     unread_parts: tuple[str, ...] = ()
 
@@ -47,7 +43,6 @@ def _key(folders: Iterable[dict]) -> tuple:
 
 
 def remember(rows: list, folders: Iterable[dict], started: float) -> None:
-    """The On Device listing hands its rows over, so opening Free up space reads no folder twice."""
     global _last
     with _lock:
         if _last is not None and _last.at > started:
@@ -70,7 +65,7 @@ def _listed_rows(folders: list[dict], fresh: bool) -> list:
 
 
 def _rows_of_typed_paths(rows: list) -> list:
-    """A path typed into the picker need not lie in a registered folder, so the loader records its folder."""
+    """Also reads recorded folders: a typed-in model path need not lie in a registered one."""
     from hub.services.models import catalog_classification, local_inventory
     from hub.services.models.catalog_classification import _LOADABLE_MEDIA_GGUF_TASKS
 
@@ -88,7 +83,7 @@ def _rows_of_typed_paths(rows: list) -> list:
             for row in here or ():
                 row.task = catalog_classification._local_model_task(row)
                 found.append(row)
-        except Exception as exc:  # noqa: BLE001 -- this folder was never registered
+        except Exception as exc:  # noqa: BLE001
             logger.debug("Could not read a folder a model was loaded from: %s", exc)
     return found
 
@@ -116,13 +111,12 @@ def _own_files(row) -> list[OwnFile]:
     is_file = path.is_file()
     folder = path.parent if is_file else path
     names = [path.name] if is_file else _picks(path, row.model_format)
-    # A copy of a Hub cache in the folder is named by its repository, not by a revision.
     shown = getattr(row, "_scan_model_id", None) or (path.name if is_file else None)
     found = []
     for name in names:
         try:
             family = local_pick_family(folder, name, video = row.task == _VIDEO_GEN_TASK)
-        except Exception as exc:  # noqa: BLE001 -- the loader asks the same question, so it cannot run
+        except Exception as exc:  # noqa: BLE001
             logger.warning("Could not tell the family of a local model file: %s", exc)
             continue
         if family is not None:
@@ -154,7 +148,6 @@ def own_model_files(cache_scans, *, fresh: bool = False) -> OwnFiles:
         row
         for row in rows
         if row.task in _LOADABLE_MEDIA_GGUF_TASKS
-        # cache_scans holds Studio's own caches, not one inside a registered folder.
         and (row.source != "hf_cache" or getattr(row, "_scan_root", None))
         and cached.isdisjoint(_and_parents(row.path))
     ]

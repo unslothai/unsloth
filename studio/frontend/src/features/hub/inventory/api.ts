@@ -425,9 +425,7 @@ export interface DeleteImpact {
   own_parts?: CachedCopyInfo[];
   /** Copies that must be deleted with this one, in the order the server deletes them. */
   delete_with?: CachedCopyInfo[];
-  /** The part of blocked_by that is files in the user's own folders. */
   own_files_blocking?: string[];
-  /** Model folders that cannot be read now, so nothing in them was counted. */
   unread_folders?: string[];
 }
 
@@ -435,7 +433,6 @@ export interface OrphanCompanions {
   companions: CachedCopyInfo[];
   total_bytes: number;
   unread_folders?: string[];
-  /** Nothing is offered while a whole model folder cannot be read. */
   withheld?: boolean;
 }
 

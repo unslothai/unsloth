@@ -732,7 +732,6 @@ def _unsupported_media_reason(file: Optional[Path], family: Optional[str]) -> st
 
 
 def local_pick_family(folder: Path, name: Optional[str], *, video: bool):
-    """("image" or "video", its family) as the loader finds it, or None."""
     from core.inference.diffusion_families import detect_family_for_pick
     from core.inference.video import _resolve_load_family
 

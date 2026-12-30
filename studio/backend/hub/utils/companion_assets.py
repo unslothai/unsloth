@@ -23,7 +23,6 @@ logger = get_logger(__name__)
 _LINKS_FILENAME = "companion-assets.json"
 _LINKS_VERSION = 1
 _MAX_LINKS = 512
-# Folders that image models were loaded from by path.
 _FOLDERS_FILENAME = "companion-local-folders.json"
 _MAX_LOCAL_FOLDERS = 32
 _MAX_BASES_PER_CHECKPOINT = 16
@@ -32,8 +31,6 @@ _WRITE_LOCK = threading.Lock()
 
 
 class OwnFile(NamedTuple):
-    """A picture or video model outside the Hugging Face caches; ``file`` is None for a pipeline folder."""
-
     name: str
     folder: str
     file: Optional[str]
@@ -663,14 +660,13 @@ def required_companion_asset_files(
                     files.setdefault(_normalise(repo), set()).add(filename)
     for own in own_files:
         for repo, filename in _own_native_files(own):
-            # Files in a subfolder belong to no quant that a delete can name.
+            # Subfolder files are no quant a delete can name.
             if filename and "/" not in filename:
                 files.setdefault(_normalise(repo), set()).add(filename)
     return files
 
 
 def _own_native_files(own: OwnFile) -> set[tuple[str, str]]:
-    """The encoder and VAE files that the native engine fetches for this file."""
     if own.file is None:
         return set()
     if own.kind == "image":
@@ -702,7 +698,7 @@ def _own_file_bases(own: OwnFile) -> set[str]:
     named = named_variant_base(own.family, own.folder, own.file) or own.family.base_repo
     try:
         by_width = klein_base_for_pick(own.family, named, own.folder, own.file, allow_network = False)
-    except Exception as exc:  # noqa: BLE001 -- an unreadable header leaves the name
+    except Exception as exc:  # noqa: BLE001
         logger.debug("Could not read the width of %s: %s", own.name, exc)
         by_width = named
     return _bases_of(own.family, own.folder, own.file) | _with_mirrors({named, by_width})
@@ -1016,7 +1012,6 @@ def _add_hosted_dependents(
         whole = _own_pipeline_reads_hosted(file)
         if file.file is None and not whole:
             continue
-        # A path is no repository id, so these keys meet no repository.
         key = os.path.join(file.folder, file.file or "")
         depend(key, file.name, {(file.kind, str(file.family.name))}, whole)
         if key.lower().endswith(".gguf"):
