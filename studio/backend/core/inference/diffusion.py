@@ -5691,7 +5691,6 @@ def _memory_beside_other_programs(
             or on_disk()
         ):
             return None
-        # Not ``memory``: it may count a model that has left since.
         return settled_snapshot_device_memory(target)
     except Exception as exc:  # noqa: BLE001
         logger.debug("diffusion.memory_beside_other_programs: not read: %s", exc)

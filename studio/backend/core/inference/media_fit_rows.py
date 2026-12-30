@@ -26,7 +26,6 @@ _RADEON = {
 _RADEON_SHARED = {"gfx1151": {_H3_VIDEO: 72.0, _H3_IMAGE: 72.0, _LTX25: 72.0}}
 # Max shared GiB off Linux: above it Auto loads untested bf16.
 _INT8_POOL_MAX = {_LTX25: 78.5}
-# bf16 on Windows was run with 96 of 128 GB set aside for the GPU (a pool of 107.9 GiB).
 _WINDOWS_BF16_POOL = {"gfx1151": {_LTX25: 100.0}}
 _INTEGRATED = frozenset("gfx90c gfx1035 gfx1036 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153".split())
 

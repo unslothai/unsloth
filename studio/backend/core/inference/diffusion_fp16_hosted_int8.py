@@ -268,7 +268,6 @@ def small_host_hosted_int8_reason(
     has_lora: bool = False,
     dense_on_disk: Optional[Callable[[], bool]] = None,
 ) -> Optional[str]:
-    """``dense_on_disk``: RAM freed during the download must not ask for the dense DiT that the plan left out."""
     try:
         if fam is None or has_lora or not _official_hub_base(fam, base):
             return None

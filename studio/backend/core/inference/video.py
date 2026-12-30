@@ -1978,7 +1978,6 @@ def _h3_preload_host_shortfall(target: Any, **placement: Any) -> Optional[str]:
 
 
 _h3_vulkan_card_declined = False
-# At least 4 GiB over the refused reading: the refusal may concern GPU-mapped memory.
 _H3_VULKAN_RETRY_BYTES = 4 << 30
 
 

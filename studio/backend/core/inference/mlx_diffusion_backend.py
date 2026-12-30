@@ -921,7 +921,6 @@ class MfluxRuntime:
         if not snapshot or getattr(model, "text_encoder", None) is None:
             return False
         path = Path(snapshot)
-        # Every size of a model uses the same encoder.
         if not path.exists() and not link_from_another_copy(path):
             tmp = path.with_name(path.name + ".partial.safetensors")
             try:

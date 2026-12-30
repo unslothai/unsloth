@@ -63,7 +63,6 @@ export function stagedDownloadRepoId(
   return largest?.repoId ?? fallback;
 }
 
-/** The snapshot a pipeline loads from although the plan is asked by Hub id. */
 export function pinnedPipelinePath(
   repoId: string,
   opts: { kind?: string | null; displayRepoId?: string },
