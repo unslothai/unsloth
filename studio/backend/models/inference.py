@@ -2556,6 +2556,9 @@ class LoadResponse(_InferenceRuntimeFields):
     is_lora: bool = Field(False, description = "Whether model is a LoRA adapter")
     is_gguf: bool = Field(False, description = "Whether model is a GGUF model (llama.cpp)")
     gguf_variant: Optional[str] = Field(None, description = "Loaded GGUF quantization")
+    native_load_id: Optional[str] = Field(
+        None, description = "Opaque identity of a native GGUF load whose path cannot be published."
+    )
     is_local_model: bool = Field(
         False, description = "Whether the loaded model came from a local filesystem path"
     )

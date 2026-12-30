@@ -4201,6 +4201,7 @@ from state.tool_approvals import (
 
 from core.inference.model_ids import (
     display_model_name,
+    hf_cache_repo_id,
     model_changed_msg,
     model_id_matches,
     public_model_id,
@@ -10715,6 +10716,7 @@ def _gguf_load_response(
         is_lora = False,
         is_gguf = True,
         gguf_variant = getattr(llama_backend, "hf_variant", None),
+        native_load_id = getattr(llama_backend, "_native_load_id", None),
         is_local_model = is_local_model,
         inference = _gguf_inference_config(
             llama_backend, inference_identifier or llama_backend.model_identifier or model
@@ -11174,6 +11176,7 @@ def _resolve_model_identifier_for_request(
     *,
     operation: str,
     resolved_ollama_path: Optional[str] = None,
+    consume: bool = True,
 ) -> tuple[str, str, bool]:
     if is_ollama_manifest_ref(request.model_path):
         if resolved_ollama_path is None:
@@ -11195,6 +11198,7 @@ def _resolve_model_identifier_for_request(
             expected_kind = "model",
             expected_path_type = "file",
             allowed_suffixes = (".gguf",),
+            consume = consume,
         )
     except NativePathLeaseError as exc:
         # Keep the actionable lease error, but redact paths.
@@ -11420,9 +11424,11 @@ async def _wait_for_model_switch_idle(
 
 
 def _llama_public_model_id(llama_backend, fallback: Optional[str] = None) -> Optional[str]:
+    identifier = getattr(llama_backend, "model_identifier", None)
     return (
         getattr(llama_backend, "_openai_advertised_id", None)
-        or public_model_id(getattr(llama_backend, "model_identifier", None))
+        or hf_cache_repo_id(identifier)
+        or public_model_id(getattr(llama_backend, "_native_display_label", None) or identifier)
         or public_model_id(fallback)
         or fallback
     )
@@ -11464,6 +11470,29 @@ def _llama_status_model_ids(llama_backend) -> "tuple[Optional[str], Optional[str
         # No label registered: report the public id, not the snapshot's sha.
         display_model_id = _llama_public_model_id(llama_backend) or display_model_id
     return display_model_id, (None if native_grant_backed else model_id)
+
+
+_native_model_labels: dict[tuple[str, str], str] = {}
+
+
+def _native_model_label(path: str, label: str) -> str:
+    account = current_account_id()
+    key = (account, os.path.normcase(path))
+    if key in _native_model_labels:
+        return _native_model_labels[key]
+    taken = {
+        name.casefold() for (owner, _), name in _native_model_labels.items() if owner == account
+    }
+    stem, suffix = os.path.splitext(label)
+    candidate = label
+    index = 1
+    while candidate.casefold() in taken:
+        index += 1
+        candidate = f"{stem} ({index}){suffix}"
+    if len(_native_model_labels) >= 10_000:
+        _native_model_labels.pop(next(iter(_native_model_labels)))
+    _native_model_labels[key] = candidate
+    return candidate
 
 
 def _llama_status_checkpoint_id(llama_backend) -> Optional[str]:
@@ -13057,6 +13086,8 @@ def _loaded_satisfies(requested: str) -> bool:
             for candidate in (
                 getattr(llama_backend, "model_identifier", None),
                 getattr(llama_backend, "_openai_advertised_id", None),
+                getattr(llama_backend, "_native_display_label", None),
+                getattr(llama_backend, "_native_load_id", None),
                 _llama_public_model_id(llama_backend),
             )
             if candidate
@@ -21312,10 +21343,13 @@ def _ollama_ref_for_link(model_path: str) -> Optional[str]:
 def _names_the_resident_gguf(llama_backend, model_path: str) -> bool:
     """/unload must accept the published repo id of a scan-folder GGUF, not only its directory (#13766)."""
     identifier = llama_backend.model_identifier
-    if (
-        identifier == model_path
-        or is_registered_native_path_label(identifier, model_path)
-        or _names_the_resident_model(identifier, model_path)
+    label = getattr(llama_backend, "_native_display_label", None)
+    if identifier == model_path or (
+        not label
+        and (
+            is_registered_native_path_label(identifier, model_path)
+            or _names_the_resident_model(identifier, model_path)
+        )
     ):
         return True
     # A load in flight can still carry the previous model's advertised id.
@@ -21325,6 +21359,8 @@ def _names_the_resident_gguf(llama_backend, model_path: str) -> bool:
 
     published = [
         getattr(llama_backend, "_openai_advertised_id", None),
+        label,
+        getattr(llama_backend, "_native_load_id", None),
         _llama_public_model_id(llama_backend),
     ]
     if _matches_any(model_path, published):
@@ -22963,6 +22999,12 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
     from utils.multi_model_settings import get_multi_model_enabled
 
     keeps = await asyncio.to_thread(get_multi_model_enabled)
+    if request.native_path_lease and not is_ollama_manifest_ref(request.model_path):
+        # Only the load itself consumes the lease.
+        path, _, _ = await asyncio.to_thread(
+            _resolve_model_identifier_for_request, request, operation = "load-model", consume = False
+        )
+        request = request.model_copy(update = {"model_path": path})
     requested = _model_key(request)
     slot = await _route_to_extra_slot(requested)
     beside = keeps and request.alongside and not _replaces_its_repo.get()
@@ -23672,6 +23714,8 @@ async def _load_model_impl(
         if native_access_deferred:
             await asyncio.to_thread(account_access.require_model_access, model_identifier)
 
+        if native_grant_backed:
+            model_log_label = _native_model_label(model_identifier, model_log_label)
         public_model_identifier = _public_model_identifier(request.model_path, model_identifier)
         request = await asyncio.to_thread(
             _careful_after_pc_restart,
@@ -27670,7 +27714,7 @@ def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[s
     if getattr(llama, "is_loaded", False):
         public = _llama_public_model_id(llama)
         if public:
-            checkpoints[public] = _llama_status_model_ids(llama)[1] or public
+            checkpoints[public] = _llama_status_checkpoint_id(llama) or public
             if getattr(llama, "hf_variant", None):
                 quant[public] = llama.hf_variant
     backend = _peek_inference_backend()
