@@ -32,6 +32,8 @@ _decompress_compressed_tensors_model = _load_functions(
     "_remove_same_device_compressed_tensors_offload",
     "_is_packed_int8_embedding",
     "_raise_out_of_memory",
+    "_accelerate_offload_hook",
+    "_is_compressed",
 )["_decompress_compressed_tensors_model"]
 
 
