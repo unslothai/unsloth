@@ -310,6 +310,7 @@ def test_every_pipeline_still_imports_once_triton_is_off():
         + _ASKED_THEN_OFF
         + """
 verdict = guard.ensure_triton_builds()
+torch.cuda.is_available = lambda: CARD  # no driver: the imports below must not ask for the pretended card
 import diffusers
 failed = {}
 for name in ("FluxPipeline", "QwenImagePipeline", "WanPipeline", "LTXPipeline"):
