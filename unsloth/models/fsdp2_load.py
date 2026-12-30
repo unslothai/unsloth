@@ -996,7 +996,7 @@ def _tag_modules_to_save_copies(model):
 
 def _tag_decompressed_chunks(model):
     for module in model.modules():
-        chunk = module.__dict__.get(_CT_CHUNK)
+        chunk = module.__dict__.pop(_CT_CHUNK, None)
         if chunk is None:
             continue
         start, stop = chunk["rows"]

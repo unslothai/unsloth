@@ -961,3 +961,148 @@ def test_leaky_kernels_are_still_found_after_fsdp2_sharded_loading(kernels):
     assert patch_hybrid_linear_attention_varlen(model) is False
     assert type(model.linear_attn.in_proj) is torch.nn.Linear
     assert model.linear_attn.in_proj.weight.shape[0] == 4
+
+
+def _sharded_model(**kernels):
+    return _as_fsdp2_sharded_loading_leaves_it(FakeHybrid(ProjectedGatedDeltaNet(**kernels)))
+
+
+def _tree(model):
+    modules = {n: id(m) for n, m in model.named_modules(remove_duplicate = False)}
+    return modules, {n: id(p) for n, p in model.named_parameters(remove_duplicate = False)}
+
+
+def _out_of_memory_at(monkeypatch, call):
+    made, skip_init = [], torch.nn.utils.skip_init
+
+    def limited(*args, **kwargs):
+        made.append(args)
+        if len(made) == call:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return skip_init(*args, **kwargs)
+
+    monkeypatch.setattr(torch.nn.utils, "skip_init", limited)
+    return made
+
+
+@pytest.mark.parametrize("call", [1, 2, 3])
+def test_running_out_of_memory_mid_swap_puts_every_real_layer_back(monkeypatch, call):
+    peft = pytest.importorskip("peft")
+    model = _sharded_model()
+    mixer = model.linear_attn
+    mixer.gate = mixer.in_proj  # one layer under two names
+    lora = peft.LoraConfig(r = 2, target_modules = ["in_proj", "out_proj"])
+    peft.inject_adapter_in_model(lora, model)
+    mixer.tied = torch.nn.Linear(8, 8, bias = False)
+    mixer.tied.weight = mixer.in_proj.base_layer.weight
+    before = _tree(model)
+    made = _out_of_memory_at(monkeypatch, call)
+    assert patch_hybrid_linear_attention_varlen(model) is False
+    assert len(made) == call
+    assert _tree(model) == before
+
+
+def test_lora_wrapped_and_shared_layers_pack_and_come_back():
+    peft = pytest.importorskip("peft")
+    model = _sharded_model()
+    model.linear_attn.gate = model.linear_attn.in_proj
+    lora = peft.LoraConfig(r = 2, target_modules = ["in_proj", "out_proj"])
+    peft.inject_adapter_in_model(lora, model)
+    before = _tree(model)
+    assert patch_hybrid_linear_attention_varlen(model) is True
+    assert _tree(model) == before
+
+
+class PackedLinear(torch.nn.Module):
+    """As transformers' GgufLinear: no nn.Linear, and this rank's part of the weight cannot run."""
+
+    def __init__(self, tagged):
+        super().__init__()
+        self.in_features = self.out_features = 8
+        self.weight_packed = torch.nn.Parameter(
+            torch.zeros(4, 8, dtype = torch.uint8), requires_grad = False
+        )
+        tag = {"world": 2, "rank": 0, "ranks": [0, 1], "rows": (0, 4)}
+        if tagged == "parameter":
+            self.weight_packed._unsloth_fsdp2_preload = tag
+        else:
+            self._unsloth_fsdp2_ct_chunk = tag
+
+    def forward(self, x):
+        raise RuntimeError("holds a part of the rows")
+
+
+@pytest.mark.parametrize("tagged", ["parameter", "module"])
+@pytest.mark.parametrize("kernels, packs", [({}, True), ({"scan": scan_leaky}, False)])
+def test_packed_formats_are_probed_with_whole_layers(tagged, kernels, packs):
+    model = FakeHybrid(ProjectedGatedDeltaNet(**kernels))
+    model.linear_attn.in_proj = packed = PackedLinear(tagged)
+    assert patch_hybrid_linear_attention_varlen(model) is packs
+    assert model.linear_attn.in_proj is packed
+
+
+def test_every_rank_probes_with_the_same_weights(monkeypatch):
+    drawn = []
+    swap = packing_module._swap_sharded_linears
+
+    def spy(module, swapped):
+        swap(module, swapped)
+        drawn.append([parent._modules[name].weight.clone() for parent, name, _ in swapped])
+
+    monkeypatch.setattr(packing_module, "_swap_sharded_linears", spy)
+    for rank in range(2):
+        model = _as_fsdp2_sharded_loading_leaves_it(FakeHybrid(ProjectedGatedDeltaNet()), rank)
+        torch.manual_seed(rank)
+        assert patch_hybrid_linear_attention_varlen(model) is True
+    assert len(drawn[0]) == 2 and all(torch.equal(a, b) for a, b in zip(*drawn, strict = True))
+
+
+@pytest.fixture
+def ranks(monkeypatch):
+    """Two ranks: records this one's votes, `other_fails` is the other's."""
+    from unsloth.models import _jit_checkpoint
+
+    state = SimpleNamespace(votes = [], other_fails = False)
+
+    def any_rank(dist, flag, group):
+        state.votes.append(flag)
+        return flag or state.other_fails
+
+    monkeypatch.setattr(_jit_checkpoint, "_world", lambda: "two ranks")
+    monkeypatch.setattr(_jit_checkpoint, "_any_rank", any_rank)
+    return state
+
+
+def test_a_rank_that_cannot_pack_makes_every_rank_pad(ranks):
+    ranks.other_fails = True
+    model = _sharded_model()
+    mixer = model.linear_attn
+    conv, scan = mixer.causal_conv1d_fn, mixer.chunk_gated_delta_rule
+    assert patch_hybrid_linear_attention_varlen(model) is False
+    assert ranks.votes == [False]
+    assert _untouched(model, conv, scan)
+
+
+def test_every_path_votes_once(monkeypatch, ranks):
+    """A rank that votes less often than the others leaves them waiting."""
+    model = _sharded_model()
+    assert patch_hybrid_linear_attention_varlen(model) is True
+    assert patch_hybrid_linear_attention_varlen(model) is True  # already installed
+    assert ranks.votes == [False, False]
+
+    ranks.votes.clear()
+    assert patch_hybrid_linear_attention_varlen(_sharded_model(scan = scan_leaky)) is False
+    monkeypatch.setenv(ENV, "0")
+    assert patch_hybrid_linear_attention_varlen(_sharded_model()) is False
+    monkeypatch.delenv(ENV)
+    monkeypatch.setattr(packing_module, "_hybrid_varlen_kernels_available", lambda m: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        patch_hybrid_linear_attention_varlen(_sharded_model())
+    assert ranks.votes == [True, True, True]
+
+
+def test_without_sharded_loading_no_rank_votes(ranks):
+    assert patch_hybrid_linear_attention_varlen(FakeHybrid(ProjectedGatedDeltaNet())) is True
+    whole = _as_fsdp2_sharded_loading_leaves_it(FakeHybrid(ProjectedGatedDeltaNet()), world = 1)
+    patch_hybrid_linear_attention_varlen(whole)
+    assert ranks.votes == []

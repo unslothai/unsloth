@@ -2551,27 +2551,38 @@ def _probe_target(modules):
     return None
 
 
-def _swap_sharded_linears(module):
-    """Whole random Linears where native FSDP2 sharded loading holds this rank's rows only; returns the undo list.
+def _holds_fsdp2_shard(module):
+    """fsdp2_load tags each parameter it cut; compressed-tensors modules also carry the tag themselves."""
+    tags = [getattr(p, "_unsloth_fsdp2_preload", None) for p in module._parameters.values()]
+    tags.append(module.__dict__.get("_unsloth_fsdp2_ct_chunk"))
+    return any(tag is not None and tag["world"] > 1 for tag in tags)
+
+
+def _swap_sharded_linears(module, swapped):
+    """Whole random Linears where this rank holds only its rows. `swapped` is the undo list, valid after any error.
 
     The probe asks whether the kernels keep documents apart, which does not depend on the weights."""
     conv = _probe_conv_weight(module)
-    swapped = []
+    # Seeded, so every rank probes with the same weights.
+    generator = torch.Generator(conv.device).manual_seed(0)
     for parent in list(module.modules()):
         for name, child in list(parent._modules.items()):
-            weight = child._parameters.get("weight") if isinstance(child, torch.nn.Linear) else None
-            shard = getattr(weight, "_unsloth_fsdp2_preload", None)
-            if shard is None or shard["world"] <= 1:
+            # Not by class: transformers' GgufLinear is no nn.Linear.
+            if not hasattr(child, "out_features") or not _holds_fsdp2_shard(child):
                 continue
-            swapped.append((parent, name, child))
-            parent._modules[name] = torch.nn.Linear(
+            whole = torch.nn.utils.skip_init(
+                torch.nn.Linear,
                 child.in_features,
                 child.out_features,
-                bias = child.bias is not None,
+                bias = getattr(child, "bias", None) is not None,
                 device = conv.device,
                 dtype = conv.dtype,
             )
-    return swapped
+            bound = child.in_features**-0.5
+            for p in whole.parameters():
+                p.uniform_(-bound, bound, generator = generator)
+            swapped.append((parent, name, child))
+            parent._modules[name] = whole
 
 
 def _hybrid_exactness_probe(module) -> Optional[str]:
@@ -2603,7 +2614,7 @@ def _hybrid_exactness_probe(module) -> Optional[str]:
     swapped = []
     try:
         with torch.no_grad(), torch.random.fork_rng(devices = rng_devices):
-            swapped = _swap_sharded_linears(module)
+            _swap_sharded_linears(module, swapped)
             module.eval()
             for flag in (
                 "_unsloth_varlen_conv_hit",
@@ -2644,7 +2655,34 @@ def _hybrid_exactness_probe(module) -> Optional[str]:
 
 
 def patch_hybrid_linear_attention_varlen(model) -> bool:
-    """Feed seq_idx / cu_seqlens to hybrid mixers; True when packing is active. Fail-closed, idempotent."""
+    """Feed seq_idx / cu_seqlens to hybrid mixers; True when packing is active. Fail-closed, idempotent.
+
+    After FSDP2 sharded loading every rank must call this: one that cannot pack makes all of them pad."""
+    if not any(_holds_fsdp2_shard(m) for m in model.modules()):
+        return _patch_hybrid_varlen(model, lambda reason: reason)
+    from ..models._jit_checkpoint import _any_rank, _world
+
+    dist, voted = _world(), []
+
+    def agree(reason):
+        voted.append(True)
+        if dist is not None and _any_rank(dist, reason is not None, None) and reason is None:
+            return "another rank cannot pack"
+        return reason
+
+    try:
+        active = _patch_hybrid_varlen(model, agree)
+    except Exception:
+        if not voted:
+            agree("failed")
+        raise
+    # One vote per call on every path, else the other ranks wait forever.
+    if not voted:
+        active = agree(None if active else "rejected") is None
+    return active
+
+
+def _patch_hybrid_varlen(model, agree) -> bool:
     mixers = _iter_stateful_mixers(model)
     # LFM2 short convs and PLE have boundary-safe torch paths, so they also pack without CUDA.
     torch_varlen_only = bool(mixers) and all(kind in ("short_conv", "ple") for _, kind in mixers)
@@ -2795,14 +2833,14 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
             module._unsloth_varlen = None
             module._unsloth_varlen_wrapped = True
 
+    reason = agree(None if probe_target is None else _hybrid_exactness_probe(probe_target))
+    if reason is not None:
+        HYBRID_PACKING_STATS["probe_failed"] += 1
+        _restore_mixers(rollback)
+        for ns, before in namespace_rollback.values():
+            ns.update(before)
+        return _hybrid_reject(reason)
     if probe_target is not None:
-        reason = _hybrid_exactness_probe(probe_target)
-        if reason is not None:
-            HYBRID_PACKING_STATS["probe_failed"] += 1
-            _restore_mixers(rollback)
-            for ns, before in namespace_rollback.values():
-                ns.update(before)
-            return _hybrid_reject(reason)
         HYBRID_PACKING_STATS["probe_passed"] += 1
 
     wrapped_fused: dict[int, Any] = {}
