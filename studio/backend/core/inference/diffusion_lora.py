@@ -513,7 +513,8 @@ def list_loras(
         merged = [
             e
             for e in merged
-            if e.source == "local" or not made_for_another(e.repo_id or "", e.weight_name or "", task)
+            if e.source == "local"
+            or not made_for_another(e.repo_id or "", e.weight_name or "", task)
         ]
     merged.sort(key = lambda e: (e.source != "local", e.display_name.lower()))
     return merged

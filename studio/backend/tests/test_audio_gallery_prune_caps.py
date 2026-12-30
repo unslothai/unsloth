@@ -109,7 +109,9 @@ def test_a_clip_starred_while_the_cleanup_deletes_is_kept_or_reported_gone(monke
 
     def _star(clip_id):
         try:
-            answers[clip_id] = patch_item(ItemPatch(id = f"audio:{clip_id}", favorite = True), "unsloth")
+            answers[clip_id] = patch_item(
+                ItemPatch(id = f"audio:{clip_id}", favorite = True), "unsloth"
+            )
         except HTTPException as exc:
             answers[clip_id] = exc.status_code
 

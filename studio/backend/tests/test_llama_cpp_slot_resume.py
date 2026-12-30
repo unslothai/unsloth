@@ -646,7 +646,9 @@ def test_a_save_that_was_too_slow_for_the_disk_is_not_repeated_before_every_pict
     monkeypatch.setattr(llama_cpp, "_slot_slow_disks", {}, raising = False)
     clock = {"now": 1000.0}
     monkeypatch.setattr(
-        llama_cpp, "time", SimpleNamespace(**{**vars(llama_cpp.time), "monotonic": lambda: clock["now"]})
+        llama_cpp,
+        "time",
+        SimpleNamespace(**{**vars(llama_cpp.time), "monotonic": lambda: clock["now"]}),
     )
     backend = _compact_swa_backend(tmp_path) if window else _resume_backend(tmp_path)
     tokens, speed = 8528, 1500.0
