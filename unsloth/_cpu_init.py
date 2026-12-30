@@ -100,6 +100,12 @@ from ._config_versions import fix_transformers_configs_of_other_versions
 fix_transformers_configs_of_other_versions()
 del fix_transformers_configs_of_other_versions
 
+# Before the tokenizer guards below, which must see the files of the repo.
+from ._tokenizer_versions import fix_transformers_tokenizers_of_other_versions
+
+fix_transformers_tokenizers_of_other_versions()
+del fix_transformers_tokenizers_of_other_versions
+
 # Tokenizer files naming host paths (vocab_file, vocab, merges, ...); the GPU route installs it in _gpu_init.
 from .import_fixes import fix_transformers_tokenizer_config_vocab_file_override
 

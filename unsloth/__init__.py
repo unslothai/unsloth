@@ -374,6 +374,14 @@ if _IS_MLX:
     except Exception:
         pass
     try:
+        from ._tokenizer_versions import (
+            fix_transformers_tokenizers_of_other_versions as _fix_tokenizer_versions,
+        )
+        _fix_tokenizer_versions()
+        del _fix_tokenizer_versions
+    except Exception:
+        pass
+    try:
         # Same reason: MLX loads hub configs and saves tokenizers through transformers too.
         from .import_fixes import (
             fix_transformers_untrusted_config_fields as _fix_untrusted_config,

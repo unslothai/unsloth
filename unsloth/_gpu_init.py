@@ -559,11 +559,13 @@ from .import_fixes import (
     patch_accelerate_recursively_apply,
 )
 from ._config_versions import fix_transformers_configs_of_other_versions
+from ._tokenizer_versions import fix_transformers_tokenizers_of_other_versions
 
 fix_transformers5_legacy_config_types()
 # transformers >= 5.18 no longer stamps config._commit_hash; Unsloth pins loads and probes to it.
 fix_transformers_config_commit_hash()
 fix_transformers_configs_of_other_versions()
+fix_transformers_tokenizers_of_other_versions()
 # Must run first: guards PretrainedConfig before vLLM defines its config classes.
 fix_transformers5_bare_annotation_configs()
 # Must run before model imports so plain generate is covered.
