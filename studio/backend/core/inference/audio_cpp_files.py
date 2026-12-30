@@ -82,6 +82,15 @@ def cached_files(model: AudioCppModel, *, hub_cache: Optional[Path] = None) -> O
 
 def with_voices_here(model: AudioCppModel) -> AudioCppModel:
     absent = {path for path, _size in missing_files(model) if is_voice(path)}
+    if sys.platform == "win32" and not model.local_path:
+        # The runtime opens a voice by path too: one too long to open is left out, not the model.
+        farm = _link_farm_root(_hub_cache()) / model.key
+        absent |= {
+            f.path
+            for f in model.variant.files
+            if is_voice(f.path)
+            and len(str(farm / _relative(model, f.path))) > _WINDOWS_MAX_MODEL_PATH
+        }
     if not absent:
         return model
     files = tuple(f for f in model.variant.files if f.path not in absent)
@@ -93,6 +102,13 @@ def is_downloaded(model: AudioCppModel) -> bool:
         return cached_files(model) is not None
     except Exception:  # noqa: BLE001 - a probe never fails its caller
         return False
+
+
+def file_for(model: AudioCppModel, workflow: str) -> AudioCppModel:
+    if workflow in model.workflows:
+        return model
+    files = (model.with_variant(variant) for variant in model.variants)
+    return next((m for m in files if workflow in m.workflows and is_downloaded(m)), model)
 
 
 def downloaded_tools(model: AudioCppModel) -> dict[str, str]:

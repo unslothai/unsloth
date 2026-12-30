@@ -474,6 +474,11 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "s3_config": values.get("s3_config"),
         "disable_xet": values.get("disable_xet", False),
     }
+    if config["is_dataset_image"] and config["use_lora"]:
+        # Unmarked checkpoints used literal text targets; changing them breaks optimizer restore.
+        config["auto_vision_targets"] = (
+            not config["resume_from_checkpoint"] or values.get("auto_vision_targets") is True
+        )
     for key in ("output_dir", "allow_external_output_dir"):
         if key in values:
             config[key] = values.get(key)

@@ -15,7 +15,6 @@ import {
   loraUnavailableNote,
   nativeLoadAdvanced,
   nativeReloadTarget,
-  offersCompiledLoraReload,
   offersNativeLoraReload,
   reapplyChangesEngine,
   reapplyTarget,
@@ -93,15 +92,6 @@ test("the loaded build's select value follows the backend's engine provenance", 
   assert.equal(loadedEngineChoice({ loaded: false, resolved: { engine: { source: "explicit", requested: "sd_cpp" } } }), "auto");
 });
 
-test("the LoRA note offers a plain reload once Speed=Auto compiled LoRA off", () => {
-  const compiled = { loaded: true, engine: "diffusers", supports_lora: false, lora_after_reload: true };
-  assert.equal(offersCompiledLoraReload(compiled), true);
-  assert.equal(offersCompiledLoraReload({ ...compiled, lora_after_reload: false }), false);
-  assert.equal(offersCompiledLoraReload({ ...compiled, supports_lora: true }), false);
-  assert.equal(offersCompiledLoraReload({ loaded: true, supports_lora: false }), false);
-  assert.equal(offersCompiledLoraReload({ loaded: false, lora_after_reload: true }), false);
-});
-
 test("the LoRA note offers a native reload only where it would turn LoRA on", () => {
   assert.equal(offersNativeLoraReload(ggufOnDiffusers), true);
   assert.equal(offersNativeLoraReload({ ...ggufOnDiffusers, lora_via_native: false }), false);
@@ -116,7 +106,6 @@ test("the LoRA slot names why LoRA is off when no reload note applies", () => {
   assert.equal(loraUnavailableNote(noNative), reason);
   assert.equal(loraUnavailableNote({ ...ggufOnDiffusers, engine_forced: "diffusers", lora_unavailable_reason: reason }), reason);
   assert.equal(loraUnavailableNote({ ...ggufOnDiffusers, lora_unavailable_reason: reason }), null);
-  assert.equal(loraUnavailableNote({ loaded: true, supports_lora: false, lora_after_reload: true }), null);
   assert.match(loraUnavailableNote({ loaded: true, supports_lora: false }) ?? "", /cannot be applied/);
   assert.equal(loraUnavailableNote({ loaded: true, supports_lora: true }), null);
   assert.equal(loraUnavailableNote({ loaded: false }), null);

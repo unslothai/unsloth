@@ -92,7 +92,6 @@ export interface DiffusionStatus {
   native_engine_eligible?: boolean;
   gguf_diffusers_allowed?: boolean;
   lora_via_native?: boolean;
-  lora_after_reload?: boolean;
   supports_lora?: boolean;
   parses_prompt_attention?: boolean | null;
   lora_unavailable_reason?: string | null;
