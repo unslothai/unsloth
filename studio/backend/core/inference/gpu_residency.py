@@ -460,8 +460,10 @@ def media_load_need_mib(kind: str, request: Any, gpu_ordinal: Optional[int]) -> 
         from utils.hardware.hardware import get_parent_visible_gpu_ids
 
         parent = list(get_parent_visible_gpu_ids() or ()) or _gpus_without_torch()
+        alike = None
         if gpu_ordinal is None:
-            physical = parent[0] if len(parent) == 1 else None
+            alike = _alike_cards_without_torch() if len(parent) > 1 else None
+            physical = parent[0] if len(parent) == 1 or alike else None
         else:
             physical = parent[gpu_ordinal] if 0 <= gpu_ordinal < len(parent) else None
         if physical is None:  # several GPUs and no pick, or a UUID/MIG mask with no numeric ids
@@ -472,6 +474,8 @@ def media_load_need_mib(kind: str, request: Any, gpu_ordinal: Optional[int]) -> 
         if priced is None or not priced[0] or priced[0] <= 0:
             return None
         weights, headroom = int(priced[0]), int(priced[1])
+        if alike and alike[physical]["free_mib"] < weights + headroom:
+            physical = max(alike, key = lambda gpu: alike[gpu]["free_mib"])
         return MediaNeed(
             {physical: weights + headroom},
             weights_mib = weights,
@@ -1313,11 +1317,27 @@ def _pool_without_torch() -> Optional[dict[int, dict]]:
 
     if metal_without_torch():
         return _metal_pool()[0]
-    cards = LlamaCppBackend._get_gpu_memory()
-    if len(cards) != 1 or cards[0][2] <= 0:
-        return None
-    gpu, free, total = cards[0]
-    return {int(gpu): {"free_mib": int(free), "total_mib": int(total)}}
+    cards = [card for card in LlamaCppBackend._get_gpu_memory() if card[2] > 0]
+    if len(cards) != 1:
+        from core.inference.diffusion_device import torchless_cuda_cards
+
+        # In the order of a picked card's number; other makers' cards have no shared numbering.
+        by_id = {int(card[0]): card for card in cards}
+        cards = [by_id.get(card["index"]) for card in torchless_cuda_cards() or ()]
+        if len(cards) < 2 or None in cards:
+            return None
+    return {
+        int(gpu): {"free_mib": int(free), "total_mib": int(total)} for gpu, free, total in cards
+    }
+
+
+def _alike_cards_without_torch() -> Optional[dict[int, dict]]:
+    """Free memory of each card when Studio left the choice to the engine: it takes the first, or if that lacks
+    room the emptiest."""
+    from core.inference.diffusion_device import auto_cuda_ranking_possible
+    from core.inference.torch_free import torch_absent
+
+    return _pool_without_torch() if torch_absent() and auto_cuda_ranking_possible() else None
 
 
 def _gpus_without_torch() -> list[int]:
@@ -1872,6 +1892,29 @@ def forget_media_price(owner: str, cancel: Any = None) -> None:
     _lock_unless_cancelled(cancel)
     try:
         arb._media_needs.pop(owner, None)
+    finally:
+        arb._lock.release()
+
+
+def note_picture_card(ordinal: Optional[int], cancel: Any = None) -> None:
+    """The engine draws on another card than the planned one; None: it chooses, so any card."""
+    try:
+        _lock_unless_cancelled(cancel)
+    except RuntimeError:
+        return
+    try:
+        arb._sync_from_view()
+        # None already counts on every card.
+        if arb._residents.get(arb.DIFFUSION) is None or (cancel is not None and cancel.is_set()):
+            return
+        cards = arb.physical_gpu_ids(None if ordinal is None else [ordinal])
+        arb._residents[arb.DIFFUSION] = cards
+        need = arb._media_needs.get(arb.DIFFUSION)
+        if cards and need and len(need) == 1:
+            moved = copy.copy(need)
+            moved.clear()
+            moved.update(zip(cards, need.values()))
+            arb._media_needs[arb.DIFFUSION] = moved
     finally:
         arb._lock.release()
 
