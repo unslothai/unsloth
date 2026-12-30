@@ -186,6 +186,40 @@ def test_an_unload_ends_a_paused_pass(slow):
     assert slow.pinner.join(0)
 
 
+def test_a_render_that_still_waits_cannot_pause_a_pass_that_ends(slow):
+    slow.pinner.start()
+    slow.pinner._stop.set()
+    slow.pinner.pause()
+    assert not slow.pinner.pace.paused
+    assert slow.pinner.join(10)
+
+
+def test_a_paused_pass_is_not_waited_for_again(slow):
+    slow.pinner.start()
+    slow.pinner.pause()
+    assert dm.finish_background_pins(slow.pipe, limit = 15.0) < 1.0
+
+
+def test_a_lora_reaches_a_weight_tied_across_a_pinned_and_a_paused_group(slow):
+    tied = slow.params[0]
+    host = slow.groups[0].cpu_param_dict[tied]
+    slow.groups[-1].cpu_param_dict = {tied: host}
+    slow.delay[0] = 0.1
+    slow.pinner.wait(slow.groups[0])
+    slow.pinner.pause()
+    for group in slow.groups:
+        slow.pinner.settle(group)
+    held = [g.cpu_param_dict[tied] for g in (slow.groups[0], slow.groups[-1])]
+    assert held[0] is not host and held[1] is host
+    for copy in held:
+        copy.fill_(99.0)
+    slow.delay[0] = 0
+    dm.resume_background_pins(slow.pipe)
+    dm.finish_background_pins(slow.pipe)
+    for group in (slow.groups[0], slow.groups[-1]):
+        assert bool((group.cpu_param_dict[tied] == 99).all())
+
+
 def test_a_load_does_not_leave_the_pass_paused(slow):
     dm.finish_encoder_pins_at_load(slow.pipe)
     assert not slow.pinner.join(0)

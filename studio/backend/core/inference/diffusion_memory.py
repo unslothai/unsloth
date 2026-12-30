@@ -12271,6 +12271,9 @@ class _GroupPinner:
             return
         rate, left = self.pace.rate(), self.pace.left_bytes()
         self.pace.pause()
+        if self._stop.is_set():  # an unload joins the pass
+            self.pace.resume()
+            return
         if self.logger is not None:
             self.logger.info(
                 "diffusion.memory: %s page-locks at %s MiB/s with %.1f GiB left; the render starts with what is "
@@ -12728,7 +12731,8 @@ def finish_background_pins(
             if cancel is not None and cancel.is_set():
                 return time.perf_counter() - start
             waited = time.perf_counter() - start
-            if limit is not None and pinner.pace.too_long(waited, limit):
+            # A LoRA of this request may have paused them already.
+            if limit is not None and (pinner.pace.paused or pinner.pace.too_long(waited, limit)):
                 pause_background_pins(pipe)
                 return waited
     return time.perf_counter() - start

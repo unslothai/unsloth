@@ -43,6 +43,7 @@ class PinPace:
         self.clock = clock
         self.owed: Optional[int] = None
         self.done = 0
+        self._count = threading.Lock()
         # Held while weights change places, so none does once ``pause`` returned.
         self.swap = threading.Lock()
         self._open = threading.Event()
@@ -60,7 +61,8 @@ class PinPace:
         self._since = self.clock()
 
     def note(self, nbytes: int) -> None:
-        self.done += int(nbytes)
+        with self._count:
+            self.done += int(nbytes)
         self._notes.append((self.clock(), int(nbytes)))
 
     @contextlib.contextmanager
