@@ -50,6 +50,7 @@ class _Mixed(tuple):
     __slots__ = ()
 
 
+# Maybe the text in this place: enough to ask, but not to open it for writing.
 class _Maybe(str):
     __slots__ = ()
 
@@ -59,6 +60,7 @@ class _PathText(str):
 
 
 def _identity(value):
+    # Plain equality ignores order and uncertainty markers.
     return type(value), tuple(map(_identity, value)) if isinstance(value, tuple) else value
 
 
@@ -75,6 +77,7 @@ class _Scope:
         )
         self.names: "set[str]" = set()
         self.hidden: dict = {}
+        # name -> {source: (position, values)}; names filled together have lists that line up.
         self.held: dict = {}
         self.defaults: dict = {}
         self.rows: list = []
@@ -410,6 +413,7 @@ class _Values:
             for lines in (self._changed, self._shrunk)[: 1 + drops]:
                 lines.setdefault((home, _name_of(part)), []).append(at)
         for scope in self._scopes.values():
+            # A call passes its values on before the assignment around it reads what comes back.
             scope.steps.sort(key = lambda step: (step[0], step[1] != self._pass_on))
             for stretches in (scope.loops, *scope.hidden.values()):
                 stretches.sort()
@@ -951,6 +955,7 @@ class _Values:
         for callee in callees:
             self._hand(callee, args, named, node, scope)
 
+    # With a single candidate a branch only decides whether it is used, as for a path written out.
     def _is_unclear(self, node, rows) -> bool:
         return node in self._unclear or node in self._conditional and len(set(rows)) > 1
 
