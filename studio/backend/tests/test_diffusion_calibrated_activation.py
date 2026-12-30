@@ -779,3 +779,332 @@ def test_lumina_2_bf16_keeps_the_whole_module_offload_the_flat_plan_took(monkeyp
         pipe, other = _whole_module(monkeypatch, plan, **kw)
         assert other is plan, kw
         assert getattr(pipe, dm.WHOLE_TIER_ATTR, None) is None
+
+
+# Split SDXL bf16 / fp16 single-file or repo sizes (PR #19497): 5056 U-Net + 160 VAE + 1559 CLIP encoders.
+SDXL_SPLIT = dict(model_dense_mib = 6_775, companion_dense_mib = 1_719, text_encoder_dense_mib = 1_559)
+
+
+def _nvidia_target():
+    return types.SimpleNamespace(
+        device = "cuda", backend = "cuda", vendor = "nvidia", supports_model_cpu_offload = True
+    )
+
+
+@pytest.mark.parametrize(
+    "total_gib, free_mib, want_policy, want_stream_te, want_stream_tr, want_tile",
+    [
+        (6, 4_915, OFFLOAD_MODEL, False, True, True),
+        (8, 7_300, OFFLOAD_GROUP, True, False, True),
+        (10, 9_011, OFFLOAD_GROUP, True, False, True),
+        (12, 11_059, OFFLOAD_GROUP, True, False, False),
+        (15, 14_807, OFFLOAD_NONE, False, True, False),
+        (16, 15_155, OFFLOAD_NONE, False, True, False),
+        (24, 23_347, OFFLOAD_NONE, False, True, False),
+    ],
+)
+def test_sdxl_resident_tier_across_nvidia_card_sizes(
+    monkeypatch, total_gib, free_mib, want_policy, want_stream_te, want_stream_tr, want_tile
+):
+    monkeypatch.delenv(dm.SDXL_RESIDENT_TIER_ENV, raising = False)
+    monkeypatch.setattr(dm.sys, "platform", "linux")
+    act = calibrated_image_activation("sdxl")
+    mem = DeviceMemory("cuda", "cuda", "discrete_vram", free_mib, int(total_gib * GIB))
+    plan = plan_diffusion_memory(
+        target = _nvidia_target(),
+        device_memory = mem,
+        runtime_headroom_mib = 8192,
+        calibrated_activation = act,
+        **SDXL_SPLIT,
+    )
+    assert plan.offload_policy == want_policy
+    assert plan.stream_text_encoders is want_stream_te
+    assert plan.stream_transformer is want_stream_tr
+    assert plan.vae_tiling is want_tile
+    if want_policy == OFFLOAD_GROUP and not want_stream_tr:
+        assert plan.estimates["calibrated_slack_mib"] == dm.calibrated_slack_mib(mem)
+        if want_tile:
+            assert plan.estimates[dm.MEASURED_VAE_TILE_SIDE_KEY] == 512
+        else:
+            assert dm.MEASURED_VAE_TILE_SIDE_KEY not in plan.estimates
+
+
+def test_sdxl_resident_tier_windows_wddm_slack_protects_bf16_and_promotes_smaller_unet(monkeypatch):
+    """Windows WDDM uses 1,700 MiB slack (above the 7,428 MiB measured compiled+CUDA-graph bf16
+    reservation): real 6,616 MiB bf16 promotes only at >= 7,496 MiB free, while an int8-sized
+    U-Net promotes on 8 GiB Windows (7,106 MiB free) with >1.3 GiB planner headroom."""
+    monkeypatch.delenv(dm.SDXL_RESIDENT_TIER_ENV, raising = False)
+    monkeypatch.setattr(dm.sys, "platform", "win32")
+    act = calibrated_image_activation("sdxl")
+    mem_8g = DeviceMemory("cuda", "cuda", "discrete_vram", 7_106, 8 * GIB)
+    assert dm.calibrated_slack_mib(mem_8g) == 1_700
+
+    # Real 6,616 MiB single-file checkpoint boundary: 6,616 - 1,560 + 740 + 1,700 = 7,496 MiB.
+    real_ckpt = dict(model_dense_mib = 6_616, companion_dense_mib = 1_719, text_encoder_dense_mib = 1_560)
+    below = plan_diffusion_memory(
+        target = _nvidia_target(),
+        device_memory = DeviceMemory("cuda", "cuda", "discrete_vram", 7_495, 8 * GIB),
+        runtime_headroom_mib = 8192,
+        calibrated_activation = act,
+        **real_ckpt,
+    )
+    assert below.offload_policy == OFFLOAD_MODEL
+    at_boundary = plan_diffusion_memory(
+        target = _nvidia_target(),
+        device_memory = DeviceMemory("cuda", "cuda", "discrete_vram", 7_496, 8 * GIB),
+        runtime_headroom_mib = 8192,
+        calibrated_activation = act,
+        **real_ckpt,
+    )
+    assert at_boundary.offload_policy == OFFLOAD_GROUP
+    assert at_boundary.stream_text_encoders is True and at_boundary.stream_transformer is False
+    assert at_boundary.vae_tiling is True
+
+    # Real int8-sized SDXL U-Net (3,144 MiB) + companions (1,719 MiB) fits cleanly on 8 GiB Windows.
+    int8_plan = plan_diffusion_memory(
+        target = _nvidia_target(),
+        device_memory = mem_8g,
+        runtime_headroom_mib = 8192,
+        calibrated_activation = act,
+        model_dense_mib = 3_144 + 1_719,
+        companion_dense_mib = 1_719,
+        text_encoder_dense_mib = 1_559,
+    )
+    assert int8_plan.offload_policy == OFFLOAD_GROUP
+    assert int8_plan.stream_text_encoders is True and int8_plan.stream_transformer is False
+    assert int8_plan.vae_tiling is True
+    assert int8_plan.estimates["calibrated_slack_mib"] == 1_700
+    assert int8_plan.estimates[dm.MEASURED_VAE_TILE_SIDE_KEY] == 512
+
+
+def test_sdxl_resident_tier_kill_switch_and_non_nvidia_gates(monkeypatch):
+    monkeypatch.setattr(dm.sys, "platform", "linux")
+    act = calibrated_image_activation("sdxl")
+    mem_8g = DeviceMemory("cuda", "cuda", "discrete_vram", 7_300, 8 * GIB)
+    mem_t4 = DeviceMemory("cuda", "cuda", "discrete_vram", 14_807, 14_912)
+
+    # Kill switch disables ONLY the new U-Net resident tier, leaving T4 all-resident untouched.
+    monkeypatch.setenv(dm.SDXL_RESIDENT_TIER_ENV, "0")
+    off_8g = plan_diffusion_memory(
+        target = _nvidia_target(),
+        device_memory = mem_8g,
+        runtime_headroom_mib = 8192,
+        calibrated_activation = act,
+        **SDXL_SPLIT,
+    )
+    assert off_8g.offload_policy == OFFLOAD_MODEL
+    assert dm.MEASURED_VAE_TILE_SIDE_KEY not in off_8g.estimates
+    still_t4 = plan_diffusion_memory(
+        target = _nvidia_target(),
+        device_memory = mem_t4,
+        runtime_headroom_mib = 8192,
+        calibrated_activation = act,
+        **SDXL_SPLIT,
+    )
+    assert still_t4.offload_policy == OFFLOAD_NONE
+    monkeypatch.delenv(dm.SDXL_RESIDENT_TIER_ENV, raising = False)
+
+    # Non-NVIDIA target never engages the calibrated one-slack U-Net tier.
+    amd = types.SimpleNamespace(
+        device = "cuda", backend = "cuda", vendor = "amd", supports_model_cpu_offload = True
+    )
+    amd_8g = plan_diffusion_memory(
+        target = amd,
+        device_memory = mem_8g,
+        runtime_headroom_mib = 8192,
+        calibrated_activation = act,
+        **SDXL_SPLIT,
+    )
+    assert amd_8g.offload_policy == OFFLOAD_MODEL
+
+    # Explicit fast on 8 GiB NVIDIA takes the calibrated resident U-Net tier (not slower than auto).
+    fast_8g = plan_diffusion_memory(
+        target = _nvidia_target(),
+        device_memory = mem_8g,
+        runtime_headroom_mib = 8192,
+        requested_mode = MEMORY_MODE_FAST,
+        calibrated_activation = act,
+        **SDXL_SPLIT,
+    )
+    assert fast_8g.offload_policy == OFFLOAD_GROUP
+    assert fast_8g.stream_text_encoders is True and fast_8g.stream_transformer is False
+    assert fast_8g.vae_tiling is True and fast_8g.estimates[dm.MEASURED_VAE_TILE_SIDE_KEY] == 512
+
+
+def test_apply_memory_plan_passes_denoiser_unet_and_applies_512_vae_tile(monkeypatch):
+    """A resident-U-Net group plan passes denoiser='unet' and shrinks VAE tiles to 512 px without falling back."""
+    monkeypatch.delenv(dm.SDXL_RESIDENT_TIER_ENV, raising = False)
+    monkeypatch.setattr(dm.sys, "platform", "linux")
+    act = calibrated_image_activation("sdxl")
+    mem_8g = DeviceMemory("cuda", "cuda", "discrete_vram", 7_300, 8 * GIB)
+    plan = plan_diffusion_memory(
+        target = _nvidia_target(),
+        device_memory = mem_8g,
+        runtime_headroom_mib = 8192,
+        calibrated_activation = act,
+        **SDXL_SPLIT,
+    )
+    assert plan.offload_policy == OFFLOAD_GROUP and not plan.stream_transformer
+
+    seen_group_kwargs = {}
+    model_offload_called = []
+
+    def fake_group_offload(pipe, device, logger, **kw):
+        seen_group_kwargs.update(kw)
+        return True
+
+    monkeypatch.setattr(dm, "_apply_group_offload", fake_group_offload)
+
+    class _FakeVae:
+        tile_sample_min_size = 1024
+        tile_latent_min_size = 128
+        use_tiling = False
+
+        def enable_tiling(self):
+            self.use_tiling = True
+
+    class _FakePipe:
+        transformer = None
+        unet = object()
+        vae = _FakeVae()
+
+        def enable_model_cpu_offload(self, device = None):
+            model_offload_called.append(device)
+
+    pipe = _FakePipe()
+    policy, tiling = dm.apply_memory_plan(pipe, plan, device = "cuda:0")
+    assert policy == OFFLOAD_GROUP
+    assert tiling is True
+    assert not model_offload_called
+    assert seen_group_kwargs["denoiser"] == "unet"
+    assert seen_group_kwargs["stream_transformer"] is False
+    assert seen_group_kwargs["stream_text_encoders"] is True
+    assert pipe.vae.tile_sample_min_size == 512
+    assert pipe.vae.tile_latent_min_size == 64
+
+    # Already smaller tile (256 px) is never enlarged.
+    pipe.vae.tile_sample_min_size = 256
+    pipe.vae.tile_latent_min_size = 32
+    assert dm.apply_measured_vae_tile(pipe, plan) is None
+    assert pipe.vae.tile_sample_min_size == 256
+
+    # A tile-setting error stays non-fatal.
+    class _BrokenVae:
+        @property
+        def tile_sample_min_size(self):
+            raise RuntimeError("boom")
+
+    assert dm.apply_measured_vae_tile(types.SimpleNamespace(vae = _BrokenVae()), plan) is None
+
+
+def test_sdxl_resident_tier_generation_guard_agrees_with_one_slack(monkeypatch):
+    monkeypatch.delenv(dm.SDXL_RESIDENT_TIER_ENV, raising = False)
+    act = calibrated_image_activation("sdxl")
+    # After loading U-Net (5056) + VAE (160) on 8 GiB with 7106 MiB free, ~1890 MiB remains free.
+    free_after_load = 7_106 - 5_216
+    mem = DeviceMemory("cuda", "cuda", "discrete_vram", free_after_load, 8 * GIB)
+    verdict_1024 = dm.image_activation_verdict(
+        device_memory = mem,
+        width = 1024,
+        height = 1024,
+        family = "sdxl stabilityai/stable-diffusion-xl-base-1.0",
+        vae_tile_side = 512,
+        calibrated_placement = True,
+        measured_activation = act,
+    )
+    assert verdict_1024.action in (dm.ACTIVATION_RUN, dm.ACTIVATION_TILE)
+    assert verdict_1024.budget_mib == max(0, free_after_load - dm.calibrated_slack_mib(mem))
+
+
+def test_resident_unet_second_encoder_failure_unwinds_and_falls_back_to_model_offload(monkeypatch):
+    """If encoder 1 hooks install and encoder 2 fails on a resident U-Net, unwind encoder 1 and fall back to model offload."""
+    import torch
+    from diffusers import hooks as diffusers_hooks
+
+    class _Mod(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lin = torch.nn.Linear(4, 4)
+            self.to_calls = []
+
+        def to(self, *args, **kwargs):
+            self.to_calls.append((args, kwargs))
+            return self
+
+    unet = _Mod()
+    te1 = _Mod()
+    te2 = _Mod()
+    vae = _Mod()
+    model_offload_called = []
+
+    class _FakePipe:
+        def __init__(self):
+            self.transformer = None
+            self.unet = unet
+            self.text_encoder = te1
+            self.text_encoder_2 = te2
+            self.vae = vae
+            self.components = {
+                "unet": unet,
+                "text_encoder": te1,
+                "text_encoder_2": te2,
+                "vae": vae,
+            }
+
+        def enable_model_cpu_offload(self, device = None):
+            model_offload_called.append(device)
+
+    calls = []
+
+    def fake_apply_group_offloading(module, **kwargs):
+        calls.append(module)
+        if module is te2:
+            raise RuntimeError("encoder 2 refused group offload")
+
+    unwound = []
+
+    def fake_unwind(pipe, snapshots, logger = None):
+        unwound.append([m for m, _ in snapshots])
+        return True
+
+    monkeypatch.setattr(diffusers_hooks, "apply_group_offloading", fake_apply_group_offloading)
+    monkeypatch.setattr(dm, "_unwind_group_offload", fake_unwind)
+    monkeypatch.setattr(dm, "install_group_offload_buffer_restore", lambda: None)
+    monkeypatch.setattr(dm, "install_group_offload_hooks_eager", lambda: None)
+    monkeypatch.setattr(dm, "host_pinning_allowed", lambda d: False)
+    monkeypatch.setattr(dm, "keep_cpu_weights_on_offload", lambda pipe, logger = None: None)
+    monkeypatch.setattr(dm, "_defer_module_pins", lambda pipe, placement, logger = None: None)
+    monkeypatch.setattr(dm.sys, "platform", "linux")
+
+    act = calibrated_image_activation("sdxl")
+    mem_8g = DeviceMemory("cuda", "cuda", "discrete_vram", 7_300, 8 * GIB)
+    plan = plan_diffusion_memory(
+        target = _nvidia_target(),
+        device_memory = mem_8g,
+        runtime_headroom_mib = 8192,
+        calibrated_activation = act,
+        **SDXL_SPLIT,
+    )
+    pipe = _FakePipe()
+    policy, _tiling = dm.apply_memory_plan(pipe, plan, device = "cuda:0")
+    assert calls == [te1, te2]
+    assert unwound, "installed encoder 1 hooks must be unwound before falling back"
+    assert not te2.to_calls, "failed encoder 2 must never be moved resident onto GPU beside U-Net"
+    assert policy == OFFLOAD_MODEL
+    assert model_offload_called == ["cuda:0"]
+
+
+def test_qwen_image_21_does_not_receive_measured_vae_tile_side():
+    """Only calibrated resident_only (SDXL) plans emit MEASURED_VAE_TILE_SIDE_KEY."""
+    act = calibrated_image_activation("qwen-image-2.1")
+    mem = DeviceMemory("cuda", "cuda", "discrete_vram", 22 * GIB, 24 * GIB)
+    plan = plan_diffusion_memory(
+        target = _nvidia_target(),
+        device_memory = mem,
+        model_dense_mib = 18_000,
+        companion_dense_mib = 8_000,
+        text_encoder_dense_mib = 7_500,
+        runtime_headroom_mib = 8192,
+        calibrated_activation = act,
+    )
+    assert dm.MEASURED_VAE_TILE_SIDE_KEY not in plan.estimates

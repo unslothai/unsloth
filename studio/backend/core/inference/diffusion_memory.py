@@ -2648,6 +2648,8 @@ class CalibratedImageActivation:
     tiled_decode_mib: int
     max_canvas_mib: int
     resident_only: bool = False
+    # Pixel side the tiled-decode column was measured at (_MEASURED_TILED_DECODE_SIDE); 0 = the VAE's own tile.
+    tiled_decode_side: int = 0
 
     def headroom(self, tiled: bool) -> int:
         return max(
@@ -2671,11 +2673,14 @@ _MEASURED_IMAGE_ACTIVATION_MIB: dict[
     "flux.3-klein-base": ((301, 901, 2_512, 2_512, 3_359), (301, 901, 2_512, 2_512, 3_359)),
     "moss-image": ((1_940, 528, 3_666, 3_662, 3_750), (1_940, 528, 3_666, 3_662, 3_750)),
     "z-image": ((744, 1_199, 2_666, 2_456, 4_327), (744, 1_271, 2_669, 2_456, 4_327)),
-    # Compiled SDXL is unmeasured; an untiled 2048 decode is left to the OOM retry.
-    "sdxl": ((9, 327, 2_434, 2_434, 2_455), (9, 327, 2_434, 2_434, 2_455)),
+    # SDXL, per column the larger of a T4 fp16 base and an RTX 4060 Laptop (sm_89) bf16 RealVisXL run, CFG on:
+    # TE 17, denoise 328, untiled stock decode 2_434 (fused 1_408, row strips 903). Tiled = stock 512 px tiles, 617
+    # (fused 359, strips 327). 2048^2 = its denoise, 1_290; untiled 2048 decode is left to the OOM retry.
+    "sdxl": ((17, 328, 2_434, 617, 1_290), (17, 328, 2_434, 617, 1_290)),
     "lumina-2": ((1_130, 486, 4_497, 4_497, 4_497), (1_130, 486, 4_497, 4_497, 4_497)),
 }
-# U-Nets cannot stream encoders on group tiers: measurement only decides all-resident vs whole-module offload.
+# U-Nets cannot stream the denoiser on group tiers: measurement decides all-resident, resident U-Net + VAE beside
+# streamed text encoders (on small discrete NVIDIA cards), or whole-module offload.
 _RESIDENT_ONLY_CALIBRATED = frozenset({"sdxl"})
 # A plain bf16 Lumina-2 keeps whole-module offload: streaming its DiT-sized encoder was slightly slower.
 _CALIBRATED_KEEPS_WHOLE_MODULE = frozenset({"lumina-2"})
@@ -2704,6 +2709,7 @@ def calibrated_image_activation(
     return CalibratedImageActivation(
         *(int(v * _ACTIVATION_MARGIN * widen) for v in measured[1 if max_speed else 0]),
         resident_only = str(family or "") in _RESIDENT_ONLY_CALIBRATED,
+        tiled_decode_side = _MEASURED_TILED_DECODE_SIDE.get(str(family or ""), 0),
     )
 
 
@@ -4430,6 +4436,17 @@ def _plan_diffusion_memory_one(
     reasons: list[str] = []
     stream_text_encoders = False
     stream_transformer = True
+    # Calibrated U-Net resident tier on discrete NVIDIA CUDA: one slack (_resident_dit_slack_mib).
+    unet_slack = (
+        calibrated_slack_mib(device_memory)
+        if calibrated_activation is not None
+        and calibrated_activation.resident_only
+        and can_offload
+        and sdxl_resident_tier_enabled()
+        and calibrated_slack_applies(device_memory, target)
+        else None
+    )
+    calibrated_tile: Optional[bool] = None
     estimates: dict[str, Optional[int]] = {
         "safe_device_budget_mib": budget,
         "model_dense_mib": model_dense_mib,
@@ -4496,15 +4513,48 @@ def _plan_diffusion_memory_one(
             )
             estimates["calibrated_headroom_mib"] = calibrated_activation.headroom(False)
         if fast_budget is not None and fast_required is not None and fast_required > fast_budget:
-            policy, stream_text_encoders, stream_transformer = _offload_tier()
-            reasons.append(
-                f"fast requested but weights do not fit resident ({fast_required} MiB needed, "
-                f"{fast_budget} MiB free after the reserve); offloading"
+            unet_tier = (
+                _calibrated_unet_tier(
+                    calibrated_activation,
+                    free_mib = int(device_memory.free_mib),
+                    slack_mib = unet_slack,
+                    transformer = max(0, int(model_dense_mib) - int(companion_dense_mib)),
+                    te = max(0, int(text_encoder_dense_mib or 0)),
+                    others = max(
+                        0, int(companion_dense_mib) - max(0, int(text_encoder_dense_mib or 0))
+                    ),
+                )
+                if calibrated_activation is not None
+                and calibrated_activation.resident_only
+                and unet_slack is not None
+                and model_dense_mib is not None
+                and companion_dense_mib is not None
+                else None
             )
-            if not stream_transformer:
-                reasons.append(_RESIDENT_TRANSFORMER_REASON)
-            elif stream_text_encoders:
-                reasons.append(_STREAMED_TE_REASON)
+            if unet_tier is not None:
+                (
+                    policy,
+                    stream_text_encoders,
+                    stream_transformer,
+                    calibrated_tile,
+                    unet_reason,
+                ) = unet_tier
+                estimates["calibrated_headroom_mib"] = calibrated_activation.headroom(
+                    calibrated_tile
+                )
+                estimates["calibrated_slack_mib"] = unet_slack
+                reasons.append("fast requested; the whole pipeline does not fit resident")
+                reasons.append(unet_reason)
+            else:
+                policy, stream_text_encoders, stream_transformer = _offload_tier()
+                reasons.append(
+                    f"fast requested but weights do not fit resident ({fast_required} MiB needed, "
+                    f"{fast_budget} MiB free after the reserve); offloading"
+                )
+                if not stream_transformer:
+                    reasons.append(_RESIDENT_TRANSFORMER_REASON)
+                elif stream_text_encoders:
+                    reasons.append(_STREAMED_TE_REASON)
         else:
             reasons.append("fast requested; weights resident on device")
     elif mode == MEMORY_MODE_BALANCED:
@@ -4596,6 +4646,8 @@ def _plan_diffusion_memory_one(
     ):
         faster = _calibrated_faster_tier(
             calibrated_activation,
+            unet_slack_mib = unet_slack,
+            device_free_mib = device_memory.free_mib,
             budget = budget,
             model_dense_mib = model_dense_mib,
             companion_dense_mib = companion_dense_mib,
@@ -4615,11 +4667,26 @@ def _plan_diffusion_memory_one(
         if faster is not None:
             flat_streamed = policy == OFFLOAD_GROUP and stream_transformer
             policy, stream_text_encoders, stream_transformer, tile, reason = faster
+            calibrated_tile = tile
             if flat_streamed and policy == OFFLOAD_GROUP and not stream_transformer:
                 estimates["calibrated_over_streamed_transformer"] = 1
             any_offload = policy != OFFLOAD_NONE
             reasons.append(reason)
             estimates["calibrated_headroom_mib"] = calibrated_activation.headroom(tile)
+            if unet_slack is not None and policy == OFFLOAD_GROUP and not stream_transformer:
+                estimates["calibrated_slack_mib"] = unet_slack
+    if calibrated_tile is not None:
+        tile = calibrated_tile
+        any_offload = policy != OFFLOAD_NONE or device_memory.backend in ("mps", "cpu")
+    if (
+        calibrated_tile
+        and calibrated_activation is not None
+        and calibrated_activation.resident_only
+        and calibrated_activation.tiled_decode_side
+        and "calibrated_headroom_mib" in estimates
+    ):
+        # The tiled decode was priced at this tile side: apply_memory_plan sets the VAE to it.
+        estimates[MEASURED_VAE_TILE_SIDE_KEY] = int(calibrated_activation.tiled_decode_side)
     if calibrated_activation is not None and "calibrated_headroom_mib" not in estimates:
         from .diffusion_multigpu import current_selection
         if current_selection() is not None:
@@ -4735,9 +4802,95 @@ def _multigpu_companion_split(
     )
 
 
+# "0" disables the calibrated SDXL U-Net resident tier (keeps the flat planner and all-resident calibration).
+SDXL_RESIDENT_TIER_ENV = "UNSLOTH_DIFFUSION_SDXL_RESIDENT_TIER"
+
+
+def sdxl_resident_tier_enabled() -> bool:
+    return not _env_off(SDXL_RESIDENT_TIER_ENV)
+
+
+def calibrated_slack_applies(memory: Any, target: Any = None) -> bool:
+    """Whether ``memory`` is a discrete NVIDIA CUDA card eligible for calibrated one-slack U-Net pricing."""
+    if (
+        getattr(memory, "memory_kind", None) != "discrete_vram"
+        or str(getattr(memory, "device", None) or "").split(":")[0] != "cuda"
+        or getattr(memory, "free_mib", None) is None
+        or getattr(memory, "is_unified", False)
+        or _free_reading_untrusted()
+    ):
+        return False
+    vendor = str(getattr(target, "vendor", None) or "").strip().lower()
+    if vendor and vendor != "nvidia":
+        return False
+    try:
+        import torch
+
+        if getattr(getattr(torch, "version", None), "hip", None) is not None:
+            return False
+    except Exception:  # noqa: BLE001 - pure-python tests without torch
+        pass
+    return True
+
+
+# Windows WDDM compiled + CUDA-graph SDXL bf16 reserved 7,342-7,428 MiB against 5,796 MiB priced
+# (5,056 resident + 740 tiled decode) on an 8 GiB RTX 4060 Laptop; 1,700 MiB sets the Windows cutoff
+# at 7,496 MiB (> 7,428 MiB) while still promoting 10-12 GiB bf16 and 8 GiB int8 (5,743 MiB).
+_WINDOWS_RESIDENT_UNET_SLACK_MIB = 1_700
+
+
+def calibrated_slack_mib(memory: Any) -> int:
+    """One margin for the calibrated U-Net resident tier: _resident_dit_slack_mib floored by
+    comfy_min_inference_mib on Linux (1,200 MiB) or _WINDOWS_RESIDENT_UNET_SLACK_MIB on Windows
+    WDDM (1,700 MiB), capped at the reserve + base overhead it replaces."""
+    base = getattr(memory, "total_mib", None) or getattr(memory, "free_mib", None) or 0
+    replaced = _planner_reserve_mib(memory, int(base)) + DEFAULT_BASE_OVERHEAD_MIB
+    floor = (
+        _WINDOWS_RESIDENT_UNET_SLACK_MIB
+        if sys.platform == "win32"
+        else comfy_min_inference_mib(int(base))
+    )
+    slack = max(_resident_dit_slack_mib(memory), floor)
+    return min(int(replaced), int(slack))
+
+
+def _calibrated_unet_tier(
+    act: CalibratedImageActivation,
+    *,
+    free_mib: int,
+    slack_mib: int,
+    transformer: int,
+    te: int,
+    others: int,
+) -> Optional[tuple[str, bool, bool, bool, str]]:
+    """U-Net + VAE resident, text encoders streamed (untiled decode if it fits, else measured 512 px tiled),
+    each phase priced on its own against ``free_mib - slack_mib``."""
+    if te <= 0 or transformer <= 0:
+        return None
+    room = int(free_mib) - int(slack_mib)
+    resident = transformer + others
+    encode = resident + act.text_encoder_mib
+    denoise = resident + act.denoise_mib
+    for tile, decode in ((False, act.decode_mib), (True, act.tiled_decode_mib)):
+        need = max(encode, denoise, resident + decode)
+        if need <= room:
+            return (
+                OFFLOAD_GROUP,
+                True,
+                False,
+                tile,
+                f"measured phases keep the U-Net and VAE resident with the text encoders streamed per render "
+                f"(peak {need} MiB, {'tiled' if tile else 'untiled'} decode, within free memory less a "
+                f"{int(slack_mib)} MiB slack)",
+            )
+    return None
+
+
 def _calibrated_faster_tier(
     act: CalibratedImageActivation,
     *,
+    unet_slack_mib: Optional[int] = None,
+    device_free_mib: Optional[int] = None,
     budget: Optional[int],
     model_dense_mib: Optional[int],
     companion_dense_mib: Optional[int],
@@ -4771,6 +4924,28 @@ def _calibrated_faster_tier(
                 False,
                 "measured activations fit resident; the U-Net's only other tier uploads every component per call",
             )
+        if (
+            unet_slack_mib is not None
+            and device_free_mib is not None
+            and policy != OFFLOAD_NONE
+        ):
+            tier = _calibrated_unet_tier(
+                act,
+                free_mib = int(device_free_mib),
+                slack_mib = int(unet_slack_mib),
+                transformer = transformer,
+                te = te,
+                others = others,
+            )
+            if tier is not None:
+                if (
+                    policy == OFFLOAD_GROUP
+                    and not stream_transformer
+                    and tier[0] != OFFLOAD_NONE
+                    and tier[3]
+                ):
+                    return None
+                return tier
         return None
     if policy == OFFLOAD_NONE:
         flat_rank = 0
@@ -9915,6 +10090,8 @@ def apply_memory_plan(
     tiling_engaged = False
     if plan.vae_tiling:
         tiling_engaged = _enable_vae_saver(pipe, "enable_vae_tiling", "enable_tiling", logger)
+        if tiling_engaged:
+            apply_measured_vae_tile(pipe, plan, logger)
     if plan.vae_slicing:
         _enable_vae_saver(pipe, "enable_vae_slicing", "enable_slicing", logger)
 
@@ -9925,6 +10102,8 @@ def apply_memory_plan(
         keep_cpu_weights_on_offload(pipe, logger)
         if not tiling_engaged:
             tiling_engaged = _enable_vae_saver(pipe, "enable_vae_tiling", "enable_tiling", logger)
+            if tiling_engaged:
+                apply_measured_vae_tile(pipe, plan, logger)
 
     _WSL2_PIN_REFUSED.clear()  # an earlier load may have held what WSL2 refused then
     policy = plan.offload_policy
@@ -9968,6 +10147,10 @@ def apply_memory_plan(
         }
         if not bool(getattr(plan, "stream_transformer", True)):
             group_kwargs["stream_transformer"] = False
+            if getattr(pipe, "transformer", None) is None and getattr(pipe, "unet", None) is not None:
+                # Resident U-Net beside streamed encoders: name the U-Net denoiser so group offload
+                # applies instead of looking for a missing transformer and falling back to model offload.
+                group_kwargs["denoiser"] = "unet"
         resident_mib = getattr(plan, "resident_transformer_mib", None)
         if resident_mib:
             group_kwargs["resident_transformer_mib"] = int(resident_mib)
@@ -10458,6 +10641,63 @@ def _enable_vae_saver(pipe: Any, pipe_method: str, vae_method: str, logger: Any)
             if logger is not None:
                 logger.warning("diffusion.memory: %s() failed: %s", method, exc)
     return False
+
+
+def apply_measured_vae_tile(pipe: Any, plan: Any, logger: Any = None) -> Optional[int]:
+    """Shrink the VAE tile size to ``MEASURED_VAE_TILE_SIDE_KEY`` when a calibrated tiled plan requests it.
+
+    Only ever shrinks (never enlarges an already smaller tile), preserves the VAE's sample/latent ratio,
+    reinstalls the wide-tile wrapper if active, and never raises."""
+    try:
+        estimates = getattr(plan, "estimates", None) or {}
+        raw_side = estimates.get(MEASURED_VAE_TILE_SIDE_KEY)
+        if not raw_side:
+            return None
+        side = int(raw_side)
+        if side <= 0:
+            return None
+        vae = getattr(pipe, "vae", None)
+        if vae is None:
+            return None
+        sample = getattr(vae, "tile_sample_min_size", None)
+        latent = getattr(vae, "tile_latent_min_size", None)
+        if (
+            not isinstance(sample, int)
+            or isinstance(sample, bool)
+            or not isinstance(latent, int)
+            or isinstance(latent, bool)
+            or latent <= 0
+            or sample % latent
+        ):
+            return None
+        current = vae_tile_side(vae)
+        if current is None or int(current) <= side:
+            return None
+        ratio = sample // latent
+        if side % ratio or side // ratio < 1:
+            return None
+        from . import diffusion_vae_tiling as wide
+
+        wide_logger = vae.__dict__.get("_unsloth_wide_logger")
+        rewide = bool(getattr(vae, "_unsloth_wide_tiles", False))
+        if rewide:
+            wide.uninstall(vae)
+        vae.tile_sample_min_size = side
+        vae.tile_latent_min_size = side // ratio
+        if rewide:
+            wide.install(vae, wide_logger or logger)
+        if logger is not None:
+            logger.info(
+                "diffusion.memory: %s decodes in %d px tiles when tiled (the plan priced its decode there; was %d px)",
+                type(vae).__name__,
+                side,
+                int(current),
+            )
+        return side
+    except Exception as exc:  # noqa: BLE001 - a tile size is an optimisation, never fatal
+        if logger is not None:
+            logger.warning("diffusion.memory: measured VAE tile not applied (%s)", exc)
+        return None
 
 
 def _install_qwen3vl_text_prefetch(module: Any) -> None:
@@ -14058,6 +14298,7 @@ def _apply_group_offload(
                     if _pipe_denoisers_hold_torchao(pipe):
                         raise
                     # Model offload is gone once hooks exist: stream the transformer before this encoder goes resident.
+                    demoted = 0
                     for dit_name in ("transformer", "transformer_2", "unconditional_transformer"):
                         dit = getattr(pipe, dit_name, None)
                         if isinstance(dit, torch.nn.Module):
@@ -14073,6 +14314,15 @@ def _apply_group_offload(
                                 ),
                             )
                             installed += 1
+                            demoted += 1
+                    if demoted == 0:
+                        # Resident U-Net (no DiT to demote): never leave an unbudgeted encoder resident.
+                        # Unwind installed encoder hooks so apply_memory_plan can fall back to model offload.
+                        _remove_group_offload_hooks(module)
+                        _drop_deferred_pinning(pipe, module)
+                        if _unwind_group_offload(pipe, hook_snapshots, logger):
+                            installed = 0
+                        raise
                     transformer_demoted = True
                     if logger is not None:
                         logger.warning(
@@ -14368,7 +14618,10 @@ def _family_activation_multiplier(family: Optional[str]) -> float:
 
 
 # Tile side of each family's measured tiled decode (_MEASURED_IMAGE_ACTIVATION_MIB).
-_MEASURED_TILED_DECODE_SIDE: dict[str, int] = {"qwen-image-2.1": 512}
+# SDXL: AutoencoderKL's stock tile is 1024 px (one tile at 1024^2); 512 px tiles measured 617 MiB vs 2_434.
+_MEASURED_TILED_DECODE_SIDE: dict[str, int] = {"qwen-image-2.1": 512, "sdxl": 512}
+# MemoryPlan.estimates key: pixel tile side a calibrated tiled plan priced its decode at.
+MEASURED_VAE_TILE_SIDE_KEY = "measured_vae_tile_side"
 
 
 def _measured_tiled_decode_side(family: Optional[str]) -> int:
@@ -14579,6 +14832,7 @@ def image_activation_verdict(
     """Refuse here, not in torch: Windows WDDM spills silently."""
     request = {k: v for k, v in locals().items() if k not in ("advise", "advice")}
     override = bool(allow_oversized) or (env_override and _oversized_generate_override())
+    unet_slack: Optional[int] = None
     try:
         # Unified memory skips the check: 'free' moves with the OS, and load-time refusal already owns it.
         if getattr(device_memory, "is_unified", False):
@@ -14592,6 +14846,16 @@ def image_activation_verdict(
         budget = _safe_device_budget_mib(device_memory)
         if budget is None:
             return ImageActivationVerdict(ACTIVATION_RUN)
+        if (
+            calibrated_placement
+            and measured_activation is not None
+            and measured_activation.resident_only
+            and _resident_only_hint(family)
+            and sdxl_resident_tier_enabled()
+            and calibrated_slack_applies(device_memory)
+        ):
+            unet_slack = calibrated_slack_mib(device_memory)
+            budget = max(0, int(free) - unet_slack)
         # A U-Net's ControlNet adds no tokens and stays under the measured decode peak.
         if controlnet and _resident_only_hint(family):
             controlnet = False
@@ -14640,8 +14904,8 @@ def image_activation_verdict(
                 tiled = int(tiled) + held
     except Exception:  # noqa: BLE001 -- a broken probe must never block a generation
         return ImageActivationVerdict(ACTIVATION_RUN)
-    overhead = max(0, int(base_overhead_mib))
-    # Base overhead counts here too: the load plan sums it with the activations.
+    # Base overhead counts here too: the load plan sums it with the activations (a U-Net's slack already holds it).
+    overhead = 0 if unet_slack is not None else max(0, int(base_overhead_mib))
     numbers = dict(needed_mib = int(needed), tiled_needed_mib = tiled, budget_mib = int(budget))
     if int(needed) + overhead <= int(budget):
         return ImageActivationVerdict(ACTIVATION_RUN, **numbers)

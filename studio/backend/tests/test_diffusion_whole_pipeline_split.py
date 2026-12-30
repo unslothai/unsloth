@@ -246,8 +246,9 @@ def test_pipeline_plan_passes_the_unet_folder_for_a_unet_family(monkeypatch):
 @pytest.mark.parametrize("gib", [6, 8, 10, 12])
 @pytest.mark.parametrize("calibrated", [False, True])
 @pytest.mark.parametrize("mode", [None, "fast", "balanced", "low_vram"])
-def test_small_cards_place_sdxl_the_same_with_the_split(gib, calibrated, mode):
-    """Up to 12 GiB the corrected split leaves SDXL's placement as it was (companion None / whole model)."""
+def test_small_cards_place_sdxl_the_same_with_the_split(monkeypatch, gib, calibrated, mode):
+    """With the new SDXL resident tier disabled (or uncalibrated), the split leaves small-card placement
+    identical to before; with it enabled on 8-12 GiB calibrated NVIDIA cards, Auto/Fast keep U-Net + VAE resident."""
     act = calibrated_image_activation("sdxl") if calibrated else None
     target = types.SimpleNamespace(
         device = "cuda", backend = "cuda", supports_model_cpu_offload = True
@@ -267,12 +268,23 @@ def test_small_cards_place_sdxl_the_same_with_the_split(gib, calibrated, mode):
         )
         return p.offload_policy, p.stream_text_encoders, p.vae_tiling, p.vae_slicing
 
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SDXL_RESIDENT_TIER", "0")
     before_single_file = place(None, None)
     before_pipeline = place(6_775, 1_559)
-    after = place(1_719, 1_559)
-    assert after == before_single_file == before_pipeline
+    after_off = place(1_719, 1_559)
+    assert after_off == before_single_file == before_pipeline
     if mode is None:
-        assert after[0] == OFFLOAD_MODEL
+        assert after_off[0] == OFFLOAD_MODEL
+
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_SDXL_RESIDENT_TIER", raising = False)
+    after_on = place(1_719, 1_559)
+    # At 8 GiB with 6_963 MiB free (below both the 1_200 MiB Linux and 1_700 MiB Windows slack floors for
+    # the 5_956 MiB tiled bf16 peak), it stays on model offload; on 10-12 GiB cards, calibrated Auto/Fast
+    # keep U-Net + VAE resident with streamed text encoders.
+    if calibrated and gib >= 10 and mode in (None, "fast"):
+        assert after_on[0] == OFFLOAD_GROUP and after_on[1] is True
+    else:
+        assert after_on == after_off
 
 
 @pytest.mark.parametrize("gib", [15, 16])

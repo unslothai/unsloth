@@ -4984,8 +4984,13 @@ def _open_deferred_peak_window(state: Any) -> None:
 def _deferred_profile_headroom_short(state: Any) -> Optional[str]:
     if (os.environ.get(DEFERRED_HEADROOM_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return None
-    if getattr(state, "offload_policy", OFFLOAD_NONE) not in (OFFLOAD_NONE, OFFLOAD_MODEL):
-        return None  # streamed / grouped denoisers never hold the whole module on the card
+    if getattr(state, "offload_policy", OFFLOAD_NONE) not in (
+        OFFLOAD_NONE,
+        OFFLOAD_MODEL,
+    ) and _denoiser_hooked(getattr(state, "pipe", None)):
+        # Streamed / grouped denoisers never hold the whole module on the card; a resident one beside streamed
+        # encoders (no offload hooks) does, so check it like a resident load.
+        return None
     added = fused_qkv_added_bytes(getattr(state, "pipe", None))
     if added <= 0:
         return None
