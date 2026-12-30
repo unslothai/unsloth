@@ -4757,6 +4757,28 @@ def _rocm_fp32_fault_devices():
 
 
 _GDN_AUTOCAST = [os.environ.get("UNSLOTH_GDN_AUTOCAST", "1") != "0"]
+# ROCm gfx10 device indices (RX 5000 / 6000), where bf16 kernels end the process (#7922).
+_GDN_NO_BF16 = [frozenset()]
+
+
+def _rocm_cards_without_bf16():
+    if not is_rocm_torch(torch):
+        return frozenset()
+    try:
+        # Both must agree: the self-check compares the compiled op with zoo's kernel.
+        from unsloth_zoo.temporary_patches.fla_vendor import _rocm_cards_without_bf16 as cards
+        return cards()
+    except Exception:
+        pass  # an older unsloth_zoo
+    from ..device_type import arch_lacks_bf16
+
+    def lacks_bf16(index):
+        try:
+            return arch_lacks_bf16(torch.cuda.get_device_properties(index).gcnArchName)
+        except Exception:
+            return True  # unreadable: float32 is slow, but cannot end the process
+
+    return frozenset(index for index in range(torch.cuda.device_count()) if lacks_bf16(index))
 
 
 def _gdn_fp32_faults(q):
@@ -4856,6 +4878,7 @@ def _gdn_autocast_bf16(dtype, device):
         and torch.is_autocast_enabled("cuda")
         and torch.get_autocast_dtype("cuda") == torch.bfloat16
         and _GDN_AUTOCAST[0]
+        and device.index not in _GDN_NO_BF16[0]
     )
 
 
@@ -5455,6 +5478,7 @@ def _prepare_gdn(
         return
     _GDN_OP[0] = False
     _GDN_FP32_FAULTS[0] = _rocm_fp32_fault_devices()
+    _GDN_NO_BF16[0] = _rocm_cards_without_bf16()
     try:
         _route_sm_count()
     except Exception:

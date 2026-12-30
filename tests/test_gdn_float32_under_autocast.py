@@ -68,6 +68,7 @@ def run(monkeypatch):
     for name, value in (("_GDN_OP", True), ("_GDN_DENSE", True), ("_GDN_VARLEN", True)):
         monkeypatch.setattr(B, name, [value])
     monkeypatch.setattr(B, "_GDN_FP32_FAULTS", [frozenset()])
+    monkeypatch.setattr(B, "_GDN_NO_BF16", [frozenset()])
     monkeypatch.setattr(B, "_count_at_trace", lambda fn: None)
     adapter = B._gdn_chunk_adapter(kernel)
 
@@ -122,6 +123,7 @@ def trace(monkeypatch):
     for name in ("_GDN_OP", "_GDN_DENSE", "_GDN_VARLEN"):
         monkeypatch.setattr(B, name, [True])
     monkeypatch.setattr(B, "_GDN_FP32_FAULTS", [frozenset()])
+    monkeypatch.setattr(B, "_GDN_NO_BF16", [frozenset()])
     adapter = B._gdn_chunk_adapter(lambda q, k, v, g = None, beta = None, **kwargs: (v, None))
     graphs = []
 
@@ -178,6 +180,57 @@ def test_every_layer_of_a_compiled_chain_is_lowered(trace, packed):
     assert len(trace.graphs) == 2
 
 
+def _spoof_rocm(monkeypatch, zoo, *archs):
+    from unsloth_zoo.temporary_patches import fla_vendor
+
+    def properties(index):
+        if archs[index] is None:
+            raise RuntimeError("unreadable card")
+        return types.SimpleNamespace(gcnArchName = archs[index])
+
+    monkeypatch.setattr(B, "is_rocm_torch", lambda module: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: len(archs))
+    monkeypatch.setattr(torch.cuda, "get_device_properties", properties)
+    if zoo is None:
+        monkeypatch.delattr(fla_vendor, "_rocm_cards_without_bf16", raising = False)
+    else:
+        monkeypatch.setattr(fla_vendor, "_rocm_cards_without_bf16", lambda: zoo, raising = False)
+
+
+@pytest.mark.parametrize(
+    "zoo, archs, expected",
+    [
+        (None, ("gfx1030",), {0}),
+        (None, ("gfx1100", "gfx1034:xnack-", "gfx1201", "gfx1010"), {1, 3}),
+        (None, ("gfx1151", None), {1}),
+        (None, ("gfx942",), set()),
+        (frozenset({2}), ("gfx1100",), {2}),
+    ],
+)
+def test_the_amd_cards_without_bf16(monkeypatch, zoo, archs, expected):
+    _spoof_rocm(monkeypatch, zoo, *archs)
+    assert B._rocm_cards_without_bf16() == expected
+    monkeypatch.setattr(B, "is_rocm_torch", lambda module: False)
+    assert B._rocm_cards_without_bf16() == frozenset()
+
+
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize(
+    "archs, expected", [(("gfx1030",), EXACT), (("gfx1201", "gfx1030"), LOWERED)]
+)
+def test_a_compiled_chain_on_a_card_without_bf16(trace, monkeypatch, archs, expected, packed):
+    with monkeypatch.context() as setup:
+        _spoof_rocm(setup, None, *archs)
+        setup.setattr(B, "_GDN_OP", [None])
+        for name in ("_route_sm_count", "_conv_self_check_for"):
+            setup.setattr(B, name, lambda *args: None)
+        B._prepare_gdn(types.SimpleNamespace(linear_attn = object()), torch.ones(1, 6, 8))
+    with _autocast(bf16):
+        assert trace(fp32, packed)[0] == [expected] * 3
+        lowered = B._gdn_autocast_bf16(fp32, torch.device("cuda", 0))
+    assert lowered == (expected == LOWERED), "the self-check asks the same"
+
+
 @pytest.mark.parametrize("dtype", [bf16, torch.float16])
 @pytest.mark.parametrize("autocast", [False, True])
 def test_a_half_precision_block_gets_no_new_guard(trace, dtype, autocast):
@@ -191,6 +244,7 @@ def test_a_half_precision_block_gets_no_new_guard(trace, dtype, autocast):
 
 def test_the_self_check_gets_what_the_op_gets(monkeypatch):
     monkeypatch.setattr(B, "_GDN_FP32_FAULTS", [frozenset()])
+    monkeypatch.setattr(B, "_GDN_NO_BF16", [frozenset()])
     monkeypatch.setattr(
         torch, "Generator", lambda device = None: types.SimpleNamespace(manual_seed = lambda seed: None)
     )
