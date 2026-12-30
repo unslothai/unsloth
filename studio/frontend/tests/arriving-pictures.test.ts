@@ -158,12 +158,18 @@ function imagesPage(opens: "reference" | "create", extras = 9) {
       draw();
     },
     pictureIdOf: () => undefined,
+    get referenceImages() {
+      return drawn.refs;
+    },
+    referencePlaces: { current: new Map() },
     setReferenceImages: (next: (prev: string[]) => string[]) => change({ refs: next(page.refs) }),
     withTypedWords: (open: () => void) => open(),
     setWorkflow: (tool: string) => change({ workflow: tool }),
     workOn: (url: string) => change({ initImage: url }),
     applyEditSource: (url: string) => change({ initImage: url, workflow: "reference" }),
   };
+  scope.filledOrRead = handler(PATH, "filledOrRead", scope);
+  scope.keepReferences = handler(PATH, "keepReferences", scope);
   scope.sourceLanded = handler(PATH, "sourceLanded", scope);
   scope.latestAddSource = { current: handler(PATH, "addSource", scope) };
   type Add = (source: unknown, tool?: string) => void;
@@ -622,15 +628,27 @@ test("leaving Create for another tool drops the press on both pages", () => {
 function imagesPanel(refs: string[]) {
   let lost = 0;
   const { view, answer } = arriving(() => lost++);
-  const page = { refs, control: null as string | null };
+  const page = { refs, control: null as string | null, source: "source" as string | null };
   const scope: Record<string, unknown> = {
     get arriving() {
       return view();
     },
+    get referenceImages() {
+      return page.refs;
+    },
+    get initImage() {
+      return page.source;
+    },
     referencePlaces: { current: new Map() },
+    flushSync: (update: () => void) => update(),
+    usesExtras: true,
+    takesMoreImages: true,
+    workflow: "reference",
     setReferenceImages: (next: (prev: string[]) => string[]) => void (page.refs = next(page.refs)),
     setControlImage: (url: string) => void (page.control = url),
+    handleInitChange: (url: string | null) => void (page.source = url),
   };
+  for (const name of ["filledOrRead", "keepReferences", "removeReference"]) scope[name] = handler(IMAGES, name, scope);
   const reads = new Map<string, (url: string) => void>();
   const read = (name: string) => () => new Promise<string>((resolve) => void reads.set(name, resolve));
   const land = async (name: string) => {
@@ -644,7 +662,10 @@ function imagesPanel(refs: string[]) {
     land,
     lost: () => lost,
     put: (place: number, name: string) => handler<(place: number, read: unknown) => void>(IMAGES, "readReference", scope)(place, read(name)),
-    remove: (place: number) => handler<(place: number) => void>(IMAGES, "removeReference", scope)(place),
+    remove: scope.removeReference as (place: number) => void,
+    removeAtPrompt: handler<(index: number) => void>(IMAGES, "removePicture", scope),
+    addAtPrompt: (name: string) =>
+      handler<(url: string, id: undefined, how: object) => void>(IMAGES, "addSource", scope)(name, undefined, { claimed: 0, from: "reference" }),
     control: (name: string) => handler<(read: unknown) => void>(IMAGES, "controlOn", scope)(read(name)),
   };
 }
@@ -688,4 +709,15 @@ test("Images: a control picture is one the page waits for", async () => {
   assert.deepEqual([view().busy, view().slots, page.control], [true, ["control"], null]);
   await land("map");
   assert.deepEqual([view().busy, page.control], [false, "map"]);
+});
+
+test("Images: a picture still read keeps its place when one is added or removed at the prompt", async () => {
+  const { page, view, put, addAtPrompt, removeAtPrompt, land } = imagesPanel(["", "b", "", "c"]);
+  put(2, "late");
+  addAtPrompt("d");
+  assert.deepEqual(page.refs, ["b", "", "c", "d"]);
+  removeAtPrompt(0);
+  assert.deepEqual([page.source, page.refs, view().busy], ["b", ["", "c", "d"], true]);
+  await land("late");
+  assert.deepEqual([page.refs, view().busy], [["late", "c", "d"], false]);
 });

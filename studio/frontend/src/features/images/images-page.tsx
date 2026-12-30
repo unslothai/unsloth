@@ -6062,19 +6062,25 @@ export function ImagesPage({
     places.set(slot, place);
     void arriving.pick(slot, read, (dataUrl) => {
       const at = places.get(slot);
-      setReferenceImages((prev) =>
-        at !== undefined && prev[at] === "" ? prev.map((p, j) => (j === at ? dataUrl : p)) : [...prev, dataUrl],
+      flushSync(() =>
+        setReferenceImages((prev) =>
+          at !== undefined && prev[at] === "" ? prev.map((p, j) => (j === at ? dataUrl : p)) : [...prev, dataUrl],
+        ),
       );
     });
   };
   const controlOn = (read: () => Promise<string>) => void arriving.pick("control", read, setControlImage);
-  const removeReference = (place: number) => {
+  const keepReferences = (stays: (img: string, place: number) => boolean, added: string[] = []) => {
+    const kept = referenceImages.flatMap((img, j) => (stays(img, j) ? [j] : []));
     for (const [slot, at] of referencePlaces.current) {
-      if (at === place) arriving.drop(slot);
-      if (at >= place) referencePlaces.current.set(slot, at === place ? -1 : at - 1);
+      if (at >= 0 && !kept.includes(at)) arriving.drop(slot);
+      referencePlaces.current.set(slot, kept.indexOf(at));
     }
-    setReferenceImages((prev) => prev.filter((_, j) => j !== place));
+    setReferenceImages((prev) => [...prev.filter((_, j) => kept.includes(j)), ...added]);
   };
+  const filledOrRead = (img: string, place: number) =>
+    img !== "" || arriving.slots.some((slot) => referencePlaces.current.get(slot) === place);
+  const removeReference = (place: number) => keepReferences((_, j) => j !== place);
 
   const renderAdditionalImages = (numberOf: (i: number) => number, hint: string) => (
     <>
@@ -7702,7 +7708,7 @@ export function ImagesPage({
   ) => {
     const leftTool = workflow === "create" && from !== "create";
     if (initImage && (takesMoreImages || leftTool) && (!tool || tool === workflow))
-      return setReferenceImages((prev) => [...prev.filter(Boolean), dataUrl]);
+      return keepReferences(filledOrRead, [dataUrl]);
     if (![claimed, addedLast.current].includes(editRequest.current)) return;
     addedLast.current = ++editRequest.current;
     if (tool)
@@ -7793,9 +7799,9 @@ export function ImagesPage({
   });
   const removePicture = (index: number) => {
     if (index > 0) return removeReference(index - 1);
-    const [next, ...rest] = usesExtras ? referenceImages.filter(Boolean) : [];
-    handleInitChange(next ?? null);
-    if (next) setReferenceImages(rest);
+    const first = usesExtras ? referenceImages.findIndex(Boolean) : -1;
+    handleInitChange(referenceImages[first] ?? null);
+    if (first >= 0) keepReferences((img, j) => j !== first && filledOrRead(img, j));
   };
   const composerImages =
     workflow === "create" || !initImage
