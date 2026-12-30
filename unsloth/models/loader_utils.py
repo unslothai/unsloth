@@ -3537,7 +3537,6 @@ def _offline_quantize_to_fp8(
             no_expert_packing(),
             split_experts,
         ):
-            # The copy is complete by itself, so weights missing here would never be noticed later.
             check = RaiseUninitialized(unused = False)
             try:
                 model = auto_model.from_pretrained(

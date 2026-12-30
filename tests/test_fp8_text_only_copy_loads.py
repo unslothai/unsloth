@@ -176,7 +176,7 @@ def _qwen3_5_moe(source, how, split):
     if split:
         tensors = _split(tensors)
         assert sum(".mlp.experts.0." in name for name in tensors) == 6
-    else:  # as Qwen/Qwen3.5-35B-A3B
+    else:
         extra = {n: t for n, t in tensors.items() if "layers.0.mlp.experts." in n}
         tensors.update(_split(extra, "mtp."))
     save_file(tensors, source / "model.safetensors", {"format": "pt"})
@@ -198,11 +198,11 @@ def test_the_fp8_copy_of_a_qwen3_5_moe_with_split_experts_holds_its_weights(on_c
 
     source = tmp_path / "source"
     config, model = _qwen3_5_moe(source, how, split = True)
-    old = _old_copy(tmp_path, source, how)  # may hold random experts
+    old = _old_copy(tmp_path, source, how)
     copy = loader_utils._offline_quantize_to_fp8(str(source), "row", text_only = how == "text_only")
     assert copy != str(old)
     auto = "AutoModelForImageTextToText" if how == "whole" else "AutoModelForCausalLM"
-    with _qwen3_5_split_experts(config, copy):  # as FastModel loads the copy
+    with _qwen3_5_split_experts(config, copy):
         loaded, info = getattr(transformers, auto).from_pretrained(copy, output_loading_info = True)
     assert set(info["missing_keys"]) <= {"lm_head.weight"} and not info["unexpected_keys"], info
     whole = model.model.language_model if how == "text_only" else model.model

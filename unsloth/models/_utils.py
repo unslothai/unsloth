@@ -3947,11 +3947,11 @@ def _nested_qwen3_5_key_mapping(
 
 
 def _has_split_qwen3_5_experts(config, model_name, **where):
-    """Whether the decoder has one tensor per expert (stacked checkpoints split only `mtp.`); None when unreadable."""
+    """Whether the checkpoint has one tensor per expert (stacked checkpoints split only `mtp.`); None when unreadable."""
     if getattr(config, "model_type", None) not in ("qwen3_5_moe", "qwen3_5_moe_text"):
         return False
     names = _checkpoint_weight_names(model_name, **where)
-    if names is None:  # the Hub is out of reach: the load reads the cache
+    if names is None:
         names = _checkpoint_weight_names(model_name, **{**where, "local_files_only": True})
     if names is None:
         return None
@@ -5254,7 +5254,6 @@ class _RaiseUninitialized(logging.Handler):
 
 class RaiseUninitialized:
     def __init__(self, unused = True):
-        """`unused = False`: on Transformers 4, tensors that the model does not use are no reason to stop."""
         import sys
 
         from ._missing_weights import missing_weight_check

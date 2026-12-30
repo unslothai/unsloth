@@ -149,7 +149,6 @@ def test_a_stacked_model_keeps_its_names_after_and_during_it(tmp_path, monkeypat
 
     split = _tensors(snapshot_download(SPLIT))
     tensors = _stacked(split)
-    # As Qwen/Qwen3.5-35B-A3B: only the MTP layer has one tensor per expert.
     layer = "model.language_model.layers.0.mlp.experts."
     mtp = {n.replace("model.language_model", "mtp"): t for n, t in split.items() if layer in n}
     assert "mtp.layers.0.mlp.experts.0.gate_proj.weight" in mtp
