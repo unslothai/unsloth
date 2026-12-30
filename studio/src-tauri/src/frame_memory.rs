@@ -17,14 +17,13 @@ fn mmap_threshold(width: i32, height: i32, scale: i32) -> Option<c_int> {
     let frame = pixels(width)?
         .checked_mul(pixels(height)?)?
         .checked_mul(4)?;
-    // One page of slack for malloc's own header.
     if frame + 4096 <= GLIBC_REUSES || frame > LARGEST_FRAME {
         return None;
     }
     c_int::try_from(frame + (1 << 20)).ok()
 }
 
-/// Raises malloc's limits to the window's frame size, for this process only: a variable would reach the backend too.
+/// Sets malloc limits for this process only: an env var would also reach the backend.
 pub fn reuse_frames(window: &gtk::ApplicationWindow) {
     let raised = Rc::new(Cell::new(0));
     let check = move |window: &gtk::ApplicationWindow| {
