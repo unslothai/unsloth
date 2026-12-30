@@ -2238,9 +2238,10 @@ def int8_lora_from_env(
         except Exception:
             why = "probe failed"
         if asked_on_4bit and why is not None:
-            print(
-                f"Unsloth: UNSLOTH_LORA_BASE_INT8=1 is ignored here: the base stays 4-bit ({why})."
-            )
+            if os.environ.get("RANK", "0") == "0":
+                print(
+                    f"Unsloth: UNSLOTH_LORA_BASE_INT8=1 is ignored here: the base stays 4-bit ({why})."
+                )
         elif why == INT8_LORA_AUTO_PER_BLOCK_SWAP:
             print(
                 f"Unsloth: the automatic int8 LoRA base is off: {why}; training stays in 16 bit. "
