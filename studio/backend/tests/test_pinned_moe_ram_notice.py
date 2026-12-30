@@ -136,7 +136,7 @@ def replay(tmp_path_factory):
     return {row["cell"]["avail_gb"]: row for row in data["results"].values()}
 
 
-@pytest.mark.parametrize("avail", [33, 34, 36])
+@pytest.mark.parametrize("avail", [33])
 def test_replay_the_mapped_fallback_says_so(replay, avail):
     row = replay[avail]
     assert row["argv"], row.get("error")
@@ -145,11 +145,12 @@ def test_replay_the_mapped_fallback_says_so(replay, avail):
     notice = row.get("warning") or ""
     assert notice.startswith(f"Loaded in slower mode: {avail}.0 GB of RAM free, about ")
     assert notice.endswith(" GB smaller, and reload for full speed.")
-    assert avail < _needed_gb(notice) <= 40
+    assert avail < _needed_gb(notice) <= 34
 
 
-def test_replay_the_pinned_plan_says_nothing(replay):
-    row = replay[37]
+@pytest.mark.parametrize("avail", [34, 36, 37])
+def test_replay_the_pinned_plan_says_nothing(replay, avail):
+    row = replay[avail]
     argv = row["argv"]
     assert argv, row.get("error")
     assert argv[argv.index("--load-mode") + 1] == "none"

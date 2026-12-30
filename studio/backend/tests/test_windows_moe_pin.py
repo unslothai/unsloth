@@ -473,8 +473,10 @@ def test_windows_rocm_apu_dense_and_switch_keep_the_share_cap(monkeypatch, tmp_p
         # #24172: the 21 GiB host side is over the 40% share (19.16 GiB).
         (49049, 40960, 21504, None, True, True),
         (49049, 40960, 14336, None, True, False),
-        # This leaves less than 15% + 4 GiB ROCm margin, so the 40% share cap applies and refuses.
-        (49049, 40960, 30720, None, False, False),
+        # #28293: leaves 10 GiB (>= 15% floor), so Windows ROCm pins without the Linux-only 4 GiB margin.
+        (49049, 40960, 30720, None, True, True),
+        # Leaves less than 15% free, so the 40% share cap applies and refuses.
+        (49049, 40960, 34816, None, False, False),
         (49049, 40960, 21504, "off", False, False),
     ],
 )
@@ -490,11 +492,42 @@ def test_windows_rocm_48gb_load_mode_and_cache_cap(
     kept = _guarded(b, monkeypatch, avail_mib = avail_mib, total_mib = total_mib, need_mib = need_mib)
     assert kept is expected_pin
     assert b._rocm_pin_past_share is expected_past_share
-    keep_free = int(total_mib * lc._WIN_MOE_PIN_FREE_FRAC) + lc._ROCM_MOE_PIN_LOAD_MARGIN_MIB
+    keep_free = max(lc._WIN_MOE_PIN_FREE_MIB, int(total_mib * lc._WIN_MOE_PIN_FREE_FRAC))
+    # At 40 GiB free, 40960 - 7357 - 21504 - 1024 = 11075 > 8192 default, so no cap is needed.
+    assert (
+        _cache_cap(
+            b, monkeypatch, avail_mib = avail_mib, total_mib = total_mib, host_mib = 21504, planned_mib = None
+        )
+        is None
+    )
     got_cap = _cache_cap(
-        b, monkeypatch, avail_mib = avail_mib, total_mib = total_mib, host_mib = 21504, planned_mib = None
+        b, monkeypatch, avail_mib = 35840, total_mib = total_mib, host_mib = 21504, planned_mib = None
     )
-    expected_cap = (
-        None if env == "off" else avail_mib - keep_free - 21504 - lc._LLAMA_SERVER_HOST_MIB
-    )
+    expected_cap = None if env == "off" else 35840 - keep_free - 21504 - lc._LLAMA_SERVER_HOST_MIB
     assert got_cap == expected_cap
+
+
+@pytest.mark.parametrize("platform, expected_pin", [("win32", True), ("linux", False)])
+def test_rocm_load_margin_is_linux_only_at_48gb_35gb_free(
+    monkeypatch, tmp_path, platform, expected_pin
+):
+    # #28293: with 35 GiB free on a 48 GiB host and 27.5 GiB needed, 7.5 GiB stays free:
+    # above the 15% floor (7.2 GiB) but below 15% + 4 GiB (11.2 GiB).
+    total_mib, avail_mib, need_mib = 49049, 35840, 28160
+    if platform == "win32":
+        _windows_build(monkeypatch, tmp_path, _WIN_ROCM)
+    else:
+        _linux_build(monkeypatch, tmp_path, _ROCM)
+    b = LlamaCppBackend.__new__(LlamaCppBackend)
+    b._n_experts = 512
+    b._rocm_pin_past_share = False
+    kept = _guarded(b, monkeypatch, avail_mib = avail_mib, total_mib = total_mib, need_mib = need_mib)
+    assert kept is expected_pin
+    keep_free = max(lc._WIN_MOE_PIN_FREE_MIB, int(total_mib * lc._WIN_MOE_PIN_FREE_FRAC))
+    if platform == "linux":
+        keep_free += lc._ROCM_MOE_PIN_LOAD_MARGIN_MIB
+    # Host side past both the 40% Windows and 50% Linux share caps isolates the free-RAM margin.
+    got_cap = _cache_cap(
+        b, monkeypatch, avail_mib = 39936, total_mib = total_mib, host_mib = 25600, planned_mib = None
+    )
+    assert got_cap == 39936 - keep_free - 25600 - lc._LLAMA_SERVER_HOST_MIB
