@@ -15,7 +15,8 @@ import { formatDownloadBytes } from "../download-manager/required-assets";
 export interface MediaDownloadChoice {
   label: string;
   hint: string;
-  bytes: number;
+  /** Null when Hugging Face did not tell it. */
+  bytes: number | null;
   start: () => void;
 }
 
@@ -28,14 +29,15 @@ export function MediaDownloadChoices({
   disabled,
 }: {
   repoId: string;
-  needed: MediaDownloadChoice;
+  /** Null while Studio cannot tell what this computer needs. */
+  needed: MediaDownloadChoice | null;
   repository: MediaDownloadChoice;
   /** The 16-bit files, asked when the menu opens; null when they are no other download. */
   readDense: (() => Promise<MediaDownloadChoice | null>) | null;
   disabled: boolean;
 }) {
   const [dense, setDense] = useState<MediaDownloadChoice | null>(null);
-  const choices = [needed, ...(dense ? [dense] : []), repository];
+  const choices = [...(needed ? [needed] : []), ...(dense ? [dense] : []), repository];
   return (
     <DropdownMenu
       onOpenChange={(open) => {
@@ -60,7 +62,7 @@ export function MediaDownloadChoices({
               <span className="text-xs text-muted-foreground">{choice.hint}</span>
             </span>
             <span className="ml-3 shrink-0 self-start tabular-nums text-muted-foreground">
-              {formatDownloadBytes(choice.bytes)}
+              {choice.bytes ? formatDownloadBytes(choice.bytes) : "Size not known"}
             </span>
           </DropdownMenuItem>
         ))}

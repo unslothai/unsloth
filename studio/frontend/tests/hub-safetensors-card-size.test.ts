@@ -122,9 +122,19 @@ test("files that are already here are taken off the size", () => {
   assert.match(card({ assetRuntime: "video" }, { required_bytes: 53.2e9, total_bytes: 5.2e9 }).text, / 5\.2 GB /);
 });
 
-test("no wrong size is shown while the plan is asked for, or when it cannot be had", () => {
-  for (const plan of [undefined, null])
-    assert.equal(card({ assetRuntime: "images" }, plan).text, "Safetensors Download");
+test("no wrong size is shown while the plan is asked for", () => {
+  const { text, seen } = card({ assetRuntime: "images" }, undefined);
+  assert.equal(text, "Safetensors Download");
+  assert.equal(seen.choices, undefined);
+});
+
+test("without a plan the size is not known, and the whole repository is still offered", () => {
+  const { text, seen } = card({ assetRuntime: "images" }, null);
+  assert.equal(text, "Safetensors Size not known Download");
+  const { needed, readDense, repository } = seen.choices as Record<string, { bytes: number; start: () => void }>;
+  assert.deepEqual([needed, readDense, repository.bytes], [null, null, REPOSITORY]);
+  repository.start();
+  assert.equal(seen.whole, 1);
 });
 
 test("a model with nothing left to download has no Download button", () => {
@@ -133,9 +143,9 @@ test("a model with nothing left to download has no Download button", () => {
 });
 
 test("with an empty plan, and for a chat model, the repository is what Download fetches", () => {
-  for (const [assetRuntime, plan] of [["images", { required_bytes: 0, total_bytes: 0 }], [undefined, undefined]] as const) {
+  for (const [assetRuntime, plan, size] of [["images", { required_bytes: 0, total_bytes: 0 }, "Whole repository, 204 GB"], [undefined, undefined, "204 GB"]] as const) {
     const { text, seen } = card({ assetRuntime }, plan);
-    assert.equal(text, "Safetensors 204 GB Download");
+    assert.equal(text, `Safetensors ${size} Download`);
     assert.equal(seen.choices, undefined);
   }
 });
@@ -147,6 +157,6 @@ test("a built-in model whose Hub card names no task still downloads for its page
   assert.equal(catalogPageFor(null), undefined);
   assert.match(
     readSrc("features/hub/catalog/model-inspector.tsx"),
-    /mediaTask\s*\? studioPageForTask\(mediaTask\)\s*: catalogPageFor\(model\.hubRepoId\);/,
+    /mediaTask\s*\? studioPageForTask\(mediaTask\)\s*: model\.isGguf\s*\? undefined\s*: catalogPageFor\(model\.hubRepoId\);/,
   );
 });

@@ -702,7 +702,9 @@ export const ModelInspector = memo(function ModelInspector({
       ? undefined
       : mediaTask
         ? studioPageForTask(mediaTask)
-        : catalogPageFor(model.hubRepoId);
+        : model.isGguf
+          ? undefined
+          : catalogPageFor(model.hubRepoId);
   const audioPage =
     mediaPage === undefined && hubModelRunsOnAudioPage(model, mediaTask);
   const runsOnMediaRuntime = mediaPage !== undefined || audioPage;

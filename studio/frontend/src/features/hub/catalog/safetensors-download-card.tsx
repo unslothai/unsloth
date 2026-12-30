@@ -262,15 +262,16 @@ export function SafetensorsDownloadCard({
     : assetRuntime && installed
       ? knownBytes
       : modelTotalBytes;
+  const unplanned = Boolean(assetRuntime) && !discovering && !installed;
+  const ownSize = ownBytes && ownBytes > 0 ? formatBytes(ownBytes) : null;
   // Without a plan the size of the download is not known; the repository's would be wrong.
-  const unknown = Boolean(assetRuntime) && !discovering && !planned;
-  const sizeLabel = !installed && unknown
-    ? null
+  const sizeLabel = unplanned && !planned
+    ? planned === null ? "Size not known" : null
     : !installed && plannedBytes
       ? formatDownloadBytes(plannedBytes)
-      : ownBytes && ownBytes > 0
-        ? formatBytes(ownBytes)
-        : null;
+      : unplanned && !checkpoint && ownSize
+        ? `Whole repository, ${ownSize}`
+        : ownSize;
   const showDownloadAction = !hubPlan && (
     !installed || downloading || cancelling || downloadAction.starting);
   const showRunAction = !hubPlan &&
@@ -418,17 +419,17 @@ export function SafetensorsDownloadCard({
           />
         )}
         {assetRuntime && !checkpoint && showDownloadAction && !downloading && (
-          plannedBytes && repositoryBytes && repositoryBytes > plannedBytes ? (
+          planned === null || (plannedBytes && repositoryBytes && repositoryBytes > plannedBytes) ? (
           <MediaDownloadChoices
             repoId={repoId}
             disabled={downloadAction.disabled || assets.checking}
-            needed={{
+            needed={plannedBytes ? {
               label: "What this PC needs",
               hint: "The files the model runs with here",
               bytes: plannedBytes,
               start: () => void assets.request(downloadAction.onClick),
-            }}
-            readDense={assetRuntime === "audio" ? null : async () => {
+            } : null}
+            readDense={assetRuntime === "audio" || !plannedBytes ? null : async () => {
               const dense = await assets.readDensePlan();
               return dense.total_bytes > plannedBytes
                 ? {
