@@ -31,7 +31,6 @@ import shutil
 import sys
 import tempfile
 import types
-import uuid
 from pathlib import Path
 
 import pytest
@@ -887,26 +886,10 @@ def _restore_fp32_matmul_precision():
         sys.modules["torch"].set_float32_matmul_precision(before)
 
 
-@pytest.fixture
-def folder_studio_allows(tmp_path):
-    """tmp_path, or a folder in the home folder on macOS: tmp_path is under /private/var there, which Studio refuses as a model folder."""
-    from storage import studio_db
-
-    if not studio_db.is_denied_system_path(os.path.realpath(tmp_path)):
-        yield tmp_path
-        return
-    folder = Path.home() / ".unsloth-studio-tests" / uuid.uuid4().hex
-    folder.mkdir(parents = True)
-    try:
-        yield folder
-    finally:
-        shutil.rmtree(folder, ignore_errors = True)
-
-
 @pytest.fixture(autouse = True)
 def _one_torch_thread_count():
     yield
-    # A CPU render sets the count from its own thread: later threads get it, this one keeps its own, and AMD CPUs then round differently.
+    # A CPU render's count reaches later threads but not this one, and AMD CPUs then round differently.
     torch = sys.modules.get("torch")
     if hasattr(torch, "get_num_threads") and hasattr(torch, "set_num_threads"):
         torch.set_num_threads(torch.get_num_threads())
@@ -1609,6 +1592,16 @@ def linkable_temp_base():
 @pytest.fixture
 def linkable_tmp_path(linkable_temp_base):
     return Path(tempfile.mkdtemp(prefix = "workspace-", dir = linkable_temp_base))
+
+
+@pytest.fixture
+def folder_studio_allows(tmp_path, request):
+    """tmp_path, unless Studio refuses it as a model folder: on macOS it is under /private/var."""
+    from storage import studio_db
+
+    if studio_db.is_denied_system_path(os.path.realpath(tmp_path)):
+        return request.getfixturevalue("linkable_tmp_path")
+    return tmp_path
 
 
 @pytest.fixture
