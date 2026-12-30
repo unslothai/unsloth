@@ -2634,6 +2634,19 @@ def _python_path_fold_aliases(tree) -> "tuple[set, set]":
     return ctors, joins
 
 
+def _python_names_above(tree, ctors, joins) -> "dict[str, str]":
+    """Names set to something below a `.parent`, which may be outside the sandbox."""
+    names: "dict[str, str]" = {}
+    for node in _tree_nodes(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value:
+            text = _folded_path(node.value, names, ctors, joins)
+            if text and "\x00" not in text:
+                for target in getattr(node, "targets", None) or [node.target]:
+                    if isinstance(target, ast.Name) and ("\x02" in text or target.id not in names):
+                        names[target.id] = text
+    return {name: text for name, text in names.items() if "\x02" in text}
+
+
 def _approval_rank(value: str) -> int:
     if _path_needs_approval(value):
         return 0
@@ -2794,6 +2807,7 @@ def _python_path_operands(tree, aliases = None) -> "list[tuple[str, bool]]":
     archive_aliases = {**module_aliases, **function_aliases}
     archive_ctors = _python_archive_ctor_names(tree)
     path_objects = _python_path_object_names(tree, ctors)
+    above = _python_names_above(tree, ctors, joins)
     archive_objects = _python_archive_object_names(tree, archive_aliases, archive_ctors)
     fileinput_readers = _python_fileinput_readers(tree)
     operands: "list[tuple[str, bool]]" = []
@@ -2801,7 +2815,7 @@ def _python_path_operands(tree, aliases = None) -> "list[tuple[str, bool]]":
     opened: list = []
 
     def is_root(node) -> bool:
-        return _is_filesystem_root(_folded_path(node, None, ctors, joins) or "")
+        return _is_filesystem_root(_folded_path(node, above, ctors, joins) or "")
 
     at_root = any(
         "chdir" in (getattr(node.func, "attr", ""), getattr(node.func, "id", ""))
@@ -2822,6 +2836,8 @@ def _python_path_operands(tree, aliases = None) -> "list[tuple[str, bool]]":
                     continue
                 if isinstance(piece, ast.Constant) and isinstance(piece.value, str):
                     words.extend(_shell_words(piece.value))
+                elif isinstance(piece, ast.Name) and piece.id in above:
+                    words.extend(_shell_words(above[piece.id]))
         # `executable =` launches that binary; argv[0] is only the child's name for itself.
         for keyword in keywords:
             if keyword.arg == "executable":
@@ -2864,7 +2880,7 @@ def _python_path_operands(tree, aliases = None) -> "list[tuple[str, bool]]":
                     add(element, writing)
             return
         try:
-            folded = _folded_path(node, None, ctors, joins)
+            folded = _folded_path(node, above, ctors, joins)
         except Exception:  # noqa: BLE001
             return
         if isinstance(folded, str) and folded:

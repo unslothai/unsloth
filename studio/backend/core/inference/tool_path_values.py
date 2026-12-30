@@ -15,6 +15,7 @@ import types
 from typing import NamedTuple
 
 _MAX_STEPS = 40_000
+_MAX_UNUSED_STEPS = 5000
 _MAX_CALLS = 12
 _MAX_ROWS = 96
 _MAX_VALUES = 32
@@ -199,16 +200,25 @@ class _Walk:
                 unsure.append(ast.Call(ast.Name("open"), [_as_code(text)], []))
         return handed, unsure
 
-    # What a decorator, a base class from elsewhere or `getattr` may call.
     def _run_unasked(self) -> None:
-        for node, func in list(self.made.items()):
-            if node in self.ran:
-                continue
-            owner, outside = func.owner, node.decorator_list or node.name[:2] == "__"
-            outside = outside or owner and any(cls.asked for cls in _mro(owner))
-            selves = [o for o in self.objects if outside and owner and owner in _mro(o.cls)]
-            for this in selves or [owner and self._new("object", {}, cls = owner)]:
-                self._call(dataclasses.replace(func, bound = this), [], {}, True)
+        """What a decorator, `with` or a base class from elsewhere calls, then what may be unused."""
+        left = [(node, func) for node, func in self.made.items() if node not in self.ran]
+        for node, func in left:
+            owner, asked = func.owner, node.decorator_list or node.name[:2] == "__"
+            if asked or owner and any(cls.asked for cls in _mro(owner)):
+                selves = [o for o in self.objects if owner and owner in _mro(o.cls)]
+                for this in selves or [owner and self._new("object", {}, cls = owner)]:
+                    self._call(dataclasses.replace(func, bound = this), [], {}, True)
+        partial, self.maybe = self.partial, True
+        self.steps = max(self.steps, _MAX_STEPS - _MAX_UNUSED_STEPS)
+        try:
+            for node, func in left:
+                if node not in self.ran:
+                    this = func.owner and self._new("object", {}, cls = func.owner)
+                    self._call(dataclasses.replace(func, bound = this), [], {}, True)
+        except _Spent:
+            pass
+        self.partial = partial
 
     # Values and what holds them.
 
@@ -906,8 +916,7 @@ class _Walk:
         held = self._parameters(func, args, named, opaque)
         frame, now = self.frame, self.now
         self.frame, self.now = self._new("frame", held, outer = func.frame), self._begun()
-        given = [self._plain(value, 3)[0] for value in held.values()]
-        self.now.handed = any(map(_names_a_path, itertools.chain(*given)))
+        self.now.handed = any(self._holds_a_path(value, 3) for value in held.values())
         try:
             if isinstance(node, ast.Lambda):
                 return self._value(node.body)
@@ -920,6 +929,16 @@ class _Walk:
         finally:
             self.active.pop()
             self.frame, self.now = frame, now
+
+    def _holds_a_path(self, value, depth) -> bool:
+        if isinstance(value, str):
+            return _names_a_path(value)
+        if isinstance(value, _Obj) and value.kind == "dict":
+            parts = self.state[value].values()
+        else:
+            parts = value if isinstance(value, _OneOf) else (self._items(value) or [()])[0]
+        self._step(len(parts) // 16)
+        return depth > 0 and any(self._holds_a_path(part, depth - 1) for part in parts)
 
     def _parameters(self, func, args, named, opaque) -> dict:
         spec = func.node.args

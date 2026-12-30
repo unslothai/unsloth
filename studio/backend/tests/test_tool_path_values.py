@@ -84,6 +84,10 @@ _ASKS = [
 ]
 
 _ASKED_BEFORE = [
+    f"import os\np = '{_FILE}'\nprint(os.path.exists(p))",
+    f"import os\np = 'a.txt'\nif flag: p = '{_FILE}'\nprint(os.path.isfile(p))",
+    "from pathlib import Path\nhere = Path(__file__).parent\nprint(open(here / 'a.txt').read())",
+    f"class Job:\n    def go(self):\n        p = '{_FILE}'\n        print(open(p).read())\ngetattr(Job(), name)()",
     f"import os\nFOLDER = '{_FOLDER}'\ndef main():\n    print(os.listdir(FOLDER))\nmain()",
     f"def main(folder = 'x'):\n    path = '{_FILE}'\n    print(open(path).read())\nmain()",
     f"path = '{_FILE}'\npath = path.strip()\nprint(open(path).read())",
@@ -392,6 +396,18 @@ def test_a_script_it_cannot_finish_asks_for_the_paths_it_names(monkeypatch, cut)
 def test_python_run_from_the_terminal_asks_too():
     script = f"for p in ['{_FILE}']: print(open(p).read())"
     assert is_high_risk_tool_call("terminal", {"command": f'python3 -c "{script}"'}) is True
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        f"p = '{_A}'\nif flag: p = '{_B}'\nopen(p, 'w')",
+        f"try:\n    p = '{_A}'\n    work()\nexcept OSError:\n    p = '{_B}'\nopen(p, 'w')",
+        f"def main():\n    files = {{'a': '{_A}', 'b': '{_B}'}}\n    open(files[key], 'w')\nmain()",
+    ],
+)
+def test_either_path_a_branch_picks_is_writable(code):
+    assert set(_host_path_operands("python", code)) == {(_A, True), (_B, True)}
 
 
 def _functions(count):
