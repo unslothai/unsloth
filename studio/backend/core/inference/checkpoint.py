@@ -134,11 +134,13 @@ _ATTACHMENT = re.compile(
     r"^(?:\[(?:PDF|DOCX|HTML|ODS|ODT|XLSX|PPTX|RTF): [^\n]*\]\n"
     r"|<(attachment|attachment_lines|pasted_text) name=[^\n]*>\n(?s:.*?)\n</\1>"
     r"|\[[^\n]* is saved at [^\n]+ in the python tool's working directory[^\n]*\]$"
-    r'|(?P<annotations><document_annotations file="[^"<>\n]*"(?: url="[^"<>\n]*"| chat="true")?>)$'
     r"|\[(?P<python_file>[^\n]*): its text is below, so answer from it\. "
     r"For calculations, the python tool has the file at path = \"[^\n]*\]$"
     r"|\[[^\n]*(?:: only the python tool can read this file| could not be uploaded, so it cannot be read)\]$)",
     re.MULTILINE,
+)
+_ANNOTATIONS = re.compile(
+    r'<document_annotations file="[^"<>\n]*"(?: url="[^"<>\n]*"| chat="true")?>$', re.MULTILINE
 )
 
 
@@ -165,13 +167,14 @@ def _instruction_text(text: str, attachment: Optional[re.Match]) -> str:
     if not attachment:
         return text.strip()
     typed = text[: attachment.start()].strip()
-    if attachment["python_file"] == "annotations.txt":
-        attachment = _ATTACHMENT.match(text, attachment.end() + 1)
-    if not attachment or not attachment["annotations"]:
+    if attachment["python_file"] != "annotations.txt":
+        return typed
+    opening = _ANNOTATIONS.match(text, attachment.end() + 1)
+    if not opening:
         return typed
 
-    end = text.find("\n</document_annotations>", attachment.end())
-    start = text.find("\n[", attachment.end(), end)
+    end = text.find("\n</document_annotations>", opening.end())
+    start = text.find("\n[", opening.end(), end)
     if end < 0 or start < 0:
         return typed
     try:

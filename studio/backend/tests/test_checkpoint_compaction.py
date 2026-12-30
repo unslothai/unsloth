@@ -5403,17 +5403,21 @@ def _annotations(*requests):
     )
 
 
-@pytest.mark.parametrize("note", [ANNOTATION_NOTE + "\n", ""])
-def test_reset_carries_the_annotation_request_without_the_selection(note):
-    messages = _thread(pad = 0, instruction = note + _annotations(CORRECTION))
+def test_reset_carries_the_annotation_request_without_the_selection():
+    messages = _thread(pad = 0, instruction = ANNOTATION_NOTE + "\n" + _annotations(CORRECTION))
     messages.append({"role": "user", "content": "Prepare the invitations."})
     fitted, _ = _fit(messages, context_length = 8192, force_reset = True)
     block = fitted[0]["content"].split("<carried_forward>")[1]
 
     assert CORRECTION in block
     assert "Monday" not in block and "document_annotations" not in block
-    if note:
-        assert "annotations.txt" in block
+    assert "annotations.txt" in block
+
+
+@pytest.mark.parametrize("typed", ["", INSTRUCTION + "\n"])
+def test_an_annotation_sent_without_the_python_tool_keeps_its_selection(typed):
+    content = typed + _annotations("Leave it out from now on.")
+    assert carried_forward_items([{"role": "user", "content": content}]) == [content]
 
 
 def test_annotation_requests_share_the_typed_instruction_limits_and_quoting():
