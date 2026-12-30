@@ -91,9 +91,12 @@ export function pastPromptItems(
     )
     .sort((a, b) => b.createdAt - a.createdAt)
     .filter((item) => {
-      const prompt = wallPrompt(item).trim();
-      if (seen.has(prompt)) return false;
-      seen.add(prompt);
+      const whole = item.media?.originalPromptKey ?? item.media?.promptKey;
+      // An older listing may only have a preview. Keep it rather than guessing.
+      if (item.media?.promptCut && !whole) return true;
+      const key = whole ? `full:${whole}` : `text:${wallPrompt(item).trim()}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
       return true;
     });
 }

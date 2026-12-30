@@ -552,12 +552,14 @@ function PromptRow({
   text,
   name,
   item,
+  past,
   kind,
   onPick,
 }: {
   text: string;
   name?: string;
   item?: LibraryItem;
+  past?: boolean;
   kind: PromptKind;
   onPick: (text: string) => void;
 }) {
@@ -599,7 +601,7 @@ function PromptRow({
           </span>
         </span>
       </button>
-      <SavePromptButton text={text} kind={kind} itemId={item?.id} />
+      <SavePromptButton text={text} kind={kind} item={past ? item : undefined} />
     </div>
   );
 }
@@ -680,6 +682,7 @@ function PastPrompts({
           <PromptRow
             key={item.id}
             text={wallPrompt(item).trim()}
+            past={true}
             item={item}
             kind={kind}
             onPick={() => onPick(item)}

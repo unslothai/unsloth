@@ -557,24 +557,37 @@ def _listed_file(gallery: _Gallery, root: Path, record_id: str) -> Optional[Path
 _MEDIA_PROMPT_CHARS = 500
 
 
+def prompt_key(line: str) -> dict:
+    """Long one-line prompts need a shared identity on Library tiles and saved entries."""
+    if len(line) <= _MEDIA_PROMPT_CHARS:
+        return {}
+    return {"promptKey": hashlib.sha256(line.encode()).hexdigest()}
+
+
 def _media_details(record: dict) -> dict:
     from core.inference import image_sources
 
     full = str(record.get("prompt") or record.get("text") or "").strip()
-    prompt = " ".join(full.split())[:_MEDIA_PROMPT_CHARS]
+    line = " ".join(full.split())
+    prompt = line[:_MEDIA_PROMPT_CHARS]
     source = image_sources.entry(record.get("sources"), "init")
-    return {
+    details = {
         "width": record.get("width"),
         "height": record.get("height"),
         "durationS": record.get("duration_s"),
         "prompt": prompt,
         "promptCut": prompt != full,
+        **prompt_key(line),
         "draft": bool(record.get("draft")),
         "orderAt": record.get("order_at"),
         "edited": source is not None,
         "workflow": record.get("workflow"),
         "sourceId": (source or {}).get("id"),
     }
+    # Bookmarks collapse whitespace. History also distinguishes original formatting.
+    if line != full:
+        details["originalPromptKey"] = hashlib.sha256(full.encode()).hexdigest()
+    return details
 
 
 def pins_to_favorites() -> None:

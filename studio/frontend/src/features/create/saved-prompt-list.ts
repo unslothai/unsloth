@@ -15,19 +15,20 @@ export function nameFor(text: string): string {
   return `${space > NAME_LENGTH / 2 ? cut.slice(0, space) : cut}…`;
 }
 
-const TILE_LENGTH = 500;
 const inOneLine = (text: string) => text.trim().split(/\s+/).join(" ");
-const asListed = (text: string) =>
-  [...inOneLine(text)].slice(0, TILE_LENGTH).join("").trimEnd();
 
-export const savedAs = (entries: readonly PromptEntry[], text: string) => {
+// Older listings may have a shortened preview without a key. Never delete on a prefix.
+const knownPrompt = (media: LibraryItem["media"]) =>
+  !media?.promptCut || media.promptKey || media.originalPromptKey;
+
+export const savedAs = (entries: readonly PromptEntry[], text: string, item?: LibraryItem) => {
+  const media = item?.media;
+  if (!knownPrompt(media)) return undefined;
+  if (media?.promptKey)
+    return entries.find((entry) => entry.promptKey === media.promptKey);
   const wanted = inOneLine(text);
   if (!wanted) return undefined;
-  const same = entries.find((entry) => inOneLine(entry.text) === wanted);
-  // Only a text as long as a tile's (one less where the cut fell on a space) may be a shortened one.
-  const length = [...wanted].length;
-  if (same || length < TILE_LENGTH - 1 || length > TILE_LENGTH) return same;
-  return entries.find((entry) => asListed(entry.text) === wanted);
+  return entries.find((entry) => inOneLine(entry.text) === wanted);
 };
 
 export function savedFor(
@@ -51,8 +52,12 @@ export function pictureOf(
 ): LibraryItem | undefined {
   const own = items.find(({ id }) => id === entry.itemId);
   if (own) return own;
-  const text = asListed(entry.text);
+  const text = inOneLine(entry.text);
   return items
-    .filter((item) => !item.archived && item.media?.prompt?.trim() === text)
+    .filter((item) => {
+      const media = item.media;
+      if (item.archived || !media?.prompt || !knownPrompt(media)) return false;
+      return media.promptKey ? media.promptKey === entry.promptKey : media.prompt.trim() === text;
+    })
     .sort((a, b) => b.createdAt - a.createdAt)[0];
 }

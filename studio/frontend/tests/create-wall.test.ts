@@ -155,6 +155,23 @@ test("up in an empty prompt walks back through what was made, each prompt once",
   );
 });
 
+test("history keeps distinct endings but only the latest copy of a whole prompt", () => {
+  const prompt = "x".repeat(500);
+  const cut = (id: string, createdAt: number, promptKey?: string) =>
+    item(`image:${id}`, { createdAt, ...media({ prompt, promptCut: true, promptKey }) });
+  const library = [
+    item("image:exact", media({ prompt })),
+    cut("red", 1, "red"),
+    cut("blue", 2, "blue"),
+    cut("new-blue", 3, "blue"),
+    cut("yellow", 4, "yellow"),
+    cut("unknown", 5),
+  ];
+  assert.deepEqual(ids(pastPromptItems(library, "image")), [
+    "image:unknown", "image:yellow", "image:new-blue", "image:red", "image:exact",
+  ]);
+});
+
 test("a run opened large turns into its own picture, not one that was there, archived or of another kind", () => {
   const items = [
     item("image:old", { createdAt: 9 }),
