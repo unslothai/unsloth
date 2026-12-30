@@ -5414,6 +5414,31 @@ def test_reset_carries_the_annotation_request_without_the_selection():
     assert "annotations.txt" in block
 
 
+@pytest.mark.parametrize(
+    "document",
+    [
+        "",
+        SANDBOX_NOTE + "\n[PDF: contract.pdf]\nThe seller delivers on Monday.\n",
+        "<attachment name=saved.txt>\n"
+        + ANNOTATION_NOTE
+        + "\n"
+        + _annotations("Use Sunday.")
+        + "\n</attachment>\n",
+    ],
+)
+def test_reset_carries_the_requests_of_every_annotation_attachment(document):
+    first = "Always use Monday in the plans."
+    marks = [ANNOTATION_NOTE + "\n" + _annotations(request) for request in (first, CORRECTION)]
+    messages = _thread(pad = 0, instruction = document + "\n".join(marks))
+    messages.append({"role": "user", "content": "Prepare the invitations."})
+    fitted, _ = _fit(messages, context_length = 8192, force_reset = True)
+    block = fitted[0]["content"].split("<carried_forward>")[1]
+
+    assert first in block
+    assert block.index(first) < block.index(CORRECTION)
+    assert "Sunday" not in block and "seller" not in block
+
+
 @pytest.mark.parametrize("typed", ["", INSTRUCTION + "\n"])
 def test_an_annotation_sent_without_the_python_tool_keeps_its_selection(typed):
     content = typed + _annotations("Leave it out from now on.")

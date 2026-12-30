@@ -162,33 +162,36 @@ def _text_of(message: dict) -> str:
     return ""
 
 
-def _instruction_text(text: str, attachment: Optional[re.Match]) -> str:
-    """Studio's annotations contain both quoted material and the user's own requests."""
-    if not attachment:
-        return text.strip()
-    typed = text[: attachment.start()].strip()
-    if attachment["python_file"] != "annotations.txt":
-        return typed
-    opening = _ANNOTATIONS.match(text, attachment.end() + 1)
-    if not opening:
-        return typed
-
+def _annotation_requests(text: str, opening: re.Match) -> list[str]:
     end = text.find("\n</document_annotations>", opening.end())
     start = text.find("\n[", opening.end(), end)
     if end < 0 or start < 0:
-        return typed
+        return []
     try:
         items = json.loads(text[start + 1 : end])
     except (ValueError, RecursionError):
-        return typed
-    requests = [
+        return []
+    return [
         item["request"].strip()
         for item in items
         if isinstance(item, dict)
         and isinstance(item.get("selection"), str)
         and isinstance(item.get("request"), str)
     ]
-    return "\n".join(filter(None, [typed, *requests]))
+
+
+def _instruction_text(text: str, attachment: Optional[re.Match]) -> str:
+    """Studio's annotations contain both quoted material and the user's own requests."""
+    if not attachment:
+        return text.strip()
+    parts = [text[: attachment.start()].strip()]
+    while attachment and text.find("\n<document_annotations ", attachment.end()) >= 0:
+        if attachment["python_file"] == "annotations.txt" and (
+            opening := _ANNOTATIONS.match(text, attachment.end() + 1)
+        ):
+            parts += _annotation_requests(text, opening)
+        attachment = _ATTACHMENT.search(text, attachment.end())
+    return "\n".join(filter(None, parts))
 
 
 def _neutralise(text: str) -> str:
