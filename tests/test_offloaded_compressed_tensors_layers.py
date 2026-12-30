@@ -261,3 +261,22 @@ def test_an_offloaded_packed_mxfp4_layer_stays_packed(wrapped):
         assert type(layer) is Mxfp4PackedLinear
         assert layer._parameters["weight_packed"].device.type == "meta"
         assert torch.equal(model(x), want)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16], ids = ["bf16", "fp16"])
+def test_an_nvfp4_layer_on_disk_keeps_its_small_weights(tmp_path, monkeypatch, dtype):
+    if int(transformers.__version__.split(".")[0]) < 5:
+        pytest.skip("transformers 4 cannot load a packed layer to disk")
+    # A scale above 65504: read in fp16 it was infinite, and the whole layer became zero without an error.
+    monkeypatch.setitem(
+        globals(), "nvfp4_tensors", lambda weight, _real = nvfp4_tensors: _real(weight * 0.2)
+    )
+    path = _checkpoint(tmp_path, "nvfp4")
+    model = _load(path, dtype)
+    assert model.model.layers[1].self_attn.q_proj.weight_global_scale.item() > 65504
+    _prepare_compressed_tensors_model(model)
+    want = model.model.layers[1].self_attn.q_proj.weight.to(dtype)
+    model = _load(path, dtype, device_map = ONE_LAYER, offload_folder = str(tmp_path / "offload"))
+    _prepare_compressed_tensors_model(model)
+    got = model.model.layers[1].self_attn.q_proj._hf_hook.weights_map["weight"]
+    assert want.abs().max() > 0 and torch.equal(got, want)

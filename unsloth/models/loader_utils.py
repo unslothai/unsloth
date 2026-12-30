@@ -6270,13 +6270,37 @@ def _accelerate_offload_hook(module):
     return None
 
 
+def _offload_store(hook):
+    """accelerate's store of offloaded tensors, and the prefix of this layer's names in it."""
+    store, prefix = hook.weights_map, ""
+    while hasattr(store, "prefix") and hasattr(store, "dataset"):
+        store, prefix = store.dataset, store.prefix + prefix
+    return store, prefix
+
+
+def _read_packed_layers_in_their_own_dtype(model):
+    """Some Transformers 5 releases have accelerate cast every tensor on disk to the dtype of the model. A packed layer
+    does not survive that: its scale becomes infinite in fp16, which makes the whole layer zero."""
+    for module in model.modules():
+        hook = _accelerate_offload_hook(module) if _is_compressed(module) else None
+        if hook is None:
+            continue
+        store, prefix = _offload_store(hook)
+        on_disk = getattr(store, "index", None) or {}
+        for name, tensor in (*module._parameters.items(), *module._buffers.items()):
+            entry = on_disk.get(prefix + name)
+            if tensor is not None and entry and "safetensors_file" in entry and "dtype" in entry:
+                on_disk[prefix + name] = {
+                    **entry,
+                    "dtype": str(tensor.dtype).removeprefix("torch."),
+                }
+
+
 def _store_offloaded_tensors(module, hook, old_names):
     """Swap an offloaded layer's tensors for its current ones, in the CPU or disk store that accelerate reads."""
     from accelerate.utils import named_module_tensors, offload_weight, set_module_tensor_to_device
 
-    store, prefix = hook.weights_map, ""
-    while hasattr(store, "prefix") and hasattr(store, "dataset"):
-        store, prefix = store.dataset, store.prefix + prefix
+    store, prefix = _offload_store(hook)
     in_memory = getattr(store, "state_dict", store)
     on_disk = getattr(store, "index", None) or {}
     to_disk = getattr(store, "save_folder", None) is not None and any(
@@ -6359,6 +6383,7 @@ def _unpack_offloaded_compressed_tensors(model):
 
 
 def _prepare_compressed_tensors_model(model, full_finetuning = False):
+    _read_packed_layers_in_their_own_dtype(model)
     offloaded = _unpack_offloaded_compressed_tensors(model)
     # Routed FP8 / NVFP4 weights are frozen, so full finetuning always takes the decompressed bf16 weights.
     if full_finetuning:
