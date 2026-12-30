@@ -2,8 +2,10 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import re
+import subprocess
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -90,6 +92,35 @@ def test_own_ram_leaves_out_mapped_files_and_untouched_commit(monkeypatch, info,
     me = types.SimpleNamespace(memory_info = lambda: types.SimpleNamespace(**info))
     monkeypatch.setattr(psutil, "Process", lambda: me)
     assert host_memory.own_private_mib() == held
+
+
+def test_own_ram_reads_this_process_for_real(tmp_path):
+    pytest.importorskip("psutil")
+    code = """
+import mmap, sys
+from utils.host_memory import own_private_mib
+size = 256 * 1024 * 1024
+base = own_private_mib()
+with open(sys.argv[1], "rb") as f, mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as m:
+    sum(m[i] for i in range(0, size, 4096))
+    mapped = own_private_mib()
+held = bytearray(b"x") * size
+print(mapped - base, own_private_mib() - base)
+"""
+    path = tmp_path / "mapped.bin"
+    with open(path, "wb") as f:
+        f.truncate(256 * MIB)
+    out = subprocess.run(
+        [sys.executable, "-c", code, str(path)],
+        cwd = Path(host_memory.__file__).parents[1],
+        capture_output = True,
+        text = True,
+        check = True,
+    ).stdout
+    mapped, held = map(int, out.split())
+    if sys.platform != "darwin":  # no shared or private figure there
+        assert mapped < 64
+    assert 224 <= held <= 320
 
 
 def test_the_figure_is_the_smallest_free_ram_the_refused_check_admits(backend):

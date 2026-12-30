@@ -380,15 +380,14 @@ def system_total_mib() -> Optional[int]:
 
 
 def own_private_mib() -> Optional[int]:
-    """RAM only this process holds, files it has mapped left out; not its children (llama-server)."""
+    """RAM only this process holds, not its children (llama-server); mapped files left out, except on macOS."""
     try:
         import psutil
 
         info = psutil.Process().memory_info()
         private = getattr(info, "private", None)
-        if (
-            private is not None
-        ):  # Windows: commit, so memory never touched counts there but not in rss
+        if private is not None:
+            # Windows: private is commit, which counts memory never touched; rss does not.
             return int(min(info.rss, private) // _MIB)
         return max(0, int(info.rss) - int(getattr(info, "shared", 0) or 0)) // _MIB
     except Exception:  # noqa: BLE001 - only feeds a hint
