@@ -98,6 +98,8 @@ export interface SelectedModelView {
   totalParams?: number;
   estimatedSizeBytes?: number;
   cachedBytes?: number;
+  /** `cachedBytes` and what it uses from other repositories. */
+  cachedTotalBytes?: number;
   updatedAt?: string;
   createdAt?: string;
   localUpdatedAt?: number | null;

@@ -414,6 +414,10 @@ class CachedRepoBase(BaseModel):
 
     repo_id: str
     size_bytes: int = 0
+    total_size_bytes: Optional[int] = Field(
+        None,
+        description = "Everything a picture or video model has here, also in other repositories. Delete frees size_bytes.",
+    )
     cache_path: Optional[str] = None
     # Opaque stand-in for ``cache_path``, stable for the server's life and not reversible.
     cache_ref: Optional[str] = None
