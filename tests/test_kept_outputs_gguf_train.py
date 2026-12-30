@@ -324,10 +324,9 @@ def test_the_trial_decides_for_a_chain_of_packed_layers(monkeypatch, faster, off
             trainer, {"input_ids": torch.zeros(1, 8)}
         )
         ran, phase = step(), KO._STATE.phase
-        if compiled:  # a layer would compile again
+        if compiled:
             assert dequant_cache.KEEPING == [True]
         elif phase in ("warmup", "plain", "off"):
-            # As without the feature, but for the untimed first steps, which count the outputs.
             assert dequant_cache.KEEPING[0] == (phase == "warmup")
             assert ran == ((0, 3 * n) if phase == "warmup" else (0, 2 * n))
             counted += phase == "warmup"
@@ -374,7 +373,6 @@ def test_a_trial_with_nothing_to_keep_leaves_the_page_locked_ram(monkeypatch, of
     for i in range(12):
         keeps.append(_utils._kept_outputs_step(trainer, {"input_ids": torch.zeros(1, 8)}))
         phases.append(KO._STATE.phase)
-        # The one linear that decodes is in a layer that is no longer replayed from step 2 on.
         KO._STATE.recount = i == 1
         KO._STATE.layer = KO.collections.Counter(linear = 100 * (i < 2))
         now[0] += 1.0
@@ -410,14 +408,13 @@ def test_no_trial_for_a_packed_model_that_runs_in_int8(monkeypatch):
         trainer = types.SimpleNamespace(model = model, args = None)
         for i in range(4):
             _utils._kept_outputs_step(trainer, {"input_ids": torch.zeros(1, 8)})
-            if i == 0 and settles is not None:  # after the trial's hook, as the trainer does
+            if i == 0 and settles is not None:
                 for m in model.layers:
                     m.__dict__["_unsloth_gguf_int8_ok"] = settles
         return KO._STATE.steps
 
     def model(int8):
         m = torch.nn.Module()
-        # One linear stays out of int8 for accuracy, and the head is never replayed.
         m.layers = torch.nn.ModuleList([linear(int8) for _ in range(30)] + [linear(False)])
         m.lm_head = linear(False)
         return m
@@ -463,7 +460,7 @@ def test_filling_ram_costs_a_packed_model_at_most_one_step(monkeypatch, why):
         state = KO._STATE
         phases.append(state.phase)
         taken.clear()
-        if on:  # what keep() does in the first pass
+        if on:
             state.layer = KO.collections.Counter(linear = gib)
             state.used = type(state.used)(linear = 4 * gib)
             if state.phase in ("fill", "kept"):
@@ -475,6 +472,5 @@ def test_filling_ram_costs_a_packed_model_at_most_one_step(monkeypatch, why):
     if why == "fits":
         assert asked[5] == 20 and phases[5:7] == ["fill", "kept"] and not freed
     else:
-        # The step takes 1 s: after two blocks of 0.6 s no more are asked for, and the trial is over.
         assert asked[5:] == [2, 0, 0] and phases[5:] == ["fill", "off", "off"] and freed
     KO.reset_kept_outputs()

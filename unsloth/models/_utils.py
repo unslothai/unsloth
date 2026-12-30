@@ -8670,7 +8670,7 @@ def _kept_outputs_step(trainer, inputs):
     _dequant_cache.WINDOWS_MAY_KEEP[0] = False
     if kept is None:
         return False
-    vars(kept._DEVICE).pop("take", None)  # _bound_the_fill's, one step long
+    vars(kept._DEVICE).pop("take", None)
     try:
         from ._decode_promote import _live_swap
 
@@ -8708,7 +8708,7 @@ def _kept_outputs_step(trainer, inputs):
         )
         on = kept._setting() != "off" and (packed or kept.LINEARS[0])
         _dequant_cache.WINDOWS_MAY_KEEP[0] = on
-        # Compiled layers read the switch while they are traced: it stays as it is, or all of them compile again.
+        # Compiled layers read the switch while traced: changing it would compile them all again.
         eager = on and gguf and not compiled and not _KEPT_OUTPUTS_KIND["windows"]
         if eager:
             on = _packed_step_keeps(kept, state, phase)
@@ -8728,21 +8728,18 @@ def _kept_outputs_step(trainer, inputs):
         return False
 
 
-# What the trial learns from the steps that run with the switch on, and needs to choose what to keep.
 _KEPT_OUTPUTS_COUNTS = ("used", "layer", "unread", "recount")
 
 
 def _packed_step_keeps(kept, state, before):
-    """Whether this step of a packed model may keep outputs. With the switch on a replay decodes a linear's weight
-    again for the backward instead of reusing it, so the steps the trial times without kept outputs run with it off,
-    and so do all that follow a rejection. Such steps count no outputs: the untimed ones before them do."""
+    """Plain steps run with the switch off, as a replay would decode again; so do those after a rejection."""
     own = state.__dict__
     if state.phase == "plain":
         state.sized_for = max(state.sized_for, state.tokens)
         if before == "plain" and "_unsloth_counts" in own:
             return False
         if own.get("recount"):
-            return True  # the last step left out outputs that no replay reads: one more counts the rest
+            return True
         own["_unsloth_counts"] = {
             k: copy.copy(own[k]) if k in ("layer", "unread") else own[k]
             for k in _KEPT_OUTPUTS_COUNTS
@@ -8755,8 +8752,7 @@ def _packed_step_keeps(kept, state, before):
 
 
 def _bound_the_fill(kept, state, before):
-    """Page-locking the first outputs may take as long as one training step. Past that the trial ends, as a gain of
-    some percent would need too many steps to pay for it."""
+    """Ends the trial once page-locking outputs takes over a training step: a few percent gain would not repay it."""
     device, own = kept._DEVICE, state.__dict__
     filled = before in ("fill", "kept") and state.phase != "off"
     if filled and own.get("_unsloth_locking", 0.0) > own.get("_unsloth_fill_budget", float("inf")):
@@ -8798,8 +8794,7 @@ def _trains_packed_gguf(model):
 
 
 def _packed_facts(trainer):
-    """(whether training decodes enough packed weights for kept outputs to save time, whether layers are compiled).
-    Linears that run in int8 decode none, and the one or two left out of int8 for accuracy are too few."""
+    """(decodes over 5% of packed weights, layers compiled). Int8 linears decode nothing; the head is not counted."""
     seen, facts = trainer.__dict__.get("_unsloth_packed_facts", (0, None))
     if seen < 2:  # the first step may still switch the base to int8 or back
         from .gguf_packed import UnslothGGUFLinear
@@ -8814,7 +8809,7 @@ def _packed_facts(trainer):
                 or getattr(m, "_compiled_call_impl", None) is not None
             )
             if isinstance(m, UnslothGGUFLinear):
-                if re.search(r"\.\d+\.", f"{name}."):  # not the head, which no checkpoint replays
+                if re.search(r"\.\d+\.", f"{name}."):
                     n = m.out_features * m.in_features
                     whole += n
                     decoded += n * (m.__dict__.get("_unsloth_gguf_int8_ok") is not True)

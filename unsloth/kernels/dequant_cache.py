@@ -1030,7 +1030,7 @@ except Exception:
 
 # Not unsloth_zoo's LINEARS, which stays set after any offloaded load.
 KEEPING = [False]
-# Whether a layer-major window of this training step may reuse decoded weights, which needs KEEPING.
+# Whether this step's layer-major window may reuse decoded weights while KEEPING is off.
 WINDOWS_MAY_KEEP = [False]
 
 
