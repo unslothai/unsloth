@@ -14,7 +14,7 @@ _STATE_TIMEOUT_S = 5.0
 _UNLOAD_TIMEOUT_S = 60.0
 _LOAD_TIMEOUT_S = 600.0
 _MAX_MODELS = 500
-# Ollama and older llama-server builds answer an unload while the model is still stopping.
+# Ollama and older llama-server builds answer an unload before the model stops.
 _UNLOADED_POLLS = 10
 _UNLOADED_POLL_S = 0.5
 
@@ -109,7 +109,7 @@ class ServerModels:
         timeout: float,
         body: Optional[dict] = None,
     ) -> httpx.Response:
-        # The saved key goes to the saved address only, so a redirect is an error and is not followed.
+        # No redirects: the saved key must go only to the saved address.
         response = await external_provider._client().request(
             method,
             external_provider._native_server_path(self._provider.base_url, path),
@@ -170,7 +170,7 @@ class ServerModels:
         except httpx.HTTPStatusError as exc:
             if state["server"] != "ollama" or exc.response.status_code != 400:
                 raise
-            # Older versions do not mark embedding models in /api/tags; only /api/embed loads those.
+            # Older Ollama does not mark embedding models in /api/tags; only /api/embed loads them.
             await self._send("POST", "/api/embed", _LOAD_TIMEOUT_S, {"model": model})
         return await self.state()
 

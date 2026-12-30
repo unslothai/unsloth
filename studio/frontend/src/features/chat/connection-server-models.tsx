@@ -55,7 +55,7 @@ export function ConnectionServerModels({
     setPending(model);
     try {
       const next = await changeServerModel(providerId, action, model);
-      // Also drops a list asked for during the action, which may show the state before it.
+      // Also drops a list still in flight, which may predate the action.
       latest.current++;
       setData(next);
     } catch (error) {

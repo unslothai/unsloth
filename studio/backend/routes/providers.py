@@ -2234,7 +2234,7 @@ async def _server_models(
     if config["provider_type"] not in SERVER_MODEL_PROVIDERS or not config["base_url"]:
         return {}
     async with provider_config_guard(provider_id):
-        # Keep the saved key and extra headers bound to the saved endpoint across edits.
+        # Keep the key and extra headers bound to the saved endpoint across edits.
         api_key = await asyncio.to_thread(resolve_provider_api_key_or_400, provider_id, None)
         if await asyncio.to_thread(providers_db.get_provider, provider_id) != config:
             raise HTTPException(status_code = 409, detail = "Connection changed. Try again.")
