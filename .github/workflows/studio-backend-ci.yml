@@ -103,6 +103,7 @@ on:
       - 'unsloth/models/reap.py'
       - 'unsloth/models/sentence_transformer.py'
       - 'unsloth/nccl_env.py'
+      - 'unsloth/out_of_memory.py'
       - 'unsloth/ollama_template_mappers.py'
       - 'unsloth/parallel_auto.py'
       - 'unsloth/parallel_capabilities.py'

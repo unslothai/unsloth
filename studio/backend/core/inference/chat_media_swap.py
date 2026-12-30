@@ -351,7 +351,8 @@ class RoundTrip:
         )
 
     def _check(self) -> None:
-        if self.cancel.is_set():
+        # A stop can come before the tool thread waits on this picture and passes it on.
+        if self.cancel.is_set() or (self.picture is not None and self.picture.cancelled()):
             raise SwapStopped()
 
     def accept(self, picture: Picture) -> bool:
@@ -969,6 +970,9 @@ def run_in_tool(
         beside_first = policy in ("fit", "always") or not on_gpu,
         picture = picture,
     )
+
+    if cancel_event is not None and cancel_event.is_set():
+        return ERR_STOPPED
 
     async def _go():
         try:
