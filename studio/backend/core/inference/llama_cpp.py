@@ -14394,7 +14394,7 @@ _SPARK_WIN_RESIDENT_UBATCH = {
 _SPARK_WIN_UBATCH_COMMIT_LEFT_MIB = 4096 + 2560
 # Free VRAM the raised launch must still leave, on top of the occupancy cap.
 _RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
-# The tightest launch measured had 598 MiB free by the estimate; 412 stayed free with two full chats and pictures.
+# Tightest measured launch had 598 MiB free by the estimate.
 _QWEN4_TYPED_CTX_1024_MIN_FREE_MIB = 590
 _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE = 0.9
 # From this context on, 2048 with the one-bit mask needs less VRAM than 512 with the fp16 mask.
@@ -59870,7 +59870,7 @@ class LlamaCppBackend:
                                 ),
                             )
                         )
-                        # Measured on an RTX 4090. An earlier out-of-memory or a smaller VRAM budget needs its room back.
+                        # Measured on an RTX 4090; skipped after an OOM or under a smaller VRAM budget.
                         _res_typed_24gb = bool(
                             explicit_ctx
                             and _res_grows
