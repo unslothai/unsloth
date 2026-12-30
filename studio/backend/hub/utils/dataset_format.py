@@ -11,6 +11,7 @@ from utils.datasets.format_detection import (
     detect_dataset_format,
     detect_multimodal_dataset,
     detect_vlm_dataset_structure,
+    hidden_option_columns,
     is_plain_text_dataset,
     only_empty_image_lists,
 )
@@ -117,11 +118,16 @@ def check_dataset_format(
     if detected["format"] == "unknown":
         heuristic_mapping = detect_custom_format_heuristic(dataset)
         if heuristic_mapping:
+            hidden = hidden_option_columns(sample, heuristic_mapping)
             return {
                 "requires_manual_mapping": False,
                 "detected_format": "custom_heuristic",
                 "columns": columns,
                 "suggested_mapping": heuristic_mapping,
+                "warning": hidden
+                and f"The answer names one of the options in {', '.join(hidden)}, but the model does not see them. "
+                "Write the options into the question column."
+                or None,
                 "detected_image_column": None,
                 "detected_text_column": None,
                 "is_image": multimodal_info["is_image"],

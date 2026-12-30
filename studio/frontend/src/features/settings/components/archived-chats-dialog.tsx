@@ -18,6 +18,7 @@ import {
   listStoredChatProjects,
   DeleteChatFilesSwitch,
   deleteArchivedChatItems,
+  eachChat,
   unarchiveChatItem,
   useChatPreferencesStore,
   useChatProjects,
@@ -159,26 +160,30 @@ export function ArchivedChatsView() {
     if (running.current || items.length === 0) return;
     running.current = true;
     setBusy(true);
-    let completed = items.length;
     try {
-      if (action === "delete") {
-        const deleted = await deleteItems(items, deleteFiles);
-        setRemoved((previous) => new Set([...previous, ...deleted.map(({ id }) => id)]));
-        completed = deleted.length;
-      } else {
-        for (const item of items) {
-          await unarchiveChatItem(item);
-          setRemoved((previous) => new Set([...previous, item.id]));
-        }
+      const { done, error } =
+        action === "delete"
+          ? await deleteItems(items, deleteFiles)
+          : await eachChat(
+              items,
+              async (item) => {
+                await unarchiveChatItem(item);
+                setRemoved((previous) => new Set([...previous, item.id]));
+              },
+              1,
+            );
+      setRemoved((previous) => new Set([...previous, ...done.map(({ id }) => id)]));
+      if (done.length > 0 || !error) {
+        toast.success(
+          t(
+            action === "delete"
+              ? "settings.data.library.deletedChats"
+              : "settings.data.library.restoredChats",
+            { count: done.length },
+          ),
+        );
       }
-      toast.success(
-        t(
-          action === "delete"
-            ? "settings.data.library.deletedChats"
-            : "settings.data.library.restoredChats",
-          { count: completed },
-        ),
-      );
+      if (error) throw error;
     } catch (err) {
       toast.error(
         t(
