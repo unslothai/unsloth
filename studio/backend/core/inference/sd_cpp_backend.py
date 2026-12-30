@@ -2255,7 +2255,6 @@ def processor_notice(
     *,
     what: str = "pictures",
 ) -> Optional[str]:
-    """What to tell the user when a PC with a graphics card renders on the processor; None when that is no surprise."""
     try:
         klass = _accelerator_class_of(wanted)
         installed = _installed_accelerator_of(binary)

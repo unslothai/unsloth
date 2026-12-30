@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A PC with a graphics card that renders on the processor says so, and a driver update brings the card back."""
-
 import types
 
 import pytest
@@ -31,7 +29,6 @@ NAMES = {"cuda": "CUDA", "vulkan": "Vulkan"}
 
 @pytest.fixture
 def pc(host, monkeypatch):  # noqa: F811
-    """A PC without PyTorch whose engine build for the card is ``klass``; ``status()`` loads a picture model."""
     host.torch("cpu")
 
     def made_up(klass, *, dead):
