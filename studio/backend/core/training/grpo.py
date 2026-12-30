@@ -1146,6 +1146,27 @@ def _named_match(
     return None if _all_close(sorted(found), sorted(values), tolerance) else False
 
 
+_INFINITY = _re.compile(
+    r"(?:(?:[a-z']+,?\s+){0,4}(?:answer|limit|value|result|sum|integral)\s*(?:is\b|equals\b|[:=])\s*|\\lim(?![A-Za-z])[^=]*=\s*)?"
+    r"(?:([-\N{MINUS SIGN}]|minus\s|negative\s)|\+|(?:plus|positive)\s)?\s*(?:\\infty|∞|infinity)",
+    _re.I,
+)
+
+
+def _infinity_sign(text: str) -> int:
+    """1 or -1 if the last line is an infinity and nothing else, else 0."""
+    if "∞" not in text and "inf" not in text.lower():
+        return 0
+    line = _re.sub(r"[*`]", "", _MATH_LAYOUT.sub(" ", text)).strip(" \r\n\t.").rpartition("\n")[2]
+    if len(line) > 256:
+        return 0
+    before, box, inside = line.partition("\\boxed{")
+    if box and inside.endswith("}"):
+        line = before + inside[:-1]
+    found = _INFINITY.fullmatch(line.strip())
+    return (-1 if found[1] else 1) if found else 0
+
+
 def _numeric_match(spec: dict) -> Callable:
     mode = spec.get("extract") or "auto"
     tolerance = float(spec.get("tolerance", DEFAULT_TOLERANCE) or 0.0)
@@ -1161,6 +1182,11 @@ def _numeric_match(spec: dict) -> Callable:
             reference = _numeric_answer(answer, "auto") if answer is not None else ""
             # last_number takes the full text: parse_number needs the context around the number.
             text = _numeric_answer(completion, "full" if mode == "last_number" else mode)
+            if mode != "last_number":
+                want_infinity, got_infinity = _infinity_sign(reference), _infinity_sign(text)
+                if want_infinity or got_infinity:
+                    scores.append(1.0 if want_infinity == got_infinity else 0.0)
+                    continue
             named = _named_values(reference, True) if mode != "last_number" else None
             same = _named_match(named, text, completion, mode, tolerance) if named else None
             if same is not None:

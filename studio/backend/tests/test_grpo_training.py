@@ -835,6 +835,46 @@ def test_small_powers_of_e_are_not_all_equal():
     assert _score(spec, replies, ["0.0000005"] * 3) == [1] * 3
 
 
+@pytest.mark.parametrize(
+    "reply, sign",
+    [
+        (r"\boxed{\infty}", 1),
+        (r"$\boxed{+\infty}$.", 1),
+        ("**Final Answer:** $+\\infty$", 1),
+        ("The limit is infinity.", 1),
+        (r"\lim_{n\to\infty} \sqrt[n]{n!} = \infty", 1),
+        ("<think>2</think><answer>∞</answer>", 1),
+        ("Step 2\nAnswer: ∞", 1),
+        (r"\boxed{-\infty}", -1),
+        ("minus infinity", -1),
+        ("−∞", -1),
+        ("There are infinitely many.", 0),
+        ("The limit is not infinity.", 0),
+        ("2 as n goes to infinity", 0),
+        (r"\infty - \infty", 0),
+        (r"(2, \infty)", 0),
+        (r"<think>\boxed{\infty}", 0),
+        (r"\ln 0", 0),
+        ("1/0", 0),
+        ("inf", 0),
+        ("1e99999", 0),
+    ],
+)
+def test_numeric_match_compares_an_infinite_answer_by_its_sign(reply, sign):
+    spec = {"type": "numeric_match"}
+    answers = [r"\(+\infty\)", "∞", r"$-\infty$"]
+    assert _score(spec, [_chat(reply)] * 3, answers) == [sign == 1, sign == 1, sign == -1]
+
+
+def test_numeric_match_keeps_finite_answers_next_to_an_infinity():
+    spec = {"type": "numeric_match"}
+    right = [r"As x tends to \infty, the answer is 2", "Answer: 2\n(as n goes to infinity)"]
+    right += [r"\lim_{x\to\infty} f(x) = 2", "The answer is 2 when n = ∞"]
+    assert _score(spec, right, ["2"] * 4) == [1] * 4
+    assert _score(spec, ["Step 2\nAnswer: ∞", r"\ln 0"], ["2", "0"]) == [0, 0]
+    assert _score(dict(spec, extract = "last_number"), ["Step 2\n∞"], ["2"]) == [1]
+
+
 def test_numeric_match_reads_scientific_notation_answers():
     cases = [
         (r"3.086 \times 10^{13}", "3.086e13", "13"),
