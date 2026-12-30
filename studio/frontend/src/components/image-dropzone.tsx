@@ -106,9 +106,15 @@ export function ImageDropzone({
           onChange(null);
           return;
         }
-        const dataUrl = await fitImageDataUrl(reader.result, maxSide ?? Infinity);
-        if (!mounted.current || claimed !== selection.current) return;
-        onChange(dataUrl, galleryId);
+        try {
+          const dataUrl = await fitImageDataUrl(reader.result, maxSide ?? Infinity);
+          if (!mounted.current || claimed !== selection.current) return;
+          onChange(dataUrl, galleryId);
+        } catch (error) {
+          toast.error("Could not read the image", {
+            description: error instanceof Error ? error.message : String(error),
+          });
+        }
       };
       reader.onerror = () => toast.error("Could not read the image");
       reader.readAsDataURL(file);

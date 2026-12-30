@@ -28,6 +28,10 @@ export function fitOutputType(dataUrl: string): "image/jpeg" | "image/png" {
 // The server's Pillow opens neither; a browser that shows the picture can draw it.
 const needsDrawing = (dataUrl: string) => /^data:image\/(svg\+xml|hei[cf])[;,]/i.test(dataUrl);
 
+// The server refuses these too when the browser cannot decode them: the file is damaged.
+const mustDecode = (dataUrl: string) =>
+  needsDrawing(dataUrl) || /^data:image\/(jpe?g|pjpeg|png|webp|gif)[;,]/i.test(dataUrl);
+
 /** A picture too long for the request goes lossy, as JPEG on white where the browser writes no WebP (Safari). */
 export function uploadDataUrl(
   canvas: HTMLCanvasElement,
@@ -70,6 +74,7 @@ export async function fitImageDataUrl(
       img.src = dataUrl;
     });
   } catch {
+    if (mustDecode(dataUrl)) throw new Error("This picture cannot be opened here. Try a JPEG or PNG.");
     return dataUrl;
   }
   const { naturalWidth: width, naturalHeight: height } = image;

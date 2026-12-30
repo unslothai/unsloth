@@ -230,21 +230,33 @@ export const MAX_EDIT_SOURCE_BYTES = 64 * 1024 * 1024;
 
 let editRequest = 0;
 
-async function openImage(read: () => Promise<Blob>, use: (dataUrl: string) => void): Promise<void> {
-  const epoch = getAuthSessionEpoch();
+function newestEdit(): () => boolean {
   const claimed = ++editRequest;
+  return () => claimed === editRequest;
+}
+
+async function openImage(
+  read: () => Promise<Blob>,
+  use: (dataUrl: string) => void,
+  current = newestEdit(),
+): Promise<void> {
+  const epoch = getAuthSessionEpoch();
   try {
     const dataUrl = await fitImageDataUrl(await blobToDataUrl(await read()), MAX_UPLOAD_IMAGE_SIDE);
-    if (getAuthSessionEpoch() !== epoch || claimed !== editRequest) return;
+    if (getAuthSessionEpoch() !== epoch || !current()) return;
     use(dataUrl);
   } catch (error) {
-    if (claimed !== editRequest) return;
+    if (!current()) return;
     toast.error(translate("library.toast.editImageFailed"), { description: errorMessage(error) });
   }
 }
 
-export const openLibraryImage = (item: LibraryItem, use: (dataUrl: string) => void) =>
-  openImage(() => libraryItemFile(item, MAX_EDIT_SOURCE_BYTES), use);
+/** Without `current`, a newer call replaces this one. */
+export const openLibraryImage = (
+  item: LibraryItem,
+  use: (dataUrl: string) => void,
+  current?: () => boolean,
+) => openImage(() => libraryItemFile(item, MAX_EDIT_SOURCE_BYTES), use, current);
 
 export function editImage(navigate: Navigate, read: () => Promise<Blob>, prompt?: string): Promise<void> {
   return openImage(read, (dataUrl) => {

@@ -157,3 +157,24 @@ test("the length cap matches the backend's picture fields", () => {
   const cap = match[1].split("*").reduce((product, factor) => product * Number(factor), 1);
   assert.equal(MAX_UPLOAD_DATA_URL_LENGTH, cap);
 });
+
+test("a picture that neither the browser nor the server can open is refused, not handed on", async () => {
+  const page = globalThis as unknown as Record<string, unknown>;
+  const before = page.Image;
+  page.Image = class {
+    onerror = () => undefined;
+    set src(_: string) {
+      queueMicrotask(() => this.onerror());
+    }
+  };
+  try {
+    for (const type of ["heic", "heif", "svg+xml", "jpeg", "png", "webp", "gif"])
+      await assert.rejects(fitImageDataUrl(`data:image/${type};base64,AAAA`, 1024), /JPEG or PNG/, type);
+    for (const type of ["tiff", "avif", "bmp"]) {
+      const file = `data:image/${type};base64,AAAA`;
+      assert.equal(await fitImageDataUrl(file, 1024), file, `the server may open ${type}`);
+    }
+  } finally {
+    page.Image = before;
+  }
+});
