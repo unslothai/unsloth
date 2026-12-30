@@ -803,6 +803,10 @@ def sd_cpp_accelerator_device_verdict(binary: str) -> Optional[bool]:
     _remember_device_listing(binary, text)
     if text is None:
         return None
+    return _listing_names_a_card(text)
+
+
+def _listing_names_a_card(text: str) -> Optional[bool]:
     names = [line.split("\t", 1)[0].strip() for line in text.splitlines() if "\t" in line]
     if not names:
         return None
@@ -2234,6 +2238,16 @@ def _applicable_record(klass: str, record: Optional[dict]) -> Optional[dict]:
 _GRAPHICS_BUILD_NAMES = {"cuda": "CUDA", "vulkan": "Vulkan", "rocm": "ROCm"}
 
 
+def _library_update_lifts_failure(klass: Optional[str]) -> bool:
+    stored = _stored_accelerator_runtime_failures()
+    while klass in _ACCELERATOR_FALLBACK:
+        record = _accelerator_runtime_failures.get(klass) or stored.get(klass) or {}
+        if (record.get("fingerprint") or {}).get("libraries"):
+            return True
+        klass = _ACCELERATOR_FALLBACK[klass]
+    return False
+
+
 def processor_notice(
     wanted: Optional[str],
     binary: Optional[str],
@@ -2244,26 +2258,30 @@ def processor_notice(
     """What to tell the user when a PC with a graphics card renders on the processor; None when that is no surprise."""
     try:
         klass = _accelerator_class_of(wanted)
-        name = _GRAPHICS_BUILD_NAMES.get(klass)
-        if not name or not binary:
+        installed = _installed_accelerator_of(binary)
+        # None: the user's own engine, which may well draw on the card.
+        if klass not in _GRAPHICS_BUILD_NAMES or installed is None:
             return None
         remedy = "Update the graphics card's driver, then load the model again."
-        if _installed_accelerator_of(binary) in _GRAPHICS_BUILD_NAMES:
-            if sd_cpp_accelerator_device_verdict(binary) is not False:
+        if installed in _GRAPHICS_BUILD_NAMES:
+            # Only what the load already read: a notice never starts the engine.
+            listing = _cached_device_listing(binary)
+            if listing is None or _listing_names_a_card(listing) is not False:
                 return None
-            why = "does not find the graphics card"
-        elif preferred_accelerator(klass, card) == "cpu":
+            klass, why = installed, "does not find the graphics card"
+        elif (preferred := _accelerator_class_of(preferred_accelerator(klass, card))) == "cpu":
             why = "does not run on this PC"
-            record = _accelerator_runtime_failures.get(
-                klass
-            ) or _stored_accelerator_runtime_failures().get(klass)
-            if not ((record or {}).get("fingerprint") or {}).get("libraries"):
+            if not _library_update_lifts_failure(klass):
                 remedy = "Studio tries the card again after the next update of the engine."
-        elif is_managed_binary(binary) and not native_package_missing(klass):
-            why = "is not installed"
-            remedy = "Connect this PC to the internet, then load the model again."
+        elif not native_package_missing(preferred):
+            klass, why = preferred, "is not installed"
+            # A failed download is not repeated before a restart.
+            remedy = (
+                "Connect this PC to the internet, then restart Studio and load the model again."
+            )
         else:
             return None
+        name = _GRAPHICS_BUILD_NAMES[klass]
     except Exception as exc:  # noqa: BLE001 -- a notice never fails a load
         logger.debug("could not tell why the processor is used: %s", exc)
         return None

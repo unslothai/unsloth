@@ -11348,7 +11348,9 @@ class VideoBackend:
                         accelerator = fallback
         card_notice: Optional[str] = None
         if (vulkan_card or target.backend not in ("cpu", "mps")) and not listed_accelerator:
-            card_notice = processor_notice(torch_accelerator, binary, selected_card, what = "clips")
+            card_notice = processor_notice(
+                requested_accelerator, binary, selected_card, what = "clips"
+            )
             # No upstream Linux CUDA archive: fall back to CPU. Test what the binary offers, not truthiness,
             # since later loads find the CPU binary already installed.
             if not (

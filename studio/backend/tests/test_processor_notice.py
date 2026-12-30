@@ -64,8 +64,12 @@ def pc(host, monkeypatch):  # noqa: F811
         return DiffusionStatusResponse(**backend.status())
 
     made_up.status = status
-    monkeypatch.setattr(bk, "sd_cpp_accelerator_device_verdict", lambda _b: True)
     return made_up
+
+
+def _no_card_listed(monkeypatch):
+    monkeypatch.setattr(bk, "sd_cpp_accelerator_device_verdict", lambda _b: False)
+    monkeypatch.setattr(bk, "_cached_device_listing", lambda _b, **_k: "CPU\tprocessor\n")
 
 
 @pytest.mark.parametrize("klass", CARDS)
@@ -87,8 +91,31 @@ def test_a_build_that_cannot_start_is_named_until_a_driver_update(pc, klass):
 
 def test_a_build_that_starts_without_finding_the_card_is_named(pc, monkeypatch):
     pc("vulkan", dead = False)
-    monkeypatch.setattr(bk, "sd_cpp_accelerator_device_verdict", lambda _b: False)
+    _no_card_listed(monkeypatch)
     assert "does not find the graphics card" in pc.status().processor_notice
+
+
+@pytest.mark.parametrize("backend", ["cpu", "cuda", "rocm", "xpu"])
+def test_the_message_never_starts_the_engine(pc, host, monkeypatch, backend):  # noqa: F811
+    klass = {"cpu": "cuda", "xpu": "vulkan"}.get(backend, backend)
+    if backend == "cpu":
+        pc(klass, dead = False)
+    host.torch(backend)
+    host.image()
+    binary = find_sd_cpp_binary()
+    assert bk._installed_accelerator_of(binary) == klass
+    monkeypatch.setattr(bk, "_LAST_DEVICE_LISTING", {})
+    monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *_a: pytest.fail("started the engine"))
+    assert bk.processor_notice(klass, binary) is None
+
+
+def test_the_build_studio_chose_is_the_one_named(pc, host, monkeypatch):  # noqa: F811
+    host.torch("cpu")
+    host.image()
+    binary = find_sd_cpp_binary()
+    monkeypatch.setattr(bk, "preferred_accelerator", lambda *_a: "vulkan")
+    monkeypatch.setattr(bk, "native_package_missing", lambda _a: False)
+    assert bk.processor_notice("rocm", binary).startswith("The Vulkan build")
 
 
 def test_a_crash_while_drawing_promises_no_driver_update(pc):
@@ -104,8 +131,27 @@ def test_a_pc_whose_card_build_could_not_be_downloaded_is_told(pc, monkeypatch):
     monkeypatch.setattr(r, CARDS["cuda"], lambda: False)
     host.image()
     monkeypatch.setattr(r, CARDS["cuda"], lambda: True)
-    monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_INSTALL", "0")
-    assert "is not installed" in pc.status().processor_notice
+
+    def offline(*_a, **_k):
+        raise OSError("no internet")
+
+    download = bk._installer_module()._download
+    monkeypatch.setattr(bk._installer_module(), "_download", offline)
+    notice = pc.status().processor_notice
+    assert "is not installed" in notice and "restart Studio" in notice
+    monkeypatch.setattr(bk._installer_module(), "_download", download)
+    host.restart()
+    online = pc.status()
+    assert online.device == "cuda" and online.processor_notice is None
+
+
+def test_an_engine_the_user_installed_hears_nothing(pc, tmp_path):
+    host = pc("cuda", dead = True)  # noqa: F811
+    host.image()
+    assert bk.preferred_accelerator("cuda") == "cpu"
+    own = tmp_path / "sd-cli"
+    own.write_bytes(_starting())
+    assert bk.processor_notice("cuda", str(own)) is None
 
 
 def test_a_pc_without_a_card_hears_nothing(pc, host):  # noqa: F811
@@ -126,7 +172,7 @@ def test_a_minimax_h3_clip_on_the_processor_is_explained(
     klass,
 ):
     assert h3_on("linux", card)[0] == klass and _video_notice(served.backend.status()) is None
-    monkeypatch.setattr(bk, "sd_cpp_accelerator_device_verdict", lambda _b: False)
+    _no_card_listed(monkeypatch)
     assert h3_on("linux", card)[0] == "cpu"
     assert (
         f"The {NAMES[klass]} build of the engine does not find the graphics card, so clips are made"
