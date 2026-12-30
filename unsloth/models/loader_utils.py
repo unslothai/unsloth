@@ -6387,7 +6387,9 @@ def _unpack_offloaded_compressed_tensors(model):
 
 
 def _freeze_layers_on_disk(model):
-    """0.19 makes a trainable on-disk layer a computed tensor when cast; PEFT cannot freeze it."""
+    """compressed-tensors 0.19 casts a trainable layer from disk after marking it (0.20: before), so PEFT gets a
+    computed tensor that it cannot freeze."""
+    # Never import it here: every model load passes through.
     disk = getattr(sys.modules.get("compressed_tensors.offload.cache"), "DiskCache", None)
     onload = inspect.unwrap(getattr(disk, "onload", len))
     if "to_tensor" not in getattr(getattr(onload, "__code__", None), "co_names", ()):
