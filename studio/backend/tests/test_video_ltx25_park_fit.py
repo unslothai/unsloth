@@ -97,7 +97,6 @@ def test_short_rocm_host_keeps_the_connectors_on_the_card_when_lent_blocks_cover
 
 @pytest.mark.parametrize("on_host, parks", [(1920, False), (0, True)])
 def test_the_price_of_the_last_prompt_replaces_the_one_from_the_start(lend, on_host, parks):
-    """16 GB Radeon: 3584 MiB of room, 2508 needed once the input table stays on the host."""
     _state, events, run = lend
     client = _client()
     said = {"type": "embeds", "id": 3, "embed_host_mib": on_host, "stream_fit_need_mib": 2508}

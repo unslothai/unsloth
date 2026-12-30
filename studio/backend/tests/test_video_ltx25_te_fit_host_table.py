@@ -122,7 +122,6 @@ def test_a_card_that_met_the_conservative_need_is_untouched(monkeypatch, windows
 
 
 def test_a_later_prompt_with_less_room_still_gets_the_table_on_the_host(monkeypatch, windows_card):
-    """Another program takes the card between two clips."""
     worker = windows_card
     model = _model()
     parts = worker._stream_parts(model)
@@ -141,14 +140,13 @@ def test_a_later_prompt_with_less_room_still_gets_the_table_on_the_host(monkeypa
     monkeypatch.setattr(worker, "_bounce_for_encode", lambda _m, _d: False)
     with pytest.raises(Stop):
         worker._run_encode(model, config, {"input_ids": None}, "cuda:0", parts)
-    assert config["_embed_host_bytes"] == 0  # no file view on Windows
+    assert config["_embed_host_bytes"] == 0
     fit = _fit_with_table_on_host(worker, model)
     before = worker._stream_fit_need_mib_or_none(config, model)
     _room(monkeypatch, fit)
     device, stream = worker._encode_plan(config, model)
     assert (device, stream is not None) == ("cuda:0", True)
     assert config["_embed_host_bytes"] == 8 << 20
-    # What the reply tells the server, which decides by it whether to clear the card for the next prompt.
     assert worker._stream_fit_need_mib_or_none(config, model) == fit == before - 8
 
 

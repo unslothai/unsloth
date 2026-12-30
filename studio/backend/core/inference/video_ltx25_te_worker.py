@@ -2660,7 +2660,6 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
                     "owned_host": bool(config.get("_owned_host")),
                     "owned_host_mib": int(config.get("_owned_host_bytes") or 0) >> 20,
                     "embed_host_mib": int(config.get("_embed_host_bytes") or 0) >> 20,
-                    # Lower than at the start once the input table stays on the host.
                     "stream_fit_need_mib": _stream_fit_need_mib_or_none(config, model),
                     "bounced_mib": int(_BOUNCED["bytes"]) >> 20,
                     **{f"plan_{k}": v for k, v in (config.get("_plan") or {}).items()},
