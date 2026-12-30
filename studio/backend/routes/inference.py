@@ -54,6 +54,7 @@ import httpx
 from hub.services.models import account_access
 from hub.services.models.account_access import media_link_account, media_link_target
 from hub.services.models.common import _is_decision_folder
+from utils.hardware.lost_card import CARD_LOST_DETAIL, card_lost
 from utils.account_context import (
     OWNER_ACCOUNT_ID,
     account_thread,
@@ -92,9 +93,11 @@ from dataclasses import dataclass, fields as dataclass_fields, replace
 
 
 import re as _re
-from pydantic import BaseModel, Field, BeforeValidator, ValidationError
+from pydantic import Field, BeforeValidator, ValidationError
 from pydantic_core import to_json
 from urllib.parse import quote as _urlquote, unquote as _urlunquote
+
+from utils.lazy_model import BaseModel
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
 from utils.models import extract_model_size_b as _extract_model_size_b
@@ -197,7 +200,7 @@ from core.inference.answer_stops import AnswerStops, cut_sse_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END, aiter_sse_lines
 from core.inference.sse import SSELineDecoder, iter_sse_lines
 from core.inference.sd_cpp_args import LOW_VRAM_BUDGET_HINT
-from core.inference.video_vae_multigpu import CARD_LOST_DETAIL, CARD_LOST_NEEDLES
+from core.inference.video_vae_multigpu import CARD_LOST_NEEDLES
 from core.inference import model_slots
 from core.inference.model_capabilities import describe_capabilities
 from core.inference.llama_cpp import (
@@ -4245,6 +4248,7 @@ from core.inference.providers import (
 from core.inference.external_provider import (
     CONTINUATION_FLAG_PROVIDERS,
     ExternalProviderClient,
+    efforts_beyond_template,
     llama_cpp_template_controls,
     _client as _external_http_client,
     _is_kimi_k3,
@@ -10726,6 +10730,17 @@ def _path_load_companion_roots(model_identifier: str, native_grant_backed: bool)
     return local_path_gguf_companion_roots(model_identifier)
 
 
+def _load_companion_state(
+    model_identifier: str, roots: tuple[str, ...], native_grant_backed: bool
+) -> tuple:
+    from core.inference.local_model_resolver import local_gguf_companion_state, local_gguf_snapshot
+    if not roots and not native_grant_backed:
+        snapshot = local_gguf_snapshot(model_identifier)
+        if snapshot is not None:
+            roots = (str(snapshot),)
+    return local_gguf_companion_state(roots)
+
+
 def _native_mmproj_accept(candidate: str, gguf_path: str) -> bool:
     """Authorize before discovery reads the projector's header."""
     try:
@@ -13028,6 +13043,11 @@ def _loaded_satisfies(requested: str) -> bool:
     return True
 
 
+def _same_companion_roots(loaded: tuple[str, ...], wanted: tuple[str, ...]) -> bool:
+    """A load by path records no roots when its snapshot is the repo's only one."""
+    return loaded == wanted or (not loaded and len(wanted) == 1)
+
+
 def _loaded_identity_satisfies(requested: str) -> bool:
     """Excludes the path-derived public id so an alias reaches the resolver to be recorded."""
     from core.inference.openai_auto_download import split_model_ref
@@ -13043,23 +13063,25 @@ def _loaded_identity_satisfies(requested: str) -> bool:
         # Local-path loads advertise nothing; go through the resolver to record the alias.
         if advertised is None and identifier and _looks_like_local_path(identifier):
             return False
+        if not _matches_any(base, (identifier, advertised)):
+            return False
         companion_roots = tuple(getattr(llama_backend, "_openai_gguf_companion_roots", ()) or ())
-        if companion_roots:
+        companion_state = getattr(llama_backend, "_openai_gguf_companion_state", ())
+        if companion_roots or (companion_state and not _looks_like_local_path(base)):
             from core.inference.local_model_resolver import (
                 local_gguf_companion_roots,
                 local_gguf_companion_state,
             )
 
             # A revision pin drops repo scope; a repo alias must notice newly cached companions.
-            if _looks_like_local_path(base) or companion_roots != local_gguf_companion_roots(
-                identifier, repo_level = True
-            ):
+            if _looks_like_local_path(base):
                 return False
-            if getattr(
-                llama_backend, "_openai_gguf_companion_state", ()
-            ) != local_gguf_companion_state(companion_roots):
+            repo_roots = local_gguf_companion_roots(identifier, repo_level = True)
+            if not _same_companion_roots(companion_roots, repo_roots):
                 return False
-        return _matches_any(base, (identifier, advertised)) and _loaded_satisfies(requested)
+            if companion_state != local_gguf_companion_state(repo_roots):
+                return False
+        return _loaded_satisfies(requested)
     backend = get_inference_backend()
     active = getattr(backend, "active_model_name", None)
     if not active:
@@ -13100,6 +13122,30 @@ def _uses_chat_model(request, cancel_id: Optional[str]) -> bool:
     return (
         path == "/v1/chat/completions" and bool(cancel_id) and headers.get(UI_EVENTS_HEADER) == "1"
     )
+
+
+def _resolve_current_quant(base: str, resolved: tuple, current) -> tuple:
+    from core.inference.local_model_resolver import (
+        local_gguf_companion_roots,
+        resolve_local_gguf_for_switch,
+        snapshot_holding_quant,
+    )
+
+    target_id = resolved[0]
+    if not _same_launch_target(current[0], current[1], target_id, None):
+        return resolved
+    named = f"{base}:{current[1]}"
+    found = resolve_local_gguf_for_switch(named, include_companion_scope = True)
+    if found and (found[1] or "").casefold() == current[1].casefold():
+        return found
+    if len(resolved) < 4 or not resolved[3]:
+        return resolved
+    # The index lists one revision per repo; the quant may be in another.
+    revisions = local_gguf_companion_roots(target_id, repo_level = True)
+    held = snapshot_holding_quant(
+        sorted(revisions, key = lambda path: path != current[0]), current[1]
+    )
+    return (*held, *resolved[2:]) if held else resolved
 
 
 def _chat_snapshot_variant(
@@ -14165,6 +14211,7 @@ async def _maybe_auto_switch_model(
         get_last_unloaded_intent,
         get_last_unloaded_model,
         inference_lifecycle_gate,
+        launch_to_replay,
         loaded_identity,
         model_load_gate,
         note_admitted_inference,
@@ -14332,6 +14379,11 @@ async def _maybe_auto_switch_model(
                     requested_model,
                     include_companion_scope = True,
                 )
+        requested_base, _requested_variant = split_model_ref(requested_model)
+        bare = (
+            not looks_like_quant(_requested_variant)
+            and local_gguf_pinned_variant(requested_model, allow_scan = False) is None
+        )
         if resolved is None:
             # A "<run>/checkpoint-N" name looks like a Hub id; don't download it.
             trained = (
@@ -14382,28 +14434,39 @@ async def _maybe_auto_switch_model(
             stashed_intent = get_last_unloaded_intent(last)
             # Held-back keyless callers may restore only the model they named; check before loading.
             if keyless_held_back and not reload_only:
-                requested_base, requested_variant = split_model_ref(requested_model)
                 if not _matches_any(
                     requested_base, (target_id, override_id, public_model_id(target_id))
                 ) or (
-                    looks_like_quant(requested_variant)
-                    and (not variant or requested_variant.lower() != variant.lower())
+                    looks_like_quant(_requested_variant)
+                    and (not variant or _requested_variant.lower() != variant.lower())
                 ):
                     return
         else:
+            last = get_last_unloaded_model()
+            current = last or loaded_identity()
+            if (
+                bare
+                and current
+                and current[1]
+                and resolved[1]
+                and len(resolved) <= 4  # audio.cpp already picked a file
+                and current[1].casefold() != resolved[1].casefold()
+                and not _looks_like_local_path(requested_model)
+            ):
+                resolved = await asyncio.to_thread(
+                    _resolve_current_quant, requested_base, resolved, current
+                )
             # load_path is a concrete local path, so /load cannot trigger a download.
             if len(resolved) >= 4:
                 target_id, variant, override_id, repo_level_companion_resolution = resolved[:4]
                 audio_cpp_file = resolved[4] if len(resolved) > 4 else None
             else:
                 target_id, variant, override_id = resolved
-                requested_base, _requested_variant = split_model_ref(requested_model)
                 repo_level_companion_resolution = _matches_any(
                     requested_base,
                     (override_id, public_model_id(override_id)),
                 )
             # A request naming the idle-freed model reloads it as it was launched.
-            last = get_last_unloaded_model()
             if not repo_level_companion_resolution and _uses_chat_model(fastapi_request, cancel_id):
                 launch = loaded_identity() or last
                 chat_variant = _chat_snapshot_variant(requested_model, target_id, variant, launch)
@@ -14451,13 +14514,6 @@ async def _maybe_auto_switch_model(
             else await asyncio.to_thread(get_inference_backend)
         )
         backend = get_llama_cpp_backend()
-        # A bare id or non-quant tag (':latest') is satisfied by any loaded quant of the repo.
-        _, _requested_variant = split_model_ref(requested_model)
-        # the index pin also covers directory-qualified keys split_model_ref cannot parse
-        bare = (
-            not looks_like_quant(_requested_variant)
-            and local_gguf_pinned_variant(requested_model, allow_scan = False) is None
-        )
 
         ollama_target = target_is_gguf and is_ollama_manifest_ref(target_id)
         ollama_source_identity = (
@@ -14600,9 +14656,12 @@ async def _maybe_auto_switch_model(
             loaded_companion_roots = tuple(
                 getattr(backend, "_openai_gguf_companion_roots", ()) or ()
             )
-            if loaded_companion_roots != gguf_companion_roots:
+            if not _same_companion_roots(loaded_companion_roots, gguf_companion_roots):
                 return False
-            if getattr(backend, "_openai_gguf_companion_state", ()) != gguf_companion_state:
+            if (
+                gguf_companion_roots
+                and getattr(backend, "_openai_gguf_companion_state", ()) != gguf_companion_state
+            ):
                 return False
             if bare:
                 return True
@@ -14942,6 +15001,16 @@ async def _maybe_auto_switch_model(
                         override_kwargs = model_override_load_kwargs(
                             override, is_gguf = target_is_gguf
                         )
+                        if (
+                            stashed_intent is None
+                            and target_is_gguf
+                            and alias is None
+                            and backend.is_loaded
+                            and _same_launch_target(
+                                backend.model_identifier, backend.hf_variant, target_id, variant
+                            )
+                        ):
+                            stashed_intent = launch_to_replay(backend)
                         if stashed_intent is not None and target_is_gguf:
                             replay = _replay_load_kwargs(stashed_intent, override_kwargs)
                             if alias_settings is not None:
@@ -23473,15 +23542,13 @@ async def _load_model_impl(
         multi_model_mode = await asyncio.to_thread(get_multi_model_mode)
 
         _n_parallel = _resolve_parallel_slots(request, fastapi_request)
-        from core.inference.local_model_resolver import local_gguf_companion_state
 
         # Capture before metadata resolution, so a download finishing during launch is noticed next time.
-        gguf_companion_state = (
-            await asyncio.to_thread(
-                local_gguf_companion_state, tuple(request._gguf_companion_roots)
-            )
-            if request._gguf_companion_roots
-            else ()
+        gguf_companion_state = await asyncio.to_thread(
+            _load_companion_state,
+            model_identifier,
+            tuple(request._gguf_companion_roots),
+            native_grant_backed,
         )
 
         def _reuse_loaded_gguf(
@@ -23492,8 +23559,11 @@ async def _load_model_impl(
                 _same_loaded_identifier(llama_backend.model_identifier, public_model_identifier)
                 and tuple(getattr(llama_backend, "_openai_gguf_companion_roots", ()) or ())
                 == tuple(request._gguf_companion_roots)
-                and getattr(llama_backend, "_openai_gguf_companion_state", ())
-                == gguf_companion_state
+                and (
+                    not request._gguf_companion_roots
+                    or getattr(llama_backend, "_openai_gguf_companion_state", ())
+                    == gguf_companion_state
+                )
                 and (
                     llama_backend.adopt_load_intent_if_matched(intent)
                     # Another account's capacity mismatch is its defaults, not a reconfig (#12365).
@@ -36484,6 +36554,7 @@ async def _proxy_to_external_provider(
                 _external_nudge, external_studio_tools, payload = payload
             )
     _served_template = None
+    _published_efforts: list[str] = []
     _date_provider_type = None if _external_nudge else provider_type
     _date_asks_server = (
         _date_provider_type in ("llama_cpp", "custom")
@@ -36523,6 +36594,10 @@ async def _proxy_to_external_provider(
         if provider_type == "llama_cpp":
             _served_template = await client.served_chat_template(model)
             payload._served_template = _served_template
+            if _served_template:
+                _published_efforts = await efforts_beyond_template(
+                    client, payload.reasoning_effort, _served_template, model
+                )
         elif await client.serves_ollama():
             _date_provider_type = "ollama"
     chat_messages = _prepend_current_date_to_messages(
@@ -36538,6 +36613,7 @@ async def _proxy_to_external_provider(
             payload.preserve_thinking,
             served_template = _served_template,
             model = model,
+            published = _published_efforts,
         ),
     )
     if _external_nudge:
@@ -58574,7 +58650,9 @@ async def _selected_gpu_ordinal(
         return ordinal
     device = await asyncio.to_thread(lambda: resolve_diffusion_device_target().device)
     if device != "cuda":
-        return None
+        from core.inference.video_sd_cpp import takes_gpu_pick
+        if not await asyncio.to_thread(takes_gpu_pick):
+            return None
     # Pass the keyword only when non-default, so a monkeypatched one-arg resolver still fits.
     if allow_ranking:
         return await asyncio.to_thread(resolve_selected_cuda_ordinal, gpu_ids)
@@ -60039,6 +60117,10 @@ def _generate_failure_detail(
     message: str | BaseException, memory_remedies: Sequence[str] = ()
 ) -> str:
     """A reason for a failed generation, in fixed text: engine text can carry local paths and argv."""
+    from core.inference.diffusion_engine_router import ENGINE_DIFFUSERS, active_engine_name
+
+    if active_engine_name() == ENGINE_DIFFUSERS and card_lost():
+        return f"{_GENERATE_FAILURE_FALLBACK} {CARD_LOST_DETAIL}"
     if isinstance(message, BaseException):
         from core.inference.diffusion_batched import HOST_MEMORY_DETAIL, ran_out_of_host_memory
         if ran_out_of_host_memory(message):
@@ -60953,6 +61035,20 @@ def _serial_image_ticket():
         _serial_image_stops.remove(entry)
 
 
+def _photo_is_a_reference(request: DiffusionGenerateRequest, workflows: list[str]) -> bool:
+    """A run that names no workflow: does the loaded model read its photo as an edit or a reference?"""
+    if request.init_image is None:
+        return False
+    if workflows == ["edit"]:
+        return True
+    if request.mask_image is not None or (request.upscale or 0) > 1:
+        return False
+    # Where the engine can also redraw a photo (img2img), only extra photos make it a reference run.
+    return "reference" in workflows and (
+        bool(request.reference_images) or "img2img" not in workflows
+    )
+
+
 async def _generate_diffusion_image_run(
     request: DiffusionGenerateRequest,
     captured: Optional[list] = None,
@@ -60990,9 +61086,9 @@ async def _generate_diffusion_image_run(
         if request.detailer is not None
         else None
     )
-    # An edit naming no size matches Image 1, not the schema's 1024 square default.
+    # An edit or reference run naming no size matches Image 1, not the schema's 1024 square default.
     size_unset = not ({"width", "height"} & request.model_fields_set)
-    size_omitted = request.workflow == "edit" and size_unset
+    size_omitted = request.workflow in ("edit", "reference") and size_unset
     localized_edit = (
         LocalizedEdit(mode = request.localized_edit.mode, image = request.localized_edit.image)
         if request.localized_edit is not None
@@ -61207,7 +61303,7 @@ async def _generate_diffusion_image_run(
                     if loaded
                     else load_identity(None, None, None)
                 )
-        if request.workflow is None and size_unset:
+        if request.workflow is None and (size_unset or request.init_image is not None):
             if status is None:
                 status = probe.pop("status", None) if attempt == 0 else None
             if status is None:
@@ -61219,12 +61315,15 @@ async def _generate_diffusion_image_run(
                     )
             loaded = status is not None and status.get("loaded")
             size = default_txt2img_size(status) if loaded and request.init_image is None else None
-            size_omitted = bool(
-                loaded and request.init_image is not None and status.get("workflows") == ["edit"]
-            )
+            workflows = list(status.get("workflows") or []) if loaded else []
+            conditioned = _photo_is_a_reference(request, workflows)
+            size_omitted = size_unset and conditioned
             if size is not None:
                 request = request.model_copy(update = {"width": size[0], "height": size[1]})
-            if size is not None or size_omitted:
+            if conditioned and "reference" in workflows and request.strength is None:
+                # Named here: the native engine refuses a photo without a workflow.
+                request = request.model_copy(update = {"workflow": "reference"})
+            if size is not None or conditioned:
                 if expected_load is None:
                     expected_load = load_identity(
                         status.get("repo_id"), status.get("base_repo"), status.get("family")

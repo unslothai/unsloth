@@ -2678,7 +2678,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
     """Liveness plus launcher capability bits; host fingerprint gated on authentication.
 
     Unauthenticated callers get non-sensitive fields (service, studio_root_id,
-    chat_only, desktop_*, native_path_leases_supported) to re-adopt a sibling
+    chat_only, desktop_*, *_supported) to re-adopt a sibling
     backend and gate UI before a token exists. version / studio_version /
     device_type require authentication, including a valid desktop secret.
     """
@@ -2706,6 +2706,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "supports_desktop_backend_ownership": True,
         "studio_root_id": _studio_root_id(),
         "native_path_leases_supported": native_path_leases_supported(),
+        "project_folder_paths_supported": True,
         # Unauthenticated: an endpoint URL is no host fingerprint.
         **_reportable_hf_endpoints(request),
         "hub_source": _active_hub_source(),
@@ -2746,6 +2747,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
     device_type = platform_map.get(sys.platform, sys.platform)
     # device_type hides that Intel Macs spill to RAM; Apple Silicon has one pool.
     from state.tool_policy import tool_calls_paused
+    from utils.code_integrity import smart_app_control_is_on
     from utils.hardware import is_apple_silicon
     from utils.paths.file_manager import file_manager_kind
 
@@ -2758,6 +2760,8 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "server_url": getattr(request.app.state, "server_url", None),
         "secure": bool(getattr(request.app.state, "secure", False)),
         "tool_calls_paused": await asyncio.to_thread(tool_calls_paused),
+        # A 16 kHz mono WAV recording is read without PyAV, whose native files Windows may refuse.
+        "wav_dictation": smart_app_control_is_on(),
     }
     if snapshot is not None:
         # Keep authed: reason fingerprints the host.
@@ -3271,6 +3275,43 @@ def _refresh_image_gguf_vulkan() -> None:
         thread.join(1.0)
 
 
+_native_media_gpu: Optional[bool] = None
+_native_media_gpu_probed_at: Optional[float] = None
+
+
+def _probe_native_media_gpu() -> bool:
+    try:
+        from core.inference.diffusion_engine_router import native_engine_on_gpu_beside_cpu_torch
+        return native_engine_on_gpu_beside_cpu_torch()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _refresh_native_media_gpu() -> bool:
+    global _native_media_gpu, _native_media_gpu_probed_at
+    from core.inference.torch_free import torch_absent
+
+    if not torch_absent():
+        _native_media_gpu, _native_media_gpu_probed_at = None, None
+        return False
+    now = time.monotonic()
+    if (
+        _native_media_gpu_probed_at is None
+        or now - _native_media_gpu_probed_at >= _IMAGE_GGUF_VULKAN_REPROBE_S
+    ):
+        _native_media_gpu_probed_at = now
+
+        def probe() -> None:
+            global _native_media_gpu
+            _native_media_gpu = _probe_native_media_gpu()
+
+        thread = threading.Thread(target = probe, name = "native-media-gpu-probe", daemon = True)
+        thread.start()
+        if _native_media_gpu is None:
+            thread.join(1.0)
+    return _native_media_gpu is True
+
+
 _dense_quant_capability: Optional[bool] = None
 _dense_quant_scheme_ladder: list[str] = []
 _slow_media_rows: dict[str, bool] = {}
@@ -3641,6 +3682,12 @@ def get_system_info(
 
     ml_packages = _ml_package_versions(pkg_version, PackageNotFoundError)
 
+    from core.inference.torch_free import torch_absent
+
+    if torch_absent():
+        # The probes below it wait for torch and torchao, which never load here.
+        _refresh_image_gguf_vulkan()
+
     return {
         "memory_refreshed": refresh_memory,
         "platform": platform.platform(),
@@ -3671,6 +3718,7 @@ def get_system_info(
         "models_disk": models_disk,
         "gpu": gpu_info,
         "inference_gpu": inference_gpu_info,
+        "native_media_gpu": _refresh_native_media_gpu(),
         "npu_load_percent": npu_load_percent(),
         "ml_packages": ml_packages,
         **export_capability(),

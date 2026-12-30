@@ -816,6 +816,13 @@ _PHYSICAL_INDEX_DEVICE_PREFIXES: tuple[str, ...] = ("CUDA", "ROCM")
 def sd_cpp_device_name_for_ordinal(binary: Optional[str], ordinal: Optional[int]) -> Optional[str]:
     if not binary or ordinal is None:
         return None
+    from core.inference.torch_free import torch_absent
+
+    if torch_absent():
+        # The ordinal is a row of nvidia-smi and CUDA may count the fastest card first: the name tells.
+        name, position = physical_card_name(ordinal)
+        if named := sd_cpp_device_named(binary, name, position = position):
+            return named
     text = sd_cpp_device_listing(binary)
     if text is not None:
         for line in text.splitlines():
@@ -1217,6 +1224,13 @@ def physical_card_name(ordinal: Optional[int]) -> "tuple[Optional[str], Optional
     """Position counts physical cards: Vulkan reads no HIP mask."""
     if ordinal is None:
         return None, None
+    from core.inference.diffusion_device import torchless_cuda_cards
+
+    if (cards := torchless_cuda_cards()) is not None:
+        names = [str(card.get("name") or "").strip() for card in cards]
+        if not 0 <= ordinal < len(names) or not names[ordinal]:
+            return None, None
+        return names[ordinal], names[:ordinal].count(names[ordinal])
     try:
         import torch
         if not torch.cuda.is_available() or ordinal >= torch.cuda.device_count():
@@ -2862,6 +2876,7 @@ def _native_condition_images(
     full_fidelity: bool,
     pad_to_output: bool,
     source_sized: bool = False,
+    reference: bool = False,
 ) -> tuple[int, int, list[bytes]]:
     """Older builds need references flattened over white, else transparency becomes noise."""
     import io
@@ -2874,6 +2889,7 @@ def _native_condition_images(
         decode_condition_images,
         fit_photo_to_output,
         match_source_size,
+        reference_output_size,
     )
     from core.inference.diffusion_flux3 import is_flux3_family, match_reference, reference_matches
 
@@ -2885,7 +2901,11 @@ def _native_condition_images(
         if images[0].size != (width, height):
             images[0] = images[0].resize((width, height), Image.LANCZOS)
     elif width is None or height is None:
-        width, height = match_source_size(fam, images[0].size, 1024)
+        width, height = (
+            reference_output_size(fam, images[0].size)
+            if reference
+            else match_source_size(fam, images[0].size, 1024)
+        )
     check_output_size(fam, int(width), int(height))
     if is_flux3_family(fam) and (len(images) == 1 or width * height <= 1024 * 1024):
         # sd.cpp shrinks a larger photo without smoothing it, which costs detail.
@@ -3587,14 +3607,18 @@ def _image_vram_cap(
     floor = sd_cpp_args_mod.GRAPH_CUT_MIN_BUDGET_BYTES / float(1 << 30)
     caps: dict[int, float] = {}
     try:
+        from core.inference.diffusion_device import torchless_cuda_cards
         from utils.hardware import get_visible_gpu_utilization, gpu_query, hardware
 
-        if not hardware._cuda_order_matches_smi():
-            cards = ()  # a reading cannot be matched to its CUDA ordinal
         with gpu_query.fresh_reads():
-            readings = get_visible_gpu_utilization(no_context = True).get("devices", [])
+            readings = torchless_cuda_cards()
+            if not readings:
+                if not hardware._cuda_order_matches_smi():
+                    cards = ()
+                readings = get_visible_gpu_utilization(no_context = True).get("devices", [])
         for entry in readings:
-            total, used = entry.get("vram_total_gb"), entry.get("vram_used_gb")
+            total = entry.get("vram_total_gb", entry.get("memory_total_gb"))
+            used = entry.get("vram_used_gb")
             if total is None or used is None:
                 continue
             reserve = _user_budget_reserve_mib(int(float(total) * 1024), fraction) << 20
@@ -3642,6 +3666,8 @@ def _unmeasured_card_free_mib(
             # A CPU torch lists no CUDA devices; a sole unmasked card is unambiguous.
             if free is None and not ordinal and os.environ.get("CUDA_VISIBLE_DEVICES") is None:
                 free, total = _sole_nvidia_card_mib()
+            if free is None and ordinal is not None:
+                free, total = _torchless_card_mib(int(ordinal))
             return free, total
         from core.inference.video_minimax_h3 import amdgpu_vram_reading, vulkan_device_is_amd
         if klass == "vulkan" and vulkan_device_is_amd(description):
@@ -3653,15 +3679,74 @@ def _unmeasured_card_free_mib(
     return None, None
 
 
-def _sole_nvidia_card_mib() -> "tuple[Optional[int], Optional[int]]":
+def _torchless_card_mib(ordinal: int) -> "tuple[Optional[int], Optional[int]]":
+    from core.inference.diffusion_device import torchless_cuda_cards
+
+    cards = torchless_cuda_cards() or []
+    card = cards[ordinal] if 0 <= ordinal < len(cards) else {}
+    total, used = card.get("memory_total_gb"), card.get("vram_used_gb")
+    if total is None or used is None:
+        return None, None
+    return int(max(total - used, 0) * 1024), int(total * 1024)
+
+
+def _nvidia_card_rows() -> "list[tuple[int, int]]":
+    """(free, total) MiB of every NVIDIA card, in CUDA's order; empty when a row may not be the CUDA device."""
+    from utils.hardware import hardware as hw
     from utils.hardware.nvidia import _is_npu, query_rows
 
     rows = query_rows("memory.total,memory.used,mig.mode.current,name", timeout = 10)
     rows = [row for row in rows or () if not _is_npu(row[-1])]
-    if not rows or len(rows) != 1 or rows[0][2].lower() == "enabled":
-        return None, None
-    total, used = int(float(rows[0][0])), int(float(rows[0][1]))
-    return max(total - used, 0), total
+    if any(row[2].lower() == "enabled" for row in rows):
+        return []
+    if len(rows) > 1 and (hw.IS_ROCM or not hw._cuda_order_matches_smi()):
+        return []
+    sizes = [(int(float(row[0])), int(float(row[1]))) for row in rows]
+    return [(max(total - used, 0), total) for total, used in sizes]
+
+
+def _sole_nvidia_card_mib() -> "tuple[Optional[int], Optional[int]]":
+    rows = _nvidia_card_rows()
+    return rows[0] if len(rows) == 1 else (None, None)
+
+
+def _engine_card_free_mib(ordinal: Optional[int]) -> "tuple[Optional[int], Optional[int]]":
+    rows = [] if os.environ.get("CUDA_VISIBLE_DEVICES") is not None else _nvidia_card_rows()
+    card = int(ordinal or 0)
+    return rows[card] if 0 <= card < len(rows) else (None, None)
+
+
+_CARD_TIE_MIB = 256
+
+
+def _roomier_nvidia_card(files: Any, binary: Optional[str]) -> Optional[int]:
+    """With weights in RAM the engine takes the first card, not the emptiest; another only if the first lacks room."""
+    from core.inference.sd_cpp_multigpu import CARD_RESERVE_MIB, DENOISE_HEADROOM_MIB, file_mib
+
+    if os.environ.get("CUDA_VISIBLE_DEVICES") is not None:
+        return None
+    try:
+        free = [row[0] for row in _nvidia_card_rows()]
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("sd_cpp.placement: NVIDIA cards unreadable: %s", exc)
+        return None
+    if len(free) < 2:
+        return None
+    steps = file_mib(getattr(files, "diffusion_model", None)) + DENOISE_HEADROOM_MIB
+    need = CARD_RESERVE_MIB + max(steps, sd_cpp_args_mod.GPU_TE_MIN_FREE_MIB)
+    best = max(range(len(free)), key = lambda card: (free[card], -card))
+    if free[0] >= need or free[best] - free[0] <= _CARD_TIE_MIB:
+        return None
+    if sd_cpp_device_name_for_ordinal(binary, best) is None:
+        return None
+    logger.info(
+        "sd_cpp.placement: graphics card %s (%s MiB free) instead of the first one (%s of %s MiB free)",
+        best,
+        free[best],
+        free[0],
+        need,
+    )
+    return best
 
 
 def _offload_would_exhaust_host_ram(
@@ -3862,11 +3947,10 @@ def _cpu_vae_tile_size(
     if not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary):
         return None
     spare = _offload_host_spare_mib(files)
-    # The "cpu" rows hold only for a direct-conv decode; im2col needs over twice the memory.
-    where = "cpu" if sys.platform != "darwin" and _cpu_vae_conv_direct(binary) else "metal"
-    size = sd_cpp_args_mod.cpu_vae_tile_size(
-        spare, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, where, binary)
-    )
+    # The rows hold only for a direct-conv decode; im2col needs over twice the memory (1536 px: 15 GB).
+    direct = sys.platform != "darwin" and _cpu_vae_conv_direct(binary)
+    whole = sd_cpp_args_mod.whole_vae_tiles(family, "cpu", binary) if direct else ()
+    size = sd_cpp_args_mod.cpu_vae_tile_size(spare, whole_tiles = whole)
     logger.info("sd_cpp.vae_tile: CPU VAE tile %s px (spare host RAM %s MiB)", size or 256, spare)
     return size
 
@@ -3915,6 +3999,15 @@ def _vulkan_card_row(binary: Optional[str]) -> Optional[dict]:
         return None
     row = next((r for r in rows if not r.get("is_igpu")), rows[0] if rows else None)
     return row if row is not None and row.get("free_mib") else None
+
+
+def _radeon_of_several_mib(row: Optional[dict]) -> "Optional[tuple[int, Optional[int]]]":
+    from core.inference.video_minimax_h3 import amdgpu_vram_reading, vulkan_device_is_amd
+
+    if row is None or not row.get("pci_id") or not vulkan_device_is_amd(row.get("name")):
+        return None
+    free, total = amdgpu_vram_reading(row["pci_id"])
+    return None if free is None else (free >> 20, None if total is None else total >> 20)
 
 
 def _igpu_reserved_mib() -> int:
@@ -4081,6 +4174,8 @@ def _offload_card_limit_mib(
         from core.inference.sd_cpp_multigpu import CARD_RESERVE_MIB
 
         free, total = reading or _unmeasured_card_free_mib(klass, description, ordinal)
+        if free is None and klass == "cuda":
+            free, total = _engine_card_free_mib(ordinal)
         if free is None:
             return None
         reserve = max(CARD_RESERVE_MIB, int(_user_budget_reserve_mib(total or free) or 0))
@@ -4115,7 +4210,9 @@ def _offload_vae_flags(
         if metal:
             limit = _offload_host_spare_mib(files)
         elif row is None or not row.get("is_igpu"):
-            limit = _offload_card_limit_mib(klass, description, ordinal)
+            limit = _offload_card_limit_mib(
+                klass, description, ordinal, _radeon_of_several_mib(row)
+            )
         # An integrated card reports the little it reserves, but renders from the RAM: read below.
         if limit is None and off_torch_vulkan:
             limit = _offload_card_limit_mib(
@@ -5055,6 +5152,7 @@ class SdCppDiffusionBackend:
             if sd_cpp_args_mod.forces_cpu_backend(device):
                 device = "cpu"
             torch_device = device
+            selected_ordinal = gpu_ordinal
 
             def _running() -> tuple[Optional[str], Optional[str]]:
                 if mode == "server":
@@ -5064,6 +5162,8 @@ class SdCppDiffusionBackend:
             def _placement(
                 run_accelerator: Optional[str], binary: Optional[str]
             ) -> tuple[str, tuple[str, ...]]:
+                nonlocal selected_ordinal
+                selected_ordinal = gpu_ordinal
                 # SD_SERVER_PATH / SD_CLI_PATH builds carry no install record.
                 if run_accelerator is None and binary:
                     run_accelerator = sd_cpp_listed_device(binary)[0]
@@ -5088,21 +5188,25 @@ class SdCppDiffusionBackend:
                 )
                 if automatic and _igpu_reserved_holds_model(files, binary, read):
                     return placed, _IGPU_RESIDENT_FLAGS
+                if unmeasured and klass == "cuda" and gpu_ordinal is None:
+                    selected_ordinal = _roomier_nvidia_card(files, binary)
                 if unmeasured and _offload_would_exhaust_host_ram(
                     files,
                     klass,
                     sd_cpp_listed_device(binary)[1] if binary else None,
-                    gpu_ordinal,
+                    selected_ordinal,
                 ):
                     unmeasured = automatic = False
                 policy = _memory_policy(memory_mode, cpu_offload or unmeasured)
+                if policy == OFFLOAD_NONE:
+                    selected_ordinal = gpu_ordinal  # auto-fit chooses, and may use every card
                 flags = tuple(
                     _offload_vae_flags(
                         policy,
                         files,
                         binary,
                         klass or placed,
-                        gpu_ordinal,
+                        selected_ordinal,
                         sd_cpp_listed_device(binary)[1] if binary else None,
                         family = fam.name,
                         off_torch_vulkan = placed == "vulkan",
@@ -5122,9 +5226,6 @@ class SdCppDiffusionBackend:
             @functools.lru_cache(maxsize = 1)
             def _diffusion_weight_types() -> Optional[frozenset[str]]:
                 return sd_cpp_args_mod.gguf_quantized_weight_types(files.diffusion_model)
-
-            # Resolved late: a deferred upgrade can move a CPU-bundle load to the GPU.
-            selected_ordinal = gpu_ordinal
 
             def _ordinal() -> Optional[int]:
                 return selected_ordinal if device == "cuda" else None
@@ -6227,6 +6328,7 @@ class SdCppDiffusionBackend:
                         pad_to_output = state.mode == "server" and state.server is not None,
                         source_sized = edit_only
                         and not getattr(state.family, "edit_output_size", False),
+                        reference = workflow == "reference",
                     )
                 elif redrawing:
                     if not self._native_redraw_ready(state):

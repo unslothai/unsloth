@@ -7,11 +7,19 @@ from __future__ import annotations
 
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel
+from utils.lazy_model import BaseModel
 
+from .diffusion_families import prequant_only_repo_ids
 from .diffusion_families import _FAMILIES as IMAGE_FAMILIES
-from .diffusion_families import family_selectable, mirror_repo, pipeline_device_refused
+from .diffusion_families import (
+    detect_family,
+    family_sd_cpp_supported,
+    family_selectable,
+    mirror_repo,
+    pipeline_device_refused,
+)
 from .diffusion_inference_info import family_inference_infos
+from .torch_free import torch_absent
 from .video_families import _FAMILIES as VIDEO_FAMILIES
 from .video_families import pipeline_available_video_families
 
@@ -41,8 +49,10 @@ def _row(
     size_gb: Optional[float],
     low_vram: bool = False,
 ):
-    # Prefer the unsloth mirror: gated vendor repos stay out.
+    # Prefer the unsloth mirror: gated vendor repos stay out. One that only stores FP8 or INT8 files is no model to load.
     repo_id = mirror_repo(repo) or repo
+    if repo_id.lower() in prequant_only_repo_ids() and not repo_id.endswith("-GGUF"):
+        repo_id = repo
     return MediaCatalogModel(
         id = repo_id,
         kind = kind,
@@ -53,7 +63,49 @@ def _row(
     )
 
 
+# The Images page's GGUF rows, in its order, and the layered model, which the catalog lists with PyTorch too.
+_IMAGE_GGUFS = (
+    "unsloth/Z-Image-Turbo-GGUF",
+    "unsloth/Z-Image-GGUF",
+    "unsloth/MiniMax-H3-Image-GGUF",
+    "unsloth/flux-3-image-klein-GGUF",
+    "unsloth/flux-3-image-klein-base-GGUF",
+    "unsloth/MOSS-Image-SFT-GGUF",
+    "unsloth/MOSS-Image-Base-GGUF",
+    "unsloth/Qwen-Image-2.1-GGUF",
+    "unsloth/Qwen-Image-2.1-Turbo-GGUF",
+    "unsloth/Qwen-Image-2512-GGUF",
+    "unsloth/Qwen-Image-GGUF",
+    "unsloth/FLUX.1-schnell-GGUF",
+    "unsloth/FLUX.1-dev-GGUF",
+    "QuantStack/FLUX.1-Krea-dev-GGUF",
+    "unsloth/FLUX.2-klein-4B-GGUF",
+    "unsloth/FLUX.2-klein-9B-GGUF",
+    "unsloth/Qwen-Image-Edit-2511-GGUF",
+    "unsloth/FLUX.1-Kontext-dev-GGUF",
+    "unsloth/Qwen-Image-Layered-GGUF",
+)
+
+
+def _rows_without_torch() -> List[MediaCatalogModel]:
+    """Only what the native engine draws: a pipeline needs PyTorch and its load is refused. Diffusers is not needed."""
+    from .video_sd_cpp import native_family_names
+
+    rows = []
+    for repo in _IMAGE_GGUFS:
+        fam = detect_family(repo)
+        if fam is not None and family_sd_cpp_supported(fam):
+            rows.append(_row("image", fam.name, repo, None, low_vram = True))
+    native = (*native_family_names(), "minimax-h3")
+    for fam in VIDEO_FAMILIES:
+        if fam.gguf_repo and fam.name in native:
+            rows.append(_row("video", fam.name, fam.gguf_repo, None, low_vram = True))
+    return rows
+
+
 def media_catalog_payload(device: Optional[str] = None) -> MediaCatalogResponse:
+    if torch_absent():
+        return MediaCatalogResponse(models = _rows_without_torch())
     bf16_gb = {
         info["family"]: info["estimated_resident_gb"].get("bf16")
         for info in family_inference_infos()
