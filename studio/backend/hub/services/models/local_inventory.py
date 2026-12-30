@@ -1674,7 +1674,6 @@ def _scan_nested_roots(
 
 @lru_cache(maxsize = 1)
 def _encoder_names() -> tuple[str, ...]:
-    """The GGUFs image and video models use as their text encoder, by bare name. Most are chat models too."""
     from core.inference import diffusion_families, video_sd_cpp
 
     entries = [*diffusion_families._FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS, video_sd_cpp._LTX23_TE[1:]]
@@ -1724,7 +1723,6 @@ def _holds_several_models(files: list[Path], root: Path) -> bool:
         media.add((moe_expert_pair(path.name) or (path.name,))[0])
         if not gguf.should_group_local_gguf_files(sorted(media)):
             return True
-    # A text encoder or VAE beside one image or video model makes no second model; a chat model does.
     return chat or not media
 
 
@@ -1733,7 +1731,6 @@ def _with_loose_checkpoints(
     skipped_dirs: Collection[str],
     known: Iterable[LocalModelInfo] = (),
 ) -> List[LocalModelInfo]:
-    """The safetensors models of a folder without a config: its row shows none of them, or only its GGUF."""
     out, listed = list(rows), {row.path for row in (*rows, *known)}
     for row in rows:
         path = Path(row.path)
@@ -1759,7 +1756,6 @@ def _with_loose_checkpoints(
 
 
 def _scan_plain_models_dir(folder: Path) -> List[LocalModelInfo]:
-    """./models, whose subfolders hold whatever the user put there, as in an added folder."""
     rows = _scan_models_dir(folder)
     found = _with_loose_checkpoints(rows, ())
     # The row of a folder shown by its files alone would be a second, unloadable one.
@@ -1865,7 +1861,6 @@ def _scan_custom_folder(
             limit = _MAX_MODELS_PER_CUSTOM_FOLDER,
             entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES,
         )
-        # Merge caches so an artifact mirror split across them is one GGUF row.
         + _merge_artifact_mirror_roots(
             [
                 (
