@@ -13,6 +13,7 @@ import {
   useState,
 } from "react";
 
+import { StripDropLine } from "@/components/gallery-strip-reorder";
 import {
   Tooltip,
   TooltipContent,
@@ -26,6 +27,11 @@ import {
 } from "@/features/library/hooks";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { useGalleryKeys } from "@/hooks/use-gallery-keys";
+import {
+  GALLERY_CLIP_DRAG_TYPE,
+  GALLERY_ITEM_DRAG_TYPE,
+  useStripReorder,
+} from "@/hooks/use-strip-reorder";
 import { neighbour } from "@/lib/strip-selection";
 import { cn } from "@/lib/utils";
 
@@ -35,7 +41,12 @@ import { type ExampleUse, type WallExample, exampleKey } from "./example-viewer"
 import type { WallPending } from "./media-wall";
 import { thumbClass, useNearThumbnail } from "./picture-thumbs";
 import { previewBlur } from "./run-viewer";
-import { ExampleStripTile, ItemStripTile } from "./strip-tile";
+import {
+  ExampleStripTile,
+  ItemStripTile,
+  type StripTileProps,
+} from "./strip-tile";
+import { fileIdOf } from "./wall-actions";
 import { type WallStack, wallMedia, wallName } from "./wall-items";
 
 export interface SingleEntries {
@@ -161,10 +172,21 @@ const StripItem = memo(function StripItem({
   item,
   current,
   onPick,
-}: { item: LibraryItem; current: boolean; onPick: (id: string) => void }) {
+  tileProps,
+  className,
+  cue,
+}: {
+  item: LibraryItem;
+  current: boolean;
+  onPick: (id: string) => void;
+  tileProps?: (id: string) => StripTileProps;
+  className?: string;
+  cue?: ReactNode;
+}) {
   const { ref, url } = useNearThumbnail<HTMLSpanElement>(item);
+  const tile = tileProps?.(item.id) ?? { draggable: true, "data-drag-id": item.id };
   return (
-    <ItemStripTile item={item}>
+    <ItemStripTile item={item} tile={tile} className={className}>
       <StripButton
         id={item.id}
         name={wallName(item) || item.name}
@@ -186,6 +208,7 @@ const StripItem = memo(function StripItem({
           )}
         </span>
       </StripButton>
+      {cue}
     </ItemStripTile>
   );
 });
@@ -203,13 +226,15 @@ const Strip = memo(function Strip({
   onPick,
   onExample,
   onLeave,
+  onMove,
 }: {
   entries: SingleEntries;
   subject: string | null;
-  noun: string;
+  noun: "images" | "videos";
   onPick: (id: string) => void;
   onExample?: (example: WallExample, use: ExampleUse) => void;
   onLeave: () => void;
+  onMove: ((id: string, afterId: string | null) => void) | null;
 }) {
   const hidden = useCreateView((s) => s.stripHidden);
   const setHidden = useCreateView((s) => s.setStripHidden);
@@ -227,6 +252,23 @@ const Strip = memo(function Strip({
     now?.scrollIntoView({ block: "nearest", inline: "nearest" });
     if (box?.contains(document.activeElement)) now?.focus({ preventScroll: true });
   }, [subject, asked]);
+  const [flat, setFlat] = useState(false);
+  useLayoutEffect(() => {
+    const box = ref.current;
+    if (!box) return;
+    const measure = () => setFlat(getComputedStyle(box).flexDirection === "row");
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, []);
+  const axis = flat ? "x" : "y";
+  const reorder = useStripReorder(onMove, {
+    axis,
+    dragData: fileIdOf,
+    dragType:
+      noun === "images" ? GALLERY_ITEM_DRAG_TYPE : GALLERY_CLIP_DRAG_TYPE,
+  });
   const label = `Show all ${noun}`;
   const toggle = hidden ? `Show other ${noun}` : `Hide other ${noun}`;
   return (
@@ -234,7 +276,9 @@ const Strip = memo(function Strip({
       <div
         ref={ref}
         role="toolbar"
+        aria-orientation={flat ? "horizontal" : "vertical"}
         aria-label={noun.replace(/^./, (letter) => letter.toUpperCase())}
+        {...(onMove && reorder.stripProps)}
         onScroll={({ currentTarget: el }) =>
           el.scrollHeight - el.scrollTop - el.clientHeight < 200 &&
           el.scrollWidth - el.scrollLeft - el.clientWidth < 200 &&
@@ -309,13 +353,23 @@ const Strip = memo(function Strip({
             </span>
           </StripButton>
         ))}
-        {stacks.slice(0, Math.max(shown, at + 1)).map((stack, index) =>
-          index === at && stack.versions.length > 1 ? (
+        {stacks.slice(0, Math.max(shown, at + 1)).map((stack, index) => {
+          const { id } = stack.item;
+          const className = reorder.draggingId === id ? "opacity-40" : undefined;
+          const cue = reorder.cue?.id === id && (
+            <StripDropLine edge={reorder.cue.edge} axis={axis} />
+          );
+          return index === at && stack.versions.length > 1 ? (
             <fieldset
               key={stack.item.id}
+              {...reorder.tileProps(id)}
               aria-label="Versions of this one"
-              className="-mx-1 flex min-w-0 shrink-0 flex-col gap-2 rounded-xl bg-muted p-1 under:-my-1 under:mx-0 under:flex-row"
+              className={cn(
+                "relative -mx-1 flex min-w-0 shrink-0 flex-col gap-2 rounded-xl bg-muted p-1 under:-my-1 under:mx-0 under:flex-row",
+                className,
+              )}
             >
+              {cue}
               {stack.versions.map((version) => (
                 <StripItem
                   key={version.id}
@@ -331,9 +385,12 @@ const Strip = memo(function Strip({
               item={stack.item}
               current={index === at}
               onPick={onPick}
+              tileProps={reorder.tileProps}
+              className={className}
+              cue={cue}
             />
-          ),
-        )}
+          );
+        })}
         {examples.map((example) => (
           <ExampleStripTile key={example.id} example={example} onUse={onExample}>
             <StripButton
@@ -366,6 +423,7 @@ export function SingleStage({
   onPick,
   onExample,
   onLeave,
+  onMove,
   onRemove,
   children,
 }: {
@@ -378,6 +436,7 @@ export function SingleStage({
   onPick: (id: string) => void;
   onExample?: (example: WallExample, use: ExampleUse) => void;
   onLeave: () => void;
+  onMove: ((id: string, afterId: string | null) => void) | null;
   onRemove: (id: string) => void;
   children: ReactNode;
 }) {
@@ -432,6 +491,7 @@ export function SingleStage({
         onPick={onPick}
         onExample={onExample}
         onLeave={onLeave}
+        onMove={onMove}
       />
     </div>
   );

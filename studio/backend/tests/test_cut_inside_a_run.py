@@ -715,6 +715,30 @@ def test_a_cut_that_no_longer_fits_the_chat_compacts_as_before(chat, change):
     assert len(_results(sent[0])) < 8
 
 
+def test_a_compacted_search_is_not_reused_after_file_removal(monkeypatch):
+    monkeypatch.setattr(turn_record, "_SENT", collections.OrderedDict())
+    chat = ("me", "removed")
+    asked = {"role": "user", "content": "Read the plan."}
+    call = {"id": "c", "function": {"name": "search_knowledge_base", "arguments": "{}"}}
+    result = {
+        "role": "tool",
+        "name": "search_knowledge_base",
+        "tool_call_id": "c",
+        "content": "Old plan",
+    }
+    run = [
+        asked,
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        result,
+        {"role": "assistant", "content": "Done."},
+    ]
+    note = {"role": "assistant", "content": "Extract: Old plan"}
+    turn_record.TurnRecord(list, chat).remember(run, [asked], [asked, note], [asked])
+    assert turn_record.TurnRecord(list, chat).goes_on(run) == [asked, note, run[-1]]
+    run[2] = {**result, "content": "Passage 1 was removed."}
+    assert turn_record.TurnRecord(list, chat).goes_on(run) is None
+
+
 def test_another_chat_never_gets_the_prompt(monkeypatch):
     monkeypatch.setattr(turn_record, "_SENT", collections.OrderedDict())
     call = {"id": "call-1", "function": {"name": "terminal", "arguments": "{}"}}
