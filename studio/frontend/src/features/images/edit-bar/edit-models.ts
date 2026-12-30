@@ -73,7 +73,7 @@ export function editModels(
   ];
 }
 
-export const arrivingModel = ({ offer: { id, label, detail }, ready }: EditDownload): EditModel => ({ kind: "arriving", id, label, detail, ready });
+export const arrivingModel = ({ offer: { id, label, detail }, ready }: EditDownload): Extract<EditModel, { kind: "arriving" }> => ({ kind: "arriving", id, label, detail, ready });
 
 /** Never a connected model in place of a local pick: the picture would leave this computer, and may cost money. */
 export function chosenModel(models: readonly EditModel[], picked: EditPick | null, listed: boolean): EditModel | null {

@@ -10085,6 +10085,8 @@ export const cs = {
       ownParts: "Zahrnuje to soubory tohoto modelu v {assets} ({size}).",
       retained: "{size} sdílených prostředků zůstane na disku: {assets} stále potřebuje {models}.",
       freeable: "Tím také zůstane {size} sdílených prostředků ({assets}), které nic jiného nepotřebuje. Odstraníte je pomocí Uvolnit místo na kartě V zařízení.",
+      unread: "Unsloth teď nemůže přečíst {path}. Model v tomto umístění může tyto soubory potřebovat.",
+      ownFiles: "{names} leží v jedné z vašich vlastních složek. Unsloth ho přestane počítat i tehdy, když tuto složku odeberete ze složek modelů.",
     },
     transport: {
       title: "Jiný režim přenosu",

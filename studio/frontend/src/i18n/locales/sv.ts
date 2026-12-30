@@ -9912,6 +9912,8 @@ export const sv = {
       ownParts: "Det omfattar modellens filer i {assets} ({size}).",
       retained: "{size} delade resurser ligger kvar på disken: {assets} behövs fortfarande av {models}.",
       freeable: "Detta lämnar också kvar {size} delade resurser ({assets}) som inget annat behöver. Ta bort dem med Frigör utrymme på fliken På enheten.",
+      unread: "Unsloth kan inte läsa {path} just nu. En modell där kan behöva de här filerna.",
+      ownFiles: "{names} ligger i en av dina egna mappar. Unsloth slutar också räkna med den om du tar bort mappen från modellmapparna.",
     },
     transport: {
       title: "Annat överföringsläge",

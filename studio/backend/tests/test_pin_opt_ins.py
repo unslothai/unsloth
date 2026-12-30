@@ -265,6 +265,8 @@ ALL = (
     "GGML_METAL_FA_SPARSE_TENSOR",
     "GGML_METAL_CONV_ROWS",
     "GGML_METAL_GDN_BLOCKS",
+    "GGML_METAL_MM_ID_SUB",
+    "GGML_METAL_MM_ID_MAP_CHUNKS",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -6511,7 +6513,13 @@ def test_experts_partly_iq4_xs_get_the_prompt_chain_on_a_16_gb_rtx_50(tmp_path, 
 
 
 SPARSE = "GGML_METAL_FA_SPARSE_TENSOR"
-METAL = [SPARSE, "GGML_METAL_CONV_ROWS", "GGML_METAL_GDN_BLOCKS"]
+METAL = [
+    SPARSE,
+    "GGML_METAL_CONV_ROWS",
+    "GGML_METAL_GDN_BLOCKS",
+    "GGML_METAL_MM_ID_SUB",
+    "GGML_METAL_MM_ID_MAP_CHUNKS",
+]
 METAL_SWITCHES = [row.switch for row in lc._PIN_OPT_INS if row.env in METAL]
 METAL_LIB = {"libggml-metal.0.dylib": tuple(METAL)}
 METAL_ON = (METAL, dict.fromkeys(METAL, "1"))
@@ -6611,7 +6619,7 @@ def test_metal_prompt_kernels_of_a_mac_launch_leave_out_flash_next(
 
     def value(env = {}, ids = None):
         got = backend._pin_opt_in_spawn_env(cmd, env, ids) or env
-        (one,) = {got.get(kernel) for kernel in METAL}  # all three or none
+        (one,) = {got.get(kernel) for kernel in METAL}
         return one
 
     assert value() == ("1" if qwen4 else None)

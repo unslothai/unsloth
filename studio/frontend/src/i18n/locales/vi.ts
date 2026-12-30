@@ -10066,6 +10066,8 @@ export const vi = {
       ownParts: "Bao gồm các tệp của mô hình này trong {assets} ({size}).",
       retained: "{size} tài nguyên dùng chung vẫn ở trên ổ đĩa: {assets} vẫn được {models} cần đến.",
       freeable: "Thao tác này cũng để lại {size} tài nguyên dùng chung ({assets}) không còn gì cần đến. Hãy xóa chúng bằng Giải phóng dung lượng trong thẻ Trên thiết bị.",
+      unread: "Hiện Unsloth không đọc được {path}. Một mô hình ở đó có thể cần các tệp này.",
+      ownFiles: "{names} nằm trong một thư mục của bạn. Unsloth cũng không tính tệp này nữa khi bạn gỡ thư mục đó khỏi các thư mục mô hình.",
     },
     transport: {
       title: "Chế độ truyền tải khác",

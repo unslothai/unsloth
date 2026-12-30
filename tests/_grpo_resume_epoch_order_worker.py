@@ -23,8 +23,10 @@ import trl  # noqa: E402
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(root)), unsloth.__file__
 if kind == "grpo":
     from trl import GRPOConfig as Config, GRPOTrainer as Trainer
-else:
+elif kind == "rloo":
     from trl import RLOOConfig as Config, RLOOTrainer as Trainer
+else:
+    from trl import DistillationConfig as Config, DistillationTrainer as Trainer
 distributed = "RANK" in os.environ
 rank = int(os.environ.get("RANK", 0))
 if distributed:
@@ -102,10 +104,19 @@ wanted = dict(
     disable_tqdm = True,
 )
 fields = inspect.signature(Config.__init__).parameters
+if kind == "distillation":
+    wanted.update(beta = 1.0, per_device_train_batch_size = 1, bf16 = False, fp16 = False)
 args = Config(**{k: v for k, v in wanted.items() if k in fields})
-trainer = Trainer(
-    model = model, reward_funcs = reward, processing_class = tok, args = args, train_dataset = data
-)
+extra = {"teacher_model": fixture} if kind == "distillation" else {"reward_funcs": reward}
+trainer = Trainer(model = model, processing_class = tok, args = args, train_dataset = data, **extra)
+if kind == "distillation":
+    step = trainer.training_step
+
+    def training_step(model, inputs, *args, **kwargs):
+        seen.extend(int(row["prompt"].split()[0][1:]) - 100 for row in inputs)
+        return step(model, inputs, *args, **kwargs)
+
+    trainer.training_step = training_step
 trainer.train(resume_from_checkpoint = resume)
 digest = None
 if rank == 0:
