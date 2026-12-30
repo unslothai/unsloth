@@ -150,6 +150,7 @@ const SEARCH_INPUT_REASONS = new Set([
   "input-clear",
 ]);
 
+const NO_QUANTS: string[] = [];
 // Q8_0 falls back to F16 per tensor for dims not divisible by 32; no "auto".
 const LORA_GGUF_OUTTYPES = ["q8_0", "f16", "bf16", "f32"] as const;
 
@@ -229,12 +230,13 @@ export function ExportPage() {
     const s = useExportRuntimeStore.getState();
     return isExportPanelActive(s) && s.summary ? s.summary.method : null;
   });
-  const [quantLevels, setQuantLevels] = useState<string[]>(() => {
+  const [pickedQuants, setQuantLevels] = useState<string[]>(() => {
     const s = useExportRuntimeStore.getState();
     return isExportPanelActive(s) && s.summary?.method === "gguf"
       ? s.summary.quantLevels
       : [];
   });
+  const quantLevels = exportMethod === "gguf" ? pickedQuants : NO_QUANTS;
   const [useImatrix, setUseImatrix] = useState(false);
   const [npuQ4nx, setNpuQ4nx] = useState(false);
   const [reapSettings, setReapSettings] = useState<ReapSettings>(
@@ -792,13 +794,6 @@ export function ExportPage() {
   useEffect(() => {
     localModelInputRef.current = localModelInput;
   }, [localModelInput]);
-
-  const handleMethodChange = (method: ExportMethod) => {
-    setExportMethod(method);
-    if (method !== "gguf") {
-      setQuantLevels([]);
-    }
-  };
 
   const estimateMethod =
     exportMethod === "gguf" && ggufTarget === "lora" && effectiveIsAdapter
@@ -1714,7 +1709,7 @@ export function ExportPage() {
 
                         <MethodPicker
                           value={exportMethod}
-                          onChange={handleMethodChange}
+                          onChange={setExportMethod}
                           disabledMethods={
                             adapterExportOnly &&
                             effectiveIsAdapter &&

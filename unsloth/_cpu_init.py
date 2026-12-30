@@ -94,6 +94,12 @@ from .import_fixes import fix_transformers_fp8_modulelist_experts
 fix_transformers_fp8_modulelist_experts()
 del fix_transformers_fp8_modulelist_experts
 
+# Must run before any config is read.
+from ._config_versions import fix_transformers_configs_of_other_versions
+
+fix_transformers_configs_of_other_versions()
+del fix_transformers_configs_of_other_versions
+
 # Tokenizer files naming host paths (vocab_file, vocab, merges, ...); the GPU route installs it in _gpu_init.
 from .import_fixes import fix_transformers_tokenizer_config_vocab_file_override
 
@@ -1450,16 +1456,11 @@ _install_cpu_lr_groups()
 _install_cpu_lr_groups_optimizer()
 
 
-def _install_cpu_label_smoothing_shift():
-    # GPU does this in models/_utils.py, which CPU never imports.
+def _install_cpu_label_smoothing_shift(trainer_cls):
     import functools
 
-    try:
-        from transformers import Trainer
-    except ImportError:
-        return
-    original = Trainer.compute_loss
-    if getattr(original, "_unsloth_cpu_label_smoothing", False):
+    original = vars(trainer_cls).get("compute_loss")
+    if original is None or getattr(original, "_unsloth_cpu_label_smoothing", False):
         return
 
     @functools.wraps(original)
@@ -1468,14 +1469,23 @@ def _install_cpu_label_smoothing_shift():
             return original(self, model, inputs, *args, **kwargs)
         smoothing = _load_by_file("_cpu_label_smoothing", "models", "fused_label_smoothing.py")
         return smoothing.shift_missed_label_smoothing(
-            self, model, lambda: original(self, model, inputs, *args, **kwargs)
+            self,
+            model,
+            lambda: original(self, model, inputs, *args, **kwargs),
+            args[1] if len(args) > 1 else kwargs.get("num_items_in_batch"),
         )
 
     compute_loss._unsloth_cpu_label_smoothing = True
-    Trainer.compute_loss = compute_loss
+    trainer_cls.compute_loss = compute_loss
 
 
-_install_cpu_label_smoothing_shift()
+try:
+    from transformers import Trainer as _HFTrainer
+    _install_cpu_label_smoothing_shift(_HFTrainer)
+    del _HFTrainer
+except ImportError:
+    pass
+_install_cpu_label_smoothing_shift(_SFTTrainer)
 
 
 def _cpu_experimental_rl_config(name):

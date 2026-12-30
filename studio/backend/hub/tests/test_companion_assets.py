@@ -588,8 +588,8 @@ def test_a_speed_loaded_base_and_its_hosted_checkpoint_are_one_install(monkeypat
     offered = asyncio.run(companion_cleanup.orphan_companions_response())["companions"]
     assert offered == []
     impact = asyncio.run(companion_cleanup.delete_impact_response(base))
-    assert impact["blocked_by"] == []
-    assert [row["repo_id"] for row in impact["freeable_companions"]] == [prequant]
+    assert impact["blocked_by"] == [] and impact["freeable_companions"] == []
+    assert [row["repo_id"] for row in impact["own_parts"]] == [prequant]
 
 
 def test_an_unknown_weight_in_a_hosted_repo_still_pins_the_base(monkeypatch):
@@ -742,8 +742,9 @@ def test_a_hosted_checkpoint_and_encoder_are_freed_with_the_last_dependent(monke
     )
     assert companion_cleanup.companion_dependents(prequant) == [base]
     impact = asyncio.run(companion_cleanup.delete_impact_response(base))
-    assert impact["freeable_companions"] == [
-        {"repo_id": prequant, "size_bytes": 16_520_000_000, "needed_by": []}
+    assert impact["freeable_companions"] == []
+    assert [(row["repo_id"], row["size_bytes"]) for row in impact["own_parts"]] == [
+        (prequant, 16_520_000_000)
     ]
 
 
@@ -1089,17 +1090,17 @@ def test_h3_speed_loaded_pipeline_protects_hosted_components_without_links(monke
     assert excinfo.value.status_code == 400
 
 
-def test_h3_delete_preview_shows_sidecars_as_separate_reclaimable_assets(monkeypatch):
+def test_h3_delete_preview_counts_its_sidecars(monkeypatch):
     _install(
         monkeypatch,
         _repo(H3_BASE, [("vae/diffusion_pytorch_model.safetensors", 11_100_000_000)]),
         _repo(H3_QUANT, H3_ASSETS),
     )
     result = asyncio.run(companion_cleanup.delete_impact_response(H3_BASE, None))
-    assert result["reclaimed_bytes"] == 11_100_000_000
-    assert result["retained_companions"] == []
-    assert result["freeable_companions"] == [
-        {"repo_id": H3_QUANT, "size_bytes": 47_390_000_000, "needed_by": []}
+    assert result["reclaimed_bytes"] == 11_100_000_000 + 47_390_000_000
+    assert result["retained_companions"] == result["freeable_companions"] == []
+    assert [(row["repo_id"], row["size_bytes"]) for row in result["own_parts"]] == [
+        (H3_QUANT, 47_390_000_000)
     ]
 
 
@@ -1327,15 +1328,15 @@ def test_hosted_component_stays_protected_while_its_install_remains(monkeypatch,
 
 
 @pytest.mark.parametrize("case", _CASE_IDS)
-def test_deleting_the_last_install_previews_the_hosted_component_as_freeable(monkeypatch, case):
+def test_deleting_the_last_install_frees_the_hosted_component_too(monkeypatch, case):
     hosted, files, dependent, dependent_files, _second = HOSTED_CASES[case]
     _install(monkeypatch, _repo(hosted, files), _repo(dependent, dependent_files))
     impact = asyncio.run(companion_cleanup.delete_impact_response(dependent, None))
-    assert impact["reclaimed_bytes"] == sum(size for _n, size in dependent_files)
+    assert impact["reclaimed_bytes"] == sum(size for _n, size in [*dependent_files, *files])
     assert impact["blocked_by"] == []
-    assert impact["retained_companions"] == []
-    assert impact["freeable_companions"] == [
-        {"repo_id": hosted, "size_bytes": sum(size for _n, size in files), "needed_by": []}
+    assert impact["retained_companions"] == impact["freeable_companions"] == []
+    assert [(row["repo_id"], row["size_bytes"]) for row in impact["own_parts"]] == [
+        (hosted, sum(size for _n, size in files))
     ]
 
 
@@ -1463,7 +1464,8 @@ def test_a_fully_hosted_speed_load_is_an_install(monkeypatch):
     assert _offered() == {}
     impact = asyncio.run(companion_cleanup.delete_impact_response(base, None))
     assert impact["blocked_by"] == []
-    assert [row["repo_id"] for row in impact["freeable_companions"]] == [_HOSTED_21]
+    assert impact["freeable_companions"] == []
+    assert [row["repo_id"] for row in impact["own_parts"]] == [_HOSTED_21]
     for repo_id, refusal in ((base, 409), (_HOSTED_21, 400)):
         with pytest.raises(HTTPException) as excinfo:
             deletion._delete_cached_model_blocking(repo_id, None, None, only_if_orphan = True)
