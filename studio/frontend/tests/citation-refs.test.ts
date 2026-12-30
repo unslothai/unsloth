@@ -283,6 +283,10 @@ test("a matching price cannot outweigh a better match for the plan", () => {
 });
 
 test("direct evidence beats a numberless or negated sentence", () => {
+  const users = "The Small Business subscription plan includes 5 active users.";
+  assert.equal(addMissingCitations(users, [{
+    number: 1, text: users.replace("5 active users", "100 active projects") + " It includes 5 active users.",
+  }]), users + " [1]");
   const excluded = "The Basic subscription plan does not cost $45 per month.";
   assert.equal(addMissingCitations(excluded, [{
     number: 1, text: excluded.replace("$45", "$25") + " It does not cost $45 per month either.",

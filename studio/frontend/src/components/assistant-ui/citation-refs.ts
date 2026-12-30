@@ -177,14 +177,8 @@ function phrasing(text: string) {
 }
 
 function fact(phrase: string) {
-  return phrase.replace(/\bper (week|month|year)\b/g, "$1ly")
+  return phrase.replace(/\bcurrently /g, "").replace(/\bper (week|month|year)\b/g, "$1ly")
     .replace(/\p{N}+(?:[.,]\p{N}+)*/u, "#");
-}
-
-function quantityContext(pattern: string) {
-  const words = pattern.split(" ");
-  const at = words.findIndex((word) => word.includes("#"));
-  return words.slice(Math.max(0, at - 1), at + 2).join(" ");
 }
 
 const indexSentences = (passage: string): IndexedSentence[] =>
@@ -256,12 +250,9 @@ function numericSupport(
   if (wanted.every((term, i) => i > amount || match.found.has(term))) return 0;
 
   const pattern = fact(phrase);
-  if (!match.found.has(single) && HAS_NUMBER.test(highlighted) &&
-      quantityContext(fact(highlighted)) === quantityContext(pattern))
-    return -1;
   return passage.sentences().some((other) =>
     !other.found.has(single) && HAS_NUMBER.test(other.sentence) &&
-    fact(phrasing(other.sentence)) === pattern
+    fact(other === match ? highlighted : phrasing(other.sentence)) === pattern
   ) ? -1 : 0;
 }
 
