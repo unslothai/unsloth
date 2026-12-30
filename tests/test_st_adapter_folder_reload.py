@@ -300,6 +300,10 @@ def test_a_trained_new_token_loads_again(base_dir, tmp_path, dtype, spare_rows):
     model.save_pretrained(folder)
     text = ["a blue square"]
     want = model.encode(text)
+    served = FastSentenceTransformer.from_pretrained(
+        folder, dtype = torch.float32, device_map = "cpu", for_inference = True
+    )
+    assert abs(served.encode(text) - want).max() < 1e-2
     again = load(folder)
     assert abs(again.encode(text) - want).max() < 1e-3
     again = _add_lora(again)

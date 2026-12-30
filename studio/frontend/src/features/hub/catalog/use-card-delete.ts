@@ -12,7 +12,7 @@ export function useCardDelete({
   onSuccess,
   onSettled,
 }: {
-  action: () => Promise<void>;
+  action: () => Promise<string | void>;
   resourceName: string;
   successMessage: DeleteSuccessMessage;
   onSuccess?: () => void;

@@ -601,7 +601,7 @@ def _adapter_base_loader(
 ):
     from peft import PeftModel
     from transformers.utils import find_adapter_config_file
-    from .loader import _grow_vocab_for_adapter
+    from .loader import _adapter_token_rows, _adapter_vocab_rows, _grow_vocab_for_adapter
 
     with _ADAPTER_LOADER_LOCK:
         original, left_out = AutoModel.from_pretrained, []
@@ -613,19 +613,25 @@ def _adapter_base_loader(
         def ours(name):
             return name == model_name and threading.get_ident() == owner
 
+        def _adapter_rows(name):
+            return _adapter_vocab_rows(name, **hub_kwargs) or _adapter_token_rows(
+                name, **hub_kwargs
+            )
+
         def load(name, *args, **kwargs):
             config_file = None
             if ours(name):
+                adapter, wanted = True, trainable or drops_adapter
                 if os.path.isdir(name):
-                    reads_folder = _reads_config_as_complete_model() and os.path.isfile(
-                        os.path.join(name, "config.json")
+                    adapter = _is_adapter_only_folder(name)
+                    wanted = wanted or (
+                        _reads_config_as_complete_model()
+                        and os.path.isfile(os.path.join(name, "config.json"))
                     )
-                    wanted = _is_adapter_only_folder(name) and (
-                        trainable or drops_adapter or reads_folder
-                    )
-                else:
-                    wanted = trainable or drops_adapter
-                config_file = find_adapter_config_file(name, **hub_kwargs) if wanted else None
+                config_file = find_adapter_config_file(name, **hub_kwargs) if adapter else None
+                # Transformers injects an adapter with added tokens into the base's smaller table, which fails.
+                if config_file and not (wanted or _adapter_rows(name)):
+                    config_file = None
             base = _adapter_base(config_file) if config_file else None
             if not base:
                 return original(name, *args, **kwargs)
