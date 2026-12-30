@@ -7721,6 +7721,7 @@ export const vi = {
     selectItem: "Chọn {name}",
     selection: {
       startChat: "Bắt đầu trò chuyện",
+      joinClips: "Ghép clip",
       move: "Di chuyển",
       selectAll: "Chọn tất cả",
       countOfTotal: "Đã chọn {count} trên {total}",
@@ -7732,6 +7733,7 @@ export const vi = {
       chatWithModel: "Trò chuyện với mô hình này",
       editImage: "Sửa hình ảnh",
       makeVideo: "Tạo video",
+      joinBefore: "Ghép với clip trước đó",
       addToFavorites: "Thêm vào Yêu thích",
       regenerateTitle: "Tạo lại tiêu đề",
       removeFromFavorites: "Xóa khỏi Yêu thích",

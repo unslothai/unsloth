@@ -7358,6 +7358,7 @@ export const ar = {
     selectItem: "تحديد {name}",
     selection: {
       startChat: "بدء محادثة",
+      joinClips: "دمج المقاطع",
       move: "نقل",
       selectAll: "تحديد الكل",
       countOfTotal: "{count} من {total} محددة",
@@ -7369,6 +7370,7 @@ export const ar = {
       chatWithModel: "الدردشة مع هذا النموذج",
       editImage: "تعديل الصورة",
       makeVideo: "إنشاء فيديو",
+      joinBefore: "دمج مع المقطع السابق",
       addToFavorites: "إضافة إلى المفضلة",
       regenerateTitle: "إعادة إنشاء العنوان",
       removeFromFavorites: "إزالة من المفضلة",

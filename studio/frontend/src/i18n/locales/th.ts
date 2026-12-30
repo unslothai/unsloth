@@ -7471,6 +7471,7 @@ export const th = {
     selectItem: "เลือก {name}",
     selection: {
       startChat: "เริ่มแชท",
+      joinClips: "รวมคลิป",
       move: "ย้าย",
       selectAll: "เลือกทั้งหมด",
       countOfTotal: "เลือกแล้ว {count} จาก {total}",
@@ -7482,6 +7483,7 @@ export const th = {
       chatWithModel: "แชทกับโมเดลนี้",
       editImage: "แก้ไขรูปภาพ",
       makeVideo: "สร้างวิดีโอ",
+      joinBefore: "รวมกับคลิปก่อนหน้า",
       addToFavorites: "เพิ่มในรายการโปรด",
       regenerateTitle: "สร้างชื่อใหม่",
       removeFromFavorites: "นำออกจากรายการโปรด",

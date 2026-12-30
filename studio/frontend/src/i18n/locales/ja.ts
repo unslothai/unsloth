@@ -7285,6 +7285,7 @@ export const ja = {
     selectItem: "{name} を選択",
     selection: {
       startChat: "チャットを開始",
+      joinClips: "クリップを結合",
       move: "移動",
       selectAll: "すべて選択",
       countOfTotal: "{total} 件中 {count} 件選択中",
@@ -7296,6 +7297,7 @@ export const ja = {
       chatWithModel: "このモデルとチャット",
       editImage: "画像を編集",
       makeVideo: "動画を作成",
+      joinBefore: "前のクリップと結合",
       addToFavorites: "お気に入りに追加",
       regenerateTitle: "タイトルを再生成",
       removeFromFavorites: "お気に入りから削除",
