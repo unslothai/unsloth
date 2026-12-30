@@ -438,6 +438,7 @@ export function AudioPage({
   const sttFetchStopped = useRef(() => {});
   const voicesOpen = useVoicesPage(({ open }) => open);
   const [storyOpen, setStoryOpen] = useState<StoryWay | null>(null);
+  const storyReturnRef = useRef<SimpleTool | null>(null);
   const chosen = useAudioWorkspaceStore((state) => state.workflowChosen);
   useEffect(() => {
     // The page starts on speak and Voices/Story run on it: none is a side anyone picked.
@@ -2473,6 +2474,7 @@ export function AudioPage({
     if (id === VOICES) {
       if (transitionWorkflow("speak")) {
         useCreateView.getState().setFavorites(false);
+        storyReturnRef.current = null;
         setStoryOpen(null);
         setVoicesOpen(true);
         setViewing(null);
@@ -2482,6 +2484,7 @@ export function AudioPage({
     const next = isJob(id) ? JOB_WORKFLOW[id] : (id as AudioWorkflowId);
     if (!transitionWorkflow(next, isJob(id) ? id : null)) return;
     useCreateView.getState().setFavorites(false);
+    storyReturnRef.current = null;
     setVoicesOpen(false);
     setStoryOpen(null);
     if (next === "music")
@@ -2489,10 +2492,12 @@ export function AudioPage({
     setViewing(null);
   };
   const closeStory = () => {
-    const prior = useSimpleMode.getState().sides.speak;
+    if (storyOpen === null) return;
+    const back = storyReturnRef.current;
+    storyReturnRef.current = null;
     setStoryOpen(null);
-    if (prior && prior !== "speak") {
-      openTool(prior);
+    if (back === "clone") {
+      openTool("clone");
     }
   };
   const changingSong = pageTool === "music" && music.rule?.id === "edit";
@@ -2504,8 +2509,11 @@ export function AudioPage({
         : pageTool;
   const openIntent = (id: AudioIntentId) => {
     if (id === "story" || id === "podcast") {
+      const fromTool =
+        storyOpen === null && !voicesOpen ? toolRef.current : storyReturnRef.current;
       if (transitionWorkflow("speak")) {
         useCreateView.getState().setFavorites(false);
+        storyReturnRef.current = fromTool;
         setVoicesOpen(false);
         setStoryOpen(id);
         setViewing(null);
@@ -2515,6 +2523,7 @@ export function AudioPage({
     if (id === "remix") {
       if (transitionWorkflow("music")) {
         useCreateView.getState().setFavorites(false);
+        storyReturnRef.current = null;
         setVoicesOpen(false);
         setStoryOpen(null);
         useAudioMusicStore.getState().setMode("edit");
@@ -2529,6 +2538,7 @@ export function AudioPage({
     if (id === "design") {
       if (transitionWorkflow("speak", "design")) {
         useCreateView.getState().setFavorites(false);
+        storyReturnRef.current = null;
         setVoicesOpen(false);
         setStoryOpen(null);
         setViewing(null);
@@ -2749,7 +2759,10 @@ export function AudioPage({
       const { text, note } = await readStoryFile(file);
       const before = readLastPrompt(ttsDraftKey("prompt", "speak"));
       setPrompt(text, "speak");
-      if (toolRef.current === "speak") setStoryOpen("story");
+      if (toolRef.current === "speak") {
+        storyReturnRef.current = "speak";
+        setStoryOpen("story");
+      }
       if (before.trim())
         toast(`Opened ${file.name}`, {
           description: note ?? undefined,
@@ -2787,7 +2800,10 @@ export function AudioPage({
             ? "Give each speaker their own voice"
             : "Give everyone in it their own voice",
         voice: null,
-        run: () => setStoryOpen(dialogueWay),
+        run: () => {
+          storyReturnRef.current = "speak";
+          setStoryOpen(dialogueWay);
+        },
       }
     : voiceForText
       ? {

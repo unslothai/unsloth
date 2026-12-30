@@ -218,11 +218,12 @@ export function StoryStage({
   const returnFocusRef = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (!pane) return;
-    const active = document.activeElement as HTMLElement | null;
-    returnFocusRef.current =
-      active && (typeof pane.contains !== "function" || !pane.contains(active))
-        ? active
-        : null;
+    if (returnFocusRef.current === null) {
+      const active = document.activeElement as HTMLElement | null;
+      if (active && (typeof pane.contains !== "function" || !pane.contains(active))) {
+        returnFocusRef.current = active;
+      }
+    }
     const measure = () => setSize({ width: pane.clientWidth, height: pane.clientHeight });
     measure();
     const observer = new ResizeObserver(measure);
