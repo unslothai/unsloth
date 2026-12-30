@@ -8,6 +8,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -1441,41 +1442,32 @@ def test_each_probed_host_gets_its_own_module_path(monkeypatch):
     assert seen["powershell.exe"].split(";")[0] == _WINDOWS_PS_MODULES
 
 
-def test_invoke_managed_unsloth_cli_tolerates_stderr_warnings():
-    fn = _extract_function("Invoke-ManagedUnslothCli")
-    save_idx = _locate(
-        fn,
-        "$previousErrorActionPreference = $ErrorActionPreference",
-        "the saved ErrorActionPreference",
+def test_a_warning_of_unsloth_does_not_end_the_install(tmp_path):
+    """PowerShell ISE reads a program's stderr itself, and Windows PowerShell 5.1 throws on it under Stop (#28213)."""
+    function = _extract_function("Invoke-ManagedUnslothCli")
+    guard = _locate(function, '$ErrorActionPreference = "Continue"', "the guard")
+    assert guard < _locate(function, "& $Python @pythonArgs", "the Python invocation")
+    if sys.platform != "win32":
+        return
+    result, script = tmp_path / "result.txt", tmp_path / "script.ps1"
+    script.write_text(
+        f"""
+function Go {{
+    $ErrorActionPreference = "Stop"
+    $script:UnslothCliTrampoline = "import sys; sys.stderr.write('a warning'); sys.exit(7)"
+    function Test-ApplicationControlBlock {{ return $false }}
+    {function}
+    Invoke-ManagedUnslothCli -Python '{sys.executable}'
+    Set-Content -LiteralPath '{result}' "$script:ManagedUnslothCliExit $ErrorActionPreference"
+}}
+Go
+""",
+        encoding = "utf-8-sig",
     )
-    cont_idx = _locate(
-        fn,
-        '$ErrorActionPreference = "Continue"',
-        "the Continue override",
+    # A runspace without a console, like the one of ISE.
+    host = (
+        f"$ps = [powershell]::Create(); [void]$ps.AddScript((Get-Content -Raw '{script}')); "
+        "[void]$ps.Invoke()"
     )
-    try_idx = _locate(fn, "try {", "the try block")
-    reset_idx = _locate(fn, "$global:LASTEXITCODE = 0", "the LASTEXITCODE reset")
-    call_idx = _locate(fn, "& $Python @pythonArgs", "the Python invocation")
-    capture_idx = _locate(
-        fn,
-        "$script:ManagedUnslothCliExit = [int]$LASTEXITCODE",
-        "the exit-code capture",
-    )
-    finally_idx = _locate(fn, "} finally {", "the finally block")
-    restore_idx = _locate(
-        fn,
-        "$ErrorActionPreference = $previousErrorActionPreference",
-        "the ErrorActionPreference restore",
-    )
-    assert (
-        save_idx
-        < cont_idx
-        < try_idx
-        < reset_idx
-        < call_idx
-        < capture_idx
-        < finally_idx
-        < restore_idx
-    )
-    assert "$script:ManagedUnslothCliExit = $null" in fn
-    assert "if (-not (Test-ApplicationControlBlock $_)) { throw }" in fn
+    subprocess.run(["powershell.exe", "-NoProfile", "-Command", host], check = True, timeout = 120)
+    assert result.read_text(encoding = "utf-8").split() == ["7", "Stop"]
