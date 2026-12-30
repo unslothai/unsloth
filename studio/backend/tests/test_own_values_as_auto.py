@@ -1061,7 +1061,6 @@ def test_typed_values_that_need_no_more_memory_than_autos():
         ("--draft-max 3", {"depth": "3"}),
         ("--spec-draft-n-max 1 -b 2048", {"batch": "2048", "depth": "1"}),
         ("-ctk q8_0 -ctv q8_0", {"kv": "q8_0"}),
-        # Auto's own, or more memory, or only half of the K/V cache.
         ("--spec-draft-n-max 2", {}),
         ("--spec-draft-n-max 8", {}),
         ("--spec-draft-n-max x", {}),
@@ -1086,7 +1085,6 @@ WIN_12 = {
     "free_mib": 11496,
     "avail_mib": 55000,
 }
-# Typed in the extra arguments, and the same as page settings.
 TYPED_AND_SET = {
     "depth": (["--spec-draft-n-max", "3"], {"depth": 3}),
     "batch": (["-b", "2048", "-ub", "1536"], {"n_batch": 2048, "n_ubatch": 1536}),
@@ -1130,7 +1128,6 @@ def test_a_typed_value_keeps_autos_context(beside, i, name):
     auto, typed, chosen = (on[f"{cell}{n}{i}"] for n in ("auto", f"typed_{name}", f"set_{name}"))
     assert H.flag(typed[2], "-c") == H.flag(auto[2], "-c")
     assert H.flag(typed[2], "--spec-type") == H.flag(auto[2], "--spec-type")
-    # The same server as with the page setting, and with the typed value in it.
     assert last_arguments(typed[2]) == last_arguments(chosen[2])
     assert typed[0]["env_added"] == chosen[0]["env_added"]
     assert args_repeat(TYPED_AND_SET[name][0], typed[2])

@@ -653,14 +653,13 @@ _BATCH, _DRAFT_DEPTH, _KV_K, _KV_V = (
     next(g for g in _SAME_VALUE_FLAGS if flag in g)
     for flag in ("-b", "--spec-draft-n-max", "-ctk", "-ctv")
 )
-# Up to this depth a drafter needs no memory that Auto's own does not.
 _DRAFT_DEPTH_NO_MEMORY = 3
 
 
 def args_beside_autos_memory(
     args: Optional[Iterable[str]], command: Iterable[str]
 ) -> dict[str, str]:
-    """Typed values that differ from Auto's ``command`` but need no more memory than it: Auto's launch can take them as they are."""
+    """Typed values that differ from Auto's ``command`` but need no more memory than it."""
     typed, has = _argument_values(args_set_by_hand(args)), last_arguments(command)
     kept: dict[str, str] = {}
     if typed.get(_BATCH, [""])[-1] == "2048" and _int(has.get(_BATCH)) > 2048:
