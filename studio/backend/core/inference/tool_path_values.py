@@ -242,6 +242,7 @@ class _Walk:
         self._step(len(old) // 256)
         if _OTHERS in new:
             old = {k: self._one_of(v, new[_OTHERS]) for k, v in old.items()}
+            new = {**new, _OTHERS: old.get(_OTHERS, new[_OTHERS])}
         self.state[held] = {**old, **new}
 
     def _either(self, acts):
@@ -304,7 +305,7 @@ class _Walk:
         found = {(type(v), v): v for value in values for v in _options(value)}
         options = list(found.values())
         if len(options) > _MAX_ROWS:
-            options = self._kept(options)
+            options = [*self._kept(options), _UNKNOWN]
         return options[0] if len(options) == 1 else _OneOf(options) if options else _UNKNOWN
 
     def _joined(self, states) -> "dict | None":
@@ -659,13 +660,14 @@ class _Walk:
         if items is not None:
             # A library call may have filled a list that looks empty here.
             rounds = [*items.values] or [_UNKNOWN]
-            if not items.ordered:
-                # Any turn may follow any other.
-                rounds.append(rounds[0])
             if len(rounds) > room:
                 first = self._kept(rounds)[: room - 1]
                 taken = set(map(id, first))
                 rounds = [*first, self._one_of(*(v for v in rounds if id(v) not in taken))]
+                items = items._replace(ordered = False)
+            if not items.ordered:
+                # Any turn may follow any other.
+                rounds.append(rounds[0])
             self.now.guarded = self.now.guarded or not items.whole
         if test is None and not (items and items.whole and items.values):
             ends.append(dict(self.state))
