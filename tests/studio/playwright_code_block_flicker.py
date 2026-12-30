@@ -110,6 +110,36 @@ def settle_highlighting(page) -> int:
     raise RuntimeError(f"highlighting never settled (last count {last})")
 
 
+def check_floating_header(page) -> None:
+    page.goto(f"{BASE}/{PAGE}", wait_until = "domcontentloaded")
+    page.wait_for_function("Boolean(window.__flicker)", timeout = 120_000)
+    page.evaluate("window.__flicker.seed(3)")
+    block = page.locator('[data-streamdown="code-block"]').first
+    actions = block.locator("..").locator("[data-code-block-actions]")
+    actions.get_by_role("button", name = "Expand code").click()
+    block.evaluate("""block => {
+        const view = block.closest(".aui-thread-viewport");
+        view.scrollBy({top: block.getBoundingClientRect().top
+            - view.getBoundingClientRect().top + 160, behavior: "instant"});
+    }""")
+    top = page.locator(".aui-thread-viewport").evaluate(
+        "view => view.getBoundingClientRect().top + view.clientTop + parseFloat(getComputedStyle(view).paddingTop)"
+    )
+    assert block.bounding_box()["y"] < top - 100
+    header = block.locator('[data-streamdown="code-block-header"]').bounding_box()
+    assert abs(header["y"] - top) < 2, (top, header)
+    button = actions.get_by_role("button", name = "Collapse code")
+    assert abs(button.bounding_box()["y"] - header["y"]) < 5
+    button.click()
+    block.evaluate("""block => {
+        const view = block.closest(".aui-thread-viewport");
+        view.scrollBy({top: block.getBoundingClientRect().bottom
+            - view.getBoundingClientRect().top + 80, behavior: "instant"});
+    }""")
+    assert block.bounding_box()["y"] + block.bounding_box()["height"] < top
+    assert actions.get_by_role("button", name = "Expand code").bounding_box()["y"] < top
+
+
 def run_case(page, variant: str) -> dict:
     page.goto(f"{BASE}/{PAGE}?css={variant}", wait_until = "domcontentloaded")
     page.wait_for_function("Boolean(window.__flicker)", timeout = 120_000)
@@ -212,6 +242,11 @@ def main() -> int:
                     if engine == "chromium"
                     else launcher.launch()
                 )
+                page = browser.new_page(viewport = {"width": 1280, "height": 900})
+                try:
+                    check_floating_header(page)
+                finally:
+                    page.close()
                 for variant in VARIANTS:
                     for repetition in range(REPEATS):
                         page = browser.new_page(viewport = {"width": 1280, "height": 900})

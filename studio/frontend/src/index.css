@@ -4802,6 +4802,30 @@ html[data-chat-font] .aui-root {
 		top: calc(0.25rem * var(--ui-space-scale, 1) + 0.5px);
 	}
 
+	@media screen {
+		/* The body owns horizontal scrolling. Let the header stick to the chat viewport. */
+		.aui-thread-root [data-streamdown="code-block"] {
+			overflow: clip;
+		}
+
+		.aui-thread-root [data-streamdown="code-block-header"] {
+			position: sticky;
+			top: 0;
+			z-index: 1;
+			background: inherit;
+		}
+
+		.aui-thread-root [data-streamdown="code-block"] ~ [data-code-block-actions] {
+			bottom: 0;
+			align-items: flex-start;
+		}
+
+		.aui-thread-root [data-streamdown="code-block"] ~ [data-code-block-actions] > div {
+			position: sticky;
+			top: 0;
+		}
+	}
+
 	/* The scrollbar overlaps the bottom padding, so a wide block is no taller. */
 	@supports selector(::-webkit-scrollbar) {
 		.aui-thread-root [data-scrolls-x] [data-streamdown="code-block-body"] {
