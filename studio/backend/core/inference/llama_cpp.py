@@ -61327,6 +61327,15 @@ class LlamaCppBackend:
                                 and _moe_prompt_cache_bytes is not None
                                 and _moe_switch(_MOE_CACHE_MMAP_ENV) != "off"
                                 and _moe_switch(_MOE_CACHE_ENV) != "off"
+                                # Other builds may drop the cache at launch even with the named RAM free.
+                                and self._moe_cache_pageable_admits(
+                                    binary,
+                                    rocm = _moe_on_rocm,
+                                    is_vulkan_backend = is_vulkan_backend,
+                                    host_expert_bytes = 0,
+                                    growth_bytes = 0,
+                                    env = {**_fit_env, _MOE_CACHE_DEVICE_ENV: "0"},
+                                )
                             ):
                                 _pin_ram_notice = self._mapped_moe_ram_notice(
                                     {
