@@ -632,7 +632,7 @@ from .diffusion_fp16_variant import (
     plan_fp16_twins,
     twin_of,
 )
-from .diffusion_file_recipe import apply_file_recipe
+from .diffusion_file_recipe import apply_file_recipe, published_model
 from .diffusion_flow_shift import (
     SAMPLE_SIGMAS_KEY,
     apply_comfy_schedule,
@@ -3033,7 +3033,30 @@ def _family_default_ids(
     if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
         # Its 6 steps / guidance 1 are fixed by the checkpoint (PDD heads), whatever the folder is called.
         return (fam.name,)
+    if getattr(fam, "name", None) == "flux.2-klein":
+        named = published_model(fam, filename, repo_id)
+        if named is not None and named.is_distilled is False:
+            return ("flux.2-klein-base",)
     return ()
+
+
+def _header_names_model(state: Any) -> bool:
+    """A picked file of ours: its header says which model it is, whatever a user calls the file."""
+    return getattr(state, "kind", None) == "pipeline" and bool(
+        getattr(state, "gguf_filename", None)
+    )
+
+
+def _state_generation_defaults(state: Any) -> Optional[dict[str, float]]:
+    base_repo = getattr(state, "base_repo", None)
+    by_header = _header_names_model(state)
+    return _generation_defaults_for(
+        base_repo if by_header else state.repo_id,
+        None if by_header else getattr(state, "gguf_filename", None),
+        base_repo,
+        pipe_sample_sigmas(getattr(state, "pipe", None)),
+        family = getattr(state, "family", None),
+    )
 
 
 def _generation_defaults_for(
@@ -24395,13 +24418,7 @@ class DiffusionBackend:
         return report
 
     def _idle_race_defaults(self, state: Any) -> tuple[int, float]:
-        found = _generation_defaults_for(
-            state.repo_id,
-            getattr(state, "gguf_filename", None),
-            getattr(state, "base_repo", None),
-            pipe_sample_sigmas(getattr(state, "pipe", None)),
-            family = getattr(state, "family", None),
-        )
+        found = _state_generation_defaults(state)
         if isinstance(found, dict) and found.get("steps"):
             return int(found["steps"]), float(found["guidance"])
         steps, guidance = default_generation_params(
@@ -25209,13 +25226,8 @@ class DiffusionBackend:
             "zimage_cfg_split": zimage_cfg_split_status(state.pipe),
             "resolved": resolved,
             "load_notice": getattr(state, "load_notice", None),
-            "generation_defaults": _generation_defaults_for(
-                state.repo_id,
-                state.gguf_filename,
-                state.base_repo,
-                pipe_sample_sigmas(state.pipe),
-                family = state.family,
-            ),
+            "generation_defaults": _state_generation_defaults(state),
+            "generation_defaults_from_header": _header_names_model(state),
             "workflows": _state_workflows(state),
             "supports_negative_prompt": state.family.uses_negative_prompt,
             "supports_inpaint_only_masked": inpaint_class_accepts_padding_mask_crop(

@@ -2543,7 +2543,8 @@ export function ImagesPage({
         heldLoraRecipe.current = null;
         return;
       }
-      pickDefaults.current = recommended;
+      // Saved settings are the user's own: no loaded file corrects them.
+      pickDefaults.current = saved ? null : recommended;
       pickAwaitsSize.current = true;
       // A form still at the loaded model's start size is not a user choice.
       if (!sizeChosen.current && loadedStartSize.current && sameSize(formSize.current, loadedStartSize.current)) {
@@ -3720,6 +3721,7 @@ export function ImagesPage({
         if (lastLoad.current) rememberFinishedLoad(lastLoad.current, loaded, finished !== started);
         setBusy(null);
         // Without the family recipe, a fallback pick can run SDXL at 9 steps, CFG 0.
+        const picked = pickDefaults.current ?? DEFAULT_GEN;
         const loadedRecipe = loadedRecipeFor(
           pickDefaults.current,
           residentDefaultsKey(
@@ -3729,6 +3731,7 @@ export function ImagesPage({
             loaded.gguf_filename,
           ),
           loaded.generation_defaults,
+          loaded.generation_defaults_from_header,
         );
         pickDefaults.current = null;
         const restored = restoredRecipe.current;
@@ -3739,8 +3742,8 @@ export function ImagesPage({
           prevLoraFamilyRef.current = loaded.family ?? null;
         } else if (restored?.step === "passed") restoredRecipe.current = null;
         if (loadedRecipe && !pickRecipeSuperseded.current?.()) {
-          setSteps((cur) => (cur === DEFAULT_GEN.steps ? loadedRecipe.steps : cur));
-          setGuidance((cur) => (cur === DEFAULT_GEN.guidance ? loadedRecipe.guidance : cur));
+          setSteps((cur) => (cur === picked.steps ? loadedRecipe.steps : cur));
+          setGuidance((cur) => (cur === picked.guidance ? loadedRecipe.guidance : cur));
         }
         const awaitsSize = pickAwaitsSize.current;
         pickAwaitsSize.current = false;
