@@ -10028,6 +10028,7 @@ async def _monitored_media_request(
             model = model or "",
             prompt = prompt,
             subject = subject,
+            generates_text = False,
         )
     try:
         yield monitor_id
@@ -12987,6 +12988,7 @@ def _record_refused_request(
         prompt = "",
         subject = current_subject,
         via_api_key = _request_used_api_key(fastapi_request),
+        generates_text = False,
     )
     api_monitor.fail(entry_id, refusal.message)
 
@@ -26932,6 +26934,14 @@ async def _forward_remote_approval_call(
     return content
 
 
+def _monitor_serving_model() -> Optional[str]:
+    """The server this request is routed to, by its name in GET /monitor."""
+    model = _monitor_active_model()
+    if routed_slot.get() is None and account_access.resident_hidden("chat", model):
+        return None
+    return model
+
+
 def _monitor_additional_models() -> list[dict]:
     def describe() -> Optional[dict]:
         model = _monitor_active_model()
@@ -39759,6 +39769,7 @@ async def produce_openai_chat_completions(
                 prompt = _monitor_prompt_from_messages(payload.messages),
                 context_length = context_length,
                 subject = current_subject,
+                generates_text = False,
             )
         try:
             response = await generate_audio(payload, request)
@@ -39938,6 +39949,7 @@ async def produce_openai_chat_completions(
                 prompt = _monitor_prompt_from_messages(payload.messages),
                 context_length = _monitor_context_length(),
                 subject = current_subject,
+                server_model = _monitor_serving_model(),
             )
 
         # With auto-switch off the capability check never ran.
@@ -40460,6 +40472,7 @@ async def produce_openai_chat_completions(
             prompt = _monitor_prompt_from_messages(payload.messages),
             context_length = _monitor_context_length(),
             subject = current_subject,
+            server_model = _monitor_serving_model(),
         )
 
     def _reject(status_code: int, detail: Any) -> "HTTPException":
@@ -47081,6 +47094,7 @@ async def _mlx_completions(request, current_subject, backend, body: dict, refusa
         else "\n\n".join(f"Prompt {i + 1}:\n{r['text']}" for i, r in enumerate(resolved)),
         context_length = _monitor_context_length(),
         subject = current_subject,
+        server_model = _monitor_serving_model(),
     )
 
     n_probs = _llama_value(body, "n_probs") or 0
@@ -47466,6 +47480,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
         prompt = prompt_text,
         context_length = llama_backend.context_length,
         subject = current_subject,
+        server_model = _monitor_serving_model(),
     )
 
     if is_stream:
@@ -48050,6 +48065,7 @@ async def _studio_embeddings(
             model = label,
             prompt = _flatten_monitor_prompt(body.get("input", "")),
             subject = current_subject,
+            generates_text = False,
         )
     # Release on the worker's lifetime: cancelling does not stop the to_thread worker.
     semaphore = _studio_embed_semaphore()
@@ -48396,6 +48412,7 @@ async def _resident_embeddings(request, current_subject, llama_backend, body, me
             prompt = prompt_text,
             context_length = llama_backend.context_length,
             subject = current_subject,
+            generates_text = False,
         )
 
     hf_repo = gguf_path = None
@@ -49518,6 +49535,7 @@ async def _responses_non_streaming(
             prompt = _monitor_prompt_from_messages(messages),
             context_length = _monitor_context_length(),
             subject = current_subject,
+            server_model = _monitor_serving_model(),
         )
     if request_state is not None:
         request_state.skip_api_monitor = True
@@ -51168,6 +51186,7 @@ async def openai_responses(
                 prompt = _monitor_prompt_from_messages(messages),
                 context_length = None if connection else _monitor_context_length(),
                 subject = current_subject,
+                server_model = None if connection else _monitor_serving_model(),
             )
         try:
             response = await _responses_stream(
@@ -54221,6 +54240,7 @@ async def _anthropic_in_process_messages(
             prompt = _monitor_prompt_from_messages(fields["messages"]),
             context_length = context_length,
             subject = current_subject,
+            server_model = _monitor_serving_model(),
         )
     cancel_event = threading.Event()
     try:
@@ -54688,6 +54708,7 @@ async def anthropic_messages(
             prompt = _monitor_prompt_from_messages(openai_messages),
             context_length = monitor_context_length,
             subject = current_subject,
+            server_model = _monitor_serving_model(),
         )
 
     async def _monitored_anthropic(coro):

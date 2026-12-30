@@ -194,6 +194,10 @@ class ApiMonitorEntry:
     reply: str = ""
     finished_at: Optional[float] = None
     context_length: Optional[int] = None
+    # The loaded server that answers, as GET /monitor names it. A request can use an alias or omit the quant.
+    server_model: Optional[str] = None
+    # False for images, audio, embeddings and refused requests: they have no generation rate to miss.
+    generates_text: bool = True
     prompt_tokens: Optional[int] = None
     uncached_prompt_tokens: Optional[int] = None
     cached_prompt_tokens: Optional[int] = None
@@ -316,6 +320,8 @@ class ApiMonitorEntry:
             "endpoint": self.endpoint,
             "method": self.method,
             "model": self.model,
+            "server_model": self.server_model,
+            "generates_text": self.generates_text,
             # Shared rows reach unrelated subjects and auto-open the overlay, so only attributed callers see it
             "via_api_key": self.via_api_key and attributed,
             "prompt_preview": _trim(self.prompt, _PREVIEW_CHARS),
@@ -433,6 +439,8 @@ class ApiMonitor:
         context_length: Optional[int] = None,
         subject: Optional[str] = None,
         via_api_key: bool = False,
+        server_model: Optional[str] = None,
+        generates_text: bool = True,
     ) -> str:
         if not self._enabled:
             return ""
@@ -451,6 +459,8 @@ class ApiMonitor:
             via_api_key = via_api_key,
             started_monotonic = time.monotonic(),
             context_length = context_length,
+            server_model = server_model,
+            generates_text = generates_text,
         )
         with self._lock:
             self._entries.appendleft(entry)
@@ -1015,7 +1025,12 @@ class ApiMonitor:
     def _terminal_notification_locked(
         self, entry: ApiMonitorEntry
     ) -> Optional[tuple[Optional[str], TerminalCallback, ApiUsageReceipt]]:
-        if self._max_entries and entry.kind == "request" and entry.finished_monotonic is not None:
+        if (
+            self._max_entries
+            and entry.kind == "request"
+            and entry.generates_text
+            and entry.finished_monotonic is not None
+        ):
             self._expire_activity(entry.finished_monotonic)
             if len(self._finished) >= _ACTIVITY_LIMIT:
                 self._dropped_before = self._finished.popleft().ended
@@ -1024,7 +1039,7 @@ class ApiMonitor:
                     entry.id,
                     entry.account_id,
                     entry.subject,
-                    canonical_api_model(entry.model),
+                    canonical_api_model(entry.server_model or entry.model),
                     entry.started_monotonic,
                     entry.finished_monotonic,
                     entry.completion_tokens
@@ -1138,10 +1153,11 @@ class ApiMonitor:
                 if (
                     entry.status != "running"
                     or entry.kind != "request"
+                    or not entry.generates_text
                     or not self._visible(entry, subject)
                 ):
                     continue
-                item = row(canonical_api_model(entry.model))
+                item = row(canonical_api_model(entry.server_model or entry.model))
                 if entry.predicted_n is not None:
                     item["live"] += entry.predicted_n
                 elif entry.terminal_only or entry.running_phase == "token_generation":

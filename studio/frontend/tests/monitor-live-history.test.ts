@@ -1323,3 +1323,53 @@ test("overlapping replies agree on finish order across the table, popup and summ
   assert.match(full, /Model: other/);
   assert.match(full, /Last reply \(other\): 110.0 tok/);
 });
+
+test("rows are grouped by the server that answers, not by the name in the request", () => {
+  const running = (model: string, server_model: string | null) =>
+    entry({
+      id: `${model}-${server_model}`,
+      model,
+      server_model,
+      status: "running",
+      running_phase: "token_generation",
+      live_tok_per_sec: 10,
+    });
+  const api = response(
+    [
+      running("repo", "repo:Q8"),
+      running("default", "repo:Q4"),
+      running("repo:Q4", "repo:Q4"),
+    ],
+    {
+      active_model: "repo:Q4",
+      additional_models: [{ model: "repo:Q8", context_length: 4096 }],
+    },
+  );
+  const point = { ...sample(1), ...throughputAt(api, null) };
+  assert.deepEqual(chartModelNames(api, [point]), ["repo:Q4", "repo:Q8"]);
+  assert.equal(modelRate(point, "repo:Q4", "decode"), 20);
+  assert.equal(modelRate(point, "repo:Q8", "decode"), 10);
+  assert.equal(scopeMonitor(api, "repo:Q8")?.entries.length, 1);
+  assert.deepEqual(
+    modelRows(api).map((row) => [row.model, row.running]),
+    [
+      ["repo:Q4", 2],
+      ["repo:Q8", 1],
+    ],
+  );
+});
+
+test("an image request is no model of the generation chart and no last reply", () => {
+  const image = entry({
+    model: "Z-Image",
+    generates_text: false,
+    finished_at: 200,
+  });
+  const api = response([image, entry({ finished_at: 120 })]);
+  assert.deepEqual(chartModelNames(api, []), ["local-model"]);
+  assert.equal(lastReply(api.entries, () => true)?.model, "local-model");
+  assert.deepEqual(
+    modelRows(api).map((row) => row.model),
+    ["local-model", "Z-Image"],
+  );
+});

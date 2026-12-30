@@ -527,6 +527,10 @@ export interface ApiMonitorEntry {
   endpoint: string;
   method: string;
   model: string;
+  /** The loaded server that answers, as the response names it. Absent on older backends. */
+  server_model?: string | null;
+  /** False for images, audio, embeddings and refused requests. */
+  generates_text?: boolean;
   prompt?: string;
   reply?: string;
   via_api_key: boolean;

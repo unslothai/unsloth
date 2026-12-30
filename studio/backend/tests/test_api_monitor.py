@@ -2049,3 +2049,56 @@ def test_passthrough_marks_only_the_owner_after_admission(monkeypatch, wrapped):
     finally:
         inference_route._monitor_perf_sink.reset(token)
     lease.release.assert_called_once()
+
+
+def test_a_request_counts_for_the_server_that_answers(monkeypatch):
+    from types import SimpleNamespace
+
+    inf = inference_route
+
+    def llama(name, quant):
+        return SimpleNamespace(is_loaded = True, model_identifier = name, hf_variant = quant)
+
+    monkeypatch.setattr(inf, "_llama_cpp_backend", llama("org/A", "Q8"))
+    slots = [None, *(inf.model_slots.ExtraSlot(llama("org/B", q), None, "a") for q in ("Q4", "Q8"))]
+    names = [inf.model_slots.in_slot(slot, inf._monitor_serving_model) for slot in slots]
+    assert names == ["org/A:Q8", "org/B:Q4", "org/B:Q8"]
+
+    # The same server asked by an alias, without its quant and in full.
+    monitor = ApiMonitor()
+    start = monitor.activity("u", 60, None)
+    for asked in ("default", "org/B", "org/B:Q8"):
+        key = _start(monitor, subject = "u", model = asked, server_model = names[2])
+        monitor.set_usage(key, completion_tokens = 10)
+        monitor.finish(key)
+    running = _start(monitor, subject = "u", model = "org/B", server_model = names[1])
+    monitor.set_perf(running, predicted_n = 4)
+    rows = {r["model"]: r for r in monitor.activity("u", 60, start["sampled_at"])["models"]}
+    assert sorted(rows) == ["org/B:Q4", "org/B:Q8"]
+    assert (rows["org/B:Q8"]["completed"], rows["org/B:Q8"]["settled"]) == (3, 30)
+    assert rows["org/B:Q4"]["live"] == 4
+    assert [r["model"] for r in monitor.snapshot(subject = "u")][1:] == [
+        "org/B:Q8",
+        "org/B",
+        "default",
+    ]
+
+    # Hidden from this caller on the monitor, so hidden on their own rows too.
+    monkeypatch.setattr(inf.account_access, "resident_hidden", lambda *_: True)
+    assert inf._monitor_serving_model() is None
+
+
+def test_an_image_or_a_refused_request_does_not_blank_the_generation_rate():
+    monitor = ApiMonitor()
+    chat = _start(monitor, subject = "u", model = "chat")
+    monitor.set_perf(chat, predicted_n = 5)
+    start = monitor.activity("u", 60, None)
+    image = _start(monitor, subject = "u", model = "Z-Image", generates_text = False)
+    refused = _start(monitor, subject = "u", model = "gpt-9", generates_text = False)
+    monitor.finish(image)
+    monitor.fail(refused, "Model not found")
+    monitor.set_perf(chat, predicted_n = 25)
+    rows = monitor.activity("u", 60, start["sampled_at"])["models"]
+    assert [(r["model"], r["live"], r["unmeasured"]) for r in rows] == [("chat", 25, False)]
+    # Both stay in the request list.
+    assert len(monitor.snapshot(subject = "u")) == 3

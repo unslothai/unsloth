@@ -204,6 +204,10 @@ function isRequest(entry: ApiMonitorEntry): boolean {
   return entry.kind !== "lifecycle";
 }
 
+function isReply(entry: ApiMonitorEntry): boolean {
+  return isRequest(entry) && entry.generates_text !== false;
+}
+
 export function prefillRate(entry: ApiMonitorEntry): number | null {
   const progress = entry.prompt_progress;
   if (
@@ -239,7 +243,7 @@ export function throughputAt(
   let prefill = 0;
   let missingPrefill = false;
   for (const entry of monitorEntries(response)) {
-    if (!isRequest(entry) || entry.status !== "running") continue;
+    if (!isReply(entry) || entry.status !== "running") continue;
     const rates = ratesFor(entry.model);
     if (entry.running_phase === "prompt_processing") {
       const rate = prefillRate(entry);
@@ -366,11 +370,10 @@ function modelAliases(api: ApiMonitorResponse | null) {
 
 function monitorEntries(api: ApiMonitorResponse) {
   const aliases = modelAliases(api);
-  if (!aliases.size) {
-    return api.entries;
-  }
   return api.entries.map((entry) => {
-    const model = aliases.get(entry.model);
+    // The server that answered decides: a request can name an alias, or a
+    // repository of which two variants are loaded.
+    const model = entry.server_model ?? aliases.get(entry.model);
     return model && isRequest(entry) ? { ...entry, model } : entry;
   });
 }
@@ -417,8 +420,9 @@ export function chartModelNames(
   samples: readonly MonitorSample[],
 ): string[] {
   const names = new Set<string>();
-  for (const row of api?.entries ?? []) {
-    if (isRequest(row)) {
+  for (const row of api ? monitorEntries(api) : []) {
+    // An image model has no line on a chart of text generation.
+    if (isReply(row)) {
       names.add(row.model);
     }
   }
@@ -523,7 +527,7 @@ export function lastReply(
 ): ApiMonitorEntry | undefined {
   let latest: ApiMonitorEntry | undefined;
   for (const entry of entries) {
-    if (!isRequest(entry) || entry.status !== "completed" || !measured(entry)) {
+    if (!isReply(entry) || entry.status !== "completed" || !measured(entry)) {
       continue;
     }
     if (
@@ -915,7 +919,12 @@ export function modelRows(response: ApiMonitorResponse | null): ModelRow[] {
     }
   }
   for (const entry of recentRequests(response, Number.POSITIVE_INFINITY)) {
-    byModel.get(entry.model)?.push(entry);
+    const rows = byModel.get(entry.model);
+    if (rows) {
+      rows.push(entry);
+    } else if (entry.model) {
+      byModel.set(entry.model, [entry]);
+    }
   }
   return [...byModel.entries()]
     .map(([model, entries]) => {
