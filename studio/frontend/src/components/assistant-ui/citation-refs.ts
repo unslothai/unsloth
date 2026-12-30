@@ -235,6 +235,8 @@ const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
 const QUANTITY = /^\p{N}/u;
 const REFERS_BACK = /(?<!\p{L})(?:its?|s?he|his|hers?|this|they|these|their|same|former|latter)(?!\p{L})/iu;
+/** "Each plan" and "the above plan" name no rival of "Basic plan". */
+const NO_NAME = new Set(terms("each every all any both either above said aforementioned"));
 // REFERS_BACK and COMMON are English; elsewhere "elle" would read as a name.
 const ENGLISH = /\b(?:the|and|are|has|have|with|from|costs?|(?:month|year|day|hour)(?:s|ly)?)\b/i;
 /** "$25" supports "less than $45". */
@@ -246,8 +248,10 @@ const units = (text: string): string[] =>
   [...text.matchAll(AMOUNT)].map(([, sign, unit = ""]) => sign ?? terms(unit)[0] ?? unit);
 
 /** 45.00 is 45, 45.50 is 45.5, and 1,200 is 1200. */
-const plainNumber = (term: string): number | string =>
-  Number(term.replace(/[.,](?=\d{3}(?!\d))/g, "").replace(",", ".")) || term;
+function plainNumber(term: string): number | string {
+  const value = Number(term.replace(/[.,](?=\d{3}(?!\d))/g, "").replace(",", "."));
+  return Number.isNaN(value) ? term : value;
+}
 
 /** Runs of words with no small word or comma between them: "On renewal | the | Basic plan costs". */
 function phrases(text: string): string[][] {
@@ -333,7 +337,7 @@ function givesAnotherNumber(
     return !before.some((phrase) =>
       phrase
         .slice(0, Math.max(0, phrase.findIndex((term) => owner.includes(term))))
-        .some((term) => !wanted.includes(term)),
+        .some((term) => !wanted.includes(term) && !NO_NAME.has(term)),
     );
   });
 }
