@@ -657,7 +657,7 @@ _CPP_WRAPPER_WARM = os.environ.get("UNSLOTH_BLOCK_CPP_WRAPPER_WARM", "1").strip(
 CPP_WRAPPER_WARM_STATS = {"admitted": 0, "markers": 0}
 
 
-def _cpp_wrapper_marker_dir():
+def _cpp_wrapper_marker_dir(folder = "unsloth_block_cpp_wrapper"):
     try:
         from torch._inductor.runtime.cache_dir_utils import cache_dir
     except Exception:
@@ -666,12 +666,20 @@ def _cpp_wrapper_marker_dir():
         except Exception:
             return None
     try:
-        return os.path.join(cache_dir(), "unsloth_block_cpp_wrapper")
+        return os.path.join(cache_dir(), folder)
     except Exception:
         return None
 
 
-def _cpp_wrapper_marker(cls, original, compile_options, layer, hidden_states):
+def _cpp_wrapper_marker(
+    cls,
+    original,
+    compile_options,
+    layer,
+    hidden_states,
+    folder = "unsloth_block_cpp_wrapper",
+    more = (),
+):
     try:
         from torch._inductor import config as inductor_config
 
@@ -680,7 +688,7 @@ def _cpp_wrapper_marker(cls, original, compile_options, layer, hidden_states):
             return None
     except Exception:
         return None
-    root = _cpp_wrapper_marker_dir()
+    root = _cpp_wrapper_marker_dir(folder)
     if root is None:
         return None
     import hashlib
@@ -719,23 +727,27 @@ def _cpp_wrapper_marker(cls, original, compile_options, layer, hidden_states):
             sorted((str(k), repr(v)) for k, v in compile_options.items()),
             params,
             str(hidden_states.dtype),
+            *more,
         )
     )
     return os.path.join(root, hashlib.sha256(key.encode()).hexdigest()[:32] + ".built")
 
 
-def _cpp_wrapper_write_marker(path):
-    if path is None:
-        return
+def _write_marker(path, text):
     try:
         os.makedirs(os.path.dirname(path), exist_ok = True)
         tmp = f"{path}.{os.getpid()}.tmp"
         with open(tmp, "w", encoding = "utf-8") as f:
-            f.write("ok\n")
+            f.write(text)
         os.replace(tmp, path)
-        CPP_WRAPPER_WARM_STATS["markers"] += 1
+        return True
     except Exception:
-        pass  # a read-only cache dir only loses the warm start
+        return False  # a read-only cache dir only loses the warm start
+
+
+def _cpp_wrapper_write_marker(path):
+    if path is not None and _write_marker(path, "ok\n"):
+        CPP_WRAPPER_WARM_STATS["markers"] += 1
 
 
 # Non-empty once the C++ wrapper probe failed: no block of the process uses the C++ wrapper after that.
@@ -2781,11 +2793,54 @@ _MOE_COMPILE_LAUNCHES = 4500
 # still took 1600 to 2700 block launches.
 _GRAPH_COMPILE_SHARE = 0.6
 _COMPILE_LAUNCHES = 2000
+# The same blocks from the disk cache: 0.2 to 0.4 of what their first compile took.
+_WARM_COMPILE_SHARE = 0.4
 _SHORT_RUN_PASSES = 32  # passes a run of several shapes may watch before the verdict
 _SHORT_RUN_WHY = "this run is too short to pay for recording graphs"
 _FORWARDS_UNKNOWN = 240  # forward passes assumed left without a Trainer
 _GRAPH_COSTS = {"compile": 0.0, "earlier": 0.0, "started": None, "graphs": 0, "seconds": 0.0}
 _TRAINER = [None]
+
+
+def _graph_note(cls, original, compile_options, layer, hidden_states):
+    """What an earlier run paid to compile these graphed blocks: their code is then in Inductor's cache dir too."""
+    kinds = {_gc_kind(x) for x in _CUDAGRAPH_STATE["plan"]["layers"]}
+    path = _cpp_wrapper_marker(
+        cls,
+        original,
+        {**compile_options, "triton.cudagraphs": True},
+        layer,
+        hidden_states,
+        "unsloth_block_graphs",
+        (tuple(hidden_states.shape), sorted(map(str, kinds))),
+    )
+    note = {"path": path, "seconds": 0.0, "before": None}
+    try:
+        with open(path, encoding = "utf-8") as f:
+            seconds, kind = f.read().split()
+        note["before"] = float(seconds), kind == "warm"
+    except Exception:
+        pass
+    return note
+
+
+def _note_graph_compile(seconds):
+    auto = _CUDAGRAPH_STATE["auto"]
+    note = auto.get("compiled")
+    if auto["phase"] != "on" or not note or note["path"] is None:
+        return
+    note["seconds"] += seconds
+    kind = "cold" if note["before"] is None else "warm"
+    _write_marker(note["path"], f"{note['seconds']:.3f} {kind}\n")
+
+
+def _graph_compile_price(auto, share):
+    """`share`: the estimate from the seconds compiled so far, in seconds as the result."""
+    before = (auto.get("compiled") or {}).get("before")
+    if before is None:
+        return max(share, _COMPILE_LAUNCHES * auto.get("launch", 0.0))
+    seconds, warm = before
+    return seconds if warm else max(share, _WARM_COMPILE_SHARE * seconds)
 
 
 def _watch_compile_time():
@@ -2802,7 +2857,9 @@ def _watch_compile_time():
         def ended(args):
             t, _GRAPH_COSTS["started"] = _GRAPH_COSTS["started"], None
             if t is not None:
-                _GRAPH_COSTS["compile"] += time.perf_counter() - t
+                seconds = time.perf_counter() - t
+                _GRAPH_COSTS["compile"] += seconds
+                _note_graph_compile(seconds)
 
         callback_handler.register_start_callback(started)
         callback_handler.register_end_callback(ended)
@@ -3100,7 +3157,7 @@ def _run_pays_for_graphs():
     recording = sum(costs)
     compiling = _GRAPH_COMPILE_SHARE * max(_GRAPH_COSTS["compile"], _GRAPH_COSTS["earlier"])
     if compiling:
-        compiling = max(compiling, _COMPILE_LAUNCHES * auto.get("launch", 0.0))
+        compiling = _graph_compile_price(auto, compiling)
     if auto["moe"] and "launch" in auto:
         recording *= _shapes_to_expect(uses) / len(uses)
         compiling = max(compiling, _MOE_COMPILE_LAUNCHES * auto["launch"])
@@ -3117,7 +3174,9 @@ def _run_pays_for_graphs():
 
 
 def _auto_restart_probe(auto):
-    for key in "detail saving launch careful shapes note pending late collated wary".split():
+    for (
+        key
+    ) in "detail saving launch careful shapes note pending late collated wary compiled".split():
         auto.pop(key, None)
     auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
     auto["host"].clear()
@@ -7251,6 +7310,11 @@ def _wrap(
                 if auto and _CUDAGRAPH_STATE["auto"]["phase"] != "off":
                     verdict = _auto_observe(self, hidden_states, args, kwargs)
                     if verdict == "measure":
+                        probe = _CUDAGRAPH_STATE["auto"]
+                        if probe.get("compiled") is None:
+                            probe["compiled"] = _graph_note(
+                                cls, original, compile_options, self, hidden_states
+                            )
                         return _auto_measure(
                             lambda: _measure_saved(
                                 self,

@@ -141,6 +141,52 @@ def test_a_warm_compile_cache_does_not_hide_the_cost_of_another_region(monkeypat
         assert bc._CUDAGRAPH_STATE["auto"]["phase"] == expected
 
 
+def _run_with_note(
+    monkeypatch,
+    folder,
+    note,
+    steps,
+    length = 128,
+):
+    """One run on a warm compile cache; `note`: what an earlier run left there for these blocks."""
+    monkeypatch.setattr(bc, "_cpp_wrapper_marker_dir", lambda name = None: str(folder))
+    monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
+    _trainer(monkeypatch, steps)
+    bc._GRAPH_COSTS["compile"] = 0.5
+    layers, calls = _blocks(monkeypatch)
+    if note is not None:
+        for path in folder.iterdir():
+            path.write_text(note)
+    for _ in range(5):
+        _step(layers, calls, length = length)
+    return bc._CUDAGRAPH_STATE["auto"]
+
+
+def test_graphs_on_disk_are_priced_by_what_they_took_before(monkeypatch, tmp_path):
+    # A first, long run records them and leaves its compile seconds. 2 blocks save 1.9 s over 800 passes.
+    auto = _run_with_note(monkeypatch, tmp_path, None, 4000)
+    assert auto["phase"] == "on" and not list(tmp_path.iterdir())
+    bc._note_graph_compile(1.5)
+    bc._note_graph_compile(0.5)
+    (path,) = tmp_path.iterdir()
+    assert path.read_text() == "2.000 cold\n"
+    # From disk about 0.4 of that; then what a run from disk really took.
+    assert _run_with_note(monkeypatch, tmp_path, "2.000 cold\n", 800)["phase"] == "on"
+    bc._note_graph_compile(0.25)
+    assert path.read_text() == "0.250 warm\n"
+    assert _run_with_note(monkeypatch, tmp_path, "5.000 warm\n", 800)["phase"] == "off"
+    assert _run_with_note(monkeypatch, tmp_path, "not a number\n", 800)["phase"] == "off"
+    # Another length compiles other code.
+    assert _run_with_note(monkeypatch, tmp_path, "0.250 warm\n", 800, length = 64)["phase"] == "off"
+
+
+def test_only_graphed_blocks_leave_a_price(monkeypatch, tmp_path):
+    auto = _run_with_note(monkeypatch, tmp_path, None, 15)
+    assert auto["phase"] == "off"
+    bc._note_graph_compile(1.0)
+    assert not list(tmp_path.iterdir())
+
+
 def test_every_shape_is_recorded_once_graphs_are_on(monkeypatch):
     # A shape left without graphs would need plain memory next to the graph pool.
     trainer = _trainer(monkeypatch, 600)
