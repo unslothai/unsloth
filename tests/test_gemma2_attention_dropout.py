@@ -122,7 +122,6 @@ def test_without_dropout_the_compiled_attention_is_called_as_before(
 
 
 def _flash(monkeypatch):
-    """flash-attn refuses softcapping with dropout, so no call may carry a rate."""
     calls = []
 
     def run(*, config, context, Q, K, V):
