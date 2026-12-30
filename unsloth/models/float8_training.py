@@ -1223,17 +1223,25 @@ def _int8_masters_back_to_host(moved):
 
 
 _STREAMED_INT8_OFF = "_unsloth_int8_lora_streamed_off"
+_STREAMED_INT8_RUN = "_unsloth_int8_lora_micro_batches"
+# Measured (RTX 3060, Qwen4-35B-A3B, 28 of 40 layers offloaded): 6 to 21 s more compiles, 0.08 s a step won at 1,024 tokens, 0.21 s at 2,048.
+_STREAMED_INT8_RUN_TOKENS = 1 << 18
 
 
 def _settle_streamed_int8(owner, bases, tokens, hidden, device):
     """Offloaded layers go back to 16 bit below their own floor: their codes are made at every visit, and the copies
-    leave less to win. RTX 3060, hidden size 2048: nothing won at 512 tokens, 5.5% of a step at 1,024."""
+    leave less to win. RTX 3060, hidden size 2048: nothing won at 512 tokens, 4% of a step at 1,024. A run too short
+    to win back their compiles keeps them in 16 bit too."""
     streamed = [
         module
         for module in bases
         if getattr(type(module.__dict__.get("_unsloth_fp8_lora")), "_unsloth_int8_streamed", False)
     ]
-    if not streamed or tokens >= int8_lora_auto_min_tokens(hidden, None, device):
+    left = owner.__dict__.get(_STREAMED_INT8_RUN)
+    if not streamed or (
+        tokens >= int8_lora_auto_min_tokens(hidden, None, device)
+        and (left is None or left * tokens >= _STREAMED_INT8_RUN_TOKENS)
+    ):
         return
     kernels = _load_fp8_lora_kernels()
     for module in streamed:
@@ -1668,6 +1676,15 @@ def note_longest_int8_batch(trainer):
     from ._utils import _trainer_batch, _trainer_generates_or_teaches
 
     model = getattr(trainer, "model", None)
+    if _model_attr(model, "_unsloth_int8_lora_auto", bool) is True:
+        state = getattr(trainer, "state", None)
+        total, done = getattr(state, "max_steps", None), getattr(state, "global_step", 0)
+        if isinstance(total, int) and isinstance(done, int) and total > done:
+            per_step = getattr(
+                getattr(trainer, "args", None), "gradient_accumulation_steps", 1
+            )
+            left = (total - done) * max(int(per_step or 1), 1)
+            _fp8_lora_owner(model).__dict__[_STREAMED_INT8_RUN] = left
     if _model_attr(model, "_unsloth_int8_lora_nf4", str) != INT8_LORA_NF4_PENDING:
         return
     if _trainer_generates_or_teaches(trainer):

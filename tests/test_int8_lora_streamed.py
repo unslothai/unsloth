@@ -195,8 +195,11 @@ def test_offloaded_layers_get_the_int8_base(monkeypatch, switch, streamed):
     assert not any("_unsloth_fp8_lora" in m.__dict__ for m in model.modules())
 
 
-@pytest.mark.parametrize("tokens, streamed", [(512, False), (1024, True)])
-def test_streamed_layers_have_a_floor_of_their_own(monkeypatch, tokens, streamed):
+@pytest.mark.parametrize(
+    "tokens, steps, streamed",
+    [(512, 9000, False), (1024, None, True), (1024, 30, False), (1024, 150, True)],
+)
+def test_streamed_layers_have_a_floor_of_their_own(monkeypatch, tokens, steps, streamed):
     resident, away = _linear(seed = 1), _linear(seed = 2)
     IL.attach_int8_lora_base(resident, offload = False)
     (state,), codes = _streamed(away)
@@ -217,6 +220,12 @@ def test_streamed_layers_have_a_floor_of_their_own(monkeypatch, tokens, streamed
     monkeypatch.setattr(resident.__dict__["_unsloth_fp8_lora"], "device", torch.device("cuda", 0))
     monkeypatch.setattr(f8t, "_card_min_tokens", lambda device: 0)
     batch = {"input_ids": torch.zeros(1, tokens, dtype = torch.long)}
+    trainer = types.SimpleNamespace(
+        model = model, args = types.SimpleNamespace(gradient_accumulation_steps = 2)
+    )
+    if steps is not None:
+        trainer.state = types.SimpleNamespace(max_steps = steps + 5, global_step = 5)
+    f8t.note_longest_int8_batch(trainer)
     assert f8t.settle_int8_lora_auto(model, batch) == "int8"
     assert "_unsloth_fp8_lora" in resident.__dict__
     assert (
