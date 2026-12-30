@@ -928,6 +928,7 @@ export const ModelInspector = memo(function ModelInspector({
               }
               cachePath={model.path}
               knownBytes={model.cachedBytes}
+              knownTotalBytes={model.cachedTotalBytes}
               onRun={runAction}
               onConfigure={configureAction}
               configureIntent={configureAction ? configureIntent : undefined}
