@@ -318,6 +318,17 @@ def _generate_split(generate, model, rows, args, kwargs):
     return joined.unflatten(0, (-1, per_row))[back].flatten(0, 1)
 
 
+def _random_states():
+    cuda = torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else None
+    return torch.get_rng_state(), cuda
+
+
+def _set_random_states(cpu, cuda):
+    torch.set_rng_state(cpu)
+    if cuda is not None:
+        torch.cuda.set_rng_state_all(cuda)
+
+
 def _generate_per_adapter(generate):
     """generate(adapter_names = [...]): one fast call per adapter where that gives the same rows sooner."""
 
@@ -329,15 +340,21 @@ def _generate_per_adapter(generate):
             rows = _rows_per_adapter(self, args, kwargs)
             STATS["mixed" if rows is None else "split"] += 1
             if rows is None:
+                random = _random_states()
                 try:
                     return generate(self, *args, **kwargs)
                 except ValueError as error:
-                    # Some shared experts and routers see tokens instead of rows too: found out in the first step.
+                    # Some shared experts and routers see tokens instead of rows too: only a forward finds out.
                     if not any(text in str(error) for text in _PEFT_REFUSALS):
                         raise
+                    # Older transformers keep a static cache, and fail on one that only some layers began.
+                    vars(self.get_base_model()).pop("_cache", None)
                     rows = _rows_per_adapter(self, args, kwargs, only_if_faster = False)
                     if rows is None:
                         raise
+                _set_random_states(
+                    *random
+                )  # one-token prompts are refused only after the first sample
                 STATS["split"] += 1
             return _generate_split(generate, self, rows, args, kwargs)
 

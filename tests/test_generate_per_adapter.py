@@ -564,3 +564,55 @@ def test_lora_on_a_shared_expert_only(split, monkeypatch, kind, calls):
     assert split() == {"split": calls, "mixed": 1}
     own = one_call_each(model, names, inputs, **kwargs)
     assert [tuple(row[: len(o)]) for row, o in zip(out.tolist(), own)] == own
+
+
+SHARED = dict(target_modules = r".*shared_expert.*(gate|up|down)_proj")
+
+
+@pytest.mark.parametrize("prompt", [PROMPT, 1])
+def test_a_refused_batch_samples_as_if_it_never_ran(split, monkeypatch, prompt):
+    monkeypatch.setattr(_mixed_adapters, "_most_adapters", lambda *args: 1)
+    model, names = moe_with_adapters("qwen2_moe", **SHARED)
+    ids = batch(4)["input_ids"][:, -prompt:].clamp(min = 12)
+    inputs = dict(input_ids = ids, attention_mask = torch.ones_like(ids))
+    kwargs = settings(max_new_tokens = 6, do_sample = True, use_cache = False, eos_token_id = 95)
+    outs, ends = [], []
+    for routed in (False, True):
+        monkeypatch.setattr(_mixed_adapters, "_routed_lora", lambda model: routed)
+        torch.manual_seed(5)
+        outs.append(model.generate(**inputs, adapter_names = names, **kwargs))
+        ends.append(torch.get_rng_state())
+    assert split() == {"split": 2, "mixed": 1}
+    assert torch.equal(*outs) and torch.equal(*ends)
+
+
+def test_a_refused_batch_leaves_no_static_cache(split, monkeypatch):
+    monkeypatch.setattr(_mixed_adapters, "_most_adapters", lambda *args: 1)
+    model, names = moe_with_adapters("qwen2_moe", **SHARED)
+    inputs, kwargs = batch(4), settings(max_new_tokens = 5, eos_token_id = 95)
+    own = one_call_each(model, names, inputs, **kwargs)
+    kwargs["cache_implementation"] = "static"
+    out = model.generate(**inputs, adapter_names = names, **kwargs)
+    assert split() == {"split": 1, "mixed": 1}
+    assert [tuple(row) for row in out.tolist()] == own
+    monkeypatch.setenv("UNSLOTH_SPLIT_ADAPTER_ROWS", "0")
+    with pytest.raises(ValueError, match = "adapter_names"):
+        model.generate(**inputs, adapter_names = names, **kwargs)
+    assert len(model.generate(**inputs, **kwargs)) == 4
+
+
+@pytest.mark.parametrize("text, calls", [("boom", 1), ("Length of `adapter_names`", 2)])
+def test_an_error_is_raised_as_it_is_and_the_retry_runs_once(model, monkeypatch, text, calls):
+    monkeypatch.setattr(_mixed_adapters, "_most_adapters", lambda *args: 1)
+    error, seen, before = ValueError(text), [], state(model)
+
+    def fails(self, **kwargs):
+        seen.append("adapter_names" in kwargs)
+        raise error
+
+    with pytest.raises(ValueError) as raised:
+        _mixed_adapters._generate_per_adapter(fails)(
+            model, **batch(4), adapter_names = NAMES["2 adapters"][:4], **settings()
+        )
+    assert raised.value is error and seen == [True, False][:calls]
+    assert state(model) == before
