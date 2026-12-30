@@ -25114,8 +25114,7 @@ def _gguf_review_for_validate(
     request, config, model_identifier: str, extra_args, *, label: str, native_grant_backed: bool
 ) -> Optional[dict]:
     try:
-        from core.inference.llama_cpp import launched_chat_template
-        from core.inference.model_ids import hf_cache_repo_id
+        from core.inference.llama_cpp import _user_chat_template
         from hub.utils.gguf import resolve_local_gguf_path
         from utils.security.gguf_scan import review_gguf
 
@@ -25128,14 +25127,12 @@ def _gguf_review_for_validate(
             return None
         review = review_gguf(
             str(path),
-            getattr(config, "gguf_hf_repo", None) or hf_cache_repo_id(str(path)),
+            getattr(config, "gguf_hf_repo", None),
             label = None if os.path.isabs(label) else label,
-            own_template = launched_chat_template(
-                extra_args,
-                resolve_effective_chat_template_override(
-                    model_identifier = model_identifier,
-                    user_override = getattr(request, "chat_template_override", None),
-                ),
+            own_template = _user_chat_template(extra_args, {})
+            or resolve_effective_chat_template_override(
+                model_identifier = model_identifier,
+                user_override = getattr(request, "chat_template_override", None),
             ),
         )
         return review.payload() if review else None

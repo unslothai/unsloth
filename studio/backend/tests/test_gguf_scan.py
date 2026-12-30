@@ -168,14 +168,19 @@ def test_the_users_own_template_replaces_the_files(tmp_path):
     assert review_gguf(path, own_template = DOWNLOADS) is not None
 
 
-def test_the_checked_template_is_the_one_that_runs(monkeypatch):
-    from core.inference.llama_cpp import launched_chat_template
+def test_only_our_own_download_folder_counts_as_unsloth(tmp_path, monkeypatch):
+    from utils import hf_cache_settings
 
-    assert launched_chat_template(None, None) is None
-    monkeypatch.setenv("LLAMA_ARG_CHAT_TEMPLATE", "env")
-    assert launched_chat_template(None, None) == "env"
-    assert launched_chat_template(None, "own") == "own"
-    assert launched_chat_template(["--chat-template", "arg"], "own") == "arg"
+    cache = tmp_path / "hub"
+    monkeypatch.setattr(hf_cache_settings, "known_hf_hub_caches", lambda: [cache])
+
+    def model(root) -> str:
+        folder = root / "models--unsloth--Qwen3-GGUF" / "snapshots" / "abc"
+        folder.mkdir(parents = True)
+        return _gguf(folder / "m.gguf", {"tokenizer.chat_template": MINOR})
+
+    assert review_gguf(model(cache)) is None
+    assert review_gguf(model(tmp_path / "Downloads")) is not None
 
 
 def test_a_damaged_file_is_left_to_the_loader(tmp_path):
@@ -199,6 +204,7 @@ def test_a_flagged_file_never_stops_the_running_model(tmp_path, monkeypatch):
         raise Stopped
 
     monkeypatch.setattr(backend, "_begin_load_warnings", stop)
+    monkeypatch.setenv("LLAMA_ARG_CHAT_TEMPLATE", SAFE)
     with pytest.raises(GgufReviewRequired):
         backend.load_model(GgufLoadIntent(model_identifier = path, gguf_path = path))
     with pytest.raises(Stopped):

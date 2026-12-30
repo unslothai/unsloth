@@ -399,6 +399,17 @@ def _is_unsloth_repo(repo: Optional[str]) -> bool:
     )
 
 
+def _downloaded_repo(path: str) -> Optional[str]:
+    """The repo a file in one of our Hub caches came from. A folder elsewhere can have any name."""
+    from core.inference.model_ids import hf_cache_repo_id
+    from utils.hf_cache_settings import known_hf_hub_caches
+
+    folder = Path(os.path.realpath(os.path.dirname(path)))
+    if any(folder.is_relative_to(os.path.realpath(root)) for root in known_hf_hub_caches()):
+        return hf_cache_repo_id(path)
+    return None
+
+
 def review_gguf(
     path: str,
     repo: Optional[str] = None,
@@ -442,6 +453,7 @@ def review_gguf(
     ]
     if not findings:
         return None
+    repo = repo or _downloaded_repo(path)
     result = ScanResult(findings)
     digest = hashlib.sha256()
     unread = [c.digest for c in contents if c.tail_kind or c.too_large]
