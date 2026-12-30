@@ -2294,7 +2294,7 @@ if _IS_MLX:
                 "optimizers",
                 "peft_config",
             ),
-            ("reward_funcs", "reward_processing_classes"),
+            ("reward_funcs", "reward_processing_classes", "teacher_model"),
             True,
         ),
         (

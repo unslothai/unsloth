@@ -16,9 +16,13 @@ _E, _H, _I = 4, 256, 512
 _A = "gpt-oss"
 
 
-def _skip_unless_supported():
+def _skip_without_reader():
     if gp.gguf_packed_supported() is not None:
         pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+
+
+def _skip_unless_supported():
+    _skip_without_reader()
     try:
         import transformers.models.gpt_oss.modeling_gpt_oss  # noqa: F401
     except Exception:
@@ -278,6 +282,7 @@ def test_real_gpt_oss_20b_names_all_map():
 )
 def test_sliding_window_pattern_read_like_llama_cpp(pattern, want):
     """An explicit `sliding_window_pattern` (flag array or period) decides the layer types; absent means period 2."""
+    _skip_without_reader()
     from unsloth.models.gguf_packed_archs import _gpt_oss_config
 
     metadata = {f"{_A}.{k}": v for k, v in _REAL_METADATA.items()}
@@ -289,6 +294,7 @@ def test_sliding_window_pattern_read_like_llama_cpp(pattern, want):
 
 
 def test_a_short_sliding_window_pattern_is_refused():
+    _skip_without_reader()
     from unsloth.models.gguf_packed_archs import _gpt_oss_config
 
     metadata = {f"{_A}.{k}": v for k, v in _REAL_METADATA.items()}

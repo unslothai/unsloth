@@ -14,6 +14,7 @@ import type {
   ToolProfileConfig,
   ValidatorConfig,
 } from "../../types";
+import { savedSourceName } from "../naming";
 import { buildEdges } from "./edges";
 import { isRecord, parseJson, readString } from "./helpers";
 import { parseColumn, parseModelConfig, parseModelProvider } from "./parsers";
@@ -494,10 +495,11 @@ export function importRecipePayload(
     configs.push(config);
   }
 
+  let seedConfig: SeedConfig | null = null;
   if (recipe.seed_config) {
     const id = `n${nextId}`;
     nextId += 1;
-    const seedConfig = parseSeedConfig(recipe.seed_config, id, {
+    seedConfig = parseSeedConfig(recipe.seed_config, id, {
       preferredSourceType: uiSeedSourceType,
       drop:
         payloadSeedSourceIsUnstructured && payloadSeedDropColumns.length > 0,
@@ -524,12 +526,6 @@ export function importRecipePayload(
       preserveUnstructuredUploads,
     });
     if (seedConfig) {
-      applyAdvancedOpen(seedConfig, uiAdvancedOpenByNode);
-      if (nameToId.has(seedConfig.name)) {
-        errors.push(`Duplicate column name: ${seedConfig.name}.`);
-      } else {
-        nameToId.set(seedConfig.name, seedConfig.id);
-      }
       configs.push(seedConfig);
     }
   }
@@ -620,6 +616,12 @@ export function importRecipePayload(
 
   if (errors.length > 0) {
     return { errors, snapshot: null };
+  }
+
+  if (seedConfig) {
+    seedConfig.name = savedSourceName(configs);
+    applyAdvancedOpen(seedConfig, uiAdvancedOpenByNode);
+    nameToId.set(seedConfig.name, seedConfig.id);
   }
 
   const { layouts, auxNodes, edges: uiEdges, layoutDirection } = parseUi(ui);

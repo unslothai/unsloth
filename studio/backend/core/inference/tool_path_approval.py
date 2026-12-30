@@ -266,6 +266,14 @@ def _project_silent_roots() -> "tuple[str, ...]":
     return tuple(roots)
 
 
+def _chosen_folder_roots() -> "tuple[str, ...]":
+    from core.inference.tools import classified_user_folder
+    try:
+        return _excluding_ancestors_of_studio_home(_silent_root_list((classified_user_folder,)))
+    except Exception:  # noqa: BLE001 - fails closed: the call asks
+        return ()
+
+
 def _hf_cache_dirs() -> "tuple[str, ...]":
     """Without studio.db the configured value is skipped, since reading it would create the file."""
     from utils.hf_cache_settings import known_hf_cache_homes, known_hf_hub_caches
@@ -514,10 +522,11 @@ def _path_needs_approval(text, *, writing: bool = False) -> bool:
     # /run/user and /dev/shm hold user data; checked first so the enclosing root cannot cover them.
     read_roots, write_roots = _silent_roots()
     roots = write_roots if writing else read_roots
-    if _uncovered_runtime_subtree(candidate, roots):
-        return True
-    if not _contained_in(candidate, roots):
-        return True
+    if _uncovered_runtime_subtree(candidate, roots) or not _contained_in(candidate, roots):
+        # Relative paths in the project's chosen folder run silently, so its full paths do too.
+        roots = roots + _chosen_folder_roots()
+        if _uncovered_runtime_subtree(candidate, roots) or not _contained_in(candidate, roots):
+            return True
     # Shared project and tmp bases hold every account's subtree; never silent.
     if _names_a_managed_account_subtree(candidate):
         return True
@@ -699,7 +708,7 @@ _PATTERN_SUPPLYING_FLAGS = {
 _PY_MODULE_OPEN_RECEIVERS = frozenset(
     """
     io os posix gzip bz2 lzma codecs tokenize dbm shelve wave tarfile builtins __builtin__ PIL
-    Image
+    Image fitz pymupdf pdfplumber pikepdf Pdf av
     """.split()
 )
 
@@ -748,6 +757,126 @@ def _test_command_operands(args) -> "list[str]":
 
 
 _PATH_FORWARDING_COMMANDS = frozenset({"xargs", "parallel"})
+
+
+_NEVER_RE = re.compile(r"(?!)")
+_NAME_LISTERS = {
+    **dict.fromkeys(
+        ("find", "bfs"), re.compile(r"-(?:exec(?:dir)?|ok(?:dir)?|delete|fprint[0f]?|fls)")
+    ),
+    **dict.fromkeys(("fd", "fdfind"), re.compile(r"-\w*[xX]|--exec(?:-batch)?(?:=.*)?")),
+    **dict.fromkeys(("locate", "plocate", "ls", "dir", "du"), _NEVER_RE),
+    "tree": re.compile(r"-o.*"),
+}
+_TREE_SWITCHES = {
+    **dict.fromkeys("find bfs fd fdfind locate plocate tree rg ag ack tar 7z 7za 7zr".split()),
+    **dict.fromkeys(
+        ("grep", "egrep", "fgrep"),
+        re.compile(r"-\w*[rR]\w*|--(?:dereference-)?recursive|(?:--directories=)?recurse"),
+    ),
+    **dict.fromkeys(("ls", "dir"), re.compile(r"-\w*R\w*|--recursive")),
+    "du": re.compile(r"-\w*a\w*|--all"),
+    "cp": re.compile(r"-\w*[rRa]\w*|--recursive|--archive"),
+    "rsync": re.compile(r"-\w*[ra]\w*|--recursive|--archive"),
+    "diff": re.compile(r"-\w*r\w*|--recursive"),
+    "zip": re.compile(r"-\w*r\w*|--recurse-paths"),
+}
+_NAME_FILTERS = frozenset("head tail wc sort uniq grep egrep fgrep cut tr cat nl".split())
+_OPENS_LISTED_RE = re.compile(r"--f(?!ie)|--comp")
+_SHELLS = frozenset("bash sh zsh dash ksh".split())
+
+
+def _opens_listed_files(tokens, index = 0) -> bool:
+    if index >= len(tokens):
+        return True
+    command = _token_command_base(tokens[index])
+    if command in ("sort", "wc"):
+        for pos in range(index + 1, len(tokens)):
+            if not tokens[pos].strip(";&|()"):
+                break
+            if _OPENS_LISTED_RE.match(tokens[pos]):
+                return True
+    return command not in _NAME_FILTERS
+
+
+def _saves_output(tokens, index: int) -> bool:
+    prefix = _REDIR_PREFIX_RE.match(tokens[index])
+    if not prefix or ">" not in tokens[index] or tokens[index][0] in "023456789":
+        return False
+    target = tokens[index][prefix.end() :] or "".join(tokens[index + 1 : index + 2])
+    return not target.startswith(("/dev/null", "&"))
+
+
+def _shell_signs(tokens, index: int) -> "list[str]":
+    if not tokens[index].strip(";&|()"):
+        return re.findall(r"&&|\|\||[|;()]", tokens[index])
+    starts = not index or _looks_separator_for_paths(tokens[index - 1])
+    return [tokens[index]] if starts else []
+
+
+def _group_ends(tokens) -> "list[int]":
+    ends = [len(tokens)] * len(tokens)
+    groups: list = [("", [])]
+    for index in range(len(tokens)):
+        for sign in _shell_signs(tokens, index):
+            opener = groups[-1][0]
+            if sign == "(" or sign in _SHELL_GROUP_OPENERS:
+                groups.append((sign, []))
+            elif opener and (sign == ")" if opener == "(" else sign in _SHELL_GROUP_CLOSERS):
+                for inside in groups.pop()[1]:
+                    ends[inside] = index
+        groups[-1][1].append(index)
+    return ends
+
+
+def _names_go_on(tokens, index: int, ends) -> bool:
+    depth, follows = 0, True
+    while index < len(tokens):
+        if depth == 0 and _saves_output(tokens, index):
+            return True
+        for sign in _shell_signs(tokens, index):
+            if sign == "(" or sign in _SHELL_GROUP_OPENERS:
+                depth += 1
+            elif sign == ")" or sign in _SHELL_GROUP_CLOSERS:
+                follows = follows or depth == 0
+                depth = max(0, depth - 1)
+            elif depth == 0 and sign in (";", "&&", "||"):
+                follows = False
+            elif depth == 0 and follows and sign == "|":
+                if _opens_listed_files(tokens, index + 1):
+                    return True
+        index = index + 1 if follows or depth else ends[index]
+    return False
+
+
+def _listing_actions(command: str, args):
+    if command == "rg" and "--files" in args:
+        return _NAME_LISTERS["fd"]
+    return _NAME_LISTERS.get(command)
+
+
+def _reads_whole_tree(command: str, args, names_go_on) -> bool:
+    if command not in _TREE_SWITCHES:
+        return False
+    switches = _TREE_SWITCHES[command]
+    if switches and not any(map(switches.fullmatch, args)):
+        return False
+    acts = _listing_actions(command, args)
+    return acts is None or any(map(acts.fullmatch, args)) or names_go_on()
+
+
+def _is_filesystem_root(path: str) -> bool:
+    return path[:1] in ("/", os.sep) and not os.path.normpath(path).strip("/\\")
+
+
+def _below_root(arg: str) -> str:
+    first = arg.split("/", 1)[0]
+    if not first or first[0] == "-" or _looks_absolute(arg):
+        return arg
+    found = first == "." or _GLOB_META_RE.search(first) or os.path.lexists("/" + first)
+    # Git Bash has the drives there: `c/Users`.
+    drive = os.sep != "/" and arg[1:2] == "/"
+    return "/" + arg if found or drive else arg
 
 
 @functools.lru_cache(maxsize = 1)
@@ -1013,7 +1142,7 @@ _WRAPPER_LEADING_VALUE_COMMANDS = frozenset({"timeout", "nice", "ionice", "stdbu
 _WRAPPER_LEADING_DURATION_RE = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
 
 
-_PATH_HINT_RE = re.compile(r"[/~\\:]")
+_PATH_HINT_RE = re.compile(r"[/~\\:]|\bp?locate\b")
 
 
 _SED_INPLACE_FLAGS = ("-i", "--in-place")
@@ -1159,7 +1288,13 @@ def _unlisted_command_operands(command, args) -> "list[tuple[str, bool]]":
     return operands
 
 
-def _terminal_path_operands(tokens, text = None) -> "list[tuple[str, bool]]":
+def _terminal_path_operands(
+    tokens,
+    text = None,
+    passed_on = False,
+    *,
+    scan_substitutions = True,
+) -> "list[tuple[str, bool]]":
     """Only absolute operands are returned: relative ones land in the session workdir."""
     if not any(_PATH_HINT_RE.search(t) for t in tokens):
         return []
@@ -1167,17 +1302,57 @@ def _terminal_path_operands(tokens, text = None) -> "list[tuple[str, bool]]":
     tokens = _split_attached_redirections(tokens, text)
     operands: "list[tuple[str, bool]]" = []
     segment: "list[str]" = []
+    at_root = False
+    outside: "list[bool]" = []
+    start = 0
     if text and ("<" in text or ">" in text):
         operands.extend(_raw_redirection_targets(text))
 
-    def flush() -> None:
-        if segment:
-            operands.extend(_segment_path_operands(segment))
-            segment.clear()
+    ends = None
 
+    def names_go_on() -> bool:
+        nonlocal ends
+        if passed_on:
+            return True
+        if ends is None:
+            ends = _group_ends(tokens)
+        return _names_go_on(tokens, start, ends)
+
+    def flush() -> None:
+        nonlocal at_root
+        if not segment:
+            return
+        operands.extend(_segment_path_operands(segment, at_root, names_go_on))
+        if _token_command_base(segment[0]) in _DIRECTORY_CHANGE_COMMANDS:
+            at_root = any(map(_is_filesystem_root, segment[1:]))
+        segment.clear()
+
+    scripts = []
+    if scan_substitutions and text and ("$(" in text or "`" in text):
+        scripts = _tools._command_substitutions(text)
+    script_index = 0
+    in_backticks = False
     pending_redirect = None
     pending_heredoc = False
-    for token in tokens:
+    for index, token in enumerate(tokens):
+        if (
+            script_index < len(scripts)
+            and ("$" in token or "`" in token)
+            and ("'" not in text or not _token_is_always_quoted(token, text, double = False))
+        ):
+            # shlex splits unquoted $(...) before the opening parenthesis.
+            split = (
+                token.endswith("$")
+                and index + 1 < len(tokens)
+                and tokens[index + 1].startswith("(")
+            )
+            ticks = token.count("`")
+            count = token.count("$(") + int(split) + (ticks + int(not in_backticks)) // 2
+            if ticks % 2:
+                in_backticks = not in_backticks
+            for script in scripts[script_index : script_index + count]:
+                operands.extend(_everything_read_by(script, at_root, True))
+            script_index += count
         if pending_heredoc:
             # The word after `<<`/`<<<` is not opened, but a substitution inside it still runs.
             pending_heredoc = False
@@ -1189,6 +1364,8 @@ def _terminal_path_operands(tokens, text = None) -> "list[tuple[str, bool]]":
             if _looks_separator_for_paths(token):
                 continue
             writing, pending_redirect = pending_redirect, None
+            if at_root:
+                token = _below_root(token)
             if _looks_absolute(token):
                 operands.append((token, writing))
             continue
@@ -1198,6 +1375,11 @@ def _terminal_path_operands(tokens, text = None) -> "list[tuple[str, bool]]":
             continue
         if _looks_separator_for_paths(token):
             flush()
+            for char in token:
+                if char == "(":
+                    outside.append(at_root)
+                elif char == ")" and outside:
+                    at_root = outside.pop()
             continue
         if _REDIR_HEREDOC_RE.match(token):
             pending_heredoc = True
@@ -1210,11 +1392,16 @@ def _terminal_path_operands(tokens, text = None) -> "list[tuple[str, bool]]":
             if _REDIR_HEREDOC_RE.match(prefix.group(0)):
                 continue
             target = token[prefix.end() :]
+            target = _below_root(target) if at_root else target
             if target and _looks_absolute(target):
                 operands.append((target, ">" in prefix.group(0)))
             continue
+        if not segment:
+            start = index
         segment.append(token)
     flush()
+    for script in scripts[script_index:]:
+        operands.extend(_everything_read_by(script, at_root, True))
     if any("xargs" in t or "parallel" in t for t in tokens) and any(
         _token_command_base(t) in _PATH_FORWARDING_COMMANDS for t in tokens
     ):
@@ -1223,16 +1410,27 @@ def _terminal_path_operands(tokens, text = None) -> "list[tuple[str, bool]]":
     operands.extend(_directory_change_write_targets(tokens))
     nested = _split_backticks(tokens, text)
     if nested != list(tokens):
-        operands.extend(_terminal_path_operands(nested, text))
-    if text and "(" in text:
+        operands.extend(_terminal_path_operands(nested, text, passed_on, scan_substitutions = False))
+    if scan_substitutions and text and "(" in text:
         for body in _process_substitution_bodies(text):
             try:
                 inner = shlex.split(body)
             except ValueError:
                 inner = body.split()
             if inner:
-                operands.extend(_terminal_path_operands(inner, body))
+                operands.extend(_terminal_path_operands(inner, body, True))
     return operands
+
+
+def _everything_read_by(script: str, at_root: bool, passed_on: bool) -> "list[tuple[str, bool]]":
+    lexer = shlex.shlex(script, posix = True, punctuation_chars = ";&|()")
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        tokens = script.split()
+    found = _terminal_path_operands(["cd", "/", ";"] * at_root + tokens, script, passed_on)
+    return found if at_root else [operand for operand in found if operand[0] == "/**"]
 
 
 def _process_substitution_bodies(text: str) -> "list[str]":
@@ -1374,11 +1572,15 @@ _SHELL_CONTROL_WORDS = frozenset(
 )
 
 
+_SHELL_GROUP_OPENERS = frozenset("if for while until select case {".split())
+_SHELL_GROUP_CLOSERS = frozenset("fi done esac }".split())
+
+
 def _looks_separator_for_paths(token: str) -> bool:
     return bool(token) and (all(ch in ";&|()" for ch in token) or token in _SHELL_CONTROL_WORDS)
 
 
-def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
+def _segment_path_operands(segment, at_root: bool, names_go_on) -> "list[tuple[str, bool]]":
     index = 0
     while index < len(segment):
         token = segment[index]
@@ -1426,6 +1628,14 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
         if _looks_absolute(segment[index]) and not segment[index].endswith(("/", "\\"))
         else []
     )
+    if command in _SHELLS:
+        for before, script in zip(args, args[1:]):
+            if re.fullmatch(r"-\w*c", before):
+                forwarded = names_go_on()
+                if at_root or forwarded:
+                    launched.extend(_everything_read_by(script, at_root, forwarded))
+    if at_root:
+        args = [_below_root(arg) for arg in args]
     if command in _TEST_COMMANDS:
         operands = list(launched)
         for arg in _test_command_operands(args):
@@ -1457,7 +1667,9 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
     if not (read_cmd or write_cmd or dest_last or flag_only):
         if command in _classified_terminal_commands():
             return launched
-        return launched + _unlisted_command_operands(command, args)
+        operands = launched + _unlisted_command_operands(command, args)
+        starts = ["/"] if "locate" in command else args
+        return operands + _whole_tree_below(command, args, starts, at_root, names_go_on)
     inplace = command in ("sed", "perl") and any(
         arg in _SED_INPLACE_FLAGS or arg.startswith("--in-place") or _clusters_inplace(arg)
         for arg in args
@@ -1472,7 +1684,8 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
         # `7z a out.7z src`: the archive is the first positional.
         creating = bool(args) and args[0].lower() in _SEVENZIP_WRITE_COMMANDS
         archive_from_flag = False
-        return launched + _seven_zip_operands(args, creating)
+        operands = launched + _seven_zip_operands(args, creating)
+        return operands + _whole_tree_below(command, args, args, at_root, names_go_on)
     creating = command in _PATH_ARCHIVE_COMMANDS and (
         any(
             any(mode in arg.lstrip("-") for mode in _ARCHIVE_WRITE_SHORT_MODES)
@@ -1496,11 +1709,23 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
     operands: "list[tuple[str, bool]]" = list(launched)
     positionals: "list[str]" = []
     pattern_flags = _PATTERN_SUPPLYING_FLAGS.get(command, frozenset())
+    if pattern_flags and any(
+        arg.split("=", 1)[0] in pattern_flags or arg[:2] in pattern_flags for arg in args
+    ):
+        skip = 0
+    tar_root = False
+
+    def add_flag(kind, value):
+        nonlocal tar_root
+        if command == "tar" and kind == "extract_dir":
+            tar_root = _is_filesystem_root(value)
+        _add_flag_operand(operands, kind, value, write_cmd, creating)
+
     pending_flag = None
     for index, arg in enumerate(args):
         if pending_flag is not None:
             flag, pending_flag = pending_flag, None
-            _add_flag_operand(operands, spec.get(flag), arg, write_cmd, creating)
+            add_flag(spec.get(flag), arg)
             continue
         if arg.startswith("-") and arg != "-":
             # A flag value is always consumed, even data that looks like a path (cut -d /).
@@ -1511,7 +1736,7 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
                 name = _resolved_long_flag(spec, name) or name
             kind = spec.get(name)
             if sep and kind:
-                _add_flag_operand(operands, kind, attached, write_cmd, creating)
+                add_flag(kind, attached)
                 continue
             if not sep and kind:
                 pending_flag = name
@@ -1520,7 +1745,7 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
             if flag in pattern_flags:
                 skip = 0
             if flag and value:
-                _add_flag_operand(operands, spec.get(flag), value, write_cmd, creating)
+                add_flag(spec.get(flag), value)
             elif flag:
                 pending_flag = flag
             continue
@@ -1529,7 +1754,8 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
                 skip -= 1
                 continue
             skip = 0
-        positionals.append(arg)
+        positionals.append(_below_root(arg) if tar_root else arg)
+    starts = []
     for position, arg in enumerate(positionals):
         if "=" in arg and not _looks_absolute(arg):
             arg = arg.split("=", 1)[1]
@@ -1553,7 +1779,22 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
             operands.extend((path, writing) for path in _substitution_operand_paths(arg))
             continue
         operands.append((arg, writing))
-    return operands
+        if not writing:
+            starts.append(arg)
+    if command == "tar":
+        starts, at_root = positionals, False
+    return operands + _whole_tree_below(command, args, starts, at_root, names_go_on)
+
+
+def _whole_tree_below(
+    command: str, args, starts, at_root: bool, names_go_on
+) -> "list[tuple[str, bool]]":
+    if not _reads_whole_tree(command, args, names_go_on):
+        return []
+    starts = [path for path in starts if _looks_absolute(path)]
+    if any(map(_is_filesystem_root, starts)) or (at_root and not starts):
+        return [("/**", False)]
+    return []
 
 
 def _ctor_opens_for_write(node) -> bool:
@@ -1819,6 +2060,8 @@ _WINDOWS_SPELLING_RE = re.compile(r"(?:^|[\s'\"=])[A-Za-z]:(?![:\s])|\\\\[^\\/]|
 
 
 def _lex_keeping_backslashes(text: str) -> "list[str] | None":
+    if "\\;" in text:
+        text = re.sub(r"(?<!\S)\\;", ";", text)
     try:
         lexer = shlex.shlex(text, posix = False, punctuation_chars = ";&|()")
         lexer.whitespace_split = True
@@ -1828,24 +2071,65 @@ def _lex_keeping_backslashes(text: str) -> "list[str] | None":
     return [t[1:-1] if len(t) > 1 and t[0] == t[-1] and t[0] in "\"'" else t for t in tokens]
 
 
-_ABSOLUTE_HINT_RE = re.compile(r"[/~\\]|^[A-Za-z]:")
+_ABSOLUTE_HINT_RE = re.compile(r"[/~\\]|^[A-Za-z]:|\bp?locate\b")
 
 
-# numpy.load takes a filename; other load() calls take a file object.
 _PY_QUALIFIED_READ_CALLS = {
-    "numpy": frozenset({"load"}),
-    "np": frozenset({"load"}),
+    library: frozenset(names.split())
+    for library, names in {
+        "numpy": "load",
+        "np": "load",
+        "torch": "load",
+        "joblib": "load",
+        "safetensors": "load_file safe_open",
+        "datasets": "load_dataset load_from_disk",
+        "Dataset": "from_csv from_json from_parquet from_text",
+        "pyarrow": "open_file ParquetFile",
+        "fitz": "open Document Pixmap",
+        "pymupdf": "open Document Pixmap",
+        "pdfplumber": "open",
+        "pikepdf": "open",
+        "Pdf": "open",
+        "pymupdf4llm": "to_text",
+        "docx": "Document",
+        "docx2txt": "process",
+        "pptx": "Presentation",
+        "pypdf": "PdfReader",
+        "PyPDF2": "PdfReader PdfFileReader",
+        "pypdfium2": "PdfDocument",
+        "pdfminer": "extract_text extract_pages",
+        "soundfile": "read info blocks",
+        "scipy": "read",
+        "wavfile": "read",
+        "AudioSegment": "from_wav from_mp3 from_ogg from_flv",
+        "librosa": "load stream get_duration",
+        "torchaudio": "load info",
+        "torchcodec": "AudioDecoder VideoDecoder",
+        "torchvision": "decode_image read_file read_video",
+        "cv2": "VideoCapture",
+        "whisper": "load_audio",
+        "mlx_whisper": "transcribe",
+        "mailbox": "mbox Maildir MH Babyl MMDF",
+    }.items()
+}
+_PY_QUALIFIED_WRITE_CALLS = {
+    library: frozenset({"write"}) for library in ("soundfile", "scipy", "wavfile")
 }
 _PY_MODULE_OPEN_CTORS = {"FileIO"}
 
 
-_PY_PATH_OPENING_CTORS = frozenset({"ExcelFile", "HDFStore", "File", "Dataset"})
+_PY_PATH_OPENING_CTORS = frozenset({"ExcelFile", "HDFStore", "File", "Dataset", "SoundFile"})
 
 
 _PY_INSTANCE_READ_CTORS = {
     "ConfigParser": frozenset({"read"}),
     "RawConfigParser": frozenset({"read"}),
     "SafeConfigParser": frozenset({"read"}),
+    "load_model": frozenset({"transcribe"}),
+    "WhisperModel": frozenset({"transcribe"}),
+    "PdfWriter": frozenset({"append"}),
+    "PdfMerger": frozenset({"append"}),
+    "MarkItDown": frozenset({"convert"}),
 }
 
 
@@ -1860,7 +2144,9 @@ _PY_PATH_READ_CALLS = frozenset(
     exists lexists isfile isdir islink ismount is_file is_dir is_symlink getsize getmtime
     getctime getatime listdir scandir walk iterdir glob iglob rglob samefile realpath readlink
     load_workbook from_file imageio parse iterparse chdir open_memmap memmap get_data read_image
-    loadmat
+    loadmat open_workbook read_pdf convert_from_path read_epub add_picture insert_image
+    VideoFileClip AudioFileClip scan_csv scan_parquet scan_ndjson scan_ipc read_ndjson read_ipc
+    read_avro
     """.split()
 )
 
@@ -1897,7 +2183,7 @@ _PY_PATH_WRITE_CALLS = frozenset(
 
 
 # Extended with `tools._ARCHIVE_CTOR_NAMES` in `_bind`; mode is the second argument.
-_PY_PATH_ARCHIVE_CTORS = frozenset({"TarFile", "tarfile"})
+_PY_PATH_ARCHIVE_CTORS = frozenset({"TarFile", "tarfile", "SevenZipFile"})
 
 
 # Destination is the second argument for these modules; numpy.save takes the path first.
@@ -2019,7 +2305,7 @@ _PY_PATH_KWARGS_BY_CALL = {
     "read": ("filenames",),
     "open": ("fp",),
     "imread": ("fname",),
-    "load": ("file",),
+    "load": ("file", "uri", "f"),
     "glob": ("pathname", "root_dir"),
     "iglob": ("pathname", "root_dir"),
     "listdir": ("path",),
@@ -2027,6 +2313,13 @@ _PY_PATH_KWARGS_BY_CALL = {
     "walk": ("top",),
     "read_excel": ("io",),
     "make_archive": ("root_dir", "base_dir"),
+    "Document": ("docx",),
+    "Presentation": ("pptx",),
+    "PdfReader": ("stream",),
+    "extract_text": ("pdf_file",),
+    "convert_from_path": ("pdf_path",),
+    "transcribe": ("audio",),
+    "load_dataset": ("data_files", "data_dir"),
 }
 
 
@@ -2101,7 +2394,10 @@ def _python_module_aliases(tree) -> dict:
     for node in _tree_nodes(tree):
         if isinstance(node, ast.ImportFrom):
             for entry in node.names:
-                if entry.asname and entry.name in _PY_MODULE_PATH_RECEIVERS:
+                if entry.asname and (
+                    entry.name in _PY_MODULE_PATH_RECEIVERS
+                    or entry.name in _PY_QUALIFIED_READ_CALLS
+                ):
                     aliases[entry.asname] = entry.name
             continue
         # `stream = io` aliases a module; resolved after the walk since the import may come later.
@@ -2142,8 +2438,8 @@ def _chained_instance_reader_methods(receiver, module_aliases: "dict | None" = N
 
 
 # ZipFile.write and TarFile.add read from disk, unlike f.write(data).
-_PY_ARCHIVE_SOURCE_CALLS = frozenset({"write", "add"})
-_PY_ARCHIVE_MEMBER_CTORS = frozenset({"ZipFile", "TarFile"})
+_PY_ARCHIVE_SOURCE_CALLS = frozenset({"write", "writeall", "add"})
+_PY_ARCHIVE_MEMBER_CTORS = frozenset({"ZipFile", "TarFile", "SevenZipFile"})
 
 
 def _python_archive_ctor_names(tree) -> "set[str]":
@@ -2230,19 +2526,25 @@ def _python_instance_reader_names(tree) -> dict:
     return names
 
 
-def _python_qualified_read_aliases(tree) -> "set[str]":
-    aliases: "set[str]" = set()
+def _python_qualified_names(tree) -> "dict[str, tuple[str, str]]":
+    names: "dict[str, tuple[str, str]]" = {}
     for node in _tree_nodes(tree):
         if not isinstance(node, ast.ImportFrom):
             continue
-        module = (node.module or "").split(".")[0]
-        readers = _PY_QUALIFIED_READ_CALLS.get(module)
-        if not readers:
-            continue
+        library = (node.module or "").split(".")[0]
+        reads = _PY_QUALIFIED_READ_CALLS.get(library, ())
+        writes = _PY_QUALIFIED_WRITE_CALLS.get(library, ())
         for entry in node.names:
-            if entry.name in readers:
-                aliases.add(entry.asname or entry.name)
-    return aliases
+            if entry.name in reads or entry.name in writes:
+                names[entry.asname or entry.name] = (library, entry.name)
+    return names
+
+
+def _python_receiver_library(receiver, module_aliases) -> str:
+    while isinstance(receiver, ast.Attribute):
+        receiver = receiver.value
+    root = getattr(receiver, "id", "")
+    return module_aliases.get(root, root)
 
 
 # Filesystem ops only on a path receiver: `text.replace(a, b)` touches no file.
@@ -2405,6 +2707,8 @@ def _sequence_elements(node, containers) -> "list":
         return []
     if isinstance(node, (ast.List, ast.Tuple)):
         return list(node.elts)
+    if isinstance(node, ast.Dict):
+        return [e for value in node.values for e in _sequence_elements(value, containers)]
     if isinstance(node, ast.Name) and node.id in containers:
         return [ast.Constant(value = path) for path in containers[node.id]]
     return [node]
@@ -2439,7 +2743,7 @@ def _python_fileinput_readers(tree) -> "set[str]":
     return names
 
 
-def _python_literal_containers(tree) -> dict:
+def _python_container_nodes(tree) -> dict:
     containers: dict = {}
     for node in _tree_nodes(tree):
         if isinstance(node, ast.AnnAssign) and node.value is not None:
@@ -2448,12 +2752,11 @@ def _python_literal_containers(tree) -> dict:
             targets, value = node.targets, node.value
         else:
             continue
-        paths = _literal_container_paths(value)
-        if not paths:
+        if not isinstance(value, (ast.List, ast.Tuple, ast.Dict)):
             continue
         for target in targets:
             if isinstance(target, ast.Name):
-                containers.setdefault(target.id, []).extend(paths)
+                containers.setdefault(target.id, []).append(value)
     return containers
 
 
@@ -2504,9 +2807,101 @@ def _exact_indexed_path(target, containers, index: int) -> "str | None":
     return value if _looks_absolute(value) else None
 
 
+_PY_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+
+
+def _python_opens_printed(tree, prints, opened, module_aliases) -> bool:
+    nodes = list(_tree_nodes(tree))
+    functions: dict = {}
+    home: dict = {}
+    local: set = set()
+    for node in nodes:
+        inside, targets = [], []
+        if isinstance(node, _PY_FUNCTIONS):
+            functions.setdefault(getattr(node, "name", node), []).append(node)
+            inside = ast.iter_child_nodes(node)
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            inside, targets = node.body, [node.target]
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            inside, targets = node.body, [w.optional_vars for w in node.items if w.optional_vars]
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            inside, targets = ast.iter_child_nodes(node), [loop.target for loop in node.generators]
+        elif isinstance(node, ast.ClassDef):
+            starts = [f for f in node.body if getattr(f, "name", "") == "__init__"]
+            functions.setdefault(node.name, []).extend(starts)
+        for part in (*inside, *targets):
+            home.update(dict.fromkeys(ast.walk(part), node))
+        local.update((node, getattr(p, "id", None)) for part in targets for p in ast.walk(part))
+
+    def in_function(node):
+        node = home.get(node)
+        while node and not isinstance(node, _PY_FUNCTIONS):
+            node = home.get(node)
+        return node
+
+    for node in nodes:
+        if isinstance(node, ast.arg):
+            local.add((home.get(node), node.arg))
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            local.add((in_function(node), node.id))
+
+    def named(node):
+        while isinstance(node, (ast.Subscript, ast.Starred)):
+            node = node.value
+        if isinstance(node, ast.Attribute) and getattr(node.value, "id", "") not in module_aliases:
+            return "." + node.attr
+        if not isinstance(node, ast.Name):
+            return node
+        place = home.get(node)
+        while place and (place, node.id) not in local:
+            place = home.get(place)
+        return place, node.id
+
+    def parts(node) -> set:
+        return set(map(named, ast.walk(node)))
+
+    moves = []
+    for node in nodes:
+        source = getattr(node, "value", getattr(node, "iter", getattr(node, "context_expr", None)))
+        target = getattr(node, "target", getattr(node, "optional_vars", None))
+        stored = [
+            piece
+            for goal in getattr(node, "targets", [target])
+            for piece in (ast.walk(goal) if goal else ())
+            if isinstance(getattr(piece, "ctx", None), ast.Store)
+        ]
+        if source and stored:
+            left = [(in_function(piece), getattr(piece, "id", None)) for piece in stored]
+            moves.append((parts(source), [*map(named, stored), *left]))
+        function = in_function(node)
+        if isinstance(node, (ast.Return, ast.Yield, ast.YieldFrom)) and source and function:
+            name = getattr(function, "name", "")
+            moves.append((parts(source), [(None, name), "." + name]))
+        if not isinstance(node, ast.Call):
+            continue
+        given = [*node.args, *(keyword.value for keyword in node.keywords)]
+        if getattr(node.func, "attr", "") in ("append", "extend", "add", "insert", "update"):
+            moves.extend((parts(value), [named(node.func.value)]) for value in given)
+        for index, called in enumerate((node.func, *node.args)):
+            name = getattr(called, "attr", getattr(called, "id", called))
+            for function in functions.get(name, ()):
+                names = [arg.arg for arg in (*function.args.posonlyargs, *function.args.args)]
+                pairs = zip(names[names[:1] == ["self"] :], node.args[index:])
+                pairs = [*pairs, *((keyword.arg, keyword.value) for keyword in node.keywords)]
+                moves.extend((parts(value), [(function, name)]) for name, value in pairs)
+
+    reached, before = set(prints), 0
+    while len(reached) > before:
+        before = len(reached)
+        for source, targets in moves:
+            if not reached.isdisjoint(source):
+                reached.update(targets)
+    return any(not reached.isdisjoint(parts(node)) for node in opened)
+
+
 def _python_path_operands(tree) -> "list[tuple[str, bool]]":
     ctors, joins = _python_path_fold_aliases(tree)
-    qualified_readers = _python_qualified_read_aliases(tree)
+    qualified_names = _python_qualified_names(tree)
     instance_readers = _python_instance_reader_names(tree)
     bindings = _python_path_bindings(tree, ctors, joins)
     rebound = bindings.get(_REBOUND_PATHS_KEY) or {}
@@ -2517,15 +2912,37 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
     archive_ctors = _python_archive_ctor_names(tree)
     path_objects = _python_path_object_names(tree, ctors)
     archive_objects = _python_archive_object_names(tree, archive_aliases, archive_ctors)
-    containers = _python_literal_containers(tree)
+    container_nodes = _python_container_nodes(tree)
+    containers = {
+        name: paths
+        for name, nodes in container_nodes.items()
+        if (paths := [path for node in nodes for path in _literal_container_paths(node)])
+    }
     fileinput_readers = _python_fileinput_readers(tree)
     operands: "list[tuple[str, bool]]" = []
+    prints: list = []
+    opened: list = []
+
+    def is_root(node) -> bool:
+        return _is_filesystem_root(_folded_path(node, bindings, ctors, joins) or "")
+
+    at_root = any(
+        "chdir" in (getattr(node.func, "attr", ""), getattr(node.func, "id", ""))
+        and any(map(is_root, node.args[:1]))
+        for node in _tree_nodes(tree)
+        if isinstance(node, ast.Call)
+    )
 
     def add_subprocess_operands(call) -> None:
         """Shell operand scanning judges `cp a /etc/b` a write, not a read."""
         words: "list[str]" = []
+        keywords = _call_keywords(call)
+        root_cwds = {k.value for k in keywords if k.arg == "cwd" and is_root(k.value)}
+        argv = [*call.args, *(k.value for k in keywords if k.arg in ("args", "cmd", "command"))]
         for argument in (*call.args, *(k.value for k in call.keywords)):
             for piece in ast.walk(argument):
+                if piece in root_cwds:
+                    continue
                 if isinstance(piece, ast.Constant) and isinstance(piece.value, str):
                     words.extend(_shell_words(piece.value))
                 elif isinstance(piece, ast.Name):
@@ -2536,17 +2953,17 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
                     for path in rebound.get(piece.id, ()):
                         words.extend(_shell_words(path))
         # `executable =` launches that binary; argv[0] is only the child's name for itself.
-        for keyword in _call_keywords(call):
+        for keyword in keywords:
             if keyword.arg == "executable":
                 add(keyword.value, False)
-        head = call.args[0] if call.args else None
+        head = argv[0] if argv else None
         if isinstance(head, (ast.List, ast.Tuple)) or (
             isinstance(head, ast.Name) and head.id in containers
         ):
             argv0 = next(iter(_sequence_elements(head, containers)), None)
             if argv0 is not None:
                 add(argv0, False)
-        elements = _sequence_elements(call.args[0], containers) if call.args else []
+        elements = _sequence_elements(head, containers) if head else []
         literals = [
             e.value for e in elements if isinstance(e, ast.Constant) and isinstance(e.value, str)
         ]
@@ -2557,16 +2974,22 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
             ):
                 operands.extend(_inline_code_operands(literals[index + 1]))
         if words:
-            from_command = _terminal_path_operands(words)
-            operands.extend(from_command)
-            if not any(
-                _token_command_base(word) in _classified_terminal_commands() for word in words
-            ):
+            command = ["cd", "/", ";"] + words if at_root or root_cwds else words
+            operands.extend(_terminal_path_operands(command))
+            bases = set(map(_token_command_base, words))
+            if any(_listing_actions(base, words) for base in bases):
+                if ("/**", False) in _terminal_path_operands(command, passed_on = True):
+                    prints.append(call)
+            opened.extend(argv)
+            if _opens_listed_files(words):
+                opened.extend(k.value for k in keywords if k.arg in ("stdin", "input"))
+            if _classified_terminal_commands().isdisjoint(bases):
                 operands.extend((word, False) for word in words if _looks_absolute(word))
 
     def add(node, writing: bool) -> None:
         if node is None:
             return
+        opened.append(node)
         if isinstance(node, ast.NamedExpr):
             node = node.value
         if isinstance(node, ast.Starred):
@@ -2609,9 +3032,12 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
         func = node.func
         if isinstance(func, ast.Attribute):
             name = func.attr
+            library = _python_receiver_library(func.value, module_aliases)
         elif isinstance(func, ast.Name):
             # `from io import open as fopen` leaves a plain Name in no table; resolve it back.
-            name = function_aliases.get(func.id, func.id)
+            library, name = qualified_names.get(
+                func.id, ("", function_aliases.get(func.id, func.id))
+            )
         else:
             continue
         first = node.args[0] if node.args else None
@@ -2626,7 +3052,16 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
         writing_default = name in _PY_PATH_WRITE_CALLS
         if name in _PY_MODULE_OPEN_CTORS and receiver_name in _PY_MODULE_OPEN_RECEIVERS:
             add(first, _open_call_writes(node, mode_index = 1))
-        elif name in ("open", "fdopen"):
+        elif name in ("open", "fdopen") and (
+            name not in _PY_QUALIFIED_READ_CALLS.get(library, ())
+            or _ctor_opens_for_write(node)
+            # The import may belong to another scope, so a bare open() may be the builtin.
+            or (
+                not is_method
+                and func.id == "open"
+                and not isinstance(second, (ast.List, ast.Tuple))
+            )
+        ):
             # Method calls: mode first. Module functions (io.open, gzip.open): path first.
             receiver = receiver_name
             tail = func.value.attr if is_method and isinstance(func.value, ast.Attribute) else ""
@@ -2676,23 +3111,27 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
             )
         ):
             add(first, False)
+        elif name in _PY_QUALIFIED_WRITE_CALLS.get(library, ()):
+            writing_default = True
+            add(first, True)
         elif name in _PY_PATH_CONTENT_FIRST_CALLS:
             add(func.value if is_method else None, True)
         elif name in _PY_PATH_WRITE_CALLS:
             add(first, True)
             if is_method:
                 add(func.value, True)
+                # `table.to_csv("a.csv")` opens none of the names in the table.
+                if name in _tools._AUTO_UNSAFE_PY_WRITE_METHODS:
+                    opened.pop()
         elif is_method and (
             name in instance_readers.get(receiver_name, ())
             or name in _chained_instance_reader_methods(func.value, module_aliases)
         ):
             for element in _sequence_elements(first, containers):
                 add(element, False)
-        elif name in _PY_QUALIFIED_READ_CALLS.get(receiver_name, ()) or (
-            not is_method and name in qualified_readers
-        ):
-            # Qualified: `numpy.load` takes a path, `json/pickle/torch.load` take an open file.
-            add(first, False)
+        elif name in _PY_QUALIFIED_READ_CALLS.get(library, ()):
+            for element in (first, *_sequence_elements(first, containers)):
+                add(element, False)
         elif (name in ("input", "FileInput") and is_method and receiver_name == "fileinput") or (
             not is_method and func.id in fileinput_readers
         ):
@@ -2714,7 +3153,11 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
             # Without `dir` the file lands in the sandbox TMPDIR, which is silent.
             add(next((kw.value for kw in _call_keywords(node) if kw.arg == "dir"), None), True)
         elif name in _PY_PATH_OPENING_CTORS:
-            writing_default = _ctor_opens_for_write(node)
+            writing_default = (
+                _open_call_writes(node, mode_index = 1)
+                if name == "SoundFile"
+                else _ctor_opens_for_write(node)
+            )
             add(first, writing_default)
         elif name in _PY_PATH_READ_CALLS:
             start = len(operands)
@@ -2724,7 +3167,7 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
             if name in _PY_RECURSIVE_READ_CALLS:
                 # A recursive reader rooted at `/` descends the whole host, unlike `ls /`.
                 for path, _writing in operands[start:]:
-                    if path.rstrip("/\\") == "":
+                    if path.rstrip("/\\") == "" or (at_root and path == "."):
                         operands.append((path.rstrip("/\\") + "/**", False))
         else:
             continue
@@ -2733,12 +3176,20 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
                 add(node.args[position], False)
         for keyword in _call_keywords(node):
             if keyword.arg in _PY_PATH_KWARGS_BY_CALL.get(name, ()):
-                for element in _sequence_elements(keyword.value, containers):
-                    add(element, False)
+                given = [keyword.value]
+                if name == "load_dataset":
+                    given += container_nodes.get(getattr(keyword.value, "id", ""), ())
+                for value in given:
+                    for element in _sequence_elements(value, containers):
+                        add(element, False)
             elif keyword.arg in _PY_PATH_DEST_KWARGS:
                 add(keyword.value, True)
             elif keyword.arg in _PY_PATH_KWARGS:
                 add(keyword.value, writing_default)
+    if prints and _python_opens_printed(tree, prints, opened, module_aliases):
+        operands.append(("/**", False))
+    if at_root:
+        operands.extend([(_below_root(path), writing) for path, writing in operands])
     operands.extend(_python_directory_change_targets(tree, operands))
     return operands
 
@@ -2763,6 +3214,8 @@ def _open_call_writes(node, *, mode_index: int) -> bool:
     for kw in node.keywords or []:
         if kw.arg == "mode":
             mode = kw.value
+    if isinstance(mode, ast.Constant) and mode.value is None:
+        return False
     return _mode_arg_writes(mode)
 
 

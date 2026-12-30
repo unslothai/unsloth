@@ -64,7 +64,11 @@ if _flag in ("1", "true", "yes") or (
         if _TRUSTSTORE_VENDOR not in sys.path:
             sys.path.append(_TRUSTSTORE_VENDOR)
         import truststore
-        truststore.inject_into_ssl()
+        if "urllib3" in sys.modules or "requests" in sys.modules:
+            truststore.inject_into_ssl()
+        else:
+            import ssl
+            ssl.SSLContext = truststore.SSLContext
     except Exception:
         pass
 del _flag, _owned

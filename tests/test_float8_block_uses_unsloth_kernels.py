@@ -22,10 +22,11 @@ if U.Float8Tensor is type(None):
 
 def _weight(monkeypatch, mode, out_features, in_features):
     import torchao.float8.inference as hardware
-    from torchao.quantization import quantize_
+    from torchao.quantization import quant_api, quantize_
 
     for check in ("is_sm_at_least_89", "is_MI300"):  # quantizing itself runs on the CPU
-        monkeypatch.setattr(hardware, check, lambda: True)
+        for module in (hardware, quant_api):  # quant_api asks only when a card is visible
+            monkeypatch.setattr(module, check, lambda: True, raising = False)
     torch.manual_seed(out_features)
     layer = torch.nn.Linear(in_features, out_features, bias = False, dtype = torch.bfloat16)
     quantize_(layer, loader_utils._get_torchao_fp8_config(mode))
@@ -106,6 +107,265 @@ def test_the_codes_and_scales_are_those_of_an_fp8_repository(monkeypatch):
 def test_row_scales_stay_with_torchao(monkeypatch):
     W = _weight(monkeypatch, "row", 256, 512).weight
     assert U.float8_block_linear(torch.zeros(1, 512, dtype = torch.bfloat16), W) is None
+
+
+def test_an_eager_row_layer_runs_in_unsloths_kernel(monkeypatch):
+    layer = _weight(monkeypatch, "row", 256, 512)
+    seen = []
+
+    def kernel(X, codes, scale, bias, use_fast_accum, smallest):
+        W = layer.weight
+        assert use_fast_accum == W.mm_config.use_fast_accum
+        assert smallest == W.act_quant_kwargs.hp_value_lb
+        seen.append((codes, scale))
+        return X.to(torch.float32) @ (codes.float() * scale).t()
+
+    monkeypatch.setattr(F8, "fp8_rowwise_eager_linear", kernel)
+    X = torch.randn(2, 5, 512, dtype = torch.bfloat16)
+    layer.weight.requires_grad_(True)
+    with torch.no_grad():
+        out = loader_utils._float8_tensor_linear_forward(layer, X)
+    ((codes, scale),) = seen
+    assert codes.dtype == torch.float8_e4m3fn and codes.shape == (256, 512)
+    assert scale.shape == (256, 1)
+    want = X.float() @ layer.weight.dequantize().float().t()
+    torch.testing.assert_close(out, want, rtol = 0.02, atol = 0.02)
+    assert U.float8_row_linear(X[..., :256], layer.weight.t()) is None and len(seen) == 1
+    monkeypatch.setattr(U, "_is_compiling", lambda: True)
+    assert U.float8_row_linear(X, layer.weight) is None and len(seen) == 1
+
+
+@pytest.mark.parametrize(
+    "backend, shape, card, runs",
+    [
+        ("scaled_mm", (256, 512), (8, 9), True),
+        ("scaled_mm", (256, 512), (12, 0), True),
+        ("tensorwise", (256, 512), (12, 0), True),
+        ("scaled_mm", (250, 512), (8, 9), False),
+        ("fbgemm", (256, 512), (8, 9), False),
+        ("dequant", (256, 512), (8, 9), False),
+        ("scaled_mm", (256, 512), (9, 0), False),
+        ("scaled_mm", (256, 512), (10, 0), False),
+    ],
+)
+def test_the_row_kernel_never_decodes_the_weight(monkeypatch, backend, shape, card, runs):
+    routes, probes = [], []
+    timed = F8._fp8_eager_rows_timed.__wrapped__
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: card)
+    monkeypatch.setattr(F8, "_is_rocm_torch", lambda torch: False)
+    monkeypatch.setattr(F8, "_fp8_eager_rows_timed", lambda device: timed(torch.device("cuda", 0)))
+    monkeypatch.setattr(
+        F8, "_fp8_rowwise_direct_route", lambda *a, **k: probes.append(card) or "dequant"
+    )
+    monkeypatch.setattr(F8, "_fp8_rowwise_backend", lambda device: backend)
+    monkeypatch.setattr(
+        F8, "_fp8_rowwise_direct", lambda X, w, s, b, route, *_: routes.append(route)
+    )
+    codes = torch.zeros(shape, dtype = torch.float8_e4m3fn)
+    X = torch.zeros(1, shape[1], dtype = torch.bfloat16)
+    F8.fp8_rowwise_eager_linear(X, codes, torch.ones(shape[0], 1))
+    assert routes == ([backend] if runs else [])
+    assert bool(probes) == (card in F8._FP8_EAGER_ROWS_TIMED_ON)
+
+
+def test_an_amd_card_with_the_same_number_keeps_torchaos_launches(monkeypatch):
+    timed = F8._fp8_eager_rows_timed.__wrapped__
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (12, 0))
+    monkeypatch.setattr(F8, "_is_rocm_torch", lambda torch: False)
+    assert timed(torch.device("cuda", 0))
+    assert not timed(torch.device("cpu"))
+    monkeypatch.setattr(F8, "_is_rocm_torch", lambda torch: True)
+    assert not timed(torch.device("cuda", 0))
+
+
+@pytest.fixture
+def row_kernel_calls(monkeypatch):
+    calls = []
+
+    def multiply(X, codes, scale, bias, route, settings):
+        calls.append(codes.shape)
+        out = X.float() @ (codes.float() * scale).t()
+        return (out if bias is None else out + bias).to(X.dtype)
+
+    monkeypatch.setattr(F8, "_fp8_rowwise_direct_route", lambda *a, **k: "dequant")
+    monkeypatch.setattr(F8, "_fp8_rowwise_backend", lambda device: "scaled_mm")
+    monkeypatch.setattr(F8, "_fp8_eager_rows_timed", lambda device: True)
+    monkeypatch.setattr(F8, "_fp8_rowwise_direct", multiply)
+    return calls
+
+
+@pytest.mark.parametrize("lora", [False, True])
+@pytest.mark.parametrize("tokens", [1, 5])
+def test_every_row_layer_of_a_chain_takes_the_row_kernel(
+    monkeypatch, row_kernel_calls, lora, tokens
+):
+    from peft import LoraConfig, get_peft_model
+
+    model = torch.nn.Sequential(*[_weight(monkeypatch, "row", *s) for s in SHAPES[:2] * 3])
+    for layer in model:
+        layer.weight.requires_grad_(not lora)
+    loader_utils._enable_float8_tensor_backward(model)
+    run = [lambda X, layer = layer: layer(X) for layer in model]
+    if lora:
+        config = LoraConfig(r = 4, target_modules = [str(i) for i in range(len(model))])
+        wrapped = get_peft_model(model, config).base_model.model
+        run = [lambda X, layer = layer: U.fast_linear_forward(layer, X) for layer in wrapped]
+    X = torch.randn(2, tokens, 512, dtype = torch.bfloat16)
+    with torch.no_grad():
+        for step in run:
+            X = torch.tanh(step(X))
+    assert row_kernel_calls == [torch.Size(s) for s in SHAPES[:2] * 3]
+
+
+def test_compiled_layers_between_eager_ones_share_one_graph(monkeypatch, row_kernel_calls):
+    class Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.up = _weight(monkeypatch, "row", 512, 256)
+            self.down = _weight(monkeypatch, "row", 256, 512)
+
+        def forward(self, X):
+            return self.down(torch.tanh(self.up(X)))
+
+    blocks = torch.nn.ModuleList(Block() for _ in range(6))
+    eager = torch.nn.ModuleList(_weight(monkeypatch, "row", 256, 256) for _ in range(6))
+    loader_utils._enable_float8_tensor_backward(torch.nn.ModuleList([blocks, eager]))
+    graphs = []
+
+    def multiply(x, w, scale_a, scale_b, out_dtype, **_):
+        return ((x.float() * scale_a) @ (w.float() * scale_b)).to(out_dtype)
+
+    monkeypatch.setattr(torch, "_scaled_mm", multiply)
+    compiled = torch.compile(
+        Block.forward, dynamic = True, backend = lambda graph, _: graphs.append(graph) or graph
+    )
+    with torch.no_grad():
+        for tokens in (5, 7):
+            X = torch.randn(1, tokens, 256, dtype = torch.bfloat16)
+            for block, layer in zip(blocks, eager):
+                X = compiled(block, layer(X))
+    assert len(graphs) == 1 and len(row_kernel_calls) == 12
+
+
+@pytest.mark.parametrize("own", ["mslk on this card", "asked for", "e5m2 activations"])
+def test_layers_torchao_computes_another_way_stay_with_it(monkeypatch, row_kernel_calls, own):
+    W = _weight(monkeypatch, "row", 256, 512).weight
+    X = torch.randn(3, 512, dtype = torch.bfloat16)
+    assert U.float8_row_linear(X, W) is not None
+    if own == "mslk on this card":
+        monkeypatch.setattr(U, "_mslk_multiplies_rows", lambda device: True)
+    elif own == "asked for":
+        monkeypatch.setattr(W, "kernel_preference", "mslk")
+    else:
+        monkeypatch.setattr(W.act_quant_kwargs, "float8_dtype", torch.float8_e5m2)
+    assert U.float8_row_linear(X, W) is None
+    if own == "mslk on this card":
+        monkeypatch.setattr(W, "kernel_preference", "torch")
+        assert U.float8_row_linear(X, W) is not None
+
+
+@pytest.mark.parametrize("capability, uses", [((8, 9), False), ((9, 0), True), ((12, 0), True)])
+def test_mslk_counts_only_where_torchao_runs_it(monkeypatch, capability, uses):
+    from types import SimpleNamespace
+
+    probe = U._mslk_multiplies_rows.__wrapped__
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
+    monkeypatch.setattr(torch.ops, "mslk", SimpleNamespace(), raising = False)
+    assert not probe(torch.device("cuda", 0))
+    monkeypatch.setattr(torch.ops, "mslk", SimpleNamespace(f8f8bf16_rowwise = 1))
+    assert probe(torch.device("cuda", 0)) is uses
+
+
+@pytest.mark.parametrize("gradients", [False, True])
+def test_a_trainable_block_weight_only_generates_in_unsloths_kernel(monkeypatch, gradients):
+    layer = _weight(monkeypatch, "block", 256, 512)
+    layer.weight.requires_grad_(True)
+    ran = []
+    monkeypatch.setattr(U, "fp8_linear", lambda X, *a: ran.append("unsloth") or X)
+    monkeypatch.setattr(torch.nn.functional, "linear", lambda *a: ran.append("torchao"))
+    with torch.set_grad_enabled(gradients):
+        loader_utils._float8_tensor_linear_forward(layer, torch.zeros(2, 512, dtype = torch.bfloat16))
+    assert ran == ["torchao" if gradients else "unsloth"]
+
+
+@pytest.mark.parametrize("fast", [False, True])
+@pytest.mark.parametrize("route", ["scaled_mm", "tensorwise"])
+def test_the_accumulation_setting_of_a_layer_reaches_the_multiply(monkeypatch, route, fast):
+    used = []
+
+    class Kernel:
+        def __getitem__(self, grid):
+            return lambda *args, **kwargs: None
+
+    def multiply(
+        x,
+        w,
+        use_fast_accum = False,
+        **kwargs,
+    ):
+        used.append(use_fast_accum)
+        return torch.zeros(x.shape[0], w.shape[1], dtype = kwargs["out_dtype"])
+
+    monkeypatch.setattr(F8, "_fp8_act_quant_per_row_kernel", Kernel())
+    monkeypatch.setattr(F8, "_fp8_rowwise_rn_cast", lambda device: False)
+    monkeypatch.setattr(F8, "_fp8_unit_scale_epilogue", lambda acc, x, w, dtype: acc.to(dtype))
+    monkeypatch.setattr(torch, "_scaled_mm", multiply)
+    X = torch.zeros(3, 512, dtype = torch.bfloat16)
+    codes = torch.zeros(256, 512, dtype = torch.float8_e4m3fn)
+    F8._fp8_rowwise_direct(X, codes, torch.ones(256, 1), None, route, (fast, 0.0))
+    F8._fp8_rowwise_direct(X, codes, torch.ones(256, 1), None, route)
+    assert used == [fast, True]
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("bias", [False, True])
+@pytest.mark.parametrize("tokens", [1, 40, 5000])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_the_row_kernel_answers_like_torchao(monkeypatch, dtype, tokens, bias):
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability() < (8, 9):
+        pytest.skip("needs a card with FP8 cores")
+    if dtype == torch.float16 and F8._SCALED_MM_FP16_OUT_BROKEN:
+        pytest.skip("this torch writes wrong fp16 rows")
+    layer = _weight(monkeypatch, "row", 256, 512).to("cuda")
+    X = torch.randn(1, tokens, 512, dtype = dtype, device = "cuda")
+    X *= torch.logspace(-4, 1, tokens, device = "cuda")[:, None].to(dtype)
+    if dtype == torch.float16:
+        X[0, 0] = X[0, 0].clamp(-1, 1) * 1e-4
+        X[0, 0, 0] = 0.0001735687255859375
+    added = torch.randn(256, dtype = dtype, device = "cuda") if bias else None
+    with torch.no_grad():
+        got = U.float8_row_linear(X, layer.weight, added)
+        if got is None:
+            pytest.skip("this card uses another FP8 kernel")
+        if F8._fp8_rowwise_backend(X.device) == "tensorwise":
+            # PyTorch for Windows has no FP8 multiply with row scales, so torchao stops: compare with the plain product.
+            want = X.float() @ layer.weight.dequantize().float().t()
+            error = (got.float() - (want if added is None else want + added.float())).norm(dim = -1)
+            assert (
+                got.dtype == dtype
+                and (error <= 0.1 * want.norm(dim = -1) + 0.01 * got.float().norm(dim = -1)).all()
+            )
+            return
+        want = torch.nn.functional.linear(X, layer.weight, added)
+    assert got.dtype == want.dtype and torch.equal(got, want)
+
+
+def test_torchao_searches_for_its_kernel_package_only_once(monkeypatch):
+    import torchao.utils
+    from torchao.quantization.quantize_.workflows.float8 import float8_tensor
+
+    name = "_is_mslk_available"
+    if not hasattr(float8_tensor, name):
+        pytest.skip("this torchao does not look for mslk")
+    searches = []
+    search = lambda: bool(searches.append(1))
+    monkeypatch.setattr(torchao.utils, name, search)
+    monkeypatch.setattr(float8_tensor, name, search)
+    for _ in range(2):
+        loader_utils._remember_torchao_kernel_package()
+    assert not any(getattr(float8_tensor, name)() for _ in range(3))
+    assert getattr(torchao.utils, name) is getattr(float8_tensor, name)
+    assert len(searches) == 1
 
 
 def _placed_model(monkeypatch, layout):

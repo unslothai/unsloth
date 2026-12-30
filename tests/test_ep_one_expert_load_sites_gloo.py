@@ -203,7 +203,9 @@ def test_ep_packed_checkpoint_reads_one_expert_per_rank(fmt, packed, monkeypatch
 
 
 def test_ep_sharded_16bit_load_one_expert_per_rank():
-    pytest.importorskip("transformers.core_model_loading")
+    from transformers5_loading import require_core_model_loading
+
+    require_core_model_loading()
     results = _spawn("_case_sharded_16bit")
     assert all(r is not None and "error" not in r for r in results), results
     for rank, r in enumerate(results):

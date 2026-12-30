@@ -754,12 +754,29 @@ def _gram_broken(exc):
 _FUSED_APPLY_ENV = "UNSLOTH_MUON_FUSED_APPLY"
 _FUSED_APPLY_CALLS = {"triton": 0}
 _FUSED_APPLY_BROKEN = []
+_FUSED_APPLY_WAIT = [0, 0]
 _FUSED_APPLY_DTYPES = (torch.float32, torch.bfloat16, torch.float16)
 _FUSED_APPLY_MIN_NUMEL = 1 << 18
 
 
+def _fused_apply_failed(exc):
+    if isinstance(exc, torch.cuda.OutOfMemoryError) or "out of memory" in str(exc).lower():
+        _FUSED_APPLY_WAIT[:] = [min(2 * _FUSED_APPLY_WAIT[1], 64) or 1] * 2
+        return
+    _FUSED_APPLY_BROKEN.append(repr(exc))
+    print(f"Unsloth: Muon fused weight update failed ({exc!r}); using foreach from now on.")
+
+
+def _fused_apply_next_step():
+    left, waited = _FUSED_APPLY_WAIT
+    if waited:
+        _FUSED_APPLY_WAIT[:] = [left - 1, waited] if left else [0, 0]
+
+
 def _fused_apply_ok(device, targets):
     if device.type != "cuda" or torch.version.hip is not None or _FUSED_APPLY_BROKEN:
+        return False
+    if _FUSED_APPLY_WAIT[0]:
         return False
     if os.environ.get(_FUSED_APPLY_ENV, "1").strip().lower() in ("0", "false", "no", "off"):
         return False
@@ -1946,6 +1963,7 @@ class UnslothMuon(torch.optim.Optimizer):
         if cut:
             from ..models.shard_axes import join_missing_grads
             join_missing_grads(cut)
+        _fused_apply_next_step()
         replicas = self._half_gram_replicas()
         with replicas if replicas is not None else contextlib.nullcontext():
             for group in self.param_groups:
@@ -2902,10 +2920,7 @@ class UnslothMuon(torch.optim.Optimizer):
                         done += 1
                 except Exception as exc:
                     # A failed launch writes nothing, so this weight and the rest take the foreach path.
-                    _FUSED_APPLY_BROKEN.append(repr(exc))
-                    print(
-                        f"Unsloth: Muon fused weight update failed ({exc!r}); using foreach from now on."
-                    )
+                    _fused_apply_failed(exc)
                 # Raw launches skip the autograd version bump that in-place ops do.
                 _bump_versions(targets[:done])
                 _FUSED_APPLY_CALLS["triton"] += done

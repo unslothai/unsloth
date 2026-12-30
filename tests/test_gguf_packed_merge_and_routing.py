@@ -179,7 +179,7 @@ def _measure_in_recompute(layer, hidden, reuse):
 
     model = nn.Module()
     model.layers = nn.ModuleList([layer])
-    planner = _utils._AutoCheckpointSkip(model, model.layers, None, quiet = True)
+    planner = _utils._AutoCheckpointSkip(model, model.layers, quiet = True)
     planner.started = 0
     with torch.no_grad():
         planner._probe_pre_hook(0, layer, (hidden,))
@@ -341,7 +341,7 @@ def test_a_warm_dequant_cache_turns_the_planner_correction_off(warm_at, monkeypa
 
     model = nn.Module()
     model.layers = nn.ModuleList([nn.Linear(2, 2)])
-    planner = _utils._AutoCheckpointSkip(model, model.layers, None, quiet = True)
+    planner = _utils._AutoCheckpointSkip(model, model.layers, quiet = True)
     state = {"allocated": 1000, "kept": 100, "cached": warm_at == "start"}
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: state["allocated"])
     monkeypatch.setattr(gp, "recompute_kept_bytes", lambda device: state["kept"])
