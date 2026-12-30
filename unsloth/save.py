@@ -6643,14 +6643,13 @@ def unsloth_save_pretrained_gguf(
     ollama_success = False
     if all_file_locations:
         try:
+            model_location = os.path.basename(all_file_locations[0])
+            # An export over 50GB is split, and Ollama needs every part.
+            model_location = re.sub(r"-\d{5}(-of-\d{5}\.gguf)$", r"-*\1", model_location)
             if is_vlm_update:
-                modelfile = create_ollama_modelfile(tokenizer, base_model_name, ".")
-            else:
-                modelfile = create_ollama_modelfile(
-                    tokenizer,
-                    base_model_name,
-                    os.path.basename(all_file_locations[0]),
-                )
+                # `FROM .` takes every GGUF in the folder, and Ollama refuses to mix quantizations.
+                model_location += f"\nFROM {os.path.basename(all_file_locations[-1])}"
+            modelfile = create_ollama_modelfile(tokenizer, base_model_name, model_location)
             if modelfile is not None:
                 modelfile_location = os.path.join(gguf_directory, "Modelfile")
                 with open(modelfile_location, "w", encoding = "utf-8") as file:
@@ -7469,12 +7468,12 @@ This model was finetuned and converted to GGUF format using [Unsloth](https://gi
 
         if is_vlm and modelfile_location:
             readme_content += "\n## ⚠️ Ollama Note for Vision Models\n"
-            readme_content += "**Important:** Ollama currently does not support separate mmproj files for vision models.\n\n"
             readme_content += "To create an Ollama model from this vision model:\n"
-            readme_content += "1. Place the `Modelfile` in the same directory as the finetuned bf16 merged model\n"
-            readme_content += "3. Run: `ollama create model_name -f ./Modelfile`\n"
+            readme_content += (
+                "1. Download the `Modelfile` and the GGUF files it names into one directory\n"
+            )
+            readme_content += "2. Run: `ollama create model_name -f ./Modelfile`\n"
             readme_content += "   (Replace `model_name` with your desired name)\n\n"
-            readme_content += "This will create a unified bf16 model that Ollama can use.\n"
         elif modelfile_location:
             readme_content += "\n## Ollama\n"
             readme_content += "An Ollama Modelfile is included for easy deployment.\n"
