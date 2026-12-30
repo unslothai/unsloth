@@ -159,41 +159,44 @@ test("a turn is drawn again when only the confidence of a word changed", async (
   view.close();
 });
 
-test("Tab after deleting a word opens a fresh edit even when the next word is identical", async () => {
-  let content: TranscriptContent = { text: "meet Jon Jon tomorrow", segments: [], words: [] };
-  const edits: string[] = [];
-  const view = open(load("transcript/transcript-words.tsx").TranscriptWords, () => {
-    const spoken = spokenOf(content.text, { ...content, duration: 2 });
-    return {
-      spoken, plainText: true, fixing: true, playing: false, loaded: false, canPlay: false,
-      colorOf: () => "", nameOf: null,
-      onFix: (index: number, typed: string) => {
-        edits.push(typed);
-        content = fixWord(content, spoken, index, typed);
-      },
+const said = (text: string, speaker: string, start: number) => ({ text, speaker, start, end: start + 1 });
+for (const [where, segments] of [
+  ["in the same turn", []],
+  ["in the next turn", [said("Jon", "S0", 0), said("Jon", "S1", 1), said("tomorrow", "S0", 2)]],
+] as const)
+  test(`Tab after deleting a word opens an identical word ${where} with its own text`, async () => {
+    let content: TranscriptContent = { text: "Jon Jon tomorrow", segments: [...segments], words: [] };
+    const edits: string[] = [];
+    const view = open(load("transcript/transcript-words.tsx").TranscriptWords, () => {
+      const spoken = spokenOf(content.text, { ...content, duration: 3 });
+      return {
+        spoken, plainText: segments.length === 0, fixing: true, playing: false, loaded: false, canPlay: false,
+        colorOf: () => "", nameOf: null,
+        onFix: (index: number, typed: string) => {
+          edits.push(typed);
+          content = fixWord(content, spoken, index, typed);
+        },
+      };
+    });
+    const field = () => view.find("input")[0].props;
+    const typeAndFinish = async (value: string, key: string) => {
+      field().onChange({ target: { value } });
+      await view.settle();
+      const input = field();
+      input.onKeyDown({ key, nativeEvent: {}, stopPropagation() {}, preventDefault() {} });
+      input.onBlur();
+      await view.settle();
     };
-  });
-  const field = () => view.find("input")[0].props;
-  const typeAndFinish = async (value: string, key: string) => {
-    field().onChange({ target: { value } });
-    await view.settle();
-    const input = field();
-    input.onKeyDown({ key, nativeEvent: {}, stopPropagation() {}, preventDefault() {} });
-    input.onBlur();
-    await view.settle();
-  };
 
-  await view.settle();
-  view.find("div", { role: "group" })[0].props.onClick({
-    target: { closest: () => ({ dataset: { word: "1" } }) },
+    await view.settle();
+    view.find("div", { role: "group" })[0].props.onClick({ target: { closest: () => ({ dataset: { word: "0" } }) } });
+    await view.settle();
+    await typeAndFinish("", "Tab");
+    assert.equal(content.text, "Jon tomorrow");
+    assert.equal(field().value, "Jon");
+    await typeAndFinish("John", "Enter");
+    assert.deepEqual(edits, ["", "John"]);
+    assert.equal(content.text, "John tomorrow");
+    assert.equal(view.find("input").length, 0);
+    view.close();
   });
-  await view.settle();
-  await typeAndFinish("", "Tab");
-  assert.equal(content.text, "meet Jon tomorrow");
-  assert.equal(field().value, "Jon");
-  await typeAndFinish("John", "Enter");
-  assert.deepEqual(edits, ["", "John"]);
-  assert.equal(content.text, "meet John tomorrow");
-  assert.equal(view.find("input").length, 0);
-  view.close();
-});
