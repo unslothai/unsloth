@@ -836,8 +836,97 @@ def refuse_video_cpu_host_ram(
     raise RuntimeError(shortfall)
 
 
-def _h3_refuse_host_short_load(fam: Any, gpu_ordinal: Optional[int], **request: Any) -> None:
-    """Refuse before the eviction and the pull: a host below the generate-time RAM floor would refuse every render."""
+def _h3_card_shortfall(
+    fam: Any,
+    target: Any,
+    *,
+    lora_dense: bool = False,
+    **request: Any,
+) -> Optional[str]:
+    """Generate's own refusal price for a clip of size 0, against the whole card, not its free part."""
+    try:
+        from .video_minimax_h3 import H3_TEXT_ENCODER_BF16_GB, estimate_h3_diffusers_vram_gb
+        from .video_minimax_h3_te import h3_te_read_layers_gb
+
+        memory = snapshot_device_memory(target)
+        if memory.memory_kind != "discrete_vram" or not memory.total_mib:
+            return None
+        card = int(memory.total_mib) << 20
+
+        def dense_parts(**change: Any) -> tuple[int, bool, bool]:
+            asked = {**request, **change}
+            te_scheme, scheme = _h3_load_schemes(fam, target, **asked)
+            if asked["model_kind"] != "pipeline" and not _h3_precision_pinned_dense(
+                asked["transformer_quant"]
+            ):
+                # Only its header tells how a file is stored.
+                scheme = scheme or H3_AUTO_FALLBACK_SCHEME
+            if te_scheme is not None and scheme is not None:
+                return 0, False, False
+            need_gb = estimate_h3_diffusers_vram_gb(
+                0,
+                0,
+                0,
+                text_encoder_gb = h3_te_resident_gb(
+                    te_scheme, bf16_gb = h3_te_read_layers_gb(H3_TEXT_ENCODER_BF16_GB)
+                ),
+                transformer_gb = h3_transformer_resident_gb(scheme),
+                transformer_streamed = scheme is not None,
+                text_encoder_streamed = te_scheme is not None,
+            )
+            # Generate allows the same 0.25 GB.
+            return int((need_gb - 0.25) * 1e9), scheme is None, te_scheme is None
+
+        need, dense, te_dense = dense_parts()
+        if card >= need:
+            return None
+        speed_off = str(request["speed_mode"] or "").strip().lower() == SPEED_OFF
+        picks, advice, change = [], [], {}
+        if dense:
+            # Where Auto runs INT8, INT8 also runs with Speed Off; Auto itself stays 16-bit there.
+            change = {"transformer_quant": None, "speed_mode": None}
+            if lora_dense:
+                picks.append("this LoRA")
+                advice.append("take it out" + " and set Precision to INT8" * speed_off)
+            elif speed_off:
+                picks.append("Speed Off")
+                advice.append("set Precision to INT8")
+            elif not _h3_precision_unset(request["transformer_quant"]):
+                off = _h3_precision_pinned_dense(request["transformer_quant"])
+                picks.append("Precision Off" if off else "this Precision setting")
+                advice.append("set Precision to Auto")
+            else:
+                change = {}
+        if te_dense and not _h3_precision_unset(request["text_encoder_quant"]):
+            off = _h3_precision_pinned_dense(request["text_encoder_quant"])
+            picks.append(
+                "Text encoder precision Dense" if off else "this Text encoder precision setting"
+            )
+            advice.append("set Text encoder precision to Default")
+            change["text_encoder_quant"] = None
+        works = bool(change) and card >= dense_parts(**change)[0]
+    except Exception as exc:  # noqa: BLE001 -- failed sizing must not refuse a load
+        logger.debug("video.h3_card: size check before the download skipped: %r", exc)
+        return None
+    who = " and ".join(picks) or "this load"
+    fix = " and ".join(advice) if works else "choose a MiniMax-H3 GGUF"
+    if works and picks[0] == "Speed Off":
+        fix = f"to keep Speed Off, {fix}"
+    return (
+        f"MiniMax-H3: {who} need{'' if len(picks) > 1 else 's'} the full 16-bit "
+        f"{'model' if dense else 'text encoder'}, which does not fit this card at any video size (at least "
+        f"{need / 1024**3:.0f} GB of VRAM, this card has {card / 1024**3:.0f} GB). {fix[0].upper()}{fix[1:]}."
+    )
+
+
+def _h3_refuse_host_short_load(
+    fam: Any,
+    gpu_ordinal: Optional[int],
+    *,
+    lora_dense: Optional[bool] = False,
+    **request: Any,
+) -> None:
+    """Refuse before the eviction and the pull; ``lora_dense`` None means the LoRA file could not be read."""
     if getattr(fam, "name", None) != "minimax-h3" or request["model_kind"] not in (
         "pipeline",
         "single_file",
@@ -849,6 +938,14 @@ def _h3_refuse_host_short_load(fam: Any, gpu_ordinal: Optional[int], **request: 
             if gpu_ordinal is None
             else resolve_diffusion_device_target(ordinal = gpu_ordinal)
         )
+        shortfall = (
+            None
+            if lora_dense is None
+            else _h3_card_shortfall(fam, target, lora_dense = lora_dense, **request)
+        )
+        if shortfall is not None:
+            logger.error("video.h3_card: refusing load: %s", shortfall)
+            raise RuntimeError(shortfall)
         shortfall = _h3_preload_host_shortfall(target)
         if shortfall is None:
             shortfall = _h3_large_pc_shortfall(fam, target, **request)
@@ -10498,6 +10595,7 @@ class VideoBackend:
                     _h3_refuse_host_short_load(
                         fam,
                         kwargs.get("gpu_ordinal"),
+                        lora_dense = True,
                         transformer_quant = kwargs["transformer_quant"],
                         text_encoder_quant = kwargs.get("text_encoder_quant"),
                         speed_mode = kwargs.get("speed_mode"),
@@ -13539,6 +13637,7 @@ class VideoBackend:
             headers = video_lora.refuse_unusable_loras(fam, loras, hf_token, lora_task)
             transformer_quant = video_lora.dense_transformer_quant(fam, transformer_quant, loras)
             asked_quant = transformer_quant
+            lora_unread: list = []
             transformer_quant = video_lora.planned_side_branch_quant(
                 fam,
                 transformer_quant,
@@ -13546,6 +13645,7 @@ class VideoBackend:
                 hf_token = hf_token,
                 task = lora_task,
                 headers = headers,
+                on_unread = lambda: lora_unread.append(True),
             )
             if (
                 transformer_quant != asked_quant
@@ -13557,6 +13657,7 @@ class VideoBackend:
                     _h3_refuse_host_short_load(
                         fam,
                         load_kwargs.get("gpu_ordinal"),
+                        lora_dense = None if lora_unread else True,
                         transformer_quant = transformer_quant,
                         text_encoder_quant = text_encoder_quant,
                         speed_mode = load_kwargs.get("speed_mode"),

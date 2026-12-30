@@ -61,7 +61,7 @@ class TestDiffusionArchitectures:
     def test_an_image_arch_this_host_cannot_build_promises_no_page(self, monkeypatch):
         import core.inference.diffusion_engine_router as router
 
-        monkeypatch.setattr(router, "family_buildable_here", lambda fam, *, model_kind: False)
+        monkeypatch.setattr(router, "family_buildable_here", lambda fam, *, model_kind, **_: False)
         out = "error loading model: unknown model architecture: 'qwen_image21'"
         msg = _classify(out, "/models/qwen-image-2.1-Q4_K_M.gguf", "unsloth/Qwen-Image-2.1-GGUF")
         assert "qwen_image21" in msg
