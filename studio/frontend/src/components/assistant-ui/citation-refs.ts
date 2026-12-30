@@ -229,9 +229,11 @@ function contradicts(
 const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
 const QUANTITY = /^\p{N}/u;
-const REFERS_BACK = /(?<!\p{L})(?:its?|s?he|his|hers?|this|they|these|their|same)(?!\p{L})/iu;
+const REFERS_BACK = /(?<!\p{L})(?:its?|s?he|his|hers?|this|they|these|their|same|former|latter)(?!\p{L})/iu;
 // REFERS_BACK and COMMON are English; elsewhere "elle" would read as a name.
 const ENGLISH = /\b(?:the|and|are|has|have|with|from|costs?)\b/i;
+/** "$25" supports "less than $45". */
+const BOUND = /\b(?:than|under|below|over|above|up to|at (?:least|most)|within|exceeds?)\b/i;
 const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{L}+)?/gu;
 
 /** "$", "%" or "hour" for each amount: 100 API calls say nothing about a price. */
@@ -277,7 +279,7 @@ function givesAnotherNumber(
   const [number] = numbers;
   if (numbers.length !== 1 || !QUANTITY.test(number!) || !passage.terms.has(number!))
     return false;
-  if (!ENGLISH.test(claim)) return false;
+  if (!ENGLISH.test(claim) || BOUND.test(claim)) return false;
   const [unit] = units(claim);
   // A year places a claim in time, as a heading does.
   if (/^(?:19|20)\d\d$/.test(number!) && !/\p{Sc}/u.test(unit!)) return false;
