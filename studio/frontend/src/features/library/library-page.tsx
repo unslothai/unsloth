@@ -513,8 +513,22 @@ function LibraryView({
     const folder = destination
       ? (folderById.get(destination)?.name ?? t("library.toast.folderFallback"))
       : null;
+    // All lists files alongside their folders. Moving a selected ancestor
+    // already moves the file, so a second update would pull it out.
+    const movingFolders = new Set<string>();
+    for (const target of targets) {
+      if (target.kind === "folder") movingFolders.add(target.folder.id);
+    }
+    const roots = targets.filter((target) => {
+      let parent = target.kind === "item" ? target.item.folderId : target.folder.parentId;
+      for (let depth = 0; parent && depth < folderById.size; depth++) {
+        if (movingFolders.has(parent)) return false;
+        parent = folderById.get(parent)?.parentId ?? null;
+      }
+      return true;
+    });
     const results = await Promise.allSettled(
-      targets.map((target) =>
+      roots.map((target) =>
         target.kind === "item"
           ? patchItem(target.item.id, { folderId: destination })
           : patchFolder(target.folder.id, { parentId: destination }),
