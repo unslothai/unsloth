@@ -509,6 +509,8 @@ def _cpu_backend_threads() -> int:
 
 # The port is reserved, released, then bound by the server; another process can bind it in between.
 _START_ATTEMPTS = 3
+# SIGILL as Popen and as a shell report it, and the Windows status, unsigned or signed.
+_ILLEGAL_INSTRUCTION = frozenset((-4, 132, 0xC000001D, 0xC000001D - (1 << 32)))
 # The same pattern as lemonade_server._PORT_TAKEN (a test keeps the two equal).
 _PORT_TAKEN = re.compile(
     r"address already in use|eaddrinuse|only one usage of each socket address|errno 98\b|errno 48\b"
@@ -836,6 +838,13 @@ class AudioCppServer:
                         f"The audio runtime could not start on the {self.backend.upper()} backend "
                         "because no usable GPU is visible. Choose CPU for the audio device in "
                         "Unsloth Studio, or set UNSLOTH_AUDIO_CPP_BACKEND=cpu." + last,
+                        failure,
+                    )
+                if self.process.poll() in _ILLEGAL_INSTRUCTION:
+                    raise AudioCppUnavailableError(
+                        "This computer's processor is too old for the audio runtime: it lacks instructions the "
+                        "runtime uses (AVX2, in Intel processors since 2013). The model file is fine, and chat "
+                        "models are not affected." + last,
                         failure,
                     )
                 raise AudioCppUnavailableError(

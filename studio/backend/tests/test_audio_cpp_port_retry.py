@@ -25,6 +25,8 @@ FAKE_SERVER = textwrap.dedent(
         log.write(f"{cfg['port']}\n")
     if os.environ.get("FAKE_BROKEN"):
         sys.exit("error: tensor 'blk.0.attn_q.weight' has the wrong shape")
+    if os.environ.get("FAKE_OLD_PROCESSOR"):
+        os._exit(-1073741795) if os.name == "nt" else os.kill(os.getpid(), 4)  # illegal instruction
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a): pass
@@ -70,6 +72,7 @@ def fake(tmp_path, monkeypatch):
     monkeypatch.setattr(srv, "select_backend", lambda binary, force_cpu: "cpu")
     monkeypatch.setenv("FAKE_STARTS", str(starts))
     monkeypatch.delenv("FAKE_BROKEN", raising = False)
+    monkeypatch.delenv("FAKE_OLD_PROCESSOR", raising = False)
 
     taken: list[socket.socket] = []
     state = types.SimpleNamespace(steal = 0, taken = taken, starts = starts, dirs = [])
@@ -124,6 +127,15 @@ def test_any_other_early_exit_fails_at_once(fake, monkeypatch):
     monkeypatch.setenv("FAKE_BROKEN", "1")
     with pytest.raises(srv.AudioCppUnavailableError, match = "wrong shape"):
         srv.AudioCppServer.start(MODEL, "/models/fake.gguf")
+    assert len(_ports(fake)) == 1
+
+
+def test_a_processor_without_the_needed_instructions_is_named_not_the_model_file(fake, monkeypatch):
+    """audiocpp_server ended with SIGILL on a Xeon E5-2670, and Studio blamed the model file."""
+    monkeypatch.setenv("FAKE_OLD_PROCESSOR", "1")
+    with pytest.raises(srv.AudioCppUnavailableError, match = "processor is too old") as err:
+        srv.AudioCppServer.start(MODEL, "/models/fake.gguf")
+    assert "incomplete" not in str(err.value)
     assert len(_ports(fake)) == 1
 
 
