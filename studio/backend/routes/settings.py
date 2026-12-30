@@ -4837,6 +4837,7 @@ class RemoteAccessResponse(BaseModel):
     block_reason: Optional[str] = None
     password_pending: bool = False
     streaming_supported: bool = True
+    waiting_for_address: bool = False
 
 
 def _require_ui_session(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
