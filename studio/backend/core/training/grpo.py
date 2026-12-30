@@ -542,18 +542,137 @@ def _trailing_fraction(text: str, number_end: int) -> Optional[tuple[int, Option
     return None
 
 
-# Matched against a whole factor, so a subexpression never replaces a sum.
 _DECIMAL = r"(?:\d+(?:\.\d+)?|\.\d+)"
-_ROOT_OR_PI = _re.compile(
-    rf"([+-]?)\s*(?:({_DECIMAL})\s*(?:[×*·]|\\times|\\cdot)?\s*)?"
-    rf"(?:(?:\\pi|π|pi)|(?:\\sqrt|sqrt|√)\s*"
-    rf"(?:\{{\s*(-?{_DECIMAL})\s*\}}|\(\s*(-?{_DECIMAL})\s*\)|(-?{_DECIMAL})))"
+_ROOT_TOKEN = _re.compile(
+    rf"\s*(?:(?P<number>{_DECIMAL})|(?P<root>\\sqrt(?:\s*\[\s*\d+\s*\])?|sqrt|√)|(?P<pi>\\pi|pi|π)|(?P<pair>\\[dt]?(?:frac|binom))"
+    r"|(?P<times>[×*·]|\\times|\\cdot)|(?:\\left\s*|\\right\s*)?(?P<mark>[-+/^(){}]))\s*"
 )
+
+
+def _binomial(n: float, k: float) -> float:
+    # A completion chooses these numbers: math.comb of huge ones would never return.
+    if not (0 <= n <= 10000 and 0 <= k <= 10000 and n == int(n) and k == int(k)):
+        raise ValueError("not a number")
+    value = math.comb(int(n), int(k))
+    if value.bit_length() > 1000:
+        raise ValueError("not a number")
+    return float(value)
+
+
+class _RootExpression:
+    """Reads a whole answer such as 2√2 + 4 or \\binom{16}{10}. ValueError for anything else in it."""
+
+    def __init__(self, text: str):
+        self.tokens, end = [], 0
+        while end < len(text):
+            match = _ROOT_TOKEN.match(text, end)
+            if not match:
+                raise ValueError("not a number")
+            kind = match.lastgroup
+            self.tokens.append((match[kind] if kind == "mark" else kind, match[kind]))
+            end = match.end()
+        self.tokens.append((None, ""))
+        self.at = self.depth = 0
+
+    def take(self, *kinds):
+        kind = self.tokens[self.at][0]
+        if kind is None or kind not in kinds:
+            return None
+        self.at += 1
+        return kind
+
+    def need(self, kind: str):
+        if not self.take(kind):
+            raise ValueError("not a number")
+
+    def value(self) -> float:
+        value = self.sum()
+        if self.tokens[self.at][0] is not None:
+            raise ValueError("not a number")
+        return value
+
+    def sum(self) -> float:
+        self.depth += 1
+        if self.depth > 8:
+            raise ValueError("not a number")
+        value = self.signed_term()
+        while sign := self.take("+", "-"):
+            value += self.term() if sign == "+" else -self.term()
+        self.depth -= 1
+        return value
+
+    def signed_term(self) -> float:
+        return -self.term() if self.take("+", "-") == "-" else self.term()
+
+    def term(self) -> float:
+        value = self.product(False)
+        while operator := self.take("times", "/"):
+            sign = -1 if self.take("+", "-") == "-" else 1
+            factor = sign * self.product(operator == "/")
+            value = value * factor if operator == "times" else value / factor
+        return value
+
+    def product(self, divisor: bool) -> float:
+        """Factors without a sign between them: √3/2π is √3/(2π)."""
+        value = self.power()
+        while (kind := self.tokens[self.at][0]) in ("root", "pi", "("):
+            # Two readings: 1/2(√5 + 1). Repeated value: 2√3 (3.46).
+            if kind == "(" and (divisor or self.tokens[self.at + 2][0] == ")"):
+                raise ValueError("not a number")
+            value *= self.power()
+        return value
+
+    def power(self) -> float:
+        value = self.factor()
+        if self.take("^"):
+            braced = self.take("{")
+            sign = -1 if self.take("-") else 1
+            self.need("number")
+            value **= sign * int(self.tokens[self.at - 1][1])
+            if braced:
+                self.need("}")
+        return value
+
+    def group(self, close: str) -> float:
+        value = self.sum()
+        self.need(close)
+        return value
+
+    def factor(self) -> float:
+        kind, text = self.tokens[self.at]
+        self.at += 1
+        if kind == "number":
+            return float(text)
+        if kind == "pi":
+            return math.pi
+        if kind in ("(", "{"):
+            return self.group(")" if kind == "(" else "}")
+        if kind == "pair":
+            self.need("{")
+            top = self.group("}")
+            self.need("{")
+            bottom = self.group("}")
+            return top / bottom if text.endswith("frac") else _binomial(top, bottom)
+        if kind != "root":
+            raise ValueError("not a number")
+        if opened := self.take("(", "{"):
+            inside = self.group(")" if opened == "(" else "}")
+        else:
+            sign = -1 if self.take("-") else 1
+            self.need("number")
+            inside = sign * float(self.tokens[self.at - 1][1])
+            # √2π has two readings.
+            if text == "√" and self.tokens[self.at][0] == "pi":
+                raise ValueError("not a number")
+        index = int(text.partition("[")[2].strip("] ") or 2)
+        if inside < 0:
+            return -((-inside) ** (1 / index)) if index % 2 else math.nan
+        return math.sqrt(inside) if index == 2 else inside ** (1 / index)
 
 
 def _root_or_pi_number(text: str):
     """False for unsupported symbolic expressions, None for invalid real values."""
-    markers = ("sqrt", "√", "pi", "π")
+    markers = ("sqrt", "√", "pi", "π", "binom")
     if not any(mark in text for mark in markers):
         return parse_number(text)
     # Closing prose or a lone "\]" may follow the answer line.
@@ -570,8 +689,7 @@ def _root_or_pi_number(text: str):
     answer = _re.split(r"[:=]|####|\banswer is\b", answer, flags = _re.I)[-1].strip()
     if not any(mark in answer for mark in markers):
         return parse_number(text)
-    if len(answer) > 256:
-        return False
+    too_long = len(answer) > 256
     for left, right in (
         ("$$", "$$"),
         ("$", "$"),
@@ -582,42 +700,21 @@ def _root_or_pi_number(text: str):
         if answer.startswith(left) and answer.endswith(right):
             answer = answer[len(left) : -len(right)].strip()
     answer = answer.replace(r"\,", " ")
-    fraction = _re.fullmatch(r"([+-]?)\s*\\[dt]?frac\s*\{(.+)\}\s*\{(.+)\}", answer)
-    if fraction:
-        sign, top, bottom = fraction.groups()
-    else:
-        top, slash, bottom = answer.partition("/")
-        sign = ""
-        if not slash:
-            bottom = "1"
-    if removed_unit and not bottom.strip():
-        bottom = "1"
-
-    def factor(part):
-        part = part.strip()
-        if _re.fullmatch(rf"[+-]?{_DECIMAL}", part):
-            return float(part)
-        match = _ROOT_OR_PI.fullmatch(part)
-        if not match:
-            return False
-        prefix, scale, braced, parenthesized, bare = match.groups()
-        root = braced or parenthesized or bare
-        value = math.pi if root is None else math.sqrt(float(root))
-        return (-1 if prefix == "-" else 1) * float(scale or 1) * value
-
+    if removed_unit:
+        # "\pi/cm^2" has lost its divisor.
+        answer = _re.sub(r"\{\s*\}$", "{1}", answer.rstrip("/ "))
     try:
-        a, b = factor(top), factor(bottom)
-        if a is False or b is False:
-            # Plain "pi" can also occur in prose ("spin", "pi is about 3.14").
-            if not any(mark in answer for mark in ("sqrt", "√", r"\pi", "π")):
-                return parse_number(text)
-            return False
-        if not b or not math.isfinite(b):
-            return None
-        value = (-a if sign == "-" else a) / b
-        return value if math.isfinite(value) else None
-    except ValueError:
+        if too_long:
+            raise ValueError("not a number")
+        value = _RootExpression(answer).value()
+    except (ValueError, IndexError):
+        # Plain "pi" and "binom" also occur in prose ("spin", "the binomial theorem").
+        if not any(mark in answer for mark in ("sqrt", "√", r"\pi", "π")):
+            return parse_number(text)
+        return False
+    except (ZeroDivisionError, OverflowError):
         return None
+    return value if math.isfinite(value) else None
 
 
 def _numeric_answer(value: Any, mode: str) -> str:
