@@ -43,6 +43,8 @@ import {
   localReasoningEffort,
   persistLocalReasoningEffort,
   persistReasoningEnabled,
+  pinnedReasoningEnabled,
+  reasoningDefaultOnLoad,
 } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import type { ModelSelectorChangeMeta } from "@/features/model-picker/components/model-selector/types";
@@ -7139,6 +7141,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         : globalReasoningEffortSaved
           ? null
           : state.reasoningEffortDefault;
+      // A saved chat without a Thinking choice, and no preference: the loaded model's own default.
+      const thinkingOfModel =
+        stored !== null && checkpoint && !isExternalModelId(checkpoint) && state.supportsReasoning &&
+        loadOptionalBool(CHAT_REASONING_ENABLED_KEY) === null
+          ? (pinnedReasoningEnabled(checkpoint) ?? reasoningDefaultOnLoad(checkpoint, true))
+          : undefined;
       for (const key of THREAD_SCOPED_SETTING_KEYS) {
         if (heldFields.has(key)) {
           if (isClampedPillKey(key) && heldPills[key] !== undefined) {
@@ -7195,6 +7203,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           ? begun[key]
           : key === "reasoningEffort" && stored?.[key] === undefined && effortOfModel
             ? effortOfModel
+            : key === "reasoningEnabled" && stored?.[key] === undefined && thinkingOfModel !== undefined
+            ? thinkingOfModel
             : firstSetThreadScopedValue(
                 stored?.[key],
                 npuPillDefault(checkpoint, key),

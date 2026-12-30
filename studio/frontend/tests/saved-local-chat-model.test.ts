@@ -93,6 +93,30 @@ test("a model that the server lets go and loads again keeps the chat's Thinking"
   assert.equal(thinkingAfter("large-off", "unsloth/Qwen3.8-27B-GGUF", { reasoningEnabled: false }), false);
 });
 
+test("a chat saved without a Thinking choice takes the loaded model's default when it is opened", async () => {
+  const { applyActiveModelStatusToStore } = await import("../src/features/chat/lib/apply-inference-status-to-store.ts");
+  const store = () => useChatRuntimeStore.getState();
+  const opened = (model: string, saved: { reasoningEnabled?: boolean }) => {
+    store().setCheckpoint(CLOUD, null);
+    useChatRuntimeStore.setState({ activeThreadId: "cloud", reasoningEnabled: true });
+    store().applyThreadScopedSettings("cloud", { reasoningEnabled: true });
+    const chat = `${model}-${saved.reasoningEnabled}`;
+    useChatRuntimeStore.setState({ activeThreadId: chat });
+    store().clearCheckpoint({ persist: false, preserveChatRuns: true });
+    store().setCheckpoint(model, "UD-Q4_K_XL");
+    applyActiveModelStatusToStore(
+      { active_model: model, gguf_variant: "UD-Q4_K_XL", is_gguf: true, supports_reasoning: true, loaded: [model], loading: [] } as never,
+      { previousCheckpoint: "", adoptingExistingServerModel: true },
+    );
+    store().applyThreadScopedSettings(chat, { toolsEnabled: true, ...saved });
+    return store().reasoningEnabled;
+  };
+  const small = "unsloth/Qwen3.5-2B-GGUF";
+  const large = "unsloth/Qwen3.8-27B-GGUF";
+  assert.deepEqual([opened(small, {}), opened(large, {})], [false, true]);
+  assert.deepEqual([opened(small, { reasoningEnabled: true }), opened(large, { reasoningEnabled: false })], [true, false]);
+});
+
 test("clearing the model never becomes the chat's saved Thinking", async () => {
   const { applyActiveModelStatusToStore } = await import("../src/features/chat/lib/apply-inference-status-to-store.ts");
   const { beginThreadScopedPairing, sendThreadScopedSettingsBeacon, CHAT_REASONING_ENABLED_KEY } = await import("../src/features/chat/stores/chat-runtime-store.ts");
