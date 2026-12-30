@@ -10,7 +10,7 @@ import weakref
 
 import pytest
 
-from core.inference import video as video_module
+from core.inference import video as video_module, video_cpu_host
 from test_diffusion_backend import _load_zimage_backend, fake_runtime  # noqa: F401
 from utils import hardware as hardware_package
 from utils.hardware import hardware, lost_card
@@ -162,6 +162,7 @@ def test_a_video_model_on_a_lost_card_is_let_go_without_freeing_it(monkeypatch):
 
 def test_the_native_video_engine_still_loads_on_a_lost_card(tmp_path, monkeypatch):
     monkeypatch.setattr(lost_card, "card_lost", lambda: True)
+    monkeypatch.setattr(video_cpu_host, "cpu_video_host_capacity_mib", lambda *_a: 64 * 1024)
     loads = []
     monkeypatch.setattr(
         video_module.VideoBackend,

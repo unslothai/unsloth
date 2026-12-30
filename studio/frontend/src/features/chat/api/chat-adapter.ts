@@ -88,6 +88,7 @@ import {
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
 import { resolveSpeculativeType } from "@/lib/speculative-modes";
 
+import { settleProjectApps } from "./project-apps";
 import { settleChatSkills } from "./project-skills";
 
 const skillsForTools = async (projectId: string | null, messages: Parameters<typeof userTexts>[0]) => {
@@ -583,6 +584,7 @@ import {
   releaseLiveGenerationRun,
   requestParsesThinkTags,
   usageCacheWriteTokens,
+  usageRateDetails,
 } from "../utils/chat-generation-recovery";
 import {
   generateAudio,
@@ -5389,6 +5391,7 @@ export function createOpenAIStreamAdapter(
         ? creationClaim.projectId
         : (useChatRuntimeStore.getState().activeProjectId ?? null);
       await useChatRuntimeStore.getState().hydratePersistedSettings();
+      await settleProjectApps();
       // The backend reads settings from SQLite, so flush the debounced mirror.
       await flushPendingChatSettings();
       await awaitPendingQwenDefaultsMigration();
@@ -10357,6 +10360,7 @@ export function createOpenAIStreamAdapter(
                       : {}),
                     cachedTokens,
                     cacheWriteTokens,
+                    ...usageRateDetails(meta.usage),
                     modelId: params.checkpoint,
                     ...(contextReasoningKey ? { reasoningKey: contextReasoningKey } : {}),
                     ...contextUsageMarkers([

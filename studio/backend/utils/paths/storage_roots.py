@@ -25,6 +25,7 @@ from utils.paths.path_utils import (
     host_normalize_path,
     is_network_or_device_path,
     is_path_within,
+    names_own_place,
 )
 from utils.paths.private_tmp import private_tmp_dir, private_tmp_path
 from utils.scan_memo import memoized
@@ -1341,11 +1342,15 @@ def resolve_dataset_path(path_value: str) -> Path:
     path = Path(raw).expanduser()
     if ".." in path.parts:
         raise ValueError(f"dataset path may not contain '..' segments: {raw!r}")
-    if path.is_absolute():
+    if names_own_place(path):
+        # "D:name" depends on the working directory, so no root applies.
         for root_fn in (datasets_root, dataset_uploads_root, recipe_datasets_root):
+            if not path.root:
+                break
             try:
-                _assert_contained(path, root_fn())
-                return require_within_account(path)
+                candidate = root_fn() / path
+                _assert_contained(candidate, root_fn())
+                return require_within_account(candidate)
             except ValueError:
                 continue
         raise ValueError(f"dataset path must be relative or under a dataset root: {raw!r}")

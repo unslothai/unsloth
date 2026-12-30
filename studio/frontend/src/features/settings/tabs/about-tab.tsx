@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { SETTINGS_PAGE_HEADER } from "@/features/settings/components/settings-page-header";
 import { ShutdownDialog } from "@/components/shutdown-dialog";
 import { Button } from "@/components/ui/button";
 import { usePlatformStore } from "@/config/env";
@@ -244,7 +245,7 @@ export function AboutTab() {
 
   return (
     <div className="settings-page">
-      <header className="flex items-start justify-between gap-3">
+      <header className={SETTINGS_PAGE_HEADER}>
         <div className="flex flex-col gap-1">
           <h1 className="text-xl font-semibold font-heading">
             {t("settings.about.title")}

@@ -169,7 +169,7 @@ export const hi = {
     sizeUnknown: "डाउनलोड की जाँच नहीं हो सकी। अपना कनेक्शन जाँचें, फिर इसे दोबारा खोलें।",
     downloaded: "पहले से डाउनलोड है",
     fits: "इस कंप्यूटर के लिए उपयुक्त",
-    fitsWithMemory: "यहाँ चलता है, सिस्टम मेमोरी का भी उपयोग करके",
+    fitsWithMemory: "चलता है, पर थोड़ा धीमा",
     download: "डाउनलोड करें",
     load: "लोड करें",
     downloading: "{model} डाउनलोड हो रहा है",
@@ -1403,6 +1403,8 @@ export const hi = {
       translate: "अनुवाद",
       characters: "किरदार",
       monitor: "मॉनिटर",
+      usage: "उपयोग",
+      usageDetails: "उपयोग का विवरण देखें",
       assistants: "सहायक",
       imagesDescription: "इमेज बनाएँ",
       videoDescription: "वीडियो बनाएँ",
@@ -2322,6 +2324,10 @@ export const hi = {
         searchChats: {
           label: "चैट खोजें",
           description: "चैट खोज संवाद खोलें",
+        },
+        openAudioTools: {
+          label: "ऑडियो टूल",
+          description: "सभी ऑडियो टूल की सूची खोलें",
         },
         openMcpServers: {
           label: "MCP सर्वर",
@@ -3396,15 +3402,18 @@ export const hi = {
         descriptionCpu:
           "हल्का इंस्टॉल (GGUF)। कोई समर्थित GPU नहीं मिला, इसलिए पूरा इंस्टॉल CPU पर ट्रेनिंग जोड़ता है।",
         action: "पूरे इंस्टॉल में अपग्रेड करें",
-        confirmTitle: "क्या पूरे इंस्टॉल में अपग्रेड करना है?",
+        confirmTitle: "PyTorch इंस्टॉल करना ज़रूरी है",
         confirmDescription:
-          "यह हल्का इंस्टॉल GGUF मॉडल चलाता है। पूरा इंस्टॉल इस मशीन के GPU के लिए PyTorch जोड़ता है, जिससे ट्रेनिंग, एक्सपोर्ट, वीडियो, safetensors मॉडल और इमेज जनरेशन की अतिरिक्त सुविधाएं उपलब्ध हो जाते हैं। यह कई गीगाबाइट (कम से कम 5 GB डिस्क स्पेस) डाउनलोड करता है और सर्वर को रीस्टार्ट करता है। चैट, मॉडल और सेटिंग्स सुरक्षित रहती हैं। इसमें कई मिनट लग सकते हैं।",
-        confirmDescriptionMlx:
-          "यह हल्का इंस्टॉल GGUF/MLX मॉडल चलाता है। पूरा इंस्टॉल इस मशीन के GPU के लिए PyTorch जोड़ता है, जिससे ट्रेनिंग, एक्सपोर्ट, वीडियो, safetensors मॉडल और इमेज जनरेशन की अतिरिक्त सुविधाएं उपलब्ध हो जाते हैं। यह कई गीगाबाइट (कम से कम 5 GB डिस्क स्पेस) डाउनलोड करता है और सर्वर को रीस्टार्ट करता है। चैट, मॉडल और सेटिंग्स सुरक्षित रहती हैं। इसमें कई मिनट लग सकते हैं।",
+          "ट्रेनिंग, एक्सपोर्ट, वीडियो और तेज़ इमेज जनरेशन के लिए PyTorch चाहिए, जिसे 5 GB डिस्क स्पेस चाहिए।",
         confirmDescriptionCpu:
-          "यह हल्का इंस्टॉल GGUF मॉडल चलाता है। इस मशीन पर कोई समर्थित GPU नहीं मिला, इसलिए पूरा इंस्टॉल CPU के लिए PyTorch जोड़ता है, जिससे CPU पर ट्रेनिंग उपलब्ध हो जाती है। CPU पर ट्रेनिंग GPU की तुलना में बहुत धीमी होती है। इसके लिए कम से कम 5 GB डिस्क स्पेस चाहिए और यह सर्वर को रीस्टार्ट करता है। चैट, मॉडल और सेटिंग्स बने रहते हैं। इसमें कुछ मिनट लग सकते हैं।",
+          "इस कंप्यूटर के CPU पर ट्रेनिंग के लिए PyTorch चाहिए, जिसे 5 GB डिस्क स्पेस चाहिए। यह ग्राफ़िक्स कार्ड की तुलना में बहुत धीमी है।",
         runCommand: "Unsloth बंद करें, फिर जिस कंप्यूटर पर यह इंस्टॉल है उस पर यह कमांड चलाएँ:",
-        confirmAction: "अपग्रेड करें",
+        modelTitle: "इस मॉडल के लिए PyTorch चाहिए",
+        modelDescription: "PyTorch 5 GB डिस्क स्पेस लेता है। GGUF संस्करण इसके बिना चलता है।",
+        modelDescriptionNoGguf:
+          "PyTorch 5 GB डिस्क स्पेस लेता है। इस मॉडल का GGUF संस्करण नहीं है।",
+        useGguf: "GGUF इस्तेमाल करें",
+        installPyTorch: "PyTorch इंस्टॉल करें",
         keywords:
           "full install upgrade इंस्टॉल का प्रकार पूरा इंस्टॉल अपग्रेड केवल चैट chat only gguf add training ट्रेनिंग प्रशिक्षण train fine-tune pytorch torch एक्सपोर्ट वीडियो इमेज जनरेशन safetensors",
       },
@@ -3863,6 +3872,15 @@ export const hi = {
       monitorWindowOff: "बंद",
       monitorRefresh: "रिफ़्रेश दर",
       monitorRefreshDescription: "धीमी दरें रिमोट कनेक्शन पर कम CPU और नेटवर्क इस्तेमाल करती हैं।",
+      monitorHistoryShort: "इतिहास रिकॉर्ड करें",
+      monitorHistory: "बैकग्राउंड में इतिहास रिकॉर्ड करें",
+      monitorHistoryDescription: "जब तक Unsloth चल रहा है, कोई मॉनिटर खुला न होने पर भी हर {seconds} सेकंड में एक रीडिंग लेता है और उसे {days} दिन रखता है। थोड़ा CPU इस्तेमाल करता है और कुछ लैपटॉप GPU को जगाए रख सकता है।",
+      monitorHistorySaved: "सहेजा गया इतिहास",
+      monitorHistorySavedDescription: "{date} से {size}",
+      monitorHistoryClear: "साफ़ करें",
+      monitorHistoryClearTitle: "सहेजा गया इतिहास साफ़ करें?",
+      monitorHistoryClearDescription: "रिकॉर्ड की गई हर रीडिंग हटा दी जाएगी। इसे वापस नहीं लाया जा सकता।",
+      monitorHistoryError: "मॉनिटर इतिहास अपडेट नहीं हो सका",
       monitorWindowUnit: "मि.",
       showFloatingWindow: "फ्लोटिंग विंडो दिखाएँ",
       showFloatingWindowDescription: "CPU, RAM और GPU का उपयोग Unsloth के ऊपर दिखता रहे।",
@@ -9597,7 +9615,7 @@ export const hi = {
     },
     announcement: {
       title: "नए साइड पैनल से मिलिए",
-      createTitle: "इमेज, ऑडियो और वीडियो, नए अंदाज़ में",
+      createTitle: "Unsloth Creative Studio से मिलिए",
       learnMore: "और जानें",
       description: "अपनी चैट के ठीक बगल में वेब ब्राउज़ करें, फ़ाइलें खोलें और हर चरण देखें।",
       editsTitle: "देखें, कमिट करें और पुश करें",
@@ -10269,6 +10287,8 @@ export const hi = {
       memoryOffHint: "इसे चालू करना आपकी सभी चैट पर लागू होता है।",
       apps: "ऐप्स और MCP सर्वर",
       appsHint: "चुनें कि इस प्रोजेक्ट की चैट क्या उपयोग कर सकती हैं।",
+      appsOwn: "इस प्रोजेक्ट के अपने ऐप उपयोग करें",
+      appsOwnHint: "यहाँ नई चैट नीचे चुने गए ऐप के साथ शुरू होती हैं। दूसरी चैट पर असर नहीं पड़ता।",
       appsNone: "अभी कोई ऐप या MCP सर्वर चालू नहीं है।",
       useMemory: "मेमोरी का उपयोग करें",
       useMemoryHint: "यहाँ की चैट अगली बार के लिए उपयोगी बातें याद रखती हैं।",

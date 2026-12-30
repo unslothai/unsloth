@@ -330,6 +330,10 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
         pe = s.get("patch_embedding.weight") or []
         width = pe[0] if pe else None
         in_ch = pe[1] if len(pe) > 1 else None
+        bias = s.get("patch_embedding.bias") or []
+        if len(pe) == 4 and len(bias) == 1 and bias[0] and pe[0] % bias[0] == 0:
+            # sd.cpp's converter folds the five dimensions into ggml's four: [width * channels, t, h, w].
+            width, in_ch = bias[0], pe[0] // bias[0]
         if any(k.startswith(("vace_", "motion_encoder", "face_")) for k in tops):
             return _dit(None, "a Wan VACE/Animate diffusion transformer (not supported)", layout)
         if in_ch == 48 and width == 3072:
@@ -593,13 +597,14 @@ def whole_pipeline_gguf_family(path: Optional[str]) -> Optional[str]:
 
 
 def local_pick_file(repo_id: Optional[str], filename: Optional[str]) -> Optional[str]:
+    from utils.paths.path_utils import names_own_place
     try:
         if not repo_id:
             return None
         root = Path(str(repo_id)).expanduser()
         if filename:
             name = str(filename)
-            if os.path.isabs(name) or ".." in Path(name).parts:
+            if names_own_place(name) or ".." in Path(name).parts:
                 return None
             candidate = root / name
             return str(candidate) if root.is_dir() and candidate.is_file() else None

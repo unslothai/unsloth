@@ -231,9 +231,14 @@ const Voices: FC = () => (
   </span>
 );
 
+const WELCOME = {
+  title: "Meet Unsloth Creative Studio",
+  description: "One place to make images, video and audio.",
+};
+
 const CARDS: Record<
   NewsKind,
-  Omit<IntroPage, "id" | "title" | "features"> & {
+  Omit<IntroPage, "id" | "features"> & {
     features: readonly (readonly [
       icon: IconSvgElement | ReactNode,
       name: string,
@@ -242,8 +247,8 @@ const CARDS: Record<
   }
 > = {
   images: {
-    description:
-      "A whole new page, from the first idea to the last touch.",
+    title: "Make and edit images",
+    description: "From the first idea to the last touch.",
     features: [
       [
         ImageIcon,
@@ -271,8 +276,8 @@ const CARDS: Record<
     ),
   },
   video: {
-    description:
-      "A whole new look, and more ways to get things moving.",
+    title: "Turn ideas into video",
+    description: "Start from words, a picture or a clip you already have.",
     features: [
       [
         ImageIcon,
@@ -306,8 +311,8 @@ const CARDS: Record<
     ),
   },
   audio: {
-    description:
-      "A whole new studio for voices, stories, music and sounds.",
+    title: "Create voices, music and sound",
+    description: "Read a script aloud, tell a story or write a song.",
     features: [
       [
         PodcastIcon,
@@ -361,10 +366,7 @@ export function CreateNewsDialog({
       onOpenChange={(next) => !next && seen(onClose)()}
       pages={order.map((id, index) => ({
         ...CARDS[id],
-        title:
-          index === 0
-            ? `Meet the new ${TABS[id]} page`
-            : `${TABS[id]}, reimagined`,
+        ...(index === 0 && WELCOME),
         id,
         features: CARDS[id].features.map(([icon, name, text]) => ({
           icon,

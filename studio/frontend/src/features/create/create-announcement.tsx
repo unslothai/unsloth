@@ -107,6 +107,7 @@ export const CreateAnnouncement: FC<{ className?: string }> = ({
       <AnnouncementCard
         title={t("composerModelPicker.announcement.createTitle")}
         art={<Art />}
+        artRoom="pe-[calc(204px*var(--ui-space-scale,1))] max-[28rem]:pe-[calc(168px*var(--ui-space-scale,1))]"
         onOpen={() => {
           setAsked(true);
           setOpen(true);
@@ -120,7 +121,7 @@ export const CreateAnnouncement: FC<{ className?: string }> = ({
             first="images"
             open={open}
             onClose={() => setOpen(false)}
-            finish="Open Create"
+            finish="Open Creative Studio"
             onFinish={() => {
               setOpen(false);
               void navigate({ to: "/images" });
