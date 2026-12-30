@@ -496,7 +496,12 @@ def test_windows_rocm_48gb_load_mode_and_cache_cap(
     # At 40 GiB free, 40960 - 7357 - 21504 - 1024 = 11075 > 8192 default, so no cap is needed.
     assert (
         _cache_cap(
-            b, monkeypatch, avail_mib = avail_mib, total_mib = total_mib, host_mib = 21504, planned_mib = None
+            b,
+            monkeypatch,
+            avail_mib = avail_mib,
+            total_mib = total_mib,
+            host_mib = 21504,
+            planned_mib = None,
         )
         is None
     )
