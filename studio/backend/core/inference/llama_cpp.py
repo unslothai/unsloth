@@ -11098,16 +11098,10 @@ def _mmproj_q8_sibling(projector: Optional[str]) -> Optional[str]:
 _MMPROJ_SMALL_SIBLING_ENV = "UNSLOTH_MMPROJ_SMALL_SIBLING"
 _MMPROJ_SMALL_SIBLING_TAGS = ("q4_k_m", "q8_0")
 _MMPROJ_SIBLING_TAG_RE = re.compile(r"[-_.](bf16|f16|f32|q8_0|q4_k_m)$", re.IGNORECASE)
-_PICKED_DRAFTER_MMPROJ_CPU_ENV = "UNSLOTH_PICKED_DRAFTER_MMPROJ_CPU"
 
 
 def _mmproj_small_sibling_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     raw = str((os.environ if env is None else env).get(_MMPROJ_SMALL_SIBLING_ENV) or "")
-    return raw.strip().lower() not in ("0", "off", "false", "no", "none")
-
-
-def _picked_drafter_mmproj_cpu_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
-    raw = str((os.environ if env is None else env).get(_PICKED_DRAFTER_MMPROJ_CPU_ENV) or "")
     return raw.strip().lower() not in ("0", "off", "false", "no", "none")
 
 
@@ -53348,16 +53342,6 @@ class LlamaCppBackend:
                                         return _cand, _bytes
                                 return None
 
-                            def _mm_picked_cpu_pays(path, proj: int, orig) -> bool:
-                                # A picked drafter runs either way: slow pictures must at least double the context.
-                                return (
-                                    _mm_df_kind == "DFlash drafter"
-                                    and _picked_drafter_mmproj_cpu_enabled()
-                                    and orig is None
-                                    and _mm_small_where(path, proj, lambda b: True) is None
-                                    and _mm_max_ctx(0, True) >= 2 * max(1, _mm_max_ctx(proj, True))
-                                )
-
                             def _mm_small_keeping_ctx(path, proj: int) -> Optional[tuple]:
                                 return _mm_small_where(path, proj, lambda b: not _mm_ctx_cost(b))
 
@@ -53428,22 +53412,15 @@ class LlamaCppBackend:
                                     model_size += _mm_q8_bytes - mmproj_size
                                     mmproj_size = _mm_q8_bytes
                                     launch_mmproj_path = _mm_q8
-                                elif _spec_canon_requested == "auto" or _mm_picked_cpu_pays(
-                                    launch_mmproj_path, mmproj_size, _mm_small_orig
-                                ):
+                                elif _spec_canon_requested == "auto":
                                     logger.info(
                                         "Auto: the vision projector leaves no room for the %s; "
                                         "running the projector on the CPU instead to keep the "
-                                        "drafter and context. Image encoding gets much slower "
-                                        "(about 25 s per image for Muse Glimmer); %s=0 keeps the "
-                                        "projector on the GPU%s.",
+                                        "drafter. Image encoding gets much slower (about 25 s per "
+                                        "image for Muse Glimmer); %s=0 keeps the projector on the GPU "
+                                        "and drops the drafter.",
                                         _mm_df_kind,
-                                        _MMPROJ_DRAFTER_FLOOR_ENV
-                                        if _spec_canon_requested == "auto"
-                                        else _PICKED_DRAFTER_MMPROJ_CPU_ENV,
-                                        " and drops the drafter"
-                                        if _spec_canon_requested == "auto"
-                                        else "",
+                                        _MMPROJ_DRAFTER_FLOOR_ENV,
                                     )
                                     if _mm_small_orig is not None:
                                         # The CPU runs the projector the plan started from.
@@ -53548,11 +53525,7 @@ class LlamaCppBackend:
                                             _cb = self._mmproj_vram_bytes(_cand)
                                             if 0 < _cb < _sz and _mm_keeps_drafter(_cb):
                                                 return (_cand, "gpu")
-                                        if (
-                                            _spec_canon_requested == "auto"
-                                            or (_mmproj_cpu_pinned or not chain)
-                                            and _mm_picked_cpu_pays(_p, _sz, _orig)
-                                        ):
+                                        if _spec_canon_requested == "auto":
                                             return (_orig or _p, "cpu")
                                 if _mm_ctx_cost is not None:
                                     _cost = _mm_ctx_cost(_sz)
