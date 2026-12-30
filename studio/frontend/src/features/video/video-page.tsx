@@ -1965,6 +1965,12 @@ function VideoGenerator({
     if (has) restoredSizeRef.current = false;
   }, [autoMatchSource, canvasSource, keepsCanvas, matchedResolution]);
 
+  // The clip's own model keeps the restored values, also when another window or the API loaded it.
+  const restoredClipLanded = useCallback(
+    (loaded: VideoStatus | null) =>
+      restoredClip.current !== null && restoredModelLanded(restoredClip.current, loaded, ggufQuantLabel),
+    [],
+  );
   const prevFamilyRef = useRef<string | null>(null);
   const prevFpsRef = useRef(fps);
   useEffect(() => {
@@ -1972,7 +1978,7 @@ function VideoGenerator({
     prevFamilyRef.current = loadedFamily;
     const fpsChanged = fps !== prevFpsRef.current;
     prevFpsRef.current = fps;
-    const applyFamilyDefault = shouldApplyModelDefaults(
+    const applyFamilyDefault = !restoredClipLanded(status) && shouldApplyModelDefaults(
       familySeeded.current,
       videoPresets.storedRecipe,
       pickRecipeSuperseded.current?.() ?? false,
@@ -2008,8 +2014,9 @@ function VideoGenerator({
     residentHeight,
     residentWidth,
     resolutionPresets,
+    restoredClipLanded,
     showResolution,
-    status?.defaults,
+    status,
     videoPresets.storedRecipe,
   ]);
 
@@ -2032,7 +2039,8 @@ function VideoGenerator({
     if (!modelChanged && loadedModelKey && formerDefaults.current) formerDefaults.current.model = loadedModelId;
     if (modelChanged && loadedModelKey && defaultSteps != null && defaultGuidance != null) {
       setPendingModelDefaults(null);
-      const applyDefaults = shouldApplyModelDefaults(
+      const landed = restoredClipLanded(status);
+      const applyDefaults = !landed && shouldApplyModelDefaults(
         modelSeeded.current,
         videoPresets.storedRecipe,
         pickRecipeSuperseded.current?.() ?? false,
@@ -2050,7 +2058,7 @@ function VideoGenerator({
       pickRecipeSuperseded.current = null;
       modelSeeded.current = true;
       const restored = restoredClip.current;
-      if (restored && !applyDefaults && restoredModelLanded(restored, status, ggufQuantLabel)) {
+      if (restored && landed) {
         restoredClip.current = null;
         const { fps: clipFps } = restored.recipe;
         if (clipFps && fpsOptions?.includes(clipFps)) setPickedFps(clipFps);
@@ -2080,6 +2088,7 @@ function VideoGenerator({
     residentSteps,
     loadedModelId,
     loadedModelKey,
+    restoredClipLanded,
     setPickedFps,
     status,
     videoPresets.storedRecipe,

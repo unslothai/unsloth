@@ -558,7 +558,7 @@ function video() {
   Object.assign(form, restoredPrecisionOver(form));
   const page = openPage(
     "features/video/video-page.tsx",
-    /^(restoredClip|pickRecipeSuperseded|revertPick|applyVideoModelDefaults|restoreSettings|loadControlsRef|currentLoadAdvanced)$/,
+    /^(restoredClip|restoredClipLanded|pickRecipeSuperseded|revertPick|applyVideoModelDefaults|restoreSettings|loadControlsRef|currentLoadAdvanced)$/,
     { familyLanded: "prevFamilyRef.current = loadedFamily", modelLanded: "prevLoadedModelRef.current = loadedModelKey", reseed: "handledFailedLoadReseed.current = failedLoadReseed" },
     form,
   );
@@ -631,6 +631,17 @@ test("Video: a clip restored while its model is loading keeps its recipe too", (
   assert.equal(form.flowShift, WAN.flow_shift);
   pick("Wan-AI/wan", clip.model);
   assert.deepEqual([form.steps, form.guidance], [50, 5], "a pick after the load is a new one");
+});
+
+test("Video: a clip keeps its recipe when another window loads its model", () => {
+  for (const resident of [LTX, null]) {
+    const { form, land, restore, values } = video();
+    if (resident) land("ltx", resident);
+    restore(clip);
+    land(clip.model, WAN);
+    assert.deepEqual(values(), CLIP);
+    assert.equal(form.flowShift, WAN.flow_shift);
+  }
 });
 
 test("Video: choosing the restored clip's model again while it downloads keeps the recipe", () => {
