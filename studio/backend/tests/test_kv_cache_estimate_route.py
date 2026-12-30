@@ -191,6 +191,7 @@ class TestMtpReserveFollowsTheLoader:
         )
         monkeypatch.setattr(LlamaCppBackend, "_effective_gpu_count", staticmethod(lambda *a: 1))
         monkeypatch.setattr("core.inference.llama_cpp._lib_reads_env", lambda *_a: True)
+        monkeypatch.setattr(LlamaCppBackend, "_get_gpu_memory", lambda *_a, **_k: [(0, 8000, 8192)])
 
         fits = [True]
         monkeypatch.setattr(LlamaCppBackend, "_small_mtp_fits", lambda *_a, **_k: fits[0])
