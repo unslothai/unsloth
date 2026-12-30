@@ -222,6 +222,18 @@ _OWN_PROMPT_TEMPLATE = (
         ),
         ('{{ range .Messages }}{{ if eq .Role "user" }}User: {{ .Content }}{{ end }}{{ end }}', ""),
         (
+            '{{ range $i, $m := .Messages }}{{ if and (eq $i 0) (ne $m.Role "system") }}Answer in German.{{ end }}{{ end }}',
+            None,
+        ),
+        (
+            '{{ range $n, $msg := $.Messages }}{{ if not $n }}{{ if eq .Role "user" }}Help.{{ end }}{{ end }}{{ end }}',
+            None,
+        ),
+        (
+            '{{ range $i, $m := .Messages }}{{ if eq $m.Role "user" }}User: {{ $m.Content }}{{ end }}{{ end }}',
+            "",
+        ),
+        (
             '{{ if eq (index .Messages 0).Role "system" }}{{ (index .Messages 0).Content }}{{ end }}',
             "",
         ),

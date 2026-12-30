@@ -1118,6 +1118,8 @@ _GO_NO_SYSTEM_RE = re.compile(
     rf"\bnot\s+{_GO_SYSTEM}|\beq\s+{_GO_EMPTY_SYSTEM_ARGS}", re.IGNORECASE
 )
 _GO_HAS_SYSTEM_RE = re.compile(rf"{_GO_SYSTEM}|ne\s+{_GO_EMPTY_SYSTEM_ARGS}", re.IGNORECASE)
+_MESSAGE_RANGE = re.compile(r"(\$\w+)\s*,\s*\$\w+\s*:?=\s*\$?\.Messages")
+_FIRST_INDEX = re.compile(r"\b(?:not\s+|eq\s+0\s+|eq\s+(?=\$\w+\s+0\b))(\$\w+)")
 
 
 def _go_template_has_a_prompt(template: Any, tools: bool = False) -> bool:
@@ -1143,7 +1145,6 @@ def _go_template_has_a_prompt(template: Any, tools: bool = False) -> bool:
             code = code[assignment.end() :].strip()
         if aliases:
             code = re.sub(r"\$\w+", lambda m: aliases.get(m[0], m[0]), code)
-        # Prepending a system turn changes the first role, not roles in a message loop.
         code = re.sub(r"\bindex\s+\$?\.Messages\s+0\b", ".FirstMessage", code)
         code = re.sub(r"\(\s*\$?\.(FirstMessage|Messages|Tools)\s*\)", r".\1", code)
         active = "skip" not in blocks
@@ -1182,7 +1183,10 @@ def _go_template_has_a_prompt(template: Any, tools: bool = False) -> bool:
                 starts.append(len(blocks))
             keyword, condition = terms
             tool_check = re.fullmatch(r"(not\s+)?(?:len\s+)?\$?\.Tools", condition)
-            if tool_check:
+            indexed = keyword == "range" and _MESSAGE_RANGE.fullmatch(condition)
+            if indexed:
+                blocks.append(indexed[1])
+            elif tool_check:
                 blocks.append("skip" if tools == bool(tool_check[1]) else "take")
             elif _GO_NO_SYSTEM_RE.search(condition):
                 blocks.append("none")
@@ -1192,7 +1196,13 @@ def _go_template_has_a_prompt(template: Any, tools: bool = False) -> bool:
                 # For arbitrary Go expressions either branch may supply the default.
                 blocks.append("maybe")
             else:
-                blocks.append("")
+                # In a message loop only the first role changes when a system turn is prepended.
+                first = any(index in blocks for index in _FIRST_INDEX.findall(condition))
+                role = ".Role" in condition
+                if (first and (role or "role" in blocks)) or (role and "first" in blocks):
+                    blocks.append("maybe")
+                else:
+                    blocks.append("first" if first else "role" if role else "")
     return False
 
 
