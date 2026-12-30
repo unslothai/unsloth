@@ -95,6 +95,38 @@ def test_mixed_padding_in_one_batch(checkpoint):
     assert (rows - want).abs().max() < 1e-12
 
 
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason = "needs two GPUs")
+@pytest.mark.parametrize("lengths", [[31, 17, 24], [31] + [2] * 20], ids = ["padded", "compact"])
+def test_packed_rows_train_with_the_layers_split_over_two_gpus(checkpoint, lengths):
+    """The last hidden state is on another GPU than the embeddings, whose index picks the real tokens."""
+    from accelerate import dispatch_model
+
+    positions = torch.cat([torch.arange(n) for n in lengths])[None]
+    ids = (positions * 7 + 5) % 100 + 4
+
+    def run(split):
+        model = load(checkpoint[1], torch.float32).train()
+        half = len(model.model.layers) // 2
+        parts = [n for n, _ in model.model.named_children() if n != "layers"]
+        places = {f"model.{n}": int(split and n != "embed_tokens") for n in parts}
+        places |= {f"model.layers.{i}": int(split and i >= half) for i in range(2 * half)}
+        places |= {
+            f"model.layers.{i}": int(split) for i in range(2 * half, len(model.model.layers))
+        }
+        model = dispatch_model(model, places | {"lm_head": int(split)}, force_hooks = True)
+        out = model(
+            ids.cuda(), position_ids = positions.cuda(), use_cache = False, output_hidden_states = True
+        )
+        out.logits.square().mean().backward()
+        grads = [p.grad.cpu() for p in model.parameters() if p.grad is not None]
+        return [out.logits.detach().cpu(), *(h.detach().cpu() for h in out.hidden_states), *grads]
+
+    one, two = run(False), run(True)
+    assert len(one) == len(two)
+    for a, b in zip(one, two):
+        assert (a - b).norm() <= 1e-4 * a.norm() + 1e-6
+
+
 def test_packed_rows_report_the_tokens_their_layers_get(checkpoint):
     """Gradient checkpointing sizes the layers it keeps from this count."""
     from unsloth.models._utils import find_decoder_layers
