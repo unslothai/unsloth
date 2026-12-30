@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""Walks a script with the values it spells out, without running it, taking every branch."""
+
 import ast
 import collections
 import dataclasses
@@ -42,6 +44,8 @@ class _OneOf(tuple):
 
 
 class _Named(_OneOf):
+    """Paths spelled where a branch or an index picks one: Allow opens each for writing."""
+
     __slots__ = ()
 
 
@@ -52,6 +56,7 @@ class _Pairs(tuple):
 class _Items(NamedTuple):
     values: tuple = ()
     ordered: bool = True
+    # False when some of the values may not be in the list.
     whole: bool = True
 
 
@@ -87,6 +92,7 @@ def _options(value) -> tuple:
 
 
 def _not_none(value):
+    """A call that needs a path would fail on `None`."""
     if not isinstance(value, _OneOf) or None not in value:
         return value
     kept = [v for v in value if v is not None]
@@ -163,6 +169,7 @@ class _Walk:
         self.ran: set = set()
         self.trying = False
         self.raised: list = []
+        # Per file call: {the values it got: [(are they certain, the guarded calls around it)]}.
         self.rows = collections.defaultdict(lambda: collections.defaultdict(set))
         self.sent = collections.defaultdict(set)
         self.maybe, self.links = False, frozenset()
@@ -184,6 +191,7 @@ class _Walk:
         handed, unsure = [], []
         for node, rows in self.rows.items():
             for row in self._kept(rows) if len(rows) > _MAX_ROWS else rows:
+                # With one candidate a guard only decides whether it is used, as for a literal path.
                 sure = any(
                     c and all(len(self.sent[n]) < 2 for n in links) for c, links in rows[row]
                 )
@@ -201,6 +209,7 @@ class _Walk:
         return handed, unsure
 
     def _run_unasked(self) -> None:
+        """What a decorator, `with` or a base class from elsewhere calls, then what may be unused."""
         left = [(node, func) for node, func in self.made.items() if node not in self.ran]
         for node, func in left:
             owner, asked = func.owner, node.decorator_list or node.name[:2] == "__"
@@ -356,6 +365,7 @@ class _Walk:
 
     def _picked(self, value, at, default):
         if self.wide and isinstance(at, _OneOf):
+            # Later turns may look up what this one finds.
             at = _UNKNOWN
         if isinstance(value, _OneOf) or isinstance(at, _OneOf):
             pairs = self._rows((_options(value), _options(at)))
@@ -379,6 +389,8 @@ class _Walk:
         if not isinstance(at, int) or not items.ordered or not items.whole:
             return self._one_of(*items.values)
         return items.values[at] if -len(items.values) <= at < len(items.values) else _UNKNOWN
+
+    # A state of None means this point isn't reached.
 
     def _step(self, cost = 1) -> None:
         self.steps += cost
@@ -558,6 +570,7 @@ class _Walk:
             self.state = dict(before)
             self._block(body)
             ends.append(self.state)
+        # What follows a `continue` that may be taken is as uncertain as the branch itself.
         self.now.guarded = guarded or self.now.skipping
         self.state = self._joined(ends)
         if self.state is not None and not self.now.handed:
@@ -662,6 +675,7 @@ class _Walk:
         self.now.loop, self.now.skipping, ends = ([], []), False, []
         begin, last, stopped = dict(self.state), None, False
         room = max(2, min(_MAX_ROWS, self.room))
+        # What one turn leaves for the next shows by the third.
         rounds = [_UNKNOWN] * (room if test else 3)
         if items is not None:
             # A library call may have filled a list that looks empty here.
@@ -698,6 +712,7 @@ class _Walk:
                 break
             self.state = dict(begin) if self.state is None else self.state
             if items and not items.ordered:
+                # Any turn may be the last. Lists only grow, so the final one holds them all.
                 ends.append({o: held for o, held in self.state.items() if o.kind != "list"})
         if test is not None and not stopped and self.state not in (None, last):
             wide, self.wide = self.wide, True
@@ -714,6 +729,7 @@ class _Walk:
         return left
 
     def _widen(self, begin) -> None:
+        """For any later turn: a list that changed may give any value it ever held."""
         now, self.state = self.state, self._joined([begin, self.state])
         for place, held in [*self.state.items()]:
             if place.kind == "list" or held == now[place]:
@@ -1024,6 +1040,7 @@ class _Walk:
         if not again:
             self.begun[node] = dict(self.state), held
         elif again > 1:
+            # Stand for every deeper call, the second for what the first one collected.
             begin, first = self.begun[node]
             self._widen(begin)
             held = {k: self._mixed(self._one_of(first.get(k, v), v)) for k, v in held.items()}
@@ -1093,6 +1110,7 @@ class _Walk:
                 if rows and rows.values:
                     self._perhaps(lambda: run(callee))
             if rows and not found:
+                # `map(str, paths)`: a call from elsewhere may well leave them as they were.
                 found = [self._one_of(_UNKNOWN, *row) for row in rows.values]
             return self._list(found, *rows[1:]) if name != "filter" and rows else _UNKNOWN
         ways = [(value, args[index + 1 :], named) for index, value in enumerate(args)]
@@ -1250,6 +1268,7 @@ class _Walk:
         return rows, exact and all(e for _f, e in parts)
 
     def _record(self, node, parts) -> None:
+        # Trying a list of places does not ask.
         tried = _name_of(node.func) in _YES_OR_NO and self._names(node) & self.now.given
         if tried or _literal_call(node):
             return
