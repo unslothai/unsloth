@@ -2331,6 +2331,10 @@ export const de = {
           label: "Chats durchsuchen",
           description: "Die Chat-Suche öffnen",
         },
+        openAudioTools: {
+          label: "Audio-Tools",
+          description: "Liste aller Audio-Tools öffnen",
+        },
         openMcpServers: {
           label: "MCP-Server",
           description: "MCP-Server für diesen Chat einrichten",

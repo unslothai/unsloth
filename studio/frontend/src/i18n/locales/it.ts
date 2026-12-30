@@ -2080,6 +2080,10 @@ export const it = {
           label: "Cerca nelle chat",
           description: "Apri la ricerca delle chat",
         },
+        openAudioTools: {
+          label: "Strumenti audio",
+          description: "Apri l'elenco di tutti gli strumenti audio",
+        },
         openMcpServers: {
           label: "Server MCP",
           description: "Configura i server MCP per questa chat",

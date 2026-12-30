@@ -2469,6 +2469,10 @@ export const nl = {
           label: "Chats zoeken",
           description: "Het zoekvenster voor chats openen",
         },
+        openAudioTools: {
+          label: "Audiotools",
+          description: "De lijst met alle audiotools openen",
+        },
         openMcpServers: {
           label: "MCP-servers",
           description: "MCP-servers voor deze chat configureren",

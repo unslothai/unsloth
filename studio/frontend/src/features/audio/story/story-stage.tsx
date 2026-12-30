@@ -220,9 +220,7 @@ export function StoryStage({
     if (!pane) return;
     if (returnFocusRef.current === null) {
       const active = document.activeElement as HTMLElement | null;
-      if (active && (typeof pane.contains !== "function" || !pane.contains(active))) {
-        returnFocusRef.current = active;
-      }
+      if (!pane.contains(active)) returnFocusRef.current = active;
     }
     const measure = () => setSize({ width: pane.clientWidth, height: pane.clientHeight });
     measure();
@@ -233,15 +231,9 @@ export function StoryStage({
   useEffect(() => {
     if (!pane) return;
     const from = returnFocusRef.current;
-    if (typeof pane.contains !== "function" || !pane.contains(document.activeElement)) {
-      pane.focus({ preventScroll: true });
-    }
+    if (!pane.contains(document.activeElement)) pane.focus({ preventScroll: true });
     return () => {
-      requestAnimationFrame(() => {
-        if (document.activeElement === document.body && from && from.isConnected !== false) {
-          from.focus({ preventScroll: true });
-        }
-      });
+      requestAnimationFrame(() => document.activeElement === document.body && from?.focus({ preventScroll: true }));
     };
   }, [pane]);
 

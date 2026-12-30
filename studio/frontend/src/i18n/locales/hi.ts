@@ -2323,6 +2323,10 @@ export const hi = {
           label: "चैट खोजें",
           description: "चैट खोज संवाद खोलें",
         },
+        openAudioTools: {
+          label: "ऑडियो टूल",
+          description: "सभी ऑडियो टूल की सूची खोलें",
+        },
         openMcpServers: {
           label: "MCP सर्वर",
           description: "इस चैट के लिए MCP सर्वर कॉन्फ़िगर करें",

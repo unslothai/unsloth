@@ -2399,6 +2399,10 @@ export const sv = {
           label: "Sök chattar",
           description: "Öppna dialogen för chattsökning",
         },
+        openAudioTools: {
+          label: "Ljudverktyg",
+          description: "Öppna listan över alla ljudverktyg",
+        },
         openMcpServers: {
           label: "MCP-servrar",
           description: "Konfigurera MCP-servrar för denna chatt",

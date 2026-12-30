@@ -2379,6 +2379,10 @@ export const th = {
           label: "ค้นหาแชท",
           description: "เปิดหน้าต่างค้นหาแชท",
         },
+        openAudioTools: {
+          label: "เครื่องมือเสียง",
+          description: "เปิดรายการเครื่องมือเสียงทั้งหมด",
+        },
         openMcpServers: {
           label: "เซิร์ฟเวอร์ MCP",
           description: "กำหนดค่าเซิร์ฟเวอร์ MCP สำหรับแชทนี้",

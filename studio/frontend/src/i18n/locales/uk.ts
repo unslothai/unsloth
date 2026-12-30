@@ -2462,6 +2462,10 @@ export const uk = {
           label: "Пошук у чатах",
           description: "Відкрити діалогове вікно пошуку в чатах",
         },
+        openAudioTools: {
+          label: "Аудіоінструменти",
+          description: "Відкрити список усіх аудіоінструментів",
+        },
         openMcpServers: {
           label: "Сервери MCP",
           description: "Налаштувати сервери MCP для цього чату",

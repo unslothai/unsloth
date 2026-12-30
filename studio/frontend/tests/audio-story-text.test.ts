@@ -8,7 +8,6 @@ import { tidyDocument } from "../src/features/audio/story/story-blocks.ts";
 import {
   type Story,
   type StoryChoices,
-  looksLikeStory,
   readStory,
   storyWayFor,
 } from "../src/features/audio/story/story-text.ts";
@@ -227,7 +226,7 @@ test("offers the page for stories only", () => {
     ["Read this slowly: it is good", false],
     ["word ".repeat(200), true],
   ] as const)
-    assert.equal(looksLikeStory(text), wanted, text.slice(0, 30));
+    assert.equal(storyWayFor(text) !== null, wanted, text.slice(0, 30));
 });
 
 test("routes scripts to podcast and narrative dialogue to story", () => {
@@ -242,6 +241,7 @@ test("routes scripts to podcast and narrative dialogue to story", () => {
   assert.equal(storyWayFor(`"Go," said Iris.\n"No," said Walter.`), "story");
   assert.equal(storyWayFor("word ".repeat(200)), "story");
   assert.equal(storyWayFor("hi there"), null);
+  assert.equal(storyWayFor(`${longPodcast}\n`.repeat(10)), "podcast");
 });
 
 test("a book is read at once", () => {

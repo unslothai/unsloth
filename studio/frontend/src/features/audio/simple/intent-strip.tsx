@@ -3,67 +3,13 @@
 
 import { SegmentedPill } from "@/components/segmented-control";
 import { HugeiconsIcon } from "@hugeicons/react";
-import {
-  type KeyboardEvent,
-  type RefObject,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type KeyboardEvent, useId, useLayoutEffect, useRef } from "react";
 
 import { cn } from "@/lib/utils";
 import { type AudioIntentId, intentsFor } from "./tools";
+import { useEdgeFade } from "./use-edge-fade";
 
-function useHorizontalFade(
-  box: RefObject<HTMLElement | null>,
-  content: unknown,
-  most = 24,
-): { maskImage?: string } {
-  const [{ left, right }, setEdges] = useState({ left: 0, right: 0 });
-  // biome-ignore lint/correctness/useExhaustiveDependencies: recompute when options change
-  useLayoutEffect(() => {
-    const element = box.current;
-    if (!element) return;
-    const read = () => {
-      const max = Math.max(0, element.scrollWidth - element.clientWidth);
-      if (max <= 2) {
-        setEdges((now) =>
-          now.left === 0 && now.right === 0 ? now : { left: 0, right: 0 },
-        );
-        return;
-      }
-      const rtl =
-        typeof getComputedStyle === "function" &&
-        getComputedStyle(element).direction === "rtl";
-      const offset = Math.min(max, Math.abs(element.scrollLeft));
-      const hidden = (px: number) =>
-        px > 2 ? Math.min(Math.round(px), most) : 0;
-      const nextLeft = hidden(rtl ? max - offset : offset);
-      const nextRight = hidden(rtl ? offset : max - offset);
-      setEdges((now) =>
-        now.left === nextLeft && now.right === nextRight
-          ? now
-          : { left: nextLeft, right: nextRight },
-      );
-    };
-    read();
-    const observer =
-      typeof ResizeObserver === "function" ? new ResizeObserver(read) : null;
-    observer?.observe(element);
-    for (const child of element.children) observer?.observe(child);
-    element.addEventListener("scroll", read, { passive: true });
-    return () => {
-      observer?.disconnect();
-      element.removeEventListener("scroll", read);
-    };
-  }, [box, content, most]);
-  if (!(left || right)) return {};
-  return {
-    maskImage: `linear-gradient(to right, ${left ? `transparent, black ${left}px` : "black"}, ${right ? `black calc(100% - ${right}px), transparent` : "black"})`,
-  };
-}
-
+// Story draws its own strip, so the focus an arrow key moves has to outlive this one.
 let pendingKeyboardIntent: AudioIntentId | null = null;
 let pendingKeyboardTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -90,18 +36,12 @@ export function IntentStrip({
   const scrollRef = useRef<HTMLDivElement>(null);
   const groupRef = useRef<HTMLDivElement>(null);
   const options = intentsFor(value);
-  const fade = useHorizontalFade(scrollRef, options);
+  const fade = useEdgeFade(scrollRef, options, { most: 24, sideways: true });
 
   useLayoutEffect(() => {
     if (pendingKeyboardIntent !== value) return;
     const group = groupRef.current;
-    if (!group) return;
-    if (
-      typeof group.getClientRects === "function" &&
-      group.getClientRects().length === 0
-    ) {
-      return;
-    }
+    if (!group || group.getClientRects().length === 0) return;
     const activeRadio = group.querySelector<HTMLButtonElement>(
       '[role="radio"][aria-checked="true"]',
     );
@@ -110,7 +50,7 @@ export function IntentStrip({
     activeRadio.focus();
   }, [value]);
 
-  if (!options || options.length < 2) return null;
+  if (!options) return null;
 
   const activeIndex = Math.max(
     0,
@@ -120,36 +60,25 @@ export function IntentStrip({
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const rtl =
-      typeof getComputedStyle === "function" &&
       groupRef.current !== null &&
       getComputedStyle(groupRef.current).direction === "rtl";
-    let nextIndex: number | null = null;
-    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-      const step = event.key === "ArrowRight" && rtl ? -1 : 1;
-      nextIndex = (activeIndex + step + options.length) % options.length;
-    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-      const step = event.key === "ArrowLeft" && rtl ? 1 : -1;
-      nextIndex = (activeIndex + step + options.length) % options.length;
-    } else if (event.key === "Home") {
-      nextIndex = 0;
-    } else if (event.key === "End") {
-      nextIndex = options.length - 1;
-    }
-    if (nextIndex === null) return;
+    const last = options.length - 1;
+    const next = {
+      ArrowRight: activeIndex + (rtl ? -1 : 1),
+      ArrowLeft: activeIndex + (rtl ? 1 : -1),
+      ArrowDown: activeIndex + 1,
+      ArrowUp: activeIndex - 1,
+      Home: 0,
+      End: last,
+    }[event.key];
+    if (next === undefined) return;
     event.preventDefault();
-    const target = options[nextIndex];
-    if (!target) return;
-    if (target.id !== value) {
-      clearPendingKeyboardIntent();
-      pendingKeyboardIntent = target.id;
-      pendingKeyboardTimer = setTimeout(clearPendingKeyboardIntent, 150);
-      onPick(target.id);
-      return;
-    }
-    const radios = groupRef.current?.querySelectorAll<HTMLButtonElement>(
-      '[role="radio"]',
-    );
-    radios?.[nextIndex]?.focus();
+    const { id } = options[next < 0 ? last : next > last ? 0 : next];
+    if (id === value) return;
+    clearPendingKeyboardIntent();
+    pendingKeyboardIntent = id;
+    pendingKeyboardTimer = setTimeout(clearPendingKeyboardIntent, 150);
+    onPick(id);
   };
 
   return (

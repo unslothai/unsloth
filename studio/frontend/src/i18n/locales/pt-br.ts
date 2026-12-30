@@ -2324,6 +2324,10 @@ export const ptBR = {
           label: "Pesquisar chats",
           description: "Abrir a busca de chats",
         },
+        openAudioTools: {
+          label: "Ferramentas de áudio",
+          description: "Abrir a lista de todas as ferramentas de áudio",
+        },
         openMcpServers: {
           label: "Servidores MCP",
           description: "Configurar os servidores MCP deste chat",

@@ -2324,6 +2324,10 @@ export const ru = {
           label: "Поиск по чатам",
           description: "Открыть окно поиска по чатам",
         },
+        openAudioTools: {
+          label: "Аудиоинструменты",
+          description: "Открыть список всех аудиоинструментов",
+        },
         openMcpServers: {
           label: "Серверы MCP",
           description: "Настроить серверы MCP для этого чата",

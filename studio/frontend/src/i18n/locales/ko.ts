@@ -2302,6 +2302,10 @@ export const ko = {
           label: "채팅 검색",
           description: "채팅 검색 창을 엽니다",
         },
+        openAudioTools: {
+          label: "오디오 도구",
+          description: "모든 오디오 도구 목록 열기",
+        },
         openMcpServers: {
           label: "MCP 서버",
           description: "이 채팅의 MCP 서버를 설정합니다",

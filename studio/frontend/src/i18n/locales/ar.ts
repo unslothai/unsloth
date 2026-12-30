@@ -2318,6 +2318,10 @@ export const ar = {
           label: "بحث في المحادثات",
           description: "فتح مربع حوار بحث المحادثات",
         },
+        openAudioTools: {
+          label: "أدوات الصوت",
+          description: "فتح قائمة كل أدوات الصوت",
+        },
         openMcpServers: {
           label: "خوادم MCP",
           description: "إعداد خوادم MCP لهذه المحادثة",

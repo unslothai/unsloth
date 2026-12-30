@@ -2465,6 +2465,10 @@ export const pl = {
           label: "Szukaj czatów",
           description: "Otwórz okno wyszukiwania czatów",
         },
+        openAudioTools: {
+          label: "Narzędzia audio",
+          description: "Otwórz listę wszystkich narzędzi audio",
+        },
         openMcpServers: {
           label: "Serwery MCP",
           description: "Skonfiguruj serwery MCP dla tego czatu",

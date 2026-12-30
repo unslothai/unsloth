@@ -2304,6 +2304,10 @@ export const ja = {
           label: "チャットを検索",
           description: "チャット検索ダイアログを開きます",
         },
+        openAudioTools: {
+          label: "オーディオツール",
+          description: "すべてのオーディオツールの一覧を開く",
+        },
         openMcpServers: {
           label: "MCP サーバー",
           description: "このチャットの MCP サーバーを設定します",

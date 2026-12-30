@@ -49,6 +49,12 @@ const intentStripModule = loadWithStubs<{
   }),
 );
 
+let chord = {} as {
+  id: string;
+  run: () => void;
+  options: { enabled: boolean; claims: () => boolean };
+};
+let modalOpen = false;
 const toolJumpModule = loadWithStubs<{
   ToolJump: (props: unknown) => unknown;
 }>(
@@ -57,6 +63,13 @@ const toolJumpModule = loadWithStubs<{
     react,
     "react/jsx-runtime": jsxRuntime,
     "./tools": toolsModule,
+    "@/lib/surface-registry": { MODAL_SURFACE: "modal", hasTrackedSurface: () => modalOpen },
+    "@/features/settings": {
+      useShortcutLabel: () => "Ctrl+Shift+K",
+      useShortcut: (id: string, run: () => void, options: (typeof chord)["options"]) => {
+        chord = { id, run, options };
+      },
+    },
   }),
 );
 
@@ -172,24 +185,16 @@ test("IntentStrip renders a single-tabstop speech mode radiogroup with arrow nav
   assert.equal(picked.length, 5);
 });
 
-test("ToolJump guards Mod+K against collisions, modifiers, IME, and closes when inactive", async (t) => {
-  const prevWindow = globalThis.window;
-  const listeners: { type: string; fn: (e: unknown) => void; capture: boolean }[] = [];
-  globalThis.window = {
-    addEventListener: (type: string, fn: (e: unknown) => void, capture = false) => {
-      listeners.push({ type, fn, capture: Boolean(capture) });
-    },
-    removeEventListener: (type: string, fn: (e: unknown) => void, capture = false) => {
-      const idx = listeners.findIndex(
-        (l) => l.type === type && l.fn === fn && l.capture === Boolean(capture),
-      );
-      if (idx >= 0) listeners.splice(idx, 1);
-    },
-  } as unknown as Window & typeof globalThis;
+test("ToolJump opens from its own shortcut, gives way to other dialogs and closes when inactive", async (t) => {
+  const page = globalThis.document;
+  const focused: string[] = [];
+  const body = {};
+  const composer = { isConnected: true, focus: () => focused.push("composer") };
+  const doc = { body, activeElement: composer as object };
+  globalThis.document = doc as unknown as Document;
   t.after(() => {
-    globalThis.window = prevWindow;
+    globalThis.document = page;
   });
-
   const picked: string[] = [];
   let active = true;
   const view = open(toolJumpModule.ToolJump, () => ({
@@ -197,129 +202,58 @@ test("ToolJump guards Mod+K against collisions, modifiers, IME, and closes when 
     current: "speak",
     onPick: (id: string) => picked.push(id),
   }));
+  const shown = () => view.find("Dialog")[0].props.open;
   await view.settle();
+  view.find("button")[0].props.ref.current = { focus: () => focused.push("button") };
+  assert.equal(chord.id, "openAudioTools");
+  assert.equal(chord.options.claims(), true);
+  modalOpen = true;
+  assert.equal(chord.options.claims(), false);
+  modalOpen = false;
 
-  assert.equal(listeners.length, 1);
-  assert.equal(listeners[0].capture, true);
-  assert.equal(view.find("Dialog")[0].props.open, false);
-
-  // Shift/Alt combos and already-prevented events do not open ToolJump.
-  let prevented = false;
-  listeners[0].fn({
-    ctrlKey: true,
-    shiftKey: true,
-    key: "k",
-    code: "KeyK",
-    preventDefault: () => {
-      prevented = true;
-    },
-    stopPropagation: () => {},
-  });
+  chord.run();
   await view.settle();
-  assert.equal(prevented, false);
-  assert.equal(view.find("Dialog")[0].props.open, false);
-
-  // IME Process / keyCode 229 on window Mod+K does not fall through to event.code === KeyK.
-  listeners[0].fn({
-    ctrlKey: true,
-    metaKey: false,
-    altKey: false,
-    shiftKey: false,
-    isComposing: false,
-    key: "Process",
-    keyCode: 229,
-    code: "KeyK",
-    preventDefault: () => {
-      prevented = true;
-    },
-    stopPropagation: () => {},
-  });
+  assert.equal(shown(), true);
+  modalOpen = true;
+  assert.equal(chord.options.claims(), true, "its own dialog must not block closing it");
+  modalOpen = false;
+  chord.run();
   await view.settle();
-  assert.equal(prevented, false);
-  assert.equal(view.find("Dialog")[0].props.open, false);
+  assert.equal(shown(), false);
 
-  // Dvorak Ctrl/Cmd+V (physical KeyK typing "v") does not hijack Paste.
-  listeners[0].fn({
-    ctrlKey: true,
-    metaKey: false,
-    altKey: false,
-    shiftKey: false,
-    key: "v",
-    code: "KeyK",
-    preventDefault: () => {
-      prevented = true;
-    },
-    stopPropagation: () => {},
-  });
+  const dismissed = () =>
+    view.find("DialogContent")[0].props.onCloseAutoFocus({ preventDefault: () => undefined });
+  doc.activeElement = body;
+  dismissed();
+  composer.isConnected = false;
+  dismissed();
+  doc.activeElement = {};
+  dismissed();
+  assert.deepEqual(focused, ["composer", "button"]);
+
+  chord.run();
   await view.settle();
-  assert.equal(prevented, false);
-  assert.equal(view.find("Dialog")[0].props.open, false);
-
-  // Open alertdialog/dialog blocks ToolJump shortcut.
-  const prevDoc = globalThis.document;
-  globalThis.document = {
-    querySelector: (sel: string) => (sel.includes("alertdialog") ? {} : null),
-    activeElement: null,
-  } as unknown as Document;
-  listeners[0].fn({
-    ctrlKey: true,
-    metaKey: false,
-    altKey: false,
-    shiftKey: false,
-    key: "k",
-    code: "KeyK",
-    preventDefault: () => {
-      prevented = true;
-    },
-    stopPropagation: () => {},
-  });
-  globalThis.document = prevDoc;
+  const items = view.find("CommandItem");
+  assert.equal(items.length, toolsModule.ALL_AUDIO_TOOLS.length);
+  assert.equal(new Set(items.map(({ props }) => props.value)).size, items.length);
+  items.find(({ props }) => props.value === "Make a podcast")?.props.onSelect();
   await view.settle();
-  assert.equal(prevented, false);
-  assert.equal(view.find("Dialog")[0].props.open, false);
+  assert.deepEqual(picked, ["podcast"]);
+  assert.equal(shown(), false);
 
-  // Clean Mod+K opens ToolJump and prevents bubbling to global ChatSearchDialog.
-  let stopped = false;
-  listeners[0].fn({
-    ctrlKey: true,
-    metaKey: false,
-    altKey: false,
-    shiftKey: false,
-    key: "k",
-    code: "KeyK",
-    preventDefault: () => {
-      prevented = true;
-    },
-    stopPropagation: () => {
-      stopped = true;
-    },
-  });
-  await view.settle();
-  assert.equal(prevented, true);
-  assert.equal(stopped, true);
-  assert.equal(view.find("Dialog")[0].props.open, true);
-
-  // IME Enter inside the filter input does not pick a tool.
-  const [input] = view.find("input");
-  let imePrevented = false;
-  input.props.onKeyDown({
-    key: "Enter",
-    keyCode: 229,
-    nativeEvent: { isComposing: true },
-    preventDefault: () => {
-      imePrevented = true;
-    },
-  });
-  await view.settle();
-  assert.equal(imePrevented, false);
-  assert.deepEqual(picked, []);
-
-  // Navigating away (active=false) closes the portaled dialog and keeps it closed on return.
+  chord.run();
   active = false;
   await view.settle();
-  assert.equal(view.find("Dialog")[0].props.open, false);
+  assert.equal(shown(), false);
+  assert.equal(chord.options.enabled, false);
   active = true;
   await view.settle();
-  assert.equal(view.find("Dialog")[0].props.open, false);
+  assert.equal(shown(), false);
   view.close();
+});
+
+test("the tool filter needs every word, in any order", () => {
+  const { matchesTool } = toolsModule;
+  assert.equal(matchesTool("Split a song", "stems split", ["vocals stems"]), 1);
+  assert.equal(matchesTool("Split a song", "split podcast", ["vocals stems"]), 0);
 });

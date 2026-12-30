@@ -795,12 +795,9 @@ const LONG = 900;
 export function storyWayFor(text: string): "podcast" | "story" | null {
   const isLong = text.trim().length > LONG;
   if (!/[“”«»„"「:‘'—–]/.test(text)) return isLong ? "story" : null;
-  let sample = text;
-  if (isLong && text.length > 8000) {
-    const cut = text.lastIndexOf("\n", 8000);
-    sample = cut > 0 ? text.slice(0, cut) : text.slice(0, 8000);
-  }
-  const { cast, chapters, script } = readStory(sample);
+  // A whole book would be read again on every key.
+  const cut = text.length > 8000 ? text.lastIndexOf("\n", 8000) : -1;
+  const { cast, chapters, script } = readStory(text.slice(0, cut > 0 ? cut : 8000));
   if (script && cast.length >= 2) return "podcast";
   if (isLong) return "story";
   const people = cast.filter(({ id }) => id !== NARRATOR);
@@ -813,8 +810,4 @@ export function storyWayFor(text: string): "podcast" | "story" | null {
     )
     ? "story"
     : null;
-}
-
-export function looksLikeStory(text: string): boolean {
-  return storyWayFor(text) !== null;
 }

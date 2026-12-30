@@ -21,7 +21,7 @@ import { ClipList, type Waiting, clipTexts, clipsFound, members } from "./clip-l
 import { Examples, useExamples } from "./examples";
 import { SelectedClips, resetSimpleFilter, useSimpleFilter } from "./filter";
 import { toolOf } from "./jobs";
-import { LINK, LoadFailed, PAGE_TITLE, SOFT } from "./look";
+import { LoadFailed, PAGE_TITLE, SOFT } from "./look";
 import { Player } from "./player";
 import { type PageTool, clipGroupOf, tabOf } from "./tools";
 import "./simple.css";
@@ -112,7 +112,6 @@ export function SimplePage({
   onView,
   onUse,
   changing = false,
-  link,
 }: {
   active: boolean;
   tool: PageTool;
@@ -130,7 +129,6 @@ export function SimplePage({
   onView: (id: string | null) => void;
   onUse: (text: string) => void;
   changing?: boolean;
-  link?: { label: string; onClick: () => void } | null;
 }) {
   const { title, line, list } = HEADS[changing ? "change" : tool];
   const all = useLibraryStore((state) => state.items);
@@ -236,14 +234,6 @@ export function SimplePage({
             <h2 className={PAGE_TITLE}>{title}</h2>
             <p className="text-pretty text-ui-15 text-muted-foreground">
               {line}
-              {link && (
-                <>
-                  {" "}
-                  <button type="button" onClick={link.onClick} className={LINK}>
-                    {link.label}
-                  </button>
-                </>
-              )}
             </p>
           </header>
           <div className="grid grid-cols-1 gap-3.5">

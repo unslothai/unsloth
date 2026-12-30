@@ -2450,6 +2450,10 @@ export const tr = {
           label: "Sohbetlerde ara",
           description: "Sohbet arama penceresini açın",
         },
+        openAudioTools: {
+          label: "Ses araçları",
+          description: "Tüm ses araçlarının listesini aç",
+        },
         openMcpServers: {
           label: "MCP sunucuları",
           description: "Bu sohbet için MCP sunucularını yapılandırın",

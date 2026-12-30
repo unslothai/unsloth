@@ -2360,6 +2360,10 @@ export const he = {
           label: "חיפוש צ'אטים",
           description: "פתח את חלון חיפוש הצ'אטים",
         },
+        openAudioTools: {
+          label: "כלי שמע",
+          description: "פתיחת הרשימה של כל כלי השמע",
+        },
         openMcpServers: {
           label: "שרתי MCP",
           description: "הגדר שרתי MCP עבור צ'אט זה",

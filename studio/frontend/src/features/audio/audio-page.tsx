@@ -256,12 +256,12 @@ import { ToolJump } from "./simple/tool-jump";
 import {
   type AudioIntentId,
   type AudioPillarId,
+  PILLAR_SIDES,
   type PageTool,
   SEARCHES,
   SIMPLE_TOOLS,
   VERBS,
   clipGroupOf,
-  pillarToolsOf,
   tabOf,
 } from "./simple/tools";
 import { SimpleVoices, UnsavedClip } from "./simple/voices";
@@ -390,7 +390,7 @@ const ANY_LANGUAGE_STT = `${AUDIO_CPP_REPO}/Qwen3-ASR-0.6B-GGUF`;
 const SPOKEN: ReadonlySet<string> = new Set(["speak", "clone", "music", "edit"]);
 const keepSide = (tool: SimpleTool) => {
   const pillar = tabOf(tool);
-  if (pillarToolsOf(pillar)?.includes(tool))
+  if (PILLAR_SIDES[pillar]?.includes(tool))
     useSimpleMode.setState(({ sides }) => ({ sides: { ...sides, [pillar]: tool } }));
 };
 const focusText = (tool: AudioWorkflowId) =>
@@ -2470,82 +2470,43 @@ export function AudioPage({
       tabOf(running.tool as SimpleTool) === tool.id &&
       tabOf(pageTool) !== tool.id,
   }));
+  const openPage = (
+    next: AudioWorkflowId,
+    nextJob: SimpleJob | null = null,
+    { voices = false, story = null }: { voices?: boolean; story?: StoryWay | null } = {},
+  ) => {
+    const from = storyOpen === null && !voicesOpen ? toolRef.current : storyReturnRef.current;
+    if (!transitionWorkflow(next, nextJob)) return false;
+    useCreateView.getState().setFavorites(false);
+    storyReturnRef.current = story && from;
+    setVoicesOpen(voices);
+    setStoryOpen(story);
+    setViewing(null);
+    return true;
+  };
   const openTool = (id: string) => {
     if (id === VOICES) {
-      if (transitionWorkflow("speak")) {
-        useCreateView.getState().setFavorites(false);
-        storyReturnRef.current = null;
-        setStoryOpen(null);
-        setVoicesOpen(true);
-        setViewing(null);
-      }
+      openPage("speak", null, { voices: true });
       return;
     }
-    const next = isJob(id) ? JOB_WORKFLOW[id] : (id as AudioWorkflowId);
-    if (!transitionWorkflow(next, isJob(id) ? id : null)) return;
-    useCreateView.getState().setFavorites(false);
-    storyReturnRef.current = null;
-    setVoicesOpen(false);
-    setStoryOpen(null);
-    if (next === "music")
+    const nextJob = isJob(id) ? id : null;
+    const next = nextJob ? JOB_WORKFLOW[nextJob] : (id as AudioWorkflowId);
+    if (openPage(next, nextJob) && next === "music")
       useAudioMusicStore.getState().setMode(id === "sounds" ? "sfx" : "song");
-    setViewing(null);
   };
   const closeStory = () => {
     if (storyOpen === null) return;
     const back = storyReturnRef.current;
     storyReturnRef.current = null;
     setStoryOpen(null);
-    if (back === "clone") {
-      openTool("clone");
-    }
+    if (back === "clone") openTool("clone");
   };
   const changingSong = pageTool === "music" && music.rule?.id === "edit";
-  const activeIntent: AudioIntentId =
-    storyOpen !== null
-      ? storyOpen
-      : changingSong
-        ? "remix"
-        : pageTool;
+  const activeIntent: AudioIntentId = storyOpen ?? (changingSong ? "remix" : pageTool);
   const openIntent = (id: AudioIntentId) => {
-    if (id === "story" || id === "podcast") {
-      const fromTool =
-        storyOpen === null && !voicesOpen ? toolRef.current : storyReturnRef.current;
-      if (transitionWorkflow("speak")) {
-        useCreateView.getState().setFavorites(false);
-        storyReturnRef.current = fromTool;
-        setVoicesOpen(false);
-        setStoryOpen(id);
-        setViewing(null);
-      }
-      return;
-    }
-    if (id === "remix") {
-      if (transitionWorkflow("music")) {
-        useCreateView.getState().setFavorites(false);
-        storyReturnRef.current = null;
-        setVoicesOpen(false);
-        setStoryOpen(null);
-        useAudioMusicStore.getState().setMode("edit");
-        setViewing(null);
-      }
-      return;
-    }
-    if (id === VOICES) {
-      openTool(VOICES);
-      return;
-    }
-    if (id === "design") {
-      if (transitionWorkflow("speak", "design")) {
-        useCreateView.getState().setFavorites(false);
-        storyReturnRef.current = null;
-        setVoicesOpen(false);
-        setStoryOpen(null);
-        setViewing(null);
-      }
-      return;
-    }
-    openTool(id);
+    if (id === "story" || id === "podcast") openPage("speak", null, { story: id });
+    else if (id !== "remix") openTool(id);
+    else if (openPage("music")) useAudioMusicStore.getState().setMode("edit");
   };
   const tools = {
     label: "Tools",
@@ -2559,23 +2520,10 @@ export function AudioPage({
     onPick: (id: string) => {
       const pillar = id as AudioPillarId;
       if (!voicesOpen && storyOpen === null) keepSide(toolKey);
-      if (pillar === VOICES) {
-        openTool(VOICES);
-        return;
-      }
-      if (pillar === "speak" && storyOpen !== null) {
-        openTool("speak");
-        return;
-      }
-      const allowed = pillarToolsOf(pillar);
-      const remembered = useSimpleMode.getState().sides[pillar];
-      openTool(
-        allowed
-          ? remembered && allowed.includes(remembered)
-            ? remembered
-            : allowed[0]
-          : pillar,
-      );
+      const sides = PILLAR_SIDES[pillar];
+      const kept = useSimpleMode.getState().sides[pillar];
+      const fresh = !kept || !sides?.includes(kept) || (pillar === "speak" && storyOpen !== null);
+      openTool(fresh ? (sides?.[0] ?? pillar) : kept);
     },
     tools: simpleTools,
   };
@@ -2808,10 +2756,7 @@ export function AudioPage({
     : voiceForText
       ? {
           label: `Use ${voiceForText.name}`,
-          title:
-            voiceForText.language ?? spokenIn
-              ? `Speak it as ${voiceForText.name}, in ${voiceForText.language ?? spokenIn}`
-              : `Speak it as ${voiceForText.name}`,
+          title: `Speak it as ${voiceForText.name}, in ${voiceForText.language ?? spokenIn}`,
           voice: voiceForText.name,
           run: () => pickVoice(voiceForText),
         }

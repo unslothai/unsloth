@@ -2298,6 +2298,10 @@ export const zhCN = {
           label: "搜索聊天",
           description: "打开聊天搜索对话框",
         },
+        openAudioTools: {
+          label: "音频工具",
+          description: "打开全部音频工具列表",
+        },
         openMcpServers: {
           label: "MCP 服务器",
           description: "为该聊天配置 MCP 服务器",

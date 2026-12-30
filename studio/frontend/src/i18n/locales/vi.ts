@@ -2454,6 +2454,10 @@ export const vi = {
           label: "Tìm kiếm cuộc trò chuyện",
           description: "Mở hộp thoại tìm kiếm cuộc trò chuyện",
         },
+        openAudioTools: {
+          label: "Công cụ âm thanh",
+          description: "Mở danh sách tất cả công cụ âm thanh",
+        },
         openMcpServers: {
           label: "Máy chủ MCP",
           description: "Cấu hình máy chủ MCP cho cuộc trò chuyện này",

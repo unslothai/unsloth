@@ -233,25 +233,15 @@ export const ALL_AUDIO_TOOLS: readonly (IntentOption & { pillar: AudioPillarId }
   },
 ];
 
-const TABS: Partial<Record<AudioIntentId, AudioPillarId>> = {
-  speak: "speak",
-  story: "speak",
-  podcast: "speak",
-  clone: "speak",
-  voices: "voices",
-  design: "voices",
-  music: "music",
-  remix: "music",
-  sounds: "sounds",
-  convert: "convert",
-  edit: "edit",
-  clean: "separate",
-  separate: "separate",
-  transcribe: "transcribe",
+export const matchesTool = (name: string, search: string, keywords: string[] = []) => {
+  const about = [name, ...keywords].join(" ").toLowerCase();
+  return search.toLowerCase().split(/\s+/).every((word) => about.includes(word)) ? 1 : 0;
 };
 
+const PILLARS = new Map(ALL_AUDIO_TOOLS.map(({ id, pillar }) => [id, pillar]));
+
 export const tabOf = (tool: AudioIntentId): AudioPillarId =>
-  TABS[tool] ?? "speak";
+  PILLARS.get(tool) ?? "speak";
 
 export const intentsFor = (tool: AudioIntentId): readonly IntentOption[] | null =>
   INTENTS[tabOf(tool)] ?? null;
@@ -265,21 +255,14 @@ const CLIP_GROUPS: Partial<Record<PageTool, PageTool>> = {
 export const clipGroupOf = (tool: PageTool): PageTool =>
   CLIP_GROUPS[tool] ?? tool;
 
-/** Remembers the last active simple tool when moving between multi-tool pillars. */
-export const pillarToolsOf = (pillar: AudioPillarId): readonly SimpleTool[] | null => {
-  switch (pillar) {
-    case "speak":
-      return ["speak", "clone"];
-    case "separate":
-      return ["clean", "separate"];
-    default:
-      return null;
-  }
+/** Sides a pillar reopens on; any other pillar always opens the same way. */
+export const PILLAR_SIDES: Partial<Record<AudioPillarId, readonly SimpleTool[]>> = {
+  speak: ["speak", "clone"],
+  separate: ["clean", "separate"],
 };
 
 export const iconOf = (tool: AudioIntentId): IconSvgElement | undefined =>
-  ALL_AUDIO_TOOLS.find(({ id }) => id === tool)?.icon ??
-  SIMPLE_TOOLS.find(({ id }) => id === tabOf(tool))?.icon;
+  ALL_AUDIO_TOOLS.find(({ id }) => id === tool)?.icon;
 
 export const VERBS: Record<SimpleTool, string> = {
   speak: "Speak",
