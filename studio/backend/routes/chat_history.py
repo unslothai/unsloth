@@ -60,6 +60,7 @@ from storage.studio_db import (
     ChatMessageConflictError,
     ChatMessageProtectedError,
     ChatMessagesMissingError,
+    ChatNotArchivedError,
     ChatThreadDeletedError,
     ChatThreadPreconditionFailed,
     CorruptSettingsError,
@@ -654,6 +655,7 @@ class ChatMessageSyncRequest(BaseModel):
 class ChatDeleteRequest(BaseModel):
     ids: list[str]
     delete_files: bool = False
+    archived_only: bool = False
 
 
 class ChatClearRequest(BaseModel):
@@ -1314,10 +1316,16 @@ async def delete_threads(
     # Before the rows go, so a thread id that comes back in the gap is cut here.
     cutoff = _archive_cutoff()
     files = await run_in_threadpool(chat_attachment_files, payload.ids)
-    deleted_research_run_ids, deleted_chat_run_ids = await run_in_threadpool(
-        delete_chat_threads_with_active_runs,
-        payload.ids,
-    )
+    try:
+        deleted_research_run_ids, deleted_chat_run_ids = await run_in_threadpool(
+            delete_chat_threads_with_active_runs,
+            payload.ids,
+            archived_only = payload.archived_only,
+        )
+    except ChatNotArchivedError as exc:
+        raise HTTPException(
+            status_code = 409, detail = {"code": "chat_not_archived", "message": str(exc)}
+        ) from exc
     _cancel_research_runs(request, deleted_research_run_ids)
     _cancel_chat_generation_runs(request, deleted_chat_run_ids)
     _cancel_active_generations(payload.ids)
