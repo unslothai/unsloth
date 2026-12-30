@@ -1263,6 +1263,30 @@ class DecisionTrainer(Trainer):
             if permute:
                 collator.permute_fields = True
 
+    def prediction_step(self, *args, **kwargs):
+        step = super().prediction_step(*args, **kwargs)
+        self._gathers_loss = step[0] is not None
+        return step
+
+    def evaluation_loop(self, *args, **kwargs):
+        if not getattr(self.model, "is_clef", False) or self.accelerator.num_processes > 1:
+            return super().evaluation_loop(*args, **kwargs)
+        trimmed = self.gather_function
+
+        def gather(value):
+            # Trainer cuts a short last batch to its number of records. That fits the loss, which it repeats
+            # per record and gathers first, but a Clef has one row per question.
+            if self._gathers_loss:
+                self._gathers_loss = False
+                return trimmed(value)
+            return self.accelerator.gather(value)
+
+        self.gather_function = gather
+        try:
+            return super().evaluation_loop(*args, **kwargs)
+        finally:
+            self.gather_function = trimmed
+
     def evaluate(self, *args, **kwargs):
         with self._dataset_field_order():
             return super().evaluate(*args, **kwargs)
