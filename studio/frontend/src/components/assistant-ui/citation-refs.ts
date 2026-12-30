@@ -168,25 +168,27 @@ function terms(text: string): string[] {
   return out;
 }
 
-type IndexedSentence = { sentence: string; found: ReadonlySet<string> };
+type IndexedSentence = { sentence: string; found: ReadonlySet<string>; phrase: string };
+
+function fact(phrase: string) {
+  return phrase.replace(/\bper (week|month|year)\b/g, "$1ly").replace(/(?<!\S)\p{N}+(?:[.,]\p{N}+)*(?!\S)/u, "#");
+}
 
 const indexSentences = (passage: string): IndexedSentence[] =>
-  splitSentences(passage).map((sentence) => ({
-    sentence,
-    found: new Set(terms(sentence)),
-  }));
+  splitSentences(passage).map((sentence) => {
+    const words = terms(sentence);
+    return { sentence: sentence.trim(), found: new Set(words), phrase: words.join(" ") };
+  });
 
 export const supportingSentence = (
   claim: string,
   passage: string,
 ): string | null =>
-  bestSentence([...new Set(terms(claim))], indexSentences(passage))?.sentence ?? null;
+  bestSentence(new Set(terms(claim)), indexSentences(passage))?.sentence ?? null;
 
 function bestSentence(
-  wanted: readonly string[],
+  wanted: Iterable<string>,
   sentences: readonly IndexedSentence[],
-  singleNumber?: string,
-  subject?: string,
 ) {
   let best: IndexedSentence | undefined;
   let most = 1;
@@ -200,29 +202,12 @@ function bestSentence(
       most = shared;
     }
   }
-  if (!best) return null;
-  let support = 0;
-  if (singleNumber && !best.found.has(singleNumber)) {
-    if (numberSubjects(best.sentence).includes(subject ?? ""))
-      return null;
-  } else if (singleNumber && !subject) {
-    // A different value must match the whole fact, including the billing period.
-    if (most < wanted.length + 1 && !NEGATION.test(best.sentence)) {
-      const words = wanted.filter((t) => t !== singleNumber && t !== "per");
-      if (words.some((t) => !best.found.has(t)) && sentences.some(({ found, sentence }) =>
-        !found.has(singleNumber) && !NEGATION.test(sentence) &&
-        words.every((t) => found.has(t) || found.has(t + "ly")) &&
-        numberSubjects(sentence).includes("")
-      )) return null;
-    }
-    support = 1;
-  }
-  return { sentence: best.sentence.trim(), support };
+  return best;
 }
 
 function numberSubjects(text: string): string[] {
-  const labels = /(?<![\p{L}\p{M}\p{N}])([\p{L}\p{M}]+|(?:section|chapter|article|year|page|part)\s+)?\p{N}+/gu;
-  return Array.from(text.normalize("NFKC").toLowerCase().matchAll(labels), (m) => m[1]?.trim() ?? "");
+  const labels = /(?<![\p{L}\p{M}\p{N}])(?:([\p{L}\p{M}]+)[.,:/-]?|((?:section|chapter|article|year|page|part)\s+))?\p{N}+(?:[.,:/-]\p{N}+)*/gu;
+  return Array.from(text.normalize("NFKC").toLowerCase().matchAll(labels), (m) => m[1] ?? m[2]?.trim() ?? "");
 }
 
 const NEGATION =
@@ -231,14 +216,17 @@ const NEGATION =
 type IndexedPassage = {
   number: number;
   terms: ReadonlySet<string>;
+  phrase: string;
   sentences: () => IndexedSentence[];
 };
 
 function indexPassage({ number, text }: NumberedPassage): IndexedPassage {
   let sentences: IndexedSentence[] | undefined;
+  const words = terms(text);
   return {
     number,
-    terms: new Set(terms(text)),
+    terms: new Set(words),
+    phrase: words.join(" "),
     sentences: () => (sentences ??= indexSentences(text)),
   };
 }
@@ -258,7 +246,8 @@ function passageMatcher(
     );
   };
   return (sentence) => {
-    const wanted = [...new Set(terms(sentence))];
+    const words = terms(sentence);
+    const wanted = [...new Set(words)];
     if (wanted.length < MIN_TERMS) return null;
     const weights = wanted.map(weight);
     const total = weights.reduce((sum, w) => sum + w, 0);
@@ -267,6 +256,8 @@ function passageMatcher(
     const numbers = wanted.filter((term) => HAS_NUMBER.test(term));
     const single = numbers.length === 1 ? numbers[0] : undefined;
     const subject = single && numberSubjects(sentence)[0];
+    const phrase = single && !subject ? words.join(" ") : "";
+    const pattern = phrase && fact(phrase);
     const negative = NEGATION.test(sentence);
     let bestSupport = 0;
     for (const passage of indexed) {
@@ -277,9 +268,17 @@ function passageMatcher(
       if (share < most || (single && !passage.terms.has(single))) continue;
       let support = 0;
       if (single) {
-        const match = bestSentence(wanted, passage.sentences(), single, subject);
+        const match = bestSentence(wanted, passage.sentences());
         if (!match || negative !== NEGATION.test(match.sentence)) continue;
-        support = match.support;
+        if (!match.found.has(single) && numberSubjects(match.sentence).includes(subject ?? ""))
+          continue;
+        if (phrase) {
+          // Only compare the same fact: a setup fee need not match a monthly price.
+          if (match.phrase !== phrase && !negative && passage.sentences().some((other) =>
+            !other.found.has(single) && !NEGATION.test(other.sentence) && fact(other.phrase) === pattern
+          )) continue;
+          if (match.phrase === phrase || passage.phrase === phrase) support = 1;
+        }
       }
       if (share === most && best) {
         if (support < bestSupport || (support === bestSupport && best.number < passage.number))
