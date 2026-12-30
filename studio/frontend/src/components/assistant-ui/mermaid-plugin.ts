@@ -24,6 +24,17 @@ let stock: DiagramPlugin | null = null;
 let loading: Promise<DiagramPlugin> | null = null;
 let pendingConfig: MermaidConfig | undefined;
 
+const FULLSCREEN_VIEWER = 'body > [role="button"]:has(> [role="presentation"])';
+
+// Streamdown stops keydown inside its viewer, so Escape is lost once a zoom button has focus.
+function closeViewerOnEscape(event: KeyboardEvent): void {
+  if (event.key !== "Escape" || !(event.target instanceof Element)) return;
+  const viewer = event.target.closest(FULLSCREEN_VIEWER);
+  if (!viewer) return;
+  event.stopPropagation();
+  viewer.querySelector<HTMLButtonElement>(":scope > button")?.click();
+}
+
 function loadStock(): Promise<DiagramPlugin> {
   if (!loading) {
     loading = import("@streamdown/mermaid").then(({ createMermaidPlugin }) => {
@@ -32,6 +43,7 @@ function loadStock(): Promise<DiagramPlugin> {
         stock.getMermaid(pendingConfig);
       }
       pendingConfig = undefined;
+      globalThis.addEventListener?.("keydown", closeViewerOnEscape, true);
       return stock;
     });
     loading.catch(() => {

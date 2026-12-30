@@ -107,3 +107,38 @@ test("a failed load is retried by the next diagram", async () => {
   assert.deepEqual(await mermaid.getMermaid().render("m2", "y"), { svg: "<svg>guarded:y</svg>" });
   assert.equal(loads(), 2);
 });
+
+test("Escape closes the fullscreen viewer from inside it, and only then", async () => {
+  const scope = globalThis as Record<string, unknown>;
+  const saved = { addEventListener: scope.addEventListener, Element: scope.Element };
+  let onKey: ((event: unknown) => void) | undefined;
+  let closed = 0;
+  let stopped = 0;
+  class FakeElement {
+    viewer: unknown;
+    constructor(viewer: unknown) {
+      this.viewer = viewer;
+    }
+    closest() {
+      return this.viewer;
+    }
+  }
+  scope.Element = FakeElement;
+  scope.addEventListener = (type: string, listener: (event: unknown) => void, capture: boolean) => {
+    assert.deepEqual([type, capture], ["keydown", true]);
+    onKey = listener;
+  };
+  try {
+    await harness().mermaid.getMermaid().render("a", "graph TD");
+    const viewer = { querySelector: () => ({ click: () => (closed += 1) }) };
+    const press = (key: string, inside: boolean) =>
+      onKey?.({ key, target: new FakeElement(inside ? viewer : null), stopPropagation: () => (stopped += 1) });
+    press("Enter", true);
+    press("Escape", false);
+    assert.deepEqual([closed, stopped], [0, 0]);
+    press("Escape", true);
+    assert.deepEqual([closed, stopped], [1, 1]);
+  } finally {
+    Object.assign(scope, saved);
+  }
+});
