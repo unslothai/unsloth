@@ -93,6 +93,9 @@ class Engine:
     def sync_weights(self):
         pass
 
+    def sleep(self):  # called by TRL >= 1.21
+        pass
+
     def generate(self, prompts, **kwargs):
         ids = [[10 + i % 2, 20 + i % 3, 30 + rank] for i in range(len(prompts))]
         return prompts, ids, [[[-6.0]] * 3 for _ in ids], None, None
