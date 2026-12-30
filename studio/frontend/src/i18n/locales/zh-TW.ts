@@ -9656,6 +9656,7 @@ export const zhTW = {
       deleteAll: "刪除全部 {count} 個",
       folder: "資料夾：{path}",
       reclaimed: "將釋放 {size} 的磁碟空間。",
+      ownParts: "其中包括此模型在 {assets} 中的檔案（{size}）。",
       retained: "{size} 的共用資源會保留在磁碟上：{models} 仍需要 {assets}。",
       freeable: "這也會留下 {size} 不再被其他項目需要的共用資源（{assets}）。可在「裝置上」分頁中使用「釋放空間」將其移除。",
     },

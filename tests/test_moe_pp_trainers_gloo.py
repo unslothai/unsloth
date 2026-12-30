@@ -7,8 +7,10 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _cp_tp_rl_runs import WORKER  # noqa: E402
+from _cp_tp_rl_runs import close as _close  # noqa: E402
+from _cp_tp_rl_runs import run_worker as _run  # noqa: E402
 from _shared.warm_script import WarmScripts  # noqa: E402
-from test_cp_tp_rl_gloo import WORKER, _close, _run  # noqa: E402
 
 pytestmark = [
     pytest.mark.timeout(900),

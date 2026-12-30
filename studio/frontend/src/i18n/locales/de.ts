@@ -9764,6 +9764,7 @@ export const de = {
       deleteAll: "Alle {count} löschen",
       folder: "Ordner: {path}",
       reclaimed: "Gibt {size} Speicherplatz frei.",
+      ownParts: "Darin enthalten sind die Dateien dieses Modells in {assets} ({size}).",
       retained: "{size} an gemeinsam genutzten Dateien bleiben auf der Festplatte: {assets} wird noch von {models} benötigt.",
       freeable: "Dabei bleiben außerdem {size} an gemeinsam genutzten Dateien ({assets}) zurück, die nichts anderes mehr benötigt. Entferne sie mit „Speicherplatz freigeben“ im Tab „Auf dem Gerät“.",
     },

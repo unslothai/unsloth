@@ -13,7 +13,7 @@ register("./helpers/settings-api-resolver.mjs", import.meta.url);
 const { createElement, Fragment } = await import("react");
 const jsx = await import("react/jsx-runtime");
 const { formatDownloadBytes } = await import("../src/features/hub/download-manager/required-assets.ts");
-const { catalogPageFor } = await import("../src/features/model-picker/components/model-selector/model-catalog.ts");
+const { catalogPageFor, loadSpecFor, VIDEO_CATALOG } = await import("../src/features/model-picker/components/model-selector/model-catalog.ts");
 const { formatBytes } = await import("../src/features/hub/lib/format.ts");
 
 const REPOSITORY = 204e9;
@@ -24,7 +24,7 @@ const noop = () => undefined;
 type Plan = { required_bytes: number; total_bytes: number } | null | undefined;
 
 function card(props: Record<string, unknown>, plan: Plan) {
-  const seen: { choices?: StubElement["props"]; run?: () => void; whole: number } = { whole: 0 };
+  const seen: { choices?: StubElement["props"]; run?: () => void; whole: number; asked?: string } = { whole: 0 };
   let states = 0;
   const { SafetensorsDownloadCard } = loadWithStubs<{ SafetensorsDownloadCard: (props: object) => never }>(
     new URL("../src/features/hub/catalog/safetensors-download-card.tsx", import.meta.url),
@@ -53,7 +53,10 @@ function card(props: Record<string, unknown>, plan: Plan) {
       "../download-manager/use-hub-download-queue": { useHubDownloadPlan: () => undefined, useHubQueue: noop },
       "../download-manager/hub-plan-progress": parts,
       "./use-required-assets-download": {
-        useRequiredAssetsDownload: () => ({ plan, checking: false, checkpointInstalled: false, dialog: null }),
+        useRequiredAssetsDownload: ({ filename }: { filename?: string }) => {
+          seen.asked = filename;
+          return { plan, checking: false, checkpointInstalled: false, dialog: null };
+        },
       },
       "@/lib/hf-endpoint": { useHfEndpoint: () => "hf" },
       "@/components/ui/tooltip": parts,
@@ -66,6 +69,8 @@ function card(props: Record<string, unknown>, plan: Plan) {
       "@/features/model-picker/components/model-selector/model-catalog": {
         groupForRepoId: () => ({}),
         IMAGE_CATALOG: [],
+        loadSpecFor,
+        VIDEO_CATALOG,
       },
       "../stores/inventory-events": { bumpInventoryVersion: noop },
       "../lib/dataset-size": parts,
@@ -188,4 +193,13 @@ test("a built-in model whose Hub card names no task still downloads for its page
     readSrc("features/hub/catalog/model-inspector.tsx"),
     /mediaTask\s*\? studioPageForTask\(mediaTask\)\s*: model\.isGguf\s*\? undefined\s*: catalogPageFor\(model\.hubRepoId\);/,
   );
+});
+
+test("the plan of LTX-2.3 and LTX-2.5 is asked for the one file of the repository that is loaded", () => {
+  const plan = { required_bytes: 61.4e9, total_bytes: 0 };
+  const asked = (repoId: string, assetRuntime: string) => card({ repoId, assetRuntime }, plan).seen.asked;
+  assert.equal(asked("Lightricks/LTX-2.3", "video"), "ltx-2.3-22b-distilled.safetensors");
+  assert.equal(asked("Lightricks/LTX-2.5", "video"), "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors");
+  for (const repoId of ["unsloth/LTX-2.3-FP8", "Lightricks/LTX-2", "unsloth/MiniMax-H3"]) assert.equal(asked(repoId, "video"), undefined);
+  assert.match(card({ repoId: "Lightricks/LTX-2.3", assetRuntime: "video", isPartial: true, onRunPlanned: () => undefined }, plan).text, /^On device Safetensors 61\.4 GB Run$/);
 });
