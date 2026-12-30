@@ -1207,6 +1207,8 @@ def _int8_masters_to_device(bases):
             state = module.__dict__.get("_unsloth_fp8_lora")
             if state is None or not getattr(state, "offloaded", False):
                 continue
+            if getattr(type(state), "_unsloth_int8_streamed", False):
+                continue  # its 16-bit copy already has a place on the card
             # Registered before the copy: an interrupt inside restore() still rolls this layer back.
             moved.append((module, state, module.weight.data))
             state.restore(module)
@@ -3674,6 +3676,8 @@ def _enable_fp8_lora(
                 why = f"weight for {card}" if card.type != "cuda" else kernels._device_refusal(card)
             if why is None and uses.get(id(base.weight), 0) > 1:
                 why = "weight shared with another module"
+            if why is None and (_has_variant(module) or _mamba_raw_weight_leaf(model, name)):
+                why = "its 16-bit weight is read directly"  # and is in host RAM while the codes are there
             if why is not None:
                 skipped[name] = why
                 continue

@@ -218,11 +218,31 @@ def test_a_detached_layer_is_an_ordinary_linear_again():
     assert sb.ready and not sa.ready
 
 
+def test_a_failed_move_to_the_card_leaves_streamed_layers_working(monkeypatch):
+    streamed, resident = _linear(seed = 1), _linear(seed = 2)
+    (state,), swapper = _streamed(streamed)
+    other = IL.attach_int8_lora_base(resident, offload = False)
+    swapper.enter(0)
+
+    def full(module):
+        raise torch.cuda.OutOfMemoryError("no room")
+
+    monkeypatch.setattr(other, "offloaded", True)
+    monkeypatch.setattr(other, "restore", full)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        f8t._int8_masters_to_device((streamed, resident))
+    assert state.ready and streamed.weight.data_ptr() == swapper.host[0][0].data_ptr()
+
+
 class _Lora(torch.nn.Module):
     def __init__(self, base):
         super().__init__()
         self.base_layer = base
         self.lora_A = torch.nn.ModuleDict()
+
+    @property
+    def weight(self):
+        return self.base_layer.weight
 
 
 @pytest.mark.parametrize("switch, streamed", [(None, False), ("1", True), ("0", False)])
@@ -270,6 +290,78 @@ def test_offloaded_layers_get_the_int8_base(monkeypatch, switch, streamed):
     f8t.restore_fp8_lora_for_inference(model)
     swapper.enter(1)
     assert not any("_unsloth_fp8_lora" in m.__dict__ for m in model.modules())
+
+
+class _ReadsRaw(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.q_proj, self.o_proj = _Lora(_linear(128, seed = 90)), _Lora(_linear(128, seed = 91))
+
+    def forward(self, x):
+        return self.o_proj.base_layer(x) + x @ self.q_proj.weight.t()
+
+
+def test_every_streamed_layer_of_a_chain_runs_int8(monkeypatch):
+    class Layer(torch.nn.Module):
+        def __init__(self, k):
+            super().__init__()
+            self.q_proj, self.o_proj = (_Lora(_linear(128, seed = 2 * k + j)) for j in (0, 1))
+
+        def forward(self, x):
+            return self.o_proj.base_layer(self.q_proj.base_layer(x)) / 128
+
+    model = torch.nn.Module()
+    model.layers = torch.nn.ModuleList([*(Layer(k) for k in range(4)), _ReadsRaw(), Layer(5)])
+    model.layers[5].q_proj.use_dora = {"default": True}
+    swapper = _Swapper(model.layers, list(range(6)))
+    model.layers.__dict__["_unsloth_block_swap"] = swapper
+    monkeypatch.setenv("UNSLOTH_INT8_LORA_STREAMED", "1")
+    monkeypatch.setattr(f8t, "_fp8_lora_request", lambda model: "int8_lora_rotated")
+    monkeypatch.setattr(f8t, "_prepare_fp8_lora_operators", lambda model: None)
+    monkeypatch.setattr(f8t, "_prepare_fp8_lora_loss", lambda model: None)
+    monkeypatch.setattr(IL, "_device_refusal", lambda device: None)
+    f8t.enable_fp8_lora(model, allow_cpu = True)
+    in_16_bit = {
+        name
+        for name, m in model.named_modules()
+        if type(m) is torch.nn.Linear and "_unsloth_fp8_lora" not in m.__dict__
+    }
+    assert in_16_bit == {"layers.4.q_proj.base_layer", "layers.5.q_proj.base_layer"}
+
+    ran = {"fwd": 0, "dgrad": 0}
+
+    def fwd(
+        x,
+        wq,
+        ws,
+        out = None,
+    ):
+        ran["fwd"] += 1
+        return x @ IL.dequantize_weight(wq, ws, x.dtype).t()
+
+    def dgrad(
+        dy,
+        wq,
+        ws,
+        wqt = None,
+        out = None,
+    ):
+        ran["dgrad"] += 1
+        return dy @ IL.dequantize_weight(wq, ws, dy.dtype)
+
+    monkeypatch.setattr(IL, "int8_lora_fwd", fwd)
+    monkeypatch.setattr(IL, "int8_lora_dgrad", dgrad)
+    for step in (1, 2):
+        x = torch.randn(8, 128).bfloat16().requires_grad_()
+        h = x
+        for k, layer in enumerate(model.layers):
+            swapper.enter(k)
+            h = layer(h)
+        h.float().sum().backward()
+        assert x.grad is not None
+        for k in range(6):
+            swapper.leave(k)
+        assert ran == {"fwd": 10 * step, "dgrad": 10 * step}
 
 
 @pytest.mark.parametrize(

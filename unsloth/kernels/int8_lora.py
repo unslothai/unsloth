@@ -784,6 +784,7 @@ def _device_ctx(t):
 
 
 def quantize_rotated_rows(x: torch.Tensor, out = None):
+    """x [M, K], K % 128 == 0 -> (int8 codes of x @ H / sqrt(128) [M, K], fp32 per-row scales [M]), in `out` if given."""
     M, K = x.shape
     if x.stride(1) != 1:
         x = x.contiguous()
