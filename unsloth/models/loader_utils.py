@@ -6303,8 +6303,8 @@ def _offload_disk():
     return parent, float("inf") if free is None else free - _DISK_HEADROOM_BYTES
 
 
-def _temporary_offload_folder(parent, modules):
-    """An offload folder that is deleted with the last of `modules`."""
+def _temporary_offload_folder(parent, users):
+    """An offload folder that is deleted with the last of `users`: the layers, and the stores that read from it."""
     prefix = "unsloth-offload-"
     # A killed process could not delete its own.
     with contextlib.suppress(OSError), os.scandir(parent) as entries:
@@ -6320,7 +6320,7 @@ def _temporary_offload_folder(parent, modules):
     # False: another load took the still empty folder for an old one.
     while not _fp8_copies.hold(folder):
         folder = tempfile.mkdtemp(prefix = prefix, dir = parent)
-    left, owner = list(range(len(modules))), os.getpid()
+    left, owner = list(range(len(users))), os.getpid()
 
     def gone():
         left.pop()
@@ -6330,8 +6330,8 @@ def _temporary_offload_folder(parent, modules):
                 lock.close()
             shutil.rmtree(folder, ignore_errors = True)
 
-    for module in modules:
-        weakref.finalize(module, gone)
+    for user in users:
+        weakref.finalize(user, gone)
     return folder
 
 
@@ -6342,7 +6342,7 @@ def _keep_restored_layers_on_disk(model, store):
     parent, room = _offload_disk()
     if 2 * sum(p.numel() for p in model.parameters() if p.device.type == "meta") <= room:
         offloaded = [m for m in model.modules() if _accelerate_offload_hook(m) is not None]
-        store.save_folder = _temporary_offload_folder(parent, offloaded)
+        store.save_folder = _temporary_offload_folder(parent, [*offloaded, store])
 
 
 def _layers_to_unpack_on_disk(model, hooks, converts):
@@ -6396,7 +6396,7 @@ def _layers_to_unpack_on_disk(model, hooks, converts):
             )
     if folder is None and (to_disk or converts and any(s.index for s in stores.values())):
         offloaded = [m for m in model.modules() if _accelerate_offload_hook(m) is not None]
-        folder = _temporary_offload_folder(parent, offloaded)
+        folder = _temporary_offload_folder(parent, [*offloaded, *stores.values()])
         size = sum(layer[4] for layer in layers if layer[1] in to_disk)
         print(
             f"Unsloth: {size / 1e9:.1f} GB of layers that do not fit on the GPU or in RAM are kept in {folder} "

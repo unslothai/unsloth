@@ -366,6 +366,21 @@ def test_a_layer_on_disk_stays_there_without_an_offload_folder(tmp_path, monkeyp
     assert not list(temp.iterdir())
 
 
+def test_the_folder_stays_while_a_replaced_layer_still_reads_from_it(tmp_path, monkeypatch):
+    path = _checkpoint(tmp_path, "nvfp4")
+    temp = _room(monkeypatch, tmp_path / "temp", ram = 100 * GB, disk = GB)
+    model = _load(path, torch.bfloat16, device_map = ONE_LAYER)
+    _logits(model)
+    store = model.model.layers[1].self_attn.q_proj._hf_hook.weights_map.dataset
+    name = next(key for key in store.index if key.endswith("q_proj.weight"))
+    del model
+    gc.collect()
+    assert store[name].dtype == torch.bfloat16
+    del store
+    gc.collect()
+    assert not list(temp.iterdir())
+
+
 @pytest.mark.parametrize("kind", ["fp8", "nvfp4", "int4", "int8"])
 @pytest.mark.parametrize("ram", ["enough", "half", "none"])
 def test_a_layer_in_host_memory_moves_to_disk_when_the_ram_is_short(
