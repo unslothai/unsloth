@@ -4156,7 +4156,6 @@ def _weights_on_card(flags: Any) -> bool:
 
 
 def _weights_off_card(state: Any) -> Any:
-    """The offload a load that keeps its weights on the card had without that; else the same object."""
     flags = tuple(getattr(state, "offload_flags", ()) or ())
     if _cuda_resident(state):
         return replace(state, offload_flags = ("--offload-to-cpu", *flags))
@@ -4178,7 +4177,6 @@ def _cuda_resident(state: Any) -> bool:
 
 
 def _reports_offload(state: Any) -> bool:
-    # A --backend pin is a card choice, not offload.
     return not _cuda_resident(state) and bool(without_device_backend_flags(state.offload_flags))
 
 
@@ -4189,9 +4187,7 @@ def _cuda_resident_flags(
     family: Optional[str],
     ordinal: Optional[int],
 ) -> Optional[tuple[str, ...]]:
-    """The offload plan without its copies, text encoder included, for an NVIDIA card that also has the room for
-    the largest picture, decoded in the same tiles: no picture gets slower or different. None keeps the offload.
-    Only while a chat load unloads the picture model anyway: beside a chat model the memory is worth more."""
+    """Offload flags minus the CPU copies if the card has room for the model and a picture; else None. Not beside other models."""
     from core.inference.diffusion_memory import _user_budget_reserve_mib
     from core.inference.sd_cpp_multigpu import CARD_RESERVE_MIB, TEXT_ENCODER_FIELDS, file_mib
     from utils.hardware import get_parent_visible_gpu_ids
@@ -4208,7 +4204,6 @@ def _cuda_resident_flags(
         return None
     free, total = _unmeasured_card_free_mib("cuda", None, ordinal)
     if free is None and ordinal is not None:
-        # Several cards: only a pinned one. Without the offload the engine would choose or split by itself.
         free, total = _engine_card_free_mib(ordinal)
     dit, vae = (file_mib(getattr(files, f, None)) for f in ("diffusion_model", "vae"))
     if free is None or not dit or _user_budget_reserve_mib(total or free) > 0:
@@ -5343,7 +5338,6 @@ class SdCppDiffusionBackend:
                 )
                 resident = None
                 if automatic and klass == "cuda":
-                    # sd-cli reads the weights for each picture anyway.
                     if mode == "server":
                         resident = _cuda_resident_flags(
                             flags, files, binary, fam.name, selected_ordinal

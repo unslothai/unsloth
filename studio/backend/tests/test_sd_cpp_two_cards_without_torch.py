@@ -184,5 +184,4 @@ def test_a_large_second_card_holds_the_whole_model(pc, monkeypatch):
     flags = pc(CHAT_12, (24576, 600))
     assert "--offload-to-cpu" not in flags
     assert flags[flags.index("--backend") + 1].startswith("diffusion=CUDA1")
-    # On the first card nothing is pinned, so the engine would be free to use both.
     assert "--offload-to-cpu" in pc((24576, 600), CHAT_12)

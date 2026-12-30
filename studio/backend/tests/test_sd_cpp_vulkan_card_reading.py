@@ -437,15 +437,14 @@ def test_a_model_that_stays_on_the_card_is_not_shown_as_offloaded():
 @pytest.mark.parametrize(
     "family, need_mib, tile",
     [
-        ("flux.2-klein", 12_000, "2048"),  # RTX 5090, 2048 px: 11,949 MiB above the weights
-        ("z-image", 13_500, "2048"),  # 13,492 MiB
+        ("flux.2-klein", 12_000, "2048"),
+        ("z-image", 13_500, "2048"),
         ("qwen-image", 8_192, "1024"),
     ],
 )
 def test_through_cuda_the_largest_picture_has_to_fit_beside_the_whole_model(
     monkeypatch, one_model, family, need_mib, tile
 ):
-    """Else the first large picture would have to wait until the model is back in RAM."""
     from core.inference import sd_cpp_multigpu
 
     monkeypatch.setattr(sd_cpp_multigpu, "file_mib", lambda path: KLEIN.get(path, 0))
