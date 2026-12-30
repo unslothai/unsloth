@@ -5671,7 +5671,7 @@ def _native_resident_cache_act(
 
 
 def _memory_beside_other_programs(
-    target: Any, memory: DeviceMemory, backend: Any
+    target: Any, memory: DeviceMemory, backend: Any, on_disk: Callable[[], bool]
 ) -> Optional[DeviceMemory]:
     try:
         from . import gpu_arbiter as arbiter
@@ -5688,6 +5688,7 @@ def _memory_beside_other_programs(
             or arbiter._media_occupied(arbiter.VIDEO)
             # Not _media_occupied: the load that asks counts as loading.
             or arbiter._media_status(arbiter.DIFFUSION) is not None
+            or on_disk()
         ):
             return None
         # Not ``memory``: it may count a model that has left since.
@@ -11232,15 +11233,18 @@ class DiffusionBackend:
             )
             if planned is None or not plan_keeps_transformer_resident(planned):
                 return None
-            with rocm_native_read_scope(target, TQ_INT8):
-                on_disk = denoiser_prequant_cached(
-                    fam,
-                    TQ_INT8,
-                    base_repo = base,
-                    path_override = transformer_prequant_path,
-                    cache_dir = hub_cache_dir(),
-                )
-            free_now = None if on_disk else _memory_beside_other_programs(target, memory, self)
+
+            def on_disk() -> bool:
+                with rocm_native_read_scope(target, TQ_INT8):
+                    return denoiser_prequant_cached(
+                        fam,
+                        TQ_INT8,
+                        base_repo = base,
+                        path_override = transformer_prequant_path,
+                        cache_dir = hub_cache_dir(),
+                    )
+
+            free_now = _memory_beside_other_programs(target, memory, self, on_disk)
             if free_now is not None:
                 live = self._seeded_pipeline_plan(
                     TQ_INT8,
