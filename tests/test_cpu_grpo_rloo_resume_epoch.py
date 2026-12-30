@@ -91,6 +91,8 @@ def test_cpu_resume_continues_the_shuffled_epoch(tmp_path, kind, cut):
     }
     env.update(
         UNSLOTH_FORCE_CPU = "1",
+        # Otherwise zoo imports the distillation trainer first with TRL >= 1.18, which 1.10 to 1.17 do not get.
+        UNSLOTH_CPU_COMPACT_HEAD_ROWS = "0",
         CUDA_VISIBLE_DEVICES = "",
         OMP_NUM_THREADS = "1",
         WANDB_DISABLED = "true",

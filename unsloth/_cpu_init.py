@@ -1924,9 +1924,15 @@ for _kind in ("GRPO", "RLOO"):
     _module = sys.modules.get(f"trl.trainer.{_kind.lower()}_trainer")
     _install_cpu_repeat_sampler_resume(getattr(_module, f"{_kind}Trainer", None))
     _install_cpu_single_bos_prompts(getattr(_module, f"{_kind}Trainer", None))
-_module = sys.modules.get("trl.trainer.distillation_trainer")
-_install_cpu_repeat_sampler_resume(getattr(_module, "DistillationTrainer", None))
 del _kind, _module
+try:
+    # The defaults above import it only with TRL >= 1.18; TRL < 1.10 has none.
+    from trl.trainer.distillation_trainer import DistillationTrainer as _distillation_trainer
+except Exception:
+    pass
+else:
+    _install_cpu_repeat_sampler_resume(_distillation_trainer)
+    del _distillation_trainer
 
 
 from ._kto_row_order import shuffle_rows_of_trl_kto
