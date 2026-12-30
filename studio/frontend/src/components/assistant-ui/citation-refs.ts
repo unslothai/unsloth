@@ -139,7 +139,7 @@ function terms(text: string): string[] {
   for (const [word] of text.normalize("NFKC").toLowerCase().matchAll(WORD)) {
     if (UNSPACED.test(word)) {
       for (let i = 0; i + 1 < word.length; i++) out.push(word.slice(i, i + 2));
-    } else if (HAS_NUMBER.test(word)) out.push(word.replace(/^([\d.,]+)[.,]00$/, "$1"));
+    } else if (HAS_NUMBER.test(word)) out.push(word);
     else if (word.length > 2 && !COMMON.has(word))
       out.push(word.length > 5 ? word.replace(/(?:ing|ed|es|s)$/, "") : word);
   }
@@ -207,7 +207,7 @@ function contradicts(
 const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
 const QUANTITY = /^\p{N}/u;
-const PRONOUN = /(?<!\p{L})(?:its?|this|they|these|their)(?!\p{L})/iu;
+const REFERS_BACK = /(?<!\p{L})(?:its?|this|they|these|their|same)(?!\p{L})/iu;
 
 /** "Basic costs $25. Family costs $45." does not say that Basic costs $45. */
 function givesAnotherNumber(
@@ -231,7 +231,7 @@ function givesAnotherNumber(
   if (!other || !subject) return false;
   return !sentences.some(({ sentence, found }) => {
     if (!found.has(number!)) return false;
-    if (found.has(subject) || PRONOUN.test(sentence)) return true;
+    if (found.has(subject) || REFERS_BACK.test(sentence)) return true;
     // A heading or "Price: $45" shares no words, so it names no rival.
     const shared = lead.filter((term) => found.has(term));
     if (!shared.length || shared.some((term) => !other.found.has(term))) return true;
@@ -263,9 +263,7 @@ function passageMatcher(
       const share = held.reduce((sum, w) => sum + w, 0) / total;
       const wins =
         share === most ? !(best && best.number < passage.number) : share > most;
-      if (!wins) continue;
-      if (!givesAnotherNumber(wanted, passage)) [best, most] = [passage, share];
-      else if (share > most) [best, most] = [undefined, share];
+      if (wins && !givesAnotherNumber(wanted, passage)) [best, most] = [passage, share];
     }
     return best && !contradicts(sentence, wanted, best) ? best.number : null;
   };
