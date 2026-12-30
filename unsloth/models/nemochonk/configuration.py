@@ -22,6 +22,7 @@ def sublayer_blocks(pattern):
 
 class NemoChonkConfig(PretrainedConfig):
     model_type = "nemochonk"
+    auto_map = {}  # no remote code; TRL reads this for a class that transformers lacks
     keys_to_ignore_at_inference = ["past_key_values"]
 
     def __init__(
