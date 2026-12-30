@@ -3337,6 +3337,8 @@ async def _start_openai_video(
                 generate_kwargs["decoded_reference_images"] = inputs.decoded_images
             if expected_state is not None:
                 generate_kwargs["expected_state"] = expected_state
+            # Read before the start: a clip can finish before the start call returns.
+            started_at = int(_time.time())
             resolved = await asyncio.to_thread(
                 _begin_video_generate, backend, queued_account, generate_kwargs
             )
@@ -3385,7 +3387,7 @@ async def _start_openai_video(
         seconds_text = body.seconds or "auto"
     job = _VideoJob(
         id = video_id,
-        created_at = created_at if created_at is not None else int(_time.time()),
+        created_at = created_at if created_at is not None else started_at,
         prompt = body.prompt,
         model = public_model_id(
             str(reserved.get("model") or status.get("repo_id") or body.model or "video")
