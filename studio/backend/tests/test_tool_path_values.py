@@ -581,6 +581,14 @@ def test_a_mapping_changed_at_the_end_of_a_loop_keeps_its_first_path():
     assert (_A, False) in _host_path_operands("python", code)
 
 
+def test_after_a_loop_only_the_last_item_is_left():
+    code = "def save(paths):\n    for p in paths: {}\n    {}\nsave(['" + f"{_A}', '{_B}'])"
+    after = _host_path_operands("python", code.format("pass", "open(p, 'w')"))
+    assert set(after) == {(_A, False), (_B, False), ("/**", False)}
+    inside = _host_path_operands("python", code.format("open(p, 'w')", "print(p)"))
+    assert set(inside) == {(_A, True), (_B, True)}
+
+
 def test_ambiguous_instance_paths_do_not_get_write_access():
     code = (
         "class Notes:\n    def __init__(self, path): self.path = path\n"

@@ -547,19 +547,31 @@ class _Values:
                 out.append(value)
         return out
 
-    def _read(self, home, name: str, scope, since, until) -> list:
+    def _read(
+        self,
+        home,
+        name: str,
+        scope,
+        since,
+        until,
+        at = _START,
+    ) -> list:
         home.readers.setdefault(name, {})[scope.runner] = None
         out: list = []
         updates, optional, filled = [], [], []
         filling, grows = self._filling
-        for source, (at, values) in home.held.get(name, {}).items():
+        for source, (filled_at, values) in home.held.get(name, {}).items():
             # `text += more` in a loop builds on what was there before it, or it would never end.
             fed_back = source is filling or grows and getattr(source, "grows", False)
-            if since <= at <= until and not fed_back:
+            if since <= filled_at <= until and not fed_back:
+                if isinstance(source, (ast.For, ast.AsyncFor)) and len(values) > 1:
+                    # After the loop only the last item is left.
+                    values = list(map(_maybe, values)) if at > _end(source.body[-1]) else values
                 if values and isinstance(values[0], _Update):
                     updates.append(values)
                     optional.append(
-                        source in self._conditional or self._loop_end(home.runner, at) >= at
+                        source in self._conditional
+                        or self._loop_end(home.runner, filled_at) >= filled_at
                     )
                 else:
                     out += values
@@ -675,7 +687,8 @@ class _Values:
             return self._made_by_call(node, scope)
         if isinstance(node, ast.Name):
             home, since, until = self._window(node, scope)
-            return self._read(home, node.id, scope, since, until)
+            at = _begin(node) if home is scope.runner else _START
+            return self._read(home, node.id, scope, since, until, at)
         if isinstance(node, ast.Attribute):
             owners = self._scopes_in(node.value, scope)
             found = [v for o in owners if o.is_class for v in self._member(o, node.attr, scope)]
