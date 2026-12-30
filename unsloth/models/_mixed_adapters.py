@@ -17,8 +17,10 @@ __all__ = ["patch_peft_mixed_batches"]
 # Every split step reads the whole model, so a large one wins with fewer adapters: (adapters, new tokens for each).
 SMALL_MODEL, LARGE_MODEL, LARGE_BYTES = (8, 4), (4, 8), 3e9
 # A LoRA on fewer layers costs a mixed batch less, but a split step still reads the whole model.
-# Our default LoRA on a hybrid model (Qwen3.5) has 0.51 of the layers, one on the MLPs alone 0.43.
 LAYER_SHARE, WEIGHT_SHARE = 0.5, 0.7
+# Our default LoRA has 0.51 of Qwen3.5's layers, and splitting took up to 1.37 times as long there.
+# Not its MoE: PEFT refuses a mixed batch with a LoRA on fused experts, so there only splitting works.
+HYBRID_LAYER_SHARE, HYBRID_TYPES = 0.6, ("qwen3_5", "qwen3_5_text")
 STATS = {"split": 0, "mixed": 0}
 _ROW_INPUTS = ("input_ids", "inputs", "attention_mask", "token_type_ids")
 _OTHER_INPUTS = ("generation_config", "tokenizer", "logits_to_keep", "num_logits_to_keep")
@@ -152,7 +154,10 @@ def _covers_the_model(model, names):
             layers += isinstance(module, torch.nn.Linear)
             size += weights(module)
             todo.extend(module.children())
-    return layers_with >= LAYER_SHARE * layers > 0 and size_with >= WEIGHT_SHARE * size
+    config = getattr(model.config, "text_config", None) or model.config
+    hybrid = getattr(config, "model_type", None) in HYBRID_TYPES
+    least = HYBRID_LAYER_SHARE if hybrid else LAYER_SHARE
+    return layers_with >= least * layers > 0 and size_with >= WEIGHT_SHARE * size
 
 
 def _rows_per_adapter(model, args, kwargs):

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Qwen3.5 MoE checkpoints with one tensor per expert, through the real loaders."""
-
+import shutil
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -12,7 +12,7 @@ import torch
 import transformers
 from torch.utils._device import _device_constructors
 
-# Cached before the harness wraps them, or a meta model gets buffers on the CPU.
+# Call before the harness wraps the constructors, or meta models get CPU buffers.
 _device_constructors()
 sys.path.insert(0, str(Path(__file__).resolve().parent / "version_compat"))
 from test_trl_fake_train_cpu import _cpu_only_torch  # noqa: E402, F401
@@ -104,27 +104,60 @@ def test_every_expert_is_read(how, monkeypatch):
     assert len(get_checkpoint_conversion_mapping("qwen3_5_moe_text") or []) == before
 
 
-def test_a_stacked_model_after_it_keeps_its_names(tmp_path, monkeypatch):
-    import shutil
-
+def _write(
+    folder,
+    tensors,
+    config = None,
+):
     from huggingface_hub import snapshot_download
     from safetensors.torch import save_file
 
-    source = Path(snapshot_download(SPLIT))
-    tensors = _stacked(_tensors(source))
-    folder = tmp_path / "stacked"
     folder.mkdir()
-    for file in source.iterdir():
+    for file in Path(snapshot_download(SPLIT)).iterdir():
         if file.is_file() and "safetensors" not in file.name:
             shutil.copyfile(file, folder / file.name)
+    if config is not None:
+        config.save_pretrained(folder)
     save_file(tensors, folder / "model.safetensors", {"format": "pt"})
+    return folder
 
-    def saved(name, where):
-        model = _load("vision", name, monkeypatch)
+
+def _expert_names(model, folder):
+    model.save_pretrained(folder)
+    return {n for n in _tensors(folder) if ".mlp.experts." in n}
+
+
+def test_a_text_checkpoint_is_read(tmp_path, monkeypatch):
+    from huggingface_hub import snapshot_download
+
+    tensors = {
+        name.replace("model.language_model.", "model."): tensor
+        for name, tensor in _tensors(snapshot_download(SPLIT)).items()
+        if "visual" not in name
+    }
+    config = transformers.AutoConfig.from_pretrained(SPLIT).get_text_config()
+    config.architectures = ["Qwen3_5MoeForCausalLM"]
+    folder = _write(tmp_path / "text", tensors, config)
+    assert transformers.AutoConfig.from_pretrained(folder).model_type == "qwen3_5_moe_text"
+    _same(_load("language", folder, monkeypatch), _stacked(tensors), False)
+
+
+def test_a_stacked_model_keeps_its_names_after_and_during_it(tmp_path, monkeypatch):
+    from huggingface_hub import snapshot_download
+
+    from unsloth.models._utils import _qwen3_5_split_experts
+
+    tensors = _stacked(_tensors(snapshot_download(SPLIT)))
+    folder = _write(tmp_path / "stacked", tensors)
+
+    def saved(where):
+        model = _load("vision", folder, monkeypatch)
         _same(model, tensors, False)
-        model.save_pretrained(tmp_path / where)
-        return {n for n in _tensors(tmp_path / where) if ".mlp.experts." in n}
+        return _expert_names(model, tmp_path / where)
 
-    first = saved(folder, "first")
+    first = saved("first")
     _load("vision", SPLIT, monkeypatch)
-    assert saved(folder, "second") == first
+    assert saved("second") == first
+    with _qwen3_5_split_experts(transformers.AutoConfig.from_pretrained(SPLIT), SPLIT):
+        with ThreadPoolExecutor(1) as pool:
+            assert pool.submit(saved, "third").result() == first

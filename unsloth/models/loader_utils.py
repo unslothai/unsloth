@@ -3457,6 +3457,9 @@ def _offline_quantize_to_fp8(
     if nested_names:
         # Copies made without the renames hold random weights.
         cache_name += "-renamed"
+    if getattr(config, "model_type", None) == "qwen3_5_moe":
+        # Copies made without the check below, on Transformers 5.5.2 to 5.6.0, may hold random experts.
+        cache_name += "-checked"
     new_model_name = os.path.join(temp_dir, cache_name)
     print(f"Unsloth: Quantizing '{model_name}' to fp8, using model_name='{new_model_name}' instead")
     if os.path.lexists(new_model_name):

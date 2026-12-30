@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Qwen3.5 MoE checkpoints with one tensor per expert load on every Transformers 5."""
-
 import importlib.util
 import os
 import re

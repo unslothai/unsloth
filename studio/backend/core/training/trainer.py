@@ -148,7 +148,9 @@ from .grpo import (
     grpo_config_kwargs,
     merged_rl_metrics,
     GRPO_EVAL_MAX_PROMPTS,
+    hold_out_problems,
     total_grpo_steps,
+    unseen_options,
 )
 from .preference import (
     PreferenceConfigError,
@@ -1844,7 +1846,7 @@ class UnslothTrainer:
             row = None
             try:
                 example = dataset[idx]
-                text, audio = example.get(text_col), example.get(audio_col)
+                text, audio = cell_text(example.get(text_col)), example.get(audio_col)
                 # Read once: torchcodec 0.11 returns a resampled clip 1 ms late on every later read.
                 audio_array = audio["array"] if text and audio is not None else None
                 if audio_array is not None:
@@ -2911,10 +2913,20 @@ class UnslothTrainer:
             "input_values_cutoffs",
         ]
 
+        not_numbered = 0
+
         def encode_row(example, text, audio_array):
+            nonlocal not_numbered
+            speaker = example.get(speaker_key)
+            # A number column with gaps is read as floats, and the chat template takes only digits.
+            if isinstance(speaker, float) and speaker.is_integer():
+                speaker = int(speaker)
+            # A row without a speaker is speaker 0, as in a dataset without speakers.
+            role = cell_text(speaker).strip() or "0"
+            not_numbered += not role.isdigit()
             conversation = [
                 {
-                    "role": str(example[speaker_key]),
+                    "role": role,
                     "content": [
                         {"type": "text", "text": text},
                         {"type": "audio", "path": audio_array},
@@ -2950,7 +2962,7 @@ class UnslothTrainer:
                 return None
             return out
 
-        return self._encode_audio_rows(
+        rows = self._encode_audio_rows(
             dataset,
             "CSM",
             "Preprocessing CSM",
@@ -2959,6 +2971,12 @@ class UnslothTrainer:
             encode_row,
             writer_batch_size = 8,
         )
+        if not_numbered:
+            self._record_warning(
+                f"{not_numbered} of {len(dataset)} rows were skipped: CSM knows speakers only by number, "
+                f"and their '{speaker_key}' is not one. Number the speakers to train on these rows."
+            )
+        return rows
 
     _resolve_audio_vlm_image_column = staticmethod(resolve_audio_vlm_image_column)
 
@@ -3354,8 +3372,6 @@ class UnslothTrainer:
         logger.info(f"DAC preprocessing: audio_col='{audio_col}', text_col='{text_col}'\n")
 
         def encode_row(example, text, audio_array):
-            if not isinstance(text, str):
-                return None
             audio_array = np.array(audio_array, dtype = np.float32)
             buf = io.BytesIO()
             sf.write(buf, audio_array, 24000, format = "WAV", subtype = "FLOAT")
@@ -3609,11 +3625,11 @@ class UnslothTrainer:
         return Path(str(resolve_dataset_path(dataset_file)))
 
     @staticmethod
-    def _load_saved_dataset(file_paths: list):
+    def _load_saved_dataset(file_paths: list, splits: tuple[str, ...] = ("train",)):
         if len(file_paths) != 1:
             return None
         from utils.datasets.saved import load_saved_dataset
-        return load_saved_dataset(UnslothTrainer._resolve_local_path(file_paths[0]))
+        return load_saved_dataset(UnslothTrainer._resolve_local_path(file_paths[0]), splits)
 
     @staticmethod
     def _resolve_local_files(file_paths: list, splits: tuple[str, ...] = ("train",)) -> list[str]:
@@ -3791,7 +3807,7 @@ class UnslothTrainer:
                     logger.info(f"[DEBUG] Dataset cache_files: {dataset.cache_files}\n")
 
                 if local_eval_datasets and eval_enabled:
-                    eval_saved = self._load_saved_dataset(local_eval_datasets)
+                    eval_saved = self._load_saved_dataset(local_eval_datasets, EVAL_SPLITS)
                     eval_all_files = (
                         []
                         if eval_saved is not None
@@ -5809,6 +5825,10 @@ class UnslothTrainer:
             return None
         if missing:
             self._record_warning(missing)
+        if not grpo.get("prompt_column"):
+            hidden = unseen_options(dataset, prompt_col, answer_col)
+            if hidden:
+                self._record_warning(hidden)
         if self.should_stop:
             return None
         skipped = len(dataset) - len(mapped)
@@ -5851,7 +5871,20 @@ class UnslothTrainer:
         elif split_for_eval:
             split_result = self._resolve_eval_split_from_dataset(mapped)
             if split_result is not None:
-                mapped, eval_mapped = split_result
+                train, eval_mapped = hold_out_problems(mapped, *split_result)
+                if not len(eval_mapped):
+                    self._record_warning(
+                        "This run has no evaluation: every held-out problem fills too many other rows of the "
+                        "training data. Add a separate evaluation file to evaluate."
+                    )
+                    train, eval_mapped = mapped, None
+                elif repeated := len(split_result[0]) - len(train):
+                    self._record_warning(
+                        f"Left {repeated:,} of {len(mapped):,} rows out of training: they repeat one of the "
+                        f"{len(eval_mapped):,} evaluation problems, which must be new to the model. Add a separate "
+                        "evaluation file to train on every row."
+                    )
+                mapped = train
         if eval_mapped is not None and len(eval_mapped) > GRPO_EVAL_MAX_PROMPTS:
             logger.info(
                 f"GRPO eval: using the first {GRPO_EVAL_MAX_PROMPTS} of {len(eval_mapped):,} eval prompts\n"

@@ -173,7 +173,17 @@ def test_the_fp8_copy_of_a_qwen3_5_moe_with_split_experts_holds_its_weights(
     assert sum(".mlp.experts.0." in name for name in tensors) == 6
     save_file(tensors, source / "model.safetensors", {"format": "pt"})
 
+    # A copy of an earlier release may hold random experts: it is not read again.
+    old = loader_utils._fp8_source_digest(str(source))
+    old = (
+        tmp_path / f"text/source-fp8-row-{old}-text-only"
+        if text_only
+        else tmp_path / f"source-fp8-row-{old}"
+    )
+    old.mkdir(mode = 0o700, parents = True)
+    old.parent.chmod(0o700)
     copy = loader_utils._offline_quantize_to_fp8(str(source), "row", text_only = text_only)
+    assert copy != str(old)
     auto = transformers.AutoModelForCausalLM if text_only else None
     auto = auto or transformers.AutoModelForImageTextToText
     with _qwen3_5_split_experts(config, copy):  # as FastModel loads the copy

@@ -4773,7 +4773,7 @@ class FastModel(FastBaseModel):
                 whisper_task = whisper_task,
                 auto_config = model_config,
                 auto_config_from_caller = user_config is not None,
-                # resize_token_embeddings replaces the embedding after the load, and offload hooks do not follow.
+                # resize_token_embeddings replaces the embedding after load; offload hooks do not follow.
                 offload_embedding = (
                     False
                     if (resize_model_vocab is not None or _adapter_grows_vocab)
