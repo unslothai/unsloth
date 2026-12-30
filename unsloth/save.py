@@ -100,6 +100,7 @@ from .models._utils import (
     lora_relative_to_original_base,
     lora_saved_relative_to_original_base,
     map_through_disk,
+    is_bfloat16_supported,
 )
 from ._lora_gguf_converter import LORA_CONVERTER_RUNNER as _LORA_CONVERTER_RUNNER
 from .lora_server import is_lora_server, save_lora_server, warn_expert_lora_servers
@@ -117,7 +118,7 @@ from .ollama_template_mappers import (
     MODEL_TO_OLLAMA_TEMPLATE_MAPPER,
     _format_ollama_system_line,
 )
-from .device_type import clean_gpu_cache
+from .device_type import DEVICE_TYPE, clean_gpu_cache
 from transformers import ProcessorMixin, PreTrainedTokenizerBase
 from huggingface_hub import HfApi
 
@@ -2981,12 +2982,19 @@ def get_executable(executables):
 _DIRECT_CONVERT_OUTTYPES = ("f32", "f16", "bf16", "q8_0")
 
 
+def _device_supports_bf16() -> bool:
+    # torch.cuda answers False on Intel XPU and Ascend NPU, whatever the card supports.
+    if DEVICE_TYPE in ("xpu", "npu"):
+        return is_bfloat16_supported()
+    return torch.cuda.is_bf16_supported()
+
+
 def _gguf_drops_bf16() -> bool:
     """Opt-in by env variable: GGUF tools run on CPU, so bf16 needs no bf16 GPU, and f16 overflows |w| > 65504."""
     if os.environ.get("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", "0") != "1":
         return False
     try:
-        return not torch.cuda.is_bf16_supported()
+        return not _device_supports_bf16()
     except Exception:
         return True
 
@@ -9916,7 +9924,7 @@ def unsloth_generic_save(
                 if _requests_float32(dtype)
                 else _model_dtype
                 if _model_dtype in (torch.float16, torch.bfloat16)
-                else (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16)
+                else (torch.bfloat16 if _device_supports_bf16() else torch.float16)
             )
             if (
                 os.environ.get("UNSLOTH_SAVE_EAGER_CAST", "0") != "1"
