@@ -677,6 +677,55 @@ def test_numeric_match_reads_a_whole_root_or_pi_expression(answer, reply, score)
     assert _score({"type": "numeric_match"}, [_chat(reply)], [answer]) == [score]
 
 
+@pytest.mark.parametrize(
+    "answer, equal, wrong",
+    [
+        (r"\( e^{-2} \)", r"\boxed{\frac{1}{e^2}}", "-2"),
+        (r"\frac{1}{e}", "0.367879441", "1"),
+        (r"\frac{11e}{24}", "1.245879171", "24"),
+        ("e", "2.718281828", "2.718"),
+        (r"\sqrt{e}", "e^{1/2}", "0.5"),
+        (r"\frac{1}{\sqrt{e^{\pi}}}", r"e^{-\pi/2}", "2"),
+        (r"\left(\frac{1}{e}\right)^{\frac{1}{e}}", r"e^{-\frac{1}{e}}", "1"),
+        ("e^100", "e^{100}", "100"),
+        ("e-1", "1.718281828", "-1"),
+        ("e^2", "7.389056", "2"),
+    ],
+)
+def test_numeric_match_reads_eulers_number(answer, equal, wrong):
+    spec = {"type": "numeric_match"}
+    assert _score(spec, [_chat(equal), _chat(wrong)], [answer] * 2) == [1, 0]
+    assert _score(spec, [answer], [equal]) == [1]
+
+
+def test_eulers_number_does_not_replace_scientific_notation_or_prose():
+    spec = {"type": "numeric_match"}
+    assert (
+        _score(spec, ["2e-3", "2e+3", "2e3", "The value is 2."], ["0.002", "2000", "2000", "2"])
+        == [1] * 4
+    )
+    assert (
+        _score(spec, ["e^99999", "e^{1/0}", "e^{-9999}", "e^-9999"], ["99999", "0", "0", "0"])
+        == [0] * 4
+    )
+    assert _score({"type": "exact_match"}, ["2.718281828"], ["e"]) == [0]
+
+
+@pytest.mark.parametrize("answer", ["5", r"\sqrt{5}", "100(e - 1)", r"\frac{1}{e}", "m^2"])
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "",
+        "\nPortanto, e isso é tudo.",
+        " e isso conclui.",
+        " (i.e. done)",
+        "\nHence option e is wrong.",
+    ],
+)
+def test_the_word_e_after_an_answer_costs_no_reward(answer, ending):
+    assert _score({"type": "numeric_match"}, [f"The answer is {answer}.{ending}"], [answer]) == [1]
+
+
 def test_numeric_match_reads_scientific_notation_answers():
     cases = [
         (r"3.086 \times 10^{13}", "3.086e13", "13"),
