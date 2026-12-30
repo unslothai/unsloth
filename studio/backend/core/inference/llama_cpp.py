@@ -23468,7 +23468,7 @@ _MOE_PIN_SIZED_CACHE_MIN_MIB = 1024
 
 # llama-server's commit on Windows beside the card and projector: 1.2-1.3 GB, plus 0.1-0.8 GB of host buffers.
 _WINDOWS_SERVER_COMMIT_MIB = 1920
-# A launch over by less may well load: that reserve is the largest measured, 1280 MiB the smallest.
+# A launch over by less may still load: the server reserve was measured at 1280 to 1920 MiB.
 _WINDOWS_COMMIT_CLEARLY_OVER_MIB = 640
 # Scheduler memory llama.cpp reserves unused unless it reads GGML_SCHED_FIT_CONTEXT: 0.7 GB, 3.8 GB with an expert cache.
 _SCHED_FIT_CONTEXT_ENV = "GGML_SCHED_FIT_CONTEXT"
@@ -36058,7 +36058,6 @@ class LlamaCppBackend:
         shared_gpu_ids: Iterable[int] = (),
         integrated_gpu_ids: Iterable[int] = (),
     ) -> tuple[Optional[list[str]], str]:
-        """(argv with a q8_0 KV cache, notice) or (None, advice); commit_gap_mib: free card memory the rows lack."""
         room = self._windows_commit_room_mib()
         raw = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
         if room is None or not str(raw or "").isdigit():
@@ -36075,7 +36074,7 @@ class LlamaCppBackend:
             avail_mib = self._available_system_memory_mib()
 
         def price(argv: list[str], rows: Iterable[tuple] = gpus) -> Optional[tuple[int, int]]:
-            # The free memory read here is already net of other programs and of the commit gap.
+            # Free memory here is already net of other programs and the commit gap.
             hidden = getattr(self, "_amd_others_fit_mib", 0) + commit_gap_mib
             target = fit_target_margin_in(argv, env) if hidden else None
             if target is not None and target > hidden:
@@ -36161,7 +36160,7 @@ class LlamaCppBackend:
         if need > room:
             gb = math.ceil((need - room) / 1024) + 4
             if 0 < max(sizes) - room - gb * 1024 <= _WINDOWS_COMMIT_CLEARLY_OVER_MIB:
-                gb += 1  # f16 would start there only by the allowance; one more GB lets it fit.
+                gb += 1
             pagefile = _windows_pagefile_state()
             managed = pagefile is not None and pagefile.mode == "system"
             note += (
@@ -49202,7 +49201,7 @@ class LlamaCppBackend:
         if _whole_card_plan is not None and _whole_card_plan.on:
             n_parallel, _slots_from_default = _whole_card_plan.today.slots, False
         _kv_named = cache_type_kv
-        # From the intent: a trial of Auto's launch leaves the user's KV type out of the plan.
+        # Auto's trial plan leaves the user's KV type out, so read it from the intent.
         _typed_kv = bool(_requested_kv_type(intent.cache_type_kv)) or _extra_args_set_any_flag(
             intent.extra_args, _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS
         )
@@ -66589,9 +66588,8 @@ class LlamaCppBackend:
                     )
 
                 _win_commit_msg = _commit_refusal(cmd)
-                # From the intent: a trial of Auto's launch leaves the user's context out of the plan.
                 _typed_ctx = parse_ctx_override(intent.extra_args) or intent.n_ctx or 0
-                # An automatic context was planned with its own reserve, so only a refusal changes it.
+                # An auto-derived context already has its own reserve: only a refusal changes it.
                 _own_ctx = (
                     _typed_ctx > 0
                     and not intent.max_seq_length_auto_derived
