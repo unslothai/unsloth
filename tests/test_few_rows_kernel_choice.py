@@ -103,6 +103,13 @@ def test_a_declined_one_launch_goes_on_to_the_rows_gemv(ask, card):
             assert ask(card, rows, size, declined = ("one", "gemv"))[-1] == "unpacked"
 
 
+@pytest.mark.parametrize("card", [75, 86, 120])
+def test_a_state_kept_as_a_list_asks_the_rows_gemv(ask, card):
+    ask(card, 2)  # installs the stand-ins
+    state = [None, (64, 64), torch.bfloat16, 64, None, "nf4", None]
+    assert not U._one_launch_first(torch.zeros(2, 1, 64), state)
+
+
 def test_with_bitsandbytes_or_on_radeon_the_card_is_not_asked(ask, monkeypatch):
     monkeypatch.setattr(U, "_SHIM_ROWS", False)  # both leave it off; gfx1200 also reports 12.0
     for card in (75, 86, 120):

@@ -2478,7 +2478,7 @@ def shim_most_rows(X):
 
 def _one_launch_first(X, quant_state):
     """Do 2 to 4 rows skip _gemv_rows? Always where Triton only runs with the helper in Python: its launches cost more."""
-    if not _SHIM_ROWS or shim_most_rows(X) < 256:
+    if not _SHIM_ROWS or type(quant_state) is list or shim_most_rows(X) < 256:
         return False
     if getattr(_DRIVER.get("helper"), "IN_USE", False):
         return True
