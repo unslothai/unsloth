@@ -447,7 +447,8 @@ def test_system_turn_or_whitespace_keeps_multi_turn_completions(prompt, opening)
     good = more + [{"role": "assistant", "content": "8"}]
     bad = more + [{"role": "assistant", "content": "10"}]
     pair = _dataset([{"prompt": prompt, "chosen": opening + good, "rejected": opening + bad}])
-    prompt_turns = [_QUESTION] if isinstance(prompt, str) else prompt
+    held = [_SYSTEM] * (opening[0] == _SYSTEM)
+    prompt_turns = [*held, _QUESTION] if isinstance(prompt, str) else prompt
     for method in ("dpo", "orpo"):
         assert build(pair, method)[0][0] == {
             "prompt": prompt_turns,
@@ -456,7 +457,58 @@ def test_system_turn_or_whitespace_keeps_multi_turn_completions(prompt, opening)
         }
     assert list(build(pair, "kto")[0]["completion"]) == [good, bad]
     labelled = _dataset([{"prompt": prompt, "completion": opening + good, "label": True}])
-    assert build(labelled, "kto")[0][0]["completion"] == good
+    row = build(labelled, "kto")[0][0]
+    assert (row["prompt"], row["completion"]) == (prompt_turns, good)
+
+
+_FOUR, _FIVE = ({"role": "assistant", "content": text} for text in ("4", "5"))
+
+
+def _orca_rows(count = 1):
+    return [
+        {
+            "prompt": f"{i}+2?",
+            "chosen": [_SYSTEM, dict(_QUESTION, content = f"{i}+2?"), _FOUR],
+            "rejected": [_SYSTEM, dict(_QUESTION, content = f"{i}+2?"), _FIVE],
+        }
+        for i in range(2, 2 + count)
+    ]
+
+
+@pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
+def test_system_turn_that_only_the_responses_hold_is_trained_on(method):
+    build = _pref().build_preference_dataset
+    (row,) = _orca_rows()
+
+    def prompts(**changed):
+        settings = {"system_prompt": changed.pop("configured", None)}
+        rows, _ = build(_dataset([{**row, **changed}]), method, settings)
+        assert all(turns == [_FOUR] or turns == [_FIVE] for r in rows for turns in _replies(r))
+        return [r["prompt"] for r in rows]
+
+    count = 2 if method == "kto" else 1
+    other = [dict(_SYSTEM, content = "Explain."), _QUESTION, _FIVE]
+    assert prompts() == [[_SYSTEM, _QUESTION]] * count
+    assert prompts(prompt = [_QUESTION]) == [[_SYSTEM, _QUESTION]] * count
+    assert prompts(rejected = "5") == [[_SYSTEM, _QUESTION]] * count
+    earlier = dict(_QUESTION, content = "Hello")
+    for opening in ([_GREETING, _QUESTION], [earlier, _GREETING, _QUESTION], []):
+        held = {
+            k: [_SYSTEM, *opening, turn] for k, turn in (("chosen", _FOUR), ("rejected", _FIVE))
+        }
+        assert prompts(**held) == [[_SYSTEM, _QUESTION]] * count
+    assert prompts(rejected = [_FIVE]) == [[_SYSTEM, _QUESTION]] * count
+    assert prompts(rejected = [other[0], _FIVE]) == [[_QUESTION]] * count
+    assert prompts(rejected = other) == [[_QUESTION]] * count
+    assert prompts(rejected = other[1:]) == [[_QUESTION]] * count
+    named = [[dict(_SYSTEM, content = "Be polite."), _QUESTION]] * count
+    assert prompts(configured = "Be polite.") == named
+    assert prompts(system = "Be polite.") == named
+    assert prompts(prompt = named[0]) == named
+
+
+def _replies(row):
+    return [row[key] for key in ("chosen", "rejected", "completion") if key in row]
 
 
 @pytest.mark.parametrize("system", [[_SYSTEM], []])
@@ -492,7 +544,7 @@ def test_system_turn_before_an_alpaca_instruction_keeps_multi_turn_completions(a
     chosen = [_SYSTEM, {"role": "user", "content": asked + "\n"}, *more]
     rejected = [_SYSTEM, _GREETING, {"role": "user", "content": asked}, answer]
     pair = build(_dataset([{**row, "chosen": chosen, "rejected": rejected}]), "dpo")[0][0]
-    assert pair["prompt"] == [{"role": "user", "content": "Translate.\n\nGood day"}]
+    assert pair["prompt"] == [_SYSTEM, {"role": "user", "content": "Translate.\n\nGood day"}]
     assert (pair["chosen"], pair["rejected"]) == (more, [answer])
     labelled = _dataset([{**row, "output": chosen, "label": True}])
     assert build(labelled, "kto")[0][0]["completion"] == more
@@ -1647,6 +1699,14 @@ def test_the_run_says_how_many_rows_it_left_out(usable):
         assert warnings == ["Skipped 3 of 5 rows: the prompt or a response is empty."]
     else:
         assert ready is None and "empty in every row" in errors[0]
+
+
+@pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
+def test_the_run_trains_on_the_system_turn_of_every_orca_pair(method):
+    ready, warnings, errors = _prepare_for_training(_dataset(_orca_rows(5)), {"method": method})
+    rows = ready[0]["dataset"]
+    assert len(rows) == (10 if method == "kto" else 5) and warnings == [] and errors == [None]
+    assert all(row["prompt"][0] == _SYSTEM and len(row["prompt"]) == 2 for row in rows)
 
 
 def test_hh_transcripts_become_chat_pairs():

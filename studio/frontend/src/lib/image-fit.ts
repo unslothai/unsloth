@@ -36,21 +36,27 @@ const needsDrawing = (dataUrl: string) => /^data:image\/(svg\+xml|hei[cf])[;,]/i
 const mustDecode = (dataUrl: string) =>
   needsDrawing(dataUrl) || /^data:image\/(jpe?g|pjpeg|png|webp|gif)[;,]/i.test(dataUrl);
 
+/** What `toDataURL` gives, `data:,` for a canvas it cannot write too, without stopping the page. */
+async function canvasDataUrl(canvas: HTMLCanvasElement, type: string): Promise<string> {
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, 0.92));
+  return blob ? blobToDataUrl(blob) : "data:,";
+}
+
 /** A picture too long for the request goes lossy, as JPEG on white where the browser writes no WebP (Safari). */
-export function uploadDataUrl(
+export async function uploadDataUrl(
   canvas: HTMLCanvasElement,
   type: "image/jpeg" | "image/png" = "image/png",
-): string {
-  const url = canvas.toDataURL(type, 0.92);
+): Promise<string> {
+  const url = await canvasDataUrl(canvas, type);
   if (type === "image/jpeg" || url.length <= MAX_UPLOAD_DATA_URL_LENGTH) return url;
-  const webp = canvas.toDataURL("image/webp", 0.92);
+  const webp = await canvasDataUrl(canvas, "image/webp");
   if (webp.startsWith("data:image/webp")) return webp;
   const context = canvas.getContext("2d");
   if (!context) return url;
   context.globalCompositeOperation = "destination-over";
   context.fillStyle = "#fff";
   context.fillRect(0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL("image/jpeg", 0.92);
+  return canvasDataUrl(canvas, "image/jpeg");
 }
 
 export function blobToDataUrl(blob: Blob): Promise<string> {
@@ -94,6 +100,6 @@ export async function fitImageDataUrl(
   if (!context) return dataUrl;
   context.imageSmoothingQuality = "high";
   context.drawImage(image, 0, 0, size.width, size.height);
-  const fitted = uploadDataUrl(canvas, fitOutputType(dataUrl));
+  const fitted = await uploadDataUrl(canvas, fitOutputType(dataUrl));
   return fitted.startsWith("data:image/") ? fitted : dataUrl;
 }

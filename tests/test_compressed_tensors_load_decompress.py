@@ -10,6 +10,7 @@ import types
 
 import pytest
 import torch
+from tests._card_errors import the_test_itself
 
 
 def _load_functions(*names):
@@ -21,7 +22,7 @@ def _load_functions(*names):
     )
     tree = ast.parse(open(path, encoding = "utf-8").read())
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
-    namespace = {"torch": torch}
+    namespace = {"torch": torch, **the_test_itself()}
     exec(compile(ast.Module(body = nodes, type_ignores = []), path, "exec"), namespace)
     return namespace
 
@@ -51,7 +52,7 @@ class _Compressor:
     def decompress_model(self, model):
         self.calls.append(torch.is_inference_mode_enabled())
         if self.fail_first and len(self.calls) == 1:
-            raise RuntimeError("CUDA out of memory")
+            raise RuntimeError("cannot decode this layer")
         lin = model.lin
         lin.weight = torch.nn.Parameter(
             torch.ones_like(lin.weight, dtype = torch.float32), requires_grad = False
