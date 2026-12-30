@@ -19,16 +19,21 @@ _CALLS = {"x86_64": (314, 315), "aarch64": (274, 275)}  # sched_setattr, sched_g
 _ATTR = struct.Struct("=IIQiIQQQII")  # struct sched_attr with util_min and util_max
 _KEEP_ALL_CLAMP_MIN = 0x8 | 0x10 | 0x20  # keep policy, keep parameters, set util_min
 _FULL = 1024
-_DEFAULT = "0"  # "1": in every training run
 
 
 def _wanted():
     return (
-        sys.platform == "linux"
+        os.environ.get("UNSLOTH_FULL_CLOCK", "0") == "1"
+        and sys.platform == "linux"
         and platform.machine() in _CALLS
         and sys.maxsize > 2**32
-        and os.environ.get("UNSLOTH_FULL_CLOCK", _DEFAULT) != "0"
+        and not _amd_gpu()
     )
+
+
+def _amd_gpu():
+    import torch
+    return bool(getattr(torch.version, "hip", None))
 
 
 def _clamp(tid):
@@ -47,42 +52,53 @@ def _set_clamp(tid, value):
     return ctypes.CDLL(None).syscall(set_, tid, data, 0) == 0
 
 
+def _threads():
+    return [int(name) for name in os.listdir("/proc/self/task")]
+
+
 def _training_threads():
     """This thread and the backward threads there are; one that starts later takes the setting of this thread."""
     own = ctypes.CDLL(None).syscall({"x86_64": 186, "aarch64": 178}[platform.machine()])  # gettid
     yield own
-    for name in os.listdir("/proc/self/task"):
+    for tid in _threads():
         with contextlib.suppress(OSError):
-            with open(f"/proc/self/task/{name}/comm") as f:
-                if f.read().startswith("pt_autograd") and int(name) != own:
-                    yield int(name)
+            with open(f"/proc/self/task/{tid}/comm", "rb") as f:
+                if f.read().startswith(b"pt_autograd") and tid != own:
+                    yield tid
 
 
 @contextlib.contextmanager
 def full_clock():
-    before = {}
+    before, running, own = {}, (), None
     try:
-        for tid in _training_threads() if _wanted() else ():
-            value = _clamp(tid)
-            if value is not None and value < _FULL and _set_clamp(tid, _FULL):
-                before[tid] = value
+        if _wanted():
+            running = set(_threads())
+            for tid in _training_threads():
+                own = own or tid
+                value = _clamp(tid)
+                if value is not None and value < _FULL and _set_clamp(tid, _FULL):
+                    before[tid] = value
     except Exception:
         pass
     try:
         yield before
     finally:
         with contextlib.suppress(Exception):
-            if before:
-                lowest = next(iter(before.values()))
-                for tid in _training_threads():
-                    _set_clamp(tid, before.get(tid, lowest))
+            for tid, value in before.items():
+                _set_clamp(tid, value)
+            # Every thread started meanwhile (backward, OpenMP, data loader) took the setting of this one.
+            for tid in _threads() if own in before else ():
+                if tid not in running and _clamp(tid) == _FULL:
+                    _set_clamp(tid, before[own])
 
 
 def install_full_clock(trainer_class = None):
+    if not _wanted():
+        return
     if trainer_class is None:
         from transformers import Trainer as trainer_class
     train = trainer_class.train
-    if not _wanted() or getattr(train, "_unsloth_full_clock", False):
+    if getattr(train, "_unsloth_full_clock", False):
         return
 
     @functools.wraps(train)
