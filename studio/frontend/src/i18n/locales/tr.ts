@@ -8252,6 +8252,11 @@ export const tr = {
     notOnModelScopeBody: "{model}, ModelScope'ta yok, bu yüzden güvenlik denetimleri çalıştırılamadı ve oradan yüklenemiyor. Kullanmak için Ayarlar'dan model kaynağını Hugging Face olarak değiştirin.",
     checksFailedTitle: "Güvenlik denetimleri çalıştırılamadı",
     checksFailedBody: "{model}, {source} kaynağından okunamadı, bu yüzden güvenlik denetimleri tamamlanamadı ve yüklenemiyor. Bağlantınızı ve belirtecinizi kontrol edip yeniden deneyin. {note}",
+    ggufTitle: "Bu model dosyası işaretlendi",
+    ggufBlockedTitle: "Model dosyası engellendi",
+    ggufBody: "{model}, normal bir model dosyasında olmayan bir şey içeriyor. {note}",
+    ggufBlockedNote: "Modelin size zararlı programları indiren veya başlatan komutlar vermesine yol açabilir, bu yüzden yüklenemez. Bu modeli kullanmak için kendi sohbet şablonunuzu ayarlayın.",
+    loadAnyway: "Yine de yükle",
     enableAndContinue: "Etkinleştir ve devam et",
   },
   tour: {

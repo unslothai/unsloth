@@ -471,26 +471,12 @@ _SPEECH_MODELS_REASON = (
     "shows the caller reached alice's row; every other caller is refused before that"
 )
 _SERVER_MODELS_REASON = (
-    "owner-only route: a managed account gets 403 whether or not the connection is its own, and "
-    "the owner still cannot reach alice's connection"
+    "only the installation owner manages a server's models, so both managed accounts are refused "
+    "before any lookup and the owner does not find alice's connection"
 )
-
-
-def _server_models(body = None) -> Factory:
-    return Factory(
-        "prov-provider",
-        body,
-        right = (403,),
-        wrong = (403,),
-        fragment = "Only the installation owner",
-        reason = _SERVER_MODELS_REASON,
-    )
-
+_SERVER_MODELS_OWNER_ONLY = "Only the installation owner can manage a server's models."
 
 FACTORIES = {
-    "routes.providers:GET:/{provider_id}/server-models": _server_models(),
-    "routes.providers:POST:/{provider_id}/server-models/load": _server_models({"model": "m"}),
-    "routes.providers:POST:/{provider_id}/server-models/unload": _server_models({"model": "m"}),
     "routes.providers:PUT:/{provider_id}": Factory(
         "prov-provider", {"display_name": EDITED}, fragment = EDITED
     ),
@@ -517,6 +503,32 @@ FACTORIES = {
         reason = _SPEECH_MODELS_REASON,
     ),
     "routes.providers:GET:/{provider_id}/voices": Factory("prov-provider", fragment = '"id":"alloy"'),
+    "routes.providers:GET:/{provider_id}/server-models": Factory(
+        "prov-provider",
+        right = (403,),
+        wrong = (403,),
+        fragment = _SERVER_MODELS_OWNER_ONLY,
+        absent = SENTINEL,
+        reason = _SERVER_MODELS_REASON,
+    ),
+    "routes.providers:POST:/{provider_id}/server-models/load": Factory(
+        "prov-provider",
+        {"model": WINDOW_MODEL},
+        right = (403,),
+        wrong = (403,),
+        fragment = _SERVER_MODELS_OWNER_ONLY,
+        absent = SENTINEL,
+        reason = _SERVER_MODELS_REASON,
+    ),
+    "routes.providers:POST:/{provider_id}/server-models/unload": Factory(
+        "prov-provider",
+        {"model": WINDOW_MODEL},
+        right = (403,),
+        wrong = (403,),
+        fragment = _SERVER_MODELS_OWNER_ONLY,
+        absent = SENTINEL,
+        reason = _SERVER_MODELS_REASON,
+    ),
     "routes.openai_codex_auth:GET:/{provider_id}/codex/usage": Factory(
         "prov-codex-provider", fragment = '"windows":[]'
     ),

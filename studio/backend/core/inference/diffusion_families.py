@@ -3307,6 +3307,20 @@ def prequant_repo_role(
     return tuple(dict.fromkeys(bases)), tuple(sorted(set(schemes))), tuple(te)
 
 
+def fp8_repo_model(repo_id: Optional[str]) -> Optional[str]:
+    key = (repo_id or "").strip()
+    if not key.lower().endswith("-fp8") or key.lower() not in prequant_only_repo_ids():
+        return None
+    fam = None if _is_local_path(key) else detect_family(key)
+    if fam is None:
+        return None
+    bases = prequant_repo_role(fam, key)[0]
+    if len(bases) != 1:
+        return None
+    # The family rows are lower case; a second spelling would be a second folder in the Hub cache.
+    return next((u for u, _m in _MIRROR_PAIRS if u.lower() == bases[0].lower()), bases[0])
+
+
 def sd_cpp_text_encoder_candidates(fam: DiffusionFamily) -> tuple[tuple[str, str, str], ...]:
     sets = [fam.sd_cpp_text_encoders]
     if fam.name == "flux.2-klein":

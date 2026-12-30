@@ -23,12 +23,16 @@ def test_gemma12_one_row_floor(tmp_path):
     cases = {
         "auto": ("cuda-linux", 10, {}),
         "windows": ("cuda-win", 10, {}),
-        "neutral": ("cuda-linux", 10, {"extra_args": ["--metrics"]}),
         "amd": ("vulkan-linux", 10, {"card": "AMD Radeon RX 6700"}),
         "arc": ("vulkan-win", 10, {"card": "Intel(R) Arc(TM) B570 Graphics"}),
         "rocm": ("rocm-linux", 10, {}),
         "manual": ("cuda-linux", 10, {"ctx": 49152}),
         "width": ("cuda-linux", 10, {"extra_args": ["--spec-draft-n-ubatch", "1"]}),
+        "metrics": ("cuda-linux", 10, {"extra_args": ["--metrics"]}),
+        "hand_ctx": ("cuda-linux", 10, {"extra_args": ["-c", "49152"]}),
+        "hand_batch": ("cuda-linux", 10, {"extra_args": ["--metrics", "-ub", "1024"]}),
+        "hand_cache": ("cuda-linux", 10, {"extra_args": ["-ctk", "q8_0", "-ctv", "q8_0"]}),
+        "hand_other": ("cuda-linux", 10, {"extra_args": ["--keep", "5"]}),
         "two": ("cuda-linux", 10, {"n_parallel": 2}),
         "text": ("cuda-linux", 10, {"disable_vision": True}),
         "other": ("cuda-linux", 12, {}),
@@ -48,10 +52,10 @@ def test_gemma12_one_row_floor(tmp_path):
     for name, cid in ids.items():
         before, after = off[cid][2], on[cid][2]
         assert forced[cid][2] == after
-        if name == "width":
+        if name in ("width", "metrics"):
             assert h.flag(after, "-c") == h.flag(on[ids["auto"]][2], "-c")
             continue
-        if name not in ("auto", "neutral"):
+        if name != "auto":
             assert after == before
             continue
         assert "--no-mmproj-offload" in before

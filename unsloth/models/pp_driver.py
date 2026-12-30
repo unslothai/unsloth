@@ -24,6 +24,7 @@ _MIRRORED = (
     "_stored_metrics",
     "_logs",
     "_textual_logs",
+    "stats",  # online DPO
     "_total_train_tokens",
     "_step",
     "_current_train_step_time",

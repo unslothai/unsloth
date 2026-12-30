@@ -7486,8 +7486,15 @@ def _keep_groups_resident(
                         except Exception as exc:
                             placed = set()
                             try:
-                                from .diffusion_stable_arena import release_group_range
+                                from .diffusion_stable_arena import (
+                                    driver_refused,
+                                    drop_stable_repin,
+                                    release_group_range,
+                                )
                                 release_group_range(module, member, members_tensors)
+                                if driver_refused(exc):
+                                    stable = False
+                                    drop_stable_repin(module)
                             except Exception:
                                 pass
                             if logger is not None:
