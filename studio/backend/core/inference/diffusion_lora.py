@@ -27,7 +27,7 @@ from .diffusion_content import ROLE_LORA, inspect_checkpoint
 from .diffusion_families import DIFFUSION_CANCELLED_MSG
 from .sd_cpp_args import strip_lora_tags
 from .sd_cpp_lora_copies import KeptLoraCopies, file_identity
-from utils.paths.path_utils import is_appledouble_metadata
+from utils.paths.path_utils import is_appledouble_metadata, names_own_place
 from utils.scan_listing import is_unlisted
 
 _ALL_EXTS = (".safetensors", ".gguf")
@@ -497,12 +497,24 @@ def _read_lora_sidecar(weight_path: Path) -> tuple[tuple[str, ...], float]:
 
 
 def list_loras(
-    *, family: Optional[str] = None, include_copies: bool = False
+    *,
+    family: Optional[str] = None,
+    include_copies: bool = False,
+    task: Optional[str] = None,
 ) -> list[LoraCatalogEntry]:
+    from .lora_repo_files import made_for_another
+
     merged = [e for e in list(_CURATED) + _scan_local() if include_copies or not e.copy_of]
     if family:
         fam = family.strip().lower()
         merged = [e for e in merged if not e.families or fam in {f.lower() for f in e.families}]
+    if task:
+        merged = [
+            e
+            for e in merged
+            if e.source == "local"
+            or not made_for_another(e.repo_id or "", e.weight_name or "", task)
+        ]
     merged.sort(key = lambda e: (e.source != "local", e.display_name.lower()))
     return merged
 
@@ -693,7 +705,7 @@ def _lora_source(
                 ".." in weight_name
                 or weight_name.startswith(("/", "\\", "~"))
                 or "\\" in weight_name
-                or os.path.isabs(weight_name)
+                or names_own_place(weight_name)
             ):
                 raise ValueError(f"invalid LoRA weight file path '{weight_name}'")
         if weight_name is None:

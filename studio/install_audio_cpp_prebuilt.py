@@ -274,6 +274,22 @@ def nvidia_driver_cuda_version() -> Optional[tuple[int, int]]:
     return version
 
 
+def _nvidia_driver_too_old() -> bool:
+    """The fork's CUDA bundles stop below CUDA 12.4 ("device kernel image is invalid", #12842)."""
+    if _repo().casefold() != DEFAULT_REPO.casefold():
+        return False
+    driver = nvidia_driver_cuda_version()
+    return driver is not None and driver < core._COMPRESSED_FATBIN_MIN_DRIVER
+
+
+def _nvidia_driver_hint() -> str:
+    version = ".".join(map(str, nvidia_driver_cuda_version() or ()))
+    return (
+        f"{CPU_FALLBACK_LINE}: the NVIDIA driver supports CUDA {version} and the CUDA build needs "
+        "12.4; update the driver to version 550 or newer, then run unsloth studio update"
+    )
+
+
 def _nvidia_has_prebuilt_arch() -> Optional[bool]:
     """sm_75 is the lowest CUDA arch in unsloth-prebuilt-build.yml; None if unreadable."""
     exe = shutil.which("nvidia-smi")
@@ -386,8 +402,13 @@ def detect_accelerator() -> str:
     if system == "darwin":
         return "metal"
     # The fork's bundles have no Pascal or Volta kernels; other publishers set their own archs.
-    if nvidia_driver_cuda_version() is not None and (
-        _repo().casefold() != DEFAULT_REPO.casefold() or _nvidia_has_prebuilt_arch() is not False
+    if (
+        nvidia_driver_cuda_version() is not None
+        and not _nvidia_driver_too_old()
+        and (
+            _repo().casefold() != DEFAULT_REPO.casefold()
+            or _nvidia_has_prebuilt_arch() is not False
+        )
     ):
         return "cuda"
     # No HIP bundle is published (#13042); Vulkan could enumerate an NVIDIA card first.
@@ -1821,6 +1842,13 @@ def install(
         record = read_install_record(target)
         if _vulkan_fell_back(record) and record.get("vulkan_unusable"):
             print(_vulkan_missing_hint(_vulkan_host_state()), flush = True)
+        elif (
+            accelerator == "auto"
+            and record.get("accelerator") == "cpu"
+            and _nvidia_driver_too_old()
+            and _nvidia_has_prebuilt_arch() is not False
+        ):
+            print(_nvidia_driver_hint(), flush = True)
         return server
 
 

@@ -169,7 +169,7 @@ export const ptBR = {
     sizeUnknown: "Não foi possível verificar o download. Verifique sua conexão e abra isto de novo.",
     downloaded: "Já baixado",
     fits: "Cabe neste computador",
-    fitsWithMemory: "Funciona aqui, usando também a memória do sistema",
+    fitsWithMemory: "Cabe, mas é um pouco mais lento",
     download: "Baixar",
     load: "Carregar",
     downloading: "Baixando {model}",
@@ -826,6 +826,7 @@ export const ptBR = {
     ask: "{tool} quer se conectar a {host}.",
     upload: "{tool} enviou {size} para {host} e quer enviar mais.",
     page: "O modelo quer abrir {host}.",
+    pickSites: "Permitir para esta mensagem:",
     allow: "Permitir neste chat",
     always: "Permitir sempre",
     deny: "Negar",
@@ -1402,6 +1403,8 @@ export const ptBR = {
       translate: "Traduzir",
       characters: "Personagens",
       monitor: "Monitor",
+      usage: "Uso",
+      usageDetails: "Ver detalhes de uso",
       assistants: "Assistentes",
       imagesDescription: "Gerar imagens",
       videoDescription: "Gerar vídeos",
@@ -2323,6 +2326,10 @@ export const ptBR = {
           label: "Pesquisar chats",
           description: "Abrir a busca de chats",
         },
+        openAudioTools: {
+          label: "Ferramentas de áudio",
+          description: "Abrir a lista de todas as ferramentas de áudio",
+        },
         openMcpServers: {
           label: "Servidores MCP",
           description: "Configurar os servidores MCP deste chat",
@@ -2789,9 +2796,16 @@ export const ptBR = {
           "Limites menores usam menos memória. Gravações que ultrapassam o limite precisam de um limite maior ou do modo Auto. Aplica-se ao Qwen3-ASR em Voz e Transcrever.",
         sttContextTokens: "{count} tokens",
         sttDeviceAuto: "GPU quando disponível",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM da CPU",
         sttDeviceAutoDescription:
-          "Usar a GPU quando houver uma e, caso contrário, a CPU.",
+          "Usar a GPU quando houver espaço ao lado do modelo de chat e, caso contrário, a CPU.",
+        sttDeviceGpuDescription:
+          "Sempre usar a GPU. Se o modelo de chat já a ocupa por completo, o chat fica muito mais lento.",
+        sttDeviceBesideChat:
+          "Por enquanto roda na CPU, porque o modelo de chat ocupa a memória da GPU. Escolha GPU para mudar isso.",
+        sttDeviceSlowOnCpu:
+          "Este modelo é lento em uma CPU e pode levar várias vezes a duração da gravação. Um menor é muito mais rápido.",
         sttDeviceCpuDescription:
           "Manter o modelo na RAM do sistema. A transcrição fica mais lenta, mas não usa memória da GPU.",
         sttModelSearchPlaceholder: "Buscar modelo",
@@ -3401,15 +3415,19 @@ export const ptBR = {
         descriptionCpu:
           "Instalação leve (GGUF). Nenhuma GPU compatível foi encontrada, então a instalação completa adiciona treinamento na CPU.",
         action: "Atualizar para a instalação completa",
-        confirmTitle: "Atualizar para a instalação completa?",
+        confirmTitle: "É preciso instalar o PyTorch",
         confirmDescription:
-          "Esta instalação leve executa modelos GGUF. A instalação completa adiciona o PyTorch para a GPU desta máquina, o que habilita treinamento, exportação, vídeo, modelos safetensors e mais recursos de geração de imagens. Ela baixa vários gigabytes (pelo menos 5 GB de espaço em disco) e reinicia o servidor. As conversas, os modelos e as configurações são mantidos. Isso pode levar alguns minutos.",
-        confirmDescriptionMlx:
-          "Esta instalação leve executa modelos GGUF/MLX. A instalação completa adiciona o PyTorch para a GPU desta máquina, o que habilita treinamento, exportação, vídeo, modelos safetensors e mais recursos de geração de imagens. Ela baixa vários gigabytes (pelo menos 5 GB de espaço em disco) e reinicia o servidor. As conversas, os modelos e as configurações são mantidos. Isso pode levar alguns minutos.",
+          "Treinamento, exportação, vídeo e geração rápida de imagens precisam do PyTorch, que ocupa 5 GB de espaço em disco.",
         confirmDescriptionCpu:
-          "Esta instalação leve executa modelos GGUF. Nenhuma GPU compatível foi encontrada nesta máquina, então a instalação completa adiciona o PyTorch para a CPU, o que habilita o treinamento na CPU. Treinar na CPU é muito mais lento do que na GPU. Ela precisa de pelo menos 5 GB de espaço em disco e reinicia o servidor. As conversas, os modelos e as configurações são mantidos. Isso pode levar alguns minutos.",
+          "O treinamento na CPU deste computador precisa do PyTorch, que ocupa 5 GB de espaço em disco. É muito mais lento do que em uma placa de vídeo.",
         runCommand: "Feche o Unsloth e execute isto no computador em que ele está instalado:",
-        confirmAction: "Atualizar",
+        modelTitle: "Este modelo precisa do PyTorch",
+        modelDescription:
+          "O PyTorch ocupa 5 GB de espaço em disco. A versão GGUF funciona sem ele.",
+        modelDescriptionNoGguf:
+          "O PyTorch ocupa 5 GB de espaço em disco. Este modelo não tem versão GGUF.",
+        useGguf: "Usar GGUF",
+        installPyTorch: "Instalar o PyTorch",
         keywords:
           "full install upgrade tipo de instalação instalação completa atualizar somente chat chat only gguf add training treinamento treinar train fine-tune pytorch torch exportação vídeo geração de imagens safetensors",
       },
@@ -3865,6 +3883,15 @@ export const ptBR = {
       monitorWindowOff: "Desativado",
       monitorRefresh: "Taxa de atualização",
       monitorRefreshDescription: "Taxas mais lentas usam menos CPU e rede em uma conexão remota.",
+      monitorHistoryShort: "Registrar histórico",
+      monitorHistory: "Registrar histórico em segundo plano",
+      monitorHistoryDescription: "Faz uma leitura a cada {seconds} segundos enquanto o Unsloth está em execução, mesmo sem nenhum monitor aberto, e a mantém por {days} dias. Usa um pouco de CPU e pode manter ativas as GPUs de alguns notebooks.",
+      monitorHistorySaved: "Histórico salvo",
+      monitorHistorySavedDescription: "{size} desde {date}",
+      monitorHistoryClear: "Limpar",
+      monitorHistoryClearTitle: "Limpar o histórico salvo?",
+      monitorHistoryClearDescription: "Todas as leituras registradas serão excluídas. Isso não pode ser desfeito.",
+      monitorHistoryError: "Não foi possível atualizar o histórico do monitor",
       monitorWindowUnit: "min",
       showFloatingWindow: "Mostrar janela flutuante",
       showFloatingWindowDescription: "Mantém o uso de CPU, RAM e GPU visível sobre o Unsloth.",
@@ -7889,6 +7916,11 @@ export const ptBR = {
     notOnModelScopeBody: "{model} não está disponível no ModelScope, então as verificações de segurança não puderam ser executadas e ele não pode ser carregado de lá. Mude a fonte de modelos para Hugging Face em Configurações para usá-lo.",
     checksFailedTitle: "Não foi possível executar as verificações de segurança",
     checksFailedBody: "Não foi possível ler {model} de {source}, então as verificações de segurança não puderam ser concluídas e ele não pode ser carregado. Verifique sua conexão e seu token e tente novamente. {note}",
+    ggufTitle: "Este arquivo de modelo foi sinalizado",
+    ggufBlockedTitle: "Arquivo de modelo bloqueado",
+    ggufBody: "{model} contém algo que um arquivo de modelo normal não tem. {note}",
+    ggufBlockedNote: "Ele pode fazer o modelo dar comandos que baixam ou iniciam programas nocivos, por isso não pode ser carregado. Para usar este modelo, defina seu próprio modelo de chat.",
+    loadAnyway: "Carregar mesmo assim",
     enableAndContinue: "Ativar e continuar",
   },
   tour: {
@@ -9614,7 +9646,7 @@ export const ptBR = {
     },
     announcement: {
       title: "Conheça o novo painel lateral",
-      createTitle: "Imagens, áudio e vídeo, reinventados",
+      createTitle: "Conheça o Unsloth Creative Studio",
       learnMore: "Saiba mais",
       description: "Navegue na web, abra arquivos e acompanhe cada etapa, bem ao lado do chat.",
       editsTitle: "Revise, faça commit e push",
@@ -10286,6 +10318,8 @@ export const ptBR = {
       memoryOffHint: "Ativar vale para todos os seus chats.",
       apps: "Apps e servidores MCP",
       appsHint: "Escolha o que os chats deste projeto podem usar.",
+      appsOwn: "Usar apps próprios deste projeto",
+      appsOwnHint: "Novos chats aqui começam com os apps escolhidos abaixo. Os outros chats não mudam.",
       appsNone: "Nenhum app ou servidor MCP ativado ainda.",
       useMemory: "Usar memória",
       useMemoryHint: "Os chats aqui lembram detalhes úteis para a próxima vez.",

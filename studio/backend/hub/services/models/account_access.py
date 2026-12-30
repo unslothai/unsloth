@@ -1182,6 +1182,9 @@ def _grant_with_token(reference, repo_type: str, hf_token) -> bool:
 
 def require_media_model_access(request) -> None:
     require_model_access(request.model_path, hf_token = request.hf_token)
+    pinned_path = getattr(request, "pinned_path", None)
+    if pinned_path:
+        require_model_access(pinned_path, hf_token = request.hf_token)
     if request.base_repo:
         require_model_access(request.base_repo, hf_token = request.hf_token)
 
@@ -1269,6 +1272,7 @@ def require_media_references(request) -> None:
     # Before resolve()/is_dir(): touching a share path is already an outbound SMB sign-in.
     fields = (
         "model_path",
+        "pinned_path",
         "gguf_filename",
         "transformer_prequant_path",
         "text_encoder_file",

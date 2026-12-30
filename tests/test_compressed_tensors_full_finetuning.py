@@ -39,6 +39,10 @@ _NS = _load_functions(
     "_note_fp8_decompressed_for_lora",
     "_is_packed_int8_embedding",
     "_raise_out_of_memory",
+    "_accelerate_offload_hook",
+    "_is_compressed",
+    "_unpack_offloaded_compressed_tensors",
+    "_read_packed_layers_in_their_own_dtype",
 )
 _prepare_compressed_tensors_model = _NS["_prepare_compressed_tensors_model"]
 
