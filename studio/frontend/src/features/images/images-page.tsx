@@ -4339,18 +4339,19 @@ export function ImagesPage({
     withoutPyTorch: needsPyTorch,
     otherModel: restoredModel !== null,
   });
+  const asideFor = `${residentPrecisionKey}|${status?.engine ?? ""}|${restoredModel ?? ""}`;
   const encoderDenials = unusedSettings?.text_encoder_quant ?? activeEncoderDenials(
     status,
     plannedPrecisionOptions,
     selectedGpu !== "auto" && gpuChoices.some((d) => String(d.index) === selectedGpu) ? selectedGpu : "auto",
     restoredModel,
   );
-  useOfferedPrecision("Text encoder precision", "Default", textEncoderQuant, setTextEncoderQuant, encoderDenials);
-  useOfferedPrecision("Speed", "Auto", speedMode, setSpeedMode, unusedSettings?.speed_mode);
-  useOfferedPrecision("Attention", "Auto", attentionBackend, setAttentionBackend, unusedSettings?.attention_backend);
-  useOfferedPrecision(INT8_ATTENTION_LABEL, "Auto", int8Attention, setInt8Attention, unusedSettings?.int8_attention);
-  useOfferedPrecision("Step cache", "Auto", transformerCache, setTransformerCache, unusedSettings?.transformer_cache);
-  useOfferedPrecision(LORA_FUSE_CONTROL_LABEL, "Auto", loraFuse, setLoraFuse, unusedSettings?.lora_fuse);
+  useOfferedPrecision("Text encoder precision", "Default", textEncoderQuant, setTextEncoderQuant, encoderDenials, asideFor);
+  useOfferedPrecision("Speed", "Auto", speedMode, setSpeedMode, unusedSettings?.speed_mode, asideFor);
+  useOfferedPrecision("Attention", "Auto", attentionBackend, setAttentionBackend, unusedSettings?.attention_backend, asideFor);
+  useOfferedPrecision(INT8_ATTENTION_LABEL, "Auto", int8Attention, setInt8Attention, unusedSettings?.int8_attention, asideFor);
+  useOfferedPrecision("Step cache", "Auto", transformerCache, setTransformerCache, unusedSettings?.transformer_cache, asideFor);
+  useOfferedPrecision(LORA_FUSE_CONTROL_LABEL, "Auto", loraFuse, setLoraFuse, unusedSettings?.lora_fuse, asideFor);
 
   const resolvedKey = status?.loaded ? resolvedSeedKey(status.resolved) : null;
   useEffect(() => {

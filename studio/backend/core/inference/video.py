@@ -12173,7 +12173,9 @@ class VideoBackend:
                                     if timed_attn
                                     else "sd.cpp diffusion flash attention"
                                     + (f"; {H3_SAGE_UNAVAILABLE}" if h3_max_declined else ""),
-                                    RESOLVED_UNSUPPORTED,
+                                    None
+                                    if h3_sage and str(attention_backend).startswith("sage")
+                                    else RESOLVED_UNSUPPORTED,
                                 ),
                                 **unused_record(
                                     {

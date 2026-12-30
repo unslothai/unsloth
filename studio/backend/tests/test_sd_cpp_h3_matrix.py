@@ -603,6 +603,19 @@ def test_h3_load_names_the_settings_it_did_not_use(h3_host):
     assert "text_encoder_quant" not in plain
 
 
+def test_h3_sage_attention_that_runs_is_not_called_unused(h3_host, monkeypatch):
+    from core.inference import sd_cpp_args, sd_cpp_backend
+
+    host = h3_host(platform = "linux", backend = "cuda", device = "cuda", help_text = _H3_HELP)
+    for module in (sd_cpp_args, sd_cpp_backend):
+        for name in ("sd_cpp_supports_sage_attn", "sage_cuda_card_ok"):
+            if hasattr(module, name):
+                monkeypatch.setattr(module, name, lambda *_a, **_k: True)
+    status = host.run(speed_mode = "max", attention_backend = "sage").status()
+    entry = status["resolved"]["attention_backend"]
+    assert (entry["requested"], entry["value"], entry["status"]) == ("sage", "sage", "applied")
+
+
 def _h3_load_with_vae_fetch(monkeypatch, h3_host, error, *, local_files_only):
     from core.inference.video_minimax_h3 import H3_VIDEO_VAE
     import utils.hf_xet_fallback as xet

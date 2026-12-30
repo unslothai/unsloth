@@ -411,7 +411,7 @@ for (const path of ["features/images/images-page.tsx", "features/video/video-pag
     if (path.includes("images")) names.push("lora_fuse");
     for (const name of names) {
       assert.match(src, new RegExp(`withPrecisionDenials\\([^;]{0,400}unusedSettings\\?\\.${name},?\\s*\\)`), name);
-      assert.match(src, new RegExp(`useOfferedPrecision\\([^;]*, unusedSettings\\?\\.${name}\\);`), name);
+      assert.match(src, new RegExp(`useOfferedPrecision\\([^;]*, unusedSettings\\?\\.${name}(?:, asideFor)?\\);`), name);
     }
     assert.match(src, /const encoderDenials = unusedSettings\?\.text_encoder_quant \?\? activeEncoderDenials\(/);
   });
