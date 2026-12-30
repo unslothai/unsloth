@@ -74,6 +74,88 @@ def test_a_denoiser_that_fits_still_pins_whole(plan):
     assert dit_kw.get("byte_cap") is None and not dit_kw.get("from_last")
 
 
+# MiB as Studio prices them, and MiB it can page-lock with 3 GB used by other programs
+_ENCODER = 12595
+_FILES = {"Q2_K": 7221, "Q4_K_M": 12351, "Q8_0": 22900}
+_PCS = {16: 4857, 24: 12845, 32: 20239}
+_FITS = {(24, "Q2_K"), (24, "Q4_K_M"), (32, "Q2_K"), (32, "Q4_K_M")}
+
+
+def _who_locks(
+    monkeypatch,
+    pc,
+    file,
+    *,
+    own_process = False,
+    torchao = False,
+    fast = True,
+):
+    """Which part asks for page-locked RAM, in order; "share" is the part that fits."""
+    _plan_only(monkeypatch, _PCS[pc])
+    monkeypatch.setattr(dm, "_fast_pin_supported", lambda *a, **k: fast)
+    pipe = _pipe()
+    if own_process:  # LTX-2.5's encoder
+        del pipe.text_encoder, pipe.components["text_encoder"]
+    if torchao:
+        classes = dm._torchao_weight_classes
+        monkeypatch.setattr(
+            dm,
+            "_torchao_weight_classes",
+            lambda m: {"Int8Tensor"} if m is pipe.transformer else classes(m),
+        )
+        monkeypatch.setattr(
+            dm, "_torchao_group_offload_kwargs", lambda _m, kwargs, *_a, **_k: kwargs
+        )
+    for price in ("_module_offload_registered_mib", "_deferred_pin_mib", "_module_pin_mib"):
+        monkeypatch.setattr(
+            dm, price, lambda m, *_a: _FILES[file] if m is pipe.transformer else _ENCODER
+        )
+    out = []
+    monkeypatch.setattr(
+        dm,
+        "_defer_pinning",
+        lambda _p, m, *_a, **kw: (
+            out.append(
+                ("dit" if m is pipe.transformer else "te")
+                + (" share" if kw.get("byte_cap") else "")
+            )
+            or True
+        ),
+    )
+    dm._apply_streaming_offload(pipe, "cuda", None)
+    return out
+
+
+@pytest.mark.parametrize("file", _FILES)
+@pytest.mark.parametrize("pc", _PCS)
+def test_a_denoiser_that_does_not_fit_locks_its_share_first(monkeypatch, pc, file):
+    monkeypatch.delenv(_SWITCH, raising = False)
+    whole = (pc, file) in _FITS
+    encoder = "te" if (pc, file) == (32, "Q2_K") else "te share"
+    expected = ["dit" if whole else "dit share", encoder]
+    assert _who_locks(monkeypatch, pc, file) == expected
+
+
+@pytest.mark.parametrize("file", _FILES)
+@pytest.mark.parametrize("pc", _PCS)
+def test_the_same_holds_for_an_encoder_in_its_own_process(monkeypatch, pc, file):
+    monkeypatch.delenv(_SWITCH, raising = False)
+    whole = (pc, file) in _FITS
+    locked = _who_locks(monkeypatch, pc, file, own_process = True)
+    assert locked == ["dit" if whole else "dit share"]
+
+
+@pytest.mark.parametrize("file", _FILES)
+@pytest.mark.parametrize("pc", _PCS)
+@pytest.mark.parametrize("kind", [{"fast": False}, {"torchao": True}], ids = ["windows", "torchao"])
+def test_windows_and_torchao_int8_lock_what_they_did(monkeypatch, pc, file, kind):
+    monkeypatch.delenv(_SWITCH, raising = False)
+    now = _who_locks(monkeypatch, pc, file, **kind)
+    monkeypatch.setenv(_SWITCH, "0")
+    assert now == _who_locks(monkeypatch, pc, file, **kind)
+    assert "dit share" not in now
+
+
 def _groups(count, mib = 4):
     out = []
     for _ in range(count):

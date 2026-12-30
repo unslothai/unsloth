@@ -11681,8 +11681,7 @@ def _video_late_prefix(
     )
 
 
-# "0": a streamed video denoiser too big to pin whole pins nothing; the free RAM goes to the encoder's prefix, and every
-# step reads the denoiser through its file mapping (LTX-2.3 GGUF on a T4 with 31 GB of RAM).
+# "0": a streamed video denoiser too big to pin whole pins nothing, so every step reads it through its file mapping.
 VIDEO_LATE_DENOISER_PIN_ENV = "UNSLOTH_VIDEO_LATE_DENOISER_PIN"
 
 
@@ -14666,17 +14665,24 @@ def _apply_streaming_offload(
                 if getattr(pipe, _HOST_INT8_ATTR, False)
                 else 0,
             )
-        late_prefix = (
+        late_shares = (
             defer
             and _video_late_prefix(pipe, onload, exact_defer)
             and prefetch
-            and not pin_encoders
             and not getattr(pipe, "_unsloth_small_host", None)
             and not _env_off(PARTIAL_ENCODER_PIN_ENV)
             and host_pinning_allowed(onload)
         )
         # The denoiser is read every step, the encoder once per prompt: the denoiser takes the free RAM first.
-        late_video_dits = late_prefix and not pin_dits and not _env_off(VIDEO_LATE_DENOISER_PIN_ENV)
+        late_video_dits = (
+            late_shares
+            and not pin_dits
+            and not _env_off(VIDEO_LATE_DENOISER_PIN_ENV)
+            and all(_late_denoiser_pin_enabled(m, use_stream, onload) for m in dits)
+        )
+        if late_video_dits:
+            pin_encoders = False  # what the denoiser leaves goes to the encoder's prefix
+        late_prefix = late_shares and not pin_encoders
         if late_prefix and logger is not None:
             logger.info(
                 "diffusion.memory: streamed encoders pin the prefix of their offload groups that fits the host RAM "
