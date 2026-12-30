@@ -323,7 +323,7 @@ def test_two_threads_leave_the_adapters_as_they_were(model, split, monkeypatch, 
     assert all(torch.equal(out[name], alone[name]) for name in calls)
 
 
-def test_split_only_where_it_is_faster(model):
+def test_split_only_where_it_is_faster(model, monkeypatch):
     class Linear8bitLt(torch.nn.Linear):
         pass
 
@@ -344,3 +344,5 @@ def test_split_only_where_it_is_faster(model):
     assert most(card, ids) == 1
     assert most(torch.nn.Linear(1, 1), on_card) == 1  # a layer kept in host memory
     assert most(Linear8bitLt(1, 1), on_card) == 0
+    monkeypatch.setattr(torch.version, "hip", "7.1")
+    assert most(card, on_card) == 1  # not timed on a Radeon yet

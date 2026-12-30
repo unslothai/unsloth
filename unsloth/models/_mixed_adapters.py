@@ -103,6 +103,7 @@ def _most_adapters(model, layers, ids, args, kwargs):
         return 0  # an LLM.int8 step costs more than the routing
     if (
         ids.device.type != "cuda"
+        or torch.version.hip is not None  # not timed on a Radeon yet
         or _live_swap(model) is not None  # each call would bring the layers in again
         or any(weight is not None and weight.device.type != "cuda" for weight in weights)
         or tokens < MIN_NEW_TOKENS
