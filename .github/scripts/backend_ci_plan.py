@@ -400,6 +400,7 @@ class Selection:
         self.closure: dict[str, list[str]] = {}
         self.bound: dict[str, set[str]] = {}
         self.spans: dict[str, dict] = {}
+        self.lines: dict[str, list[str]] = {}
         self.patterns = shared._trigger_paths("backend")
         shared._with_helpers(git, head, record)
         self.helpers = {
@@ -489,12 +490,18 @@ class Selection:
         """The tests that load a file which takes this module since the record."""
         found, todo = set(), [path]
         for path in todo:
+            stem = shared._module(path)
             for user, blob in self.tree.items():
                 known = self.record.units.get(user, {})
                 if self.record.blobs.get(user) != blob and any(
-                    known.get(key) != unit[0] and path in self.targets(user, unit, origin)
+                    known.get(key) != unit[0]
+                    # An import in a function stands among the names of that function only.
+                    and (
+                        stem in unit[1]
+                        if key[0] == "f"
+                        else any(path in self.targets(user, unit, o) for o in self.origins(unit))
+                    )
                     for key, unit in self.git.units(blob).items()
-                    for origin in self.origins(unit)
                 ):
                     found |= self.record.of_module.get(user, set())
                     if not known and user not in todo:
@@ -532,11 +539,17 @@ class Selection:
         if not found and name in self.functions(path):
             self.tests |= record.ran.get(full, set())
 
-    def used_at_load(self, path: str, name: str, method: bool) -> bool:
-        found = False
+    def used_at_load(
+        self,
+        path: str,
+        name: str,
+        method: bool,
+        seen = None,
+    ) -> bool:
+        found, seen = False, seen or {(path, name)}
         for user, key, unit in self.users[name]:
             if user != path and not (
-                self.mentions(user, key, name) if method else self.takes(user, name, path)
+                self.mentions(user, key, name) if method else self.takes(user, key, name, path)
             ):
                 continue
             kind, used_by = key[0], key[2:]
@@ -547,6 +560,9 @@ class Selection:
                 found = True
                 if kind != "s" or used_by[:1] in "!@" or "!load" in unit[1]:
                     self.use(user, key, unit, name, NAME)
+            elif kind == "i" and user != path and not method and (user, used_by) not in seen:
+                seen.add((user, used_by))
+                self.used_at_load(user, used_by, False, seen)
         return found
 
     def mentions(self, user: str, key: str, name: str) -> bool:
@@ -556,7 +572,9 @@ class Selection:
         spans = self.definition(blob, key[2:])
         if not spans:
             return True
-        lines = self.git.text(blob).splitlines()
+        if blob not in self.lines:
+            self.lines[blob] = self.git.text(blob).splitlines()
+        lines = self.lines[blob]
         used = re.compile(
             rf"""\.\s*{name}\b|["']{name}["']|[(,]\s*{name}\s*=[^=]|^\s*{name}\s*=[^=].*,$""", re.M
         )
@@ -574,7 +592,8 @@ class Selection:
                         full = prefix + n.name
                         found.setdefault(full, []).append(n)
                         inner = full + ("." if isinstance(n, ast.ClassDef) else ".<locals>.")
-                    todo.append((inner, n))
+                    if isinstance(n, (ast.stmt, ast.ExceptHandler, ast.match_case)):
+                        todo.append((inner, n))
         return self.spans[blob].get(name, [])
 
     def same_use(self, user: str, key: str, name: str) -> bool:
@@ -1039,14 +1058,14 @@ class Selection:
                 self.tests |= self.named(name, path)
             for user, key, unit in self.users[name]:
                 if user != path and (
-                    how == LIBRARY or how == NAME and not self.takes(user, name, path)
+                    how == LIBRARY or how == NAME and not self.takes(user, key, name, path)
                 ):
                     continue
                 if (
                     key[0] == "s"
                     and how == ATTRIBUTE
                     and user != path
-                    and not self.takes(user, name, path)
+                    and not self.takes(user, key, name, path)
                 ):
                     continue
                 if how == ATTRIBUTE and user != path and not self.mentions(user, key, name):
@@ -1076,11 +1095,11 @@ class Selection:
         elif kind == "s":
             self.statement(user, used_by, unit, unit)
 
-    def takes(self, user: str, name: str, path: str) -> bool:
+    def takes(self, user: str, key: str, name: str, path: str) -> bool:
         if shared._module(path) not in self.git.names(self.tree[user]):
             return False
         units = self.git.units(self.tree[user])
-        own = units.get("i:" + name)
+        own = units.get(key if key[0] == "i" else "i:" + name)
         if own:
             return any(path in self.targets(user, own, o) for o in self.origins(own))
         if user not in self.bound:
@@ -1104,15 +1123,13 @@ class Selection:
             return
         by_name = collections.defaultdict(list)
         for path, units in newer.items():
-            renamed = {
-                key[2:]: name.rpartition(":")[2]
-                for key, unit in git.units(git.tree(self.base)[path]).items()
-                for name in unit[1]
-                if key[0] == "i" and name[0] == "?"
-            }
+            renamed = collections.defaultdict(set)
+            for key, unit in git.units(git.tree(self.base)[path]).items():
+                if key[0] == "i":
+                    renamed[key[2:]] |= {n.rpartition(":")[2] for n in unit[1] if n[0] == "?"}
             for key, unit in units.items():
                 for name in unit[1]:
-                    for real in {name, renamed.get(name, name)}:
+                    for real in {name, *renamed.get(name, ())}:
                         by_name[real].append((path, key, name))
         definers = collections.defaultdict(list)
         for blob in self.tree.values():

@@ -244,6 +244,45 @@ def test_a_name_imported_under_another_name_is_followed(repo):
     assert _selected(repo, record) == {TWO}
 
 
+def test_a_name_that_is_imported_as_the_users_own_name_is_followed(repo):
+    names, other = "studio/backend/core/names.py", "studio/backend/core/other.py"
+    text = BASE[MODULE].replace("import KIND", "import KIND as _KIND\nKIND = _KIND + 1")
+    _commit(repo, {MODULE: text.replace("LIMIT = 4", "LIMIT = KIND"), other: "KIND = 1\n"})
+    loads = {name: {"modules": [MODULE, names, other]} for name in ALL}
+    assert _change(repo, "KIND = 1", "KIND = 2", names, loads) == {ONE}
+    text = BASE[MODULE].replace(
+        "import KIND", "import KIND as _A\nfrom core.other import KIND as _B"
+    )
+    text = text.replace("LIMIT = 4", "LIMIT = _A").replace("size = 1", "size = _B")
+    _commit(repo, {MODULE: text})
+    assert _change(repo, "KIND = 2", "KIND = 3", names, loads) == {ONE}
+    assert _change(repo, "KIND = 1", "KIND = 2", other, loads) == {TWO}
+
+
+def test_a_function_that_two_modules_call_at_load(repo):
+    names, other = "studio/backend/core/names.py", "studio/backend/core/other.py"
+    text = BASE[MODULE].replace("import KIND", "import tell as _tell\nfrom core.other import MOST")
+    text = text.replace("size = 1", "size = MOST")
+    _commit(
+        repo,
+        {
+            MODULE: text.replace("LIMIT = 4", "LIMIT = _tell()"),
+            names: "def tell():\n    return 1\n",
+            other: "from core.names import tell\nMOST = tell()\n",
+        },
+    )
+    loads = {name: {"modules": [MODULE, names, other]} for name in ALL}
+    record = _record(repo, loads)
+    with gzip.open(record, "rt", encoding = "utf-8") as f:
+        data = json.load(f)
+    data["names"].append(f"{names}:tell")
+    data["loads"][names] = [len(data["names"]) - 1]
+    with gzip.open(record, "wt", encoding = "utf-8") as f:
+        json.dump(data, f)
+    _commit(repo, {names: "def tell():\n    return 2\n"})
+    assert _selected(repo, record) == {ONE, TWO}
+
+
 def test_a_constant_of_a_module_that_is_newer_than_the_record(repo):
     record, new = _record(repo), "studio/backend/core/new.py"
     text = BASE[MODULE].replace("LIMIT = 4", "from core.new import MOST\nLIMIT = MOST")
@@ -253,6 +292,10 @@ def test_a_constant_of_a_module_that_is_newer_than_the_record(repo):
     newest = "studio/backend/core/newest.py"
     _commit(repo, {new: "from core.newest import MANY\nMOST = MANY\n", newest: "MANY = 5\n"})
     _commit(repo, {newest: "MANY = 6\n"})
+    assert _selected(repo, record) == {ONE}
+    lazy = "def helper(x):\n    from core.newest import MANY\n    return MANY"
+    _commit(repo, {MODULE: BASE[MODULE].replace("def helper(x):\n    return x", lazy)})
+    _commit(repo, {newest: "MANY = 7\n"})
     assert _selected(repo, record) == {ONE}
 
 
