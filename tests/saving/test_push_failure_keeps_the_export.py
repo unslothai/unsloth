@@ -288,6 +288,18 @@ def test_files_that_cannot_be_moved_are_copied_or_named(hub, monkeypatch, copy):
         assert "could not be kept" in str(error.value) and os.listdir(hub.temp) == []
 
 
+def test_a_file_that_is_still_open_is_kept(hub):
+    held = []
+    hub.during = lambda: held.append(open(next(hub.temp.rglob("base.Q8_0.gguf")), "rb"))
+    hub.fails["create_commit"] = ConnectionError("the line dropped")
+    try:
+        with pytest.raises(RuntimeError) as error:
+            _push()
+        assert _read(_kept(hub, str(error.value)))["base.Q8_0.gguf"] == b"GGUF q8"
+    finally:
+        held[0].close()
+
+
 def test_nothing_is_kept_in_ram(hub, monkeypatch):
     monkeypatch.setattr(S, "_in_ram", lambda path: True)
     hub.fails["create_commit"] = ConnectionError("the line dropped")
