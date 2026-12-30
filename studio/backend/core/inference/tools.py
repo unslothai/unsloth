@@ -11716,8 +11716,10 @@ def _prepare_tool_launch(
         # Tool code can induce these failures; fallback would let it remove its own boundary.
         raise
     except os_sandbox.SandboxUnavailableError:
-        if granted is not None or plan.requested_mode == "required" or (
-            plan.requested_mode not in os_sandbox.TOOL_EXECUTION_MODES
+        if (
+            granted is not None
+            or plan.requested_mode == "required"
+            or (plan.requested_mode not in os_sandbox.TOOL_EXECUTION_MODES)
         ):
             raise
         logger.warning(
@@ -14654,7 +14656,7 @@ PYTHON_TOOL = {
                 "code": {
                     "type": "string",
                     "description": "The Python code to run",
-                }
+                },
             },
             "required": ["code"],
         },
@@ -14675,7 +14677,7 @@ TERMINAL_TOOL = {
                 "command": {
                     "type": "string",
                     "description": "The command to run",
-                }
+                },
             },
             "required": ["command"],
         },
@@ -26087,7 +26089,9 @@ def _attachment_operation(workdir, arguments):
             directories_seen = list(islice(os.scandir(root), 129))
             partial = len(directories_seen) > 128
             for key in directories_seen[:128]:
-                if not re.fullmatch(r"[a-f0-9]{12}", key.name) or not key.is_dir(follow_symlinks = False):
+                if not re.fullmatch(r"[a-f0-9]{12}", key.name) or not key.is_dir(
+                    follow_symlinks = False
+                ):
                     continue
                 folder = os.open(key.name, directories, dir_fd = root)
                 stack.callback(os.close, folder)
@@ -26105,7 +26109,9 @@ def _attachment_operation(workdir, arguments):
                     if operation == "list":
                         results.append(path)
                         continue
-                    fd = os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd = folder)
+                    fd = os.open(
+                        entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd = folder
+                    )
                     with os.fdopen(fd, "rb") as stream:
                         info = os.fstat(fd)
                         if info.st_nlink != 1 or not stat.S_ISREG(info.st_mode):
@@ -26123,7 +26129,13 @@ def _attachment_operation(workdir, arguments):
                             for number, line in enumerate(text.splitlines(), 1):
                                 if query in line:
                                     start = max(0, line.index(query) - 100)
-                                    results.append({"path": path, "line": number, "text": line[start:start+500]})
+                                    results.append(
+                                        {
+                                            "path": path,
+                                            "line": number,
+                                            "text": line[start : start + 500],
+                                        }
+                                    )
                                     if len(results) >= 100:
                                         partial = True
                                         break

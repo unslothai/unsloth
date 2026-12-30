@@ -238,9 +238,7 @@ def test_backends_never_receive_a_root_home_or_ancestor_grant(tmp_path, monkeypa
 def test_scoped_approval_requires_isolated_launch(host, monkeypatch, kind):
     path = os.path.join(host["data"], "sales.csv")
     call = ("python", f"open({path!r})") if kind == "python" else ("terminal", f"cat {path}")
-    plan = ToolLaunchPlan(
-        argv = ("true",), workdir = str(host["workdir"]), env = {}, execution_kind = kind
-    )
+    plan = ToolLaunchPlan(argv = ("true",), workdir = str(host["workdir"]), env = {}, execution_kind = kind)
 
     approval = tools.ApprovedPaths.capture(*call)
 
@@ -251,7 +249,8 @@ def test_scoped_approval_requires_isolated_launch(host, monkeypatch, kind):
     with pytest.raises(os_sandbox.SandboxUnavailableError):
         tools._prepare_tool_launch(plan, host_access_approved = approval, host_paths = call)
     monkeypatch.setattr(
-        os_sandbox, "prepare_tool_launch",
+        os_sandbox,
+        "prepare_tool_launch",
         lambda plan: tools._software_safeguards_launch(plan, "test"),
     )
     with pytest.raises(os_sandbox.SandboxBuildError, match = "Scoped file access"):
