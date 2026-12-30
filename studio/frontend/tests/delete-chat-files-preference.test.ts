@@ -78,7 +78,7 @@ test("the confirmed delete follows the switch, not the preference", async () => 
     ["../src/features/chat/chat-page.tsx", /item: SidebarItem,\s*deleteFiles: boolean/],
     [
       "../src/features/settings/components/archived-chats-dialog.tsx",
-      /item: SidebarItem,\s*deleteFiles: boolean/,
+      /items: SidebarItem\[\],\s*deleteFiles: boolean/,
     ],
     [
       "../src/features/settings/components/recent-dictations-view.tsx",

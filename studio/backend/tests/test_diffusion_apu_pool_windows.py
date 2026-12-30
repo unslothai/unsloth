@@ -145,6 +145,30 @@ def test_128_gb_with_96_set_aside_for_the_gpu_decides_as_before(
             _load(monkeypatch, tmp_path, weights_gib - 9, 9)
 
 
+@pytest.mark.parametrize(
+    "commit, pagefile, room",
+    [
+        (18, ("custom", 0), False),
+        (18, ("none", 0), False),
+        (40, ("custom", 0), True),
+        (18, ("custom", 0, True), True),  # a page file on a drive that was not read
+        (18, None, True),
+        (None, ("custom", 0), True),
+    ],
+)
+def test_a_small_page_file_counts_however_much_ram_is_free(monkeypatch, commit, pagefile, room):
+    from core.inference import diffusion_fast_load as fast_load
+    from core.inference import llama_cpp, safetensors_pread
+
+    state = pagefile and llama_cpp._WindowsPagefile(*pagefile)
+    monkeypatch.setattr(llama_cpp, "_windows_pagefile_state", lambda: state)
+    monkeypatch.setattr(hw, "rocm_windows_apu_own_free_bytes", lambda *_a: 47 << 30)
+    monkeypatch.setattr("utils.hardware.rocm_windows_apu_own_free_bytes", lambda *_a: 47 << 30)
+    monkeypatch.setattr(fast_load, "_commit_room_mib", lambda: commit and commit * GIB)
+    monkeypatch.setattr(safetensors_pread, "pressure_decision", lambda _n: (False, "RAM is free"))
+    assert fast_load._host_room_for(13 << 30)[0] is room
+
+
 def test_a_video_load_is_not_touched(monkeypatch):
     _windows_pc(monkeypatch)
     plan = types.SimpleNamespace(

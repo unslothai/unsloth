@@ -127,8 +127,8 @@ test("another LoRA is tried in the place of the loaded one, and more of them tha
 test("a tried LoRA that does not fit reloads and generates by itself", () => {
   const page = readSrc("features/images/images-page.tsx");
   assert.match(page, /const tryLoras = loraCapable && !queueWaiting && lorasMayFit\(status, loras\);/);
-  assert.match(page, /err instanceof LoraReloadRefusalError && !compare && !vary\) \{\s*setLoraRefusal\(msg\);/);
-  assert.match(page, /setLoraRefusal\(null\);\s*if \(tryLoras\) reloadWithLoras\(true\);\s*else offerLoraReload\(loraRefusal\);/);
+  assert.match(page, /err instanceof LoraReloadRefusalError && !compare && !vary\) \{\s*setLoraRefusal\(\{ message: msg, form \}\);/);
+  assert.match(page, /if \(tryLoras\) reloadWithLoras\(true, [^;]*\);\s*else offerLoraReload\(loraRefusal\.message\);/);
   // A queued run cannot reload the model.
   const queue = page.slice(page.indexOf("const handleQueue = useCallback("));
   assert.match(queue.slice(0, queue.indexOf("handleGenerate(true)")), /if \(tryLoras\) \{\s*offerLoraReload\(/);
@@ -139,7 +139,7 @@ test("a tried LoRA that does not fit reloads and generates by itself", () => {
 
 test("the Images page routes Generate, Queue, Compare and refusals through the reload", () => {
   const page = readSrc("features/images/images-page.tsx");
-  assert.match(page, /if \(status\?\.loaded && loraReload\) \{\s*reloadWithLoras\(true\);/);
+  assert.match(page, /if \(status\?\.loaded && [^{]*loraReload\) \{\s*reloadWithLoras\(true, submitted\);/);
   // The Reapply load keeps the selection even for a resident model another client loaded.
   assert.match(page, /currentLoadAdvanced\(l\.repoId, true, keepLoras, l\)/);
   assert.match(page, /if \(!reapplyLoad\(true\)\)/);

@@ -61,7 +61,7 @@ function list(found: LibraryItem[]) {
     react: { ...react, memo, Fragment: "Fragment" },
     "@/features/create/create-store": { useCreateView: store(() => ({ ...view, picked })) },
     "@/features/library/audio-items": { runSiblings: () => [] },
-    "@/features/library/audio-playback": named({ usePlayback: () => ({ track: null }) }),
+    "@/features/library/audio-playback": named({ usePlaybackOf: () => "off" }),
     "@/features/library/favorites-store": { useLibraryFavoritesStore: store(() => ({ ids: new Set() })) },
     "@/features/library/format": {
       formatActivityTime: (ts: number) =>

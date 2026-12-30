@@ -21,7 +21,7 @@ export function useMoreClips({
   onLate,
 }: {
   onCompleted: (clip: GalleryVideo) => void;
-  onFailed: (error: string | null, tryAgain?: () => void) => void;
+  onFailed: (error: string | null, tryAgain?: () => void, videoId?: string) => void;
   onLate: (count: number) => void;
 }) {
   const [clips, setClips] = useState<MoreClip[]>([]);
@@ -113,7 +113,7 @@ export function useMoreClips({
           drop(clip.videoId);
           if (reading.kind === "completed" && reading.progress.video) handlers.current.onCompleted(reading.progress.video);
           if (reading.kind === "failed") {
-            handlers.current.onFailed(reading.error, reading.progress && tryAgain(reading.progress));
+            handlers.current.onFailed(reading.error, reading.progress && tryAgain(reading.progress), clip.videoId);
           }
         }
       } catch {

@@ -88,6 +88,15 @@ export function videoLoraMayStay(
   );
 }
 
+/** The plan's own answer to the selected LoRAs. Without one, the load may still find them on disk. */
+export function videoLoraRefusal(
+  error: unknown,
+  selection: readonly LoraSpecInput[] | null | undefined,
+): string | null {
+  const refused = error instanceof Error && (error as { status?: number }).status === 400;
+  return refused && videoLoraSpecs(selection) ? error.message : null;
+}
+
 export function videoLoraKind(kind: string | null | undefined): boolean {
   return kind === "pipeline" || kind === "gguf";
 }
