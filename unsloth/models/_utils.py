@@ -18564,6 +18564,11 @@ def attach_offload_layers(
             for key, value in vars(ref).items():
                 if key.startswith("_") or key in vars(module):
                     continue
+                if key == "forward" and not isinstance(value, types.MethodType):
+                    # accelerate's hooks wrap forward around layers[0]'s module: carry over only what they wrapped.
+                    value = vars(ref).get("_old_forward")
+                    if getattr(value, "__func__", None) in (None, type(ref).forward):
+                        continue
                 if isinstance(value, types.MethodType):
                     # A forward bound to layers[0]'s module runs its weights: rebind it, or skip it if the classes differ.
                     if value.__self__ is not ref or type(module) is not type(ref):

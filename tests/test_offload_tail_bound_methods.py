@@ -86,6 +86,36 @@ def test_tail_of_the_same_class_gets_the_method_bound_to_itself():
     assert torch.equal(model.layers[1].q_proj(torch.ones(1, 4)), torch.full((1, 4), -8.0))
 
 
+def _hook(module):
+    """What accelerate's dispatch_model does to every module of a hooked model."""
+    from accelerate.hooks import AlignDevicesHook, add_hook_to_module
+    for sub in module.modules():
+        add_hook_to_module(sub, AlignDevicesHook(execution_device = "cpu"))
+
+
+def test_tail_does_not_run_the_forward_accelerate_hooked_on_the_head():
+    head = _Layer(1.0)
+    _hook(head)
+    tail = _Layer(-1.0)
+    model = _model(head)
+    _attach([tail])(model, {"num_hidden_layers": 2}, "m", torch.float32, False)
+    assert "forward" not in vars(tail) and "forward" not in vars(tail.q_proj)
+    x = torch.ones(1, 4)
+    assert torch.equal(model.layers[0].q_proj(x), torch.full((1, 4), 4.0))
+    assert torch.equal(model.layers[1].q_proj(x), torch.full((1, 4), -4.0))
+
+
+def test_tail_still_gets_the_method_accelerate_wrapped_on_the_head():
+    head = _Layer(1.0, _Patched)
+    head.q_proj.forward = types.MethodType(_patched_forward, head.q_proj)
+    _hook(head)
+    tail = _Layer(-1.0, _Patched)
+    model = _model(head)
+    _attach([tail])(model, {"num_hidden_layers": 2}, "m", torch.float32, False)
+    assert tail.q_proj.forward.__self__ is tail.q_proj
+    assert torch.equal(model.layers[1].q_proj(torch.ones(1, 4)), torch.full((1, 4), -8.0))
+
+
 def test_fp4_offload_loads_are_delegated_to_fastmodel():
     src = open(LOADER, encoding = "utf-8").read()
     tree = ast.parse(src)
