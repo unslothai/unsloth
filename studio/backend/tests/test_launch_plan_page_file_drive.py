@@ -208,7 +208,6 @@ def test_the_rest_of_the_plan_stays_as_it_is(tmp_path):
     assert _value(off[0]["argv"], "--cache-ram") == _value(off[1]["argv"], "--cache-ram")
     limit = plan["limit", 8, "new"]
     assert int(limit["env_added"]["LLAMA_MOE_CACHE_PIN_MAX_MIB"]) >= 1024
-    # A part of the lock brings back a part of the speed.
     assert "runs slower, because drive C:" in limit["warning"]
     assert "runs slower, down to half the speed" in plan["locked", 8, "new"]["warning"]
 
