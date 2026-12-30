@@ -223,6 +223,42 @@ def _shift_missed(trainer, model):
     return getattr(root, "loss_type", None) in ("ForCausalLM", "ForConditionalGeneration")
 
 
+class _StepLabelSmoother:
+    """Transformers < 5.15 averages each micro-batch, and Trainer does not divide that by the accumulation steps."""
+
+    def __init__(self, original, num_items_in_batch):
+        self.original = original
+        self.num_items_in_batch = num_items_in_batch
+        self.epsilon = original.epsilon
+        self.ignore_index = original.ignore_index
+
+    def __call__(
+        self,
+        model_output,
+        labels,
+        shift_labels = False,
+    ):
+        loss = self.original(model_output, labels, shift_labels = shift_labels)
+        active = ((labels[..., 1:] if shift_labels else labels) != self.ignore_index).sum()
+        divisor = self.num_items_in_batch
+        if isinstance(divisor, torch.Tensor):
+            divisor = divisor.to(loss.device)
+        return loss * (active.to(loss.device) / divisor)
+
+
+def _over_the_step(trainer, smoother, num_items_in_batch):
+    if (
+        num_items_in_batch is None
+        or not isinstance(smoother, _LabelSmoother)
+        or _accepts_num_items(smoother)
+        # Without loss kwargs Trainer divides the average of each micro-batch itself.
+        or not getattr(trainer, "model_accepts_loss_kwargs", False)
+        or os.environ.get("UNSLOTH_LABEL_SMOOTHING_STEP_COUNT", "1") == "0"
+    ):
+        return smoother
+    return _StepLabelSmoother(smoother, num_items_in_batch)
+
+
 class _ShiftedLabelSmoother:
     def __init__(self, original):
         self.original = original
@@ -330,17 +366,11 @@ def fused_label_smoothing_compute_loss(
     reason = _skip_reason(trainer, model, inputs, return_outputs)
     if reason is not None:
         STATS["skip_" + reason] = STATS.get("skip_" + reason, 0) + 1
-        if not force_shift:
-            return call()
-        original = trainer.label_smoother
-        trainer.label_smoother = _ShiftedLabelSmoother(original)
-        try:
-            return call()
-        finally:
-            trainer.label_smoother = original
+        return _call_with_repairs(trainer, call, num_items_in_batch, force_shift)
     original = trainer.label_smoother
+    stepped = _over_the_step(trainer, original, num_items_in_batch)
     labels = inputs["labels"]
-    if _accepts_num_items(original) and num_items_in_batch is not None:
+    if num_items_in_batch is not None and (stepped is not original or _accepts_num_items(original)):
         divisor = num_items_in_batch
     else:
         # LabelSmoother's own count: active shifted labels in this micro-batch.
@@ -370,7 +400,7 @@ def fused_label_smoothing_compute_loss(
             state.active = False
             injection.state = state
             trainer.label_smoother = _FusedLabelSmoother(
-                original, state, injection, model, force_shift
+                stepped, state, injection, model, force_shift
             )
             return call()
     finally:
@@ -378,13 +408,28 @@ def fused_label_smoothing_compute_loss(
         handle.remove()
 
 
-def shift_missed_label_smoothing(trainer, model, call):
-    """Shifts targets for causal VLMs Trainer does not shift (plain Trainer / Seq2SeqTrainer / native FSDP2)."""
+def _call_with_repairs(trainer, call, num_items_in_batch, shift):
     original = trainer.label_smoother
-    if not isinstance(original, _LabelSmoother) or not _shift_missed(trainer, model):
+    smoother = _over_the_step(trainer, original, num_items_in_batch)
+    if shift:
+        smoother = _ShiftedLabelSmoother(smoother)
+    if smoother is original:
         return call()
-    trainer.label_smoother = _ShiftedLabelSmoother(original)
+    trainer.label_smoother = smoother
     try:
         return call()
     finally:
         trainer.label_smoother = original
+
+
+def shift_missed_label_smoothing(
+    trainer,
+    model,
+    call,
+    num_items_in_batch = None,
+):
+    """Shifts targets for causal VLMs Trainer does not shift (plain Trainer / Seq2SeqTrainer / native FSDP2),
+    and averages over the whole step where Transformers does not."""
+    if not isinstance(trainer.label_smoother, _LabelSmoother):
+        return call()
+    return _call_with_repairs(trainer, call, num_items_in_batch, _shift_missed(trainer, model))

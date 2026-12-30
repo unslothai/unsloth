@@ -1468,7 +1468,10 @@ def _install_cpu_label_smoothing_shift():
             return original(self, model, inputs, *args, **kwargs)
         smoothing = _load_by_file("_cpu_label_smoothing", "models", "fused_label_smoothing.py")
         return smoothing.shift_missed_label_smoothing(
-            self, model, lambda: original(self, model, inputs, *args, **kwargs)
+            self,
+            model,
+            lambda: original(self, model, inputs, *args, **kwargs),
+            args[1] if len(args) > 1 else kwargs.get("num_items_in_batch"),
         )
 
     compute_loss._unsloth_cpu_label_smoothing = True

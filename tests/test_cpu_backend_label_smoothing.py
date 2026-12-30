@@ -37,14 +37,15 @@ def smooth(logits, labels, e = 0.1):
 
 
 out = {"device_type": unsloth.DEVICE_TYPE}
-for kind in ("sft", "trainer"):
+for kind in ("sft", "trainer", "sft_accumulated", "trainer_accumulated"):
+    steps = 2 if kind.endswith("accumulated") else 1
     model, tok = FastModel.from_pretrained(path, max_seq_length = 64, dtype = torch.float32, load_in_4bit = False)
     model = FastModel.get_peft_model(model, r = 4, random_state = 0, target_modules = ["q_proj", "v_proj"])
     args = dict(
         output_dir = path + "/out", use_cpu = True, bf16 = False, fp16 = False, max_steps = 1,
-        per_device_train_batch_size = 4, optim = "adamw_torch", logging_steps = 1, report_to = "none",
+        per_device_train_batch_size = 4 // steps, gradient_accumulation_steps = steps, optim = "adamw_torch", logging_steps = 1, report_to = "none",
         save_strategy = "no", seed = 1, label_smoothing_factor = 0.1)
-    if kind == "sft":
+    if kind.startswith("sft"):
         trainer = trl.SFTTrainer(
             model = model, processing_class = tok, train_dataset = Dataset.from_list(rows),
             args = trl.SFTConfig(max_length = 64, dataset_num_proc = 1, **args))
@@ -156,7 +157,7 @@ def test_the_smoothed_loss_scores_the_next_token(tmp_path, build):
     assert line is not None, done.stdout[-2000:] + done.stderr[-3000:]
     out = json.loads(line.split("PROBE ", 1)[1])
     assert out["device_type"] == "cpu", out
-    for kind in ("sft", "trainer"):
+    for kind in ("sft", "trainer", "sft_accumulated", "trainer_accumulated"):
         loss, right, unshifted = out[kind]
         assert abs(right - unshifted) > 0.05, out  # else the check cannot fail
         assert abs(loss - right) < 1e-3, (kind, out)

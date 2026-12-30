@@ -7207,7 +7207,10 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
         # Trainer shifts only MODEL_FOR_CAUSAL_LM_MAPPING_NAMES: causal VLMs would score tokens against themselves.
         from .fused_label_smoothing import shift_missed_label_smoothing
         return shift_missed_label_smoothing(
-            self, model, lambda: self._old_compute_loss(model, inputs, *args, **kwargs)
+            self,
+            model,
+            lambda: self._old_compute_loss(model, inputs, *args, **kwargs),
+            num_items_in_batch,
         )
     outputs = self._old_compute_loss(model, inputs, *args, **kwargs)
     return outputs
