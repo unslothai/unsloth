@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  FAST_FP8,
   type DownloadOffer,
   type OfferPlan,
   type PickedEngine,
@@ -11,7 +12,6 @@ import {
   refused,
   type useOfferPlans,
 } from "@/features/media-catalog";
-import { FAST_FP8 } from "@/features/model-picker/components/model-selector/host-artifact-policy";
 import { cn } from "@/lib/utils";
 import { type ReactNode, useId } from "react";
 
