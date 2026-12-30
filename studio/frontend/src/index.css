@@ -2429,6 +2429,8 @@ html[data-chat-font] .aui-root {
 		inset: 0;
 		z-index: 39;
 		pointer-events: none;
+		/* Else a press that moves a little selects the whole rest of the page in Firefox. */
+		user-select: none;
 	}
 	[data-modal-lock-region] .modal-lock-cover,
 	.modal-lock-cover[data-modal-lock-region] {

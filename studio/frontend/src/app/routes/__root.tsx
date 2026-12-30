@@ -937,7 +937,14 @@ function RootLayout() {
             </div>
           </SidebarInset>
           {/* Beside the scroller, or the wheel would scroll the page under a menu. */}
-          {isLibraryRoute && <div aria-hidden="true" className="modal-lock-cover" />}
+          {isLibraryRoute && (
+            <div
+              aria-hidden="true"
+              className="modal-lock-cover"
+              // A press on the page clears the selection; a cover that cannot be selected would keep it.
+              onPointerDown={() => getSelection()?.removeAllRanges()}
+            />
+          )}
         </SidebarProvider>
       )}
       {/* Keep these mounts last so existing React useId paths do not shift. */}

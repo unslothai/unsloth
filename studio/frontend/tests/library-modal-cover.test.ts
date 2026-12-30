@@ -39,7 +39,7 @@ test("both Library layouts opt out of the lock, and no page without a cover does
 
 test("the cover is inert until a menu or dialog locks the page", () => {
   const cover = rule(".modal-lock-cover");
-  for (const declaration of ["position: fixed;", "inset: 0;", "pointer-events: none;"]) {
+  for (const declaration of ["position: fixed;", "inset: 0;", "pointer-events: none;", "user-select: none;"]) {
     assert.ok(cover.includes(declaration), `cover lost ${declaration}`);
   }
   assert.doesNotMatch(cover, /background|backdrop-filter|box-shadow|opacity|transform|will-change/);
@@ -50,10 +50,10 @@ test("the cover is inert until a menu or dialog locks the page", () => {
 });
 
 test("the cover sits beside the scroller, so the wheel does not scroll the page under a menu", () => {
-  const cover = '{isLibraryRoute && <div aria-hidden="true" className="modal-lock-cover" />}';
-  const at = ROOT.indexOf(cover);
+  const at = ROOT.search(/\{isLibraryRoute && \(\s*<div\s+aria-hidden="true"\s+className="modal-lock-cover"/);
   assert.ok(at > ROOT.indexOf("</SidebarInset>") && at < ROOT.indexOf("</SidebarProvider>"));
   assert.equal(ROOT.split("modal-lock-cover").length - 1, 1);
+  assert.match(ROOT.slice(at, at + 400), /onPointerDown=\{\(\) => getSelection\(\)\?\.removeAllRanges\(\)\}/);
 });
 
 test("the cover is above everything in the Library and below the bars that stay live", () => {
