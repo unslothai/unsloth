@@ -490,6 +490,29 @@ def _apply_data_designer_seed_uri_quote_patch() -> None:
     setattr(SeedReader, "_unsloth_seed_uri_quote_patch_applied", True)
 
 
+def _apply_data_designer_seed_brotli_patch() -> None:
+    from data_designer.engine.resources.seed_reader import SeedReader  # pyright: ignore[reportMissingImports]
+    from utils.security.parquet_brotli import check_duckdb_source
+
+    if getattr(SeedReader, "_unsloth_seed_brotli_patch_applied", False):
+        return
+
+    original_create = SeedReader.create_batch_reader
+
+    @functools.wraps(original_create)
+    def _patched_create(self: Any, *args: Any, **kwargs: Any) -> Any:
+        self._ensure_attached()
+        connection = self._get_duckdb_connection()
+        # Once per attachment: a short seed is read again for every batch.
+        if getattr(self, "_unsloth_brotli_checked", None) is not connection:
+            check_duckdb_source(connection, self.get_dataset_uri())
+            self._unsloth_brotli_checked = connection
+        return original_create(self, *args, **kwargs)
+
+    SeedReader.create_batch_reader = _patched_create
+    setattr(SeedReader, "_unsloth_seed_brotli_patch_applied", True)
+
+
 def _ignore_sqlfluff_inline_config(*_args: Any, **_kwargs: Any) -> None:
     return None
 
@@ -934,6 +957,7 @@ def create_data_designer(recipe: dict[str, Any], *, artifact_path: str | None = 
     _apply_data_designer_template_cache_patch()
     _apply_data_designer_mixed_type_parquet_patch()
     _apply_data_designer_seed_uri_quote_patch()
+    _apply_data_designer_seed_brotli_patch()
     _apply_data_designer_sql_inline_config_patch()
     _apply_data_designer_python_validator_path_patch()
     _apply_data_designer_local_image_route_patch()
