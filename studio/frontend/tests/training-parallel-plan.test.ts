@@ -312,7 +312,7 @@ test("the plan request names a GGUF selection, so the backend sizes the GGUF", (
   assert.match(key, /s\.modelLocalPath/);
 });
 
-test("the plan is asked again when the preference method changes, which its reason names", () => {
+test("the plan is asked again when the preference method or GRPO's vLLM switch changes", () => {
   const hook = readFileSync(
     new URL(
       "../src/features/training/hooks/use-parallel-plan.ts",
@@ -324,7 +324,8 @@ test("the plan is asked again when the preference method changes, which its reas
     hook.indexOf("const planKey"),
     hook.indexOf("const override"),
   );
-  assert.match(key, /s\.trainingMethod,\s+s\.preference\.method,/);
+  assert.match(hook, /request\.use_vllm = config\.grpo\.useVllm/);
+  assert.match(key, /s\.trainingMethod,\s+s\.preference\.method,\s+s\.grpo\.useVllm,/);
 });
 
 test("ticking every GPU again returns to 'all GPUs' (null)", () => {

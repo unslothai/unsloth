@@ -824,7 +824,13 @@ _SINGLE_PROCESS_FEATURES = (
 )
 
 
+def _uses_vllm(request: dict) -> bool:
+    return request.get("rl_method") == "grpo" and bool(request.get("use_vllm"))
+
+
 def _single_process_feature(request: dict) -> Optional[str]:
+    if _uses_vllm(request):
+        return "GRPO runs with vLLM"
     if request.get("rl_method"):
         return f"{str(request['rl_method']).upper()} runs"
     for key, label in _SINGLE_PROCESS_FEATURES:
@@ -833,7 +839,10 @@ def _single_process_feature(request: dict) -> Optional[str]:
     return None
 
 
-def _rl_layer_split_refusal(feature: str) -> str:
+def _rl_layer_split_refusal(request: dict) -> str:
+    feature = _single_process_feature(request)
+    if _uses_vllm(request):
+        return f"{feature} keep the whole model on one GPU."
     return (
         f"{feature} take no explicit layer split; Auto splits the layers when the model does not fit "
         "one GPU."
@@ -1389,7 +1398,7 @@ def _mode_rows(host: dict, model: Optional[dict], request: dict, gpus: list) -> 
         if mode == LAYER_SPLIT and host.get("device") not in ("cuda", "rocm", "xpu"):
             reason = "Layer split needs several CUDA, ROCm or XPU GPUs."
         elif mode == LAYER_SPLIT and request.get("rl_method"):
-            reason = _rl_layer_split_refusal(feature)
+            reason = _rl_layer_split_refusal(request)
         elif mode in MULTI_PROCESS_MODES:
             if multi_reason:
                 reason = multi_reason
@@ -1555,6 +1564,8 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                         else "set Offload layers to Auto, or lower the batch size, LoRA rank or sequence length"
                     )
                 )
+                if _uses_vllm(request) and len(gpus) > 1:
+                    fix += ", or turn vLLM off so Auto can split the layers across the GPUs"
                 warnings.append(
                     f"This run needs about {need:.1f} GB and the GPU has {best['free_gb']:.1f} GB free. "
                     "The overflow goes to system RAM (Windows pages it over PCIe, many times slower) or "
@@ -1587,9 +1598,29 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
             **({"offload_layers": 0} if offload_off else {}),
         }
 
+    def _vllm_on_one_gpu(chosen: list, why: str) -> dict:
+        # Core loads the model through vLLM on the first GPU; no device map splits it.
+        if len(gpu_ids) > 1:
+            raise ParallelPlanError(
+                "parallel_gpu_ids", requested, "GRPO with vLLM runs on one GPU; pick one GPU."
+            )
+        weights = model.get("weights_gb")
+        largest_gb = max(g["total_gb"] for g in gpus)
+        if weights is not None and weights > largest_gb:
+            raise ParallelPlanError(
+                "parallel_feature",
+                requested,
+                f"GRPO with vLLM keeps the whole model on one GPU, and its weights alone need about "
+                f"{weights:.1f} GB while the largest GPU has {largest_gb:.1f} GB.",
+                "turn vLLM off, so Auto splits the layers across the GPUs, or pick a smaller or 4-bit model",
+            )
+        return _result(SINGLE, chosen, why + " vLLM keeps the whole model on one GPU.")
+
     def _legacy(why: str) -> dict:
         # Without explicit gpu_ids the start-time auto selection still picks.
         chosen = gpus if gpu_ids else []
+        if _uses_vllm(request):
+            return _vllm_on_one_gpu(chosen, why)
         if gpu_ids and len(gpu_ids) > 1:
             return _result(LAYER_SPLIT, chosen, why + " Layers are split across the chosen GPUs.")
         freest = sorted(gpus, key = lambda g: -g["free_gb"])[:1]
@@ -1812,7 +1843,7 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
         raise ParallelPlanError(
             "parallel_feature",
             requested,
-            _rl_layer_split_refusal(feature)
+            _rl_layer_split_refusal(request)
             if requested == LAYER_SPLIT
             else f"{feature} train in one process.",
             'parallel_mode "auto" or "single"',
@@ -1982,5 +2013,6 @@ def plan_for_request(
         try:
             result = plan(fallback, host, model)
         except ParallelPlanError:
-            result = plan({**fallback, "gpu_ids": None}, host, model)
+            mode = SINGLE if _uses_vllm(request) else AUTO
+            result = plan({**fallback, "parallel_mode": mode, "gpu_ids": None}, host, model)
         return {**result, "requested_mode": request.get("parallel_mode"), "error": exc.payload}

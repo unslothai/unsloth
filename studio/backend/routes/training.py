@@ -3234,6 +3234,7 @@ def _parallel_plan_input(training_kwargs: dict, request) -> dict:
         "gguf_file",
     )
     values = {key: training_kwargs.get(key) for key in keys}
+    values["use_vllm"] = bool((training_kwargs.get("grpo") or {}).get("use_vllm"))
     values["batch_members"] = _PENDING_BATCH.get() is not None
     values["parallel_mode"] = request.parallel_mode
     values["parallel_spec"] = request.parallel_spec

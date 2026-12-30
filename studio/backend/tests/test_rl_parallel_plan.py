@@ -279,3 +279,111 @@ def test_batched_members_stay_in_one_process(host):
     finally:
         training_routes._PENDING_BATCH.reset(token)
     assert kwargs["parallel"]["reason"].startswith("batched multi-LoRA runs train in one process.")
+
+
+@pytest.fixture
+def vllm(monkeypatch):
+    import importlib.util
+    real = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util, "find_spec", lambda name, *a: name == "vllm" or real(name, *a)
+    )
+
+
+def _vllm_body(client, **kw):
+    body = _body(client, "GRPO", **kw)
+    body["grpo"]["use_vllm"] = True
+    return body
+
+
+@pytest.mark.parametrize("need", [FITS_ONE_GPU, NEEDS_BOTH_GPUS])
+def test_grpo_with_vllm_plans_one_gpu_never_a_layer_split(client, host, vllm, need):
+    host.facts.update(required_gb = need, weights_gb = 5.0)
+    plan = _start(client, _vllm_body(client))["parallel"]
+    assert plan["mode"] == "single" and "vLLM keeps the whole model on one GPU" in plan["reason"]
+    assert client.started["gpu_ids"] is None
+    preview = _preview(client, _vllm_body(client))
+    assert preview["error"] is None and {key: preview.get(key) for key in plan} == plan
+    warned = "turn vLLM off so Auto can split the layers" in " ".join(preview["warnings"])
+    assert warned is (need == NEEDS_BOTH_GPUS)
+    split = next(row for row in preview["modes"] if row["mode"] == "layer_split")
+    assert split["reason"] == "GRPO runs with vLLM keep the whole model on one GPU."
+
+
+def test_grpo_with_vllm_refuses_weights_larger_than_every_gpu(client, host, vllm):
+    host.facts.update(required_gb = NEEDS_BOTH_GPUS, weights_gb = 16.0)
+    response = client.post("/api/train/start", json = _vllm_body(client))
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert "16.0 GB while the largest GPU has 14.7 GB" in detail["message"]
+    assert detail["alternative"].startswith("turn vLLM off")
+    preview = _preview(client, _vllm_body(client))
+    assert preview["error"] == detail and preview["mode"] == "single"
+    # The Train page's request carries the flag without the GRPO settings.
+    flat = {**_body(client, "GRPO"), "use_vllm": True}
+    del flat["grpo"]
+    assert _preview(client, flat)["error"] == detail
+    assert _start(client, _body(client, "GRPO"))["parallel"]["mode"] == "layer_split"
+
+
+def test_grpo_with_vllm_and_two_picked_gpus_is_refused_by_start_and_preview(client, vllm):
+    body = _vllm_body(client, gpu_ids = [0, 1])
+    assert client.post("/api/train/start", json = body).status_code == 400
+    assert "runs on one GPU" in _preview(client, body)["error"]["message"]
+
+
+@pytest.mark.parametrize(
+    "use_vllm, need, expected",
+    [(True, 6.0, [1]), (True, 20.0, [1]), (False, 6.0, [1]), (False, 20.0, [0, 1])],
+)
+def test_a_vllm_run_is_handed_only_the_freest_gpu(monkeypatch, use_vllm, need, expected):
+    from utils.hardware import DeviceType, hardware
+
+    spec = {
+        "raw": "0,1",
+        "numeric_ids": [0, 1],
+        "supports_explicit_gpu_ids": True,
+        "index_kind": "physical",
+    }
+    devices = [
+        {"index": 0, "vram_total_gb": 14.7, "vram_used_gb": 4.0},
+        {"index": 1, "vram_total_gb": 14.7, "vram_used_gb": 1.0},
+    ]
+    for name, value in {
+        "DEVICE": DeviceType.CUDA,
+        "get_device": lambda: DeviceType.CUDA,
+        "estimate_required_model_memory_gb": lambda *a, **kw: (need, {"required_gb": need}),
+        "_get_parent_visible_gpu_spec": lambda: spec,
+        "get_parent_visible_gpu_ids": lambda: [0, 1],
+        "_smi_rows_for_cuda_ordinals": lambda ids: None,
+        "_mask_names_cuda_ordinals": lambda spec: False,
+        "rocm_gpu_ids_without_torch_kernels": lambda: set(),
+        "get_visible_gpu_utilization": lambda: {"mig_corrected": True, "devices": devices},
+    }.items():
+        monkeypatch.setattr(hardware, name, value)
+    seen = {}
+
+    class Process:
+        pid = 4321
+
+        def __init__(self, *args, **kwargs):
+            seen.update(kwargs["kwargs"]["config"])
+
+        def start(self):
+            return None
+
+    monkeypatch.setattr(training_core, "should_use_mlx_training_backend", lambda **kw: False)
+    monkeypatch.setattr(training_core._CTX, "Queue", lambda *a: object())
+    monkeypatch.setattr(training_core._CTX, "Process", Process)
+    monkeypatch.setattr(
+        training_core.threading, "Thread", lambda *a, **kw: SimpleNamespace(start = lambda: None)
+    )
+    assert training_core.TrainingBackend().start_training(
+        job_id = "vllm",
+        model_name = "unsloth/test",
+        training_type = "LoRA/QLoRA",
+        rl_method = "grpo",
+        grpo = {"use_vllm": use_vllm},
+    )
+    assert sorted(seen["resolved_gpu_ids"]) == expected
+    assert sorted(seen["gpu_selection"]["selected_gpu_ids"]) == expected
