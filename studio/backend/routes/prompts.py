@@ -55,7 +55,6 @@ class BulkListsRequest(BaseModel):
 
 def _listed_entry(entry: dict) -> dict:
     from core.library import prompt_key
-
     return {**entry, **prompt_key(" ".join(entry["text"].split()))}
 
 
