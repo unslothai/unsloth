@@ -139,7 +139,15 @@ test("without a plan the size is not known, and the whole repository is still of
 
 test("a model with nothing left to download has no Download button", () => {
   const { text } = card({ assetRuntime: "images" }, { required_bytes: 49.8e9, total_bytes: 0 });
-  assert.equal(text, "On device Safetensors");
+  assert.equal(text, "On device Safetensors 49.8 GB");
+});
+
+test("a model on this PC shows all it has here, also the weights from another repository", () => {
+  const plan = { required_bytes: 17.3e9, total_bytes: 0 };
+  assert.match(card({ assetRuntime: "images", isDownloaded: true, knownBytes: 14e6 }, plan).text, /On device Safetensors 17\.3 GB/);
+  // More of the repository than the plan needs is here.
+  assert.match(card({ assetRuntime: "images", isDownloaded: true, knownBytes: 33e9 }, plan).text, /33\.0 GB/);
+  assert.match(card({ assetRuntime: "images", isDownloaded: true, knownBytes: 14e6 }, null).text, /14 MB/);
 });
 
 test("with an empty plan, and for a chat model, the repository is what Download fetches", () => {

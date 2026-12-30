@@ -68,3 +68,13 @@ test("an answer to an older question is dropped, and a closed list asks nothing"
   queue.show("b");
   assert.deepEqual(asked, ["a"]);
 });
+
+test("a model on this computer learns what it has here in other repositories", async () => {
+  const { queue, ask, answer, sizes } = harness();
+  queue.renew(ask);
+  queue.show("a");
+  await answer("a", { bytes: 0, here: 14e6 });
+  queue.renew(ask);
+  await answer("a", { bytes: 0, here: 17.3e9 });
+  assert.equal(sizes().get("a")?.here, 17.3e9);
+});

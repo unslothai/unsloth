@@ -181,6 +181,7 @@ import {
   type Dispatch,
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
   type SetStateAction,
   Fragment,
   createContext,
@@ -245,6 +246,7 @@ import {
   type CatalogGroup,
   type DeviceBudget,
   artifactForRepoId,
+  catalogPageFor,
   classifyGgufFit,
   classifyMediaGgufFit,
   curatedCapabilitiesFor,
@@ -1928,8 +1930,14 @@ const DownloadedModelDeviceRow = memo(function DownloadedModelDeviceRow({
   optionActive,
   canConfigure,
   deleteDisabled,
+  bytesHere = 0,
+  sizeRef,
 }: DeviceRowListProps & {
   model: CachedModelRepo;
+  /** What the model has here in all repositories, once known. */
+  bytesHere?: number;
+  /** Set on rows whose files may lie in other repositories. */
+  sizeRef?: Ref<HTMLDivElement>;
   optionKey: string;
   selected: boolean;
   loaded: boolean;
@@ -1952,13 +1960,17 @@ const DownloadedModelDeviceRow = memo(function DownloadedModelDeviceRow({
     ? modelConfigTarget(c.repo_id, gearMeta)
     : undefined;
   return (
-    <div className={downloadedRowShellClassName(isSelected)}>
+    <div
+      ref={sizeRef}
+      data-download-row={sizeRef ? c.repo_id : undefined}
+      className={downloadedRowShellClassName(isSelected)}
+    >
       <div className="min-w-0 flex-1">
         <ModelRow
           label={c.repo_id}
           hubUrl={hubRepoUrl(c.repo_id)}
           meta={`${isMlxId(c.repo_id, cachedRepoHasMlxTag(c)) ? "MLX" : "Safetensors"} · ${compactBytes(
-            c.size_bytes,
+            Math.max(c.size_bytes, bytesHere),
           )}`}
           selected={isSelected}
           alignMeta="device"
@@ -5645,7 +5657,8 @@ export function HubModelPicker({
   // Free memory moves with every poll and must not ask again; another card or host does.
   const rowHost = `${hostIsMac}:${expanderBudgetGpu.budgetKnown}:${Math.round(expanderGpuGb ?? 0)}`;
   const askRowDownload = useMemo(() => {
-    if (!resolveDownloadFootprint || !open || section !== "recommended") return null;
+    if (!resolveDownloadFootprint || !open) return null;
+    if (section !== "recommended" && !(section === "downloaded" && diffusionLoad)) return null;
     const leading = new Map<string, Promise<GgufVariantDetail | null>>();
     return async (id: string): Promise<RowDownload | null> => {
       const isGguf = rowReads.get().isGguf(id);
@@ -5667,7 +5680,12 @@ export function HubModelPicker({
           expectedBytes: ggufVariantExpectedBytes(file),
         }),
       });
-      if (footprint) return { bytes: footprint.downloadBytes, file: file?.quant };
+      if (footprint)
+        return {
+          bytes: footprint.downloadBytes,
+          here: footprint.requiredBytes - footprint.downloadBytes,
+          file: file?.quant,
+        };
       return file && !diffusionLoad
         ? { bytes: file.downloaded ? 0 : ggufVariantExpectedBytes(file), file: file.quant }
         : null;
@@ -7955,6 +7973,8 @@ export function HubModelPicker({
         }
         pinned={pinnedSet.has(pinKey(c.repo_id))}
         ejectable={ejectsKept && isKeptLoaded(c.repo_id)}
+        bytesHere={rowDownloads.get(c.repo_id)?.here}
+        sizeRef={diffusionLoad && catalogPageFor(c.repo_id) ? downloadRowRef : undefined}
         {...deviceRowListProps(optionKey)}
       />
     );

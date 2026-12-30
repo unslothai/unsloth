@@ -257,13 +257,18 @@ export function SafetensorsDownloadCard({
   });
   const hubPlan = useHubDownloadPlan(repoId, checkpoint?.filename);
   const repositoryBytes = info?.weightsBytes ?? null;
+  // The weights often lie in another repository, which the inventory row does not count.
+  const plannedHere = (planned?.required_bytes ?? 0) - (planned?.total_bytes ?? 0);
   const ownBytes = checkpoint
     ? checkpoint.bytes
     : assetRuntime && installed
-      ? knownBytes
+      ? Math.max(knownBytes ?? 0, plannedHere)
       : modelTotalBytes;
+  // Delete takes this repository only.
+  const deleteBytes = assetRuntime && installed && !checkpoint ? knownBytes : ownBytes;
   const unplanned = Boolean(assetRuntime) && !discovering && !installed;
-  const ownSize = ownBytes && ownBytes > 0 ? formatBytes(ownBytes) : null;
+  const formatOwn = planned && installed && !checkpoint ? formatDownloadBytes : formatBytes;
+  const ownSize = ownBytes && ownBytes > 0 ? formatOwn(ownBytes) : null;
   // Without a plan the size of the download is not known; the repository's would be wrong.
   const sizeLabel = unplanned && !planned
     ? planned === null ? "Size not known" : null
@@ -329,8 +334,8 @@ export function SafetensorsDownloadCard({
                 This will remove{" "}
                 <span className="font-medium text-foreground">{repoId}</span>{" "}
                 and its downloaded files
-                {ownBytes && ownBytes > 0
-                  ? ` (${formatBytes(ownBytes)})`
+                {deleteBytes && deleteBytes > 0
+                  ? ` (${formatBytes(deleteBytes)})`
                   : ""}{" "}
                 from disk. You can re-download it later.
                 <DeleteImpactSummary impact={deleteImpact} />
