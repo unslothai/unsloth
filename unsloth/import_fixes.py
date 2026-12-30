@@ -12824,6 +12824,7 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
             return
         before = getattr(peft_config, "target_modules", None)
         before = before if isinstance(before, str) or before is None else list(before)
+        given_parameters = set(getattr(peft_config, "target_parameters", None) or ())
         scope_parameters = (
             isinstance(before, str)
             and before.lower() != "all-linear"
@@ -12892,6 +12893,12 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
                                 current[key] = previous[key]
                             else:
                                 current.pop(key)
+        # The conversion names an expert stack in every layer; exclude_modules may leave some of them out.
+        added = set(getattr(peft_config, "target_parameters", None) or ()) - given_parameters
+        if added and getattr(peft_config, "exclude_modules", None):
+            from .models._moe_lora_dropout import expert_targets_not_excluded
+            left = expert_targets_not_excluded(model, sorted(added), peft_config.exclude_modules)
+            peft_config.target_parameters = given_parameters | set(left or ())
         try:
             _narrow_regex_leaf_targets(model, before, peft_config)
         except Exception as exc:

@@ -3,7 +3,7 @@
 
 # PEFT's ParamWrapper (target_parameters, fused MoE experts) raises for any lora_dropout != 0.
 
-__all__ = ["lora_config_dropout", "drop_blocked_expert_targets"]
+__all__ = ["lora_config_dropout", "drop_blocked_expert_targets", "expert_targets_not_excluded"]
 
 
 def lora_config_dropout(
@@ -57,6 +57,37 @@ def _string_targets_as_names(model, target_modules, target_parameters):
     ]
 
 
+def expert_targets_not_excluded(model, target_parameters, exclude_modules):
+    """PEFT asks exclude_modules about modules only, so name the expert weights it leaves; None if it leaves none."""
+    if not exclude_modules or not target_parameters:
+        return target_parameters
+    import re
+
+    if isinstance(exclude_modules, str):
+        excluded = re.compile(exclude_modules).fullmatch
+    else:
+        endings = tuple("." + name for name in exclude_modules)
+        excluded = lambda name: name in exclude_modules or name.endswith(endings)
+    # On a wrapped model the tensor sits under PEFT's base_layer; name it as PEFT stored it.
+    owners = [
+        (module_name.replace(".base_layer", ""), param_name)
+        for module_name, module in model.named_modules()
+        if module_name
+        for param_name, _ in module.named_parameters(recurse = False)
+    ]
+    kept = []
+    for target in target_parameters:
+        paths = [
+            (owner, f"{owner}.{name}")
+            for owner, name in owners
+            if f"{owner}.{name}" == target or f"{owner}.{name}".endswith("." + target)
+        ]
+        left = [path for owner, path in paths if not excluded(owner) and not excluded(path)]
+        # The short name reaches every layer: keep it unless a layer has to stay out.
+        kept += [target] if len(left) == len(paths) else left
+    return kept or None
+
+
 def drop_blocked_expert_targets(
     model,
     target_modules,
@@ -64,7 +95,14 @@ def drop_blocked_expert_targets(
     lora_kwargs,
     user_given = False,
 ):
-    """Drops MoE expert targets if a LoRA option has no ParamWrapper form; explicit target_parameters raise."""
+    """Drops MoE expert targets that exclude_modules names, and all if a LoRA option has no ParamWrapper form.
+
+    Explicit target_parameters stay as they are, and raise for such an option.
+    """
+    if not user_given:
+        target_parameters = expert_targets_not_excluded(
+            model, target_parameters, lora_kwargs.get("exclude_modules")
+        )
     blockers = [
         f"{key} = {lora_kwargs[key]!r}" if isinstance(lora_kwargs[key], bool) else f"{key} set"
         for key in _PARAM_WRAPPER_BLOCKERS
