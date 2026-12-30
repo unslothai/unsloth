@@ -871,6 +871,19 @@ def _loaded_backend(tmp_path, **overrides):
     return backend
 
 
+def test_status_says_what_to_install_for_faster_pictures(fake_runtime, tmp_path, monkeypatch):
+    from core import _triton_guard
+    from models.inference import DiffusionStatusResponse
+
+    backend = _loaded_backend(tmp_path)
+    assert DiffusionStatusResponse(**backend.status()).slower_notice is None
+    monkeypatch.setattr(_triton_guard, "_NOTICE", "Install it: pip install triton")
+    monkeypatch.setattr(_triton_guard, "_COMMAND", "pip install triton")
+    status = DiffusionStatusResponse(**backend.status())
+    assert status.slower_notice == "Install it: pip install triton"
+    assert status.slower_command == "pip install triton"
+
+
 def test_generate_refuses_when_the_model_was_replaced_since_the_snapshot(fake_runtime, tmp_path):
     """A replaced model must be refused with a typed error (#9448)."""
     backend = _loaded_backend(tmp_path)

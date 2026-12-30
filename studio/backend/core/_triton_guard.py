@@ -10,6 +10,8 @@ import importlib.metadata
 import importlib.util
 import logging
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -34,6 +36,8 @@ TRITON_MIN_CAPABILITY = (7, 0)
 _LOCK = threading.Lock()
 _CHECKED = False
 _OFF_REASON: str | None = None
+_NOTICE: str | None = None
+_COMMAND: str | None = None
 
 # Memoised answers that may predate the check.
 _STALE_CACHE_NAMES = ("kernel", "triton", "toolchain", "torch_compile_runtime")
@@ -45,6 +49,10 @@ def triton_off_reason() -> str | None:
     if _OFF_REASON is not None or not _enabled():
         return _OFF_REASON
     return _too_old_for_smart_app_control() or _off_already()
+
+
+def slower_status() -> dict[str, str | None]:
+    return {"slower_notice": _NOTICE, "slower_command": _COMMAND}
 
 
 def _enabled() -> bool:
@@ -269,6 +277,70 @@ def _explain(exc: BaseException) -> tuple[str, str]:
     return f"{type(exc).__name__}: {str(exc)[:200]}", "Fix that"
 
 
+def _package_specs() -> list[str]:
+    if sys.platform == "win32":
+        from ._msvc_env import _triton_windows_spec  # noqa: PLC0415
+        return [_triton_windows_spec()]
+    try:
+        for line in importlib.metadata.requires("torch") or ():
+            spec = line.split(";")[0].strip()
+            if re.match(r"(pytorch-)?triton\b", spec):
+                return [*_rocm_index(spec), spec]
+    except Exception:  # noqa: BLE001
+        logger.debug("torch's own requirement could not be read", exc_info = True)
+    return ["triton"]
+
+
+def _rocm_index(spec: str) -> list[str]:
+    """PyPI has no Triton for the ROCm builds of torch."""
+    rocm = re.search(r"\+rocm(\d+\.\d+)(\.[1-9]\d*)?", importlib.metadata.version("torch"))
+    if rocm is None:
+        return []
+    if "+rocm" in spec:
+        release = rocm[1] + (rocm[2] or "")
+        return ["--find-links", f"https://repo.radeon.com/rocm/manylinux/rocm-rel-{release}/"]
+    return ["--index-url", f"https://download.pytorch.org/whl/rocm{rocm[1]}"]
+
+
+def _shell_line(parts: list[str]) -> str:
+    if sys.platform != "win32":
+        return shlex.join(parts)
+    line = " ".join(f'"{part}"' if re.search(r"[^\w.:/\\=-]", part) else part for part in parts)
+    # PowerShell runs a quoted program only after its call operator.
+    return f"& {line}" if line.startswith('"') else line
+
+
+def _uv() -> str | None:
+    try:
+        from utils.mlx_repair import _uv_executable  # noqa: PLC0415
+        found = _uv_executable()
+        return "uv" if found and shutil.which("uv") == found else found
+    except Exception:  # noqa: BLE001 - a hint must never raise
+        logger.debug("uv could not be looked up", exc_info = True)
+        return None
+
+
+def _install_command(*flags: str) -> str:
+    """For Studio's own environment, which uv makes without pip."""
+    uv = _uv()
+    python = sys.executable or "python"
+    if uv is None and importlib.util.find_spec("pip") is not None:
+        head = [python, "-m", "pip", "install"]
+    else:
+        head = [uv or "uv", "pip", "install", "--python", python]
+    return _shell_line([*head, *flags, *_package_specs()])
+
+
+def _explain_import(exc: BaseException) -> tuple[str, str, str]:
+    if isinstance(exc, ModuleNotFoundError) and exc.name == "triton":
+        return "the triton package is not installed", "Install it", _install_command()
+    return (
+        f"the triton package cannot be imported ({type(exc).__name__}: {str(exc)[:200]})",
+        "Install it again",
+        _install_command("--force-reinstall"),
+    )
+
+
 def refusal_fix() -> str:
     if importlib.util.find_spec("unsloth_triton_helper") is None:
         return (
@@ -359,9 +431,18 @@ def _too_old_for_smart_app_control() -> str | None:
     )
 
 
-def _give_up(exc: BaseException, log: logging.Logger) -> None:
-    reason, fix = _explain(exc)
+def _give_up(
+    exc: BaseException,
+    log: logging.Logger,
+    explain = _explain,
+) -> None:
+    global _NOTICE, _COMMAND
+    reason, fix, *command = explain(exc)
     _switch_off(reason)
+    if command:
+        _COMMAND = command[0]
+        fix = f"{fix}: {_COMMAND}"
+    _NOTICE = f"Triton cannot build GPU kernels here: {reason}. {fix}, then restart Studio."
     log.warning(
         "Triton cannot build GPU kernels on this machine: %s. %s. %s, then restart Studio.",
         reason,
@@ -377,7 +458,7 @@ def ensure_triton_builds(
     media: str | None = None,
     replaces: bool = False,
 ) -> bool:
-    global _CHECKED
+    global _CHECKED, _NOTICE
     log = log or logger
     if _OFF_REASON is not None:
         return False
@@ -396,12 +477,15 @@ def ensure_triton_builds(
             refused = _too_old_for_smart_app_control()
             if refused is not None:
                 _switch_off(refused)
+                _NOTICE = f"Triton stays off: {refused}."
                 _CHECKED = True
                 log.warning("Triton stays off: %s. %s.", refused, _STILL_WORKS)
                 return False
             off = _off_already()
             if off is not None:
                 _switch_off(off)
+                if refused_before():
+                    _NOTICE = f"Triton stays off: {off}. {refusal_fix()}, then restart Studio."
                 log.info(
                     "Triton stays off: %s. %s. Restart Studio to try again.", off, _STILL_WORKS
                 )
@@ -412,14 +496,15 @@ def ensure_triton_builds(
             try:
                 import triton  # noqa: PLC0415
             except Exception as exc:  # noqa: BLE001
-                if not note_refusal(exc):
+                if _is_out_of_memory(exc):
                     raise
-                _give_up(exc, log)
+                # torch.compile on a GPU raises TritonMissing at the first call, not every caller catches that
+                _give_up(exc, log, _explain if note_refusal(exc) else _explain_import)
                 _CHECKED = True
                 return False
 
             usable = callable(getattr(triton, "jit", None))
-        except Exception as exc:  # noqa: BLE001 - no Triton: every path has handled that already
+        except Exception as exc:  # noqa: BLE001
             if _is_out_of_memory(exc):
                 raise
             usable = False

@@ -10588,6 +10588,7 @@ def _unsloth_serving_fields(model_info: dict) -> dict:
         "spec_fallback_reason": model_info.get("spec_fallback_reason"),
         "disable_vision": bool(model_info.get("disable_vision")),
         "vision_disabled_by_user": bool(model_info.get("vision_disabled_by_user")),
+        "vision_needs_gpu": bool(model_info.get("vision_needs_gpu")),
         **{
             f"{prefix}{name}": model_info.get(name, default)
             for name, default in (("reasoning_budget", -1), ("reasoning_budget_message", ""))
@@ -10619,6 +10620,7 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
         npu_power_mode = None,
         npu_prefill_chunk_len = None,
         npu_img_pre_resize = None,
+        vision_needs_gpu = False,
         speaks = False,
         chat_audio = False,
         mlx_kv_quant = None,
@@ -27498,7 +27500,7 @@ async def generate_stream(
             if not model_info.get("is_vision"):
                 raise HTTPException(
                     status_code = 400,
-                    detail = "Image provided but current model is text-only. Load a vision model.",
+                    detail = _no_images_detail(model_info),
                 )
 
             image = await asyncio.to_thread(
@@ -34168,6 +34170,15 @@ def _conversation_with_image_markers(messages) -> tuple[list[dict], list[str]]:
     return rebuilt, payloads
 
 
+def _no_images_detail(model_info: dict) -> str:
+    if model_info.get("vision_needs_gpu"):
+        return (
+            "This model reads images only on a GPU, and Unsloth found none here, so it answers text only. "
+            "Its GGUF version can read images without a GPU."
+        )
+    return "Image provided but current model is text-only. Load a vision model."
+
+
 def _serves_several_images(backend) -> bool:
     entry = (getattr(backend, "models", None) or {}).get(
         getattr(backend, "active_model_name", None), {}
@@ -39694,6 +39705,7 @@ async def produce_openai_chat_completions(
         last_made_picture,
         made_in_this_reply,
         paid_question,
+        request_image_build,
         request_image_model,
     )
     from core.inference.temporary_media import temporary_chat
@@ -39716,6 +39728,7 @@ async def produce_openai_chat_completions(
     await _set_project_skill_scope(payload)
     set_requested_zone(request)
     request_image_model.set(payload.image_generator)
+    request_image_build.set(payload.image_generator_build if payload.image_generator else None)
     attached_pictures.set(_attached_pictures(payload))
     last_made_picture.set(_last_made_picture(payload))
     made_in_this_reply.set([])
@@ -40976,9 +40989,7 @@ async def produce_openai_chat_completions(
         m for m in payload.messages if m.role not in ("system", "developer")
     ):
         if not model_info.get("is_vision"):
-            raise _reject(
-                400, "Image provided but current model is text-only. Load a vision model."
-            )
+            raise _reject(400, _no_images_detail(model_info))
         try:
             await asyncio.to_thread(
                 _inline_served_remote_images, payload, _serves_several_images(backend)
@@ -43068,9 +43079,7 @@ async def produce_openai_chat_completions(
             and any(part.get("type") == "image_url" for part in message["content"])
             for message in chat_messages
         ) and not backend.models.get(backend.active_model_name, {}).get("is_vision"):
-            raise _reject(
-                400, "Image provided but current model is text-only. Load a vision model."
-            )
+            raise _reject(400, _no_images_detail(backend.models.get(backend.active_model_name, {})))
         _managed_image_count = sum(
             part.get("type") == "image_url"
             for message in chat_messages
@@ -43091,7 +43100,7 @@ async def produce_openai_chat_completions(
                 # _reject, not a bare raise: the open monitor row must be closed.
                 raise _reject(
                     400,
-                    "Image provided but current model is text-only. Load a vision model.",
+                    _no_images_detail(model_info),
                 )
 
             _legacy_is_distinct = _legacy_image_is_distinct(payload)
@@ -54664,10 +54673,10 @@ async def _anthropic_in_process_messages(
     image_location = not entry.get("is_vision") and _anthropic_top_level_image_location(payload)
     if image_location:
         # Same error as llama-server, so a client can drop the image and continue.
-        raise HTTPException(
-            status_code = 400,
-            detail = f"{image_location}: Image provided but current model does not support vision.",
-        )
+        detail = f"{image_location}: Image provided but current model does not support vision."
+        if entry.get("vision_needs_gpu"):
+            detail = f"{detail} {_no_images_detail(entry)}"
+        raise HTTPException(status_code = 400, detail = detail)
     fields = _anthropic_chat_fields(
         payload, reads_images = bool(entry.get("is_vision")), server_tools = server_tools
     )
@@ -59876,7 +59885,7 @@ async def diffusion_download_plan(
                     target = plan_target,
                 ),
             }
-        return DiffusionDownloadPlanResponse(**plan)
+        return DiffusionDownloadPlanResponse(**{**plan, "engine": predicted})
     except TorchRequiredError as exc:
         return DiffusionDownloadPlanResponse(**incompatible_plan(exc))
     except NativePackageMissing as exc:

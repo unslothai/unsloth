@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { type MediaOffers, offersOf } from "../../lib/media-offers.ts";
 import { studioPageForTask } from "../hub/lib/unsloth-support.ts";
 import {
   type HostClass,
   curatedArtifactIsOfferable,
   hostIsGgufOnly,
   hostRunsDenseQuant,
+  offerKindOf,
 } from "../model-picker/components/model-selector/host-artifact-policy.ts";
 import { curatedPickerFit } from "../model-picker/components/model-selector/media-picker-fit.ts";
 import {
@@ -15,6 +17,7 @@ import {
   type ModelArtifact,
   classifyMediaGgufFit,
   groupForRepoId,
+  inOfferOrder,
   hostImageQuantPick,
   pickDefaultArtifact,
   recommendedQuantForDevice,
@@ -37,6 +40,7 @@ export interface StarterHost {
     mediaGgufMaxGb?: Readonly<Record<string, number>>;
   };
   isMac: boolean;
+  mediaOffers?: MediaOffers | null;
 }
 
 export interface StarterDownloads {
@@ -82,6 +86,13 @@ function quantsOnDisk(file: StarterFile | undefined, downloads: StarterDownloads
   return onDisk.filter((v) => checkpointOf(v) === checkpointOf(wanted));
 }
 
+function takesFastFp8(artifact: ModelArtifact, host: StarterHost): boolean {
+  const model = offersOf(host.mediaOffers, artifact.repoId);
+  return model
+    ? offerKindOf(artifact, model.offers) === "fast_fp8"
+    : hostRunsDenseQuant(host.hostClass);
+}
+
 function densePick(
   artifact: ModelArtifact,
   file: StarterFile | undefined,
@@ -91,7 +102,7 @@ function densePick(
 ): Pick | null {
   const fit = curatedPickerFit(artifact.repoId, catalog, host.budget);
   if (!fit?.fits) return null;
-  const quantised = hostRunsDenseQuant(host.hostClass) ? file?.quantisedDownloadBytes : undefined;
+  const quantised = takesFastFp8(artifact, host) ? file?.quantisedDownloadBytes : undefined;
   return {
     id: artifact.repoId,
     meta: { source: "hub", isLora: false, isGguf: false, isDownloaded: downloaded },
@@ -162,7 +173,7 @@ function denseOnDisk(artifact: ModelArtifact, host: StarterHost, downloads: Star
   const ids = [
     artifact.repoId,
     artifact.fetchedFrom,
-    hostRunsDenseQuant(host.hostClass) ? artifact.prequantRepo : undefined,
+    takesFastFp8(artifact, host) ? artifact.prequantRepo : undefined,
   ];
   return ids.some((id) => id !== undefined && downloads.repos.has(id.toLowerCase()));
 }
@@ -186,12 +197,16 @@ function chooseFromGroup(
   };
   let left = group.artifacts.filter(
     (a) =>
-      curatedArtifactIsOfferable(a.repoId, host.hostClass, group) &&
+      curatedArtifactIsOfferable(a.repoId, host.hostClass, group, host.mediaOffers) &&
       (a.format === "gguf" || !hostIsGgufOnly(host.hostClass)) &&
       (!a.gated || isDownloaded(a.repoId)),
   );
   while (left.length) {
-    const artifact = pickDefaultArtifact({ ...group, artifacts: left }, { ...host.budget, isDownloaded });
+    // The best build for this PC first; a build that is already here goes before it.
+    // The offers say nothing of an FP8 checkpoint of its own (Cosmos3), so they do not order its group.
+    const known = left.every((a) => !isDownloaded(a.repoId) && offersOf(host.mediaOffers, a.repoId));
+    const best = known ? inOfferOrder(left, group, host.mediaOffers)[0] : undefined;
+    const artifact = best ?? pickDefaultArtifact({ ...group, artifacts: left }, { ...host.budget, isDownloaded });
     const { repoId } = artifact;
     const file = fileFor(repoId);
     const pick =

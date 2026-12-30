@@ -6,6 +6,7 @@ import test from "node:test";
 import * as zustand from "zustand";
 
 import { keepUnchanged } from "../src/lib/keep-unchanged.ts";
+import { settleEach, takeTurns } from "../src/lib/settle-each.ts";
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
@@ -40,6 +41,7 @@ test("a refresh keeps the object of every file that did not change", async () =>
     "@/i18n": {},
     "@/lib/gallery-flags": {},
     "@/lib/keep-unchanged": { keepUnchanged },
+    "@/lib/settle-each": { settleEach, takeTurns },
     "@/lib/object-url-cache": {},
     "./api": {
       errorMessage: String,
