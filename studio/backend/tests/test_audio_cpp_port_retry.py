@@ -134,7 +134,6 @@ def test_any_other_early_exit_fails_at_once(fake, monkeypatch):
 def test_a_processor_without_the_needed_instructions_is_named_not_the_model_file(
     fake, monkeypatch, machine
 ):
-    """audiocpp_server ended with SIGILL on a Xeon E5-2670, and Studio blamed the model file."""
     monkeypatch.setenv("FAKE_OLD_PROCESSOR", "1")
     monkeypatch.setattr(srv.platform, "machine", lambda: machine)
     with pytest.raises(srv.AudioCppUnavailableError, match = "processor") as err:
