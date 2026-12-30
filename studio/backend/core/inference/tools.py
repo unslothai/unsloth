@@ -11651,12 +11651,6 @@ def _api_host_access_refused() -> bool:
     return api_full_access_refused()
 
 
-_SCOPED_CALL_LOST_ITS_SANDBOX = (
-    "The OS sandbox stopped working after this call was approved, so it did not run. "
-    "Call the tool again to ask for approval without the sandbox."
-)
-
-
 def _prepare_tool_launch(
     plan,
     *,
@@ -11696,7 +11690,10 @@ def _prepare_tool_launch(
         else:
             granted = _approved_host_grants(*host_paths) if host_paths else ((), (), ())
         plan = dataclasses.replace(
-            plan, approved_read_paths = granted[0], approved_write_paths = granted[1]
+            plan,
+            approved_read_paths = granted[0],
+            approved_write_paths = granted[1],
+            host_fallback = not scoped,
         )
     if user_folder and plan.requested_mode == "auto":
         if not folder_sandboxed:
@@ -11717,7 +11714,7 @@ def _prepare_tool_launch(
         record = prepared.execution_record
         if granted is not None and scoped and not (record and record.os_isolation):
             prepared.cleanup()
-            raise os_sandbox.SandboxBuildError(_SCOPED_CALL_LOST_ITS_SANDBOX)
+            raise os_sandbox.lost_promised_sandbox(plan.execution_kind, "no OS isolation")
         if folder_sandboxed:
             _ignore_sandbox_caches(plan.workdir)
         if plan.preexec_fn is not None and prepared.preexec_fn is None:
@@ -11742,13 +11739,13 @@ def _prepare_tool_launch(
     except (os_sandbox.WorkdirUnsafeError, os_sandbox.SandboxBuildError):
         # Tool code can induce these failures; fallback would let it remove its own boundary.
         raise
-    except os_sandbox.SandboxUnavailableError:
+    except os_sandbox.SandboxUnavailableError as exc:
         if plan.requested_mode == "required" or (
             plan.requested_mode not in os_sandbox.TOOL_EXECUTION_MODES
         ):
             raise
         if granted is not None and scoped:
-            raise os_sandbox.SandboxBuildError(_SCOPED_CALL_LOST_ITS_SANDBOX) from None
+            raise os_sandbox.lost_promised_sandbox(plan.execution_kind, str(exc)) from exc
         logger.warning(
             "The sandbox backend is no longer available, running with software safeguards",
             exc_info = True,

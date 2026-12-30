@@ -331,10 +331,14 @@ def test_only_a_card_that_promised_the_sandbox_stops_when_it_is_gone(
         return tools._software_safeguards_launch(plan, "gone")
 
     monkeypatch.setattr(os_sandbox, "prepare_tool_launch", gone)
-    plan = ToolLaunchPlan(argv = ("true",), workdir = str(host["workdir"]), env = {})
+    plan = ToolLaunchPlan(
+        argv = ("true",), workdir = str(host["workdir"]), env = {}, execution_kind = "terminal"
+    )
     if scoped:
         with pytest.raises(os_sandbox.SandboxBuildError, match = "Call the tool again"):
             tools._prepare_tool_launch(plan, host_access_approved = approval, host_paths = call)
+        monkeypatch.undo()
+        assert os_sandbox.cached_tool_isolation("terminal") is False
     else:
         prepared = tools._prepare_tool_launch(plan, host_access_approved = True, host_paths = call)
         assert prepared.backend == "software-safeguards"
