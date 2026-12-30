@@ -6365,11 +6365,18 @@ def delete_translate_history_entry_settings(
     return _translate_history_response(remove_translate_history(entry_id))
 
 
+class TranslateHistoryClearPayload(BaseModel):
+    ids: list[str] = Field(max_length = 10_000)
+
+
 @_account_settings_router.delete("/translate-history", response_model = TranslateHistoryResponse)
 def clear_translate_history_settings(
+    payload: Optional[TranslateHistoryClearPayload] = None,
     current_subject: str = Depends(get_current_subject),
 ) -> TranslateHistoryResponse:
-    return _translate_history_response(clear_translate_history())
+    return _translate_history_response(
+        clear_translate_history(None if payload is None else payload.ids)
+    )
 
 
 class DebugLogSourceModel(BaseModel):

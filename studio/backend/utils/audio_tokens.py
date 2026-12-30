@@ -68,6 +68,7 @@ AUDIO_TOKEN_MARKERS = (
     "<|AUDIO|>",
     "<|startoftranscript|>",
     "WhisperProcessor",
+    "VoxtralProcessor",
     "<|bicodec_",
     "<|audio_start|>",
     "<custom_token_",

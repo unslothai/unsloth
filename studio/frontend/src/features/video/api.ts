@@ -26,6 +26,7 @@ export interface VideoResolvedControl {
 export interface VideoGenerationDefaults {
   steps: number;
   guidance: number;
+  from_lora?: boolean;
   num_frames: number;
   fps: number;
   fps_range?: [number, number] | null;
@@ -56,6 +57,7 @@ import type { MultiGpuStatus } from "@/lib/multi-gpu-placement";
 
 export interface VideoStatus {
   resident_load_id?: string | null;
+  model_ref?: string | null;
   loaded: boolean;
   precision_options?: Record<string, string | null> | null;
   precision_options_card?: number | null;
@@ -382,7 +384,7 @@ export async function loadVideoModel(body: VideoLoadRequest): Promise<VideoStatu
 export async function getVideoDownloadPlan(
   body: VideoLoadRequest,
 ): Promise<DiffusionDownloadPlan> {
-  return parseJson(
+  return parseLoadJson(
     await authFetch("/api/inference/video/download-plan", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -393,8 +395,10 @@ export async function getVideoDownloadPlan(
 
 export async function generateVideo(
   body: VideoGenerateRequest,
+  expectModel?: string | null,
 ): Promise<VideoGenerateResponse> {
-  const response = await authFetch("/api/inference/video/generate", {
+  const query = expectModel ? `?expect_model=${encodeURIComponent(expectModel)}` : "";
+  const response = await authFetch(`/api/inference/video/generate${query}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -504,8 +508,16 @@ export async function setGalleryVideoFlags(
   );
 }
 
-export async function deleteGalleryVideo(id: string, keepalive = false): Promise<void> {
-  const res = await authFetch(`/api/inference/video/gallery/${id}`, { method: "DELETE", keepalive });
+export async function deleteGalleryVideo(
+  id: string,
+  keepalive = false,
+  scope?: "archive",
+): Promise<void> {
+  const query = scope === "archive" ? "?archived_only=true" : "";
+  const res = await authFetch(
+    `/api/inference/video/gallery/${id}${query}`,
+    { method: "DELETE", keepalive },
+  );
   if (!res.ok && res.status !== 404) throw new Error(await readFastApiError(res));
 }
 

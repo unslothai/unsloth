@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from core.inference import diffusion_engine_router as router
-from core.inference import sd_cpp_backend, sd_cpp_engine, video_minimax_h3
+from core.inference import sd_cpp_backend, sd_cpp_engine, video_cpu_host, video_minimax_h3
 from core.inference import video as video_mod
 from core.inference.llama_cpp import LlamaCppBackend
 
@@ -55,6 +55,7 @@ def pc(monkeypatch, tmp_path):
     monkeypatch.setattr(video_mod, "_h3_vulkan_ram_short", {}, raising = False)
     monkeypatch.setattr(video_minimax_h3, "h3_native_host_budgets", lambda: (64 << 30, 0))
     monkeypatch.setattr(video_minimax_h3, "amdgpu_gtt_reading", lambda *_a: (30 << 30, True))
+    monkeypatch.setattr(video_cpu_host, "cpu_video_host_capacity_mib", lambda *_a: 64 * 1024)
     target = types.SimpleNamespace(backend = "cpu", device = "cpu", dtype = None)
     monkeypatch.setattr(video_mod, "resolve_diffusion_device_target", lambda *_a, **_k: target)
     monkeypatch.setattr(sd_cpp_engine, "SdCppEngine", _Engine)

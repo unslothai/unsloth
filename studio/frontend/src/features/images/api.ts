@@ -39,6 +39,7 @@ import type { MultiGpuStatus } from "@/lib/multi-gpu-placement";
 export interface DiffusionStatus {
   load_id?: string | null;
   resident_load_id?: string | null;
+  model_ref?: string | null;
   chat_swap_available?: boolean;
   chat_swap_model?: string | null;
   loaded: boolean;
@@ -408,6 +409,7 @@ export interface GalleryImage {
   hires_guidance?: number | null;
   hires_base_width?: number | null;
   hires_base_height?: number | null;
+  edit_match_source?: boolean | null;
   snapback?: boolean | null;
   sources?: {
     init?: ImageSourceRef;
@@ -608,16 +610,21 @@ export function endSequenceWithPage(id: string): (complete: boolean) => void {
   };
 }
 
+/** The server then refuses the request when another window or device has loaded another model. */
+const expectModelQuery = (model?: string | null): string =>
+  model ? `?expect_model=${encodeURIComponent(model)}` : "";
+
 /** On GenerateResponseLostError settle the run, don't retry. `more`: server holds next job for next run. */
 export async function generateDiffusionImage(
   body: DiffusionGenerateRequest,
   sequence?: { id: string; more: boolean },
+  expectModel?: string | null,
 ): Promise<DiffusionGenerateResponse> {
   let response: Response;
   try {
     // No retry: a re-sent POST re-runs the generation.
     const reply = await authFetch(
-      "/api/inference/images/generate",
+      `/api/inference/images/generate${expectModelQuery(expectModel)}`,
       {
         method: "POST",
         headers: {
@@ -698,11 +705,14 @@ function queueJobs(body: unknown): ImageQueueJob[] {
   return Array.isArray(jobs) ? (jobs as ImageQueueJob[]) : [];
 }
 
-export async function enqueueDiffusionImage(body: DiffusionGenerateRequest): Promise<ImageQueueJob> {
+export async function enqueueDiffusionImage(
+  body: DiffusionGenerateRequest,
+  expectModel?: string | null,
+): Promise<ImageQueueJob> {
   // No retry: a re-sent POST queues the run twice.
   return parseJson(
     await authFetch(
-      "/api/inference/images/queue",
+      `/api/inference/images/queue${expectModelQuery(expectModel)}`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -781,8 +791,16 @@ export async function setGalleryImageFlags(
   );
 }
 
-export async function deleteGalleryImage(id: string, keepalive = false): Promise<void> {
-  const res = await authFetch(`/api/inference/images/gallery/${id}`, { method: "DELETE", keepalive });
+export async function deleteGalleryImage(
+  id: string,
+  keepalive = false,
+  scope?: "archive",
+): Promise<void> {
+  const query = scope === "archive" ? "?archived_only=true" : "";
+  const res = await authFetch(
+    `/api/inference/images/gallery/${id}${query}`,
+    { method: "DELETE", keepalive },
+  );
   if (!res.ok && res.status !== 404) throw new Error(await readFastApiError(res));
 }
 

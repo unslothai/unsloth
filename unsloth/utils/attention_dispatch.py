@@ -39,6 +39,7 @@ from ..utils.packing import (
     packed_block_mask,
     packed_segment_lengths,
 )
+from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 
 flash_attn_func = None
 flash_attn_varlen_func = None
@@ -357,15 +358,11 @@ def _cudnn_first_eager(*args, **kwargs):
         return _cudnn_first_sdpa(*args, **kwargs)
     except RuntimeError as error:
         # Running out of memory is transient, so that shape class tries cuDNN again later.
-        if not _is_out_of_memory(error):
+        if not is_out_of_memory(error):
             _NO_FLASH_CUDNN_FAILED.add(_cudnn_first_class(args[0], args[1]))
     finally:
         torch._C._set_sdp_priority_order(orders[0])
     return _cudnn_free_retry(*args, **kwargs)
-
-
-def _is_out_of_memory(error):
-    return isinstance(error, _OUT_OF_MEMORY) or "out of memory" in str(error).lower()
 
 
 _NO_MEMORY = {}
@@ -2096,7 +2093,7 @@ def _packed_varlen_ok_eager(
                     # A compiled graph asserts the op's outputs against its fake kernel.
                     ok = _flash_meta_matches(query, key_, cu_seqlens, 9, window)
             except Exception as error:
-                if _is_out_of_memory(error):
+                if is_out_of_memory(error):
                     return _wait_for_memory("varlen", key)
                 ok = False
         _PACKED_VARLEN_OK[key] = ok
@@ -2108,7 +2105,6 @@ _packed_varlen_ok = _constant_probe(_packed_varlen_ok_eager)
 
 _NO_FLASH_CUDNN_OK = {}
 _NO_FLASH_CUDNN_OOMS = {}
-_OUT_OF_MEMORY = getattr(torch, "OutOfMemoryError", torch.cuda.OutOfMemoryError)
 
 
 def _no_flash_cudnn_ok_eager(device, dtype, head_dim, n_heads, n_kv_heads, enable_gqa):
@@ -2153,7 +2149,7 @@ def _no_flash_cudnn_ok_eager(device, dtype, head_dim, n_heads, n_kv_heads, enabl
                             and float((a - b).norm()) <= 0.02 * float(b.norm()) + 1e-6
                             for a, b in zip(*grads)
                         )
-            except _OUT_OF_MEMORY:
+            except out_of_memory_errors():
                 # Transient: decline this call, retry later; a shape that keeps failing is declined for good.
                 _NO_FLASH_CUDNN_OOMS[key] = _NO_FLASH_CUDNN_OOMS.get(key, 0) + 1
                 if _NO_FLASH_CUDNN_OOMS[key] < 3:
@@ -2412,7 +2408,7 @@ def _packed_efficient_ok_eager(device_index, dtype, head_dim, n_heads, n_kv_head
                             for r, f in zip(real, fake)
                         )
                 except Exception as error:
-                    if _is_out_of_memory(error):
+                    if is_out_of_memory(error):
                         return _wait_for_memory("efficient", key)
                     ok = False
         _PACKED_EFFICIENT_OK[key] = bool(ok)
@@ -2564,7 +2560,7 @@ def _packed_static_ok_eager(
                     results.append((out, *torch.autograd.grad(out, leaves, grad)))
                 ok = all(torch.equal(a, b) for a, b in zip(*results))
             except Exception as error:
-                if _is_out_of_memory(error):
+                if is_out_of_memory(error):
                     return _wait_for_memory("static", key)
                 ok = False
         _PACKED_STATIC_OK[key] = ok

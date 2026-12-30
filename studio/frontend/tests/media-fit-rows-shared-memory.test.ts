@@ -88,3 +88,18 @@ test("a Windows PC that keeps 32 of 128 GB is offered LTX-2.5 only", () => {
   assert.equal(curatedPickerFit(LTX, VIDEO_CATALOG, pc)?.status, null);
   assert.equal(curatedPickerFit(H3, VIDEO_CATALOG, pc)?.status, "exceeds");
 });
+
+test("a row offered by its measured memory names the RAM it needs", () => {
+  const turbo = "Qwen/Qwen-Image-2.1-Turbo";
+  const fit = curatedPickerFit(turbo, IMAGE_CATALOG, {
+    gpuGb: 12,
+    systemRamGb: 10,
+    denseQuantSchemes: ["int8", "fp8"],
+    quantisedStreaming: true,
+    extraOffloadFitTiers: normalizeReportedOffloadFitTiers({
+      [turbo.toLowerCase()]: [{ gpu_gb: 11.5, system_ram_gb: 10, requires_quantised_streaming: true }],
+    }),
+  });
+  assert.equal(fit?.status, "offload");
+  assert.equal(fit && "ramGb" in fit ? fit.ramGb : undefined, 10);
+});

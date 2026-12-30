@@ -599,3 +599,77 @@ def test_a_message_in_one_pane_wakes_the_whole_compare(client, monkeypatch):
     )
     assert [row["id"] for row in _sleep_rows(client)["rows"]] == ["pair"]
     assert [row["id"] for row in _sleep_rows(client, sleeping = True)["rows"]] == ["solo"]
+
+
+def _query_steps(**query) -> int:
+    """SQLite's own count of the work of one listing, in thousands of steps."""
+    steps = 0
+
+    def count():
+        nonlocal steps
+        steps += 1
+
+    real = studio_db.get_connection
+
+    def counted():
+        conn = real()
+        conn.set_progress_handler(count, 1000)
+        return conn
+
+    studio_db.get_connection = counted
+    try:
+        studio_db.list_chat_sidebar_rows(now_ms = 10, **query)
+    finally:
+        studio_db.get_connection = real
+    return steps
+
+
+def test_a_short_list_does_not_read_the_whole_history(db):
+    _insert_project("p", created_at = 1, updated_at = 1)
+    _insert_threads(
+        [
+            {
+                "id": f"t{i}",
+                "pair_id": f"pair{i // 2}" if i < 100 else None,
+                "project_id": "p" if i % 500 == 0 else None,
+                "created_at": i,
+            }
+            for i in range(3000)
+        ]
+    )
+    whole = _query_steps()
+    for query in (
+        {"include_ids": ["t5", "t900", "pair3"]},
+        {"project_id": "p", "exclude_ids": ["t500"]},
+        {"sleeping": True},
+    ):
+        assert _query_steps(**query) * 4 < whole, query
+
+
+def test_a_short_list_keeps_its_compares_whole(db):
+    for project in ("p", "q"):
+        _insert_project(project, created_at = 1, updated_at = 1)
+    _insert_threads(
+        [
+            {"id": "old", "pair_id": "ab", "project_id": "p", "created_at": 1, "title": "Old"},
+            {"id": "new", "pair_id": "ab", "project_id": "q", "created_at": 2, "title": "New"},
+            {"id": "left", "pair_id": "cd", "project_id": "p", "created_at": 3},
+            {"id": "right", "pair_id": "cd", "created_at": 1},
+        ]
+    )
+
+    def listed(**query):
+        rows = studio_db.list_chat_sidebar_rows(now_ms = 10, **query)["rows"]
+        return [(row["id"], row["title"], row["threadIds"], row["projectId"]) for row in rows]
+
+    ab, cd = ("ab", "New", ["new", "old"], "q"), ("cd", "left", ["left", "right"], "p")
+    # The newest pane names the row and its project, whichever pane was asked for.
+    assert listed(include_ids = ["old"]) == [ab]
+    assert listed(project_id = "p") == [cd]
+    assert listed(project_id = "q") == [ab]
+    assert listed(project_id = "p", include_ids = ["old", "right"]) == [cd]
+
+
+def test_an_empty_id_lists_no_chat(db):
+    _insert_threads([{"id": "solo", "pair_id": "", "created_at": 1}])
+    assert studio_db.list_chat_sidebar_rows(now_ms = 10, include_ids = [""])["rows"] == []

@@ -272,8 +272,7 @@ def decode_clip(
     return np.stack(frames), waveform
 
 
-def display_rotation_degrees(frame: Any, stream: Any) -> int:
-    """PyAV ignores the display matrix, so portrait phone clips would cache sideways."""
+def _display_turn(frame: Any, stream: Any) -> tuple[int, bool]:
     import math
     import struct
 
@@ -291,23 +290,31 @@ def display_rotation_degrees(frame: Any, stream: Any) -> int:
     if matrix is None:
         try:
             tag = (stream.metadata or {}).get("rotate")
-            return int(float(tag)) % 360 if tag is not None else 0
+            return (int(float(tag)) % 360 if tag is not None else 0), False
         except Exception:  # noqa: BLE001 -- an unparsable tag is not a decode failure
-            return 0
+            return 0, False
     try:
         conv = lambda v: v / (1 << 16)  # noqa: E731
         scale_x = math.hypot(conv(matrix[0]), conv(matrix[3]))
         scale_y = math.hypot(conv(matrix[1]), conv(matrix[4]))
         if not scale_x or not scale_y:
-            return 0
+            return 0, False
         degrees = -math.degrees(math.atan2(conv(matrix[1]) / scale_y, conv(matrix[0]) / scale_x))
     except Exception:  # noqa: BLE001 -- a degenerate matrix means "no rotation", not a failure
-        return 0
+        return 0, False
     theta = int(-round(degrees)) % 360
     # A left-right mirror alone also reads as 180 here; turning it would show the clip upside down.
     if theta == 180 and matrix[4] > 0:
-        return 0
-    return theta if theta in (90, 180, 270) else 0
+        return 0, True
+    return (theta if theta in (90, 180, 270) else 0), False
+
+
+def display_rotation_degrees(frame: Any, stream: Any) -> int:
+    return _display_turn(frame, stream)[0]
+
+
+def only_mirrored(frame: Any, stream: Any) -> bool:
+    return _display_turn(frame, stream)[1]
 
 
 def apply_display_rotation(image: Any, theta: int, Image: Any) -> Any:

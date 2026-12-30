@@ -2387,3 +2387,28 @@ def test_a_load_from_a_pinned_snapshot_plans_no_hosted_file_it_would_refuse(
     entries = {entry["repo_id"]: entry for entry in plan["entries"]}
     assert (PREQUANT_REPO in entries) is hosted
     assert encoder_bases == [Z_IMAGE_REPO if hosted else pinned]
+
+
+@needs_torchao
+@pytest.mark.parametrize("pinned", [False, True])
+def test_a_gguf_plan_asks_the_released_weights_rule_with_the_hub_base(monkeypatch, hub, pinned):
+    backend = _plan_backend(monkeypatch, planned = None)
+    asked = []
+    monkeypatch.setattr(
+        dmod,
+        "_gguf_keeps_its_weights_reason",
+        lambda fam, **pick: asked.append(pick) or "a fine-tune",
+    )
+    pick = dict(repo_id = "a/Z-Image-Turbo-Art", gguf_filename = "z_image_turbo-Q4_K.gguf")
+    snapshot = f"/old/hub/models--a--Z-Image-Turbo-Art/snapshots/{'c' * 40}"
+    plan = backend.download_plan(
+        pick["repo_id"],
+        gguf_filename = pick["gguf_filename"],
+        model_kind = "gguf",
+        base_repo = Z_IMAGE_REPO,
+        pinned_path = snapshot if pinned else None,
+    )
+    assert asked
+    for got in asked:
+        assert {**got, **pick, "base_repo": Z_IMAGE_REPO} == got
+    assert PREQUANT_REPO not in {entry["repo_id"] for entry in plan["entries"]}
