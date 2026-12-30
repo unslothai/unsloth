@@ -2069,6 +2069,58 @@ def merged_rl_metrics(logs: Optional[dict]) -> Optional[dict]:
 GRPO_EVAL_MAX_PROMPTS = 64
 
 
+def _rows_with_text(dataset, texts) -> list:
+    """Rows in which some turn is one of these texts, read from Arrow so that no other row is decoded."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    texts, rows, start = pa.array(texts, pa.string()), [], 0
+    for table in dataset.select_columns(["prompt"]).with_format("arrow").iter(4096):
+        turns = table["prompt"].combine_chunks()
+        same = pc.is_in(pc.struct_field(pc.list_flatten(turns), "content"), value_set = texts)
+        rows += [start + i for i in pc.list_parent_indices(turns).filter(same).unique().to_pylist()]
+        start += len(table)
+    return rows
+
+
+def hold_out_problems(
+    mapped,
+    train,
+    held,
+    limit = GRPO_EVAL_MAX_PROMPTS,
+) -> tuple:
+    """The split (train, held) of mapped, without a problem in both.
+
+    One problem can fill many rows, each with its own solution. The other rows of an evaluated problem leave training,
+    up to 5% of all rows (or as many as are held out) and half of training; a problem with too many leaves the
+    evaluation instead.
+    """
+
+    def keys(dataset):
+        columns = [name for name in ("prompt", "tools") if name in dataset.column_names]
+        return [
+            json.dumps([row[name] for name in columns]) for row in dataset.select_columns(columns)
+        ]
+
+    texts = {prompt[-1]["content"] for prompt in held["prompt"]}
+    # Mapped lies in memory in order, where it reads 30 times faster than its shuffled rows.
+    if len(_rows_with_text(mapped, texts)) == len(held):
+        return train, held
+    rows = _rows_with_text(train, texts)
+    repeats = {}
+    for row, key in zip(rows, keys(train.select(rows))):
+        repeats.setdefault(key, []).append(row)
+    most = min(max(len(held), len(mapped) // 20), len(train) // 2)
+    kept, left_out = [], set()
+    for i, key in enumerate(keys(held)):
+        if len(kept) < limit and len(left_out) + len(repeats.get(key, ())) <= most:
+            kept.append(i)
+            left_out.update(repeats.pop(key, ()))
+    if left_out:
+        train = train.select([row for row in range(len(train)) if row not in left_out])
+    return train, held.select(kept)
+
+
 def _finite(value: Any) -> Optional[float]:
     if isinstance(value, bool) or value is None:
         return None
