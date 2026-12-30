@@ -189,6 +189,82 @@ test("a temperature set with no chat open still carries over to the next model",
   assert.deepEqual(w.state().presetEditedKeys, ["temperature"]);
 });
 
+for (const startup of [true, false]) {
+  test(`a slider edited before sending in ${startup ? "the startup draft" : "New chat"} stays with that chat`, async (t) => {
+    const w = await world(t);
+    w.load(QWEN);
+    if (startup) w.state().setActiveThreadId("A" as never);
+    const value = startup ? 0 : 0.7;
+    w.moveTemperature(value);
+    w.state().adoptDefaultThreadRun("A" as never);
+    if (!startup) {
+      w.state().setActiveThreadId("A" as never, { fromDraft: true, draftMaterialized: true } as never);
+    }
+    w.open("A");
+    await w.drain();
+
+    const saved = threadRows.rows.get("A");
+    assert.equal(saved?.temperature, value);
+    assert.equal(saved?.temperatureEdited, true);
+    assert.equal(saved?.topP, undefined);
+    assert.equal(saved?.topPEdited, undefined);
+
+    w.newChat();
+    assert.equal(w.state().params.temperature, value);
+    w.moveTemperature(1.75);
+    await w.drain();
+    w.open("A");
+    assert.equal(w.state().params.temperature, value);
+    w.think(false);
+    await w.drain();
+    assert.equal(w.state().params.temperature, value);
+    assert.equal(w.state().params.topP, 0.8);
+    w.newChat();
+    assert.equal(w.state().params.temperature, 1.75);
+  });
+}
+
+test("only unreleased slider edits from this draft and model become chat edits", async (t) => {
+  const w = await world(t);
+  w.load(GEMMA);
+  w.moveTemperature(0.2);
+  w.load(QWEN);
+  w.move("topK", 30);
+  w.state().releasePresetEditedKeys(["topK"] as never);
+  w.move("topP", 0.5);
+  w.state().setActiveThreadId("A" as never, { fromDraft: true, draftMaterialized: true } as never);
+  w.open("A");
+  await w.drain();
+  const saved = threadRows.rows.get("A");
+  assert.equal(saved?.temperature, undefined);
+  assert.equal(saved?.topK, undefined);
+  assert.equal(saved?.topP, 0.5);
+  assert.equal(saved?.topPEdited, true);
+});
+
+test("abandoning a draft or choosing a preset leaves no slider edit for the next send", async (t) => {
+  const w = await world(t);
+  w.load(GEMMA);
+  w.moveTemperature(0.2);
+  w.state().resetDraftChatSettings();
+  w.move("topK", 30);
+  w.state().setActiveThreadId("A" as never, { fromDraft: true } as never);
+  w.open("A");
+  await w.drain();
+  assert.equal(threadRows.rows.get("A")?.temperature, undefined);
+  assert.equal(threadRows.rows.get("A")?.topK, 30);
+
+  w.newChat();
+  w.moveTemperature(0.3);
+  w.state().setParams({ ...w.state().params, temperature: 0.5 } as never, { fromPreset: true } as never);
+  w.state().setActivePresetSource("custom" as never);
+  w.state().setActiveThreadId("B" as never, { fromDraft: true } as never);
+  w.open("B");
+  await w.drain();
+  assert.equal(threadRows.rows.get("B")?.temperature, undefined);
+  assert.equal(threadRows.rows.get("B")?.temperatureEdited, undefined);
+});
+
 test("the Qwen thinking switch keeps a temperature set in the open chat", async (t) => {
   const w = await world(t);
   w.open("A");

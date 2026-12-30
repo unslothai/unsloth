@@ -1332,6 +1332,9 @@ export function threadScopedOverride<K extends ThreadScopedSettingKey>(
   return activeThreadScopedSettings?.[key];
 }
 
+// Draft edits still change the installation defaults. Only sliders touched in
+// this draft also belong to the chat when it gets its first settings snapshot.
+const draftSamplingEdits = new Set<keyof typeof THREAD_SAMPLING_EDIT_MARKERS>();
 const explicitlyEditedThreadFields = new Set<string>();
 type ModelPage = Pick<ChatRuntimeStore, "params" | "paramsByModel" | "rememberParamsPerModel">;
 type BegunChat = { state: ModelPage; typed: ThreadScopedSettings; resolved?: ThreadScopedSettings };
@@ -4479,6 +4482,7 @@ function notePresetOnLoad(
   switched: boolean,
   fromModelDefaults = false,
 ): void {
+  if (switched) draftSamplingEdits.clear();
   if (!modelId || !(switched || fromModelDefaults)) return;
   if (state.activePresetSource === "custom" ||
       (state.activePresetSource === "modified" && state.receivedPreset)) {
@@ -5929,6 +5933,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     set((state) => ({ codexFastMode, queuedSettingsEpoch: state.queuedSettingsEpoch + 1 }));
   },
   resetDraftChatSettings: () => {
+    draftSamplingEdits.clear();
     // Flush first: the pending write reads the live value this clears.
     flushThreadScopedSettingsWrite();
     if (ownsUnsentTemporaryChat()) {
@@ -6294,6 +6299,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         receivedTokenLimit = null;
       }
       if (fromPreset) {
+        draftSamplingEdits.clear();
         deferredPreset = null;
         presetForgottenKeys = presetPickForgetsKeys(state.params);
       }
@@ -6400,6 +6406,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         captureThreadScopedEdit(THREAD_SAMPLING_EDIT_MARKERS[chatKey], null, true);
         captureThreadScopedEdit(chatKey, null, get().params[chatKey]);
       }
+    } else if (activePresetSource !== "modified") {
+      draftSamplingEdits.clear();
+    } else if (editedKey && isThreadScopedParamKey(editedKey)) {
+      const state = get();
+      if (!state.incognito && state.params.checkpoint && !state.modelLoading) {
+        draftSamplingEdits.add(editedKey);
+      }
     }
     const heldKey = chatKey ? undefined : editedKey;
     set((state) => {
@@ -6431,6 +6444,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     }
   },
   releasePresetEditedKeys: (keys) => {
+    for (const key of draftSamplingEdits) {
+      if (keys.includes(key)) draftSamplingEdits.delete(key);
+    }
     const threadId = settingsChatId();
     if (threadId !== null && threadCapturesSampling()) {
       const edited = chatEditedSamplingKeys(threadId);
@@ -6820,6 +6836,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         unsavedChatAutoCompact.set(activeThreadId, state.chatAutoCompactPercent);
       }
       if (activeThreadId !== state.activeThreadId) {
+        if (!options?.fromDraft) draftSamplingEdits.clear();
         sentFromDraft = options?.fromDraft && activeThreadId ? { threadId: activeThreadId, typed: {} } : null;
         if (threadSettingsWriteThreadId !== null) flushThreadScopedSettingsWrite();
       }
@@ -6973,6 +6990,19 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       const stored = hasThreadScopedSettings(settings)
         ? (settings as ThreadScopedSettings)
         : null;
+      // Startup already has a local id. New chat acquires one via fromDraft.
+      if (threadId !== null && threadId === state.activeThreadId) {
+        if (!stored && !state.modelLoading && !options?.temporary) {
+          for (const key of draftSamplingEdits) {
+            const marker = THREAD_SAMPLING_EDIT_MARKERS[key];
+            if (heldMarkers[marker] !== undefined) continue;
+            explicitlyEditedThreadFields.add(key);
+            explicitlyEditedThreadFields.add(marker);
+            heldMarkers[marker] = true;
+          }
+        }
+        draftSamplingEdits.clear();
+      }
       activeThreadScopedSettings = hasKeys(heldMarkers) ? { ...stored, ...heldMarkers } : stored;
       let typed: ThreadScopedSettings = {};
       const before = chatsBegunDuringLoad.get(threadId ?? "");
@@ -7161,6 +7191,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       ],
     })),
   setIncognito: (incognito) => {
+    if (incognito) draftSamplingEdits.clear();
     // Never saved: a launch into a temporary chat runs this before the server answers.
     set((state) => {
       if (incognito) return { incognito, deepResearchEnabled: false };
@@ -7172,7 +7203,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       return { incognito, deepResearchEnabled: restoredDeepResearch({ ...state, incognito }) };
     });
   },
-  giveUpDraft: () => set((state) => ({ draftEpoch: state.draftEpoch + 1 })),
+  giveUpDraft: () => {
+    draftSamplingEdits.clear();
+    set((state) => ({ draftEpoch: state.draftEpoch + 1 }));
+  },
   setSettingsPanelOpen: (settingsPanelOpen) => set({ settingsPanelOpen }),
   setEditingMessageId: (id) => set({ editingMessageId: id }),
   clearCheckpoint: (options) => {
@@ -8734,6 +8768,9 @@ function adoptParamsFromAnotherWindow(
     : null;
   if (preset) deferredPreset = null;
   if (live) {
+    for (const key of draftSamplingEdits) {
+      if (key in adopted || holds?.[key] === false) draftSamplingEdits.delete(key);
+    }
     applyReceivedSamplingPolicy(state, patch, adopted, holds, preset);
   } else if (!stalePreset && modelId && state.rememberParamsPerModel) {
     const prior = deferredPreset?.checkpoint === modelId ? deferredPreset : null;
