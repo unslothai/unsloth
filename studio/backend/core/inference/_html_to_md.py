@@ -3597,6 +3597,7 @@ _STRUCK_TAGS = frozenset({"del", "s", "strike"})
 
 
 def _json_ld(source_html: str) -> list:
+    """Never follows linked contexts or URLs."""
     records: list = []
     pos = templates = 0
     while len(records) < 32 and (tag := _JSON_LD_TAG.search(source_html, pos)):
