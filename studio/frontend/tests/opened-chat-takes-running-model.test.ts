@@ -40,6 +40,10 @@ const from = runtimeHook.indexOf("if (!forceReload && !nativePathToken) {");
 const to = runtimeHook.indexOf("if (adoptOnly) {\n        if (modelSelectionIntentEpoch", from);
 assert.ok(from !== -1 && to !== -1, "the adopt block moved; follow it here");
 const adoptBlock = stripTypeScriptTypes(`const run = async () => {${runtimeHook.slice(from, to)}};`);
+const loadStart = runtimeHook.indexOf("await readLoadedStatus(");
+const loadEnd = runtimeHook.indexOf("postLoadRefresh.needed =", loadStart);
+assert.ok(loadStart !== -1 && loadEnd > loadStart);
+const afterLoad = stripTypeScriptTypes(runtimeHook.slice(loadStart, loadEnd));
 
 type Options = {
   adoptOnly?: boolean;
@@ -50,13 +54,14 @@ type Options = {
   selected?: { id: string; quant: string };
   opened?: string;
   fileToken?: string | null;
-  fileAccessByModel?: Map<string, unknown>;
+  fileAccessByModel?: WeakMap<object, unknown>;
+  loadedModels?: chatRuntime.LoadedModelSummary[];
 };
 
 async function select(t: TestContext, options: Options = {}) {
   const { adoptOnly = true, status, reloadHint = false, config } = options;
   const selected = options.selected ?? { id: OTHER, quant: QUANT };
-  const { opened = MODEL, fileToken = "picked-file", fileAccessByModel = new Map() } = options;
+  const { opened = MODEL, fileToken = "picked-file", fileAccessByModel = new WeakMap() } = options;
   storage.clear();
   storage.set("unsloth_chat_settings_imported_to_studio_db", "true");
   settingsHttp.settings = { rememberParamsPerModel: false };
@@ -71,9 +76,26 @@ async function select(t: TestContext, options: Options = {}) {
   await store.getState().hydratePersistedSettings();
   store.getState().setCheckpoint(selected.id, selected.quant);
   store.setState({
+    loadedModels: options.loadedModels ?? [],
     activeNativePathToken: fileToken,
-    activeNativePathExpiresAtMs: fileToken ? 1 : null,
+    activeNativePathExpiresAtMs: fileToken ? 4_000_000_000_000 : null,
   });
+  if (fileToken) {
+    const load = {
+      useChatRuntimeStore: store,
+      fileAccessByModel,
+      modelId: selected.id,
+      nativePathToken: fileToken,
+      nativePathExpiresAtMs: store.getState().activeNativePathExpiresAtMs,
+      readLoadedStatus: runtime.readLoadedStatus,
+      refresh: async () => {},
+      abortCtrl: new AbortController(),
+      pickedInChat: true,
+    };
+    await new Function(...Object.keys(load), `return (async () => {${afterLoad}})();`)(
+      ...Object.values(load),
+    );
+  }
 
   let reads = 0;
   let flagReads = 0;
@@ -140,6 +162,7 @@ async function select(t: TestContext, options: Options = {}) {
     flagReads,
     gpus: state.selectedGpuIds,
     fileToken: state.activeNativePathToken,
+    expires: state.activeNativePathExpiresAtMs,
   };
 }
 
@@ -189,19 +212,25 @@ test("a model that is already running does not inherit the previous model's file
 test("going back to a dropped file's chat keeps that file for Reload", async (t) => {
   for (const adoptOnly of [true, false]) {
     const file = { id: "my-model.gguf", quant: QUANT };
-    const fileAccessByModel = new Map();
-    const away = await select(t, { adoptOnly, fileAccessByModel, selected: file });
+    const loadedModels = [file, { id: MODEL, quant: QUANT }];
+    const fileAccessByModel = new WeakMap();
+    const away = await select(t, { adoptOnly, loadedModels, fileAccessByModel, selected: file });
     assert.equal(away.fileToken, null);
     const back = {
       adoptOnly,
       fileAccessByModel,
+      loadedModels,
       fileToken: null,
       selected: { id: MODEL, quant: QUANT },
     };
-    assert.equal((await select(t, { ...back, opened: file.id })).fileToken, "picked-file");
+    const returned = await select(t, { ...back, opened: file.id });
+    assert.equal(returned.fileToken, "picked-file");
+    assert.equal(returned.expires, 4_000_000_000_000);
     assert.equal((await select(t, { ...back, opened: OTHER })).fileToken, null);
-    fileAccessByModel.clear();
-    await select(t, { adoptOnly, fileAccessByModel, selected: { ...file, quant: "Q8_0" } });
+    loadedModels[0] = { ...file };
+    assert.equal((await select(t, { ...back, opened: file.id })).fileToken, null, "replaced slot");
+    loadedModels[0] = { ...file, quant: "Q8_0" };
+    await select(t, { ...back, selected: loadedModels[0], fileToken: "different-file" });
     assert.equal((await select(t, { ...back, opened: file.id })).fileToken, null);
   }
 });

@@ -171,6 +171,7 @@ import {
   syncKeepModelsLoaded,
   takeEffortDisplacedByPin,
   useChatRuntimeStore,
+  type LoadedModelSummary,
   type LoadingModelPick,
 } from "../stores/chat-runtime-store";
 import { endLocalPick, trackLocalPick } from "../utils/local-pick";
@@ -364,8 +365,9 @@ function restoreRollbackConfigForClear(run: ActiveModelLoadRun): void {
 }
 
 const approvedRemoteCodeFingerprints = new Map<string, string>();
-const fileAccessByModel = new Map<
-  string,
+// publishLoadedModels reuses a slot until it leaves the serving list.
+const fileAccessByModel = new WeakMap<
+  LoadedModelSummary,
   { activeNativePathToken: string; activeNativePathExpiresAtMs: number | null }
 >();
 type PendingReplacementRollback = {
@@ -1727,27 +1729,24 @@ export function useChatModelRuntime() {
                 maxSeqLength: pickedMaxSeqLength,
               });
             }
-            const {
-              activeGgufVariant: previousGgufVariant,
-              activeNativePathToken,
-              activeNativePathExpiresAtMs,
-            } = useChatRuntimeStore.getState();
+            const { activeGgufVariant: previousGgufVariant, loadedModels } = restored;
             const leavesModel =
               modelId !== selectedCheckpoint ||
               (previousGgufVariant &&
                 previousGgufVariant !== (confirmedStatus.gguf_variant ?? null));
-            const fileAccessKey = (id: string, variant?: string | null) =>
-              `${id}\0${variant ?? ""}`;
-            if (leavesModel && activeNativePathToken) {
-              fileAccessByModel.set(fileAccessKey(selectedCheckpoint, previousGgufVariant), {
-                activeNativePathToken,
-                activeNativePathExpiresAtMs,
-              });
-            }
+            const slot =
+              leavesModel &&
+              confirmedStatus.is_gguf &&
+              loadedModels.find(
+                (m) =>
+                  (m.checkpoint ?? m.id) === modelId &&
+                  m.quant === (confirmedStatus.gguf_variant ?? null),
+              );
+            const file = slot ? fileAccessByModel.get(slot) : null;
             useChatRuntimeStore.setState({
               activeLoadId: adoptPath === modelId ? null : adoptPath,
               ...(leavesModel
-                ? (fileAccessByModel.get(fileAccessKey(modelId, confirmedStatus.gguf_variant)) ?? {
+                ? (file ?? {
                     activeNativePathToken: null,
                     activeNativePathExpiresAtMs: null,
                   })
@@ -2910,6 +2909,22 @@ export function useChatModelRuntime() {
             await readLoadedStatus(async () => {
               await refresh({ signal: abortCtrl.signal, adopting: modelId });
             }, pickedInChat);
+            const loaded = useChatRuntimeStore.getState();
+            const slot =
+              loaded.params.checkpoint === modelId &&
+              loaded.loadedModels.find(
+                (m) => (m.checkpoint ?? m.id) === modelId && m.quant === loaded.activeGgufVariant,
+              );
+            if (slot) {
+              if (nativePathToken) {
+                fileAccessByModel.set(slot, {
+                  activeNativePathToken: nativePathToken,
+                  activeNativePathExpiresAtMs: nativePathExpiresAtMs,
+                });
+              } else {
+                fileAccessByModel.delete(slot);
+              }
+            }
             postLoadRefresh.needed = Boolean(
               (loadResponse.is_gguf || isGguf || ggufVariant) &&
                 !isExternalModelId(modelId),
