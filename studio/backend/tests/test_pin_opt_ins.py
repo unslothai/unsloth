@@ -208,7 +208,7 @@ ALL = (
     "LLAMA_KV_RANGE",  # RTX Spark
     "LLAMA_SERVER_IDLE_SAVE",
     "LLAMA_SERVER_PROMPT_SHARE",
-    *("LLAMA_SERVER_WRITE_SHARE",) * 2,
+    *("LLAMA_SERVER_WRITE_SHARE",) * 3,
     "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
     "GGML_CUDA_HC_STEP_FUSE",
@@ -5342,6 +5342,64 @@ def test_a_chat_keeps_writing_beside_long_prompts(tmp_path, linux, monkeypatch, 
                 m.setenv(switch, "on")
             for link in (7.88, 31.5, None):
                 assert share(link_gbps = link) is None, (switch, link)
+    monkeypatch.setenv("UNSLOTH_SERVER_WRITE_SHARE", "off")
+    assert share() is None
+
+
+@pytest.mark.parametrize(
+    "arch, model, other, ram_gb",
+    [
+        ("gemma4", "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf", "gemma-4-26B-A4B-it-UD-IQ2_XXS.gguf", 32),
+        (
+            "qwen4exp",
+            "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+            "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+            48,
+        ),
+    ],
+)
+def test_a_chat_keeps_writing_beside_long_prompts_on_a_t4(
+    tmp_path, linux, monkeypatch, arch, model, other, ram_gb
+):
+    binary = _build(tmp_path, {"libllama-server-impl.so": (WRITE_SHARE,)})
+    args = ["-m", model, "--parallel", "2", "--fit", "on", *MTP, *CACHE]
+    card = {"arch": arch, "gpu_free_mib": (14913,), "link_gbps": 15.754, "cuda_sm": 75}
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_host_memory_capacity_mib", staticmethod(lambda: ram[0])
+    )
+    ram = [52214]
+
+    def share(extra = (), **kw):
+        return _run(binary, [*args, *extra], **{**card, **kw})[1].get(WRITE_SHARE)
+
+    assert share() == "5"
+    assert share(env = {WRITE_SHARE: "0"}) == "0"
+    for extra in (
+        ["--parallel", "1"],
+        ["--parallel", "4"],
+        ["-m", other],
+        ["--moe-cache-mib", "0"],
+        ["--spec-type", "none"],
+    ):
+        assert share(extra) is None, extra
+    for case in (
+        {"backend": "rocm"},
+        {"cuda_sm": 86},
+        {"cuda_sm": None},
+        {"gpu_free_mib": (14000,)},
+        {"gpu_free_mib": (15900,)},
+        {"link_gbps": 7.88},
+        {"link_gbps": 31.5},
+        {"link_gbps": None},
+    ):
+        assert share(**case) is None, case
+    for ram[0] in ((ram_gb - 16) * 1024, None):
+        assert share() is None, ram
+    ram[0] = ram_gb * 1024 - 700
+    assert share() == "5"
+    with monkeypatch.context() as m:
+        m.setattr(lc, "_is_wsl", lambda: True)
+        assert share() is None
     monkeypatch.setenv("UNSLOTH_SERVER_WRITE_SHARE", "off")
     assert share() is None
 
