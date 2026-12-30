@@ -1027,6 +1027,17 @@ Environment:
              else { $null }
     $hfParent = if ($hfHub) { Split-Path -Parent $hfHub } else { $null }
     if ($hfParent) { _RemovePath (Join-Path $hfParent "unsloth-audiocpp-links") }
+    $cacheHome = if ($env:XDG_CACHE_HOME) { $env:XDG_CACHE_HOME }
+                 elseif ($env:USERPROFILE) { Join-Path $env:USERPROFILE ".cache" }
+                 else { $null }
+    if ($cacheHome -and [System.IO.Path]::IsPathRooted($cacheHome)) {
+        $unslothCache = Join-Path $cacheHome "unsloth"
+        _RemovePath (Join-Path $unslothCache "import_index")
+        if ((Test-Path -LiteralPath $unslothCache -PathType Container) -and
+            -not (Get-ChildItem -LiteralPath $unslothCache -Force -ErrorAction SilentlyContinue)) {
+            _RemovePath $unslothCache
+        }
+    }
     if ($env:USERNAME) {
         $audioCppHome = Join-Path ([System.IO.Path]::GetTempPath()) "unsloth-audiocpp-home-$env:USERNAME"
         if (Test-Path -LiteralPath $audioCppHome -PathType Container) { _RemovePath $audioCppHome }

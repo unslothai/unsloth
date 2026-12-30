@@ -1,56 +1,40 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { usePlatformStore } from "@/config/env";
 import { listGgufVariants } from "../hub/inventory/api";
 import { getHfToken, hfApiToken } from "../hub/stores/hf-token-store";
 import { ggufQuantLabel } from "@/features/model-picker";
 import { leadingMediaGguf } from "../model-picker/components/model-selector/leading-gguf";
-import {
-  loadScopedGpu,
-  withMediaLoadRam,
-} from "../model-picker/components/model-selector/recommended-fit";
-import { useGpuInfo } from "@/hooks/use-gpu-info";
 import { useMediaHost } from "@/hooks/use-host-class";
 import { measuredSystemInfo } from "@/hooks/use-system";
-import { gpuOnCard } from "@/lib/media-load-cards";
 import { useCallback, useEffect, useRef } from "react";
 import { currentMediaCatalog } from "./catalog-store";
 import { type DownloadOffer, type OfferPick, offersOfPick } from "./download-offers";
 import type { MediaScope } from "./media-catalog";
+import { leadingEnginePlan, pickedEngine } from "../images/lib/engine-choice";
 import type { DownloadOffersRequest, OfferPlan, PickedEngine } from "./offer-plans";
+import { useMediaGgufHost } from "./use-media-gguf-host";
 
 type PlanOffer = (offer: DownloadOffer, engine?: PickedEngine) => Promise<Omit<OfferPlan, "offer">>;
 
 /** The builds of a picked model for this PC, ready for the download window; null when there is nothing to choose. */
 export function useDownloadOffers(scope: MediaScope, card?: number | null) {
-  const gpu = useGpuInfo();
   const host = useMediaHost(card);
-  const isMac = usePlatformStore((s) => s.fetched && s.deviceType === "mac");
-  const now = useRef({ gpu, host, card, isMac });
+  const ggufHost = useMediaGgufHost(card);
+  const now = useRef({ host, ggufHost });
   useEffect(() => {
-    now.current = { gpu, host, card, isMac };
+    now.current = { host, ggufHost };
   });
   const withFile = useCallback(
     async (offer: DownloadOffer): Promise<DownloadOffer> => {
       if (offer.kind !== "gguf" || offer.filename) return offer;
-      const { gpu, card, isMac } = now.current;
       const listing = await listGgufVariants(offer.repoId, hfApiToken(getHfToken()));
-      const on = loadScopedGpu(withMediaLoadRam(gpuOnCard(gpu, card)), true);
-      const pooled = on.loadDeviceSharesHostMemory;
       const file = leadingMediaGguf(
         offer.repoId,
         listing.variants,
         listing.default_variant ?? null,
         scope === "image",
-        {
-          gpuGb: on.available ? on.memoryTotalGb : 0,
-          systemRamGb: on.systemRamAvailableGb,
-          hostPooledMemory: pooled,
-          budgetKnown: on.budgetKnown,
-          largestMediaGb: pooled ? on.mediaGgufMaxGb?.[offer.repoId.toLowerCase()] : undefined,
-          isMac,
-        },
+        now.current.ggufHost(offer.repoId),
       );
       if (!file) throw new Error("This repository lists no GGUF file.");
       return { ...offer, filename: file.filename, quant: ggufQuantLabel(file.filename), variant: file.quant };
@@ -73,7 +57,10 @@ export function useDownloadOffers(scope: MediaScope, card?: number | null) {
         ...found,
         planOf: async (offer, engine) => {
           const ready = await withFile(offer);
-          return { ...(await plan(ready, engine)), offer: ready };
+          const ask = async (on?: PickedEngine) => ({ ...(await plan(ready, on)), offer: ready });
+          const auto = await ask(engine);
+          const weigh = !engine && offer.weighEngines && !pickedEngine(ready.repoId, ready.filename);
+          return weigh ? leadingEnginePlan(auto, ask) : auto;
         },
       };
     },
