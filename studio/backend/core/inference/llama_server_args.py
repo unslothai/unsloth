@@ -2172,7 +2172,7 @@ def _load_mode_of(state: tuple[bool, bool, bool, bool]) -> Optional[str]:
     if direct_io:
         return "dio"
     if mlock:
-        # The old --mlock kept the default mapping, so only --no-mmap before it means a full copy.
+        # Old --mlock kept mmap, so only a --no-mmap before it means a full copy.
         return "mlock" if reserves_ram else "mmap+mlock"
     return "none" if reserves_ram else "mmap"
 
@@ -2180,7 +2180,6 @@ def _load_mode_of(state: tuple[bool, bool, bool, bool]) -> Optional[str]:
 def old_load_mode_as_load_mode(
     argv: Iterable[str], env: Mapping[str, str], known_flags: Optional[Iterable[str]]
 ) -> Optional[tuple[list[str], dict[str, str]]]:
-    """Removed --mlock/--mmap/--no-mmap/--direct-io (flags and env) as --load-mode, or None."""
     known = frozenset(known_flags or ())
     if "--load-mode" not in known:
         return None
@@ -2208,7 +2207,6 @@ def old_load_mode_as_load_mode(
             continue
         last = len(out)
         i += step
-    # The last one on the line decided, and still does.
     mode = _load_mode_of(_resolve_load_state(tokens, env)) or "auto"
     return [*out[:last], "--load-mode", mode, *out[last:]], new_env
 
