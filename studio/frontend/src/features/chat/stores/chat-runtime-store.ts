@@ -1058,7 +1058,7 @@ function persistSetting(key: string, raw: string): void {
     captureThreadScopedEdit(
       mirrored.field,
       writeGlobal,
-      pill !== undefined ? raw === "true" : undefined,
+      pill !== undefined || mirrored.field === "reasoningEnabled" ? raw === "true" : undefined,
     )
   ) {
     return;
@@ -1952,6 +1952,10 @@ function restoreChatOwnedValues(
   threadId: string,
   settings: ThreadScopedSettings,
 ): void {
+  // Without a model the live value is not the chat's: clearing the model turned it on.
+  if (threadId === threadScopedSettingsThreadId && !useChatRuntimeStore.getState().params.checkpoint) {
+    settings.reasoningEnabled = activeThreadScopedSettings?.reasoningEnabled;
+  }
   // A model forcing thinking on must not overwrite the chat's stored false.
   if (
     threadId === threadScopedSettingsThreadId &&
@@ -2890,7 +2894,7 @@ function captureThreadScopedEdit(
         reasoningEffort: value as ReasoningEffort,
       };
     }
-    if (isClampedPillKey(field) && typeof value === "boolean") {
+    if ((isClampedPillKey(field) || field === "reasoningEnabled") && typeof value === "boolean") {
       activeThreadScopedSettings = {
         ...activeThreadScopedSettings,
         [field]: value,
@@ -7255,6 +7259,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           if (state.reasoningEnabled || target.reasoningEnabled) target.reasoningEnabled = false;
         }
       }
+      // Without a model or a preference, "on" is no choice to save with a new chat.
+      if (stored === null && !state.params.checkpoint && !heldFields.has("reasoningEnabled") &&
+          loadOptionalBool(CHAT_REASONING_ENABLED_KEY) === null) {
+        delete applied.reasoningEnabled;
+      }
       if (threadId !== null && (stored === null || heldFields.size > 0 || begunDuringLoad)) {
         scheduleThreadScopedSettingsWrite(
           threadId,
@@ -7360,7 +7369,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         activeDiffusionCanvasByThreadId: {},
         liveGenerationByThreadId: {},
       }),
-      reasoningEnabled: true,
+      reasoningEnabled: loadBool(CHAT_REASONING_ENABLED_KEY, true),
       reasoningEffort: restoredEffort ?? state.reasoningEffort,
       toolsEnabled: pillPreference("toolsEnabled"),
       codeToolsEnabled: pillPreference("codeToolsEnabled"),

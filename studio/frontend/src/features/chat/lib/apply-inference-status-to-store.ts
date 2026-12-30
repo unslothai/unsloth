@@ -835,18 +835,15 @@ export function applyActiveModelStatusToStore(
 
   ensureActiveModelInStoreList(status, checkpointId);
 
-  if (
-    supportsReasoning &&
-    hydratingExistingModel &&
-    storedReasoningEnabled === null &&
-    pinnedThinking === null
-  ) {
-    // Clearing the model turned Thinking on, so the chat's own choice is put back here.
-    useChatRuntimeStore.setState({
-      reasoningEnabled:
-        (options.adoptingExistingServerModel ? chatSavedThinking() : undefined) ??
-        reasoningDefaultOnLoad(checkpointId, true),
-    });
+  if (supportsReasoning && hydratingExistingModel && pinnedThinking === null) {
+    // Clearing the model changed the live value, so the chat's own choice is put back here.
+    const own = options.adoptingExistingServerModel ? chatSavedThinking() : undefined;
+    if (own !== undefined) {
+      const canTurnOff = !reasoningAlwaysOn && reasoningStyle !== "reasoning_effort";
+      useChatRuntimeStore.setState({ reasoningEnabled: own || !canTurnOff });
+    } else if (storedReasoningEnabled === null) {
+      useChatRuntimeStore.setState({ reasoningEnabled: reasoningDefaultOnLoad(checkpointId, true) });
+    }
   }
 
   noteLoadedModelReasoningMode(
