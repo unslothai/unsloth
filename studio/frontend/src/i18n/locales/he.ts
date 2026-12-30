@@ -846,6 +846,7 @@ export const he = {
     ask: "{tool} רוצה להתחבר אל {host}.",
     upload: "{tool} שלח {size} אל {host} ורוצה לשלוח עוד.",
     page: "המודל רוצה לפתוח את {host}.",
+    pickSites: "אישור להודעה הזאת:",
     allow: "אישור בצ'אט הזה",
     always: "אישור תמידי",
     deny: "דחייה",
@@ -2839,8 +2840,16 @@ export const he = {
           "מגבלות קטנות יותר צורכות פחות זיכרון. להקלטות שחורגות מהמגבלה יש לבחור מגבלה גבוהה יותר או מצב אוטומטי. חל על Qwen3-ASR ב״קול״ וב״תמלול״.",
         sttContextTokens: "{count} טוקנים",
         sttDeviceAuto: "GPU כאשר זמין",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "זיכרון RAM של ה-CPU",
-        sttDeviceAutoDescription: "השתמש ב-GPU כאשר קיים, וב-CPU במקרים אחרים.",
+        sttDeviceAutoDescription:
+          "השתמש ב-GPU כשיש בו מקום לצד מודל הצ'אט, וב-CPU במקרים אחרים.",
+        sttDeviceGpuDescription:
+          "השתמש תמיד ב-GPU. אם מודל הצ'אט כבר ממלא אותו, הצ'אט יהיה איטי בהרבה.",
+        sttDeviceBesideChat:
+          "פועל כרגע על ה-CPU, כי מודל הצ'אט משתמש בזיכרון ה-GPU. בחר GPU כדי לשנות זאת.",
+        sttDeviceSlowOnCpu:
+          "המודל הזה איטי על CPU ועשוי לקחת פי כמה מאורך ההקלטה. מודל קטן יותר מהיר בהרבה.",
         sttDeviceCpuDescription:
           "שמור את המודל ב-RAM של המערכת. התמלול איטי יותר, אך אינו תופס זיכרון GPU.",
         sttModelSearchPlaceholder: "חפש כל מודל ב-HF",
@@ -3058,6 +3067,7 @@ export const he = {
         datasetsDescription: "הכן את Datasets ואת התלויות שלה לתצוגות מקדימות ולעיבוד.",
         mediaLabel: "מודלי תמונה ווידאו",
         mediaDescription: "הכן את Diffusers ואת התלויות המשותפות של המודלים.",
+        mediaAutomatic: "פועל אוטומטית כי נטען מודל תמונה או וידאו ב-14 הימים האחרונים.",
         advanced: "מתקדם",
         quantizationLabel: "בדיקות מקדימות לקוונטיזציה של תמונות",
         quantizationDescription: "בדוק את התמיכה לפני הטעינה הראשונה של מודל תמונה שעבר קוונטיזציה. הדבר עשוי להגדיל לזמן קצר את השימוש ב-RAM.",
@@ -9676,6 +9686,9 @@ export const he = {
       updating: "מעדכן…",
     },
     deleteImpact: {
+      localCounting: "בודק אילו קבצים שייכים למודל הזה…",
+      localFiles: "קבצים שיימחקו: {count} ({size})",
+      localKept: "לא חלק מהמודל הזה, נשאר בתיקייה: {names}",
       namesPair: "{first} ו-{second}",
       namesMore: "{first}, {second} ועוד {count}",
       blocked: "אלה נכסים משותפים ש-{models} עדיין צריך, ולכן אי אפשר להסיר אותם עדיין. מחק קודם את המודלים האלה.",

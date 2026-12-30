@@ -21,6 +21,8 @@ export type Recipe = {
 };
 
 type StepsAndGuidance = { steps: number; guidance: number };
+/** What the loaded model answers with. */
+type ReportedSettings = StepsAndGuidance & { fromLora?: boolean };
 type Size = { width: number; height: number };
 
 export const IMAGE_DEFAULT_GEN: StepsAndGuidance = { steps: 9, guidance: 0 };
@@ -38,6 +40,8 @@ const WEIGHT_FILE = /\.(?:gguf|safetensors|sft|ckpt|pt|pth|bin)$/i;
 const CAMEL_CASE = /(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/g;
 const STEP_COUNT =
   /(?<![a-z0-9.])([1-9]|1[0-6])(?:steps?(?![a-z0-9])|[-_ ]steps?(?![a-z0-9]|[-_ ]\d))/;
+const JOINED_COUNT =
+  /(schnell|dmd|lightning|lcm|turbo|hyper|flash|distilled)(?=(?:[1-9]|1[0-6])(?:steps?(?![a-z0-9])|[-_ ]steps?(?![a-z0-9]|[-_ ]\d)))/g;
 const NEGATED = /(?<![a-z0-9])(?:de|un|non|no|not|pre|cfg|guidance)[^a-z0-9]+$/;
 const PLAIN_WORDS = new Set(["hyper", "flash"]);
 const NAME_ENDS =
@@ -69,7 +73,8 @@ function segmentSteps(
   const name = segment
     .replace(WEIGHT_FILE, "")
     .replace(CAMEL_CASE, "-")
-    .toLowerCase();
+    .toLowerCase()
+    .replace(JOINED_COUNT, "$1-");
   const count = STEP_COUNT.exec(name);
   if (count) return Number(count[1]);
   const said = fastNames.find((fast) =>
@@ -119,14 +124,22 @@ function withFastName(
 
 const imageRows = () => currentMediaCatalog().recipes?.image.rows ?? [];
 
+const namesBase = (file: string) =>
+  WEIGHT_FILE.test(file) &&
+  (file.toLowerCase().split(/[/\\]/).pop() ?? "").split(/[^a-z0-9]+/).includes("base");
+
 function imageRow(id: string): RecipeRow | undefined {
   const name = modelPathIdentity(id).toLowerCase();
   const folded = fold(name);
-  return imageRows().find((row) =>
-    row.exact
-      ? name === row.match
-      : name.includes(row.match) || folded.includes(fold(row.match)),
+  const row = imageRows().find((entry) =>
+    entry.exact
+      ? name === entry.match
+      : name.includes(entry.match) || folded.includes(fold(entry.match)),
   );
+  // As on the backend: "flux-2-klein-4b-mix-base.safetensors" is made from the undistilled model.
+  return row?.match === "flux.2-klein" && namesBase(name)
+    ? (imageRows().find((entry) => entry.match === "flux.2-klein-base") ?? row)
+    : row;
 }
 
 const namesImageModel = (segment: string) =>
@@ -212,8 +225,12 @@ export function imageDefaultsKeyFor(
     ggufFilename &&
     (imageFastSteps(ggufFilename) !== null ||
       nameSegments(ggufFilename).some(namesImageModel));
-  if (imageRow(repoId))
-    return fileDecides ? withFile(repoId, ggufFilename) : repoId;
+  const row = imageRow(repoId);
+  if (row)
+    return ggufFilename &&
+      (fileDecides || (row.match === "flux.2-klein" && namesBase(ggufFilename)))
+      ? withFile(repoId, ggufFilename)
+      : repoId;
   const id = fileDecides ? ggufFilename : repoId;
   if (!family) return id;
   return imageFastSteps(id) === null
@@ -385,7 +402,7 @@ export interface ModelRef {
 export function recommendedRecipe(
   kind: MediaScope,
   { repoId, filename, family }: ModelRef,
-  reported?: StepsAndGuidance | null,
+  reported?: ReportedSettings | null,
 ): Recipe {
   const forced = explicitFamily(family);
   const builtIn = builtInRecipe(kind, repoId, filename, forced);
@@ -393,7 +410,8 @@ export function recommendedRecipe(
     ? null
     : lookupRecommendedSettings(repoId, kind, currentMediaCatalog(), filename);
   if (published) {
-    const { steps, guidance } = published;
+    // A speed LoRA needs its own steps, not those published for the model alone.
+    const { steps, guidance } = reported?.fromLora ? reported : published;
     const { width, height } = published.width ? published : builtIn;
     const size = width && height ? { width, height } : {};
     return { steps, guidance, ...size, source: "recommended" };
@@ -412,7 +430,7 @@ export function recipeFor(
   kind: MediaScope,
   repoId: string,
   model: Omit<ModelRef, "repoId"> = {},
-  reported?: StepsAndGuidance | null,
+  reported?: ReportedSettings | null,
 ): Recipe {
   const recommended = recommendedRecipe(kind, { ...model, repoId }, reported);
   const saved = savedSettingsFor(kind, repoId, model.filename);

@@ -823,6 +823,7 @@ export const it = {
     ask: "{tool} vuole connettersi a {host}.",
     upload: "{tool} ha inviato {size} a {host} e vuole inviarne altri.",
     page: "Il modello vuole aprire {host}.",
+    pickSites: "Consenti per questo messaggio:",
     allow: "Consenti in questa chat",
     always: "Consenti sempre",
     deny: "Nega",
@@ -2545,9 +2546,16 @@ export const it = {
           "Limiti più piccoli usano meno memoria. Le registrazioni che superano il limite richiedono un limite più alto o la modalità Auto. Si applica a Qwen3-ASR in Voce e Trascrivi.",
         sttContextTokens: "{count} token",
         sttDeviceAuto: "GPU quando disponibile",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM della CPU",
         sttDeviceAutoDescription:
-          "Usa la GPU quando c'è, altrimenti la CPU.",
+          "Usa la GPU quando c'è spazio accanto al modello di chat, altrimenti la CPU.",
+        sttDeviceGpuDescription:
+          "Usa sempre la GPU. Se il modello di chat la riempie già, la chat diventa molto più lenta.",
+        sttDeviceBesideChat:
+          "Per ora funziona sulla CPU, perché il modello di chat occupa la memoria della GPU. Scegli GPU per cambiare.",
+        sttDeviceSlowOnCpu:
+          "Questo modello è lento con la CPU e può richiedere più volte la durata della registrazione. Uno più piccolo è molto più veloce.",
         sttDeviceCpuDescription:
           "Tieni il modello nella RAM di sistema. La trascrizione è più lenta, ma non usa memoria GPU.",
         sttModelSearchPlaceholder: "Cerca un modello",
@@ -2778,6 +2786,7 @@ export const it = {
         datasetsDescription: "Preparare Datasets e le sue dipendenze per le anteprime e l'elaborazione.",
         mediaLabel: "Modelli di immagini e video",
         mediaDescription: "Preparare Diffusers e le dipendenze condivise dei modelli.",
+        mediaAutomatic: "Attivo automaticamente perché negli ultimi 14 giorni è stato caricato un modello di immagini o video.",
         advanced: "Avanzate",
         quantizationLabel: "Controlli preliminari della quantizzazione delle immagini",
         quantizationDescription: "Verificare la compatibilità prima del primo caricamento di un modello di immagini quantizzato. Può aumentare brevemente l'uso di RAM.",
@@ -9696,6 +9705,9 @@ export const it = {
       updating: "Aggiornamento…",
     },
     deleteImpact: {
+      localCounting: "Verifica dei file che appartengono a questo modello…",
+      localFiles: "File che verranno eliminati: {count} ({size})",
+      localKept: "Non fa parte di questo modello, resta nella cartella: {names}",
       namesPair: "{first} e {second}",
       namesMore: "{first}, {second} e altri {count}",
       blocked: "Si tratta di risorse condivise ancora necessarie a {models}, quindi non possono ancora essere rimosse. Elimina prima quei modelli.",

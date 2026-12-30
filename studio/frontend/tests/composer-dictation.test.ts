@@ -76,6 +76,20 @@ for (const [name, draftKey, mounted, shown, draft] of [
   });
 }
 
+test("text spoken in a chat shown again reaches it beside a side chat", () => {
+  const added: string[] = [];
+  const unmount = [["b", own], ["side", composerDraftKey("side")]].map(([id, draftKey]) =>
+    setDictationComposer({ id, draftKey: () => draftKey, append: () => added.push(id) }),
+  );
+  const { session, say, end } = fakeSession();
+  bindDictation("a", session);
+  leaveDictation("a", own);
+  say("after");
+  assert.deepEqual(added, ["b"]);
+  for (const release of unmount) release();
+  end();
+});
+
 test("the sidebar marks a recording chat, and only that chat resumes it", () => {
   const { session, progress, calls, end } = fakeSession();
   bindDictation("m", session, "chat-m");

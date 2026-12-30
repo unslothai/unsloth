@@ -365,6 +365,22 @@ function restoreRollbackConfigForClear(run: ActiveModelLoadRun): void {
 }
 
 const approvedRemoteCodeFingerprints = new Map<string, string>();
+const fileAccessByLoad = new Map<
+  string,
+  { activeNativePathToken: string; activeNativePathExpiresAtMs: number | null }
+>();
+const NO_FILE_ACCESS = { activeNativePathToken: null, activeNativePathExpiresAtMs: null };
+function rememberFileAccess(
+  loadId: string | null | undefined,
+  token: string | null | undefined,
+  expiresAtMs: number | null | undefined,
+): void {
+  if (!(loadId && token)) return;
+  fileAccessByLoad.set(loadId, {
+    activeNativePathToken: token,
+    activeNativePathExpiresAtMs: expiresAtMs ?? null,
+  });
+}
 type PendingReplacementRollback = {
   checkpoint: string | null;
   config?: PerModelConfig;
@@ -617,7 +633,7 @@ let syncGeneration = 0;
 let loraSyncGeneration = 0;
 let lastIdleUnloadArmed = false;
 
-async function readIdleUnloadArmed(): Promise<boolean> {
+export async function readIdleUnloadArmed(): Promise<boolean> {
   try {
     const settings = await loadOpenAIAutoSwitchSettings();
     lastIdleUnloadArmed = settings.idleUnloadActive;
@@ -821,12 +837,10 @@ export async function syncInferenceStatusToStore(options?: {
         ) {
           useChatRuntimeStore.setState({ activeLoadId: null });
         }
-        // By name only: a file-picked load's quant first arrives in this status.
-        if (checkpointId !== selectedCheckpoint) {
-          useChatRuntimeStore.setState({
-            activeNativePathToken: null,
-            activeNativePathExpiresAtMs: null,
-          });
+        const file = fileAccessByLoad.get(statusRes.native_load_id ?? "");
+        // An unknown load under the same name is the same file, loaded by another window.
+        if (file || checkpointId !== selectedCheckpoint) {
+          useChatRuntimeStore.setState(file ?? NO_FILE_ACCESS);
         }
         setCheckpoint(checkpointId, statusRes.gguf_variant);
         applyActiveModelStatusToStore(statusRes, {
@@ -1738,15 +1752,15 @@ export function useChatModelRuntime() {
                 maxSeqLength: pickedMaxSeqLength,
               });
             }
-            const previousGgufVariant =
-              useChatRuntimeStore.getState().activeGgufVariant;
+            const { activeGgufVariant: previousGgufVariant } = restored;
+            const leavesModel =
+              modelId !== selectedCheckpoint ||
+              (previousGgufVariant &&
+                previousGgufVariant !== (confirmedStatus.gguf_variant ?? null));
+            const file = fileAccessByLoad.get(confirmedStatus.native_load_id ?? "");
             useChatRuntimeStore.setState({
               activeLoadId: adoptPath === modelId ? null : adoptPath,
-              ...(modelId !== selectedCheckpoint ||
-              (previousGgufVariant &&
-                previousGgufVariant !== (confirmedStatus.gguf_variant ?? null))
-                ? { activeNativePathToken: null, activeNativePathExpiresAtMs: null }
-                : {}),
+              ...(file ?? (leavesModel ? NO_FILE_ACCESS : {})),
             });
             useChatRuntimeStore
               .getState()
@@ -2831,6 +2845,7 @@ export function useChatModelRuntime() {
             rememberApprovedRemoteCode(modelId, approvedRemoteCodeFingerprint);
             // A later rollback reads the snapshot path, not the model id.
             rememberApprovedRemoteCode(loadPath, approvedRemoteCodeFingerprint);
+            rememberFileAccess(loadResponse.native_load_id, nativePathToken, nativePathExpiresAtMs);
             useChatRuntimeStore.setState({
               ...loadedModelState(loadResponse),
               modelRequiresTrustRemoteCode:
@@ -2908,7 +2923,7 @@ export function useChatModelRuntime() {
               });
             }
             await readLoadedStatus(async () => {
-              await refresh({ signal: abortCtrl.signal, adopting: modelId });
+              await refresh({ signal: abortCtrl.signal, adopting: loadResponse.native_load_id ?? modelId });
             }, pickedInChat);
             postLoadRefresh.needed = Boolean(
               (loadResponse.is_gguf || isGguf || ggufVariant) &&
@@ -3033,6 +3048,11 @@ export function useChatModelRuntime() {
                   gpu_ids: rollbackState.loadedGpuIds ?? undefined,
                   force_cancel_active: true,
                 });
+                rememberFileAccess(
+                  rollbackResponse.native_load_id,
+                  previousActiveNativePathToken,
+                  previousActiveNativePathExpiresAtMs,
+                );
                 const rollbackSpeculativeType = normalizeSpeculativeType(
                   rollbackResponse.speculative_type,
                 );
@@ -3110,7 +3130,7 @@ export function useChatModelRuntime() {
                   loadedCustomContextLength:
                     rollbackState.loadedCustomContextLength,
                 });
-                await refresh();
+                await refresh({ adopting: rollbackResponse.native_load_id ?? undefined });
               } catch {
                 // Rollback also failed; surface the original load error below.
               }

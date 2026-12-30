@@ -38,14 +38,24 @@ test("a prompt is saved once, whatever space is around it", () => {
   assert.equal(savedAs([entry("b", { text: "" })], "  "), undefined);
 });
 
-test("a long prompt saved whole is known by its shortened tile", () => {
+test("a shortened tile and its picture match the whole saved prompt", () => {
   const whole = `Line one.\n\n${"word ".repeat(200)}`;
-  const listed = [...whole.trim().split(/\s+/).join(" ")]
-    .slice(0, 500)
-    .join("");
-  const saved = entry("long", { text: whole });
-  assert.equal(savedAs([saved], listed)?.id, "long");
-  assert.equal(pictureOf(saved, [item("image:a", listed)])?.id, "image:a");
+  const listed = whole.trim().replace(/\s+/g, " ").slice(0, 500);
+  const saved = entry("long", { text: whole, promptKey: "red" });
+  const tile = (id: string, createdAt: number, promptKey?: string) =>
+    item(id, listed, {
+      createdAt,
+      media: { prompt: listed, promptCut: true, promptKey } as LibraryItem["media"],
+    });
+  const red = tile("image:a", 1, "red");
+  const yellow = tile("image:b", 2, "yellow");
+  const unknown = tile("image:c", 3);
+  assert.equal(savedAs([saved], listed, red), saved);
+  assert.equal(savedAs([saved], listed, yellow), undefined);
+  assert.equal(savedAs([saved], listed, unknown), undefined);
+  assert.equal(savedAs([saved], listed), undefined);
+  assert.equal(savedAs([saved], whole.replace(/\s+/g, " ")), saved);
+  assert.equal(pictureOf(saved, [red, yellow, unknown]), red);
 });
 
 test("a saved prompt shows the picture it came from, or the latest made with it", () => {
@@ -68,4 +78,13 @@ test("long prompts that only start the same are two prompts", () => {
   const entries = [entry("one", { text: `${start}one` })];
   assert.equal(savedAs(entries, `${start}two`), undefined);
   assert.equal(savedAs(entries, `${start}one`)?.id, "one");
+});
+
+test("a complete 499 or 500 character prompt never removes a longer bookmark", () => {
+  for (const prefix of ["x".repeat(499), "x".repeat(500)]) {
+    const saved = entry("long", { text: `${prefix} red` });
+    assert.equal(savedAs([saved], prefix), undefined);
+    assert.equal(savedAs([saved], `${prefix} blue`), undefined);
+    assert.equal(savedAs([saved], `${prefix} red`), saved);
+  }
 });

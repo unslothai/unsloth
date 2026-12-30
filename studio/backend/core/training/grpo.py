@@ -9,6 +9,7 @@ import json
 import math
 from fractions import Fraction
 from functools import lru_cache
+from itertools import takewhile
 from typing import Any, Callable, Iterable, Optional
 
 try:  # `regex` matchers take a timeout; plain `re` is the fallback.
@@ -158,6 +159,10 @@ class _AutoReference(str):
     """An automatic `ground_truth` column: only a cell with one answer counts."""
 
 
+class _AutoRule(_AutoReference):
+    """An automatic `reward_spec` column: only a rule-based reward has a reference answer."""
+
+
 class _AutoCompletion(str):
     """A prompt-completion pair supplies one reply, never a whole dialogue."""
 
@@ -172,6 +177,12 @@ def _single_answer(value: Any) -> Any:
     if not isinstance(value, (str, int, float)) or not str(value).strip():
         return None
     return None if _holds_json_dicts(value) else value
+
+
+def _rule_answer(value: Any) -> Any:
+    if isinstance(value, dict) and value.get("method") == "rule":
+        return _single_answer(value.get("ground_truth"))
+    return None
 
 
 def _nested_answer(value: Any) -> Any:
@@ -198,7 +209,7 @@ def _answer_text(value: Any, column: Any = None) -> str:
     if isinstance(column, _AutoCompletion) and isinstance(value, (list, tuple, dict)):
         return (_final_assistant(value) or "") if len(value) == 1 else ""
     if isinstance(column, _AutoReference):
-        value = _single_answer(value)
+        value = _rule_answer(value) if isinstance(column, _AutoRule) else _single_answer(value)
     if isinstance(value, dict) and value.get("content") is None:
         answer = value.get("value")
         if answer is None:
@@ -542,25 +553,166 @@ def _trailing_fraction(text: str, number_end: int) -> Optional[tuple[int, Option
     return None
 
 
-# Matched against a whole factor, so a subexpression never replaces a sum.
 _DECIMAL = r"(?:\d+(?:\.\d+)?|\.\d+)"
-_ROOT_OR_PI = _re.compile(
-    rf"([+-]?)\s*(?:({_DECIMAL})\s*(?:[×*·]|\\times|\\cdot)?\s*)?"
-    rf"(?:(?:\\pi|π|pi)|(?:\\sqrt|sqrt|√)\s*"
-    rf"(?:\{{\s*(-?{_DECIMAL})\s*\}}|\(\s*(-?{_DECIMAL})\s*\)|(-?{_DECIMAL})))"
+# A coefficient may touch Euler's number (11e/24), but 2e-3 is scientific notation.
+_EULER = _re.compile(r"(?<![\w.\\])e\b|(?<=\d)e\b(?![+-]\d)")
+# "3 e -3" and "-√2 e √2" can be two answers: "e" is "and" in Portuguese and Italian.
+_EULER_OR_AND = _re.compile(r"(?:[\d)}π]|pi)\s+e\s+(?:[-+]\S|\\(?:sqrt|pi)|sqrt|pi|[√π(])")
+_ROOT_TOKEN = _re.compile(
+    rf"\s*(?:(?P<number>{_DECIMAL})|(?P<root>\\sqrt(?:\s*\[\s*\d+\s*\])?|sqrt|√)|(?P<pi>\\pi|pi|π)|(?P<pair>\\[dt]?(?:frac|binom))"
+    rf"|(?P<euler>{_EULER.pattern})"
+    r"|(?P<times>[×*·]|\\times|\\cdot)|(?:\\left\s*|\\right\s*)?(?P<mark>[-+/^(){}]))\s*"
 )
 
 
-def _root_or_pi_number(text: str):
+def _binomial(n: float, k: float) -> float:
+    # A completion chooses these numbers: math.comb of huge ones would never return.
+    if not (0 <= n <= 10000 and 0 <= k <= 10000 and n == int(n) and k == int(k)):
+        raise ValueError("not a number")
+    value = math.comb(int(n), int(k))
+    if value.bit_length() > 1000:
+        raise ValueError("not a number")
+    return float(value)
+
+
+class _RootExpression:
+    """Reads a whole answer such as 2√2 + 4 or \\binom{16}{10}. ValueError for anything else in it."""
+
+    def __init__(self, text: str):
+        self.tokens, end = [], 0
+        while end < len(text):
+            match = _ROOT_TOKEN.match(text, end)
+            if not match:
+                raise ValueError("not a number")
+            kind = match.lastgroup
+            self.tokens.append((match[kind] if kind == "mark" else kind, match[kind]))
+            end = match.end()
+        self.tokens.append((None, ""))
+        self.at = self.depth = 0
+        self.has_euler = ("euler", "e") in self.tokens
+
+    def take(self, *kinds):
+        kind = self.tokens[self.at][0]
+        if kind is None or kind not in kinds:
+            return None
+        self.at += 1
+        return kind
+
+    def need(self, kind: str):
+        if not self.take(kind):
+            raise ValueError("not a number")
+
+    def value(self) -> float:
+        value = self.sum()
+        if self.tokens[self.at][0] is not None:
+            raise ValueError("not a number")
+        return value
+
+    def sum(self) -> float:
+        self.depth += 1
+        if self.depth > 8:
+            raise (OverflowError if self.has_euler else ValueError)("not a number")
+        value = self.signed_term()
+        while sign := self.take("+", "-"):
+            value += self.term() if sign == "+" else -self.term()
+        self.depth -= 1
+        return value
+
+    def signed_term(self) -> float:
+        return -self.term() if self.take("+", "-") == "-" else self.term()
+
+    def term(self) -> float:
+        value = self.product(False)
+        while operator := self.take("times", "/"):
+            sign = -1 if self.take("+", "-") == "-" else 1
+            factor = sign * self.product(operator == "/")
+            value = value * factor if operator == "times" else value / factor
+        return value
+
+    def product(self, divisor: bool) -> float:
+        """Factors without a sign between them: √3/2π is √3/(2π)."""
+        value = self.power()
+        while (kind := self.tokens[self.at][0]) in ("root", "pi", "euler", "("):
+            # Two readings: 1/2(√5 + 1). Repeated value: 2√3 (3.46).
+            if kind == "(" and (divisor or self.tokens[self.at + 2][0] == ")"):
+                raise ValueError("not a number")
+            value *= self.power()
+        return value
+
+    def power(self) -> float:
+        value = self.factor()
+        if self.take("^"):
+            braced = self.take("{")
+            # e^{-1/2} and (1/e)^{1/e} need the whole exponent, not an integer.
+            if braced and self.has_euler and value > 0:
+                exponent = self.group("}")
+            else:
+                sign = -1 if self.take("-") else 1
+                self.need("number")
+                exponent = sign * int(self.tokens[self.at - 1][1])
+                if braced:
+                    self.need("}")
+            powered = math.exp(exponent) if value == math.e else value**exponent
+            # e^{-9999} underflows, it is not 0.
+            return math.nan if self.has_euler and value and not powered else powered
+        return value
+
+    def group(self, close: str) -> float:
+        value = self.sum()
+        self.need(close)
+        return value
+
+    def factor(self) -> float:
+        kind, text = self.tokens[self.at]
+        self.at += 1
+        if kind == "number":
+            return float(text)
+        if kind == "euler":
+            return math.e
+        if kind == "pi":
+            return math.pi
+        if kind in ("(", "{"):
+            return self.group(")" if kind == "(" else "}")
+        if kind == "pair":
+            self.need("{")
+            top = self.group("}")
+            self.need("{")
+            bottom = self.group("}")
+            return top / bottom if text.endswith("frac") else _binomial(top, bottom)
+        if kind != "root":
+            raise ValueError("not a number")
+        if opened := self.take("(", "{"):
+            inside = self.group(")" if opened == "(" else "}")
+        else:
+            sign = -1 if self.take("-") else 1
+            self.need("number")
+            inside = sign * float(self.tokens[self.at - 1][1])
+            # √2π has two readings.
+            if text == "√" and self.tokens[self.at][0] == "pi":
+                raise ValueError("not a number")
+        index = int(text.partition("[")[2].strip("] ") or 2)
+        if inside < 0:
+            return -((-inside) ** (1 / index)) if index % 2 else math.nan
+        return math.sqrt(inside) if index == 2 else inside ** (1 / index)
+
+
+def _root_or_pi_number(text: str, euler_in_both: bool = False):
     """False for unsupported symbolic expressions, None for invalid real values."""
-    markers = ("sqrt", "√", "pi", "π")
-    if not any(mark in text for mark in markers):
+    markers = ("sqrt", "√", "pi", "π", "binom")
+    if not any(mark in text for mark in markers) and not ("e" in text and _EULER.search(text)):
         return parse_number(text)
     # Closing prose or a lone "\]" may follow the answer line.
     text = text.replace("\N{MINUS SIGN}", "-")
     plain = _without_unit_exponents(text)
-    lines = reversed(plain.splitlines())
+    lines = plain.splitlines()[::-1]
     answer = next((line for line in lines if _re.search(r"[\dπ]|\bpi\b", line)), "")
+    if euler_in_both:
+        # "There are 2 steps.\nThe answer is e."
+        later = takewhile(lambda line: line is not answer, lines[:32])
+        explicit = (line for line in later if _EULER.search(line) and _root_or_pi_number(line))
+        answer = next(explicit, answer)
+    # "e" is also a word (Portuguese "and"), so such a line counts only when no other has a number.
+    answer = answer or next((line for line in lines if _EULER.search(line)), "")
     removed_unit = plain != text
     if removed_unit:
         answer = _re.sub(_UNIT_SPACE, " ", answer)
@@ -568,10 +720,10 @@ def _root_or_pi_number(text: str):
     if answer.endswith("</answer>"):
         answer = answer[:-9].rpartition("<answer>")[2].strip()
     answer = _re.split(r"[:=]|####|\banswer is\b", answer, flags = _re.I)[-1].strip()
-    if not any(mark in answer for mark in markers):
+    if not any(mark in answer for mark in markers) and not _EULER.search(answer):
         return parse_number(text)
-    if len(answer) > 256:
-        return False
+    too_long = len(answer) > 256
+    two_answers = not too_long and _EULER_OR_AND.search(answer)
     for left, right in (
         ("$$", "$$"),
         ("$", "$"),
@@ -582,42 +734,24 @@ def _root_or_pi_number(text: str):
         if answer.startswith(left) and answer.endswith(right):
             answer = answer[len(left) : -len(right)].strip()
     answer = answer.replace(r"\,", " ")
-    fraction = _re.fullmatch(r"([+-]?)\s*\\[dt]?frac\s*\{(.+)\}\s*\{(.+)\}", answer)
-    if fraction:
-        sign, top, bottom = fraction.groups()
-    else:
-        top, slash, bottom = answer.partition("/")
-        sign = ""
-        if not slash:
-            bottom = "1"
-    if removed_unit and not bottom.strip():
-        bottom = "1"
-
-    def factor(part):
-        part = part.strip()
-        if _re.fullmatch(rf"[+-]?{_DECIMAL}", part):
-            return float(part)
-        match = _ROOT_OR_PI.fullmatch(part)
-        if not match:
-            return False
-        prefix, scale, braced, parenthesized, bare = match.groups()
-        root = braced or parenthesized or bare
-        value = math.pi if root is None else math.sqrt(float(root))
-        return (-1 if prefix == "-" else 1) * float(scale or 1) * value
-
+    if removed_unit:
+        # "\pi/cm^2" has lost its divisor.
+        answer = _re.sub(r"\{\s*\}$", "{1}", answer.rstrip("/ "))
     try:
-        a, b = factor(top), factor(bottom)
-        if a is False or b is False:
-            # Plain "pi" can also occur in prose ("spin", "pi is about 3.14").
-            if not any(mark in answer for mark in ("sqrt", "√", r"\pi", "π")):
-                return parse_number(text)
-            return False
-        if not b or not math.isfinite(b):
-            return None
-        value = (-a if sign == "-" else a) / b
-        return value if math.isfinite(value) else None
-    except ValueError:
+        if two_answers:
+            raise ValueError("not a number")
+        expression = _RootExpression(answer)
+        if too_long:
+            raise (OverflowError if expression.has_euler else ValueError)("not a number")
+        value = expression.value()
+    except (ValueError, IndexError):
+        # Plain "pi", "binom" and "e" also occur in prose ("spin", "the binomial theorem", "option e").
+        if not euler_in_both and not any(mark in answer for mark in ("sqrt", "√", r"\pi", "π")):
+            return parse_number(text)
+        return False
+    except (ZeroDivisionError, OverflowError):
         return None
+    return value if math.isfinite(value) else None
 
 
 def _numeric_answer(value: Any, mode: str) -> str:
@@ -730,7 +864,8 @@ def _numeric_values(reference: str, text: str):
     if powers is not None:
         return powers
     # If either side is unsupported, both keep the last-number extraction so equal answers still match.
-    want, got = _root_or_pi_number(reference), _root_or_pi_number(text)
+    both = bool(_EULER.search(reference) and _EULER.search(text))
+    want, got = _root_or_pi_number(reference, both), _root_or_pi_number(text, both)
     if want is False or got is False:
         return parse_number(reference), parse_number(text)
     return want, got
@@ -811,6 +946,9 @@ def _exact_match(spec: dict) -> Callable:
 
 def _uses_scientific_notation(text: str) -> bool:
     """Only the number being graded counts, not earlier steps in the solution."""
+    # The word "e" beside a plain number does not count.
+    if _EULER.search(text) and _root_or_pi_number(text) not in (False, parse_number(text)):
+        return True
     last = _last_number_text(text.replace("\N{MINUS SIGN}", "-"))
     if last and "e" in last.lower():
         return True
@@ -1235,11 +1373,15 @@ def resolve_columns(
                 names.append(_AutoReference("ground_truth"))
             if _nested_answer((first_row or {}).get("reward_model")) is not None:
                 names.append("reward_model")
+            spec = (first_row or {}).get("reward_spec")
+            if _rule_answer(spec) is not None:
+                names.append(_AutoRule("reward_spec"))
             # A rollout next to a grading spec isn't a reference.
             if (
                 prompt == "prompt"
                 and "completion" in columns
                 and not ("ground_truth" in columns or "reward_model" in columns)
+                and not (isinstance(spec, dict) and spec.get("method") in ("rule", "reward_model"))
             ):
                 names.append(_AutoCompletion("completion"))
             # AQuA-RAT keeps the letter of the right option in "correct".
@@ -1633,7 +1775,7 @@ def _first_prompt_row(dataset, column: str) -> Optional[dict]:
 
     if not len(dataset):
         return None
-    fields = {column, "answers", "ground_truth", "reward_model"}
+    fields = {column, "answers", "ground_truth", "reward_model", "reward_spec"}
     fields.update(prefix for prefix, prompt in _PROMPT_PAIRS if prompt == column)
     sample = dataset.select_columns([c for c in dataset.column_names if c in fields])
     first = sample[0]

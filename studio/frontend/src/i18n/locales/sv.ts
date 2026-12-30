@@ -852,6 +852,7 @@ export const sv = {
     ask: "{tool} vill ansluta till {host}.",
     upload: "{tool} har skickat {size} till {host} och vill skicka mer.",
     page: "Modellen vill öppna {host}.",
+    pickSites: "Tillåt för det här meddelandet:",
     allow: "Tillåt i den här chatten",
     always: "Tillåt alltid",
     deny: "Neka",
@@ -2889,8 +2890,16 @@ export const sv = {
           "Lägre gränser använder mindre minne. Inspelningar som inte ryms behöver en högre gräns eller Auto. Gäller Qwen3-ASR i Röst och Transkribera.",
         sttContextTokens: "{count} token",
         sttDeviceAuto: "GPU när tillgänglig",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU-RAM",
-        sttDeviceAutoDescription: "Använd GPU:n om det finns en, annars CPU:n.",
+        sttDeviceAutoDescription:
+          "Använd GPU:n om det finns plats bredvid chattmodellen, annars CPU:n.",
+        sttDeviceGpuDescription:
+          "Använd alltid GPU:n. Om chattmodellen redan fyller den blir chatten mycket långsammare.",
+        sttDeviceBesideChat:
+          "Körs på CPU:n tills vidare, eftersom chattmodellen använder GPU-minnet. Välj GPU för att ändra det.",
+        sttDeviceSlowOnCpu:
+          "Den här modellen är långsam på en CPU och kan ta flera gånger inspelningens längd. En mindre är mycket snabbare.",
         sttDeviceCpuDescription:
           "Behåll modellen i systemets RAM. Transkriberingen går långsammare, men inget GPU-minne används.",
         sttModelSearchPlaceholder: "Sök efter valfri modell på HF",
@@ -3118,6 +3127,7 @@ export const sv = {
         datasetsDescription: "Förbered Datasets och dess beroenden för förhandsvisningar och bearbetning.",
         mediaLabel: "Bild- och videomodeller",
         mediaDescription: "Förbered Diffusers och delade modellberoenden.",
+        mediaAutomatic: "På automatiskt eftersom en bild- eller videomodell har lästs in under de senaste 14 dagarna.",
         advanced: "Avancerat",
         quantizationLabel: "Förkontroller för bildkvantisering",
         quantizationDescription: "Kontrollera stödet innan en kvantiserad bildmodell läses in för första gången. Kan tillfälligt öka RAM-användningen.",
@@ -9853,6 +9863,9 @@ export const sv = {
       updating: "Uppdaterar…",
     },
     deleteImpact: {
+      localCounting: "Kontrollerar vilka filer som hör till modellen…",
+      localFiles: "Filer som tas bort: {count} ({size})",
+      localKept: "Hör inte till modellen och blir kvar i mappen: {names}",
       namesPair: "{first} och {second}",
       namesMore: "{first}, {second} och {count} till",
       blocked: "Det här är delade resurser som {models} fortfarande behöver, så de kan inte tas bort än. Ta bort de modellerna först.",

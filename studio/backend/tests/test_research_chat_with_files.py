@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from bisect import bisect_left
 from types import SimpleNamespace
 
@@ -436,7 +437,43 @@ def test_a_file_no_search_found_is_still_read_and_listed(research_home, monkeypa
         assert [n for n in range(1, 5) if f"[Document: lease.pdf, p. {n}]" not in catalog] == []
         assert "no document sources gathered" not in catalog
     assert run["report"] == cited
-    assert [source["filename"] for source in run["documentSources"]] == ["lease.pdf"]
+    listed = [(source["filename"], source["page"]) for source in run["documentSources"]]
+    assert listed == [("lease.pdf", 3)]
+
+
+@pytest.mark.parametrize("cites, listed", [("[Document: lease.pdf, p. 3]", [1, 3]), ("", [1])])
+def test_a_page_the_report_cites_is_listed_beside_the_one_a_search_found(
+    research_home, monkeypatch, cites, listed
+):
+    _add_file()
+    report = f"## Findings\n\nThe tenant owes 370 pounds {cites}.".replace(" .", ".")
+    _, run, _ = _run(monkeypatch, 65_536, found = _found(count = 1), report = report)
+
+    assert sorted(source["page"] for source in run["documentSources"]) == listed
+
+
+@pytest.mark.parametrize(
+    "files, note",
+    [
+        ({"lease.pdf": CLAUSES}, "Read only in part, because of length: `lease.pdf`"),
+        (
+            {"a.pdf": CLAUSES[:4], "b.pdf": CLAUSES[8:]},
+            "Only searched, not read in full, because of length: `b.pdf`",
+        ),
+    ],
+)
+def test_refused_files_are_halved_and_named_once(research_home, monkeypatch, files, note):
+    for name, clauses in files.items():
+        _add_file(name, clauses)
+
+    def refuse(phase, messages):
+        if CLAUSES[8] in messages[-1]["content"]:
+            raise RuntimeError("context exceeded")
+
+    prompts, run, _ = _run(monkeypatch, 65_536, found = [], web = "No results found.", refuse = refuse)
+
+    assert _missing(prompts, "synthesis", CLAUSES[:4]) == []
+    assert run["report"] == f"{REPORT}\n\n*{note}*"
 
 
 @pytest.mark.parametrize("context_length", [None, 16_384, 65_536])
@@ -565,3 +602,141 @@ def test_a_resumed_run_reads_the_file_whole(research_home, monkeypatch):
     for messages in prompts["synthesis"]:
         assert all(messages[-1]["content"].count(clause) == 1 for clause in CLAUSES)
     assert run["report"] == REPORT
+
+
+def _tokenizer(monkeypatch, chars_per_token = 6):
+    from routes import inference
+
+    counted = []
+
+    def count_chat_tokens(messages, *args, **kwargs):
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        text = "".join(message["content"] for message in messages)
+        counted.append(text)
+        return len(text) // chars_per_token
+
+    llama = SimpleNamespace(is_loaded = True, count_chat_tokens = count_chat_tokens)
+    monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: llama)
+    return counted
+
+
+def test_a_long_file_the_tokenizer_admits_leaves_room_for_the_web_and_the_answer(
+    research_home, monkeypatch
+):
+    from core import research_runs as worker
+
+    clauses = [f"Clause {n}. " + "alpha beta " * 180 for n in range(226)]
+    counted = _tokenizer(monkeypatch)
+    _add_file(clauses = clauses)
+    prompts, _, _ = _run(monkeypatch, 131_072, found = [])
+
+    assert len(counted) == 1
+    local, provider = {"model": "local-model"}, {"providerType": "openai"}
+    for phase, wanted in (
+        ("synthesis_audit", worker._SYNTHESIS_AUDIT_MAX_TOKENS),
+        ("synthesis", worker._SYNTHESIS_MAX_TOKENS),
+    ):
+        messages = prompts[phase][-1]
+        assert len(_text(prompts, phase)) > 450_000
+        assert _missing(prompts, phase, clauses) == []
+        assert "tenancy law" in _text(prompts, phase)
+        assert worker._resolve_max_tokens(wanted, local, messages) == wanted
+        assert worker._resolve_max_tokens(wanted, provider, messages) == 1
+
+
+def test_a_call_counts_a_long_prompt_off_the_event_loop_and_a_short_one_not_at_all(monkeypatch):
+    from core import research_runs as worker
+
+    counted = _tokenizer(monkeypatch)
+    supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))
+    sent = []
+
+    def serve(request):
+        sent.append(json.loads(request.content)["max_tokens"])
+        done = {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+        return httpx.Response(200, text = f"data: {json.dumps(done)}\n\ndata: [DONE]\n\n")
+
+    async def noop(*args, **kwargs):
+        pass
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        worker.httpx,
+        "AsyncClient",
+        lambda **kwargs: client(transport = httpx.MockTransport(serve), **kwargs),
+    )
+    monkeypatch.setattr(supervisor, "_check_active", noop)
+    monkeypatch.setattr(supervisor, "_note_phase", noop)
+    monkeypatch.setattr(worker, "_loaded_context_length", lambda _inference = None: 131_072)
+    monkeypatch.setattr(worker.auth_storage, "create_api_key", lambda **kwargs: ("key", {"id": 1}))
+    monkeypatch.setattr(worker.auth_storage, "revoke_internal_api_key", lambda _id: None)
+    run = {
+        "id": "run-1",
+        "ownerSubject": "alice",
+        "config": {"model": "local-model", "budgets": {"modelTimeoutSeconds": 10}},
+    }
+    for size in (3_000, 450_000):
+        asyncio.run(
+            supervisor._stream_completion(
+                run,
+                [{"role": "user", "content": "a" * size}],
+                report_progress = False,
+                phase = "synthesis",
+                max_tokens = 16_384,
+            )
+        )
+
+    assert sent == [16_384, 16_384]
+    assert [len(text) for text in counted] == [450_000]
+
+
+def test_stop_ends_the_wait_for_a_slow_token_count(research_home, monkeypatch):
+    from core import research_runs as worker
+
+    supervisors, counted, release = [], [], threading.Event()
+    init = worker.ResearchSupervisor.__init__
+    monkeypatch.setattr(
+        worker.ResearchSupervisor,
+        "__init__",
+        lambda self, app: (init(self, app), supervisors.append(self))[0],
+    )
+
+    def slow(text, _inference):
+        counted.append(text)
+        supervisors[0].cancel("run-1")
+        # Far above the 0.2 s poll; the timer frees the thread so that asyncio.run can end.
+        threading.Timer(2, release.set).start()
+        release.wait(30)
+        counted.append("done")
+        return 1
+
+    monkeypatch.setattr(worker, "_document_cost", slow)
+    for name in ("a.pdf", "b.pdf", "c.pdf"):
+        _add_file(name)
+    prompts, _, _ = _run(monkeypatch, 65_536, status = "cancelled")
+
+    assert len(counted) == 2
+    assert "synthesis_audit" not in prompts
+
+
+def test_tokens_are_counted_by_the_model_the_run_uses(monkeypatch):
+    from core import research_runs as worker
+    from core.inference import model_slots
+    from core.inference.orchestrator import routed_slot
+    from routes import inference as routes
+
+    class Backend:
+        is_loaded = True
+
+        def count_chat_tokens(self, _messages):
+            return 900 if routed_slot.get() == "kept" else 10
+
+    monkeypatch.setattr(routes, "get_llama_cpp_backend", Backend)
+    monkeypatch.setattr(model_slots, "visible", lambda: ["kept"])
+    monkeypatch.setattr(
+        model_slots, "serving_slot", lambda model, _kept, _ok: "kept" if model == "extra" else None
+    )
+    messages = [{"role": "user", "content": "hi"}]
+    assert worker._local_prompt_tokens(messages, {"model": "extra"}) == 900
+    assert worker._local_prompt_tokens(messages, {"model": "main"}) == 10

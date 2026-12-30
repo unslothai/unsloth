@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import torch
+from accelerate.utils import recursively_apply
 from transformers import Trainer, TrainingArguments
 from transformers.training_args import ParallelMode
 
@@ -1266,6 +1267,56 @@ class DecisionTrainer(Trainer):
             if permute:
                 collator.permute_fields = True
 
+    _gathers_loss, _batch_questions = False, None
+
+    def prediction_step(self, model, inputs, *args, **kwargs):
+        self._batch_questions = [len(record.questions) for record in inputs.get("records", ())]
+        step = super().prediction_step(model, inputs, *args, **kwargs)
+        self._gathers_loss = step[0] is not None
+        return step
+
+    def _gather_questions(self, value):
+        accelerator, questions = self.accelerator, self._batch_questions
+        if accelerator.num_processes == 1:
+            return accelerator.gather(value)
+
+        def sizes(count):
+            return accelerator.gather(torch.tensor([count], device = accelerator.device)).tolist()
+
+        keep, state = len(questions), accelerator.gradient_state
+        before = sum(sizes(keep)[: accelerator.process_index])
+        if state.end_of_dataloader and state.remainder > 0:
+            keep = min(keep, max(state.remainder - before, 0))
+        kept_rows = {sum(questions): sum(questions[:keep]), len(questions): keep}
+
+        def gather(tensor):
+            if not tensor.ndim:
+                return accelerator.gather(tensor)
+            tensor = tensor[: kept_rows.get(len(tensor), len(tensor))]
+            rows = sizes(len(tensor))
+            padded = accelerator.gather(accelerator.pad_across_processes(tensor, dim = 0))
+            return torch.cat([part[:n] for part, n in zip(padded.chunk(len(rows)), rows)])
+
+        return recursively_apply(gather, value, error_on_other_type = True)
+
+    def evaluation_loop(self, *args, **kwargs):
+        if not getattr(self.model, "is_clef", False):
+            return super().evaluation_loop(*args, **kwargs)
+        trimmed = self.gather_function
+
+        def gather(value):
+            # Trainer trims to records: fits the loss, not Clef logits (one row per question).
+            if self._gathers_loss or self._batch_questions is None:
+                self._gathers_loss = False
+                return trimmed(value)
+            return self._gather_questions(value)
+
+        self.gather_function = gather
+        try:
+            return super().evaluation_loop(*args, **kwargs)
+        finally:
+            self.gather_function = trimmed
+
     def evaluate(self, *args, **kwargs):
         with self._dataset_field_order():
             return super().evaluate(*args, **kwargs)
@@ -1712,7 +1763,11 @@ class FastDecisionModel:
             )
         from peft import LoraConfig, get_peft_model
         from transformers import set_seed
+        from ._utils import _save_new_tokens, _train_embedding_in_float32
 
+        modules_to_save = _save_new_tokens(
+            model.encoder, modules_to_save, kwargs.get("trainable_token_indices")
+        )
         if random_state is not None:
             set_seed(random_state)
         model.encoder = get_peft_model(
@@ -1733,6 +1788,7 @@ class FastDecisionModel:
                 **kwargs,
             ),
         )
+        _train_embedding_in_float32(model.encoder)
         _lean_lora(model.encoder)
         _gradient_checkpointing(model, use_gradient_checkpointing)
         return model

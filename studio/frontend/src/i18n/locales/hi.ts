@@ -826,6 +826,7 @@ export const hi = {
     ask: "{tool} {host} से कनेक्ट होना चाहता है।",
     upload: "{tool} ने {host} को {size} भेजा है और और भेजना चाहता है।",
     page: "मॉडल {host} खोलना चाहता है।",
+    pickSites: "इस संदेश के लिए अनुमति दें:",
     allow: "इस चैट में अनुमति दें",
     always: "हमेशा अनुमति दें",
     deny: "अस्वीकार करें",
@@ -2786,9 +2787,16 @@ export const hi = {
           "छट सम कम ममर इसमल करत ह। सम म न समन वल रकरग क लए सम बढए य “सचलत” चन। “आवज” और “टसकइब” म Qwen3-ASR पर लग हत ह।",
         sttContextTokens: "{count} टकन",
         sttDeviceAuto: "उपलब्ध होने पर GPU",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU RAM",
         sttDeviceAutoDescription:
-          "GPU उपलब्ध हो तो उसका उपयोग करें, अन्यथा CPU का।",
+          "चैट मॉडल के साथ जगह हो तो GPU का उपयोग करें, अन्यथा CPU का।",
+        sttDeviceGpuDescription:
+          "हमेशा GPU का उपयोग करें। अगर चैट मॉडल उसे पहले से भर चुका है, तो चैट बहुत धीमी हो जाती है।",
+        sttDeviceBesideChat:
+          "फ़िलहाल CPU पर चल रहा है, क्योंकि चैट मॉडल GPU मेमोरी का उपयोग कर रहा है। इसे बदलने के लिए GPU चुनें।",
+        sttDeviceSlowOnCpu:
+          "यह मॉडल CPU पर धीमा है और रिकॉर्डिंग की लंबाई से कई गुना समय ले सकता है। छोटा मॉडल काफ़ी तेज़ है।",
         sttDeviceCpuDescription:
           "मॉडल को सिस्टम RAM में रखें। ट्रांसक्रिप्शन धीमा होगा, पर GPU मेमोरी नहीं लगेगी।",
         sttModelSearchPlaceholder: "मॉडल खोजें",
@@ -3015,6 +3023,7 @@ export const hi = {
         datasetsDescription: "प्रीव्यू और प्रोसेसिंग के लिए Datasets और उसकी डिपेंडेंसी तैयार करें।",
         mediaLabel: "इमेज और वीडियो मॉडल",
         mediaDescription: "Diffusers और मॉडलों की साझा डिपेंडेंसी तैयार करें।",
+        mediaAutomatic: "अपने आप चालू है, क्योंकि पिछले 14 दिनों में कोई इमेज या वीडियो मॉडल लोड किया गया था।",
         advanced: "उन्नत",
         quantizationLabel: "इमेज क्वांटाइज़ेशन की पूर्व-जाँच",
         quantizationDescription: "क्वांटाइज़्ड इमेज मॉडल को पहली बार लोड करने से पहले समर्थन की जाँच करें। इससे RAM का उपयोग थोड़ी देर के लिए बढ़ सकता है।",
@@ -9620,6 +9629,9 @@ export const hi = {
       updating: "अपडेट हो रहा है…",
     },
     deleteImpact: {
+      localCounting: "जाँच हो रही है कि कौन सी फ़ाइलें इस मॉडल की हैं…",
+      localFiles: "हटाई जाने वाली फ़ाइलें: {count} ({size})",
+      localKept: "इस मॉडल का हिस्सा नहीं, फ़ोल्डर में रहेगा: {names}",
       namesPair: "{first} और {second}",
       namesMore: "{first}, {second} और {count} अन्य",
       blocked: "ये साझा एसेट हैं जिनकी {models} को अब भी ज़रूरत है, इसलिए इन्हें अभी हटाया नहीं जा सकता। पहले उन मॉडल को हटाएँ।",

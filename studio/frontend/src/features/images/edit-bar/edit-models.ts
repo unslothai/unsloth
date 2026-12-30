@@ -39,8 +39,10 @@ export function editWorkflow(workflows: readonly string[] | null | undefined): E
   return workflows?.includes("edit") ? "edit" : workflows?.includes("reference") ? "reference" : null;
 }
 
+const splitsIntoLayers = (family: string | null | undefined) => family === "qwen-image-layered";
+
 function loadedModel(status: DiffusionStatus | null): EditModel | null {
-  if (!status?.loaded || status.yours === false || !editWorkflow(status.workflows)) return null;
+  if (!status?.loaded || status.yours === false || !editWorkflow(status.workflows) || splitsIntoLayers(status.family)) return null;
   const { name = "", quant = null } = loadedMediaName(status) ?? {};
   return { kind: "loaded", id: `local:${status.repo_id}:${status.gguf_filename ?? ""}`, label: name, detail: quant, status };
 }
@@ -60,7 +62,7 @@ export function editModels(
         return { kind: "downloaded", id: `local:${source.model_path}:${source.gguf_filename ?? ""}`, label: name, detail: quant, source };
       }),
     ...connected
-      .filter((model) => !model.remote || editWorkflow(model.remote.workflows))
+      .filter(({ remote }) => !remote || (editWorkflow(remote.workflows) && !splitsIntoLayers(remote.family)))
       .map((source): EditModel => ({
         kind: "connected",
         id: connectedModelId(source),

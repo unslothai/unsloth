@@ -190,6 +190,15 @@ def _save(load: _Load) -> None:
         pass
 
 
+def loaded_within(days: float) -> bool:
+    now = time.time()
+    with contextlib.suppress(OSError):
+        for record in _record_path("images", "").parent.glob("*.json"):
+            if now - record.stat().st_mtime <= days * 86400:
+                return True
+    return False
+
+
 def recorded_files(kind: str, account: Optional[str] = None) -> list[str]:
     try:
         target = _record_path(kind, _account_here() if account is None else account)
@@ -225,6 +234,21 @@ def _linux_mount(path: str) -> tuple[str, str]:
             if inside and len(mount) >= len(best):
                 best, source, kind = mount, parts[0], parts[2]
     return source, kind
+
+
+def on_network_drive(path: str) -> bool:
+    try:
+        if sys.platform == "darwin":
+            import psutil
+
+            mounts = [(m.mountpoint, m.fstype) for m in psutil.disk_partitions(all = True)]
+            inside = [m for m in mounts if path.startswith(m[0].rstrip("/") + "/")]
+            kind = max(inside, key = lambda m: len(m[0]))[1]
+            return kind in ("nfs", "smbfs", "afpfs", "webdav") or "fuse" in kind
+        kind = _linux_mount(path)[1]
+        return kind != "zfs" and (kind in _NETWORK_FILESYSTEMS or kind.startswith("fuse."))
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def _linux_drive_is_fast(path: str) -> bool:

@@ -888,6 +888,7 @@ export const id = {
     ask: "{tool} ingin terhubung ke {host}.",
     upload: "{tool} telah mengirim {size} ke {host} dan ingin mengirim lagi.",
     page: "Model ingin membuka {host}.",
+    pickSites: "Izinkan untuk pesan ini:",
     allow: "Izinkan di obrolan ini",
     always: "Selalu izinkan",
     deny: "Tolak",
@@ -2952,8 +2953,16 @@ export const id = {
           "Batas yang lebih kecil menggunakan lebih sedikit memori. Rekaman yang tidak muat memerlukan batas lebih tinggi atau Otomatis. Berlaku untuk Qwen3-ASR di Suara dan Transkripsikan.",
         sttContextTokens: "{count} token",
         sttDeviceAuto: "GPU jika tersedia",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM CPU",
-        sttDeviceAutoDescription: "Gunakan GPU jika ada, dan CPU jika tidak.",
+        sttDeviceAutoDescription:
+          "Gunakan GPU jika masih ada ruang di samping model obrolan, dan CPU jika tidak.",
+        sttDeviceGpuDescription:
+          "Selalu gunakan GPU. Jika model obrolan sudah memenuhinya, obrolan menjadi jauh lebih lambat.",
+        sttDeviceBesideChat:
+          "Untuk saat ini berjalan di CPU karena model obrolan memakai memori GPU. Pilih GPU untuk mengubahnya.",
+        sttDeviceSlowOnCpu:
+          "Model ini lambat di CPU dan bisa memakan waktu beberapa kali durasi rekaman. Model yang lebih kecil jauh lebih cepat.",
         sttDeviceCpuDescription:
           "Simpan model di RAM sistem. Transkripsi lebih lambat, tetapi memori GPU tidak digunakan.",
         sttModelSearchPlaceholder: "Cari model apa pun di HF",
@@ -3180,6 +3189,7 @@ export const id = {
         datasetsDescription: "Siapkan Datasets dan dependensinya untuk pratinjau dan pemrosesan.",
         mediaLabel: "Model gambar dan video",
         mediaDescription: "Siapkan Diffusers dan dependensi yang digunakan bersama oleh model.",
+        mediaAutomatic: "Aktif otomatis karena model gambar atau video dimuat dalam 14 hari terakhir.",
         advanced: "Lanjutan",
         quantizationLabel: "Pemeriksaan awal kuantisasi gambar",
         quantizationDescription: "Periksa dukungan sebelum pertama kali memuat model gambar terkuantisasi. Dapat meningkatkan penggunaan RAM untuk sementara.",
@@ -10013,6 +10023,9 @@ export const id = {
       updating: "Memperbarui…",
     },
     deleteImpact: {
+      localCounting: "Memeriksa file yang termasuk model ini…",
+      localFiles: "File yang akan dihapus: {count} ({size})",
+      localKept: "Bukan bagian dari model ini, tetap di folder: {names}",
       namesPair: "{first} dan {second}",
       namesMore: "{first}, {second}, dan {count} lainnya",
       blocked: "Ini adalah aset bersama yang masih diperlukan oleh {models}, sehingga belum dapat dihapus. Hapus model tersebut terlebih dahulu.",

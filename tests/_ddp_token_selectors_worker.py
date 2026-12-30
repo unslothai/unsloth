@@ -31,6 +31,19 @@ class Indexer(nn.Module):
         return (self.q_proj(x) @ self.k_proj(x).transpose(-1, -2)).topk(2, dim = -1).indices
 
 
+class Router(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.weight = nn.Parameter(torch.randn(4, 16))
+        self.e_score_correction_bias = nn.Parameter(torch.zeros(4))
+        self.expert_bias = nn.Parameter(torch.zeros(4))
+
+    def forward(self, x):
+        scores = torch.sigmoid(x @ self.weight.T)
+        index = (scores + self.e_score_correction_bias + self.expert_bias).topk(2, dim = -1).indices
+        return x * scores.gather(-1, index).sum(-1, keepdim = True)
+
+
 class Attention(GradientCheckpointingLayer):
     def __init__(self):
         super().__init__()
@@ -40,8 +53,11 @@ class Attention(GradientCheckpointingLayer):
         self.k_norm = nn.LayerNorm(16)
         self.indexer = Indexer()
         self.is_kv_shared_layer = self.reuses_kv = False
+        self.gate = None
 
     def forward(self, x):
+        if self.gate is not None:
+            x = self.gate(x)
         if self.reuses_kv:
             return self.q_proj(x)
         scores = self.q_proj(x) @ self.k_norm(self.k_proj(x)).transpose(-1, -2)
@@ -86,6 +102,10 @@ def main(mode, out_dir):
     config = LlamaConfig(vocab_size = 64, hidden_size = 16, num_hidden_layers = 2, num_attention_heads = 1)
     model = SparseForCausalLM(config)
     unused = (".indexer.",)
+    if mode.startswith("router_bias"):
+        for layer in model.layers:
+            layer.gate = Router()
+        unused += (".e_score_correction_bias", ".expert_bias")
     if mode.startswith("shared_kv"):
         model.layers[1].is_kv_shared_layer = True
         # Without a cache, older transformers versions run the layer's own weights after all.

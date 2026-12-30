@@ -40,6 +40,12 @@ const from = runtimeHook.indexOf("const reopensNativeFile =");
 const to = runtimeHook.indexOf("if (adoptOnly) {\n        if (modelSelectionIntentEpoch", from);
 assert.ok(from !== -1 && to !== -1, "the adopt block moved; follow it here");
 const adoptBlock = stripTypeScriptTypes(`const run = async () => {${runtimeHook.slice(from, to)}return budgetOnly;};`);
+const accessFrom = runtimeHook.indexOf("const fileAccessByLoad =");
+const accessTo = runtimeHook.indexOf("type PendingReplacementRollback", accessFrom);
+assert.ok(accessFrom !== -1 && accessTo > accessFrom, "the file access map moved; follow it here");
+const newFileAccess = new Function(
+  `${stripTypeScriptTypes(runtimeHook.slice(accessFrom, accessTo))}return { fileAccessByLoad, rememberFileAccess, NO_FILE_ACCESS };`,
+);
 
 type Options = {
   adoptOnly?: boolean;
@@ -49,11 +55,15 @@ type Options = {
   reloadHint?: boolean;
   config?: Record<string, unknown>;
   selected?: { id: string; quant: string };
+  opened?: string;
+  fileToken?: string | null;
+  fileAccessByLoad?: Map<string, unknown>;
 };
 
 async function select(t: TestContext, options: Options = {}) {
   const { adoptOnly = true, status, reloadHint = false, config } = options;
   const selected = options.selected ?? { id: OTHER, quant: QUANT };
+  const { opened = MODEL, fileToken = "picked-file", fileAccessByLoad = new Map() } = options;
   storage.clear();
   storage.set("unsloth_chat_settings_imported_to_studio_db", "true");
   settingsHttp.settings = { rememberParamsPerModel: false };
@@ -67,14 +77,17 @@ async function select(t: TestContext, options: Options = {}) {
   const store = runtime.useChatRuntimeStore;
   await store.getState().hydratePersistedSettings();
   store.getState().setCheckpoint(selected.id, selected.quant);
-  store.setState({ activeNativePathToken: "picked-file", activeNativePathExpiresAtMs: 1 });
+  store.setState({
+    activeNativePathToken: fileToken,
+    activeNativePathExpiresAtMs: fileToken ? 1 : null,
+  });
 
   let reads = 0;
   let flagReads = 0;
   const scope = {
     adoptOnly,
-    modelId: MODEL,
-    loadPath: MODEL,
+    modelId: opened,
+    loadPath: opened,
     ggufVariant: QUANT,
     forceReload: options.forceReload ?? false,
     nativePathToken: null,
@@ -91,9 +104,11 @@ async function select(t: TestContext, options: Options = {}) {
     defaultInferenceParams: { maxSeqLength: 4096 },
     useChatRuntimeStore: store,
     usePlatformStore: { getState: () => ({}) },
-    servedCheckpoint: () => MODEL,
+    fileAccessByLoad,
+    NO_FILE_ACCESS: newFileAccess().NO_FILE_ACCESS,
+    servedCheckpoint: () => opened,
     getInferenceStatus: async () => ({
-      ...RUNNING, ...status, ...(reads++ ? options.confirmed : undefined),
+      ...RUNNING, active_model: opened, ...status, ...(reads++ ? options.confirmed : undefined),
     }),
     ensureGpuDeviceCache: async () => {},
     loadManagedLlamaFlags: async () => { flagReads++; return null; },
@@ -131,10 +146,11 @@ async function select(t: TestContext, options: Options = {}) {
   const state = store.getState();
   return {
     budgetOnly,
-    adopted: state.params.checkpoint === MODEL,
+    adopted: state.params.checkpoint === opened,
     flagReads,
     gpus: state.selectedGpuIds,
     fileToken: state.activeNativePathToken,
+    expires: state.activeNativePathExpiresAtMs,
   };
 }
 
@@ -188,5 +204,50 @@ test("a model that is already running does not inherit the previous model's file
     assert.equal((await select(t, { adoptOnly, selected: otherQuant })).fileToken, null);
     const sameModel = { id: MODEL, quant: QUANT };
     assert.equal((await select(t, { adoptOnly, selected: sameModel })).fileToken, "picked-file");
+  }
+});
+
+test("going back to a dropped file's chat keeps that file for Reload", async (t) => {
+  const { fileAccessByLoad, rememberFileAccess } = newFileAccess();
+  rememberFileAccess("load-1", "first-file", 4_000_000_000_000);
+  rememberFileAccess("load-2", "second-file", null);
+  rememberFileAccess(null, "no-load", 1);
+  rememberFileAccess("load-3", null, 1);
+  assert.equal(fileAccessByLoad.size, 2);
+  for (const adoptOnly of [true, false]) {
+    const open = async (opened: string, native_load_id: string | null) => {
+      const status = { native_load_id, active_model: native_load_id ? "my-model.gguf" : opened };
+      const back = await select(t, { adoptOnly, fileAccessByLoad, opened, status, fileToken: null });
+      return [back.fileToken, back.expires];
+    };
+    assert.deepEqual(await open("my-model.gguf", "load-1"), ["first-file", 4_000_000_000_000]);
+    assert.deepEqual(await open("my-model.gguf", "load-2"), ["second-file", null]);
+    assert.deepEqual(await open("load-2", "load-2"), ["second-file", null]);
+    assert.deepEqual(await open("load-1", "load-2"), [null, null]);
+    assert.deepEqual(await open("my-model.gguf", "load-3"), [null, null]);
+    assert.deepEqual(await open(MODEL, null), [null, null]);
+  }
+});
+
+test("a load this window did not start keeps the file of the model already selected", async (t) => {
+  const selected = { id: MODEL, quant: QUANT };
+  for (const adoptOnly of [true, false]) {
+    const same = await select(t, { adoptOnly, selected, status: { native_load_id: "elsewhere" } });
+    assert.equal(same.fileToken, "picked-file");
+    const other = await select(t, { adoptOnly, status: { native_load_id: "elsewhere" } });
+    assert.equal(other.fileToken, null);
+  }
+});
+
+test("a load and a rollback both remember the dropped file under the new load", () => {
+  assert.match(runtimeHook, /rememberFileAccess\(\s*loadResponse\.native_load_id,\s*nativePathToken,/);
+  assert.match(runtimeHook, /rememberFileAccess\(\s*rollbackResponse\.native_load_id,\s*previousActiveNativePathToken,/);
+});
+
+test("a status refresh keeps a selected native slot distinct from its namesake", async () => {
+  const { resolveInferenceCheckpointId } = await import(srcUrl("lib/apply-inference-status-to-store.ts"));
+  const status = { ...RUNNING, active_model: "my-model (2).gguf", native_load_id: "load-2" };
+  for (const serving_checkpoints of [[status.active_model, "my-model.gguf"], [status.active_model]]) {
+    assert.equal(resolveInferenceCheckpointId({ ...status, serving_checkpoints }), status.active_model);
   }
 });

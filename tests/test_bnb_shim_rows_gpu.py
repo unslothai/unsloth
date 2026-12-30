@@ -231,6 +231,34 @@ def test_fast_linear_forward_stand_in_stops_at_the_rule_rows():
         assert err < 2**-7, (M, err)
 
 
+def test_two_to_four_answers_keep_one_launch_with_the_helper_in_python():
+    # Without a C compiler Triton was off, and these rows took the one launch.
+    out = run(
+        """
+        import types
+        major, minor = torch.cuda.get_device_capability()
+        assert 10 * major + minor in U._SHIM_ONE_LAUNCH
+        lin = bnb.nn.Linear4bit(1152, 1024, bias = False, compute_dtype = dtype, quant_type = "nf4").to(dtype).cuda()
+        res = {}
+        for helper in (None, types.SimpleNamespace(IN_USE = False), types.SimpleNamespace(IN_USE = True)):
+            U._DRIVER["helper"] = helper
+            for M in (1, 2, 3, 4):
+                X = torch.randn(M, 1, 1152, dtype = dtype, device = "cuda")
+                before = U.SHIM_ROWS_STATS["one"]
+                with torch.inference_mode():
+                    y = U.fast_linear_forward(lin, X)
+                ref = reference(X, lin.weight.data, lin.weight.quant_state)
+                err = float((y.reshape(M, -1).float() - ref).abs().max() / ref.abs().max())
+                res[f"{getattr(helper, 'IN_USE', None)} {M}"] = [U.SHIM_ROWS_STATS["one"] - before, err, U._gemv_rows_cap(X.device)]
+        print("OUT " + json.dumps(res))
+        """
+    )
+    for case, (took, err, cap) in out.items():
+        in_use, rows = case.split()
+        assert took == int(rows != "1" and (in_use == "True" or int(rows) > cap)), (case, took, cap)
+        assert err < 2**-6, (case, err)
+
+
 def test_fast_linear_forward_answers_several_prompts_in_one_launch():
     # Unsloth's own decode loop does not call the layer: 5 and more prompts were dequantized here.
     out = run(

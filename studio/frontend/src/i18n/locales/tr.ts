@@ -888,6 +888,7 @@ export const tr = {
     ask: "{tool}, {host} adresine bağlanmak istiyor.",
     upload: "{tool}, {host} adresine {size} gönderdi ve daha fazlasını göndermek istiyor.",
     page: "Model {host} adresini açmak istiyor.",
+    pickSites: "Bu mesaj için izin ver:",
     allow: "Bu sohbette izin ver",
     always: "Her zaman izin ver",
     deny: "Reddet",
@@ -2946,8 +2947,16 @@ export const tr = {
           "Daha küçük sınırlar daha az bellek kullanır. Sığmayan kayıtlar daha yüksek bir sınır veya Otomatik gerektirir. Ses ve Yazıya dök bölümlerindeki Qwen3-ASR için geçerlidir.",
         sttContextTokens: "{count} token",
         sttDeviceAuto: "Varsa GPU",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU RAM",
-        sttDeviceAutoDescription: "Varsa GPU'yu, yoksa CPU'yu kullanın.",
+        sttDeviceAutoDescription:
+          "Sohbet modelinin yanında yer varsa GPU'yu, yoksa CPU'yu kullanın.",
+        sttDeviceGpuDescription:
+          "Her zaman GPU'yu kullanın. Sohbet modeli GPU'yu zaten dolduruyorsa sohbet çok yavaşlar.",
+        sttDeviceBesideChat:
+          "GPU belleğini sohbet modeli kullandığı için şimdilik CPU'da çalışıyor. Değiştirmek için GPU'yu seçin.",
+        sttDeviceSlowOnCpu:
+          "Bu model CPU'da yavaştır ve kaydın süresinin birkaç katı kadar sürebilir. Daha küçük bir model çok daha hızlıdır.",
         sttDeviceCpuDescription:
           "Modeli sistem RAM'inde tutun. Metne dönüştürme daha yavaştır ancak GPU belleği kullanılmaz.",
         sttModelSearchPlaceholder: "HF'de herhangi bir modeli arayın",
@@ -3174,6 +3183,7 @@ export const tr = {
         datasetsDescription: "Önizleme ve işleme için Datasets'i ve bağımlılıklarını hazırlayın.",
         mediaLabel: "Görüntü ve video modelleri",
         mediaDescription: "Diffusers'ı ve ortak model bağımlılıklarını hazırlayın.",
+        mediaAutomatic: "Son 14 gün içinde bir görüntü veya video modeli yüklendiği için otomatik olarak açık.",
         advanced: "Gelişmiş",
         quantizationLabel: "Görüntü kuantizasyonu ön kontrolleri",
         quantizationDescription: "Kuantize edilmiş bir görüntü modeli ilk kez yüklenmeden önce desteği kontrol edin. RAM kullanımını kısa süreliğine artırabilir.",
@@ -10002,6 +10012,9 @@ export const tr = {
       updating: "Güncelleniyor…",
     },
     deleteImpact: {
+      localCounting: "Bu modele ait dosyalar kontrol ediliyor…",
+      localFiles: "Silinecek dosyalar: {count} ({size})",
+      localKept: "Bu modelin parçası değil, klasörde kalır: {names}",
       namesPair: "{first} ve {second}",
       namesMore: "{first}, {second} ve {count} tane daha",
       blocked: "Bunlar {models} için hâlâ gereken paylaşılan varlıklar, bu yüzden henüz kaldırılamaz. Önce o modelleri silin.",

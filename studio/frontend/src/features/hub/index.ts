@@ -72,6 +72,7 @@ export {
   type InventoryRow,
   type LocalDatasetInfo,
   type LocalInventoryRow,
+  type LocalDeleteResult,
   type LocalModelInfo,
   type LocalModelListResponse,
   type LocalSource,
@@ -180,9 +181,12 @@ export {
 } from "./catalog/download-card";
 export {
   DeleteImpactSummary,
+  LocalDeletePlanSummary,
   deleteConfirmGate,
   listedDependents,
+  localKeptLine,
   useDeleteImpact,
+  useLocalDeletePlan,
 } from "./catalog/delete-impact";
 export { HubOptionMenu, type HubOption } from "./catalog/hub-option-menu";
 export { DotTag } from "./catalog/dot-tag";

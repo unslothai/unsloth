@@ -172,6 +172,22 @@ def test_pictures_the_card_has_room_for_are_not_refused(on_card, card, pictures)
     assert backend._state.pipe.stores == [True]
 
 
+@pytest.mark.parametrize(
+    "card_mib, pictures, fits",
+    [(14_000, 3, False), (16_000, 3, True), (19_000, 5, False), (21_000, 5, True)],
+)
+def test_an_edit_that_keeps_all_on_the_card_needs_no_system_memory(
+    on_card, card_mib, pictures, fits
+):
+    backend = on_card(card_mib, ram = 2_000)
+    if fits:
+        _edit(backend, pictures)
+        assert backend._state.pipe.stores == [True]
+        return
+    with pytest.raises(dm.ImageActivationShortfallError, match = "of free system memory"):
+        _edit(backend, pictures)
+
+
 def test_an_edit_that_overflows_a_large_card_goes_on_picture_by_picture(on_card, monkeypatch):
     """The system memory of the second try is priced for one picture per call."""
     from core.inference import diffusion_q21_host_prefix as hp

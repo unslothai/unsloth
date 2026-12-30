@@ -544,6 +544,7 @@ class AudioCppSttSidecar:
         self._launched_cpu = False
         # A server that fell back to the CPU is kept: retrying the GPU would reload it on every request.
         self._cpu_fallback = False
+        self.yielded_gpu = False
         # Tracked separately: ``model_options`` is not part of AudioCppModel equality.
         self._aligned = False
         self._idle_timer: Optional[threading.Timer] = None
@@ -654,6 +655,7 @@ class AudioCppSttSidecar:
         self._forced_cpu = False
         self._launched_cpu = False
         self._cpu_fallback = False
+        self.yielded_gpu = False
         self._aligned = False
         if server is not None:
             server.stop()
@@ -803,7 +805,11 @@ class AudioCppSttSidecar:
         on_phase: Optional[Callable[[str], None]] = None,
     ) -> None:
         """A server already holding the aligner keeps it for untimestamped requests (no restart)."""
-        from core.inference.audio_device import stt_device_forces_cpu
+        from core.inference.audio_device import (
+            stt_auto_yields_gpu,
+            stt_device_asks_for_gpu,
+            stt_device_forces_cpu,
+        )
 
         if request_cancel_event is not None and request_cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
@@ -827,15 +833,19 @@ class AudioCppSttSidecar:
                 # A server training moved to the CPU goes back to the GPU once training ends.
                 and (self._cpu_fallback or _same_placement(self._launched_cpu, entry, force_cpu))
                 and (self._aligned or not aligned)
+                and not (self.yielded_gpu and device and stt_device_asks_for_gpu(device))
             ):
                 self._loaded_as = _reported_name(model, entry)
                 self._schedule_idle_unload_locked()
                 return
             model_path = self._ensure_model_downloaded(entry)
-            served = entry
+            served, weights = entry, [model_path]
             if aligned:
                 self._ensure_aligner_downloaded(entry, on_phase, request_cancel_event)
                 served = self._with_aligner(entry)
+                weights.append(
+                    served.model_options["session_options"][QWEN3_ALIGNER.session_option]
+                )
             cancel_event = (
                 request_cancel_event if request_cancel_event is not None else threading.Event()
             )
@@ -848,8 +858,10 @@ class AudioCppSttSidecar:
                 if cancel_event.is_set():
                     raise SttLoadCancelledError("Dictation model loading was cancelled.")
                 # Decide under the loading flag: training admission reads is_loading() without the lock.
-                run_on_cpu = _launches_on_cpu(entry, force_cpu) or runtime_runs_on_cpu()
+                must_use_cpu = _launches_on_cpu(entry, force_cpu) or runtime_runs_on_cpu()
                 self._release_locked()
+                yields = not must_use_cpu and stt_auto_yields_gpu(device, *weights)
+                run_on_cpu = must_use_cpu or yields or _training_active()
                 _notify(on_phase, "loading")
 
                 def _track(process: subprocess.Popen) -> None:
@@ -873,7 +885,8 @@ class AudioCppSttSidecar:
                 self._loaded_as = _reported_name(model, entry)
                 self._forced_cpu = force_cpu
                 self._launched_cpu = server.backend == "cpu"
-                self._cpu_fallback = self._launched_cpu and not run_on_cpu
+                self._cpu_fallback = self._launched_cpu and (yields or not run_on_cpu)
+                self.yielded_gpu = yields
                 self._aligned = aligned
                 self._schedule_idle_unload_locked()
             finally:

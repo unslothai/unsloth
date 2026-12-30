@@ -160,6 +160,18 @@ from .import_fixes import fix_peft_torchao_missing_tensor_subclass
 fix_peft_torchao_missing_tensor_subclass()
 del fix_peft_torchao_missing_tensor_subclass
 
+# The PEFT guard must follow the PEFT import fixes above; without them it silently no-ops.
+from .import_fixes import (
+    patch_peft_bin_load_old_torch,
+    patch_torch_export_pt2_unsafe_load,
+    patch_unsafe_trainer_rng_load,
+)
+
+patch_unsafe_trainer_rng_load()
+patch_torch_export_pt2_unsafe_load()
+patch_peft_bin_load_old_torch()
+del patch_peft_bin_load_old_torch, patch_torch_export_pt2_unsafe_load, patch_unsafe_trainer_rng_load
+
 from .import_fixes import fix_peft_seq2seq_generation_hook
 
 fix_peft_seq2seq_generation_hook()
@@ -722,6 +734,10 @@ class FastLanguageModel(FastCPUModel):
         _drop_cpu_offload_kwargs(kwargs, "get_peft_model")
         # A GPU get_peft_model option, not a LoraConfig field: LoraConfig would refuse it.
         checkpoint_skip_layers = kwargs.pop("checkpoint_skip_layers", 0)
+        # PEFT edits these in place: the caller may pass the same ones to the next model.
+        for name in ("modules_to_save", "rank_pattern", "alpha_pattern"):
+            if isinstance(kwargs.get(name), (list, dict)):
+                kwargs[name] = kwargs[name].copy()
         lora_init = _cpu_lora_init()
         with lora_init.fast_lora_init() as fast:
             model = FastCPUModel.get_peft_model(*args, **kwargs)
@@ -1006,7 +1022,11 @@ def _cpu_from_pretrained(
     if not kwargs.get("gguf_file") and names_nemochonk(requested_name):
         resolve_nemochonk = _import_without_triton("models.nemochonk").resolve_nemochonk
         hub_names = ("token", "revision", "cache_dir", "local_files_only")
-        resolved_name = resolve_nemochonk(requested_name, *map(kwargs.get, hub_names))
+        resolved_name = resolve_nemochonk(
+            requested_name,
+            *map(kwargs.get, hub_names),
+            full_finetuning = kwargs.get("full_finetuning", False),
+        )
         if resolved_name != requested_name:
             args, kwargs = args[1:], {**kwargs, "model_name": resolved_name, "revision": None}
     packed_load = _cpu_gguf_packed_load(kwargs, kwargs.get("model_name", args[0] if args else None))

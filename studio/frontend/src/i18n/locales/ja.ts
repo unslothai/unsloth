@@ -827,6 +827,7 @@ export const ja = {
     ask: "{tool} が {host} に接続しようとしています。",
     upload: "{tool} は {host} に {size} を送信済みで、さらに送信しようとしています。",
     page: "モデルが {host} を開こうとしています。",
+    pickSites: "このメッセージで許可:",
     allow: "このチャットで許可",
     always: "常に許可",
     deny: "拒否",
@@ -2766,9 +2767,15 @@ export const ja = {
           "上限が小さいほどメモリ使用量を抑えられます。録音が上限に収まらない場合は、上限を増やすか「自動」を選択してください。「音声」と「文字起こし」の Qwen3-ASR に適用されます。",
         sttContextTokens: "{count} トークン",
         sttDeviceAuto: "GPU（利用できる場合）",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU メモリ",
-        sttDeviceAutoDescription:
-          "GPU があれば GPU を、なければ CPU を使用します。",
+        sttDeviceAutoDescription: "チャットモデルのほかに空きがあれば GPU を、なければ CPU を使用します。",
+        sttDeviceGpuDescription:
+          "常に GPU を使用します。チャットモデルが GPU メモリをすでに使い切っている場合、チャットが大幅に遅くなります。",
+        sttDeviceBesideChat:
+          "チャットモデルが GPU メモリを使用しているため、現在は CPU で動作しています。変更するには GPU を選択してください。",
+        sttDeviceSlowOnCpu:
+          "このモデルは CPU では遅く、録音の長さの数倍かかることがあります。小さいモデルのほうがはるかに高速です。",
         sttDeviceCpuDescription:
           "モデルをシステムメモリに保持します。文字起こしは遅くなりますが、GPU メモリを使いません。",
         sttModelSearchPlaceholder: "モデルを検索",
@@ -2986,6 +2993,7 @@ export const ja = {
         datasetsDescription: "プレビューや処理に使用する Datasets とその依存ライブラリを準備します。",
         mediaLabel: "画像・動画モデル",
         mediaDescription: "Diffusers とモデルで共有する依存ライブラリを準備します。",
+        mediaAutomatic: "過去 14 日以内に画像または動画モデルが読み込まれたため、自動的にオンになっています。",
         advanced: "詳細設定",
         quantizationLabel: "画像量子化の事前チェック",
         quantizationDescription: "量子化された画像モデルを初めて読み込む前に、対応状況を確認します。RAM 使用量が一時的に増える場合があります。",
@@ -9504,6 +9512,9 @@ export const ja = {
       updating: "更新中…",
     },
     deleteImpact: {
+      localCounting: "このモデルのファイルを確認しています…",
+      localFiles: "削除されるファイル: {count} ({size})",
+      localKept: "このモデルのものではないため、フォルダーに残ります: {names}",
       namesPair: "{first} と {second}",
       namesMore: "{first}、{second} ほか {count} 件",
       blocked: "これらは {models} がまだ必要とする共有アセットのため、まだ削除できません。先にそれらのモデルを削除してください。",
