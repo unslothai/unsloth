@@ -381,6 +381,33 @@ def _case_parity(
     return {"ref": ref, "losses": losses, "grads": grads, "saved": saved, "info": info}
 
 
+def _case_full_save(rank, world, tmp):
+    import torch.distributed as dist
+    from safetensors.torch import load_file
+    from torch.distributed.device_mesh import init_device_mesh
+
+    os.environ["UNSLOTH_FORCE_CPU"] = "1"
+    alone, saved = os.path.join(tmp, "alone"), os.path.join(tmp, "saved")
+    model = build(lora = False)
+    if rank == 0:
+        model.save_pretrained(alone)
+    dist.barrier()
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))["pp"]
+    pp = ppn.apply_pipeline_parallel(model, mesh, n_microbatches = 2)
+    kinds = [type(table).__name__ for table in model.model.engram_tables.values()]
+    pp.save_model(saved)
+    # The tables of other stages are read for the save only.
+    assert kinds == [type(table).__name__ for table in model.model.engram_tables.values()]
+    if rank:
+        return {"kinds": kinds}
+    one, got = (load_file(os.path.join(path, "model.safetensors")) for path in (alone, saved))
+    return {
+        "kinds": kinds,
+        "names": (sorted(one), sorted(got)),
+        "differ": [k for k in one if k in got and not torch.equal(one[k], got[k])],
+    }
+
+
 def _case_attention_units(rank, world, tmp):
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.fsdp import MixedPrecisionPolicy, fully_shard
@@ -482,6 +509,7 @@ CASES = {
     "parity": _case_parity,
     "attention_units": _case_attention_units,
     "trainer": _case_trainer,
+    "full_save": _case_full_save,
 }
 
 
@@ -686,6 +714,15 @@ def test_deepseek_v41_parallel_matches_one_process(cell):
         )
     if kwargs.get("experts"):
         assert any(".mlp.experts." in n for n in ref["trainable"])
+
+
+def test_a_pipeline_saves_the_engram_tables_of_every_stage():
+    results = _spawn("full_save", 2)
+    assert all("error" not in r for r in results), results
+    assert [r["kinds"].count("_PPTableStub") for r in results] == [1, 1]
+    one, got = results[0]["names"]
+    assert sum("engram_tables" in k or "engram.embed.weight" in k for k in one) >= 2, one
+    assert got == one and not results[0]["differ"], results[0]["differ"]
 
 
 def test_pp_cut_at_an_unsafe_layer_breaks_parity():

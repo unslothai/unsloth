@@ -2912,6 +2912,7 @@ class PipelineParallel:
             p.requires_grad for p in model.parameters()
         )
         self._unsplit = []
+        self._file_tables = []  # global rank 0: (ModuleDict, key, table) of other stages' layers
         self._tied_keys = ()
         self._tied_differ = False
         self._tied_grad_sent = False
@@ -4009,9 +4010,16 @@ class PipelineParallel:
                         "Unsloth: the first and the last pipeline stage hold different values of the tied input / "
                         "output embedding, so the model was not saved. Please report this to Unsloth."
                     )
-                type(self.parts.inner).save_pretrained(
-                    self.parts.inner, save_directory, state_dict = whole, **kwargs
-                )
+                stubs = [tables[key] for tables, key, _ in self._file_tables]
+                try:
+                    for tables, key, table in self._file_tables:
+                        tables[key] = table
+                    type(self.parts.inner).save_pretrained(
+                        self.parts.inner, save_directory, state_dict = whole, **kwargs
+                    )
+                finally:
+                    for (tables, key, _), stub in zip(self._file_tables, stubs):
+                        tables[key] = stub
 
         _agree_write(write, None if self.composed else self.group)
 
@@ -4398,6 +4406,9 @@ def apply_pipeline_parallel(
         for key in list(tables.keys()):
             if int(key) not in owned:
                 stub = _PPTableStub(int(key))
+                if rank == 0 and pp_stage.full_finetuning and not _has_params(tables[key]):
+                    # Read from the checkpoint's files, in no state dict: the save reads its rows there again.
+                    pp_stage._file_tables.append((tables, key, tables[key]))
                 if kept is not None:
                     kept.append((tables, key, tables[key], stub))
                 tables[key] = stub
