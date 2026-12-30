@@ -8715,6 +8715,8 @@ export const fa = {
       queueStoppedDescription: "یکی از مراحل مقایسه ناموفق بود؛ پرامپت‌های باقی‌مانده ارسال نشدند.",
       queueProgress: "پرامپت {current} / {total}",
       queuePausedDescription: "پرامپت بعدی ارسال نشد. برای تلاش دوباره، صف را از سر بگیرید.",
+      messageNotSent: "پیام ارسال نشد",
+      documentFailedDescription: "پردازش {name} انجام نشد. همچنان می‌توانید بدون آن ارسال کنید.",
       messageNotQueued: "پیام به صف اضافه نشد",
       messageNotQueuedDescription: "گفتگو یا تنظیمات تغییر کرده است. دوباره ارسالش کنید.",
       queueStartFailed: "شروع صف پرامپت ممکن نشد",

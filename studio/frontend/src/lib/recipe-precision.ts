@@ -58,7 +58,6 @@ export function recipeModelToReload(
 export interface RestoredRecipe<Recipe> {
   recipe: Recipe;
   step: "waiting" | "loading" | "passed";
-  cutTo?: number;
 }
 
 /** Local picks use full paths but record folder + name; cached repos use loadId. */

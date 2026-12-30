@@ -1848,6 +1848,11 @@ function keepHeld(threadId: string, messages: HeldMessages, session: number): vo
 
 async function parseMessagesPage<T extends MessagesPage>(response: Response): Promise<T> {
   const page = await parseJsonOrThrow<T>(response);
+  if (page == null) {
+    throw Object.assign(new Error("The chat history response was incomplete."), {
+      unslothTransportFailure: true,
+    });
+  }
   const revision = response.headers?.get(CHAT_REVISION_HEADER);
   const source = response.headers?.get(CHAT_SOURCE_HEADER);
   if (source && revision && Number.isSafeInteger(Number(revision))) {
