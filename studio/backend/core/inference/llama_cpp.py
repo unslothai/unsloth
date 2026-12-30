@@ -17307,7 +17307,7 @@ class _PinOptIn:
     archs: Optional[frozenset]  # None: any architecture (cpu_types gates)
     backends: frozenset = frozenset({"cuda"})  # _mtp_draft_gpu_backend() values measured
     single_gpu: bool = True
-    two_gpus: bool = False  # only launches that name two GPUs, =on: two or more
+    split_gpus: int = 0  # only launches that name two up to this many GPUs, =on: two or more
     requires: tuple = ()  # switches that must be "1" first (stacked measurements)
     when: Optional[Callable[[Sequence[str], Mapping[str, str]], bool]] = None
     host: Optional[Callable[[], bool]] = None  # host predicate (CPU vendor), not lifted by =on
@@ -18800,16 +18800,27 @@ def _muse_dflash_tree(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 _MULTI_GPU_PLANS_SWITCH = "UNSLOTH_MULTI_GPU_PLANS"
+_RDNA3_CARDS = frozenset({"gfx1100", "gfx1101", "gfx1102"})
 
 
-def _qwen4_split_by_layers(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+def _split_by_layers(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """llama.cpp works on several prompt batches at once only when whole layers fill the GPUs."""
     return (
         _extra_args_split_mode(cmd, env) in (None, "layer")
-        and _qwen4_q4_mtp_on_gpu(cmd, env)
+        and _argv_fully_gpu_resident(cmd, env)
         and _x86_64_linux()
         and not _is_wsl()
     )
+
+
+def _qwen4_split_by_layers(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _qwen4_q4_mtp_on_gpu(cmd, env) and _split_by_layers(cmd, env)
+
+
+def _qwen4_radeon_split_by_layers(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The loss was measured with and without the drafter, and the plans do not depend on the quant."""
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    return model.startswith("qwen4-35b-a3b-ud-") and _split_by_layers(cmd, env)
 
 
 def _hip_ckpt_min_span_ok(system: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -21050,8 +21061,19 @@ _PIN_OPT_INS = (
         _GGML_BASE_LIB_GLOBS,
         _QWEN4_ARCHS,
         single_gpu = False,
-        two_gpus = True,
+        split_gpus = 2,
         when = _qwen4_split_by_layers,
+        gpu_only = True,
+    ),
+    _PinOptIn(
+        "GGML_ALLOC_PLANS_COPIES",
+        _MULTI_GPU_PLANS_SWITCH,
+        _GGML_BASE_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        single_gpu = False,
+        split_gpus = 3,
+        when = _qwen4_radeon_split_by_layers,
         gpu_only = True,
     ),
     # Plain temperature-1 chains (Inkling 2's defaults) draw from GPU-side sums.
@@ -22906,7 +22928,7 @@ def _pin_opt_in_env(
             continue
         if switch != "on" and row.single_gpu and n_gpus is not None and n_gpus > 1:
             continue
-        if row.two_gpus and ((n_gpus or 0) < 2 or switch != "on" and n_gpus > 2):
+        if row.split_gpus and ((n_gpus or 0) < 2 or switch != "on" and n_gpus > row.split_gpus):
             continue
         if switch != "on" and not _card_fits(row):
             continue
@@ -32994,6 +33016,15 @@ class LlamaCppBackend:
         except Exception as e:  # noqa: BLE001 -- unknown cards count as different
             logger.debug("GPU name query failed: %s", e)
             return False
+
+    @classmethod
+    def _radeon_cards_are(cls, ids: Optional[Sequence[int]], archs: Collection[str]) -> bool:
+        if not ids:
+            return False
+        by_id = cls._rocm_arch_by_physical_id()
+        # Without PyTorch for ROCm the kernel's own list names the cards.
+        found = [by_id.get(i) for i in ids] if by_id else _hip_gfx_by_ordinal(len(ids), list(ids))
+        return bool(found) and all(gfx in archs for gfx in found)
 
     @classmethod
     def _single_cuda_gpu_sm(cls, gpu_idx: int) -> Optional[int]:
@@ -48757,13 +48788,18 @@ class LlamaCppBackend:
         ):
             # The user asked for this many drafts, or it is Flash Next, which was not measured.
             rows = tuple(r for r in rows if r.env != _DFLASH_COPY_DRAFTS_ENV)
-        if (
-            _arch in _QWEN4_ARCHS
-            and _moe_switch(_MULTI_GPU_PLANS_SWITCH) not in ("on", "off")
-            and not self._two_alike_cuda_cards(child_gpu_physical_ids, (86, 89))
-        ):
-            # Timed on two RTX 30 and on two RTX 40 cards of the same model.
-            rows = tuple(r for r in rows if not r.two_gpus)
+        if _arch in _QWEN4_ARCHS and _moe_switch(_MULTI_GPU_PLANS_SWITCH) != "off":
+            radeon = _pin_backend() == "rocm"
+            timed = _moe_switch(_MULTI_GPU_PLANS_SWITCH) == "on" or (
+                # RX 7900 XTX with one and with two XT.
+                self._radeon_cards_are(child_gpu_physical_ids, _RDNA3_CARDS)
+                if radeon
+                # Two RTX 30 and two RTX 40 cards of the same model.
+                else self._two_alike_cuda_cards(child_gpu_physical_ids, (86, 89))
+            )
+            rows = tuple(
+                r for r in rows if not r.split_gpus or timed and ("rocm" in r.backends) == radeon
+            )
         _set = _pin_opt_in_env(
             cmd,
             _env,
