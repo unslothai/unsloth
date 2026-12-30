@@ -7,6 +7,7 @@ import copy
 import io
 import pickle
 import sys
+import types
 import weakref
 
 import pytest
@@ -437,6 +438,11 @@ def test_a_real_move_still_moves_the_weight_once(monkeypatch, layout):
 @LAYOUTS
 def test_a_placed_layer_can_still_be_saved_whole(monkeypatch, layout):
     model = _placed_model(monkeypatch, layout)
+    if type(model[0].weight).__name__ == "AffineQuantizedTensor":
+        pytest.skip("torchao's version 1 weights are not placed, nothing of ours is saved")
+    text = vars(model[0]).get("extra_repr")
+    if isinstance(text, types.MethodType) and not hasattr(model[0], text.__name__):
+        pytest.skip("this torchao's own layers cannot be loaded again after torch.save")
     assert "_unsloth_lora_add" in model[0].__dict__
     file = io.BytesIO()
     torch.save(model, file)
