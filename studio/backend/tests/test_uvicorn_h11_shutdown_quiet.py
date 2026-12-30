@@ -10,8 +10,10 @@ import asyncio
 import http.client
 import logging
 import socket
+import ssl
 import threading
 import time
+import types
 from pathlib import Path
 
 import h11
@@ -281,6 +283,31 @@ def test_a_connection_outlives_a_pause_of_five_seconds():
         server.should_exit = True
         thread.join(10)
         assert not thread.is_alive() and time.monotonic() - began < 3
+    finally:
+        server.should_exit = True
+        connection.close()
+
+
+def test_an_idle_https_client_does_not_delay_the_stop(tmp_path, patched_protocol_class):
+    """It never reads the close_notify, so asyncio alone waits 30 s for its answer."""
+    import lan_access
+    from test_studio_tls import _write_pair
+    from utils.studio_tls import StudioTLS
+
+    async def app(scope, receive, send):
+        await _hello(scope, receive, send)
+
+    app.state = types.SimpleNamespace(studio_tls = StudioTLS(*map(str, _write_pair(tmp_path))))
+    server, thread, (host, port) = _served(lan_access._listener_config(app, "127.0.0.1", 0))
+    connection = http.client.HTTPSConnection(
+        host, port, timeout = 10, context = ssl._create_unverified_context()
+    )
+    try:
+        connection.request("GET", "/")
+        assert connection.getresponse().read() == b"ok"
+        server.should_exit = True
+        thread.join(10)
+        assert not thread.is_alive()
     finally:
         server.should_exit = True
         connection.close()

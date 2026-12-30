@@ -28,6 +28,12 @@ def _shutdown_quiet_h11_protocol() -> Union[type, None]:
                 return
             super().data_received(data)
 
+        def shutdown(self) -> None:
+            super().shutdown()
+            # asyncio waits 30 s for a TLS client to answer the close; a sleeping script never does.
+            if self.scheme == "https" and self.transport.is_closing():
+                self.loop.call_later(1, self.transport.abort)
+
     return _ShutdownQuietH11Protocol
 
 
