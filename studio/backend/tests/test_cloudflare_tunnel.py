@@ -2283,6 +2283,32 @@ def test_a_stop_during_the_wait_is_the_only_one_that_closes_the_tunnel(monkeypat
     assert closers == [_real_threading.current_thread()]
 
 
+def test_a_stop_while_the_url_is_checked_is_the_only_one_that_closes_the_tunnel(
+    monkeypatch, slow_name
+):
+    checking, closers = _real_threading.Event(), []
+
+    def _verify(_url):
+        checking.set()
+        ct._cancel_retry.wait(10)
+        return False
+
+    monkeypatch.setattr(ct, "verify_public_url", _verify)
+    worker = _real_threading.Thread(target = lambda: ct.start_studio_tunnel(8080, address_wait = 600))
+    worker.start()
+    assert checking.wait(10)
+
+    def _stop():
+        closers.append(_real_threading.current_thread())
+        worker.join(10)
+        return True
+
+    slow_name[0].stop = _stop
+    ct.stop_studio_tunnel()
+    worker.join(10)
+    assert closers == [_real_threading.current_thread()]
+
+
 def test_without_a_wait_a_slow_name_still_fails_at_once(monkeypatch, slow_name):
     monkeypatch.setattr(ct, "_probe_edge", lambda *_a: pytest.fail("waited"))
     assert ct.start_studio_tunnel(8080) is None

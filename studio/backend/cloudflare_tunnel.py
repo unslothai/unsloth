@@ -1024,6 +1024,9 @@ def start_studio_tunnel(
                 f":\n{tail}" if tail else "",
             )
             with _active_lock:
+                # A stop took over and closes the tunnel; a second closer would report a failed stop.
+                if generation != _tunnel_generation:
+                    return None
                 was_active = _active_tunnel is tunnel
                 if was_active:
                     _tunnel_state = "stopping"

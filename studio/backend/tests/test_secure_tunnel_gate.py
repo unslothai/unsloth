@@ -438,7 +438,7 @@ def _launch(monkeypatch, start, *, secure):
     monkeypatch.setattr(run, "_cloudflare_requested", True)
     monkeypatch.setattr(run, "_cloudflare_url", None)
     monkeypatch.setattr(run, "_shutdown_event", None)
-    run._start_launch_tunnel(8000, "0.0.0.0", origin_host = "127.0.0.1", secure = secure, silent = False)
+    run._start_launch_tunnel(8000, "0.0.0.0", origin_host = "127.0.0.1", secure = secure)
 
 
 def test_a_slow_link_does_not_hold_the_start_and_is_printed_later(capsys, monkeypatch):
@@ -465,6 +465,23 @@ def test_a_slow_link_does_not_hold_the_start_and_is_printed_later(capsys, monkey
     assert "https://late.trycloudflare.com" in capsys.readouterr().out
 
 
+def test_a_late_link_is_not_printed_when_no_notice_promised_it(capsys, monkeypatch):
+    import run
+
+    done = threading.Event()
+
+    def _start(_port, *, on_address_wait, **_kw):
+        on_address_wait()
+        run._cloudflare_url = "https://late.trycloudflare.com"
+
+    monkeypatch.setattr(run, "_print_cloudflare_line", lambda **_kw: done.set())
+    _launch(monkeypatch, _start, secure = False)
+    for worker in threading.enumerate():
+        if worker.name == "cloudflare-launch":
+            worker.join(10)
+    assert not done.is_set() and capsys.readouterr().out == ""
+
+
 def test_a_secure_start_waits_for_a_slow_link(capsys, monkeypatch):
     import run
 
@@ -473,6 +490,9 @@ def test_a_secure_start_waits_for_a_slow_link(capsys, monkeypatch):
         on_address_wait()
         run._cloudflare_url = "https://late.trycloudflare.com"
 
+    gate_ended = []
+    monkeypatch.setattr(run, "_on_secure_link_wait", lambda: gate_ended.append(run._cloudflare_url))
     _launch(monkeypatch, _start, secure = True)
+    assert gate_ended == [None], "the launch gate must end before the link is there"
     assert run._cloudflare_url == "https://late.trycloudflare.com" and not run._cloudflare_pending
     assert "keeps waiting" in capsys.readouterr().err

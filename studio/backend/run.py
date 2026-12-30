@@ -677,6 +677,8 @@ def _print_cloudflare_line(
     loopback_host: str = "127.0.0.1",
     remote_access_starting: bool = False,
 ) -> None:
+    global _cloudflare_line_shown
+    _cloudflare_line_shown = True
     from startup_banner import stdout_supports_color
 
     accent = "\033[38;5;150;1m"
@@ -1705,7 +1707,10 @@ _public_reachable = None
 
 _cloudflare_requested = False
 _cloudflare_pending = False
+_cloudflare_line_shown = False
 _cloudflare_flag = None
+# The CLI ends its launch gate here: the server is up, and the wait would refuse every other launch.
+_on_secure_link_wait = None
 
 
 _DEFAULT_FRONTEND_PATH = Path(__file__).resolve().parent.parent / "frontend" / "dist"
@@ -2234,14 +2239,12 @@ def _cloudflare_tunnel_should_start(
     return is_wildcard_host(host) and not api_only
 
 
-def _start_launch_tunnel(
-    port: int, host: str, *, origin_host: str, secure: bool, silent: bool
-) -> None:
+def _start_launch_tunnel(port: int, host: str, *, origin_host: str, secure: bool) -> None:
     """--secure has no other way in, so it waits for the link; otherwise a slow link follows later."""
-    global _cloudflare_pending
+    global _cloudflare_pending, _cloudflare_line_shown
     from threading import Event, Thread
 
-    _cloudflare_pending = False
+    _cloudflare_pending = _cloudflare_line_shown = False
     settled = Event()
 
     def _waiting() -> None:
@@ -2253,6 +2256,8 @@ def _start_launch_tunnel(
                 file = sys.stderr,
                 flush = True,
             )
+            if _on_secure_link_wait is not None:
+                _on_secure_link_wait()
             return
         _cloudflare_pending = True
         settled.set()
@@ -2272,7 +2277,8 @@ def _start_launch_tunnel(
             logger.debug("Cloudflare tunnel skipped: %s", e)
         late, _cloudflare_pending = _cloudflare_pending, False
         settled.set()
-        if late and not silent and not (_shutdown_event and _shutdown_event.is_set()):
+        # Not `silent`: `unsloth run` sets it and still prints the notice that promises the link.
+        if late and _cloudflare_line_shown and not (_shutdown_event and _shutdown_event.is_set()):
             _print_cloudflare_line(loopback_host = _loopback_bind_host_for(host))
 
     if secure:
@@ -3194,7 +3200,6 @@ def run_server(
             host,
             origin_host = app.state.server_request_host,
             secure = secure,
-            silent = silent,
         )
 
     from cloudflare_tunnel import close_studio_tunnel_lifecycle
