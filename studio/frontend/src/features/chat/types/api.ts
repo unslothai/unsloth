@@ -494,6 +494,7 @@ export interface InferenceStatusResponse {
   requested_reasoning_budget?: number;
   // biome-ignore lint/style/useNamingConvention: API schema
   requested_reasoning_budget_message?: string;
+  reasoning_budget_without_reload?: boolean;
   parallel_slots?: number | null;
   requested_n_batch?: number | null;
   requested_n_ubatch?: number | null;

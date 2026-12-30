@@ -5,7 +5,7 @@ use crate::update;
 use log::{error, info, warn};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 const BACKEND_STARTUP_GRACE_PERIOD: Duration = Duration::from_secs(5 * 60);
 const HEALTH_WATCHDOG_INTERVAL: Duration = Duration::from_secs(15);
@@ -181,6 +181,19 @@ pub async fn desktop_preflight(
         started.elapsed().as_millis()
     );
 
+    if result.disposition != crate::preflight::DesktopPreflightDisposition::ManagedReady
+        && process::owned_backend_snapshot(&state)?.is_some_and(|s| s.awaiting_window)
+    {
+        info!("Stopping the backend started at launch: the install is not ready");
+        let (state, shutdown) = (state.inner().clone(), shutdown.inner().clone());
+        let diagnostics = diagnostics.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            process::stop_launch_backend(&state, &shutdown, &diagnostics)
+        })
+        .await
+        .map_err(|e| format!("stop backend task failed: {e}"))??;
+    }
+
     if let Some((generation, newly_adopted)) = adopted_watchdog_generation {
         if newly_adopted {
             if let Some(port) = result.port {
@@ -209,7 +222,48 @@ pub async fn desktop_preflight(
     Ok(result)
 }
 
-/// Start the backend and spawn a health watchdog that emits `server-crashed` if it hangs.
+fn start_watched_backend(
+    app: &AppHandle,
+    state: &BackendState,
+    shutdown: &ShutdownFlag,
+    diagnostics: &DiagnosticsState,
+    port: u16,
+    awaiting_window: bool,
+) -> Result<u64, String> {
+    let generation =
+        process::start_backend(app, state, port, shutdown, diagnostics, awaiting_window)?;
+    tokio::spawn(health_watchdog(
+        app.clone(),
+        state.clone(),
+        shutdown.clone(),
+        diagnostics.clone(),
+        generation,
+        false,
+    ));
+    Ok(generation)
+}
+
+pub async fn start_backend_at_launch(app: AppHandle) {
+    let state = app.state::<BackendState>();
+    let shutdown = app.state::<ShutdownFlag>();
+    let diagnostics = app.state::<DiagnosticsState>();
+    let update = app.state::<update::UpdateState>();
+    if !crate::preflight::launch_starts_managed_backend().await
+        || install::is_install_running(&app.state::<install::InstallState>())
+        || update::is_update_running(&update)
+        || update::is_repair_running(&update)
+        || shutdown.load(std::sync::atomic::Ordering::SeqCst)
+    {
+        info!("Backend not started at launch; left to the window's preflight");
+        return;
+    }
+    let port = crate::desktop_port::DEFAULT_PORT;
+    match start_watched_backend(&app, &state, &shutdown, &diagnostics, port, true) {
+        Ok(generation) => info!("Backend started at launch, generation={generation}"),
+        Err(error) => warn!("Backend not started at launch; left to the window: {error}"),
+    }
+}
+
 #[tauri::command]
 pub async fn start_server(
     app: AppHandle,
@@ -219,29 +273,9 @@ pub async fn start_server(
     port: u16,
 ) -> Result<(), String> {
     info!("start_server command called with port {}", port);
-
-    let diagnostics_state = diagnostics.inner().clone();
-    let generation = process::start_backend(&app, &state, port, &shutdown, &diagnostics_state)?;
-
-    let watchdog_state = state.inner().clone();
-    let watchdog_shutdown = shutdown.inner().clone();
-    let watchdog_app = app.clone();
-    tokio::spawn(async move {
-        health_watchdog(
-            watchdog_app,
-            watchdog_state,
-            watchdog_shutdown,
-            diagnostics_state,
-            generation,
-            false,
-        )
-        .await;
-    });
-
-    Ok(())
+    start_watched_backend(&app, &state, &shutdown, &diagnostics, port, false).map(|_| ())
 }
 
-/// Start the managed backend without reusing an existing backend.
 #[tauri::command]
 pub async fn start_managed_server(
     app: AppHandle,
@@ -252,30 +286,25 @@ pub async fn start_managed_server(
 ) -> Result<(), String> {
     info!("start_managed_server command called with port {}", port);
 
+    if let Some((logs, port)) = process::take_launch_backend(&state) {
+        info!("start_managed_server took over the backend started at launch, port={port:?}");
+        for line in logs {
+            let _ = app.emit("server-log", line);
+        }
+        if let Some(port) = port {
+            let _ = app.emit("server-port", port);
+        }
+        return Ok(());
+    }
+
     let started = Instant::now();
-    let diagnostics_state = diagnostics.inner().clone();
-    let generation = process::start_backend(&app, &state, port, &shutdown, &diagnostics_state)?;
+    let generation = start_watched_backend(&app, &state, &shutdown, &diagnostics, port, false)?;
 
     info!(
         "start_managed_server spawned generation={} in {}ms",
         generation,
         started.elapsed().as_millis()
     );
-
-    let watchdog_state = state.inner().clone();
-    let watchdog_shutdown = shutdown.inner().clone();
-    let watchdog_app = app.clone();
-    tokio::spawn(async move {
-        health_watchdog(
-            watchdog_app,
-            watchdog_state,
-            watchdog_shutdown,
-            diagnostics_state,
-            generation,
-            false,
-        )
-        .await;
-    });
 
     Ok(())
 }

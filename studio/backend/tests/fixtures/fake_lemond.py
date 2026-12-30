@@ -57,6 +57,13 @@ CATALOG = [
         "size": 9.0,
     },
     {
+        # FastFlowLM 1.0.17 adds rerankers; lemond labels them chat too.
+        "id": "qwen3-reranker-8b-FLM",
+        "checkpoint": "qwen3-reranker:8b",
+        "labels": ["reranking", "chat"],
+        "size": 5.98,
+    },
+    {
         "id": "embed-gemma-300m-FLM",
         "checkpoint": "embed-gemma:300m",
         "labels": ["embeddings"],

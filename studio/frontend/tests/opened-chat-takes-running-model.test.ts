@@ -12,7 +12,7 @@ import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 const { store: storage } = installLocalStorageFake();
 register("./thread-sampling-resolver.mjs", import.meta.url);
 const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
-const { residentRuntimeMatchesConfig, residentSpeculativeNeedsRepair } = await import(
+const { residentRuntimeMatchesConfig, residentSpeculativeNeedsRepair, takesOnlyNewReasoningBudget } = await import(
   "../src/features/chat/lib/resident-config-match.ts"
 );
 const { residentModelMatchesPick } = await import(
@@ -36,10 +36,10 @@ const RUNNING = {
 };
 
 const runtimeHook = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
-const from = runtimeHook.indexOf("if (!forceReload && !nativePathToken) {");
+const from = runtimeHook.indexOf("const reopensNativeFile =");
 const to = runtimeHook.indexOf("if (adoptOnly) {\n        if (modelSelectionIntentEpoch", from);
 assert.ok(from !== -1 && to !== -1, "the adopt block moved; follow it here");
-const adoptBlock = stripTypeScriptTypes(`const run = async () => {${runtimeHook.slice(from, to)}};`);
+const adoptBlock = stripTypeScriptTypes(`const run = async () => {${runtimeHook.slice(from, to)}return budgetOnly;};`);
 const loadStart = runtimeHook.indexOf("await readLoadedStatus(");
 const loadEnd = runtimeHook.indexOf("postLoadRefresh.needed =", loadStart);
 assert.ok(loadStart !== -1 && loadEnd > loadStart);
@@ -47,6 +47,7 @@ const afterLoad = stripTypeScriptTypes(runtimeHook.slice(loadStart, loadEnd));
 
 type Options = {
   adoptOnly?: boolean;
+  forceReload?: boolean;
   status?: Record<string, unknown>;
   confirmed?: Record<string, unknown>;
   reloadHint?: boolean;
@@ -104,7 +105,7 @@ async function select(t: TestContext, options: Options = {}) {
     modelId: opened,
     loadPath: opened,
     ggufVariant: QUANT,
-    forceReload: false,
+    forceReload: options.forceReload ?? false,
     nativePathToken: null,
     keepSpeculative: false,
     pickedInChat: true,
@@ -130,6 +131,7 @@ async function select(t: TestContext, options: Options = {}) {
     residentModelMatchesPick,
     residentRuntimeMatchesConfig,
     residentSpeculativeNeedsRepair,
+    takesOnlyNewReasoningBudget,
     normalizeSpeculativeType: runtime.normalizeSpeculativeType,
     readPersistedSpeculativeType: () => "auto",
     readPersistedGpuMemoryMode: () => "auto",
@@ -153,11 +155,12 @@ async function select(t: TestContext, options: Options = {}) {
     syncModelCapabilities: () => {},
     refreshContextUsage: () => {},
   };
-  await new Function(...Object.keys(scope), `${adoptBlock}\nreturn run();`)(
+  const budgetOnly = await new Function(...Object.keys(scope), `${adoptBlock}\nreturn run();`)(
     ...Object.values(scope),
   );
   const state = store.getState();
   return {
+    budgetOnly,
     adopted: state.params.checkpoint === opened,
     flagReads,
     gpus: state.selectedGpuIds,
@@ -165,6 +168,16 @@ async function select(t: TestContext, options: Options = {}) {
     expires: state.activeNativePathExpiresAtMs,
   };
 }
+
+test("a forced reload can retune only the ready model with no other changes", async (t) => {
+  const status = { reasoning_budget_without_reload: true };
+  const reload = { forceReload: true, adoptOnly: false, config: { reasoningBudget: 32 }, status };
+  assert.equal((await select(t, reload)).budgetOnly, "running");
+  assert.equal((await select(t, { ...reload, reloadHint: true })).budgetOnly, null);
+  for (const mismatch of [{ active_model: OTHER }, { loading: [MODEL] }, { requested_context_length: 8192 }]) {
+    assert.equal((await select(t, { ...reload, status: { ...status, ...mismatch } })).budgetOnly, null);
+  }
+});
 
 test("opening a chat takes its running model whatever settings it was loaded with", async (t) => {
   const otherSettings = { requested_context_length: 8192 };

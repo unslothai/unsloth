@@ -16,9 +16,8 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
 from core.inference import usage_cap
-from core.inference.engine_transport import engine_messages, engine_request_timeout
+from core.inference.engine_transport import engine_client, engine_messages
 from core.inference.engine_specs import is_managed_engine
-from core.inference.inference_gate import gated_async_client
 from core.inference.managed_engine import (
     chat_template_kwargs_for_probe,
     fold_reasoning_into_answer,
@@ -473,7 +472,7 @@ async def managed_tool_chat(
     tracker.__enter__()
 
     async def events():
-        client = gated_async_client(trust_env = False, timeout = engine_request_timeout())
+        client = engine_client()
         watcher = asyncio.create_task(
             api._await_cancel_or_disconnect_then_close_client(
                 cancel_event = cancel, request = request, client = client
@@ -772,7 +771,7 @@ async def managed_engine_completions(request, current_subject, backend, body):
     cancel = threading.Event()
     tracker = api._TrackedCancel(cancel, model = public, kind = "completions")
     tracker.__enter__()
-    client = gated_async_client(trust_env = False, timeout = engine_request_timeout())
+    client = engine_client()
     watcher = asyncio.create_task(
         api._await_cancel_or_disconnect_then_close_client(
             cancel_event = cancel, request = request, client = client
