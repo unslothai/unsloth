@@ -53299,14 +53299,6 @@ class LlamaCppBackend:
                             def _mm_keeps_drafter(proj: int) -> bool:
                                 return _mm_drafter_ctx(proj) > 0
 
-                            def _mm_picked_cpu_pays(proj: int) -> bool:
-                                # A picked drafter runs either way: slow pictures must at least double the context.
-                                return (
-                                    _mm_df_kind == "DFlash drafter"
-                                    and _picked_drafter_mmproj_cpu_enabled()
-                                    and _mm_max_ctx(0, True) >= 2 * max(1, _mm_max_ctx(proj, True))
-                                )
-
                             def _mm_launch_ctx(proj: int, kv_type: Optional[str] = None) -> int:
                                 if _mm_mtp_on_gpu:
                                     if _mm_df_kind is None:
@@ -53355,6 +53347,16 @@ class LlamaCppBackend:
                                     if 0 < _bytes < proj and ok(_bytes):
                                         return _cand, _bytes
                                 return None
+
+                            def _mm_picked_cpu_pays(path, proj: int, orig) -> bool:
+                                # A picked drafter runs either way: slow pictures must at least double the context.
+                                return (
+                                    _mm_df_kind == "DFlash drafter"
+                                    and _picked_drafter_mmproj_cpu_enabled()
+                                    and orig is None
+                                    and _mm_small_where(path, proj, lambda b: True) is None
+                                    and _mm_max_ctx(0, True) >= 2 * max(1, _mm_max_ctx(proj, True))
+                                )
 
                             def _mm_small_keeping_ctx(path, proj: int) -> Optional[tuple]:
                                 return _mm_small_where(path, proj, lambda b: not _mm_ctx_cost(b))
@@ -53427,7 +53429,7 @@ class LlamaCppBackend:
                                     mmproj_size = _mm_q8_bytes
                                     launch_mmproj_path = _mm_q8
                                 elif _spec_canon_requested == "auto" or _mm_picked_cpu_pays(
-                                    mmproj_size
+                                    launch_mmproj_path, mmproj_size, _mm_small_orig
                                 ):
                                     logger.info(
                                         "Auto: the vision projector leaves no room for the %s; "
@@ -53549,7 +53551,7 @@ class LlamaCppBackend:
                                         if (
                                             _spec_canon_requested == "auto"
                                             or (_mmproj_cpu_pinned or not chain)
-                                            and _mm_picked_cpu_pays(_sz)
+                                            and _mm_picked_cpu_pays(_p, _sz, _orig)
                                         ):
                                             return (_orig or _p, "cpu")
                                 if _mm_ctx_cost is not None:

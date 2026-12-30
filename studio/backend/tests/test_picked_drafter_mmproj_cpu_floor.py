@@ -72,12 +72,16 @@ def test_projector_stays_on_the_gpu_when_the_cpu_would_not_double_the_context(tm
         "mtp_2100": {"spec": "mtp", "n_parallel": 4, "vram_used_mib": 2100, "hide": hide},
         "mtp_2800": {"spec": "mtp", "n_parallel": 4, "vram_used_mib": 2800, "hide": hide},
         "dflash_2100": {"spec": "dflash", "n_parallel": 4, "vram_used_mib": 2100, "hide": hide},
+        "small_21000": {"spec": "dflash", "total_mib": 24564, "free_mib": 21000},
+        "small_21500": {"spec": "dflash", "total_mib": 24564, "free_mib": 21500},
     }
     ids = [
         "cuda-linux|gemma4_12b_q4kxl|v12|g4|r64|mtp",
         "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|mtp_2100",
         "cuda-linux|qwen36_35b_a3b_mtp_q4kxl|v32|g4|r64|mtp_2800",
         "cuda-linux|qwen38_27b_q4kxl|v24|g4|r64|dflash_2100",
+        "cuda-linux|muse_glimmer_q4kxl|v24|g4|r64|small_21000",
+        "cuda-linux|muse_glimmer_q4kxl|v24|g4|r64|small_21500",
     ]
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     off, on = H.plan_variants(
