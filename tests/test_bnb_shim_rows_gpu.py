@@ -278,6 +278,7 @@ def test_two_to_four_answers_keep_one_launch_with_the_helper_in_python():
         major, minor = torch.cuda.get_device_capability()
         assert 10 * major + minor in U._SHIM_ONE_LAUNCH
         lin = bnb.nn.Linear4bit(1152, 1024, bias = False, compute_dtype = dtype, quant_type = "nf4").to(dtype).cuda()
+        U.shim_most_rows(lin.weight); U._SHIM_CARD[0] = 0  # a card that otherwise asks _gemv_rows first
         res = {}
         for helper in (None, types.SimpleNamespace(IN_USE = False), types.SimpleNamespace(IN_USE = True)):
             U._DRIVER["helper"] = helper
