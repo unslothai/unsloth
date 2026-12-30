@@ -251,6 +251,26 @@ def test_a_repeated_save_keeps_the_order_of_the_batch():
     assert saved == [0, 1] and sorted(finished.records) == [0, 1]
 
 
+def test_a_disk_that_stays_full_costs_two_tries_per_image_and_one_last_round():
+    tries, full = [], [True]
+
+    def save(_result, indices, _seconds):
+        for index in indices:
+            tries.append(index)
+            if full[0]:
+                raise OSError("no space left on device")
+            yield {"id": str(index)}
+
+    finished = fi.FinishedImages(save, None)
+    for count in range(1, 9):
+        finished.offer(["x"] * count, lambda: {})
+    finished.wait()
+    assert len(tries) == 1 + 2 * 7 + 8 and finished.records == {}
+    full[0], tries[:] = False, []
+    finished.wait()
+    assert tries == list(range(8)) and sorted(finished.records) == tries
+
+
 def test_an_image_deleted_during_the_run_stays_deleted(client, monkeypatch):  # noqa: F811
     run = _Run(client, monkeypatch, count = 3).start()
     run.finish_image()

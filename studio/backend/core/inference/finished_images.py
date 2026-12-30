@@ -63,12 +63,16 @@ class FinishedImages:
 
     def _run(self, result: dict, indices: list[int], seconds: float) -> None:
         self._unsaved.append((result, indices, seconds))
-        self._save_unsaved()
+        self._save_unsaved(probe = True)
 
-    def _save_unsaved(self) -> None:
+    def _save_unsaved(self, probe: bool = False) -> None:
         """Oldest first: the gallery lists images in the order of their saves."""
         jobs, self._unsaved = self._unsaved, []
-        for result, indices, seconds in jobs:
+        for position, (result, indices, seconds) in enumerate(jobs, 1):
+            if probe and self._unsaved and position < len(jobs):
+                # Still failing: encoding every earlier image again each time would delay a Stop.
+                self._unsaved.append((result, indices, seconds))
+                continue
             left = [i for i in indices if i not in self.records]
             try:
                 # Read lazily: a pair whose second save fails keeps the first.
