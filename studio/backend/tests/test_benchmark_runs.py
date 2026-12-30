@@ -857,6 +857,27 @@ def test_a_reply_that_starts_while_a_suspended_tabs_lease_is_out_is_counted(monk
     assert renewed.json()["outside"] == 1
 
 
+def test_a_request_refused_by_auth_is_not_outside_traffic(monkeypatch):
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    app = FastAPI()
+    app.dependency_overrides[get_current_subject] = lambda: "unsloth"
+    app.include_router(benchmarks_routes.router, prefix = "/api/benchmarks")
+
+    @app.post("/v1/chat/completions")
+    def reply(request: Request):
+        if request.headers.get("authorization") != "Bearer good":
+            raise HTTPException(status_code = 401)
+        return {}
+
+    app.add_middleware(benchmarks_routes.BenchmarkTrafficMiddleware)
+    client = TestClient(app)
+    mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
+    client.post("/api/benchmarks/lease", json = mine)
+    for token in ("", "Bearer stale", "Bearer good"):
+        client.post("/v1/chat/completions", json = {}, headers = {"Authorization": token})
+    assert client.post("/api/benchmarks/lease", json = mine).json()["outside"] == 1
+
+
 def test_a_request_whose_body_was_still_arriving_is_counted_once(monkeypatch):
     import asyncio
 

@@ -508,12 +508,28 @@ def admit_swap(request) -> Optional[Callable[[], None]]:
     return lambda: _load_done(holder)
 
 
-def note_inference_request(holder: Optional[str]) -> None:
-    """Count a request that is not the sweep's own while a sweep holds the server. One whose lease
-    ran out counts too: its tab may only be suspended, and renews without another check."""
+def note_inference_request(holder: Optional[str]) -> Optional[str]:
+    """Count a request that is not the sweep's own while a sweep holds the server, and return the
+    holder it counted against. One whose lease ran out counts too: its tab may only be suspended, and
+    renews without another check."""
     with _lease_lock:
         if _lease and _lease["kind"] == "sweep" and _lease["holder"] != holder:
             _lease["outside"] += 1
+            return _lease["holder"]
+    return None
+
+
+def _uncount_when_refused(send, counted_on: list):
+    """A request the route's auth turns away never reached the model."""
+
+    async def checked(message):
+        if message.get("type") == "http.response.start" and message.get("status") in (401, 403):
+            with _lease_lock:
+                if _lease and _lease["holder"] in counted_on:
+                    _lease["outside"] -= 1
+        await send(message)
+
+    return checked
 
 
 def _lease_holder() -> Optional[str]:
@@ -521,7 +537,7 @@ def _lease_holder() -> Optional[str]:
         return _lease["holder"] if _lease else None
 
 
-def _recount_after_body(receive, holder: Optional[str]):
+def _recount_after_body(receive, holder: Optional[str], counted_on: list):
     """A request joins the generation counts once its body is in. A run that took the lease while it
     was still arriving did not see it, so it is counted then."""
     seen = _lease_holder()
@@ -532,7 +548,7 @@ def _recount_after_body(receive, holder: Optional[str]):
         if message.get("type") == "http.request" and not message.get("more_body"):
             now = _lease_holder()
             if now is not None and now != seen:
-                note_inference_request(holder)
+                counted_on.append(note_inference_request(holder))
             seen = now
         return message
 
@@ -614,8 +630,9 @@ class BenchmarkTrafficMiddleware:
             if (_is_inference_path(path) and not path.endswith(_COUNTS_TOKENS)) or path.rstrip(
                 "/"
             ) == CHAT_RUN_PATH:
-                receive = _recount_after_body(receive, holder)
-                note_inference_request(holder)
+                counted_on = [note_inference_request(holder)]
+                receive = _recount_after_body(receive, holder, counted_on)
+                send = _uncount_when_refused(send, counted_on)
                 if holder is not None:
                     _step(_generations_in_flight, holder, 1)
                     try:
