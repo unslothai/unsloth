@@ -181,7 +181,7 @@ def _facts(trainer, model, inputs):
         tokens = -(-tokens // parts)
     device = bases[0].weight.device
     floor = f8t.int8_lora_auto_min_tokens(
-        f8t._model_hidden_size(model), f8t._multiprocessor_count(device), None if nf4 else device
+        f8t._model_hidden_size(model), f8t._multiprocessor_count(device), device
     )
     return [0, int(nf4), len(bases), -1 if tokens is None else tokens, floor]
 

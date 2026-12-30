@@ -98,7 +98,8 @@ def test_measured_geforce_16bit_lora_picks_int8(geforce, capsys, name, cap):
         (dict(name = "NVIDIA A100-SXM4-40GB MIG 3g.20gb", cap = (8, 0)), "sm_80"),
         (dict(name = "NVIDIA H100 80GB HBM3", cap = (9, 0)), "sm90"),
         (dict(name = "NVIDIA Jetson AGX Orin", cap = (8, 7)), "sm_87"),
-        (dict(name = "NVIDIA GeForce RTX 2080 Ti", cap = (7, 5)), "sm75"),
+        (dict(name = "NVIDIA GeForce RTX 2080 Ti", cap = (7, 5)), "sm_75"),
+        (dict(name = "Tesla T4 MIG 1g", cap = (7, 5)), "sm_75"),
         (dict(name = "NVIDIA B200", cap = (10, 0)), "sm100"),
         (dict(name = "NVIDIA GeForce RTX 5090", cap = (12, 1)), "sm_121"),
         (dict(free = 2 * GIB), "host RAM"),
@@ -227,9 +228,9 @@ def test_kill_switch(geforce, value, monkeypatch):
 
 def test_auto_capabilities_are_measured_in_the_registry():
     from unsloth.precision.hardware import gpu_class
-    assert {gpu_class(c) for c in f8t.INT8_LORA_AUTO_CAPABILITIES} == set(
-        f8t.INT8_LORA_AUTO_CLASSES
-    )
+
+    measured = (*f8t.INT8_LORA_AUTO_CAPABILITIES, *f8t.INT8_LORA_AUTO_DATACENTER)
+    assert {gpu_class(c) for c in measured} == set(f8t.INT8_LORA_AUTO_CLASSES)
     for cap, card in f8t.INT8_LORA_AUTO_CAPABILITIES.items():
         gate = P.get_recipe("int8_lora_rotated").gate(gpu_class(cap))
         assert gate.status == "explicit" and card in gate.evidence

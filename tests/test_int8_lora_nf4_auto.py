@@ -83,6 +83,7 @@ def geforce(monkeypatch):
         ("NVIDIA GeForce RTX 5090", (12, 0)),
         ("NVIDIA GeForce RTX 4090", (8, 9)),
         ("NVIDIA L4", (8, 9)),
+        ("Tesla T4", (7, 5)),
     ],
 )
 def test_qlora_base_on_measured_geforce_is_flagged_for_the_first_step(geforce, capsys, name, cap):
@@ -103,8 +104,7 @@ def test_qlora_base_on_measured_geforce_is_flagged_for_the_first_step(geforce, c
         (dict(name = "NVIDIA L40S", cap = (8, 9)), "data-center"),
         (dict(name = "NVIDIA H100 80GB HBM3", cap = (9, 0)), "sm90"),
         (dict(name = "NVIDIA B200", cap = (10, 0)), "sm100"),
-        (dict(name = "Tesla T4", cap = (7, 5)), "sm75"),
-        (dict(name = "NVIDIA GeForce RTX 2080 Ti", cap = (7, 5)), "sm75"),
+        (dict(name = "NVIDIA GeForce RTX 2080 Ti", cap = (7, 5)), "sm_75"),
         (dict(free = 1 * GIB), "host RAM"),
         (dict(offload = False), "host RAM"),
     ],
@@ -123,6 +123,15 @@ def test_l4_keeps_the_16bit_family_and_hidden_rules(geforce):
     assert "hidden size" in f8t.int8_lora_auto_reason(model)
     model = _qlora_model()
     model.config.model_type = "gemma4"
+    assert "family" in f8t.int8_lora_auto_reason(model)
+
+
+def test_t4_also_takes_llama_and_only_t4_does(geforce):
+    model = _qlora_model()
+    model.config.model_type = "llama"
+    geforce.update(name = "Tesla T4", cap = (7, 5))
+    assert f8t.int8_lora_auto_reason(model) is None
+    geforce.update(name = "NVIDIA L4", cap = (8, 9))
     assert "family" in f8t.int8_lora_auto_reason(model)
 
 
@@ -213,6 +222,22 @@ def test_first_step_keeps_4bit_for_a_small_micro_batch_or_unknown_memory(settle)
     state["reserve"] = None
     assert f8t.settle_int8_lora_auto(model, _ids(4, 2048)) == f8t.INT8_LORA_NF4_OFF
     assert calls["enable"] == []
+
+
+def test_t4_keeps_4bit_below_4096_tokens_where_int8_needs_more_memory(settle, monkeypatch):
+    model, state, calls = settle
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: "Tesla T4")
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (7, 5))
+    base = next(m for m in model.modules() if f8t._nf4_linear(m))
+    monkeypatch.setattr(
+        type(base.weight), "device", property(lambda self: torch.device("cuda", 0)), raising = False
+    )
+    for batch, want in (((1, 2048), "OFF"), ((2, 2048), "ON"), ((8, 512), "ON")):
+        model._unsloth_int8_lora_auto = True
+        model._unsloth_int8_lora_nf4 = f8t.INT8_LORA_NF4_PENDING
+        assert f8t.settle_int8_lora_auto(model, _ids(*batch)) == getattr(
+            f8t, f"INT8_LORA_NF4_{want}"
+        )
 
 
 def _columns(**shapes):

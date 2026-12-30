@@ -185,9 +185,7 @@ def _refusal(trainer, stage, inputs, recorded):
             return "the micro-batch size is unknown", nf4, True
         device = f8t._single_cuda_device(model)
         floor = f8t.int8_lora_auto_min_tokens(
-            f8t._model_hidden_size(model),
-            f8t._multiprocessor_count(device),
-            None if nf4 else device,
+            f8t._model_hidden_size(model), f8t._multiprocessor_count(device), device
         )
         if tokens < floor:
             return f"{tokens} tokens per micro-batch, below the int8 floor {floor}", nf4, True

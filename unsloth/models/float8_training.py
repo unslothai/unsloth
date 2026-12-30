@@ -674,7 +674,7 @@ def int8_lora_disabled() -> bool:
 
 # Measured GeForce wins (bf16 accumulates fp32 at half rate there, int8 int32 at full rate); the rest of each class stays opt-in.
 INT8_LORA_AUTO_CAPABILITIES = {(12, 0): "RTX 5090", (8, 9): "RTX 4090", (8, 6): "RTX 3090"}
-INT8_LORA_AUTO_CLASSES = ("sm120", "sm89", "sm80")
+INT8_LORA_AUTO_CLASSES = ("sm120", "sm89", "sm80", "sm75")
 _INT8_LORA_AUTO_FP8_MEASURED = "RTX 5060 Ti 1.4x at Qwen3-1.7B"
 _INT8_LORA_AUTO_MEASURED = "RTX 5090 1.44-1.71x, RTX 4090 1.60-1.65x, RTX 3090 1.57x"
 # Capability -> (card name token, smallest hidden size where int8 was measured faster); dense models only.
@@ -682,14 +682,16 @@ INT8_LORA_AUTO_DATACENTER = {
     (8, 0): ("A100", 2560),
     (8, 9): ("L4", 2048),
     (12, 0): ("PRO 6000", 2560),
+    (7, 5): ("T4", 2560),
 }
 # Measured families only: Gemma-4 activations round worse in int8 (L4 KLD 0.023-0.027 vs Qwen3-4B 0.0036).
 INT8_LORA_AUTO_DATACENTER_FAMILIES = ("qwen3",)
+_INT8_LORA_AUTO_CARD_FAMILIES = {"T4": ("qwen3", "llama")}
 _INT8_LORA_AUTO_DATACENTER_MEASURED = (
     "A100 1.24x at Qwen3-8B, L4 1.29x at Qwen3-4B, RTX PRO 6000 1.22x at Qwen3-8B"
 )
-_INT8_LORA_NF4_DATACENTER = ("L4",)
-_INT8_LORA_NF4_MEASURED = "L4 1.28x at Qwen3-4B"
+_INT8_LORA_NF4_DATACENTER = ("L4", "T4")
+_INT8_LORA_NF4_MEASURED = "L4 1.28x at Qwen3-4B, T4 1.28x at Llama-3.1-8B"
 _INT8_LORA_AUTO_HOST_MARGIN = 4 << 30
 _INT8_LORA_AUTO_VRAM_MARGIN = 256 << 20
 
@@ -1048,7 +1050,7 @@ def int8_lora_auto_datacenter_refusal(config, index):
             f"a mixture-of-experts model (its experts stay 16 bit; not measured faster on {card})"
         )
     family = _int8_auto_family(config)
-    if family not in INT8_LORA_AUTO_DATACENTER_FAMILIES:
+    if family not in _INT8_LORA_AUTO_CARD_FAMILIES.get(card, INT8_LORA_AUTO_DATACENTER_FAMILIES):
         return f"model family {family} is not measured for the automatic int8 base on {card}"
     return None
 
@@ -1064,8 +1066,8 @@ def _int8_auto_family(config):
 _INT8_LORA_AUTO_MIN_TOKENS_AT_2048 = 1024
 _INT8_LORA_AUTO_MIN_TOKENS_EXPONENT = 1.3
 _INT8_LORA_AUTO_REFERENCE_SMS = 128  # RTX 4090; wider cards keep its floor
-# Full-rate bf16 moves the crossover up on this card.
-_INT8_LORA_AUTO_CARD_MIN_TOKENS = {"PRO 6000": 2048}
+# Full-rate bf16 moves the crossover up on the PRO 6000. On T4, int8 is faster but needs more memory below its floor.
+_INT8_LORA_AUTO_CARD_MIN_TOKENS = {"PRO 6000": 2048, "T4": 4096}
 
 
 def _multiprocessor_count(device):
@@ -1293,7 +1295,7 @@ def settle_int8_lora_auto(model, inputs):
     name, short = ("float16", "fp16") if dtype == torch.float16 else ("bfloat16", "bf16")
     print(
         f"Unsloth: {tokens} tokens per micro-batch is below {floor} (hidden size {hidden}), where the int8 LoRA "
-        f"base was measured slower than {name}; training this run in {name}. Larger batches (or packing) "
+        f"base was not measured better than {name}; training this run in {name}. Larger batches (or packing) "
         "keep int8; UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS=0 keeps int8 at any batch."
     )
     return short
@@ -1781,7 +1783,7 @@ def _settle_int8_lora_nf4(
     device = bases[0].weight.device
     hidden = _model_hidden_size(model)
     if floor is None:
-        floor = int8_lora_auto_min_tokens(hidden, _multiprocessor_count(device))
+        floor = int8_lora_auto_min_tokens(hidden, _multiprocessor_count(device), device)
     if tokens < floor:
         return _stay(
             f"{tokens} tokens per micro-batch is below the int8 floor {floor} for hidden size {hidden}"

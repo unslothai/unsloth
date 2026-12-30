@@ -511,6 +511,8 @@ def _card(monkeypatch, name, cap):
         ("NVIDIA GeForce RTX 5090", (12, 0), 4096, None),
         ("NVIDIA A100-SXM4-80GB", (8, 0), 4096, None),
         ("NVIDIA L4", (8, 9), 2560, None),
+        ("Tesla T4", (7, 5), 2560, 4096),
+        ("NVIDIA GeForce RTX 2080 Ti", (7, 5), 2560, None),
     ],
 )
 def test_card_floor(monkeypatch, name, cap, hidden, floor):

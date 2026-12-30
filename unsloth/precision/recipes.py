@@ -760,7 +760,12 @@ _add(
         gates = {
             "sm75": Gate(
                 "explicit",
-                evidence = "T4 (Kaggle), Unsloth LoRA r=16 on all linears, fp16, seq 2048, fresh process per run, "
+                evidence = "Automatic on T4 for dense Qwen3 and Llama models with hidden size 2560+ from 4,096 tokens per "
+                "micro-batch, also from a 4-bit base (UNSLOTH_LORA_BASE_INT8=0 opts out). Kaggle T4, torch 2.14.1, r=16 "
+                "QLoRA, order 4-bit / int8 / int8 / 4-bit, step time and peak memory: Llama-3.1-8B 2 x 2048 1.28x, "
+                "13.3 -> 11.9 GiB; 8 x 512 1.33x, 12.8 -> 11.9 GiB; Qwen3-4B 8 x 512 1.37x, 2 x 2048 no slower, 13.0 -> "
+                "12.8 GiB. At 1 x 512 it is 1.27-1.44x but needs 0.7-2.6 GiB more, so shorter batches stay 4-bit. Losses "
+                "within 0.005 at 2 x 2048. Earlier: T4 (Kaggle), Unsloth LoRA r=16 on all linears, fp16, seq 2048, fresh process per run, "
                 "interleaved, 3 runs each: Qwen3-4B bs 2: 1.081x fp16 LoRA step time (fp16 A/A 1.1%), 1.046x NF4 "
                 "QLoRA, peak memory 8.3 GB vs 11.2 GB fp16 / 10.0 GB NF4; Qwen3-1.7B bs 4: 1.04x fp16 (under A/A + "
                 "5%), 1.05x NF4, 9.5 GB vs 10.2 GB. Eval loss after 10 / 8 steps vs fp16: +0.03% (1.7B), -0.18% (4B); "
