@@ -13242,7 +13242,23 @@ def _uses_chat_model(request, cancel_id: Optional[str]) -> bool:
     )
 
 
-def _resolve_current_quant(base: str, resolved: tuple, current) -> tuple:
+def _remembered_quant(base: str, resolved: tuple) -> tuple:
+    """The settings are saved per quant, so the preferred one would load without them."""
+    from core.inference.local_model_resolver import local_gguf_variants
+    from utils.openai_auto_switch_settings import resolve_override_for_load
+
+    load_path, preferred, alias_id = resolved[:3]
+
+    def remembered(quant: str) -> bool:
+        return bool(resolve_override_for_load(load_path, alias_id, quant)[1])
+
+    if remembered(preferred):
+        return resolved
+    others = [q for q in local_gguf_variants(base, load_path) if q != preferred and remembered(q)]
+    return (load_path, others[0], *resolved[2:]) if len(others) == 1 else resolved
+
+
+def _resolve_unnamed_quant(base: str, resolved: tuple, current) -> tuple:
     from core.inference.local_model_resolver import (
         local_gguf_companion_roots,
         resolve_local_gguf_for_switch,
@@ -13250,7 +13266,9 @@ def _resolve_current_quant(base: str, resolved: tuple, current) -> tuple:
     )
 
     target_id = resolved[0]
-    if not _same_launch_target(current[0], current[1], target_id, None):
+    if not current or not _same_launch_target(current[0], current[1], target_id, None):
+        return _remembered_quant(base, resolved)
+    if not current[1] or current[1].casefold() == resolved[1].casefold():
         return resolved
     named = f"{base}:{current[1]}"
     found = resolve_local_gguf_for_switch(named, include_companion_scope = True)
@@ -14664,15 +14682,12 @@ async def _maybe_auto_switch_model(
             current = last or loaded_identity()
             if (
                 bare
-                and current
-                and current[1]
                 and resolved[1]
                 and len(resolved) <= 4  # audio.cpp already picked a file
-                and current[1].casefold() != resolved[1].casefold()
                 and not _looks_like_local_path(requested_model)
             ):
                 resolved = await asyncio.to_thread(
-                    _resolve_current_quant, requested_base, resolved, current
+                    _resolve_unnamed_quant, requested_base, resolved, current
                 )
             # load_path is a concrete local path, so /load cannot trigger a download.
             if len(resolved) >= 4:
