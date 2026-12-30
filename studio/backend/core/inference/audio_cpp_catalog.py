@@ -10,7 +10,7 @@ import re
 import threading
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 
@@ -21,6 +21,7 @@ from core.inference.audio_workflows import AUDIO_WORKFLOW_IDS
 from hub.utils.state_dir import state_root
 from loggers import get_logger
 from models.inference import AudioCatalogModel, AudioCatalogResponse
+from utils.scan_memo import in_scan_memo
 from utils.utils import hf_env_offline
 
 logger = get_logger(__name__)
@@ -29,7 +30,7 @@ _SAVED_NAME = "audio_cpp_catalog.json"
 _MAX_SAVED_BYTES = 2 << 20
 _MAX_PROBES = 24
 _MAX_COMMUNITY_PROBES = 96
-_WORKERS = 4
+_WORKERS = 8
 _DEADLINE_SECONDS = 10.0
 _LIVE_TTL_SECONDS = 300.0
 # A saved or cache-only answer is retried sooner, but not on every call of an offline host.
@@ -343,8 +344,27 @@ def _card(
     )
 
 
+@in_scan_memo
 def _build(network: bool, specs_dir: Optional[Path]) -> tuple[AudioCatalogResponse, bool]:
     """Returns (catalog, whether every family probe answered)."""
+    # The community half needs nothing from the umbrella half, so the two ask the Hub side by side.
+    with ThreadPoolExecutor(1, thread_name_prefix = "audio-catalog") as pool:
+        others = pool.submit(_read_community, network)
+        return _build_with(network, specs_dir, others)
+
+
+@in_scan_memo
+def _read_community(network: bool) -> tuple[dict, dict, bool]:
+    def read(repo: str) -> list[RepoFile]:
+        return acm.list_files(repo, "", False, network = network)[0]
+
+    listings = _bounded({repo: functools.partial(read, repo) for repo in community_repos()})
+    return listings, *_community_headers(listings, network and not hf_env_offline())
+
+
+def _build_with(
+    network: bool, specs_dir: Optional[Path], others: Future
+) -> tuple[AudioCatalogResponse, bool]:
     index = acm.runtime_specs()
     files: list[RepoFile] = []
     from_hub = False
@@ -409,13 +429,7 @@ def _build(network: bool, specs_dir: Optional[Path]) -> tuple[AudioCatalogRespon
         header = AudioCppHeader(acm.AUDIO_CPP_ARCHITECTURE, family, spec)
         model_id = f"{AUDIO_CPP_REPO}/{name}"
         rows.append(catalog_row(model_id, family, spec, folders[name], lambda _files, h = header: h))
-    listings = _bounded(
-        {
-            repo: (lambda repo = repo: acm.list_files(repo, "", False, network = network)[0])
-            for repo in community
-        }
-    )
-    headers, read_all = _community_headers(listings, online)
+    listings, headers, read_all = others.result()
     for repo in sorted(community, key = str.lower):
         family = community[repo][0]
         read = _reader(headers.get(repo, {}))
@@ -429,9 +443,18 @@ def _build(network: bool, specs_dir: Optional[Path]) -> tuple[AudioCatalogRespon
     return payload, len(answered) == len(probes) and read_all
 
 
-def remote_header(repo: str, file: RepoFile) -> Optional[AudioCppHeader]:
+def remote_header(
+    repo: str,
+    file: RepoFile,
+    commit: str = "",
+) -> Optional[AudioCppHeader]:
     return acm.read_remote_header(
-        repo, file.path, False, size = file.size or None, sha256 = file.sha256
+        repo,
+        file.path,
+        False,
+        size = file.size or None,
+        sha256 = file.sha256,
+        revision = commit or None,
     )
 
 

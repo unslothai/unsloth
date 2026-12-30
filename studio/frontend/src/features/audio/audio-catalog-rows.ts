@@ -319,16 +319,24 @@ export function createAudioCatalogStore(
 
 export interface AudioSearchSnapshot {
   rows: readonly AudioCatalogRow[];
+  /** For a list with other rows below these: all at once, or at most every SETTLE_MS. */
+  settledRows: readonly AudioCatalogRow[];
   byId: ReadonlyMap<string, AudioCatalogEntry>;
   searching: boolean;
   error: string | null;
 }
+
+// One answer takes about a second while Hugging Face is still read: 150 seconds in all.
+const SEARCH_ROUNDS = 120;
+const SEARCH_PAUSE_MS = 250;
+const SETTLE_MS = 6000;
 
 export function createAudioSearchStore(
   fetchSearch: (query: string) => Promise<AudioSearchResponse>,
 ) {
   let snapshot: AudioSearchSnapshot = {
     rows: [],
+    settledRows: [],
     byId: new Map(),
     searching: false,
     error: null,
@@ -355,24 +363,29 @@ export function createAudioSearchStore(
       if (same && (snapshot.searching || Date.now() - answeredAt < 300_000)) return;
       const turn = ++asked;
       last = query;
-      show({ searching: true, error: null, ...(same ? {} : { rows: [] }) });
+      show({ searching: true, error: null, ...(same ? {} : { rows: [], settledRows: [] }) });
       try {
         let whole = false;
-        for (let round = 0; round < 20; round += 1) {
+        let settledAt = Date.now();
+        for (let round = 0; round < SEARCH_ROUNDS; round += 1) {
           const { models, pending, complete } = await fetchSearch(query);
           if (turn !== asked) return;
           whole = pending === 0 && complete !== false;
+          const settled = pending === 0 || Date.now() - settledAt >= SETTLE_MS;
+          if (settled) settledAt = Date.now();
           show({
-            rows: models,
+            // A repeated search must not shorten the list while it is read again.
+            rows: settled || models.length >= snapshot.rows.length ? models : snapshot.rows,
+            ...(settled ? { settledRows: models } : {}),
             byId: new Map([...snapshot.byId, ...catalogById(models)]),
             searching: pending > 0,
           });
           if (pending === 0) break;
-          await new Promise((done) => setTimeout(done, 1500));
+          await new Promise((done) => setTimeout(done, SEARCH_PAUSE_MS));
           if (turn !== asked) return;
         }
         answeredAt = whole ? Date.now() : 0;
-        show({ searching: false });
+        show({ searching: false, settledRows: snapshot.rows });
       } catch (error) {
         if (turn !== asked) return;
         last = null;

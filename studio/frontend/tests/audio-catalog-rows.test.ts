@@ -286,17 +286,60 @@ test("a search that ends with rows still pending is not kept as the whole answer
     return { models: [], pending };
   });
   const first = store.search("voice");
-  for (let round = 0; round < 20; round += 1) {
+  for (let round = 0; round < 120; round += 1) {
     await new Promise((done) => setImmediate(done));
-    t.mock.timers.tick(1500);
+    t.mock.timers.tick(250);
   }
   await first;
-  assert.equal(asked, 20);
+  assert.equal(asked, 120);
   pending = 0;
   await store.search("voice");
-  assert.equal(asked, 21);
+  assert.equal(asked, 121);
   await store.search("voice");
-  assert.equal(asked, 21);
+  assert.equal(asked, 121);
+});
+
+test("rows show at once, settled rows all together, and a repeated search never shortens them", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const [a, b] = [row({ folder: "A-GGUF" }), row({ folder: "B-GGUF" })];
+  let answers = [
+    { models: [a], pending: 2 },
+    { models: [a, b], pending: 1 },
+    { models: [a, b], pending: 0 },
+  ];
+  const store = createAudioSearchStore(async () => answers.shift()!);
+  const seen: string[] = [];
+  store.subscribe(() => {
+    const { rows, settledRows } = store.getSnapshot();
+    const now = `${rows.length}/${settledRows.length}`;
+    if (seen.at(-1) !== now) seen.push(now);
+  });
+  const run = async (step: number) => {
+    const done = store.search("");
+    for (let round = 0; round < 4; round += 1) {
+      await new Promise((next) => setImmediate(next));
+      t.mock.timers.tick(step);
+    }
+    await done;
+  };
+  await run(250);
+  assert.deepEqual(seen, ["0/0", "1/0", "2/0", "2/2"]);
+  t.mock.timers.tick(300_000);
+  answers = [
+    { models: [a], pending: 1 },
+    { models: [a, b], pending: 0 },
+  ];
+  await run(250);
+  assert.deepEqual(seen, ["0/0", "1/0", "2/0", "2/2"]);
+  t.mock.timers.tick(300_000);
+  answers = [
+    { models: [a, b], pending: 1 },
+    { models: [a], pending: 1 },
+    { models: [a, b], pending: 0 },
+  ];
+  await run(6000);
+  // A slow Hugging Face: after 6 seconds the settled list takes what is there.
+  assert.deepEqual(seen, ["0/0", "1/0", "2/0", "2/2", "1/1", "2/2"]);
 });
 
 test("a search that Hugging Face only partly answered is asked again", async () => {

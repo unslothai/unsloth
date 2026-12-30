@@ -41,6 +41,7 @@ from core.inference.audio_cpp_voices import (
 )
 from loggers import get_logger
 from utils.gguf_archs import llama_cpp_architectures
+from utils.scan_memo import memoized
 from utils.utils import hf_env_offline
 
 logger = get_logger(__name__)
@@ -1698,25 +1699,31 @@ def read_remote_header(
     *,
     size: Optional[int] = None,
     sha256: str = "",
+    revision: Optional[str] = None,
 ) -> Optional[AudioCppHeader]:
     """Read past embedded sidecars when the first prefix is incomplete."""
+    read_in_full = False
 
     def compute():
+        nonlocal read_in_full
         from core.inference.diffusion_compat import _read_gguf_header
 
+        at = {"revision": revision} if revision else {}
         header = None
         for max_bytes in (1 << 16, 1 << 22):
             read_whole = size is not None and 0 < size <= max_bytes // 2
             if header is not None and read_whole and not header.lacks_config:
                 break
             data = _read_gguf_header(
-                repo_id, filename, hf_token, max_bytes = max_bytes, timeout_seconds = 10
+                repo_id, filename, hf_token, max_bytes = max_bytes, timeout_seconds = 10, **at
             )
             if not data:
                 return header
             header = parse_header(io.BytesIO(data))
             if header is None or not header.is_audio_cpp or header.complete:
                 return header
+            # The same bytes end at the same place the next time.
+            read_in_full = len(data) in (size, 1 << 22)
         return header
 
     # Keyed per credential: a gated file an anonymous probe could not read is not missing.
@@ -1725,7 +1732,8 @@ def read_remote_header(
     def saved():
         header = _saved_header(sha256, token_id)
         if header is None and (header := compute()) is not None:
-            _save_header(sha256, token_id, header)
+            if header.complete or (read_in_full and not header.lacks_config):
+                _save_header(sha256, token_id, header)
         return header
 
     return _cached_header(("remote", repo_id.lower(), filename, size, token_id, sha256), saved)
@@ -1764,6 +1772,7 @@ def _saved_header(sha256: str, token_id: str) -> Optional[AudioCppHeader]:
             architecture = data["architecture"],
             family = data["family"],
             spec = data["spec"] if isinstance(data["spec"], dict) else None,
+            complete = data.get("complete") is not False,
             embedded_files = tuple(str(name) for name in data["embedded_files"]),
             config = data["config"] if isinstance(data["config"], dict) else None,
         )
@@ -1772,19 +1781,22 @@ def _saved_header(sha256: str, token_id: str) -> Optional[AudioCppHeader]:
 
 
 def _save_header(sha256: str, token_id: str, header: AudioCppHeader) -> None:
-    if not header.complete:
-        return
+    data = {
+        "architecture": header.architecture,
+        "family": header.family,
+        "spec": header.spec if header.is_audio_cpp else None,
+        "embedded_files": header.embedded_files,
+        "config": header.config,
+        **({} if header.complete else {"complete": False}),
+    }
+    _save_json(lambda: _saved_header_path(sha256, token_id, create = True), data)
+
+
+def _save_json(path_of: Callable[[], Optional[Path]], data: dict) -> None:
     try:
-        path = _saved_header_path(sha256, token_id, create = True)
+        path = path_of()
         if path is None:
             return
-        data = {
-            "architecture": header.architecture,
-            "family": header.family,
-            "spec": header.spec if header.is_audio_cpp else None,
-            "embedded_files": header.embedded_files,
-            "config": header.config,
-        }
         text = json.dumps(data, separators = (",", ":"))
         if len(text) > _MAX_SAVED_HEADER_BYTES:
             return
@@ -1795,7 +1807,7 @@ def _save_header(sha256: str, token_id: str, header: AudioCppHeader) -> None:
         tmp.write_text(text, encoding = "utf-8")
         os.replace(tmp, path)
     except Exception as exc:  # noqa: BLE001 - only a cache
-        logger.debug("audio.cpp: could not save a header: %s", exc)
+        logger.debug("audio.cpp: could not save what the Hub answered: %s", exc)
 
 
 @dataclass(frozen = True)
@@ -1862,14 +1874,18 @@ def _cached_listing(repo_id: str, folder: str) -> list[RepoFile]:
     return sorted(seen.values(), key = lambda f: f.path)
 
 
-def _hub_listing(repo_id: str, folder: str, hf_token: Optional[str]) -> list[RepoFile]:
+def _hub_listing(
+    repo_id: str,
+    folder: str,
+    hf_token: Optional[str],
+    commit: str = "",
+) -> list[RepoFile]:
     from huggingface_hub import HfApi
     from utils.models.model_config import scoped_repo_files
 
     prefix = f"{folder.strip('/')}/" if folder else ""
-    known = [
-        f for f in scoped_repo_files(repo_id, hf_token) or () if f.rfilename.startswith(prefix)
-    ]
+    known = () if commit else scoped_repo_files(repo_id, hf_token) or ()
+    known = [f for f in known if f.rfilename.startswith(prefix)]
     if known and all(isinstance(f.size, int) for f in known):
         files = (
             RepoFile(f.rfilename, f.size, str(getattr(f.lfs, "sha256", "") or "").lower())
@@ -1879,7 +1895,11 @@ def _hub_listing(repo_id: str, folder: str, hf_token: Optional[str]) -> list[Rep
 
     api = HfApi(token = hf_token)
     entries = api.list_repo_tree(
-        repo_id, path_in_repo = folder or None, recursive = True, repo_type = "model"
+        repo_id,
+        path_in_repo = folder or None,
+        recursive = True,
+        revision = commit or None,
+        repo_type = "model",
     )
     out = []
     for entry in entries:
@@ -1895,6 +1915,58 @@ _listing_cache: dict[tuple, tuple[float, list[RepoFile], bool]] = {}
 _listing_lock = threading.Lock()
 _LISTING_TTL_SECONDS = 300.0
 _LISTING_CACHE_MAX = 512
+
+
+def list_public_commit(repo_id: str, commit: str) -> tuple[list[RepoFile], bool]:
+    """Files at a commit the Hub just named to an anonymous caller. A commit never changes, so its
+    list outlives a restart; it is only read back for a repo that is still public."""
+    if hf_env_offline() or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        return list_files(repo_id, "", False, network = True)
+    key = (repo_id.lower(), "", _token_id(False), commit)
+    files = _saved_listing(repo_id, commit)
+    if files is None:
+        try:
+            files = _hub_listing(repo_id, "", False, commit)
+        except Exception as exc:  # noqa: BLE001 - as in list_files
+            logger.debug("audio.cpp: Hub listing of %s failed: %s", repo_id, exc)
+            return [], False
+        data = {"repo": key[0], "commit": commit}
+        data["files"] = [[f.path, f.size, f.sha256] for f in files]
+        _save_json(lambda: _saved_listing_path(repo_id, create = True), data)
+    _keep_listing(key, files)
+    return list(files), True
+
+
+def _saved_listing_path(repo_id: str, create: bool = False) -> Optional[Path]:
+    from hub.utils.state_dir import state_root
+
+    root = state_root(create = create)
+    if root is None:
+        return None
+    folder = root / "audio_cpp_listings"
+    if create:
+        folder.mkdir(exist_ok = True)
+    return folder / f"{hashlib.sha256(repo_id.lower().encode()).hexdigest()[:32]}.json"
+
+
+def _saved_listing(repo_id: str, commit: str) -> Optional[list[RepoFile]]:
+    try:
+        path = _saved_listing_path(repo_id)
+        if path is None or path.stat().st_size > _MAX_SAVED_HEADER_BYTES:
+            return None
+        data = json.loads(path.read_text(encoding = "utf-8"))
+        if (data["repo"], data["commit"]) != (repo_id.lower(), commit):
+            return None
+        return [RepoFile(str(name), int(size), str(sha)) for name, size, sha in data["files"]]
+    except Exception:  # noqa: BLE001 - missing or damaged: ask the Hub
+        return None
+
+
+def _keep_listing(key: tuple, files: list[RepoFile]) -> None:
+    with _listing_lock:
+        while len(_listing_cache) >= _LISTING_CACHE_MAX:
+            _listing_cache.pop(next(iter(_listing_cache)))
+        _listing_cache[key] = (time.monotonic(), files, True)
 
 
 def list_files(
@@ -1916,10 +1988,7 @@ def list_files(
             return list(hit[1]), hit[2]
         try:
             files = _hub_listing(repo_id, folder, token)
-            with _listing_lock:
-                while len(_listing_cache) >= _LISTING_CACHE_MAX:
-                    _listing_cache.pop(next(iter(_listing_cache)))
-                _listing_cache[key] = (time.monotonic(), files, True)
+            _keep_listing(key, files)
             return list(files), True
         except Exception as exc:  # noqa: BLE001 - offline, refused or gone: the cache may still hold it
             logger.debug("audio.cpp: Hub listing of %s/%s failed: %s", repo_id, folder, exc)
@@ -2408,6 +2477,10 @@ _runtime_specs_cache: dict[tuple[str, float], dict[str, dict]] = {}
 
 
 def runtime_specs() -> dict[str, dict]:
+    return memoized(("audio_cpp_runtime_specs",), _runtime_specs)
+
+
+def _runtime_specs() -> dict[str, dict]:
     try:
         from core.inference.audio_cpp_server import find_audio_cpp_server_binary
 

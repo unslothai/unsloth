@@ -489,3 +489,32 @@ def test_the_smallest_variant_skips_quants_a_gpu_cannot_run():
     header = AudioCppHeader("audiocpp", "kokoro_tts")
     row = catalog.catalog_row(repo, "kokoro_tts", {}, files, lambda _files: header)
     assert row.smallest_size_bytes == 40_000_000
+
+
+def test_the_community_repos_are_asked_beside_the_umbrella(env, monkeypatch):
+    listing, asked = acm._hub_listing, threading.Event()
+
+    def beside(repo_id, folder, token):
+        if repo_id == AUDIO_CPP_REPO:
+            assert asked.wait(20), "the community repos waited for the umbrella listing"
+        else:
+            asked.set()
+        return listing(repo_id, folder, token)
+
+    monkeypatch.setattr(acm, "_hub_listing", beside)
+    payload = catalog.audio_catalog_payload()
+    assert payload.source == "hub"
+    ids = [m.id for m in payload.models]
+    assert ids[-1] == "Jmica/Drama-3-GGUF" and ids[:-1] == sorted(ids[:-1], key = str.lower)
+    assert env["calls"]["hub"] == 2
+
+
+def test_a_build_looks_for_the_runtime_a_few_times_not_per_variant(env, monkeypatch):
+    find, looked = audio_cpp_server.find_audio_cpp_server_binary, []
+    env["umbrella"] += [RepoFile(f"T{n}-GGUF/t{n}-q8_0.gguf", 100) for n in range(40)]
+    monkeypatch.setattr(
+        audio_cpp_server, "find_audio_cpp_server_binary", lambda: looked.append(1) or find()
+    )
+    catalog.audio_catalog_payload()
+    # env stands in for the finder itself, so only the specs are remembered here.
+    assert len(looked) < 40
