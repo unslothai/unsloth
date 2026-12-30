@@ -922,6 +922,10 @@ export function ModelsPage() {
     },
     [urlSection, navigate, applyChannel, resetDiscoverFilters],
   );
+  const handleOpenFineTune = useCallback(
+    () => handleOpenList("finetune"),
+    [handleOpenList],
+  );
   const handleBackToFeed = useCallback(() => {
     applyChannel(DEFAULT_DISCOVER_CHANNEL);
     resetDiscoverFilters();
@@ -1228,14 +1232,22 @@ export function ModelsPage() {
     () => discoveryInventorySignature(effectiveCachedRows, effectiveLocalRows),
     [effectiveCachedRows, effectiveLocalRows],
   );
+  const builtDiscoverRows = useMemo(
+    () => ({
+      inventory: modelDiscoveryInventorySignature,
+      rows: new WeakMap<HfModelResult, DiscoverRow>(),
+    }),
+    [modelDiscoveryInventorySignature],
+  );
   const modelDiscoverRows = useMemo<DiscoverRow[]>(
     () =>
       buildDiscoverRows(
         visibleResults,
         effectiveCachedRows,
         effectiveLocalRows,
+        builtDiscoverRows.rows,
       ),
-    [visibleResults, modelDiscoveryInventorySignature],
+    [visibleResults, builtDiscoverRows],
   );
 
   const deferredDatasetModalities = useDeferredValue(datasetModalities);
@@ -1368,6 +1380,7 @@ export function ModelsPage() {
         trendingFeed.results,
         effectiveCachedRows,
         effectiveLocalRows,
+        builtDiscoverRows.rows,
       )
         .filter(
           (row) =>
@@ -1403,7 +1416,7 @@ export function ModelsPage() {
       rowFitsDevice,
       trendingFeed.results,
       hiddenEmbeddingModelIds,
-      modelDiscoveryInventorySignature,
+      builtDiscoverRows,
       fitOnDeviceOnly,
       gpu,
       inferenceGpu,
@@ -2125,6 +2138,7 @@ export function ModelsPage() {
     ],
   );
 
+  const queryTyped = query.trim() !== "";
   const catalogState = useMemo<ModelsCatalogState>(
     () => {
       const typeFilterActive =
@@ -2139,7 +2153,7 @@ export function ModelsPage() {
         downloadedReady,
         inventoryError,
         inventoryWarning,
-        query,
+        queryTyped,
         searchError:
           searchError ?? (listRows.length === 0 && !hasMore ? audioCppModels.error : null),
         searchFailure,
@@ -2180,7 +2194,7 @@ export function ModelsPage() {
       downloadedReady,
       inventoryError,
       inventoryWarning,
-      query,
+      queryTyped,
       searchError,
       searchFailure,
       online,
@@ -2355,6 +2369,11 @@ export function ModelsPage() {
     steps: useMemo(() => buildHubTourSteps({ catalogCovered }), [catalogCovered]),
   });
 
+  const tourLayer = useMemo(
+    () => <GuidedTour {...tour.tourProps} />,
+    [tour.tourProps],
+  );
+
   const topBar = (
     <HubTopBar>
       <ModelsHeader
@@ -2394,7 +2413,7 @@ export function ModelsPage() {
         onFitOnDeviceOnlyChange={setFitOnDeviceOnly}
         onManageLocalFolders={handleManageLocalFolders}
         onFreeUpSpace={handleFreeUpSpace}
-        onOpenFineTune={() => handleOpenList("finetune")}
+        onOpenFineTune={handleOpenFineTune}
         npuAvailable={npuSource !== undefined}
         inventorySort={inventorySort}
         onInventorySortChange={setInventorySort}
@@ -2409,7 +2428,7 @@ export function ModelsPage() {
 
   return (
     <div className="hub-page flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden bg-background">
-      <GuidedTour {...tour.tourProps} />
+      {tourLayer}
       {!isCompactViewport && topBar}
 
       <div

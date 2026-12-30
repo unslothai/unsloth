@@ -58,7 +58,8 @@ export interface ModelsCatalogState {
   downloadedReady: boolean;
   inventoryError: boolean;
   inventoryWarning: boolean;
-  query: string;
+  /** The search field holds more than spaces. */
+  queryTyped: boolean;
   searchError: string | null;
   searchFailure?: HubFailure | null;
   online: boolean;
@@ -126,7 +127,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
     downloadedReady,
     inventoryError,
     inventoryWarning,
-    query,
+    queryTyped,
     searchError,
     searchFailure,
     online,
@@ -432,7 +433,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
                 discoverRows={discoverRows}
                 onSelect={onSelect}
                 isLoading={isLoading}
-                query={query}
+                queryTyped={queryTyped}
                 scrollElement={discoverScrollEl}
                 scrollMargin={discoverHeaderHeight}
                 suppressEmptyState={suppressEmptyState}
@@ -488,7 +489,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
                 onSelect={onSelect}
                 downloadedReady={downloadedReady}
                 inventoryError={inventoryError}
-                query={query}
+                queryTyped={queryTyped}
                 typeFilterActive={typeFilterActive}
                 onClearFilters={onClearFilters}
                 scrollElement={downloadedScrollEl}

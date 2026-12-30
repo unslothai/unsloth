@@ -55,7 +55,9 @@ test("capabilities are picked in the filter popover, which sits right after the 
   const toolbar = readSrc("features/hub/catalog/models-toolbar.tsx");
   assert.doesNotMatch(toolbar, /ariaLabel="Capability filter"/);
   const filter = toolbar.indexOf("<ModelSearchFiltersControl");
-  assert.ok(filter > toolbar.indexOf("<Input") && filter < toolbar.indexOf('ariaLabel="Sort models"'));
+  assert.ok(filter > 0 && filter < toolbar.indexOf('ariaLabel="Sort models"'));
+  assert.ok(filter < toolbar.indexOf("<Tooltip", toolbar.indexOf("const ToolbarControls = memo(")));
+  assert.ok(toolbar.indexOf("<ToolbarControls") > toolbar.indexOf("<Input"));
   assert.match(toolbar, /capabilities=\{capabilityFilters\}/);
   const popover = readSrc("features/hub/catalog/model-search-filters.tsx");
   assert.match(popover, /CAPABILITY_FILTER_OPTIONS\.map\(\(option\) => \{/);
