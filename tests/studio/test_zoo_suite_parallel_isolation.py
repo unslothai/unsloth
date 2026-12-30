@@ -230,6 +230,37 @@ def test_the_zoo_suite_runs_beside_core_and_not_inside_it() -> None:
     ), f"expected the parallel zoo run in the `consolidated-zoo` job, found {len(beside)}"
 
 
+def test_a_selection_runs_in_the_core_job_only_when_it_is_short() -> None:
+    (step,) = [s for s in _job("consolidated")["steps"] if "zoo_files.py" in str(s.get("run", ""))]
+    assert "zoo_inside" in step["if"] and "zoo_inside" in step["env"]["ZOO_FILES"]
+
+
+def test_every_zoo_file_is_collected_by_the_zoo_job() -> None:
+    """The Core jobs no longer collect unsloth_zoo's tests only to look for import errors."""
+    assert "--collect-only" not in WORKFLOW.read_text(encoding = "utf-8")
+    assert " tests/ " in _zoo_parallel() and "-k " not in _zoo_parallel()
+
+
+def test_the_affected_job_is_the_zoo_job_with_another_matrix() -> None:
+    full, affected = _job("consolidated-zoo"), _job("affected-zoo")
+    for key in ("steps", "env", "runs-on", "timeout-minutes"):
+        assert full[key] == affected[key], key
+
+
+def test_a_zoo_job_runs_exactly_one_of_selection_record_and_full_suite() -> None:
+    steps = _job("consolidated-zoo")["steps"]
+    run = {
+        s["if"]: s["run"]
+        for s in steps
+        if re.search("zoo_files.py|" + ZOO_MARKER, s.get("run", ""))
+    }
+    nightly = "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+    full = "${{ !matrix.files && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}"
+    assert set(run) == {"matrix.files", nightly, full}
+    assert 'zoo_files.py" $ZOO_FILES' in run["matrix.files"]
+    assert 'zoo_files.py" --shard ${{ matrix.shard }}/2' in run[nightly] and ZOO_MARKER in run[full]
+
+
 def test_the_zoo_job_runs_every_zoo_step_that_left_the_cell() -> None:
     zoo = " \n".join(_job_commands("consolidated-zoo"))
     assert "_zoo_apply_fused_lm_head_shim.py" in zoo, (
