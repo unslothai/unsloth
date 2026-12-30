@@ -42,7 +42,7 @@ export default function JoinClipsDialog({ asked }: { asked: JoinAsk }) {
   const running = useRef<AbortController | null>(null);
   const joining = part !== null;
   const { plan, error } = answer?.ask === ask ? answer : { plan: undefined, error: undefined };
-  // Until the server has answered, the clips before the first one are not known.
+  // Until the server answers, the clips before the first one are unknown.
   const clipIds = ask.withPrevious ? [] : ask.clipIds;
 
   useEffect(() => () => running.current?.abort(), []);

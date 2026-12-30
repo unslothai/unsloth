@@ -11,7 +11,6 @@ import { asClipIds } from "./join-clips-order.ts";
 
 export interface JoinAsk {
   clipIds: string[];
-  /** Puts the clips that the first one was continued from in front of it. */
   withPrevious: boolean;
 }
 
@@ -54,7 +53,6 @@ export async function planJoin({ clipIds, withPrevious }: JoinAsk, signal: Abort
   return (await post(body, signal)).json();
 }
 
-/** Aborting the signal closes the connection, which stops the join. */
 export async function joinClips(
   clipIds: string[],
   onProgress: (part: number) => void,

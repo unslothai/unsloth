@@ -52,7 +52,6 @@ def _clip(
     reference = False,
     **meta,
 ):
-    """Written by the encoder that local renders use, with a click half a second in."""
     pytest.importorskip("diffusers")
     from core.inference.video_encode import encode_x264
 
@@ -154,13 +153,12 @@ def test_sound_does_not_drift_over_ten_continued_clips(tmp_path):
         _clip(tmp_path, f"k{i}", **({"continued_from": f"k{i - 1}"} if i else {}))
         for i in range(10)
     ]
-    # The menu of the last clip sends only that clip.
     plan = _join(["k9"], with_previous = True, check = True).json()
     assert (plan["clip_ids"], plan["num_frames"]) == (ids, 10 * 32 + 1)
     joined = _join(["k9"], with_previous = True).json()
     shown, seconds = _frames(joined["id"])
     assert seconds == pytest.approx(321 / 24, abs = 1e-3)
-    # Nothing is encoded again: the doubled frame is there, but for one tick of the clock.
+    # Nothing is encoded again: the doubled frame lasts one clock tick.
     gaps = [b - a for (a, _), (b, _) in zip(shown, shown[1:])]
     assert len(shown) == 330 and sum(0 < gap < 1e-3 for gap in gaps) == 9
     assert _clicks(joined["id"]) == pytest.approx([0.5 + i * 32 / 24 for i in range(10)], abs = 1e-3)
@@ -252,7 +250,7 @@ def test_refusals_name_the_clip(tmp_path):
     assert (gone.status_code, "Clip 2 is no longer" in gone.json()["detail"]) == (400, True)
     assert _join([]).status_code == 422
     assert _join(["../a", "a"]).status_code == 422
-    # A clip that is still being written has no recipe yet.
+    # A clip still being written has no record yet, so it counts as gone.
     folder = _path("a").parent
     (folder / "half.mp4").write_bytes(_path("a").read_bytes()[:900])
     assert "Clip 2 is no longer" in _join(["a", "half"]).json()["detail"]

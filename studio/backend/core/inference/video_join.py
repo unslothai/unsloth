@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Clips that match keep their encoded pictures; the others are encoded again to fit the first one.
-
-The sound is always written anew as one track: every AAC file starts with about 1000 samples of
-encoder delay, so copied sound would drift a little further with each clip."""
+"""Sound is always re-encoded, since copied AAC would carry its encoder delay into every clip."""
 
 from __future__ import annotations
 
@@ -93,7 +90,7 @@ def _read(clip_id: str, number: int) -> Clip:
             )
             frames = video.frames or round(seconds * rate)
             if record.get("frame_rate"):
-                # A joined clip counts its hidden frames too, see _Copy.
+                # A joined file holds hidden frames (see _Copy), so trust the recorded count.
                 rate, frames = Fraction(record["frame_rate"]), record["num_frames"]
             if not (codec.width and codec.height and rate and frames and seconds):
                 raise ValueError("no picture")
@@ -126,7 +123,6 @@ def _read(clip_id: str, number: int) -> Clip:
 
 
 def chain(clip_id: str) -> list[str]:
-    """The clip after every clip it was continued from, oldest first."""
     found = [clip_id]
     while len(found) < MAX_CLIPS:
         record = video_gallery.get_record(found[0])
@@ -201,8 +197,6 @@ def plan(clips: list[Clip]) -> dict[str, Any]:
 
 
 class _Sound:
-    """One AAC track that is exactly as long as the pictures, with silence where a clip has none."""
-
     def __init__(self, av: Any, out: Any, clips: list[Clip]) -> None:
         sounds = [clip.sound for clip in clips if clip.sound]
         self.av, self.out = av, out
@@ -281,8 +275,7 @@ class _Copy:
         self.tick = self.stream.time_base
         self.base = stream.time_base
         self.shift = start - (stream.start_time or 0) * self.base
-        # Cutting the last frame off would mean encoding the clip again: later pictures are stored
-        # before it. So it is shown for one tick of the clock, under 0.1 ms.
+        # Cutting the last frame would mean re-encoding, so it is shown for one tick instead.
         self.hidden_from = None
         if clip.drop_last:
             self.hidden_from = round((start + (clip.frames - 1) / clip.rate) / self.tick) - 1
@@ -422,7 +415,6 @@ def join(
     progress: Callable[[float], None] = lambda done: None,
     stopped: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
-    """Saves the joined clip as a new video; the parts stay."""
     import av
 
     facts = plan(clips)
@@ -443,11 +435,10 @@ def join(
     held = False
     path: Optional[Path] = None
     try:
-        # One at a time, see _threads.
         while facts["encodes"] and not (held := _encoding.acquire(timeout = 0.5)):
             if stopped():
                 raise JoinStopped
-        # Beside the clips: the system's temp folder is memory on many Linux systems.
+        # Beside the clips: the system temp folder is RAM on many Linux systems.
         fd, name = tempfile.mkstemp(prefix = ".join-", suffix = ".tmp", dir = video_gallery.gallery_dir())
         os.close(fd)
         path = Path(name)

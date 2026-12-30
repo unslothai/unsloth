@@ -2132,8 +2132,7 @@ class VideoJoinRequest(BaseModel):
 async def join_gallery_videos(
     body: VideoJoinRequest, current_subject: str = Depends(get_current_subject)
 ):
-    """One new clip from many, in order; the parts stay. Clips of the same size, frame rate and
-    encoding keep their exact pictures, others are fitted to the first one."""
+    """One new clip from many, in order; the parts stay. Clips that differ are fitted to the first."""
     try:
         from core.inference import video_join
         await asyncio.to_thread(__import__, "av")
