@@ -981,8 +981,17 @@ def test_a_key_that_may_not_load_offers_nothing(loadable, answer):
     assert loadable.started == []
 
 
-def test_an_older_unsloth_there_is_named_as_the_reason(loadable):
+def test_an_address_that_shares_no_images_keeps_its_own_reason(loadable):
     loadable.block = loadable.off = lambda request: httpx.Response(404, json = {})
+    assert loadable.client.get(PEER_MODELS).json() == {"computers": []}
+
+
+def test_an_older_unsloth_there_is_named_as_the_reason(loadable):
+    def older(request):
+        missing = "/images/peer-models" in request.url.path
+        return httpx.Response(404, json = {}) if missing else loadable.peer(request)
+
+    loadable.block = loadable.off = older
     (computer,) = loadable.client.get(PEER_MODELS).json()["computers"]
     assert computer["models"] == [] and "Update it" in computer["problem"]
     assert loadable.load().status_code == 409

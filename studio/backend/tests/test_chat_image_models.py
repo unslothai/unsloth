@@ -298,6 +298,29 @@ def test_a_model_whose_denoiser_lies_in_its_fp8_repo_is_listed(library, monkeypa
     assert _files() == [(repo, "")]
 
 
+def test_a_folder_of_ones_own_never_becomes_a_repo_id(library, monkeypatch):
+    from core.inference import diffusion_prequant
+
+    folder = library("Z-Image-Turbo", "transformer/config.json")
+    pipeline = {"_class_name": "ZImagePipeline", "transformer": ["diffusers", "X"]}
+    (folder / "model_index.json").write_text(json.dumps(pipeline))
+    monkeypatch.setattr(diffusion_prequant, "cached_prequant_stands_in", lambda name: True)
+    monkeypatch.setattr(chat_models, "_loads_for_chat", lambda pick, workflows: True)
+    index.invalidate_index()
+    assert "Z-Image-Turbo" not in [path for path, _ in _files()]
+
+
+def test_a_failed_engine_probe_hides_no_model(library, monkeypatch):
+    from core.inference import media_locality
+
+    def broken(*args, **kwargs):
+        raise OSError("probe failed")
+
+    folder = library("quants", "flux1-merge-Q4_K_M.gguf")
+    monkeypatch.setattr(media_locality, "predicted_engine", broken)
+    assert _files() == [(str(folder), "flux1-merge-Q4_K_M.gguf")]
+
+
 def test_a_checkpoint_only_pytorch_runs_is_not_listed_without_it(library, monkeypatch):
     from core.inference import diffusion_engine_router, torch_free
 

@@ -35,6 +35,7 @@ def files_missing(pick: MediaModelPick) -> dict[str, Any]:
 def _listed() -> dict[str, tuple[str, MediaModelPick]]:
     """{id: (label, pick)}. Two models of one name are left out: a load could not tell them apart."""
     from core.inference.chat_image_models import DRAWS, EDITS, chat_image_models
+    from core.inference.model_ids import public_model_id
     from core.inference.remote_unsloth_images import model_id, model_label
     from hub.utils.gguf import extract_quant_token
 
@@ -51,7 +52,10 @@ def _listed() -> dict[str, tuple[str, MediaModelPick]]:
     seen = Counter(id for id, *_ in rows)
     same = Counter(label.lower() for _, label, *_ in rows)
     return {
-        id: ((f"{label} ({name})" if same[label.lower()] > 1 else label)[:300], pick)
+        id: (
+            (f"{label} ({public_model_id(name)})" if same[label.lower()] > 1 else label)[:300],
+            pick,
+        )
         for id, label, name, pick in rows
         if seen[id] == 1 and len(id) <= 300
     }

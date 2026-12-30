@@ -739,7 +739,10 @@ async def read_peer_models(http: httpx.AsyncClient, base_url: str, headers: dict
             timeout = _LOAD_LIST_TIMEOUT,
         )
         if response.status_code == 404:
-            return PeerImageModelsResponse(problem = OUTDATED)
+            # An address that shares no images at all has its own, truer reason.
+            problem = (await read_peer(http, base_url, headers)).problem
+            outdated = problem in (None, NO_IMAGE_MODEL)
+            return PeerImageModelsResponse(problem = OUTDATED) if outdated else None
         if response.status_code != 200:
             return None
         return PeerImageModelsResponse.model_validate(response.json())

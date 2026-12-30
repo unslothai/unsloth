@@ -14,7 +14,9 @@ from core.inference.media_model_index import (
     picks_by_row,
     same_identity,
 )
+from loggers import get_logger
 
+logger = get_logger(__name__)
 
 DRAWS = frozenset({"txt2img"})
 EDITS = frozenset({"edit", "reference"})
@@ -59,6 +61,8 @@ def _runs_here(pick: MediaModelPick, family: Any) -> bool:
         refuse_diffusers_without_torch(family, kind, predicted_engine(pick, family))
     except (ValueError, RuntimeError):
         return False
+    except Exception as exc:  # noqa: BLE001 -- a failed probe is no refusal
+        logger.debug("engine probe for %s failed: %s", pick.model_id, type(exc).__name__)
     return True
 
 
@@ -69,8 +73,9 @@ def chat_image_models(workflows: frozenset[str] = DRAWS) -> list[ChatImageModel]
     models: dict[tuple[str, Optional[str]], ChatImageModel] = {}
     for info, picks in picks_by_row(IMAGE_TASK):
         repo_id = info.model_id if info.source == "hf_cache" else None
-        # A base whose denoiser lies in its FP8 / INT8 repo loads by its repo id only.
-        for pick in (_prequant_base_as_repo(normalized_pick(p)) for p in picks):
+        for pick in map(normalized_pick, picks):
+            if repo_id:
+                pick = _prequant_base_as_repo(pick)
             key = (identity_key(repo_id or pick.model_path), pick.gguf_filename)
             if key in models or not _loads_for_chat(pick, workflows):
                 continue
