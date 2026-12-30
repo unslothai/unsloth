@@ -81,7 +81,6 @@ test("a start frame the newly loaded model cannot take is held and an end frame 
 });
 
 test("a held picture blocks every way to generate, and a restored cloud clip drops it", () => {
-  // Cloud models and a clip queued behind a running one do not pass through needsModel.
   assert.match(
     page,
     /if \(heldStart && modelKnown && !supportsFirstFrame\) \{\s*toast\.error\([\s\S]{0,220}?return;\s*\}\s*if \(hosted && lastFrame/,
@@ -95,7 +94,6 @@ test("the Default preset gives the length back to the model", () => {
 
 test("the 1:4 to 4:1 warning shows only where a keyframe would pick the canvas", () => {
   assert.match(page, /const shapeRefused = !hosted && pictureShapeRefused\(keyframeAspect, status\?\.defaults\);/);
-  // Gone as soon as a size is picked.
   assert.match(page, /\{canvasKeyframe && shapeRefused && sourceSized && \(/);
   assert.doesNotMatch(page, /too far from square for MiniMax-H3/);
 });

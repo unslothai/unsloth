@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A start picture LTX-2.5 cannot take a size from is refused at once, not after its turn in the queue."""
-
 from __future__ import annotations
 
 import base64
@@ -27,7 +25,6 @@ def _picture(width: int, height: int) -> str:
 
 @pytest.fixture
 def busy(client, backend, monkeypatch):
-    """LTX-2.5 is loaded and renders another clip."""
     import core.inference.video as video_module
 
     monkeypatch.setattr(video_module, "assert_first_frame_pipeline_available", lambda *_a: None)

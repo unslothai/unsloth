@@ -1682,7 +1682,6 @@ function VideoGenerator({
     setRestoreGeneration((n) => n + 1);
     setHeldStart(null);
   }, [dropContinuationClip, heldStart, supportsFirstFrame]);
-  // Held, not lost: the next model that starts from a picture takes it again.
   useEffect(() => {
     if (!modelKnown || supportsFirstFrame || !firstFrame) return;
     setHeldStart((held) => held ?? { dataUrl: firstFrame });

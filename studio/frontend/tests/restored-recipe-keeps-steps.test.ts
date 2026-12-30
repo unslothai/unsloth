@@ -706,7 +706,6 @@ test("Video: a length the user chose outlives a change of the model family, an u
     const { form, land, values } = video();
     land("ltx", LTX);
     assert.equal(values().frames, 121);
-    // What the length menu does.
     Object.assign(form, { durationIntentSeconds: 2, numFrames: 49, durationChosen: { current: chosen } });
     form.familySeeded = { current: false };
     land("wan", WAN);

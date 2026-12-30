@@ -250,7 +250,6 @@ test("a picture too tall or too wide for LTX-2.5 sends no size, so the server re
   assert.deepEqual(requestCanvas(true, null, [768, 512], false), { width: undefined, height: undefined });
   assert.deepEqual(requestCanvas(false, null, [704, 1280], false), { width: 704, height: 1280 });
   assert.equal(pictureShapeRefused([1080, 1920], ltx25), false);
-  // These crop or keep the chosen size, and nothing is known before the picture or the model is.
   assert.equal(pictureShapeRefused([1080, 4800], { ...ltx25, canvas_from_presets: true }), false);
   assert.equal(pictureShapeRefused([1080, 4800], { ...h3, keyframe_keeps_canvas: true }), false);
   assert.equal(pictureShapeRefused(null, ltx25), false);
