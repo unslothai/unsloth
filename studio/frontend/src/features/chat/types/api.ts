@@ -113,6 +113,8 @@ export interface LoadModelRequest {
   load_mode?: string | null;
   spec_draft_cache_type?: string | null;
   ctx_checkpoints?: number | null;
+  /** Tokens the open chat holds, so an automatic context stays large enough for it. */
+  open_chat_tokens?: number | null;
   /** MiB; null = 8192, 0 off, -1 unlimited */
   cache_ram?: number | null;
   /** Managed flags get a 4xx; null inherits, [] none. */

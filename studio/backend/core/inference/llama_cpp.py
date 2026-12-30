@@ -1389,6 +1389,8 @@ class GgufLoadIntent:
     load_mode: Optional[str] = None
     spec_draft_cache_type: Optional[str] = None
     ctx_checkpoints: Optional[int] = None
+    # Tokens of the chat that is open: Auto does not trade context for a drafter below this.
+    open_chat_tokens: Optional[int] = None
     cache_ram: Optional[int] = None
     reasoning_budget: int = -1
     reasoning_budget_message: str = ""
@@ -11301,6 +11303,13 @@ _MMPROJ_SIBLING_TAG_RE = re.compile(r"[-_.](bf16|f16|f32|q8_0|q4_k_m)$", re.IGNO
 def _mmproj_small_sibling_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     raw = str((os.environ if env is None else env).get(_MMPROJ_SMALL_SIBLING_ENV) or "")
     return raw.strip().lower() not in ("0", "off", "false", "no", "none")
+
+
+# Muse on a 24 GB RTX 40 whose desktop holds 1.5 to 2.8 GB: with the small projector the DFlash drafter fits beside the
+# model. Timed at 21,750 to 23,000 MiB free: 2.2x on new text, 35% to 52% less context.
+_DFLASH_MMPROJ_SIBLING_ENV = "UNSLOTH_DFLASH_MMPROJ_SIBLING"
+_DFLASH_MMPROJ_SIBLING_FREE_MIB = (21_750, 23_000)
+_DFLASH_MMPROJ_SIBLING_CHAT_ROOM = 16_384
 
 
 _IMAGE_DETAIL_ENV = "UNSLOTH_IMAGE_DETAIL"
@@ -29357,6 +29366,9 @@ class LlamaCppBackend:
         fitter_places: bool = True,
         n_threads: Optional[int] = None,
         plan: Optional[Mapping[str, Any]] = None,
+        hf_repo: Optional[str] = None,
+        hf_token: Optional[str] = None,
+        asked: Optional[GgufLoadIntent] = None,
     ) -> bool:
         """Whether Auto takes the DFlash sidecar. fitter_places: --fit picks layers. plan: launch context settings."""
         if _auto_dflash_mode() != "spill" or not model_path:
@@ -29409,8 +29421,12 @@ class LlamaCppBackend:
             device = target = (
                 max(0, size - max(0, int(host or 0))) + _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES
             )
-            if mmproj_path and Path(mmproj_path).is_file():
-                device += Path(mmproj_path).stat().st_size
+            mmproj_file_bytes = (
+                Path(mmproj_path).stat().st_size
+                if mmproj_path and Path(mmproj_path).is_file()
+                else 0
+            )
+            device += mmproj_file_bytes
             resident = (
                 device * _AUTO_DFLASH_SPILL_MARGIN + _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES
                 <= free_bytes
@@ -29436,6 +29452,97 @@ class LlamaCppBackend:
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Auto DFlash context check failed, fetching: %s", exc)
+            elif (
+                not resident
+                and mmproj_file_bytes > 0
+                and plan is not None
+                and fitter_places
+                and len(free) == 1
+                and kind == "cuda"
+                and _moe_switch(_DFLASH_MMPROJ_SIBLING_ENV) != "off"
+                and _DFLASH_MMPROJ_SIBLING_FREE_MIB[0]
+                <= free[0][1]
+                <= _DFLASH_MMPROJ_SIBLING_FREE_MIB[1]
+                and sys.platform == "linux"
+                and not _is_wsl()
+                and self._single_cuda_gpu_sm(free[0][0]) == 89
+                # Only Auto takes the smaller context: one that was set by hand starts as before.
+                and asked is not None
+                and resolve_requested_ctx(asked.extra_args, asked.n_ctx) <= 0
+                and not (
+                    asked.cache_type_kv or _extra_args_main_cache_type_for_budget(asked.extra_args)
+                )
+                and asked.n_parallel_from_default
+                and _extra_args_n_parallel(asked.extra_args, {}) is None
+                and _mmproj_q8_mode(_mmproj_drafter_floor_mode())
+                and _extra_args_device(asked.extra_args, {"--mmproj", "-mm"}) is None
+                and _resolved_mmproj_offload(asked.extra_args, os.environ) is not False
+            ):
+                _card_total = next(
+                    (
+                        t
+                        for i, _f, t in self._get_gpu_memory(binary, for_llama_server = True)
+                        if i == free[0][0]
+                    ),
+                    0,
+                )
+                if 23 * 1024 <= _card_total <= 25 * 1024:
+                    _sibs = (
+                        _mmproj_small_siblings(mmproj_path)
+                        if _mmproj_small_sibling_enabled()
+                        else [q for q in (_mmproj_q8_sibling(mmproj_path),) if q]
+                    )
+                    _disk_sizes = [
+                        Path(p).stat().st_size
+                        for p in _sibs
+                        if Path(p).is_file() and 0 < Path(p).stat().st_size < mmproj_file_bytes
+                    ]
+                    _small_mmproj_bytes: Optional[int] = min(_disk_sizes) if _disk_sizes else None
+                    if _small_mmproj_bytes is None and hf_repo:
+                        try:
+                            _repo_files = _companion_repo_files(hf_repo, hf_token)
+                        except Exception:  # noqa: BLE001
+                            _repo_files = []
+                        _remote = (
+                            _pick_mmproj_small_siblings(_repo_files, mmproj_path)
+                            if _mmproj_small_sibling_enabled()
+                            else [
+                                q for q in (_pick_mmproj_q8_sibling(_repo_files, mmproj_path),) if q
+                            ]
+                        )
+                        if _remote:
+                            _small_mmproj_bytes = int(
+                                mmproj_file_bytes
+                                * (0.45 if "q4_k_m" in _remote[0].lower() else 0.55)
+                            )
+                    if (
+                        _small_mmproj_bytes is not None
+                        and 0 < _small_mmproj_bytes < mmproj_file_bytes
+                        and (target + _small_mmproj_bytes) * _AUTO_DFLASH_SPILL_MARGIN
+                        + _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES
+                        <= free_bytes
+                    ):
+                        try:
+                            resident = self._dflash_fits_beside_ctx(
+                                model_path,
+                                kind = kind,
+                                binary = binary,
+                                device_free_mib = free[0],
+                                weights = target - _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES,
+                                mmproj_bytes = _small_mmproj_bytes,
+                                extra_args = extra_args,
+                                gpu_mmproj_only = True,
+                                **{
+                                    **plan,
+                                    # 16-bit K/V here, so the 8-bit plan holds the chat as well.
+                                    "n_ctx": asked.open_chat_tokens
+                                    + _DFLASH_MMPROJ_SIBLING_CHAT_ROOM
+                                    if asked.open_chat_tokens
+                                    else 0,
+                                },
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            logger.debug("Auto DFlash small-mmproj check failed: %s", exc)
             spill_free, host_mib = free_bytes, self._available_system_memory_mib() or 0
             if loaded:
                 # A spilled server's plan fills the card, so free + plan would count the margin twice.
@@ -29501,6 +29608,7 @@ class LlamaCppBackend:
         n_batch: Optional[int],
         n_ubatch: Optional[int],
         slots_from_default: bool,
+        gpu_mmproj_only: bool = False,
     ) -> bool:
         """Whether the launch plan would keep the DFlash sidecar; True where the header does not say."""
         header = type(self)()
@@ -29558,6 +29666,8 @@ class LlamaCppBackend:
 
         # On a card of its own the plan moves the projector to the CPU and gives up default slots before the drafter.
         target_slots = max(1, int(n_parallel or 1))
+        if gpu_mmproj_only:
+            return need_mib(target_slots, True, mmproj_bytes) <= budget
         reducible = slots_from_default and _extra_args_n_parallel(extra_args, {}) is None
         slots = 1 if reducible and not shared else target_slots
         mmproj = mmproj_bytes if shared else 0
@@ -50217,6 +50327,9 @@ class LlamaCppBackend:
                                     n_batch = n_batch,
                                     n_ubatch = n_ubatch,
                                 ),
+                                hf_repo = hf_repo,
+                                hf_token = hf_token,
+                                asked = intent,
                             )
                         )
                     )
