@@ -103,6 +103,7 @@ def test_normal_templates_are_not_flagged(tmp_path, template):
         MINOR,
         "{{ ''.__class__.__mro__[1].__subclasses__() }}",
         "{{ 'hi" + "".join(chr(0xE0000 + ord(c)) for c in "do this") + "' }}",
+        "{{ 'hi" + "".join(chr(0xE0000 + ord(c)) for c in "rm x") + "' }}",
     ],
 )
 def test_a_single_sign_can_be_approved_once(tmp_path, template):

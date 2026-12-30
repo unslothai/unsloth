@@ -157,7 +157,7 @@ _OTHERS = (
     ),
     (
         "Contains invisible text",
-        ("\U000e0061", "\U000e0065", "\U000e0069", "\U000e006f", "\U000e0075"),
+        tuple(map(chr, range(0xE0020, 0xE007F))),
         re.compile("[\U000e0020-\U000e007e]{4}"),
     ),
 )
