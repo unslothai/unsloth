@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A text classifier keeps its trained head in an 8-bit export."""
-
 import importlib.util
 import os
 import re
@@ -18,7 +16,7 @@ def test_an_exported_classifier_keeps_its_head():
     for name in ("torch", "trl"):
         if importlib.util.find_spec(name) is None:
             pytest.skip(reason = f"needs {name}")
-    # A real load patches Trainer for the whole process, so it gets its own.
+    # A real load patches Trainer process-wide, so run it in a subprocess.
     command = [
         sys.executable,
         "-m",

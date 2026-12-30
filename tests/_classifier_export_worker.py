@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Exports a text classifier in 8 bits and reads its scores with plain Transformers."""
-
 import importlib.util
 import sys
 from pathlib import Path
@@ -17,7 +15,6 @@ import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
 
 # conftest undoes the harness's spoof after the first file that loads it.
 _spoof.apply()
-# FastLanguageModel builds its rotary tables on the current device, given as a number.
 _is_cuda_device = _harness._is_cuda_dev
 _harness._is_cuda_dev = lambda device: type(device) is int or _is_cuda_device(device)
 
@@ -25,7 +22,6 @@ LABELS = {0: "low", 1: "high", 2: "none"}
 KINDS = {
     "classifier": ("SequenceClassification", LABELS, "single_label_classification"),
     "reward": ("SequenceClassification", {0: "LABEL_0"}, "regression"),
-    # Its head has a bias.
     "token": ("TokenClassification", LABELS, "single_label_classification"),
 }
 
@@ -36,7 +32,6 @@ def load(_cpu_only_torch, _require_stack, monkeypatch):  # noqa: F811
     import transformers
     from unsloth import FastLanguageModel, FastModel
 
-    # The spoofed card is no device to a CPU build of torch.
     monkeypatch.setattr(accelerate.utils.modeling, "get_max_memory", lambda *_, **__: {"cpu": 1e12})
 
     def build(kind):
@@ -59,7 +54,6 @@ def load(_cpu_only_torch, _require_stack, monkeypatch):  # noqa: F811
         model = fast.get_peft_model(model, r = 4, target_modules = ["q_proj", "v_proj"], **extra)
         model.config.pad_token_id = tokenizer.pad_token_id
         model.config.problem_type = problem
-        # As after training: the head and the LoRA have values of their own.
         torch.manual_seed(0)
         with torch.no_grad():
             for name, p in model.named_parameters():
@@ -122,5 +116,4 @@ def test_an_exported_classifier_keeps_its_head(load, tmp_path, kind, method):
     for name, want in head.items():
         saved = getattr(got.score, name)
         assert type(saved) is torch.nn.Parameter, "the head was quantized"
-        # Two steps of BF16.
         torch.testing.assert_close(saved.float(), want, rtol = 2**-7, atol = 0)

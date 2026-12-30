@@ -10887,9 +10887,7 @@ def _write_untied_head_beside_embedding(
 
 
 def _classifier_auto_class(model):
-    """Name of the auto class that keeps the trained head of a classifier, None for any other model.
-
-    By the class: the config of a classifier that was made from a text model still names the text model."""
+    """Auto class that keeps a classifier's trained head, else None. Reads the class: its config can still name the text model."""
     from unsloth._compressed_quantize import TASK_CLASSES
 
     base = model.get_base_model() if hasattr(model, "get_base_model") else model
@@ -10898,7 +10896,6 @@ def _classifier_auto_class(model):
 
 
 def _reload_classes(model, tokenizer, auto_model, auto_processor):
-    """Changes both for a classifier only. One made from a vision model often comes with a tokenizer alone."""
     import transformers
 
     name = _classifier_auto_class(model)

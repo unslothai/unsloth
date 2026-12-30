@@ -94,7 +94,6 @@ def linears_beside_the_text_model(model):
     ]
 
 
-# Last part of a class name: AutoModel plus it is the auto class that loads the trained head.
 TASK_CLASSES = (
     "ForSequenceClassification",
     "ForTokenClassification",
@@ -104,7 +103,6 @@ TASK_CLASSES = (
 
 
 def task_head(model):
-    """Top-level parts of a classifier beside its text model: `score`, or DeBERTa's `pooler` and `classifier`."""
     import torch
 
     if not type(model).__name__.endswith(TASK_CLASSES) or not hasattr(model, "named_children"):
