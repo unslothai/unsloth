@@ -96,8 +96,6 @@ def test_a_stall_that_used_the_whole_timeout_is_not_retried(tmp_path, monkeypatc
 
 
 class _Line(_Resp):
-    """Sends a little per read, as a slow line does."""
-
     def __init__(
         self,
         data,
@@ -113,7 +111,6 @@ class _Line(_Resp):
 
 @pytest.fixture
 def first_install(tmp_path, monkeypatch):
-    """No engine yet; the release offers one archive that arrives through ``serve``."""
     from core.inference import sd_cpp_backend as bk
 
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))

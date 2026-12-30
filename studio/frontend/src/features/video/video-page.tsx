@@ -2986,7 +2986,6 @@ function VideoGenerator({
       } catch (err) {
         pendingEvicted.current = [];
         dismissLoadToast();
-        // This page's own Cancel says "Stopped loading the model" already.
         const cancelledHere = startSeq !== cancelSeq.current && isLoadCancelled(err);
         if (!cancelledHere && !offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
         setBusy(null);

@@ -50,7 +50,6 @@ export async function parseLoadJson<T>(response: Response): Promise<T> {
   return (await response.json()) as T;
 }
 
-/** The answer to a load request that a Cancel ended before the load began. */
 export function isLoadCancelled(failure: unknown): boolean {
   return (
     failure instanceof LoadRequestError &&

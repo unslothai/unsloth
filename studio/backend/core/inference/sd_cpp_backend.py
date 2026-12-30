@@ -142,7 +142,6 @@ _STEP_RE = re.compile(r"(\d+)\s*/\s*(\d+)")
 # Reentrant: _usable_or_discard_managed also runs inside an install.
 _install_lock = threading.RLock()
 
-# What cancels the load an install belongs to; without one, the Cancel of the load request it runs in.
 _install_cancelled: contextvars.ContextVar[Optional[Callable[[], bool]]] = contextvars.ContextVar(
     "sd_cpp_install_cancelled", default = None
 )
@@ -150,7 +149,6 @@ _install_cancelled: contextvars.ContextVar[Optional[Callable[[], bool]]] = conte
 
 @contextlib.contextmanager
 def install_stops_when(cancelled: Callable[[], bool]):
-    """An engine download inside raises SdCppCancelled soon after ``cancelled()`` turns true."""
     reset = _install_cancelled.set(cancelled)
     try:
         yield
@@ -177,7 +175,6 @@ def _install_check() -> Optional[Callable[[], None]]:
 
 @contextlib.contextmanager
 def _install_turn():
-    """Waits for another load's install, but not after this load is cancelled."""
     check = _install_check()
     while not _install_lock.acquire(timeout = -1 if check is None else 0.5):
         check()
@@ -3335,7 +3332,6 @@ def _skip_unloadable_rocm(accelerator: str) -> str:
 
 
 def ensure_sd_cpp_binary(*, allow_install: bool = True, accelerator: str = "cpu") -> Optional[str]:
-    """None tells the router to fall back to diffusers. Raises only SdCppCancelled."""
     found = find_sd_cpp_binary()
     usable = bool(found) and _usable_or_discard_managed(found)
     if usable and not _needs_reinstall(found, accelerator):
