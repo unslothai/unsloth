@@ -30,7 +30,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    "unsloth_zoo>=2026.12.14",
+    "unsloth_zoo>=2026.12.15",
     "wheel>=0.42.0",
     "packaging",
     # Ceiling = unsloth_zoo's: a lower one makes `pip install unsloth torch==X` step back to a
@@ -263,7 +263,7 @@ triton = [
     "triton-windows>=3.8.0.post28 ; (sys_platform == 'win32') and platform_machine == 'ARM64'",
 ]
 huggingface = [
-    "unsloth_zoo>=2026.12.14",
+    "unsloth_zoo>=2026.12.15",
     "wheel>=0.42.0",
     "packaging",
     "torchvision",
@@ -327,7 +327,7 @@ amd = [
     # GEMM on RDNA (#1979), RDNA3/4 workgroup fix (#2012). Keep in step with
     # install.sh and studio/install_python_stack.py.
     "bitsandbytes>=0.50.2 ; ('linux' in sys_platform) and (platform_machine == 'AMD64' or platform_machine == 'x86_64' or platform_machine == 'aarch64')",
-    "unsloth_zoo>=2026.12.14",
+    "unsloth_zoo>=2026.12.15",
 ]
 # torchcodec ships wheels only for manylinux x86_64 (aarch64 from 0.11), macOS arm64 and win_amd64;
 # markers mirror PLATFORM_LACKS_TORCHCODEC_WHEEL in studio/install_python_stack.py.
