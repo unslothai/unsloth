@@ -35862,6 +35862,7 @@ class LlamaCppBackend:
         avail_mib: Optional[int] = None,
         auto_unmapped: bool = False,
     ) -> tuple[Optional[list[str]], str]:
+        """For a refused launch: its argv with a q8_0 KV cache where that fits (and a notice), else what would fit."""
         room = self._windows_commit_room_mib()
         raw = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
         if room is None or not str(raw or "").isdigit():

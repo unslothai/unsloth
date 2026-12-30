@@ -529,6 +529,8 @@ def test_load_model_refuses_before_the_spawn():
 
 
 class TestWayOut:
+    """Before a refusal: a q8_0 KV cache where that fits, else the context and page file that would."""
+
     def _run(
         self,
         monkeypatch,
