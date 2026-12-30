@@ -19778,9 +19778,11 @@ def _several_slots(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 # Only these were timed: beside the expert cache a prompt step is long, and the writing chat gets one token in it.
 _WRITE_SHARE_MODELS = ("gemma-4-26b-a4b-it-ud-q4_k_xl", "qwen4-35b-a3b-ud-q4_k_m")
-_WRITE_SHARE_MODELS_T4 = ("gemma-4-26b-a4b-it-ud-q4_k_xl", "qwen4-35b-a3b-ud-q4_k_xl")
-# A PC with 48 GB reports a little less.
-_WRITE_SHARE_T4_MIN_RAM_MIB = 46 * 1024
+# With the RAM each was timed in (31 and 52 GB); a PC with 32 or 48 GB reports a little less.
+_WRITE_SHARE_T4_MIN_RAM_MIB = {
+    "gemma-4-26b-a4b-it-ud-q4_k_xl": 30 * 1024,
+    "qwen4-35b-a3b-ud-q4_k_xl": 46 * 1024,
+}
 
 
 def _writes_beside_long_prompts(
@@ -19796,6 +19798,12 @@ def _writes_beside_long_prompts(
         and _accumulated_spec_types(cmd, env) == {"draft-mtp"}
         and _spec_verifies_three_rows(cmd, env)
     )
+
+
+def _writes_beside_long_prompts_t4(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    ram_mib = LlamaCppBackend._host_memory_capacity_mib() or 0
+    models = tuple(m for m, need in _WRITE_SHARE_T4_MIN_RAM_MIB.items() if ram_mib >= need)
+    return bool(models) and _writes_beside_long_prompts(cmd, env, models)
 
 
 def _native_linux_or_windows() -> bool:
@@ -22304,18 +22312,14 @@ _PIN_OPT_INS = (
         min_link_gbps = _PCIE_4_X8_GBPS,
         max_link_gbps = 16.0,
     ),
-    # Tesla T4 at PCIe 3.0 x16, timed in a machine with 52 GB of RAM.
+    # Tesla T4 at PCIe 3.0 x16.
     _PinOptIn(
         "LLAMA_SERVER_WRITE_SHARE",
         "UNSLOTH_SERVER_WRITE_SHARE",
         ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
         _GEMMA4_ARCHS | _QWEN4_ARCHS,
-        when = lambda cmd, env: _writes_beside_long_prompts(cmd, env, _WRITE_SHARE_MODELS_T4),
-        host = lambda: (
-            _x86_64_linux()
-            and not _is_wsl()
-            and (LlamaCppBackend._host_memory_capacity_mib() or 0) >= _WRITE_SHARE_T4_MIN_RAM_MIB
-        ),
+        when = _writes_beside_long_prompts_t4,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
         value = "5",
         free_mib = _FREE_MIB_T4,
         cuda_sms = frozenset({75}),

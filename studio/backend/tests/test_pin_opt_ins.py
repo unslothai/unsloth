@@ -5347,18 +5347,19 @@ def test_a_chat_keeps_writing_beside_long_prompts(tmp_path, linux, monkeypatch, 
 
 
 @pytest.mark.parametrize(
-    "arch, model, other",
+    "arch, model, other, ram_gb",
     [
-        ("gemma4", "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf", "gemma-4-26B-A4B-it-UD-IQ2_XXS.gguf"),
+        ("gemma4", "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf", "gemma-4-26B-A4B-it-UD-IQ2_XXS.gguf", 32),
         (
             "qwen4exp",
             "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
             "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+            48,
         ),
     ],
 )
 def test_a_chat_keeps_writing_beside_long_prompts_on_a_t4(
-    tmp_path, linux, monkeypatch, arch, model, other
+    tmp_path, linux, monkeypatch, arch, model, other, ram_gb
 ):
     binary = _build(tmp_path, {"libllama-server-impl.so": (WRITE_SHARE,)})
     args = ["-m", model, "--parallel", "2", "--fit", "on", *MTP, *CACHE]
@@ -5392,10 +5393,9 @@ def test_a_chat_keeps_writing_beside_long_prompts_on_a_t4(
         {"link_gbps": None},
     ):
         assert share(**case) is None, case
-    for ram[0] in (31000, None):
+    for ram[0] in ((ram_gb - 16) * 1024, None):
         assert share() is None, ram
-    # 48 GB
-    ram[0] = 47900
+    ram[0] = ram_gb * 1024 - 700  # what such a PC reports
     assert share() == "5"
     with monkeypatch.context() as m:
         m.setattr(lc, "_is_wsl", lambda: True)
