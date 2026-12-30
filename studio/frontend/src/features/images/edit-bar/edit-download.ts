@@ -4,8 +4,15 @@
 import { create } from "zustand";
 
 import type { StagedDownloadEntry } from "@/features/hub/download-manager/use-staged-download";
-import type { DiffusionLoadRequest } from "../api";
+import { canChooseImageEncoder } from "@/lib/diffusion-pipeline-load-target";
+import type { DiffusionDownloadPlan, DiffusionLoadRequest } from "../api";
 import type { LoadedEditModel } from "./edit-models";
+
+export const plannedBody = (body: DiffusionLoadRequest, plan: DiffusionDownloadPlan): DiffusionLoadRequest => ({
+  ...body,
+  planned_te_bf16_auto: plan.planned_te_bf16_auto,
+  ...(canChooseImageEncoder(plan) ? { text_encoder_quant: "fp8", require_cached_text_encoder: "fp8" } : {}),
+});
 
 export interface EditModelOffer {
   id: string;
@@ -21,6 +28,7 @@ export interface EditDownload {
   progress: { downloadedBytes: number; totalBytes: number } | null;
   onDisk: () => void;
   stop: () => void;
+  failed: () => void;
   ready: Promise<LoadedEditModel>;
 }
 
