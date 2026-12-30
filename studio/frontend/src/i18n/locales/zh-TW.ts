@@ -9585,7 +9585,7 @@ export const zhTW = {
     },
     announcement: {
       title: "認識全新的側邊面板",
-      createTitle: "圖片、音訊與影片，煥然一新",
+      createTitle: "認識 Unsloth Creative Studio",
       learnMore: "瞭解詳情",
       description: "在聊天旁瀏覽網頁、開啟檔案並查看每個步驟。",
       editsTitle: "檢視、提交並推送",

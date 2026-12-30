@@ -9574,7 +9574,7 @@ export const ar = {
     },
     announcement: {
       title: "تعرّف على اللوحة الجانبية الجديدة",
-      createTitle: "الصور والصوت والفيديو، برؤية جديدة",
+      createTitle: "تعرّف على Unsloth Creative Studio",
       learnMore: "معرفة المزيد",
       description: "تصفّح الويب وافتح الملفات وتابع كل خطوة، بجانب محادثتك مباشرةً.",
       editsTitle: "راجع وأودِع وادفع",

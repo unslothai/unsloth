@@ -20,6 +20,7 @@ import ComparePanel from "./compare/compare-panel";
 import {
   type ComponentProps,
   type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type SetStateAction,
   useCallback,
@@ -55,6 +56,7 @@ import { ImagesIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
   ReloadPendingNote,
 } from "@/components/media-generate-bar";
+import { openImageViewer } from "@/components/image-viewer";
 import { ViewerPill } from "@/components/media-viewer";
 import { shortPrompt } from "@/lib/prompt-text";
 
@@ -159,6 +161,9 @@ import {
   type AddChoice,
   type ExampleUse,
   type WallExample,
+  ExampleViewer,
+  ViewerPlace,
+  exampleKeyOf,
   AddMenu,
   AdvancedSettings,
   COMPOSER_CARD,
@@ -353,6 +358,7 @@ import {
   downloadFile,
   downloadUrl,
   isDownloadCancelled,
+  urlToBlob,
 } from "@/lib/native-files";
 import { resolveDiffusionGgufFilename } from "@/lib/diffusion-gguf-filename";
 import { createPickGuard, runGgufRepoPick } from "@/lib/diffusion-gguf-pick";
@@ -7470,8 +7476,8 @@ export function ImagesPage({
       </Button>
     );
   const pictureAwaited = useRef(false);
-  const [stageExample, setStageExample] = useState<{ id: string; dataUrl: string } | null>(null);
-  const { loaded: examplesReady } = useLoadedExampleMarks(active);
+  const [stageExample, setStageExample] = useState<{ id: string; key: string; dataUrl: string } | null>(null);
+  const { marks: exampleMarks, loaded: examplesReady } = useLoadedExampleMarks(active);
   const noPictures =
     useLibraryStore(
       (s) =>
@@ -7619,7 +7625,7 @@ export function ImagesPage({
     void (
       example &&
       readExample(example, (dataUrl) => {
-        setStageExample({ id: example.id, dataUrl });
+        setStageExample({ id: example.id, key: exampleKeyOf(example), dataUrl });
         onRead(dataUrl);
       })
     );
@@ -7751,6 +7757,35 @@ export function ImagesPage({
     else if (target === "describe") void openPicture(source, (dataUrl) => void ideas.offer(dataUrl));
     else addPicture(source, target as WorkflowId);
   };
+  const stageExamples = keptExamples(IMAGE_EXAMPLES, exampleMarks);
+  const openStagePicture = () => {
+    if (!stageUpload) return selected && setViewing(`image:${selected.id}`);
+    if (onExample && stageExample && stageExamples.some(({ id }) => id === stageExample.id))
+      return setViewing(stageExample.key);
+    openImageViewer([
+      {
+        // The viewer lists a picture's edits by its key, so each one needs its own.
+        key: `images-stage:${paintRound}`,
+        title: "",
+        fileName: (type) => `picture.${type.split("/")[1] ?? "png"}`,
+        load: () => urlToBlob(stageUpload),
+      },
+    ]);
+  };
+  const opensPicture = {
+    role: "button",
+    tabIndex: 0,
+    "aria-label": openImageLabel(t, stageUpload || !selected ? "" : selected.prompt),
+    onClick: openStagePicture,
+    onKeyDown: (event: ReactKeyboardEvent) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      openStagePicture();
+    },
+  };
+  const toolStart = stageShown
+    ? { label: activeWorkflowTab.label, icon: activeWorkflowTab.icon, onPick: (example: WallExample) => workOnExample(example) }
+    : undefined;
   const extending =
     workflow === "extend" && initImage && sourceDims && sourceOnStage && busy !== "generating" ? sourceDims : null;
   const runLabel =
@@ -8184,6 +8219,11 @@ export function ImagesPage({
                 </>
               )}
             />
+            {!wallShown && active && pageMode === "create" && (
+              <ViewerPlace>
+                <ExampleViewer examples={stageExamples} onUse={takeExample} toolStart={toolStart} />
+              </ViewerPlace>
+            )}
             <div className={cn("flex min-h-0 flex-1 flex-col", !wallShown && "hidden")} inert={!wallShown || undefined}>
               <RunWall
                 active={active && wallShown}
@@ -8196,15 +8236,7 @@ export function ImagesPage({
                 onEnhance={canEnhance ? (item) => withImage(item, enhanceDraft) : undefined}
                 examples={IMAGE_EXAMPLES}
                 onExample={takeExample}
-                toolStart={
-                  workflow === "create"
-                    ? undefined
-                    : {
-                        label: activeWorkflowTab.label,
-                        icon: activeWorkflowTab.icon,
-                        onPick: (example) => workOnExample(example),
-                      }
-                }
+                toolStart={toolStart}
                 empty={
                   busy === "generating" || !settingUp ? null : (
                     <div className="flex justify-center pt-12 text-center sm:px-[calc(76px*var(--ui-space-scale,1))]">
@@ -8268,28 +8300,25 @@ export function ImagesPage({
                       sides={extendSides}
                       percent={extendPct}
                       onToggle={(side) => setExtendSides((now) => ({ ...now, [side]: !now[side] }))}
+                      open={opensPicture}
                     />
                   ) : stageUpload ? (
-                    <img src={stageUpload} alt="The picture to work on" className="max-h-full max-w-full object-contain" />
+                    <img
+                      {...opensPicture}
+                      src={stageUpload}
+                      alt="The picture to work on"
+                      className="max-h-full max-w-full cursor-zoom-in object-contain"
+                    />
                   ) : selected && selectedSrc ? (
                     <>
                       {comparing && before ? (
                         <CompareSlider before={before} after={selectedSrc} width={selected.width} height={selected.height} />
                       ) : (
                         <img
+                          {...opensPicture}
                           src={selectedSrc}
                           alt={selected.prompt}
                           style={TRANSPARENCY_CHECKER}
-                          role="button"
-                          tabIndex={0}
-                          aria-label={openImageLabel(t, selected.prompt)}
-                          onClick={() => setViewing(`image:${selected.id}`)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter" || event.key === " ") {
-                              event.preventDefault();
-                              setViewing(`image:${selected.id}`);
-                            }
-                          }}
                           className="media-stage-shadow max-h-full max-w-full cursor-zoom-in object-contain shadow-sm"
                         />
                       )}
@@ -8395,7 +8424,7 @@ export function ImagesPage({
                 <ComposerDrop active={active} targets={dropTargets} onDrop={dropPicture} />
                 <ComposerPrompt
                   hint={(external ? remote : status)?.prompt_hint || undefined}
-                  save={{ text: prompt, kind: "image" }}
+                  text={prompt}
                   pictures={
                     <>
                     <IdeasLine ideas={ideas} />

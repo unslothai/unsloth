@@ -10031,7 +10031,7 @@ export const uk = {
     },
     announcement: {
       title: "Знайомтеся: нова бічна панель",
-      createTitle: "Зображення, аудіо та відео по-новому",
+      createTitle: "Знайомтеся: Unsloth Creative Studio",
       learnMore: "Докладніше",
       description: "Переглядайте сайти, відкривайте файли та стежте за кожним кроком просто поруч із чатом.",
       editsTitle: "Перевірка, коміт і push",

@@ -9622,7 +9622,7 @@ export const ru = {
     },
     announcement: {
       title: "Знакомьтесь: новая боковая панель",
-      createTitle: "Изображения, аудио и видео по-новому",
+      createTitle: "Знакомьтесь: Unsloth Creative Studio",
       learnMore: "Подробнее",
       description: "Просматривайте сайты, открывайте файлы и следите за каждым шагом прямо рядом с чатом.",
       editsTitle: "Проверка, коммит и push",

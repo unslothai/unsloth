@@ -9984,7 +9984,7 @@ export const vi = {
     },
     announcement: {
       title: "Làm quen với bảng bên mới",
-      createTitle: "Hình ảnh, âm thanh và video, hoàn toàn mới",
+      createTitle: "Làm quen với Unsloth Creative Studio",
       learnMore: "Tìm hiểu thêm",
       description: "Duyệt web, mở tệp và theo dõi từng bước, ngay bên cạnh cuộc trò chuyện.",
       editsTitle: "Xem lại, commit và push",

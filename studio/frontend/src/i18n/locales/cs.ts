@@ -10004,7 +10004,7 @@ export const cs = {
     },
     announcement: {
       title: "Seznamte se s novým postranním panelem",
-      createTitle: "Obrázky, zvuk a video v novém pojetí",
+      createTitle: "Seznamte se s Unsloth Creative Studio",
       learnMore: "Další informace",
       description: "Procházejte web, otevírejte soubory a sledujte každý krok přímo vedle chatu.",
       editsTitle: "Zkontrolujte, commitněte a pushněte",

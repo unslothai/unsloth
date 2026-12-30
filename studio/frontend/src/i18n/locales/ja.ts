@@ -9480,7 +9480,7 @@ export const ja = {
     },
     announcement: {
       title: "新しいサイドパネルのご紹介",
-      createTitle: "生まれ変わった画像・音声・動画",
+      createTitle: "Unsloth Creative Studioのご紹介",
       learnMore: "詳細",
       description: "チャットのすぐ横で、ウェブの閲覧、ファイルの表示、各ステップの確認ができます。",
       editsTitle: "確認、コミット、プッシュ",

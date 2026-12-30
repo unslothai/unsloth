@@ -9952,7 +9952,7 @@ export const fa = {
     },
     announcement: {
       title: "با پنل کناری جدید آشنا شوید",
-      createTitle: "تصویر، صدا و ویدیو، با نگاهی تازه",
+      createTitle: "با Unsloth Creative Studio آشنا شوید",
       learnMore: "بیشتر بدانید",
       description: "وب را بگردید، فایل‌ها را باز کنید و هر مرحله را درست کنار گفتگو دنبال کنید.",
       editsTitle: "بازبینی، کامیت و Push",
