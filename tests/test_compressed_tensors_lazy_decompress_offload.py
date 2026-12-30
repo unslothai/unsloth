@@ -1,18 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import types
 from dataclasses import dataclass
@@ -324,3 +311,77 @@ def test_installed_quantizer_hook_registers_the_unwrap(monkeypatch):
     cls._process_model_after_weight_loading(types.SimpleNamespace(), model)
     model(torch.randn(2, 4))
     assert _caches(model) == 0
+
+
+def test_split_layers_checkpoint_through_the_forward_their_class_has_today():
+    modeling_layers = pytest.importorskip("transformers.modeling_layers")
+    from unsloth.models._block_compile import _checkpointing, _is_hf_checkpoint_wrapper
+    from unsloth.models.loader_utils import _remove_same_device_compressed_tensors_offload
+
+    class Layer(modeling_layers.GradientCheckpointingLayer):
+        def __init__(self):
+            super().__init__()
+            self.weight = nn.Parameter(torch.eye(4))
+
+        def forward(
+            self,
+            x,
+            scale = 1.0,
+        ):
+            return x @ self.weight * scale
+
+    if not _is_hf_checkpoint_wrapper(Layer.forward):
+        pytest.skip(reason = "this transformers checkpoints in __call__")
+    model = _split_device_metadata(nn.Sequential(Layer(), nn.Linear(4, 4)))
+    assert _remove_same_device_compressed_tensors_offload(model) == 2
+    calls, blocks = [], []
+
+    def checkpoint(function, *args):
+        calls.append(args)
+        return function(*args)
+
+    layer = model[0].train()
+    layer.gradient_checkpointing, layer._gradient_checkpointing_func = True, checkpoint
+    x = torch.randn(2, 4, requires_grad = True)
+    expected = layer(x, scale = 2.0)
+    assert len(calls) == 1
+
+    stock = Layer.forward.__wrapped__
+
+    def compiled(self, *args, **kwargs):
+        blocks.append(self)
+        return stock(self, *args, **kwargs)
+
+    Layer.forward = _checkpointing(compiled)
+    assert torch.equal(layer(x, scale = 2.0), expected)
+    assert len(calls) == 2 and blocks == [layer]
+
+
+def test_split_layers_without_checkpointing_all_run_the_compiled_block():
+    from unsloth.models._block_compile import _checkpointing
+    from unsloth.models.loader_utils import _remove_same_device_compressed_tensors_offload
+
+    class Layer(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = nn.Parameter(torch.eye(4))
+            self.gradient_checkpointing = False
+
+        def forward(self, x):
+            return x @ self.weight
+
+        def _gradient_checkpointing_func(self, function, *args):
+            raise AssertionError("checkpointed with use_gradient_checkpointing = False")
+
+    model = _split_device_metadata(nn.Sequential(Layer(), Layer(), Layer())).train()
+    assert _remove_same_device_compressed_tensors_offload(model) == 3
+    x = torch.randn(2, 4, requires_grad = True)
+    expected, stock, blocks = model(x), Layer.forward, []
+
+    def compiled(self, x):
+        blocks.append(self)
+        return stock(self, x)
+
+    Layer.forward = _checkpointing(compiled)
+    assert torch.equal(model(x), expected)
+    assert blocks == list(model)

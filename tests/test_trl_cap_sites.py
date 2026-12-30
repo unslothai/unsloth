@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Every TRL cap site and TRL-keyed runtime guard must agree with pyproject's window."""
 
 from __future__ import annotations
 
@@ -20,7 +19,7 @@ WORKFLOWS = REPO / ".github" / "workflows"
 RUNTIME_MIRROR = REPO / "studio" / "backend" / "requirements" / "no-torch-runtime.txt"
 RL_REPLACEMENTS = REPO / "unsloth" / "models" / "rl_replacements.py"
 
-# Newest TRL the matrix was run against; moving it means re-running the sweep first.
+# Newest TRL the matrix was run against; re-run the sweep before moving it.
 TESTED_CEILING = Version("1.20.0")
 
 REJECTED = ("0.19.0",)
@@ -50,10 +49,10 @@ ZOO_FLOOR_WITH_LIFTED_TRL_CAP = Version("2026.9.5")
 # unsloth_zoo 2026.11.9 up to the declared floor caps trl here.
 ZOO_TRL_CEILING_OF_LIFTED_FLOOR = Version("1.18.2")
 
-# First published unsloth_zoo admitting TESTED_CEILING; None defers the gate until it ships.
+# First unsloth_zoo admitting TESTED_CEILING; None defers the gate until it ships.
 ZOO_FLOOR_ADMITTING_TESTED_TRL_CEILING = Version("2026.12.5")
 
-# Every unsloth_zoo up to 2026.9.7 caps datasets here; pip intersects, so users stay under it.
+# Every unsloth_zoo up to 2026.9.7 caps datasets here, and pip intersects.
 ZOO_DATASETS_CEILING_BEFORE_THE_LIFT = SpecifierSet("<4.4.0")
 
 ZOO_FLOOR_WITH_LIFTED_DATASETS_CAP = Version("2026.9.8")
@@ -68,11 +67,9 @@ PINNED_BY_DESIGN = {
 
 
 def _toml() -> dict:
-    """tomllib is 3.11+; skip rather than fail collection on older interpreters."""
     if sys.version_info < (3, 11):
         pytest.skip("tomllib needs Python 3.11+")
     import tomllib
-
     return tomllib.loads(PYPROJECT.read_text(encoding = "utf-8"))
 
 
@@ -106,7 +103,7 @@ def _declared_window() -> SpecifierSet:
 
 
 def _ceiling(window: SpecifierSet) -> Version:
-    """The TIGHTEST upper bound: `max` of `<=0.24.0,<=1.13.0` wrongly reports 1.13.0."""
+    """The tightest upper bound: max of <=0.24.0,<=1.13.0 wrongly reports 1.13.0."""
     tops = [
         (Version(str(spec.version)), spec.operator)
         for spec in window
@@ -149,7 +146,6 @@ def test_every_rejected_release_is_still_rejected() -> None:
 
 
 def test_the_runtime_requirements_mirror_restates_the_same_window() -> None:
-    """`no-torch-runtime.txt` copies pyproject's spec rather than resolving it."""
     window = _declared_window()
     found = []
     for line in RUNTIME_MIRROR.read_text(encoding = "utf-8").splitlines():
@@ -231,7 +227,6 @@ def test_the_declared_zoo_floor_can_supply_the_declared_trl_window() -> None:
 
 
 def _trl_version_guards() -> list[tuple[int, Version]]:
-    """(line, X) for every `trl < X` early-return in rl_replacements.py."""
     text = RL_REPLACEMENTS.read_text(encoding = "utf-8")
     out = []
     pattern = re.compile(
@@ -244,7 +239,6 @@ def _trl_version_guards() -> list[tuple[int, Version]]:
 
 
 def test_no_trl_runtime_guard_is_unreachable_through_the_declared_window() -> None:
-    """A patch gated on a TRL newer than the cap admits is dead code that ships green."""
     window = _declared_window()
     guards = _trl_version_guards()
     assert guards, (
@@ -260,7 +254,6 @@ def test_no_trl_runtime_guard_is_unreachable_through_the_declared_window() -> No
 
 
 def _workflow_trl_specs(path: Path) -> list[tuple[str, Requirement]]:
-    """Every `trl<spec>` requirement spelled inside a workflow's shell steps."""
     text = path.read_text(encoding = "utf-8")
     out = []
     for match in re.finditer(r"""['"](trl[<>=!,.\d\s]*)['"]""", text):
@@ -293,7 +286,6 @@ def test_no_workflow_lane_sits_below_the_declared_ceiling() -> None:
 
 
 def _blocking_trl_lanes(path: Path) -> list[tuple[str, str, str]]:
-    """Every (job, lane, trl spec) that can actually fail the run."""
     if sys.version_info < (3, 11):
         pytest.skip("yaml parsing here needs the 3.11+ interpreter the job uses")
     import yaml
@@ -320,7 +312,6 @@ def _blocking_trl_lanes(path: Path) -> list[tuple[str, str, str]]:
 
 
 def test_a_blocking_lane_installs_a_trl_from_the_newly_admitted_major() -> None:
-    """Needs a blocking (not continue-on-error) lane on an explicit 1.x or unpinned trl."""
     window = _declared_window()
     lanes = _blocking_trl_lanes(WORKFLOWS / "version-compat-ci.yml")
     assert lanes, (
@@ -349,7 +340,6 @@ def test_a_blocking_lane_installs_a_trl_from_the_newly_admitted_major() -> None:
 
 
 def test_the_checker_rejects_the_window_that_stranded_the_patches() -> None:
-    """Negative control for the "nothing found" assertions above."""
     shipped = SpecifierSet(">=0.18.2,!=0.19.0,<=0.24.0")
     assert "0.24.0" in shipped
     assert "1.13.0" not in shipped, "the old window must not admit the newly tested ceiling"
@@ -360,7 +350,6 @@ def test_the_checker_rejects_the_window_that_stranded_the_patches() -> None:
 
 
 def test_this_file_is_triggered_by_everything_it_scans() -> None:
-    """The workflow's `paths:` filter must include every file the sweeps read."""
     if sys.version_info < (3, 11):
         pytest.skip("yaml parsing here needs the 3.11+ interpreter the job uses")
     import yaml
@@ -379,7 +368,7 @@ def test_this_file_is_triggered_by_everything_it_scans() -> None:
 
 
 def test_a_stale_range_cap_is_caught_even_in_an_allowlisted_workflow(tmp_path, monkeypatch) -> None:
-    """NEGATIVE CONTROL: exemptions keyed on filename would exempt every trl requirement in it."""
+    """Exemptions keyed on filename would exempt every trl requirement in it."""
     workflows = tmp_path / "workflows"
     workflows.mkdir()
     (workflows / "consolidated-tests-ci.yml").write_text(
@@ -402,7 +391,6 @@ def test_a_stale_range_cap_is_caught_even_in_an_allowlisted_workflow(tmp_path, m
 
 
 def test_an_unreachable_guard_is_caught(tmp_path, monkeypatch) -> None:
-    """NEGATIVE CONTROL: the guard sweep must fail on a floor above the cap."""
     fake = tmp_path / "rl_replacements.py"
     fake.write_text(
         "def later():\n"
@@ -422,7 +410,7 @@ _NON_WINDOWS_TOKENS = ("ubuntu", "linux", "macos", "darwin", "mac-", "'mac'")
 
 
 def _gated_off_windows(condition: str) -> bool:
-    """Whether an `if:` keeps its step off Windows; only a POSITIVE non-Windows OS match counts."""
+    """Only a positive non-Windows OS match counts."""
     lowered = condition.lower()
     if not any(token in lowered for token in _NON_WINDOWS_TOKENS):
         return False
@@ -430,7 +418,6 @@ def _gated_off_windows(condition: str) -> bool:
 
 
 def _steps_exposed_to_the_powershell_default(workflows: Path) -> list[tuple[str, str, str]]:
-    """Every `run:` step a Windows runner hands to PowerShell (no `shell:`, not gated off Windows)."""
     import yaml
 
     exposed = []
@@ -445,7 +432,8 @@ def _steps_exposed_to_the_powershell_default(workflows: Path) -> list[tuple[str,
         for job_name, job in (document.get("jobs") or {}).items():
             if not isinstance(job, dict):
                 continue
-            targets = f"{job.get('runs-on', '')}{job.get('strategy', '')}"
+            # A test file named test_windows_*.py in a shard is not a Windows runner.
+            targets = re.sub(r"tests/\S+", "", f"{job.get('runs-on', '')}{job.get('strategy', '')}")
             if "windows" not in targets.lower():
                 continue
             job_shell = ((job.get("defaults") or {}).get("run") or {}).get("shell")
@@ -465,7 +453,7 @@ def _steps_exposed_to_the_powershell_default(workflows: Path) -> list[tuple[str,
 
 
 def test_no_windows_step_uses_a_bash_line_continuation() -> None:
-    r"""PowerShell passes a trailing `\` through literally, so pytest collected the whole drive."""
+    r"""PowerShell passes a trailing backslash through, so pytest collected the whole drive."""
     if sys.version_info < (3, 11):
         pytest.skip("yaml parsing here needs the 3.11+ interpreter the job uses")
 
@@ -496,12 +484,10 @@ def test_no_windows_step_uses_a_bash_line_continuation() -> None:
     ],
 )
 def test_only_a_positive_non_windows_guard_clears_a_step(condition: str, gated: bool) -> None:
-    """The `!=` case is the one that matters: it is how a step lands on Windows."""
     assert _gated_off_windows(condition) is gated
 
 
 def test_the_powershell_continuation_check_can_fail(tmp_path, monkeypatch) -> None:
-    """NEGATIVE CONTROL for the PowerShell continuation check."""
     workflows = tmp_path / "workflows"
     workflows.mkdir()
     (workflows / "example-ci.yml").write_text(
@@ -537,7 +523,6 @@ def test_the_powershell_continuation_check_can_fail(tmp_path, monkeypatch) -> No
 
 
 def _ceiling_lane_trl_pins(workflows: Path) -> list[tuple[str, str, str]]:
-    """(workflow, job, pinned trl version) per `slug: ceiling` matrix lane."""
     import yaml
 
     found = []
@@ -564,7 +549,7 @@ def _ceiling_lane_trl_pins(workflows: Path) -> list[tuple[str, str, str]]:
 
 
 def test_a_ceiling_lane_pins_the_declared_ceiling() -> None:
-    """The range sweep exempts `==` pins, so the ceiling lane needs its own check."""
+    """The range sweep exempts == pins, so the ceiling lane needs its own check."""
     if sys.version_info < (3, 11):
         pytest.skip("yaml parsing here needs the 3.11+ interpreter the job uses")
 
@@ -587,7 +572,6 @@ def test_a_ceiling_lane_pins_the_declared_ceiling() -> None:
 
 
 def test_the_ceiling_lane_check_can_fail(tmp_path, monkeypatch) -> None:
-    """NEGATIVE CONTROL: the stale ceiling pin that shipped."""
     workflows = tmp_path / "workflows"
     workflows.mkdir()
 
@@ -624,7 +608,7 @@ TRL_DATASETS_FLOORS = (
 
 
 def _pyproject_requirement(name: str) -> SpecifierSet:
-    """The single declared window for `name`; exact `==` pins (Studio single-env) are skipped."""
+    """Exact == pins (Studio single-env) are skipped."""
     data = _toml()
     project = data.get("project") or {}
     raws: list[str] = list(project.get("dependencies") or [])
@@ -659,7 +643,6 @@ def _datasets_floor_for(trl_version: Version) -> Version:
 
 
 def _datasets_releases() -> list[Version]:
-    """Every datasets release the declared window could pick."""
     return [
         Version(v)
         for v in (
@@ -681,12 +664,13 @@ def _datasets_releases() -> list[Version]:
             "4.8.5",
             "5.0.0",
             "5.0.1",
+            "5.1.0",
+            "5.2.0",
         )
     ]
 
 
 def test_the_declared_datasets_window_can_supply_the_declared_trl_ceiling() -> None:
-    """The assertion the shipped cap failed: a ceiling no sibling window lets pip reach."""
     ceiling = _ceiling(_declared_window())
     needed = _datasets_floor_for(ceiling)
     datasets_window = _pyproject_requirement("datasets")
@@ -702,7 +686,6 @@ def test_the_declared_datasets_window_can_supply_the_declared_trl_ceiling() -> N
 
 
 def test_the_resolvability_check_can_fail() -> None:
-    """NEGATIVE CONTROL: the window that shipped, and the one that fixes it."""
     stranded = SpecifierSet(">=3.4.1,!=4.0.*,!=4.1.0,<4.4.0")
     needed = _datasets_floor_for(Version("1.13.0"))
     assert not [v for v in _datasets_releases() if str(v) in stranded and v >= needed], (
@@ -714,7 +697,6 @@ def test_the_resolvability_check_can_fail() -> None:
 
 
 def _runtime_forbidden_datasets_range() -> tuple[Version, Version]:
-    """The (low, high) datasets range `patch_datasets` refuses at import, read off the guard."""
     guard = RL_REPLACEMENTS.parent.parent / "import_fixes.py"
     source = guard.read_text(encoding = "utf-8")
     match = re.search(
@@ -727,7 +709,6 @@ def _runtime_forbidden_datasets_range() -> tuple[Version, Version]:
 
 
 def _workflow_datasets_specs(path: Path) -> list[tuple[str, Requirement]]:
-    """Every `datasets<spec>` requirement spelled inside a workflow's shell steps."""
     text = path.read_text(encoding = "utf-8")
     out = []
     for match in re.finditer(r"""['"](datasets[<>=!,.*\d\s]*)['"]""", text):
@@ -741,7 +722,6 @@ def _workflow_datasets_specs(path: Path) -> list[tuple[str, Requirement]]:
 
 
 def test_no_workflow_lane_installs_a_datasets_the_runtime_guard_refuses() -> None:
-    """A loose datasets bound admits 4.4.x/4.5.0, which unsloth refuses at import."""
     low, high = _runtime_forbidden_datasets_range()
     refused = [v for v in _datasets_releases() if low <= v <= high]
     assert refused, "no recorded datasets release falls in the guard's forbidden range"
@@ -763,7 +743,6 @@ def test_no_workflow_lane_installs_a_datasets_the_runtime_guard_refuses() -> Non
 
 
 def test_the_workflow_datasets_check_can_fail(tmp_path, monkeypatch) -> None:
-    """NEGATIVE CONTROL: the loose bound that shipped must be caught."""
     workflows = tmp_path / "workflows"
     workflows.mkdir()
     (workflows / "example-ci.yml").write_text(
@@ -784,7 +763,7 @@ def test_the_workflow_datasets_check_can_fail(tmp_path, monkeypatch) -> None:
 
 
 def test_the_datasets_window_still_excludes_exactly_what_the_runtime_guard_refuses() -> None:
-    """Must equal the guard's window: wider installs refused releases, narrower strands the ceiling."""
+    """Wider than the guard installs refused releases; narrower strands the trl ceiling."""
     low, high = _runtime_forbidden_datasets_range()
 
     window = _pyproject_requirement("datasets")
@@ -800,7 +779,6 @@ def test_the_datasets_window_still_excludes_exactly_what_the_runtime_guard_refus
 
 
 def test_the_recorded_trl_datasets_floors_still_match_pypi() -> None:
-    """Re-derive TRL_DATASETS_FLOORS from PyPI. Skips offline; this is the only network here."""
     import json
     import urllib.error
     import urllib.request
@@ -827,12 +805,10 @@ def test_the_recorded_trl_datasets_floors_still_match_pypi() -> None:
 
 
 def _newest_published_zoo_datasets_windows(timeout: float = 10.0):
-    """(zoo version, datasets windows) for the newest unsloth_zoo on PyPI, else None; never raises."""
     return _newest_published_zoo_windows("datasets", timeout)
 
 
 def _newest_published_zoo_trl_windows(timeout: float = 10.0):
-    """(zoo version, trl windows) for the newest unsloth_zoo on PyPI, else None; never raises."""
     return _newest_published_zoo_windows("trl", timeout)
 
 
@@ -869,7 +845,6 @@ def _newest_published_zoo_windows(name: str, timeout: float = 10.0):
 
 
 def test_the_declared_zoo_floor_can_supply_the_declared_datasets_window() -> None:
-    """The datasets twin of the trl zoo gate; deferred while ZOO_FLOOR_WITH_LIFTED_DATASETS_CAP is None."""
     if ZOO_FLOOR_WITH_LIFTED_DATASETS_CAP is None:
         pytest.skip(
             "deferred: no published unsloth_zoo carries the widened datasets window, so pip "
@@ -900,7 +875,7 @@ def test_the_declared_zoo_floor_can_supply_the_declared_datasets_window() -> Non
 
 
 def test_the_zoo_datasets_deferral_expires_when_the_zoo_release_ships() -> None:
-    """Self-expiring deferral: fails only on positive PyPI evidence the zoo now covers the window."""
+    """Fails only on positive PyPI evidence, so an unreachable PyPI never fails it."""
     if ZOO_FLOOR_WITH_LIFTED_DATASETS_CAP is not None:
         pytest.skip("the floor already names a zoo carrying the lift, so the gate above is live")
 
@@ -924,7 +899,6 @@ def test_the_zoo_datasets_deferral_expires_when_the_zoo_release_ships() -> None:
 
 
 def test_the_zoo_datasets_expiry_can_fail(monkeypatch) -> None:
-    """NEGATIVE CONTROL: expiry fires on a covering zoo and stays silent when PyPI is unreachable."""
     module = sys.modules[__name__]
 
     monkeypatch.setattr(
@@ -942,7 +916,6 @@ def test_the_zoo_datasets_expiry_can_fail(monkeypatch) -> None:
 
 
 def test_the_declared_zoo_floor_admits_the_tested_trl_ceiling() -> None:
-    """pip gives the user the LOWER of our and the zoo's trl ceilings; deferred while the zoo lift is unreleased."""
     if TESTED_CEILING <= ZOO_TRL_CEILING_OF_LIFTED_FLOOR:
         pytest.skip("the zoo floor already admits the tested ceiling")
     if ZOO_FLOOR_ADMITTING_TESTED_TRL_CEILING is None:
@@ -970,7 +943,6 @@ def test_the_declared_zoo_floor_admits_the_tested_trl_ceiling() -> None:
 
 
 def test_the_zoo_trl_deferral_expires_when_the_zoo_release_ships() -> None:
-    """Self-expiring deferral: fails only on positive PyPI evidence the zoo now admits TESTED_CEILING."""
     if TESTED_CEILING <= ZOO_TRL_CEILING_OF_LIFTED_FLOOR:
         pytest.skip("nothing deferred")
     if ZOO_FLOOR_ADMITTING_TESTED_TRL_CEILING is not None:
@@ -991,7 +963,6 @@ def test_the_zoo_trl_deferral_expires_when_the_zoo_release_ships() -> None:
 
 
 def test_the_zoo_trl_expiry_can_fail(monkeypatch) -> None:
-    """NEGATIVE CONTROL: expiry fires on a covering zoo and stays silent on a capped one or no PyPI."""
     module = sys.modules[__name__]
     monkeypatch.setattr(module, "ZOO_FLOOR_ADMITTING_TESTED_TRL_CEILING", None)
     monkeypatch.setattr(module, "TESTED_CEILING", Version("1.15.0"))

@@ -19,8 +19,8 @@ import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
+  createHaystackCache,
   haystackHasTerms,
-  searchHaystack,
   searchTerms,
 } from "@/lib/search-match";
 import { cn } from "@/lib/utils";
@@ -33,7 +33,9 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  memo,
   type ReactNode,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -125,7 +127,7 @@ function Chord({ label, note }: { label: string; note?: string }) {
   );
 }
 
-export function KeyboardShortcutsTab() {
+function useShortcutEditor() {
   const t = useT();
   const overrides = useKeyboardShortcutsStore((s) => s.overrides);
   const setBinding = useKeyboardShortcutsStore((s) => s.setBinding);
@@ -141,23 +143,14 @@ export function KeyboardShortcutsTab() {
   );
   const sendShortcut = useChatPreferencesStore((s) => s.sendShortcut);
   const setSendShortcut = useChatPreferencesStore((s) => s.setSendShortcut);
-  const [query, setQuery] = useState("");
-  const [category, setCategory] = useState<ShortcutGroupId | "all">("all");
-  // Search the list by pressing a chord instead of typing its name.
-  const [byKeystroke, setByKeystroke] = useState(false);
-  const [keystroke, setKeystroke] = useState<ShortcutBinding | null>(null);
-  const searchRef = useRef<HTMLInputElement>(null);
-
   const mac = isMacPlatform();
   const conflicts = useMemo(() => findConflicts(overrides), [overrides]);
 
-  const stopRecording = () => {
+  const stopRecording = useCallback(() => {
     setRecording(null);
     setRecordingError(null);
-  };
+  }, []);
 
-  // Capture phase, so the chord being recorded reaches this listener before the
-  // shortcut it is replacing fires and before Radix's Escape-to-close.
   useEffect(() => {
     if (!recording) return;
     const def = SHORTCUT_DEFS.find((entry) => entry.id === recording.id);
@@ -190,7 +183,6 @@ export function KeyboardShortcutsTab() {
       }
       const binding = bindingFromEvent(event);
       if (!binding) {
-        // A real key with the Windows key or AltGr, which cannot be bound; else still assembling.
         const refused = unrecordableModifier(event);
         if (refused) {
           setRecordingError(
@@ -226,75 +218,33 @@ export function KeyboardShortcutsTab() {
       window.removeEventListener("keydown", onKeyDown, { capture: true });
   }, [recording, setBinding, clearBinding, t]);
 
-  // Capture phase like the recorder; stands down while recording, which owns the keyboard.
-  useEffect(() => {
-    if (!byKeystroke || recording) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (document.activeElement !== searchRef.current) return;
-      // Through the binding so the no-code fallback covers Tab and Escape.
-      const binding = bindingFromEvent(event);
-      if (!binding) return;
-      const bare = !binding.mod && !binding.ctrl && !binding.alt;
-      // Tab still moves focus, or the keyboard would be trapped here.
-      if (binding.code === "Tab" && bare) return;
-      event.preventDefault();
-      event.stopPropagation();
-      // Escape clears the chord, then the mode, never the dialog; decline's bare Escape is found by name.
-      if (binding.code === "Escape" && bare && !binding.shift) {
-        if (keystroke) setKeystroke(null);
-        else setByKeystroke(false);
-        return;
-      }
-      setKeystroke(binding);
-    };
-    window.addEventListener("keydown", onKeyDown, { capture: true });
-    return () =>
-      window.removeEventListener("keydown", onKeyDown, { capture: true });
-  }, [byKeystroke, recording, keystroke]);
-
-  const toggleByKeystroke = () => {
-    // Both searches filter the same list, so switching clears the other.
-    setByKeystroke((on) => !on);
-    setQuery("");
-    setKeystroke(null);
-    searchRef.current?.focus();
+  const rowProps = {
+    t, mac, overrides, conflicts, setEnabled, clearBinding, resetAction,
+    sendShortcut, setSendShortcut, setRecording, setRecordingError,
+    setJustRecorded, stopRecording,
   };
 
-  // Matched on assigned chords, so a removed row is still found by its old keys.
-  const matches = useMemo(() => {
-    if (byKeystroke) {
-      if (!keystroke) return null;
-      return new Set(
-        SHORTCUT_DEFS.filter((def) =>
-          SHORTCUT_SLOTS.some((slot) => {
-            const parsed = parseBinding(assignedBinding(overrides, def.id, slot));
-            return parsed ? keystrokeMatchesBinding(keystroke, parsed) : false;
-          }),
-        ).map((def) => def.id),
-      );
-    }
-    const q = query.trim().toLowerCase();
-    if (!q) return null;
-    const terms = searchTerms(q);
-    return new Set(
-      SHORTCUT_DEFS.filter((def) => {
-        const haystack = searchHaystack(t(def.labelKey), t(def.descriptionKey));
-        if (haystackHasTerms(haystack, terms)) return true;
-        return SHORTCUT_SLOTS.some((slot) => {
-          const parsed = parseBinding(assignedBinding(overrides, def.id, slot));
-          return parsed ? bindingMatchesQuery(parsed, q, mac) : false;
-        });
-      }).map((def) => def.id),
-    );
-  }, [query, t, overrides, mac, byKeystroke, keystroke]);
+  return { rowProps, recording, recordingError, justRecorded, resetAll };
+}
 
+type ShortcutRowProps = ReturnType<typeof useShortcutEditor>["rowProps"] & {
+  def: ShortcutDef;
+  recording: RecordingTarget | null;
+  recordingError: string | null;
+  justRecorded: RecordingTarget | null;
+};
+
+const ShortcutRow = memo(function ShortcutRow({
+  def, t, mac, overrides, conflicts, setEnabled, clearBinding, resetAction,
+  sendShortcut, setSendShortcut, setRecording, setRecordingError, setJustRecorded,
+  stopRecording, recording, recordingError, justRecorded,
+}: ShortcutRowProps) {
   const startRecording = (def: ShortcutDef, slot: ShortcutSlot) => {
     setRecordingError(null);
     setJustRecorded(null);
     setRecording({ id: def.id, slot });
   };
 
-  // Clears both chords rather than switching the action off.
   const removeShortcut = (id: ShortcutId) => {
     if (recording?.id === id) stopRecording();
     setJustRecorded(null);
@@ -442,12 +392,11 @@ export function KeyboardShortcutsTab() {
     );
   };
 
-  const renderRow = (def: ShortcutDef) => {
+  const renderRow = () => {
     if (def.id === "sendMessage") return renderSendRow(def);
     const label = t(def.labelKey);
     const isRecording = recording?.id === def.id;
     const conflicted = conflicts.has(def.id) && !isRecording;
-    // Only the owner of a clash runs.
     const shadowed =
       conflicted &&
       SHORTCUT_SLOTS.every((slot) => {
@@ -599,13 +548,93 @@ export function KeyboardShortcutsTab() {
               onClick={() => removeShortcut(def.id)}
             />
           ) : (
-            // Holds the trash column so chords line up whether or not a row has one.
             <span aria-hidden={true} className={cn(ICON_BUTTON, "invisible")} />
           )}
         </div>
       </div>
     );
   };
+
+  return renderRow();
+});
+
+export function KeyboardShortcutsTab() {
+  const { rowProps, recording, recordingError, justRecorded, resetAll } =
+    useShortcutEditor();
+  const {
+    t, mac, overrides, sendShortcut, setSendShortcut, setJustRecorded, stopRecording,
+  } = rowProps;
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState<ShortcutGroupId | "all">("all");
+
+  const [byKeystroke, setByKeystroke] = useState(false);
+  const [keystroke, setKeystroke] = useState<ShortcutBinding | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!byKeystroke || recording) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (document.activeElement !== searchRef.current) return;
+
+      const binding = bindingFromEvent(event);
+      if (!binding) return;
+      const bare = !binding.mod && !binding.ctrl && !binding.alt;
+      // Tab still moves focus, or the keyboard would be trapped here.
+      if (binding.code === "Tab" && bare) return;
+      event.preventDefault();
+      event.stopPropagation();
+      // Escape steps back rather than closing the dialog.
+      if (binding.code === "Escape" && bare && !binding.shift) {
+        if (keystroke) setKeystroke(null);
+        else setByKeystroke(false);
+        return;
+      }
+      setKeystroke(binding);
+    };
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () =>
+      window.removeEventListener("keydown", onKeyDown, { capture: true });
+  }, [byKeystroke, recording, keystroke]);
+
+  const toggleByKeystroke = () => {
+    setByKeystroke((on) => !on);
+    setQuery("");
+    setKeystroke(null);
+    searchRef.current?.focus();
+  };
+
+  const haystackFor = useMemo(
+    () => createHaystackCache<ShortcutDef>((def) => [
+      t(def.labelKey),
+      t(def.descriptionKey),
+    ]),
+    [t],
+  );
+  const matches = useMemo(() => {
+    if (byKeystroke) {
+      if (!keystroke) return null;
+      return new Set(
+        SHORTCUT_DEFS.filter((def) =>
+          SHORTCUT_SLOTS.some((slot) => {
+            const parsed = parseBinding(assignedBinding(overrides, def.id, slot));
+            return parsed ? keystrokeMatchesBinding(keystroke, parsed) : false;
+          }),
+        ).map((def) => def.id),
+      );
+    }
+    const q = query.trim().toLowerCase();
+    if (!q) return null;
+    const terms = searchTerms(q);
+    return new Set(
+      SHORTCUT_DEFS.filter((def) => {
+        if (haystackHasTerms(haystackFor(def), terms)) return true;
+        return SHORTCUT_SLOTS.some((slot) => {
+          const parsed = parseBinding(assignedBinding(overrides, def.id, slot));
+          return parsed ? bindingMatchesQuery(parsed, q, mac) : false;
+        });
+      }).map((def) => def.id),
+    );
+  }, [query, haystackFor, overrides, mac, byKeystroke, keystroke]);
 
   const visibleGroups = SHORTCUT_GROUPS.filter(
     (group) => category === "all" || group.id === category,
@@ -615,15 +644,12 @@ export function KeyboardShortcutsTab() {
       defs: group.ids
         .map((id) => SHORTCUT_DEF_BY_ID[id])
         .filter(
-          // A web-only row on the desktop build would bind a chord whose handler
-          // returns, so it is left out rather than shown as a key that does nothing.
           (def) =>
             (!matches || matches.has(def.id)) && !(isTauri && def.webOnly),
         ),
     }))
     .filter(({ defs }) => defs.length > 0);
 
-  // The Send message dropdown lives on this page too, so it resets with the chords.
   const pristine =
     Object.keys(overrides).length === 0 && sendShortcut === "enter";
 
@@ -670,7 +696,6 @@ export function KeyboardShortcutsTab() {
           />
           <Input
             ref={searchRef}
-            // Read-only in chord mode; the capture listener fills it.
             value={
               byKeystroke
                 ? keystroke
@@ -767,7 +792,18 @@ export function KeyboardShortcutsTab() {
           <h2 className="border-b border-border/60 pb-4 text-ui-17 font-medium text-foreground">
             {t(group.labelKey)}
           </h2>
-          <div className="divide-y divide-border/60">{defs.map(renderRow)}</div>
+          <div className="divide-y divide-border/60">
+            {defs.map((def) => (
+              <ShortcutRow
+                key={def.id}
+                {...rowProps}
+                def={def}
+                recording={recording?.id === def.id ? recording : null}
+                recordingError={recording?.id === def.id ? recordingError : null}
+                justRecorded={justRecorded?.id === def.id ? justRecorded : null}
+              />
+            ))}
+          </div>
         </section>
       ))}
 

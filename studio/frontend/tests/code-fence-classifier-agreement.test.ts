@@ -54,8 +54,7 @@ test("a fence's body is the same text while it streams and once it closes", () =
 });
 
 test("the grammar does not change when the closing delimiter lands", () => {
-  // getCodeFence returns the whole info string, the fallback only the first word; compare the
-  // grammar each highlights with.
+  // getCodeFence returns the whole info string, the fallback only its first word.
   for (const info of ["", "ts", "python startLine=10", "typescript  extra  bits"]) {
     const streaming = "```" + info + "\nx = 1";
     const closed = "```" + info + "\nx = 1\n```";
@@ -84,7 +83,7 @@ test("a closing run longer than the opener agrees across the handover", () => {
 });
 
 test("a block holding more than one fence is claimed by neither classifier", () => {
-  /* CommonMark closes a fence at the first bare run on its own line; expectations from micromark. */
+  /* Expected values follow CommonMark, as micromark does. */
   for (const block of [
     "```md\nA:\n```\nB\n```",
     "```js\ncode\n```\n```",
@@ -131,7 +130,7 @@ test("a run too short to close leaves the block streaming on both routes", () =>
 });
 
 test("an indented fence loses its indentation by COLUMNS, so a tab is not one character", () => {
-  /* CommonMark strips opener indentation by column (4-column tab stops); per micromark. */
+  /* CommonMark strips opener indentation by column, with 4-column tab stops. */
   const rows: [string, string][] = [
     [" ```js\n\tx\n ```", "   x"],
     ["  ```js\n\tx\n  ```", "  x"],

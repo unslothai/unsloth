@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import os
 from collections import OrderedDict
 from types import SimpleNamespace
 
@@ -87,8 +88,11 @@ def test_private_lookup_expires_and_transient_offline_retries_immediately(hub):
     assert set(GV._hf_update_requirements("org/loading")) == {"ud-q4_k_xl"}
 
 
-@pytest.mark.parametrize("transport_error", [httpx.ConnectTimeout, httpx.ProxyError])
-def test_connection_cooldown_is_per_endpoint_and_expires(hub, monkeypatch, transport_error):
+@pytest.mark.parametrize("flavour", ["httpx", "httpx2"])
+@pytest.mark.parametrize("error", ["ConnectTimeout", "ProxyError", "ReadError"])
+def test_connection_cooldown_is_per_endpoint_and_expires(hub, monkeypatch, flavour, error):
+    # ProxyError / ReadError reach only the update check's own TransportError test, not connection_failed.
+    transport_error = getattr(pytest.importorskip(flavour), error)
     newer = "https://other-hf-mirror.example"
     hub.replies.update({repo: transport_error("offline") for repo in ("org/old", "org/new")})
     lookup = HfApi.model_info
@@ -152,7 +156,7 @@ def test_listing_update_badge(hub, cache_locations, monkeypatch, scenario):
     blob.parent.mkdir(exist_ok = True)
     blob.write_bytes(payload)
     path.unlink()
-    path.symlink_to(blob)
+    path.symlink_to(os.path.relpath(blob, path.parent))
 
     size = len(payload)
     mirror_changed = scenario in {"mirror-update", "hf-source"}
@@ -163,7 +167,7 @@ def test_listing_update_badge(hub, cache_locations, monkeypatch, scenario):
     if scenario == "other-projector":
         mmproj = repo / "blobs" / ("c" * 64)
         mmproj.write_bytes(payload)
-        (path.parent / "mmproj-F16.gguf").symlink_to(mmproj)
+        (path.parent / "mmproj-F16.gguf").symlink_to(os.path.relpath(mmproj, path.parent))
         mirror.append(_sibling("mmproj-F16.gguf", mmproj.name, size))
         remote = [_sibling(path.name, OLD, size), _sibling("mmproj-BF16.gguf", "d" * 64, size)]
     if scenario == "hf-source":

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A failed cell must not yield a verdict over surviving pairs; its healthy partner is dropped too."""
+"""A failed cell voids the verdict, and its healthy partner is dropped too."""
 
 from __future__ import annotations
 
@@ -59,8 +59,6 @@ def _table(
     failed: str | None,
     planned_known: bool = True,
 ) -> str:
-    """Write the payload one A/B session would write, then render it the way `run()` does."""
-
     paths = Paths.under(tmp_path / "out")
     rec = Recorder(paths.payload_jsonl, "sess-1")
     planned = []
@@ -93,8 +91,6 @@ def test_a_failed_base_cell_does_not_publish_a_verdict_from_the_rung_that_surviv
 
 
 def test_the_same_payload_complete_is_the_fail_the_omission_erased(tmp_path):
-    """The control, and the measurement of what was lost: with 10K present this is a FAIL."""
-
     table = _table(tmp_path, failed = None)
 
     assert "VERDICT: FAIL" in table
@@ -103,8 +99,6 @@ def test_the_same_payload_complete_is_the_fail_the_omission_erased(tmp_path):
 
 
 def test_the_unguarded_render_is_the_wrong_verdict(tmp_path):
-    """Unguarded, the failed cell is never named and its regression vanishes; the guard voids the run."""
-
     table = _table(tmp_path, failed = "r10K.base.rep0", planned_known = False)
 
     assert "VERDICT: INCONCLUSIVE" in table
@@ -114,8 +108,6 @@ def test_the_unguarded_render_is_the_wrong_verdict(tmp_path):
 
 
 def test_a_gate_failed_cell_is_a_hole_in_the_plan_too(tmp_path):
-    """A completed cell that failed thread_complete or follows_the_stream is also a hole in the plan."""
-
     records = [
         {
             "row_type": "cell",
@@ -139,9 +131,7 @@ def test_a_gate_failed_cell_is_a_hole_in_the_plan_too(tmp_path):
 
 
 def test_a_not_measured_gate_row_is_not_a_hole(tmp_path):
-    """The other side of it, and the reason this defers to `failed_invalidating_gates` rather than
-    to any failed gate: an absent instrument is not a missing reading of the plan, and voiding on
-    it would void every run of a harness that is not loaded."""
+    """Only invalidating gates void: an absent instrument must not void every run."""
 
     records = [
         {
@@ -164,8 +154,6 @@ def test_a_not_measured_gate_row_is_not_a_hole(tmp_path):
 
 
 def test_a_gate_failed_cell_voids_the_table_rather_than_publishing_the_survivors(tmp_path):
-    """End to end through `_render_ab`, which is where the wrong verdict was published."""
-
     paths = Paths.under(tmp_path / "out")
     rec = Recorder(paths.payload_jsonl, "sess-1")
     planned = []
@@ -199,9 +187,6 @@ def test_a_complete_plan_is_not_voided(tmp_path):
 
 
 def test_a_cell_from_another_session_does_not_count_as_measured():
-    """The session filter `readings_by_arm` applies, applied to the same question. A planned cell
-    whose only completed row belongs to a previous session has no reading in THIS one."""
-
     row = _cell_row("r10K.base.rep0", "base", 10_000, completed = True)
     row["session_id"] = "sess-0"
 
@@ -211,8 +196,7 @@ def test_a_cell_from_another_session_does_not_count_as_measured():
 
 
 def test_a_dead_attempt_does_not_mark_a_recovered_cell_unmeasured():
-    """A cell id carries every attempt at it. One completed row for the planned cell in this
-    session is a reading, and the guard must not void a run that recovered."""
+    """A cell id carries every attempt, so one completed row in this session is a reading."""
 
     dead = _cell_row("r10K.base.rep0", "base", 10_000, completed = False)
     dead["session_id"] = "sess-1"

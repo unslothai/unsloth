@@ -83,9 +83,6 @@ def _preview_fields(output_dir: Optional[str], sharing_on: bool) -> dict:
 
 
 def _resume_blocked_reason(row: dict) -> Optional[str]:
-    """The provenance gate's own explanation, for runs it refuses. Only consulted for a row that is
-    already known unresumable, so the extra work is bounded to those. Returns None when the
-    checkpoint is what is missing, leaving the client's existing wording in place for that case."""
     from core.training.resume import has_resume_state, resource_resume_blocker, training_run_config
     try:
         # Gate first: the checkpoint read only changes the answer for refused runs.
@@ -307,8 +304,7 @@ async def get_training_run_detail(
     sharing_on = await asyncio.to_thread(get_preview_sharing_enabled) and not no_credential
 
     summary = await asyncio.to_thread(_summary_from_row, run, sharing_on)
-    # The same persisted path, in the summary as `model_name` and again inside `config_json`,
-    # so the WHOLE response goes through.
+    # The path is in model_name and config_json, so redact the whole response.
     from hub.utils.host_paths import redact_host_paths
 
     return redact_host_paths(

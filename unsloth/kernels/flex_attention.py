@@ -1,18 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 import torch
 from functools import lru_cache
 from transformers.models.llama.modeling_llama import logger
 import os
+
+try:
+    from ..out_of_memory import is_out_of_memory, out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
 
 torch_compile_options = {
     "epilogue_fusion": True,
@@ -37,7 +40,16 @@ except:
 if not HAS_FLEX_ATTENTION:
 
     @torch.compile(fullgraph = True, dynamic = True, options = torch_compile_options)
-    def _compiled_slow_attention_softcapping(Q, K, V, causal_mask, self, bsz, kv_len):
+    def _compiled_slow_attention_softcapping(
+        Q,
+        K,
+        V,
+        causal_mask,
+        self,
+        bsz,
+        kv_len,
+        dropout_p = 0.0,
+    ):
         # This rank's heads under tensor parallelism (models/tp_native.py); the config counts otherwise.
         n_heads = self.__dict__.get("_unsloth_tp_heads", self.config.num_attention_heads)
         head_dim = self.head_dim
@@ -50,8 +62,7 @@ if not HAS_FLEX_ATTENTION:
         K = K.reshape(bsz, n_heads, kv_len, head_dim)
         V = V.reshape(bsz, n_heads, kv_len, head_dim)
 
-        # Gemma 9b should use 256, not hidden_size // num_attention_heads (224); 27b uses the derived value,
-        # so default to the config. See google/gemma_pytorch commit 03e6575.
+        # Gemma 9b needs 256, not hidden_size // num_attention_heads (224).
         s = self.config.query_pre_attn_scalar
         t = self.config.attn_logit_softcapping
 
@@ -64,6 +75,8 @@ if not HAS_FLEX_ATTENTION:
         else:
             A += causal_mask[..., :actual_q_len, :kv_len]
         A = torch.nn.functional.softmax(A, dim = -1, dtype = torch.float32).to(Q.dtype)
+        if dropout_p:
+            A = torch.nn.functional.dropout(A, p = dropout_p)
         A = torch.matmul(A, V)
         A = A.transpose(1, 2).contiguous()
         A = A.reshape(bsz, actual_q_len, n_heads * head_dim)
@@ -71,20 +84,29 @@ if not HAS_FLEX_ATTENTION:
 
     _SOFTCAP_EAGER = {}
 
-    def _softcapping_attention(Q, K, V, causal_mask, self, bsz, q_len):
+    def _softcapping_attention(
+        Q,
+        K,
+        V,
+        causal_mask,
+        self,
+        bsz,
+        q_len,
+        dropout_p = 0.0,
+    ):
         key = Q.device.type
-        if not _SOFTCAP_EAGER.get(key):
+        # Dropout runs eagerly: compiled, torch 2.13 to 2.14 draws another mask when a checkpoint replays the layer.
+        if not dropout_p and not _SOFTCAP_EAGER.get(key):
             try:
                 return _compiled_slow_attention_softcapping(Q, K, V, causal_mask, self, bsz, q_len)
-            except torch.OutOfMemoryError:
+            except out_of_memory_errors():
                 raise
             except Exception as error:
-                # Checkpoint control flow (the non-reentrant recompute's early stop, a CheckpointError) and an
-                # OOM raised while compiling are not compile failures: latching eager would hide them.
+                # Checkpoint control flow and OOM while compiling are not compile failures: latching eager would hide them.
                 if type(error).__name__ in (
                     "_StopRecomputationError",
                     "CheckpointError",
-                ) or isinstance(getattr(error, "inner_exception", None), torch.OutOfMemoryError):
+                ) or is_out_of_memory(getattr(error, "inner_exception", None)):
                     raise
                 # ROCm torch 2.11 inductor rejects this graph (inductor::_alloc_from_pool aliasing) on gfx1151.
                 logger.warning_once(
@@ -92,10 +114,19 @@ if not HAS_FLEX_ATTENTION:
                 )
                 _SOFTCAP_EAGER[key] = True
         return _compiled_slow_attention_softcapping._torchdynamo_orig_callable(
-            Q, K, V, causal_mask, self, bsz, q_len
+            Q, K, V, causal_mask, self, bsz, q_len, dropout_p
         )
 
-    def slow_attention_softcapping(Q, K, V, causal_mask, self, bsz, q_len):
+    def slow_attention_softcapping(
+        Q,
+        K,
+        V,
+        causal_mask,
+        self,
+        bsz,
+        q_len,
+        dropout_p = 0.0,
+    ):
         # Inductor indexes the scores in int32; past 2**31 elements the last rows come back NaN.
         rows = max(
             1,
@@ -107,7 +138,7 @@ if not HAS_FLEX_ATTENTION:
             ),
         )
         if bsz <= rows:
-            return _softcapping_attention(Q, K, V, causal_mask, self, bsz, q_len)
+            return _softcapping_attention(Q, K, V, causal_mask, self, bsz, q_len, dropout_p)
         per_row_mask = causal_mask.dim() == 4 and causal_mask.shape[0] == bsz
         return torch.cat(
             [
@@ -119,6 +150,7 @@ if not HAS_FLEX_ATTENTION:
                     self,
                     min(rows, bsz - i),
                     q_len,
+                    dropout_p,
                 )
                 for i in range(0, bsz, rows)
             ]

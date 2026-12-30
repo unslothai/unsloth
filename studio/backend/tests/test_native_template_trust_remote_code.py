@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Native-template reload must reuse trust_remote_code, or a swallowed error silently drops tools."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -37,8 +35,6 @@ _TOOLS = [{"type": "function", "function": {"name": "get_weather"}}]
 
 
 class _JinjaTokenizer:
-    """Stand-in tokenizer: render_native_template repoints a shallow copy at the native chat template."""
-
     def __init__(self, chat_template):
         self.chat_template = chat_template
 
@@ -60,9 +56,6 @@ class _JinjaTokenizer:
 
 
 def _install_custom_code_tokenizer(monkeypatch):
-    """Patch ``AutoTokenizer.from_pretrained`` to mimic a custom-code repo: raise
-    unless ``trust_remote_code`` is truthy, else return a tokenizer carrying the
-    native template. Records the ``trust_remote_code`` it was called with."""
     pytest.importorskip("jinja2")
     from transformers import AutoTokenizer
 
@@ -100,9 +93,6 @@ def _model_info(trust_remote_code):
 
 
 def test_native_reload_passes_stored_trust_remote_code(monkeypatch):
-    """With ``trust_remote_code`` stored on ``model_info`` the custom-code reload
-    succeeds and the tools-advertising native prompt is returned. This FAILS before
-    the fix (reload omits the flag, raises, is swallowed, returns None)."""
     calls = _install_custom_code_tokenizer(monkeypatch)
     model_info = _model_info(trust_remote_code = True)
 
@@ -121,9 +111,6 @@ def test_native_reload_passes_stored_trust_remote_code(monkeypatch):
 
 
 def test_native_reload_without_consent_returns_none(monkeypatch):
-    """Without stored consent the custom-code reload raises, is swallowed, and
-    ``render_native_template`` returns None (no unconsented code execution). Proves
-    the stored flag -- not a hard-coded True -- drives the reload."""
     calls = _install_custom_code_tokenizer(monkeypatch)
     model_info = _model_info(trust_remote_code = False)
 
@@ -140,9 +127,6 @@ def test_native_reload_without_consent_returns_none(monkeypatch):
 
 
 def test_backend_model_info_persists_trust_remote_code():
-    """Both backends must store ``trust_remote_code`` on their per-model info dict so
-    ``render_native_template`` can source the consent value. Guards against the read
-    landing on a key ``load_model`` never sets (which would silently no-op the fix)."""
     inf = (Path(_BACKEND_DIR) / "core" / "inference" / "inference.py").read_text(encoding = "utf-8")
     mlx = (Path(_BACKEND_DIR) / "core" / "inference" / "mlx_inference.py").read_text(
         encoding = "utf-8"

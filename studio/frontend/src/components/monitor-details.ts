@@ -2,6 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { GpuDevice } from "../hooks/use-system.ts";
+import {
+  getTemperatureUnit,
+  type TemperatureUnit,
+} from "../lib/temperature-unit.ts";
 
 export const MONITOR_DETAIL_METRICS = [
   "gpuLoad",
@@ -11,7 +15,7 @@ export const MONITOR_DETAIL_METRICS = [
 
 export type MonitorDetailMetric = (typeof MONITOR_DETAIL_METRICS)[number];
 
-/** An empty list is a choice; anything else with no known metric (older state, hand edits) means all. */
+/** An empty list is a choice; anything else with no known metric means all. */
 export function selectedDetailMetrics(
   stored: unknown,
 ): ReadonlySet<MonitorDetailMetric> {
@@ -74,7 +78,6 @@ function telemetryRow(
   };
 }
 
-/** One row per device that reported at least one selected reading; nothing is fabricated. */
 export function gpuTelemetryRows(
   devices: readonly GpuDevice[],
   metrics: ReadonlySet<MonitorDetailMetric>,
@@ -111,7 +114,7 @@ function gibFigure(value: number): string {
 }
 
 export function formatGiB(value: number): string {
-  // Backend reports binary units (bytes / 1024**3), so label GiB.
+  // The backend reports bytes / 1024**3.
   return `${gibFigure(value)} GiB`;
 }
 
@@ -128,7 +131,7 @@ export function swapUsage(
   if (typeof usedGb !== "number" || !Number.isFinite(usedGb) || usedGb < SWAP_ROW_MIN_GB) {
     return null;
   }
-  // macOS grows its swap file on demand, so a total can trail the usage.
+  // macOS grows swap on demand, so a total can trail usage.
   const total =
     typeof totalGb === "number" && Number.isFinite(totalGb) && totalGb > usedGb
       ? totalGb
@@ -136,7 +139,6 @@ export function swapUsage(
   return { usedGb, totalGb: total, percent: (usedGb / total) * 100 };
 }
 
-/** Most cards throttle in the high 80s, so the bar warns before that. */
 export function temperatureLevel(celsius: number): UsageLevel {
   if (celsius >= 90) {
     return "hot";
@@ -147,11 +149,27 @@ export function temperatureLevel(celsius: number): UsageLevel {
   return "ok";
 }
 
-export function formatTemperature(celsius: number): string {
-  return `${Math.round(celsius)}°C`;
+export function temperatureValue(
+  celsius: number,
+  unit: TemperatureUnit = getTemperatureUnit(),
+): number {
+  return Math.round(unit === "F" ? (celsius * 9) / 5 + 32 : celsius);
 }
 
-// An idle Apple GPU really draws under 1 W; "0 W" reads as a broken sensor, so keep a decimal there.
+export function temperatureSuffix(
+  unit: TemperatureUnit = getTemperatureUnit(),
+): string {
+  return unit === "F" ? "°F" : "°C";
+}
+
+export function formatTemperature(
+  celsius: number,
+  unit: TemperatureUnit = getTemperatureUnit(),
+): string {
+  return `${temperatureValue(celsius, unit)}${temperatureSuffix(unit)}`;
+}
+
+// Idle Apple GPUs draw under 1 W; keep a decimal so it doesn't read 0 W.
 function watts(value: number): string {
   return value < 10 ? value.toFixed(1) : String(Math.round(value));
 }

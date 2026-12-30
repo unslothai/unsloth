@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Triton has no PyPI Windows wheel, so the module-level import in _gpu_init.py must be guarded."""
+"""Triton has no PyPI Windows wheel, so _gpu_init.py must guard its import."""
 
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ GPU_INIT_NAME = os.path.join("unsloth", "_gpu_init.py")
 
 
 def _run(code: str) -> subprocess.CompletedProcess:
-    """Run `code` in a fresh interpreter so no module state leaks between cases."""
     path = [str(REPO_ROOT)]
     if os.environ.get("PYTHONPATH"):
         path.append(os.environ["PYTHONPATH"])
@@ -81,7 +80,6 @@ def _needs_unsloth():
 
 
 def _module_level_triton_imports(tree: ast.Module) -> list[ast.Import]:
-    """Every module level `import triton` that is not inside a `try`."""
     found = []
     for node in tree.body:
         if isinstance(node, ast.Import) and any(alias.name == "triton" for alias in node.names):
@@ -90,7 +88,6 @@ def _module_level_triton_imports(tree: ast.Module) -> list[ast.Import]:
 
 
 def test_the_module_level_triton_import_is_inside_a_try():
-    """A bare module-scope triton import escapes unsloth/__init__.py, so it must be inside a try."""
     tree = ast.parse(GPU_INIT.read_text(encoding = "utf-8"))
     bare = _module_level_triton_imports(tree)
     assert not bare, (
@@ -109,7 +106,6 @@ def test_the_module_level_triton_import_is_inside_a_try():
 
 
 def test_the_guard_binds_triton_to_none_and_records_why():
-    """`triton` and `TRITON_IMPORT_ERROR` are the contract the rest of the file reads."""
     source = GPU_INIT.read_text(encoding = "utf-8")
     assert "TRITON_IMPORT_ERROR" in source
     tree = ast.parse(source)
@@ -125,7 +121,7 @@ def test_the_guard_binds_triton_to_none_and_records_why():
 
 
 def test_a_missing_triton_does_not_fail_in_gpu_init():
-    """With triton blocked, _gpu_init.py must not raise; later Triton imports may still stop the import."""
+    """Later Triton imports may still stop the import."""
     _needs_unsloth()
     result = _import_without_triton()
     combined = result.stdout + result.stderr
@@ -142,7 +138,6 @@ def test_a_missing_triton_does_not_fail_in_gpu_init():
 
 
 def test_a_missing_triton_is_reported_in_words():
-    """A user on Windows has to be told which package to install."""
     _needs_unsloth()
     result = _import_without_triton()
     combined = (result.stdout + result.stderr).lower()
@@ -158,7 +153,6 @@ def test_a_missing_triton_is_reported_in_words():
 
 
 def test_an_installed_triton_is_left_alone():
-    """No behaviour change where triton imports: the module stays bound, no error recorded."""
     _needs_unsloth()
     probe = _run(
         """
@@ -177,3 +171,61 @@ def test_an_installed_triton_is_left_alone():
         pytest.skip("triton is not installed in this environment")
     assert probe.returncode == 0, combined[-4000:]
     assert "BOUND True None" in combined, combined[-4000:]
+
+
+def test_legacy_cli_prepares_cpu_device_map_without_triton():
+    result = _run(
+        f"""
+        import os, runpy, sys
+
+        sys.modules["triton"] = None
+        os.environ.update(UNSLOTH_FORCE_CPU="1", UNSLOTH_FORCE_GPU_PATH="1", UNSLOTH_CPU_BF16="0")
+        for key in ("UNSLOTH_DISABLE_CPU_FALLBACK", "UNSLOTH_ALLOW_CPU", "RANK", "LOCAL_RANK", "WORLD_SIZE"):
+            os.environ.pop(key, None)
+
+        import unsloth
+        assert unsloth.DEVICE_TYPE == "cpu"
+        cli = runpy.run_path({str(REPO_ROOT / "unsloth-cli.py")!r})
+        prepare = cli["_prepare_device_map"]
+        assert prepare(False) == (None, False)
+        os.environ.update(WORLD_SIZE="2", LOCAL_RANK="0")
+        assert prepare(False) == ({{"": "cpu:0"}}, True)
+        """
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_the_triton_extra_brings_the_setuptools_old_tritons_import():
+    """Triton 3.0 to 3.2 import setuptools without declaring it, which broke `import unsloth` with uv."""
+    if sys.version_info < (3, 11):
+        pytest.skip("tomllib needs Python 3.11+")
+    import tomllib
+
+    from packaging.requirements import Requirement
+
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding = "utf-8"))["project"]
+    extras = project["optional-dependencies"]
+    assert "unsloth[triton]" in extras["huggingface"]
+
+    def brings_setuptools(platform, machine, python):
+        env = {"sys_platform": platform, "platform_machine": machine, "python_version": python}
+        found = [
+            r
+            for r in map(Requirement, extras["triton"])
+            if r.name == "setuptools" and (r.marker is None or r.marker.evaluate(env))
+        ]
+        # torch 2.11 and 2.12 want setuptools<82, torch 2.13 and newer >=77.0.3. If 82 were allowed, uv could
+        # take it and go back to torch 2.10.
+        assert all("81.0.0" in r.specifier and "82.0.0" not in r.specifier for r in found), found
+        return bool(found)
+
+    for python in ("3.9", "3.10", "3.11"):
+        assert brings_setuptools("linux", "x86_64", python), python
+    # These get no Triton older than 3.3, or torch asks for setuptools itself.
+    for elsewhere in (
+        ("linux", "x86_64", "3.12"),
+        ("linux", "aarch64", "3.11"),
+        ("win32", "AMD64", "3.11"),
+        ("darwin", "arm64", "3.11"),
+    ):
+        assert not brings_setuptools(*elsewhere), elsewhere

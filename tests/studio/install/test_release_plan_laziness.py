@@ -351,3 +351,24 @@ def test_a_deferred_403_still_reaches_the_source_build_end_to_end(tmp_path, monk
     with pytest.raises(SystemExit) as caught:
         ILP.install_prebuilt(broken, "latest", PUBLISHED_REPO, "")
     assert caught.value.code == ILP.EXIT_FALLBACK
+
+
+def test_listing_fallback_takes_the_newest_release_by_date(monkeypatch):
+    listing = [
+        ("b13171-mix-ed41b12", "2026-12-19T01:07:55Z", "2026-12-19T03:07:07Z"),
+        ("b13171-mix-036ab38", "2026-12-19T07:15:12Z", "2026-12-19T10:21:24Z"),
+        ("b13171-mix-8dc11a8", "2026-12-18T09:12:44Z", "2026-12-18T12:33:00Z"),
+    ]
+    releases = [
+        {"tag_name": tag, "created_at": created, "published_at": published, "id": index}
+        for index, (tag, created, published) in enumerate(listing)
+    ]
+    monkeypatch.setattr(ILP, "github_releases", lambda repo, **_kwargs: releases)
+    monkeypatch.setattr(
+        ILP, "parse_published_release_bundle", lambda _repo, release: release["tag_name"]
+    )
+    assert list(ILP.iter_published_release_bundles(PUBLISHED_REPO)) == [
+        "b13171-mix-036ab38",
+        "b13171-mix-ed41b12",
+        "b13171-mix-8dc11a8",
+    ]

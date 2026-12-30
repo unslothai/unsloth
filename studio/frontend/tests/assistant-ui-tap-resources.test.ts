@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 
-// Deleting MessageChannel makes tap use setTimeout; a MessageChannel would keep Node's loop alive.
+// With MessageChannel, tap would keep Node's loop alive.
 delete (globalThis as { MessageChannel?: unknown }).MessageChannel;
 const {
   createResourceRoot,
@@ -30,7 +30,7 @@ const harness = (impl: typeof tapResources) => {
     tapEffect(() => () => void probe.unmounted.push(id), []);
     return `${id}:${label}:${count}`;
   });
-  // The shape tapClientLookup hands tapResources: a wrapper element whose props are a fresh inner element.
+  // Mimics tapClientLookup: a wrapper whose props are a fresh inner element.
   const Wrapper = resource((inner: { type: unknown; props: unknown; key: string }) => {
     const [out] = upstreamTapResources(() => [inner as never], [inner]);
     return out;
@@ -86,7 +86,6 @@ test("a child's own update re-renders only that child", () => {
   assert.equal(after.a, before.a);
   assert.equal(after.b, before.b);
   assert.ok(after.c > before.c);
-  // A later equal render still shows the updated state (the cached output is the committed one).
   assert.deepEqual(h.render(items({ a: "x", b: "y", c: "z" })), ["a:x:0", "b:y:0", "c:z:5"]);
 });
 
@@ -117,10 +116,9 @@ test("the app and assistant-ui load tap through the stand-in, and only tapResour
   const vite = readFileSync(new URL("../vite.config.ts", import.meta.url), "utf8");
   assert.match(vite, /\["@assistant-ui\/tap", path\.resolve\(__dirname, "\.\/src\/lib\/assistant-ui-tap\.ts"\)\]/);
   assert.match(vite, /\["@assistant-ui\/tap\/react", path\.resolve\(__dirname, "\.\/src\/lib\/assistant-ui-tap-react\.ts"\)\]/);
-  // The build resolves the stand-in with the plugin, the dev server's optimizer with the same plugin; a
-  // resolve alias would send the app's own import to tap's raw files on the dev server, a second copy.
+  // A resolve alias would load a second copy of tap on the dev server.
   assert.match(vite, /plugins: \[[^\]]*\{ \.\.\.assistantUiTapStandIn\(\), apply: "build", enforce: "pre" \}/);
-  assert.match(vite, /rolldownOptions: \{ plugins: \[assistantUiTapStandIn\(\)\] \}/);
+  assert.match(vite, /rolldownOptions: \{ plugins: \[assistantUiTapStandIn\(\), selectViewportStyle\(\)\] \}/);
   assert.doesNotMatch(vite, /find: \/\^@assistant-ui\\\/tap/);
   const shim = readFileSync(new URL("../src/lib/assistant-ui-tap.ts", import.meta.url), "utf8");
   assert.match(shim, /export \* from "\.\.\/\.\.\/node_modules\/@assistant-ui\/tap\/dist\/index\.js";\nexport \{ tapResources, withContextProvider \} from "\.\/assistant-ui-tap-resources";/);
@@ -146,7 +144,7 @@ test("a changed context value above the list re-renders every child; an equal fr
     return `${i}:${(tap(Ctx) as { v: number }).v}`;
   });
   const Parent = resource(({ v }: { v: number }) =>
-    // No deps: the list is rebuilt on every render, as the thread's message list is on every update.
+    // No deps: the list is rebuilt every render, like the thread's message list.
     withContextProvider(Ctx as never, { v }, () => tapResources(() => [0, 1].map((i) => withKey(String(i), Child({ i })) as never))),
   );
   const root = createResourceRoot();

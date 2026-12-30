@@ -62,7 +62,9 @@ def test_trainable_architectures_cover_the_core_packed_loader():
     assert GGUF_TRAINABLE_ARCHITECTURES == core | {"qwen35", "qwen35moe"}
 
 
-@pytest.mark.parametrize("architecture", ["qwen3", "qwen35", "llama", "gemma3"])
+@pytest.mark.parametrize(
+    "architecture", ["qwen3", "qwen35", "llama", "gemma3", "muse-glimmer", "nemochonk"]
+)
 def test_a_supported_model_gguf_is_trainable(tmp_path, architecture):
     path = _write_gguf(tmp_path / f"{architecture}.gguf", architecture)
     assert gguf_training_block_reason(path) is None
@@ -307,7 +309,10 @@ def _request(**overrides):
         drafter = None,
     )
     values.update(overrides)
-    return SimpleNamespace(**values)
+    # The real request model, so fields added later get their defaults (#24022).
+    from models.training import TrainingStartRequest
+
+    return TrainingStartRequest.model_construct(**values)
 
 
 def test_start_preflight_resolves_the_file_and_refuses_what_packed_cannot_do(tmp_path, monkeypatch):
@@ -325,6 +330,7 @@ def test_start_preflight_resolves_the_file_and_refuses_what_packed_cannot_do(tmp
         ({"training_type": "Full Finetuning"}, "full finetuning"),
         ({"is_dataset_image": True}, "image or audio"),
         ({"use_dora": True}, "DoRA"),
+        ({"use_pissa": True}, "PiSSA"),
     ):
         with pytest.raises(HTTPException) as caught:
             route._gguf_training_preflight(

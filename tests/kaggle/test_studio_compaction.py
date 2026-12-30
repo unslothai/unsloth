@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Compaction needs a pair: an overflowing chat must shorten, and a short one must drop nothing."""
-
 from __future__ import annotations
 
 import ast
@@ -51,7 +49,6 @@ def test_the_over_length_case_must_report_dropped_messages():
 
 
 def test_the_short_control_is_present_and_is_the_opposite_claim():
-    """Without it, a server that always claims truncation passes."""
     func = _func("assert_compaction")
     short = [
         n
@@ -60,14 +57,12 @@ def test_the_short_control_is_present_and_is_the_opposite_claim():
     ]
     assert short, "there is no negative control"
     for node in short:
-        # Opposite polarity to the long chat: it must fail when the short chat dropped.
         assert not (
             isinstance(node.test, ast.UnaryOp) and isinstance(node.test.op, ast.Not)
         ), "the control must fire when a SHORT conversation reports a drop"
 
 
 def test_a_refusal_is_a_failure_rather_than_a_pass():
-    """Context-length refusals are failures, not passes; matched structurally, not by message."""
     func = _func("assert_compaction")
     refusals = [
         n
@@ -99,7 +94,6 @@ def test_the_cpu_fallback_records_the_assertion_rather_than_omitting_it():
 
 
 def test_every_status_read_comes_from_a_real_call():
-    """Status must come from a real call: a hardcoded code = 200 passed every other rule under mutation."""
     func = _func("assert_compaction")
     for node in ast.walk(func):
         if not isinstance(node, ast.Assign):
@@ -122,7 +116,7 @@ def _tuple_names(node: ast.Assign) -> set:
 
 
 def test_compaction_is_REQUESTED_rather_than_expected_by_default():
-    """context_overflow defaults to error, so compaction must be requested as truncate_oldest."""
+    """context_overflow defaults to error; truncate_middle does not apply to a plain chat."""
     body = _body()
     assert 'context_overflow = "truncate_oldest"' in body
     assert (
@@ -131,7 +125,6 @@ def test_compaction_is_REQUESTED_rather_than_expected_by_default():
 
 
 def test_the_default_policy_control_is_present_and_expects_a_refusal():
-    """The default-policy control expects a refusal; without it, naming a policy would prove nothing."""
     func = _func("assert_compaction")
     refusals = [
         node
@@ -143,10 +136,10 @@ def test_the_default_policy_control_is_present_and_expects_a_refusal():
 
 
 def test_the_refusal_is_checked_by_CODE_and_not_by_the_status_alone():
-    """400 alone proves nothing: a validation error is also 400, so check code=context_length_exceeded."""
+    """A validation error is also 400, so check code=context_length_exceeded."""
     func = _func("assert_compaction")
     body = ast.unparse(func)
-    # `ast.unparse` normalises quoting, so match the value not the literal.
+    # ast.unparse normalises quoting, so match the value.
     assert (
         "context_length_exceeded" in body
     ), "the default-policy control never reads the error code, so any 400 passes"
@@ -156,7 +149,6 @@ def test_the_refusal_is_checked_by_CODE_and_not_by_the_status_alone():
         if isinstance(node, ast.Compare) and "context_length_exceeded" in ast.unparse(node)
     ]
     assert compares, "context_length_exceeded appears but is never compared against"
-    # Must gate the same branch as the status.
     guards = [
         ast.unparse(node.test)
         for node in ast.walk(func)
@@ -169,7 +161,6 @@ def test_the_refusal_is_checked_by_CODE_and_not_by_the_status_alone():
 
 
 def test_the_over_length_conversation_is_sent_twice_under_two_policies():
-    """Both calls must exist with identical messages, or the pair compares different chats."""
     func = _func("assert_compaction")
     calls = [
         node

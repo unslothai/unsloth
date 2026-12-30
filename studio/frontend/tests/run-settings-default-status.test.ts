@@ -17,7 +17,6 @@ const {
 } = await import(
   "../src/features/model-picker/model-config/per-model-config.ts"
 );
-// Loaded as the other config tests load it: its app imports stubbed, its comparison real.
 const { perModelConfigsEqual } = loadWithStubs<{
   perModelConfigsEqual: (a: unknown, b: unknown) => boolean;
 }>(
@@ -42,7 +41,7 @@ const { perModelConfigsEqual } = loadWithStubs<{
   },
 );
 
-// A model loaded on its defaults reports them spelled out, as the runtime resolved them.
+// Spelled out, as the runtime reports a model loaded on its defaults.
 const loadedOnDefaults = {
   ...DEFAULT_PER_MODEL_CONFIG,
   speculativeType: "auto",
@@ -55,7 +54,6 @@ const asStored = (config: typeof DEFAULT_PER_MODEL_CONFIG) =>
   normalizePerModelConfig(storedSpeculativeAuto(config, false));
 
 test("a model loaded on its defaults counts as Default, not an edit", () => {
-  // Read raw, these differ: this is what kept a pinned model at Unsaved changes after every Save.
   assert.equal(
     perModelConfigsEqual(loadedOnDefaults, DEFAULT_PER_MODEL_CONFIG),
     false,

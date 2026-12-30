@@ -14,6 +14,13 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PATH = os.path.join(REPO, "unsloth", "optimizers", "own_8bit.py")
 
 
+@pytest.fixture(scope = "module", autouse = True)
+def _only_marked_weights():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
+        yield
+
+
 class _Kernels:
     def __init__(self, fail = None):
         self.calls = []
@@ -30,7 +37,6 @@ class _Kernels:
         self.calls.append(("32bit", args))
 
     def __getattr__(self, name):
-        # lion_8bit_blockwise_step, lion_32bit_step, ademamix_8bit_blockwise_step, ademamix_32bit_step
         if not name.endswith("_step") or name.startswith("_"):
             raise AttributeError(name)
 
@@ -133,9 +139,7 @@ def env(monkeypatch):
         own, "_lion_decoupled", lambda device: lion_decay["decoupled"], raising = False
     )
     monkeypatch.delenv("UNSLOTH_OWN_8BIT_OPTIM", raising = False)
-    monkeypatch.setattr(
-        own, "MIN_PER_WEIGHT_NUMEL", 0
-    )  # route every size; test_small_* checks the default
+    monkeypatch.setattr(own, "MIN_PER_WEIGHT_NUMEL", 0)
     assert own.patch_bitsandbytes_optimizers() is True
     assert own.patch_bitsandbytes_optimizers() is False
     return types.SimpleNamespace(
@@ -258,7 +262,7 @@ def test_lion_routed_with_bnb_argument_order(env):
 
 
 def test_lion_32bit_l2_decay_stays_on_bnb(env):
-    # bitsandbytes <= 0.49 adds wd * p to the gradient in its 32-bit Lion: with weight decay its own kernel runs
+    # bitsandbytes <= 0.49 adds wd * p to the gradient in 32-bit Lion, so decayed steps stay on its kernel.
     env.lion_decay["decoupled"] = False
     p, g, (s1, _) = _operands(eight = False)
     env.F.optimizer_update_32bit(
@@ -295,7 +299,7 @@ def test_ademamix_routed_with_bnb_argument_order(env):
 
 
 def test_ademamix_8bit_block_tail_stays_on_bnb(env):
-    # n % 256 != 0: bitsandbytes' slow-EMA absmax slots differ from Unsloth's, so the weight keeps one layout
+    # When n % 256 != 0, bitsandbytes' slow-EMA absmax slots differ from Unsloth's.
     n = 300
     p, g = torch.zeros(n), torch.ones(n)
     s1, s2 = torch.zeros(2, n, dtype = torch.uint8), torch.zeros(n, dtype = torch.uint8)
@@ -388,8 +392,6 @@ def test_step_multi_tensor_for_adam_paged_or_not(env, monkeypatch):
 
 
 def test_paged_step_fences_the_device_it_launched_on(env, monkeypatch):
-    """The end-of-step synchronize goes to the device the launch ran on (weights with gradients), not the first
-    weight's: an inactive first weight on cuda:0 and an active one on cuda:1 fence cuda:1."""
     launched = torch.device("cuda", 1)
 
     def multi(o, base2, base8):
@@ -406,14 +408,12 @@ def test_paged_step_fences_the_device_it_launched_on(env, monkeypatch):
     two.initialized, two.optimizer_name, two.is_paged = True, "adam", True
     two.step()
     assert env.multi == ["Optimizer2State"] and synced == [launched]
-    two.is_paged = False  # not paged: no fence, as before
+    two.is_paged = False
     two.step()
     assert synced == [launched]
 
 
 class _GradProbe:
-    """A CUDA weight stand-in that records every read of its gradient."""
-
     is_cuda = True
 
     def __init__(
@@ -431,8 +431,6 @@ class _GradProbe:
 
 
 def test_declined_paged_step_fences_the_weights_device(env, monkeypatch):
-    """bitsandbytes' own paged step (the launch declined, e.g. by the fit gate) fences the current device only: the
-    wrapper also fences the device its weights stepped on when another one is current, and adds nothing otherwise."""
     monkeypatch.setattr(env.own._stand_in(), "_multi_tensor_step", lambda o, base2, base8: False)
     monkeypatch.setattr(env.own, "match_installed_decay_order", lambda device: True)
     synced = []
@@ -449,15 +447,14 @@ def test_declined_paged_step_fences_the_weights_device(env, monkeypatch):
     current["index"] = 1  # bitsandbytes' own fence covers it
     two.step()
     assert synced == [torch.device("cuda", 1)]
-    two.is_paged = False  # not paged: no fence, as before
+    two.is_paged = False
     current["index"] = 0
     two.step()
     assert synced == [torch.device("cuda", 1)]
 
 
 def test_unpaged_step_does_not_read_gradients_for_the_device(env, monkeypatch):
-    """Unpaged optimizers take the first CUDA weight's device without reading gradients (a compiled caller would
-    guard on gradient presence and recompile); paged ones take the device of the weights with gradients."""
+    """Reading gradients would make a compiled caller guard on their presence and recompile."""
     probed = []
     monkeypatch.setattr(
         env.own, "match_installed_decay_order", lambda device: probed.append(device.index) or True
@@ -475,8 +472,6 @@ def test_unpaged_step_does_not_read_gradients_for_the_device(env, monkeypatch):
 
 
 def test_paged_step_under_compile_goes_straight_to_bnb(env, monkeypatch):
-    """While compiling, a paged optimizer delegates before any device lookup (no new graph break); unpaged ones keep
-    their routing."""
     w = torch.nn.Parameter(torch.zeros(4))
     two = env.opt.Optimizer2State([w], {"lr": 1e-3})
     two.initialized, two.optimizer_name, two.is_paged = True, "adam", True
@@ -489,7 +484,7 @@ def test_paged_step_under_compile_goes_straight_to_bnb(env, monkeypatch):
 
 
 def test_rocm_routes_the_adam_step(env, monkeypatch):
-    # bitsandbytes' ROCm 8-bit Adam is one slow launch per weight: ROCm takes the multi-tensor launch, paged or not
+    # bitsandbytes' ROCm 8-bit Adam is one slow launch per weight.
     w = torch.nn.Parameter(torch.zeros(4))
     two = env.opt.Optimizer2State([w], {"lr": 1e-3})
     two.initialized = True
@@ -508,7 +503,7 @@ def test_rocm_routes_the_adam_step(env, monkeypatch):
      ("gfx90a:sramecc+:xnack-", True), ("gfx1030", False), ("gfx906:sramecc-:xnack-", False)],
 )  # fmt: skip
 def test_rocm_route_arch_gate(monkeypatch, arch, routed):
-    # gfx1030's Triton backend fails on the Adam kernels: those GPUs keep bitsandbytes' step without trying
+    # gfx1030's Triton backend fails on the Adam kernels.
     spec = importlib.util.spec_from_file_location("_unsloth_own_8bit_arch", PATH)
     own = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(own)
@@ -569,8 +564,7 @@ def test_lion_decay_probe_waits_while_tracing(monkeypatch):
 
 
 def test_small_lion_ademamix_weights_keep_bitsandbytes(env, monkeypatch):
-    """Lion / AdEMAMix launch once per weight: below MIN_PER_WEIGHT_NUMEL (LoRA adapters, norms) the step is launch
-    bound and bitsandbytes' own launch is as cheap, so those weights keep it; larger ones route."""
+    """Lion / AdEMAMix launch once per weight, so small weights are launch bound and stay on bitsandbytes."""
     monkeypatch.setattr(env.own, "MIN_PER_WEIGHT_NUMEL", 1 << 16)
     for n, routed in ((4096, False), (1 << 16, True)):
         before = (len(env.calls), len(env.kernels.calls))
@@ -586,7 +580,6 @@ def test_small_lion_ademamix_weights_keep_bitsandbytes(env, monkeypatch):
         bnb_calls = len(env.calls) - before[0]
         own_calls = len(env.kernels.calls) - before[1]
         assert (own_calls, bnb_calls) == ((2, 0) if routed else (0, 2)), (n, own_calls, bnb_calls)
-    # Adam's per-weight route is not size gated
     assert env.own.MIN_PER_WEIGHT_NUMEL == 1 << 16
 
 
@@ -601,8 +594,6 @@ def _paged(t):
 
 
 def test_paged_state_reaches_the_kernel_through_a_device_alias(env, monkeypatch):
-    # A weight bitsandbytes steps alone (an FSDP2 / tensor parallel local shard, or a declined one-launch step)
-    # with paged state: the per-weight route hands Unsloth's kernel a device alias of the same managed memory.
     own = env.own
     aliases = {}
 
@@ -629,15 +620,13 @@ def test_paged_state_reaches_the_kernel_through_a_device_alias(env, monkeypatch)
     assert out is not a
     assert out["state1"] is aliases[id(state1)] and out["state2"] is aliases[id(state2)]
     assert not getattr(out["state1"], "is_paged", False)
-    # unpaged state is passed through untouched; no device alias without concurrent managed access
     plain = {"p": a["p"], "state1": ops[0], "state2": ops[1]}
     assert own._paged_on_device(plain) is plain
     stand_in._concurrent_managed_access = lambda device: False
     assert own._paged_on_device(a) is a
     stand_in._concurrent_managed_access = lambda device: True
-    stand_in._paged_on = lambda t, device: False  # managed memory of another device
+    stand_in._paged_on = lambda t, device: False
     assert own._paged_on_device(a) is a
-    # a CPU weight never gets an alias
     a_cpu = {"optimizer_name": "adam", "p": p, "state1": state1, "state2": state2}
     stand_in._paged_on = lambda t, device: True
     assert own._paged_on_device(a_cpu) is a_cpu
@@ -728,8 +717,7 @@ def test_paged_alias_cache_lets_the_state_go(env, monkeypatch):
 
 
 def test_paged_alias_never_copies_and_tries_once(env, monkeypatch):
-    # torch < 2.9 imports managed memory on the device it was allocated under, then copies it to the requested one:
-    # only memory of the weight's device is imported, always with that device explicit (never a default device)
+    # torch < 2.9 copies managed memory imported for another device than the one it was allocated under.
     own = env.own
     monkeypatch.setattr(own, "_CAI_ON_REQUESTED_DEVICE", False, raising = False)
     calls = _alias_importer(monkeypatch, own, lambda kwargs: "alias")
@@ -740,9 +728,9 @@ def test_paged_alias_never_copies_and_tries_once(env, monkeypatch):
     weight_device = torch.device("cuda", 0)
     for _ in range(3):
         assert own._paged_alias(t, weight_device) is None
-    assert calls == []  # never imported, so never copied
+    assert calls == []
     u = torch.arange(64, dtype = torch.float32)
-    allocated_on[u.data_ptr()] = None  # cannot be queried: left to bitsandbytes
+    allocated_on[u.data_ptr()] = None
     assert own._paged_alias(u, weight_device) is None and calls == []
     v = torch.arange(64, dtype = torch.float32)
     allocated_on[v.data_ptr()] = v.device.index

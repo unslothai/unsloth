@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { readSrc, installLocalStorageFake } from "./helpers/kit.ts";
 
 const page = ts.createSourceFile(
@@ -98,6 +98,8 @@ for (const name of ["LoraCompareContent", "GeneralCompareContent"]) {
           {
             ...drafts,
             ...props,
+            queued: false,
+            audioUpload: { cancel() {} },
             draftId: pairId,
             pairSaved,
             shareDraft: false,
@@ -149,6 +151,17 @@ for (const name of ["LoraCompareContent", "GeneralCompareContent"]) {
     });
   }
 }
+
+test("a queued prompt marks the pair submitted without clearing the draft or cancelling uploads", () => {
+  let submitted = false;
+  run(`const ${clear.getText(composer)}; clearSubmittedDraft();`, {
+    queued: true,
+    onPairSubmitted: () => { submitted = true; },
+    audioUpload: { cancel: () => assert.fail("cancelled an upload") },
+    setCurrentText: () => assert.fail("cleared the draft"),
+  });
+  assert.equal(submitted, true);
+});
 
 const restoreEffect = matches(
   composer,

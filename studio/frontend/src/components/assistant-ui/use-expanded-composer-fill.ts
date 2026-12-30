@@ -23,7 +23,7 @@ function scrollParent(el: HTMLElement): HTMLElement | null {
 
 function availableHeight(root: HTMLElement, compare: boolean): number {
   const rootRect = root.getBoundingClientRect();
-  // A conversation docks the composer beside the viewport, not inside it.
+  // A conversation docks the composer beside the viewport, not in it.
   const dock = root.closest(".aui-thread-composer-dock");
   if (dock || compare) {
     const panes = compare
@@ -33,7 +33,7 @@ function availableHeight(root: HTMLElement, compare: boolean): number {
       (panes?.getBoundingClientRect().top ?? 0) + cssPx(panes, "paddingTop");
     return rootRect.bottom - (top + EDGE_GAP_PX);
   }
-  // The scroller's box, not its content: the --aui-scroll-stabilizer spacer adds some for a frame.
+  // The stabilizer spacer inflates content height for a frame.
   const scroller = scrollParent(root);
   const bottom = Math.min(
     scroller?.getBoundingClientRect().bottom ?? window.innerHeight,

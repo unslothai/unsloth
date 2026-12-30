@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.2 / FLUX.3 int8 ConvRot producer fusion (diffusion_flux_convrot_fused). The patched helpers and forwards must
-compute what the stock diffusers ones do: here the int8 pieces (the shared quant and the producer-fused down
-projection) are replaced by the plain modules, so a forced-on patch has to match stock bit for bit on CPU. The GPU
-kernel itself is checked against the stock path by its own probe and the GPU parity run."""
-
 from __future__ import annotations
 
 import sys
@@ -34,7 +29,6 @@ def env(monkeypatch):
 
 
 def _force_on(monkeypatch, torch, fused, gemm, calls):
-    """Every Linear counts as a swapped rotated int8 Linear; the int8 pieces run the plain modules."""
     import torch.nn.functional as F
 
     monkeypatch.setattr(fused, "_rotated", lambda lin: True)
@@ -72,7 +66,6 @@ def _run_stock_vs_patched(
     call,
     mode = "eager",
 ):
-    """Block outputs: stock, patched (eager or dynamo-traced; gates must hold), restored."""
     torch.manual_seed(0)
     block = build().eval()
     with torch.no_grad():
@@ -114,8 +107,8 @@ def test_flux2_double_block_matches_stock(env, monkeypatch, mode):
         mode,
     )
     assert _same(ref, out) and _same(ref, back)
-    assert calls["shared"] == 2  # image Q/K/V and text Q/K/V, one quant each
-    assert calls["producer"] == 2  # ff and ff_context down projections
+    assert calls["shared"] == 2
+    assert calls["producer"] == 2
 
 
 def test_flux2_single_block_matches_stock(env, monkeypatch, mode):
@@ -135,7 +128,7 @@ def test_flux2_single_block_matches_stock(env, monkeypatch, mode):
         mode,
     )
     assert _same(ref, out) and _same(ref, back)
-    assert calls["producer"] == 1  # [attention | SwiGLU] into to_out, read from the producers
+    assert calls["producer"] == 1
 
 
 @pytest.mark.parametrize("kind", ["mode", "single"])
@@ -158,12 +151,11 @@ def test_flux3_blocks_match_stock(env, monkeypatch, kind, mode):
         call = lambda b: b(hs, enc, mod, cmod, rope)  # noqa: E731
     ref, out, back = _run_stock_vs_patched(torch, fused, build, call, mode)
     assert _same(ref, out) and _same(ref, back)
-    assert calls["shared"] == 1  # Q, K, V and the MLP input: one quant
+    assert calls["shared"] == 1
     assert calls["producer"] == 1
 
 
 def test_gates_off_runs_stock(env, monkeypatch):
-    """Unswapped Linears (CPU, plain bf16, LoRA...): every patch takes the stock path, so nothing int8 is called."""
     torch, f2, f3, fused, gemm = env
 
     def boom(*a, **k):
@@ -253,7 +245,6 @@ def test_install_needs_rotated_linears(env):
     assert out["rotated"] == 0 and out["patches"] == {} and not fused.is_installed()
 
 
-# ------------------------------------------------------------------------------------------------ rotq_h16x kernel
 def test_prefix_layout_reads_any_attention_output_stride():
     torch = pytest.importorskip("torch")
     from core.inference import diffusion_convrot_quant as cq
@@ -338,15 +329,14 @@ def _producer(torch, m, pre, f, seed):
 @pytest.mark.parametrize(
     "m, pre, f",
     [
-        (300, None, 256 * 36),  # FLUX MLP down projection (two-pass, looped)
-        (77, None, 256 * 16),  # one pass
-        (2 * 300, (2, 24, 128), 256 * 36),  # FLUX.2 single-block output projection, batch 2
+        (300, None, 256 * 36),
+        (77, None, 256 * 16),
+        (2 * 300, (2, 24, 128), 256 * 36),
         (129, (1, 4, 128), 256 * 12),
     ],
 )
 @pytest.mark.parametrize("kind", ["v1", "v2"])
 def test_producer_kernel_is_bit_identical_to_the_current_path(producer_armed, m, pre, f, kind):
-    """rotq_h16x == the bf16 producer output (ATen SiLU product, concat) fed to the rotq op the current path runs."""
     import torch
 
     cq = producer_armed
@@ -356,7 +346,7 @@ def test_producer_kernel_is_bit_identical_to_the_current_path(producer_armed, m,
         cq.producer_reference(prefix, gate, value).contiguous(), 256, kind == "v2"
     )
     assert torch.equal(q, rq) and torch.equal(s, rs)
-    # every launch shape gives the same codes: the rotation and the rounding are per group / per row
+    # Every launch shape gives the same codes: rotation and rounding are per group / per row.
     for kw in ({"pad": True}, {"pad": False, "warps": 8}, {"pad": False, "tile_rows": 32}):
         q2, s2 = cq._h16x_launch(prefix, gate, value, kind, **kw)
         assert torch.equal(q, q2) and torch.equal(s, s2), kw
@@ -368,13 +358,9 @@ def test_producer_declines_what_it_cannot_read(producer_armed):
 
     cq = producer_armed
     prefix, gate, value = _producer(torch, 64, (1, 2, 128), 512, 1)
-    assert cq.convrot_producer_act_quant(prefix, gate, value, 128, True) is None  # other group
-    assert (
-        cq.convrot_producer_act_quant(prefix[:, :32], gate, value, 256, True) is None
-    )  # rows disagree
-    assert (
-        cq.convrot_producer_act_quant(None, gate[:, :200], value[:, :200], 256, True) is None
-    )  # off-grid width
+    assert cq.convrot_producer_act_quant(prefix, gate, value, 128, True) is None
+    assert cq.convrot_producer_act_quant(prefix[:, :32], gate, value, 256, True) is None
+    assert cq.convrot_producer_act_quant(None, gate[:, :200], value[:, :200], 256, True) is None
     assert cq.convrot_producer_act_quant(None, gate.float(), value.float(), 256, True) is None
 
 
@@ -389,14 +375,12 @@ def test_producer_kill_switch(producer_armed, monkeypatch):
     prefix, gate, value = _producer(torch, 64, None, 512, 2)
     assert cq.convrot_producer_act_quant(prefix, gate, value, 256, True) is None
     monkeypatch.delenv(cq.INT8_ROTQUANT_PRODUCER_ENV)
-    assert cq._arm_producer(index) is True  # the probe verdict was kept: no second probe
+    assert cq._arm_producer(index) is True
     assert cq.convrot_producer_act_quant(prefix, gate, value, 256, True) is not None
 
 
 def test_swapped_record_is_seen_inside_a_compiled_block():
-    """The shared / producer paths read ``_swapped_rec`` inside the regional compile. Dynamo resolves
-    ``forward.__func__ is _linear_forward`` to False, so the traced check compares the instance forward with the bound
-    method the swap stored: a swapped Linear is seen, a forward replaced after the swap is not."""
+    """Dynamo resolves forward.__func__ is _linear_forward to False, so the stored method is compared."""
     import types
 
     torch = pytest.importorskip("torch")
@@ -433,8 +417,6 @@ def test_swapped_record_is_seen_inside_a_compiled_block():
 
 
 def test_probe_verdicts_round_trip_through_the_cache(monkeypatch, tmp_path):
-    """A passing device's probe verdicts persist per card + toolchain fingerprint; a later process adopts them without
-    probing, and a changed fingerprint (driver, torch, switches, these sources) is a miss."""
     pytest.importorskip("torch")
     from core.inference import diffusion_convrot_quant as cq
 
@@ -477,17 +459,15 @@ def test_probe_verdicts_round_trip_through_the_cache(monkeypatch, tmp_path):
         and cq._SWIGLU_DEVICE[7] is True
         and cq._PRODUCER_DEVICE[7] is True
     )
-    fp["torch"] = "y"  # another toolchain: a miss, never a stale verdict
+    fp["torch"] = "y"
     assert cq._verdict_load(7) is None
     path.write_text("{torn")
     assert cq._verdict_load(7) is None
 
 
-# ------------------------------------------------------------------------- FLUX.3 joint block under the span forward
 @pytest.fixture()
 def span_patched(env):
-    """diffusion_cond_blocks' span-aware joint block forward installed first, as the load does (cond_blocks.prepare
-    runs before the speed layer), restored after."""
+    """The span-aware forward must be installed before the speed layer, as the load does."""
     torch, _f2, f3, fused, gemm = env
     from core.inference import diffusion_cond_blocks as cond
 
@@ -510,7 +490,6 @@ def span_patched(env):
 def test_flux3_joint_block_under_span_forward_shares_the_quant(
     span_patched, monkeypatch, span, mode
 ):
-    """Span forward wins the class; joint block patch shares one quant per block, bit-exact."""
     torch, f3, fused, gemm, cond = span_patched
     calls = {"shared": 0, "producer": 0}
     _force_on(monkeypatch, torch, fused, gemm, calls)
@@ -543,11 +522,9 @@ def test_flux3_joint_block_under_span_forward_shares_the_quant(
         mode,
     )
     assert _same(ref, out) and _same(ref, back)
-    assert widths == [
-        4
-    ]  # Q, K, V and the MLP input: one quant (main: Q / K / V, then the MLP input alone)
+    assert widths == [4]
     assert calls["producer"] == 1
-    assert f3.Flux3SingleTransformerBlock.forward is span_fwd  # the span forward keeps the class
+    assert f3.Flux3SingleTransformerBlock.forward is span_fwd
     assert cond.JOINT_ATTN_FF is None and not fused.is_installed()
 
 

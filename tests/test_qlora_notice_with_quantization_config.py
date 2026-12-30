@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FastModel passes load_in_4bit = False with a quantization_config that still quantizes: no 16bit notice then."""
+"""load_in_4bit = False with a quantization_config still quantizes."""
 
 import subprocess
 import sys

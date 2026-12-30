@@ -4,7 +4,7 @@ on:
   schedule:
     - cron: '30 5 * * *'
 
-# Serialize, never cancel: a cancelled run leaves a half-pinged backlog; overlap double-pings.
+# A cancelled run leaves a half-pinged backlog; overlapping runs double-ping.
 concurrency:
   group: stale-${{ github.repository }}
   cancel-in-progress: false
@@ -18,7 +18,6 @@ jobs:
     steps:
       - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93  # v11.0.0
         with:
-          # Pings the author; the action has no placeholder for the last commenter.
           stale-issue-message: >
             Is this issue still important to you?
             Apologies in advance we might have missed this issue as well.

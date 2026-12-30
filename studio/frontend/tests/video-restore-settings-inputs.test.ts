@@ -3,9 +3,11 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "../src/lib/clip-precision.ts";
+import { recipeModelToReload } from "../src/lib/recipe-precision.ts";
 import { readSrc } from "./helpers/kit.ts";
+import { restoredPrecisionOver } from "./helpers/restored-precision.ts";
 
 function restoreSettings(extra: Record<string, unknown> = {}) {
   const source = readSrc("features/video/video-page.tsx");
@@ -29,11 +31,19 @@ function restoreSettings(extra: Record<string, unknown> = {}) {
     sizeLimits: {},
     ASPECT_RATIOS: {},
     resolutionChosen: { current: false },
+    durationChosen: { current: false },
     fitVideoSize: (width: number, height: number) => [width, height],
     videoSizeAspect: () => ({ key: "16:9", portrait: false }),
     toast: { success: (message: string) => toasts.push(message) },
+    recipeModelToReload,
+    restoreStatusRef: { current: null },
+    clipPrecisionSelection,
+    clipTextEncoderPrecisionSelection,
+    transformerQuant: "auto",
+    textEncoderQuant: "auto",
     ...extra,
   };
+  Object.assign(known, restoredPrecisionOver(known));
   const scope = new Proxy(known, {
     has: (target, key) => typeof key === "string" && (key in target || !(key in globalThis)),
     get: (target, key) =>
@@ -44,7 +54,7 @@ function restoreSettings(extra: Record<string, unknown> = {}) {
           },
   });
   const restore = new Function("scope", `with (scope) { ${outputText} }`)(scope);
-  return { restore, state, toasts };
+  return { restore, state, toasts, known };
 }
 
 const recipe = {
@@ -110,26 +120,24 @@ test("restoring a restyle recipe reopens Restyle with its prompt and seed, leavi
 });
 
 test("restoring a clip restores the text encoder precision it ran with, beside the transformer one", () => {
-  const helpers = { clipPrecisionSelection, clipTextEncoderPrecisionSelection };
   for (const [recorded, want] of [
     ["fp8", "fp8"],
     ["fp8_dynamic", "fp8_dynamic"],
     ["int8", "int8"],
     ["nvfp4", "nvfp4"],
     ["off", "none"],
-    // the sidecar records the ENGAGED encoder: null beside model_kind is a dense run (a quantized family default
-    // records its scheme), so restoring pins dense rather than re-running Auto (LTX-2's Auto picks fp8)
+    // null beside model_kind is a dense run, so restore pins dense, not Auto.
     [null, "none"],
   ] as const) {
-    const { restore, state } = restoreSettings(helpers);
+    const { restore, known } = restoreSettings();
     restore({ ...recipe, model_kind: "pipeline", transformer_quant: "int8", text_encoder_quant: recorded });
-    assert.equal(state.setTransformerQuant, "int8");
-    assert.equal(state.setTextEncoderQuant, want, String(recorded));
+    assert.equal(known.transformerQuant, "int8");
+    assert.equal(known.textEncoderQuant, want, String(recorded));
   }
   // an old clip with no precision record keeps the current pick
-  const { restore, state } = restoreSettings(helpers);
+  const { restore, known } = restoreSettings({ textEncoderQuant: "fp8" });
   restore({ ...recipe });
-  assert.ok(!("setTextEncoderQuant" in state));
+  assert.equal(known.textEncoderQuant, "fp8");
 });
 
 test("the video load sends the text encoder precision the select holds", () => {
@@ -137,7 +145,23 @@ test("the video load sends the text encoder precision the select holds", () => {
   assert.match(source, /label="Text encoder precision"/);
   assert.match(
     source,
-    /text_encoder_quant: controls\.textEncoderQuant === "auto" \? undefined : controls\.textEncoderQuant/,
+    /text_encoder_quant: textEncoderQuant === "auto" \? undefined : textEncoderQuant/,
   );
   assert.equal(source.match(/text_encoder_quant: advanced\.text_encoder_quant/g)?.length, 3);
+});
+
+test("a clip made with another model names that model until it is loaded, so the loaded one does not judge its precision", () => {
+  const form: Record<string, unknown> = {
+    transformerQuant: "auto",
+    textEncoderQuant: "auto",
+    status: { loaded: true, repo_id: "MiniMaxAI/MiniMax-H3", model_kind: "pipeline" },
+  };
+  const hook = restoredPrecisionOver(form);
+  const wan = "Wan-AI/Wan2.2-TI2V-5B-Diffusers";
+  hook.showPrecisionOf({ model: wan, model_kind: "pipeline" }, { transformerQuant: "int8", textEncoderQuant: "fp8" });
+  assert.equal(hook.restoredModel(), wan);
+  assert.equal(form.textEncoderQuant, "fp8");
+  form.status = { loaded: true, repo_id: wan, model_kind: "pipeline" };
+  assert.equal(hook.restoredModel(), null);
+  assert.equal(form.textEncoderQuant, "fp8");
 });

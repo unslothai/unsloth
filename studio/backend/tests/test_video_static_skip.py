@@ -262,8 +262,7 @@ def test_auto_skip_leaves_a_keyframe_clip_unskipped(loop_runtime, monkeypatch):
 
     monkeypatch.setattr(VideoBackend, "_resolve_keyframes", staticmethod(with_first_frame))
 
-    # A first frame on Wan2.2-TI2V-5B runs its image-to-video class over the loaded pipe (video_i2v);
-    # the fake runtime only knows the text-to-video one, so give it a class to swap to.
+    # The fake runtime lacks the image-to-video class; add one.
     class _LoopWanI2V(_LoopWanPipe):
         def __init__(self, **_components):  # the template the swap reads; nothing to set
             pass

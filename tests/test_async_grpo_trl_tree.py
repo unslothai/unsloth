@@ -1,25 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""CPU checks of patch_trl_async_grpo against the installed TRL (1.14+), with a tiny Qwen3.
-
-The backbone stands in for Unsloth's: it keeps sequences apart only by packed_seq_lengths and takes RoPE positions
-from position_ids, ignoring the attention implementation TRL sets, as Unsloth's fast forward does.
-"""
+"""The fake backbone isolates sequences only by packed_seq_lengths, like Unsloth's fast forward."""
 
 from __future__ import annotations
 
@@ -34,12 +16,13 @@ import warnings
 import pytest
 import torch
 
+from method_to_wrap_by_path import method_to_wrap
+
 trl = pytest.importorskip("trl")
 transformers = pytest.importorskip("transformers")
 
 
 def _empty_sampling_mask(n):
-    """No candidate sets for `n` tokens: TRL >= 1.20 lays them end to end with a per-token count."""
     import numpy
 
     try:
@@ -65,6 +48,7 @@ NAMES = (
     "_is_unsloth_fast_backbone",
     "_prefix_grouper_kernel",
     "_tree_attention_eligible",
+    "_async_grpo_tree_paths",
     "_async_grpo_tree_segment_parents",
     "_async_grpo_tree_seg_info",
     "_forward_tree_attention",
@@ -78,6 +62,7 @@ NAMES = (
     "_start_async_grpo_vllm_server",
     "_check_async_grpo_fast_inference",
     "_text_prepended_position_ids",
+    "_same_on_every_rank",
     "_packing_honored",
     "_align_vlm_text_config",
     "_hold_peft_requires_grad",
@@ -85,8 +70,13 @@ NAMES = (
     "_check_async_grpo_adapter_servable",
     "_async_grpo_tensor_save",
     "_async_grpo_tensor_sync_scope",
+    "_tree_global_names",
     "_tree_gdn_callers",
     "_tree_gdn_plan",
+    "record_tree_namespace_patch",
+    "_tree_repatch_hook",
+    "_keep_tree_patched",
+    "_stock_patch_tree",
     "_patch_tree_gdn_namespace",
     "_unsloth_patch_tree_gdn",
     "_patch_tree_recurrent_namespace",
@@ -115,8 +105,7 @@ def _pg_kernel():
 
 
 class FakeUnslothBackbone(torch.nn.Module):
-    # Attention boundaries from packed_seq_lengths only (one sequence without it), positions from position_ids.
-    # A prefix_seg_info (tree) row runs as one sequence under the kernel's mask_mod, as Unsloth's flex path does.
+    # A prefix_seg_info (tree) row runs as one sequence under mask_mod, as in Unsloth's flex path.
     def __init__(self, inner):
         super().__init__()
         self.inner = inner
@@ -173,6 +162,7 @@ def _load():
     src = open(RL_SOURCE_PATH, encoding = "utf-8").read()
     ns = {
         "os": os,
+        "sys": sys,
         "copy": __import__("copy"),
         "inspect": __import__("inspect"),
         "textwrap": __import__("textwrap"),
@@ -184,6 +174,7 @@ def _load():
         "weakref": __import__("weakref"),
         "contextvars": __import__("contextvars"),
         "logger": _Logger(),
+        "method_to_wrap": method_to_wrap,
         "Version": __import__("packaging.version", fromlist = ["Version"]).Version,
         "importlib_version": __import__("importlib.metadata", fromlist = ["version"]).version,
     }
@@ -220,7 +211,7 @@ def _async_module():
 def patched(monkeypatch):
     module = _async_module()
     if getattr(module.add_fused_lm_head, "_unsloth_async_grpo_patched", False):
-        # tests/conftest.py imports unsloth, whose PatchFastRL already patched TRL: test that patch.
+        # tests/conftest.py imports unsloth, which already patched TRL: test that patch.
         rl = sys.modules.get("unsloth.models.rl")
         if rl is None or not os.path.samefile(rl.__file__, RL_SOURCE_PATH):
             pytest.skip("TRL was patched by an unsloth outside this tree")
@@ -277,8 +268,7 @@ def _reference(model, samples, token_order):
 
 
 def _head(model, module):
-    # The Unsloth stand-in backbone under TRL's fused head, as AsyncGRPOTrainer installs it.
-    # TRL <= 1.15 runs that head only through its Triton kernel, left None where Triton is absent (Windows, macOS).
+    # TRL <= 1.15 runs the fused head only through Triton, which is None on Windows and macOS.
     if getattr(sys.modules.get("trl.trainer.utils"), "_ChunkedLogProbFunction", True) is None:
         pytest.skip("this TRL's fused LM head needs Triton, which this platform lacks")
     fake = FakeUnslothBackbone(model.model)
@@ -299,13 +289,12 @@ def test_patch_installs_and_is_idempotent(patched):
     assert module.AsyncGRPOTrainer.__init__ is init
     assert module.create_model_from_path is create
     if module.__name__ == "trl.trainer.async_grpo_trainer":
-        # The class users instantiate from `trl`, and the deprecated shim subclassing it, both run the patch.
         assert trl.AsyncGRPOTrainer is module.AsyncGRPOTrainer
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             from trl.experimental.async_grpo import AsyncGRPOTrainer as Shim
         assert issubclass(Shim, module.AsyncGRPOTrainer) and "__init__" in vars(Shim)
-    # Unsloth's TRL-wide backwards-compatible __init__ (TRL >= 1.18 lists the trainer in trl.trainer) may wrap it.
+    # Unsloth's backwards-compatible __init__ may wrap the patched one, so walk __wrapped__.
     chain, init = [], module.AsyncGRPOTrainer.__init__
     while init is not None:
         chain.append(init)
@@ -318,7 +307,6 @@ def test_patch_installs_and_is_idempotent(patched):
 
 
 def test_packed_row_guard_engages(patched):
-    # Plain padding-free rows (TRL 1.14-1.15): position_ids restart at 0 per sequence.
     ns, module = patched
     model = _tiny_model()
     torch.manual_seed(0)
@@ -344,7 +332,6 @@ def test_packed_row_guard_engages(patched):
 
 
 def _tree_samples():
-    # Two prompt groups sharing a system prefix; in group 0 two completions share their first two tokens.
     system = [11, 12, 13]
     prompts = [system + [21, 22, 23, 24], system + [31, 32, 33]]
     completions = [
@@ -372,16 +359,84 @@ def _tree_samples():
 
 
 def _rollout(sample):
-    # RolloutSample carries numpy arrays (TRL builds them with np.asarray); TRL 1.19's TreeRow walks them with
-    # numpy ops (argmin, concatenate), so a torch tensor fails there. The references below stay in torch.
+    # RolloutSample needs numpy arrays: TRL 1.19's TreeRow fails on torch tensors.
     return {
         key: value.numpy() if isinstance(value, torch.Tensor) else value
         for key, value in sample.items()
     }
 
 
+def _tree_row(module, layout):
+    """TRL's TreeRow; "1.21" packs one K/V path per chain, with TRL 1.21's own lines, on any TRL."""
+    if layout == "installed":
+        return module.TreeRow()
+    import collections
+    import numpy as np
+
+    if not hasattr(module.TreeRow, "_nodes"):
+        pytest.skip("this TRL's TreeRow stores no chains")
+
+    class TreeRow(module.TreeRow):
+        def pack(self):
+            out = super().pack()
+            children = collections.defaultdict(list)
+            for c, parent in enumerate(self.chain_parents):
+                children[parent].append(c)
+            is_branch = np.zeros(len(self.tokens), dtype = bool)
+            is_branch[[node for node in children if node != -1]] = True
+            packed = np.empty(len(self.tokens), dtype = np.int64)
+            input_ids, offsets, parents, depths = [], [0], [], []
+            paths = []
+            stack = [(c, -1) for c in reversed(children[-1])]
+            while stack:
+                c, parent = stack.pop()
+                start, end = self.chain_offsets[c], self.chain_offsets[c + 1]
+                packed[start:end] = np.arange(offsets[-1], offsets[-1] + end - start)
+                input_ids.append(self.tokens[start:end])
+                paths.append(packed[self._nodes(end - 1)])
+                for last in [
+                    *(start + np.flatnonzero(is_branch[start : end - 1])).tolist(),
+                    end - 1,
+                ]:
+                    segment = len(parents)
+                    parents.append(parent)
+                    depths.append(0 if parent == -1 else depths[parent] + 1)
+                    offsets.append(int(packed[last]) + 1)
+                    stack.extend((child, segment) for child in reversed(children.get(last, [])))
+                    parent = segment
+            assert out["input_ids"].tolist() == np.concatenate(input_ids).tolist()
+            assert out["tree_segment_parents"].tolist() == parents
+            chains = {
+                "tree_kv_index": torch.tensor(np.concatenate(paths)),
+                "tree_cu_chains_q": torch.tensor(
+                    np.cumsum([0, *map(len, input_ids)]), dtype = torch.int32
+                ),
+                "tree_cu_chains_k": torch.tensor(
+                    np.cumsum([0, *map(len, paths)]), dtype = torch.int32
+                ),
+            }
+            for key in chains.keys() & out.keys() if "tree_cu_chains_k" in out else ():
+                assert out[key].tolist() == chains[key].tolist(), key
+            out.pop("tree_cu_seqlens_k", None)
+            return {**out, **chains}
+
+    return TreeRow()
+
+
 def _tree_kwargs(module, inputs):
-    # The tree_* forward kwargs AsyncGRPOTrainer.compute_loss sends: TRL >= 1.17 `unpad_tree`, TRL 1.16 inline.
+    if "tree_cu_chains_k" in inputs:
+        # What TRL 1.21's unpad_tree returns for one rank, less the kernels' extras.
+        return {
+            "tree_kv_index": inputs["tree_kv_index"][0],
+            "tree_cu_chains_q": inputs["tree_cu_chains_q"][0],
+            "tree_cu_chains_k": inputs["tree_cu_chains_k"][0],
+            "tree_cu_seqlens_q": inputs["tree_cu_seqlens_q"][0],
+            "tree_max_seqlen_q": int(inputs["tree_cu_chains_q"][0].diff().max()),
+            "tree_max_seqlen_k": int(inputs["tree_cu_chains_k"][0].diff().max()),
+            "tree_segment_parents": inputs["tree_segment_parents"][0],
+            "tree_segment_depths": inputs["tree_segment_depths"][0],
+        }
+    # TRL >= 1.17 builds the tree_* kwargs with unpad_tree; TRL 1.16 does it inline.
     if hasattr(module, "unpad_tree"):
         return module.unpad_tree(inputs)
     tree = {
@@ -398,14 +453,14 @@ def _parents(ns, packed):
     return ns["_async_grpo_tree_segment_parents"](packed)
 
 
-def test_tree_packed_row_matches_unpacked(patched):
-    # TRL >= 1.16: a prefix-trie row through Unsloth's head equals each sample run alone.
+@pytest.mark.parametrize("layout", ["installed", "1.21"])
+def test_tree_packed_row_matches_unpacked(patched, layout):
     ns, module = patched
     if not hasattr(module, "TreeRow"):
         pytest.skip("this TRL packs rows without a prefix trie")
     model = _tiny_model()
     samples = _tree_samples()
-    row = module.TreeRow()
+    row = _tree_row(module, layout)
     for sample in samples:
         row.add(_rollout(sample))
     packed = row.pack()
@@ -437,7 +492,7 @@ def test_tree_packed_row_matches_unpacked(patched):
     assert out.log_probs.shape == packed["input_ids"][None].shape
     torch.testing.assert_close(out.log_probs.flatten()[index], ref_logps, atol = 1e-5, rtol = 1e-5)
     torch.testing.assert_close(out.entropy.flatten()[index], ref_entropy, atol = 1e-5, rtol = 1e-5)
-    # Control: the same row read as one sequence lets samples attend to their siblings, which this test detects.
+    # Control: reading the row as one sequence must leak across siblings, proving the test detects it.
     with torch.no_grad():
         crossed = fake(
             input_ids = inputs["input_ids"],
@@ -448,13 +503,66 @@ def test_tree_packed_row_matches_unpacked(patched):
     assert (leaked - ref_logps).abs().max() > 1e-3
 
 
-def test_tree_row_gradients_match_unpacked(patched):
+_SHARED = [11, 12, 13, 21, 22, 23, 24]
+_EDGE_ROWS = {
+    "sample_ends_inside_a_chain": [_SHARED, _SHARED[:4], _SHARED[:6], _SHARED[:4] + [31, 32]],
+    "one_path": [_SHARED],
+    "nothing_shared": [[11, 12, 13], [21, 22, 23, 24], [31, 32]],
+}
+
+
+@pytest.mark.parametrize("ids", _EDGE_ROWS.values(), ids = _EDGE_ROWS)
+@pytest.mark.parametrize("layout", ["installed", "1.21"])
+@pytest.mark.parametrize("tree_attention", [False, True])
+def test_edge_rows_never_read_another_sample(patched, monkeypatch, tree_attention, layout, ids):
+    ns, module = patched
+    if not hasattr(module, "TreeRow"):
+        pytest.skip("this TRL packs rows without a prefix trie")
+    monkeypatch.setitem(ns, "_tree_attention_eligible", lambda model, device: tree_attention)
+    model = _tiny_model()
+    row = _tree_row(module, layout)
+    samples = []
+    for group, tokens in enumerate(ids):
+        n = len(tokens)
+        sample = {
+            **_tree_samples()[0],
+            "input_ids": torch.tensor(tokens),
+            "completion_mask": torch.tensor([0] + [1] * (n - 1)),
+            "old_log_probs": torch.zeros(n),
+            "group_id": group,
+            **_empty_sampling_mask(n),
+            "sampler_ids": __import__("numpy").zeros((n, 0), dtype = "int64"),
+            "sampler_log_probs": __import__("numpy").zeros((n, 0), dtype = "float32"),
+        }
+        samples.append(sample)
+        row.add(_rollout(sample))
+    packed = row.pack()
+    order = [(i, p) for i, tokens in enumerate(ids) for p in range(1, len(tokens))]
+    expected, _ = _reference(model, samples, order)
+    fake = _head(model, module)
+    inputs = {k: v[None] for k, v in packed.items()}
+    with torch.no_grad():
+        out = model(
+            input_ids = inputs["input_ids"],
+            position_ids = inputs["position_ids"],
+            shift_labels = inputs["shift_labels"],
+            fused_lm_head = True,
+            **_tree_kwargs(module, inputs),
+        )
+    forks = bool((_parents(ns, packed) >= 0).any())
+    assert ("prefix_seg_info" in fake.calls[-1]) is (tree_attention and forks)
+    got = out.log_probs.flatten()[packed["token_index"]]
+    torch.testing.assert_close(got, expected, atol = 1e-5, rtol = 1e-5)
+
+
+@pytest.mark.parametrize("layout", ["installed", "1.21"])
+def test_tree_row_gradients_match_unpacked(patched, layout):
     ns, module = patched
     if not hasattr(module, "TreeRow"):
         pytest.skip("this TRL packs rows without a prefix trie")
     model = _tiny_model()
     samples = _tree_samples()
-    row = module.TreeRow()
+    row = _tree_row(module, layout)
     for sample in samples:
         row.add(_rollout(sample))
     packed = row.pack()
@@ -478,8 +586,8 @@ def test_tree_row_gradients_match_unpacked(patched):
     torch.testing.assert_close(got, expected, atol = 1e-5, rtol = 1e-4)
 
 
-def _tree_inputs(module):
-    row = module.TreeRow()
+def _tree_inputs(module, layout):
+    row = _tree_row(module, layout)
     samples = _tree_samples()
     for sample in samples:
         row.add(_rollout(sample))
@@ -494,10 +602,9 @@ def _tree_inputs(module):
     return samples, packed, kwargs, _tree_kwargs(module, inputs)
 
 
+@pytest.mark.parametrize("layout", ["installed", "1.21"])
 @pytest.mark.parametrize("tree_attention", [False, True])
-def test_tree_attention_matches_unrolled(patched, monkeypatch, tree_attention):
-    # Fast backbones that apply prefix_seg_info run the trie once over its unique tokens (no unroll);
-    # per-token logprobs, entropies and gradients equal each sample run alone and the unrolled path.
+def test_tree_attention_matches_unrolled(patched, monkeypatch, tree_attention, layout):
     ns, module = patched
     if not hasattr(module, "TreeRow"):
         pytest.skip("this TRL packs rows without a prefix trie")
@@ -505,7 +612,7 @@ def test_tree_attention_matches_unrolled(patched, monkeypatch, tree_attention):
     counts = ns["_ASYNC_GRPO_TREE_COUNTS"]
     before = dict(counts)
     model = _tiny_model()
-    samples, packed, kwargs, tree = _tree_inputs(module)
+    samples, packed, kwargs, tree = _tree_inputs(module, layout)
     order = [
         (i, p)
         for i, s in enumerate(samples)
@@ -543,17 +650,17 @@ def test_tree_attention_matches_unrolled(patched, monkeypatch, tree_attention):
     torch.testing.assert_close(got, expected, atol = 1e-5, rtol = 1e-4)
 
 
-def test_tree_attention_skips_rows_without_forks(patched, monkeypatch):
-    # No shared prefix: the row is plain packing and keeps the varlen path even when tree attention is on.
+@pytest.mark.parametrize("layout", ["installed", "1.21"])
+def test_tree_attention_skips_rows_without_forks(patched, monkeypatch, layout):
     ns, module = patched
     if not hasattr(module, "TreeRow"):
         pytest.skip("this TRL packs rows without a prefix trie")
     monkeypatch.setitem(ns, "_tree_attention_eligible", lambda model, device: True)
     model = _tiny_model()
-    row = module.TreeRow()
+    row = _tree_row(module, layout)
     for i, sample in enumerate(_tree_samples()):
         sample["input_ids"] = sample["input_ids"].clone()
-        sample["input_ids"][0] = 100 + i  # nothing shared, not even the system prompt
+        sample["input_ids"][0] = 100 + i  # not even the system prompt is shared
         sample["group_id"] = i
         row.add(_rollout(sample))
     packed = row.pack()
@@ -572,14 +679,15 @@ def test_tree_attention_skips_rows_without_forks(patched, monkeypatch):
     assert fake.calls[-1]["packed_seq_lengths"] == packed["tree_cu_seqlens_q"].diff().tolist()
 
 
-def test_tree_attention_falls_back_on_compile_error(patched, monkeypatch):
+@pytest.mark.parametrize("layout", ["installed", "1.21"])
+def test_tree_attention_falls_back_on_compile_error(patched, monkeypatch, layout):
     ns, module = patched
     if not hasattr(module, "TreeRow"):
         pytest.skip("this TRL packs rows without a prefix trie")
     monkeypatch.setitem(ns, "_tree_attention_eligible", lambda model, device: True)
     kernel = ns["_prefix_grouper_kernel"]()
     model = _tiny_model()
-    samples, packed, kwargs, tree = _tree_inputs(module)
+    samples, packed, kwargs, tree = _tree_inputs(module, layout)
     fake = _head(model, module)
     real_forward = FakeUnslothBackbone.forward
 
@@ -601,8 +709,7 @@ def test_tree_attention_falls_back_on_compile_error(patched, monkeypatch):
 
 
 def test_segment_parents_follow_the_kv_paths(patched):
-    # TRL 1.16 packs the trie without tree_segment_parents: Unsloth derives them from the K/V paths, and on
-    # TRL >= 1.17 the derivation must equal the parents TRL sends.
+    # TRL 1.16 sends no tree_segment_parents, so Unsloth derives them from the K/V paths.
     ns, module = patched
     if not hasattr(module, "TreeRow"):
         pytest.skip("this TRL packs rows without a prefix trie")
@@ -610,6 +717,8 @@ def test_segment_parents_follow_the_kv_paths(patched):
     for sample in _tree_samples():
         row.add(_rollout(sample))
     packed = row.pack()
+    if "tree_cu_chains_k" in packed:
+        pytest.skip("TRL >= 1.21 sends the parents and no path per segment")
     derive = ns["_async_grpo_tree_segment_parents"]
     tree = {key: value for key, value in packed.items() if key != "tree_segment_parents"}
     got = derive(tree).tolist()
@@ -630,3 +739,15 @@ def test_segment_parents_follow_the_kv_paths(patched):
     assert any(parent >= 0 for parent in got) and got.count(-1) >= 1
     if "tree_segment_parents" in packed:
         assert got == packed["tree_segment_parents"].tolist()
+
+
+def test_an_unknown_tree_layout_is_named(patched):
+    ns, module = patched
+    if not hasattr(module, "TreeRow"):
+        pytest.skip("this TRL packs rows without a prefix trie")
+    model = _tiny_model()
+    _, _, kwargs, tree = _tree_inputs(module, "installed")
+    tree = {k: v for k, v in tree.items() if k not in ("tree_cu_seqlens_k", "tree_cu_chains_k")}
+    _head(model, module)
+    with pytest.raises(RuntimeError, match = "layout Unsloth does not know .*tree_kv_index"):
+        model(**kwargs, **tree)

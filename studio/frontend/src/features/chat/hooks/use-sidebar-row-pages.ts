@@ -5,6 +5,7 @@ import { getAuthSessionEpoch } from "@/features/auth";
 import { useEffect, useMemo, useReducer, useRef } from "react";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
+  type ChatHistoryUpdatedDetail,
   type SidebarRowRecord,
   fetchSidebarRows,
 } from "../api/chat-api";
@@ -12,7 +13,7 @@ import {
   listStoredChatThreads,
   settleLegacyChatImport,
 } from "../utils/chat-history-storage";
-import { isChatThreadDeleted } from "../utils/chat-thread-tombstones";
+import { isChatThreadDeleted, noteThreadsListed } from "../utils/chat-thread-tombstones";
 import { watchRemoteHistory } from "../utils/remote-history-watch";
 import { repairLegacyChatTitles } from "../utils/repair-legacy-chat-titles";
 import { type RowPageResult, RowPager } from "../utils/sidebar-row-pager";
@@ -20,6 +21,7 @@ import {
   SIDEBAR_PAGE_SIZE,
   type SidebarRowQuery,
   applySidebarRowQuery,
+  mayListSavedChat,
   sidebarRowQueryKey,
 } from "../utils/sidebar-row-query";
 import type { ThreadRecord } from "../types";
@@ -29,7 +31,6 @@ const SIDEBAR_REFRESH_DEBOUNCE_MS = 300;
 const FALLBACK_CURSOR = "full:";
 
 function toSidebarItem(row: SidebarRowRecord): SidebarItem | null {
-  // a delete tombstones its threads before the server forgets them
   const threadIds = (row.threadIds?.length ? row.threadIds : [row.id]).filter(
     (id) => !isChatThreadDeleted(id),
   );
@@ -78,8 +79,7 @@ function readFullList() {
   return fullList.promise;
 }
 
-/** Each project's newest chat activity from the full listing, for servers whose projects come
- *  without `lastActivityAt`: the same listing their paged lists read, so folders order as before. */
+/** Newest chat activity per project, for servers that omit lastActivityAt. */
 export async function readFullListProjectActivity(): Promise<Map<string, number>> {
   const activity = new Map<string, number>();
   for (const item of groupThreads(await readFullList())) {
@@ -123,6 +123,7 @@ export async function fetchSidebarRowPage(
     serverPages !== false &&
     (await settleLegacyChatImport())
   ) {
+    const askedAt = Date.now();
     const page = await fetchSidebarRows({ ...query, limit, cursor });
     if (page) {
       serverPages = true;
@@ -132,6 +133,7 @@ export async function fetchSidebarRowPage(
           title: row.threadTitles?.[index] ?? row.title,
         })),
       );
+      noteThreadsListed(shown.map(({ id }) => id), askedAt);
       void repairLegacyChatTitles(shown as ThreadRecord[]).catch(() => undefined);
       return {
         rows: page.rows
@@ -147,14 +149,12 @@ export async function fetchSidebarRowPage(
   return fullListPage(query, limit, continuesFullList ? cursor : null);
 }
 
-/** Every row id in order, so a manual order written from a partly loaded list keeps unloaded rows. */
 export async function readAllSidebarRowIds(
   query: SidebarRowQuery,
 ): Promise<string[]> {
   return (await readAllSidebarRows(query)).map((row) => row.id);
 }
 
-/** Every row of a query, so a whole-list action never takes the loaded pages for the list. */
 export async function readAllSidebarRows(
   query: SidebarRowQuery,
 ): Promise<SidebarItem[]> {
@@ -167,7 +167,7 @@ export async function readAllSidebarRows(
       cursor,
     );
     rows.push(...page.rows);
-    // a page emptied by chats deleted here still moves the cursor on; only one that did not ends it
+    // A page emptied by local deletes still advances the cursor.
     if (!page.hasMore || !page.nextCursor) break;
     if (page.rows.length === 0 && page.nextCursor === cursor) break;
     cursor = page.nextCursor;
@@ -180,14 +180,45 @@ type SidebarPager = RowPager<SidebarRowQuery, SidebarItem>;
 const livePagers = new Set<SidebarPager>();
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
-function onHistoryUpdated() {
+// The chats a message was saved in since the last refresh; null once anything else changed.
+let savedThreadIds: Set<string> | null = new Set();
+
+/** The rows of the saved chats, or null when one is not a listed single chat. */
+function savedRows(): SidebarItem[] | null {
+  if (!savedThreadIds?.size) return null;
+  const listed = [...livePagers].flatMap((pager) => pager.getState().rows);
+  const rows: SidebarItem[] = [];
+  for (const id of savedThreadIds) {
+    const found = listed.filter((row) => row.id === id);
+    if (!found.length || found.some((row) => row.type !== "single")) return null;
+    rows.push(...found);
+  }
+  return rows;
+}
+
+function onHistoryUpdated(event: Event) {
+  const saved = (event as CustomEvent<ChatHistoryUpdatedDetail>).detail?.savedMessageThreadId;
+  if (saved) savedThreadIds?.add(saved);
+  else savedThreadIds = null;
   if (refreshTimer !== null) clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
     refreshTimer = null;
     fullListEpoch += 1;
+    const saved = savedRows();
+    savedThreadIds = new Set();
     for (const pager of livePagers) {
-      const { loaded, loading } = pager.getState();
-      if (loaded || loading) void pager.refresh();
+      const { rows, loaded, loading, error } = pager.getState();
+      if (!loaded && !loading) continue;
+      // A message moves only its own chat, so a list that cannot hold it stays as it is.
+      const touched =
+        !saved ||
+        loading ||
+        error ||
+        saved.some(
+          (chat) =>
+            rows.some((row) => row.id === chat.id) || mayListSavedChat(pager.getQuery(), chat),
+        );
+      if (touched) void pager.refresh();
     }
   }, SIDEBAR_REFRESH_DEBOUNCE_MS);
 }
@@ -213,10 +244,22 @@ function unregisterPager(pager: SidebarPager) {
   }
 }
 
+export function onSidebarRowsDrawn(callback: () => void): () => void {
+  let answered = false;
+  const timer = setInterval(() => {
+    const drawn = answered;
+    answered = [...livePagers].every((pager) => pager.getState().loaded);
+    if (!drawn || !answered) return;
+    clearInterval(timer);
+    callback();
+  }, 20);
+  return () => clearInterval(timer);
+}
+
 export interface SidebarRowSlot {
   query: SidebarRowQuery;
   initialLimit?: number;
-  /** loaded for row lookups only: its rows are in `items` but never in `listedItems` */
+  /** Its rows are in `items` but never in `listedItems`. */
   lookupOnly?: boolean;
 }
 
@@ -247,7 +290,6 @@ const IDLE_LIST: SidebarRowPages = {
 
 type RowUnion = { parts: SidebarItem[][]; items: SidebarItem[] };
 
-/** Every row of `parts` once, in order; the previous array while no part changed. */
 function unionRows(previous: RowUnion, parts: SidebarItem[][]): RowUnion {
   if (
     previous.parts.length === parts.length &&
@@ -267,8 +309,6 @@ function unionRows(previous: RowUnion, parts: SidebarItem[][]): RowUnion {
   return { parts, items: items.length ? items : EMPTY_ROWS };
 }
 
-/** `items` is every loaded row once, in slot order, for lookups; `listedItems` leaves out
- *  lookup-only slots, so a list never draws a row its own pages have not reached. */
 export function useSidebarRowPages(
   slots: Record<string, SidebarRowSlot | null>,
   enabled: boolean,
@@ -325,7 +365,7 @@ export function useSidebarRowPages(
       registerPager(pager);
       void pager.start();
     }
-    // one sidebar render per 16 ms however many lists answer; a timer, as a page drawing no frames never runs rAF
+    // A timer, because a page drawing no frames never runs rAF.
     let timer: ReturnType<typeof setTimeout> | null = null;
     const schedule = () => {
       if (timer !== null) return;
@@ -372,10 +412,10 @@ export function useSidebarRowPages(
       lists[name] = {
         ...state,
         loadMore: () => (state.error ? pager.retry() : pager.loadMore()),
-        // rejects when a page failed, so a caller never takes the partial list for the whole
+        // Rejects on a failed page, so a partial list is never taken as whole.
         loadAll: async () => {
           await pager.loadAll();
-          // render now, not on the batched timer: a caller acting on the rows (Select All) renders next
+          // Render now: Select All acts on these rows.
           bump();
           const { error } = pager.getState();
           if (error) throw error;

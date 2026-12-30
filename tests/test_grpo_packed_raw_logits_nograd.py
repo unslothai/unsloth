@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed call sites need the width guard: a raise is swallowed and packing is silently disabled."""
+"""Packed call sites need the width guard: a swallowed raise silently disables packing."""
 
 from __future__ import annotations
 
@@ -26,9 +26,6 @@ _SOURCE = _REPO / "unsloth" / "models" / "rl_replacements.py"
 
 VOCAB, HIDDEN = 17, 8
 PAD_ID, SEQ_LEN, KEEP = 0, 8, 4
-
-
-# The real unsloth_zoo helpers when importable, otherwise eager mirrors with identical semantics.
 
 
 def _fallback_chunked_selective_log_softmax(
@@ -149,7 +146,7 @@ class _Model(torch.nn.Module):
         self.hidden_states = hidden_states
         self.calls = []
         if degraded:
-            # What rl.py's _install_grpo_hidden_states_forward_wrapper leaves when hidden states are unavailable.
+            # Mimics rl.py's hidden-states wrapper when hidden states are unavailable.
             self._unsloth_grpo_hidden_states_forward_wrapped = True
             self._unsloth_grpo_hidden_states_warning_issued = True
 
@@ -199,7 +196,6 @@ def _assigns_none(stmt, name):
 
 
 def _guards_with_handler(stmt, handler_name):
-    """True if `stmt` is an `if` whose body holds a `try/except ... as <name>`."""
     if not isinstance(stmt, ast.If):
         return False
     return any(
@@ -211,7 +207,7 @@ def _guards_with_handler(stmt, handler_name):
 
 
 def _packed_block_source():
-    """Found by AST structure, not text search, so a comment quoting the same code cannot match."""
+    """Found by AST, so a comment quoting the same code cannot match."""
     text = _SOURCE.read_text(encoding = "utf-8")
     tree = ast.parse(text)
     factory = _named_function(tree, "grpo_trainer__get_per_token_logps_and_entropies")
@@ -239,7 +235,6 @@ def _packed_block_source():
 
 
 def _batch():
-    # already left-padded by the caller, uneven pad counts across rows
     return torch.tensor(
         [
             [PAD_ID, PAD_ID, 3, 5, 7, 9, 11, 13],
@@ -253,7 +248,6 @@ def _run_packed_block(
     model = None,
     **overrides,
 ):
-    """Exec the real packed + verify block and hand back its locals."""
     if model is None:
         model = _Model(hidden_states = hidden_states)
     lm_head = model.head.weight  # [vocab, hidden]
@@ -273,7 +267,7 @@ def _run_packed_block(
         "calculate_pad_tokens_in_prompt": HELPERS["calculate_pad_tokens_in_prompt"],
         "_get_inference_mode_context_manager": lambda _model: torch.no_grad(),
         "device_synchronize": lambda *args, **kwargs: None,
-        # The generated trainer gets this from rl.py's preamble, so the block resolves it here too.
+        # The generated trainer gets this from rl.py's preamble.
         "DEVICE_TYPE_TORCH": "cuda",
         "UNSLOTH_ENABLE_LOGGING": False,
         "UNSLOTH_GRPO_SEQ_PACKING_ON": True,
@@ -298,6 +292,7 @@ def _run_packed_block(
         "mm_token_type_ids": None,
         "_pg_skip_pk": False,
         "_eos_rows": None,  # pad != eos here
+        "_sampling_support": None,
         "_real": None,
         "logit_scale_multiply": 0.0,
         "logit_scale_divide": 0.0,
@@ -310,7 +305,6 @@ def _run_packed_block(
 
 
 def _reference_logprobs(model, input_ids, max_left_pad):
-    """Pads are dropped first, so a row's leading token has no predecessor and stays 0."""
     width = KEEP + max_left_pad
     out = torch.zeros(input_ids.shape[0], input_ids.shape[1])
     for row in range(input_ids.shape[0]):
@@ -357,7 +351,7 @@ def test_packed_result_matches_the_per_row_logprobs(hidden_states):
 
 
 def test_square_lm_head_raw_logits_are_routed_by_the_explicit_signal():
-    """Square lm_head: width cannot tell logits from hidden states, so both sites defer to the signal."""
+    """Square lm_head: width cannot tell logits from hidden states, so both sites use the signal."""
     model = _Model(hidden_states = False, vocab = VOCAB, hidden = VOCAB, degraded = True)
     namespace, model, input_ids, max_left_pad = _run_packed_block(model = model)
 
@@ -378,7 +372,6 @@ def test_square_lm_head_raw_logits_are_routed_by_the_explicit_signal():
 
 
 def test_square_lm_head_double_application_is_actually_detectable():
-    """Guard against the assertion above passing vacuously."""
     model = _Model(hidden_states = False, vocab = VOCAB, hidden = VOCAB)
     input_ids = _batch()
     with torch.no_grad():
@@ -392,8 +385,7 @@ def test_square_lm_head_double_application_is_actually_detectable():
 
 
 def test_first_use_verify_branch_runs_the_per_row_forwards():
-    """Without this the raw-logits test above never reaches the second call site, since a model
-    already inside the trusted envelope takes the shortcut and the verifier never runs."""
+    """A model inside the trusted envelope would skip the verifier, the second call site."""
     namespace, model, input_ids, _max_left_pad = _run_packed_block(hidden_states = False)
 
     assert (

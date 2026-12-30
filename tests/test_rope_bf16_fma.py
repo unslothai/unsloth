@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""XPU bf16 RoPE must not lower to llvm.fma.bf16 (aborts on Intel LTS drivers, #21244)."""
+"""XPU bf16 RoPE with llvm.fma.bf16 aborts on Intel LTS drivers (#21244)."""
 
 import pytest
 import torch
@@ -14,7 +14,6 @@ from triton.compiler.compiler import ASTSource  # noqa: E402
 
 from unsloth.kernels import rope_embedding as RE  # noqa: E402
 
-# The IR is built for the CUDA target: Triton wheels without the nvidia backend (ROCm, XPU) skip.
 needs_cuda_backend = pytest.mark.skipif(
     "nvidia" not in backends, reason = "Triton has no CUDA backend"
 )

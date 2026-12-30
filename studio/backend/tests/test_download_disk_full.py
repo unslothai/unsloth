@@ -14,6 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from ._sparse_file import extend_sparse
+
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
@@ -98,14 +100,14 @@ def _finished_snapshot_file(root, repo_id, sha, size):
     snapshot = Path(root) / f"models--{repo_id.replace('/', '--')}" / "snapshots" / COMMIT
     snapshot.mkdir(parents = True, exist_ok = True)
     with open(snapshot / f"{sha[:8]}.gguf", "wb") as file:
-        file.truncate(size)
+        extend_sparse(file, size)
 
 
 def _finished_blob(root, repo_id, sha, size):
     blobs = Path(root) / f"models--{repo_id.replace('/', '--')}" / "blobs"
     blobs.mkdir(parents = True, exist_ok = True)
     with open(blobs / sha, "wb") as blob:
-        blob.truncate(size)
+        extend_sparse(blob, size)
 
 
 def test_second_download_is_refused_when_both_cannot_fit(

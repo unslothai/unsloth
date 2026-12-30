@@ -117,6 +117,7 @@ function generalTab(initialToken: string) {
       ),
     },
     "@/features/chat-background": { resetChatBackground: async () => true },
+    "@/features/chat/utils/always-allow-storage": { forgetAlwaysAllowed: noop },
     "@/features/chat/stores/sidebar-organization-keys": {
       SIDEBAR_ORGANIZATION_STORAGE_KEY: "sidebar-order",
     },
@@ -153,6 +154,11 @@ function generalTab(initialToken: string) {
       setSpellCheck: noop,
       useSpellCheck: () => true,
     },
+    "@/lib/temperature-unit": {
+      TEMPERATURE_UNIT_STORAGE_KEY: "unsloth_temperature_unit",
+      setTemperatureUnit: noop,
+      useTemperatureUnit: () => "C",
+    },
     "@/lib/time-format": {
       TIME_FORMAT_STORAGE_KEY: "unsloth_time_format",
       TIME_ZONE_STORAGE_KEY: "unsloth_time_zone",
@@ -165,6 +171,9 @@ function generalTab(initialToken: string) {
     },
     "lucide-react": componentStub,
     "@/lib/tick-icon": { Tick02Icon: {} },
+    "@/lib/llama-cpp-name": {
+      UNSLOTH_LLAMA_CPP_NAME: "Unsloth optimized llama.cpp",
+    },
     "@hugeicons/react": { HugeiconsIcon: "HugeiconsIcon" },
     "@hugeicons/core-free-icons": new Proxy({}, { get: () => ({}) }),
     "@/lib/folder-icons": new Proxy({}, { get: () => ({}) }),
@@ -194,6 +203,10 @@ function generalTab(initialToken: string) {
       loadTrayIconVisible: noop,
       updateTrayIconVisible: noop,
     },
+    "../api/hide-from-dock": {
+      loadHideFromDock: noop,
+      updateHideFromDock: noop,
+    },
     "../api/launch-at-login": {
       loadLaunchAtLogin: noop,
       updateLaunchAtLogin: noop,
@@ -204,12 +217,16 @@ function generalTab(initialToken: string) {
       LIBRARY_SETTINGS_STORAGE_KEY: "library-settings",
       LIBRARY_VIEW_STORAGE_KEY: "library-view",
     },
+    "../api/device-sync": { loadClientPreferences: async () => ({}) },
     "../lib/client-prefs-pending": {
       readPending: () => ({ scale: false, browser: false }),
       writePending: () => undefined,
     },
+    "../components/network-section": componentStub,
+    "../components/signed-in-devices-row": componentStub,
     "../components/full-install-dialog": componentStub,
     "../components/change-password-dialog": componentStub,
+    "../components/desktop-port-row": componentStub,
     "../components/desktop-repair-control": componentStub,
     "../components/desktop-update-control": componentStub,
     "../components/documents-rag-section": componentStub,
@@ -236,11 +253,25 @@ function generalTab(initialToken: string) {
         value: false,
       }),
     },
+    "../hooks/use-server-setting": {
+      useServerSetting: () => ({
+        error: null,
+        save: never,
+        saving: false,
+        setError: noop,
+        settings: null,
+      }),
+    },
     "../stores/keyboard-shortcuts-store": {
       KEYBOARD_SHORTCUTS_STORAGE_KEY: "shortcuts",
     },
     "../stores/interface-scale-store": {
       INTERFACE_SCALE_STORAGE_KEY: "scale",
+    },
+    "../stores/mini-player-store": {
+      MINI_PLAYER_KEY: "unsloth_mini_player",
+      useMiniPlayerStore: (pick: (state: object) => unknown) =>
+        pick({ shown: true, setShown: noop }),
     },
     "../stores/settings-panel-prefs-store": {
       SETTINGS_PANEL_PREFS_STORAGE_KEY: "panel-prefs",

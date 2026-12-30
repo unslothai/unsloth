@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A conversation with no saved thread keeps its cut between requests, so the prompt prefix is reused."""
-
 from __future__ import annotations
 
 import pytest
@@ -64,7 +62,6 @@ def test_an_api_conversation_keeps_its_cut_while_it_grows(monkeypatch):
         assert truncation and truncation["fits"]
         starts.append(_first_kept(fitted))
 
-    # Without the memory every request moved the start (16 requests, 16 starts).
     assert len(set(starts)) <= 4
     assert [starts.index(s) for s in starts] == sorted(starts.index(s) for s in starts)
 
@@ -168,7 +165,6 @@ def test_a_conversation_differing_anywhere_in_the_dropped_part_does_not_borrow_t
     messages = _transcript(40)
     _remember(messages, 20)
     other = _transcript(40)
-    # Same opening and the same turn right before the cut; one turn in between differs.
     other[10] = {**other[10], "content": "another user's turn"}
 
     assert prefix_boundary.recall(other) == 0
@@ -176,7 +172,6 @@ def test_a_conversation_differing_anywhere_in_the_dropped_part_does_not_borrow_t
 
 def test_a_kept_protected_turn_inside_the_cut_is_covered_by_the_check():
     messages = _transcript(40)
-    # Turn 3 was pinned and kept; the 20 removed turns run past it.
     kept = [messages[0], messages[3], *messages[22:]]
     prefix_boundary.remember(messages, kept, 20)
     other = _transcript(40)
@@ -245,8 +240,7 @@ def test_an_image_does_not_count_as_prompt_text_in_the_overflow_check():
 
 
 def test_the_cut_scope_reads_a_backend_without_identity_attributes():
-    # The passthrough handlers are driven with backend objects that carry neither attribute; the rest of
-    # routes/inference.py reads both through getattr, and a bare attribute read here failed every one.
+    # Passthrough backends may lack both identity attributes, so read them through getattr.
     class Bare:
         pass
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Dead DNS must not stall the parent with soft-failed timeouts before the training worker spawns."""
-
 from __future__ import annotations
 
 import importlib.util as _importlib_util
@@ -21,7 +19,7 @@ if _BACKEND_DIR not in sys.path:
 
 
 def _module_available(name: str) -> bool:
-    """Probe with find_spec: an empty stub left in sys.modules breaks later real imports."""
+    """Use find_spec: an empty stub left in sys.modules breaks later real imports."""
     try:
         return _importlib_util.find_spec(name) is not None
     except (ImportError, ValueError):
@@ -130,9 +128,6 @@ class TestTransformersVersionOfflineShortCircuits:
 
 
 class TestLoraDetectOffline:
-    """Offline LoRA detect: hf_model_info short-circuits via
-    OfflineModeIsEnabled; cached adapter_config.json wins."""
-
     def test_hf_model_info_short_circuits_with_OfflineModeIsEnabled(
         self, monkeypatch, clean_offline_env
     ):
@@ -165,8 +160,6 @@ class TestLoraDetectOffline:
     def test_cached_lora_detected_when_api_unreachable(
         self, monkeypatch, clean_offline_env, tmp_path
     ):
-        """A cached adapter_config.json must still mark the repo as a
-        LoRA when the HF API is unreachable."""
         from huggingface_hub import constants as hf_constants
 
         from utils.models.model_config import ModelConfig
@@ -197,10 +190,7 @@ class TestLoraDetectOffline:
 
 
 class TestTrainingWorkerProbeNoGlobalTimeout:
-    """Training-worker DNS probe uses a daemon thread, never socket.setdefaulttimeout."""
-
     def test_training_worker_source_uses_thread_probe(self):
-        """Static-pin against regression to setdefaulttimeout."""
         import re
         from pathlib import Path
 
@@ -217,7 +207,6 @@ class TestTrainingWorkerProbeNoGlobalTimeout:
             "training worker still calls socket.setdefaulttimeout; "
             "concurrent sockets would inherit the probe timeout"
         )
-        # The worker must delegate to the shared endpoint/proxy-aware probe.
         assert (
             "hf_env_offline" in block
         ), "training worker must honor TRANSFORMERS_OFFLINE before probing"
@@ -234,7 +223,6 @@ class TestTrainingWorkerProbeNoGlobalTimeout:
         ), "training worker must fail open on an ambiguous proxy timeout"
 
     def test_shared_dns_helper_uses_thread_probe(self):
-        """The daemon-thread property moved with the probe; pin it where it now lives."""
         import inspect
 
         from utils.utils import dns_host_dead
@@ -248,8 +236,7 @@ class TestTrainingWorkerProbeNoGlobalTimeout:
 
 
 class TestInferenceWorkerProbesForItself:
-    """child_env scrubs the parent scoped offline flag, so the inference worker must probe itself or
-    it walks back into retry paths the parent already ruled out."""
+    """child_env scrubs the parent's scoped offline flag, so the inference worker must probe itself."""
 
     def _block(self):
         backend_root = pathlib.Path(__file__).resolve().parent.parent
@@ -288,14 +275,11 @@ class TestInferenceWorkerProbesForItself:
         assert "except Exception:" in block
 
     def test_it_does_not_force_datasets_offline(self):
-        """An inference worker loads no dataset; the training worker's flag is its own."""
         block = self._block()
         assert "HF_DATASETS_OFFLINE" not in block
 
 
 class TestWorkerProbesOnlyWhenTheHubIsNeeded:
-    """A filesystem-only job never reaches the Hub, so probing it only adds latency."""
-
     def _load(self, relpath, name):
         backend_root = pathlib.Path(__file__).resolve().parent.parent
         spec = importlib.util.spec_from_file_location(name, backend_root / relpath)
@@ -326,7 +310,6 @@ class TestWorkerProbesOnlyWhenTheHubIsNeeded:
         assert w._hub_targets_are_local(123) is False
 
     def test_inference_gate_reads_a_local_adapter_base_from_disk(self, tmp_path):
-        """A local adapter naming a remote base needs the probe; its base is read from disk."""
         w = self._load("core/inference/worker.py", "inference_worker_gate_adapter")
         (tmp_path / "adapter_config.json").write_text(
             json.dumps({"base_model_name_or_path": "org/base"}),
@@ -356,8 +339,6 @@ class TestWorkerProbesOnlyWhenTheHubIsNeeded:
 
 
 class TestLocalLoraTrainingJobStillProbes:
-    """A local adapter can name a remote base, so the job still reaches the Hub."""
-
     def _worker(self):
         backend_root = pathlib.Path(__file__).resolve().parent.parent
         spec = importlib.util.spec_from_file_location(
@@ -391,8 +372,7 @@ class TestLocalLoraTrainingJobStillProbes:
         assert w._training_job_is_local({"model_name": str(tmp_path)}) is True
 
     def test_a_null_recorded_base_still_probes(self, tmp_path):
-        """An explicit null reads the same as a missing key: no base on disk, so the
-        resolver falls through to get_base_model_from_lora, which is a Hub call."""
+        """With no base on disk, the resolver calls get_base_model_from_lora, a Hub call."""
         w = self._worker()
         (tmp_path / "adapter_config.json").write_text(
             json.dumps({"base_model_name_or_path": None}),
@@ -401,7 +381,6 @@ class TestLocalLoraTrainingJobStillProbes:
         assert w._training_job_is_local({"model_name": str(tmp_path)}) is False
 
     def test_both_workers_agree(self, tmp_path):
-        """The two gates must classify the same adapter the same way."""
         backend_root = pathlib.Path(__file__).resolve().parent.parent
         (tmp_path / "adapter_config.json").write_text(
             json.dumps({"base_model_name_or_path": "org/base"}),
@@ -421,8 +400,6 @@ class TestLocalLoraTrainingJobStillProbes:
 
 
 class TestFullCheckpointBaseKeepsTheProbe:
-    """A local checkpoint's config.json can name a remote base, so the job is not filesystem-only."""
-
     def _module(self, relative_path, name):
         backend_root = pathlib.Path(__file__).resolve().parent.parent
         spec = importlib.util.spec_from_file_location(name, backend_root / relative_path)
@@ -450,7 +427,6 @@ class TestFullCheckpointBaseKeepsTheProbe:
         assert inf._recorded_local_base(target) == ("org/base", False)
 
     def test_a_self_reference_is_not_a_base(self, tmp_path):
-        """A self-reference in _name_or_path is not a base, so it must not cost a probe."""
         target = self._checkpoint(tmp_path, {"_name_or_path": str(tmp_path)})
         inf = self._module("core/inference/worker.py", "inference_worker_self_gate")
         trn = self._module("core/training/worker.py", "training_worker_self_gate")
@@ -459,7 +435,6 @@ class TestFullCheckpointBaseKeepsTheProbe:
         assert trn._training_job_is_local({"model_name": target}) is True
 
     def test_an_adapter_base_still_wins_over_config_json(self, tmp_path):
-        """Ordering matches the resolver: the adapter's base, not the config.json one."""
         target = self._checkpoint(tmp_path, {"model_name": "org/from-config"})
         (tmp_path / "adapter_config.json").write_text(
             json.dumps({"base_model_name_or_path": "org/from-adapter"}),
@@ -469,7 +444,6 @@ class TestFullCheckpointBaseKeepsTheProbe:
         assert inf._recorded_local_base(target) == ("org/from-adapter", False)
 
     def test_a_baseless_adapter_needs_the_hub(self, tmp_path):
-        """Baseless adapters use get_base_model_from_lora, a Hub call; the gate fails closed."""
         (tmp_path / "adapter_config.json").write_text(json.dumps({}), encoding = "utf-8")
         inf = self._module("core/inference/worker.py", "inference_worker_baseless_gate")
         trn = self._module("core/training/worker.py", "training_worker_baseless_gate")
@@ -478,7 +452,6 @@ class TestFullCheckpointBaseKeepsTheProbe:
         assert trn._training_job_is_local({"model_name": str(tmp_path)}) is False
 
     def test_the_gate_agrees_with_the_resolver(self, tmp_path):
-        """The gate must name the same base as _resolve_base_model for every on-disk shape."""
         import sys
 
         backend_root = str(__import__("pathlib").Path(__file__).resolve().parent.parent)
@@ -514,7 +487,6 @@ class TestFullCheckpointBaseKeepsTheProbe:
             assert (base or str(d)) == resolved, name
 
     def test_an_adapter_only_lora_keeps_the_probe(self, tmp_path):
-        """No JSON, but dir name resolves to a remote unsloth/... base, so the probe stays."""
         d = tmp_path / "unsloth_llama-3_1700000000"
         d.mkdir()
         (d / "adapter_model.safetensors").write_bytes(b"")
@@ -529,8 +501,7 @@ class TestFullCheckpointBaseKeepsTheProbe:
 
 
 class TestLoadRouteResolvesConfigOffTheLoop:
-    """_load_model_impl is awaited directly by the route, so a guard that can spend
-    seconds on DNS plus a HEAD and its TCP fallback must not run inline."""
+    """_load_model_impl is awaited directly by the route, so a slow guard must not run inline."""
 
     def test_the_guard_and_config_resolution_run_in_a_thread(self):
         import ast

@@ -65,6 +65,7 @@ export function LiveTrainingView(): ReactElement {
       lrHistory: state.lrHistory,
       gradNormHistory: state.gradNormHistory,
       evalLossHistory: state.evalLossHistory,
+      rlHistory: state.rlHistory,
       firstStepReceived: state.firstStepReceived,
       isStarting: state.isStarting,
     })),
@@ -197,14 +198,13 @@ export function LiveTrainingView(): ReactElement {
         </div>
         <OffloadPanel isTrainingRunning={viewData.isTrainingRunning} />
         <ChartsSection
-          currentStep={viewData.currentStep}
-          totalSteps={viewData.totalSteps}
           isTraining={viewData.isTrainingRunning}
           evalEnabled={viewData.evalEnabled}
           lossHistory={viewData.lossHistory}
           lrHistory={viewData.lrHistory}
           gradNormHistory={viewData.gradNormHistory}
           evalLossHistory={viewData.evalLossHistory}
+          rlHistory={runtime.rlHistory}
         />
       </div>
       {showOverlay ? (

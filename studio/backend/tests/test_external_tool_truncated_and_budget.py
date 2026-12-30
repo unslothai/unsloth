@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Truncated calls must not run yet keep their text, and every closed tool card must have opened."""
-
 from __future__ import annotations
 
 import asyncio
@@ -54,8 +52,6 @@ WEB = _tool("web_search")
 
 
 class FakeTransport:
-    """Replays scripted turns; records what the loop asked for each time."""
-
     def __init__(
         self,
         turns,
@@ -194,7 +190,6 @@ _HEALED_TURN = [
 
 
 def test_truncated_healed_call_releases_its_own_markup(executed):
-    """A truncated call's markup must be released back into the visible text, not silently dropped."""
     lines = _run(FakeTransport([_HEALED_TURN]))
 
     assert executed == [], "a truncated call must never be executed"
@@ -207,7 +202,6 @@ def test_truncated_healed_call_releases_its_own_markup(executed):
 
 
 def test_untruncated_healed_call_still_hides_its_markup(executed):
-    """The release above is for truncation only: a normal turn still executes."""
     turn = list(_HEALED_TURN[:-2]) + [_sse(finish = "stop"), _DONE]
     lines = _run(FakeTransport([turn, [_sse({"content": "done"}), _sse(finish = "stop"), _DONE]]))
 
@@ -216,7 +210,6 @@ def test_untruncated_healed_call_still_hides_its_markup(executed):
 
 
 def test_truncated_structured_call_relays_nothing_extra(executed):
-    """A provider-emitted call had no markup removed, so there is none to give back."""
     turn = [
         _sse({"content": "thinking"}),
         _sse(
@@ -237,14 +230,13 @@ def test_truncated_structured_call_relays_nothing_extra(executed):
 
     assert executed == []
     assert _visible_text(lines) == "thinking"
-    # the delta was already relayed, so close c1's card like any unrun call
+    # The delta was already relayed, so c1's card must be closed.
     assert _card_ids(lines, "tool_end") == _card_ids(lines, "tool_start") == ["c1"]
     assert "output limit" in _events(lines, "tool_end")[0]["result"]
 
 
 def test_a_truncated_call_never_streamed_gets_no_card(executed):
-    """A call recovered from text was never streamed, so the healer's released span already tells
-    the user; a card would report it twice."""
+    """Text-recovered calls were never streamed; a card would report the released span twice."""
     turn = [
         _sse({"content": '<tool_call>{"name": "web_search", "arg'}),
         _sse(finish = "length"),
@@ -262,7 +254,6 @@ def _card_ids(lines, kind):
 
 
 def _overflow_turns():
-    """Two parallel calls, one budget slot left: the overflow's broken history reaches the provider."""
     return [
         [
             _sse(
@@ -289,7 +280,6 @@ def _overflow_turns():
 
 
 def test_budget_exhausted_call_does_not_close_a_card_it_never_opened(executed):
-    """A tool_end with no tool_start closes a card the client never drew."""
     transport = FakeTransport(_overflow_turns())
     lines = _run(transport, max_calls = 1)
 
@@ -321,7 +311,6 @@ def test_budget_exhausted_result_is_declared_by_an_assistant_tool_call(executed)
 
 
 def test_disabled_call_card_is_opened_before_it_is_closed(executed):
-    """Same invariant on the controller's no-op branch."""
     transport = FakeTransport(
         [_call_turn(name = "terminal"), [_sse({"content": "final"}), _sse(finish = "stop"), _DONE]]
     )
@@ -332,7 +321,6 @@ def test_disabled_call_card_is_opened_before_it_is_closed(executed):
 
 
 def test_truncated_mcp_call_card_carries_server_display_name(tmp_path, monkeypatch, executed):
-    """The unrun card for a truncated MCP call must show the server display name."""
     from storage import mcp_servers_db
 
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
@@ -363,7 +351,6 @@ def test_truncated_mcp_call_card_carries_server_display_name(tmp_path, monkeypat
 
 
 def test_budget_exhausted_mcp_card_carries_server_display_name(tmp_path, monkeypatch, executed):
-    """The unrun card for a budget-exhausted MCP call must show the display name."""
     from storage import mcp_servers_db
 
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
@@ -407,7 +394,6 @@ def test_budget_exhausted_mcp_card_carries_server_display_name(tmp_path, monkeyp
 
 
 def test_an_unrun_card_shows_the_id_the_call_named():
-    """The loop builds its own tool_start, so the exact-text guarantee is checked here too."""
     import json as _json
 
     from core.inference.studio_tool_loop import _unrun_call_card
@@ -463,6 +449,42 @@ def test_an_intent_that_asks_the_user_for_a_go_ahead_is_not_nudged(executed):
         [
             [
                 _sse({"content": "I'll update every stack.\n\nGreen light? \U0001f6a6"}),
+                _sse(finish = "stop"),
+                _DONE,
+            ],
+            [_sse({"content": "Updating now."}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    _run(transport, nudge_tool_calls = True)
+    assert len(transport.requests) == 1
+    assert executed == []
+
+
+def test_an_intent_that_asks_for_a_go_ahead_without_a_question_mark_is_not_nudged(executed):
+    transport = FakeTransport(
+        [
+            [
+                _sse(
+                    {
+                        "content": "I'll update every stack. Let me know if you'd like me to go ahead."
+                    }
+                ),
+                _sse(finish = "stop"),
+                _DONE,
+            ],
+            [_sse({"content": "Updating now."}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    _run(transport, nudge_tool_calls = True)
+    assert len(transport.requests) == 1
+    assert executed == []
+
+
+def test_an_intent_that_waits_for_the_user_is_not_nudged(executed):
+    transport = FakeTransport(
+        [
+            [
+                _sse({"content": "I'll update every stack. Let me know and I'll apply them."}),
                 _sse(finish = "stop"),
                 _DONE,
             ],

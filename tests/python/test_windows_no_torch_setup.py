@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Regression tests for the native Windows setup path honouring --no-torch."""
-
 from __future__ import annotations
 
 import json
@@ -47,7 +45,7 @@ def test_windows_direct_torch_installs_are_skipped_in_no_torch_mode():
     ):
         assert install_path in guarded
 
-    # The shared dependency pass installs the no-torch runtime, so it stays outside the guard.
+    # The shared dependency pass installs the no-torch runtime, so stays unguarded.
     assert 'python "$PSScriptRoot\\install_python_stack.py"' not in guarded
 
 
@@ -71,7 +69,6 @@ def _extract(pattern: str, source: str) -> str:
 
 
 def _no_torch_resolution_script() -> str:
-    """Extracted from setup.ps1, not reimplemented, so the test cannot drift from Get-PersistedNoTorch."""
     source = SETUP_PS1.read_text(encoding = "utf-8")
     getter = _extract(r"function Get-PersistedNoTorch \{.*?\n\}\n", source)
     setter = _extract(r"function Set-PersistedNoTorch \{.*?\n\}\n", source)
@@ -92,7 +89,7 @@ def _no_torch_resolution_script() -> str:
 @pytest.mark.parametrize(
     ("env_value", "manifest", "marker", "expected"),
     [
-        # The manifest is dropped before each pass, so a killed install leaves only the marker.
+        # The manifest is dropped before each pass; a killed install leaves only the marker.
         (None, None, True, "True|true"),
         (None, {}, True, "True|true"),
         (None, {"no_torch": False}, True, "False|false"),
@@ -101,7 +98,6 @@ def _no_torch_resolution_script() -> str:
     + [
         (env_value, manifest, False, expected)
         for env_value, manifest, expected in [
-            # `unsloth studio update` exports nothing, so the manifest decides.
             (None, {"no_torch": True}, "True|true"),
             (None, {"no_torch": False}, "False|false"),
             (None, {}, "False|false"),
@@ -145,7 +141,7 @@ def test_no_torch_mode_survives_a_studio_update(tmp_path, env_value, manifest, m
         text = True,
         env = env,
     )
-    # install_python_stack.py drops the manifest first, so the env var is all it has.
+    # install_python_stack.py drops the manifest first, so it has only the env var.
     assert result.stdout.strip() == expected
 
     assert (venv_dir / ".unsloth-no-torch").exists() is expected.startswith("True")

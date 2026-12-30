@@ -394,3 +394,73 @@ def test_an_anthropic_budget_is_capped_by_the_window(monkeypatch, requested):
     assert bodies[0]["thinking_budget_tokens"] == min(
         requested, cut_thought.window_budget(_CONTEXT, _PROMPT)
     )
+
+
+_ASK = {"messages": [{"role": "user", "content": "Hi"}]}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "path, request_body",
+    [
+        ("/v1/chat/completions", _ASK),
+        ("/v1/chat/completions", {**_ASK, "tools": [_TOOL]}),
+        ("/v1/messages", {**_ASK, "max_tokens": 8192}),
+        ("/v1/messages", {**_ASK, "max_tokens": 8192, "tools": [_ANTHROPIC_TOOL]}),
+        ("/v1/responses", {"input": "Hi"}),
+        ("/v1/responses", {"input": "Hi", "tools": [{"type": "function", **_TOOL["function"]}]}),
+    ],
+)
+@pytest.mark.parametrize("budget, sent", [(90, 90), (-1, 2**31 - 1)])
+def test_every_request_carries_a_budget_changed_since_launch(
+    monkeypatch, path, request_body, stream, budget, sent
+):
+    import routes.inference as inference_route
+
+    bodies: list[dict] = []
+    client = _studio(monkeypatch, bodies)
+    backend = inference_route.get_llama_cpp_backend()
+    backend._launched_reasoning_budget = (64, "old")
+    backend._reasoning_budget, backend._reasoning_budget_message = budget, "Answer now."
+    monkeypatch.setattr(cut_thought, "window_budget", lambda _ctx, _prompt, _max, asked: asked)
+    resp = client.post(
+        path, json = {"model": "unsloth/gemma-4-E2B-it-GGUF", "stream": stream, **request_body}
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert bodies[0]["thinking_budget_tokens"] == sent
+    assert bodies[0]["reasoning_budget_message"] == "Answer now."
+
+
+def test_a_clients_own_budget_outranks_a_budget_changed_since_launch(monkeypatch):
+    import routes.inference as inference_route
+
+    bodies: list[dict] = []
+    client = _studio(monkeypatch, bodies)
+    backend = inference_route.get_llama_cpp_backend()
+    backend._launched_reasoning_budget, backend._reasoning_budget = (64, ""), 2000
+    resp = client.post(
+        "/v1/messages",
+        json = {
+            **_ASK,
+            "model": "unsloth/gemma-4-E2B-it-GGUF",
+            "max_tokens": 8192,
+            "thinking": {"type": "enabled", "budget_tokens": 1024},
+        },
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert bodies[0]["thinking_budget_tokens"] == 1024
+
+
+def test_an_unchanged_budget_sends_nothing_new():
+    from core.inference.llama_cpp import with_current_reasoning_budget
+
+    backend = SimpleNamespace(
+        _launched_reasoning_budget = (64, "x"),
+        _reasoning_budget = 64,
+        _reasoning_budget_message = "x",
+    )
+    body = {"messages": []}
+    assert with_current_reasoning_budget(backend, body) is body
+    assert with_current_reasoning_budget(SimpleNamespace(), body) is body

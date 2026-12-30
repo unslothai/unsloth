@@ -4,11 +4,6 @@
 import { Button } from "@/components/ui/button";
 import { useIsAccountOwner } from "@/features/auth";
 import { useT } from "@/i18n";
-import {
-  type NativeDocumentFolderSelection,
-  pickNativeDocumentFolder,
-  useNativePathLeasesSupported,
-} from "@/features/native-intents";
 import { isTauri } from "@/lib/api-base";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
@@ -19,21 +14,22 @@ import {
   FOLDER_ROW_CLASS,
 } from "@/features/rag/components/linked-folders-manager";
 import { Folder02Icon } from "@/lib/folder-icons";
-import { Alert02Icon, GitBranchIcon } from "@hugeicons/core-free-icons";
+import { Alert02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { GitBranchIcon } from "lucide-react";
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { getProjectFolderAccess } from "../api/chat-api";
+import {
+  type WorkingFolderSelection,
+  useDesktopFolderPick,
+} from "../hooks/use-desktop-folder-pick";
+import { folderName } from "../lib/folder-path";
 
 const FolderBrowser = lazy(() =>
   import(
     "@/features/model-picker/components/model-selector/folder-browser"
   ).then((module) => ({ default: module.FolderBrowser })),
 );
-
-export type ServerFolderSelection = { serverPath: string; displayName: string };
-export type WorkingFolderSelection =
-  | NativeDocumentFolderSelection
-  | ServerFolderSelection;
 
 let serverPickAllowed: Promise<boolean> | null = null;
 
@@ -65,6 +61,99 @@ export type WorkingFolderDetail = {
   problem?: string | null;
 };
 
+export function useCanChooseFolder(): boolean {
+  const isOwner = useIsAccountOwner();
+  const native = useDesktopFolderPick() !== null;
+  const browse = useServerFolderPick(!isTauri && isOwner);
+  return native || browse;
+}
+
+export function useFolderChoice({
+  onChange,
+  disabled,
+  onPendingChange,
+  initialPath,
+}: {
+  onChange: (value: WorkingFolderSelection | null) => void | Promise<void>;
+  disabled?: boolean;
+  onPendingChange?: (pending: boolean) => void;
+  initialPath?: string;
+}) {
+  const t = useT();
+  const isOwner = useIsAccountOwner();
+  const pickNative = useDesktopFolderPick();
+  const mounted = useRef(true);
+  const pending = useRef(false);
+  const [picking, setPicking] = useState(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const browse = useServerFolderPick(!isTauri && isOwner);
+  const available = pickNative !== null || browse;
+  const [browsing, setBrowsing] = useState(false);
+
+  async function settle(work: () => Promise<void>) {
+    pending.current = true;
+    setPicking(true);
+    onPendingChange?.(true);
+    try {
+      await work();
+    } finally {
+      pending.current = false;
+      if (mounted.current) {
+        setPicking(false);
+        onPendingChange?.(false);
+      }
+    }
+  }
+
+  async function change(choose: boolean) {
+    if ((choose && !available) || disabled || pending.current) return;
+    if (choose && !pickNative) {
+      setBrowsing(true);
+      return;
+    }
+    try {
+      await settle(async () => {
+        const selected = choose && pickNative ? await pickNative() : null;
+        if (mounted.current && (!choose || selected)) await onChange(selected);
+      });
+    } catch (error) {
+      if (mounted.current) {
+        toast.error(t("projectDialog.workingFolder.changeFailed"), {
+          description: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+
+  async function choosePath(serverPath: string) {
+    if (disabled || pending.current) return;
+    await settle(async () => {
+      await onChange({ serverPath, displayName: folderName(serverPath) });
+    });
+  }
+
+  const browser = browsing ? (
+    <Suspense fallback={null}>
+      <FolderBrowser
+        open={true}
+        onOpenChange={setBrowsing}
+        onSelect={choosePath}
+        initialPath={initialPath}
+        title={t("projectDialog.workingFolder.browserTitle")}
+        description={t("projectDialog.workingFolder.browserDescription")}
+        confirmLabel={t("projectDialog.workingFolder.browserConfirm")}
+        showModelHints={false}
+      />
+    </Suspense>
+  ) : null;
+  return { isOwner, available, picking, change, browser };
+}
+
 export function WorkingFolderPicker({
   value,
   onChange,
@@ -81,50 +170,12 @@ export function WorkingFolderPicker({
   detail?: WorkingFolderDetail;
 }) {
   const t = useT();
-  const isOwner = useIsAccountOwner();
-  const supported = useNativePathLeasesSupported();
-  const mounted = useRef(true);
-  const pending = useRef(false);
-  const [picking, setPicking] = useState(false);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  const native = isTauri && supported && isOwner;
-  const browse = useServerFolderPick(!isTauri && isOwner);
-  const available = native || browse;
-  const [browsing, setBrowsing] = useState(false);
-
-  async function change(choose: boolean, picked?: ServerFolderSelection) {
-    if ((choose && !available) || disabled || pending.current) return;
-    if (choose && !native && !picked) {
-      setBrowsing(true);
-      return;
-    }
-    pending.current = true;
-    setPicking(true);
-    onPendingChange?.(true);
-    try {
-      const selected = !choose
-        ? null
-        : (picked ?? (await pickNativeDocumentFolder()));
-      if (mounted.current && (!choose || selected)) await onChange(selected);
-    } catch (error) {
-      if (mounted.current) {
-        toast.error(t("projectDialog.workingFolder.changeFailed"), {
-          description: error instanceof Error ? error.message : String(error),
-        });
-      }
-    } finally {
-      pending.current = false;
-      if (mounted.current) {
-        setPicking(false);
-        onPendingChange?.(false);
-      }
-    }
-  }
+  const { isOwner, available, picking, change, browser } = useFolderChoice({
+    onChange,
+    disabled,
+    onPendingChange,
+    initialPath: (value && detail?.path) || undefined,
+  });
 
   const chosen = Boolean(value);
   const problem = detail?.problem && !needsReselect ? detail.problem : null;
@@ -186,11 +237,7 @@ export function WorkingFolderPicker({
                 name: detail.branch,
               })}
             >
-              <HugeiconsIcon
-                icon={GitBranchIcon}
-                strokeWidth={1.75}
-                className="size-3 shrink-0"
-              />
+              <GitBranchIcon strokeWidth={1.75} className="size-3 shrink-0" aria-hidden={true} />
               <span className="truncate font-mono text-ui-12">
                 {detail.branch}
               </span>
@@ -270,29 +317,7 @@ export function WorkingFolderPicker({
                 : t("projectDialog.workingFolder.unavailable")}
         </p>
       )}
-      {browsing && (
-        <Suspense fallback={null}>
-          <FolderBrowser
-            open={true}
-            onOpenChange={setBrowsing}
-            onSelect={(path) =>
-              void change(true, {
-                serverPath: path,
-                displayName:
-                  path
-                    .replace(/[\\/]+$/, "")
-                    .split(/[\\/]/)
-                    .pop() || path,
-              })
-            }
-            initialPath={(value && detail?.path) || undefined}
-            title={t("projectDialog.workingFolder.browserTitle")}
-            description={t("projectDialog.workingFolder.browserDescription")}
-            confirmLabel={t("projectDialog.workingFolder.browserConfirm")}
-            showModelHints={false}
-          />
-        </Suspense>
-      )}
+      {browser}
     </section>
   );
 }

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Free of app imports so the node test runner can load it directly.
-
 import type { SeparationGoal } from "./audio-cpp-catalog";
 import type { AudioGenerationPresentation } from "./audio-page-policy";
 import type { AudioSourceSelection } from "./audio-run-request";
@@ -72,41 +70,19 @@ export function separateBlocker({
   return null;
 }
 
-// GPU seconds per second of audio, measured on the pinned runtime (180 s track).
-const GPU_SECONDS_PER_SECOND: Record<string, number> = {
-  htdemucs: 0.032,
-  htdemucs_6stems: 0.036,
-  bs_roformer: 0.056,
-  mel_band_roformer: 0.056,
-};
-const ROFORMER_NO_OVERLAP_SECONDS_PER_SECOND = 0.016;
+const TIMED_ON_CPU = new Set(["htdemucs", "htdemucs_6stems"]);
 
-export function estimateSeparateSeconds(
-  family: string | null | undefined,
-  durationS: number | null | undefined,
-  overlap: boolean,
-): number | null {
-  if (!family || !durationS || durationS <= 0) return null;
-  const rate =
-    ROFORMER_FAMILIES.has(family) && !overlap
-      ? ROFORMER_NO_OVERLAP_SECONDS_PER_SECOND
-      : GPU_SECONDS_PER_SECOND[family];
-  if (rate === undefined) return null;
-  return Math.max(1, Math.round(rate * durationS + durationS / 60));
-}
-
-/** RoFormers on the CPU take minutes for seconds of audio (142 s for an 8 s clip). */
 export function separateCpuWarning(
   family: string | null | undefined,
   device: string | null | undefined,
 ): string | null {
   if (device !== "cpu" || !family) return null;
   if (ROFORMER_FAMILIES.has(family)) {
-    return "RoFormer models are very slow on the CPU: expect minutes for a short clip. Load into GPU when you can.";
+    return "Very slow in CPU RAM: a short recording can take minutes. Automatic, under Load model into, uses a GPU if there is one.";
   }
-  return Object.hasOwn(GPU_SECONDS_PER_SECOND, family)
-    ? "Separating on the CPU is slower; expect about a second per second of audio."
-    : "This model is slower on the CPU. Load into GPU when you can.";
+  return TIMED_ON_CPU.has(family)
+    ? "Slower in CPU RAM: about a second for each second of sound."
+    : "Slower in CPU RAM. Automatic, under Load model into, uses a GPU if there is one.";
 }
 
 export interface OverlapValue {
@@ -128,22 +104,19 @@ export function overlapReloads(
 
 const GOAL_COPY: Record<
   SeparationGoal,
-  { verb: string; emptyTitle: string; oneFile: boolean }
+  { verb: string; oneFile: boolean }
 > = {
-  stems: { verb: "Separating", emptyTitle: "Stems will appear here", oneFile: false },
+  stems: { verb: "Separating", oneFile: false },
   voice: {
     verb: "Isolating the voice",
-    emptyTitle: "The clean voice will appear here",
     oneFile: true,
   },
   restore: {
     verb: "Restoring",
-    emptyTitle: "The restored audio will appear here",
     oneFile: true,
   },
   speakers: {
     verb: "Separating",
-    emptyTitle: "Each speaker will appear here",
     oneFile: false,
   },
 };
@@ -155,24 +128,12 @@ export function separateVerb(goal: SeparationGoal | null | undefined): string {
   return goalCopy(goal).verb;
 }
 
-export function separateEmptyTitle(
-  goal: SeparationGoal | null | undefined,
-): string {
-  return goalCopy(goal).emptyTitle;
-}
-
-/** Spec options an s2s model takes, over any tool panel's; undefined when there are none. */
 export function separateRunOptions<T>(
   toolOptions: Readonly<Record<string, T>> | undefined,
   specOptions: Readonly<Record<string, T>>,
 ): Record<string, T> | undefined {
   const merged = { ...(toolOptions ?? {}), ...specOptions };
   return Object.keys(merged).length > 0 ? merged : undefined;
-}
-
-export function separateAnnouncement(files: number): string {
-  if (files === 1) return "Saved the result.";
-  return `Separated into ${files} stems.`;
 }
 
 export function separatePresentation(
@@ -196,7 +157,7 @@ export function separatePresentation(
     case "finishing":
       return {
         ...presentation,
-        status: goalCopy(goal).oneFile ? "Saving…" : "Saving stems…",
+        status: goalCopy(goal).oneFile ? "Saving…" : "Saving the parts…",
       };
     case "stopping":
       return { ...presentation, status: "Stopping…" };

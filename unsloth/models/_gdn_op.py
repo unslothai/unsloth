@@ -14,20 +14,43 @@ import torch
 import torch.nn.functional as F
 from torch.autograd.graph import saved_tensors_hooks
 
+try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
+    from ..kernels import dequant_cache as _dequant_cache
+except ImportError:
+    _dequant_cache = types.SimpleNamespace(KEEPING = [False])
+
 
 def _causal_depthwise_conv(
     x,
     weight,
     dilation = 1,
+    seq_idx = None,
 ):
     """Un-cast accumulator (fp32 or wider); not conv1d: Inductor's conv backward recompiles per sequence length."""
     seq_len, padding = x.shape[-1], (weight.shape[-1] - 1) * dilation
     acc = torch.promote_types(torch.promote_types(x.dtype, weight.dtype), torch.float32)
     xp = F.pad(x, (padding, 0)).to(acc)
     w = weight.to(acc)
-    out = xp[:, :, 0:seq_len] * w[:, 0, None]
-    for j in range(1, weight.shape[-1]):
-        out = out + xp[:, :, j * dilation : j * dilation + seq_len] * w[:, j, None]
+    if seq_idx is None:
+        out = xp[:, :, 0:seq_len] * w[:, 0, None]
+        for j in range(1, weight.shape[-1]):
+            out = out + xp[:, :, j * dilation : j * dilation + seq_len] * w[:, j, None]
+        return out
+    sp = F.pad(seq_idx.to(torch.int64), (padding, 0), value = -1)
+    cur = sp[:, padding:]
+    out = torch.zeros_like(xp[:, :, :seq_len])
+    for j in range(weight.shape[-1]):
+        o = j * dilation
+        same = (sp[:, o : o + seq_len] == cur).unsqueeze(1)
+        out = out + xp[:, :, o : o + seq_len] * w[:, j, None] * same
     return out
 
 
@@ -87,6 +110,65 @@ except Exception:
     _conv = None
 
 
+try:
+
+    @torch.library.custom_op("unsloth::gdn_causal_conv1d_seq_idx", mutates_args = ())
+    def _conv_seq_idx(
+        x: torch.Tensor, weight: torch.Tensor, seq_idx: torch.Tensor, silu: bool
+    ) -> torch.Tensor:
+        with torch.cuda.device(x.device):
+            return _zoo_conv()._launch_fwd(x, weight, None, "silu" if silu else None, seq_idx)
+
+    @_conv_seq_idx.register_fake
+    def _conv_seq_idx_fake(x, weight, seq_idx, silu):
+        return x.new_empty(x.shape)
+
+    @torch.library.custom_op("unsloth::gdn_causal_conv1d_seq_idx_bwd", mutates_args = ())
+    def _conv_seq_idx_bwd(
+        x: torch.Tensor,
+        weight: torch.Tensor,
+        seq_idx: torch.Tensor,
+        dy: torch.Tensor,
+        silu: bool,
+        need_dw: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        with torch.cuda.device(x.device):
+            dx, dw, _ = _zoo_conv()._launch_bwd(
+                x,
+                weight,
+                None,
+                dy,
+                "silu" if silu else None,
+                True,
+                need_dw,
+                False,
+                seq_idx = seq_idx,
+            )
+        return dx, dw if need_dw else weight.new_empty(0)
+
+    @_conv_seq_idx_bwd.register_fake
+    def _conv_seq_idx_bwd_fake(x, weight, seq_idx, dy, silu, need_dw):
+        return (
+            x.new_empty(x.shape),
+            torch.empty_like(weight) if need_dw else weight.new_empty(0),
+        )
+
+    def _conv_seq_idx_setup(ctx, inputs, output):
+        x, weight, seq_idx, silu = inputs
+        ctx.save_for_backward(x, weight, seq_idx)
+        ctx.silu = silu
+
+    def _conv_seq_idx_backward(ctx, dy):
+        x, weight, seq_idx = ctx.saved_tensors
+        need_dw = ctx.needs_input_grad[1]
+        dx, dw = _conv_seq_idx_bwd(x, weight, seq_idx, dy.contiguous(), ctx.silu, need_dw)
+        return dx, dw if need_dw else None, None, None
+
+    _conv_seq_idx.register_autograd(_conv_seq_idx_backward, setup_context = _conv_seq_idx_setup)
+except Exception:
+    _conv_seq_idx = None
+
+
 def _conv_self_check(device, dtype):
     zoo_conv = _zoo_conv()
     if _conv is None or zoo_conv is None or not hasattr(zoo_conv, "triton_causal_conv1d"):
@@ -118,6 +200,28 @@ def _conv_self_check(device, dtype):
             # Weight grads: allclose only; tile reduction order follows x's layout.
             and (not train_w or torch.allclose(got_g[1], ref_g[1], rtol = 1e-5, atol = 1e-5))
         )
+    if ok and _conv_seq_idx is not None:
+        seq_idx = torch.tensor(
+            [[0] * 31 + [1] * 29 + [2] * 20, [0] * 17 + [1] * 63],
+            device = device,
+            dtype = torch.int32,
+        )
+        for silu, train_w in ((True, True), (False, False)):
+            ins = [x.clone().requires_grad_(), w.clone().requires_grad_(train_w)]
+            ref = zoo_conv.triton_causal_conv1d(*ins, None, "silu" if silu else None, seq_idx)
+            ref_g = torch.autograd.grad(ref, ins[: 1 + train_w], dy)
+            ins2 = [
+                x.transpose(1, 2).contiguous().requires_grad_(),
+                w.clone().requires_grad_(train_w),
+            ]
+            out = _conv_seq_idx(*ins2, seq_idx, silu)
+            got_g = torch.autograd.grad(out, ins2[: 1 + train_w], dy.transpose(1, 2).contiguous())
+            ok = (
+                ok
+                and torch.equal(out, ref.transpose(1, 2))
+                and torch.equal(got_g[0], ref_g[0].transpose(1, 2))
+                and (not train_w or torch.allclose(got_g[1], ref_g[1], rtol = 1e-5, atol = 1e-5))
+            )
     return ok
 
 
@@ -126,14 +230,14 @@ def conv_self_check(device, dtype):
     if key not in _CONV_OK:
         _CONV_OK[key] = False
         try:
-            # Own hooks: a non-reentrant checkpoint's would pack the check's tensors (see _fla_ops).
+            # Own hooks: a non-reentrant checkpoint's would pack the check's tensors.
             with (
                 torch.inference_mode(False),
                 torch.enable_grad(),
                 saved_tensors_hooks(lambda t: t.detach(), lambda t: t),
             ):
                 _CONV_OK[key] = bool(_conv_self_check(device, dtype))
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             _CONV_OK.pop(key, None)
             raise
         except Exception:
@@ -141,14 +245,39 @@ def conv_self_check(device, dtype):
     return _CONV_OK[key]
 
 
-def conv_op_ready(x, weight, bias, activation):
+def valid_seq_idx(x, seq_idx):
+    return (
+        isinstance(seq_idx, torch.Tensor)
+        and isinstance(x, torch.Tensor)
+        and x.dim() == 3
+        and seq_idx.dim() == 2
+        and tuple(seq_idx.shape) == (x.shape[0], x.shape[-1])
+        and not seq_idx.dtype.is_floating_point
+        and not seq_idx.dtype.is_complex
+        and seq_idx.dtype is not torch.bool
+    )
+
+
+def conv_op_ready(
+    x,
+    weight,
+    bias,
+    activation,
+    seq_idx = None,
+):
     """x is (B, D, T). The op calls zoo's launcher directly, so zoo's _eligible must also pass."""
     zoo_conv = _ZOO_CONV[0]
+    if seq_idx is not None and (_conv_seq_idx is None or not valid_seq_idx(x, seq_idx)):
+        return False
     return bool(
         zoo_conv is not None
         and bias is None
         and _CONV_OK.get((x.device, x.dtype), False)
-        and zoo_conv._eligible(x, weight, None, activation)
+        and (
+            zoo_conv._eligible(x, weight, None, activation)
+            if seq_idx is None
+            else zoo_conv._eligible(x, weight, None, activation, seq_idx)
+        )
     )
 
 
@@ -166,11 +295,7 @@ def _check_inputs(make_inputs):
 
 
 def _fla_ops(make_inputs, packed = False):
-    """fla's (fwd, bwd, l2norm_fwd, l2norm_bwd) once the opaque op matched fla's own Function on
-    the first real layer's inputs, else False. Checked on real shapes and run through fla's
-    Function first, so its pinned autotune configs are the ones the stock path would pick.
-
-    fla autotunes the first layout checked, so packed goes first; dense waits."""
+    """Runs fla's Function first on real shapes, so fla pins the autotune configs the stock path would pick."""
     global _FLA
     if _FLA is None:
         _FLA = False
@@ -195,9 +320,9 @@ def _fla_ops(make_inputs, packed = False):
                 else:
                     _DENSE[0] = bool(_self_check(*inputs))
                     _FLA = fns if _DENSE[0] else False
-                    # Packed (padding-free) batches: B = 1 plus cu_seqlens, checked the same way.
+                    # Packed (padding-free) batches: B = 1 plus cu_seqlens.
                     _VARLEN[0] = bool(_FLA) and _self_check_varlen(*inputs)
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             # Transient: check again on the next call instead of keeping the slow path.
             _FLA, _VARLEN[0], _DENSE[0] = None, False, None
             raise
@@ -222,7 +347,7 @@ def dense_ok(make_inputs = None) -> bool:
             inputs = _check_inputs(make_inputs)
             with torch.inference_mode(False), torch.enable_grad(), _check_context():
                 _DENSE[0] = bool(_self_check(*inputs))
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             _DENSE[0] = None
             raise
         except Exception:
@@ -237,7 +362,7 @@ def varlen_ok() -> bool:
     return _VARLEN[0]
 
 
-# inspect.signature costs ~12 us, otherwise paid on every packed fwd / bwd / recompute call.
+# inspect.signature is slow and would run on every packed fwd / bwd / recompute call.
 @functools.lru_cache(maxsize = None)
 def _takes_chunk_indices(fn):
     return "chunk_indices" in inspect.signature(fn).parameters
@@ -266,7 +391,7 @@ def _chunk_meta(q, k, v, g):
     )
 
 
-# Inductor/AOTAutograd disk caches key on the op name, not its fake: rename on every fake meta change (_v2: A per value head).
+# Inductor/AOTAutograd disk caches key on the op name: rename the op on every fake meta change.
 try:
 
     @torch.library.custom_op("unsloth::qwen3_5_gdn_chunk_v2", mutates_args = ())
@@ -287,6 +412,17 @@ try:
         torch.Tensor,
         torch.Tensor,
     ]:
+        kept = (
+            None
+            if not _dequant_cache.KEEPING[0]
+            else _dequant_cache._KEPT.take(
+                "linear_attention",
+                [tuple(v.shape)] + [tuple(shape) for shape, _ in _chunk_meta(q, k, v, g)],
+                q.dtype,
+            )
+        )
+        if kept is not None:
+            return tuple(t.read() for t in kept)
         fwd, _, l2_fwd, _ = _FLA
         q, k, v, g, beta = (t.contiguous() for t in (q, k, v, g, beta))
         with torch.cuda.device(q.device):
@@ -306,7 +442,10 @@ try:
             )
             g_cum, o, A = res[0], res[1], res[2]
         # Fake metas are contiguous; keep the real outputs the same.
-        return tuple(t.contiguous() for t in (o.to(q.dtype), qn, q_rstd, kn, k_rstd, g_cum, A))
+        out = tuple(t.contiguous() for t in (o.to(q.dtype), qn, q_rstd, kn, k_rstd, g_cum, A))
+        if _dequant_cache.KEEPING[0]:
+            _dequant_cache._KEPT.keep("linear_attention", out)
+        return out
 
     @_gdn_chunk.register_fake
     def _gdn_chunk_fake(
@@ -402,10 +541,7 @@ except Exception:
     _gdn_chunk = None
 
 
-# float32 on ROCm gfx11, where fla's float32 kernels fault: the callable the block adapter wrapped (zoo's
-# pure-torch path, behind torch.compiler.disable) runs inside an opaque op, so a compiled block keeps one
-# graph (fullgraph=True works) and packed rows' Python document loop never meets the tracer.
-# The op is registered once per process; a re-imported module must share its callables.
+# fla's float32 kernels fault on ROCm gfx11, so zoo's pure-torch path runs inside an opaque op.
 _FP32_FNS = sys.modules.setdefault(
     "unsloth._gdn_fp32_registry", types.ModuleType("unsloth._gdn_fp32_registry")
 ).__dict__.setdefault("fns", [])
@@ -444,8 +580,7 @@ def _edge_outputs():
 
 
 def _autograd_inside_op():
-    # A custom op's body runs with the autograd keys (and, in a compiled graph's runtime, several more)
-    # excluded; recording a graph needs an eager dispatch state back. Autocast stays as it was.
+    # A custom op's body excludes the autograd keys; recording a graph needs an eager dispatch state back.
     import contextlib
 
     C = torch._C
@@ -477,14 +612,11 @@ try:
         if not keep:
             with torch.no_grad():
                 return _fp32_scan(fn_id, q, k, v, g, beta, cu_seqlens).contiguous()
-        # Training: record the torch path's autograd graph once and hang it on the output, which the
-        # backward receives; it then costs what the eager call did, with no second forward.
+        # Record the autograd graph once and hang it on the output, so backward needs no second forward.
         ins = [t.detach().requires_grad_() for t in (q, k, v, g, beta)]
         with _autograd_inside_op():
             ref = _fp32_scan(fn_id, *ins, cu_seqlens)
-        # The backward's saved output may be a new tensor object over the same storage, so the graph
-        # hangs on the storage. Keeping only ref's gradient edge returns ref's own buffer: no copy, and
-        # no reference cycle. Without edge outputs (torch < 2.5) a copy breaks the cycle instead.
+        # Backward may get a new tensor object over the same storage, so the graph hangs on the storage.
         if _edge_outputs() and ref._base is None and ref.is_contiguous():
             out = ref.detach()
             handle = torch.autograd.graph.get_gradient_edge(ref)

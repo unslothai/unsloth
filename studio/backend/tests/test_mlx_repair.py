@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MLX self-heal: on Apple Silicon with MLX missing, reinstall it by name on a background
-thread (off the startup critical path). No-op elsewhere, but a present stack still overturns
-a chat-only verdict that contradicts it, even when the reinstall is disabled. Models on
-core.training.worker's runtime backend self-heal.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -32,10 +26,9 @@ class _Result:
 @pytest.fixture(autouse = True)
 def _reset_attempt_guard(monkeypatch):
     monkeypatch.setattr(mr, "_attempted", False)
-    # Reset both halves, or a latch left by an earlier test re-detects for real.
     monkeypatch.setattr(mr, "_environment_mutated", False)
     monkeypatch.delenv(mr.DISABLE_ENV_VAR, raising = False)
-    # Pin the --no-torch opt-out, or tests fail in a GGUF-only venv; the optout test owns True.
+    # Pin the --no-torch opt-out, or tests fail in a GGUF-only venv.
     monkeypatch.setattr(mr, "_installed_without_torch", lambda: False)
     yield
     # Join here: an outliving worker would run real detect_hardware() against the next test.
@@ -53,30 +46,26 @@ def test_uv_cmd_targets_this_interpreter_with_mlx_packages(monkeypatch):
     assert cmd is not None
     assert cmd[:5] == ["/usr/bin/uv", "pip", "install", "--python", sys.executable]
     assert set(mr.MLX_PACKAGES) <= set(cmd)
-    assert "mlx-vlm>=0.6.4,<=0.8.4" in cmd
-    # Pinned, not floored: see _MLX_INSTALL_SPECS.
-    assert "mlx==0.32.5" in cmd
+    assert "mlx-vlm>=0.6.4,<=0.8.6" in cmd
+    assert f"mlx{mr._mlx_spec()}" in cmd
     assert "mlx-lm>=0.31.3,<=0.32.2" in cmd
-    # Look up by name, not prefix: startswith('mlx==') passes vacuously once the pin relaxes.
+    # Look up by name: a startswith('mlx==') check passes vacuously once the pin relaxes.
     spec = mr._MLX_INSTALL_SPECS["mlx"]
     assert spec.startswith("=="), f"mlx must be pinned, not floored: got {spec}"
 
 
 def test_install_narrows_mlx_vlm_to_what_the_installed_zoo_declares(monkeypatch):
-    # An mlx-vlm the installed zoo excludes must not be installed unattended.
     monkeypatch.setattr(
         mr, "_zoo_declared_specifier", lambda name: "<0.7.0,>=0.4.4" if name == "mlx-vlm" else ""
     )
     packages = mr._install_packages()
     vlm = next(p for p in packages if p.startswith("mlx-vlm"))
     assert "<0.7.0" in vlm
-    # mlx is pinned at both ends; intersecting it with an older release empties the range.
-    assert "mlx==0.32.5" in packages
+    assert f"mlx{mr._mlx_spec()}" in packages
     assert "mlx-lm>=0.31.3,<=0.32.2" in packages
 
 
 def test_install_keeps_an_older_zoos_mlx_lm(monkeypatch):
-    # A zoo pinning mlx-lm 0.31.3 cannot drive 0.32's loader and cache changes.
     monkeypatch.setattr(
         mr, "_zoo_declared_specifier", lambda name: "==0.31.3" if name == "mlx-lm" else ""
     )
@@ -88,15 +77,58 @@ def test_install_takes_the_zoos_exact_mlx_pin(monkeypatch):
         mr, "_zoo_declared_specifier", lambda name: "==0.32.4" if name == "mlx" else ""
     )
     packages = mr._install_packages()
-    assert "mlx==0.32.4" in packages and "mlx==0.32.5" not in packages
+    assert "mlx==0.32.4" in packages and f"mlx{mr._mlx_spec()}" not in packages
     monkeypatch.setattr(
         mr, "_zoo_declared_specifier", lambda name: ">=0.22.0" if name == "mlx" else ""
     )
-    assert "mlx==0.32.5" in mr._install_packages()
+    assert f"mlx{mr._mlx_spec()}" in mr._install_packages()
     monkeypatch.setattr(
         mr, "_zoo_declared_specifier", lambda name: "==0.32.2" if name == "mlx" else ""
     )
-    assert "mlx==0.32.5" in mr._install_packages()
+    assert f"mlx{mr._mlx_spec()}" in mr._install_packages()
+
+
+@pytest.mark.parametrize(
+    "python_version, mac_release, expected",
+    [
+        ((3, 12, 0), "15.0", "==0.33.0"),
+        ((3, 11, 0), "26.5", "==0.33.0"),
+        ((3, 10, 14), "26.5", "==0.32.5"),
+        ((3, 12, 0), "14.7", "==0.32.5"),
+        ((3, 12, 0), "", "==0.32.5"),
+    ],
+)
+def test_mlx_pin_follows_the_published_wheels(monkeypatch, python_version, mac_release, expected):
+    monkeypatch.setattr(mr.sys, "version_info", python_version)
+    monkeypatch.setattr(mr.platform, "mac_ver", lambda: (mac_release, ("", "", ""), "arm64"))
+    assert mr._mlx_spec() == expected
+    monkeypatch.setattr(mr, "_zoo_declared_specifier", lambda _name: "")
+    assert f"mlx{expected}" in mr._install_packages()
+
+
+def test_zoo_mlx_pin_is_read_for_this_python_and_macos(monkeypatch):
+    import importlib.metadata
+
+    declared = [
+        'mlx==0.33.0; (sys_platform == "darwin" and platform_machine == "arm64") and python_version >= "3.11" and "23." not in platform_release',
+        'mlx==0.32.5; (sys_platform == "darwin" and platform_machine == "arm64") and (python_version < "3.11" or "23." in platform_release)',
+        'mlx==0.33.0; (python_version >= "3.11" and (sys_platform != "darwin" or "23." not in platform_release)) and extra == "mlx"',
+        'mlx==0.32.5; (python_version < "3.11" or sys_platform == "darwin" and "23." in platform_release) and extra == "mlx"',
+    ]
+    monkeypatch.setattr(importlib.metadata, "requires", lambda _name: declared)
+    for python, release, expected in (
+        ("3.12", "25.5.0", "==0.33.0"),
+        ("3.12", "23.6.0", "==0.32.5"),
+        ("3.10", "25.5.0", "==0.32.5"),
+    ):
+        # packaging >= 26.3 caches the host environment on first use.
+        monkeypatch.setitem(mr._APPLE_SILICON_MARKERS, "platform_release", release)
+        monkeypatch.setitem(mr._APPLE_SILICON_MARKERS, "python_version", python)
+        assert mr._zoo_declared_specifier("mlx") == expected
+    monkeypatch.setattr(
+        importlib.metadata, "requires", lambda _name: ['mlx==0.32.5; extra == "mlx"']
+    )
+    assert mr._zoo_declared_specifier("mlx") == "==0.32.5"
 
 
 def test_install_keeps_the_full_range_when_the_zoo_declares_nothing(monkeypatch):
@@ -115,7 +147,6 @@ def test_zoo_declared_specifier_reads_the_real_requirement(monkeypatch):
 
 
 def test_uv_executable_finds_installer_location_when_path_is_minimal(monkeypatch, tmp_path):
-    # uv.exe on Windows: the lookup asks for the platform's executable name.
     uv = tmp_path / ".local" / "bin" / mr._UV_NAME
     uv.parent.mkdir(parents = True)
     uv.write_text("#!/bin/sh\n", encoding = "utf-8")
@@ -204,27 +235,25 @@ def test_repair_install_pins_transformers_and_cleans_up(monkeypatch):
 
     assert mr.attempt_mlx_repair() is True
     cmd = captured["cmd"]
-    # transformers is pinned via a constraint file so the mlx install cannot upgrade it.
     assert "--constraint" in cmd
     assert "--upgrade" not in cmd
     reinstall_pairs = set(zip(cmd, cmd[1:]))
     for name in mr._MLX_PACKAGE_NAMES:
         assert ("--reinstall-package", name) in reinstall_pairs
         assert ("--upgrade-package", name) in reinstall_pairs
-    # Not MLX_PACKAGES verbatim: mlx-vlm carries the installed zoo's range appended to ours.
+    # mlx-vlm carries the installed zoo's range appended to ours.
     for pkg in mr._install_packages():
         assert pkg in cmd
     for pkg in mr.MLX_PACKAGES:
         assert any(sent.startswith(pkg) for sent in cmd), pkg
     assert created_paths and not Path(created_paths[0]).exists()
-    # UV_OVERRIDE relaxes the transformers pin so a current mlx-vlm can coexist.
     env = captured["env"]
     assert env is not None
     assert env.get("UV_OVERRIDE", "").endswith("overrides-darwin-arm64.txt")
 
 
 def test_install_requires_prebuilt_wheels(monkeypatch):
-    # sdist build backends run arbitrary code, so the self-heal needs wheels (all mlx pkgs ship them).
+    # sdist build backends run arbitrary code, so the self-heal needs wheels.
     pytest.importorskip("transformers")
     captured = {}
 
@@ -239,7 +268,6 @@ def test_install_requires_prebuilt_wheels(monkeypatch):
 
 
 def test_install_env_drops_secrets_and_source_redirects(monkeypatch):
-    # The self-heal must not hand resolver/build code secrets or source redirects.
     monkeypatch.setenv("HF_TOKEN", "secret-hf")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret-aws")
     monkeypatch.setenv("WANDB_API_KEY", "secret-wandb")
@@ -267,21 +295,18 @@ def test_install_env_drops_secrets_and_source_redirects(monkeypatch):
         assert redirect not in env
     assert env["PATH"] == "/usr/bin:/bin"
     assert env["HOME"] == "/home/studio"
-    # UV_OVERRIDE is set by us (not inherited), so a poisoned one is ignored.
     assert env.get("UV_OVERRIDE", "").endswith("overrides-darwin-arm64.txt")
 
 
 def test_repair_rejects_inadequate_stack(monkeypatch):
-    # A uv success that leaves an old/missing mlx-vlm must not clear chat-only.
     monkeypatch.setattr(mr.subprocess, "run", lambda *a, **k: _Result())
     monkeypatch.setattr(mr, "mlx_stack_available", lambda: False)
     assert mr.attempt_mlx_repair() is False
 
 
 def test_inadequate_stack_warning_names_the_floors_not_the_install_pins(monkeypatch):
-    # The message must quote the floors mlx_stack_available() checks, not the install pins.
     warnings = []
-    # Pin _uv_executable too: without uv on the host the repair returns before the message.
+    # Without uv on the host, the repair returns before the message.
     monkeypatch.setattr(mr, "_uv_executable", lambda: "/usr/bin/uv")
     monkeypatch.setattr(mr, "_transformers_constraint_args", lambda: ([], None))
     monkeypatch.setattr(mr.subprocess, "run", lambda *a, **k: _Result())
@@ -453,7 +478,6 @@ def test_mlx_install_env_routes_uv_override_through_safe_path(monkeypatch):
 
 
 def _fake_venv(tmp_path: Path) -> Path:
-    """A venv-shaped directory: uv accepts a root that carries pyvenv.cfg."""
     (tmp_path / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding = "utf-8")
     (tmp_path / "bin").mkdir()
     return tmp_path
@@ -474,7 +498,6 @@ def test_venv_root_requires_the_marker_file(monkeypatch, tmp_path):
 
 
 def test_install_env_names_the_target_venv_for_uv(monkeypatch, tmp_path):
-    # VIRTUAL_ENV comes from sys.prefix, never inherited, or a caller could redirect the install.
     venv = _fake_venv(tmp_path)
     monkeypatch.setattr(mr.sys, "prefix", str(venv))
     monkeypatch.setattr(mr.sys, "base_prefix", "/usr")
@@ -486,7 +509,6 @@ def test_install_env_names_the_target_venv_for_uv(monkeypatch, tmp_path):
 
 
 def test_unresolvable_venv_reports_the_unsloth_repair_command(monkeypatch, tmp_path, capsys):
-    # uv's text suggests `uv venv`; point at `unsloth studio update` instead.
     venv = _fake_venv(tmp_path)
     monkeypatch.setattr(mr.sys, "prefix", str(venv))
     monkeypatch.setattr(mr.sys, "base_prefix", "/usr")
@@ -508,14 +530,6 @@ def test_unresolvable_venv_reports_the_unsloth_repair_command(monkeypatch, tmp_p
 
 
 def test_virtual_env_is_not_advertised_as_a_dangling_symlink_recovery():
-    """The docstring must not re-sell the reverted placebo.
-
-    _mlx_install_env once claimed VIRTUAL_ENV let uv "identify the target environment
-    even when bin/python no longer resolves", and named a _uv_python_target helper. Both
-    were removed: an explicit --python outranks VIRTUAL_ENV, so uv reports the same
-    unresolved-interpreter error either way. The claim outlived the code and then misled a
-    reviewer into asking for the mechanism back, so pin it rather than trusting prose.
-    """
     src = (Path(mr.__file__)).read_text(encoding = "utf-8")
     assert "_uv_python_target" not in src, (
         "_uv_python_target was deleted with the venv-root retry; a reference to it means "
@@ -529,12 +543,6 @@ def test_virtual_env_is_not_advertised_as_a_dangling_symlink_recovery():
 
 
 def test_an_unresolvable_interpreter_is_diagnosed_not_retried(monkeypatch, tmp_path):
-    """One uv attempt, then a diagnosis -- never a second install with a different target.
-
-    --target and --prefix do exit 0 against a broken venv, but resolve against whatever
-    ambient interpreter uv finds and write a wrong-ABI or off-sys.path install. That looks
-    like a repair while leaving mlx_stack_available() False, so it must never be reached.
-    """
     venv = _fake_venv(tmp_path)
     monkeypatch.setattr(mr.sys, "prefix", str(venv))
     monkeypatch.setattr(mr.sys, "base_prefix", "/usr")
@@ -562,9 +570,7 @@ def test_an_unresolvable_interpreter_is_diagnosed_not_retried(monkeypatch, tmp_p
 
 
 def _published_verdict(monkeypatch, *, chat_only: bool, reason):
-    """Settled means a device and a set event beside the reason (a chat-only Mac measured its
-    way to CPU, not to nothing), or a success check ignoring the verdict would pass. The state
-    is monkeypatched, so nothing leaks to the next test."""
+    """Settled needs a device and a set event, or a check ignoring the verdict would pass."""
     import utils.hardware.hardware as hw
 
     settled = threading.Event()
@@ -653,8 +659,6 @@ def test_declining_the_reinstall_does_not_mean_keeping_a_wrong_verdict(monkeypat
 
 @pytest.mark.parametrize("usable", (True, False))
 def test_the_stack_is_measured_once_before_the_decision(monkeypatch, usable):
-    """Two would disagree with each other, not only with the verdict: "not usable" then
-    "usable" leaves it standing with no reinstall and nothing left to revisit it."""
     monkeypatch.setattr(mr, "is_apple_silicon", lambda: True)
     monkeypatch.setattr(mr, "attempt_mlx_repair", lambda **_k: False)
     _published_verdict(monkeypatch, chat_only = True, reason = "mlx_unavailable")
@@ -667,9 +671,7 @@ def test_the_stack_is_measured_once_before_the_decision(monkeypatch, usable):
 
 
 def test_the_overturn_cannot_republish_into_a_stopped_lifespan(monkeypatch):
-    """detect_hardware() reads the current epoch when it owns none, so an unscoped re-detect
-    adopts the one shutdown moved to and publishes for a dead lifespan, which the next then
-    inherits instead of measuring for itself."""
+    """detect_hardware() without an owned epoch adopts the current one, even one shutdown moved to."""
     import utils.hardware.hardware as hw
 
     monkeypatch.setattr(mr, "is_apple_silicon", lambda: True)
@@ -691,8 +693,6 @@ def test_the_overturn_cannot_republish_into_a_stopped_lifespan(monkeypatch):
 
 
 def test_a_redetect_that_publishes_nothing_is_not_announced(monkeypatch):
-    """Nothing is published either way, and #9120 was diagnosed entirely from these lines:
-    one claiming a recovery that did not happen is worse than silence."""
     import utils.hardware.hardware as hw
 
     monkeypatch.setattr(mr, "is_apple_silicon", lambda: True)
@@ -735,8 +735,6 @@ def test_a_redetect_that_publishes_nothing_is_not_announced(monkeypatch):
 
 
 def test_an_opted_out_host_with_nothing_to_overturn_imports_nothing(monkeypatch):
-    """Under the warm's own kill switch join_background_warm() is a no-op, so detection has not
-    run and this would be the process's first MLX import, for a reinstall that is opted out."""
     monkeypatch.setenv(mr.DISABLE_ENV_VAR, "1")
     monkeypatch.setattr(mr, "is_apple_silicon", lambda: True)
     _published_verdict(monkeypatch, chat_only = True, reason = None)
@@ -746,8 +744,6 @@ def test_an_opted_out_host_with_nothing_to_overturn_imports_nothing(monkeypatch)
 
 
 def test_the_repair_worker_is_scoped_to_the_epoch_read_before_the_measurement(monkeypatch):
-    """The measurement imports the MLX runtime, so shutdown can land inside it: reading the
-    epoch afterwards binds the repair to the one shutdown moved to."""
     import utils.hardware.hardware as hw
 
     monkeypatch.setattr(mr, "is_apple_silicon", lambda: True)

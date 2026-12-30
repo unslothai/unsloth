@@ -43,8 +43,7 @@ def _case_tp_fsdp2_writer(
     )
     dp = mesh["dp", "cp"]._flatten("dp_cp") if flattened else mesh["dp"]
     if earlier_model:
-        # An earlier tp x FSDP2 model on an equal mesh in the same process: DTensor ops can hand the
-        # next model's tp parameters that earlier (equal, not identical) mesh.
+        # DTensor ops can give tp params an earlier model's equal but distinct mesh.
         earlier = init_device_mesh("cpu", (2, world // 2), mesh_dim_names = ("dp", "tp"))
         first = build(LLAMA)
         tpn.apply_tensor_parallel(first, earlier["tp"])
@@ -55,17 +54,14 @@ def _case_tp_fsdp2_writer(
     if layout == "unsharded":
         config.update(reshard_after_forward = False, reshard_last_block = False)
     elif layout in ("ignored", "ignored_compiled"):
-        # Every trainable tp parameter left out of FSDP2 (#16180): only tp-mesh DTensors remain.
         config["ignored_params"] = {p for p in model.parameters() if p.requires_grad}
     native.shard_model(model, native.FSDP2Config(**config))
     if layout == "unsharded":
-        # An eval forward leaves every unit gathered: the parameters are tp-only DTensors.
         with torch.no_grad():
             model(input_ids = torch.zeros(1, 4, dtype = torch.long), use_cache = False)
     if layout == "ignored_compiled":
         # The recorded dp mesh sits on the root, not on the OptimizedModule wrapper.
         model = torch.compile(model, backend = "eager")
-    # Before any gather: native_full_state_dict and native_save_optimizer read the writer as is.
     writer_rank = fsdp2_save.mesh_writer_rank(model)
     state = native.native_full_state_dict(model, trainable_only = True)
     with fsdp2_save.fsdp2_gathered(model, trainable_only = True) as writer:

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Single-scan image listing matches the old per-file glob + stat listing."""
-
 from __future__ import annotations
 
 import json
@@ -56,7 +54,6 @@ def _png(
 
 
 def _glob_order(archived = False):
-    """The listing order as the per-file glob + stat listing computed it."""
     directory = images.gallery_dir()
     flags = gallery_flags.read(directory)
     paths = [
@@ -70,10 +67,7 @@ def _glob_order(archived = False):
             return 0.0
 
     paths.sort(
-        key = lambda p: (
-            gallery_flags.pin_rank(flags, p.stem),
-            gallery_flags.order_rank(flags, p.stem, mtime(p)),
-        ),
+        key = lambda p: gallery_flags.order_rank(flags, p.stem, mtime(p)),
         reverse = True,
     )
     return [p.stem for p in paths if images._read_meta(p) is not None]
@@ -90,8 +84,8 @@ def _mixed_gallery():
     _png("tmp.png.tmp", 55, _T0 + 6_000_000)
     (images.gallery_dir() / "folder.png").mkdir()
     directory = images.gallery_dir()
-    gallery_flags.set_flags_locked(directory, "img03", pinned = True, archived = None)
-    gallery_flags.set_flags_locked(directory, "img05", pinned = None, archived = True)
+    images.move("img03", None)
+    gallery_flags.set_flags_locked(directory, "img05", archived = True)
 
 
 @pytest.mark.parametrize("full_entry_stat", [True, False])
@@ -140,7 +134,7 @@ def test_a_page_stats_only_the_records_it_reads(monkeypatch, full_entry_stat):
     monkeypatch.setattr(images.os, "stat", counting)
     page = images.list_images(4, 2)
     assert [r["id"] for r in page] == [f"img{i:02d}" for i in (27, 26, 25, 24)]
-    # A real stat keys the recipe cache on Windows only, and only for the offset + limit records read.
+    # A real stat keys the recipe cache on Windows only, and only for records read.
     assert len(statted) == (0 if full_entry_stat else 6)
 
 
@@ -213,7 +207,7 @@ def test_move_orders_the_shelf_like_the_listing():
     for i in range(6):
         _png(f"img{i}.png", i, _T0 + i * 1_000_000)
     directory = images.gallery_dir()
-    gallery_flags.set_flags_locked(directory, "img1", pinned = None, archived = True)
+    gallery_flags.set_flags_locked(directory, "img1", archived = True)
     before = [r["id"] for r in images.list_images()]
     assert before == _glob_order()
     moved = images.move(before[0], before[2])

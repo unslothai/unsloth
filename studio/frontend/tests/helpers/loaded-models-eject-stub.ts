@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Stubs the chat, images and video barrels and the embedder; /unload 409s like the backend while a chat
-// is generating unless forced.
+// /unload 409s mid-generation unless forced.
 
 type UnloadPayload = { model_path: string; force_cancel_active?: boolean };
 
@@ -18,6 +17,7 @@ export const state = {
   confirmCalls: [] as { action: string; effect: string; model?: string }[],
   unloads: [] as UnloadPayload[],
   queueStops: [] as string[][],
+  newChatModel: "",
 };
 
 export function resetStub({
@@ -39,6 +39,7 @@ export function resetStub({
   state.confirmCalls = [];
   state.unloads = [];
   state.queueStops = [];
+  state.newChatModel = "";
 }
 
 export async function getInferenceStatus() {
@@ -104,6 +105,11 @@ export function requestScopedLocalPromptQueueStop(threadIds: string[]) {
 export const useChatRuntimeStore = {
   getState: () => ({ params: { checkpoint: null }, clearCheckpoint() {} }),
 };
+export function trackNewChatModelEject() {
+  return (ejected: readonly string[]) => {
+    if (ejected.includes(state.newChatModel)) state.newChatModel = "";
+  };
+}
 
 export async function getDiffusionStatus() {
   return state.media;

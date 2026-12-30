@@ -1,8 +1,7 @@
 name: Announce Release on Discord
 
+# release-desktop.yml announces each release; this workflow only (re)announces one by hand.
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       tag:
@@ -14,8 +13,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: discord-release-${{ github.event.release.tag_name || inputs.tag }}
+  group: discord-release-${{ inputs.tag }}
   cancel-in-progress: false
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
   announce:
@@ -26,7 +29,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Harden runner (audit)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
 
@@ -39,7 +42,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          TAG: ${{ inputs.tag }}
           DISCORD_RELEASES_WEBHOOK: ${{ secrets.DISCORD_RELEASES_WEBHOOK }}
         run: |
           set -euo pipefail

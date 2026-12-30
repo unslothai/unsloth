@@ -38,6 +38,11 @@ _ROW_SPLIT = {
         "str",
         "cat",
     ),
+    "Krea2Pipeline.encode_prompt": (
+        ("Krea2Pipeline.get_text_hidden_states",),
+        "str",
+        "cat",
+    ),
     "ZImagePipeline._encode_prompt": ((), "list", "cat"),
     "QwenImagePipeline.encode_prompt": (
         ("QwenImagePipeline._get_qwen_prompt_embeds",),
@@ -198,6 +203,8 @@ class PromptCache:
     def __init__(self, budget: Optional[int] = None) -> None:
         self.budget = budget_bytes() if budget is None else int(budget)
         self._entries: "collections.OrderedDict[str, tuple[Any, int]]" = collections.OrderedDict()
+        # Keys stored with ``spare``: the first to leave.
+        self._spare: set = set()
         self._lock = threading.Lock()
         self.bytes = 0
         self.stats = {"hits": 0, "misses": 0, "bypassed": 0, "evictions": 0, "stored": 0}
@@ -222,10 +229,29 @@ class PromptCache:
             if entry is None:
                 return None
             self.bytes -= entry[1]
+            self._spare.discard(key)
             self.stats["hits"] += 1
             return entry[0]
 
-    def put(self, key: str, result: Any) -> bool:
+    def _spare_bytes(self) -> int:
+        return sum(self._entries[key][1] for key in self._spare)
+
+    def _drop_oldest(self) -> None:
+        key = next((k for k in self._entries if k in self._spare), None) if self._spare else None
+        if key is None:
+            key = next(iter(self._entries))
+        self.bytes -= self._entries.pop(key)[1]
+        self._spare.discard(key)
+        self.stats["evictions"] += 1
+
+    def put(
+        self,
+        key: str,
+        result: Any,
+        *,
+        spare: bool = False,
+    ) -> bool:
+        """``spare``: takes only room no encoder output uses, and leaves before any of them."""
         if _idle_race_render():
             # Its synthetic prompts would evict users' entries from the shared budget (salting would not help).
             self.stats["bypassed"] += 1
@@ -236,23 +262,34 @@ class PromptCache:
             return False
         if size <= 0 or size > self.budget:
             return False
+        if spare and self.encoder_bytes() + size > self.budget:
+            return False
         stored = _map_tensors(result, _store_copy)
         with self._lock:
+            if spare and self.bytes - self._spare_bytes() + size > self.budget:
+                return False
             old = self._entries.pop(key, None)
+            self._spare.discard(key)
             if old is not None:
                 self.bytes -= old[1]
+            # room first, so a spare entry never evicts itself
+            while self.bytes + size > self.budget and self._entries:
+                self._drop_oldest()
             self._entries[key] = (stored, size)
+            if spare:
+                self._spare.add(key)
             self.bytes += size
             self.stats["stored"] += 1
-            while self.bytes > self.budget and self._entries:
-                _, (_, dropped) = self._entries.popitem(last = False)
-                self.bytes -= dropped
-                self.stats["evictions"] += 1
         return True
+
+    def encoder_bytes(self) -> int:
+        with self._lock:
+            return self.bytes - self._spare_bytes()
 
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+            self._spare.clear()
             self.bytes = 0
 
     def __len__(self) -> int:
@@ -545,8 +582,10 @@ def _lora_state(pipe: Any, skips_denoisers: bool = False) -> Any:
                 )
             )
     try:
-        return _plain(loras)
-    except TypeError:
+        files = getattr(pipe, "_unsloth_lora_file_sigs", None) or {}
+        stamps = [files.get(entry[1]) for entry in loras] if files else ()
+        return _plain((loras, stamps) if any(stamps) else loras)
+    except (TypeError, IndexError):
         return None
 
 
@@ -555,6 +594,62 @@ def _embedding_state(pipe: Any) -> Any:
         return _plain(tuple(pipe.__dict__.get("_unsloth_embeddings", ()) or ()))
     except (AttributeError, TypeError):
         return None
+
+
+_LOAD_ATTR = "_unsloth_prompt_cache_load"
+# First pipeline -> workflow pipelines whose encode_prompt gives the same result; a test compares their code.
+_SAME_ENCODE = {
+    "FluxPipeline": ("FluxImg2ImgPipeline", "FluxInpaintPipeline"),
+    "Flux2KleinPipeline": ("Flux2KleinInpaintPipeline",),
+    "QwenImagePipeline": (
+        "QwenImageImg2ImgPipeline",
+        "QwenImageInpaintPipeline",
+        "QwenImageControlNetPipeline",
+    ),
+    "StableDiffusionXLPipeline": (
+        "StableDiffusionXLImg2ImgPipeline",
+        "StableDiffusionXLInpaintPipeline",
+        "StableDiffusionXLControlNetPipeline",
+    ),
+    "ZImagePipeline": ("ZImageImg2ImgPipeline", "ZImageInpaintPipeline"),
+}
+_SAME_ENCODE_DIFFUSERS = ("0.39.0", "0.41.0", "0.42.1", "0.43.0")
+_ENCODE_METHODS = (
+    "encode_prompt",
+    "_encode_prompt",
+    "_get_clip_prompt_embeds",
+    "_get_qwen3_prompt_embeds",
+    "_get_qwen_prompt_embeds",
+    "_get_t5_prompt_embeds",
+)
+
+
+def _wrappers(pipe: Any, name: str) -> Any:
+    """Code of the wrappers between this cache and the class's own method; unequal to all when that is not under them."""
+    fn, out = getattr(pipe, name, None), []
+    while hasattr(fn, "__wrapped__"):
+        ours = fn.__code__.co_filename == _wrappers.__code__.co_filename
+        out = [] if ours else [*out, fn.__code__]
+        fn = fn.__wrapped__
+    stock = inspect.getattr_static(type(pipe), name, None)
+    return out if getattr(fn, "__func__", fn) is getattr(stock, "__func__", stock) else object()
+
+
+def _encodes_like(pipe: Any, owner: Any) -> bool:
+    """``pipe`` gets the result ``owner`` gets for the same arguments, encoders and LoRAs (both are in the key)."""
+    first, workflow = type(owner).__name__, type(pipe).__name__
+    if workflow not in _SAME_ENCODE.get(first, ()):
+        return False
+    import diffusers
+
+    return (
+        diffusers.__version__ in _SAME_ENCODE_DIFFUSERS
+        and all(isinstance(p, getattr(diffusers, n)) for p, n in ((owner, first), (pipe, workflow)))
+        and all(
+            getattr(pipe, a, None) is getattr(owner, a, None) for a in ("tokenizer", "tokenizer_2")
+        )
+        and all(_wrappers(pipe, n) == _wrappers(owner, n) for n in _ENCODE_METHODS)
+    )
 
 
 def _hash(payload: dict) -> str:
@@ -597,6 +692,7 @@ def install(
         return False
     try:
         pipe._unsloth_prompt_cache = cache
+        setattr(pipe, _LOAD_ATTR, load_fp)
     except Exception as exc:  # noqa: BLE001
         _warn(logger, "attach", exc)
         return False
@@ -676,6 +772,8 @@ def _wrap_encode_prompt(
         embeddings = _embedding_state(pipe)
         if embeddings:
             payload["embeddings"] = embeddings
+        elif pipe is not lora_owner and _encodes_like(pipe, lora_owner):
+            payload["load"] = getattr(lora_owner, _LOAD_ATTR, load_fp)
         return _hash(payload), bound.arguments.get("device")
 
     def encode_rows(whole: str, args: tuple, kwargs: dict, prompts: list) -> Any:
@@ -768,9 +866,18 @@ def _wrap_encode_prompt(
         except Exception:  # noqa: BLE001 - unkeyable calls reach the encoder
             return False
 
+    def store(result: Any, *args: Any, **kwargs: Any) -> bool:
+        """Keep ``result`` as what a call with these arguments returns: a prompt encoded beside another one."""
+        try:
+            return not fresh_only() and cache.put(make_key(args, kwargs)[0], result)
+        except Exception as exc:  # noqa: BLE001 - the call encodes for itself
+            _warn(logger, "store", exc)
+            return False
+
     cached_encode_prompt.__signature__ = signature
     cached_encode_prompt.__wrapped__ = original
     cached_encode_prompt.is_cached = is_cached
+    cached_encode_prompt.store = store
     setattr(pipe, name, cached_encode_prompt)
     return True
 
@@ -926,7 +1033,7 @@ def _register_h3(pipe: Any, cache: PromptCache, load_fp: Any, logger: Any) -> bo
             shim = _make_h3_shim(original, logger)
             setattr(module, _H3_FUNC, shim)
         try:
-            _H3_REGISTRY[text_encoder] = (cache, load_fp)
+            _H3_REGISTRY[text_encoder] = (cache, load_fp, getattr(pipe, "tokenizer", None))
         except TypeError:
             return False
     return True
@@ -962,6 +1069,8 @@ def _vision_fingerprint(vision: Any) -> list:
 
 
 def _make_h3_shim(original: Any, logger: Any) -> Any:
+    from .video_minimax_h3_shared_encode import encode_beside_queue
+
     try:
         signature = inspect.signature(original)
     except (TypeError, ValueError):
@@ -980,7 +1089,7 @@ def _make_h3_shim(original: Any, logger: Any) -> Any:
             registered = None
         if registered is None:
             return original(*args, **kwargs)
-        cache, load_fp = registered
+        cache, load_fp, tokenizer = registered
         if fresh_only():
             cache.stats["bypassed"] += 1
             return original(*args, **kwargs)
@@ -1008,7 +1117,18 @@ def _make_h3_shim(original: Any, logger: Any) -> Any:
             return original(*args, **kwargs)
         if hit is not None:
             return hit
-        result = original(*args, **kwargs)
+
+        def text_key(token_ids: list) -> str:
+            text_only = {k: v for k, v in payload.items() if k != "vision"}
+            return _hash({**text_only, "token_ids": _plain(list(token_ids))})
+
+        result = encode_beside_queue(
+            lambda: original(*args, **kwargs),
+            arguments,
+            tokenizer,
+            known = lambda ids: text_key(ids) == key or cache.contains(text_key(ids)),
+            put = lambda ids, embeds: cache.put(text_key(ids), embeds),
+        )
         cache.stats["misses"] += 1
         try:
             cache.put(key, result)

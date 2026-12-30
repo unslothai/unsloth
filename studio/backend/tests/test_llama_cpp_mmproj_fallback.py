@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A projector that cannot fit on GPU retries with --no-mmproj-offload before the text-only fallback."""
-
 from __future__ import annotations
 
 import sys
@@ -97,8 +95,6 @@ class TestProjectorIncompatibilityDetector:
 
 
 class TestSignalCrashDetector:
-    """Only hard faults count; clean exits, hangs (None) and SIGKILL/SIGTERM/SIGINT are not crashes."""
-
     @pytest.mark.parametrize("rc", [-11, -6, -4, -7, -8, 0xC0000005, 0xC000001D])
     def test_program_faults_are_hard_crashes(self, rc):
         assert _signal_crash(rc) is True
@@ -133,8 +129,6 @@ _VISION_CMD = [
 
 
 class TestMmprojCpuOffload:
-    """The low-VRAM recovery keeps the projector but pins it to CPU."""
-
     def test_appends_cpu_pin_last_and_keeps_vision(self):
         retry = _mmproj_cpu(_VISION_CMD, {})
         assert retry is not None
@@ -265,10 +259,6 @@ class TestStripMmprojArgs:
 
 
 class TestFlashAttnOff:
-    """_with_flash_attn_off is the least-destructive recovery rung: flip
-    '--flash-attn on' to 'off' (keeps vision + MTP), or None when there is
-    nothing to disable."""
-
     def test_flips_on_to_off_keeping_vision_and_mtp(self):
         out = _flash_off(_VISION_CMD)
         assert out is not None
@@ -338,7 +328,7 @@ _drop_env_v = LlamaCppBackend._drop_env_quantized_v_cache
 
 
 class TestFlashAttnOffQuantizedKvCache:
-    """Only a quantized V cache needs flash attention, so the FA-off retry resets V alone to f16."""
+    """Only a quantized V cache needs flash attention, so FA-off resets V alone to f16."""
 
     _QUANTIZED = ["q8_0", "q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl"]
     _NON_QUANTIZED = ["f16", "bf16", "f32"]
@@ -356,7 +346,7 @@ class TestFlashAttnOffQuantizedKvCache:
         ]
         out = _flash_off(cmd)
         assert out is not None
-        # Quantized K is FA-independent, so only V is reset (K keeps its memory budget).
+        # Quantized K is FA-independent, so it keeps its memory budget.
         assert out[out.index("--flash-attn") + 1] == "off"
         assert out[out.index("--cache-type-k") + 1] == qtype
         assert out[out.index("--cache-type-v") + 1] == "f16"
@@ -469,8 +459,6 @@ class TestFlashAttnOffQuantizedKvCache:
 
 
 class TestDropEnvQuantizedVCache:
-    """The FA-off retry also drops a quantized V-cache env var, but never the K-cache one."""
-
     _QUANTIZED = ["q8_0", "q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl"]
 
     @pytest.mark.parametrize("qtype", _QUANTIZED)
@@ -510,7 +498,7 @@ class TestDropEnvQuantizedVCache:
 
 
 class TestNonProjectorDiagnostic:
-    """A hard crash naming OOM, a bad arch or a TP limit must surface that error, not a text-only retry."""
+    """A crash naming OOM, bad arch or a TP limit must surface it, not retry text-only."""
 
     @pytest.mark.parametrize(
         "out",
@@ -540,8 +528,6 @@ class TestNonProjectorDiagnostic:
 
 
 class TestRetryContract:
-    """The two helpers compose into the load_model retry decision."""
-
     def test_gemma4_failure_yields_valid_text_only_command(self):
         assert _detect(_GEMMA4_OLD_LLAMACPP_OUT) is True
         retry_cmd = _strip(_VISION_CMD)
@@ -585,7 +571,6 @@ class TestRetryContract:
         assert (_detect(_MISSING_OUT) or _signal_crash(1)) is False
 
     def test_signal_crash_tries_non_destructive_rungs_before_dropping_vision(self):
-        # Ladder order: FA-off first, then projector-on-CPU.
         assert _signal_crash(-11) is True
         fa_retry = _flash_off(_VISION_CMD)
         assert fa_retry is not None
@@ -598,7 +583,7 @@ class TestRetryContract:
         assert "--mmproj" not in text_only
 
     def test_external_kill_skips_flash_attn_retry(self):
-        # SIGKILL (-9, OOM killer) is not a program fault: no FA-off retry.
+        # SIGKILL (-9, OOM killer) is not a program fault.
         assert _signal_crash(-9) is False
 
 

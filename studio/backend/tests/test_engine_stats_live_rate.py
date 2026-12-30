@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Attribute throughput to the window the work ran in, not the tick a counter moved on."""
-
 from __future__ import annotations
 
 import json
@@ -48,13 +46,12 @@ def _drive(
     monkeypatch,
     tick_s = _TICK_S,
 ):
-    """Run _run() over `snaps` on a clock that advances tick_s per scrape."""
     clock = {"t": 1000.0}
     monkeypatch.setattr(ls.time, "monotonic", lambda: clock["t"])
 
     cap = _Capture()
     lg = LlamaServerStatsLogger("http://127.0.0.1:0", cap)
-    lg._interval = 0.001  # the real sleep between ticks, not the faked elapsed time
+    lg._interval = 0.001  # Real sleep between ticks, not faked time.
     state = {"i": 0}
 
     def fake_scrape():
@@ -114,7 +111,6 @@ def test_an_idle_gap_is_not_charged_to_the_prefill_after_it(monkeypatch):
 
 
 def test_deferred_requests_do_not_stretch_the_denominator(monkeypatch):
-    """A queued request is not running, so charging its wait understates instead."""
     snaps = [
         _busy(decode = 1.0),
         *[_busy(running = 0.0, waiting = 1.0, decode = 1.0) for _ in range(6)],
@@ -127,14 +123,12 @@ def test_deferred_requests_do_not_stretch_the_denominator(monkeypatch):
 
 
 def test_work_already_running_at_the_first_poll_is_priced_whole(monkeypatch):
-    """Starting mid-prefill, elapsed poll time omits up to an interval; the engine's does not."""
     snaps = [
         _busy(prompt = 200.0, prompt_s = 40.0, decode = 4.0),
         _busy(prompt = 1837.0, prompt_s = 80.0, decode = 8.0),
     ]
     stats = _drive(snaps, monkeypatch)
 
-    # 1637 tokens in the 40 seconds between the two readings
     assert max(s["prompt_tok_s"] for s in stats) == 40.9
     assert 1637.0 / _TICK_S == 163.7
 
@@ -153,7 +147,6 @@ def test_a_long_prefill_is_not_attributed_to_the_tick_it_flushed_on(monkeypatch)
 
 
 def test_the_decode_counter_reports_while_the_token_counters_are_still(monkeypatch):
-    """Why the line read 0 for 98.8% of the time: only n_decode_total moves here."""
     snaps = [_busy(decode = float(i * 20), gen_gauge = 0.0) for i in range(4)]
     stats = _drive(snaps, monkeypatch)
 
@@ -162,7 +155,6 @@ def test_the_decode_counter_reports_while_the_token_counters_are_still(monkeypat
 
 
 def test_a_build_without_the_decode_counter_omits_the_field(monkeypatch):
-    """0.0 would state the engine was measured making no calls."""
     snaps = [
         {"tokens_predicted_total": 0.0, "prompt_tokens_total": 0.0, "requests_processing": 1.0},
         {"tokens_predicted_total": 50.0, "prompt_tokens_total": 0.0, "requests_processing": 1.0},
@@ -173,7 +165,7 @@ def test_a_build_without_the_decode_counter_omits_the_field(monkeypatch):
 
 
 def test_a_zero_gauge_is_a_reading_and_not_a_missing_one(monkeypatch):
-    """One-token completion: the free prompt-batch token is no decode step, so 0."""
+    """A one-token completion has no decode step, so the gauge's 0 is real."""
     snaps = [
         _busy(gen_gauge = 0.0),
         _busy(predicted = 1.0, predicted_s = 0.0001, gen_gauge = 0.0),
@@ -185,7 +177,7 @@ def test_a_zero_gauge_is_a_reading_and_not_a_missing_one(monkeypatch):
 
 
 def test_a_zero_gauge_beside_moved_counters_is_still_a_reading(monkeypatch):
-    """Another client's scrape empties the bucket, and understating beats inventing."""
+    """Another client's scrape empties the bucket; understating beats inventing."""
     snaps = [
         _busy(predicted = 100.0, predicted_s = 5.0, gen_gauge = 20.0),
         _busy(predicted = 300.0, predicted_s = 15.0, gen_gauge = 0.0),
@@ -198,8 +190,7 @@ def test_a_zero_gauge_beside_moved_counters_is_still_a_reading(monkeypatch):
 
 
 def test_tokens_with_no_seconds_yet_are_kept_for_the_tick_that_brings_them(monkeypatch):
-    """Six significant digits can move one total a scrape before the other, so the
-    baseline is held until both have moved rather than charged to the next seconds."""
+    """Six significant digits can move one total a scrape early, so hold the baseline."""
     snaps = [
         _busy(prompt = 100.0, prompt_s = 1000.0),
         _busy(prompt = 200.0, prompt_s = 1000.0),
@@ -224,7 +215,7 @@ def test_seconds_that_resolve_before_their_tokens_are_kept_too(monkeypatch):
 
 
 def test_a_build_without_the_generation_gauge_omits_the_field(monkeypatch):
-    """The seconds time n_gen - 1 steps against n_gen tokens, so the ratio is not a rate."""
+    """The seconds time n_gen - 1 steps, so n_gen over them is not a rate."""
     snaps = [
         _busy(predicted = 0.0),
         _busy(predicted = 1.0, predicted_s = 0.0001),
@@ -236,7 +227,6 @@ def test_a_build_without_the_generation_gauge_omits_the_field(monkeypatch):
 
 
 def test_a_build_with_no_prompt_metric_omits_the_field(monkeypatch):
-    """The third unmeasurable case: no prompt gauge and no prompt counters."""
     snaps = [
         {"tokens_predicted_total": 0.0, "requests_processing": 1.0},
         {"tokens_predicted_total": 50.0, "requests_processing": 1.0},
@@ -248,8 +238,6 @@ def test_a_build_with_no_prompt_metric_omits_the_field(monkeypatch):
 
 
 def test_a_non_finite_metric_value_never_reaches_the_line(monkeypatch):
-    """float() turns a long digit string into inf; _env_float refuses the same text."""
-
     body = (
         "llamacpp:prompt_tokens_seconds " + "9" * 400 + "\n"
         "llamacpp:prompt_tokens_total 10\n"

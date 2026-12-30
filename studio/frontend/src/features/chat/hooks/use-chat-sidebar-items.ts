@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
+import { keepUnchanged } from "@/lib/keep-unchanged";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
+  isChatNotArchived,
   notifyChatHistoryUpdated,
 } from "../api/chat-api";
 import { useBookmarkedTurnsStore } from "../stores/bookmarked-turns-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { applyTemporaryChatDefault } from "../utils/temporary-chat-default";
 import type { ThreadRecord } from "../types";
 import {
   deleteStoredChatThreads,
@@ -42,7 +45,6 @@ export interface SidebarItem {
   modifiedAt?: number;
   modelIds?: string[];
   isFork?: boolean;
-  /** Made by a scheduled task's run. */
   isScheduled?: boolean;
   projectId?: string | null;
   sleepUntil?: number | null;
@@ -130,7 +132,11 @@ export function useChatSidebarItems(options?: {
   enabled?: boolean;
   requireMessages?: boolean;
 }) {
-  const [allThreads, setAllThreads] = useState<ThreadRecord[]>([]);
+  // Same object while nothing changed: effects that depend on it and set state would loop forever.
+  const [chats, setChats] = useState<{ items: SidebarItem[]; archivedItems: SidebarItem[] }>({
+    items: [],
+    archivedItems: [],
+  });
   const [loaded, setLoaded] = useState(false);
   const enabled = options?.enabled ?? true;
   const requireMessages = options?.requireMessages ?? true;
@@ -154,7 +160,13 @@ export function useChatSidebarItems(options?: {
           projectId: options?.projectId,
         });
         if (cancelled || seq !== requestSeq) return;
-        setAllThreads(threads);
+        setChats((before) => {
+          const items = keepUnchanged(groupThreads(threads), before.items);
+          const archivedItems = keepUnchanged(groupThreads(threads, true), before.archivedItems);
+          return items === before.items && archivedItems === before.archivedItems
+            ? before
+            : { items, archivedItems };
+        });
         setLoaded(true);
         void repairLegacyChatTitles(threads).catch(() => undefined);
       } catch (error) {
@@ -184,15 +196,9 @@ export function useChatSidebarItems(options?: {
     };
   }, [enabled, options?.projectId, requireMessages]);
 
-  // Memoised for identity: dependent effects re-run each render and loop forever if they set state.
-  const items = useMemo(() => groupThreads(allThreads ?? []), [allThreads]);
-  const archivedItems = useMemo(
-    () => groupThreads(allThreads ?? [], true),
-    [allThreads],
-  );
   const canCompare = useChatRuntimeStore((s) => Boolean(s.params.checkpoint));
 
-  return { items, archivedItems, canCompare, loaded };
+  return { ...chats, canCompare, loaded };
 }
 
 function cancelIfRunning(threadId: string): void {
@@ -259,6 +265,7 @@ export async function archiveChatItems(
 
   if (activeId !== undefined && items.some((item) => item.id === activeId)) {
     useChatRuntimeStore.getState().setActiveThreadId(null);
+    applyTemporaryChatDefault();
     onSelect({ mode: "single", newThreadNonce: crypto.randomUUID() });
   }
 
@@ -298,7 +305,6 @@ export async function archiveAllChatItems(
     throw failure.reason;
   }
 
-  // Reset only if this action archived the active chat.
   const archivedActive =
     activeId !== undefined &&
     toArchive.some(
@@ -306,6 +312,7 @@ export async function archiveAllChatItems(
     );
   if (archivedActive) {
     useChatRuntimeStore.getState().setActiveThreadId(null);
+    applyTemporaryChatDefault();
     onSelect?.({ mode: "single", newThreadNonce: crypto.randomUUID() });
   }
 
@@ -331,6 +338,7 @@ export async function sleepChatItems(
   );
   if (activeId !== undefined && items.some((item) => item.id === activeId)) {
     useChatRuntimeStore.getState().setActiveThreadId(null);
+    applyTemporaryChatDefault();
     onSelect({ mode: "single", newThreadNonce: crypto.randomUUID() });
   }
   notifyChatHistoryUpdated();
@@ -374,17 +382,17 @@ export async function deleteChatItems(
   items: SidebarItem[],
   activeId: string | undefined,
   onSelect: (view: { mode: "single"; newThreadNonce: string }) => void,
-  args: { deleteFiles?: boolean } = {},
+  args: { deleteFiles?: boolean; archivedOnly?: boolean } = {},
 ) {
   const threadIds = await collectItemThreadIds(items);
 
-  requestPromptQueueStop(threadIds);
+  const stopReplies = () => {
+    requestPromptQueueStop(threadIds);
+    for (const id of threadIds) cancelIfRunning(id);
+  };
+  // A restored chat is kept, so its reply must go on too.
+  if (!args.archivedOnly) stopReplies();
 
-  for (const id of threadIds) {
-    cancelIfRunning(id);
-  }
-
-  // clear composer drafts so deleted threads leave no orphan keys.
   const draftIds = [...threadIds, ...items.filter((i) => i.type !== "single").map((i) => i.id)];
   for (const id of draftIds) closeComposerDraft(id);
 
@@ -394,11 +402,13 @@ export async function deleteChatItems(
 
   if (activeId !== undefined && items.some((item) => item.id === activeId)) {
     useChatRuntimeStore.getState().setActiveThreadId(null);
+    applyTemporaryChatDefault();
     onSelect({ mode: "single", newThreadNonce: crypto.randomUUID() });
   }
 
   try {
     const kept = await deleteStoredChatThreads(threadIds, args);
+    if (args.archivedOnly) stopReplies();
     notifyChatThreadsDeleted(
       threadIds,
       items.filter((item) => item.type === "compare").map((item) => item.id),
@@ -424,4 +434,27 @@ export async function deleteChatItem(
   args: { deleteFiles?: boolean } = {},
 ) {
   return deleteChatItems([item], activeId, onSelect, args);
+}
+
+const ARCHIVED_DELETE_GROUP = 50;
+
+export async function deleteArchivedChatItems(
+  items: SidebarItem[],
+  activeId: string | undefined,
+  onSelect: (view: { mode: "single"; newThreadNonce: string }) => void,
+  args: { deleteFiles?: boolean } = {},
+): Promise<SidebarItem[]> {
+  const deleted: SidebarItem[] = [];
+  const remove = async (group: SidebarItem[]) => {
+    try {
+      await deleteChatItems(group, activeId, onSelect, { ...args, archivedOnly: true });
+      deleted.push(...group);
+    } catch (error) {
+      if (!isChatNotArchived(error)) throw error;
+      if (group.length > 1) for (const item of group) await remove([item]);
+    }
+  };
+  for (let i = 0; i < items.length; i += ARCHIVED_DELETE_GROUP)
+    await remove(items.slice(i, i + ARCHIVED_DELETE_GROUP));
+  return deleted;
 }

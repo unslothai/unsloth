@@ -536,7 +536,7 @@ test("the translation model is fetched by a translation, never by opening the pa
   const loaded = readText("../src/features/loaded-models/use-loaded-models.ts");
   assert.match(
     loaded,
-    /runtime === "tts" \|\| runtime === "translate" \? "chat"/,
+    /runtime === "tts" \|\| runtime === "translate" \|\| runtime === "character" \? "chat"/,
   );
 });
 

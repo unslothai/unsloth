@@ -16,7 +16,6 @@ import {
 } from "../src/features/hub/lib/inventory-search.ts";
 import {
   matchTokens,
-  modelSearchQuery,
   modelSearchTerms,
   modelSearchTermsFor,
   modelSearchText,
@@ -218,7 +217,7 @@ test("the media and export model selector lists keep exact ids first", () => {
   const OLLAMA = "hf.co/unsloth/Qwen3-8B-GGUF";
   const ids = [QWEN, LLAMA, `${OLLAMA}:Q4_K_M`, `${OLLAMA}:Q8_0`];
   const pickerList = (query: string) => {
-    const q = modelSearchQuery(query, (typed) =>
+    const q = modelSearchTerms(query, (typed) =>
       ids.some((id) => pickerSearchMatches(id, [id], null, typed)),
     );
     return ids.filter((id) => pickerSearchMatches(id, [id], null, q));

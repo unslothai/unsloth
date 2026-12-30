@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import copy
 import os
@@ -40,9 +30,13 @@ _VOCAB = 512
 _TOKEN_MAP = [i % 97 for i in range(_VOCAB)]
 
 
-def _skip_unless_supported():
+def _skip_without_reader():
     if gp.gguf_packed_supported() is not None:
         pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+
+
+def _skip_unless_supported():
+    _skip_without_reader()
     if gp.gguf_expert_param_class() is None:
         pytest.skip("this unsloth_zoo cannot keep GGUF expert stacks packed")
     from unsloth_zoo import frozen_table_store
@@ -134,8 +128,7 @@ def _packed(type_name, rows, cols, seed):
     from unsloth_zoo.gguf_kernels.testing import GGML_BLOCK, SCALE_FIELDS, random_packed
 
     packed = random_packed(_TYPES[type_name], rows, cols, seed = seed, special = False)
-    # Random blocks decode to std 0.1..25, so fp32 rounding order decided the gradients; a power-of-two shift of the
-    # float16 scales brings std to ~0.05 (the dense reference decodes the same bytes).
+    # Scaling std to ~0.05 stops fp32 rounding deciding gradients.
     std = float(_dequant(type_name, packed, (rows, cols)).std())
     shift = max(0, round(np.log2(std / _WEIGHT_STD)))
     block_bytes = GGML_BLOCK[_TYPES[type_name]][1]
@@ -890,6 +883,7 @@ def test_routed_expert_lora_on_packed_stacks_matches_dense(fixture):
 
 
 def test_config_reads_the_optional_keys_like_llama_cpp():
+    _skip_without_reader()
     from unsloth.models.gguf_packed_archs import _deepseek41_config
 
     config, primes, offsets = _config()
@@ -903,6 +897,7 @@ def test_config_reads_the_optional_keys_like_llama_cpp():
 
 
 def test_config_rope_scaling_is_optional_like_llama_cpp():
+    _skip_without_reader()
     from unsloth.models.deepseek_v41.configuration import DeepseekV41TextConfig
     from unsloth.models.gguf_packed_archs import _deepseek41_config
 

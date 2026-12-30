@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { characterChatTranscript } from "../src/features/characters/export-transcript.ts";
 import vm from "node:vm";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { stripSearchImageTokens } from "../src/features/chat/search-images/search-images.ts";
 import {
@@ -20,6 +20,7 @@ import {
 import { csvDocument, CSV_MIME } from "../src/features/chat/utils/csv-export.ts";
 import * as liveThreadHead from "../src/features/chat/utils/live-thread-head.ts";
 import { orderByParentChain } from "../src/features/chat/utils/message-order.ts";
+import { runWithConcurrency } from "../src/features/chat/utils/run-with-concurrency.ts";
 import { parseConversationMarkdownDocument } from "../src/features/chat/utils/conversation-markdown-import.ts";
 import { canMergeConversationExport } from "../src/features/chat/utils/ndjson.ts";
 import { planChatItemSources } from "../src/features/chat/utils/project-source-plan.ts";
@@ -118,6 +119,7 @@ function loadExporters(
     CONVERSATION_MARKDOWN_MIME_TYPE,
     canMergeConversationExport,
     planChatItemSources,
+    runWithConcurrency,
     ...liveThreadHead,
     savedBranchHead: () => undefined,
     orderByParentChain,
@@ -127,6 +129,8 @@ function loadExporters(
     buildConversationMarkdown,
     stripSearchImageTokens,
     messageToMarkdown: (message: StoredMessage) => message.content,
+    withoutProjectPassages: (content: unknown) => content,
+    filesOutsideProject: async () => new Set(),
     messageToText: (message: StoredMessage) => message.content,
     csvEscape: (value: string) => value,
     csvDocument,

@@ -1,28 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""GRPO PrefixGrouper: each group of ``num_generations`` rows with a byte-identical prompt becomes
-one flat stream ``[prefix_g, suffix_g_0 .. suffix_g_{G-1}, ...]`` gathered from the original
-(row, col) coordinates, so the shared prefix gets grad once (= sum of the G repeats). Completion
-logprobs are scattered back to ``orig_row * L + orig_col``, byte-compatible with the packed path.
-
-Env: UNSLOTH_GRPO_PREFIX_GROUPER (default 1), _VLLM (1; 0 = off under vLLM), _TOKR (1.3), _VERIFY (1),
-_TOL (0.7 nats), _COMPILE_CHECK (1).
-"""
+"""GRPO PrefixGrouper: rows with a byte-identical prompt share one prefix in a flat packed stream."""
 
 from __future__ import annotations
 
 import operator
 import os
+import sys
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
@@ -41,7 +26,7 @@ def env_on(name: str, default: str = "0") -> bool:
     return os.environ.get(name, default).lower() not in ("0", "false", "no", "off")
 
 
-# One-time env reads; the helpers stay callable, since unsloth_zoo imports and calls them.
+# Env is read once here; the helper functions stay callable because unsloth_zoo imports and calls them.
 _ENV_ENABLED = env_on("UNSLOTH_GRPO_SEQ_PACKING", "1") and env_on(
     "UNSLOTH_GRPO_PREFIX_GROUPER", "1"
 )
@@ -49,14 +34,13 @@ _ENABLED = _ENV_ENABLED and TORCH_SUPPORTS_PREFIX_GROUPER
 _OFF_LOGGED = False
 _VERIFY_ON = env_on("UNSLOTH_GRPO_PREFIX_GROUPER_VERIFY", "1")
 _TOKR_THRESHOLD = float(os.environ.get("UNSLOTH_GRPO_PREFIX_GROUPER_TOKR", "1.3"))
-# L4 LoRA break-even ~670 (Qwen3-0.6B), ~560 (Qwen2.5-1.5B) saved tokens; 1024 keeps a margin.
+# Minimum saved tokens, kept above the measured LoRA break-even.
 _MIN_SAVED = int(float(os.environ.get("UNSLOTH_GRPO_PREFIX_GROUPER_MIN_SAVED", "1024")))
 _TOL_OK = float(os.environ.get("UNSLOTH_GRPO_PREFIX_GROUPER_TOL", "0.7"))
 
 
 def prefix_grouper_enabled(model = None) -> bool:
-    """Needs seq-packing, torch >= 2.7 and a flex kernel that passed its compile check; given the
-    model that will run the shared-prefix forward, also that its forward applies prefix_seg_info."""
+    """With a model, also requires that its running forward applies prefix_seg_info."""
     global _OFF_LOGGED
     if _ENV_ENABLED and not _ENABLED and not _OFF_LOGGED:
         _OFF_LOGGED = True
@@ -71,14 +55,20 @@ def prefix_grouper_enabled(model = None) -> bool:
     return model is None or prefix_seg_info_applied(model)
 
 
-# attention_dispatch.APPLIES_PREFIX_SEG_INFO; spelled out so this module loads without attention_dispatch.
+# Must match attention_dispatch.APPLIES_PREFIX_SEG_INFO; spelled out to avoid importing that module.
 APPLIES_PREFIX_SEG_INFO = "_unsloth_applies_prefix_seg_info"
 _APPLIED_CACHE = "_unsloth_prefix_seg_info_applied"
+_APPLIED_EPOCH = "_unsloth_prefix_seg_info_epoch"
+
+
+def _tree_namespace_epoch() -> int:
+    rl = sys.modules.get(__name__.rsplit(".", 2)[0] + ".models.rl")
+    epoch = getattr(rl, "_TREE_NAMESPACE_EPOCH", None)
+    return epoch[0] if isinstance(epoch, list) and epoch else 0
 
 
 def _running_forward(module):
-    """llama.running_forward without importing the model code: the class forward, and for a method
-    pre_patch gated, the wrapped fast forward only on modules marked by mark_unsloth_fast_path."""
+    """Mirrors llama.running_forward without importing the model code."""
     method = getattr(type(module), "forward", None)
     method = getattr(method, "__func__", method)
     if getattr(method, "_unsloth_gated", False):
@@ -101,19 +91,16 @@ def _decoder_layer_count(model):
 
 
 def prefix_seg_info_applied(model) -> bool:
-    """True only when the forward that runs on ``model`` applies ``prefix_seg_info``.
-
-    Other forwards drop it via ``**kwargs`` and leak completions across a group (0.02-0.04 nats, under
-    the 0.7-nat self-verify), so every decoder layer must run a forward marked by ``applies_prefix_seg_info``.
-    With none marked, the verified transformers-native families (prefix_grouper_hf) are wrapped.
-    """
+    """Every decoder layer must apply prefix_seg_info: other forwards drop it and leak across a group."""
     if model is None:
         return False
     declared = getattr(model, APPLIES_PREFIX_SEG_INFO, None)
     if isinstance(declared, bool):
         return declared
+    epoch = _tree_namespace_epoch()
     cached = getattr(model, _APPLIED_CACHE, None)
-    if isinstance(cached, bool):
+    # A compile since the check released the tree wrappers: check again.
+    if isinstance(cached, bool) and getattr(model, _APPLIED_EPOCH, epoch) == epoch:
         return cached
     applied = False
     try:
@@ -125,13 +112,13 @@ def prefix_seg_info_applied(model) -> bool:
             )
             applied = marked >= layers
             if not applied and marked == 0:
-                # transformers-native attention (FastModel families): route through the interface.
                 from .prefix_grouper_hf import enable_hf_prefix_seg_info
                 applied = enable_hf_prefix_seg_info(model, layers)
     except Exception:
         applied = False
     try:
         setattr(model, _APPLIED_CACHE, applied)
+        setattr(model, _APPLIED_EPOCH, epoch)
     except Exception:
         pass
     if not applied and os.environ.get("UNSLOTH_ENABLE_LOGGING", "0") in ("1", "True", "true"):
@@ -159,14 +146,12 @@ def tol_ok() -> float:
     return _TOL_OK
 
 
-# TOL_KILL or above means broken mask or isolation: unsafe forever. Between tol_ok and TOL_KILL, fall back for this shape only.
+# At or above this, mask or isolation is broken: unsafe forever; from tol_ok up to it, only this shape falls back.
 TOL_KILL = 1.5
 
 
 @dataclass
 class GroupLayout:
-    """Everything the GRPO forward needs to run + extract the shared-prefix path."""
-
     flat_ids: torch.Tensor  # [1, T]  (T == seg.T)
     position_ids: torch.Tensor  # [1, T]
     prefix_seg_info: PrefixSegInfo
@@ -178,7 +163,7 @@ class GroupLayout:
     L: int  # original padded seq length (input_ids.shape[1])
     W: int  # logits_to_keep + max_left_pad (scatter width)
     tok_r: float
-    # Self-verify key: structural class (_verify_signature), so shuffled group-size mixes share one check.
+    # Self-verify key: structural class, so shuffled group-size mixes share one check.
     signature: Tuple
     group_sizes: Tuple = ()  # (num_groups, sorted rows per group): the exact structure
 
@@ -193,8 +178,7 @@ class GroupLayout:
         logit_softcapping,
         temperature,
     ) -> torch.Tensor:
-        """hidden: [1, T, Hdim] (pre-lm_head hidden states, UNSLOTH_RETURN_HIDDEN_STATES=1).
-        Returns [total_rows, W] float32, byte-compatible with the packed path result."""
+        """hidden: [1, T, Hdim] pre-lm_head states; returns [total_rows, W] float32 like the packed path."""
         # In a sharded model hidden may live on the lm-head device.
         device = hidden.device
         pred_h = hidden[0, self.tgt_pred.to(device), :].unsqueeze(0)  # [1, N, Hdim]
@@ -219,8 +203,7 @@ class GroupLayout:
 
 
 def _build_groups(ids_cpu, real_cols_cpu, cstart_cpu, num_generations, total_rows):
-    """CPU mirror of the _pk_* partition: rows grouped by identical prompt (TRL shuffles at GA>1, so
-    rows need not be adjacent), groups in first-appearance order, rows in batch order."""
+    """Rows are grouped by identical prompt, not adjacency: TRL shuffles at GA>1."""
     G = num_generations
     if G is None or G < 2:
         return None
@@ -229,10 +212,10 @@ def _build_groups(ids_cpu, real_cols_cpu, cstart_cpu, num_generations, total_row
     for r in range(total_rows):
         cs = cstart_cpu[r]
         rc = real_cols_cpu[r]
-        p_cols = [c for c in rc if c < cs]  # real cols < cstart
+        p_cols = [c for c in rc if c < cs]
         if len(p_cols) == 0:
             return None
-        c_cols = [c for c in rc if c >= cs]  # the completion region packed scatters
+        c_cols = [c for c in rc if c >= cs]
         key = tuple(ids_cpu[r][c] for c in p_cols)
         entry = by_prompt.get(key)
         if entry is None:
@@ -248,17 +231,17 @@ def _build_groups(ids_cpu, real_cols_cpu, cstart_cpu, num_generations, total_row
             dict(
                 rows = entry["rows"],
                 P = len(key),
-                prefix_cols = entry["prefix_cols"],  # shared prompt real columns (first row)
+                prefix_cols = entry["prefix_cols"],
                 prefix_row = entry["rows"][0],
                 R_list = R_list,
-                suf_cols = entry["suf_cols"],  # per-row completion-region real columns
+                suf_cols = entry["suf_cols"],
             )
         )
     return groups
 
 
 def _verify_signature(num_groups, sizes) -> Tuple:
-    """Mask structure: multi-group and any singleton group; exact sizes are covered by the T envelope."""
+    """Exact sizes are left out: the T envelope covers them."""
     return ("pg", num_groups > 1, min(sizes) == 1)
 
 
@@ -276,8 +259,8 @@ def _tok_r(groups) -> float:
     for gm in groups:
         P = gm["P"]
         Rs = gm["R_list"]
-        tok_full += sum(P + r for r in Rs)  # G*P + sumR
-        tok_sp += P + sum(Rs)  # P + sumR
+        tok_full += sum(P + r for r in Rs)
+        tok_sp += P + sum(Rs)
     return (tok_full / tok_sp) if tok_sp else 1.0
 
 
@@ -292,13 +275,12 @@ def _build_group_layout_reference(
     max_segment_cap = None,
     real_mask = None,
 ):
-    """Token-level GroupLayout fallback for build_group_layout; prompts left-, completions right-padded."""
+    """Token-level fallback for build_group_layout; prompts left-padded, completions right-padded."""
     device = input_ids.device
     total_rows, L = input_ids.shape
     keep = _keep_mask(input_ids, pad_id, real_mask)
-    # Completion start column per row, matching create_completion_attention_mask / _pk_cstart.
+    # Must match create_completion_attention_mask / _pk_cstart.
     cstart = ((L - logits_to_keep) - left_pad_tokens_per_prompt).to(device = device, dtype = torch.long)
-    # GRPO rows are one contiguous real run; the O(B*L) scan is only a fallback.
     n_real = keep.sum(dim = 1)
     first = torch.argmax(keep.to(torch.int8), dim = 1)
     ar = torch.arange(L, device = device)
@@ -329,7 +311,7 @@ def _build_group_layout_reference(
     if groups is None:
         return None
 
-    # Sliding-window guard: a group's PG span is P + max(R), so fall back if it exceeds the window.
+    # A group's PG span is P + max(R): fall back if it exceeds the sliding window.
     if max_segment_cap is not None:
         for gm in groups:
             if gm["P"] + max(gm["R_list"]) > max_segment_cap:
@@ -337,7 +319,7 @@ def _build_group_layout_reference(
 
     tok_r = _tok_r(groups)
     if apply_tokr_gate and _not_worth_it(groups, tok_r):
-        return None  # low reuse -> not worth it; use the full-row packed path
+        return None
 
     group_specs = [(gm["P"], gm["R_list"]) for gm in groups]
     seg, group_meta = build_seg_info_multigroup(group_specs, device)
@@ -354,15 +336,15 @@ def _build_group_layout_reference(
         rows = gm["rows"]
         P = gm["P"]
         r0 = gm["prefix_row"]
-        prefix_cols = gm["prefix_cols"]  # ORIGINAL real prompt columns (len P) of row0
-        plast = meta["prefix_last_index"]  # base + P - 1
+        prefix_cols = gm["prefix_cols"]
+        plast = meta["prefix_last_index"]
         flat_src_rows.extend([r0] * P)
         flat_src_cols.extend(prefix_cols)
         pos_list.extend(range(P))
         for i, r in enumerate(rows):
             cols = gm["suf_cols"][i]
             r_i = len(cols)
-            s, e = meta["suffix_slices"][i]  # flat offsets [s, e)
+            s, e = meta["suffix_slices"][i]
             flat_src_rows.extend([r] * r_i)
             flat_src_cols.extend(cols)
             pos_list.extend(range(P, P + r_i))
@@ -370,22 +352,21 @@ def _build_group_layout_reference(
                 # Position 0 is predicted from the prefix's last token; j >= 1 from the previous suffix token.
                 pred = plast if j == 0 else (s + j - 1)
                 tgt_rows.append(r)
-                tgt_cols.append(cols[j])  # ORIGINAL padded column in row r
+                tgt_cols.append(cols[j])
                 tgt_pred.append(pred)
-                tgt_flat.append(s + j)  # flat index of the target token itself
+                tgt_flat.append(s + j)
 
     T = len(flat_src_rows)
     assert T == seg.T, f"flat stream len {T} != seg.T {seg.T}"
     fr = torch.tensor(flat_src_rows, device = device, dtype = torch.long)
     fc = torch.tensor(flat_src_cols, device = device, dtype = torch.long)
-    flat_ids = input_ids[fr, fc].unsqueeze(0)  # [1, T] (grad-safe gather)
+    flat_ids = input_ids[fr, fc].unsqueeze(0)
     position_ids = torch.tensor(pos_list, device = device, dtype = torch.long).unsqueeze(0)
 
     # cstart = (L - logits_to_keep) - left_pad, so max left pad comes from the host copy.
     max_left_pad = ((L - logits_to_keep) - min(cstart_cpu)) if total_rows else 0
     W = logits_to_keep + max_left_pad
 
-    # The logic is structural, so key on (num_groups, group_sizes), not exact lengths.
     grp_sizes = tuple(sorted(len(gm["R_list"]) for gm in groups))
     exact = (len(groups), grp_sizes)
     sig = _verify_signature(len(groups), grp_sizes)
@@ -433,8 +414,7 @@ def build_group_layout(
     max_segment_cap = None,
     real_mask = None,
 ):
-    """Shared-prefix GroupLayout, or None to fall back to the packed path; input_ids [B, L] with
-    left-padded prompts and right-padded completions; real_mask: TRL's attention mask; a real token may equal pad_id."""
+    """None means fall back to the packed path; real_mask is TRL's mask, as a real token may equal pad_id."""
     args = (input_ids, logits_to_keep, pad_id, num_generations, left_pad_tokens_per_prompt)
     kwargs = dict(
         apply_tokr_gate = apply_tokr_gate, max_segment_cap = max_segment_cap, real_mask = real_mask
@@ -459,7 +439,7 @@ def build_group_layout(
     device = input_ids.device
     total_rows, L = input_ids.shape
     G = num_generations
-    # Completion start column per row, matching create_completion_attention_mask / _pk_cstart.
+    # Must match create_completion_attention_mask / _pk_cstart.
     cstart = ((L - logits_to_keep) - lp).to(torch.long)
     host = torch.cat(
         [
@@ -519,7 +499,7 @@ def build_group_layout(
         groups.append(dict(P = P, R_list = R_sorted[k : k + n]))
         k += n
 
-    # Sliding-window guard: a group's PG span is P + max(R), so fall back if it exceeds the window.
+    # A group's PG span is P + max(R): fall back if it exceeds the sliding window.
     if max_segment_cap is not None:
         for gm in groups:
             if gm["P"] + max(gm["R_list"]) > max_segment_cap:
@@ -527,7 +507,7 @@ def build_group_layout(
 
     tok_r = _tok_r(groups)
     if apply_tokr_gate and _not_worth_it(groups, tok_r):
-        return None  # low reuse -> not worth it; use the full-row packed path
+        return None
 
     from .prefix_grouper_kernel import _labels_to_device, _seg_labels_host
 
@@ -593,12 +573,11 @@ def build_group_layout(
         T = T,
         T_pad = T_pad,
     )
-    flat_ids = input_ids[fr, fc].unsqueeze(0)  # [1, T] (grad-safe gather)
+    flat_ids = input_ids[fr, fc].unsqueeze(0)
 
     max_left_pad = int(host[:, L + 1].max().item())
     W = logits_to_keep + max_left_pad
 
-    # The logic is structural, so key on a structural class, not exact lengths or sizes.
     grp_sizes = tuple(sorted(len(gm["R_list"]) for gm in groups))
     exact = (num_groups, grp_sizes)
     sig = _verify_signature(num_groups, grp_sizes)

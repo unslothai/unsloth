@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import os
 import threading
 from pathlib import Path
 from typing import Literal, Optional, List
@@ -31,19 +32,20 @@ class TrainingConfig(BaseModel):
     model_config = ConfigDict(extra = "forbid", validate_assignment = True, defer_build = True)
 
     training_type: Literal["lora", "full"] = "lora"
-    max_seq_length: int = 2048
+    max_seq_length: int = Field(2048, ge = 1, le = 2_000_000)
     load_in_4bit: bool = True
     trust_remote_code: bool = False
     output_dir: Path = Path("./outputs")
-    num_epochs: int = 3
-    learning_rate: float = 2e-4
-    batch_size: int = 2
-    gradient_accumulation_steps: int = 4
-    warmup_steps: int = 5
-    max_steps: int = 0
-    save_steps: int = 0
-    weight_decay: float = 0.01
-    random_seed: int = 3407
+    num_epochs: int = Field(3, ge = 0, le = 1000)
+    learning_rate: float = Field(2e-4, gt = 0, lt = 1)
+    batch_size: int = Field(2, ge = 1, le = 4096)
+    gradient_accumulation_steps: int = Field(4, ge = 1, le = 4096)
+    warmup_steps: int = Field(5, ge = 0, le = 1_000_000)
+    # -1 is the Hugging Face "train by epochs" value that main accepted; keep it working like 0.
+    max_steps: int = Field(0, ge = -1, le = 1_000_000)
+    save_steps: int = Field(0, ge = 0, le = 1_000_000)
+    weight_decay: float = Field(0.01, ge = 0, le = 10)
+    random_seed: int = Field(3407, ge = 0, le = 2**32 - 1)
     packing: bool = False
     train_on_completions: bool = False
     gradient_checkpointing: Literal["unsloth", "true", "none"] = "unsloth"
@@ -69,9 +71,9 @@ class TrainingConfig(BaseModel):
 class LoraConfig(BaseModel):
     model_config = ConfigDict(extra = "forbid", validate_assignment = True, defer_build = True)
 
-    lora_r: int = 64
-    lora_alpha: int = 16
-    lora_dropout: float = 0.0
+    lora_r: int = Field(64, ge = 1, le = 16_384)
+    lora_alpha: int = Field(16, ge = 1, le = 32_768)
+    lora_dropout: float = Field(0.0, ge = 0, lt = 1)
     target_modules: str = "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj"
     vision_all_linear: bool = False
     use_rslora: bool = False
@@ -87,7 +89,9 @@ class LoggingConfig(BaseModel):
     model_config = ConfigDict(extra = "forbid", validate_assignment = True, defer_build = True)
 
     enable_wandb: bool = False
-    wandb_project: str = "unsloth-training"
+    wandb_project: str = Field(
+        default_factory = lambda: os.environ.get("WANDB_PROJECT") or "unsloth-training"
+    )
     wandb_token: Optional[str] = None
     enable_tensorboard: bool = False
     tensorboard_dir: str = "runs"
@@ -123,6 +127,10 @@ class Config(BaseModel):
                     errors.append(f"  - {flag}: {err.get('msg', 'invalid value')}")
         if errors:
             raise ConfigError("\n".join(["Invalid command line options:", *errors]))
+        if kwargs.get("local_dataset") is not None and kwargs.get("dataset") is None:
+            self.data.dataset = None
+        elif kwargs.get("dataset") is not None and kwargs.get("local_dataset") is None:
+            self.data.local_dataset = None
         # --target-modules beats the config's vision_all_linear unless --vision-all-linear is passed.
         if (
             split_target_modules(kwargs.get("target_modules"))

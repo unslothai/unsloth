@@ -14,7 +14,7 @@ export function canReorderPromptQueueRange(
   return fromIndex >= activeIndex && toIndex >= activeIndex;
 }
 
-/** `toIndex` is read off the original array, matching how a dragged row reads on screen. */
+/** toIndex indexes the original array. */
 export function reorderPromptQueueItems<T>(
   items: readonly T[],
   fromIndex: number,

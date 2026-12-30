@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Context parallelism for GRPO's hidden-state forward: only the last hidden state is gathered, and only
-where nothing else can see the others (CPU, gloo, 2 ranks, through the installed GRPO wrapper)."""
-
 import os
 import tempfile
 import threading
@@ -24,8 +21,6 @@ WORLD = 2
 
 
 class _Decoder(torch.nn.Module):
-    """Causal toy decoder with three hidden states (embeddings, two layers); one gather stands in for attention."""
-
     def __init__(self):
         super().__init__()
         torch.manual_seed(0)
@@ -61,8 +56,6 @@ class _Decoder(torch.nn.Module):
 
 
 class _LM(torch.nn.Module):
-    """HF-style CausalLM: reads the decoder's last state, hands its hidden_states on (identity head)."""
-
     def __init__(self, decoder):
         super().__init__()
         self.model = decoder
@@ -87,8 +80,6 @@ class _LM(torch.nn.Module):
 
 
 class _ConsumingLM(torch.nn.Module):
-    """Reads an intermediate state inside its own forward; optionally refuses the one-position limiter."""
-
     def __init__(
         self,
         decoder,
@@ -119,8 +110,6 @@ class _ConsumingLM(torch.nn.Module):
 
 
 class _DroppingLM(torch.nn.Module):
-    """Accepts the limiter but never returns hidden states: the wrapper re-runs it for real logits."""
-
     def __init__(self, decoder):
         super().__init__()
         self.model = decoder
@@ -141,8 +130,6 @@ class _DroppingLM(torch.nn.Module):
 
 
 class _MappingLM(torch.nn.Module):
-    """No logits limiter, returns a plain dict: getattr finds no hidden states, so the caller gets the mapping."""
-
     def __init__(self, decoder):
         super().__init__()
         self.model = decoder
@@ -156,7 +143,7 @@ class _MappingLM(torch.nn.Module):
         outputs = self.model(input_ids = input_ids, output_hidden_states = output_hidden_states)
         return {"logits": outputs.last_hidden_state, "hidden_states": outputs.hidden_states}
 
-    # Claims passthrough (wrongly for the mapping): the wrapper itself must still not hand back a cut tuple.
+    # Deliberately wrong claim for the mapping: the wrapper must still not return a cut tuple.
     forward._unsloth_cp_hidden_states_passthrough = True
 
 
@@ -229,17 +216,15 @@ def _run(case):
 
 def _last_only(env):
     lm, decoder = env.attach(_LM)
-    # The stand-in attention gather plus the last state: 1 hidden-state gather instead of 3.
+    # Two gathers: the stand-in attention and the last hidden state.
     out = lm(input_ids = env.ids)
     assert len(env.calls) == 2, env.calls
     torch.testing.assert_close(out.logits, env.full.last_hidden_state, rtol = 1e-5, atol = 1e-6)
     assert out.hidden_states is None
-    # An ordinary forward afterwards gathers every state again.
     del env.calls[:]
     every = decoder(input_ids = env.ids, output_hidden_states = True)
     assert len(env.calls) == 4, env.calls
     env.assert_states(every.hidden_states)
-    # A caller that asks for the hidden states itself is not scoped.
     del env.calls[:]
     lm(input_ids = env.ids, output_hidden_states = True)
     assert len(env.calls) == 4, env.calls
@@ -250,7 +235,6 @@ def test_grpo_wrapper_gathers_only_the_last_state():
 
 
 def _other_thread(env):
-    # Finding 1: another thread's decoder forward, overlapping the GRPO forward, keeps every state.
     lm, _ = env.attach(_LM)
     other = env.plain_decoder()
     seen = []
@@ -274,8 +258,6 @@ def test_scope_does_not_leak_to_another_thread():
 
 
 def _nested_decoder(env):
-    # Finding 2: a different decoder called on the same thread inside the GRPO forward (a nested policy or
-    # reference forward) keeps every state.
     lm, _ = env.attach(_LM)
     other = env.plain_decoder()
     seen = []
@@ -292,9 +274,7 @@ def test_scope_does_not_reach_a_nested_decoder():
 
 
 def _helper_calls_the_same_decoder(env):
-    # A helper the audited forward runs before its own decoder call calls that same decoder and reads an
-    # intermediate state: it gets every state (it must not claim the truncation meant for the direct call),
-    # and the forward's own result stays right.
+    # The helper's earlier call must not claim the truncation meant for the direct call.
     lm, decoder = env.attach(_LM)
     seen = []
     lm.before = lambda: seen.append(
@@ -303,7 +283,6 @@ def _helper_calls_the_same_decoder(env):
     out = lm(input_ids = env.ids)
     torch.testing.assert_close(seen[0], env.full.hidden_states[1], rtol = 1e-5, atol = 1e-6)
     torch.testing.assert_close(out.logits, env.full.last_hidden_state, rtol = 1e-5, atol = 1e-6)
-    # Without the helper the direct call still gathers the last state alone.
     lm.before = None
     del env.calls[:]
     lm(input_ids = env.ids)
@@ -315,8 +294,7 @@ def test_helper_calling_the_same_decoder_first_gets_every_state():
 
 
 def _later_hook(env, ranks):
-    # Finding 4: a forward hook registered after the CP hook reads states by index; a hook on one rank only
-    # must not make the peers enter different gathers.
+    # A hook on one rank only must not make peers enter different gathers.
     lm, decoder = env.attach(_LM)
     seen = []
     if env.rank in ranks:
@@ -339,8 +317,7 @@ def test_later_decoder_hook_on_one_rank_keeps_ranks_in_step():
 
 
 def _rank_local_verdict(env, kind):
-    # The forward audit and the caller's own request are rank-local: a transparent wrapper or a config flag
-    # on rank 0 alone must not make rank 0 skip the vote its peer enters (a collective mismatch / hang).
+    # A rank-local verdict must not make one rank skip the vote its peer enters.
     cls = _LM
     if env.rank == 0 and kind == "wrapper":
         import functools
@@ -356,10 +333,8 @@ def _rank_local_verdict(env, kind):
     if env.rank == 0 and kind == "config":
         lm.config = types.SimpleNamespace(output_hidden_states = True)
     out = lm(input_ids = env.ids)
-    # Both ranks keep every state: the stand-in attention gather plus all three hidden states.
     assert len(env.calls) == 4, env.calls
     torch.testing.assert_close(out.logits, env.full.last_hidden_state, rtol = 1e-5, atol = 1e-6)
-    # The ranks stay in step afterwards.
     flag = torch.ones(1)
     dist.all_reduce(flag)
     assert flag.item() == WORLD
@@ -372,8 +347,6 @@ def test_rank_local_forward_verdict_keeps_ranks_in_step(kind, monkeypatch):
 
 
 def _consuming(env, refuse_limiter):
-    # Findings 5 and 6: a forward that reads an intermediate state before returning, on the first attempt and
-    # on the retry without the limiter.
     lm, _ = env.attach(_ConsumingLM, refuse_limiter = refuse_limiter)
     out = lm(input_ids = env.ids)
     torch.testing.assert_close(lm.probe, env.full.hidden_states[1], rtol = 1e-5, atol = 1e-6)
@@ -389,10 +362,9 @@ def test_limiter_retry_reading_an_intermediate_state_gets_it():
 
 
 def _logits_width(env):
-    # Finding 3: the re-run for real logits uses the caller's arguments, so it gathers no hidden states.
     lm, _ = env.attach(_DroppingLM)
     out = lm(input_ids = env.ids)
-    # First attempt: attention + last state; re-run without output_hidden_states: attention + last state.
+    # Four gathers: attention and last state, in the first attempt and again in the re-run.
     assert len(env.calls) == 4, env.calls
     assert out.logits.shape == env.full.last_hidden_state.shape
     torch.testing.assert_close(out.logits, env.full.last_hidden_state, rtol = 1e-5, atol = 1e-6)
@@ -403,7 +375,6 @@ def test_logits_width_rerun_uses_the_callers_arguments():
 
 
 def _mapping(env):
-    # Finding 7: the no-limiter fallback hands the forward's own mapping back: never with cut hidden states.
     lm, _ = env.attach(_MappingLM)
     out = lm(input_ids = env.ids)
     env.assert_states(out["hidden_states"])
@@ -440,7 +411,7 @@ def test_passthrough_audit():
             states = list(outputs.values)
             return states[0]
 
-    # Output methods hand the hidden-state tuple on indirectly: never audited as a passthrough.
+    # Output methods pass the tuple on indirectly: never audited as a passthrough.
     assert not cp._decoder_output_passthrough(_TupleLM.forward, attrs)
     assert not cp._decoder_output_passthrough(_ValuesLM.forward, attrs)
     from transformers.models.llama.modeling_llama import LlamaForCausalLM
@@ -451,7 +422,7 @@ def test_passthrough_audit():
 
 
 def test_hidden_states_keyword_into_another_call_is_not_a_passthrough():
-    # hidden_states = outputs.hidden_states counts as handing the tuple on only into the returned ModelOutput.
+    # Passing hidden_states on counts only into the returned ModelOutput.
     attrs = frozenset({"model"})
 
     class _KeywordConsumerLM:
@@ -524,7 +495,6 @@ def test_unknown_forward_wrapper_is_not_a_passthrough(monkeypatch):
         return wrapper
 
     assert _find_decoder(monkeypatch, _LM.forward) is not None
-    # The innermost forward is a clean passthrough; the wrapper reads an intermediate state.
     assert _find_decoder(monkeypatch, reading(_LM.forward)) is None
 
     # A marker copied outward by functools.wraps does not vouch for the wrapper.
@@ -537,8 +507,6 @@ def test_unknown_forward_wrapper_is_not_a_passthrough(monkeypatch):
 
 
 def test_transformers_causal_lm_forwards_keep_the_truncation(monkeypatch):
-    # The real decorators (can_return_tuple, deprecate_kwarg) are known wrappers: these CausalLMs still
-    # gather only the last hidden state.
     from transformers.models.gemma3.modeling_gemma3 import Gemma3ForCausalLM
     from transformers.models.gemma.modeling_gemma import GemmaForCausalLM
     from transformers.models.llama.modeling_llama import LlamaForCausalLM
@@ -558,8 +526,7 @@ def test_transformers_causal_lm_forwards_keep_the_truncation(monkeypatch):
 
 
 def test_unsloth_marked_forward_keeps_the_truncation(monkeypatch):
-    # Unsloth's own CausalLM forward is marked (its return_dict = False branch slices outputs[1:], which
-    # the audit alone would refuse).
+    # Unsloth's forward needs its marker: the audit alone refuses its outputs[1:] slice.
     from unsloth.models.llama import CausalLM_fast_forward, LlamaModel_fast_forward_inference
 
     forward = CausalLM_fast_forward(LlamaModel_fast_forward_inference)
@@ -569,7 +536,7 @@ def test_unsloth_marked_forward_keeps_the_truncation(monkeypatch):
 
 
 def test_slice_of_the_output_is_not_a_passthrough():
-    # outputs[1:] is the hidden-state tuple (and more): a consumer of the slice may read any state.
+    # outputs[1:] includes the hidden states, so a consumer may read any of them.
     class _SliceLM:
         def forward(
             self,
@@ -586,7 +553,6 @@ def test_slice_of_the_output_is_not_a_passthrough():
 
 
 class _Accepted:
-    # The allowlisted shape: every other forward below differs from it in one use of the decoder output.
     def forward(
         self,
         input_ids = None,

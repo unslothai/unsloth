@@ -3,22 +3,13 @@
 
 import type { SelectOption } from "./nvfp4-options.ts";
 
-/**
- * The backend's `precision_options` (media status and download plan): each explicit transformer scheme mapped to the
- * reason this family or card refuses it (a family deny such as Wan NVFP4's failed accuracy gate, or a failed kernel
- * probe such as rowwise FP8 on Windows), or null when nothing known rules it out. Absent on an older backend.
- */
 export type PrecisionOptions = Record<string, string | null | undefined> | null | undefined;
 
-function deniedReason(value: string, denials: PrecisionOptions): string | null {
+export function deniedReason(value: string, denials: PrecisionOptions): string | null {
   const reason = denials?.[value.trim().toLowerCase()];
   return typeof reason === "string" && reason.trim() ? reason.trim() : null;
 }
 
-/**
- * Disable each option the backend refuses, with its reason. The backend's reason replaces the NVFP4 switch hint: with
- * the switch off it only reports a measured failure (Wan NVFP4), which turning the switch on would not fix.
- */
 export function withPrecisionDenials(options: readonly SelectOption[], denials: PrecisionOptions): SelectOption[] {
   return options.map((option) => {
     const reason = deniedReason(option[0], denials);
@@ -26,24 +17,17 @@ export function withPrecisionDenials(options: readonly SelectOption[], denials: 
   });
 }
 
-/** A held pick the backend now refuses falls back to Auto instead of being sent and refused at load. */
 export function deniedSelectionFallback<T extends string>(value: T, denials: PrecisionOptions): T | "auto" {
   return deniedReason(value, denials) ? "auto" : value;
 }
 
-/** A download plan's denials, with the GPU selection ("auto" or a card index) the plan was made for. */
 export type PlannedPrecision = {
   gpu: string;
   options: PrecisionOptions;
-  /** The picked model (and its display id) the plan describes. */
+  encoderOptions?: PrecisionOptions;
   repos?: readonly (string | null | undefined)[];
 } | null;
 
-/**
- * Identity of the resident build, "none" when nothing is loaded. A plan's denials belong to the pick that planned
- * it: once the resident changes (that pick loaded, or the model was ejected or evicted) the page drops them, so an
- * ejected model's family limits never apply to the next pick.
- */
 export function precisionResidentKey(
   status:
     | { loaded?: boolean | null; repo_id?: string | null; transformer_quant?: string | null; family?: string | null }
@@ -54,17 +38,11 @@ export function precisionResidentKey(
   return JSON.stringify([status.repo_id ?? null, status.family ?? null, status.transformer_quant ?? null]);
 }
 
-/** The GPU selection a request carries: its first explicit card, else "auto". */
 export function gpuSelectionKey(gpuIds: readonly number[] | null | undefined): string {
   return gpuIds && gpuIds.length > 0 ? String(gpuIds[0]) : "auto";
 }
 
-/**
- * The denials that describe the next load on `targetGpu`. A plan for that selection describes the pick in flight, so
- * it wins unless it is for the resident model itself (then the loaded build's status is the authority). Otherwise the
- * loaded build's apply when that load targets the resident's card (Auto, or the physical card the status judged them
- * on). A kernel-probe failure is per card, and a family refusal is per model: neither may leak to another.
- */
+/** Denials must not leak across cards (kernel probe) or models (family refusal). */
 export function activePrecisionDenials(
   status:
     | {
@@ -78,7 +56,13 @@ export function activePrecisionDenials(
     | undefined,
   planned: PlannedPrecision,
   targetGpu = "auto",
+  restoredModel: string | null = null,
 ): PrecisionOptions {
+  // A recipe waits for its own model: the loaded one must not judge it.
+  if (restoredModel) {
+    const own = (planned?.repos ?? []).some((repo) => repo?.toLowerCase() === restoredModel.toLowerCase());
+    return own && planned?.gpu === targetGpu ? (planned.options ?? null) : null;
+  }
   const resident = status?.loaded ? [status.repo_id, status.display_repo_id].filter(Boolean) : [];
   const plannedForResident = (planned?.repos ?? []).some((repo) => repo && resident.includes(repo));
   if (planned && planned.gpu === targetGpu && !plannedForResident) return planned.options ?? null;
@@ -87,4 +71,27 @@ export function activePrecisionDenials(
   if (status?.loaded && status.precision_options && residentTarget) return status.precision_options;
   if (planned && planned.gpu === targetGpu) return planned.options ?? null;
   return null;
+}
+
+export function activeEncoderDenials(
+  status: (Parameters<typeof activePrecisionDenials>[0] & { text_encoder_options?: PrecisionOptions }) | null | undefined,
+  planned: PlannedPrecision,
+  targetGpu = "auto",
+  restoredModel: string | null = null,
+): PrecisionOptions {
+  return activePrecisionDenials(
+    status && { ...status, precision_options: status.text_encoder_options },
+    planned && { ...planned, options: planned.encoderOptions },
+    targetGpu,
+    restoredModel,
+  );
+}
+
+export function encoderChoiceHints(denials: PrecisionOptions, nvfp4Enabled: boolean): string {
+  const hints: [value: string, text: string][] = [
+    ["fp8", " FP8 (storage) works with CPU offload."],
+    ["fp8_dynamic", " FP8 (compute) needs an RTX 40 series or newer."],
+    ["nvfp4", nvfp4Enabled ? " NVFP4 is the smallest." : ""],
+  ];
+  return hints.map(([value, text]) => (deniedReason(value, denials) ? "" : text)).join("");
 }

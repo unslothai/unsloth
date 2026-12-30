@@ -44,6 +44,16 @@ def load(zoo_dir):
     return engine, loaded["fsdp2_native"], loaded["_layer_major_fsdp2"]
 
 
+def init_gloo():
+    """Loads the guard by path: this worker stubs the unsloth package rather than importing it."""
+    path = os.path.join(ROOT, "unsloth", "_gloo_worker_threads.py")
+    spec = importlib.util.spec_from_file_location("_lmfsdp2_gloo_worker_threads", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.limit_gloo_worker_threads()
+    dist.init_process_group("gloo", timeout = datetime.timedelta(seconds = 300))
+
+
 def build(
     native,
     kind,
@@ -391,7 +401,7 @@ def max_diff(a, b):
 
 def main(zoo_dir):
     torch.set_num_threads(1)
-    dist.init_process_group("gloo", timeout = datetime.timedelta(seconds = 300))
+    init_gloo()
     sys.path.insert(0, zoo_dir)
     engine, native, lmf = load(zoo_dir)
     rank = dist.get_rank()

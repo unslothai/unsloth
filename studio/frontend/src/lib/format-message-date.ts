@@ -4,7 +4,6 @@
 import type { Locale } from "@/i18n/messages";
 import { displayDay, withTimeFormat } from "./time-format.ts";
 
-/** "Today, 4:45 AM", "Yesterday, 9:12 PM", then the date, with the year only when it differs. */
 export function formatMessageDate(
   createdAt: number,
   now: number,
@@ -40,10 +39,7 @@ export function formatMessageDate(
   );
 }
 
-/**
- * The full date for tooltips: dateStyle "full" spelled out, plus the zone ("GMT+8", "UTC"), so a
- * browser that reports UTC is visible. dateStyle/timeStyle cannot be combined with timeZoneName.
- */
+/** dateStyle/timeStyle cannot be combined with timeZoneName. */
 export function formatFullMessageDate(
   createdAt: number,
   locale: Locale,

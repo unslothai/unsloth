@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An audio runtime that dies or goes silent mid-request is a 500 with code runtime_stopped, from
-the backend through the worker and orchestrator to the route, instead of "Could not reach an
-upstream service"."""
-
 from __future__ import annotations
 
 import asyncio
@@ -157,7 +153,7 @@ def test_the_worker_sends_the_code_and_the_orchestrator_rebuilds_it(monkeypatch)
     error = rebuilt(sent)
     assert error.status == 500 and af.failure_of(error).code == "runtime_stopped"
     assert af.failure_of(rebuilt({**sent, "failure": {**sent["failure"], "code": "bogus"}})) is None
-    # Without the code in the known set the parent drops it (the commit this test pins).
+    # A code outside the known set is dropped by the parent.
     monkeypatch.setattr(af, "_CODES", af._CODES - {"runtime_stopped"})
     assert af.failure_of(rebuilt(sent)) is None
 

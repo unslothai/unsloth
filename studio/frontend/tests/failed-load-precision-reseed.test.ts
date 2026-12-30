@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A refused FP8 load keeps the resident BF16 build, so its record key does not move: without a failure nonce the
-// Precision select kept showing FP8 while Generate ran BF16 (NVIDIA feedback p.6, p.23).
+// A refused FP8 load leaves the record key unchanged, so a failure nonce is needed.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -43,9 +42,9 @@ for (const [page, path] of [
     assert.match(src, /\}, \[resolvedKey, failedLoadReseed\]\);/);
     const effect = src.slice(src.indexOf("const action = reseedAction(status, record != null, afterFailedLoad);"));
     const autoBranch = effect.slice(0, effect.indexOf("return;"));
-    for (const setter of ["setTransformerQuant", "setMemoryMode", "setAttentionBackend", "setInt8Attention"]) {
+    for (const setter of ["setMemoryMode", "setAttentionBackend", "setInt8Attention"]) {
       assert.match(autoBranch, new RegExp(`${setter}\\("auto"\\)`));
     }
-    if (page === "images") assert.match(autoBranch, /setTextEncoderQuant\("auto"\)/);
+    assert.match(autoBranch, /reseedPrecision\(\{ transformerQuant: "auto", textEncoderQuant: "auto" \}, afterFailedLoad\)/);
   });
 }

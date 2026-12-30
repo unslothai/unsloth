@@ -1,0 +1,685 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+
+import importlib.util
+import os
+import sys
+import types
+
+import pytest
+import torch
+
+_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "unsloth",
+    "models",
+    "_block_compile.py",
+)
+_SPEC = importlib.util.spec_from_file_location("_ublock_compile_cg_payback", _PATH)
+bc = importlib.util.module_from_spec(_SPEC)
+sys.modules[_SPEC.name] = bc
+_SPEC.loader.exec_module(bc)
+
+
+@pytest.fixture(autouse = True)
+def _clean(monkeypatch):
+    for key in (
+        "UNSLOTH_BLOCK_COMPILE",
+        "UNSLOTH_COMPILE_DISABLE",
+        "UNSLOTH_FORCE_FLOAT32",
+        "UNSLOTH_BLOCK_CUDAGRAPHS",
+    ):
+        monkeypatch.delenv(key, raising = False)
+    monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
+    # raising = False: without the verdict, tests fail on behaviour, not on a missing name.
+    monkeypatch.setattr(bc, "_SHAPE_PAYBACK", 1.3, raising = False)
+    monkeypatch.setattr(bc, "_TRAINER", [None], raising = False)
+    costs = {"compile": 0.0, "earlier": 0.0, "started": None, "graphs": 0, "seconds": 0.0}
+    monkeypatch.setattr(bc, "_GRAPH_COSTS", costs, raising = False)
+
+
+def _blocks(
+    monkeypatch,
+    n = 2,
+    host = 2e-3,
+    gpu = 1e-3,
+):
+    calls = []
+
+    def fake_compile(fn, **kwargs):
+        tag = "graphs" if kwargs.get("options", {}).get("triton.cudagraphs") else "plain"
+
+        def run(*args, **kw):
+            calls.append(tag)
+            return fn(*args, **kw)
+
+        return run
+
+    monkeypatch.setattr(torch, "compile", fake_compile)
+    monkeypatch.setattr(bc, "_auto_static_reason", lambda layer, hs: None)
+    monkeypatch.setattr(bc, "_auto_time", lambda call, device: (call(), host, gpu))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (40 << 30, 80 << 30))
+
+    class PaybackDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(8, 8)
+
+        def forward(self, hidden_states, **kwargs):
+            return self.proj(hidden_states)
+
+    bc._wrap(PaybackDecoderLayer, dict(bc._COMPILE_OPTIONS))
+    return torch.nn.ModuleList([PaybackDecoderLayer() for _ in range(n)]).train(), calls
+
+
+def _step(
+    layers,
+    calls,
+    length = 128,
+    checkpoint = False,
+):
+    calls.clear()
+    h = torch.randn(2, length, 8, requires_grad = True)
+    for layer in layers:
+        if checkpoint:
+            h = torch.utils.checkpoint.checkpoint(layer, h, use_reentrant = True)
+        else:
+            h = layer(h)
+    h.sum().backward()
+    return set(calls)
+
+
+def _trainer(
+    monkeypatch,
+    steps,
+    ga = 1,
+):
+    trainer = types.SimpleNamespace(
+        state = types.SimpleNamespace(max_steps = steps, global_step = 0),
+        args = types.SimpleNamespace(gradient_accumulation_steps = ga),
+    )
+    monkeypatch.setattr(bc, "_TRAINER", [lambda: trainer], raising = False)
+    return trainer
+
+
+@pytest.mark.parametrize("checkpoint", [False, True])
+def test_long_run_records_and_short_run_stays_plain(monkeypatch, checkpoint):
+    # 2 blocks x 2 graphs x 12 ms to record; a pass saves 2 x 1.2 ms: pays past ~22 passes.
+    for steps, expected in ((400, "on"), (15, "off")):
+        monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
+        trainer = _trainer(monkeypatch, steps)
+        layers, calls = _blocks(monkeypatch)
+        for _ in range(8):
+            out = _step(layers, calls, checkpoint = checkpoint)
+            trainer.state.global_step += 1
+        auto = bc._CUDAGRAPH_STATE["auto"]
+        assert auto["phase"] == expected, auto
+        assert out == ({"graphs"} if expected == "on" else {"plain"})
+    assert auto["why"] == bc._SHORT_RUN_WHY
+    assert not bc.graph_buckets_wanted()
+
+
+def test_compile_time_counts_against_a_short_run(monkeypatch):
+    _trainer(monkeypatch, 400)
+    bc._GRAPH_COSTS["compile"] = 5.0
+    layers, calls = _blocks(monkeypatch)
+    for _ in range(5):
+        _step(layers, calls)
+    assert bc._CUDAGRAPH_STATE["auto"]["why"] == bc._SHORT_RUN_WHY
+
+
+def test_a_warm_compile_cache_does_not_hide_the_cost_of_another_region(monkeypatch):
+    # 2 blocks save 2.4 ms a pass: 1.9 s over 800, less than the 2000 launches of 2 ms a new region takes.
+    for steps, expected in ((800, "off"), (4000, "on")):
+        monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
+        _trainer(monkeypatch, steps)
+        bc._GRAPH_COSTS["compile"] = 0.5
+        layers, calls = _blocks(monkeypatch)
+        for _ in range(5):
+            _step(layers, calls)
+        assert bc._CUDAGRAPH_STATE["auto"]["phase"] == expected
+
+
+def test_every_shape_is_recorded_once_graphs_are_on(monkeypatch):
+    # A shape left without graphs would need plain memory next to the graph pool.
+    trainer = _trainer(monkeypatch, 600)
+    layers, calls = _blocks(monkeypatch)
+    for i in range(80):
+        out = _step(layers, calls, 192 if i in (50, 70) else 128)
+        if i >= 40:
+            assert out == {"graphs"}
+        trainer.state.global_step += 1
+    assert bc._CUDAGRAPH_STATE["off"] is None
+
+
+def _plan(
+    monkeypatch,
+    uses,
+    blocks,
+    saving,
+    passes_left,
+    compile_s = 0.0,
+    moe = False,
+):
+    layers = [torch.nn.Linear(1, 1) for _ in range(blocks)]
+    plan = bc._CUDAGRAPH_STATE["plan"]
+    plan["layers"].update(layers)
+    plan.update(seen = sum(uses.values()), uses = dict(uses))
+    plan["first"] = {shape: (lambda: layers[0]) for shape in uses}
+    monkeypatch.setattr(bc, "_moe_layer", lambda layer: moe)
+    monkeypatch.setattr(bc, "_forwards_left", lambda: passes_left)
+    bc._GRAPH_COSTS["compile"] = compile_s
+    bc._CUDAGRAPH_STATE["auto"].update(saving = saving, device = torch.device("cuda:0"))
+    return plan, layers
+
+
+def test_shapes_seen_once_count_as_cost(monkeypatch):
+    # 240 passes left: the common shape gains about 0.4 s, each shape costs 1.3 x 0.048 s.
+    uses = {(2, 128, 8): 18, (2, 192, 8): 1, (2, 160, 8): 1}
+    _plan(monkeypatch, uses, 2, 1e-3, 240)
+    assert bc._run_pays_for_graphs()
+    _plan(monkeypatch, {**uses, **{(2, 224 + 32 * i, 8): 1 for i in range(8)}}, 2, 1e-3, 240)
+    assert not bc._run_pays_for_graphs()
+
+
+_DENSE = dict(blocks = 28, saving = 1.4e-3, compile_s = 11.4)
+_MOE = dict(blocks = 24, saving = 1.2 * 5.1e-3, compile_s = 40.7, moe = True)
+
+
+@pytest.mark.parametrize(
+    "uses, run",
+    [
+        ([7, 6, 5, 4, 3, 3, 2, 1, 1], _DENSE),
+        ([121, 56, 37, 17, 8], _MOE),
+        ([36, 32, 29, 26, 25, 17, 17, 13, 13, 11, 9, 8, 4], _MOE),
+    ],
+)
+@pytest.mark.parametrize("steps, on", [(60, False), (400, True)])
+def test_one_rule_decides_dense_and_moe_runs_as_measured(monkeypatch, uses, run, steps, on):
+    shapes = {(1, 64 * (i + 1), 1024, 5): n for i, n in enumerate(uses)}
+    _plan(monkeypatch, shapes, passes_left = 4 * (steps - 3), **run)
+    assert bc._run_pays_for_graphs() is on
+
+
+def test_only_the_recording_cost_carries_the_margin(monkeypatch):
+    # The payback margin is on recording cost only, not on compiling.
+    uses = {(2, 64 * (i + 1), 1024): n for i, n in enumerate([7, 6, 4, 4, 3, 3, 2, 1, 1, 1])}
+    run = dict(blocks = 28, saving = 1.221e-3, compile_s = 29.5)
+    for steps, on in ((120, False), (270, True)):
+        _plan(monkeypatch, uses, passes_left = 4 * steps - 32, **run)
+        assert bc._run_pays_for_graphs() is on
+
+
+@pytest.mark.parametrize("moe", [False, True])
+def test_graphs_need_room_for_the_pool_and_the_margin(monkeypatch, moe):
+    gb = 2**30
+    small, large = (1, 512, 1024, 5), (1, 1024, 1024, 5)
+    plan, layers = _plan(monkeypatch, {small: 9, large: 9}, 24, 1.0, 10000, moe = moe)
+    plan["saved_per_token"] = 60_000
+    plan["kept_layers"].update(layers)
+    pool = bc._graph_pool_bytes({small, large})
+    assert pool == bc._graph_pool_bytes({large}) == 2 * bc._graph_pool_bytes({small})
+    assert 1.2 * gb < pool < 2.2 * gb
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 0)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: 0)
+    auto = bc._CUDAGRAPH_STATE["auto"]
+    for free, phase in (
+        (3, "off"),
+        (8, "probe"),
+    ):  # the margin is 2.4 GiB: 3 GiB cover it only without the pool
+        monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (free * gb, 24 * gb))
+        auto.update(phase = "probe", why = None, decision = None, detail = "")
+        bc._auto_settle(auto)
+        assert auto["phase"] == phase
+        assert auto["decision"] == (None if phase == "off" else "on")
+    plan["kept_layers"].clear()  # every layer checkpointed: one layer's saved tensors at a time
+    assert bc._graph_pool_bytes({large}) < pool / 5
+
+
+def test_saved_bytes_are_measured_on_plain_grad_calls_only(monkeypatch):
+    allocated = [0]
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: allocated[0])
+    plan, layer = bc._CUDAGRAPH_STATE["plan"], torch.nn.Linear(1, 1)
+    x = types.SimpleNamespace(
+        is_cuda = True, device = torch.device("cuda:0"), shape = (2, 8, 4), dim = lambda: 3
+    )
+
+    def call():
+        allocated[0] += 1600
+
+    with torch.no_grad():
+        bc._measure_saved(layer, x, call)
+    assert plan["saved_per_token"] == 0
+    bc._measure_saved(layer, x, call)
+    assert plan["saved_per_token"] == 100 and layer in plan["kept_layers"]
+
+
+def test_the_allocator_is_read_once_per_block(monkeypatch):
+    reads = []
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: reads.append(1) or 0)
+    layers = [torch.nn.Linear(1, 1) for _ in range(4)]
+
+    def row(tokens):
+        return types.SimpleNamespace(
+            is_cuda = True,
+            device = torch.device("cuda:0"),
+            shape = (1, tokens, 4),
+            dim = lambda: 3,
+        )
+
+    ran = []
+    for tokens in (300, 300, 500, 200, 200):
+        for layer in layers:
+            bc._measure_saved(layer, row(tokens), lambda: ran.append(1))
+    # Every block once, and the first block again for the shorter row: two reads each.
+    assert len(ran) == 20 and len(reads) == 2 * (4 + 1)
+    assert set(bc._CUDAGRAPH_STATE["plan"]["kept_layers"]) == set(layers)
+
+
+def test_blocks_are_counted_as_layers_when_a_shape_starts_at_the_last_layer():
+    layers = [torch.nn.Linear(1, 1) for _ in range(4)]
+    # Kept layers are planned from the end: at first only the last layer runs outside a checkpoint.
+    bc._note_shape_use(layers[-1], "a")
+    for shape in ("b", "a", "a", "b"):
+        for layer in layers:
+            bc._note_shape_use(layer, shape)
+    assert len(bc._CUDAGRAPH_STATE["plan"]["layers"]) == 4
+
+
+def test_payback_zero_records_every_shape(monkeypatch):
+    monkeypatch.setattr(bc, "_SHAPE_PAYBACK", 0.0)
+    _trainer(monkeypatch, 5)
+    layers, calls = _blocks(monkeypatch)
+    for _ in range(6):
+        out = _step(layers, calls)
+    assert out == {"graphs"}
+
+
+def test_a_freed_block_does_not_break_the_estimate(monkeypatch):
+    shape = (2, 128, 8)
+    plan, _ = _plan(monkeypatch, {shape: 10}, 2, 1e-3, 240, moe = True)
+    plan["first"][shape] = lambda: None
+    assert bc._shape_gain(shape)[1] == pytest.approx(4 * bc._GRAPH_SECONDS[bc._FAST_RECORD])
+
+
+def test_measured_capture_time_replaces_the_prior(monkeypatch):
+    shape, other = (2, 128, 8), (2, 192, 8)
+    _plan(monkeypatch, {shape: 10}, 2, 1e-3, 240)
+    prior = bc._GRAPH_SECONDS[bc._FAST_RECORD]
+    assert bc._shape_gain(shape) == pytest.approx((238 * 2e-3, 4 * prior))
+    bc._GRAPH_COSTS.update(graphs = 10, seconds = 0.5)
+    assert bc._shape_gain(shape)[1] == pytest.approx(4 * 0.05)
+    monkeypatch.setattr(bc, "_auto_world", lambda: 2)
+    assert bc._shape_gain(shape)[1] == pytest.approx(4 * 0.05)  # one shape: ranks record together
+    layers = _plan(monkeypatch, {shape: 10, other: 1}, 2, 1e-3, 240)[1]
+    assert bc._shape_gain(shape)[1] == pytest.approx(2 * 4 * 0.05)
+    assert bc._shape_gain(other)[0] == 0  # seen once: may never come back
+    monkeypatch.setattr(bc, "_moe_layer", lambda layer: True)
+    layers[0].gradient_checkpointing = True  # a recomputed MoE block takes three graphs
+    assert bc._shape_gain(shape)[1] == pytest.approx(2 * 6 * 0.05)
+
+
+def test_compile_seconds_come_from_dynamo_callbacks(monkeypatch):
+    callback = pytest.importorskip("torch._dynamo.callback")
+    if not hasattr(callback, "CallbackTrigger"):
+        pytest.skip("this torch does not say what triggered a compile")
+    CallbackTrigger, callback_handler = callback.CallbackTrigger, callback.callback_handler
+
+    clock = [0.0]
+    monkeypatch.setattr(bc.time, "perf_counter", lambda: clock[0])
+    bc._watch_compile_time()
+    for trigger, seconds in (
+        (CallbackTrigger.DYNAMO, 2.0),
+        (CallbackTrigger.CUDAGRAPH_RECORDING, 9.0),
+    ):
+        with callback_handler.install_callbacks(trigger, "0"):
+            clock[0] += seconds
+    assert bc._GRAPH_COSTS["compile"] == 2.0
+
+
+@pytest.mark.skipif(
+    not hasattr(torch._C, "_storage_Use_Count"), reason = "this torch has no storage use count"
+)
+def test_path_lookups_match_torch():
+    trees = pytest.importorskip("torch._inductor.cudagraph_trees")
+    node_type, wrapper = trees.CUDAGraphNode, trees.StorageWeakRefWrapper
+    assert bc._same_path_lookups(node_type, wrapper)
+    a, b = torch.empty(8), torch.empty(8)
+    node = object.__new__(node_type)
+    node.path_weakrefs = [[wrapper(a)], []]
+    assert bc._live_recorded_alias(node, b) is None and not bc._is_recorded_tensor(node, b)
+    node.path_weakrefs[-1].append(wrapper(b))
+    assert bc._live_recorded_alias(node, b) == (1, 0) and bc._is_recorded_tensor(node, b)
+    assert bc._live_recorded_alias(node, a) == (0, 0)
+    probe = types.SimpleNamespace(
+        untyped_storage = lambda p = a.data_ptr(): types.SimpleNamespace(data_ptr = lambda: p)
+    )
+    del a
+    assert bc._live_recorded_alias(node, probe) is None and bc._is_recorded_tensor(node, probe)
+    other = object.__new__(node_type)
+    other.path_weakrefs = [[], []]
+    assert not bc._is_recorded_tensor(other, b)
+
+
+@pytest.mark.parametrize(
+    "fast, same, swapped", [(True, True, True), (True, False, False), (False, True, False)]
+)
+def test_path_lookups_install_only_when_they_agree(monkeypatch, fast, same, swapped):
+    trees = pytest.importorskip("torch._inductor.cudagraph_trees")
+    node_type = trees.CUDAGraphNode
+    for name in ("_is_cuda_graph_recorded_tensor", "_is_alias_of_live_recorded_tensor"):
+        monkeypatch.setattr(node_type, name, lambda self, t: None)
+    before = node_type._is_cuda_graph_recorded_tensor
+    monkeypatch.setattr(bc, "_FAST_RECORD", fast)
+    monkeypatch.setattr(bc, "_same_path_lookups", lambda *args: same)
+    bc._install_fast_path_lookups()
+    assert (node_type._is_cuda_graph_recorded_tensor is not before) is swapped
+
+
+def test_verdict_waits_for_several_shapes_to_repeat(monkeypatch):
+    trainer = _trainer(monkeypatch, 2000)
+    bc._GRAPH_COSTS["compile"] = 2.0
+    layers, calls = _blocks(monkeypatch)
+    phases = []
+    for i in range(40):
+        _step(layers, calls, (128, 160, 192, 224)[i % 4])
+        phases.append(bc._CUDAGRAPH_STATE["auto"]["phase"])
+        trainer.state.global_step += 1
+    assert phases[3] == "probe" and phases[-1] == "on"
+
+
+def test_several_shapes_in_a_short_run_stay_plain(monkeypatch):
+    trainer = _trainer(monkeypatch, 60)
+    layers, calls = _blocks(monkeypatch)
+    for i in range(40):
+        assert _step(layers, calls, (128, 160, 192, 224)[i % 4]) == {"plain"}
+        trainer.state.global_step += 1
+    assert bc._CUDAGRAPH_STATE["auto"]["why"] == bc._SHORT_RUN_WHY
+
+
+def test_the_pool_holds_a_blocks_decoded_4bit_experts(monkeypatch):
+    shape = (1, 512, 1024, 5)
+    plan, layers = _plan(monkeypatch, {shape: 9}, 4, 1.0, 10000, moe = True)
+    plan["saved_per_token"] = 60_000
+    plain = bc._graph_pool_bytes({shape})
+    monkeypatch.setattr(bc, "_moe_expert_kind", lambda layer: "nf4")
+    for layer in layers:
+        layer.weight._original_shape = (32, 5760, 2880)
+    monkeypatch.setattr(bc, "_nf4_expert_stack", lambda t: hasattr(t, "_original_shape"))
+    want = bc._POOL_MARGIN * 2 * 32 * 5760 * 2880
+    assert bc._graph_pool_bytes({shape}) - plain == pytest.approx(want)
+
+
+@pytest.mark.parametrize("moe, phase", [(True, "off"), (False, "probe")])
+def test_moe_blocks_of_unknown_size_stay_without_graphs(monkeypatch, moe, phase):
+    plan, layers = _plan(monkeypatch, {(1, 512, 1024, 5): 9}, 24, 1.0, 10000, moe = moe)
+    monkeypatch.setattr(bc, "_graph_memory_ok", lambda device, growth = 0: True)
+    auto = bc._CUDAGRAPH_STATE["auto"]
+    auto["detail"] = ""
+    bc._auto_settle(auto)
+    assert auto["phase"] == phase
+
+
+class _Trainer:
+    data_collator = None
+
+    def __init__(self, steps):
+        self.state = types.SimpleNamespace(max_steps = steps, global_step = 0)
+        self.args = types.SimpleNamespace(gradient_accumulation_steps = 1)
+
+
+def _train(layers, calls, steps):
+    trainer = _Trainer(steps)
+    bc.install_bucket_collator(trainer)
+    for _ in range(8):
+        out = _step(layers, calls)
+        trainer.state.global_step += 1
+    return out
+
+
+def test_a_short_run_does_not_keep_graphs_off_in_the_next_one(monkeypatch):
+    layers, calls = _blocks(monkeypatch)
+    assert _train(layers, calls, 15) == {"plain"}
+    assert bc._CUDAGRAPH_STATE["auto"]["why"] == bc._SHORT_RUN_WHY
+    assert _train(layers, calls, 400) == {"graphs"}
+
+
+def test_other_refusals_stay_for_the_next_run(monkeypatch):
+    layers, calls = _blocks(monkeypatch, host = 1e-3, gpu = 2e-3)
+    for _ in range(2):
+        assert _train(layers, calls, 400) == {"plain"}
+        assert "GPU-bound" in bc._CUDAGRAPH_STATE["auto"]["why"]
+
+
+def _run(
+    layers,
+    calls,
+    lengths,
+    steps = 400,
+):
+    trainer = _Trainer(steps)
+    bc.install_bucket_collator(trainer)
+    out = []
+    for length in lengths:
+        out.append(_step(layers, calls, length))
+        trainer.state.global_step += 1
+    return out
+
+
+def _fake_pool(monkeypatch):
+    """A graph tree that holds only our graphs; returns the number of resets."""
+    from torch._inductor import cudagraph_trees as trees
+
+    manager = types.SimpleNamespace(
+        id_to_compile_id = {},
+        running_forwards_with_pending_backwards = False,
+        live_cudagraph_pool_storages_in_curr_execution = list,
+    )
+    containers, resets = {0: types.SimpleNamespace(tree_manager = manager)}, []
+    monkeypatch.setattr(trees, "get_obj", lambda local, name: containers)
+    monkeypatch.setattr(trees, "reset_cudagraph_trees", lambda: resets.append(1))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    return resets
+
+
+def test_lengths_that_change_bind_one_run(monkeypatch):
+    layers, calls = _blocks(monkeypatch)
+    assert _run(layers, calls, [100, 90, 80, 70, 60, 50, 101, 91])[-1] == {"plain"}
+    assert bc._CUDAGRAPH_STATE["auto"]["phase"] == "off"
+    assert _run(layers, calls, [128] * 8)[-1] == {"graphs"}
+
+
+def test_a_launch_verdict_is_measured_again(monkeypatch):
+    layers, calls = _blocks(monkeypatch, host = 1e-3, gpu = 2e-3)
+    assert _run(layers, calls, [128] * 8)[-1] == {"plain"}
+    monkeypatch.setattr(bc, "_auto_time", lambda call, device: (call(), 2e-3, 1e-3))
+    assert _run(layers, calls, [128] * 8)[-1] == {"graphs"}
+
+
+@pytest.mark.parametrize("why", ["memory", "packed", "mixed keep", "shapes", "recorded again"])
+def test_graphs_turned_off_for_good_come_back_in_the_next_run(monkeypatch, why):
+    layers, calls = _blocks(monkeypatch)
+    resets = _fake_pool(monkeypatch)
+    assert _run(layers, calls, [128] * 8)[-1] == {"graphs"}
+    bc._graphs_off(why, "off")
+    assert _step(layers, calls) == {"plain"}
+    assert resets == [1]
+    built = []
+    compile = torch.compile
+    monkeypatch.setattr(torch, "compile", lambda *a, **k: built.append(1) or compile(*a, **k))
+    seen = _run(layers, calls, [128] * 40)
+    first = seen.index({"graphs"})
+    # A run that paid for recordings in vain is followed by a longer look.
+    assert first >= bc._SHORT_RUN_PASSES if why in ("shapes", "recorded again") else first < 8
+    assert seen[-1] == {"graphs"}
+    assert built, "the region of the released pool was called again"
+
+
+@pytest.mark.parametrize("why", ["graph error", "graph compile"])
+def test_a_failed_graph_stays_off(monkeypatch, why):
+    layers, calls = _blocks(monkeypatch)
+    _fake_pool(monkeypatch)
+    _run(layers, calls, [128] * 8)
+    bc._graphs_off(why, "off")
+    assert _run(layers, calls, [128] * 8)[-1] == {"plain"}
+
+
+def test_the_same_shape_twice_starts_with_graphs(monkeypatch):
+    layers, calls = _blocks(monkeypatch)
+    _run(layers, calls, [128] * 8)
+    built = []
+    monkeypatch.setattr(torch, "compile", lambda *a, **k: built.append(1))
+    assert _run(layers, calls, [128] * 2) == [{"graphs"}] * 2
+    assert not built
+
+
+def test_each_run_may_have_its_own_length(monkeypatch):
+    layers, calls = _blocks(monkeypatch)
+    for length in (100, 101, 102, 103):
+        assert _run(layers, calls, [length] * 8)[-1] == {"graphs"}, length
+    assert bc._CUDAGRAPH_STATE["off"] is None
+
+
+@pytest.mark.parametrize("isolate", [True, False])
+@pytest.mark.parametrize("checkpoint", [False, True])
+def test_no_compiled_block_outlives_its_pool(monkeypatch, checkpoint, isolate):
+    """Real Dynamo: torch < 2.13 (isolate False) finds compiled code by an equal backend."""
+    # Not monkeypatch.undo(): it would also give back the UNSLOTH_COMPILE_DISABLE that _clean removed.
+    with pytest.MonkeyPatch.context() as stand_ins:
+        layers, calls = _blocks(stand_ins, n = 4)
+    if isolate and not bc._ISOLATE_RECOMPILES:
+        pytest.skip("this torch has no isolate_recompiles")
+    monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
+    monkeypatch.setattr(bc, "_SHAPE_PAYBACK", 0)
+    monkeypatch.setattr(bc, "_ISOLATE_RECOMPILES", isolate)
+    monkeypatch.setattr(bc, "_auto_static_reason", lambda layer, hs: None)
+    monkeypatch.setattr(bc, "_auto_time", lambda call, device: (call(), 2e-3, 1e-3))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (40 << 30, 80 << 30))
+    resets, stale = _fake_pool(monkeypatch), []
+
+    def backend(self, gm, example_inputs, **kwargs):
+        tag = "graphs" if self.config.get("triton.cudagraphs") else "plain"
+        born = len(resets)
+
+        def call(*args):
+            calls.append(tag)
+            if tag == "graphs" and born != len(resets):
+                stale.append(born)
+            return gm(*args)
+
+        return call
+
+    monkeypatch.setattr(torch._TorchCompileInductorWrapper, "__call__", backend)
+
+    class RealDecoderLayer(type(layers[0])):
+        def forward(self, hidden_states, **kwargs):
+            return self.proj(hidden_states)
+
+    # Every case shares this code object: drop what the case before compiled for it.
+    torch._dynamo.eval_frame.remove_from_cache(RealDecoderLayer.forward)
+    bc._wrap(RealDecoderLayer, dict(bc._COMPILE_OPTIONS))
+    layers = torch.nn.ModuleList([RealDecoderLayer() for _ in range(4)]).train()
+    name = "recompile_limit" if hasattr(torch._dynamo.config, "recompile_limit") else None
+    limit = name and getattr(torch._dynamo.config, name)
+    try:
+        for run in range(12):
+            trainer = _Trainer(400)
+            bc.install_bucket_collator(trainer)
+            for _ in range(8):
+                _step(layers, calls, checkpoint = checkpoint)
+            # Forward (and recompute) of every layer in the chain.
+            assert calls == ["graphs"] * (4 + 4 * checkpoint), run
+            bc._graphs_off("memory", "off")
+            bc._after_graphs_off(layers[0])
+            assert len(resets) == run + 1
+    finally:
+        if name:
+            setattr(torch._dynamo.config, name, limit)
+    assert not stale
+
+
+def test_lengths_of_many_runs_do_not_pile_up_in_the_pool(monkeypatch):
+    layers, calls = _blocks(monkeypatch, n = 4)
+    resets = _fake_pool(monkeypatch)
+    for length in range(100, 112):
+        assert _run(layers, calls, [length] * 8)[-1] == {"graphs"}, length
+        assert calls == ["graphs"] * 4
+        assert len(bc._CUDAGRAPH_STATE["shapes"]) <= bc._CUDAGRAPH_MAX_SHAPES + 1
+    assert resets == [1] * 3
+
+
+def test_forced_graphs_keep_one_limit_for_the_process(monkeypatch):
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
+    monkeypatch.setitem(bc._COMPILE_OPTIONS, "triton.cudagraphs", True)
+    layers, calls = _blocks(monkeypatch)
+    seen = [_run(layers, calls, [length] * 2)[-1] for length in (100, 101, 102, 100)]
+    assert seen == [{"graphs"}, {"graphs"}, {"plain"}, {"plain"}]
+    assert bc._CUDAGRAPH_STATE["off"] == "shapes"
+
+
+@pytest.mark.parametrize("session", [None, {"kind": "DDP"}])
+def test_several_ranks_keep_their_verdict(monkeypatch, session):
+    monkeypatch.setattr(bc, "_auto_world", lambda: 2)
+    state = bc._CUDAGRAPH_STATE
+    state["auto"].update(ddp = session, phase = "off", why = "GPU-bound")
+    bc.install_bucket_collator(_Trainer(400))
+    assert (state["auto"]["phase"], state["run"]) == ("off", 0)
+    state["off"] = "memory"
+    bc.install_bucket_collator(_Trainer(400))
+    assert (state["off"], state["auto"]["phase"], state["run"]) == ("memory", "off", 0)
+
+
+def test_a_new_model_starts_with_its_own_plan(monkeypatch):
+    layers, calls = _blocks(monkeypatch)
+    _train(layers, calls, 15)
+    bc._GRAPH_COSTS["compile"] = 100.0
+    plan = bc._CUDAGRAPH_STATE["plan"]
+    assert plan["seen"] and len(plan["layers"]) == 2
+    monkeypatch.setattr(bc, "_enabled", lambda: True)
+    monkeypatch.setattr(bc, "_torch_supported", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 9))
+    monkeypatch.setattr(bc, "_watch_hidden_states", lambda model: None)
+
+    class NextDecoderLayer(torch.nn.Module):
+        def forward(self, hidden_states):
+            return hidden_states
+
+    model = torch.nn.Module()
+    model.layers = torch.nn.ModuleList([NextDecoderLayer() for _ in range(2)])
+    assert bc.patch_block_compile(model) == ["NextDecoderLayer"]
+    plan = bc._CUDAGRAPH_STATE["plan"]
+    assert not plan["seen"] and not plan["uses"] and not len(plan["layers"])
+    assert bc._GRAPH_COSTS["compile"] == bc._GRAPH_COSTS["earlier"] == 0.0
+    # The first model's compile seconds are an estimate, never a sum over models.
+    for seconds in (10.0, 4.0, 0.0):
+        bc._GRAPH_COSTS["compile"] = seconds
+        bc.patch_block_compile(model)
+        assert (bc._GRAPH_COSTS["compile"], bc._GRAPH_COSTS["earlier"]) == (0.0, 10.0)
+
+
+def test_a_probe_restarted_for_a_process_group_forgets_the_first_one(monkeypatch):
+    shape = (2, 128, 8)
+    _plan(monkeypatch, {shape: 3}, 2, 1e-3, 10000)
+    auto = bc._CUDAGRAPH_STATE["auto"]
+    auto.update(detail = "one process", passes = 3, first = lambda: None)
+    auto["host"].append(1.0)
+    bc._auto_restart_probe(auto)
+    assert "detail" not in auto and not auto["passes"] and not auto["host"]
+    assert not bc._CUDAGRAPH_STATE["plan"]["uses"]
+
+
+def test_forced_graphs_record_fast_too(monkeypatch):
+    watched = []
+    monkeypatch.setattr(bc, "_watch_graph_captures", lambda: watched.append(1))
+    monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
+    for on in (False, True):
+        cls = type(
+            "ForcedDecoderLayer",
+            (torch.nn.Linear,),
+            {"forward": lambda self, hidden_states: hidden_states},
+        )
+        bc._wrap(cls, {**bc._COMPILE_OPTIONS, "triton.cudagraphs": on})
+        assert bool(watched) is on

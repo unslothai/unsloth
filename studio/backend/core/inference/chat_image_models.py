@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from typing import Any, Optional
+
+from core.inference.media_model_index import (
+    IMAGE_TASK,
+    MediaModelPick,
+    _cached_repo_file,
+    identity_key,
+    picks_by_row,
+    same_identity,
+)
+from loggers import get_logger
+
+logger = get_logger(__name__)
+
+DRAWS = frozenset({"txt2img"})
+EDITS = frozenset({"edit", "reference"})
+
+
+@dataclass(frozen = True)
+class ChatImageModel:
+    name: str
+    pick: MediaModelPick
+    repo_id: Optional[str] = None
+
+
+def generator_name(model: str, filename: Optional[str]) -> str:
+    """Keep in step with the frontend's generatorName."""
+    return f"{model}:{filename}" if filename else model
+
+
+def _loads_for_chat(pick: MediaModelPick, workflows: frozenset[str] = DRAWS) -> bool:
+    from core.inference.diffusion import _family_workflows, get_diffusion_backend
+    from core.inference.diffusion_content import assert_local_pick_is_dit
+
+    path, filename = pick.model_path, pick.gguf_filename
+    try:
+        # Judge the on-disk header: the loader would go by the repo name.
+        if filename and (cached := _cached_repo_file(path, filename)):
+            assert_local_pick_is_dit(str(cached.parent), cached.name, "image")
+        family = get_diffusion_backend().validate_load_request(
+            path, gguf_filename = filename, model_kind = pick.model_kind or "pipeline"
+        )
+    except Exception:  # noqa: BLE001 -- whatever the loader refuses is not offered
+        return False
+    if workflows == EDITS and getattr(family, "layer_count", 0):
+        return False
+    return not workflows.isdisjoint(_family_workflows(family)) and _runs_here(pick, family)
+
+
+def _runs_here(pick: MediaModelPick, family: Any) -> bool:
+    from core.inference.diffusion_engine_router import refuse_diffusers_without_torch
+    from core.inference.media_locality import predicted_engine
+
+    kind = pick.model_kind or "pipeline"
+    try:
+        refuse_diffusers_without_torch(family, kind, predicted_engine(pick, family))
+    except (ValueError, RuntimeError):
+        return False
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("engine probe for %s failed: %s", pick.model_id, type(exc).__name__)
+    return True
+
+
+def chat_image_models(workflows: frozenset[str] = DRAWS) -> list[ChatImageModel]:
+    from core.inference.media_auto_switch import _prequant_base_as_repo
+    from core.inference.media_locality import normalized_pick
+
+    models: dict[tuple[str, Optional[str]], ChatImageModel] = {}
+    for info, picks in picks_by_row(IMAGE_TASK):
+        repo_id = info.model_id if info.source == "hf_cache" else None
+        for pick in map(normalized_pick, picks):
+            if repo_id:
+                pick = _prequant_base_as_repo(pick)
+            key = (identity_key(repo_id or pick.model_path), pick.gguf_filename)
+            if key in models or not _loads_for_chat(pick, workflows):
+                continue
+            model_id = repo_id or pick.model_path
+            models[key] = ChatImageModel(pick.model_id, replace(pick, model_id = model_id), repo_id)
+    return sorted(models.values(), key = lambda m: (m.name.lower(), m.pick.gguf_filename or ""))
+
+
+def _cached_checkpoint(name: str) -> Optional[MediaModelPick]:
+    from utils.paths.path_utils import is_network_or_device_path
+
+    repo_id, _, filename = name.partition(":")
+    # Before the cache lookup stats the filename: on Windows, a UNC name authenticates over SMB.
+    if not filename.lower().endswith(".safetensors") or is_network_or_device_path(filename):
+        return None
+    if not _cached_repo_file(repo_id, filename):
+        return None
+    pick = MediaModelPick(repo_id, repo_id, filename, "single_file")
+    return pick if _loads_for_chat(pick) else None
+
+
+def resolve_chat_image_model(name: str) -> Optional[MediaModelPick]:
+    models = chat_image_models()
+    for model in models:
+        if same_identity(name, generator_name(model.pick.model_path, model.pick.gguf_filename)):
+            return model.pick
+    named = [m for m in models if same_identity(name, generator_name(m.name, m.pick.gguf_filename))]
+    if named:
+        return named[0].pick if len(named) == 1 else None
+    return _cached_checkpoint(name)

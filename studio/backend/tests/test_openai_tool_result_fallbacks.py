@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regression tests for empty web_search cards and orphan shell_call cards in Responses tool results."""
-
 import asyncio
 import json
 
@@ -91,7 +89,6 @@ def _drive_stream(sse_events, enabled_tools, monkeypatch):
 
 
 def test_web_search_each_call_carries_its_own_query_as_result(monkeypatch):
-    """Each card carries its own `Searching: <query>` text; no empties."""
     sse_events = [
         {
             "type": "response.output_item.done",
@@ -129,7 +126,6 @@ def test_web_search_each_call_carries_its_own_query_as_result(monkeypatch):
 
 
 def test_web_search_last_call_overwritten_with_citations(monkeypatch):
-    """Last call gets the aggregated citations; earlier calls keep their own Searching: text."""
     sse_events = [
         {
             "type": "response.output_item.done",
@@ -170,7 +166,6 @@ def test_web_search_last_call_overwritten_with_citations(monkeypatch):
 
 
 def test_web_search_empty_query_falls_back_to_empty_result(monkeypatch):
-    """No query -> empty result (no `Searching:` placeholder)."""
     sse_events = [
         {
             "type": "response.output_item.done",
@@ -190,7 +185,6 @@ def test_web_search_empty_query_falls_back_to_empty_result(monkeypatch):
 
 
 def test_shell_call_emits_tool_end_when_output_bundled_on_done(monkeypatch):
-    """Output bundled on the shell_call done event emits tool_end."""
     sse_events = [
         {
             "type": "response.output_item.done",
@@ -221,7 +215,6 @@ def test_shell_call_emits_tool_end_when_output_bundled_on_done(monkeypatch):
 
 
 def test_shell_call_bundled_then_separate_output_does_not_double_emit(monkeypatch):
-    """Separate shell_call_output after bundled-output is a no-op."""
     sse_events = [
         {
             "type": "response.output_item.done",
@@ -265,7 +258,6 @@ def test_shell_call_bundled_then_separate_output_does_not_double_emit(monkeypatc
 
 
 def test_shell_call_final_flush_on_completed_when_no_output_event(monkeypatch):
-    """Orphan shell_call finalises via the response.completed flush."""
     sse_events = [
         {
             "type": "response.output_item.added",
@@ -293,7 +285,6 @@ def test_shell_call_final_flush_on_completed_when_no_output_event(monkeypatch):
 
 
 def test_shell_call_flushed_on_response_incomplete_truncation(monkeypatch):
-    """Truncated streams (response.incomplete) also flush orphan calls."""
     sse_events = [
         {
             "type": "response.output_item.added",
@@ -326,7 +317,6 @@ def test_shell_call_flushed_on_response_incomplete_truncation(monkeypatch):
 
 
 def test_shell_call_incomplete_does_not_double_emit(monkeypatch):
-    """response.incomplete is idempotent against already-finalised calls."""
     sse_events = [
         {
             "type": "response.output_item.done",
@@ -359,7 +349,7 @@ def test_shell_call_incomplete_does_not_double_emit(monkeypatch):
 
 
 def test_open_page_action_reaches_the_card_as_a_url(monkeypatch):
-    """open_page carries a url and no query, so reading only action.query left the card empty."""
+    """open_page carries a url and no query."""
     sse_events = [
         {
             "type": "response.output_item.done",
@@ -451,7 +441,6 @@ def test_an_older_queries_list_still_resolves_to_a_query(monkeypatch):
 
 
 def test_a_partial_done_event_keeps_what_added_recorded(monkeypatch):
-    """A done event missing the action must not revert the card to a blank Web Search title."""
     sse_events = [
         {
             "type": "response.output_item.added",

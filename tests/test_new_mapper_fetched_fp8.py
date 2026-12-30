@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A fetched mapper with no fp8 tables must not KeyError on [] reads and take the 4bit half down."""
-
 import ast
 import os
 import sys
@@ -29,7 +27,6 @@ _ROW_ONLY = "zeta-org/Zeta-9B-Row-Only-FP8"
 
 
 def _loader_utils_globals():
-    """The real loader_utils module globals, for anything the stand-in needs verbatim."""
     import unsloth.models.loader_utils as loader_utils
     return vars(loader_utils)
 
@@ -51,20 +48,16 @@ def _with_extra_fp8_model(source):
 
 
 def _with_row_only_fp8_model(source):
-    """Fetched row table only. Block must not know it, or the block branch answers instead."""
     return source + f'\nFLOAT_TO_FP8_ROW_MAPPER["{_ROW_ONLY.lower()}"] = "{_NEW_ROW}"\n'
 
 
 def _without_fp8_tables(source):
-    """A mapper.py from before the fp8 tables existed."""
     return source.replace("FLOAT_TO_FP8_BLOCK_MAPPER", "SOME_OTHER_BLOCK_TABLE").replace(
         "FLOAT_TO_FP8_ROW_MAPPER", "SOME_OTHER_ROW_TABLE"
     )
 
 
 class _FakeRaw:
-    """`read1` over a fixed list of chunks, returning b"" at the end."""
-
     def __init__(self, chunks):
         self._chunks = iter(chunks)
 
@@ -73,8 +66,7 @@ class _FakeRaw:
 
 
 class _FakeResponse:
-    """The streaming half of `requests.Response`: the probe caps while READING and
-    follows redirects by hand, so a fake without status and headers hides both."""
+    """The probe caps while reading and follows redirects, so the fake needs status and headers."""
 
     def __init__(
         self,
@@ -121,7 +113,7 @@ def _install_fake_requests(
 
 
 def _install_fake_vllm_absent(monkeypatch, namespace):
-    """vllm >= 0.12.0 returns early from __get_model_name, leaving the probe unreachable."""
+    """vllm >= 0.12.0 returns early from __get_model_name, so fake it absent."""
     monkeypatch.delitem(sys.modules, "vllm", raising = False)
     fake = types.ModuleType("importlib")
     fake.util = types.SimpleNamespace(find_spec = lambda name: None)
@@ -129,7 +121,6 @@ def _install_fake_vllm_absent(monkeypatch, namespace):
 
 
 def _load_resolver(installed_source):
-    """Stand-in for loader_utils' module globals, built from `installed_source`."""
     from unsloth_zoo.utils import Version
 
     # _get_new_mapper needs this in globals, else it NameErrors into its bare except.
@@ -151,6 +142,7 @@ def _load_resolver(installed_source):
         "_NEW_MAPPER_TTL_S": _loader_utils_globals()["_NEW_MAPPER_TTL_S"],
         "_NEW_MAPPER_RETRY_S": _loader_utils_globals()["_NEW_MAPPER_RETRY_S"],
         "_time_monotonic": _loader_utils_globals()["_time_monotonic"],
+        "_note_16bit_redirect": _loader_utils_globals()["_note_16bit_redirect"],
         "SUPPORTS_FOURBIT": True,
         "transformers_version": Version("4.57.6"),
         "Version": Version,
@@ -210,7 +202,6 @@ def test_probe_survives_a_fetched_mapper_without_the_fp8_tables(monkeypatch):
 
 
 def test_fbgemm_prefers_the_row_table_over_the_block_one(monkeypatch):
-    """With FBGEMM, `load_in_fp8 = True` must resolve row-scaled, not blockwise."""
     monkeypatch.setenv("UNSLOTH_HAS_FBGEMM", "1")
     namespace = _load_resolver(_mapper_source())
     row = namespace["FLOAT_TO_FP8_ROW_MAPPER"]
@@ -226,7 +217,6 @@ def test_fbgemm_prefers_the_row_table_over_the_block_one(monkeypatch):
 
 
 def test_probe_answers_for_a_row_only_repo_the_fetched_mapper_knows(monkeypatch):
-    """The row half of the probe needs the FETCHED row table, same as the block half."""
     monkeypatch.setenv("UNSLOTH_HAS_FBGEMM", "1")
     installed = _mapper_source()
     namespace = _load_resolver(installed)
@@ -251,8 +241,6 @@ def test_probe_answers_for_a_row_only_repo_the_fetched_mapper_knows(monkeypatch)
 
 
 def test_a_fetched_mapper_that_uses_update_still_installs_its_entries(monkeypatch):
-    """`.update({...})` adds entries exactly as the subscript spelling does; both are
-    asserted, so this cannot pass by the probe reading neither."""
     installed = _mapper_source()
     namespace = _load_resolver(installed)
 
@@ -269,7 +257,6 @@ def test_a_fetched_mapper_that_uses_update_still_installs_its_entries(monkeypatc
 
 
 def test_update_on_a_name_the_probe_does_not_export_is_ignored(monkeypatch):
-    """The receiver has to name one of the five tables, or nothing is read from it."""
     installed = _mapper_source()
     namespace = _load_resolver(installed)
 

@@ -8,7 +8,10 @@ import io
 import json
 import os
 import sqlite3
+import struct
 import sys
+import time
+import wave
 from pathlib import Path
 from urllib.parse import quote
 
@@ -314,7 +317,9 @@ def test_chat_attachments_holding_bytes_are_known_by_their_type_in_any_case(clie
     assert (words["contentType"], words["textOnly"]) == ("text/plain", True)
     assert items["attachment:m%3A1:voice"]["textOnly"] is False
     deleted = []
-    monkeypatch.setattr(studio_db, "delete_chat_attachment", lambda *ids: deleted.append(ids) or 1)
+    monkeypatch.setattr(
+        studio_db, "delete_chat_attachment_versions", lambda *ids: deleted.append(ids) or [ids[0]]
+    )
     assert _delete(client, "attachment:m%3A1:voice") == 200
     assert deleted == [("m:1", "voice")]
 
@@ -325,7 +330,7 @@ def test_deleting_a_chat_attachment_from_the_library_sweeps_its_original(client,
 
     sweeps = []
     monkeypatch.setattr(chat_originals, "sweep", lambda force = False: sweeps.append(force))
-    monkeypatch.setattr(studio_db, "delete_chat_attachment", lambda *ids: True)
+    monkeypatch.setattr(studio_db, "delete_chat_attachment_versions", lambda *ids: [ids[0]])
     assert _delete(client, "attachment:m:doc") == 200
     assert sweeps == [False]
 
@@ -557,8 +562,7 @@ def test_a_sandbox_delete_takes_only_the_file_it_was_listed_as(client, signed_in
     monkeypatch.setattr(library, "_SOURCES", (library._sandbox_items,))
     _directory, path = _sandbox_chat("a.txt", b"listed")
     listed = _items(client)[0][_SANDBOX_A]["fingerprint"]
-    # Held open so ext4 cannot hand the new file the same inode; Windows refuses to unlink an
-    # open file and never reuses a file id, so nothing is held there.
+    # Held open so ext4 cannot reuse the inode; Windows refuses to unlink open files.
     with open(path, "rb") if os.name != "nt" else contextlib.nullcontext():
         os.unlink(path)
         _sandbox_chat("a.txt", b"made since")
@@ -696,6 +700,102 @@ def test_listed_images_are_sized_in_the_folder_in_use_after_listing(client, monk
     assert _items(client)[0][f"image:{image}"]["sizeBytes"] == 3
 
 
+def test_a_picture_says_what_it_was_made_from(client, monkeypatch):
+    from PIL import Image
+
+    from core.inference import image_gallery
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items,))
+    first = _gallery_image("A boat")
+    meta = {"prompt": "Red sail", "width": 4, "height": 4, "steps": 1, "guidance": 1, "seed": 1}
+    sources = {"init": {"id": first, "key": "0" * 64 + ".png"}}
+    edit = image_gallery.save(
+        Image.new("RGB", (4, 4)), {**meta, "created_at": 2, "sources": sources}
+    )["id"]
+    extended = image_gallery.save(
+        Image.new("RGB", (4, 4)), {**meta, "created_at": 3, "workflow": "outpaint"}
+    )["id"]
+    media = {key: item["media"] for key, item in _items(client)[0].items()}
+    assert not media[f"image:{first}"]["edited"]
+    assert (media[f"image:{edit}"]["edited"], media[f"image:{edit}"]["sourceId"]) == (True, first)
+    assert media[f"image:{extended}"]["edited"] and not media[f"image:{extended}"]["sourceId"]
+    assert [media[f"image:{i}"]["hasOriginal"] for i in (first, edit, extended)] == [
+        False,
+        True,
+        False,
+    ]
+
+
+@pytest.mark.parametrize("path", ["/api/library", "/api/library/favorites"])
+def test_what_was_pinned_is_a_favorite_from_the_first_listing(client, monkeypatch, path):
+    from core.inference import gallery_flags, image_gallery
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items,))
+    pinned, other = _gallery_image("A boat"), _gallery_image("A pier")
+    (image_gallery.gallery_dir() / ".flags.json").write_text(
+        json.dumps({"version": 1, "items": {pinned: {"pinned_at": 5.0}}}), encoding = "utf-8"
+    )
+    body = client.get(path).json()
+    favorites = body.get("ids") or [i["id"] for i in body["items"] if i["favorite"]]
+    assert favorites == [f"image:{pinned}"] and other
+    assert gallery_flags.read(image_gallery.gallery_dir()) == {}
+    client.patch("/api/library/items", json = {"id": f"image:{pinned}", "favorite": False})
+    assert client.get("/api/library/favorites").json()["ids"] == []
+
+
+def test_a_prompt_the_listing_shortens_is_there_in_full(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._audio_items,))
+    script = "First line.\n\n" + "word " * 200
+    whole, short = _gallery_audio(script), _gallery_audio("Hello")
+    items = _items(client)[0]
+    listed = items[f"audio:{whole}"]["media"]
+    assert listed["promptCut"] and len(listed["prompt"]) == 500 and "\n" not in listed["prompt"]
+    assert items[f"audio:{short}"]["media"]["promptCut"] is False
+    url = "/api/library/items/prompt"
+    assert client.get(url, params = {"id": f"audio:{whole}"}).json() == {"prompt": script.strip()}
+    for missing in ("audio:gone", "upload:x", "nonsense"):
+        assert client.get(url, params = {"id": missing}).status_code == 404
+
+
+def test_shortened_prompts_are_keyed_by_the_whole_text(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items,))
+    start = "word " * 100
+    prompts = [start + "red", start + "blue", "  " + start + "blue\n", start + "yellow"]
+    ids = [_gallery_image(prompt) for prompt in prompts]
+    items = _items(client)[0]
+    media = [items[f"image:{id}"]["media"] for id in ids]
+    assert all(row["prompt"] == start and row["promptCut"] for row in media)
+    red, blue, repeat, yellow = [row["promptKey"] for row in media]
+    assert blue == repeat and len({red, blue, yellow}) == 3
+
+
+@pytest.mark.parametrize("length, keyed", [(499, False), (500, True)])
+def test_a_prompt_as_long_as_the_cut_is_keyed(length, keyed):
+    assert ("promptKey" in library._media_details({"prompt": "x" * length})) is keyed
+
+
+def test_half_an_emoji_does_not_hide_the_gallery():
+    assert library._media_details({"prompt": "x" * 500 + "\ud83d"})["promptKey"]
+
+
+def test_bookmarks_match_whole_prompts_with_spacing_collapsed(client, monkeypatch):
+    from routes import prompts
+
+    client.app.include_router(prompts.router, prefix = "/api/prompts")
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items,))
+    line = "word " * 100 + "blue"
+    multi = line.replace(" ", "\n", 1)
+    first, second = _gallery_image(line), _gallery_image(multi)
+    items = _items(client)[0]
+    plain, wrapped = [items[f"image:{id}"]["media"] for id in (first, second)]
+    assert plain["promptKey"] == wrapped["promptKey"]
+    url = "/api/prompts/entries"
+    entry = {"id": "p", "name": "Blue", "text": multi, "createdAt": 1, "updatedAt": 1}
+    saved = client.put(f"{url}/p", json = entry).json()
+    assert saved["promptKey"] == plain["promptKey"]
+    assert client.get(url).json()["entries"] == [saved]
+
+
 def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
     import routes.video as video_routes
     from core.inference import audio_gallery, video_gallery
@@ -710,6 +810,19 @@ def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
     assert (item["source"], item["createdAt"]) == ("generated", 1_700_000_000_000)
     item = items[f"video:{video}"]
     assert (item["name"], item["contentType"]) == ("A calm sea.mp4", "video/mp4")
+    assert item["media"].pop("orderAt") > 0
+    assert item["media"] == {
+        "width": 1,
+        "height": 1,
+        "durationS": 1,
+        "prompt": "A calm sea",
+        "promptCut": False,
+        "hasOriginal": False,
+        "draft": False,
+        "edited": False,
+        "workflow": None,
+        "sourceId": None,
+    }
     assert (item["archived"], items[f"video:{shelved}"]["archived"]) == (False, True)
     assert _delete(client, f"audio:{audio}") == 200
     assert audio_gallery.audio_path(audio) is None
@@ -805,6 +918,126 @@ def test_a_chat_copy_the_model_changed_is_its_own_file(client, monkeypatch):
     assert _media_ids(client) == sorted([f"image:{image}", sandbox])
     assert _delete(client, f"image:{image}") == 200
     assert Path(copy).read_bytes() == b"edited by the model"
+
+
+def _count_calls(monkeypatch, module, name):
+    real, calls = getattr(module, name), []
+
+    def counted(*args, **kwargs):
+        calls.append(args)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, counted)
+    return calls
+
+
+def test_many_chats_do_not_make_each_listing_read_the_pictures_and_models_again(
+    client, monkeypatch
+):
+    monkeypatch.setattr(library, "_FRESH_SECONDS", 0.0, raising = False)
+    monkeypatch.setattr(library._LISTING, "size", 8)
+    monkeypatch.setattr(library, "_model_items", lambda: [])
+    models = _count_calls(monkeypatch, library, "_model_items")
+    compared = _count_calls(monkeypatch, library, "_matching_copy")
+    listed_again = library._remembered("_sandbox_items", 0.0)
+    kept = library._remembered("_model_items", 60.0)
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, kept, listed_again))
+    image, _copy = _chat_image("A red cat")
+    for index in range(20):
+        _sandbox_chat("notes.txt", b"mine", thread = f"t-many-{index}")
+    first = _items(client)[0]
+    assert len(first) == 21 and first[f"image:{image}"]["threadId"] == "t-lib"
+    assert _items(client)[0] == first
+    assert (len(models), len(compared)) == (1, 1)
+    library.invalidate_listing()
+    assert _items(client)[0] == first
+    assert (len(models), len(compared)) == (2, 1)
+
+
+def test_a_listing_checks_the_chats_of_all_pictures_with_one_read(client, monkeypatch):
+    from storage import studio_db
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    _chat_image("One")
+    opened = _count_calls(monkeypatch, studio_db, "get_connection")
+    assert len(_items(client)[0]) == 1
+    for_one = len(opened)
+    for index in range(4):
+        _chat_image(f"More {index}", thread = f"t-more-{index}")
+    library.invalidate_listing()
+    opened.clear()
+    assert len(_items(client)[0]) == 5
+    assert len(opened) == for_one
+
+
+def test_each_listing_checks_again_that_a_pictures_chat_is_still_there(
+    client, signed_in, monkeypatch
+):
+    from storage import studio_db
+
+    monkeypatch.setattr(
+        library, "_SOURCES", (library._image_items, library._remembered("_sandbox_items", 60.0))
+    )
+    image, copy = _chat_image("A red cat")
+    sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+    assert _items(client)[0][f"image:{image}"]["threadId"] == "t-lib"
+    conn = studio_db.get_connection()
+    conn.execute("DELETE FROM chat_threads WHERE id = 't-lib'")
+    conn.commit()
+    conn.close()
+    listed = _items(client)[0]
+    assert list(listed) == [f"image:{image}"]
+    assert listed[f"image:{image}"]["threadId"] is None
+    assert _download(client, sandbox).status_code == 404
+
+
+@pytest.mark.parametrize("gone", ["chat", "project", "history", "temporary", "unreadable"])
+def test_a_remembered_listing_never_shows_files_of_a_chat_that_is_gone(client, monkeypatch, gone):
+    from core.inference import temporary_media
+    from core.inference.tools import resolve_sandbox_workdir
+    from storage import studio_db
+
+    monkeypatch.setattr(library, "_SOURCES", (library._remembered("_sandbox_items", 60.0),))
+    if gone == "project":
+        studio_db.upsert_chat_project({"id": "p-gone", "name": "P", "createdAt": 1, "updatedAt": 1})
+        thread = "project-p-gone"
+        directory = resolve_sandbox_workdir(thread)
+        Path(directory, "plan.txt").write_bytes(b"mine")
+    else:
+        thread = "t-gone"
+        _sandbox_chat("plan.txt", b"mine", thread = thread)
+    assert list(_items(client)[0]) == [f"sandbox:{thread}:plan.txt"]
+    if gone == "chat":
+        studio_db.delete_chat_threads([thread])
+    elif gone == "project":
+        studio_db.delete_chat_project("p-gone")
+    elif gone == "history":
+        studio_db.clear_chat_history()
+    elif gone == "temporary":
+        monkeypatch.setattr(temporary_media, "unsaved_chats", lambda: {thread})
+    else:
+        monkeypatch.setattr(library, "_sandbox_sessions", _fail)
+    assert _items(client)[0] == {}
+
+
+def test_a_copy_rewritten_in_the_clock_tick_it_was_compared_in_is_noticed(client, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("A red cat")
+    now = time.time()
+    tick = int(now * 1e9)
+    version = library._file_version
+    monkeypatch.setattr(library, "_file_version", lambda info: (*version(info)[:3], tick, tick))
+    assert _media_ids(client) == [f"image:{image}"]
+    body = Path(copy).read_bytes()
+    with open(copy, "r+b") as handle:
+        handle.write(bytes(len(body)))
+    clock = SimpleNamespace(time = lambda: now + 10, monotonic = time.monotonic)
+    monkeypatch.setattr(library, "time", clock)
+    assert _media_ids(client) == sorted(
+        [f"image:{image}", f"sandbox:t-lib:{os.path.basename(copy)}"]
+    )
 
 
 @pytest.mark.parametrize("list_after_edit", [True, False])
@@ -913,6 +1146,28 @@ def test_every_hidden_chat_copy_keeps_its_overlay(client, monkeypatch):
     assert (item["favorite"], item["name"]) == (True, "Mine")
 
 
+def test_a_chat_copy_changed_after_it_was_made_is_still_that_image(client, monkeypatch):
+    """Windows keeps a file's creation and last change apart, and tells one for its name, the other once it is open."""
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("Changed later")
+    times = os.stat(copy)
+    time.sleep(0.05)
+    os.utime(copy, ns = (times.st_atime_ns, times.st_mtime_ns))
+    with open(copy, "rb") as handle:
+        assert library._file_version(os.fstat(handle.fileno())) == library._file_version(
+            os.lstat(copy)
+        )
+    sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+    library_db.update_entry(
+        sandbox, favorite = True, name = "Mine", fingerprint = library.fingerprint(sandbox)
+    )
+    items = _items(client)[0]
+    assert sandbox not in items
+    assert (items[f"image:{image}"]["favorite"], items[f"image:{image}"]["name"]) == (True, "Mine")
+    assert _delete(client, f"image:{image}") == 200
+    assert not os.path.exists(copy)
+
+
 def test_refresh_during_unfavorite_preserves_the_write(client, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor
@@ -993,6 +1248,101 @@ def test_deleting_a_chat_image_in_the_library_deletes_the_chat_copy(client, monk
     assert _media_ids(client) == []
 
 
+def test_moving_or_deleting_many_pictures_looks_up_each_chats_folder_once(client, monkeypatch):
+    from core.inference import tools
+
+    monkeypatch.setattr(library, "_FRESH_SECONDS", 0.0)
+    images = [f"image:{_gallery_image(f'picture {index}')}" for index in range(6)]
+    for index in range(10):
+        _sandbox_chat("notes.txt", b"mine", thread = f"t-many-{index}")
+    folder = _folder(client, "F", None)
+    looked_up = _count_calls(monkeypatch, tools, "managed_workdir")
+    for image in images:
+        _patch(client, id = image, folderId = folder)
+        assert _delete(client, image) == 200
+    assert len(looked_up) == 10
+
+
+@pytest.mark.parametrize("fresh", [0.0, 3.0])
+@pytest.mark.parametrize("own_root", [False, True])
+def test_a_chat_copy_made_between_two_changes_is_never_missed(
+    client, monkeypatch, tmp_path, fresh, own_root
+):
+    import shutil
+
+    from core.inference import image_gallery, tools
+    from storage import studio_db
+
+    if own_root:
+        monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(tmp_path / "mine"))
+    monkeypatch.setattr(library, "_FRESH_SECONDS", fresh)
+    image = _gallery_image("A red cat")
+    name = library.chat_copy_name("image", image)
+    copies = []
+
+    def chat(thread):
+        row = {"id": thread, "title": "T", "modelType": "base", "modelId": "m", "createdAt": 1}
+        studio_db.upsert_chat_thread(row)
+
+    def copied(session, directory):
+        shutil.copyfile(image_gallery.image_path(image), os.path.join(directory, name))
+        copies.append(f"sandbox:{session}:{name}")
+        assert set(library.overlay_ids(f"image:{image}")) == {f"image:{image}", *copies}
+
+    for thread in ("t-with", "t-without", "t-outside", "t-taken"):
+        chat(thread)
+    first = tools.get_sandbox_workdir("t-with")
+    taken = Path(tools.sandbox_root(), "t-taken")
+    taken.mkdir()
+    (taken / tools._SANDBOX_MARKER).write_text("another")
+    assert library.overlay_ids(f"image:{image}") == [f"image:{image}"]
+
+    copied("t-with", first)
+    copied("t-without", tools.get_sandbox_workdir("t-without"))
+    copied("t-taken", tools.get_sandbox_workdir("t-taken"))
+    chat("t-new")
+    copied("t-new", tools.get_sandbox_workdir("t-new"))
+    # Made by another process, which this one has no record of.
+    outside = Path(tools.sandbox_root(), "t-outside")
+    outside.mkdir()
+    (outside / tools._SANDBOX_MARKER).write_text("t-outside")
+    copied("t-outside", outside)
+    studio_db.upsert_chat_project({"id": "p-lib", "name": "P", "createdAt": 1, "updatedAt": 1})
+    copied("project-p-lib", tools.get_sandbox_workdir("project-p-lib"))
+
+    os.rename(first, f"{first}-moved")
+    copies.remove(f"sandbox:t-with:{name}")
+    assert set(library.overlay_ids(f"image:{image}")) == {f"image:{image}", *copies}
+    assert _delete(client, f"image:{image}") == 200
+    assert not list(Path(tools.sandbox_root()).glob(f"t-[!w]*/{name}"))
+
+
+@pytest.mark.parametrize("action", ["move", "delete"])
+def test_a_folder_that_stopped_being_the_chats_keeps_its_file(client, monkeypatch, action):
+    import shutil
+
+    from core.inference import image_gallery, tools
+
+    monkeypatch.setattr(library, "_FRESH_SECONDS", 0.0)
+    image = _gallery_image("A red cat")
+    name = library.chat_copy_name("image", image)
+    _sandbox_chat("notes.txt", b"mine", thread = "t-marker")
+    # As after a restart: the marker alone says whose folder it is.
+    tools._workdirs.clear()
+    tools._claimed_here.clear()
+    workdir = Path(tools.managed_workdir("t-marker"))
+    shutil.copyfile(image_gallery.image_path(image), workdir / name)
+    copy_id = f"sandbox:t-marker:{name}"
+    assert copy_id in library.overlay_ids(f"image:{image}")
+
+    (workdir / tools._SANDBOX_MARKER).write_text("another")
+    if action == "move":
+        assert library.overlay_ids(f"image:{image}") == [f"image:{image}"]
+    else:
+        assert _delete(client, f"image:{image}") == 200
+        assert (workdir / name).exists()
+
+
 def test_the_images_page_delete_and_clear_leave_the_chat_copy(client, monkeypatch):
     from core.inference import image_gallery
 
@@ -1024,6 +1374,307 @@ def test_deleting_a_chat_video_in_the_library_deletes_the_chat_copy(client, monk
 
 def _overlay(item):
     return item["favorite"], item["folderId"], item["name"]
+
+
+def _attached(name, text, attachment_id) -> dict:
+    content = [{"type": "text", "text": text}]
+    return {"id": attachment_id, "type": "document", "name": name, "content": content}
+
+
+def _ask(
+    thread,
+    message,
+    *attachments,
+    pair = None,
+):
+    from storage import studio_db
+
+    studio_db.upsert_chat_thread(
+        {"id": thread, "title": "T", "modelType": "base", "pairId": pair, "createdAt": 1}
+    )
+    _ask.at += 1
+    studio_db.upsert_chat_message(
+        {
+            "id": message,
+            "threadId": thread,
+            "parentId": f"{thread}-greeting",
+            "role": "user",
+            "content": [{"type": "text", "text": message}],
+            "attachments": list(attachments),
+            "createdAt": _ask.at,
+        }
+    )
+
+
+_ask.at = 0
+
+
+def _held(thread) -> list:
+    from storage import studio_db
+    return [
+        (message["id"], attachment["content"][0]["text"])
+        for message in studio_db.list_chat_messages(thread)
+        for attachment in message.get("attachments") or []
+    ]
+
+
+@pytest.mark.parametrize("deleted", ["q1", "q2"])
+def test_deleting_a_chat_file_takes_it_from_every_version_of_the_question(
+    client, monkeypatch, deleted
+):
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    lease, other = _attached("lease.txt", "940 euros", "a"), _attached("lease.txt", "1100", "b")
+    _ask("chat", "q1", lease)
+    _ask("chat", "q2", lease, other)
+    _ask("fork", "f1", lease)
+    items = _items(client)[0]
+    assert set(items) == {"attachment:q1:a", "attachment:q2:b", "attachment:f1:a"}
+    assert items["attachment:q1:a"]["versions"] == ["attachment:q2:a"]
+    response = _post(client, "items/delete", id = f"attachment:{deleted}:a")
+    assert set(response.json()["versions"]) == {"attachment:q1:a", "attachment:q2:a"}
+    assert _held("chat") == [("q2", "1100")]
+    assert _held("fork") == [("f1", "940 euros")]
+    assert set(_items(client)[0]) == {"attachment:q2:b", "attachment:f1:a"}
+    assert _delete(client, f"attachment:{deleted}:a") == 404
+
+
+def test_deleting_a_compare_chats_file_takes_it_from_both_sides(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    lease = _attached("lease.txt", "940 euros", "a")
+    for side in ("left", "right"):
+        _ask(side, f"{side}1", lease, pair = "pair")
+    assert list(_items(client)[0]) == ["attachment:left1:a"]
+    assert _delete(client, "attachment:left1:a") == 200
+    assert _held("left") == _held("right") == []
+
+
+def test_two_files_of_a_chat_that_share_an_id_are_deleted_one_by_one(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    _ask("chat", "q1", _attached("lease.txt", "940 euros", "lease.txt"))
+    _ask("chat", "q2", _attached("lease.txt", "1100 euros", "lease.txt"))
+    _ask("chat", "q3", _attached("lease.txt", "980 euros", "lease.txt"))
+    assert set(_items(client)[0]) == {f"attachment:{q}:lease.txt" for q in ("q1", "q2", "q3")}
+    assert _delete(client, "attachment:q1:lease.txt") == 200
+    assert _held("chat") == [("q2", "1100 euros"), ("q3", "980 euros")]
+    assert set(_items(client)[0]) == {"attachment:q2:lease.txt", "attachment:q3:lease.txt"}
+
+
+def _compare_turn(
+    message,
+    parent,
+    at,
+    *,
+    sides = ("left", "right"),
+    text = "Look",
+):
+    from storage import studio_db
+    picture = {"type": "image", "image": "data:image/png;base64,QUJD"}
+    for lag, side in enumerate(sides):
+        studio_db.upsert_chat_thread(
+            {"id": side, "title": "T", "modelType": "base", "pairId": "pair", "createdAt": 1}
+        )
+        for role, content in (
+            ("user", [picture, {"type": "text", "text": text}]),
+            ("assistant", []),
+        ):
+            answer = role == "assistant"
+            studio_db.upsert_chat_message(
+                {
+                    "id": f"{side}-{'a-' if answer else ''}{message}",
+                    "threadId": side,
+                    "parentId": f"{side}-{message}" if answer else parent and f"{side}-a-{parent}",
+                    "role": role,
+                    "content": content,
+                    "createdAt": at + 7 * lag + answer,
+                }
+            )
+
+
+def _pictured() -> set:
+    from storage import studio_db
+    return {
+        message["id"]
+        for side in ("left", "right")
+        for message in studio_db.list_chat_messages(side)
+        if any(part["type"] == "image" for part in message["content"])
+    }
+
+
+@pytest.mark.parametrize("deleted", ["left-q1", "right-q1", "left-q1b"])
+def test_a_picture_sent_again_later_in_a_compare_is_another_file(client, monkeypatch, deleted):
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    _compare_turn("q1", None, 10_000)
+    _compare_turn("q2", "q1", 60_000)
+    _compare_turn("q1b", None, 61_000, sides = ("left",), text = "Reworded")
+    first, again = {"left-q1", "right-q1", "left-q1b"}, {"left-q2", "right-q2"}
+    assert _pictured() == first | again
+    cards = _items(client)[0]
+    assert len(cards) == 2
+    picture = next(iter(cards)).split(":", 2)[2]
+    _patch(client, id = f"attachment:{deleted}:{picture}", favorite = True)
+    assert {favorite.split(":")[1] for favorite in _favorites(client)} == first
+    assert sorted(card["favorite"] for card in _items(client)[0].values()) == [False, True]
+    assert _delete(client, f"attachment:{deleted}:{picture}") == 200
+    assert _pictured() == again
+    assert len(_items(client)[0]) == 1
+
+
+def test_a_file_an_import_attached_to_two_questions_is_deleted_from_one(client, monkeypatch):
+    from storage import studio_db
+
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    studio_db.upsert_chat_thread({"id": "chat", "title": "T", "modelType": "base", "createdAt": 1})
+    lease = _attached("lease.txt", "940 euros", "a")
+    for at, (message, parent) in enumerate((("q1", None), ("a1", "q1"), ("q2", "a1"))):
+        asked = message.startswith("q")
+        studio_db.upsert_chat_message(
+            {
+                "id": message,
+                "threadId": "chat",
+                "parentId": parent,
+                "role": "user" if asked else "assistant",
+                "content": [],
+                "attachments": [lease] if asked else [],
+                "createdAt": at + 1,
+            }
+        )
+    assert set(_items(client)[0]) == {"attachment:q1:a", "attachment:q2:a"}
+    assert _delete(client, "attachment:q1:a") == 200
+    assert _held("chat") == [("q2", "940 euros")]
+
+
+def test_files_that_share_a_name_and_a_size_keep_their_own_star(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    _ask("chat", "q1", _attached("lease.txt", "940 euros", "lease.txt"))
+    _ask("chat", "q2", _attached("lease.txt", "980 euros", "lease.txt"))
+    _patch(client, id = "attachment:q2:lease.txt", favorite = True)
+    items = _items(client)[0]
+    assert {item_id: item["favorite"] for item_id, item in items.items()} == {
+        "attachment:q1:lease.txt": False,
+        "attachment:q2:lease.txt": True,
+    }
+
+
+def test_each_version_of_a_favorite_is_listed_once(client, monkeypatch):
+    from storage import studio_db
+
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    for message in ("q1", "q2", "q3"):
+        _ask("chat", message, _attached("lease.txt", "940 euros", "a"))
+    _patch(client, id = "attachment:q1:a", favorite = True)
+    lookups = []
+    find = studio_db.chat_attachment_versions
+    monkeypatch.setattr(
+        studio_db, "chat_attachment_versions", lambda *ids: lookups.append(ids) or find(*ids)
+    )
+    assert sorted(_favorites(client)) == [
+        f"attachment:{message}:a" for message in ("q1", "q2", "q3")
+    ]
+    assert len(lookups) == 1
+
+
+def test_grouping_reads_each_message_of_the_chat_once(client, monkeypatch):
+    from storage import studio_db
+
+    names = ("lease.txt", "bill.txt", "note.txt")
+    for chat in ("chat", "other"):
+        for message in ("q1", "q2"):
+            _ask(chat, f"{chat}-{message}", *(_attached(name, chat, name) for name in names))
+    read = []
+    loads = studio_db._json_loads
+    monkeypatch.setattr(
+        studio_db, "_json_loads", lambda *args: read.append(args[0]) or loads(*args)
+    )
+    versions = studio_db.chat_attachment_versions("chat-q1", "lease.txt")
+    assert sorted(versions) == ["chat-q1", "chat-q2"]
+    assert len(read) == 2 and not any("other" in stored for stored in read)
+    read.clear()
+    assert len(studio_db.chat_attachment_version_keys()) == 12
+    assert len(read) == 4
+
+
+def test_a_file_still_in_use_in_one_version_stays_in_all(client, monkeypatch):
+    from storage import studio_db
+
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    lease = _attached("lease.txt", "940 euros", "a")
+    _ask("chat", "q1", lease)
+    _ask("chat", "q2", lease)
+    _patch(client, id = "attachment:q1:a", favorite = True)
+    monkeypatch.setattr(studio_db, "_server_managed_message_ids", lambda *_: {"q2"})
+    assert _delete(client, "attachment:q1:a") == 409
+    assert _held("chat") == [("q1", "940 euros"), ("q2", "940 euros")]
+    assert _items(client)[0]["attachment:q1:a"]["favorite"] is True
+
+
+@pytest.mark.parametrize("starred", ["q1", "q2"])
+def test_what_was_set_on_either_version_of_a_chat_file_stays(client, monkeypatch, starred):
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    lease = _attached("lease.txt", "940 euros", "a")
+    _ask("chat", "q1", lease)
+    _ask("chat", "q2", lease)
+    folder = _folder(client, "Home", None)
+    library_db.update_entry(
+        f"attachment:{starred}:a", name = "Flat.txt", favorite = True, folder_id = folder, move = True
+    )
+    assert _overlay(_items(client)[0]["attachment:q1:a"]) == (True, folder, "Flat.txt")
+    _ask("chat", "q3", lease)
+    assert _overlay(_items(client)[0]["attachment:q1:a"]) == (True, folder, "Flat.txt")
+    assert set(_favorites(client)) == {f"attachment:{message}:a" for message in ("q1", "q2", "q3")}
+    _patch(client, id = "attachment:q1:a", favorite = False, folderId = None)
+    assert _overlay(_items(client)[0]["attachment:q1:a"]) == (False, None, "Flat.txt")
+    assert _favorites(client) == []
+    assert _delete(client, "attachment:q1:a") == 200
+    assert library_db.list_entries() == {}
+
+
+def test_every_version_counts_toward_what_a_chat_file_takes_on_disk(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    lease = _attached("lease.txt", "940 euros", "a")
+    kept = {**lease, "id": "b", "original": {"sha256": "1" * 64, "sizeBytes": 1000}}
+    for message in ("q1", "q2", "q3"):
+        _ask("chat", message, lease, kept)
+    from core import chat_originals
+
+    originals = chat_originals.originals_dir()
+    originals.mkdir(parents = True, exist_ok = True)
+    (originals / ("1" * 64)).write_bytes(b"x")
+    items = _items(client)[0]
+    size = len("940 euros")
+    assert items["attachment:q1:a"]["storageBytes"] == 3 * size
+    assert items["attachment:q1:b"]["storageBytes"] == 1000 + 3 * size
+
+
+def test_a_chat_file_opens_the_version_that_kept_its_original(client, monkeypatch):
+    from core import chat_originals
+
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    lease = _attached("lease.pdf", "940 euros", "a")
+    _ask("chat", "q1", lease)
+    _ask("chat", "q2", {**lease, "original": {"sha256": "1" * 64, "sizeBytes": 1000}})
+    originals = chat_originals.originals_dir()
+    originals.mkdir(parents = True, exist_ok = True)
+    (originals / ("1" * 64)).write_bytes(b"x")
+    item = _items(client)[0]["attachment:q1:a"]
+    assert (item["fileUrl"], item["textOnly"]) == ("/api/chat/attachments/q2/a/file", False)
+
+
+def test_deleting_a_compare_file_drops_the_tools_copy_of_both_sides(client, monkeypatch):
+    from core.inference import tools
+
+    sha256 = "1" * 64
+    lease = _attached("lease.pdf", "940 euros", "a")
+    lease["original"] = {"sha256": sha256, "sizeBytes": 1000}
+    for side in ("left", "right"):
+        _ask(side, f"{side}1", lease, pair = "pair")
+    dropped = []
+    monkeypatch.setattr(
+        tools,
+        "drop_attachment_copies",
+        lambda files, threads: dropped.append((files, set(threads))),
+    )
+    assert _delete(client, "attachment:left1:a") == 200
+    assert dropped == [({(sha256, "lease.pdf")}, {"left", "right"})]
 
 
 @pytest.mark.parametrize("gallery_name", [None, "Gallery cat.png"])
@@ -1123,6 +1774,9 @@ def test_separated_stems_are_named_by_stem_and_carry_their_run(client, monkeypat
         "model": "htdemucs",
         "mode": None,
         "variation": None,
+        "voiceName": None,
+        "style": None,
+        "sourceClipId": None,
     }
     assert items[upload]["audio"] is None
 
@@ -1192,6 +1846,36 @@ def test_storage_counts_what_the_audio_page_keeps_outside_its_clips(client, monk
         if path.is_file() and listed not in path.name
     )
     assert body["unlistedBytes"] == {"audio": hidden + 1000 + 500}
+
+
+def test_storage_counts_images_kept_with_an_edit(client, monkeypatch):
+    from core.inference import image_gallery, image_sources
+
+    monkeypatch.setattr(library, "_SOURCES", ())
+    assert "image" not in client.get("/api/library").json()["unlistedBytes"]
+    kept = image_gallery.gallery_dir() / image_sources.SOURCES_DIR
+    kept.mkdir(parents = True)
+    (kept / ("a" * 64)).write_bytes(b"x" * 700)
+    assert client.get("/api/library").json()["unlistedBytes"]["image"] == 700
+
+
+def test_an_unchanged_listing_is_not_sent_again_and_a_changed_one_is_packed(client, monkeypatch):
+    _upload(client, *((f"note-{n}.txt", b"words", "text/plain") for n in range(20)))
+    plain = client.get("/api/library", headers = {"Accept-Encoding": "identity"})
+    packed = client.get("/api/library", headers = {"Accept-Encoding": "gzip, br"})
+    assert "content-encoding" not in plain.headers and packed.headers["content-encoding"] == "gzip"
+    assert packed.json() == {**plain.json(), "disk": packed.json()["disk"]}
+    assert int(packed.headers["content-length"]) < int(plain.headers["content-length"]) / 2
+    assert packed.headers["cache-control"] == "no-store"
+
+    asked = {"If-None-Match": packed.headers["etag"]}
+    disk = library.disk_usage()
+    monkeypatch.setattr(library, "disk_usage", lambda: {**disk, "freeBytes": 5})
+    same = client.get("/api/library", headers = asked)
+    assert (same.status_code, same.content) == (304, b"")
+    _upload(client, ("new.txt", b"new", "text/plain"))
+    changed = client.get("/api/library", headers = asked)
+    assert changed.status_code == 200 and len(changed.json()["items"]) == 21
 
 
 def test_the_listing_reports_the_library_disk_and_the_sources_on_it(client, monkeypatch):
@@ -1421,6 +2105,9 @@ def test_the_slow_sources_are_remembered_briefly_and_forgotten_on_a_write(client
         raise RuntimeError("gallery unreadable")
 
     monkeypatch.setattr(library, "_sandbox_items", walked)
+    monkeypatch.setattr(
+        library, "_sandbox_sessions", lambda: [library._SandboxSession("t", "t", "T")]
+    )
     monkeypatch.setattr(library, "_SOURCES", (library._remembered("_sandbox_items", 60), broken))
     monkeypatch.setattr(library, "fingerprint", lambda _item_id: "1:1")
     _patch(client, id = "sandbox:t:a.txt", favorite = True)
@@ -1568,7 +2255,7 @@ def test_concurrent_deletes_and_note_saves_leave_nothing_behind(client):
         saves = [pool.submit(library.write_upload_text, _ref(note), f"v{i}") for i in range(6)]
         saves.append(pool.submit(library.delete_item, note))
         [job.result() for job in saves]
-    assert [job.result() for job in deletes].count(True) == 1
+    assert [job.result() for job in deletes].count([upload]) == 1
     assert not any(library.uploads_dir().iterdir())
     assert _items(client)[0] == {}
 
@@ -1718,6 +2405,103 @@ def test_an_upload_is_copied_into_a_project_under_its_own_name(client, project, 
     assert Path(result["path"]).read_text() == "x"
 
 
+@pytest.mark.parametrize("dir_fd", [True, False])
+def test_a_changed_note_is_added_beside_its_older_copy(client, project, monkeypatch, dir_fd):
+    from core.inference import gallery_projects
+
+    monkeypatch.setattr(gallery_projects, "_USE_DIR_FD", dir_fd and gallery_projects._USE_DIR_FD)
+    [note] = _upload(client, ("packing.md", b"tent\n", "text/markdown"))
+    add = lambda: _post(client, "items/project", id = note, projectId = "p1").json()  # noqa: E731
+    write = lambda text: client.put(  # noqa: E731
+        f"/api/library/uploads/{note.partition(':')[2]}/text", json = {"text": text}
+    )
+    in_project = lambda: {f.stem[-4:]: f.read_text() for f in (project / "files").iterdir()}  # noqa: E731
+    assert add() == {"already": False}
+    [first] = in_project()
+    assert write("tent\nstove\n").status_code == 200
+    assert add() == {"already": False}
+    assert in_project() == {first: "tent\n", " (2)": "tent\nstove\n"}
+    assert add() == {"already": True}
+    assert write("tent\nstore\n").status_code == 200
+    assert add() == {"already": False}
+    assert in_project()[" (3)"] == "tent\nstore\n"
+    assert write("tent\n").status_code == 200
+    assert add() == {"already": True} and len(in_project()) == 3
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason = "no FIFOs on this OS")
+@pytest.mark.parametrize("dir_fd", [True, False])
+@pytest.mark.parametrize("swap", ["link", "folder link", "fifo"])
+def test_a_project_copy_swapped_before_it_is_compared_is_not_read(
+    project, tmp_path, monkeypatch, dir_fd, swap
+):
+    import threading
+
+    from core.inference import gallery_projects
+
+    monkeypatch.setattr(gallery_projects, "_USE_DIR_FD", dir_fd and gallery_projects._USE_DIR_FD)
+    (tmp_path / "outside").mkdir()
+    (project / "files").mkdir()
+    source = _file(tmp_path / "x.txt", "x")
+    outside = _file(tmp_path / "outside" / "x.txt", "x")
+    copied = _file(project / "files" / "x.txt", "older")
+    helper = "_copy_with_dir_fd" if gallery_projects._USE_DIR_FD else "_copy_by_path"
+    copy = getattr(gallery_projects, helper)
+
+    def copy_then_swap(*args):
+        already = copy(*args)
+        if args[-1] != "x.txt":
+            return already
+        if swap == "folder link":
+            copied.parent.rename(project / "moved")
+            copied.parent.symlink_to(outside.parent, target_is_directory = True)
+            return already
+        copied.unlink()
+        copied.symlink_to(outside) if swap == "link" else os.mkfifo(copied)
+        return already
+
+    monkeypatch.setattr(gallery_projects, helper, copy_then_swap)
+    outcome = []
+
+    def add():
+        with open(source, "rb") as handle:
+            try:
+                outcome.append(
+                    gallery_projects.copy_into_project(
+                        handle, "p1", "files", "x.txt", new_versions = True
+                    )
+                )
+            except OSError:
+                outcome.append("refused")
+
+    worker = threading.Thread(target = add, daemon = True)
+    worker.start()
+    worker.join(5)
+    if swap == "folder link":
+        assert outcome == ["refused"]
+        assert [f.name for f in outside.parent.iterdir()] == ["x.txt"]
+    else:
+        beside = project / "files" / "x (2).txt"
+        assert outcome == [{"path": str(beside), "already": False}]
+        assert beside.read_text() == "x"
+
+
+def test_a_project_whose_folder_is_gone_is_named_when_adding_to_it(
+    client, project, tmp_path, monkeypatch
+):
+    import storage.studio_db as studio_db
+
+    record = {
+        **studio_db.ensure_chat_project_workspace("p1"),
+        "workingFolder": str(tmp_path / "gone"),
+    }
+    monkeypatch.setattr(studio_db, "ensure_chat_project_workspace", lambda _pid: record)
+    [note] = _upload(client, ("plan.md", b"# plan", "text/markdown"))
+    response = _post(client, "items/project", id = note, projectId = "p1")
+    assert response.status_code == 503 and "choose the folder again" in response.text
+    assert not list(project.iterdir())
+
+
 def test_a_chat_image_is_copied_out_of_its_message_into_a_project(client, project, monkeypatch):
     import base64
 
@@ -1771,6 +2555,76 @@ def test_names_written_to_disk_are_valid_on_windows(name, safe):
     project_name = library.safe_file_name(name, item_id = "upload:x")
     assert not _bad_name(project_name), project_name
     assert len(_tmp_name(project_name).encode()) <= 255
+
+
+def _add_to_project(
+    client,
+    project,
+    item_id,
+    folder = "files",
+) -> list:
+    import hashlib
+
+    response = _post(client, "items/project", id = item_id, projectId = "p1")
+    assert response.status_code == 200, response.text
+    mark = f"-{hashlib.sha1(item_id.encode()).hexdigest()[:8]}"
+    return sorted(path.name.replace(mark, "") for path in (project / folder).iterdir())
+
+
+@pytest.mark.parametrize(
+    "own, given, kept",
+    [
+        ("Untitled note.md", "House rules", "House rules.md"),
+        ("Untitled note.md", "House rules.md", "House rules.md"),
+        ("SCAN.PDF", "Rental contract.pdf", "Rental contract.pdf"),
+        ("scan.pdf", "Taxes v1.2", "Taxes v1.2.pdf"),
+        ("scan.pdf", "Rent 2026/27", "Rent 2026 27.pdf"),
+        ("scan.pdf", "Q&A: what?", "Q&A what.pdf"),
+        ("Makefile", "Build steps", "Build steps"),
+    ],
+)
+def test_a_renamed_upload_keeps_its_name_in_a_project(client, project, own, given, kept):
+    [item] = _upload(client, (own, b"x", "application/octet-stream"))
+    _patch(client, id = item, name = given)
+    assert _add_to_project(client, project, item) == [kept]
+    assert _add_to_project(client, project, item) == [kept]
+    _patch(client, id = item, favorite = True)
+    assert _add_to_project(client, project, item) == [kept]
+
+
+def test_a_renamed_chat_file_keeps_its_name_in_a_project_but_a_newer_one_does_not_get_it(
+    client, project, monkeypatch
+):
+    monkeypatch.setattr(library, "_SOURCES", (library._sandbox_items,))
+    _directory, path = _sandbox_chat("out.csv", b"july,412")
+    _patch(client, id = "sandbox:t-lib:out.csv", name = "July spending")
+    assert _add_to_project(client, project, "sandbox:t-lib:out.csv") == ["July spending.csv"]
+    _file(Path(path + ".new"), "august,398")
+    os.replace(path + ".new", path)
+    names = _add_to_project(client, project, "sandbox:t-lib:out.csv")
+    assert names == ["July spending.csv", "out.csv"]
+
+
+def test_a_renamed_chat_picture_keeps_its_name_in_a_project(client, project, monkeypatch):
+    import storage.studio_db as studio_db
+
+    data = base64.b64encode(_png(4, 4, "RGB")).decode()
+    picture = {
+        "id": "pic",
+        "type": "image",
+        "name": "Chat image",
+        "content": [{"type": "image", "image": f"data:image/png;base64,{data}"}],
+    }
+    monkeypatch.setattr(studio_db, "get_chat_attachment", lambda *_ids: picture)
+    _patch(client, id = "attachment:m:pic", name = "Boiler label")
+    names = _add_to_project(client, project, "attachment:m:pic", "images")
+    assert names == ["Boiler label.png"]
+
+
+def test_a_renamed_gallery_image_keeps_its_stored_name_in_a_project(client, project):
+    image = _gallery_image("A red fox")
+    _patch(client, id = f"image:{image}", name = "Fox")
+    assert _add_to_project(client, project, f"image:{image}", "images") == [f"{image}.png"]
 
 
 def test_items_download_as_attachments_under_the_name_they_were_given(client, monkeypatch):
@@ -2055,8 +2909,6 @@ def test_listing_many_projects_reads_the_saved_locations_once(client, monkeypatc
 
 @pytest.fixture(autouse = True)
 def _temp_folders_are_ordinary(monkeypatch, tmp_path_factory):
-    # Only pytest's own temp folders are exempt (macOS keeps them under /private/var, every OS under
-    # its temp folder); every other path keeps the real verdict on every OS, C:\Windows included.
     base = os.path.realpath(str(tmp_path_factory.getbasetemp()))
     monkeypatch.setattr(
         _scan_folders,
@@ -2176,8 +3028,6 @@ def _made(folder, file = None):
 
 
 def _named_folder(tmp_path, link_to = None):
-    """A folder holding a file of the user's, whose "Unsloth Images" links to `link_to`, or with
-    none, is the videos' folder."""
     data = _made(tmp_path / "data", "notes.txt")
     if link_to is None:
         library.move_location("videos", str(data / "Unsloth Images"))
@@ -2455,6 +3305,23 @@ def test_a_move_across_drives_merges_skips_and_waits(client, tmp_path, monkeypat
         "late.mp4": "late",
     }
     assert _files(old) == [] and _videos() == new.resolve()
+
+
+def test_a_save_that_finishes_right_after_a_pass_is_moved_too(client, tmp_path, monkeypatch):
+    old = _videos()
+    (old / ".late.mp4.tmp").write_text("late")
+    real, passes = library._move_entries, []
+
+    def move_then_finish(source, *args, **kwargs):
+        real(source, *args, **kwargs)
+        passes.append(source)
+        if len(passes) == 2:  # the first pass of the settle window
+            os.replace(old / ".late.mp4.tmp", old / "late.mp4")
+
+    monkeypatch.setattr(library, "_move_entries", move_then_finish)
+    new = tmp_path / "videos"
+    assert _move(client, "videos", str(new)).status_code == 200
+    assert _files(new) == ["late.mp4"] and _files(old) == []
 
 
 def test_an_upload_finishing_during_a_move_lands_in_the_new_folder(client, tmp_path):
@@ -2838,8 +3705,7 @@ def test_a_folder_choice_that_cannot_be_read_fails_rather_than_saving_to_the_def
 
 
 def test_folders_on_a_disk_without_file_ids_compare_by_spelling(tmp_path, monkeypatch):
-    # FAT and some network shares report st_ino 0 for everything: equal ids must not make two
-    # different folders "the same", which would refuse every move onto such a drive.
+    # FAT and some network shares report st_ino 0; equal ids must not mean the same folder.
     a, b = tmp_path / "a", tmp_path / "b"
     a.mkdir()
     b.mkdir()
@@ -3195,8 +4061,7 @@ def test_a_video_thumbnail_reads_its_container_by_type(client, monkeypatch):
         ("clip.flv", b"x", "video/x-flv"),
     )
     assert [_thumbnail(client, item_id).status_code for item_id in (clip, playlist)] == [200, 200]
-    # A descriptor, never a name to reopen, and a demuxer forced rather than probed, so a playlist
-    # sent as mp4 is read as mp4 and never followed as HLS.
+    # The demuxer is forced, so a playlist sent as mp4 is never followed as HLS.
     assert [(is_stream, kwargs["container"]) for is_stream, kwargs in seen] == [
         (True, "webm"),
         (True, "mp4"),
@@ -3248,6 +4113,63 @@ def test_thumbnails_are_cached_by_version_and_attachments_have_them_too(client, 
     assert _thumbnail(client, "attachment:m:a").status_code == 404
 
 
+def _kept(client, item_id, *tags):
+    return client.get(
+        "/api/library/items/thumbnail",
+        params = {"id": item_id},
+        headers = {"If-None-Match": ", ".join(tags)},
+    )
+
+
+def test_a_kept_thumbnail_is_confirmed_without_decoding_it_again(client, monkeypatch):
+    import storage.studio_db as studio_db
+
+    data = base64.b64encode(_png(120, 90, "RGB")).decode("ascii")
+    content = [{"type": "image", "image": f"data:image/png;base64,{data}"}]
+    stored = {("m", "a"): {"type": "image", "contentType": "image/png", "content": content}}
+    monkeypatch.setattr(studio_db, "get_chat_attachment", lambda *ids: stored.get(ids))
+    [image] = _upload(client, ("a.png", _png(40, 30, "RGB"), "image/png"))
+    first = {item_id: _thumbnail(client, item_id) for item_id in (image, "attachment:m:a")}
+    tags = {item_id: response.headers["etag"] for item_id, response in first.items()}
+    assert len(set(tags.values())) == 2
+
+    library._THUMBNAILS.forget()
+    calls = []
+    real = library._decode
+    monkeypatch.setattr(library, "_decode", lambda *args: calls.append(args) or real(*args))
+    for item_id, tag in tags.items():
+        kept = _kept(client, item_id, '"other"', tag)
+        assert (kept.status_code, kept.content) == (304, b"")
+        for name in ("etag", "cache-control", "vary", "x-content-type-options"):
+            assert kept.headers[name] == first[item_id].headers[name]
+    assert calls == []
+    monkeypatch.setattr(library, "_account_key", lambda: "/another/studio.db")
+    assert _thumbnail(client, image).headers["etag"] == tags[image]
+    for tag in (tags["attachment:m:a"], '"other"', "", "*"):
+        sent = _kept(client, image, tag)
+        assert (sent.status_code, sent.content) == (200, first[image].content)
+
+    library.upload_path(_ref(image)).write_bytes(_png(30, 20, "RGB"))
+    changed = _kept(client, image, tags[image])
+    assert changed.status_code == 200 and changed.headers["etag"] != tags[image]
+    monkeypatch.setattr(library, "_THUMBNAIL_WIDTH", 320)
+    assert _kept(client, image, changed.headers["etag"]).status_code == 200
+
+
+def test_a_kept_thumbnail_is_not_confirmed_once_its_item_is_gone(client):
+    [image] = _upload(client, ("a.png", _png(40, 30, "RGB"), "image/png"))
+    tag = _thumbnail(client, image).headers["etag"]
+    assert _kept(client, image, tag).status_code == 304
+    assert _delete(client, image) == 200
+    assert _kept(client, image, tag).status_code == 404
+    assert (
+        _app(None)
+        .get("/api/library/items/thumbnail", params = {"id": image}, headers = {"If-None-Match": tag})
+        .status_code
+        == 401
+    )
+
+
 def _mint(client, item_id):
     return client.get("/api/library/items/stream-url", params = {"id": item_id})
 
@@ -3262,6 +4184,39 @@ def _stream_url(client, item_id):
 
 def _stream(item_id, token):
     return _app(None).get("/api/library/items/stream", params = {"id": item_id, "token": token})
+
+
+def test_a_long_audio_item_gets_its_bars_from_the_server(client):
+    rate = 8000
+    samples = bytearray()
+    for bar in range(240):
+        level = 32000 if bar == 120 else 8000
+        samples += struct.pack("<h", level) * 100
+    data = io.BytesIO()
+    with wave.open(data, "wb") as writer:
+        writer.setparams((1, 2, rate, 0, "NONE", ""))
+        writer.writeframes(bytes(samples))
+    [song, note, fake] = _upload(
+        client,
+        ("song.wav", data.getvalue(), "audio/wav"),
+        ("note.txt", b"words", "text/plain"),
+        ("fake.mp3", b"not audio at all" * 40, "audio/mpeg"),
+    )
+
+    def peaks(item_id):
+        return client.get("/api/library/items/peaks", params = {"id": item_id})
+
+    answer = peaks(song).json()
+    assert answer["seconds"] == 3.0
+    bars = answer["peaks"]
+    assert len(bars) == 240
+    assert bars[120] == 1.0 and set(bars[:120] + bars[121:]) == {0.25}
+    assert peaks(note).status_code == 404
+    assert peaks("upload:missing").status_code == 404
+    assert peaks("attachment:m:a").status_code == 404
+    assert peaks(fake).status_code == 400
+    bare = _app(None).get("/api/library/items/peaks", params = {"id": song})
+    assert bare.status_code in (401, 403)
 
 
 def test_audio_and_video_stream_from_a_signed_link_with_ranges(client):
@@ -3427,6 +4382,15 @@ def test_a_stream_link_reads_only_its_own_accounts_item(client, two_accounts):
     assert response.status_code == 404 and b"bob" not in response.content
     assert _stream(theirs_id, sign(alice, mine_id)).status_code == 401
     assert _stream(mine_id, sign(OWNER, mine_id)).status_code == 404
+
+
+def test_one_accounts_kept_thumbnail_is_not_confirmed_to_another(two_accounts, monkeypatch):
+    monkeypatch.setattr(library, "_attachment_media", lambda _ref: ("image/png", _png(8, 8, "RGB")))
+    alice, bob = two_accounts
+    with _account_client(alice) as as_alice, _account_client(bob) as as_bob:
+        tag = _thumbnail(as_alice, "attachment:m:a").headers["etag"]
+        assert _kept(as_alice, "attachment:m:a", tag).status_code == 304
+        assert _kept(as_bob, "attachment:m:a", tag).status_code == 200
 
 
 @pytest.mark.parametrize("in_project", [False, True])

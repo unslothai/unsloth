@@ -21,6 +21,8 @@ from core.training.low_precision import (
 from core.training.training import _build_training_worker_config
 from models.training import TrainingStartRequest
 
+from ._stub_unsloth import stubbed_unsloth
+
 PRECISIONS = ["fp8", "fp8_block", "fp8_block_experts", "fp8_lora", "nvfp4", "mxfp4"]
 SCHEMES = ["int4", "int8", "int8-int4", "fp8-int4", "fp8-fp8", "nvfp4", "mxfp8", "cactus"]
 
@@ -197,7 +199,8 @@ def test_platform_check_skips_default_requests(platform):
 
 
 def _trainer(precision = "default", qat = None):
-    from core.training.trainer import UnslothTrainer
+    with stubbed_unsloth():
+        from core.training.trainer import UnslothTrainer
 
     t = UnslothTrainer.__new__(UnslothTrainer)
     t.lora_base_precision = precision
@@ -264,7 +267,8 @@ def test_trainer_refuses_loaders_without_the_option():
 
 
 def test_text_and_vision_loaders_pass_them():
-    from core.training.trainer import UnslothTrainer
+    with stubbed_unsloth():
+        from core.training.trainer import UnslothTrainer
 
     load = inspect.getsource(UnslothTrainer.load_model)
     for loader in ("FastVisionModel.from_pretrained(", "FastLanguageModel.from_pretrained(\n"):

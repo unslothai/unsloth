@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Each verdict gate and refusal is tested both ways: a clean result passes it, a bad one fails."""
 
 from __future__ import annotations
 
@@ -38,7 +37,6 @@ def payload(
     tier: str = "standard",
     corpus: str | None = "corpus0000",
 ) -> Path:
-    """One shard: `pairs[i]` is (base, treatment) for repetition i."""
     out = tmp_path / name
     out.mkdir(parents = True, exist_ok = True)
     meta: dict = {"row_type": "run_meta", "tier": tier}
@@ -128,7 +126,7 @@ def test_gate_three_does_not_fire_on_a_tight_large_effect(tmp_path):
 
 
 def test_gate_three_cannot_fire_on_a_single_pair(tmp_path):
-    # With n=1 the spread is 0 by construction, so a single reading must not pass as scatter-checked.
+    # With n=1 the spread is 0 by construction.
     result = F.summarise([payload(tmp_path, "result", [(1000.0, 500.0)])])
     assert result["message_menu.open_close_ms"]["n"] == 1
     _f, v = F.verdict_for(
@@ -175,7 +173,7 @@ def test_a_count_is_harvested_under_a_name_that_marks_it_as_an_invariant(tmp_pat
 
 
 def test_a_count_that_fell_reads_as_a_loss_and_never_as_faster(tmp_path):
-    # Virtualization truncates select-all while every timing improves; only this count catches it.
+    # Virtualization truncates select-all while timings improve; only this count catches it.
     stats = F.summarise([count_payload(tmp_path, "r", [(400000.0, 3000.0)] * 4)])
     floor = {"delta_pct": 0.0, "spread_pct": 1.0}
     _f, v = F.verdict_for(stats[COUNT_METRIC], floor, F.is_count_metric(COUNT_METRIC))
@@ -225,7 +223,7 @@ def test_a_count_on_an_action_that_did_not_run_contributes_nothing(tmp_path):
 
 
 def test_a_boolean_count_is_not_harvested_as_a_number(tmp_path):
-    # `True` is an int in Python; a flag flip is not a 100% regression.
+    # `True` is an int in Python.
     rows = [
         {"row_type": "run_meta", "tier": "standard"},
         {"row_type": "cell", "cell_id": "100K.base.rep0", "completed": True},
@@ -290,7 +288,6 @@ def test_the_same_corpus_on_both_sides_pools_normally(tmp_path):
 
 
 def test_a_payload_with_no_corpus_hash_is_not_silently_pooled_with_one_that_has_it(tmp_path):
-    # A payload predating the field reads '?', not a wildcard.
     old = payload(tmp_path, "old", [(1000.0, 900.0)], corpus = None)
     new = payload(tmp_path, "new", [(1000.0, 900.0)], corpus = "bbbb2222")
     with pytest.raises(SystemExit) as exc:
@@ -299,7 +296,6 @@ def test_a_payload_with_no_corpus_hash_is_not_silently_pooled_with_one_that_has_
 
 
 def test_a_resumed_payload_carrying_two_corpora_is_refused(tmp_path):
-    # `--resume` into the same --out can mix two films' run_meta in one file.
     out = tmp_path / "resumed"
     out.mkdir(parents = True, exist_ok = True)
     rows: list[dict] = [{"row_type": "run_meta", "tier": "standard", "corpus_hash": "aaaa1111"}]
@@ -384,7 +380,6 @@ def test_a_shard_pairs_within_itself_and_never_across(tmp_path):
 
 
 def test_an_action_whose_own_assertion_failed_contributes_no_timing(tmp_path):
-    # A failed action's p95 is lower because it failed.
     rows = [
         {"row_type": "run_meta", "tier": "standard"},
         {"row_type": "cell", "cell_id": "100K.base.rep0", "completed": True},
@@ -407,7 +402,6 @@ def test_an_action_whose_own_assertion_failed_contributes_no_timing(tmp_path):
 
 
 def test_an_action_with_no_expectation_recorded_is_still_harvested(tmp_path):
-    # Only explicit `expect_ok=False` is a failed assertion; None means no claim.
     rows = [
         {"row_type": "run_meta", "tier": "standard"},
         {"row_type": "cell", "cell_id": "100K.base.rep0", "completed": True},
@@ -462,7 +456,6 @@ def stream_window(
     gaps: list[float],
     duration_ms: float = 10_000.0,
 ) -> dict:
-    """One qualifying, unaided streaming window: SSE traffic plus enough reply growth."""
     return {
         "row_type": "window",
         "cell_id": cid,
@@ -503,7 +496,6 @@ JANKY = [16.7] * 530 + [120.0] * 10
 
 
 def test_a_clean_zero_base_arm_still_pairs_so_a_jank_regression_is_not_lost(tmp_path):
-    """Zero is a clean reading, so a zero base arm must still pair or a jank regression vanishes."""
     result = stream_payload(tmp_path, "result", [(SMOOTH, JANKY)] * 4)
     null = stream_payload(tmp_path, "null", [(SMOOTH, SMOOTH)] * 4)
 
@@ -514,7 +506,6 @@ def test_a_clean_zero_base_arm_still_pairs_so_a_jank_regression_is_not_lost(tmp_
     stats, floors = F.summarise([result]), F.summarise([null])
     s = stats["stream_time_in_jank_pct"]
     assert s["n"] == 4
-    # Compared by difference: 0.0% to 12.0% is +12.0 points.
     assert s["difference"] is True
     assert s["delta_pct"] == pytest.approx(12.0)
     assert "stream_time_in_jank_pct" in floors
@@ -541,7 +532,6 @@ def test_an_unchanged_repetition_does_not_read_as_a_pair_disagreeing_on_sign(tmp
 
 
 def test_a_group_that_did_not_move_at_all_is_still_not_a_finding(tmp_path):
-    """All-zero differences must not be scored as a consistent directional result."""
     result = stream_payload(tmp_path, "result", [(SMOOTH, SMOOTH)] * 4)
     s = F.summarise([result])["stream_time_in_jank_pct"]
     assert [t - b for b, t in F.paired(F.read_rows(result))["stream_time_in_jank_pct"]] == [0.0] * 4
@@ -549,7 +539,6 @@ def test_a_group_that_did_not_move_at_all_is_still_not_a_finding(tmp_path):
 
 
 def test_a_ratio_metric_still_drops_a_zero_base_rather_than_dividing_by_it(tmp_path):
-    """The control: only the metrics whose zero is a clean reading changed."""
     result = stream_payload(tmp_path, "result", [(SMOOTH, JANKY)] * 4)
     pairs = F.paired(F.read_rows(result))
     assert F.summarise([result])["stream_max_frame_ms"]["difference"] is False
@@ -557,7 +546,6 @@ def test_a_ratio_metric_still_drops_a_zero_base_rather_than_dividing_by_it(tmp_p
 
 
 def test_the_enforced_idle_window_is_not_pooled_into_the_frame_metrics(tmp_path):
-    # Pooling each cell's 1.5s `idle:calibrate` window would halve the jank share.
     cid = "r100K.base.rep0"
     rows = [
         {"row_type": "run_meta", "tier": "standard"},
@@ -571,7 +559,6 @@ def test_the_enforced_idle_window_is_not_pooled_into_the_frame_metrics(tmp_path)
 
 
 def test_a_resumed_cell_is_measured_from_its_own_attempt_only(tmp_path):
-    # Pooling both attempts of a resumed cell reports a number no run produced.
     cid = "r100K.base.rep0"
     rows = [
         {"row_type": "run_meta", "tier": "standard", "session_id": "s1"},
@@ -613,7 +600,6 @@ def timed_action(cid: str, sid: str, ms: float) -> dict:
 
 
 def resumed_payload(tmp_path: Path, name: str, retry_session: str) -> Path:
-    """Partial resume: one arm completed, and only its dead partner re-ran under retry_session."""
     return write(
         tmp_path,
         name,
@@ -647,7 +633,6 @@ def resumed_payload(tmp_path: Path, name: str, retry_session: str) -> Path:
 
 
 def test_an_arm_resumed_into_a_new_session_is_not_paired_with_the_old_one(tmp_path):
-    # Legacy partial resume: one arm under the first session, its partner re-run under a new one.
     # Current `--resume` does not write this, but older payloads do, and it must be refused.
     path = resumed_payload(tmp_path, "resumed", "s2")
     assert F.cell_metrics(F.read_rows(path))["r100K.treatment.rep0"] == {
@@ -657,7 +642,6 @@ def test_an_arm_resumed_into_a_new_session_is_not_paired_with_the_old_one(tmp_pa
 
 
 def test_an_arm_resumed_inside_the_same_session_still_pairs(tmp_path):
-    # Two attempts in one session still pair normally.
     path = resumed_payload(tmp_path, "same", "s1")
     assert F.paired(F.read_rows(path), shard = "same") == {
         "message_menu.open_close_ms": [(100.0, 108.0)]
@@ -665,7 +649,6 @@ def test_an_arm_resumed_inside_the_same_session_still_pairs(tmp_path):
 
 
 def test_a_payload_with_no_session_ids_pairs_exactly_as_before(tmp_path):
-    # Pre-session-id payloads resolve both arms to '', so the key term is inert.
     path = payload(tmp_path, "legacy", [(1000.0, 900.0)])
     assert F.paired(F.read_rows(path), shard = "legacy") == {
         "message_menu.open_close_ms": [(1000.0, 900.0)]
@@ -716,7 +699,6 @@ def test_matching_rungs_still_report_a_pass(tmp_path):
 
 
 def parity_run(tmp_path: Path, name: str, cells: list[tuple[str, str, str, str]]) -> Path:
-    """`cells` is (rung, rep, base digest, treatment digest) for the action `settings`."""
     rows: list[dict] = [{"row_type": "run_meta", "tier": "standard"}]
     for rung, rep, base_digest, treat_digest in cells:
         rows.append(parity_action(f"{rung}.base.{rep}", "settings", base_digest))
@@ -725,7 +707,6 @@ def parity_run(tmp_path: Path, name: str, cells: list[tuple[str, str, str, str]]
 
 
 def test_instability_measured_at_one_rung_does_not_silence_a_stable_rung(tmp_path):
-    # Instability derived per action would borrow other rungs' counts and silence a 1K regression.
     null = parity_run(
         tmp_path,
         "null",
@@ -769,7 +750,7 @@ def test_instability_measured_at_a_rung_still_silences_that_rung(tmp_path):
 
 
 def test_a_declared_unstable_action_still_holds_at_every_rung(tmp_path):
-    # Declared actions hold at every rung. Exit 2, not 1: the only pair is expected variation.
+    # Exit 2, not 1: the only pair is expected variation.
     rows = [{"row_type": "run_meta", "tier": "standard"}]
     rows.append(parity_action("r1K.base.rep0", "stop_generation", "A"))
     rows.append(parity_action("r1K.treatment.rep0", "stop_generation", "B"))
@@ -783,8 +764,6 @@ def in_session(row: dict, sid: str) -> dict:
 
 
 def resumed_parity(tmp_path: Path, name: str, retry_session: str) -> Path:
-    """Null control whose treatment retry under retry_session carries an uncaught session-scoped
-    volatile."""
     rows: list[dict] = [{"row_type": "run_meta", "tier": "standard", "session_id": "s1"}]
     for rep in ("rep0", "rep1"):
         rows.append(in_session(parity_action(f"r100K.base.{rep}", "settings", "STABLE"), "s1"))
@@ -800,7 +779,6 @@ def resumed_parity(tmp_path: Path, name: str, retry_session: str) -> Path:
 
 
 def test_a_resumed_arm_is_not_paired_with_its_partner_from_the_old_session(tmp_path):
-    # Resumed arms get a new session id, so session-scoped volatiles look like differences.
     null = resumed_parity(tmp_path, "null_resumed", "s2")
     unstable, _derived, _checks = U.unstable_set([null])
     assert ("r100K", "settings") not in unstable
@@ -825,13 +803,12 @@ def test_a_parity_arm_resumed_inside_the_same_session_still_pairs(tmp_path):
 
 
 def test_a_parity_payload_with_no_session_ids_pairs_exactly_as_before(tmp_path):
-    # Pre-session-id payloads resolve both arms to '', so the term is inert.
     path = parity_run(tmp_path, "legacy_parity", [("r1K", "rep0", "A", "B")])
     assert U.report([path], "t", U.UNSTABLE_ACTIONS) == 1
 
 
 def parity_cell(cid: str, arm: str, sid: str, rep: str, completed: bool) -> dict:
-    """Closes an attempt: written from a finally, after its action rows, whether it completed or not."""
+    """Written from a finally, after the attempt's action rows, whether it completed or not."""
     return {
         "row_type": "cell",
         "cell_id": cid,
@@ -843,14 +820,12 @@ def parity_cell(cid: str, arm: str, sid: str, rep: str, completed: bool) -> dict
 
 
 def drained_arm(rows: list[dict], arm: str, rep: str, sid: str, digest: str, completed: bool):
-    """Append one arm's attempt: its action row, then the cell row that closes it."""
     cid = f"r100K.{arm}.{rep}"
     rows.append(in_session(parity_action(cid, "settings", digest), sid))
     rows.append(parity_cell(cid, arm, sid, rep, completed))
 
 
 def resumed_both_arms(tmp_path: Path, name: str) -> Path:
-    """An interrupted pair re-runs both arms under one new session; the dead attempt stays in the file."""
     rows: list[dict] = [{"row_type": "run_meta", "tier": "standard", "session_id": "s1"}]
     drained_arm(rows, "base", "rep0", "s1", "STABLE", True)
     drained_arm(rows, "treatment", "rep0", "s1", "DYING", False)
@@ -861,7 +836,6 @@ def resumed_both_arms(tmp_path: Path, name: str) -> Path:
 
 
 def test_a_superseded_attempt_is_not_a_second_parity_observation(tmp_path):
-    # Counting the dead attempt would reach `min_observations` on a discarded reading.
     null = resumed_both_arms(tmp_path, "null_both_arms")
     assert len(U.collect([null])["pairs"]) == 1
 
@@ -892,7 +866,6 @@ def test_two_repetitions_of_one_pair_are_still_two_parity_observations(tmp_path)
 
 
 def test_an_attempt_that_was_never_re_run_still_carries_its_parity_verdict(tmp_path):
-    # A died-and-never-resumed cell is its own latest attempt, so its rows stay.
     rows: list[dict] = [{"row_type": "run_meta", "tier": "standard", "session_id": "s1"}]
     drained_arm(rows, "base", "rep0", "s1", "STABLE", True)
     drained_arm(rows, "treatment", "rep0", "s1", "DIFFERENT", False)
@@ -903,7 +876,6 @@ def test_an_attempt_that_was_never_re_run_still_carries_its_parity_verdict(tmp_p
 
 
 def two_tier_parity(tmp_path: Path, name: str, fast: tuple[str, str], standard: tuple[str, str]):
-    """One shard holding a fast and a standard run that both reach 100K, appended in that order."""
     rows: list[dict] = [{"row_type": "run_meta", "tier": "fast", "session_id": "s1"}]
     rows.append(in_session(parity_action("r100K.base.rep0", "settings", fast[0]), "s1"))
     rows.append(in_session(parity_action("r100K.treatment.rep0", "settings", fast[1]), "s1"))
@@ -919,14 +891,14 @@ def test_a_null_control_holding_two_tiers_is_refused_before_the_set_is_derived(t
     unstable, _derived, _checks = U.unstable_set([null])
     assert ("r100K", "settings") not in unstable
 
-    # The refusal stays as a layer that does not depend on cell id collisions.
+    # This refusal does not depend on cell id collisions.
     with pytest.raises(SystemExit) as exc:
         U.main([str(tmp_path / "mine_any"), "--null", str(null.parent)])
     assert "more than one tier" in str(exc.value)
 
 
 def test_two_mixed_tier_sets_do_not_pass_by_matching_each_other(tmp_path):
-    # Both sides re-run at the other tier, so their tier sets compare equal and the warning misses it.
+    # Both sides' tier sets compare equal, so the mismatch warning misses it.
     null = two_tier_parity(tmp_path, "null_both", ("X", "Y"), ("Q", "Q"))
     mine = two_tier_parity(tmp_path, "mine_both", ("Q", "Q"), ("Q", "REGRESSED"))
     assert U.tier_of([null]) == U.tier_of([mine]) == {"fast", "standard"}
@@ -952,7 +924,6 @@ def test_one_tier_on_each_side_still_scores_in_both_directions(tmp_path):
 
 
 def test_a_tier_mismatch_between_two_single_tier_sets_is_refused(tmp_path, capsys):
-    # Exit 2, not 1: refusing to answer must be distinguishable from a parity failure.
     null = write(
         tmp_path,
         "null_fast",
@@ -985,7 +956,6 @@ def test_a_corpus_mismatch_between_two_valid_sides_is_refused(tmp_path, capsys):
 
 
 def test_a_side_recorded_before_corpus_hashes_existed_is_still_scored(tmp_path, capsys):
-    # An absent hash is not a disagreement.
     rows: list[dict] = [{"row_type": "run_meta", "tier": "standard", "corpus_hash": "v1"}]
     rows.append(parity_action("r100K.base.rep0", "settings", "Q"))
     rows.append(parity_action("r100K.treatment.rep0", "settings", "Q"))
@@ -1015,7 +985,6 @@ def test_main_returns_two_when_nothing_matches(tmp_path, capsys):
 
 
 def probe_payload(tmp_path: Path, name: str, script: str | None) -> Path:
-    """A payload whose run_meta records the external init script that was in the page."""
     path = payload(tmp_path, name, [(1000.0, 900.0)] * 4)
     rows = [json.loads(line) for line in path.read_text(encoding = "utf-8").splitlines()]
     rows[0]["probe_init_script"] = script
@@ -1024,8 +993,6 @@ def probe_payload(tmp_path: Path, name: str, script: str | None) -> Path:
 
 
 def test_a_payload_recorded_with_a_probe_installed_is_refused(tmp_path):
-    """A probe installed while recording is refused, with no override flag: the timings measure the
-    probe as well as the page."""
     path = probe_payload(tmp_path, "probed", "arms/content_visibility_probe.js")
     with pytest.raises(SystemExit) as excinfo:
         F.load([path])
@@ -1034,7 +1001,7 @@ def test_a_payload_recorded_with_a_probe_installed_is_refused(tmp_path):
 
 
 def test_a_probe_named_in_a_later_run_meta_is_still_caught(tmp_path):
-    """A probe named only in a later run_meta is still caught, as --resume appends a header."""
+    """`--resume` appends a run_meta header."""
     path = probe_payload(tmp_path, "resumed", None)
     with path.open("a", encoding = "utf-8") as fh:
         fh.write(
@@ -1091,7 +1058,6 @@ def test_a_passing_probe_free_gate_scores_normally(tmp_path):
 
 
 def test_the_report_path_refuses_a_probed_payload_too(tmp_path):
-    """floor_table is not the only reader. `--report` scores the same file afterwards."""
     from tests.studio.studiobench.report.build import score_payload
 
     path = probe_payload(tmp_path, "probed_report", "arms/content_visibility_probe.js")
@@ -1109,10 +1075,6 @@ def test_a_null_probe_field_is_the_ordinary_scorable_case(tmp_path):
 
 
 def test_the_composer_click_does_not_set_the_frame_floor(tmp_path):
-    """The floor table pools the cell's windows too. An 11 s `setup:composer_click` -- almost all
-    of it Playwright's actionability check running on the page's main thread -- would become this
-    table's `max_frame_ms` floor and swallow every regression smaller than itself."""
-
     def _frames(gaps):
         return {
             "frames": {
@@ -1155,7 +1117,6 @@ LOOP_DOC = Path(__file__).resolve().parents[2] / "CONTRIBUTING-perf.md"
 
 
 def loop_commands() -> list[str]:
-    """The commands in the fenced block under `## The loop`, in the order a reader runs them."""
     block = LOOP_DOC.read_text(encoding = "utf-8").split("## The loop", 1)[1].split("```")[1]
     return [
         line.strip()
@@ -1177,7 +1138,7 @@ SLOT_MISSED = (
 
 
 def liveness_action(cell_id: str, ms: float | None) -> dict:
-    """One action row. `ms` of `None` is the repetition whose slot the film moved on without."""
+    """`ms` of None is a repetition whose slot the film moved on without."""
     if ms is None:
         return {
             "row_type": "action",
@@ -1283,7 +1244,6 @@ def liveness_commands(commands: list[str]) -> list[str]:
 
 
 def credentials_prose() -> str:
-    """The paragraph between the loop's fenced block and the first numbered section."""
     body = LOOP_DOC.read_text(encoding = "utf-8").split("## The loop", 1)[1]
     return body.split("```")[2].split("## 1.")[0]
 
@@ -1314,7 +1274,7 @@ def test_the_doc_says_which_commands_in_the_loop_need_a_studio():
 
 
 def test_a_missed_slot_in_the_null_control_prints_noise_as_a_result(tmp_path, capsys):
-    # The null is gated too: a dropped null rep is its noisiest one, so the floor can only tighten.
+    # A dropped null rep is its noisiest one, so the floor can only tighten.
     mine = liveness_payload(tmp_path, "mine", MINE_TEN_PERCENT_FASTER)
     null = liveness_payload(tmp_path, "null", NULL_THAT_MISSED_THE_SLOT)
     assert F.main(["--floor", str(null.parent), str(mine.parent)]) == 0
@@ -1336,7 +1296,7 @@ def test_the_null_repetition_that_kept_its_reading_voids_the_same_result(tmp_pat
 
 
 def test_a_gate_from_an_attempt_that_never_closed_still_refuses_its_cell(tmp_path):
-    """An attempt is named by any attempt-stamped row, since a killed attempt never writes its cell row."""
+    """A killed attempt never writes its cell row, so any attempt-stamped row names it."""
     cid = "r100K.treatment.rep0"
     rows: list[dict] = [{"row_type": "run_meta", "tier": "standard", "session_id": "s1"}]
     rows.append(in_session(parity_action(cid, "settings", "STABLE"), "s1"))
@@ -1361,7 +1321,6 @@ def test_a_gate_from_an_attempt_that_never_closed_still_refuses_its_cell(tmp_pat
 
 
 def gated_then_resumed(tmp_path: Path, name: str) -> Path:
-    """A completed attempt with a failed gate, then a crashed retry of the same cell that has no gate."""
     rows = [
         {"row_type": "run_meta", "tier": "standard", "session_id": "s1"},
         {"row_type": "cell", "cell_id": "r100K.base.rep0", "session_id": "s1", "completed": True},
@@ -1400,7 +1359,7 @@ def gated_then_resumed(tmp_path: Path, name: str) -> Path:
 
 
 def test_a_superseded_cell_does_not_come_back_when_its_retry_crashes(tmp_path):
-    """A crashed retry must not resurrect the cell it superseded; both lenses must name the same attempt."""
+    """A crashed retry must not resurrect the cell it superseded."""
     path = gated_then_resumed(tmp_path, "gated_resume")
     rows = F.read_rows(path)
 
@@ -1409,7 +1368,7 @@ def test_a_superseded_cell_does_not_come_back_when_its_retry_crashes(tmp_path):
 
 
 def test_a_resumed_cell_that_is_not_superseded_still_reports_its_reading(tmp_path):
-    """Control: a resumed cell is only superseded by a later attempt, not by having a gate row."""
+    """Control: only a later attempt supersedes a cell, not a gate row."""
     rows = [
         {"row_type": "run_meta", "tier": "standard", "session_id": "s1"},
         {"row_type": "cell", "cell_id": "r100K.base.rep0", "session_id": "s1", "completed": True},
@@ -1429,7 +1388,6 @@ def test_a_resumed_cell_that_is_not_superseded_still_reports_its_reading(tmp_pat
 
 
 def test_the_visible_floor_is_derived_from_finished_cells_only(tmp_path):
-    """An unfinished null cell is not evidence of stability; the visible floor reads finished cells only."""
     rows: list[dict] = [{"row_type": "run_meta", "tier": "standard", "session_id": "s1"}]
     for rep, (digest, completed) in enumerate((("X", False), ("same", True))):
         for arm in ("base", "treatment"):

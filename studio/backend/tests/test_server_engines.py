@@ -210,6 +210,54 @@ def test_a_start_waits_for_the_engine_to_report_ready(fake, monkeypatch, tmp_pat
         engine.stop()
 
 
+@pytest.mark.parametrize(
+    ("picks", "requested", "launched", "served"),
+    [(True, 0, 0, 65536), (True, 32768, 32768, 32768), (False, 0, 4096, 4096)],
+)
+def test_only_an_engine_that_picks_its_own_window_launches_auto_without_one(
+    fake, monkeypatch, tmp_path, launch_env, picks, requested, launched, served
+):
+    from core.inference import managed_engine
+
+    _install(fake.id)
+    contexts, polls = [], []
+    command = fake.command
+
+    def served_context(health, get):
+        polls.append(health)
+        return 65536 if len(polls) >= 3 else 0
+
+    monkeypatch.setattr(fake, "picks_context", picks)
+    monkeypatch.setattr(
+        fake, "command", lambda launch: contexts.append(launch.context) or command(launch)
+    )
+    monkeypatch.setattr(fake, "served_context", served_context)
+    monkeypatch.setattr(managed_engine, "_child_cuda_mask", lambda ids: "0")
+    engine = managed_engine.ManagedEngine(fake.id)
+    try:
+        engine.start("m", requested, [0], launch_env, model_path = str(tmp_path))
+        assert contexts == [launched] and engine.context == served
+        assert len(polls) == (3 if launched == 0 else 0)
+    finally:
+        engine.stop()
+
+
+def test_an_auto_launch_that_never_names_its_window_fails_soon_after_loading(
+    fake, monkeypatch, tmp_path, launch_env
+):
+    from core.inference import managed_engine
+
+    _install(fake.id)
+    monkeypatch.setattr(fake, "picks_context", True)
+    monkeypatch.setattr(managed_engine, "UNSIZED_READY_S", 0.5)
+    monkeypatch.setattr(managed_engine, "_child_cuda_mask", lambda ids: "0")
+    engine = managed_engine.ManagedEngine(fake.id)
+
+    with pytest.raises(RuntimeError, match = "did not report its context window"):
+        engine.start("m", 0, [0], launch_env, model_path = str(tmp_path))
+    assert not engine.alive()
+
+
 def test_a_start_can_be_cancelled(fake, monkeypatch, tmp_path, launch_env):
     from core.inference import managed_engine
 
@@ -244,7 +292,7 @@ def test_a_model_in_another_format_is_refused_before_anything_unloads(fake, tmp_
     assert options["model_format"] == "exl3" and options["tool_parser"] == "hermes"
 
 
-@pytest.mark.parametrize("method", ["gptq", "awq"])
+@pytest.mark.parametrize("method", ["gptq", "awq", "bitsandbytes", "fp8", "compressed-tensors"])
 def test_tabbyapi_refuses_incompatible_quantized_safetensors(tmp_path, method):
     from core.inference.managed_engine import validate_model
 
@@ -256,6 +304,21 @@ def test_tabbyapi_refuses_incompatible_quantized_safetensors(tmp_path, method):
 
     with pytest.raises(ValueError, match = rf"ExLlamaV3.*{method.upper()}"):
         validate_model(config, engine = "tabbyapi")
+
+
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+@pytest.mark.parametrize("nested", [False, True])
+def test_vllm_and_sglang_refuse_an_exl3_checkpoint_before_unloading(tmp_path, engine, nested):
+    from core.inference.managed_engine import validate_model
+
+    metadata = {"quantization_config": {"quant_method": " ExL3 " if nested else "exl3"}}
+    if nested:
+        metadata = {"text_config": metadata}
+    (tmp_path / "config.json").write_text(json.dumps(metadata), encoding = "utf-8")
+    config = SimpleNamespace(is_local = True, path = str(tmp_path), identifier = "org/model")
+
+    with pytest.raises(ValueError, match = "cannot load EXL3"):
+        validate_model(config, engine = engine)
 
 
 def _tabbyapi_env_with_exllamav3(tmp_path, version, architectures):
@@ -468,6 +531,61 @@ def test_custom_chat_without_tools_discovers_support_for_requested_controls(
     assert seen.count("/health") == 1
 
 
+def _live_child_cmdlines(pid: int) -> list:
+    import psutil
+
+    live = []
+    for proc in psutil.Process(pid).children(recursive = True):
+        try:
+            cmdline = " ".join(proc.cmdline())
+        except psutil.NoSuchProcess:
+            # ZombieProcess subclasses NoSuchProcess: a detaching launcher can exit before the supervisor reaps it.
+            continue
+        live.append((proc, cmdline))
+    return live
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason = "unreaped zombie children are Linux/POSIX-specific"
+)
+def test_live_child_cmdlines_skips_zombie_children():
+    import psutil
+
+    zombie = subprocess.Popen([sys.executable, "-c", "pass"])
+    alive = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import time; print('ready', flush = True); time.sleep(60)",
+            "--live-child-marker",
+        ],
+        stdout = subprocess.PIPE,
+        text = True,
+    )
+    try:
+        assert alive.stdout.readline() == "ready\n"
+        zproc = psutil.Process(zombie.pid)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and zproc.status() != psutil.STATUS_ZOMBIE:
+            time.sleep(0.01)
+        assert zproc.status() == psutil.STATUS_ZOMBIE
+
+        by_pid = {proc.pid: cmd for proc, cmd in _live_child_cmdlines(os.getpid())}
+        assert zombie.pid not in by_pid
+        assert "--live-child-marker" in by_pid[alive.pid]
+    finally:
+        if alive.stdout is not None:
+            alive.stdout.close()
+        alive.terminate()
+        try:
+            alive.wait(timeout = 5)
+        except subprocess.TimeoutExpired:
+            alive.kill()
+            alive.wait(timeout = 5)
+        finally:
+            zombie.wait(timeout = 5)
+
+
 @pytest.mark.skipif(
     sys.platform != "linux", reason = "the supervisor adopts through a Linux subreaper"
 )
@@ -503,14 +621,17 @@ def test_a_launcher_that_detaches_its_server_is_still_owned_and_stopped(
     engine.start("org/model", 4096, [0], env, model_path = str(gguf))
     try:
         assert engine.phase == "ready"
-        tree = psutil.Process(engine.process.pid).children(recursive = True)
-        server = [p for p in tree if "fake_engine_server.py" in " ".join(p.cmdline())]
+        live = _live_child_cmdlines(engine.process.pid)
+        server = [p for p, cmd in live if "fake_engine_server.py" in cmd]
         assert len(server) == 1
-        assert engine.key not in " ".join(" ".join(p.cmdline()) for p in tree)
+        assert engine.key not in " ".join(cmd for _, cmd in live)
         assert httpx.get(engine.base_url + "/v1/models", headers = engine.headers).status_code == 200
     finally:
         engine.stop()
-    assert not psutil.pid_exists(server[0].pid) or server[0].status() == psutil.STATUS_ZOMBIE
+    try:
+        assert server[0].status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        pass
 
 
 @pytest.mark.parametrize("during_spawn", [False, True])
@@ -953,6 +1074,26 @@ def test_strata_keeps_its_state_inside_the_install_and_reads_the_key_from_env(
     )
 
 
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+def test_strata_picks_its_own_window_only_when_studio_names_none(tmp_path, monkeypatch, system):
+    from core.inference import engine_strata
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: system)
+    strata = engine_specs.SERVER_ENGINES["strata"]
+    launch = _launch(tmp_path, model_path = str(tmp_path / "m.gguf"), context = 0)
+
+    assert strata.picks_context and "--context" not in strata.command(launch).argv
+    launch.context = 65536
+    argv = strata.command(launch).argv
+    assert argv[argv.index("--context") + 1] == 65536
+
+    health = {"status": "ok", "service": "strata", "loaded": True}
+    assert strata.served_context({**health, "max_context": 262144}, None) == 262144
+    assert strata.served_context({**health, "max_context": 0}, None) == 0
+    assert strata.served_context(health, None) == 0
+    assert strata.served_context(None, None) == 0
+
+
 def test_tool_call_arguments_reach_an_engine_as_a_json_string():
     from core.inference.engine_transport import engine_messages
 
@@ -1062,6 +1203,87 @@ def test_a_strata_gguf_skips_llama_cpp_gpu_placement(monkeypatch, engine):
 
 
 @pytest.mark.parametrize("engine", ["strata", "auto"])
+@pytest.mark.parametrize("diffusion_kind", [False, None])
+def test_a_strata_gguf_skips_the_llama_server_reasoning_budget_check(
+    monkeypatch, engine, diffusion_kind
+):
+    import asyncio
+
+    from fastapi import HTTPException
+    from models.inference import LoadRequest
+    from routes import inference as api
+
+    def no_llama_server(*_args, **_kwargs):
+        raise ValueError("llama-server not found")
+
+    backend = SimpleNamespace(
+        _find_llama_server_binary = lambda: None,
+        validate_reasoning_budget_capabilities = no_llama_server,
+    )
+    monkeypatch.setattr(api, "get_llama_cpp_backend", lambda: backend)
+    config = SimpleNamespace(is_gguf = True, is_lora = False, gguf_file = "/m/x.gguf")
+    request = LoadRequest(model_path = "/m/x.gguf", engine = engine, reasoning_budget = 512)
+
+    check = api._validate_reasoning_budget_preflight(config, diffusion_kind, None, request)
+    if engine == "auto":
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(check)
+        assert refused.value.status_code == 400
+        return
+    asyncio.run(check)
+
+
+@pytest.mark.parametrize("engine", ["strata", "auto"])
+def test_saved_llama_server_args_never_refuse_a_strata_gguf(monkeypatch, engine):
+    import asyncio
+
+    from fastapi import HTTPException
+    from models.inference import ValidateModelRequest
+    from routes import inference as api
+    from test_chat_load_during_training import _model_cfg
+
+    repo = "unsloth/model-GGUF"
+    config = _model_cfg(identifier = repo, display_name = repo, is_gguf = True, is_audio = False)
+    guarded = {}
+
+    async def options(*_args):
+        return {}
+
+    async def placement(*_args):
+        return api._LoadPlacement(None, None, False, False)
+
+    async def supported(request):
+        return request
+
+    monkeypatch.setattr(
+        api, "_resolve_model_identifier_for_request", lambda *_a, **_k: (repo, repo, False)
+    )
+    monkeypatch.setattr(api.ModelConfig, "from_identifier", lambda **_k: config)
+    monkeypatch.setattr(api, "load_inference_config", lambda *_a, **_k: {})
+    monkeypatch.setattr(api, "_managed_engine_options", options)
+    monkeypatch.setattr(api, "_managed_engine_request", supported)
+    monkeypatch.setattr(api, "_prepare_load_placement", placement)
+    monkeypatch.setattr(api, "_effective_parallel_slots", lambda slots, **_k: slots)
+    monkeypatch.setattr(
+        api, "_guard_chat_load_against_training", lambda *_a, **kw: guarded.update(kw)
+    )
+    request = ValidateModelRequest(
+        model_path = repo,
+        gguf_variant = "Q4_K_M",
+        engine = engine,
+        n_parallel = 4,
+        llama_extra_args = ["--batch-size", "2"],
+    )
+    check = api.validate_model(request, current_subject = "test-user")
+    if engine == "auto":
+        with pytest.raises(HTTPException, match = "--batch-size 2"):
+            asyncio.run(check)
+        return
+    assert asyncio.run(check).valid
+    assert guarded["llama_extra_args"] == []
+
+
+@pytest.mark.parametrize("engine", ["strata", "auto"])
 def test_a_resident_llama_cpp_gguf_does_not_answer_a_strata_load(engine):
     import asyncio
     from unittest.mock import patch
@@ -1157,25 +1379,42 @@ def test_strata_runs_only_the_pinned_installer(tmp_path, monkeypatch, system):
     assert len(calls) == 3 and Path(calls[-1][-1]) == tmp_path / name
 
 
+def _qwen4_snapshot(
+    hub,
+    build,
+    revision = "a",
+    second = True,
+    reader = "mmproj-BF16.gguf",
+):
+    snapshot = hub / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots" / (revision * 40)
+    first = snapshot / build / f"Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+    first.parent.mkdir(parents = True)
+    first.write_bytes(b"part1")
+    if second:
+        first.with_name(first.name.replace("-00001-", "-00002-")).write_bytes(b"part2")
+    if reader:
+        (snapshot / reader).write_bytes(b"img")
+    return snapshot, first
+
+
 @pytest.mark.parametrize("build", ["UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS"])
 @pytest.mark.parametrize(
     "source",
     [
         "complete",
         "default-cache",
+        "f16-reader",
+        "no-reader",
+        "stale-folder",
+        "no-links",
+        "other-location",
         "evicted",
-        "truncated",
+        "partial",
         "split-revisions",
-        "wrong-hash",
-        "root-reader",
-        "wrong-reader",
         "legacy",
         "legacy-part",
         "legacy-profile",
         "legacy-other-build",
-        "no-hardlinks",
-        "other-location",
-        "hash-fallback",
         "file",
         "folder",
     ],
@@ -1190,76 +1429,76 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
     cache = tmp_path / "custom models" / "hub"
     other = tmp_path / "scan folder"
     monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, find: find(other))
-    home = other if source == "other-location" else cache
-    snapshots = home / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots"
-    first = snapshots / ("a" * 40) / filename
-    first.parent.mkdir(parents = True)
-    first.write_bytes(b"wrong" if source in ("wrong-hash", "hash-fallback") else b"part1")
+    monkeypatch.setattr(engine_strata, "_whole_on_the_hub", lambda snapshot, gguf_file: True)
+    reader = {"f16-reader": "mmproj-F16.gguf", "no-reader": None}.get(source, "mmproj-BF16.gguf")
+    snapshot, first = _qwen4_snapshot(
+        other if source == "other-location" else cache,
+        build,
+        second = source != "split-revisions",
+        reader = reader,
+    )
     second = first.with_name(first.name.replace("-00001-", "-00002-"))
     if source == "split-revisions":
-        second = snapshots / ("b" * 40) / build / second.name
-        second.parent.mkdir(parents = True)
-    second.write_bytes(b"x" if source == "truncated" else b"part2")
-    sha = lambda content: hashlib.sha256(content).hexdigest()
-    table = engine_strata._TABLE[0]
-    reader = engine_strata._READER[0]
-    monkeypatch.setitem(engine_strata._QWEN4_SHARDS, build, (5, sha(b"part1")))
-    monkeypatch.setattr(engine_strata, "_TABLE", (table, 5, sha(b"part2")))
-    monkeypatch.setattr(engine_strata, "_READER", (reader, 3, sha(b"img")))
-    if source in ("root-reader", "wrong-reader"):
-        (first.parent.parent / reader).write_bytes(b"img" if source == "root-reader" else b"bad")
-    if source == "hash-fallback":
-        for shard, content in ((first, b"part1"), (second, b"part2")):
-            copy = other / shard.relative_to(cache)
-            copy.parent.mkdir(parents = True, exist_ok = True)
-            copy.write_bytes(content)
-    if source == "no-hardlinks":
+        _qwen4_snapshot(cache, build, revision = "b")
+        (cache / "models--unsloth--Qwen4-35B-A3B-GGUF/snapshots" / ("b" * 40) / filename).unlink()
+    if source == "partial":
+        monkeypatch.setattr(
+            "hub.utils.gguf_sources.cached_gguf_source_partial", lambda repo, quant, snap: True
+        )
+    if source == "no-links":
 
-        def unsupported(*args):
-            raise OSError("hard links unavailable")
+        def unsupported(*args, **kwargs):
+            raise OSError("links unavailable")
 
         monkeypatch.setattr(engine_strata.os, "link", unsupported)
+        monkeypatch.setattr(engine_strata.Path, "symlink_to", unsupported)
+    folder = cache / ".unsloth-strata" / "files" / build
+    if source == "stale-folder":
+        folder.mkdir(parents = True)
+        (folder / "mmproj-F32.gguf").write_bytes(b"old")
+        (folder / ".unsloth-sources.json").write_text(
+            json.dumps({"mmproj-F32.gguf": str(tmp_path / "older.gguf")}), encoding = "utf-8"
+        )
+        (tmp_path / "older.gguf").write_bytes(b"older")
+        (folder / first.name).symlink_to(tmp_path / "older.gguf")
     monkeypatch.setattr(
         hf_cache_settings,
         "get_hf_cache_paths",
         lambda: SimpleNamespace(
-            hub_cache = cache,
-            source = "default" if source in ("default-cache", "evicted") else "studio",
+            hub_cache = cache, source = "default" if source == "default-cache" else "studio"
         ),
     )
     install = tmp_path / "portable install" / "engines"
     monkeypatch.setattr(engine_install, "engine_root", lambda: install)
     model_path = None
     if source in ("file", "folder"):
-        folder = tmp_path / "custom model folder"
-        folder.mkdir()
-        file = folder / "renamed.gguf"
-        file.write_bytes(b"custom")
-        model_path = str(file if source == "file" else folder)
+        own = tmp_path / "custom model folder"
+        own.mkdir()
+        (own / "renamed.gguf").write_bytes(b"custom")
+        model_path = str(own / "renamed.gguf" if source == "file" else own)
     legacy = install / "strata" / ("models" if os.name == "nt" else "share/strata")
-    if source.startswith("legacy"):
-        old = legacy / "models" / "qwen4-35b-a3b"
+    old = legacy / "models" / "qwen4-35b-a3b"
+    if source in ("legacy", "legacy-part", "legacy-other-build"):
         old.mkdir(parents = True)
-        target = old / (first.name + (".part" if source == "legacy-part" else ""))
-        if source == "legacy-other-build":
-            target = old / engine_strata._TABLE[0]
-        if source == "legacy-profile":
-            target = old / "prepared" / build / "trunk.gguf"
-            target.parent.mkdir(parents = True)
-            profile = (
-                install
-                / "strata/share/strata/install"
-                / f"strata-qwen4-35b-a3b-{build.lower()}.json"
-            )
-            profile.parent.mkdir(parents = True)
-            profile.write_text(json.dumps({"args": ["--native", str(target)]}), encoding = "utf-8")
-        target.write_bytes(b"prior")
+        name = {"legacy-other-build": engine_strata._TABLE, "legacy-part": first.name + ".part"}
+        (old / name.get(source, first.name)).write_bytes(b"prior")
+    if source == "legacy-profile":
+        trunk = old / "prepared" / build / "trunk.gguf"
+        trunk.parent.mkdir(parents = True)
+        trunk.write_bytes(b"prior")
+        profile = (
+            install / "strata/share/strata/install" / f"strata-qwen4-35b-a3b-{build.lower()}.json"
+        )
+        profile.parent.mkdir(parents = True)
+        profile.write_text(json.dumps({"args": ["--native", str(trunk)]}), encoding = "utf-8")
     manager = ManagedEngine("strata")
     monkeypatch.setattr(
         manager, "_local_snapshot", lambda *a: pytest.fail("unexpected HF download")
     )
     monkeypatch.setattr(managed_engine, "_card_numbers", lambda name, platform, ids: list(ids))
-    launch_args = (
+    if source == "evicted":
+        shutil.rmtree(cache / "models--unsloth--Qwen4-35B-A3B-GGUF")
+    argv, _, _ = manager._server_command(
         {"path": str(install / "strata"), "platform": "cuda"},
         {"HF_HUB_CACHE": str(cache)},
         [0],
@@ -1269,126 +1508,451 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
         8000,
         None,
     )
-    argv, _, _ = manager._server_command(*launch_args)
-    if source == "evicted":
-        shutil.rmtree(snapshots)
-        argv, _, _ = manager._server_command(*launch_args)
-        assert argv[argv.index("--data-dir") + 1] == str(cache / ".unsloth-strata")
-        return
-    if source.startswith("legacy"):
-        if "--data-dir" in argv:
-            assert argv[argv.index("--data-dir") + 1] == str(legacy)
-        assert target.read_bytes() == b"prior"
-        assert not (cache / ".unsloth-strata").exists()
-        return
-    data = cache / ".unsloth-strata"
-    assert argv[argv.index("--data-dir") + 1] == str(data)
-    if source == "hash-fallback":
-        fallback = other / first.relative_to(cache)
-        assert argv[argv.index("--model") + 1] == build
-        folder = data / "models" / "qwen4-35b-a3b"
-        assert (folder / first.name).samefile(fallback)
-        assert (folder / table).samefile(second)
-        return
+    given = argv[argv.index("--model-path") + 1] if "--model-path" in argv else None
+    data = argv[argv.index("--data-dir") + 1] if "--data-dir" in argv else str(legacy)
     if source in ("file", "folder"):
-        assert argv[argv.index("--model-path") + 1] == model_path
-        assert "--model" not in argv
+        assert given == model_path and "--family" not in argv
         return
     assert argv[argv.index("--model") + 1] == build
-    assert "--model-path" not in argv
-    folder = data / "models" / "qwen4-35b-a3b"
-    if source in ("truncated", "split-revisions", "no-hardlinks"):
-        assert not (folder / first.name).exists()
-        assert not (folder / table).exists()
-    else:
-        if source == "wrong-hash":
-            assert not (folder / first.name).exists()
-        else:
-            assert (folder / first.name).samefile(first)
-        assert (folder / table).samefile(second)
-    if source == "root-reader":
-        assert (folder / reader).samefile(first.parent.parent / reader)
-    else:
-        assert not (folder / reader).exists()
-
-
-def _strata_copy(
-    hub,
-    build,
-    first = b"part1",
-    second = b"part2",
-):
-    snapshot = hub / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots" / ("a" * 40)
-    shard = snapshot / build / f"Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
-    shard.parent.mkdir(parents = True)
-    shard.write_bytes(first)
-    if second is not None:
-        shard.with_name(shard.name.replace("-00001-", "-00002-")).write_bytes(second)
-    return snapshot
-
-
-@pytest.mark.parametrize(
-    "case", ["complete", "bad-active-hash", "missing-shard", "unfinished", "late-answer"]
-)
-def test_strata_takes_only_a_finished_complete_answer_from_other_locations(
-    tmp_path, monkeypatch, case
-):
-    # late-answer: a check that ran past its budget cannot add a copy afterwards.
-    from core.inference import engine_strata, model_cache_search
-
-    build = "UD-Q4_K_XL"
-    sha = lambda content: hashlib.sha256(content).hexdigest()
-    monkeypatch.setitem(engine_strata._QWEN4_SHARDS, build, (5, sha(b"part1")))
-    monkeypatch.setattr(engine_strata, "_TABLE", (engine_strata._TABLE[0], 5, sha(b"part2")))
-    cache, other = tmp_path / "active", tmp_path / "scan folder"
-    cache.mkdir()
-    if case == "bad-active-hash":
-        _strata_copy(cache, build, first = b"wrong")
-    snapshot = _strata_copy(other, build, second = None if case == "missing-shard" else b"part2")
-    if case == "unfinished":
-        monkeypatch.setattr(
-            "hub.utils.gguf_sources.cached_gguf_source_partial", lambda repo, quant, snap: True
+    if source in ("evicted", "partial", "split-revisions", "legacy", "legacy-part"):
+        assert given is None
+        assert data == (
+            str(legacy) if source.startswith("legacy") else str(cache / ".unsloth-strata")
         )
-    checked = []
-
-    def search(repo, check):
-        for location in (cache, other):
-            checked.append(check(location))
-            if checked[-1] is not None:
-                return None if case == "late-answer" else checked[-1]
-        return None
-
-    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", search)
-    gguf_file = f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
-    launch = _launch(tmp_path, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
-    data = cache / ".unsloth-strata"
-    folder = data / "models" / "qwen4-35b-a3b"
-    reused = engine_strata._reuse_catalog_files(launch, gguf_file, build, data)
-    assert checked[0] is None
-    if case in ("complete", "bad-active-hash"):
-        assert reused and (folder / Path(gguf_file).name).samefile(snapshot / gguf_file)
-    else:
-        assert checked[-1] == (snapshot if case == "late-answer" else None)
-        assert not (folder / Path(gguf_file).name).exists()
+        if source.startswith("legacy"):
+            assert (
+                old / (first.name + ".part" if source == "legacy-part" else first.name)
+            ).read_bytes() == b"prior"
+        return
+    if source == "no-links":
+        assert given is None and data == str(cache / ".unsloth-strata")
+        return
+    assert given == str(folder / first.name)
+    assert data == (str(legacy) if source.startswith("legacy") else str(cache / ".unsloth-strata"))
+    assert (folder / first.name).samefile(first) and (folder / second.name).samefile(second)
+    want = [first.name, second.name, ".unsloth-sources.json"] + ([reader] if reader else [])
+    assert sorted(p.name for p in folder.iterdir()) == sorted(want)
+    assert first.read_bytes() == b"part1"
 
 
-def test_strata_searches_other_locations_only_for_missing_shards(tmp_path, monkeypatch):
+def test_strata_prefers_the_active_cache_and_its_newest_complete_copy(tmp_path, monkeypatch):
     from core.inference import engine_strata, model_cache_search
 
     build = "UD-Q4_K_XL"
-    sha = lambda content: hashlib.sha256(content).hexdigest()
-    monkeypatch.setitem(engine_strata._QWEN4_SHARDS, build, (5, sha(b"part1")))
-    monkeypatch.setattr(engine_strata, "_TABLE", (engine_strata._TABLE[0], 5, sha(b"part2")))
     cache = tmp_path / "active"
-    _strata_copy(cache, build)
+    _, first = _qwen4_snapshot(cache, build)
     monkeypatch.setattr(
         model_cache_search,
         "find_in_hub_caches",
-        lambda repo, check: pytest.fail("searched although the active cache had both shards"),
+        lambda repo, check: pytest.fail("searched although the active cache had the build"),
     )
-    gguf_file = f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+    monkeypatch.setattr(engine_strata, "_whole_on_the_hub", lambda snapshot, gguf_file: True)
     launch = _launch(tmp_path, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
-    assert engine_strata._reuse_catalog_files(launch, gguf_file, build, cache / ".unsloth-strata")
+    folder = engine_strata._cached_build(launch, f"{build}/{first.name}", build)
+    assert (folder / first.name).samefile(first)
+
+
+def test_strata_skips_a_cached_copy_the_hub_sizes_reject(tmp_path, monkeypatch):
+    from core.inference import engine_strata, model_cache_search
+
+    build = "UD-Q4_K_XL"
+    cache = tmp_path / "active"
+    older, _ = _qwen4_snapshot(cache, build, revision = "a")
+    newer, first = _qwen4_snapshot(cache, build, revision = "b")
+    os.utime(older.parent, (1, 1))
+    os.utime(older, (1, 1))
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, check: None)
+    monkeypatch.setattr(
+        engine_strata, "_whole_on_the_hub", lambda snapshot, gguf_file: snapshot == older
+    )
+    launch = _launch(tmp_path, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
+    folder = engine_strata._cached_build(launch, f"{build}/{first.name}", build)
+    assert (folder / first.name).samefile(older / build / first.name)
+
+
+def test_strata_checks_hub_sizes_in_other_caches_too(tmp_path, monkeypatch):
+    from core.inference import engine_strata, model_cache_search
+
+    build = "UD-Q4_K_XL"
+    cache, other = tmp_path / "active", tmp_path / "remembered"
+    cache.mkdir()
+    snapshot, first = _qwen4_snapshot(other, build)
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, find: find(other))
+    monkeypatch.setattr(engine_strata, "_whole_on_the_hub", lambda snapshot, gguf_file: False)
+    launch = _launch(tmp_path, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
+    assert engine_strata._cached_build(launch, f"{build}/{first.name}", build) is None
+
+
+def test_strata_asks_the_hub_outside_the_bounded_cache_search(tmp_path, monkeypatch):
+    from core.inference import engine_strata, model_cache_search
+
+    build = "UD-Q4_K_XL"
+    cache, other = tmp_path / "active", tmp_path / "remembered"
+    cache.mkdir()
+    snapshot, first = _qwen4_snapshot(other, build)
+    searching = []
+
+    def find(repo, lookup):
+        searching.append(True)
+        try:
+            return lookup(other)
+        finally:
+            searching.pop()
+
+    def whole(found, gguf_file):
+        assert not searching
+        return True
+
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", find)
+    monkeypatch.setattr(engine_strata, "_whole_on_the_hub", whole)
+    launch = _launch(tmp_path, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
+    assert engine_strata._other_cached_copy(launch, f"{build}/{first.name}", build) == snapshot
+
+
+def test_strata_keeps_searching_caches_after_the_hub_rejects_a_copy(tmp_path, monkeypatch):
+    from core.inference import engine_strata, model_cache_search
+
+    build = "UD-Q4_K_XL"
+    cache, stale, good = tmp_path / "active", tmp_path / "stale", tmp_path / "good"
+    cache.mkdir()
+    rejected, first = _qwen4_snapshot(stale, build)
+    accepted, _ = _qwen4_snapshot(good, build, revision = "b")
+
+    def find(repo, lookup):
+        return lookup(stale) or lookup(good)
+
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", find)
+    monkeypatch.setattr(engine_strata, "_whole_on_the_hub", lambda s, g: s == accepted)
+    launch = _launch(tmp_path, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
+    assert engine_strata._other_cached_copy(launch, f"{build}/{first.name}", build) == accepted
+
+
+def test_strata_stops_searching_caches_once_the_hub_accepts_a_copy(tmp_path, monkeypatch):
+    from core.inference import engine_strata, model_cache_search
+
+    build = "UD-Q4_K_XL"
+    cache, good, slow = tmp_path / "active", tmp_path / "good", tmp_path / "slow"
+    cache.mkdir()
+    accepted, first = _qwen4_snapshot(good, build)
+    visited = []
+
+    def find(repo, lookup):
+        for root in (good, slow):
+            visited.append(root)
+            found = lookup(root)
+            if found is not None:
+                return found
+        return None
+
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", find)
+    monkeypatch.setattr(engine_strata, "_whole_on_the_hub", lambda s, g: True)
+    launch = _launch(tmp_path, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
+    assert engine_strata._other_cached_copy(launch, f"{build}/{first.name}", build) == accepted
+    assert visited == [good]
+
+
+def test_strata_load_never_waits_for_link_pruning(tmp_path, monkeypatch):
+    import threading
+
+    from core.inference import engine_strata as strata, model_cache_search
+
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, check: None)
+    monkeypatch.setattr(strata, "_whole_on_the_hub", lambda snapshot, gguf_file: True)
+    monkeypatch.setattr(strata, "_auto_drafts", lambda gpu_ids: True)
+    cache = tmp_path / "hub"
+    _, first = _qwen4_snapshot(cache, "UD-IQ3_XXS")
+    gguf_file = f"UD-IQ3_XXS/{first.name}"
+    folder = cache / ".unsloth-strata" / "files" / "UD-IQ3_XXS"
+    launch = _launch(tmp_path, model_path = "", served_name = strata.QWEN4_REPO, hub_cache = cache)
+    launch.options = {"gguf_file": gguf_file}
+    release, pruned = threading.Event(), []
+
+    def prune(hub_cache, keep = None):
+        release.wait(5)
+        pruned.append(keep)
+
+    monkeypatch.setattr(strata, "prune_cached_build_links", prune)
+    argv = [str(a) for a in strata.Strata().command(launch).argv]
+    assert argv[argv.index("--model-path") + 1] == str(folder / Path(gguf_file).name)
+    assert pruned == []
+    release.set()
+    for _ in range(100):
+        if pruned:
+            break
+        threading.Event().wait(0.05)
+    assert pruned == ["UD-IQ3_XXS"]
+
+
+def test_strata_pruning_spares_links_a_later_load_refreshed(tmp_path, monkeypatch):
+    strata, launch, gguf_file, _, folder = _cached_build_launch(tmp_path, monkeypatch)
+    assert strata._cached_build(launch, gguf_file, "UD-IQ3_XXS") == folder
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+
+    def probe(source):
+        # A later load relinks the folder while this stale probe is still out.
+        refreshed = {}
+        for name in strata._recorded_sources(folder):
+            (fresh / name).write_bytes(b"new")
+            strata._place(fresh / name, folder / name)
+            refreshed[name] = str(fresh / name)
+        strata._write_sources(folder, refreshed)
+        return False
+
+    monkeypatch.setattr(strata, "_source_exists", probe)
+    strata.prune_cached_build_links(launch.hub_cache)
+    record = strata._recorded_sources(folder)
+    assert record and all(Path(s).parent == fresh for s in record.values())
+    assert all((folder / name).read_bytes() == b"new" for name in record)
+
+
+def test_strata_takes_the_picture_reader_from_an_older_snapshot(tmp_path, monkeypatch):
+    from core.inference import engine_strata, model_cache_search
+
+    build = "UD-IQ3_XXS"
+    cache = tmp_path / "hub"
+    older, _ = _qwen4_snapshot(cache, build, revision = "a", reader = "mmproj-BF16.gguf")
+    newer, first = _qwen4_snapshot(cache, build, revision = "b", reader = None)
+    os.utime(older, (1, 1))
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, check: None)
+    monkeypatch.setattr(engine_strata, "_whole_on_the_hub", lambda snapshot, gguf_file: True)
+    launch = _launch(tmp_path, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
+    folder = engine_strata._cached_build(launch, f"{build}/{first.name}", build)
+    assert (folder / first.name).samefile(first)
+    assert (folder / "mmproj-BF16.gguf").samefile(older / "mmproj-BF16.gguf")
+
+
+def test_strata_link_folder_never_writes_through_a_planted_link(tmp_path, monkeypatch):
+    from core.inference import engine_strata, model_cache_search
+
+    build = "UD-IQ3_XXS"
+    cache = tmp_path / "hub"
+    snapshot, first = _qwen4_snapshot(cache, build, reader = "mmproj-BF16.gguf")
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, check: None)
+    monkeypatch.setattr(engine_strata, "_whole_on_the_hub", lambda snapshot, gguf_file: True)
+    elsewhere = tmp_path / "user files"
+    elsewhere.mkdir()
+    (elsewhere / "notes.txt").write_text("keep", encoding = "utf-8")
+    (elsewhere / "mmproj-BF16.gguf").write_bytes(b"keep")
+    folder = cache / ".unsloth-strata" / "files" / build
+    folder.parent.mkdir(parents = True)
+    folder.symlink_to(elsewhere, target_is_directory = True)
+    launch = _launch(tmp_path, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
+    assert engine_strata._cached_build(launch, f"{build}/{first.name}", build) == folder
+    assert not folder.is_symlink()
+    assert sorted(p.name for p in elsewhere.iterdir()) == ["mmproj-BF16.gguf", "notes.txt"]
+    (folder / "notes.txt").write_text("keep", encoding = "utf-8")
+    (snapshot / "mmproj-BF16.gguf").unlink()
+    (snapshot / "mmproj-F16.gguf").write_bytes(b"img")
+    engine_strata._cached_build(launch, f"{build}/{first.name}", build)
+    second = first.name.replace("-00001-", "-00002-")
+    assert sorted(p.name for p in folder.iterdir()) == sorted(
+        [first.name, second, "mmproj-F16.gguf", "notes.txt", ".unsloth-sources.json"]
+    )
+
+
+def test_strata_prunes_only_recorded_links_whose_cached_file_is_gone(tmp_path, monkeypatch):
+    from core.inference import engine_strata, model_cache_search
+
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, check: None)
+    monkeypatch.setattr(engine_strata, "_whole_on_the_hub", lambda snapshot, gguf_file: True)
+
+    def no_symlinks(*args, **kwargs):
+        raise OSError("no symbolic link privilege")
+
+    monkeypatch.setattr(engine_strata.Path, "symlink_to", no_symlinks)
+    cache = tmp_path / "hub"
+    snapshot = cache / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots" / ("a" * 40)
+    folders = {}
+    for build in ("UD-IQ3_XXS", "UD-Q4_K_XL"):
+        first = snapshot / build / f"Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+        first.parent.mkdir(parents = True)
+        first.write_bytes(b"part1")
+        first.with_name(first.name.replace("-00001-", "-00002-")).write_bytes(b"part2")
+        (snapshot / "mmproj-BF16.gguf").write_bytes(b"img")
+        (tmp_path / build).mkdir()
+        launch = _launch(tmp_path / build, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
+        folders[build] = engine_strata._cached_build(launch, f"{build}/{first.name}", build)
+        (folders[build] / "notes.txt").write_text("keep", encoding = "utf-8")
+    shutil.rmtree(snapshot / "UD-Q4_K_XL")
+    engine_strata.prune_cached_build_links(cache)
+    assert sorted(p.name for p in folders["UD-Q4_K_XL"].iterdir()) == ["notes.txt"]
+    assert len(list(folders["UD-IQ3_XXS"].iterdir())) == 5
+    shutil.rmtree(cache / "models--unsloth--Qwen4-35B-A3B-GGUF")
+    engine_strata.prune_cached_build_links(cache)
+    for folder in folders.values():
+        assert sorted(p.name for p in folder.iterdir()) == ["notes.txt"]
+
+
+def _cached_build_launch(
+    tmp_path,
+    monkeypatch,
+    reader = "mmproj-BF16.gguf",
+):
+    from core.inference import engine_strata, model_cache_search
+
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, check: None)
+    monkeypatch.setattr(engine_strata, "_whole_on_the_hub", lambda snapshot, gguf_file: True)
+    cache = tmp_path / "hub"
+    snapshot, first = _qwen4_snapshot(cache, "UD-IQ3_XXS", reader = reader)
+    launch = _launch(tmp_path, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
+    folder = cache / ".unsloth-strata" / "files" / "UD-IQ3_XXS"
+    return engine_strata, launch, f"UD-IQ3_XXS/{first.name}", snapshot, folder
+
+
+def test_strata_record_never_writes_through_a_planted_link(tmp_path, monkeypatch):
+    strata, launch, gguf_file, _, folder = _cached_build_launch(tmp_path, monkeypatch)
+    folder.mkdir(parents = True)
+    unrelated = tmp_path / "unrelated.txt"
+    unrelated.write_text("keep", encoding = "utf-8")
+    (folder / ".unsloth-sources.json").symlink_to(unrelated)
+    assert strata._cached_build(launch, gguf_file, "UD-IQ3_XXS") == folder
+    assert unrelated.read_text(encoding = "utf-8") == "keep"
+    assert not (folder / ".unsloth-sources.json").is_symlink()
+
+
+def test_strata_records_only_the_files_it_placed(tmp_path, monkeypatch):
+    strata, launch, gguf_file, _, folder = _cached_build_launch(tmp_path, monkeypatch)
+    folder.mkdir(parents = True)
+    (folder / "mmproj-BF16.gguf").write_bytes(b"someone else's")
+    real_place = strata._place
+
+    def place(source, dest):
+        if dest.name.startswith("mmproj"):
+            raise OSError("link failed")
+        real_place(source, dest)
+
+    monkeypatch.setattr(strata, "_place", place)
+    assert strata._cached_build(launch, gguf_file, "UD-IQ3_XXS") is None
+    assert "mmproj-BF16.gguf" not in strata._recorded_sources(folder)
+    assert not list(folder.glob("*.unsloth-link"))
+    shutil.rmtree(tmp_path / "hub" / "models--unsloth--Qwen4-35B-A3B-GGUF")
+    strata.prune_cached_build_links(tmp_path / "hub")
+    assert (folder / "mmproj-BF16.gguf").read_bytes() == b"someone else's"
+
+
+def test_strata_keeps_the_record_of_a_link_it_could_not_remove(tmp_path, monkeypatch):
+    from core.inference import audio_cpp_files
+
+    strata, launch, gguf_file, _, folder = _cached_build_launch(tmp_path, monkeypatch)
+    strata._cached_build(launch, gguf_file, "UD-IQ3_XXS")
+    shutil.rmtree(tmp_path / "hub" / "models--unsloth--Qwen4-35B-A3B-GGUF")
+    real_unlink = audio_cpp_files._unlink_link
+    monkeypatch.setattr(
+        audio_cpp_files,
+        "_unlink_link",
+        lambda path: None if path.name.startswith("mmproj") else real_unlink(path),
+    )
+    strata.prune_cached_build_links(tmp_path / "hub")
+    assert list(strata._recorded_sources(folder)) == ["mmproj-BF16.gguf"]
+    monkeypatch.setattr(audio_cpp_files, "_unlink_link", real_unlink)
+    strata.prune_cached_build_links(tmp_path / "hub")
+    assert not folder.exists()
+
+
+def test_strata_falls_back_when_a_planted_link_cannot_be_removed(tmp_path, monkeypatch):
+    from core.inference import audio_cpp_files
+
+    strata, launch, gguf_file, _, folder = _cached_build_launch(tmp_path, monkeypatch)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    folder.parent.mkdir(parents = True)
+    folder.symlink_to(elsewhere, target_is_directory = True)
+    monkeypatch.setattr(audio_cpp_files, "_unlink_link", lambda path: None)
+    assert strata._cached_build(launch, gguf_file, "UD-IQ3_XXS") is None
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_strata_removes_its_new_links_when_the_record_cannot_be_saved(tmp_path, monkeypatch):
+    strata, launch, gguf_file, _, folder = _cached_build_launch(tmp_path, monkeypatch)
+
+    def full_disk(folder, sources):
+        raise OSError("no space left")
+
+    monkeypatch.setattr(strata, "_write_sources", full_disk)
+    assert strata._cached_build(launch, gguf_file, "UD-IQ3_XXS") is None
+    assert list(folder.iterdir()) == []
+
+
+def test_strata_link_leaves_no_temporary_file_when_it_cannot_replace(tmp_path, monkeypatch):
+    from core.inference import engine_strata
+
+    source, dest = tmp_path / "source.gguf", tmp_path / "dest.gguf"
+    source.write_bytes(b"x")
+
+    def refuse(*args):
+        raise OSError("in use")
+
+    monkeypatch.setattr(engine_strata.os, "replace", refuse)
+    with pytest.raises(OSError):
+        engine_strata._place(source, dest)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["source.gguf"]
+
+
+def test_strata_pruning_never_follows_a_link(tmp_path):
+    from core.inference import engine_strata
+
+    cache = tmp_path / "hub"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "only-copy.gguf").write_bytes(b"x")
+    (outside / ".unsloth-sources.json").write_text(
+        json.dumps({"only-copy.gguf": str(tmp_path / "gone")}), encoding = "utf-8"
+    )
+    root = cache / ".unsloth-strata" / "files"
+    root.mkdir(parents = True)
+    (root / "UD-IQ4_XS").symlink_to(outside, target_is_directory = True)
+    engine_strata.prune_cached_build_links(cache)
+    assert (outside / "only-copy.gguf").read_bytes() == b"x"
+
+
+@pytest.mark.parametrize(
+    "chosen, memory, platform, built, sent",
+    [
+        ("auto", "24576, 24100", "cuda", False, "on"),
+        ("auto", "24576, 24100", "cuda", True, "auto"),
+        ("auto", "8192, 6144", "cuda", False, "on"),
+        ("auto", "8192, 6143", "cuda", False, "auto"),
+        ("auto", "8192, [N/A]", "cuda", False, "on"),
+        ("auto", "4096, [N/A]", "cuda", False, "auto"),
+        ("auto", "[N/A], [N/A]", "cuda", False, "on"),
+        ("auto", "4096, 3900", "rocm", False, "on"),
+        ("off", "24576, 24100", "cuda", False, "off"),
+        ("on", "4096, 3900", "cuda", False, "on"),
+    ],
+)
+def test_strata_asks_for_the_draft_layer_of_a_cached_build(
+    tmp_path, monkeypatch, chosen, memory, platform, built, sent
+):
+    from core.inference import engine_strata, model_cache_search
+    from utils.hardware import nvidia
+
+    cards = [value.split(", ") for value in (memory, "4096, 3900")]
+    out = "".join(
+        f"{i}, 0, 40, 100, {total}, 20, 300, {free}, 16, 4\n"
+        for i, (total, free) in enumerate(cards)
+    )
+    monkeypatch.setattr(
+        nvidia.gpu_query,
+        "run_nvidia_smi",
+        lambda *a, **k: SimpleNamespace(returncode = 0, stdout = out),
+    )
+    monkeypatch.setattr(engine_install, "gpu_platform", lambda: platform)
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, check: None)
+    monkeypatch.setattr(engine_strata, "_whole_on_the_hub", lambda snapshot, gguf_file: True)
+    build = "UD-IQ3_XXS"
+    cache = tmp_path / "hub"
+    _, first = _qwen4_snapshot(cache, build)
+    launch = _launch(
+        tmp_path, model_path = "", served_name = engine_strata.QWEN4_REPO, gpu_ids = [0], hub_cache = cache
+    )
+    launch.options = {"gguf_file": f"{build}/{first.name}", "mtp": chosen}
+    if built:
+        layer = cache / ".unsloth-strata/models/qwen4-35b-a3b/prepared" / build / "mtp-rt/dense.bin"
+        layer.parent.mkdir(parents = True)
+        layer.write_bytes(b"layer")
+    argv = engine_specs.SERVER_ENGINES["strata"].command(launch).argv
+    assert argv[argv.index("--mtp") + 1] == sent
 
 
 def test_strata_selects_the_catalog_for_the_repo_id_in_any_case(tmp_path):
@@ -1401,18 +1965,6 @@ def test_strata_selects_the_catalog_for_the_repo_id_in_any_case(tmp_path):
     assert engine_strata.is_qwen4_catalog_selection("UNSLOTH/QWEN4-35B-A3B-GGUF", "ud-q4_k_xl")
     assert not engine_strata.is_qwen4_catalog_selection(engine_strata.QWEN4_REPO, "UD-IQ1_S")
     assert not engine_strata.is_qwen4_catalog_selection(engine_strata.QWEN4_REPO, None)
-
-
-def test_strata_cancel_verification_leaves_no_catalog_file(tmp_path):
-    from core.inference.engine_strata import _link_catalog_file
-
-    source = tmp_path / "model.gguf"
-    dest = tmp_path / "catalog" / source.name
-    source.write_bytes(b"part1")
-    with pytest.raises(RuntimeError, match = "Model load cancelled"):
-        _link_catalog_file(source, dest, 5, hashlib.sha256(b"part1").hexdigest(), lambda: True)
-    assert not dest.exists()
-    assert source.read_bytes() == b"part1"
 
 
 def test_strata_switching_back_finds_the_build_in_the_original_root(tmp_path, monkeypatch):
@@ -1562,6 +2114,191 @@ def test_strata_refuses_a_pick_it_cannot_name_before_unloading(monkeypatch):
     assert managed_engine._card_numbers("Strata", "cuda", [1]) == [1]
 
 
+def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypatch):
+    from core.inference import managed_engine, wsl_host
+    from utils.hardware import hardware
+
+    r9700, igpu = "AMD Radeon AI PRO R9700", "AMD Radeon(TM) Graphics"
+    devices = [
+        {"index": 0, "name": r9700},
+        {"index": 1, "name": r9700},
+        {"index": 2, "name": igpu, "unified_memory": True},
+    ]
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": devices})
+    monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: [igpu, r9700, r9700])
+    assert managed_engine._windows_amd_selection() == ({1: True}, None)
+
+    class Reached(Exception):
+        pass
+
+    seen = []
+
+    def card_numbers(name, platform, ids):
+        seen.append(list(ids))
+        raise Reached
+
+    monkeypatch.setattr(managed_engine, "profile", lambda engine: {"platform": "rocm"})
+    checked = []
+    monkeypatch.setattr(
+        managed_engine, "support_reason", lambda engine, *ids: checked.extend(ids) or None
+    )
+    monkeypatch.setattr(wsl_host, "active", lambda: True)
+    monkeypatch.setattr(
+        managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 1, 2]
+    )
+    monkeypatch.setattr(managed_engine, "_mig_rows", lambda ids: None)
+    monkeypatch.setattr(managed_engine, "_card_numbers", card_numbers)
+    with pytest.raises(Reached):
+        managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = None))
+    with pytest.raises(Reached):
+        managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = [1]))
+    assert seen == [[1], [1]]
+    assert checked == [1, 1]
+    for refused in (0, 2):
+        with pytest.raises(
+            ValueError, match = f"cannot run on GPU {refused} on this PC.*Select GPU 1"
+        ):
+            managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = [refused]))
+
+    devices[2] = {**devices[2], "name": "AMD Radeon Graphics"}
+    for names in ([r9700, r9700, igpu], [r9700], None):
+        monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda names = names: names)
+        assert managed_engine._windows_amd_selection() == (None, None)
+    trio = [
+        {"index": 0, "name": "AMD Radeon RX 7900 XTX"},
+        {"index": 1, "name": "AMD Radeon RX6500 XT"},
+        {"index": 2, "name": "AMD Radeon RX 9070 XT"},
+    ]
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": trio})
+    monkeypatch.setattr(
+        managed_engine,
+        "_windows_amd_adapter_names",
+        lambda: ["AMD Radeon RX 6500 XT", "AMD Radeon RX 7900 XTX", "AMD Radeon RX 9070 XT"],
+    )
+    assert managed_engine._windows_amd_selection() == ({2: True}, None)
+    swapped = [
+        {"index": 0, "name": "AMD Radeon RX 5700 XT"},
+        {"index": 1, "name": "AMD Radeon RX6500 XT"},
+    ]
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": swapped})
+    monkeypatch.setattr(
+        managed_engine,
+        "_windows_amd_adapter_names",
+        lambda: ["AMD Radeon RX 6500 XT", "AMD Radeon RX 5700 XT"],
+    )
+    assert managed_engine._windows_amd_selection() == (None, None)
+    swapped_with_igpu = [
+        {"index": 0, "name": r9700},
+        {"index": 1, "name": "AMD Radeon RX 9070 XT"},
+        {"index": 2, "name": igpu, "unified_memory": True},
+    ]
+    monkeypatch.setattr(
+        hardware, "get_backend_visible_gpu_info", lambda: {"devices": swapped_with_igpu}
+    )
+    monkeypatch.setattr(
+        managed_engine, "_windows_amd_adapter_names", lambda: ["AMD Radeon RX 9070 XT", r9700, igpu]
+    )
+    assert managed_engine._windows_amd_selection() == (None, None)
+    four = [*swapped_with_igpu, {"index": 3, "name": r9700}]
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": four})
+    monkeypatch.setattr(
+        managed_engine,
+        "_windows_amd_adapter_names",
+        lambda: ["AMD Radeon RX 9070 XT", r9700, igpu, r9700],
+    )
+    assert managed_engine._windows_amd_selection() == ({2: False, 3: True}, None)
+    monkeypatch.setattr(
+        managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 2, 3, 1]
+    )
+    seen.clear()
+    with pytest.raises(Reached):
+        managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = None))
+    assert seen == [[3]]
+    pair = [{"index": 0, "name": r9700}, {"index": 1, "name": igpu, "unified_memory": True}]
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": pair})
+    monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: [igpu, r9700])
+    monkeypatch.setattr(hardware, "_rocm_visibility_mask_active", lambda: False)
+    assert managed_engine._windows_amd_selection() == (None, 0)
+
+
+R9700, IGPU = "AMD Radeon AI PRO R9700", "AMD Radeon(TM) Graphics"
+CARD, INTEGRATED = {"name": R9700}, {"name": "AMD Radeon Graphics", "unified_memory": True}
+
+
+@pytest.mark.parametrize(
+    "mask, devices, windows, picked, card_args",
+    [
+        (None, [CARD, INTEGRATED], [IGPU, R9700], [0], ["--set", "HIP_VISIBLE_DEVICES=0"]),
+        (None, [INTEGRATED, CARD], [R9700, IGPU], [1], ["--set", "HIP_VISIBLE_DEVICES=1"]),
+        (None, [INTEGRATED, CARD], [R9700, IGPU], None, ["--set", "HIP_VISIBLE_DEVICES=1"]),
+        (None, [CARD], [IGPU, R9700], [0], ["--set", "HIP_VISIBLE_DEVICES=0"]),
+        (None, [INTEGRATED, CARD], [IGPU, R9700], [1], ["--gpu", "1"]),
+        (None, [CARD], [R9700], [0], ["--gpu", "0"]),
+        (None, [CARD, INTEGRATED], None, [0], ["--gpu", "0"]),
+        (None, [CARD, CARD, INTEGRATED], [IGPU, R9700, R9700], [1], ["--gpu", "1"]),
+        (None, [CARD], [IGPU, R9700, R9700], [0], ["--gpu", "0"]),
+        ("HIP_VISIBLE_DEVICES", [CARD], [IGPU, R9700, R9700], [0], ["--gpu", "0"]),
+        ("HIP_VISIBLE_DEVICES", [CARD], [IGPU, R9700], [0], ["--gpu", "0"]),
+        ("CUDA_VISIBLE_DEVICES", [CARD], [IGPU, R9700], [0], ["--gpu", "0"]),
+        (None, [CARD, INTEGRATED], [IGPU, R9700], [1], ["--gpu", "1"]),
+    ],
+)
+def test_strata_on_windows_names_the_only_discrete_card_by_hip_index(
+    tmp_path, monkeypatch, mask, devices, windows, picked, card_args
+):
+    from core.inference import engine_strata, managed_engine
+    from core.inference.managed_engine import ManagedEngine
+    from utils import hf_cache_settings
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: "Windows")
+    for name in (
+        "ROCR_VISIBLE_DEVICES",
+        "HIP_VISIBLE_DEVICES",
+        "CUDA_VISIBLE_DEVICES",
+        "GPU_DEVICE_ORDINAL",
+    ):
+        monkeypatch.delenv(name, raising = False)
+    if mask:
+        monkeypatch.setenv(mask, "0")
+    devices = [{"index": index, **device} for index, device in enumerate(devices)]
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": devices})
+    monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: windows)
+    if picked is None:
+        monkeypatch.setattr(managed_engine, "profile", lambda engine: {"platform": "rocm"})
+        monkeypatch.setattr(managed_engine, "support_reason", lambda *args: None)
+        monkeypatch.setattr(managed_engine, "resolve_requested_gpu_ids", lambda ids: [0, 1])
+        monkeypatch.setattr(managed_engine, "_mig_rows", lambda ids: None)
+        monkeypatch.setattr(managed_engine, "installed", lambda engine: {"profile_digest": "ok"})
+        monkeypatch.setattr(managed_engine, "profile_digest", lambda engine: "ok")
+        monkeypatch.setattr(managed_engine, "stale", lambda info: False)
+        request = SimpleNamespace(gpu_ids = None, gguf_variant = "Q4_K_M")
+        picked = managed_engine.validate_load("strata", request)
+        assert picked == [1]
+    monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path / "engines")
+    monkeypatch.setattr(
+        hf_cache_settings,
+        "get_hf_cache_paths",
+        lambda: SimpleNamespace(hub_cache = tmp_path / "hub", source = "default"),
+    )
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"gguf")
+    argv, _, _ = ManagedEngine("strata")._server_command(
+        {"path": str(tmp_path / "engines" / "strata"), "platform": "rocm"},
+        {"HF_HUB_CACHE": str(tmp_path / "hub")},
+        picked,
+        {},
+        "org/m-GGUF",
+        str(model),
+        8000,
+        None,
+    )
+    option, value = card_args
+    assert "--" in argv
+    assert argv[argv.index(option) + 1] == value
+    assert ("--gpu" in argv) != ("--set" in argv)
+
+
 @pytest.mark.parametrize("system", ["Linux", "Windows"])
 def test_strata_keeps_the_saved_root_after_the_models_location_moves(tmp_path, monkeypatch, system):
     from core.inference import engine_strata
@@ -1612,22 +2349,6 @@ def test_removing_strata_removes_its_cache_side_data(tmp_path, monkeypatch):
     engine_install.remove("strata")
     assert not (cache / ".unsloth-strata").exists() and (cache / "models--other").is_dir()
     assert not saved.exists() and saved.parent.is_dir()
-
-
-def test_strata_skips_hashing_where_hard_links_fail(tmp_path, monkeypatch):
-    from core.inference import engine_strata
-
-    source = tmp_path / "model.gguf"
-    dest = tmp_path / "catalog" / source.name
-    source.write_bytes(b"part1")
-
-    def cross_device(*args):
-        raise OSError(18, "Invalid cross-device link")
-
-    monkeypatch.setattr(engine_strata.os, "link", cross_device)
-    monkeypatch.setattr(engine_strata.hashlib, "sha256", lambda: pytest.fail("hashed"))
-    engine_strata._link_catalog_file(source, dest, 5, "unused", None)
-    assert not dest.exists() and not list(dest.parent.iterdir())
 
 
 def test_strata_chat_only_explains_the_upgrade_before_resolving_gpu_ids(monkeypatch):
@@ -1816,6 +2537,175 @@ def test_a_local_model_prefers_the_persistent_library_over_retired_installs(
     assert argv[argv.index("--data-dir") + 1] == library
 
 
+@pytest.fixture
+def strata_library(tmp_path, monkeypatch):
+    from core.inference import engine_strata
+    from utils import hf_cache_settings
+
+    root = tmp_path / "engines"
+    env = root / "strata/env-current"
+    env.mkdir(parents = True)
+    (env / engine_specs.INSTALLED_MARKER).touch()
+    (env.parent / "active.json").write_text(json.dumps({"directory": env.name}))
+    hub = tmp_path / "hub"
+    monkeypatch.setattr(engine_install, "engine_root", lambda: root)
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(
+        hf_cache_settings, "get_hf_cache_paths", lambda: SimpleNamespace(hub_cache = hub)
+    )
+    monkeypatch.setitem(engine_strata._QWEN4_BUILDS, "UD-IQ4_XS", 4)
+    monkeypatch.setitem(engine_strata._QWEN4_BUILDS, "UD-IQ3_XXS", 3)
+    monkeypatch.setattr(engine_strata, "_TABLE_BYTES", 2)
+    return engine_strata.cached_catalog_models, env, hub / ".unsloth-strata"
+
+
+_STRATA_TABLE = "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+_STRATA_ROW = {"repo_id": "unsloth/Qwen4-35B-A3B-GGUF", "quant": "UD-IQ4_XS"}
+
+
+def _strata_shards(data, *, table = True):
+    folder = data / "models/qwen4-35b-a3b"
+    folder.mkdir(parents = True)
+    first = folder / "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
+    first.write_bytes(b"GGUF")
+    if table:
+        (folder / _STRATA_TABLE).write_bytes(b"gg")
+    return first
+
+
+def test_strata_reports_complete_builds(strata_library):
+    scan, _, library = strata_library
+    first = _strata_shards(library)
+    first.with_name(first.name.replace("IQ4_XS", "IQ3_XXS")).write_bytes(b"ggg")
+    assert scan() == [_STRATA_ROW, {**_STRATA_ROW, "quant": "UD-IQ3_XXS"}]
+
+
+def test_strata_omits_a_partial_build(strata_library):
+    scan, _, library = strata_library
+    first = _strata_shards(library)
+    first.rename(first.with_suffix(".gguf.part"))
+    assert scan() == []
+    first.write_bytes(b"GGUF")
+    assert scan() == []
+
+
+@pytest.mark.parametrize("missing_table", [True, False])
+def test_strata_omits_incomplete_shards(strata_library, missing_table):
+    scan, _, library = strata_library
+    first = _strata_shards(library, table = not missing_table)
+    if not missing_table:
+        first.write_bytes(b"GGU")
+    assert scan() == []
+
+
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+def test_strata_reports_a_prepared_profile(strata_library, tmp_path, monkeypatch, system):
+    scan, env, _ = strata_library
+    monkeypatch.setattr("core.inference.engine_strata.platform.system", lambda: system)
+    library = env / ("models" if system == "Windows" else "share/strata")
+    native = _strata_shards(library)
+    table = native.with_name(_STRATA_TABLE)
+    folder = native.parent / "prepared/UD-IQ4_XS" if system == "Windows" else native.parent
+    folder.mkdir(parents = True, exist_ok = True)
+    native = native.rename(folder / "trunk40.gguf")
+    pack = library / "packs/qwen4-35b-a3b-ud-iq4_xs"
+    tokenizer = pack / "tokenizer"
+    tokenizer.mkdir(parents = True)
+    (tokenizer / "vocab.json").touch()
+    experts = native.with_name("expert-profile-40x256.bin")
+    experts.touch()
+    profile_dir = env / ("install" if system == "Windows" else "share/strata/install")
+    profile = profile_dir / "strata-qwen4-35b-a3b-ud-iq4_xs.json"
+    profile.parent.mkdir(parents = True)
+
+    args = [
+        "--native",
+        str(native),
+        "--ple-gguf",
+        str(table),
+        "--pack",
+        str(pack),
+        "--expert-profile",
+        str(experts),
+    ]
+    draft = folder / "mtp-rt"
+    draft.mkdir()
+    profile.write_text(
+        json.dumps({"args": args, "tokenizer": str(tokenizer), "qwen4_mtp": str(draft)})
+    )
+    assert scan() == []
+    (pack / "native_experts.txt").touch()
+    assert scan() == []
+    (draft / "dense.bin").touch()
+    assert scan() == [_STRATA_ROW]
+    build = _STRATA_ROW["quant"]
+    gguf = f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+    engine = engine_specs.SERVER_ENGINES["strata"]
+    launch = _launch(
+        tmp_path,
+        env_path = env,
+        model_path = None,
+        served_name = _STRATA_ROW["repo_id"],
+        options = {"gguf_file": gguf, "strata_local_only": True},
+    )
+    argv = engine.command(launch).argv
+    assert argv[argv.index("--data-dir") + 1] == library
+    assert argv[argv.index("--model-path") + 1] == table.parent
+    table.unlink()
+    assert scan() == []
+    with pytest.raises(ValueError, match = "no longer available"):
+        engine.command(launch)
+
+
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+def test_strata_reports_a_build_in_an_older_install(strata_library, monkeypatch, system):
+    from core.inference import engine_strata
+
+    scan, env, library = strata_library
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: system)
+    first = _strata_shards(library, table = False)
+    first.rename(first.with_suffix(".gguf.part"))
+    old = env.with_name("env-old")
+    _strata_shards(old / ("models" if system == "Windows" else "share/strata"))
+    (old / engine_specs.INSTALLED_MARKER).touch()
+    assert scan() == [_STRATA_ROW]
+
+
+def test_strata_reload_skips_a_library_missing_the_shared_table(strata_library, tmp_path):
+    scan, env, library = strata_library
+    first = _strata_shards(library)
+    _strata_shards(env / "share/strata", table = False)
+    assert scan() == [_STRATA_ROW]
+    launch = _launch(
+        tmp_path,
+        env_path = env,
+        model_path = None,
+        hub_cache = library.parent,
+        served_name = _STRATA_ROW["repo_id"],
+        options = {"gguf_file": f"UD-IQ4_XS/{first.name}", "strata_local_only": True},
+    )
+    argv = engine_specs.SERVER_ENGINES["strata"].command(launch).argv
+    assert argv[argv.index("--data-dir") + 1] == library
+    assert argv[argv.index("--model-path") + 1] == first.parent
+
+
+def test_strata_cached_models_route_returns_only_repo_and_quant(strata_library):
+    from auth.authentication import get_current_subject
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routes.engines import router
+
+    _, _, library = strata_library
+    _strata_shards(library)
+    app = FastAPI()
+    app.include_router(router, prefix = "/api/engines")
+    app.dependency_overrides[get_current_subject] = lambda: "member"
+    with TestClient(app) as client:
+        response = client.get("/api/engines/strata/cached-models")
+    assert response.status_code == 200
+    assert response.json() == [_STRATA_ROW]
+
+
 def test_strata_counts_tool_call_history_without_changing_the_chat_request():
     import copy
 
@@ -1851,3 +2741,184 @@ def test_strata_counts_tool_call_history_without_changing_the_chat_request():
         {"type": "tool_use", "id": "b", "name": "time", "input": {}},
     ]
     assert [m["content"][0]["tool_use_id"] for m in received["messages"][1:]] == ["b", "a"]
+
+
+@pytest.fixture()
+def strata_on_rocm(monkeypatch):
+    from utils.hardware import amd, hardware
+
+    strata = engine_specs.SERVER_ENGINES["strata"]
+    for name in (
+        "HIP_VISIBLE_DEVICES",
+        "ROCR_VISIBLE_DEVICES",
+        "CUDA_VISIBLE_DEVICES",
+        "GPU_DEVICE_ORDINAL",
+    ):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(engine_specs.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(engine_specs.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(engine_install, "gpu_platform", lambda: "rocm")
+    monkeypatch.setattr(engine_install, "_known_rocm_gpu_arches", lambda *, wait: {})
+    monkeypatch.setattr(type(strata), "install_reason", lambda self: None)
+    monkeypatch.setattr(hardware, "DETECTION_COMPLETE", threading.Event())
+    monkeypatch.setattr(hardware, "_physical_gpu_inventory_cache", (0.0, {}))
+
+    def kfd(*targets):
+        monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: list(targets) or None)
+
+    kfd()
+    return kfd
+
+
+def _inventory(monkeypatch, *devices):
+    from utils.hardware import hardware
+    found = {"devices": [{"vendor": "amd", **device} for device in devices]}
+    monkeypatch.setattr(hardware, "get_physical_gpu_inventory", lambda *, block = True: found)
+
+
+def test_strata_is_not_offered_on_an_amd_gpu_it_has_no_build_for(strata_on_rocm):
+    strata_on_rocm("gfx90c")
+    reason = engine_install.support_reason("strata")
+    assert reason and "no build for this AMD GPU (found gfx90c)" in reason
+    strata_on_rocm("gfx1201")
+    assert engine_install.support_reason("strata") is None
+
+
+def test_strata_checks_the_picked_amd_gpu_on_an_apu_with_a_card(strata_on_rocm):
+    strata_on_rocm("gfx90c", "gfx1100")
+    assert engine_install.support_reason("strata") is None
+    assert "found gfx90c" in engine_install.support_reason("strata", 0)
+    assert engine_install.support_reason("strata", 1) is None
+
+
+def test_strata_status_ignores_a_hidden_supported_card(strata_on_rocm, monkeypatch, tmp_path):
+    from utils.hardware import hardware
+
+    strata_on_rocm("gfx90c", "gfx1100")
+    monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path)
+    monkeypatch.setattr(hardware, "get_device", lambda: hardware.DeviceType.CPU)
+    monkeypatch.setattr(hardware, "IS_ROCM", True)
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
+    assert "found gfx90c" in engine_install.status("strata")["unsupported_reason"]
+    hardware.DETECTION_COMPLETE.set()
+    assert "found gfx90c" in engine_install.status("strata")["unsupported_reason"]
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "1")
+    assert engine_install.status("strata")["unsupported_reason"] is None
+
+
+def test_strata_auto_load_skips_an_apu_it_has_no_build_for(strata_on_rocm, monkeypatch):
+    from core.inference import managed_engine
+
+    class Reached(Exception):
+        pass
+
+    def card_numbers(name, platform, ids):
+        raise Reached(ids)
+
+    strata_on_rocm("gfx1036", "gfx1100")
+    monkeypatch.setattr(managed_engine, "profile", lambda engine: {"platform": "rocm"})
+    monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: None)
+    monkeypatch.setattr(
+        managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 1]
+    )
+    monkeypatch.setattr(managed_engine, "_mig_rows", lambda ids: None)
+    monkeypatch.setattr(managed_engine, "_card_numbers", card_numbers)
+    with pytest.raises(Reached) as reached:
+        managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = None))
+    assert reached.value.args == ([1],)
+    with pytest.raises(ValueError, match = "GPU 0: Strata has no build.*found gfx1036"):
+        managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = [0]))
+
+
+def test_strata_judges_the_kernel_target_under_an_hsa_override(strata_on_rocm, monkeypatch):
+    strata_on_rocm("gfx1034")
+    monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "10.3.0")
+    monkeypatch.setattr(engine_install, "_known_rocm_gpu_arches", lambda *, wait: {0: "gfx1030"})
+    assert "found gfx1034" in engine_install.support_reason("strata")
+    assert "found gfx1034" in engine_install.support_reason("strata", 0)
+
+
+def test_strata_is_not_offered_when_unsloth_can_use_no_amd_gpu(strata_on_rocm, monkeypatch):
+    from utils.hardware import hardware
+
+    strata_on_rocm("gfx1100")
+    monkeypatch.setattr(hardware, "get_parent_visible_gpu_ids", lambda: [])
+    assert engine_install.support_reason("strata") is None
+    hardware.DETECTION_COMPLETE.set()
+    assert "no AMD GPU it can assign" in engine_install.support_reason("strata")
+
+
+def test_strata_is_offered_where_a_mask_names_the_gpu_cpu_torch_cannot_see(
+    strata_on_rocm, monkeypatch
+):
+    from utils.hardware import hardware
+
+    strata_on_rocm("gfx1100")
+    monkeypatch.setattr(hardware, "get_device", lambda: hardware.DeviceType.CPU)
+    monkeypatch.setattr(hardware, "get_physical_gpu_count", lambda: 0)
+    hardware.DETECTION_COMPLETE.set()
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
+    assert engine_install.support_reason("strata") is None
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES")
+    monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising = False)
+    assert "no AMD GPU it can assign" in engine_install.support_reason("strata")
+
+
+def test_strata_reads_the_amd_inventory_where_there_is_no_kfd(strata_on_rocm, monkeypatch):
+    _inventory(monkeypatch, {"gfx": "gfx90c"})
+    assert "found gfx90c" in engine_install.support_reason("strata")
+    assert "found gfx90c" in engine_install.support_reason("strata", 0)
+    assert engine_install.support_reason("strata", 1) is None
+
+
+def test_strata_passes_when_an_amd_gpu_in_the_inventory_has_no_target(strata_on_rocm, monkeypatch):
+    _inventory(monkeypatch, {"gfx": "gfx1034"})
+    assert "found gfx1034" in engine_install.support_reason("strata")
+    _inventory(monkeypatch, {"gfx": "gfx1034"}, {"gfx": None})
+    assert engine_install.support_reason("strata") is None
+
+
+def test_strata_names_a_blank_inventory_gfx_from_the_card_name(strata_on_rocm, monkeypatch):
+    rx6500 = {"name": "AMD Radeon RX6500 XT", "gfx": "gfx1034"}
+    _inventory(monkeypatch, {"name": "AMD Radeon RX 5700 XT"}, rx6500)
+    assert "found gfx1010, gfx1034" in engine_install.support_reason("strata")
+    _inventory(monkeypatch, {"name": "AMD Radeon RX 6800"}, rx6500)
+    assert engine_install.support_reason("strata") is None
+
+
+def test_strata_cannot_map_a_pick_through_a_multi_gpu_inventory(strata_on_rocm, monkeypatch):
+    _inventory(monkeypatch, {"gfx": "gfx1034"})
+    assert "found gfx1034" in engine_install.support_reason("strata", 0)
+    _inventory(monkeypatch, {"gfx": "gfx1034"}, {"gfx": "gfx1100"})
+    assert engine_install.support_reason("strata", 0) is None
+
+
+def test_strata_passes_when_torch_names_only_some_amd_gpus(strata_on_rocm, monkeypatch):
+    torch = SimpleNamespace(cuda = SimpleNamespace(device_count = lambda: 2))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(engine_install, "_known_rocm_gpu_arches", lambda *, wait: {0: "gfx1034"})
+    _inventory(monkeypatch, {"gfx": "gfx1034"})
+    assert engine_install.support_reason("strata") is None
+    assert "found gfx1034" in engine_install.support_reason("strata", 0)
+    assert engine_install.support_reason("strata", 1) is None
+    torch.cuda.device_count = lambda: 1
+    assert "found gfx1034" in engine_install.support_reason("strata")
+
+
+def test_strata_waits_for_the_first_windows_inventory_read(strata_on_rocm, monkeypatch):
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(hardware, "_physical_gpu_inventory_cache", None)
+    monkeypatch.setattr(hardware, "_schedule_physical_gpu_inventory_refresh", lambda: None)
+    # Before the first read lands, a non-blocking status must not call an off-list card allowed.
+    assert (
+        engine_install.support_reason("strata", wait = False) == "Checking for a supported AMD GPU."
+    )
+    devices = {
+        "available": True,
+        "devices": [{"vendor": "amd", "gfx": "gfx1034"}],
+        "unknown": False,
+    }
+    monkeypatch.setattr(hardware, "_physical_gpu_inventory_cache", (time.monotonic(), devices))
+    assert "found gfx1034" in engine_install.support_reason("strata", wait = False)

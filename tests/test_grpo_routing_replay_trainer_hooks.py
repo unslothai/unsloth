@@ -1,23 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""GRPO trainer installation of MoE routing replay (UNSLOTH_GRPO_ROUTING_REPLAY=1), CPU only.
-
-Runs the exact post-init code rl.py writes into the compiled GRPO trainer: a cold router must
-compile with fullgraph=True, and PEFT reference scoring (disable_adapter) must route naturally."""
 
 import ast
+import contextlib
 import os
 import pathlib
 import warnings
@@ -40,7 +25,7 @@ LAYERS, EXPERTS, TOP_K, PAD = 2, 8, 2, 0
 
 
 def _post_init_code():
-    # The string constant rl.py appends to RLTrainer_post for grpo_trainer.
+    # The string rl.py appends to RLTrainer_post for grpo_trainer.
     for node in ast.walk(ast.parse(RL_PY.read_text(encoding = "utf-8"))):
         if (
             isinstance(node, ast.Constant)
@@ -52,12 +37,18 @@ def _post_init_code():
     raise AssertionError("routing replay post-init code not found in rl.py")
 
 
-def _run_post_init(model, trainer_model = None):
+def _run_post_init(
+    model,
+    trainer_model = None,
+    evaluation_loop = None,
+):
     trainer = SimpleNamespace(
         model = trainer_model if trainer_model is not None else model,
         processing_class = SimpleNamespace(pad_token_id = PAD),
+        evaluation_loop = evaluation_loop or (lambda **kwargs: model.generate(**kwargs)),
     )
     exec(_post_init_code(), {"os": os, "self": trainer, "model": model})
+    return trainer
 
 
 @pytest.fixture
@@ -125,7 +116,7 @@ def test_cold_router_compiles_fullgraph(replay):
         weights.square().sum().backward()
     finally:
         rr._STATE.in_forward, rr._STATE.current = False, None
-    assert torch.equal(ids.long(), forced.long())  # the replay ran inside the compiled graph
+    assert torch.equal(ids.long(), forced.long())
     expected = torch.softmax(logits.detach().float().gather(-1, forced.long()), -1)
     torch.testing.assert_close(weights.detach().float(), expected, rtol = 1e-5, atol = 1e-6)
     assert x.grad is not None and bool(x.grad.abs().sum() > 0)
@@ -180,8 +171,7 @@ def test_no_replay_installs_nothing(monkeypatch):
 
 
 def test_reference_pass_restores_hook_order_with_prepended_hooks(replay):
-    # A hook registered after installation with prepend=True has a newer id but runs first: the
-    # reference pass must leave every hook table in exactly the order it found it.
+    # prepend=True hooks have newer ids but run first; hook table order must be restored.
     peft = pytest.importorskip("peft")
     model = peft.get_peft_model(_moe(), peft.LoraConfig(r = 4, target_modules = ["q_proj", "v_proj"]))
     model.vllm_engine = None
@@ -286,10 +276,7 @@ def _record_other_experts(ids, layers):
 
 @pytest.mark.parametrize("model_type", ["minimax_m2", "hy_v3", "lfm2_moe", "deepseek_v3"])
 def test_sigmoid_correction_bias_routers(replay, model_type):
-    # MiniMax-M2, HY-V3, DeepSeek-V3 (a score correction bias) and LFM2-MoE (expert_bias) pick experts by
-    # biased sigmoid scores and weight them by the unbiased ones, some times a scaling factor. A zoo with the
-    # sigmoid formulas replays them; an older zoo has none, so priming reaches the router and the hooks come off
-    # with a warning.
+    # These routers pick experts by biased sigmoid scores; a zoo without those formulas only warns.
     model = _bias_router_model(model_type)
     routers = [m for m in model.modules() if type(m).__name__.lower().endswith("topkrouter")]
     if not routers:
@@ -309,7 +296,6 @@ def test_sigmoid_correction_bias_routers(replay, model_type):
         ):
             _run_post_init(model)
         assert all(not r._forward_hooks for r in routers)
-        # A recorded rollout with other experts no longer changes anything.
         _record_other_experts(ids, model.config.num_hidden_layers)
         with torch.no_grad():
             torch.testing.assert_close(model(input_ids = torch.tensor([ids])).logits, natural)
@@ -329,8 +315,7 @@ def test_sigmoid_correction_bias_routers(replay, model_type):
 
 
 def test_formula_that_only_fits_the_priming_input_is_rejected(replay):
-    # A sigmoid router with tiny logits: on the priming input every weight is ~1 / k, so the zoo's
-    # softmax_renorm fits there; on spread logits it does not reproduce the router's weights.
+    # Tiny priming logits give weights ~1 / k, so softmax_renorm fits there but not on spread logits.
     import torch.nn.functional as F
 
     model = _moe()
@@ -352,7 +337,7 @@ def test_formula_that_only_fits_the_priming_input_is_rejected(replay):
     ):
         _run_post_init(model)
     assert not gate._forward_hooks
-    assert model.model.layers[1].mlp.gate._forward_hooks  # the real softmax router passes the check
+    assert model.model.layers[1].mlp.gate._forward_hooks
 
 
 def test_router_that_cannot_be_primed_loses_its_hook_with_a_warning(replay):
@@ -360,7 +345,7 @@ def test_router_that_cannot_be_primed_loses_its_hook_with_a_warning(replay):
     original = type(model.model.layers[0].mlp.gate)
 
     class OddTopKRouter(original):
-        # A required argument the parent block does not hold: priming cannot build the call.
+        # The parent block holds no routing_temperature, so priming cannot build the call.
         def forward(self, hidden_states, routing_temperature):
             return super().forward(hidden_states / routing_temperature)
 
@@ -446,9 +431,44 @@ def test_named_reference_adapter_routes_naturally(replay):
     assert tables() == hooks_before
 
 
-def test_old_policy_replay_installs_without_vllm(monkeypatch):
-    # R2 alone (fast_inference off, no vllm_engine): the pi_old forward's experts are replayed in
-    # the loss forward after a policy update.
+@pytest.mark.parametrize("fails", [False, True])
+def test_evaluation_keeps_the_vllm_rollout_routes(replay, fails):
+    model = _moe()
+    ids = [5, 6, 7, 8, 9, 10]
+    forced = (_natural(model, ids)[1] + 3) % EXPERTS
+
+    def generate(tokens):
+        completion = SimpleNamespace(token_ids = tokens[2:], routed_experts = forced[:-1].numpy())
+        return [SimpleNamespace(prompt_token_ids = tokens[:2], outputs = [completion])]
+
+    model.vllm_engine = SimpleNamespace(generate = generate)
+    replayed = lambda: rr.routing_replay_stats()["replayed_tokens"]
+
+    def step(tokens):
+        before = replayed()
+        with torch.no_grad():
+            model(input_ids = torch.tensor([tokens]))
+        return replayed() - before
+
+    def evaluation_loop():
+        for batch in range(3):  # the zoo keeps two rollouts
+            tokens = [20 + batch] + ids[1:]
+            model.vllm_engine.generate(tokens)
+            assert step(tokens) > 0
+        if fails:
+            raise RuntimeError("evaluation failed")
+
+    trainer = _run_post_init(model, evaluation_loop = evaluation_loop)
+    model.vllm_engine.generate(ids)
+    first = step(ids)
+    assert first > 0
+    with pytest.raises(RuntimeError) if fails else contextlib.nullcontext():
+        trainer.evaluation_loop()
+    assert step(ids) == first
+
+
+@pytest.mark.parametrize("evaluate", [False, True])
+def test_old_policy_replay_installs_without_vllm(monkeypatch, evaluate):
     if not hasattr(rr, "old_policy_replay_requested"):
         pytest.skip("needs an unsloth_zoo with R2 routing replay")
     monkeypatch.delenv(rr.ROUTING_REPLAY_ENV, raising = False)
@@ -456,7 +476,7 @@ def test_old_policy_replay_installs_without_vllm(monkeypatch):
     rr.reset_routing_replay()
     model = _moe()
     del model.vllm_engine
-    _run_post_init(model)
+    trainer = _run_post_init(model)
     routers = [layer.mlp.gate for layer in model.model.layers]
     assert all(r._forward_hooks for r in routers), "R2 hooks were not installed"
     seen = {}
@@ -466,10 +486,14 @@ def test_old_policy_replay_installs_without_vllm(monkeypatch):
         )
     ids = torch.tensor([[5, 6, 7, 8, 9, 10]])
     with torch.no_grad():
-        # HF generation (a KV cache) marks the rollout; the pi_old forward after it records.
+        # HF generate (KV cache) marks the rollout; the pi_old forward after it records.
         model.generate(input_ids = ids[:, :2], max_new_tokens = 2, do_sample = False, pad_token_id = PAD)
         model(input_ids = ids, attention_mask = torch.ones_like(ids))
     old = dict(seen)
+    if evaluate:
+        trainer.evaluation_loop(
+            input_ids = ids[:, -2:], max_new_tokens = 2, do_sample = False, pad_token_id = PAD
+        )
     with torch.no_grad():
         for r in routers:
             r.weight.add_(
@@ -482,8 +506,7 @@ def test_old_policy_replay_installs_without_vllm(monkeypatch):
 
 
 def test_old_policy_replay_skips_peft_reference_forwards(monkeypatch):
-    # The reference forward (disable_adapter) can come first when TRL skips the old logprob forward:
-    # its hooks are detached, so R2 records the policy's first forward, not the reference's routes.
+    # R2 must record the policy's first forward, not a PEFT reference forward's routes.
     if not hasattr(rr, "old_policy_replay_requested"):
         pytest.skip("needs an unsloth_zoo with R2 routing replay")
     peft = pytest.importorskip("peft")

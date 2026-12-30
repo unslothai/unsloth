@@ -9,6 +9,7 @@ import { parseSearch, stringifySearch } from "./router-search";
 import { Route as rootRoute } from "./routes/__root";
 import { Route as apiMonitorRoute } from "./routes/api";
 import { Route as monitorRoute } from "./routes/monitor";
+import { Route as usageRoute } from "./routes/usage";
 import { Route as dataRecipesRoute } from "./routes/data-recipes";
 import { Route as dataRecipeRoute } from "./routes/data-recipes.$recipeId";
 import { Route as chatRoute } from "./routes/chat";
@@ -27,6 +28,7 @@ import { Route as assistantsRoute } from "./routes/assistants";
 import { Route as charactersRoute } from "./routes/characters";
 import { Route as characterRoute } from "./routes/characters.$characterId";
 import { Route as characterEditRoute } from "./routes/characters.$characterId.edit";
+import { Route as assistantSettingsRoute } from "./routes/characters.$characterId.settings";
 import { Route as changePasswordRoute } from "./routes/change-password";
 import { Route as settingsRoute } from "./routes/settings";
 import { Route as studioRoute } from "./routes/studio";
@@ -47,6 +49,7 @@ const routeTree = rootRoute.addChildren([
   assistantsRoute,
   characterRoute,
   characterEditRoute,
+  assistantSettingsRoute,
   exportRoute,
   imagesRoute,
   videoRoute,
@@ -55,6 +58,7 @@ const routeTree = rootRoute.addChildren([
   dataRecipeRoute,
   apiMonitorRoute,
   monitorRoute,
+  usageRoute,
 ]);
 
 function DefaultNotFound() {

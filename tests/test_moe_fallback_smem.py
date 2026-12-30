@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fallback MoE configs fit shared memory for float32 X / dY (default dX needed 163,840 B > L4's 101,376 B).
-
-Byte counts are Triton metadata.shared cross-compiled on CPU (Triton 3.6-3.8)."""
+"""Byte counts are Triton metadata.shared cross-compiled on CPU (Triton 3.6-3.8)."""
 
 import importlib
 import inspect
@@ -46,14 +44,14 @@ SHAPES = [(2048, 768), (2048, 1408), (1024, 352), (768, 2048)]
 OLD_HEURISTIC = ((64, 128, 128, 8, 3), (64, 64, 256, 8, 4), (64, 64, 256, 8, 4))
 OLD_DEFAULT = ((128, 128, 64, 8, 3),) * 3
 
-# Main's float32-activation configs: (capability major, kind, activation, weight, (M, N, K, num_stages)) -> bytes.
+# (capability major, kind, activation, weight, (M, N, K, num_stages)) -> shared memory bytes
 MAIN_FLOAT32_COMPILED = {
     (8, "dX", "fp32", "bf16", (128, 128, 64, 3)): 163840,  # default dX, the L4 crash
     (8, "fwd", "fp32", "bf16", (64, 128, 128, 3)): 131072,  # heuristic forward
     (8, "dX", "fp32", "bf16", (64, 64, 256, 4)): 147456,  # heuristic dX
     (8, "dX", "fp32", "fp32", (64, 64, 256, 4)): 245760,
     (8, "fwd", "fp32", "fp32", (64, 128, 128, 3)): 196608,
-    (9, "dX", "fp32", "fp32", (64, 64, 256, 4)): 327680,  # over the H100 limit too
+    (9, "dX", "fp32", "fp32", (64, 64, 256, 4)): 327680,
     (9, "fwd", "fp32", "fp32", (64, 128, 128, 3)): 294912,
 }
 
@@ -136,7 +134,7 @@ def test_16bit_configs_unchanged(ac, monkeypatch, gpu, act, which):
             unfitted = _tiles(_pick(ac, which, n, k, None, None))
             _device(ac, monkeypatch, capability, smem)
             expected = list(unfitted)
-            # main's only smem step-down: the 4-stage heuristic dX (122,880 B) to 3 stages on sm_8x / sm_12x.
+            # main's only smem step-down: 4-stage heuristic dX to 3 stages on sm_8x / sm_12x.
             if which == "heuristic" and smem < 122880 and capability[0] >= 8:
                 if unfitted[1] == (64, 64, 256, 8, 4):
                     expected[1] = (64, 64, 256, 8, 3)
@@ -145,7 +143,6 @@ def test_16bit_configs_unchanged(ac, monkeypatch, gpu, act, which):
 
 
 def test_l4_float32_default_dx_no_longer_over_limit(ac, monkeypatch):
-    # The configuration that crashed: autotune failed, float32 dY, bf16 W, L4.
     _device(ac, monkeypatch, (8, 9), 101376)
     _, dx, _ = _pick(ac, "default", 1536, 2048, F32, BF16)
     assert (dx.BLOCK_SIZE_M, dx.BLOCK_SIZE_N, dx.BLOCK_SIZE_K, dx.num_stages) != (128, 128, 64, 3)
@@ -197,9 +194,6 @@ def test_cache_key_unchanged_without_a_distinct_weight_dtype(ac):
     assert ac._get_cache_key(8, 2048, 768, 2, BF16, (9, 0), 8192, BF16) == base
     f32 = ac._get_cache_key(8, 2048, 768, 2, F32, (9, 0), 8192)
     assert ac._get_cache_key(8, 2048, 768, 2, F32, (9, 0), 8192, BF16) != f32
-
-
-# Recompile a sample (CPU only, needs Triton's CUDA backend + ptxas).
 
 
 def _compile_shared(fn, ptr_types, consts, arch, num_warps, num_stages):

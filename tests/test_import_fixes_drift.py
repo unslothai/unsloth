@@ -1,19 +1,5 @@
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Lesser General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Lesser General Public License for more details.
-
-"""Drift detectors for the upstream pathologies ``unsloth/import_fixes.py``
-works around; one test per ``fix_*`` / ``patch_*``, each fails (never skips)
-when the pathology is active. Runs under the GPU-free ``tests/conftest.py``."""
 
 from __future__ import annotations
 
@@ -47,7 +33,6 @@ def _safe_version(raw):
 
 
 def test_protobuf_message_factory_get_prototype_or_get_message_class_present():
-    """``fix_message_factory_issue``."""
     mf = pytest.importorskip("google.protobuf.message_factory")
     has_mf_class = hasattr(mf, "MessageFactory")
     has_get_prototype = has_mf_class and hasattr(mf.MessageFactory, "GetPrototype")
@@ -67,7 +52,6 @@ def test_protobuf_message_factory_get_prototype_or_get_message_class_present():
 
 
 def test_datasets_version_not_in_broken_recursion_range():
-    """``patch_datasets``: datasets 4.4.0-4.5.0 hit RLock recursion in the Arrow loader."""
     pytest.importorskip("datasets")
     ds_v = _safe_version(importlib_version("datasets"))
     lo = _PkgVersion("4.4.0")
@@ -80,8 +64,6 @@ def test_datasets_version_not_in_broken_recursion_range():
 
 
 def test_trl_is_x_available_returns_bool_not_tuple():
-    """``fix_trl_vllm_ascend``: TRL's ``is_*_available`` must still return bools
-    after transformers >=4.48 made ``_is_package_available`` return a tuple."""
     pytest.importorskip("trl")
     try:
         import trl.import_utils as tiu
@@ -126,7 +108,6 @@ def test_trl_is_x_available_returns_bool_not_tuple():
 
 
 def test_trl_cached_available_flags_are_not_tuples():
-    """``fix_trl_vllm_ascend``: same drift on the module-level cached ``_*_available`` attrs."""
     pytest.importorskip("trl")
     try:
         import trl.import_utils as tiu
@@ -146,9 +127,6 @@ def test_trl_cached_available_flags_are_not_tuples():
 
 
 def test_pretrained_model_enable_input_require_grads_uses_old_pattern():
-    """``patch_enable_input_require_grads``: HF PR #41993 made
-    enable_input_require_grads iterate ``self.modules()``, so vision submodules
-    raise NotImplementedError unless the tolerant replacement is installed."""
     pytest.importorskip("transformers")
     from transformers import PreTrainedModel
 
@@ -172,8 +150,6 @@ def test_pretrained_model_enable_input_require_grads_uses_old_pattern():
 
 
 def test_transformers_torchcodec_available_flag_is_present():
-    """``disable_torchcodec_if_broken``: needs the pre-5.x ``_torchcodec_available``
-    flag or 5.x ``is_torchcodec_available`` as its patch site when FFmpeg is missing."""
     tf_iu = pytest.importorskip("transformers.utils.import_utils")
     has_flag = hasattr(tf_iu, "_torchcodec_available")
     has_func = callable(getattr(tf_iu, "is_torchcodec_available", None))
@@ -187,7 +163,6 @@ def test_transformers_torchcodec_available_flag_is_present():
 
 
 def test_transformers_is_causal_conv1d_available_symbol_present():
-    """``_disable_transformers_causal_conv1d``: needs a causal_conv1d availability hook."""
     tf_iu = pytest.importorskip("transformers.utils.import_utils")
     candidates = [
         "is_causal_conv1d_available",
@@ -204,8 +179,6 @@ def test_transformers_is_causal_conv1d_available_symbol_present():
 
 
 def test_transformers_and_accelerate_is_wandb_available_callable():
-    """``disable_broken_wandb``: patches is_wandb_available in three modules
-    (transformers integration_utils + accelerate imports/utils); all must exist."""
     pytest.importorskip("transformers")
     pytest.importorskip("accelerate")
     from transformers.integrations import integration_utils as tf_integration
@@ -229,10 +202,8 @@ def test_transformers_and_accelerate_is_wandb_available_callable():
 
 
 def test_peft_transformers_weight_conversion_importable_and_signature():
-    """``patch_peft_weight_converter_compatibility``: wraps build_peft_weight_mapping;
-    silently no-ops if the module is unimportable."""
     pytest.importorskip("peft")
-    # transformers_weight_conversion arrived in PEFT 0.19.0, but >=0.18.0 is allowed, where it returns early.
+    # PEFT added this module in 0.19.0; >=0.18.0 is allowed, where the patch returns early.
     peft_version = _safe_version(importlib_version("peft"))
     if peft_version < _PkgVersion("0.19.0"):
         pytest.skip(
@@ -262,14 +233,12 @@ def test_peft_transformers_weight_conversion_importable_and_signature():
 
 
 def test_triton_compiled_kernel_has_num_ctas_and_cluster_dims():
-    """``fix_triton_compiled_kernel_missing_attrs``: triton 3.6+ dropped
-    num_ctas/cluster_dims on CompiledKernel, but Inductor's make_launcher needs them."""
     pytest.importorskip("torch")
     triton_mod = pytest.importorskip("triton")  # noqa: F841
     tc = pytest.importorskip("triton.compiler.compiler")
 
     ck_cls = tc.CompiledKernel
-    # Healthy if the pre-3.6 class attr exists, or __init__ installs num_ctas + cluster_dims (3.6+).
+    # Healthy with the pre-3.6 class attribute, or an __init__ that installs both on 3.6+.
     if hasattr(ck_cls, "num_ctas"):
         return
     init = getattr(ck_cls, "__init__", None)
@@ -311,8 +280,6 @@ def _is_custom_torch_build(raw_version_str):
 
 
 def test_installed_torch_torchvision_pair_is_compatible():
-    """``torchvision_compatibility_check``: raises when the (torch, torchvision)
-    pair fails the pinned table; custom/prerelease builds are warning-only."""
     pytest.importorskip("torch")
     pytest.importorskip("torchvision")
 
@@ -350,8 +317,6 @@ def test_installed_torch_torchvision_pair_is_compatible():
 
 
 def test_vllm_guided_decoding_params_or_structured_outputs_present():
-    """``fix_vllm_guided_decoding_params``: vLLM PR #22772 renamed
-    GuidedDecodingParams -> StructuredOutputsParams; the fix re-aliases for trl."""
     pytest.importorskip("vllm")
     try:
         sp = importlib.import_module("vllm.sampling_params")
@@ -375,8 +340,6 @@ def test_vllm_guided_decoding_params_or_structured_outputs_present():
 
 
 def test_vllm_aimv2_ovis_config_is_past_fix_version():
-    """``fix_vllm_aimv2_issue``: vLLM <0.10.1 double-registers ``aimv2`` (duplicate-key
-    ValueError); the fix only touches old versions."""
     pytest.importorskip("vllm")
     vllm_v = _safe_version(importlib_version("vllm"))
     cutoff = _PkgVersion("0.10.1")
@@ -389,8 +352,6 @@ def test_vllm_aimv2_ovis_config_is_past_fix_version():
 
 
 def test_huggingface_hub_is_offline_mode_or_hf_hub_offline_present():
-    """``fix_huggingface_hub``: re-injects top-level ``is_offline_mode`` from
-    ``constants.HF_HUB_OFFLINE`` after huggingface_hub dropped it."""
     hub = pytest.importorskip("huggingface_hub")
     has_top_level = False
     try:
@@ -413,11 +374,8 @@ def test_huggingface_hub_is_offline_mode_or_hf_hub_offline_present():
 
 
 def test_torch_nn_init_trunc_normal_exists():
-    """``patch_trunc_normal_precision_issue``: fp16/bf16 wrapper monkey-patches
-    torch.nn.init.trunc_normal_, which must still exist."""
     pytest.importorskip("torch")
     import torch.nn.init as init_mod
-
     assert callable(getattr(init_mod, "trunc_normal_", None)), (
         "torch.nn.init.trunc_normal_ removed/renamed; "
         "patch_trunc_normal_precision_issue cannot wrap it."
@@ -425,8 +383,6 @@ def test_torch_nn_init_trunc_normal_exists():
 
 
 def test_xformers_is_post_num_splits_key_fix_or_not_installed():
-    """``fix_xformers_performance_issue``: xformers <0.0.29 has the
-    ``num_splits_key=-1`` perf bug Unsloth rewrites at install time."""
     if importlib.util.find_spec("xformers") is None:
         pytest.skip("xformers not installed -- nothing to drift-check.")
     x_v = _safe_version(importlib_version("xformers"))
@@ -440,26 +396,20 @@ def test_xformers_is_post_num_splits_key_fix_or_not_installed():
 
 
 def test_transformers_pretrained_model_has_get_input_embeddings():
-    """``patch_enable_input_require_grads``: its replacement calls
-    ``get_input_embeddings`` per submodule, so the accessor must still exist."""
     pytest.importorskip("transformers")
     from transformers import PreTrainedModel
-
     assert hasattr(PreTrainedModel, "get_input_embeddings"), (
         "PreTrainedModel.get_input_embeddings was renamed or removed; "
         "patch_enable_input_require_grads's replacement no longer compiles."
     )
 
 
-# Qwen3_5ForConditionalGeneration uses a separate LOSS_MAPPING key whose stock loss OOMs on <=24 GB.
 def _reset_loss_mapping(mapping, saved):
     mapping.clear()
     mapping.update(saved)
 
 
 def test_patch_loss_functions_covers_conditional_generation():
-    """patch_loss_functions() must repoint every ForCausalLMLoss alias to the
-    Unsloth kernel, not just LOSS_MAPPING['ForCausalLM']."""
     lu = pytest.importorskip("transformers.loss.loss_utils")
     cel = pytest.importorskip("unsloth.kernels.cross_entropy_loss")
 
@@ -484,7 +434,6 @@ def test_patch_loss_functions_covers_conditional_generation():
 
 
 def test_patch_loss_functions_does_not_touch_other_loss_types():
-    """patch_loss_functions() must not overwrite unrelated loss types with the causal-LM kernel."""
     lu = pytest.importorskip("transformers.loss.loss_utils")
     cel = pytest.importorskip("unsloth.kernels.cross_entropy_loss")
 
@@ -507,8 +456,6 @@ def test_patch_loss_functions_does_not_touch_other_loss_types():
 
 
 def test_accelerate_utils_imports_module_present():
-    """``disable_broken_wandb`` + ``fix_trl_vllm_ascend`` both reach into
-    accelerate.utils.imports."""
     pytest.importorskip("accelerate")
     mod = pytest.importorskip("accelerate.utils.imports")
     assert hasattr(mod, "is_wandb_available"), (
@@ -518,7 +465,6 @@ def test_accelerate_utils_imports_module_present():
 
 
 def test_accelerate_recursively_apply_empty_logits_patch():
-    """patch_accelerate_recursively_apply overrides recursively_apply to bypass EmptyLogits."""
     pytest.importorskip("accelerate")
 
     import accelerate.utils.operations as acc_ops
@@ -535,7 +481,6 @@ def test_accelerate_recursively_apply_empty_logits_patch():
 
 
 def test_accelerate_gather_empty_logits_debug_mode_patch():
-    """gather and broadcast bypass EmptyLogits when debug mode is enabled."""
     pytest.importorskip("accelerate")
     from accelerate.state import PartialState, DistributedType
     import accelerate.utils.operations as acc_ops
@@ -617,7 +562,6 @@ def test_accelerate_gather_empty_logits_debug_mode_patch():
 
 
 def test_accelerate_patch_is_idempotent():
-    """Calling patch_accelerate_recursively_apply twice must not stack wrappers."""
     pytest.importorskip("accelerate")
     import accelerate.utils.operations as acc_ops
     from unsloth.import_fixes import patch_accelerate_recursively_apply
@@ -633,7 +577,6 @@ def test_accelerate_patch_is_idempotent():
 
 
 def test_accelerate_find_device_skips_empty_logits():
-    """find_device must search past EmptyLogits and keep None for tensor-free data."""
     pytest.importorskip("accelerate")
     import torch
     import accelerate.utils.operations as acc_ops
@@ -645,16 +588,14 @@ def test_accelerate_find_device_skips_empty_logits():
 
     patch_accelerate_recursively_apply()
     tensor = torch.tensor([1.0])
-    # Leading sentinel must not stop the search before the real tensor
     assert acc_ops.find_device({"logits": EmptyLogits(), "labels": tensor}) == tensor.device
-    # Tensor-free payloads keep returning None (AlignDevicesHook needs it to skip moves)
+    # AlignDevicesHook needs None for tensor-free data to skip moves.
     assert acc_ops.find_device({"a": 1}) is None
-    # Sentinel-only payloads fall back to current device so debug-mode find_device(...).type works
+    # Debug mode needs a device with .type for sentinel-only payloads.
     assert acc_ops.find_device(EmptyLogits()) == PartialState().device
 
 
 def test_accelerate_patch_wired_into_gpu_init():
-    """The patch must be installed at startup, not only importable."""
     source = Path(__file__).resolve().parent.parent / "unsloth" / "_gpu_init.py"
     source = source.read_text(encoding = "utf-8")
     assert "patch_accelerate_recursively_apply()" in source, (
@@ -664,8 +605,6 @@ def test_accelerate_patch_wired_into_gpu_init():
 
 
 def test_bitsandbytes_rocm_detection_helpers_recognizable():
-    """``fix_bitsandbytes_rocm_arch_detection``: the source sniff only patches
-    bnb's ROCm helpers in recognized shapes; fail (don't import) when it drifts."""
     spec = importlib.util.find_spec("bitsandbytes")
     if spec is None:
         pytest.skip("bitsandbytes not installed -- nothing to drift-check.")
@@ -708,12 +647,10 @@ def test_bitsandbytes_rocm_detection_helpers_recognizable():
 
 
 def test_psutil_cpu_freq_shape_and_wiring():
-    """``patch_psutil_cpu_freq``: the wrapper rebuilds psutil's scpufreq
-    namedtuple, so fail if that surface moves or the patch is never called."""
     psutil = pytest.importorskip("psutil")
 
     if getattr(psutil, "cpu_freq", None) is None:
-        # macOS psutil may omit cpu_freq on virtualised Apple Silicon, so absence is drift only elsewhere.
+        # macOS psutil may omit cpu_freq on virtualised Apple Silicon.
         if platform.system() == "Darwin" and platform.machine() == "arm64":
             pytest.skip("this Apple Silicon host exposes no psutil.cpu_freq")
         pytest.fail(
@@ -760,7 +697,6 @@ def _import_torchao_intmm_home():
 
 
 def _torchao_intmm_original_source():
-    """Once the fix has run, upstream's body is reachable only through ``__unsloth_original__``."""
     pytest.importorskip("torchao")
     intmm = _import_torchao_intmm_home()
     function = intmm.safe_int_mm
@@ -770,7 +706,6 @@ def _torchao_intmm_original_source():
 
 
 def test_torchao_safe_int_mm_still_uses_the_repr_probe():
-    """The pathology itself: a repr that formats the tensor's values, and so calls ``.item()``."""
     source = _torchao_intmm_original_source()
     if "__repr__" not in source:
         pytest.fail(
@@ -885,7 +820,6 @@ def test_torchao_intmm_patch_refuses_an_unrecognised_body():
 
 
 def test_torchao_intmm_patch_covers_a_later_import():
-    """The point of the finder: the prequant path imports torchao well after ``import unsloth``."""
     if importlib.util.find_spec("torchao") is None:
         pytest.skip("torchao not installed -- nothing to patch.")
     import subprocess
@@ -929,7 +863,7 @@ def test_torchao_intmm_patch_covers_a_later_import():
 
 
 def test_torchao_intmm_finder_covers_both_module_homes(monkeypatch):
-    """A finder covering only the old name loses the fix once torchao ships pytorch/ao#4718."""
+    """Old-name-only finders lose the fix once torchao ships pytorch/ao#4718."""
     import importlib.machinery
 
     from unsloth.import_fixes import (
@@ -958,7 +892,6 @@ def test_torchao_intmm_finder_covers_both_module_homes(monkeypatch):
 
 
 def test_torchao_intmm_installer_patches_the_new_home_when_already_imported(monkeypatch):
-    """A module ALREADY in ``sys.modules`` must be patched too: the finder only sees later imports."""
     import types
 
     torch = pytest.importorskip("torch")
@@ -1019,7 +952,6 @@ def test_torchao_intmm_patch_wired_into_gpu_init():
 
 
 def test_rope_scaling_replacement_keeps_the_base_frequency():
-    """Assigning rope_scaling replaces rope_parameters wholesale in transformers 5, dropping rope_theta."""
     pytest.importorskip("transformers")
     from unsloth.import_fixes import (
         _rope_scaling_property_owner,
@@ -1029,7 +961,6 @@ def test_rope_scaling_replacement_keeps_the_base_frequency():
     )
 
     owner = _rope_scaling_property_owner()
-    # Already installed by `import unsloth`; calling it again must be a no-op.
     fix_transformers_rope_scaling_drops_theta()
     assert not _transformers_rope_scaling_assignment_drops_theta(), (
         "DRIFT DETECTED: replacing config.rope_scaling still loses the RoPE base "
@@ -1048,7 +979,6 @@ def test_rope_scaling_replacement_keeps_the_base_frequency():
 
 
 def test_rope_scaling_setter_patch_is_idempotent():
-    """Calling the fix twice must not stack a wrapper on a wrapper."""
     pytest.importorskip("transformers")
     from unsloth.import_fixes import (
         _ROPE_SCALING_PATCH_FLAG,
@@ -1080,8 +1010,6 @@ def test_rope_scaling_setter_patch_is_idempotent():
 
 
 def test_rope_theta_carry_only_writes_when_the_base_would_be_lost():
-    """The carry writes rope_theta only when it would be lost; per-layer dicts and Gemma local bases
-    stay."""
     from types import SimpleNamespace
 
     from unsloth.import_fixes import _carry_rope_theta_across_assignment as carry
@@ -1099,7 +1027,6 @@ def test_rope_theta_carry_only_writes_when_the_base_would_be_lost():
     assert carry(config, 500000.0) == 1000000.0
     assert config.rope_theta == 1000000.0
 
-    # Restore the base inside rope_parameters, through a copy, without adding a top-level attribute.
     parameters = {"rope_type": "linear", "factor": 4.0}
     config = SimpleNamespace(rope_parameters = parameters)
     assert carry(config, 500000.0) == 500000.0
@@ -1107,7 +1034,6 @@ def test_rope_theta_carry_only_writes_when_the_base_would_be_lost():
     assert parameters == {"rope_type": "linear", "factor": 4.0}
     assert not hasattr(config, "rope_theta")
 
-    # Object-style replacement: no dict to write into, so the attribute carries the base.
     config = SimpleNamespace(rope_parameters = object())
     assert carry(config, 500000.0) == 500000.0
     assert config.rope_theta == 500000.0
@@ -1118,7 +1044,7 @@ def test_rope_theta_carry_only_writes_when_the_base_would_be_lost():
     assert config.rope_parameters["rope_theta"] == 500000.0
     assert parameters == {"rope_type": "linear", "factor": 4.0}
 
-    # The caller's dict is never written: transformers 5 stores it verbatim, so reuse would leak bases.
+    # transformers 5 stores the caller's dict verbatim, so writing to it would leak bases.
     shared = {"rope_type": "linear", "factor": 4.0}
     first = SimpleNamespace(rope_parameters = shared)
     assert carry(first, 500000.0) == 500000.0
@@ -1134,7 +1060,7 @@ def test_rope_theta_carry_only_writes_when_the_base_would_be_lost():
     assert not hasattr(config, "rope_theta")
     assert "rope_theta" not in parameters
 
-    # Per-layer parameters: a top-level key would make transformers read the dict as flat.
+    # Per-layer: a top-level rope_theta would make transformers read the dict as flat.
     parameters = {
         "full_attention": {"rope_type": "linear", "factor": 4.0},
         "sliding_attention": {"rope_type": "default"},
@@ -1150,7 +1076,7 @@ def test_rope_theta_carry_only_writes_when_the_base_would_be_lost():
         "standardize_rope_params hands to each layer type has to live"
     )
 
-    # Gemma local rotary sets rope_theta to the local base on purpose; do not carry the global one.
+    # Gemma local rotary sets rope_theta to the local base on purpose.
     parameters = {"rope_type": "default"}
     config = SimpleNamespace(rope_parameters = parameters, rope_theta = 10000.0)
     assert carry(config, 1000000.0) == 10000.0
@@ -1160,8 +1086,6 @@ def test_rope_theta_carry_only_writes_when_the_base_would_be_lost():
     assert config.rope_parameters["rope_theta"] == 10000.0
     assert parameters == {"rope_type": "default"}
 
-
-# The two shapes the carry got wrong when it first landed.
 
 T5GEMMA2_LAYER_TYPES = ["sliding_attention", "sliding_attention", "full_attention"]
 T5GEMMA2_ROPE = {
@@ -1176,8 +1100,6 @@ DEEPSEEK_V4_ROPE = {
 
 
 def test_rope_theta_carry_never_puts_a_per_label_mapping_in_the_scalar_slot():
-    """``_carry_per_layer_rope_theta`` returns ``None`` for the no-op too, and #11037 as merged
-    read that as "fall through", carrying the mapping into the scalar ``config.rope_theta``."""
     from types import SimpleNamespace
 
     from unsloth.import_fixes import _carry_rope_theta_across_assignment as carry
@@ -1221,9 +1143,7 @@ def test_rope_theta_carry_never_puts_a_per_label_mapping_in_the_scalar_slot():
 
 
 def test_rope_theta_carry_follows_rope_type_labels_not_only_layer_types():
-    """``standardize_rope_params`` resolves the nesting axis as ``getattr(self,
-    "_rope_type_labels", getattr(self, "layer_types", None))`` (transformers 5.17.0
-    ``modeling_rope_utils.py``); on DeepseekV4 the two name different things."""
+    """transformers 5.17.0 takes the nesting axis from _rope_type_labels, else layer_types."""
     from types import SimpleNamespace
 
     from unsloth.import_fixes import (
@@ -1269,7 +1189,6 @@ def test_rope_theta_carry_follows_rope_type_labels_not_only_layer_types():
     assert restored["main"]["factor"] == 4.0, "the caller's scaling was damaged"
     assert config.rope_theta == 10000.0, "the stated global base went stale"
 
-    # The two bases disagree, so the config's own base is used.
     flat = SimpleNamespace(
         _rope_type_labels = DEEPSEEK_V4_LABELS,
         rope_theta = 10000.0,
@@ -1280,9 +1199,7 @@ def test_rope_theta_carry_follows_rope_type_labels_not_only_layer_types():
 
 
 def test_rope_carry_overrides_a_global_base_the_setter_filled_into_a_nested_entry():
-    """transformers 5.21.0's ``rope_scaling`` setter runs ``standardize_rope_params``, which
-    ``setdefault``s the global ``rope_theta`` into every nested entry before the carry sees it.
-    A label the caller gave no base still gets its own carried base, not the global one."""
+    """transformers 5.21.0's setter setdefaults the global rope_theta into every nested entry."""
     from types import SimpleNamespace
 
     from unsloth.import_fixes import (
@@ -1304,7 +1221,7 @@ def test_rope_carry_overrides_a_global_base_the_setter_filled_into_a_nested_entr
     }
     unnamed = _rope_labels_naming_no_base(config, value)
     assert unnamed == {"main", "compress", "unknown"}
-    # What the 5.21.0 setter leaves behind: the global base defaulted into each entry.
+    # Mimics the 5.21.0 setter: global base defaulted into each entry.
     config.rope_parameters = {k: dict(v, rope_theta = 10000.0) for k, v in value.items()}
     carry(config, carried, unnamed)
     restored = config.rope_parameters
@@ -1313,7 +1230,6 @@ def test_rope_carry_overrides_a_global_base_the_setter_filled_into_a_nested_entr
     assert restored["main"]["factor"] == 4.0
     assert "rope_theta" not in restored
 
-    # A base the caller stated is never overridden.
     stated = {
         "main": {"rope_type": "default"},
         "compress": {"rope_type": "default", "rope_theta": 5.0},
@@ -1324,14 +1240,11 @@ def test_rope_carry_overrides_a_global_base_the_setter_filled_into_a_nested_entr
     config.rope_parameters["main"]["rope_theta"] = 10000.0
     carry(config, carried, unnamed)
     assert config.rope_parameters["compress"]["rope_theta"] == 5.0
-    # A flat incoming dict is not per-label, so nothing is reported.
     assert _rope_labels_naming_no_base(config, {"rope_type": "default"}) is None
 
 
 def test_rope_carry_handles_rope_labels_not_all_present_in_layer_types():
-    """transformers asks ``isdisjoint``, not ``issubset``: laguna, mellum and zaya ship a rope
-    dict naming a label their default ``layer_types`` omits. Under the subset test all their
-    bases went to ``None`` -- the ``TypeError: ... 'NoneType' and 'Tensor'`` #11037 prevents."""
+    """transformers tests isdisjoint, not issubset: a rope label may be missing from layer_types."""
     from types import SimpleNamespace
 
     from unsloth.import_fixes import (
@@ -1379,7 +1292,6 @@ def test_rope_carry_handles_rope_labels_not_all_present_in_layer_types():
 
 
 def test_rope_carry_on_the_real_nested_configs():
-    """The stub shapes above on the real config classes, so a transformers change is caught."""
     pytest.importorskip("transformers")
     import copy as _copy
 
@@ -1429,8 +1341,6 @@ def test_rope_carry_on_the_real_nested_configs():
 
 
 def test_rope_carry_keeps_every_nested_base_on_every_real_config():
-    """Swept, not enumerated, so a new nested-rope model is covered the day it lands. On 5.17.0:
-    deepseek_v4 (``_rope_type_labels``) and laguna / mellum / zaya, all four broken by issubset."""
     pytest.importorskip("transformers")
 
     from unsloth.import_fixes import fix_transformers_rope_scaling_drops_theta
@@ -1440,11 +1350,9 @@ def test_rope_carry_keeps_every_nested_base_on_every_real_config():
     from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
     checked, damaged = [], {}
-    # No `rope_parameters` at all is transformers 4.x and has nothing to sweep; the attribute with
-    # no nested config is drift.
+    # No rope_parameters at all means transformers 4.x; without a nested config it is drift.
     saw_rope_parameters = False
-    # CONFIG_MAPPING is lazy and .items() imports every config, so one optional dependency (e.g.
-    # gemma3n's timm) would end the sweep; resolve per key and skip unbuildable ones.
+    # CONFIG_MAPPING.items() imports every config, so one missing optional dependency ends the sweep.
     for name in sorted(CONFIG_MAPPING.keys()):
         try:
             config = CONFIG_MAPPING[name]()
@@ -1489,7 +1397,6 @@ def test_rope_carry_keeps_every_nested_base_on_every_real_config():
 
 
 def test_rope_carry_leaves_the_zoo_gemma_local_base_alone_on_a_real_config():
-    """``unsloth_zoo/empty_model.py`` sets Gemma's LOCAL base, then replaces the scaling."""
     pytest.importorskip("transformers")
 
     from unsloth.import_fixes import fix_transformers_rope_scaling_drops_theta
@@ -1530,7 +1437,6 @@ def test_rope_scaling_patch_wired_into_gpu_init():
 
 
 def test_a_reloaded_configuration_module_gets_the_new_base_class_patched():
-    """After a reload the probe must check the new base class, not the cached config's old bases."""
     pytest.importorskip("transformers")
     from unsloth.import_fixes import (
         _rope_probe_inherits,
@@ -1543,23 +1449,18 @@ def test_a_reloaded_configuration_module_gets_the_new_base_class_patched():
 
     assert _rope_probe_inherits(owner) is True
 
-    # A class the cached LlamaConfig does not descend from: the probe cannot speak for it.
     replacement = type("_ReloadedConfigBase", (object,), {})
     assert _rope_probe_inherits(replacement) is False
 
 
 def test_the_reload_check_rejects_a_non_class_owner():
-    """NEGATIVE CONTROL: the helper answers about classes, and anything else is 'no
-    evidence' rather than an exception out of `issubclass`."""
     pytest.importorskip("transformers")
     from unsloth.import_fixes import _rope_probe_inherits
-
     for not_a_class in (None, object(), "PreTrainedConfig", 7):
         assert _rope_probe_inherits(not_a_class) is False
 
 
 def test_rope_theta_carry_restores_each_layer_types_own_base():
-    """Per-layer rope parameters hold one base per layer type; a single scalar cannot restore them."""
     from types import SimpleNamespace
 
     from unsloth.import_fixes import (
@@ -1589,7 +1490,7 @@ def test_rope_theta_carry_restores_each_layer_types_own_base():
 
     assert config.rope_parameters["sliding_attention"]["rope_theta"] == 10000.0
     assert config.rope_parameters["full_attention"]["rope_theta"] == 1000000.0
-    # No global key: it would make standardize_rope_params read the whole dict as flat.
+    # A global key would make standardize_rope_params read the whole dict as flat.
     assert "rope_theta" not in config.rope_parameters
     assert not hasattr(config, "rope_theta")
     assert replacement["sliding_attention"] == {"rope_type": "linear", "factor": 4.0}
@@ -1597,8 +1498,6 @@ def test_rope_theta_carry_restores_each_layer_types_own_base():
 
 
 def test_rope_theta_carry_leaves_a_per_layer_base_the_caller_stated():
-    """NEGATIVE CONTROL: an entry that names its own base is a deliberate statement and
-    must survive, exactly as the flat path leaves a stated base alone."""
     from types import SimpleNamespace
 
     from unsloth.import_fixes import _carry_rope_theta_across_assignment as carry
@@ -1617,8 +1516,6 @@ def test_rope_theta_carry_leaves_a_per_layer_base_the_caller_stated():
 
 
 def test_rope_theta_snapshot_still_reads_a_flat_base():
-    """The control that the snapshot did not change the ordinary shape: a flat dict has
-    one base and the snapshot is that scalar, which is what every other case expects."""
     from types import SimpleNamespace
 
     from unsloth.import_fixes import _rope_theta_snapshot
@@ -1632,7 +1529,7 @@ def test_rope_theta_snapshot_still_reads_a_flat_base():
     assert _rope_theta_snapshot(SimpleNamespace(rope_parameters = {"rope_type": "linear"})) is None
     assert _rope_theta_snapshot(SimpleNamespace(rope_parameters = object())) is None
     assert _rope_theta_snapshot(SimpleNamespace()) is None
-    # Per-layer with no bases anywhere is None, not an empty dict, so the global path still runs.
+    # None, not an empty dict, so the global path still runs.
     assert (
         _rope_theta_snapshot(
             SimpleNamespace(
@@ -1645,12 +1542,10 @@ def test_rope_theta_snapshot_still_reads_a_flat_base():
 
 
 def test_a_per_layer_snapshot_never_becomes_a_scalar_rope_theta():
-    """A per-layer snapshot is never written as a scalar rope_theta unless every layer type agrees."""
     from types import SimpleNamespace
 
     from unsloth.import_fixes import _carry_rope_theta_across_assignment as carry
 
-    # Disagreeing bases: there is no scalar that is true, so nothing is carried.
     flat = {"rope_type": "linear", "factor": 4.0}
     config = SimpleNamespace(rope_parameters = flat)
     assert carry(config, {"sliding_attention": 10000.0, "full_attention": 1000000.0}) is None
@@ -1674,14 +1569,13 @@ def test_a_per_layer_snapshot_never_becomes_a_scalar_rope_theta():
 
 
 def test_the_torchvision_backend_still_breaks_the_4x_numpy_contract():
-    """normalize refuses ndarray and rescale returns float64; drop a shim entry once upstream fixes it."""
     transformers = pytest.importorskip("transformers")
     np = pytest.importorskip("numpy")
     from packaging.version import Version
 
     if Version(transformers.__version__) < Version("5.0.0"):
         pytest.skip("the torchvision backend does not exist before transformers 5")
-    # transformers' own probe: an unusable torchvision wheel still imports while `tvF` is unbound.
+    # An unusable torchvision wheel still imports while `tvF` is unbound.
     backends = pytest.importorskip("transformers.image_processing_backends")
     from transformers.utils import is_torchvision_available
 
@@ -1713,7 +1607,6 @@ def test_the_torchvision_backend_still_breaks_the_4x_numpy_contract():
 
 
 def test_the_4x_numpy_helpers_the_method_shim_forwards_to_still_exist():
-    """Shim forwards to transformers' 4.x helpers; if upstream drops them, reconsider, not reimplement."""
     pytest.importorskip("transformers")
     np = pytest.importorskip("numpy")
     from transformers import image_transforms
@@ -1745,7 +1638,6 @@ def test_the_4x_numpy_helpers_the_method_shim_forwards_to_still_exist():
 
 
 def test_the_numpy_image_method_shim_is_wired_into_the_remote_code_hook():
-    """The installer must be reachable from the hook, or real loads never see it."""
     source = Path(__file__).resolve().parent.parent / "unsloth" / "import_fixes.py"
     source = source.read_text(encoding = "utf-8")
     assert "_install_legacy_numpy_image_methods_now(loaded)" in source, (
@@ -1759,7 +1651,6 @@ def test_the_numpy_image_method_shim_is_wired_into_the_remote_code_hook():
 
 
 def test_transformers_scopes_a_submodules_conversion_mapping():
-    """transformers 5.4.0-5.5.4 merges submodule prefix renamings verbatim, breaking composite weights."""
     transformers = pytest.importorskip("transformers")
     from packaging.version import Version
 
@@ -1770,7 +1661,7 @@ def test_transformers_scopes_a_submodules_conversion_mapping():
 
     if _transformers_rescopes_submodule_prefix_renamings():
         return
-    # Unscoped inside 5.4.0-5.5.4 is the defect nobody repaired; from 5.6 the probe drifted.
+    # Unscoped within 5.4.0-5.5.4 is the defect; from 5.6 it means the probe drifted.
     if Version(transformers.__version__) >= Version("5.6.0"):
         pytest.fail(
             f"DRIFT DETECTED: transformers=={transformers.__version__} ships the submodule "
@@ -1790,7 +1681,6 @@ def test_transformers_scopes_a_submodules_conversion_mapping():
 
 
 def test_composite_renaming_probe_agrees_with_the_real_mapping():
-    """Checks the install gate against a real meta-device Qwen3.5 composite, not a description of it."""
     torch = pytest.importorskip("torch")
     pytest.importorskip("transformers")
     from unsloth.import_fixes import _transformers_rescopes_submodule_prefix_renamings
@@ -1817,7 +1707,7 @@ def test_composite_renaming_probe_agrees_with_the_real_mapping():
     except Exception as exc:
         pytest.skip(f"cannot build a meta qwen3_5: {exc!r}")
 
-    # Past every wrapper: unsloth_zoo keeps its original in a closure cell, not `__wrapped__`.
+    # unsloth_zoo keeps its original in a closure cell, not `__wrapped__`.
     mapping = get_model_conversion_mapping
     seen = set()
     while id(mapping) not in seen:
@@ -1858,7 +1748,6 @@ def test_composite_renaming_probe_agrees_with_the_real_mapping():
 
 
 def test_composite_renaming_patch_wired_into_gpu_init():
-    """The patch must be installed at startup, not only importable."""
     source = Path(__file__).resolve().parent.parent / "unsloth" / "_gpu_init.py"
     source = source.read_text(encoding = "utf-8")
     assert "fix_transformers_composite_prefix_renaming()" in source, (
@@ -1868,7 +1757,6 @@ def test_composite_renaming_patch_wired_into_gpu_init():
 
 
 def test_no_top_level_definition_is_shadowed_by_a_later_one():
-    """A duplicate top-level def silently shadows the first, so a bad merge leaves dead code unnoticed."""
     import ast
     from collections import Counter
 

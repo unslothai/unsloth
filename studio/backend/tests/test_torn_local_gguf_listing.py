@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A GGUF in a scan folder that is missing a shard, or has an empty one, is partial in the local
-scan, so /v1/models does not offer it and a request naming it does not resolve: the treatment an
-HF-cache repo with no whole quant already gets. Beside a whole quant, the torn one is not offered
-either, and a Hermes split with an empty part is not listed."""
-
 import json
 from pathlib import Path
 
@@ -193,7 +188,6 @@ def test_a_torn_build_does_not_hide_a_whole_one_in_its_folder(sources, tmp_path)
     first = "Link-Q8_0-00001-of-00002.gguf"
     (models / "linked").mkdir()
     (models / "linked" / first).symlink_to(tmp_path / "backing" / first)
-    # A split-named link to one whole single-file GGUF.
     _gguf(tmp_path / "backing" / "whole-Q6_K.gguf")
     (models / "alias").mkdir()
     (models / "alias" / "alias-Q6_K-00001-of-00002.gguf").symlink_to(
@@ -224,7 +218,7 @@ def test_a_torn_build_does_not_hide_a_whole_one_in_its_folder(sources, tmp_path)
 
 
 def test_a_shard_link_target_is_judged_by_its_split_metadata(sources, tmp_path):
-    # An HF blob has no name to read; a renamed first shard keeps split.count and llama.cpp rejects it.
+    # An HF blob has no name to read; llama.cpp rejects a renamed first shard with split.count.
     models = tmp_path / "models"
     blob = _real_gguf(tmp_path / "blobs" / ("b" * 64))
     renamed = _real_gguf(tmp_path / "backing" / "renamed-Q6_K.gguf", split_count = 2)

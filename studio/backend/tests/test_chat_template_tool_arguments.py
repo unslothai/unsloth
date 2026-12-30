@@ -346,8 +346,7 @@ def test_messages_without_tool_calls_pass_through_unchanged():
 
 
 class _RaiseExceptionTemplateTokenizer:
-    """Mimics the bundled gemma-4.jinja: rejects string tool_call arguments via
-    ``raise_exception(...)``, which surfaces as a Jinja error, NOT a TypeError."""
+    """gemma-4.jinja raises a Jinja error, not TypeError."""
 
     def apply_chat_template(
         self,
@@ -612,7 +611,17 @@ def test_image_boundary_repair_preserves_markers_and_working_templates():
     assert prepare_image_turn_boundaries(fixed, _MINISTRAL_IMAGE_TEMPLATE) is fixed
 
 
-def test_image_boundary_repair_does_not_hide_invalid_caller_roles():
+def test_image_boundary_repair_leaves_a_question_after_a_result_to_the_general_one():
+    from core.inference.mcp_images import prepare_image_turn_boundaries
+
     conversation = _conv({}) + [{"role": "user", "content": "A second user turn."}]
-    with pytest.raises(Exception, match = "conversation roles must alternate"):
-        apply_chat_template_for_generation(_MinistralImageTokenizer(), conversation)
+    assert prepare_image_turn_boundaries(conversation, _MINISTRAL_IMAGE_TEMPLATE) is conversation
+    tokenizer = _MinistralImageTokenizer()
+    apply_chat_template_for_generation(tokenizer, conversation)
+    assert [m["role"] for m in tokenizer.messages] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "user",
+    ]

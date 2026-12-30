@@ -61,7 +61,15 @@ import {
 import { ggufVariantsMatch } from "../lib/model-identity";
 import { confirmExternalLink } from "../stores/external-link-confirm";
 import { useHfTokenStore } from "../stores/hf-token-store";
-import { DeleteImpactSummary, useDeleteImpact } from "./delete-impact";
+import {
+  DeleteImpactSummary,
+  LocalDeletePlanSummary,
+  deleteConfirmGate,
+  listedDependents,
+  localKeptLine,
+  useDeleteImpact,
+  useLocalDeletePlan,
+} from "./delete-impact";
 import { DotTag } from "./dot-tag";
 import { CHIP_BASE, CHIP_DEFAULT, QuantBadge } from "./gguf-download-card";
 import {
@@ -69,6 +77,7 @@ import {
   CardUpdateButton,
   DeleteConfirmDialog,
   ModelRunActionButton,
+  useConfigureIntent,
   UpdateConfirmDialog,
 } from "./download-card";
 import { PathInfoButton } from "./path-info-button";
@@ -82,6 +91,7 @@ import {
 
 interface LocalOnDeviceCardProps {
   modelId: string;
+  inventoryId?: string;
   displayName: string;
   repoId: string | null;
   sourceLabel: string;
@@ -111,6 +121,8 @@ interface LocalOnDeviceCardProps {
   systemRamGb?: number;
   unsupportedReason?: string | null;
   onRun?: (selection: HubModelRunSelection) => void;
+  onConfigure?: (selection: HubModelRunSelection) => void;
+  configureIntent?: number;
   runPending?: boolean;
   onChange?: () => void;
 }
@@ -220,7 +232,7 @@ function CardRevealButton({ onReveal }: { onReveal: () => Promise<unknown> }) {
               );
             });
           }}
-          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/dl:opacity-100"
+          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/dl:opacity-100 pointer-coarse:opacity-100"
         >
           <HugeiconsIcon icon={Folder01Icon} strokeWidth={1.75} className="size-4" />
         </button>
@@ -234,6 +246,7 @@ function CardRevealButton({ onReveal }: { onReveal: () => Promise<unknown> }) {
 
 export function LocalOnDeviceCard({
   modelId,
+  inventoryId,
   displayName,
   repoId,
   sourceLabel,
@@ -262,6 +275,8 @@ export function LocalOnDeviceCard({
   systemRamGb,
   unsupportedReason,
   onRun,
+  onConfigure,
+  configureIntent,
   runPending = false,
   onChange,
 }: LocalOnDeviceCardProps) {
@@ -297,15 +312,26 @@ export function LocalOnDeviceCard({
     deleteOpen && isCacheRow && Boolean(repoId),
     repoId ?? "",
   );
+  const localPlan = useLocalDeletePlan(
+    deleteOpen && !isCacheRow,
+    path,
+    inventoryId ?? modelId,
+  );
   const { deleting, runDelete } = useCardDelete({
     action: async () => {
       if (!isCacheRow) {
-        await deleteLocalModel(path, modelId);
-        return;
+        return localKeptLine(await deleteLocalModel(path, inventoryId ?? modelId));
       }
       if (!repoId) return;
       // Pass the cache snapshot path so delete targets this card's cache, not the active one.
-      await deleteCachedModel(repoId, undefined, hfToken || undefined, path);
+      await deleteCachedModel(
+        repoId,
+        undefined,
+        hfToken || undefined,
+        path,
+        false,
+        listedDependents(deleteImpact),
+      );
     },
     resourceName: "model",
     successMessage: () => `Deleted ${isCacheRow ? repoId : displayName}`,
@@ -501,6 +527,23 @@ export function LocalOnDeviceCard({
   const pleTable = selectedVariant?.is_strata_ple ?? isStrataPle;
   const showRunAction =
     !pleTable && Boolean(onRun) && selectedVariantReady && !updateJobActive && !isLoading;
+  const runSelection = (): HubModelRunSelection =>
+    needsVariantSelection && selectedVariant
+      ? {
+          ggufVariant: selectedVariant.quant,
+          ggufFilename: selectedVariant.filename,
+          audioTools: selectedVariant.audio_tools,
+          expectedBytes:
+            selectedVariant.download_size_bytes &&
+            selectedVariant.download_size_bytes > 0
+              ? selectedVariant.download_size_bytes
+              : selectedVariant.size_bytes,
+        }
+      : {};
+  useConfigureIntent(
+    configureIntent,
+    showRunAction && onConfigure ? () => onConfigure(runSelection()) : null,
+  );
 
   return (
     <div className="flex w-full flex-col gap-2">
@@ -789,28 +832,14 @@ export function LocalOnDeviceCard({
             <ModelRunActionButton
               label={`Configure and run ${displayName.trim() || "this model"}`}
               loading={runPending}
-              onClick={() =>
-                onRun(
-                  needsVariantSelection && selectedVariant
-                    ? {
-                        ggufVariant: selectedVariant.quant,
-                        ggufFilename: selectedVariant.filename,
-                        expectedBytes:
-                          selectedVariant.download_size_bytes &&
-                          selectedVariant.download_size_bytes > 0
-                            ? selectedVariant.download_size_bytes
-                            : selectedVariant.size_bytes,
-                      }
-                    : {},
-                )
+              onClick={() => onRun(runSelection())}
+              onConfigure={
+                onConfigure ? () => onConfigure(runSelection()) : undefined
               }
             />
           )}
         </div>
-        {/* Render the full-width memory bar below the horizontal card row so it
-            does not compete with row controls for width. */}
-        {/* A direct .gguf path skips variant selection, so selectedQuant is null.
-            The path itself still supplies the local artifact identity. */}
+        {/* A direct .gguf path has no selectedQuant; the path identifies the artifact. */}
         {showMemoryBar &&
         (repoId || localGgufPath) &&
         (selectedQuant || localGgufPath.toLowerCase().endsWith(".gguf")) ? (
@@ -846,7 +875,8 @@ export function LocalOnDeviceCard({
         title={isCacheRow ? "Delete cached model?" : "Delete local model?"}
         deleting={deleting}
         // Same gate as the row menu: blocked deletes would otherwise just return a 400.
-        blocked={(deleteImpact?.blocked_by.length ?? 0) > 0}
+        {...deleteConfirmGate(deleteImpact)}
+        {...(localPlan.blocked ? { blocked: true } : {})}
         onConfirm={() => void runDelete()}
         description={
           isCacheRow ? (
@@ -862,6 +892,7 @@ export function LocalOnDeviceCard({
               <span className="font-medium text-foreground">{displayName}</span>{" "}
               from{" "}
               <span className="break-all font-mono text-xs">{path}</span>.
+              <LocalDeletePlanSummary {...localPlan} />
             </>
           )
         }

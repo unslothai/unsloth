@@ -47,8 +47,6 @@ class _Head(torch.nn.Module):
 
 
 class _SquareModel(torch.nn.Module):
-    """Degrades only on the batches that carry `pixel_values`."""
-
     def __init__(self, mode):
         super().__init__()
         self.lm_head = _Head()
@@ -136,14 +134,14 @@ def test_a_forward_run_with_the_flag_off_reports_real_logits():
 
 
 def test_the_fallback_retry_does_not_reuse_the_rejected_kwargs(hidden_states_env):
-    """Retry must not mutate the caller's kwargs dict, or it re-sends the kwargs the model just rejected."""
+    """Retry must not mutate the caller's kwargs, or it re-sends what the model just rejected."""
     model = _SquareModel("typeerror")
     install_wrapper(model)
     kwargs = {
         "input_ids": torch.zeros(1, 3, dtype = torch.long),
         "pixel_values": torch.zeros(1, 3, 4, 4),
     }
-    out = model.forward(**kwargs)  # must not raise
+    out = model.forward(**kwargs)
     assert torch.equal(out.logits, torch.full((1, 3, WIDTH), -0.5))
     assert "return_dict" not in kwargs and "output_hidden_states" not in kwargs
 

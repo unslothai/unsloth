@@ -9,10 +9,13 @@ import re
 from typing import Literal, Optional
 from urllib.parse import quote
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
+from pydantic import ConfigDict, Field, StrictBool, ValidationError, field_validator
+
+from utils.first_token_timeout import MAX_MINUTES as FIRST_TOKEN_MAX_MINUTES
+from utils.lazy_model import BaseModel
 
 ProviderApiType = Literal["chat_completions", "responses", "systemone"]
-ProviderCompactionMode = Literal["summary", "rolling", "checkpoint"]
+ProviderCompactionMode = Literal["summary", "provider", "rolling", "checkpoint"]
 
 
 class ProviderReasoningConfig(BaseModel):
@@ -219,6 +222,9 @@ class ProviderRegistryEntry(BaseModel):
         "remote",
         description = "remote = fetch /models; curated = huge catalogs — UI uses defaults + manual IDs only",
     )
+    available_but_off: bool = Field(
+        False, description = "Listed for the owner to turn on; it cannot be connected or used yet"
+    )
 
 
 class ExtraHeadersMixin(BaseModel):
@@ -235,7 +241,20 @@ class ExtraHeadersMixin(BaseModel):
         return normalize_provider_extra_headers(value)
 
 
-class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin):
+class FirstTokenTimeoutMixin(BaseModel):
+    first_token_timeout_minutes: Optional[int] = Field(
+        None,
+        strict = True,
+        ge = 0,
+        le = FIRST_TOKEN_MAX_MINUTES,
+        description = (
+            "How long this connection may wait for its first token, in minutes (0 = Unlimited); "
+            "null uses Settings → Chat → First-token waiting limit"
+        ),
+    )
+
+
+class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeoutMixin):
     """Request to create a saved provider configuration."""
 
     api_type: ProviderApiType = "chat_completions"
@@ -281,8 +300,9 @@ class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin):
         description = (
             "What chats on this connection do once they pass the auto-compact trigger: "
             "'summary' (the default) asks the same model to summarise the older turns; "
+            "'provider' has Claude or OpenAI compact them itself, else is 'summary'; "
             "'rolling' drops just enough whole oldest turns on each request; 'checkpoint' "
-            "resets to the latest turn. Neither makes a summary call, and dropped turns go "
+            "resets to the latest turn. These two make no summary call, and dropped turns go "
             "to the thread's archive, where search_conversation finds them"
         ),
     )
@@ -299,9 +319,17 @@ class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin):
         False,
         description = "Ask this Custom connection for exact streamed token usage (stream_options.include_usage)",
     )
+    remote_tools_only: bool = Field(
+        False,
+        description = "Remote Unsloth only: never run this connection's tools on this machine; refuse the chat instead",
+    )
+    hold_mcp_tools: bool = Field(
+        False,
+        description = "Keep this connection's MCP tool list fixed and add new matches after the message",
+    )
 
 
-class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin):
+class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeoutMixin):
     """Request to update a saved provider configuration."""
 
     api_type: Optional[ProviderApiType] = None
@@ -341,8 +369,9 @@ class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin):
         description = (
             "What chats on this connection do once they pass the auto-compact trigger: "
             "'summary' (the default) asks the same model to summarise the older turns; "
+            "'provider' has Claude or OpenAI compact them itself, else is 'summary'; "
             "'rolling' drops just enough whole oldest turns on each request; 'checkpoint' "
-            "resets to the latest turn. Neither makes a summary call, and dropped turns go "
+            "resets to the latest turn. These two make no summary call, and dropped turns go "
             "to the thread's archive, where search_conversation finds them"
         ),
     )
@@ -362,6 +391,14 @@ class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin):
     request_usage: Optional[bool] = Field(
         None,
         description = "Ask this Custom connection for exact streamed token usage (stream_options.include_usage)",
+    )
+    remote_tools_only: Optional[bool] = Field(
+        None,
+        description = "Remote Unsloth only: never run this connection's tools on this machine; refuse the chat instead",
+    )
+    hold_mcp_tools: Optional[bool] = Field(
+        None,
+        description = "Keep this connection's MCP tool list fixed and add new matches after the message",
     )
 
 
@@ -411,6 +448,10 @@ class ProviderResponse(BaseModel):
         None,
         description = "Configured auto-compact trigger for this connection, in tokens",
     )
+    first_token_timeout_minutes: Optional[int] = Field(
+        None,
+        description = "Configured first-token waiting limit for this connection, in minutes",
+    )
     auto_compact_percent: Optional[int] = Field(
         None,
         description = "Configured auto-compact share of the model's window, in percent",
@@ -431,6 +472,14 @@ class ProviderResponse(BaseModel):
     request_usage: bool = Field(
         False,
         description = "Ask this Custom connection for exact streamed token usage (stream_options.include_usage)",
+    )
+    remote_tools_only: bool = Field(
+        False,
+        description = "Remote Unsloth only: never run this connection's tools on this machine; refuse the chat instead",
+    )
+    hold_mcp_tools: bool = Field(
+        False,
+        description = "Keep this connection's MCP tool list fixed and add new matches after the message",
     )
     shared_by_owner: bool = Field(
         False,
@@ -458,12 +507,35 @@ class ProviderModelReasoningInfo(BaseModel):
     mandatory: bool = False
     default_effort: Optional[str] = None
     default_enabled: Optional[bool] = None
+    preserve_thinking_default: Optional[bool] = None
 
 
 class ProviderSpeechModelInfo(BaseModel):
     id: str
     max_speed: float
     shutdown_date: Optional[str] = None
+
+
+class ProviderVoiceInfo(BaseModel):
+    id: str = Field(..., description = "What to send as `voice` in /audio/speech")
+    name: str = Field(..., description = "How the connection names the voice")
+
+
+class ProviderServerModel(BaseModel):
+    id: str
+    state: Literal["loaded", "loading", "unloading", "unloaded", "failed"]
+
+
+class ProviderServerModels(BaseModel):
+    server: Optional[Literal["llama_swap", "llama_server", "ollama", "lm_studio"]] = Field(
+        None, description = "Null when the server has no calls to list and unload its models"
+    )
+    can_load: bool = False
+    models: list[ProviderServerModel] = Field(default_factory = list)
+
+
+class ProviderServerModelRequest(BaseModel):
+    model: str = Field(..., min_length = 1, max_length = 1000)
 
 
 class ProviderModelCapabilityInfo(BaseModel):

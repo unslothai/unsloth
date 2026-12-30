@@ -1,24 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reads JSX attributes with bracket and string awareness; naive '<' or '>' searches cut tags short."""
-
 from __future__ import annotations
 
 import re
 
-# Single quotes are usually apostrophes in JSX prose, not delimiters.
+# Single quotes are usually JSX prose apostrophes, not delimiters.
 _QUOTES = frozenset('"`')
 _COMMENT_SPAN = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
 
 
 def without_comments(source: str) -> str:
-    """Blank comments in place so offsets stay valid; comment text must not be read as code or classes."""
     out = list(source)
     index = 0
     while index < len(source):
         char = source[index]
-        # Literal first: a // inside a class like bg-[url(...)] is not a comment.
+        # Literals first: // inside one is no comment.
         if char in _QUOTES:
             index = skip_literal(source, index)
             continue
@@ -40,7 +37,6 @@ def without_comments(source: str) -> str:
 
 
 def skip_literal(source: str, at: int) -> int:
-    """The index just past the string or template literal opening at `at`."""
     quote = source[at]
     index = at + 1
     while index < len(source):
@@ -54,7 +50,6 @@ def skip_literal(source: str, at: int) -> int:
 
 
 def _tag_end(source: str, start: int, at: int) -> int | None:
-    """End of the tag opening at start if at is inside it, else None; brackets and strings are tracked."""
     depth = 0
     index = start + 1
     reached = False
@@ -78,7 +73,6 @@ def _tag_end(source: str, start: int, at: int) -> int | None:
 
 
 def opening_tag(source: str, at: int) -> tuple[int, int]:
-    """Bounds of the JSX tag holding index at; not the nearest '<', which can sit inside an attribute."""
     start = at
     while True:
         try:

@@ -13,6 +13,9 @@ except Exception:  # pragma: no cover
     triton = None
     tl = None
 
+# As unsloth/fake_tensors.py, without the relative import: tests load this file on its own.
+_cpp_is_fake = torch._C._is_fake_tensor if hasattr(torch._C, "_CppFakeTensorMode") else None
+
 __all__ = [
     "FUSED_RESIDUAL_STATS",
     "fused_residual_enabled",
@@ -46,6 +49,7 @@ def fused_residual_supported(block_states, partial_block_states, query) -> bool:
     # Exact types only: DTensor and other subclasses keep the stock path.
     if not all(
         type(t) in (torch.Tensor, torch.nn.Parameter)
+        and not (_cpp_is_fake is not None and _cpp_is_fake(t))
         for t in (block_states, partial_block_states, query)
     ):
         return False

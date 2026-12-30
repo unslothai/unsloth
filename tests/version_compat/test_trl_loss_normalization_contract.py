@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Three components must agree on token-count loss normalisation, or grads silently scale by 1/GA."""
 
 from __future__ import annotations
 
@@ -20,11 +19,11 @@ os.environ.setdefault("TORCH_COMPILE_DISABLE", "1")
 import pytest
 
 
-# daily-fresh-fetch collects this directory with only pytest installed.
+# daily-fresh-fetch installs only pytest here.
 if importlib.util.find_spec("torch") is None:
     pytest.skip("torch not installed", allow_module_level = True)
 
-# Unsloth needs a torch accelerator, so spoof at module scope before any unsloth import.
+# Unsloth needs a torch accelerator, so spoof before any unsloth import.
 _SPOOF_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_SPOOF_DIR))
 import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
@@ -50,13 +49,12 @@ def test_sft_loss_type_default_is_nll_after_unsloth_patch():
 
 
 def _loss_type_field(cfg_cls):
-    """Reads the dataclass field; hasattr misses default_factory fields, which leave no class attribute."""
+    """hasattr misses default_factory fields, which leave no class attribute."""
     import dataclasses
     return next((f for f in dataclasses.fields(cfg_cls) if f.name == "loss_type"), None)
 
 
 def _pristine_config_cls(cfg_cls):
-    """TRL's own config class, walking past the subclass patching rebinds over it."""
     while "_unsloth_patched_rl_config" in cfg_cls.__dict__ or cfg_cls.__name__.startswith(
         "Unsloth"
     ):
@@ -65,7 +63,6 @@ def _pristine_config_cls(cfg_cls):
 
 
 def test_loss_type_replacement_did_not_leak_to_other_trainers():
-    """DPO and KTO loss_type are checked against pristine TRL, whose default changes between releases."""
     import unsloth  # noqa: F401
     import trl
 
@@ -108,7 +105,6 @@ def test_loss_type_replacement_did_not_leak_to_other_trainers():
 
 
 def test_explicit_loss_type_still_wins():
-    """Pinning a default must not take the choice away from the user."""
     import unsloth  # noqa: F401
     import trl
 
@@ -120,7 +116,6 @@ def test_explicit_loss_type_still_wins():
 
 
 def _trl_resolves(wanted):
-    """Reads the chunked_nll to nll alias from TRL's FutureWarning, not from a version number."""
     import warnings
 
     pristine = _pristine_sft_config_cls()
@@ -137,7 +132,6 @@ def _trl_resolves(wanted):
 
 
 def _skip_if_unsloth_refuses_grpo():
-    # Unsloth refuses GRPO below trl 0.20.0; the floor lane runs below it.
     import trl
     from packaging.version import Version
     if Version(trl.__version__) < Version("0.20.0"):
@@ -145,7 +139,6 @@ def _skip_if_unsloth_refuses_grpo():
 
 
 def test_dr_grpo_turns_off_reward_scaling_by_default():
-    """TRL >= 0.22 defaults scale_rewards to "group" (= True), so dr_grpo must override both."""
     import unsloth  # noqa: F401
     import trl
 
@@ -161,10 +154,9 @@ def test_dr_grpo_turns_off_reward_scaling_by_default():
 
 
 def _pristine_sft_config_cls():
-    """TRL's own SFTConfig, not the generated subclass patching rebinds over it."""
     import trl
 
-    # Check the marker, not the name: the generated subclass is renamed to TRL's name for pickling.
+    # Check the marker too: the generated subclass is renamed to TRL's name.
     cls = trl.SFTConfig
     while "_unsloth_patched_rl_config" in cls.__dict__ or cls.__name__.startswith("Unsloth"):
         cls = cls.__mro__[1]
@@ -172,7 +164,6 @@ def _pristine_sft_config_cls():
 
 
 def test_pristine_trl_sft_config_default_is_nll_too():
-    """Importing SFTConfig before unsloth keeps TRL's own class, whose default must also be nll."""
     import unsloth  # noqa: F401  must precede trl
 
     pristine = _pristine_sft_config_cls()
@@ -189,7 +180,6 @@ def test_pristine_trl_sft_config_default_is_nll_too():
 
 
 def test_pristine_trl_sft_config_keeps_an_explicit_loss_type():
-    """Pinning the pristine default must not take the choice away either."""
     import unsloth  # noqa: F401
 
     pristine = _pristine_sft_config_cls()
@@ -201,12 +191,10 @@ def test_pristine_trl_sft_config_keeps_an_explicit_loss_type():
         assert got == _trl_resolves(
             wanted
         ), f"explicit loss_type {wanted!r} was clobbered to {got!r}"
-    # "dft" is not an alias on any TRL, so it must always come back unchanged.
     assert _trl_resolves("dft") == "dft"
 
 
 def test_dataclass_field_default_is_nll_for_hfargumentparser():
-    """HfArgumentParser passes the field value through, so the dataclass field default must be nll."""
     import dataclasses
 
     import unsloth  # noqa: F401
@@ -227,7 +215,6 @@ def test_dataclass_field_default_is_nll_for_hfargumentparser():
 
 
 def _divides_by_num_items(fn) -> bool:
-    """True when the source contains a division by num_items_in_batch/n_items."""
     try:
         source = textwrap.dedent(inspect.getsource(fn))
     except (OSError, TypeError):
@@ -247,7 +234,6 @@ def _divides_by_num_items(fn) -> bool:
 
 
 def test_transformers_training_step_still_keys_off_model_accepts_loss_kwargs():
-    """If upstream changes this predicate, our whole reconciliation is stale."""
     from transformers import Trainer
 
     try:
@@ -266,7 +252,6 @@ def test_transformers_training_step_still_keys_off_model_accepts_loss_kwargs():
 
 
 def test_trl_chunked_ce_divides_by_num_items_without_consulting_the_flag():
-    """Fires if TRL starts gating this, at which point the pin can be dropped."""
     trl_sft = pytest.importorskip("trl.trainer.sft_trainer")
 
     fn = getattr(trl_sft, "_chunked_cross_entropy_loss", None)
@@ -290,7 +275,6 @@ def test_trl_chunked_ce_divides_by_num_items_without_consulting_the_flag():
 
 
 def test_unsloth_fused_ce_has_the_same_num_items_contract():
-    """Ours divides by n_items too, which is why the compiled-path flag matters."""
     ce = pytest.importorskip("unsloth_zoo.fused_losses.cross_entropy_loss")
 
     fn = getattr(ce, "unsloth_fused_ce_loss", None)
@@ -304,7 +288,6 @@ def test_unsloth_fused_ce_has_the_same_num_items_contract():
 
 
 def test_unsloth_get_batch_samples_is_installed_and_shaped_as_expected():
-    """_utils.py raises NotImplementedError on this shape; catch it before train()."""
     from transformers import Trainer
 
     fn = getattr(Trainer, "get_batch_samples", None)
@@ -323,7 +306,6 @@ def test_unsloth_get_batch_samples_is_installed_and_shaped_as_expected():
 
 
 def test_rl_py_scopes_loss_type_to_sft_trainer():
-    """AST guard: no loss_type replacement outside an `if trainer_file ==` branch."""
     from unsloth.models import rl
 
     source = inspect.getsource(rl)

@@ -8,13 +8,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { usePlatformStore } from "@/config/env";
@@ -22,6 +15,7 @@ import { useIsAccountOwner } from "@/features/auth";
 import {
   BulkExportItems,
   CHAT_IMPORT_ACCEPT,
+  SIDEBAR_SECTIONS_IMPORTED_EVENT,
   type FineTuneFormat,
   type ImportSource,
   bulkExportConversationsByScope,
@@ -75,19 +69,17 @@ import {
   type ExternalImportResult,
   type ExternalImportSource,
   type ExternalImportStatus,
-  OTHER_IMPORT_SOURCES,
-  type OtherImportSource,
-  PRIMARY_IMPORT_SOURCES,
   importExternalChats,
   loadExternalImportOverview,
   loadExternalImportStatus,
   saveExternalImportSelection,
   saveExternalImportSettings,
 } from "../api/external-import";
-import { AgentIcon } from "../components/agent-command-block";
 import { relative } from "../components/api-key-row";
 import { ExportSelectDialog } from "../components/export-select-dialog";
 import { ImportReviewDialog } from "../components/import-review-dialog";
+import { ImportSourceLogo } from "../components/import-source-logo";
+import { LlamaCppImportDialog } from "../components/llamacpp-import-dialog";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
 import { UnslothImportDialog } from "../components/unsloth-import-dialog";
@@ -99,35 +91,6 @@ import {
 
 // Display order, and the guard against a persisted action this build dropped.
 const FINE_TUNE_ACTIONS: FineTuneAction[] = ["export", "train", "recipes"];
-
-const SOURCE_ICONS: Record<
-  ExternalImportSource,
-  Parameters<typeof AgentIcon>[0]
-> = {
-  claude: { logo: "anthropic" },
-  codex: { logo: "openai" },
-  cursor: { mark: "C", color: "#26251e" },
-  opencode: {
-    icon: "opencode-light.svg",
-    darkIcon: "opencode-dark.svg",
-    compact: true,
-  },
-  dsh: { logo: "deepseek" },
-  lmstudio: {
-    icon: "lmstudio-light.svg",
-    darkIcon: "lmstudio-dark.svg",
-    compact: true,
-  },
-  ollama: { logo: "ollama" },
-  jan: { icon: "jan.png" },
-  pi: { icon: "pi-light.svg", darkIcon: "pi-dark.svg", compact: true },
-  gemini: { logo: "gemini" },
-  hermes: { icon: "hermes.png" },
-};
-
-function SourceLogo({ source }: { source: ExternalImportSource }) {
-  return <AgentIcon {...SOURCE_ICONS[source]} />;
-}
 
 function AppTile({ children }: { children: ReactNode }) {
   return (
@@ -149,15 +112,14 @@ export function ImportExportTab() {
   >({});
   const [externalImporting, setExternalImporting] =
     useState<ExternalImportSource | null>(null);
-  const [otherChoice, setOtherChoice] = useState<OtherImportSource | null>(
-    null,
-  );
   const [reviewSource, setReviewSource] = useState<ExternalImportSource | null>(
     null,
   );
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [exportSelectOpen, setExportSelectOpen] = useState(false);
   const [unslothImportOpen, setUnslothImportOpen] = useState(false);
+  const [llamaCppOpen, setLlamaCppOpen] = useState(false);
+  const [hasLlamaCpp, setHasLlamaCpp] = useState(false);
   const [savingSync, setSavingSync] = useState(false);
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -195,12 +157,9 @@ export function ImportExportTab() {
   const refreshExternalStatus = useCallback(
     (source: ExternalImportSource) =>
       loadExternalImportStatus(source)
-        .catch(() => null)
+        .catch(() => ({ available: false, chats: 0 }))
         .then((status) =>
-          setExternalStatus((prev) => ({
-            ...prev,
-            [source]: status?.available ? status : undefined,
-          })),
+          setExternalStatus((prev) => ({ ...prev, [source]: status })),
         ),
     [],
   );
@@ -211,16 +170,24 @@ export function ImportExportTab() {
     void refreshOverview();
     for (const source of EXTERNAL_IMPORT_SOURCES)
       void refreshExternalStatus(source);
+    loadExternalImportStatus("llamacpp").then(
+      ({ available }) => setHasLlamaCpp(available),
+      () => undefined,
+    );
   }, [isOwner, refreshCount, refreshOverview, refreshExternalStatus]);
 
   const announceImport = async (
     result: ExternalImportResult,
     source: string,
+    chats = true,
   ) => {
     notifyChatProjectsUpdated();
     void refreshCount();
     void refreshOverview();
     const vars = { source };
+    const skippedNote =
+      result.skipped > 0 &&
+      t("settings.importExport.skippedChats", { count: result.skipped });
     const setupNote = [
       result.instructionsAdded && t("settings.importExport.addedInstructions"),
       result.mcpServersAdded > 0 &&
@@ -231,8 +198,15 @@ export function ImportExportTab() {
       .filter(Boolean)
       .join(" ");
     if (result.warnings.length > 0) {
-      toast.warning(t("settings.chat.importedSourcePartial", vars), {
-        description: result.warnings.join("\n"),
+      const title = chats
+        ? "settings.chat.importedSourcePartial"
+        : setupNote
+          ? "settings.importExport.setupImported"
+          : "settings.chat.importFailed";
+      toast.warning(t(title, vars), {
+        description: [setupNote, skippedNote, ...result.warnings]
+          .filter(Boolean)
+          .join("\n"),
       });
     } else if (result.newChats === 0 && result.messages === 0 && setupNote) {
       toast.success(t("settings.importExport.setupImported", vars), {
@@ -255,7 +229,10 @@ export function ImportExportTab() {
               ...vars,
               count: result.newChats,
             }),
-        setupNote ? { description: setupNote } : undefined,
+        {
+          description:
+            [setupNote, skippedNote].filter(Boolean).join(" ") || undefined,
+        },
       );
     }
   };
@@ -268,7 +245,11 @@ export function ImportExportTab() {
     try {
       const result = await importExternalChats(source, choice);
       void refreshExternalStatus(source);
-      await announceImport(result, EXTERNAL_IMPORT_LABELS[source]);
+      await announceImport(
+        result,
+        EXTERNAL_IMPORT_LABELS[source],
+        choice.chats,
+      );
     } finally {
       setExternalImporting(null);
     }
@@ -287,13 +268,25 @@ export function ImportExportTab() {
     }
   };
 
+  const knownNote = (updated: number, unchanged: number) =>
+    updated > 0
+      ? t("settings.importExport.importKnown", { updated, unchanged })
+      : unchanged > 0
+        ? t("settings.importExport.importAlreadyHere", { count: unchanged })
+        : undefined;
+
   const handleImport = async (source: ImportSource) => {
     setImporting(true);
     const toastId = toast.loading(
       t("settings.chat.importingChats", { count: 0, percent: 0 }),
     );
     try {
-      const { imported, failed } = await importConversationsFromSource(
+      const {
+        imported,
+        failed,
+        updated = 0,
+        unchanged = 0,
+      } = await importConversationsFromSource(
         source,
         // No destination picker here, so a backup keeps its own projects.
         undefined,
@@ -311,8 +304,11 @@ export function ImportExportTab() {
           },
         },
       );
+      const known = knownNote(updated, unchanged);
       if (imported === 0 && failed === 0) {
-        toast.info(t("settings.chat.importNoConversations"), { id: toastId });
+        toast.info(known ?? t("settings.chat.importNoConversations"), {
+          id: toastId,
+        });
         return;
       }
       if (imported === 0) {
@@ -334,7 +330,7 @@ export function ImportExportTab() {
           : imported === 1
             ? t("settings.chat.importedOneChat")
             : t("settings.chat.importedChatCount", { count: imported }),
-        { id: toastId },
+        { id: toastId, description: known },
       );
     } catch (error) {
       toast.error(t("settings.chat.importFailed"), {
@@ -388,6 +384,7 @@ export function ImportExportTab() {
       );
       const skipped = result.empty + result.unreadable.length;
       const details = [
+        knownNote(result.updated, result.unchanged),
         result.failed > 0 &&
           t(
             result.failed === 1
@@ -565,17 +562,30 @@ export function ImportExportTab() {
   const excludedBySource = Object.fromEntries(
     EXTERNAL_IMPORT_SOURCES.map((s) => [s, states[s]?.excluded ?? []]),
   );
-  const detected = PRIMARY_IMPORT_SOURCES.filter((s) => externalStatus[s]);
-  const otherSource: OtherImportSource =
-    otherChoice ?? OTHER_IMPORT_SOURCES[0];
-  const otherDetected = Boolean(externalStatus[otherSource]);
+  const detected = EXTERNAL_IMPORT_SOURCES.filter(
+    (s) => externalStatus[s]?.available || externalStatus[s]?.unreadable,
+  );
+  const checking = EXTERNAL_IMPORT_SOURCES.some((s) => !externalStatus[s]);
   const lastImported = (ms: number | null | undefined) =>
     ms ? relative(new Date(ms).toISOString(), t, locale) : null;
   const sourceSummary = (source: ExternalImportSource) => {
+    const { chats = 0, unreadable } = externalStatus[source] ?? {};
+    if (unreadable) {
+      return t("settings.importExport.unreadable", {
+        source: EXTERNAL_IMPORT_LABELS[source],
+      });
+    }
     const when = lastImported(states[source]?.lastImportedAt);
-    return when
-      ? t("settings.importExport.lastImported", { when })
-      : t("settings.importExport.reviewFirst");
+    return [
+      chats === 0
+        ? t("settings.importExport.toolsSetup")
+        : chats === 1
+          ? t("settings.importExport.chatCountOne")
+          : t("settings.importExport.chatCount", { count: chats }),
+      when && t("settings.importExport.lastImported", { when }),
+    ]
+      .filter(Boolean)
+      .join(" · ");
   };
   const unslothState = states.unsloth;
 
@@ -643,7 +653,7 @@ export function ImportExportTab() {
               description={sourceSummary(source)}
               icon={
                 <AppTile>
-                  <SourceLogo source={source} />
+                  <ImportSourceLogo source={source} />
                 </AppTile>
               }
             >
@@ -651,7 +661,10 @@ export function ImportExportTab() {
                 variant="outline"
                 size="sm"
                 onClick={() => setReviewSource(source)}
-                disabled={externalImporting !== null}
+                disabled={
+                  externalImporting !== null ||
+                  externalStatus[source]?.unreadable
+                }
               >
                 {externalImporting === source && (
                   <Spinner className="mr-1.5 size-3.5" />
@@ -662,66 +675,26 @@ export function ImportExportTab() {
               </Button>
             </SettingsRow>
           ))}
-          <SettingsRow
-            label={t("settings.importExport.otherApps")}
-            description={
-              otherDetected
-                ? sourceSummary(otherSource)
-                : t("settings.importExport.notFound", {
-                    source: EXTERNAL_IMPORT_LABELS[otherSource],
-                  })
-            }
-            icon={
-              <AppTile>
-                <HugeiconsIcon
-                  icon={DashboardSquare01Icon}
-                  className="size-5"
-                />
-              </AppTile>
-            }
-          >
-            <div className="flex items-center gap-2">
-              <Select
-                value={otherSource}
-                onValueChange={(value) =>
-                  setOtherChoice(value as OtherImportSource)
-                }
-              >
-                <SelectTrigger
-                  size="sm"
-                  className="w-48"
-                  aria-label={t("settings.importExport.otherApps")}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent align="end">
-                  {OTHER_IMPORT_SOURCES.map((source) => (
-                    <SelectItem key={source} value={source}>
-                      <span className="flex min-w-0 items-center gap-2">
-                        <SourceLogo source={source} />
-                        <span className="truncate">
-                          {EXTERNAL_IMPORT_LABELS[source]}
-                        </span>
-                      </span>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+          {hasLlamaCpp ? (
+            <SettingsRow
+              label="llama.cpp"
+              description={t("settings.importExport.llamaCppDescription")}
+              icon={
+                <AppTile>
+                  <ImportSourceLogo source="llamacpp" />
+                </AppTile>
+              }
+            >
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => setReviewSource(otherSource)}
-                disabled={!otherDetected || externalImporting !== null}
+                onClick={() => setLlamaCppOpen(true)}
+                disabled={importing}
               >
-                {externalImporting === otherSource && (
-                  <Spinner className="mr-1.5 size-3.5" />
-                )}
-                {externalImporting === otherSource
-                  ? t("settings.chat.importingAction")
-                  : t("settings.chat.importChatsAction")}
+                {t("settings.chat.importChatsAction")}
               </Button>
-            </div>
-          </SettingsRow>
+            </SettingsRow>
+          ) : null}
           <SettingsRow
             label={t("settings.importExport.unslothRow")}
             description={
@@ -753,6 +726,24 @@ export function ImportExportTab() {
               {t("settings.chat.importChatsAction")}
             </Button>
           </SettingsRow>
+          {checking || (detected.length === 0 && !hasLlamaCpp) ? (
+            <SettingsRow
+              label={t("settings.importExport.otherApps")}
+              description={
+                checking
+                  ? t("settings.importExport.checkingApps")
+                  : t("settings.importExport.notFound")
+              }
+              icon={
+                <AppTile>
+                  <HugeiconsIcon
+                    icon={DashboardSquare01Icon}
+                    className="size-5"
+                  />
+                </AppTile>
+              }
+            />
+          ) : null}
         </SettingsSection>
       ) : null}
 
@@ -957,10 +948,18 @@ export function ImportExportTab() {
           );
         }}
       />
+      <LlamaCppImportDialog
+        open={llamaCppOpen}
+        onOpenChange={setLlamaCppOpen}
+        onChooseFile={() => void handlePickBatch(false)}
+      />
       <UnslothImportDialog
         open={unslothImportOpen}
         onOpenChange={setUnslothImportOpen}
-        onImported={(result) => void announceImport(result, "Unsloth")}
+        onImported={(result) => {
+          window.dispatchEvent(new Event(SIDEBAR_SECTIONS_IMPORTED_EVENT));
+          void announceImport(result, "Unsloth");
+        }}
       />
     </div>
   );

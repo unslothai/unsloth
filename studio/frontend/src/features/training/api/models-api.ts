@@ -9,11 +9,6 @@ interface VisionCheckResponse {
   is_vision: boolean;
 }
 
-interface EmbeddingCheckResponse {
-  model_name: string;
-  is_embedding: boolean;
-}
-
 interface BackendTrainingDefaults {
   max_seq_length?: number;
   num_epochs?: number;
@@ -30,8 +25,10 @@ interface BackendTrainingDefaults {
   save_total_limit?: number;
   eval_steps?: number;
   early_stopping_patience?: number;
-  /** Drafter training block (same shape as the start request's `drafter`). */
   drafter?: unknown;
+  grpo?: unknown;
+  preference?: unknown;
+  preference_method?: unknown;
   weight_decay?: number;
   random_seed?: number;
   offload_layers?: number | "auto";
@@ -62,6 +59,8 @@ interface BackendLoraDefaults {
   use_rslora?: boolean;
   use_loftq?: boolean;
   use_dora?: boolean;
+  use_pissa?: boolean;
+  loraplus_lr_ratio?: number | null;
   finetune_vision_layers?: boolean;
   finetune_language_layers?: boolean;
   finetune_attention_modules?: boolean;
@@ -99,7 +98,7 @@ export interface ModelConfigResponse {
   decision_checkpoints?: DecisionCheckpoint[] | null;
   decision_layout?: DecisionLayout | null;
   is_audio: boolean;
-  // False when tokenizer_config.json was unreadable, so is_audio false means unknown.
+  // False means tokenizer_config.json was unreadable: is_audio unknown.
   audio_type_known?: boolean;
   is_lora: boolean;
   base_model?: string | null;
@@ -107,11 +106,13 @@ export interface ModelConfigResponse {
   max_position_embeddings?: number | null;
   model_size_bytes?: number | null;
   bnb_4bit?: boolean;
+  load_repo_4bit?: string | null;
+  load_repo_16bit?: string | null;
   training_gguf_file?: string | null;
   training_gguf_quant?: string | null;
 }
 
-// laya: a Laya checkpoint. clef: Cloudflare Clef. llm: a text or vision LLM trained with a Clef decision head.
+// laya: Laya; clef: Cloudflare Clef; llm: an LLM with a Clef decision head.
 export type DecisionLayout = "laya" | "clef" | "llm";
 
 export function decisionLayoutHasLlmBackbone(
@@ -123,7 +124,6 @@ export function decisionLayoutHasLlmBackbone(
 export interface ModelConfigRequestOptions {
   preferLocalCache?: boolean;
   localPath?: string | null;
-  // Ask for an LLM's defaults as a decision model; Laya and Clef are decision models anyway.
   asDecision?: boolean;
 }
 
@@ -143,7 +143,7 @@ interface LocalModelListResponse {
   models: LocalModelInfo[];
 }
 
-/** Pass the token so a gated/private VLM is not misread as non-vision. */
+/** Without the token, a gated/private VLM reads as non-vision. */
 export async function checkVisionModel(
   modelName: string,
   hfToken?: string | null,
@@ -159,21 +159,6 @@ export async function checkVisionModel(
   }
   const data = (await response.json()) as VisionCheckResponse;
   return data.is_vision;
-}
-
-export async function checkEmbeddingModel(
-  modelName: string,
-  hfToken?: string | null,
-): Promise<boolean> {
-  const encoded = encodeURIComponent(modelName);
-  const response = await authFetch(`/api/models/check-embedding/${encoded}`, {
-    headers: hubTokenHeader(hfToken?.trim() || null),
-  });
-  if (!response.ok) {
-    return false;
-  }
-  const data = (await response.json()) as EmbeddingCheckResponse;
-  return data.is_embedding;
 }
 
 export async function getModelConfig(

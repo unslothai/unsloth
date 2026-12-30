@@ -37,7 +37,7 @@ export function TransportToggle() {
   const [mode, setMode] = useTransportMode();
   const pillId = useId();
   const { capabilities, isLoading } = useDownloadTransportCapabilities();
-  // Xet cannot be chosen until known available; fallback fires only once known unavailable.
+  // Xet stays unselectable until known available; fall back only once known unavailable.
   const xetKnownUnavailable = capabilities?.xet.available === false;
   const xetUnavailable = isLoading || xetKnownUnavailable;
   const autoResolvesTo = capabilities?.auto_resolves_to ?? "xet";
@@ -45,7 +45,7 @@ export function TransportToggle() {
 
   useEffect(() => {
     if (mode === "xet" && xetKnownUnavailable) {
-      // Not persisted: a stored fallback would outrank the install setting and outlive hf_xet installs.
+      // Not persisted: it would outrank the install setting and outlive hf_xet installs.
       setMode("http", { persist: false });
     }
   }, [mode, setMode, xetKnownUnavailable]);

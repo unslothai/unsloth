@@ -11,11 +11,14 @@ __all__ = [
     "run_tool_rows",
     "post_tool_budget_scope",
     "POST_TOOL_BUDGET_STATS",
+    "rollout_sleep_scope",
+    "ROLLOUT_SLEEP_STATS",
 ]
 
 _OFF = ("0", "false", "no", "off")
 
 POST_TOOL_BUDGET_STATS = {"applied": 0, "skipped": 0, "tokens_capped": 0}
+ROLLOUT_SLEEP_STATS = {"rollouts": 0, "deferred": 0}
 
 
 def concurrent_tools_enabled():
@@ -27,7 +30,6 @@ def post_tool_budget_enabled():
 
 
 def run_tool_rows(loop, rows):
-    """Gather every row's coroutines on `loop`; per row, return [(name, result_or_exception)] as TRL's per-row loop does."""
     if not any(rows):
         return [[] for _ in rows]
 
@@ -66,7 +68,7 @@ def _colocated_llm(trainer):
 
 
 def _per_row_params(params, budgets):
-    """Returns (per-row SamplingParams, tokens capped), or None when no row needs a cap or the params are unsupported."""
+    """Returns (per-row SamplingParams, tokens capped), or None if no row needs a cap or params are unsupported."""
     if params is None or isinstance(params, (list, tuple)):
         return None
     max_tokens = getattr(params, "max_tokens", None)
@@ -94,7 +96,7 @@ def _per_row_params(params, budgets):
 
 @contextlib.contextmanager
 def post_tool_budget_scope(trainer, used_lengths):
-    """Cap the first `llm.generate` in the scope at each row's remaining budget if it has one prompt per row; TRL's slice keeps the same tokens."""
+    """Caps the first `llm.generate` in the scope at each row's remaining budget if it has one prompt per row."""
     limit = getattr(trainer, "max_completion_length", None)
     llm = _colocated_llm(trainer) if post_tool_budget_enabled() else None
     if llm is None or limit is None or not used_lengths:
@@ -146,3 +148,169 @@ def post_tool_budget_scope(trainer, used_lengths):
                 del llm.generate
         except AttributeError:
             pass
+
+
+def rollout_sleep_once_enabled():
+    return os.environ.get("UNSLOTH_VLLM_SLEEP_ONCE_PER_ROLLOUT", "1").strip().lower() not in _OFF
+
+
+_SLEEPS_PER_CALL = {}
+
+
+def _sleeps_per_call(has_sleep_method, generate_source):
+    return not has_sleep_method and "self.llm.sleep(" in generate_source
+
+
+def _generate_sleeps_per_call(cls):
+    """TRL <= 1.20 sleeps the engine after every generate call; later TRL sleeps once per rollout."""
+    if cls in _SLEEPS_PER_CALL:
+        return _SLEEPS_PER_CALL[cls]
+    import inspect
+
+    try:
+        source = inspect.getsource(inspect.unwrap(cls.generate))
+    except (AttributeError, OSError, TypeError):
+        source = ""
+    result = _sleeps_per_call(getattr(cls, "sleep", None) is not None, source)
+    _SLEEPS_PER_CALL[cls] = result
+    return result
+
+
+class _RolloutEndSleep:
+    """Records itself as the rollout caller so Unsloth Zoo's standby treats this as the rollout-ending sleep."""
+
+    def __init__(self, llm):
+        self.llm = llm
+
+    def sleep(self, args, kwargs, shape):
+        try:
+            from unsloth_zoo import vllm_utils as _zoo
+
+            owner_call = getattr(_zoo, "_standby_owner_call", None)
+            state = getattr(_zoo, "_standby_state", None)
+            if owner_call is not None and state is not None:
+                s = state(self.llm)
+                s["rollout_caller"] = owner_call(self.llm)
+                if shape is not None:
+                    s["rollout_shape"] = shape
+        except Exception:
+            pass
+        return self.llm.sleep(*args, **kwargs)
+
+
+def _output_shape(outputs):
+    # Must match the shape Unsloth Zoo sizes a rollout by: trainers pad prompt and completion separately.
+    rows, prompt_max, completion_max = 0, 0, 0
+    for out in outputs if isinstance(outputs, (list, tuple)) else ():
+        prompt = len(getattr(out, "prompt_token_ids", None) or ())
+        for completion in getattr(out, "outputs", None) or ():
+            rows += 1
+            prompt_max = max(prompt_max, prompt)
+            completion_max = max(completion_max, len(getattr(completion, "token_ids", None) or ()))
+    return rows, prompt_max, completion_max
+
+
+@contextlib.contextmanager
+def rollout_sleep_scope(trainer):
+    """TRL <= 1.20 sleeps the engine after every turn, which remaps the KV cache and drops the prefix cache."""
+    vg = getattr(trainer, "vllm_generation", None)
+    llm = getattr(vg, "llm", None)
+    if (
+        llm is None
+        or not rollout_sleep_once_enabled()
+        or not getattr(trainer, "use_vllm", False)
+        or not getattr(trainer, "tools", None)
+        or getattr(trainer, "rollout_func", None) is not None
+        or getattr(vg, "mode", None) != "colocate"
+        or not getattr(vg, "enable_sleep_mode", False)
+        or getattr(llm, "_unsloth_rollout_sleep_scope", False)
+        or not _generate_sleeps_per_call(type(vg))
+    ):
+        yield
+        return
+    state = {"deferred": None, "shape": (0, 0, 0)}
+    saved = []
+
+    def override(obj, name, make):
+        original = getattr(obj, name, None)
+        if original is None:
+            return
+        had_own = name in getattr(obj, "__dict__", {})
+        try:
+            setattr(obj, name, make(original))
+        except (AttributeError, TypeError):
+            return
+        saved.append((obj, name, had_own, original))
+
+    def make_sleep(original):
+        def sleep(*args, **kwargs):
+            level = kwargs.get("level", args[0] if args else 1)
+            try:
+                level = int(level)
+            except (TypeError, ValueError):
+                level = 1
+            if level < 1:
+                return original(*args, **kwargs)
+            state["deferred"] = (args, kwargs)
+            ROLLOUT_SLEEP_STATS["deferred"] += 1
+            return None
+
+        return sleep
+
+    def make_wake_up(original):
+        def wake_up(*args, **kwargs):
+            if state["deferred"] is not None:
+                return None  # never slept: the engine is still awake
+            return original(*args, **kwargs)
+
+        return wake_up
+
+    def make_engine_call(original):
+        def call(*args, **kwargs):
+            outputs = original(*args, **kwargs)
+            state["shape"] = tuple(map(max, state["shape"], _output_shape(outputs)))
+            return outputs
+
+        return call
+
+    def make_vg_generate(original):
+        def generate(*args, **kwargs):
+            try:
+                return original(*args, **kwargs)
+            finally:
+                if state["deferred"] is not None:
+                    # TRL marks the weights asleep after its sleep; they are not, so the next turn needs no re-sync.
+                    vg._llm_weights_sleeping = False
+
+        return generate
+
+    override(llm, "sleep", make_sleep)
+    override(llm, "wake_up", make_wake_up)
+    override(llm, "generate", make_engine_call)
+    override(llm, "chat", make_engine_call)
+    override(vg, "generate", make_vg_generate)
+    try:
+        llm._unsloth_rollout_sleep_scope = True
+    except (AttributeError, TypeError):
+        pass
+    ROLLOUT_SLEEP_STATS["rollouts"] += 1
+    try:
+        yield
+    finally:
+        for obj, name, had_own, original in reversed(saved):
+            try:
+                if had_own:
+                    setattr(obj, name, original)
+                else:
+                    delattr(obj, name)
+            except AttributeError:
+                pass
+        try:
+            llm._unsloth_rollout_sleep_scope = False
+        except (AttributeError, TypeError):
+            pass
+        if state["deferred"] is not None:
+            args, kwargs = state["deferred"]
+            shape = state["shape"] if state["shape"][0] else None
+            _RolloutEndSleep(llm).sleep(args, kwargs, shape)
+            vg._llm_weights_sleeping = True

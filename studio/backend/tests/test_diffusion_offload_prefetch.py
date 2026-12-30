@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Event-fenced prefetch: CPU checks order and window; CUDA checks bit identity, no host sync."""
-
 from __future__ import annotations
 
 import copy
@@ -136,7 +134,7 @@ def test_one_group_larger_than_the_window_still_progresses():
 
 
 class _FrozenGpu:
-    """Card whose events complete only when the host waits; tracks pinned staging buffers whose copy has not run."""
+    """Events complete only on host wait; tracks pinned staging whose copy has not run."""
 
     def __init__(self):
         self.outstanding = 0
@@ -387,7 +385,7 @@ def test_failed_slot_fill_leaves_no_weight_in_a_free_slot(monkeypatch):
 
 
 def test_unpinned_staging_stays_in_the_window_on_a_slow_card(monkeypatch):
-    """Host a whole forward ahead of the card: unbounded, staging held the whole denoiser in pinned RAM."""
+    """Unbounded staging on a host a forward ahead held the whole denoiser in pinned RAM."""
     pf, groups, gpu = _frozen_gpu_prefetcher(monkeypatch, pinned = False)
     group_bytes = 300
     assert pf.window == 2 * group_bytes
@@ -554,7 +552,6 @@ def _streamed(
 
 
 def _count_syncs(fn):
-    """Host synchronizations torch reports (stream / device synchronize, blocking copies) while ``fn`` runs."""
     n = 0
     prev = torch.cuda.get_sync_debug_mode()
     torch.cuda.set_sync_debug_mode("warn")
@@ -594,9 +591,7 @@ def test_streamed_forward_is_bit_identical_with_no_host_sync(depth, resident_mib
 
 
 def test_dense_top_level_upload_never_waits_behind_a_block_copy(tmp_path):
-    """The dense top-level group uploads on the compute stream at the forward start. Block copies sharing the copy
-    engine with it would hold it back, and the previous forward's last offload already lets the copy stream run, so
-    the first block copies of a forward are fenced behind it: no compute-stream upload overlaps a block copy."""
+    """Block copies are fenced behind the top-level upload so they never overlap it on the copy engine."""
     _cuda()
     import json
 
@@ -630,7 +625,6 @@ def test_dense_top_level_upload_never_waits_behind_a_block_copy(tmp_path):
 
 
 def test_diffusers_stream_path_synchronizes_per_group(monkeypatch):
-    """The base this replaces: the same streamed model through diffusers' own prefetch syncs the host per group."""
     _cuda()
     monkeypatch.setenv(op.ASYNC_PREFETCH_ENV, "0")
     torch.manual_seed(0)
@@ -756,7 +750,7 @@ def test_partial_residency_release_and_restore_stay_bit_identical():
 
 
 def test_unpinned_host_copies_stream_bit_identical(monkeypatch):
-    """low_cpu_mem_usage (host RAM too small to pin): each onload pins through the host allocator."""
+    """low_cpu_mem_usage (unpinned host copies): each onload pins through the host allocator."""
     _cuda()
     monkeypatch.setenv("UNSLOTH_DIFFUSION_GROUP_OFFLOAD_PIN", "0")
     torch.manual_seed(0)
@@ -775,12 +769,11 @@ def test_unpinned_host_copies_stream_bit_identical(monkeypatch):
 
 
 def test_slow_gpu_unpinned_staging_stays_in_the_window(monkeypatch):
-    """Unpinned host copies on a card slower than the host thread: pinned staging is capped, outputs bit-identical."""
     _cuda()
     monkeypatch.setenv("UNSLOTH_DIFFUSION_GROUP_OFFLOAD_PIN", "0")
     monkeypatch.setenv(op.PREFETCH_DEPTH_ENV, "1")
     torch.manual_seed(0)
-    # ~0.1 s per block on any card: the host queues the whole forward before the first blocks have run
+    # Slow enough that the host queues the whole forward before the first blocks run.
     net = _Net(width = 2048, blocks = 12, sleep_cycles = 200_000_000)
     ref = copy.deepcopy(net).cuda()
     _streamed(net, stream_text_encoders = True)
@@ -799,14 +792,13 @@ def test_slow_gpu_unpinned_staging_stays_in_the_window(monkeypatch):
     assert torch.equal(got, want)
     assert host_ahead
     block_bytes = 2048 * 2048 * 4 + 2048 * 4
-    # window (2 groups) + the group being staged; unbounded it was every block of the forward
+    # window (2 groups) + the group being staged
     assert peak <= pf.window + 2 * block_bytes, (peak, pf.window)
 
 
 @pytest.mark.parametrize("version", [None, 2])
 def test_torchao_int8_weights_stream_bit_identical(version):
-    """torchao's default int8 weight (v1 on 0.17) and ``Int8Tensor`` (version 2), whose 0.17 ``to`` drops
-    ``non_blocking`` in its common ``_to_copy``."""
+    """On torchao 0.17, Int8Tensor's `to` drops non_blocking in _to_copy."""
     _cuda()
     torchao = pytest.importorskip("torchao")
     from torchao.quantization import quantize_
@@ -832,9 +824,7 @@ def test_torchao_int8_weights_stream_bit_identical(version):
     x = torch.randn(4, 64, device = "cuda", dtype = torch.bfloat16)
     with torch.no_grad():
         ref(x)
-        want, ref_syncs = _count_syncs(
-            lambda: ref(x)
-        )  # syncs the resident int8 op does itself (torchao 0.17: 1)
+        want, ref_syncs = _count_syncs(lambda: ref(x))
         net(x)
         for _ in range(3):
             got, syncs = _count_syncs(lambda: net(x))
@@ -851,9 +841,7 @@ def test_torchao_int8_weights_stream_bit_identical(version):
 
 
 def test_streamed_onload_of_a_compiled_wrapper_weight_does_not_swap(monkeypatch):
-    """A compile keeps a weakref to every wrapper-subclass weight it traced (its fake-mode memo outlives it), and
-    swap_tensors refuses such a tensor: FLUX.3 INT8 streamed at 6 GiB failed every render with 'Cannot swap t1 because
-    it has weakref associated with it'. A weight whose wrapper already reports the device needs no swap."""
+    """swap_tensors refuses a weakref'd wrapper weight, as compile leaves it; none may be swapped."""
     import weakref
 
     two = pytest.importorskip("torch.testing._internal.two_tensor")
@@ -866,7 +854,7 @@ def test_streamed_onload_of_a_compiled_wrapper_weight_does_not_swap(monkeypatch)
     x = torch.randn(2, 8)
     with torch.no_grad():
         compiled(x)
-    # compile's own weakref is gone by torch 2.12; hold one so swap_tensors would refuse, as in a render.
+    # compile's weakref is gone by torch 2.12; hold one so swap_tensors would refuse.
     held = weakref.ref(lin.weight)
     assert weakref.getweakrefs(lin.weight)
     host = two.TwoTensor(w + 1, w + 2)
@@ -891,3 +879,46 @@ def test_streamed_onload_of_a_compiled_wrapper_weight_does_not_swap(monkeypatch)
         got = compiled(x)
     assert torch.equal(got, torch.nn.functional.linear(x, two.TwoTensor(w + 1, w + 2), lin.bias))
     torch._dynamo.reset()
+
+
+def test_a_forward_that_raises_keeps_the_order_of_the_one_before():
+    whole, groups, _log = _cpu_prefetcher("abcdef", depth = 2)
+    _forward(whole, groups)
+    whole.stats["prefetched"] = 0
+    _forward(whole, groups)
+    pf, groups, log = _cpu_prefetcher("abcdef", depth = 2)
+    _forward(pf, groups)
+    order = list(pf.order)
+    pf.begin()
+    for g in groups[:2]:
+        pf.onload(g)
+    pf.end(aborted = True)
+    assert pf.order == order and not pf.ready and pf.inflight_bytes == 0
+    pf.stats["prefetched"] = 0
+    _forward(pf, groups)
+    assert pf.stats["prefetched"] == whole.stats["prefetched"] == 6
+    fresh, groups, _log = _cpu_prefetcher("abcdef", depth = 2)
+    fresh.begin()
+    fresh.onload(groups[0])
+    fresh.end(aborted = True)
+    assert fresh.order == []
+
+
+def test_the_hook_of_a_stream_tells_a_raise_from_an_end():
+    """torch gives an always-called hook None both on a raise and when the module returns None."""
+    seen = []
+
+    class Net(torch.nn.Module):
+        def forward(self, x):
+            if x is not None and x.sum() < 0:
+                raise ValueError
+            return x
+
+    net = Net()
+    hook = torch.compiler.disable(lambda _m, _a, out: seen.append(op.forward_raised(out)))
+    net.register_forward_hook(hook, always_call = True)
+    net(torch.ones(1))
+    with pytest.raises(ValueError):
+        net(-torch.ones(1))
+    assert net(None) is None
+    assert seen == [False, True, False]

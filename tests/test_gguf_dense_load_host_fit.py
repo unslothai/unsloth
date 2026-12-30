@@ -1,14 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""A GGUF load that would dequantize more than host RAM holds goes packed (one log line) instead of being OOM-killed;
-explicit requests, the kill switch and options a packed load refuses keep the dense load."""
-
 import pytest
 import torch
 
 from unsloth.models import gguf_packed as gp
-from test_gguf_packed_offload_auto import (
+from tests.test_gguf_packed_offload_auto import (
     _write_llama_gguf,
     _needs_packed_loading,
     _LAYERS,
@@ -175,3 +172,17 @@ def test_delegation_to_fast_model_keeps_an_explicit_dense_choice(tiny, monkeypat
             str(tmp_path), gguf_file = "tiny.gguf", gguf_packed = False, full_finetuning = True
         )
     assert seen.get("gguf_packed") is False
+
+
+def test_an_adapter_trained_on_a_gguf_sizes_its_base(tiny, tmp_path_factory, monkeypatch, capsys):
+    import json
+
+    base, need = tiny
+    monkeypatch.setattr(gp, "_host_available_bytes", lambda: need // 2)
+    adapter = tmp_path_factory.mktemp("adapter")
+    (adapter / "adapter_config.json").write_text(
+        json.dumps({"peft_type": "LORA", "base_model_name_or_path": str(base)})
+    )
+    switched, kwargs = _call(adapter, {"local_files_only": True})
+    assert switched and kwargs[gp.GGUF_PACKED_KWARG] is True
+    assert "loads with gguf_packed = True" in capsys.readouterr().out

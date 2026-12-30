@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-file trust for a lone .safetensors file from any HF repo (no pickle risk); configs from base."""
-
 from __future__ import annotations
 
 import json
@@ -18,8 +16,6 @@ _MAX_HEADER_BYTES = 100 * 1024 * 1024
 
 
 def is_hub_safetensors_single_file(filename: Optional[str]) -> bool:
-    """A repo-relative ``.safetensors`` name: no absolute path, ``..``, backslash or NUL, and the final
-    suffix is ``.safetensors`` (``x.safetensors.pt`` never qualifies)."""
     if not isinstance(filename, str):
         return False
     name = filename.strip()
@@ -43,8 +39,7 @@ def single_file_load_allowed(repo_trusted: bool, kind: str, filename: Optional[s
 
 
 def assert_safetensors_file(path: Union[str, os.PathLike]) -> None:
-    """Raise ValueError unless ``path`` is a well-formed safetensors container (header only: length,
-    JSON object, every ``data_offsets`` inside the data section). Runs before any loader opens it."""
+    """Header-only container check; must run before any loader opens the file."""
     p = Path(path)
     label = p.name
     try:

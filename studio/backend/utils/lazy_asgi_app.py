@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Builds a mounted ASGI app on its first request, not at import; its lifespan runs inside the
-parent's, always in one host task (anyio groups exit where entered) and exits at parent shutdown;
-concurrent first requests share one build."""
+"""Builds a mounted ASGI app on first request; its lifespan enters and exits in one host task, as anyio needs."""
 
 from __future__ import annotations
 
+import logging
 import threading
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any, AsyncIterator, Callable, Optional
@@ -14,9 +13,17 @@ from typing import Any, AsyncIterator, Callable, Optional
 import anyio
 import anyio.to_thread
 
+from utils.code_integrity import refused_library_message
+
+logger = logging.getLogger(__name__)
+
+
+def _refused(error: Exception) -> Optional[str]:
+    return refused_library_message(error, "Using Unsloth from other apps (MCP)")
+
 
 def combine_lifespans(*lifespans: Callable[[Any], Any]) -> Callable[[Any], Any]:
-    """Enter lifespans in order, exit in reverse, merge the dicts they yield (later wins)."""
+    """Enters lifespans in order, exits in reverse; later yielded dict keys win."""
 
     @asynccontextmanager
     async def combined(app: Any) -> AsyncIterator[dict]:
@@ -58,7 +65,6 @@ class LazyLifespanApp:
         return self._built is not None
 
     def build(self) -> Any:
-        """The inner app, built once whatever thread or event loop asks first."""
         built = self._built
         if built is not None:
             return built
@@ -74,11 +80,15 @@ class LazyLifespanApp:
             return False
 
     async def _host(self, cycle: _Cycle) -> None:
+        while await self._host_once(cycle):
+            pass
+
+    async def _host_once(self, cycle: _Cycle) -> bool:
         await cycle.wanted.wait()
         if cycle.stopping.is_set():
             cycle.error = RuntimeError("The parent app is shutting down")
             cycle.ready.set()
-            return
+            return False
         entered = False
         try:
             app = self._built
@@ -87,14 +97,21 @@ class LazyLifespanApp:
             async with app.router.lifespan_context(app):
                 entered = True
                 cycle.app = app
+                cycle.error = None
                 cycle.ready.set()
                 await cycle.stopping.wait()
         except Exception as exc:
-            # A failure while shutting down propagates like the eager lifespan's did.
+            # Shutdown failures must propagate, as with an eager lifespan.
             if entered:
                 raise
             cycle.error = exc
-            cycle.ready.set()
+            ready = cycle.ready
+            again = _refused(exc) is not None
+            if again:
+                cycle.wanted, cycle.ready = anyio.Event(), anyio.Event()
+            ready.set()
+            return again and not cycle.stopping.is_set()
+        return False
 
     async def _ready(self, cycle: _Cycle) -> Any:
         cycle.wanted.set()
@@ -106,11 +123,16 @@ class LazyLifespanApp:
     @asynccontextmanager
     async def lifespan(self, app: Any) -> AsyncIterator[None]:
         cycle = _Cycle()
-        # Built already (an earlier lifespan cycle) or on at startup: build and start it now, as an
-        # eagerly built app would, so startup still fails if it cannot.
+        # If already built or wanted at startup, build and start now, so startup still fails if it cannot.
         start_now = self._built is not None or await anyio.to_thread.run_sync(self._startup_wants)
         if start_now and self._built is None:
-            await anyio.to_thread.run_sync(self.build)
+            try:
+                await anyio.to_thread.run_sync(self.build)
+            except Exception as exc:
+                if (refused := _refused(exc)) is None:
+                    raise
+                logger.warning(refused)
+                start_now = False
         async with anyio.create_task_group() as tg:
             tg.start_soon(self._host, cycle)
             self._cycle = cycle
@@ -132,5 +154,11 @@ class LazyLifespanApp:
             if app is None:
                 app = await anyio.to_thread.run_sync(self.build)
         else:
-            app = await self._ready(cycle)
+            try:
+                app = await self._ready(cycle)
+            except RuntimeError as exc:
+                if scope["type"] != "http" or (refused := _refused(exc)) is None:
+                    raise
+                from starlette.responses import JSONResponse
+                app = JSONResponse({"detail": refused}, status_code = 503)
         await app(scope, receive, send)
