@@ -711,6 +711,27 @@ def test_local_files_are_read_before_a_hub_dataset(tmp_path):
     assert rows == [_row(0)]
 
 
+@pytest.mark.parametrize("held_out", [True, False])
+def test_a_saved_dataset_folder_evaluates_on_its_held_out_split(tmp_path, held_out):
+    from datasets import Dataset, DatasetDict
+
+    def split(ids):
+        return Dataset.from_list([{"state": f"case {i}"} for i in ids])
+
+    data = DatasetDict(train = split(range(3)))
+    if held_out:
+        data["val"] = split([7])
+    data.save_to_disk(str(tmp_path / "saved"))
+    folder = str(tmp_path / "saved")
+
+    rows, eval_rows, warnings = _load(
+        local_datasets = [folder], local_eval_datasets = [folder], eval_steps = 0.1
+    )
+    assert rows == [{"state": f"case {i}"} for i in range(3)]
+    assert eval_rows == ([{"state": "case 7"}] if held_out else None)
+    assert len(warnings) == (0 if held_out else 1)
+
+
 def test_the_train_split_is_never_the_held_out_set(tmp_path):
     hub = tmp_path / "decisions"
     hub.mkdir()

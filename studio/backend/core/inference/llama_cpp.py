@@ -7943,8 +7943,10 @@ def _resolve_engram_swap(
     return EngramSwap(table, bundled_shard)
 
 
-# Below this, draft-mtp regresses vs spec-off; auto mode drops MTP under it.
 _MTP_MIN_SIZE_B = 3.0
+# Beside the n-gram drafter the head wrote 1.28 to 1.37x as fast on Radeon ROCm, but a T4, Vulkan and the CPU were slower.
+_SMALL_MTP_ENV = "UNSLOTH_SMALL_MODEL_MTP"
+_SMALL_MTP_FREE_MIB = 256
 
 # The free 3% covers fragmentation, per-device CUDA context and MoE routing, not the compute buffer.
 _CTX_FIT_VRAM_FRACTION = 0.97
@@ -8337,6 +8339,22 @@ def _windows_private_memory(pid: int) -> Optional[tuple[int, int]]:
         return int(counters.PrivateUsage), int(counters.PrivateWorkingSetSize)
     finally:
         kernel32.CloseHandle(handle)
+
+
+def _own_private_mib() -> Optional[int]:
+    """RAM this process holds, without mapped files, untouched commit and its children (llama-server)."""
+    try:
+        if sys.platform == "win32":
+            counters = _windows_private_memory(os.getpid())
+        elif sys.platform == "darwin":
+            counters = LlamaCppBackend._darwin_rusage(os.getpid())
+        else:
+            import psutil
+            info = psutil.Process().memory_info()
+            return max(0, info.rss - info.shared) >> 20
+        return counters[1] >> 20 if counters else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _vram_reserve_floor_mib(total_mib: float, *, sysmem_fallback: bool = False) -> float:
@@ -8793,9 +8811,9 @@ def _auto_mode_drops_mtp(
     size_b: Optional[float],
     *,
     has_separate_drafter: bool = False,
+    small_pays: bool = False,
 ) -> bool:
-    """Embedded MTP regresses below _MTP_MIN_SIZE_B, so Auto drops it; a separate drafter is kept."""
-    if has_separate_drafter:
+    if has_separate_drafter or small_pays:
         return False
     return req_mode == "auto" and size_b is not None and size_b < _MTP_MIN_SIZE_B
 
@@ -11968,6 +11986,18 @@ def _shared_mtp_head_env(copying: dict[str, str]) -> dict[str, str]:
         "LLAMA_SHARE_COMPUTE_BUFFERS": "1",
         "LLAMA_LOGITS_ONCE": "1",
     }
+
+
+# The head reads a long prompt's first 64 and last 512 tokens: 2,048 drafted no better and cost 7% of prompt speed (T4).
+_SMALL_MTP_HEAD_ENV = {
+    _MTP_PROMPT_TAIL_ENV: "512",
+    "LLAMA_MTP_KV_WINDOW_FIRST": "64",
+    _SPEC_LONG_ROWS_ENV: str(_SPEC_LONG_ROWS),
+    _SPEC_EXTEND_ENV: str(_SPEC_EXTEND_TOKENS),
+}
+# On a Radeon 8060S four chats that copied text with the 2B lost 13% with the rows above and gained 23% with these.
+_SMALL_MTP_LARGER_SIZE_B = 1.5
+_SMALL_MTP_LARGER_APU_ENV = {_SPEC_LONG_ROWS_ENV: "192", _SPEC_EXTEND_ENV: "0"}
 
 
 def _qwen35_mtp_head_on() -> bool:
@@ -20223,6 +20253,15 @@ def _projector_on_cpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return has_projector and _resolved_mmproj_offload(cmd, env) is False
 
 
+def _pictures_beside_a_spilled_model(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """No drafter: _dflash_spill_chain_env() sets a headroom of its own for that launch."""
+    return (
+        _projector_on_cpu(cmd, env)
+        and _last_flag_value(cmd, _FIT_TARGET_FLAGS) == "512"
+        and not _args_run_a_draft_context(cmd, env)
+    )
+
+
 def _qwen35_4b_9b_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """Qwen3.5 4B/9B, fully GPU-resident, no drafter (33 blocks: an MTP file)."""
     if not _argv_fully_gpu_resident(cmd, env) or _args_run_a_draft_context(cmd, env):
@@ -21036,6 +21075,17 @@ def _qwen4_step_kernels_whole(cmd: Sequence[str], env: Mapping[str, str]) -> boo
     )
 
 
+def _qwen4_rows_ahead_whole(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and not _is_wsl()
+        and _last_flag_value(cmd, frozenset({"--fit"})) == "off"
+        and not _moe_cache_on(cmd, env)
+        and not any(on_host for _, on_host in _main_tensor_overrides(cmd, env))
+    )
+
+
 def _qwen4_block_selection_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # Timed with UD-Q4_K_XL only; WSL2 has no run.
     model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
@@ -21136,6 +21186,33 @@ _QSA_ALLFIT_LIMIT_VULKAN = _PinOptIn(
     value = "64",
     off_value = "0",
     gpu_only = True,
+)
+
+# unslothai/llama.cpp#1085: a prompt shares each list of attention cells between 2 tokens instead of 8, and sums the
+# experts in one pass. 8K / 32K prompts of UD-Q4_K_XL: Strix Halo 1.06x / 1.11x on Linux and 1.05x / 1.09x on Windows.
+# An RX 9060 XT, with experts in RAM, gained nothing.
+_QSA_PROMPT_GROUP_ENV = "LLAMA_QSA_PROMPT_GROUP"
+_VK_MOE_SUM_ENV = "GGML_VK_MOE_SUM"
+_QWEN4_VK_PROMPTS_SWITCH = "UNSLOTH_QWEN4_VK_PROMPTS"
+
+
+def _qwen4_vk_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = _last_flag_value(cmd, frozenset({"-m", "--model"}))
+    return _qwen4_vk_quant(model) == "q4" and _argv_fully_gpu_resident(cmd, env)
+
+
+_QWEN4_VK_PROMPT_PIN = _PinOptIn(
+    _VK_MOE_SUM_ENV,
+    _QWEN4_VK_PROMPTS_SWITCH,
+    _GGML_VULKAN_LIB_GLOBS,
+    _QWEN4_ARCHS,
+    backends = frozenset({"vulkan"}),
+    when = _qwen4_vk_prompts,
+    host = _x86_64_linux_or_windows,
+    # The shorter lists alone missed the gain on 8K prompts.
+    sets = ((_QSA_PROMPT_GROUP_ENV, "2"),),
+    hip_archs = frozenset({"gfx1151"}),
+    measured_card_only = True,
 )
 
 _PIN_OPT_INS = (
@@ -22513,6 +22590,7 @@ _PIN_OPT_INS = (
         host = _x86_64_linux_or_windows,
         hip_archs = frozenset({"gfx1151"}),
     ),
+    _QWEN4_VK_PROMPT_PIN,
     # _plan_inkling2_hip_prompts asks the first and the last of these too.
     *(
         _PinOptIn(
@@ -22963,6 +23041,17 @@ _PIN_OPT_INS = (
         value = "320",
         cuda_sms = frozenset({86}),
     ),
+    # Early-upload check wants 512 MiB; 449 is free here. Up to 116 MiB more is used later, so 384 leaves >= 256.
+    _PinOptIn(
+        "GGML_SCHED_PREFETCH_HEADROOM_MIB",
+        "UNSLOTH_QWEN38_PREFETCH_HEADROOM",
+        _GGML_BASE_LIB_GLOBS,
+        _MUSE_GLIMMER_ARCHS,
+        when = _pictures_beside_a_spilled_model,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        value = "384",
+        cuda_sms = frozenset({86}),
+    ),
     _PinOptIn(
         "LLAMA_ROWS_AHEAD",
         "UNSLOTH_ROWS_AHEAD",
@@ -22974,6 +23063,19 @@ _PIN_OPT_INS = (
         cuda_sms = frozenset({89}),
         sets = (("LLAMA_MOE_PROMPT_KEEP", "2"), ("LLAMA_KQ_MASK_FAST", "1")),
         # Older builds could give one chat the rows of another.
+        markers = (b"never shared by two chats",),
+    ),
+    # Timed with the whole model on an RTX 5090: the card waited for the rows of the tables in RAM.
+    _PinOptIn(
+        "LLAMA_ROWS_AHEAD",
+        "UNSLOTH_ROWS_AHEAD",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_rows_ahead_whole,
+        host = _x86_64_linux,
+        gpu_only = True,
+        free_mib = _QWEN4_STEP_RTX50_FREE_MIB,
+        cuda_sms = frozenset({120}),
         markers = (b"never shared by two chats",),
     ),
     _PinOptIn(
@@ -24194,6 +24296,76 @@ def _plain_ram_tables(
         if _is_per_layer_embedding(name) and int(size) <= _QWEN4_PLAIN_TABLE_MAX_BYTES
     }
     return architecture, tables, experts
+
+
+# Options or inherited values that move layers, K/V or matrices, or resize them change the launch the head's room assumes.
+_SMALL_MTP_STAND_DOWN_FLAGS = (
+    _LAYER_OFFLOAD_FLAGS
+    | _DEVICE_FLAGS
+    | _CPU_PLACEMENT_FLAGS
+    | _CPU_FFN_COUNT_FLAGS
+    | _VRAM_FIT_VOIDING_FLAGS
+    | _DRAFT_GPU_LAYER_FLAGS
+    | frozenset(_SIDECAR_ADAPTER_FLAGS)
+    | frozenset(
+        {
+            "--spec-draft-device",
+            "-devd",
+            "--device-draft",
+            "-ctkd",
+            "--cache-type-k-draft",
+            "--spec-draft-type-k",
+            "-ctvd",
+            "--cache-type-v-draft",
+            "--spec-draft-type-v",
+            "-kvo",
+            "--kv-offload",
+            "-nkvo",
+            "--no-kv-offload",
+            "-fa",
+            "--flash-attn",
+            "--swa-full",
+        }
+    )
+)
+_SMALL_MTP_STAND_DOWN_ENV_VARS = (
+    *_VRAM_FIT_VOIDING_ENV_VARS,
+    "LLAMA_ARG_N_GPU_LAYERS",
+    "LLAMA_ARG_N_GPU_LAYERS_DRAFT",
+    "LLAMA_ARG_DEVICE",
+    "LLAMA_ARG_MAIN_GPU",
+    "LLAMA_ARG_SPEC_DRAFT_DEVICE",
+    "LLAMA_ARG_OVERRIDE_TENSOR",
+    "LLAMA_ARG_CPU_MOE",
+    "LLAMA_ARG_N_CPU_MOE",
+    "LLAMA_ARG_N_CPU_FFN",
+    "LLAMA_ARG_KV_OFFLOAD",
+    "LLAMA_ARG_NO_KV_OFFLOAD",
+    "LLAMA_ARG_FLASH_ATTN",
+    "LLAMA_ARG_SWA_FULL",
+    "LLAMA_ARG_CACHE_TYPE_K",
+    "LLAMA_ARG_CACHE_TYPE_V",
+    "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K",
+    "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V",
+    "LLAMA_ARG_CTX_SIZE",
+    "LLAMA_ARG_N_PARALLEL",
+    "LLAMA_ARG_BATCH",
+    "LLAMA_ARG_UBATCH",
+    "LLAMA_ARG_KV_UNIFIED",
+    "LLAMA_ARG_NO_KV_UNIFIED",
+)
+
+
+def _small_mtp_stands_down(
+    extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
+) -> bool:
+    args = list(extra_args or ())
+    source_env = os.environ if env is None else env
+    return (
+        _extra_args_set_spec_type(args)
+        or _extra_args_set_any_flag(args, _SMALL_MTP_STAND_DOWN_FLAGS)
+        or any(source_env.get(name) for name in _SMALL_MTP_STAND_DOWN_ENV_VARS)
+    )
 
 
 def _build_ngram_mod_flags(
@@ -29316,6 +29488,117 @@ class LlamaCppBackend:
             family == "unified" and self._amd_apu_wants_unified_memory()
         )
 
+    def _small_mtp_setup(
+        self,
+        model_identifier: Optional[str],
+        binary: Optional[str] = None,
+    ) -> Optional[tuple[int, dict[str, str]]]:
+        size = _extract_model_size_b(model_identifier) if model_identifier else None
+        larger = size is not None and size >= _SMALL_MTP_LARGER_SIZE_B
+        backend = self._mtp_draft_gpu_backend(binary)
+        archs = self._rocm_arch_by_physical_id() if backend == "unified" else {}
+        # The other chips that share the RAM were not measured.
+        if self._listed_strix_halo(binary) or (
+            archs and {archs.get(i) for i in self._rocm_usable_gpu_ids(binary)} == {"gfx1151"}
+        ):
+            return 2, {**_SMALL_MTP_HEAD_ENV, **(_SMALL_MTP_LARGER_APU_ENV if larger else {})}
+        if backend != "rocm" or not larger or not self._sizes_separate_radeon_cards(binary):
+            return None
+        # With two drafts four chats of the 2B wrote at 0.86x on a W6800, with one at 1.00x.
+        return 1, _SMALL_MTP_HEAD_ENV
+
+    def _sizes_separate_radeon_cards(self, binary: Optional[str]) -> bool:
+        """ "rocm" is also the answer for built-in graphics that ROCm PyTorch does not know, such as the 780M."""
+        cards = [
+            i
+            for i, _free, total in self._get_gpu_memory(binary, for_llama_server = True)
+            if total > 0
+        ]
+        archs = self._rocm_arch_by_physical_id()
+        names = {row["index"]: row["name"] for row in self.hip_device_inventory(binary)}
+        return bool(cards) and not any(
+            _hip_listed_row_is_integrated(names.get(i, ""), archs.get(i)) for i in cards
+        )
+
+    def _small_mtp_pays(
+        self,
+        model_identifier: Optional[str],
+        binary: Optional[str] = None,
+        *,
+        gpus: bool = True,
+    ) -> bool:
+        if not gpus or _env_switch_off(_SMALL_MTP_ENV):
+            return False
+        # An older llama.cpp lets the head read whole prompts, which costs 10% of their speed.
+        found = binary or self._find_llama_server_binary()
+        lib_dir = _llama_lib_dir(found) if found else None
+        if not (
+            _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _MTP_KV_WINDOW_ENV)
+            and _lib_reads_env(lib_dir, _LLAMA_COMMON_LIB_GLOBS, _MTP_PROMPT_TAIL_ENV)
+            and _lib_reads_env(lib_dir, _LLAMA_COMMON_LIB_GLOBS, _SPEC_LONG_ROWS_ENV)
+        ):
+            return False
+        return self._small_mtp_setup(model_identifier, binary) is not None
+
+    def _small_mtp_fits(
+        self,
+        model_path: str,
+        mmproj_path: Optional[str],
+        requested_ctx: int,
+        cache_type_kv: Optional[str],
+        n_parallel: int,
+        n_ubatch: Optional[int],
+        usable_mib: Optional[float] = None,
+        draft_n_max: Optional[int] = None,
+        draft_cache_type: Optional[str] = None,
+    ) -> bool:
+        """Whether one card holds the head without costing context, chats or the projector; usable_mib None counts the best card as empty."""
+        try:
+            if usable_mib is None:
+                frac = _active_vram_fraction()
+                usable_mib = max(
+                    (
+                        min(
+                            _vram_usable_mib(total or free, total, frac),
+                            (total or free) - _SMALL_MTP_FREE_MIB,
+                        )
+                        for _idx, free, total in self._get_gpu_memory(for_llama_server = True)
+                    ),
+                    default = 0.0,
+                )
+            native = self._context_length or 0
+            ctx = min(requested_ctx, native or requested_ctx) if requested_ctx > 0 else native
+            draft = self._estimate_mtp_overhead_bytes(
+                ctx,
+                spec_draft_n_max = _mtp_default_draft_n_max(True)
+                if draft_n_max is None
+                else draft_n_max,
+                draft_cache_type_k = draft_cache_type,
+                draft_cache_type_v = draft_cache_type,
+                n_parallel = n_parallel,
+                n_ubatch = n_ubatch,
+            )
+            # The n-gram drafter stays, with its rows.
+            rows = self._spec_verify_output_bytes(
+                n_ubatch = n_ubatch,
+                n_parallel = n_parallel,
+                spec_draft_n_max = _NGRAM_MOD_DEFAULT_N_MAX,
+            )
+        except Exception as e:
+            logger.debug("MTP head: room unread for %s: %s", model_path, e)
+            return False
+        return draft is not None and self._built_mtp_head_fits(
+            model_path,
+            mmproj_path,
+            None,
+            requested_ctx,
+            cache_type_kv,
+            n_parallel,
+            n_ubatch,
+            usable_mib,
+            cost = (draft + rows, 0),
+        )
+
     def _mtp_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
         """ "unified" means any visible integrated CUDA SoC, or only AMD APUs."""
         if _metal_capable_host():
@@ -30680,14 +30963,18 @@ class LlamaCppBackend:
         if not binary:
             return frozenset()
         try:
-            files = tuple(path.name for path in _llama_lib_dir(binary).iterdir() if path.is_file())
+            folder = _llama_lib_dir(binary)
+            files = [name for name in os.listdir(folder) if "ggml-" in name]
+            backends = set()
+            for backend in ("base", "cpu", "cuda", "hip", "sycl", "vulkan"):
+                stem = f"ggml-{backend}.dll" if sys.platform == "win32" else f"libggml-{backend}.so"
+                if any(
+                    (name == stem or name.startswith(stem + ".")) and (folder / name).is_file()
+                    for name in files
+                ):
+                    backends.add(backend)
         except OSError:
             return frozenset()
-        backends = set()
-        for backend in ("base", "cpu", "cuda", "hip", "sycl", "vulkan"):
-            stem = f"ggml-{backend}.dll" if sys.platform == "win32" else f"libggml-{backend}.so"
-            if any(name == stem or name.startswith(stem + ".") for name in files):
-                backends.add(backend)
         return frozenset(backends)
 
     @staticmethod
@@ -38528,6 +38815,21 @@ class LlamaCppBackend:
             f"{math.ceil(needed_mib / 102.4) / 10:.1f} GB needed to keep the model's experts in RAM. "
             "Close other programs and pages in the Unsloth browser, or choose a file about "
             f"{max(1, math.ceil((needed_mib - free_mib) / 1024))} GB smaller, and reload for full speed."
+            + LlamaCppBackend._own_ram_hint()
+        )
+
+    # A running backend without an image or voice model holds about 1 to 2 GB.
+    _OWN_RAM_HINT_MIN_MIB = 4096
+
+    @staticmethod
+    def _own_ram_hint() -> str:
+        """An ejected image model can leave RAM with this process, and then only a restart frees it (#28207)."""
+        held = _own_private_mib()
+        if held is None or held < LlamaCppBackend._OWN_RAM_HINT_MIN_MIB:
+            return ""
+        return (
+            f" Unsloth itself holds {held / 1024:.1f} GB of RAM: eject image and voice models, "
+            "and if the notice stays, restart Unsloth."
         )
 
     def _pinned_moe_ram_notice(
@@ -51764,6 +52066,8 @@ class LlamaCppBackend:
                 _vulkan_requested_ids: list[int] = []
                 _vulkan_available_ordinals: list[int] = []
                 _spec_dropped_no_vram = False
+                _small_mtp_keeps = False
+                _small_mtp_run: Optional[tuple[int, dict[str, str]]] = None
                 _draft_beside = False
                 _unused_head_bytes = 0
                 _dsv41_expert_first = False
@@ -52735,6 +53039,39 @@ class LlamaCppBackend:
                         and not bool(mtp_draft_path)
                         and not _trained_drafter_sidecar(model_path)[1]
                     )
+                    if (
+                        _mtp_sub_3b_for_fit
+                        and _spec_canon == "auto"
+                        and self._nextn_predict_layers
+                        and gpu_memory_mode != "manual"
+                        and not tensor_parallel
+                        and not _small_mtp_stands_down(extra_args)
+                        and self._small_mtp_pays(
+                            model_identifier, binary, gpus = bool(_detected_gpus)
+                        )
+                        and (_launch_caps(binary) or {}).get("mtp_token")
+                    ):
+                        _small_mtp_n_max = _extra_args_spec_draft_n_max(extra_args)
+                        _small_mtp_keeps = self._small_mtp_fits(
+                            model_path,
+                            mmproj_path,
+                            0 if intent.max_seq_length_auto_derived else requested_ctx,
+                            cache_type_kv,
+                            n_parallel,
+                            _effective_ubatch,
+                            max(
+                                (
+                                    min(_gpu_usable(g), g[1] - _SMALL_MTP_FREE_MIB)
+                                    for g in _detected_gpus
+                                ),
+                                default = 0.0,
+                            ),
+                            spec_draft_n_max if _small_mtp_n_max is None else _small_mtp_n_max,
+                            spec_draft_cache_type,
+                        )
+                        _mtp_sub_3b_for_fit = not _small_mtp_keeps
+                        if _small_mtp_keeps:
+                            _small_mtp_run = self._small_mtp_setup(model_identifier, binary)
                     # Inherited spec env reaches the child only when extras own --spec-type.
                     _spec_env: Mapping[str, str] = _child_spec_env(extra_args)
                     # Extras can run MTP even when Unsloth suppresses its own emission.
@@ -52895,6 +53232,8 @@ class LlamaCppBackend:
                                 or _metal_capable_host()
                                 or self._listed_strix_halo(binary)
                             )
+                            else _small_mtp_run[0]
+                            if _small_mtp_run
                             else _mtp_default_draft_n_max(
                                 bool(_detected_gpus),
                                 (model_identifier, hf_repo, self._gguf_path),
@@ -53366,8 +53705,12 @@ class LlamaCppBackend:
                         # The chain's up to 64 extra verify rows are priced even if the plan later splits.
                         if _mtp_effective == "dflash" and _dflash_chain_priced():
                             return _wide_rows_n_max({"ngram-mod"}, True)
-                        # An engaged drafter's verify rows sit in its own reserve.
-                        return 0 if _mtp_will_engage else _wide_rows_n_max({"ngram-mod"}, True)
+                        # An engaged drafter's verify rows sit in its own reserve; a small model's head joins ngram-mod.
+                        return (
+                            0
+                            if _mtp_will_engage and not _small_mtp_keeps
+                            else _wide_rows_n_max({"ngram-mod"}, True)
+                        )
 
                     def _cc_bytes(
                         ctx: int,
@@ -64712,8 +65055,11 @@ class LlamaCppBackend:
                     dflash_draft_path = (launch_mtp_draft_path if _spec_canon == "dflash" else None),
                     dflash_fit_sized = _sidecar_fit_sized,
                     mtp_drafter_unloadable = bool(_unloadable_mtp_draft_path),
-                    auto_ngram_match = _SPEC_LONG_ROWS_NGRAM_MATCH if _joined_head else None,
+                    auto_ngram_match = (
+                        _SPEC_LONG_ROWS_NGRAM_MATCH if _joined_head or _small_mtp_keeps else None
+                    ),
                     drafter_no_vram = _spec_dropped_no_vram and not _draft_beside,
+                    small_mtp_n_max = _small_mtp_run[0] if _small_mtp_run else None,
                     drafter_moe_spill = _spec_dropped_moe_spill,
                     embedded_mtp_partial_offload = bool(
                         _spec_canon == "auto"
@@ -66652,8 +66998,10 @@ class LlamaCppBackend:
                         "This llama.cpp build had a possible HIP graphs crash earlier this "
                         "session; set GGML_CUDA_DISABLE_GRAPHS=1."
                     )
-                if _joined_head:
-                    for _name, _value in _shared_mtp_head_env(_joining_head_copying).items():
+                if _joined_head or _small_mtp_run:
+                    for _name, _value in _shared_mtp_head_env(
+                        _joining_head_copying if _joined_head else _small_mtp_run[1]
+                    ).items():
                         env.setdefault(_name, _value)
                 _hybrid_keep_checkpoints = self._apply_hybrid_keep(
                     cmd,
@@ -71908,6 +72256,7 @@ class LlamaCppBackend:
         dflash_draft_path: Optional[str] = None,
         dflash_fit_sized: bool = True,
         drafter_no_vram: bool = False,
+        small_mtp_n_max: Optional[int] = None,
         drafter_moe_spill: bool = False,
         embedded_mtp_partial_offload: bool = False,
         embedded_mtp_spill_keeps: bool = False,
@@ -71953,12 +72302,12 @@ class LlamaCppBackend:
             or mtp_drafter_unloadable
         )
         _mtp_size_b = _extract_model_size_b(model_identifier)
-        # The sub-3B regression is an embedded-head cost; separate drafters and fine-tune-trained heads are exempt.
         _mtp_too_small = (
             _mtp_size_b is not None
             and _mtp_size_b < _MTP_MIN_SIZE_B
             and not bool(mtp_draft_path)
             and not mtp_trained
+            and small_mtp_n_max is None
         )
         # Drafterless MTP would abort llama-server, so fall back.
         _mtp_drafter_missing = (
@@ -72083,6 +72432,8 @@ class LlamaCppBackend:
                 return spill_draft_n_max
             if mtp_trained and trained_steps and self._spec_drafter_kind == "mtp":
                 return trained_steps
+            if small_mtp_n_max is not None:
+                return small_mtp_n_max
             if self._spec_drafter_kind == "dflash" and (
                 gpus or _metal_capable_host() or self._listed_strix_halo(binary)
             ):
@@ -84408,6 +84759,7 @@ _binary_scan.register(
         for name in (
             _LM_BATCH_ENV,
             _SPEC_LONG_ROWS_ENV,
+            _MTP_PROMPT_TAIL_ENV,
             *(n for e in _QWEN4_SPILL_PREFILL_CLASSES for n in e.get("common_markers", ())),
         )
     ),
@@ -84428,6 +84780,7 @@ _binary_scan.register(
             _LM_POOL_ENV,
             _LM_GROW_FLOOR_ENV,
             _KV_LEND_STEP_ENV,
+            _MTP_KV_WINDOW_ENV,
             _VK_GDN_PENDING_ENV,
         )
     ),

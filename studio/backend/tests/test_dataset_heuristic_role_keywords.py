@@ -266,3 +266,45 @@ _SYSTEM_METADATA_CASES = [
 @pytest.mark.parametrize("row", _SYSTEM_METADATA_CASES)
 def test_system_metadata_is_not_mapped_to_the_system_prompt(heuristic, row):
     assert heuristic([row]) == {"question": "user", "answer": "assistant"}
+
+
+@pytest.mark.parametrize("heuristic", _HEURISTICS)
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"sentence": "The _ is small.", "option1": "yard", "option2": "shed", "answer": "1"},
+        {"context": _LONG, "question": "Why?", "answer0": "x", "answer1": "y", "label": 1},
+    ],
+    ids = ["winogrande", "cosmos"],
+)
+def test_one_answer_option_is_not_the_question_or_the_answer(heuristic, row):
+    assert heuristic([row]) is None
+
+
+def test_options_in_their_own_columns_are_reported_when_the_answer_names_one():
+    row = {"question": "Which?", "A": "x", "B": "y", "C": "z", "answer": "B"}
+    result = dataset_format.check_dataset_format([row])
+    assert result["suggested_mapping"] == {"question": "user", "answer": "assistant"}
+    assert "A, B, C" in result["warning"]
+    for plain in ({**row, "answer": "y"}, {"question": "Which?", "answer": "B"}):
+        assert dataset_format.check_dataset_format([plain])["warning"] is None
+
+
+@pytest.mark.parametrize(
+    "columns, options",
+    [
+        ("question choice1 choice2 label", "choice1 choice2"),
+        ("answerC answerA answerB", "answerA answerB answerC"),
+        ("option_0 option_1 option_2", "option_0 option_1 option_2"),
+        ("question opa opb opc opd cop", "opa opb opc opd"),
+        ("question A B C D answer", "A B C D"),
+        ("sentence1 sentence2 label", ""),
+        ("question options answers", ""),
+        ("choice1 choice3", ""),
+        ("choice2 choice3", ""),
+        ("q a", ""),
+        ("option1 option2 answer1 answer2", ""),
+    ],
+)
+def test_option_columns_are_numbered_or_lettered_without_a_gap(columns, options):
+    assert format_detection.option_columns(columns.split()) == tuple(options.split())

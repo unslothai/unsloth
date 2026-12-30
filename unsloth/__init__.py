@@ -2677,6 +2677,13 @@ try:
 except Exception:
     pass
 
+try:
+    from .import_fixes import fix_transformers_sentencepiece_protobuf as _fix_sentencepiece_protobuf
+    _fix_sentencepiece_protobuf()
+    del _fix_sentencepiece_protobuf
+except Exception:
+    pass
+
 # GPU backend only: the CPU backend (and MLX) never loads unsloth.kernels, and sets no compile cache tag.
 if not globals().get("_IS_CPU_BACKEND", True):
     try:

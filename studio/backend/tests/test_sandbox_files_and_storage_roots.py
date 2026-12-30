@@ -4990,6 +4990,133 @@ def test_a_database_that_will_not_answer_keeps_the_files(monkeypatch):
     assert studio_db.sandbox_is_referenced_elsewhere("thread-1") is True
 
 
+def _count_reference_scans(monkeypatch, studio_db) -> list:
+    scans = []
+    connect = studio_db.get_connection
+
+    def traced(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        conn.set_trace_callback(
+            lambda sql: scans.append(sql) if "content_json LIKE" in sql else None
+        )
+        return conn
+
+    monkeypatch.setattr(studio_db, "get_connection", traced)
+    return scans
+
+
+def _save_card(studio_db, message_id: str, session_id: str) -> None:
+    keeper = {"id": "keeper", "title": "t", "modelType": "base", "modelId": "m", "createdAt": 1}
+    studio_db.upsert_chat_thread(keeper)
+    studio_db.upsert_chat_message(
+        {
+            "id": message_id,
+            "threadId": "keeper",
+            "role": "assistant",
+            "content": [{"type": "tool-call", "result": {"sessionId": session_id}}],
+            "createdAt": 1,
+        }
+    )
+
+
+def test_deleting_many_chats_reads_the_messages_once(tmp_path, monkeypatch):
+    asyncio, chat_history, tools = _shared_setup_8(monkeypatch, tmp_path)
+    from storage import studio_db
+
+    _forget_sandbox_state(tools)
+    chats = [f"__LOCALID_many{i}" for i in range(6)] + ["unsloth-thread-0123456789ab", 'quoted"id']
+    folders = {chat: Path(tools.get_sandbox_workdir(chat)) for chat in chats}
+    for folder in folders.values():
+        (folder / "report.csv").write_text("a,b\n", encoding = "utf-8")
+    shown = [chats[2], *chats[6:]]
+    _save_card(studio_db, "m1", chats[2])
+    _save_card(studio_db, "m2", chats[6] + "@workspace-0123456789ab")
+    _save_card(studio_db, "m3", chats[7])
+    _save_card(studio_db, "m4", chats[3] + "x")
+    scans = _count_reference_scans(monkeypatch, studio_db)
+
+    removed, kept = asyncio.run(chat_history._remove_sandboxes(chats, True))
+
+    assert kept == shown
+    assert removed == len(chats) - len(shown)
+    assert [chat for chat, folder in folders.items() if folder.exists()] == shown
+    # One for the chats, one for the three records of the kept ones.
+    assert len(scans) == 2
+    scans.clear()
+    tools.collect_orphaned_project_workspaces()
+    assert len(scans) == 1
+    assert all(folders[chat].exists() for chat in shown)
+
+    studio_db.delete_chat_threads(["keeper"])
+    tools.collect_orphaned_project_workspaces()
+    assert not any(folder.exists() for folder in folders.values())
+
+
+def test_a_card_saved_after_the_scan_keeps_its_files(tmp_path, monkeypatch):
+    asyncio, chat_history, tools = _shared_setup_8(monkeypatch, tmp_path)
+    from storage import studio_db
+
+    _forget_sandbox_state(tools)
+    chats = ["chat-first", "chat-second"]
+    for chat in chats:
+        (Path(tools.get_sandbox_workdir(chat)) / "report.csv").write_text("a\n", encoding = "utf-8")
+    remove = tools.remove_session_sandbox
+
+    def remove_then_save(session_id, delete_files = False):
+        gone = remove(session_id, delete_files)
+        _save_card(studio_db, "late", "chat-second")
+        return gone
+
+    monkeypatch.setattr(tools, "remove_session_sandbox", remove_then_save)
+    assert asyncio.run(chat_history._remove_sandboxes(chats, True)) == (1, ["chat-second"])
+
+
+def test_a_database_that_locks_during_a_shared_scan_keeps_the_files(tmp_path, monkeypatch):
+    import sqlite3
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
+    from storage import studio_db
+
+    connect, locked = studio_db.get_connection, []
+
+    class _Conn:
+        def __init__(self):
+            self.conn = connect()
+
+        def execute(self, *args):
+            if locked:
+                raise sqlite3.OperationalError("database is locked")
+            return self.conn.execute(*args)
+
+        def close(self):
+            self.conn.close()
+
+    monkeypatch.setattr(studio_db, "get_connection", _Conn)
+    with studio_db.one_reference_scan(["one", "two", "three"]):
+        assert studio_db.sandbox_is_referenced_elsewhere("one") is False
+        locked.append(True)
+        assert studio_db.sandbox_is_referenced_elsewhere("two") is True
+        locked.clear()
+        assert studio_db.sandbox_is_referenced_elsewhere("three") is False
+
+
+def test_a_store_that_cannot_be_opened_during_a_shared_scan_raises(tmp_path, monkeypatch):
+    import sqlite3
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
+    from storage import studio_db
+
+    def locked(*_args):
+        raise sqlite3.OperationalError("locking protocol")
+
+    with studio_db.one_reference_scan(["one", "two"]):
+        assert studio_db.sandbox_is_referenced_elsewhere("one") is False
+        monkeypatch.setattr(studio_db._ReferenceScan, "shows", locked)
+        monkeypatch.setattr(studio_db, "get_connection", locked)
+        with pytest.raises(sqlite3.OperationalError):
+            studio_db.sandbox_is_referenced_elsewhere("two")
+
+
 def test_the_default_sandbox_never_lands_in_a_directory_of_theirs(tmp_path, monkeypatch):
     root, tools = _shared_setup_5(monkeypatch, tmp_path)
     (root / "_default").mkdir()
