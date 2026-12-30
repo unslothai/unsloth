@@ -65,6 +65,7 @@ import {
 import { Tick02Icon } from "@/lib/tick-icon";
 import {
   type ReactElement,
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -1932,24 +1933,26 @@ function relativeTime(ts: number): string {
 }
 
 // `current` drives the roving tabindex, keeping the rail one tab stop.
-function RailRow({
+const RailRow = memo(function RailRow({
+  id,
   title,
-  preview,
+  text,
   selected,
   current,
   dirty,
   badge,
-  leading,
+  pinned,
   onSelect,
 }: {
+  id: string;
   title: string;
-  preview: string;
+  text: string;
   selected: boolean;
   current: boolean;
   dirty: boolean;
   badge?: string;
-  leading?: ReactElement | null;
-  onSelect: () => void;
+  pinned: boolean;
+  onSelect: (id: string) => void;
 }): ReactElement {
   return (
     <button
@@ -1957,7 +1960,7 @@ function RailRow({
       data-rail-row=""
       tabIndex={current ? 0 : -1}
       aria-current={selected ? "true" : undefined}
-      onClick={onSelect}
+      onClick={() => onSelect(id)}
       className={cn(
         "w-full rounded-md px-2.5 py-2 text-left transition-colors border",
         "focus-visible:ring-1 focus-visible:ring-ring outline-none",
@@ -1967,7 +1970,9 @@ function RailRow({
       )}
     >
       <div className="flex items-center gap-1.5">
-        {leading}
+        {pinned && (
+          <HugeiconsIcon icon={BookmarkIcon} className="size-3 shrink-0 fill-primary text-primary" />
+        )}
         <span className="flex-1 truncate text-xs font-medium tracking-tight">{title}</span>
         {dirty && (
           <span className="size-1.5 shrink-0 rounded-full bg-primary" title="Unsaved changes" />
@@ -1978,10 +1983,54 @@ function RailRow({
           </span>
         )}
       </div>
-      <p className="mt-0.5 truncate text-ui-11 text-muted-foreground/70">{preview}</p>
+      <p className="mt-0.5 truncate text-ui-11 text-muted-foreground/70">
+        {text.replace(/\s+/g, " ").trim()}
+      </p>
     </button>
   );
-}
+});
+
+// Its own component, so a closed dialog does not walk the list on each letter typed in the composer.
+const RailRows = memo(function RailRows({
+  entries,
+  drafts,
+  pinnedIds,
+  selectedId,
+  composing,
+  onSelect,
+}: {
+  entries: Array<PromptEntry | PromptListEntry>;
+  drafts: ReadonlyMap<string, unknown>;
+  pinnedIds: string[];
+  selectedId: string | null;
+  composing: boolean;
+  onSelect: (id: string) => void;
+}): ReactElement {
+  return (
+    <>
+      {entries.map((entry) => (
+        <RailRow
+          key={entry.id}
+          id={entry.id}
+          title={entry.name}
+          text={"items" in entry ? (entry.items[0] ?? "") : entry.text}
+          badge={
+            "items" in entry
+              ? String(entry.items.length)
+              : entry.kind
+                ? KIND_LABEL[entry.kind]
+                : undefined
+          }
+          selected={!composing && entry.id === selectedId}
+          current={entry.id === selectedId}
+          dirty={drafts.has(entry.id)}
+          pinned={pinnedIds.includes(entry.id)}
+          onSelect={onSelect}
+        />
+      ))}
+    </>
+  );
+});
 
 function EmptyDetail({
   icon,
@@ -2829,6 +2878,15 @@ export function PromptStorageDialog({
     setShowNewList(false);
   }, []);
 
+  const selectPrompt = useCallback((id: string) => {
+    setShowNewPrompt(false);
+    setSelectedPromptId(id);
+  }, []);
+  const selectList = useCallback((id: string) => {
+    setShowNewList(false);
+    setSelectedListId(id);
+  }, []);
+
   const selectCreatedPrompt = useCallback(
     (id: string, submitted: PromptDraft, fromOpenForm: boolean) => {
       setNewPromptDraft((prev) =>
@@ -3129,49 +3187,27 @@ export function PromptStorageDialog({
                 onKeyDown={handleRailKeyDown}
                 className="min-h-0 flex-1 overflow-y-auto flex flex-col gap-0.5"
               >
-                {activeTab === "prompts" &&
-                  filteredPrompts.map((entry) => (
-                    <RailRow
-                      key={entry.id}
-                      title={entry.name}
-                      preview={entry.text.replace(/\s+/g, " ").trim()}
-                      badge={entry.kind ? KIND_LABEL[entry.kind] : undefined}
-                      selected={!showNewPrompt && entry.id === selectedPromptId}
-                      current={entry.id === selectedPromptId}
-                      dirty={promptDrafts.has(entry.id)}
-                      leading={
-                        pinnedPromptIds.includes(entry.id) ? (
-                          <HugeiconsIcon icon={BookmarkIcon} className="size-3 shrink-0 fill-primary text-primary" />
-                        ) : null
-                      }
-                      onSelect={() => {
-                        setShowNewPrompt(false);
-                        setSelectedPromptId(entry.id);
-                      }}
-                    />
-                  ))}
+                {activeTab === "prompts" && (
+                  <RailRows
+                    entries={filteredPrompts}
+                    drafts={promptDrafts}
+                    pinnedIds={pinnedPromptIds}
+                    selectedId={selectedPromptId}
+                    composing={showNewPrompt}
+                    onSelect={selectPrompt}
+                  />
+                )}
 
-                {activeTab === "lists" &&
-                  filteredLists.map((entry) => (
-                    <RailRow
-                      key={entry.id}
-                      title={entry.name}
-                      preview={(entry.items[0] ?? "").replace(/\s+/g, " ").trim()}
-                      badge={String(entry.items.length)}
-                      selected={!showNewList && entry.id === selectedListId}
-                      current={entry.id === selectedListId}
-                      dirty={listDrafts.has(entry.id)}
-                      leading={
-                        pinnedListIds.includes(entry.id) ? (
-                          <HugeiconsIcon icon={BookmarkIcon} className="size-3 shrink-0 fill-primary text-primary" />
-                        ) : null
-                      }
-                      onSelect={() => {
-                        setShowNewList(false);
-                        setSelectedListId(entry.id);
-                      }}
-                    />
-                  ))}
+                {activeTab === "lists" && (
+                  <RailRows
+                    entries={filteredLists}
+                    drafts={listDrafts}
+                    pinnedIds={pinnedListIds}
+                    selectedId={selectedListId}
+                    composing={showNewList}
+                    onSelect={selectList}
+                  />
+                )}
 
                 {activeTab === "prompts" && filteredPrompts.length === 0 && (
                   <p className="px-2 py-6 text-center text-ui-11 text-muted-foreground/60">
