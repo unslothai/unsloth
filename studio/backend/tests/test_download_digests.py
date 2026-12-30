@@ -21,7 +21,7 @@ import core.inference.llama_cpp as lc
 from core.inference import cached_weight_sha, page_read_ahead
 from core.inference.llama_cpp import DamagedModelFile
 from hub.services import download_lifecycle
-from hub.utils import snapshot_reuse
+from hub.utils import download_digests, snapshot_reuse
 from hub.utils.download_manifest import ExpectedFile, write_manifest
 from hub.utils.download_registry import DownloadRegistry
 from utils.paths import storage_roots
@@ -41,6 +41,7 @@ def root(tmp_path, monkeypatch):
     monkeypatch.setattr(storage_roots, "studio_root", lambda: tmp_path / "studio")
     monkeypatch.setattr(snapshot_reuse, "_HASH_CHUNK", BLOCK)
     monkeypatch.setattr(snapshot_reuse, "_quiet_from", 0.0, raising = False)
+    monkeypatch.setattr(snapshot_reuse, "_left_off", {}, raising = False)
 
     def asked(*_a, **_k):
         raise AssertionError("asked the Hub")
@@ -74,7 +75,7 @@ def _model(
             try:
                 path.symlink_to(repo / "blobs" / digest)
             except OSError:
-                pytest.skip("no symlinks here")
+                pytest.skip(reason = "Windows without developer mode cannot make symlinks")
         else:
             path.write_bytes(data)
         expected.append(ExpectedFile(name, len(data), digest))
@@ -161,8 +162,8 @@ def read_bytes(monkeypatch):
     opened = page_read_ahead._open_shared
 
     class File:
-        def __init__(self, path):
-            self._file = opened(path)
+        def __init__(self, path, **kwargs):
+            self._file = opened(path, **kwargs)
 
         def __getattr__(self, name):
             return getattr(self._file, name)
@@ -202,7 +203,7 @@ def test_a_load_through_the_real_folder_of_a_linked_cache_finds_them(root, tmp_p
     try:
         (tmp_path / "linked").symlink_to(root, target_is_directory = True)
     except OSError:
-        pytest.skip("no symlinks here")
+        pytest.skip(reason = "Windows without developer mode cannot make symlinks")
     _finish_download(tmp_path / "linked")
     _wait_for_digests()
     monkeypatch.setattr(snapshot_reuse, "file_digest", lambda *a: pytest.fail("read again"))
@@ -288,6 +289,165 @@ def test_the_background_stops_for(root, read_bytes, how):
     _wait_for_digests()
     assert read_bytes.total == BLOCK
     assert not snapshot_reuse._load_digest_cache()
+
+
+@pytest.fixture
+def held(root, read_bytes):
+    """The background has read one block of the first file and waits."""
+    snapshot = _model(root)
+    read_bytes.held = True
+    registry = _finish_download(root)
+    assert read_bytes.at.wait(30)
+    read_bytes.held = False
+    return snapshot, registry
+
+
+def _until(condition):
+    end = time.monotonic() + 30
+    while not condition():
+        assert time.monotonic() < end
+        time.sleep(0.005)
+
+
+@pytest.mark.parametrize("what", ["chat", "training", "media"])
+def test_the_background_waits_while_studio_works(monkeypatch, read_bytes, held, what):
+    from core.inference import diffusion_gc_settle
+
+    snapshot, _ = held
+    working = threading.Event()
+    working.set()
+    if what == "media":
+        monkeypatch.setattr(diffusion_gc_settle, "work_in_flight", working.is_set)
+    else:
+        monkeypatch.setattr(page_read_ahead, f"_{what}_needs_the_pc", working.is_set)
+    read_bytes.go.set()
+    _until(lambda: snapshot_reuse._left_off)
+    time.sleep(0.5)
+    assert read_bytes.total == BLOCK
+    working.clear()
+    _wait_for_digests()
+    size = sum((snapshot / n).stat().st_size for n in NAMES)
+    assert size <= read_bytes.total <= size + BLOCK
+    known = snapshot_reuse._load_digest_cache().values()
+    assert sorted(known) == sorted(
+        hashlib.sha256((snapshot / n).read_bytes()).hexdigest() for n in NAMES
+    )
+
+
+def test_two_loads_take_over_at_once(read_bytes, held):
+    snapshot, _ = held
+    path = snapshot / NAMES[0]
+    got = []
+    loads = [
+        threading.Thread(
+            target = lambda: got.append(snapshot_reuse.cached_file_digest(path, "sha256")[0])
+        )
+        for _ in range(2)
+    ]
+    for load in loads:
+        load.start()
+    _until(lambda: snapshot_reuse._callers == 2)
+    read_bytes.go.set()
+    for load in loads:
+        load.join(30)
+    assert got == [hashlib.sha256(path.read_bytes()).hexdigest()] * 2
+    _wait_for_digests()
+
+
+@pytest.mark.parametrize("by", ["load", "background"])
+def test_a_half_read_file_that_was_replaced_is_read_from_its_start(
+    monkeypatch, read_bytes, held, by
+):
+    snapshot, _ = held
+    path = snapshot / NAMES[0]
+    working = threading.Event()
+    working.set()
+    monkeypatch.setattr(page_read_ahead, "_chat_needs_the_pc", working.is_set)
+    read_bytes.go.set()
+    _until(lambda: snapshot_reuse._left_off)
+    before = path.stat()
+    new = path.with_name("new")
+    new.write_bytes(os.urandom(before.st_size))
+    os.utime(new, ns = (before.st_atime_ns, before.st_mtime_ns))
+    os.replace(new, path)
+    right = hashlib.sha256(path.read_bytes()).hexdigest()
+    if by == "load":
+        assert snapshot_reuse.cached_file_digest(path, "sha256")[0] == right
+    working.clear()
+    _wait_for_digests()
+    assert snapshot_reuse.cached_file_digest(path, "sha256", compute = False)[0] == right
+
+
+def test_a_digest_is_stored_only_for_the_file_that_was_there_all_along(root, tmp_path):
+    path = tmp_path / "file"
+    path.write_bytes(os.urandom(4 * BLOCK))
+    before = path.stat()
+    new = tmp_path / "new"
+    new.write_bytes(os.urandom(4 * BLOCK))
+    os.utime(new, ns = (before.st_atime_ns, before.st_mtime_ns))
+
+    def replace(done, size):
+        if done == size:
+            path.rename(tmp_path / "old")
+            new.rename(path)
+
+    snapshot_reuse.cached_file_digest(path, "sha256", progress = replace)
+    assert not snapshot_reuse._load_digest_cache()
+
+
+def test_a_new_download_of_the_same_files_stops_the_background(read_bytes, held):
+    _, registry = held
+    key = f"{REPO.lower()}::{VARIANT.lower()}"
+    assert registry.claim(key, "http", repo_type = "model", repo_id = REPO, variant = VARIANT)[0]
+    read_bytes.go.set()
+    _wait_for_digests()
+    assert read_bytes.total == BLOCK
+    assert not snapshot_reuse._load_digest_cache()
+
+
+def test_a_delete_right_after_the_download_finds_the_background(root, monkeypatch):
+    _model(root)
+    registry = DownloadRegistry()
+    known = []
+    finish = registry.set_job
+
+    def set_job(key, state, *a):
+        known.append(len(download_digests._jobs))
+        finish(key, state, *a)
+
+    monkeypatch.setattr(registry, "set_job", set_job)
+    monkeypatch.setattr(download_digests, "_digest", lambda job: job.stop.wait(30))
+    _finish_download(root, registry)
+    assert known == [1]
+    assert registry.begin_delete(REPO, VARIANT)
+    _wait_for_digests()
+
+
+def test_the_background_is_one_thread(root, monkeypatch):
+    monkeypatch.setattr(cached_weight_sha, "_READ_AHEAD_MIN_BYTES", 0)
+    _model(root)
+    names = set()
+    start = threading.Thread.start
+    monkeypatch.setattr(threading.Thread, "start", lambda self: names.add(self.name) or start(self))
+    _finish_download(root)
+    _wait_for_digests()
+    assert len(snapshot_reuse._load_digest_cache()) == len(NAMES)
+    assert "download-digests" in names and "weight-sha256-read" not in names
+
+
+def test_a_file_that_cannot_be_written_out_gets_no_record(root, monkeypatch, read_bytes):
+    snapshot = _model(root, names = NAMES[:1])
+
+    def fail(path):
+        raise OSError("no fsync here")
+
+    monkeypatch.setattr(snapshot_reuse, "_flush", fail)
+    _finish_download(root)
+    _wait_for_digests()
+    assert not snapshot_reuse._load_digest_cache()
+    total = read_bytes.total
+    _check(snapshot, NAMES[:1])
+    assert read_bytes.total == total
 
 
 def test_the_files_of_the_images_page_are_not_read(root, read_bytes):

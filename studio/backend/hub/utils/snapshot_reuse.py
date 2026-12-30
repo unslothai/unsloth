@@ -82,6 +82,7 @@ def file_digest(
     cancel: Optional[Callable[[], bool]] = None,
     progress: Optional[Callable[[int, int], None]] = None,
     position: Optional[_Position] = None,
+    ahead: bool = True,
 ) -> str:
     """progress gets (bytes done, bytes in all) after each block."""
     from core.inference.cached_weight_sha import read_blocks
@@ -98,7 +99,7 @@ def file_digest(
         progress(position.done, size)
     with _open_shared(str(path)) as f:
         f.seek(position.done)
-        with contextlib.closing(read_blocks(f, _HASH_CHUNK)) as blocks:
+        with contextlib.closing(read_blocks(f, _HASH_CHUNK, ahead)) as blocks:
             for chunk in blocks:
                 if cancel is not None and cancel():
                     raise HashCancelled(path)
@@ -216,6 +217,8 @@ def cached_file_digest(
         return None, 0
     if (after.st_size, after.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
         return None, st.st_size - known
+    if _digest_cache_key(path, kind, after) != key:
+        return digest, st.st_size - known
     if learned is None:
         _remember_digests({key: digest})
     else:
@@ -240,31 +243,39 @@ def _before_background(key: str) -> Iterator[Optional[_Position]]:
             _quiet_from = time.monotonic() + 1
 
 
-def digest_in_background(path: Path, stopped: Callable[[], bool]) -> None:
+def digest_in_background(path: Path, stopped: Callable[[], bool], busy: Callable[[], bool]) -> None:
     """Stores the sha256 of a new file unless a caller of cached_file_digest does it first."""
     global _background_key
     while not stopped():
+        quiet = not busy()
+        try:
+            st = os.stat(path)
+        except OSError:
+            return
+        key = _digest_cache_key(path, "sha256", st)
         with _turn:
-            if _callers or time.monotonic() < _quiet_from:
+            if not quiet or _callers or time.monotonic() < _quiet_from:
                 _turn.wait(0.2)
                 continue
-            try:
-                st = os.stat(path)
-            except OSError:
-                return
-            key = _digest_cache_key(path, "sha256", st)
-            if key in _load_digest_cache():
-                return
+        if key in _load_digest_cache():
+            return
+        with _turn:
+            if _callers:
+                continue
             position = _left_off.pop(key, None) or _Position()
             _left_off.clear()
             _background_key = key
-        learned: dict = {}
+        digest = None
         left = False
         try:
-            digest = file_digest(path, "sha256", lambda: _callers or stopped(), None, position)
+            digest = file_digest(
+                path,
+                "sha256",
+                lambda: _callers or stopped() or busy(),
+                position = position,
+                ahead = False,
+            )
             left = _digest_cache_key(path, "sha256", os.stat(path)) == key
-            if left:
-                learned[key] = digest
         except HashCancelled:
             left = not stopped()
         except OSError:
@@ -275,26 +286,24 @@ def digest_in_background(path: Path, stopped: Callable[[], bool]) -> None:
                 if left:
                     _left_off[key] = position
                 _turn.notify_all()
-        if learned:
+        if digest is None and left:
+            continue
+        if left:
             # A load may name the file through the real folder of a linked cache.
             real = Path(os.path.realpath(path.parent)) / path.name
             with contextlib.suppress(OSError):
                 _flush(path)
-                learned[_digest_cache_key(real, "sha256", st)] = digest
-                _remember_digests(learned)
-        if learned or not left:
-            with _turn:
-                _left_off.pop(key, None)
-            return
+                _remember_digests({key: digest, _digest_cache_key(real, "sha256", st): digest})
+                with _turn:
+                    _left_off.pop(key, None)
+        return
 
 
 def _flush(path: Path) -> None:
     """The bytes hashed may still be only in RAM: a record must not outlive them in a power cut."""
-    fd = os.open(path, os.O_RDWR if os.name == "nt" else os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    from core.inference.page_read_ahead import _open_shared
+    with _open_shared(str(path), flush = True) as f:
+        os.fsync(f.fileno())
 
 
 def repo_cache_dir(

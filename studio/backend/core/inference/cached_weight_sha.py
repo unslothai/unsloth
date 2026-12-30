@@ -146,7 +146,11 @@ def read_ahead_enabled() -> bool:
     return (os.environ.get(ENV_READ_AHEAD) or "").strip().lower() not in ("0", "false", "no", "off")
 
 
-def read_blocks(handle, block: int):
+def read_blocks(
+    handle,
+    block: int,
+    ahead: bool = True,
+):
     """Yields an unbuffered file's blocks, each valid until the next. Reads can overlap hashing: both release the GIL."""
     if hasattr(os, "posix_fadvise"):
         try:
@@ -182,7 +186,11 @@ def read_blocks(handle, block: int):
             full.put((exc, 0))
 
     worker = None
-    if read_ahead_enabled() and os.fstat(handle.fileno()).st_size >= _READ_AHEAD_MIN_BYTES:
+    if (
+        ahead
+        and read_ahead_enabled()
+        and os.fstat(handle.fileno()).st_size >= _READ_AHEAD_MIN_BYTES
+    ):
         worker = threading.Thread(target = _reader, name = "weight-sha256-read", daemon = True)
         try:
             worker.start()

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from collections import deque
 from typing import Optional
@@ -44,7 +45,11 @@ def digest_download_soon(repo_id: str, variant: Optional[str], hub_cache: Option
             _jobs.clear()
 
 
-def stop_digests(repo_id: Optional[str] = None, variant: Optional[str] = None) -> None:
+def stop_digests(
+    repo_id: Optional[str] = None,
+    variant: Optional[str] = None,
+    wait: bool = True,
+) -> None:
     """Windows cannot remove a folder while a file in it is open, so wait for the block being read."""
     with _lock:
         jobs = [
@@ -56,7 +61,7 @@ def stop_digests(repo_id: Optional[str] = None, variant: Optional[str] = None) -
         for job in jobs:
             job.stop.set()
         running = _jobs[0] if _jobs and _jobs[0] in jobs else None
-    if running is not None and os.name == "nt":
+    if wait and running is not None and os.name == "nt":
         running.ended.wait(1)
 
 
@@ -74,6 +79,16 @@ def _work() -> None:
             with _lock:
                 _jobs.popleft()
             job.ended.set()
+
+
+def _busy() -> bool:
+    """A chat, training, a model load or an image or video job goes first. Only asks modules already imported."""
+    from core.inference import page_read_ahead
+
+    if page_read_ahead._busy():
+        return True
+    media = sys.modules.get("core.inference.diffusion_gc_settle")
+    return media is not None and (media.work_in_flight() > 0 or media._busy())
 
 
 def _digest(job: _Job) -> None:
@@ -94,4 +109,4 @@ def _digest(job: _Job) -> None:
             and ".gguf" in item.path.lower()
             and expected_path_is_safe(item.path)
         ):
-            digest_in_background(snapshot / record.commit_hash / item.path, job.stop.is_set)
+            digest_in_background(snapshot / record.commit_hash / item.path, job.stop.is_set, _busy)

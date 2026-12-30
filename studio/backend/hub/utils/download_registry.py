@@ -1514,6 +1514,9 @@ class DownloadRegistry:
                 self._generations[key] = generation
                 self._attempts[key] = self._attempts.get(key, 1) + 1
             previous = self._metadata.get(key) if current in _ACTIVE_STATES else None
+            if repo_type == "model" and owner is None:
+                # Windows cannot replace a file that is open.
+                download_digests.stop_digests(repo, variant_from_key(key), wait = False)
             self._jobs[key] = DownloadState("running")
             self._repo_active.setdefault(repo, active).add(key)
             if repo_type and repo_id:

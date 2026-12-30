@@ -637,6 +637,12 @@ def finalize_worker_exit(
                 forget()
             except Exception:
                 logger.debug("audio.cpp resolve cache was not cleared", exc_info = True)
+            # Queued before a delete can be accepted, so that a delete always finds and stops it.
+            download_digests.digest_download_soon(
+                repo_id,
+                download_registry.variant_from_key(key),
+                metadata.hub_cache if metadata is not None else None,
+            )
         registry.set_job(key, "complete")
         # /v1 resolves from a cached scan; models only, so dataset ids don't become local models.
         if repo_type == "model":
@@ -652,11 +658,6 @@ def finalize_worker_exit(
                 warm_index_soon()
             except Exception:
                 pass
-            download_digests.digest_download_soon(
-                repo_id,
-                download_registry.variant_from_key(key),
-                metadata.hub_cache if metadata is not None else None,
-            )
         if transport == download_registry.TRANSPORT_HTTP:
             registry.update_job_transport(key, download_registry.TRANSPORT_HTTP)
         if stderr_text:
