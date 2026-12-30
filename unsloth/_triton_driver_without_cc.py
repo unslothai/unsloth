@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Triton's CUDA helper (cuda_utils, backends/nvidia/driver.c of Triton 3.7 and later) in Python: Triton compiles it once
-per PC, which fails without a C compiler. Standard library only: Studio loads torch_native_fallback.py by path."""
+"""Triton's CUDA helper (cuda_utils, backends/nvidia/driver.c of Triton 3.7 and later) in Python. Triton compiles it once
+per PC. That fails without a C compiler, and Windows Smart App Control can refuse the result. Standard library only:
+Studio loads torch_native_fallback.py by path."""
 
 import ctypes
 import functools
+import hashlib
+import operator
 import struct
 import subprocess
 import sys
@@ -14,6 +17,16 @@ import types
 __all__ = ["serve_without_compiler"]
 
 _MARK = "_unsloth_without_cc"
+# sha256 of each driver.c the tests compare this file with. Triton keeps to its own helper for any other.
+KNOWN = {
+    "835f068cf517d237": "triton 3.7.0 3.7.1",
+    "c32586d1814fc677": "triton 3.8.0",
+    "8494e9979949da12": "triton 3.9.0",
+    "d219816a966d5d26": "triton-windows 3.7.0.post26",
+    "e10b0ca2dc49c346": "triton-windows 3.7.1.post27",
+    "6187bc02b7fee502": "triton-windows 3.8.0.post28 3.8.0.post29",
+    "510db77e75a90815": "triton-windows 3.9.0.post30",
+}
 _CLUSTER, _SPREAD, _PDL, _COOPERATIVE, _SHARED_MODE = 4, 5, 6, 2, 18  # CUlaunchAttribute ids
 ARG_CONSTEXPR, ARG_KERNEL, ARG_TUPLE = 0, 1, 2
 _INTS = {
@@ -45,9 +58,9 @@ class _Config(ctypes.Structure):
 
 @functools.lru_cache(maxsize = None)
 def _cuda():
-    cuda = ctypes.CDLL("libcuda.so.1")
-    P, I, U = ctypes.c_void_p, ctypes.c_int, ctypes.c_uint
-    cuda.cuLaunchKernel.argtypes = [P, U, U, U, U, U, U, U, P, P, P]
+    cuda = ctypes.CDLL("nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1")
+    P, I = ctypes.c_void_p, ctypes.c_int
+    cuda.cuLaunchKernelEx.argtypes = [P, P, P, P]
     cuda.cuModuleLoadData.argtypes = [P, ctypes.c_char_p]
     cuda.cuModuleGetFunction.argtypes = [P, P, ctypes.c_char_p]
     cuda.cuModuleUnload.argtypes = [P]
@@ -229,9 +242,9 @@ class PyKernelArg:
 
 
 class _Signature:
-    """How the arguments of one kernel are packed. A launch takes a buffer from `free`, as another thread may launch too."""
+    """How the arguments of one kernel are packed. A launch takes a slot from `free`, as another thread may launch too."""
 
-    __slots__ = ("kinds", "plain", "packer", "offsets", "size", "free")
+    __slots__ = ("kinds", "pointers", "others", "pick", "packer", "offsets", "free")
 
     def __init__(self, types_):
         self.kinds = []
@@ -259,13 +272,54 @@ class _Signature:
         pad = -at % 8
         self.offsets += [at + pad, at + pad + 8]
         self.packer = struct.Struct("<" + "".join(codes) + (f"{pad}x" if pad else "") + "QQ")
-        self.size, self.free, self.plain = self.packer.size, [], None
+        self.pointers = [i for i, kind in enumerate(self.kinds) if kind == "P"]
+        convert = {"bf16": _bf16, "map": operator.attrgetter("data")}
+        self.others = [(i, convert[k]) for i, k in enumerate(self.kinds) if k in convert]
+        self.free, self.pick = [], None
 
-    def buffer(self):
-        raw = ctypes.create_string_buffer(self.size + 64)
-        shift = -ctypes.addressof(raw) % 64
-        base = ctypes.addressof(raw) + shift
-        return raw, shift, (ctypes.c_void_p * len(self.offsets))(*(base + o for o in self.offsets))
+    def choose(self, annotations):
+        """How to take the kernel's own arguments out of a call: the constants are compiled in."""
+        keep = [i for i, a in enumerate(annotations) if a.type == ARG_KERNEL]
+        if any(a.type == ARG_TUPLE for a in annotations):
+            self.pick = functools.partial(_flatten, annotations)
+        elif len(keep) > 1:
+            self.pick = operator.itemgetter(*keep)
+        else:
+            self.pick = lambda args: [args[i] for i in keep]
+        return self.pick
+
+    def slot(self):
+        slot = _Slot()
+        size = self.packer.size
+        raw = ctypes.create_string_buffer(size + 64)
+        slot.shift = -ctypes.addressof(raw) % 64
+        base = ctypes.addressof(raw) + slot.shift
+        params = (ctypes.c_void_p * len(self.offsets))(*(base + o for o in self.offsets))
+        slot.raw, slot.params, slot.grid = raw, ctypes.addressof(params), None
+        slot.keep = (params,)
+        return slot
+
+
+class _Slot:
+    __slots__ = ("raw", "shift", "params", "grid", "config", "keep")
+
+    def set_grid(self, grid):
+        x, y, z, stream, cooperative, pdl, (warps, ctas, shared) = grid
+        wanted = []
+        if shared > 228 * 1024:
+            wanted.append((_SHARED_MODE, (3,)))
+        if pdl:
+            wanted.append((_PDL, (1,)))
+        if cooperative:
+            wanted.append((_COOPERATIVE, (1,)))
+        if ctas != 1:
+            wanted += [(_CLUSTER, (ctas, 1, 1)), (_SPREAD, (1,))]
+        attributes = (_Attribute * len(wanted))(*(_Attribute(i, 0, v) for i, v in wanted))
+        config = _Config(
+            (x * ctas, y, z), (32 * warps, 1, 1), shared, stream, attributes, len(wanted)
+        )
+        self.keep = self.keep[0], attributes, config
+        self.config, self.grid = ctypes.addressof(config), grid
 
 
 def build_signature_metadata(signature):
@@ -283,6 +337,7 @@ def _pointer(value):
         raise TypeError("Pointer argument must be either uint64 or have data_ptr method") from None
     if not address or getattr(value, "is_cuda", False):
         return address
+    _ensure_context()
     out = ctypes.c_uint64()  # pinned host memory has an address of its own on the card
     code = _cuda().cuPointerGetAttribute(ctypes.byref(out), 3, address)
     if code == 1:
@@ -304,82 +359,60 @@ def _wrap(kind, value):
     return value - (1 << bits) if kind.islower() and value >> (bits - 1) else value
 
 
-def _flatten(annotations, args, out):
+def _flatten(annotations, args):
+    out = []
     for annotation, value in zip(annotations, args):
         if annotation.type == ARG_KERNEL:
             out.append(value)
         elif annotation.type == ARG_TUPLE:
-            _flatten(annotation.nested_tuple, value, out)
+            out += _flatten(annotation.nested_tuple, value)
+    return out
 
 
 def launch(
     x, y, z, stream, function, cooperative, pdl, kernel, metadata, enter, leave, scratch, profile, annotations, signature, args
 ):  # fmt: skip
-    _ensure_context()
     if enter is not None:
         enter(metadata)
-    if signature.plain is None:
-        signature.plain = (
-            [i for i, a in enumerate(annotations) if a.type == ARG_KERNEL]
-            if all(a.type != ARG_TUPLE for a in annotations) else False
-        )  # fmt: skip
-    if signature.plain is False:
-        flat = []
-        _flatten(annotations, args, flat)
-    else:
-        flat = [args[i] for i in signature.plain]
-    for i, kind in enumerate(signature.kinds):
-        if kind == "P":
-            flat[i] = _pointer(flat[i])
-        elif kind == "bf16":
-            flat[i] = _bf16(flat[i])
-        elif kind == "map":
-            flat[i] = flat[i].data
+    pick = signature.pick or signature.choose(annotations)
+    flat = [
+        *pick(args),
+        0 if scratch is None else _pointer(scratch),
+        0 if profile is None else _pointer(profile),
+    ]
+    for i in signature.pointers:
+        value = flat[i]
+        flat[i] = value.data_ptr() if getattr(value, "is_cuda", False) else _pointer(value)
+    for i, convert in signature.others:
+        flat[i] = convert(flat[i])
+    free = signature.free
     try:
-        raw, shift, params = held = signature.free.pop()
+        slot = free.pop()
     except IndexError:
-        raw, shift, params = held = signature.buffer()
-    tail = (_pointer(scratch), _pointer(profile))
+        slot = signature.slot()
     try:
-        signature.packer.pack_into(raw, shift, *flat, *tail)
+        signature.packer.pack_into(slot.raw, slot.shift, *flat)
     except (struct.error, OverflowError):
-        flat = [
-            v if k in ("P", "bf16", "map") else _wrap(k, v) for k, v in zip(signature.kinds, flat)
-        ]
-        signature.packer.pack_into(raw, shift, *flat, *tail)
-    warps, ctas, shared = kernel
+        for i, kind in enumerate(signature.kinds):
+            if kind not in ("P", "bf16", "map"):
+                flat[i] = _wrap(kind, flat[i])
+        signature.packer.pack_into(slot.raw, slot.shift, *flat)
     if x * y * z > 0:
-        if ctas == 1 and not pdl and not cooperative and shared <= 228 * 1024:
-            code = _cuda().cuLaunchKernel(
-                function, x, y, z, 32 * warps, 1, 1, shared, stream, params, None
-            )
-        else:
-            code = _launch_with_attributes(
-                x, y, z, stream, function, cooperative, pdl, warps, ctas, shared, params
-            )
-        _check(code)
-    signature.free.append(held)
+        grid = x, y, z, stream, cooperative, pdl, kernel
+        if slot.grid != grid:
+            slot.set_grid(grid)
+        if kernel[1] == 16:
+            _check(_cuda().cuFuncSetAttribute(function, 14, 1))
+        launch_kernel = _cuda().cuLaunchKernelEx
+        code = launch_kernel(slot.config, function, slot.params, None)
+        if code == 201:  # this thread has no CUDA context yet
+            _ensure_context()
+            code = launch_kernel(slot.config, function, slot.params, None)
+        if code:
+            _check(code)
+    free.append(slot)
     if leave is not None:
         leave(metadata)
-
-
-def _launch_with_attributes(
-    x, y, z, stream, function, cooperative, pdl, warps, ctas, shared, params
-):
-    wanted = []
-    if shared > 228 * 1024:
-        wanted.append((_SHARED_MODE, (3,)))
-    if pdl:
-        wanted.append((_PDL, (1,)))
-    if cooperative:
-        wanted.append((_COOPERATIVE, (1,)))
-    if ctas != 1:
-        wanted += [(_CLUSTER, (ctas, 1, 1)), (_SPREAD, (1,))]
-    if ctas == 16:
-        _check(_cuda().cuFuncSetAttribute(function, 14, 1))
-    attributes = (_Attribute * len(wanted))(*(_Attribute(i, 0, v) for i, v in wanted))
-    config = _Config((x * ctas, y, z), (32 * warps, 1, 1), shared, stream, attributes, len(wanted))
-    return _cuda().cuLaunchKernelEx(ctypes.byref(config), ctypes.c_void_p(function), params, None)
 
 
 def _module():
@@ -395,9 +428,15 @@ def _module():
     return module
 
 
+def _key(source):
+    source = source.encode() if isinstance(source, str) else source
+    return hashlib.sha256(source.replace(b"\r\n", b"\n")).hexdigest()[:16]
+
+
 def serve_without_compiler():
-    """Triton still compiles its helper where it can; where that fails it gets the one above. True when it may."""
-    if not sys.platform.startswith("linux"):
+    """Triton still compiles its helper where it can; where that fails, or Windows refuses the result, it gets the one
+    above. True when it may."""
+    if sys.platform != "win32" and not sys.platform.startswith("linux"):
         return False
     try:
         from triton.runtime import build
@@ -410,20 +449,24 @@ def serve_without_compiler():
         return original is not None
 
     @functools.wraps(original)
-    def compile_module(*args, **kwargs):
+    def compile_module(src, *args, **kwargs):
         try:
-            return original(*args, **kwargs)
-        except (OSError, RuntimeError, subprocess.CalledProcessError):
-            name = kwargs.get(
-                "name",
-                args[2 if entry == "_compile_so" and len(args) > 2 else 1]
-                if len(args) > 1
-                else None,
-            )
-            if name != "cuda_utils" or not kwargs.get("load_module", True):
+            return original(src, *args, **kwargs)
+        except (OSError, RuntimeError, ImportError, subprocess.CalledProcessError):
+            place = 1 if entry == "_compile_so" else 0  # after src_path
+            name = kwargs.get("name", args[place] if len(args) > place else None)
+            if (
+                name != "cuda_utils"
+                or not kwargs.get("load_module", True)
+                or _key(src) not in KNOWN
+            ):
                 raise
             return _module()
 
     setattr(compile_module, _MARK, True)
     setattr(build, entry, compile_module)
+    # Triton 3.7's driver has its own reference to it.
+    driver = sys.modules.get("triton.backends.nvidia.driver")
+    if getattr(driver, entry, None) is original:
+        setattr(driver, entry, compile_module)
     return True
