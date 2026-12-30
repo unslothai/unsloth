@@ -102,7 +102,7 @@ def _run_synthesis(monkeypatch, *, synthesis, recovery) -> dict:
             return synthesis
         if phase == "synthesis_recovery":
             return recovery
-        return "not json", "", "stop", None
+        return "not json", "", "stop", {"prompt_tokens": 70, "completion_tokens": 7}
 
     monkeypatch.setattr(supervisor, "_stream_completion", fake_stream_completion)
     asyncio.run(supervisor._research(claimed))
@@ -151,6 +151,7 @@ def test_account_counts_only_the_delivered_report(
     # A fork drops researchRunId, so synthesis counts must stay out of context calibration.
     copy = studio_db.get_chat_message("copy", "a")
     assert "contextUsage" not in copy["metadata"]
+    assert copy["metadata"]["researchUsage"] == message["metadata"]["researchUsage"]
     check_usage()
     studio_db.delete_chat_threads(["copy", "thread-1"])
     check_usage()

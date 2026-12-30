@@ -293,7 +293,7 @@ def test_event_stream_verbs_do_not_share_one_operation_id():
     assert list(operations) == ["post"]
 
 
-def test_report_usage_names_the_model_that_answered_a_routed_request(research_home, monkeypatch):
+def test_report_usage_names_the_model_that_answered(research_home, monkeypatch):
     from core import research_runs as worker
 
     _create()
@@ -303,13 +303,14 @@ def test_report_usage_names_the_model_that_answered_a_routed_request(research_ho
 
     async def lines(self):
         yield 'data: {"model":"vendor/real","choices":[{"delta":{"content":"report"}}]}'
-        yield 'data: {"model":"vendor/real","choices":[],"usage":{"prompt_tokens":8,"prompt_tokens_details":{"cached_tokens":6}}}'
+        yield 'data: {"choices":[],"usage":{"prompt_tokens":8,"prompt_tokens_details":{"cached_tokens":6}}}'
         yield "data: [DONE]"
+
+    response = asyncio.run(worker.httpx.AsyncClient().send(None, stream = True))
+    monkeypatch.setattr(type(response), "aiter_lines", lines)
 
     def usage(inference):
         run["config"]["inferenceRequest"] = inference
-        response = asyncio.run(worker.httpx.AsyncClient().send(None, stream = True))
-        monkeypatch.setattr(type(response), "aiter_lines", lines)
         return asyncio.run(
             supervisor._stream_completion(
                 run, [{"role": "user", "content": "q"}], phase = "synthesis", report_progress = False
@@ -323,4 +324,7 @@ def test_report_usage_names_the_model_that_answered_a_routed_request(research_ho
         "externalModel": "openrouter/auto",
     }
     assert usage(routed) == {"prompt_tokens": 8, "cached_tokens": 6, "model": "vendor/real"}
-    assert usage({"model": "local-model"}) == {"prompt_tokens": 8, "cached_tokens": 6}
+    anthropic_style = {"prompt_tokens": 8, "cache_read_input_tokens": 6}
+    assert worker._normalize_completion_usage(anthropic_style)["cached_tokens"] == 6
+    # Chat replies are saved under the served id, not the path or quant a request names.
+    assert usage({"model": "/models/real.gguf"})["model"] == "vendor/real"

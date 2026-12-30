@@ -1112,13 +1112,15 @@ def _normalize_completion_usage(raw: Any) -> dict[str, int] | None:
             usage[key] = int(value)
     details = raw.get("prompt_tokens_details")
     cached = details.get("cached_tokens") if isinstance(details, dict) else None
+    if cached is None:
+        cached = raw.get("cache_read_input_tokens")
     if usage and isinstance(cached, (int, float)) and cached:
         usage["cached_tokens"] = int(cached)
     return usage or None
 
 
 def _completion_hit_context_wall(
-    usage: dict[str, int] | None,
+    usage: dict[str, Any] | None,
     *,
     requested_max_tokens: int,
     context_length: int | None = None,
@@ -1136,7 +1138,7 @@ def _completion_hit_context_wall(
 
 
 def _synthesis_length_limit_error(
-    usage: dict[str, int] | None,
+    usage: dict[str, Any] | None,
     *,
     requested_max_tokens: int,
     inference: dict[str, Any] | None = None,
@@ -1926,18 +1928,18 @@ class _ReportDraft(NamedTuple):
     reason: str = ""
 
 
-def _report_model_id(run: dict) -> str:
+def _report_usage(run: dict, usage: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not usage:
+        return None
     inference = _run_inference_request(run)
-    if _external_provider_run(inference):
-        return inference.get("externalModel") or inference.get("model") or ""
-    model = inference.get("model") or run["config"].get("model") or ""
-    # Research pins the local quant for routing. Account groups replies by checkpoint.
-    repo, pinned, _ = model.partition(":")
-    if pinned and "/" in repo:
-        from hub.utils.paths import is_valid_repo_id
-        if is_valid_repo_id(repo):
-            return repo
-    return model
+    return {
+        # Prefer the served id, as chat replies do: a request can name a route, a path or a quant.
+        "modelId": usage.get("model") or inference.get("externalModel") or inference.get("model"),
+        "promptTokens": usage.get("prompt_tokens"),
+        "completionTokens": usage.get("completion_tokens"),
+        "totalTokens": usage.get("total_tokens"),
+        "cachedTokens": usage.get("cached_tokens"),
+    }
 
 
 def _update_assistant(
@@ -1947,7 +1949,6 @@ def _update_assistant(
     sources: list[dict] | None = None,
     reasoning: str = "",
     completion_worker_id: str | None = None,
-    synthesis_usage: dict[str, Any] | None = None,
 ) -> None:
     if account_is_retired():
         return
@@ -1994,18 +1995,6 @@ def _update_assistant(
             }
         )
     metadata = dict(existing.get("metadata") or {})
-    # The report prompt is not the chat context, even on a detached fork. Keep any
-    # handoff's usage intact and remove provisional counts if cancellation wins.
-    if status == "completed" and synthesis_usage:
-        metadata["researchUsage"] = {
-            "modelId": synthesis_usage.get("model") or _report_model_id(run),
-            "promptTokens": synthesis_usage.get("prompt_tokens"),
-            "completionTokens": synthesis_usage.get("completion_tokens"),
-            "totalTokens": synthesis_usage.get("total_tokens"),
-            "cachedTokens": synthesis_usage.get("cached_tokens"),
-        }
-    else:
-        metadata.pop("researchUsage", None)
     metadata.update(
         {
             "researchRunId": run["id"],
@@ -2276,7 +2265,12 @@ class ResearchSupervisor:
         return _report_under_notice(draft.text, "Incomplete report.", reason)
 
     async def _finish_terminal(
-        self, run_id: str, status: str, error: str | None, report: str
+        self,
+        run_id: str,
+        status: str,
+        error: str | None,
+        report: str,
+        report_usage: dict[str, Any] | None = None,
     ) -> str | None:
         """Raises rather than overwrite an expired lease."""
         deadline = time.monotonic() + _TERMINAL_WRITE_DEADLINE_SECONDS
@@ -2289,6 +2283,7 @@ class ResearchSupervisor:
                     status,
                     error,
                     {"report": report} if report else None,
+                    report_usage = report_usage,
                 )
             except sqlite3.OperationalError as exc:
                 if not is_sqlite_busy_error(exc) or time.monotonic() >= deadline:
@@ -2955,9 +2950,6 @@ class ResearchSupervisor:
                             )
                             if normalized_usage is not None:
                                 usage = normalized_usage
-                                timings = chunk.get("timings")
-                                if isinstance(timings, dict) and timings.get("cache_n"):
-                                    usage.setdefault("cached_tokens", int(timings["cache_n"]))
                             if isinstance(chunk.get("model"), str) and chunk["model"]:
                                 response_model = chunk["model"]
                             choice = chunk.get("choices", [{}])[0]
@@ -3025,7 +3017,7 @@ class ResearchSupervisor:
                                 exc_info = True,
                             )
             await flush_progress()
-            if usage and response_model and _external_provider_run(inference):
+            if usage and response_model:
                 usage = {**usage, "model": response_model}
             return report, reasoning, finish_reason, usage
         # The flush below would fail without writing for these.
@@ -4759,9 +4751,10 @@ class ResearchSupervisor:
             sources,
             reasoning,
             self.worker_id,
-            synthesis_usage = synthesis_usage,
         )
-        actual_status = await self._finish_terminal(run["id"], "completed", None, report)
+        actual_status = await self._finish_terminal(
+            run["id"], "completed", None, report, _report_usage(run, synthesis_usage)
+        )
         if actual_status is None:
             raise LeaseLost()
         run = await asyncio.to_thread(db.get_run, run["id"])
