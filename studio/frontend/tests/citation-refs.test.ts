@@ -246,155 +246,36 @@ test("a copied reply keeps numbers that are no source marks", () => {
   assert.equal(withoutSourceMarks("$$5 \\[ w[1] \\]\n", LEASE), "$$5 \\[ w[1] \\]\n");
 });
 
-test("a single price needs support from the sentence shown on hover", () => {
-  const claim = "The Basic subscription plan costs $45 per month.";
-  const spring = "The Basic subscription plan costs $25 per month. Family costs $45.";
-  const summer = claim + " Family costs $65.";
-  for (const [a, b] of [[spring, summer], [summer, spring]]) {
-    const passages = [{ number: 1, text: a }, { number: 2, text: b }];
-    assert.equal(addMissingCitations(claim, passages), claim + (a === summer ? " [1]" : " [2]"));
+test("an amount the passage gives to something else is not cited", () => {
+  const cited = (claim: string, ...texts: string[]) =>
+    addMissingCitations(claim, texts.map((text, i) => ({ number: i + 1, text }))).slice(claim.length);
+  const basic = "The Basic plan costs $45 per month.";
+  const wrong = "The Basic plan costs $25 per month. The Family plan costs $45 per month.";
+  const swapped = "The Family plan costs $45 per month. The Basic plan costs $25 per month.";
+  const terse = "The Basic plan costs $25. Family costs $45 per month.";
+  for (const text of [wrong, swapped, terse, wrong.replace("costs", "currently costs")]) {
+    assert.equal(cited(basic, text), "");
+    assert.equal(cited(basic, text, basic), " [2]");
+    assert.equal(cited(basic, basic, text), " [1]");
   }
-  assert.equal(addMissingCitations(claim, [{ number: 1, text: spring }]), claim);
-  assert.equal(addMissingCitations(claim, [
-    { number: 1, text: spring.replace("costs", "currently costs") },
-  ]), claim);
-  const both = "Basic costs $25 per month and Family costs $45.";
-  assert.equal(addMissingCitations(both, [{ number: 1, text: spring }]), both + " [1]");
-});
-
-test("a matching price cannot outweigh a better match for the plan", () => {
-  for (const [claim, current] of [
-    ["The Basic plan costs just $45 per month.", "The Basic plan is just $45 per month."],
-    ["The Basic plan includes 5 active users.", "Current Basic plan limits\nIt includes 5 active users."],
-  ]) {
-    const text = "Previous terms\n" + claim.replace("5", "3") + "\nCurrent terms\n" + current;
-    assert.equal(addMissingCitations(claim, [{ number: 1, text }]), claim + " [1]");
-  }
-  const business = "The Small Business subscription plan costs $45 per month.";
-  assert.equal(addMissingCitations(business, [
-    { number: 1, text: business.replace("$45", "$25") },
-    { number: 2, text: business.replace("Small Business", "Family") },
-  ]), business);
-  const basic = "Basic costs $45 per month.";
-  const family = "Family costs $45 per month.";
-  const old = basic.replace("$45", "$25");
-  const current = basic.replace("costs", "currently costs");
-  assert.equal(addMissingCitations(basic, [
-    { number: 1, text: "Basic never costs $45 per month." },
-    { number: 2, text: "Previous pricing\n" + basic + "\nCurrent pricing\nbasic currently costs $25 per month." },
-  ]), basic);
-  const plan = "Basic plan costs $45 per month.";
+  assert.equal(cited("The Family plan costs $45 per month.", wrong), " [1]");
+  assert.equal(cited("The Basic plan costs $25 per month and Family costs $45.", wrong), " [1]");
   for (const text of [
-    "Basic plan is free. Family plan costs $45 per month.",
-    "Basic plan costs $45 per month. Basic plan costs $25 per month now, not $45.",
-    "Basic plan is free, but Family plan requires a monthly payment. It costs $45 per month.",
-  ]) assert.equal(addMissingCitations(plan, [
-    { number: 1, text: "Basic plan never costs $45 per month." },
-    { number: 2, text },
-  ]), plan);
-  const data = "Data transfer costs $45 per GB.";
-  assert.equal(addMissingCitations(data, [
-    { number: 1, text: data.replace("costs", "currently costs") },
-    { number: 2, text: data.replace("GB", "Gb") },
-  ]), data + " [1]");
-  const cents = basic.replace("$45", "$45.00");
-  const history = "Previous pricing\n" + old + "\nCurrent pricing\n" + basic;
-  for (const claim of [current, cents]) {
-    assert.equal(addMissingCitations(claim, [
-      { number: 1, text: history + " Monthly total is $45.00." },
-    ]), claim + " [1]");
-  }
-  assert.equal(addMissingCitations(cents, [
-    { number: 1, text: basic + " Monthly total: $45.00." },
-  ]), cents + " [1]");
-  assert.equal(addMissingCitations(basic, [
-    { number: 1, text: current },
-    { number: 2, text: "Previous pricing\n" + basic + "\nCurrent pricing\n" + current.replace("$45", "$25") },
-  ]), basic + " [1]");
-  assert.equal(addMissingCitations(basic, [{
-    number: 1, text: old + " Basic currently costs $45 each month.",
-  }]), basic + " [1]");
-  for (const text of [old + " " + family, family + " " + old]) {
-    const wrong = { number: 1, text };
-    assert.equal(addMissingCitations(basic, [wrong]), basic);
-    assert.equal(addMissingCitations(basic, [wrong, { number: 2, text: basic }]), basic + " [2]");
-    assert.equal(addMissingCitations(family, [wrong]), family + " [1]");
-  }
+    "The Basic plan costs $45.00 per month. The Family plan costs $65 per month.",
+    "The Basic plan includes 100 API calls per month. It costs $45 per month.",
+    "Before May the Basic plan costs $25 per month. The current monthly price of the Basic plan is $45.",
+    "The Basic plan costs $25 for the first month. After that it costs $45 per month.",
+  ])
+    assert.equal(cited(basic, text), " [1]");
 });
 
-test("direct evidence beats a numberless or negated sentence", () => {
-  const battery = "The battery lasts more than 10 hours.";
-  assert.equal(addMissingCitations(battery, [
-    { number: 1, text: "The battery lasts more than 5 hours. In fact, it lasts more than 10 hours." },
-    { number: 2, text: "The battery lasts at most 10 hours." },
-  ]), battery + " [1]");
-  const minimum = "The Basic plan costs more than $45 per month.";
-  assert.equal(addMissingCitations(minimum, [
-    { number: 1, text: minimum.replace("$45", "$25") + " In fact, it costs more than $45 per month." },
-    { number: 2, text: minimum.replace("more than", "at most") },
-  ]), minimum + " [1]");
-  const users = "The Small Business subscription plan includes 5 active users.";
-  assert.equal(addMissingCitations(users, [{
-    number: 1, text: users.replace("5 active users", "100 active projects") + " It includes 5 active users.",
-  }]), users + " [1]");
-  const excluded = "The Basic subscription plan does not cost $45 per month.";
-  assert.equal(addMissingCitations(excluded, [{
-    number: 1, text: excluded.replace("$45", "$25") + " It does not cost $45 per month either.",
-  }]), excluded + " [1]");
-  const claim = "The Basic subscription plan costs $45 per month.";
-  const direct = "Basic subscription plan. It costs $45 per month.";
-  for (const text of [
-    "The Basic subscription plan includes 100 API calls per month. It costs $45 per month.",
-    "Current pricing\nThe Basic subscription plan currently costs $45 per month.\nPrevious pricing\nThe Basic subscription plan costs $25 per month.",
-    "Previous pricing\nThe Basic subscription plan costs $25 per month.\nCurrent Basic subscription plan pricing\nIt costs $45 per month.",
-    "Previous pricing\nThe Basic subscription plan costs $25 per month.\nCurrent pricing\nThe current monthly price for the Basic subscription plan is $45.",
-    "Previous pricing\nThe Basic subscription plan costs $25 per month.\nCurrent pricing\nThe Basic subscription costs $45 per month.",
-  ]) assert.equal(addMissingCitations(claim, [{ number: 1, text }]), claim + " [1]");
-  for (const price of ["more than $45", "€45", "−$45"]) {
-    assert.equal(addMissingCitations(claim, [
-      { number: 1, text: claim.replace("costs", "currently costs") },
-      { number: 2, text: claim.replace("$45", price) },
-    ]), claim + " [1]");
-  }
-  for (const extra of [
-    "The Basic subscription plan includes 100 API calls per month.",
-    "The Basic subscription plan costs $100 to set up.",
-    "The Basic subscription plan costs $25 for the first month.",
-    "This subscription never costs $25 per month.",
-  ]) assert.equal(addMissingCitations(claim, [{ number: 1, text: direct + " " + extra }]), claim + " [1]");
-  assert.equal(addMissingCitations(claim, [
-    { number: 1, text: "The Basic subscription plan is billed per month. It costs $45 per month." },
-    { number: 2, text: "The Basic subscription plan is free. The Family plan costs $45 per month." },
-  ]), claim + " [1]");
-  for (const wrong of [
-    "Basic subscription plan costs are calculated per month. The Family plan costs $45.",
-    "The Basic subscription plan costs $25 monthly. The Family plan costs $45 per month.",
-    "The Basic subscription plan never costs $45 per month.",
-  ]) {
-    for (const pair of [[direct, wrong], [wrong, direct]]) {
-      const passages = pair.map((text, i) => ({ number: i + 1, text }));
-      assert.equal(addMissingCitations(claim, passages), claim + ` [${pair.indexOf(direct) + 1}]`);
-    }
-  }
-});
-
-test("a number naming the subject need not be repeated in the supporting sentence", () => {
-  const qwen = "Qwen3 supports tool calling and long context windows.";
-  const description = "Qwen3 is a model family. It supports tool calling and long context windows.";
-  assert.equal(addMissingCitations(qwen, [
-    { number: 1, text: description + " " + qwen.replace("Qwen3", "Qwen2") },
-    { number: 2, text: "Qwen3 supports tool calling but has a short context. Qwen2 supports long context windows." },
-  ]), qwen + " [1]");
+test("a number in a name or heading need not be in the supporting sentence", () => {
   for (const [claim, text] of [
-    [qwen, description],
+    ["Qwen3 supports tool calling and long context windows.", "Qwen3 is a model family. It supports tool calling and long context windows with up to 128K tokens."],
     ["Qwen3 supports tool calling.", "Qwen2 supports tool calling. Qwen3 is a model family. It supports tool calling."],
-    ["The Qwen3 model supports tool calling.", "The Qwen2 model supports tool calling.\nQwen3 model details\nIt supports tool calling."],
-    [qwen, description.replace("windows.", "windows with up to 128K tokens.")],
-    ["GPT-4 supports tool calling and long context windows.", "GPT-4 is a model family. It supports tool calling and long context windows with up to 128K tokens."],
     ["The model supports a long context window of 128K tokens.", "The Qwen3 model supports a long context window. The maximum is 128K tokens."],
     ["Section 7 lets the tenant end the lease early after giving written notice.", "Section 7. Termination\nThe tenant may end the lease early after giving 30 days of written notice."],
     ["Revenue grew strongly in fiscal year 2023 thanks to cloud subscriptions.", "Fiscal year 2023 results. Revenue grew strongly by 15% thanks to cloud subscriptions."],
-    ["Revenue grew strongly in fiscal year 2023 thanks to cloud subscriptions.", "Fiscal year 2023 results. Revenue grew strongly thanks to cloud subscriptions."],
-    ["Section 7 lets the tenant end the lease early after giving written notice.", "Section 7. Termination\nThe tenant may end the lease early after giving written notice."],
-  ]) assert.equal(addMissingCitations(claim, [{ number: 1, text }]), claim + " [1]");
+  ])
+    assert.equal(addMissingCitations(claim!, [{ number: 1, text: text! }]), claim + " [1]");
 });

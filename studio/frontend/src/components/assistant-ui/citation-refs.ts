@@ -161,67 +161,37 @@ function terms(text: string): string[] {
   for (const [word] of text.normalize("NFKC").toLowerCase().matchAll(WORD)) {
     if (UNSPACED.test(word)) {
       for (let i = 0; i + 1 < word.length; i++) out.push(word.slice(i, i + 2));
-    } else if (HAS_NUMBER.test(word)) out.push(word);
+    } else if (HAS_NUMBER.test(word)) out.push(word.replace(/[.,]00$/, ""));
     else if (word.length > 2 && !COMMON.has(word))
       out.push(word.length > 5 ? word.replace(/(?:ing|ed|es|s)$/, "") : word);
   }
   return out;
 }
 
-type IndexedSentence = {
-  sentence: string;
-  found: ReadonlySet<string>;
-  fact?: ReturnType<typeof fact>;
-};
-
-// Unlike search terms, keep bounds, signs and units when comparing claims.
-function phrasing(text: string) {
-  return text.normalize("NFC").trim().replace(/\s+/g, " ")
-    .replace(/^The /, "").replace(/(?: details)?\. (?:It|This) /, " ").replace(/\.$/, "");
-}
-
-const QUANTITY = /\p{N}+(?:[.,]\p{N}+)*/u;
-
-function fact(phrase: string) {
-  phrase = phrase.normalize("NFKC");
-  const amount = (phrase.match(QUANTITY)?.[0] ?? "").replace(/^0+(?=\d)/, "");
-  const decimal = amount.replace(/[.,](?=\d{3}[.,])/g, "").replace(",", ".");
-  const value = decimal.replace(/(\.\d*[1-9])0+$|\.0+$/, "$1");
-  return {
-    pattern: phrase.replace(/\bcurrently\b\s*/gi, "").replace(/\bper (week|month|year)\b/g, "$1ly")
-      .replace(QUANTITY, "#"),
-    // A final group of three digits can be either decimals or thousands.
-    values: /\.\d{3}$/.test(decimal) ? [value, decimal.replace(".", "")] : [value],
-  };
-}
+type IndexedSentence = { sentence: string; found: ReadonlySet<string> };
 
 const indexSentences = (passage: string): IndexedSentence[] =>
   splitSentences(passage).map((sentence) => ({
-    sentence: sentence.trim(),
+    sentence,
     found: new Set(terms(sentence)),
   }));
 
 export const supportingSentence = (
   claim: string,
   passage: string,
-): string | null =>
-  bestSentence(new Set(terms(claim)), indexSentences(passage))?.sentence ?? null;
+): string | null => bestSentence(new Set(terms(claim)), indexSentences(passage));
 
 function bestSentence(
-  wanted: Iterable<string>,
+  wanted: ReadonlySet<string>,
   sentences: readonly IndexedSentence[],
-) {
-  let best: IndexedSentence | undefined;
+): string | null {
+  let best: string | null = null;
   let most = 1;
-  for (const entry of sentences) {
-    const { found } = entry;
+  for (const { sentence, found } of sentences) {
     let shared = 0;
     for (const term of wanted)
       if (found.has(term)) shared += HAS_NUMBER.test(term) ? 2 : 1;
-    if (shared > most) {
-      best = entry;
-      most = shared;
-    }
+    if (shared > most) [best, most] = [sentence.trim(), shared];
   }
   return best;
 }
@@ -232,8 +202,6 @@ const NEGATION =
 type IndexedPassage = {
   number: number;
   terms: ReadonlySet<string>;
-  text: string;
-  phrase?: string;
   sentences: () => IndexedSentence[];
 };
 
@@ -241,71 +209,53 @@ function indexPassage({ number, text }: NumberedPassage): IndexedPassage {
   let sentences: IndexedSentence[] | undefined;
   return {
     number,
-    text,
     terms: new Set(terms(text)),
     sentences: () => (sentences ??= indexSentences(text)),
   };
 }
 
+/** Shared words alone would let "is not covered" or "99 months" cite a passage that says otherwise. */
+function contradicts(
+  sentence: string,
+  wanted: readonly string[],
+  passage: IndexedPassage,
+): boolean {
+  if (wanted.some((term) => HAS_NUMBER.test(term) && !passage.terms.has(term)))
+    return true;
+  const support = bestSentence(new Set(wanted), passage.sentences()) ?? "";
+  return NEGATION.test(sentence) !== NEGATION.test(support);
+}
+
 const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
-const BOUND = /[<>≤≥]|\b(?:than|at least|at most|under|over|up to|minimum|maximum)\b/iu;
-const PREDICATE = /\s+(?:costs?|charges?|includes?|is|are|has|have|offers?)\s+/iu;
-const PRICE_ROW = /^\p{L}+\s+(?:costs?|charges?)\s+\p{Sc}\p{N}+(?:[.,]\p{N}+)*(?: per (?:week|month|year))?\.?$/iu;
-type Support = "denied" | "conflict" | "neutral" | "direct" | "exact";
+const QUANTITY = /^\p{N}/u;
+const PRONOUN = /(?<!\p{L})(?:it|this|they|these)(?!\p{L})/iu;
 
-function numericSupport(
-  passage: IndexedPassage,
+/** "Basic costs $25. Family costs $45." does not say that Basic costs $45. */
+function givesAnotherNumber(
   wanted: readonly string[],
-  claim: { single: string; phrase: string; fact: ReturnType<typeof fact> },
-): Support {
-  const { single, phrase } = claim;
+  passage: IndexedPassage,
+): boolean {
+  const numbers = wanted.filter((term) => HAS_NUMBER.test(term));
+  const [number] = numbers;
+  if (numbers.length !== 1 || !QUANTITY.test(number!) || !passage.terms.has(number!))
+    return false;
+  const words = wanted.filter((term) => term !== number);
   const sentences = passage.sentences();
-  const match = bestSentence(wanted, sentences);
-  if (!match || NEGATION.test(match.sentence)) return "denied";
-  const currency = /\p{Sc}/u.test(phrase);
-  if (!currency && (match.found.has(single) || !HAS_NUMBER.test(match.sentence))) return "neutral";
-  if (currency && (passage.phrase ??= phrasing(passage.text)) === phrase) return "exact";
-
-  const evidence = currency ? sentences : [match];
-  const readFact = (entry: IndexedSentence) => entry.fact ??= fact(phrasing(entry.sentence));
-  const sameValue = (source: ReturnType<typeof fact>) =>
-    source.values.some((v) => claim.fact.values.includes(v));
-  const conflict = evidence.some((other) => {
-    if (other.found.has(single) || !HAS_NUMBER.test(other.sentence)) return false;
-    const source = readFact(other);
-    return source.pattern === claim.fact.pattern && !sameValue(source);
+  const other = sentences.find(
+    ({ found }) =>
+      !found.has(number!) &&
+      [...found].some((term) => QUANTITY.test(term)) &&
+      words.filter((term) => found.has(term)).length * 2 >= words.length,
+  );
+  const subject = words.find((term) => other?.found.has(term));
+  if (!subject) return false;
+  return !sentences.some(({ sentence, found }) => {
+    if (!found.has(number!)) return false;
+    if (found.has(subject) || PRONOUN.test(sentence)) return true;
+    const said = [...found];
+    return said.slice(0, said.indexOf(number!)).every((term) => wanted.includes(term));
   });
-  if (!conflict && (!currency || match !== sentences[0] || phrasing(match.sentence) !== phrase))
-    return "neutral";
-  const subject = claim.fact.pattern.split(PREDICATE, 1)[0]!;
-  const names = terms(subject);
-  const differentSubject = (entry: IndexedSentence) => {
-    const [prefix, predicate] = entry.sentence.split(PREDICATE, 2);
-    if (!predicate || /^(?:it|this|they|these)\b/i.test(prefix!)) return false;
-    const other = terms(prefix!);
-    return names.some((term) => !entry.found.has(term)) &&
-      other.some((term) => !names.includes(term));
-  };
-  if (!conflict) {
-    return sentences.slice(1).every((entry) =>
-      differentSubject(entry) && PRICE_ROW.test(entry.sentence)
-    ) ? "direct" : "neutral";
-  }
-
-  if (/^\p{L}/u.test(single)) {
-    // Reject only if all descriptive evidence belongs to the other model.
-    const shared = sentences.some((entry) => entry !== match &&
-      wanted.some((term) => term !== single && entry.found.has(term)));
-    return shared ? "neutral" : "conflict";
-  }
-
-  if (subject.includes("#")) return "neutral";
-  for (const entry of sentences) {
-    if (!entry.found.has(single) && (!HAS_NUMBER.test(entry.sentence) || !sameValue(readFact(entry)))) continue;
-    if (!differentSubject(entry)) return "neutral";
-  }
-  return "conflict";
 }
 
 function passageMatcher(
@@ -326,45 +276,16 @@ function passageMatcher(
     const total = weights.reduce((sum, w) => sum + w, 0);
     let best: IndexedPassage | undefined;
     let most = MIN_SHARE;
-    const numbers = wanted.filter((term) => HAS_NUMBER.test(term));
-    const negative = NEGATION.test(sentence);
-    const single = numbers.length === 1 && !negative && !BOUND.test(sentence)
-      ? numbers[0] : undefined;
-    const phrase = single ? phrasing(sentence) : "";
-    const claim = single ? { single, phrase, fact: fact(phrase) } : null;
-    let support: Support = "neutral";
-    let fallback: number | undefined;
     for (const passage of indexed) {
-      let held = 0;
-      for (let i = 0; i < wanted.length; i++)
-        if (passage.terms.has(wanted[i]!)) held += weights[i]!;
-      const share = held / total;
-      if (share < most) continue;
-      // A fallback needs direct support, not just the absence of a contradiction.
-      if (claim && share === 1) {
-        const score = numericSupport(passage, wanted, claim);
-        if (score === "direct" && (fallback === undefined || passage.number < fallback))
-          fallback = passage.number;
-        if (share === most && best) {
-          const exact = score === "exact";
-          if (exact !== (support === "exact") ? !exact : best.number < passage.number) continue;
-        }
-        support = score;
-      } else if (share === most && best && best.number < passage.number) {
-        continue;
-      }
-      best = passage;
-      most = share;
+      const held = weights.filter((_, i) => passage.terms.has(wanted[i]!));
+      const share = held.reduce((sum, w) => sum + w, 0) / total;
+      const wins =
+        share === most ? !(best && best.number < passage.number) : share > most;
+      if (!wins) continue;
+      if (!givesAnotherNumber(wanted, passage)) [best, most] = [passage, share];
+      else if (share > most) [best, most] = [undefined, share];
     }
-    if (!best) return null;
-    if (numbers.some((term) => !best.terms.has(term))) return null;
-    if (claim) {
-      if (most < 1) support = numericSupport(best, wanted, claim);
-      if (support === "denied") return null;
-      return support === "conflict" ? fallback ?? null : best.number;
-    }
-    const highlight = bestSentence(wanted, best.sentences())?.sentence ?? "";
-    return negative === NEGATION.test(highlight) ? best.number : null;
+    return best && !contradicts(sentence, wanted, best) ? best.number : null;
   };
 }
 
