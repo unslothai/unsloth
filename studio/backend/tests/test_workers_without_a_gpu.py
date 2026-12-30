@@ -34,6 +34,7 @@ def _backend_choice():
 
 def _chat_worker_choice(monkeypatch, model = "org/m"):
     """The two variables as they are when the chat worker makes its backend."""
+    pytest.importorskip("transformers")
     from core.inference import native_audio, worker
 
     for name, answer in {
@@ -132,6 +133,7 @@ class _Loader:
 
 @pytest.mark.parametrize("cpu_backend", [True, False])
 def test_chat_loads_the_text_part_of_a_vision_model_on_the_cpu_backend(monkeypatch, cpu_backend):
+    pytest.importorskip("transformers")
     with stubbed_unsloth():
         from core.inference import inference
         from utils.models import diffusion_lm
@@ -180,6 +182,7 @@ def test_chat_loads_the_text_part_of_a_vision_model_on_the_cpu_backend(monkeypat
 def test_export_loads_the_text_part_of_a_vision_model_on_the_cpu_backend(
     monkeypatch, tmp_path, cpu_backend
 ):
+    pytest.importorskip("torch")
     import test_export_audio_vlm_loads_as_vision as export_load
 
     load_module = export_load._load_module
