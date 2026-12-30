@@ -183,7 +183,6 @@ def test_granite4_without_mamba_layers_runs_with_a_cache(monkeypatch):
         for cache in (True, False)
     ]
     assert torch.equal(*made)
-    # With Mamba layers the padding mask still reaches them.
     model = _granite4([mamba, attention])
     padded = torch.cat([torch.zeros_like(IDS[:, :6]), IDS], 1)
     mask = (padded != 0).long()

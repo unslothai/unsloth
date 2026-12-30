@@ -19,7 +19,7 @@ _PATCH_FLAG = "_unsloth_repaired"
 
 
 def repair_olmo3_sliding_rope():
-    """transformers 5.0 to 5.12 scale the RoPE of every Olmo 3 layer; only the full attention layers have the scaling."""
+    """transformers 5.0 to 5.12 scale the RoPE of every Olmo 3 layer, not only the full attention ones."""
     try:
         from transformers.models.olmo3 import modeling_olmo3 as olmo3
 
@@ -28,7 +28,7 @@ def repair_olmo3_sliding_rope():
             olmo3.Olmo3DecoderLayer,
             olmo3.Olmo3PreTrainedModel,
         )
-        # Versions that take rope_type or layer_type here do not have the bug.
+        # Versions with a rope_type or layer_type parameter lack the bug.
         names = {
             *inspect.signature(rope.__init__).parameters,
             *inspect.signature(rope.forward).parameters,
@@ -48,7 +48,7 @@ def repair_olmo3_sliding_rope():
         position_ids = args[1] if len(args) > 1 else kwargs["position_ids"]
         config = module.config
         dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
-        # Not a buffer (a meta-device load would leave it empty), and on x.device (else a copy from the CPU per forward).
+        # Not a buffer (meta loads leave it empty); built on x.device to avoid a CPU copy per forward.
         steps = torch.arange(0, dim, 2, device = x.device).float() / dim
         inv_freq = 1.0 / config.rope_parameters["rope_theta"] ** steps
         angles = position_ids[:, :, None].float() * inv_freq
@@ -85,7 +85,7 @@ def repair_granite4_without_mamba():
             (granite.GraniteMoeHybridModel, "_update_mamba_mask"),
             (granite, "create_recurrent_attention_mask"),
         )
-        # Others never ask the cache; neither does a function repaired already.
+        # Also skips functions already repaired.
         asking = [
             (owner, name, getattr(owner, name))
             for owner, name in places
