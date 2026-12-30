@@ -60,6 +60,7 @@ import {
   sttModelSize,
 } from "@/features/settings/stores/stt-model-catalog";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
+import { useOnReturn } from "@/hooks/use-on-return";
 import { useSteadyActions } from "@/hooks/use-steady-actions";
 import {
   subscribeModelDeleted,
@@ -75,6 +76,7 @@ import {
   type AudioVoice,
   audioInputAlive,
   fetchAudioBlob,
+  onAudioModelRefused,
   setAudioSlotModel,
   uploadAudioInput,
   getAudioDownloadPlan,
@@ -494,15 +496,20 @@ export function AudioPage({
         selectedSpeaker.current,
       );
       if (generation !== ttsStatusRefreshGeneration.current) return;
-      setAudioSlotModel(view.slotModel, view.slotLabel);
+      setAudioSlotModel(view.slotModel, view.slotLabel, view.status.model_ref ?? null);
+      storyModelIs(view.status.active_model ?? null);
       setStatus(view.status);
     } catch {
       if (generation !== ttsStatusRefreshGeneration.current) return;
       setAudioSlotModel(null);
+      storyModelIs(null);
       // Never leave Generate enabled on unconfirmed residency.
       setStatus(null);
     }
   }, []);
+
+  useOnReturn(active && busy === null, refreshStatus);
+  useEffect(() => onAudioModelRefused(() => void refreshStatus()), [refreshStatus]);
 
   const isMac = usePlatformStore((s) => s.deviceType) === "mac";
   const trainBlocked = useTrainBlocked();
@@ -2412,7 +2419,6 @@ export function AudioPage({
     },
     [refreshGallery],
   );
-  useEffect(() => storyModelIs(status?.active_model ?? null), [status?.active_model]);
   const openStory = useCallback(
     (way: StoryWay) => {
       if (transitionWorkflow("speak")) setStoryOpen(way);

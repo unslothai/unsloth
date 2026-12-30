@@ -8,7 +8,13 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { Spinner } from "@/components/ui/spinner";
 
 import { SandboxFiles } from "./sandbox-files-view";
-import { folderSession, isSandboxFileList, type SandboxFile } from "./sandbox-files";
+import {
+  folderSession,
+  isSandboxFileList,
+  isTablePreview,
+  type SandboxFile,
+  type TablePreview,
+} from "./sandbox-files";
 import {
   BACKGROUND_TAIL_LINES,
   backgroundLookupSummary,
@@ -26,7 +32,7 @@ import { urlToBlob } from "@/lib/native-files";
 import { cn } from "@/lib/utils";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { useAuiState, useToolArgsStatus } from "@assistant-ui/react";
-import { type RefObject, memo, useEffect, useMemo, useRef } from "react";
+import { type RefObject, memo, useEffect, useMemo, useRef, useState } from "react";
 import { loadSandboxFile } from "./link-context-menu";
 import { pythonToolImagePath } from "./python-tool-image-path";
 import { temporaryChatOf } from "./session-images";
@@ -48,6 +54,7 @@ import {
 } from "./tool-fallback";
 import { ToolLiveOutput } from "./tool-live-output";
 import { ToolResultOutput } from "./tool-result-output";
+import { ToolTable } from "./tool-table";
 import { VersionNote } from "./version-note";
 import { BackgroundTaskPanel } from "./background-task-panel";
 
@@ -56,6 +63,7 @@ interface StructuredResult {
   images: string[];
   sessionId: string;
   files?: SandboxFile[];
+  table?: unknown;
 }
 
 
@@ -245,12 +253,14 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
   let images: string[] = [];
   let files: SandboxFile[] = [];
   let ranIn = "";
+  let table: TablePreview | undefined;
 
   if (isStructuredResult(result)) {
     output = result.text;
     images = result.images;
     files = result.files ?? [];
     ranIn = folderSession(result);
+    if (isTablePreview(result.table)) table = result.table;
   } else if (result != null) {
     output = toolResultText(result);
   } else {
@@ -258,6 +268,7 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
   }
   const sessionId = useSideSession(ranIn);
 
+  const [asText, setAsText] = useState(false);
   const fullOutput = useToolOutput("toolFullOutput", toolCallId);
   const displayOutput = useMemo(
     () => preferSanitizedFullToolOutput(fullOutput, output),
@@ -332,7 +343,11 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
                 </span>
                 <CopyBtn text={displayOutput} />
               </div>
-              <ToolResultOutput text={displayOutput} />
+              {table && !asText ? (
+                <ToolTable table={table} onShowText={() => setAsText(true)} />
+              ) : (
+                <ToolResultOutput text={displayOutput} />
+              )}
             </div>
           ) : null}
 

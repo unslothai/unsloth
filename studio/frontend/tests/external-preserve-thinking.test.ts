@@ -56,7 +56,7 @@ test("llama.cpp and vLLM send the selected value and replay reasoning only when 
   // A character chat's messages are shaped first; reasoning replay is the same argument either way.
   assert.match(
     source,
-    /characterOutbound\(characterRun, renderedMessages\)\s*\.flatMap\(\(message\) => \{\s*const serialized = toOpenAIMessages\(\s*message,\s*replayReasoning,/,
+    /outboundHistory = characterOutbound\(characterRun, renderedMessages\);[^]*?outboundMessages = outboundHistory\s*\.flatMap\(\(message, index\) => \{[^]{0,200}?const serialized = toOpenAIMessages\(\s*message,\s*replayReasoning,/,
   );
 });
 
