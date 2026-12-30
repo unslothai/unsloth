@@ -20,15 +20,13 @@ function letters(text: string): { plain: string; at: number[] } {
   return { plain, at };
 }
 
-// Comparing only folded letters makes 12.5 indistinguishable from 1.25.
-function numbers(value: string): string {
-  // Indexed text can hold "6 _._ 0" where the page reads 6.0.
-  const normalized = value
-    .normalize("NFKC")
-    .replaceAll("−", "-")
-    .replace(/[*_]/g, "")
-    .replace(/(\p{N})[^\S\n]*([.,])[^\S\n]*(?=\p{N})/gu, "$1$2");
-  return normalized.match(/[+-]?\p{N}+(?:[.,]\p{N}+)*/gu)?.join("|") ?? "";
+const numbers = (value: string) =>
+  value.normalize("NFKC").replaceAll("−", "-").match(/-?\p{N}+(?:[.,]\p{N}+)*/gu)?.join(" ") ?? "";
+
+function sameNumbers(text: string, from: number, to: number, quote: string): boolean {
+  while (from > 0 && /[\p{N}.,−-]/u.test(text[from - 1]!)) from--;
+  while (to < text.length && /[\p{N}.,]/u.test(text[to]!)) to++;
+  return numbers(text.slice(from, to)) === numbers(quote);
 }
 
 export function locateQuote(
@@ -38,25 +36,12 @@ export function locateQuote(
   const page = letters(text);
   const wanted = letters(quote).plain;
   if (wanted.length < MIN_LETTERS) return null;
-  const requested = numbers(quote);
-  function agrees(start: number, length: number, opening = false): boolean {
-    if (!requested) return true;
-    const from = page.at[start]!;
-    const to = page.at[start + length - 1]! + 1;
-    const before = text.slice(Math.max(0, from - 3), from);
-    const after = text.slice(to, to + 3);
-    if (/\p{N}/u.test(text[from]!) && /\p{N}[.,]?$/u.test(before)) return false;
-    if (!opening && /\p{N}/u.test(text[to - 1]!) && /^[.,]?\p{N}/u.test(after)) return false;
-    const sign = before.match(/[+−-]$/)?.[0] ?? "";
-    const span = sign + text.slice(from, to);
-    if (opening) return requested.startsWith(numbers(span));
-    return numbers(span) === requested || numbers(span.replace(/\[\d+\]/g, "")) === requested;
-  }
   let start = page.plain.indexOf(wanted);
-  if (start >= 0) {
-    while (start >= 0 && !agrees(start, wanted.length))
-      start = page.plain.indexOf(wanted, start + 1);
-    if (start < 0) return null;
+  // 19 is also in 190, and 12.5 has the digits of 1.25, so prefer a place with the same numbers.
+  for (let at = start; at >= 0; at = page.plain.indexOf(wanted, at + 1)) {
+    if (!sameNumbers(text, page.at[at]!, page.at[at + wanted.length - 1]! + 1, quote)) continue;
+    start = at;
+    break;
   }
   let length = wanted.length;
   if (start < 0 && wanted.length > PROBE_LETTERS) {
@@ -68,7 +53,6 @@ export function locateQuote(
       tail < 0 || tail - head > wanted.length * 1.5
         ? PROBE_LETTERS
         : tail + PROBE_LETTERS - head;
-    if (start >= 0 && !agrees(start, length, length === PROBE_LETTERS)) return null;
   }
   if (start < 0) return null;
   return [page.at[start]!, page.at[start + length - 1]! + 1];
