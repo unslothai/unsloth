@@ -36101,6 +36101,7 @@ class LlamaCppBackend:
         shared_gpu_ids: Iterable[int] = (),
         integrated_gpu_ids: Iterable[int] = (),
     ) -> tuple[Optional[list[str]], str]:
+        """(argv that fits, notice) or (None, advice); commit_gap_mib: free card memory the rows lack."""
         room = self._windows_commit_room_mib()
         raw = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
         if room is None or not str(raw or "").isdigit():
