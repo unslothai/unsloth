@@ -41,6 +41,7 @@ from core.inference.audio_cpp_voices import (
 )
 from loggers import get_logger
 from utils.gguf_archs import llama_cpp_architectures
+from utils.scan_memo import memoized
 from utils.utils import hf_env_offline
 
 logger = get_logger(__name__)
@@ -1819,14 +1820,11 @@ def snapshot_dirs(repo_id: str, hub_cache: Optional[Path] = None) -> list[Path]:
     except OSError:
         if hub_cache is not None:
             return []
-        try:
-            wanted = repo_dir.name.lower()
-            match = next((p for p in root.iterdir() if p.name.lower() == wanted), None)
-        except OSError:
-            match = None
+        folders = memoized(("hub_cache_folders", str(root)), lambda: _folders_by_lower_name(root))
+        match = folders.get(repo_dir.name.lower())
         if match is None:
             return []
-        return snapshot_dirs(match.name[len("models--") :].replace("--", "/"), root)
+        return snapshot_dirs(match[len("models--") :].replace("--", "/"), root)
     try:
         main_sha = (repo_dir / "refs" / "main").read_text(encoding = "utf-8").strip()
     except (OSError, UnicodeDecodeError):
@@ -1840,6 +1838,16 @@ def snapshot_dirs(repo_id: str, hub_cache: Optional[Path] = None) -> list[Path]:
         return (0 if p.name == main_sha else 1, -mtime)
 
     return sorted(candidates, key = order)
+
+
+def _folders_by_lower_name(root: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    try:
+        for path in root.iterdir():
+            out.setdefault(path.name.lower(), path.name)
+    except OSError:
+        pass
+    return out
 
 
 def _cached_listing(repo_id: str, folder: str) -> list[RepoFile]:
@@ -4488,6 +4496,11 @@ _MAX_SCANNED_MODELS = 24
 
 
 def _holds_audio_cpp(repo_id: str, snapshots: Sequence[Path], vouched: bool) -> bool:
+    key = ("holds_audio_cpp", tuple(map(str, snapshots)), vouched)
+    return memoized(key, lambda: _reads_as_audio_cpp(repo_id, snapshots, vouched))
+
+
+def _reads_as_audio_cpp(repo_id: str, snapshots: Sequence[Path], vouched: bool) -> bool:
     here = [(s, sorted(p for g in _SCAN_PATTERNS for p in s.glob(g))) for s in snapshots]
     snapshot, ggufs = next((found for found in here if found[1]), (None, ()))
     if vouched or not ggufs:
