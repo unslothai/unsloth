@@ -482,6 +482,49 @@ def test_last_number_mode_still_reads_one_number():
     assert _score(spec, [_chat("(9, 3)")], ["(2, 3)"]) == [1]
 
 
+@pytest.mark.parametrize(
+    "power, equal, wrong",
+    [
+        (r"\(3^{16}\)", "43046721", "16"),
+        (r"\(3^{16}\)", "43,046,721", "2^{16}"),
+        ("3^{16}", "The answer is $3^{16} = 43046721$.", "4^{16}"),
+        ("3^{16}", "So there are **3^16** ways.", "So there are **16** ways."),
+        ("110^2", "12100", "2"),
+        ("100^2", "10^4", "10^2"),
+        ("2^24", r"\boxed{4^{12}}", "24"),
+        ("6^{-4}", r"\frac{1}{1296}", "-4"),
+        ("-2^2", "-4", "(-2)^2"),
+        ("(-2)**2", "4", "2"),
+        ("3^40", str(3**40), "40"),
+        ("2^4950", "4^2475", "3^4950"),  # above the largest float
+        ("2^4950", "2^{4950}", "4950"),
+        ("2^-30", "4^-15", "0"),
+    ],
+)
+@pytest.mark.parametrize("extract", ["auto", "last_number"])
+def test_numeric_match_grades_the_value_of_an_integer_power(power, equal, wrong, extract):
+    spec = {"type": "numeric_match", "extract": extract}
+    replies = [
+        _chat(f"<think>2^5</think><answer>{reply}</answer>") for reply in (power, equal, wrong)
+    ]
+    assert _score(spec, replies, [power] * 3) == [1, 1, 0]
+    if extract == "auto" and "So there" not in equal:
+        assert _score(spec, [power, "0.123"], [equal] * 2) == [1, 0]
+
+
+def test_numeric_match_powers_inside_expressions_units_and_limits_grade_as_before():
+    spec = {"type": "numeric_match"}
+    replies = ["5 + 3^2", "36 cm^2", "3^2, finally 7", "x^2", "2^{3^2}", "2^999999999"]
+    assert _score(spec, replies, ["2", "36", "7", "2", "2", "2^999999999"]) == [1] * 6
+    assert _score({"type": "exact_match"}, ["2^3"], ["8"]) == [0]
+
+
+def test_numeric_match_tolerance_applies_to_the_value_of_a_power():
+    spec = {"type": "numeric_match"}
+    assert _score(spec, ["8.1", "8"], ["2^3"] * 2) == [0, 1]
+    assert _score({**spec, "tolerance": 0.2}, ["8.1", "3"], ["2^3"] * 2) == [1, 0]
+
+
 def test_numeric_match_grades_the_value_of_a_root_or_pi():
     spec = {"type": "numeric_match"}
     gold = [r"\(\sqrt{2}\)", r"\(\frac{\pi}{2}\)", r"2\pi", r"\frac{3\sqrt{2}}{2}", r"\pi"]

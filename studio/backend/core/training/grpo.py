@@ -633,11 +633,64 @@ def _answer_base(text: str) -> Optional[int]:
     return None
 
 
+# "3^{16}" or "(-2)**4". The lookbehind leaves out x3^2, 1.5^2 and 2/3^2.
+_INTEGER_POWER = _re.compile(
+    rf"(?<![\w.,/^)\]}}])([+-]?)(?:({_INTEGER})|\(\s*([+-]?\d+)\s*\)|\{{\s*([+-]?\d+)\s*\}})"
+    r"(?:\s*\^\s*|\*\*(?=[+\d-])|\s\*\*\s)(?:\{\s*([+-]?\d+)\s*\}|([+-]?\d+))"
+)
+
+
+def _trailing_integer_power(text: str) -> Optional[Fraction]:
+    """The value of an integer power that ends the answer; None for a base of 10 and inside an expression."""
+    if "^" not in text and "**" not in text:
+        return None
+    text = _plain_math(text)
+    number_end = None
+    for last in _NUMBER.finditer(text):
+        number_end = last.start() + len(last.group().rstrip(","))
+    for match in _INTEGER_POWER.finditer(text):
+        sign, bare, round_group, braced, *exponents = match.groups()
+        if match.end(5 if exponents[0] else 6) != number_end:
+            continue
+        # "2^{3^2}": the next character of a complete power is not an operator either.
+        if _inside_expression(text, match.start()) or text[match.end() :].lstrip()[:1] in (
+            "^",
+            "!",
+        ):
+            return None
+        base = int((bare or round_group or braced).replace(",", ""))
+        exponent = int(exponents[0] or exponents[1])
+        # A completion chooses these numbers: bound the work, and leave powers of 10 to parse_number.
+        if base == 10 or abs(exponent) * base.bit_length() > 65536 or (not base and exponent <= 0):
+            return None
+        value = Fraction(base) ** exponent
+        return -value if sign == "-" else value
+    return None
+
+
+def _power_values(reference: str, text: str):
+    """Both sides as numbers if one is an integer power, so 3^{16} is 43046721 and not its exponent."""
+    want, got = _trailing_integer_power(reference), _trailing_integer_power(text)
+    if want is None and got is None:
+        return None
+    want = _root_or_pi_number(reference) if want is None else want
+    got = _root_or_pi_number(text) if got is None else got
+    if want is None or got is None or want is False or got is False:
+        return None
+    try:
+        return float(want), float(got)
+    except OverflowError:
+        return Fraction(want), Fraction(got)
+
+
 def _numeric_values(reference: str, text: str):
     if "_" in reference and "_" in text:
         expected, actual = _answer_base(reference), _answer_base(text)
         if expected is not None and actual is not None and expected != actual:
             return None, None
+    powers = _power_values(reference, text)
+    if powers is not None:
+        return powers
     # If either side is unsupported, both keep the last-number extraction so equal answers still match.
     want, got = _root_or_pi_number(reference), _root_or_pi_number(text)
     if want is False or got is False:
@@ -720,7 +773,9 @@ def _uses_scientific_notation(text: str) -> bool:
     last = _last_number_text(text.replace("\N{MINUS SIGN}", "-"))
     if last and "e" in last.lower():
         return True
-    return ("^" in text or "**" in text) and _trailing_power_of_ten(text) is not None
+    if "^" not in text and "**" not in text:
+        return False
+    return _trailing_power_of_ten(text) is not None or _trailing_integer_power(text) is not None
 
 
 _COORDINATE = rf"(?:[+-]\s*)?(?:\d+\s*/\s*\d+|{_DECIMAL}|\\[dt]?frac\s*\{{\s*[+-]?\d+\s*\}}\s*\{{\s*\d+\s*\}})"
