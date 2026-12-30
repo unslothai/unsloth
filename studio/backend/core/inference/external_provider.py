@@ -1109,7 +1109,7 @@ _OLLAMA_RENDERERS_WITH_A_PROMPT = frozenset(
 # A remote server sends the template, so nothing here may take more than linear time.
 _GO_SYSTEM = r"[$.](?=\w*system)\w+"
 _MAX_GO_BLOCKS = 100
-_GO_STRING_RE = re.compile(r'"((?:[^"\\]|\\.)*)"?')
+_GO_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"?|`[^`]*`?')
 _GO_EMPTY_SYSTEM_ARGS = rf'(?:{_GO_SYSTEM}\s+""|""\s+{_GO_SYSTEM})'
 _GO_NO_SYSTEM_RE = re.compile(
     rf"\bnot\s+{_GO_SYSTEM}|\beq\s+{_GO_EMPTY_SYSTEM_ARGS}", re.IGNORECASE
@@ -1134,11 +1134,17 @@ def _go_template_has_a_prompt(template: Any) -> bool:
         text, code = template[end:start], template[start + 2 : close]
         end = close + 2
         code = code.removeprefix("-").removesuffix("-").strip()
-        words = [text, *_GO_STRING_RE.findall(code)]
+        literals = _GO_STRING_RE.findall(code)
+        if (
+            re.search(r"\bor\s", code)
+            and re.search(_GO_SYSTEM, code, re.IGNORECASE)
+            and any(is_prose(part) for part in literals)
+        ):
+            return True
         if (
             ("none" in blocks or "maybe" in blocks)
             and "tools" not in blocks
-            and any(is_prose(part) for part in words)
+            and (is_prose(text) or any(is_prose(part) for part in literals))
         ):
             return True
         terms = code.split(maxsplit = 1)

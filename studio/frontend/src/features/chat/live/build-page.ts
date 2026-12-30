@@ -169,7 +169,7 @@ const TOKEN_RE = new RegExp(
     String.raw`import${SPACE}(?:${NAMED}(?:\s*,\s*${NAMED})?${SPACE}from${SPACE})?(["'])([^"'\n]+)\2`,
     String.raw`export\s*(?:\*(?:\s*as\s+[\w$]+)?|\{[^{}]*\})${SPACE}from${SPACE}(["'])([^"'\n]+)\4`,
     String.raw`(import${SPACE}\()(?:${SPACE}(["'\`])([^"'\`\n$]+)\7)?`,
-    String.raw`"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\[\s\S])*'|\`(?:[^\`\\]|\\[\s\S])*\``,
+    String.raw`"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\[\s\S])*'`,
     String.raw`(\/(?:[^\\/[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\/[a-z]*)`,
     String.raw`\.?\s*[\w$]+|\\?[\s\S]`,
   ].join("|"),
@@ -181,11 +181,33 @@ const KEYWORD_RE = /^(?:return|typeof|case|in|of|do|else|void|delete|throw|new|a
 export function findImports(code: string): { names: string[]; calls: number[] } {
   const names = new Set<string>();
   const calls: number[] = [];
+  const interpolations: number[] = [];
+  let depth = 0;
   let before = "";
   TOKEN_RE.lastIndex = 0;
   for (let token = TOKEN_RE.exec(code); token; token = TOKEN_RE.exec(code)) {
     const [text, space, , fixed, , passed, call, , called, pattern] = token;
     if (space) continue;
+    if (text === "`" || (text === "}" && interpolations.at(-1) === depth)) {
+      if (text === "}") interpolations.pop();
+      before = "`";
+      let i = TOKEN_RE.lastIndex;
+      while (i < code.length) {
+        const c = code[i++];
+        if (c === "\\") i++;
+        else if (c === "`") break;
+        else if (c === "$" && code[i] === "{") {
+          interpolations.push(depth);
+          i++;
+          before = "{";
+          break;
+        }
+      }
+      TOKEN_RE.lastIndex = i;
+      continue;
+    }
+    if (text === "{") depth++;
+    else if (text === "}") depth--;
     if (pattern && VALUE_END_RE.test(before) && !KEYWORD_RE.test(before)) {
       TOKEN_RE.lastIndex = token.index + 1;
       before = "/";

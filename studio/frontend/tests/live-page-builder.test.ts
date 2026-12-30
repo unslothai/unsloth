@@ -65,6 +65,14 @@ test("line comments between import tokens do not hide bundled libraries", async 
   assert.deepEqual(LIBRARIES.map((name) => built.html.includes(code(name))), [false, true, false, true]);
 });
 
+test("only the expressions in a template literal import libraries, at their original offsets", () => {
+  const source = 'const page = `skip import("motion") ${ {label: `r${(await import("three")).REVISION}`} .label } ${import("react")}`';
+  assert.deepEqual(findImports(source), {
+    names: ["three", "react"],
+    calls: [source.indexOf('import("three")'), source.indexOf('import("react")')],
+  });
+});
+
 test("a library is the package that its address names, not a part of the path", () => {
   const known = ["react", "react-dom/client", "three", "three/addons/controls/OrbitControls.js"];
   for (const [address, library] of Object.entries({
