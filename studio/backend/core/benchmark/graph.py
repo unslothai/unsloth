@@ -286,12 +286,19 @@ def _legend_labels(models: list[str]) -> dict[str, str]:
         if taken.count(labels[m]) > 1:
             base = _base_name(m)
             labels[m] = base if len(base) <= 25 else f"…{base[-23:]}"
-    seen: dict[str, int] = {}
-    for m in models:
-        seen[labels[m]] = seen.get(labels[m], 0) + 1
-        if seen[labels[m]] > 1:
-            labels[m] = f"{labels[m]} ({seen[labels[m]]})"
-    return labels
+    return dict(zip(models, _numbered([labels[m] for m in models])))
+
+
+def _numbered(labels: list[str]) -> list[str]:
+    """The labels with a number on each repeat, never one another label already has."""
+    out: list[str] = []
+    for label in labels:
+        name, n = label, 1
+        while name in out or (n > 1 and name in labels):
+            n += 1
+            name = f"{label} ({n})"
+        out.append(name)
+    return out
 
 
 def _series(
@@ -310,12 +317,12 @@ def _series(
             nth += 1
         by_entry.setdefault((model, nth), {})[task] = score
     legend = _legend_labels(list(dict.fromkeys(model for model, _ in by_entry)))
+    names = _numbered(
+        [legend[model] + (f" · run {nth}" if nth > 1 else "") for model, nth in by_entry]
+    )
     series = [
-        (
-            legend[model] + (f" · run {nth}" if nth > 1 else ""),
-            [scores.get(task, np.nan) for task in tasks],
-        )
-        for (model, nth), scores in by_entry.items()
+        (name, [scores.get(task, np.nan) for task in tasks])
+        for name, scores in zip(names, by_entry.values())
     ]
     return list(tasks), series, percent
 

@@ -603,9 +603,10 @@ def test_a_model_run_twice_on_a_task_keeps_both_runs_in_grouped_charts():
     assert [t.get_text() for t in ax.get_legend().get_texts()] == ["m", "m · run 2", "n"]
     _, ax = graph._radar_chart_inner(runs, "acc", 4, 3, "dark")
     assert len(ax.lines) == 3
-    # A model named like the generated label is still drawn.
+    # A model named like the generated label is still drawn, under a label of its own.
     _, series, _ = graph._series([*runs, run("m · run 2", "a", 0.1)], "acc")
-    assert len(series) == 4
+    assert [name for name, _ in series] == ["m", "m · run 2", "n", "m · run 2 (2)"]
+    assert graph._numbered(["m", "m", "m (2)"]) == ["m", "m (3)", "m (2)"]
 
 
 def test_pypi_gguf_backend_is_reported_as_missing(monkeypatch):
