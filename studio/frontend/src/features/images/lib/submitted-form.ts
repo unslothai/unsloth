@@ -6,7 +6,7 @@ export interface WaitingForm<T> {
   meanwhile: T;
 }
 
-/** The form at the press, except fields only the page changed when the model was ready (its steps, a size cut to its limits). */
+/** The press-time form, but fields the person left unchanged since the press keep the page's current value. */
 export function submittedForm<T extends object>(waiting: WaitingForm<T>, now: T): T {
   const form = { ...now };
   for (const key of Object.keys(waiting.atPress) as (keyof T)[]) {

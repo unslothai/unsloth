@@ -6761,7 +6761,7 @@ export function ImagesPage({
       await handleGenerate(false, submitted);
       return;
     }
-    // The reload takes the LoRAs of the form: it cannot serve a refused picture that had others.
+    // The reload applies the current LoRAs: only a picture made with them can follow it.
     if (status?.loaded && (!submitted || submitted.loras === loras) && loraReload) {
       reloadWithLoras(true, submitted);
       return;
