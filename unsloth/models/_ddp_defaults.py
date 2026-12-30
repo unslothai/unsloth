@@ -437,6 +437,7 @@ def _tower_params(model):
 
 
 def _token_selector_params(model):
+    """Weights without a gradient: integer top-k indexers, and the unused K / V of layers that reuse an earlier one's."""
     skipped = tuple(
         f"{name}.{part}."
         for name, module in model.named_modules()
