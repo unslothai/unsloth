@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Refuses Brotli Parquet where the installed reader has the old Brotli decoder. Fixed readers stay untouched."""
-
 import functools
 import glob
 import importlib.abc
@@ -52,7 +50,7 @@ def _refuse(reader: str, fixed: tuple[int, ...]) -> None:
 
 
 def _check_metadata(metadata) -> None:
-    # Any column of any row group may name its own codec. Reads the footer only, no page.
+    # Any column of any row group may name its own codec.
     columns = range(metadata.num_columns)
     for index in range(metadata.num_row_groups):
         column = metadata.row_group(index).column
@@ -80,7 +78,6 @@ def _patch_parquet_dataset(module) -> None:
 
     @functools.wraps(original)
     def guarded(self, *args, **kwargs):
-        # The fragments keep their footers for the read. Files the filter drops are not opened.
         fragments = list(self._dataset.get_fragments(filter = self._filter_expression))
         if len(fragments) < 4 * _THREADS:
             _check_fragments(fragments)
@@ -120,7 +117,6 @@ def _patch_file_format(module) -> None:
     class ParquetFileFormat(original):
         def make_fragment(self, *args, **kwargs):
             fragment = super().make_fragment(*args, **kwargs)
-            # The fragment keeps this footer for its own read.
             _check_metadata(fragment.metadata)
             return fragment
 
@@ -175,10 +171,6 @@ def install() -> None:
 
 
 def check_duckdb_source(connection, quoted_uri: str) -> int | None:
-    """DuckDB bundles its own decoder. ``quoted_uri`` is already escaped for a SQL string.
-
-    Returns the row count when DuckDB read it from the same footers.
-    """
     lowered = quoted_uri.lower()
     if not (lowered.endswith(".parquet") or ".parquet?" in lowered):
         return None

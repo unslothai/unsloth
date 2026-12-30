@@ -502,7 +502,6 @@ def _apply_data_designer_seed_brotli_patch() -> None:
     original_create = SeedReader.create_batch_reader
 
     def _check_once(self: Any) -> int | None:
-        # Once per attachment: a short seed is read again for every batch.
         connection = self._get_duckdb_connection()
         if getattr(self, "_unsloth_brotli_checked", None) is connection:
             return None
@@ -515,13 +514,11 @@ def _apply_data_designer_seed_brotli_patch() -> None:
         fresh = getattr(self, "_duckdb_conn", None) is None
         connection = original_connection(self)
         if fresh:
-            # Every query parses the footer again without it.
             connection.execute("SET parquet_metadata_cache = true")
         return connection
 
     @functools.wraps(original_size)
     def _patched_size(self: Any) -> int:
-        # Each query on a Hub file is one more request, so the check answers the count too.
         rows = _check_once(self)
         return original_size(self) if rows is None else rows
 

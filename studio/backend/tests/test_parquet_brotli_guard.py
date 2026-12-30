@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Brotli Parquet is refused before a page is decoded, but only by a reader with the old decoder."""
-
 import os
 import subprocess
 import sys
@@ -119,9 +117,7 @@ def _probe(
 @pytest.mark.parametrize("before", ["", "import pyarrow.dataset, pyarrow.parquet, datasets"])
 @pytest.mark.parametrize("version", ["23.0.1", "26.0.0"])
 def test_an_old_pyarrow_refuses_brotli_on_every_path(tmp_path, version, before) -> None:
-    # One late column is enough: every column chunk names its own codec.
     lines = _probe(tmp_path, version, {"text": "snappy", "n": "brotli"}, before)
-    # The later file of a dataset is refused inside datasets, which would replace the reason.
     refused = [f"{label} refused" for label in [*READS, "MANY"]]
     assert lines == [*refused, "REASON True", "PREVIEW refused"]
 
