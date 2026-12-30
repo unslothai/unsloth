@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import copy
 import types
 
 import pytest
@@ -107,6 +108,11 @@ def test_fp8_from_load_in_fp8(tensors, monkeypatch):
         m.setattr(type(row.weight), "dequantize", lambda *args: pytest.fail("decoded the weight"))
         assert torch.equal(torch.autograd.grad(y, start, dy[:, pick])[0], dy[:, pick])
     assert layers["block"]._unsloth_lora_add(x) is None
+    own = row.forward
+    row.forward = lambda x: 2 * own(x)
+    assert row._unsloth_lora_add(x) is None
+    row.forward = own
+    assert row._unsloth_lora_add(x) is not None
     float8_training._fp8_linear_to_16bit(row, BF16)
     assert not hasattr(row, "_unsloth_lora_add")
 
@@ -136,6 +142,44 @@ def test_int8(tensors, monkeypatch, fp8):
     layer = _int8_layer(w, fp8)
     _check(lambda x, delta: int8_lora._int8_nf4_lora_add(layer, x)(delta), w, x, delta, exact, dy)
     assert int8_lora._int8_nf4_lora_add(_int8_layer(w, wq = False), x) is None
+
+
+def _own_forward(self, x):
+    return x
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_a_forward_replaced_after_the_load_is_seen(compiled):
+    accelerate_hooks = pytest.importorskip("accelerate.hooks")
+    from unsloth.kernels.utils import forward_replaced
+
+    def seen(layer):
+        run = lambda x: x + int(forward_replaced(layer, _own_forward))
+        if compiled:
+            torch._dynamo.reset()
+            run = torch.compile(run, backend = "eager", fullgraph = True)
+        return bool(run(torch.zeros(1)))
+
+    layer = torch.nn.Linear(4, 4)
+    assert not seen(layer)
+    layer.forward = types.MethodType(_own_forward, layer)
+    assert not seen(layer)
+    assert not seen(copy.deepcopy(layer))
+    accelerate_hooks.add_hook_to_module(layer, accelerate_hooks.AlignDevicesHook("cpu"))
+    assert not seen(layer), "accelerate runs Unsloth's forward inside its own"
+    layer._old_forward = types.MethodType(lambda self, x: x, layer)
+    assert seen(layer)
+    layer = torch.nn.Linear(4, 4)
+    layer.forward = lambda x: 2 * x
+    assert seen(layer)
+
+
+def test_a_replaced_forward_keeps_the_layers_own_order(tensors, monkeypatch):
+    w, x, *_ = tensors
+    int8 = _int8_layer(w)
+    assert int8_lora._int8_nf4_lora_add(int8, x) is not None
+    int8.forward = lambda x: x
+    assert int8_lora._int8_nf4_lora_add(int8, x) is None
 
 
 def test_detaching_the_int8_base_removes_it(tensors):
