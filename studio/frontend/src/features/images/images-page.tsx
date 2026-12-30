@@ -423,10 +423,8 @@ import {
   type SizeLimits,
   DEFAULT_SIZE_LIMITS,
   fitSize,
-  restorableSize,
   sizeLimitsFrom,
   snapDim,
-  xyGridCellSize,
 } from "./image-size";
 import {
   type EditSizing,
@@ -618,7 +616,6 @@ import { HiresControls, UpscaleModelField } from "./hires-controls";
 import {
   HIRES_OFF,
   HIRES_UPSCALER_LABELS,
-  hiresBaseSize,
   hiresEngagesNegative,
   hiresFromRecipe,
   hiresRecordUsedNegative,
@@ -626,10 +623,10 @@ import {
   hiresRequest,
   hiresSummary,
   hiresVisible,
-  resolveRestoredHires,
   upscaleModelRequest,
   type HiresChoice,
 } from "./lib/hires-choice";
+import { type RecipeForm, recipeForm } from "./lib/recipe-form";
 import {
   enhancePromptRequestField,
   enhanceRestoreFor,
@@ -744,6 +741,19 @@ function useImageModels(
 const labelOf = (labels: Record<string, string>, id: string) =>
   Object.hasOwn(labels, id) ? labels[id] : id;
 
+const samplerKeyOf = (s: DiffusionStatus): string => `${s.repo_id ?? ""}|${s.gguf_filename ?? ""}`;
+const buildKeyOf = (s: DiffusionStatus | null): string | null =>
+  s?.loaded
+    ? [
+        s.repo_id,
+        s.base_repo,
+        s.model_kind,
+        s.transformer_quant,
+        s.resolved?.transformer_quant?.source ?? "",
+        (s.conditioning?.reference_resolutions ?? []).join(","),
+        s.conditioning?.edit_output_resolution ?? "",
+      ].join("|")
+    : null;
 const onlyMaskedKeyOf = (s: DiffusionStatus): string => `${s.repo_id ?? ""}|${s.family ?? ""}`;
 // The load an import started under: model plus the engine and build, so a reload of the same repo on
 // another engine or quant counts as a change. Status carries no per-load id; an identical reload leaves
@@ -1901,7 +1911,7 @@ export function ImagesPage({
     pageSize.current = size;
     sizeChosen.current = false;
   }, []);
-  const restoredRecipe = useRef<RestoredRecipe<GalleryImage> | null>(null);
+  const restoredRecipe = useRef<(RestoredRecipe<GalleryImage> & { shown: RecipeForm }) | null>(null);
   const restoredFrom = useRef<GalleryImage | null>(null);
   const revertPick = useCallback((r: PickRevert) => {
     setQuant(r.prev);
@@ -1975,6 +1985,7 @@ export function ImagesPage({
   // "" holds a cleared reference slot so the others do not renumber.
   const [referenceImages, setReferenceImages] = useState<string[]>([]);
   const [referenceResolution, setReferenceResolution] = useState<number | null>(null);
+  const [keepReferenceDetail, setKeepReferenceDetail] = useState(false);
   const [editSizing, setEditSizing] = useState<EditSizing>("source");
   const [matchResolution, setMatchResolution] = useState(1024);
   const [referenceRaise, setReferenceRaise] = useState<ReferenceRaise | null>(null);
@@ -2762,7 +2773,7 @@ export function ImagesPage({
     setDetailerOptionsState(readDetailerOptions());
     // eslint-disable-next-line react-hooks/exhaustive-deps -- residentKey stands for the status
   }, [residentKey]);
-  const samplerModelKey = status?.loaded ? `${status.repo_id ?? ""}|${status.gguf_filename ?? ""}` : "";
+  const samplerModelKey = status?.loaded ? samplerKeyOf(status) : "";
   const samplerChoice = normalizeSamplerChoice(
     samplerOptions,
     restoredSampler ?? samplerChoices[samplerModelKey],
@@ -3173,15 +3184,14 @@ export function ImagesPage({
         textEncoderQuant: mlx ? null : clipTextEncoderPrecisionSelection(image.text_encoder_quant, image.model_kind),
       });
     }
-    // Hires fix records the output size; Width/Height take the base pass.
-    const base = hiresBaseSize(image) ?? xyGridCellSize(image) ?? { width: image.width, height: image.height };
     const limits = connection
       ? sizeLimitsFrom(connectedConditioning(connection))
       : comesHome
         ? sizeLimitsFrom(loadedConditioning)
         : sizeLimits;
-    const restored = restorableSize(base.width, base.height, image.workflow, limits);
-    setHires(resolveRestoredHires(hiresFromRecipe(image), status?.hires));
+    const shown = recipeForm(image, limits, status?.hires);
+    const { base, size: restored, overLimit } = shown;
+    setHires(shown.hires);
     setUpscaleModel(image.upscale_model ?? null);
     chooseSize();
     setWidth(restored.width);
@@ -3230,16 +3240,13 @@ export function ImagesPage({
     if (typeof image.reference_resolution === "number") {
       setReferenceResolution(image.reference_resolution);
     }
+    // The recorded size is the picture's own, so opening Reference must not raise it.
+    if (reopened === "reference") setReferenceRaise({ key: buildKeyOf(status) ?? "" });
     if (reopened === "edit") showSnapback(typeof image.snapback === "boolean");
     setLocalizedMode(reopened === "edit" ? (image.localized_edit ?? null) : null);
     setLocalizedLayer(null);
     setLocalizedColors([]);
-    // An edit over the model's limit cannot be repeated at its own size, so it matches Image 1.
-    const overLimit =
-      reopened === "edit" &&
-      (Math.max(base.width, base.height) > limits.maxSide ||
-        base.width * base.height > limits.maxPixels);
-    if (reopened === "edit") setEditSizing(overLimit ? "source" : "custom");
+    if (shown.editSizing) setEditSizing(shown.editSizing);
     setControlnetId("");
     setControlImage(null);
     const rescaled = overLimit
@@ -3280,7 +3287,7 @@ export function ImagesPage({
     }
     const reloadModel = via === "restore" ? recipeModelToReload(image, status, ggufQuantLabel) : null;
     if (reloadModel) {
-      restoredRecipe.current = { recipe: image, step: "waiting" };
+      restoredRecipe.current = { recipe: image, step: "waiting", shown };
       toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
     }
     return true;
@@ -3569,14 +3576,40 @@ export function ImagesPage({
   pageActive.current = active;
   // Only the newest status ticket may write: an older read can answer after an eject.
   const statusTicket = useRef(0);
+  const keepRestoredOn = useCallback((loaded: DiffusionStatus) => {
+    const restored = restoredRecipe.current;
+    if (!restored || !restoredModelLanded(restored, loaded, ggufQuantLabel)) return;
+    restoredRecipe.current = null;
+    const { recipe, shown, cutTo } = restored;
+    setSteps((cur) => (cur === cutTo ? recipe.steps : cur));
+    // Its LoRAs are this family's, so the family change must not drop them.
+    prevLoraFamilyRef.current = loaded.family ?? null;
+    setShiftState((cur) => ({ ...cur, key: samplerKeyOf(loaded) }));
+    if (promptUpsamplerCapability(loaded).supported) {
+      setEnhanceOverrideState((cur) => cur && { ...cur, family: loaded.family ?? "" });
+    }
+    setKeepReferenceDetail(typeof recipe.reference_resolution === "number");
+    if (recipeWorkflowTab(recipe.workflow) === "reference") setReferenceRaise({ key: buildKeyOf(loaded) ?? "" });
+    const own = recipeForm(recipe, sizeLimitsFrom(loaded.conditioning), loaded.hires);
+    setHires((cur) => (cur === shown.hires ? own.hires : cur));
+    setEditSizing((cur) => (own.editSizing && cur === shown.editSizing ? own.editSizing : cur));
+    if ([shown.size, fitSize(shown.size.width, shown.size.height)].some((size) => sameSize(size, formSize.current))) {
+      setWidth(own.size.width);
+      setHeight(own.size.height);
+      const matched = matchAspect(own.size.width, own.size.height);
+      setAspect(matched.key);
+      setPortrait(matched.portrait);
+    }
+  }, []);
   const setStatusIfNewest = useCallback(
     (ticket: number, next: DiffusionStatus) => {
       if (ticket !== statusTicket.current) return;
+      keepRestoredOn(next);
       setStatus(next);
       // Any accepted status, not only the poll's ready branch: a load that finished while the page was closed.
       setEngineChoices((all) => rememberLoadedEngine(all, next));
     },
-    [],
+    [keepRestoredOn],
   );
 
   const refreshStatus = useCallback(async function read(): Promise<void> {
@@ -3734,13 +3767,7 @@ export function ImagesPage({
           loaded.generation_defaults,
         );
         pickDefaults.current = null;
-        const restored = restoredRecipe.current;
-        if (restored && restoredModelLanded(restored, loaded, ggufQuantLabel)) {
-          restoredRecipe.current = null;
-          setSteps((cur) => (cur === restored.cutTo ? restored.recipe.steps : cur));
-          // Its LoRAs are this family's, so the family change must not drop them.
-          prevLoraFamilyRef.current = loaded.family ?? null;
-        } else if (restored?.step === "passed") restoredRecipe.current = null;
+        if (restoredRecipe.current?.step === "passed") restoredRecipe.current = null;
         if (loadedRecipe && !pickRecipeSuperseded.current?.()) {
           setSteps((cur) => (cur === DEFAULT_GEN.steps ? loadedRecipe.steps : cur));
           setGuidance((cur) => (cur === DEFAULT_GEN.guidance ? loadedRecipe.guidance : cur));
@@ -5556,17 +5583,7 @@ export function ImagesPage({
     loadToast.setCancel(() => void handleCancelLoad());
   }, [loadToast, handleCancelLoad]);
 
-  const buildKey = status?.loaded
-    ? [
-        status.repo_id,
-        status.base_repo,
-        status.model_kind,
-        status.transformer_quant,
-        status.resolved?.transformer_quant?.source ?? "",
-        (status.conditioning?.reference_resolutions ?? []).join(","),
-        status.conditioning?.edit_output_resolution ?? "",
-      ].join("|")
-    : null;
+  const buildKey = buildKeyOf(status);
   const [seededBuild, setSeededBuild] = useState<string | null>(null);
   if (buildKey !== seededBuild) {
     setSeededBuild(buildKey);
@@ -5576,9 +5593,10 @@ export function ImagesPage({
         transformerQuant: status.transformer_quant,
         transformerQuantSource: status.resolved?.transformer_quant?.source,
       }).width;
-      setReferenceResolution(
-        seedReferenceResolution(status.conditioning?.reference_resolutions ?? [], tier),
-      );
+      const allowed = status.conditioning?.reference_resolutions ?? [];
+      if (!keepReferenceDetail || referenceResolution === null || !allowed.includes(referenceResolution)) {
+        setReferenceResolution(seedReferenceResolution(allowed, tier));
+      }
       setMatchResolution(
         seedMatchResolution(
           tier,
@@ -5588,6 +5606,8 @@ export function ImagesPage({
       );
     }
   }
+
+  if (keepReferenceDetail) setKeepReferenceDetail(false);
 
   // Fit before the Reference raise so it starts from the fitted size.
   const limitsKey = `${sizeLimits.multiple}|${sizeLimits.maxSide}|${sizeLimits.maxPixels}`;
