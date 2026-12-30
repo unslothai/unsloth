@@ -202,7 +202,6 @@ export function mergeRlHistory(
   if (!incoming?.length) return current;
   let first = Number.POSITIVE_INFINITY;
   for (const point of incoming) if (point?.step < first) first = point.step;
-  // A poll brings the last steps again: the points before them stay as they are.
   let kept = current.length;
   while (kept > 0 && current[kept - 1].step >= first) kept -= 1;
   const byStep = new Map<number, RlMetricPoint>();

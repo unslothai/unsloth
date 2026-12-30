@@ -14,7 +14,6 @@ type Configs = Record<string, NodeConfig>;
 const llm = (id: string, prompt = "") => ({ id, kind: "llm", llm_type: "text", name: id, prompt }) as unknown as NodeConfig;
 const seed = { id: "s", kind: "seed", name: "s", seed_columns: ["photo", "a:b"] } as unknown as NodeConfig;
 
-/** One mounted hook: React keeps useMemo / useCallback values while their inputs stay the same. */
 function mounted() {
   const kept: { deps: unknown[]; value: unknown }[] = [];
   let at = 0;

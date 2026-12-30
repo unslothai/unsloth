@@ -68,7 +68,6 @@ const REWARD_NAME_KEYS: Record<string, TranslationKey> = {
   xml_format: "studio.params.grpoRewardXmlFormat",
 };
 
-/** Rows for one GRPO metric family; per-reward keys get a CSS-safe prefix. */
 function rlRows(
   pick: (point: RlMetricPoint) => Record<string, number | undefined>,
 ) {

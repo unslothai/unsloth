@@ -799,7 +799,6 @@ test("a poll with the last RL steps leaves a long history alone and equals a ful
     { step: 5_001, reward: 1 },
     { step: 5_002, reward: 2 },
   ]);
-  // An old step, a missing one and one without a number.
   const short = [{ step: 1, reward: 1 }, { step: 3, reward: 3 }, { step: 5, reward: 5 }];
   assert.deepEqual(
     mergeRlHistory(short, [{ step: 2, reward: 2 }, { step: 1, kl: 9 }, { step: Number.NaN }]),

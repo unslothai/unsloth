@@ -431,12 +431,10 @@ test("History comes from Unsloth Studio, so every browser shows the same list", 
   await state().syncHistory();
   assert.deepEqual(sources(), ["Bye", "Hi"]);
   assert.equal(storage.has("unsloth_translate_history"), false);
-  // The page asks again on every focus: the same answer keeps the list, so no row is drawn again.
   const shown = state().history;
   server.entries = structuredClone(server.entries);
   await state().syncHistory();
   assert.equal(state().history, shown);
-  // Every midnight falls on a quarter of an hour: the list is new then, so its dates are grouped again.
   const now = Date.now;
   Date.now = () => now() + 900_000;
   try {

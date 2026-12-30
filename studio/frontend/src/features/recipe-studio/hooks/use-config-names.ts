@@ -25,7 +25,7 @@ function namesSelector(pick: (configs: Configs) => string[]) {
   };
 }
 
-/** Names from all steps, the same array until one of them changes: typing in one step does not redraw the others. */
+/** The same array until a name changes: typing in one step does not redraw the others. */
 export function useConfigNames(pick: (configs: Configs) => string[]): string[] {
   return useRecipeStudioStore(useMemo(() => namesSelector(pick), [pick]));
 }

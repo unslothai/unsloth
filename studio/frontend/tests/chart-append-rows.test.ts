@@ -107,7 +107,6 @@ test("a new step does not search or sort the whole history", () => {
   assert.ok(reads < 20, String(reads));
   assert.deepEqual(store.getState().lossHistory.at(-1), { step: 1_001, value: 2 });
   assert.deepEqual(store.getState().rlHistory.at(-1), { step: 1_001, reward: 5 });
-  // An evaluation at the same step still joins its point.
   send(1_001, { loss: 8, rl_metrics: { eval_reward: 6 } });
   assert.deepEqual(store.getState().rlHistory.at(-1), { step: 1_001, reward: 5, eval_reward: 6 });
   assert.deepEqual(store.getState().lossHistory.at(-1), { step: 1_001, value: 8 });

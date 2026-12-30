@@ -14,7 +14,7 @@ export const DATASET_PAGE_SIZE = 20;
 const seedRowTexts = new WeakMap<object, string>();
 const SEED_ROWS = "\u0000seed-rows";
 
-/** JSON of the recipe. The seed rows can hold full-size pictures, so their text is made once. */
+/** Seed rows can hold full-size pictures, so their text is made once. */
 export function buildSignature(name: string, payload: RecipePayload): string {
   const rows = payload.ui?.seed_preview_rows;
   if (!rows?.length) {

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Chart rows of a growing run: points that were there before keep their rows, only new ones are made. */
 export function createRowAppender<P extends object, R extends object>(
   make: (point: P) => R | null,
 ): (points: readonly P[]) => R[] {
@@ -33,12 +32,10 @@ export function createRowAppender<P extends object, R extends object>(
   };
 }
 
-/** Steps with a value in any of the histories, in order. */
 export function stepsOf(
   ...histories: readonly (readonly { step: number }[])[]
 ): number[] {
   const [first, ...others] = histories;
-  // Most runs log every value at every step.
   if (
     first.every(
       ({ step }, index) =>
