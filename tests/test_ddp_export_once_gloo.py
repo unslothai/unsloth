@@ -185,6 +185,10 @@ def _cases(rank, world, tmp):
         model, os.path.join(tmp, "openvino"), tokenizer, quantization_type = f"int{4 + 4 * rank}"
     )
     out["other quantization"] = converted()
+    save.unsloth_save_pretrained_openvino(
+        model, os.path.join(tmp, "openvino"), tokenizer, ratio = 0.5 + rank
+    )
+    out["other option"] = converted()
     save._unsloth_save_lora_gguf = stand_in("push")
     start = time.monotonic()
     save.unsloth_push_to_hub_gguf(model, "someone/model", tokenizer, save_method = "lora", token = "x")
@@ -456,7 +460,11 @@ def test_exports_under_ddp():
         assert any(f.endswith(".safetensors") for f in res["merged"])
         assert res["merged gives the trained model back"]
         assert (res["torchao"], res["openvino"], res["push"]) == (1, 1, 1)
-        assert (res["config unchanged"], res["other quantization"]) == (True, 2)
+        assert (res["config unchanged"], res["other quantization"], res["other option"]) == (
+            True,
+            2,
+            2,
+        )
         assert res["push waited"] == (rank == 0)  # an upload holds nobody else
     # One process had the error; the other stops too and says whose it was.
     texts = [res["broken"] for res in results]

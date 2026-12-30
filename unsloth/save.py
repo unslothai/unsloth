@@ -5957,8 +5957,20 @@ def _assert_merge_has_adapter_layers(model):
                 )
 
 
-# Calls that differ in these write different files, so one never stands for the other.
-_EXPORT_OPTIONS = ("save_method", "quantization_method", "quantization_type", "outtype", "variant")
+# Calls that differ in any other argument may write different files, so one never stands for the other.
+_SAME_FILES = frozenset(
+    "self tokenizer save_directory state_dict token private is_main_process temporary_location "
+    "maximum_memory_usage".split()
+)
+
+
+def _export_options(arguments):
+    """Equal on all processes for one line of a script, so without the addresses a repr may hold."""
+    return {
+        name: re.sub(r" at 0x[0-9a-fA-F]+", "", repr(value))
+        for name, value in sorted(arguments.items())
+        if name not in _SAME_FILES
+    }
 
 
 def _ddp_export_once(method):
@@ -5977,10 +5989,8 @@ def _ddp_export_once(method):
                 # is_main_process = False returns without files, so that call must not stand for the others.
                 if target is not None and arguments.get("is_main_process", True):
                     from .models.ddp_export import export_once
-                    options = [arguments.get(name) for name in _EXPORT_OPTIONS]
-                    return export_once(
-                        target, method, lambda: fn(self, *args, **kwargs), self, options
-                    )
+                    call = functools.partial(fn, self, *args, **kwargs)
+                    return export_once(target, method, call, self, _export_options(arguments))
             return fn(self, *args, **kwargs)
 
         return wrapper
