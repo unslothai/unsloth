@@ -26,6 +26,9 @@ const discardDrafts = () =>
     promptConflict: false,
   });
 
+const showOnMount = (element: HTMLElement | null) =>
+  element?.scrollIntoView({ block: "nearest" });
+
 export function GlobalSystemPromptSection() {
   const t = useT();
   const editorId = useId();
@@ -168,7 +171,7 @@ export function GlobalSystemPromptSection() {
           </div>
         </div>
         {refused && dirty && (
-          <>
+          <div ref={showOnMount} className="flex flex-col gap-2">
             <span role="alert" className="text-xs text-destructive">
               {t("settings.chat.memory.changedElsewhere")}
             </span>
@@ -177,7 +180,7 @@ export function GlobalSystemPromptSection() {
               aria-label={t("settings.chat.memory.savedText")}
               value={[systemPrompt, savedVariables].filter(Boolean).join("\n\n")}
             />
-          </>
+          </div>
         )}
       </div>
       <SystemPromptEditorDialog
