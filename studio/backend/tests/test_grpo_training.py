@@ -510,6 +510,11 @@ def test_last_number_mode_still_reads_one_number():
         ("2^{-3}", "2^(-3)", "2**(-4)"),
         ("2^{-3}", "2**(-3)", "-3"),
         ("-2^4", "-$2^4$", "$2^4$"),
+        ("10^2", "10^(2)", "2"),
+        ("-(2^4)", "-16", "16"),
+        (r"-\left(-2^4\right)", "16", "-16"),
+        ("(10)^2", "(-10)^2", "2^1"),
+        ("10^(-3)", "10^{-3}", "-3"),
     ],
 )
 @pytest.mark.parametrize("extract", ["auto", "last_number"])
@@ -538,6 +543,8 @@ def test_numeric_match_powers_inside_expressions_units_and_limits_grade_as_befor
     ]
     assert _score(spec, products, ["8"] * 6) == [0] * 6
     assert _score(spec, products, [r"2^{3}\pi"] * 6) == [1] * 6
+    unread = ["(2^3)!", "(2^3)^x", r"\left(2^3\right)^n", "((2^3))!"]
+    assert _score(spec, unread, ["8"] * 4) == [0] * 4
     assert _score(spec, ["2^3 pints", r"2^3 \pm 0"], ["8", "0"]) == [1, 1]
 
 

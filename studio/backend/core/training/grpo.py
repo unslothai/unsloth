@@ -647,16 +647,17 @@ _INTEGER_POWER = _re.compile(
 )
 # "2^{3^2}": the next character of a complete power is not an operator either.
 _POWER_CONTINUES = _re.compile(
-    r"\s*[!^]|(?:[)}~\s]|\\[,:;! ]){0,16}"
+    r"(?:\s*(?:\\right\s*)?\)){0,8}\s*[!^]|(?:[)}~\s]|\\[,:;! ]){0,16}"
     r"(?:(?:[-+*/×·⋅÷{(]|\\(?:times|cdot|div)(?![A-Za-z]))(?:[~\s]|\\[,:;! ]){0,16})?"
     r"(?:π|\\?pi(?![A-Za-z]))"
 )
+_MINUS_BEFORE_GROUP = _re.compile(r"-(?:\\left\s*)?[({]\s*$")
 
 
 def _trailing_integer_power(text: str):
     """The value of an integer power that ends the answer, False if it is too large to compute.
 
-    None for no power, a base of 10 and a power inside an expression.
+    None for no power, a power inside an expression and one that _trailing_power_of_ten reads.
     """
     if "^" not in text and "**" not in text:
         return None
@@ -675,14 +676,14 @@ def _trailing_integer_power(text: str):
         if max(len(base), len(exponent)) > 4000:
             return False
         base, exponent = int(base), int(exponent)
-        if base == 10 or (not base and exponent <= 0):
+        if (base == 10 and not round_group and not match[6]) or (not base and exponent <= 0):
             return None
         if abs(exponent) * base.bit_length() > 65536:
             return False
         value = Fraction(base) ** exponent
-        return (
-            -value if sign == "-" or (not sign and _minus_before_currency(text, start)) else value
-        )
+        if sign == "-" or (not sign and _minus_before_currency(text, start)):
+            value = -value
+        return -value if _MINUS_BEFORE_GROUP.search(text[max(0, start - 16) : start]) else value
     return None
 
 
