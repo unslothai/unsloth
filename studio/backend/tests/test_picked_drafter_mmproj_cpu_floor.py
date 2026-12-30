@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A picked drafter pins an oversized projector to CPU instead of collapsing context when no smaller projector sibling fits."""
 
 import sys
 
@@ -60,7 +59,6 @@ def test_picked_dflash_without_small_mmproj_sibling_pins_bf16_projector_like_aut
     assert _ctx_kv_cpu(on[user_cid])[1:] == ("f16", True)
     assert _ctx_kv_cpu(on[user_cid])[0] >= 367_872
 
-    # When a smaller GPU projector sibling exists, it still stays on the GPU unchanged.
     small_cid = "cuda-linux|muse_glimmer_q4kxl|v24|g4|r64|picked_with_small"
     assert on[small_cid][2] == off[small_cid][2]
     assert "--no-mmproj-offload" not in on[small_cid][2]

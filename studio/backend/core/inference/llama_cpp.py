@@ -53548,7 +53548,6 @@ class LlamaCppBackend:
                                                 return (_cand, "gpu")
                                         if (
                                             _spec_canon_requested == "auto"
-                                            # The chain alone does not move the projector of a picked drafter.
                                             or (_mmproj_cpu_pinned or not chain)
                                             and _mm_picked_cpu_pays(_sz)
                                         ):
