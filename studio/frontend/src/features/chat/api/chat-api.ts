@@ -461,8 +461,16 @@ function isApiMonitorEntry(
 }
 
 // Reject truncated 2xx here: callers merge in a React state updater, where a throw replaces the page.
-export async function getApiMonitor(): Promise<ApiMonitorResponse> {
-  const response = await authFetch("/api/inference/monitor");
+export async function getApiMonitor(
+  windowSeconds?: number,
+  since?: number,
+): Promise<ApiMonitorResponse> {
+  const params = new URLSearchParams();
+  if (windowSeconds) params.set("window_seconds", String(windowSeconds));
+  if (since != null) params.set("since", String(since));
+  const response = await authFetch(
+    `/api/inference/monitor${params.size ? `?${params}` : ""}`,
+  );
   const snapshot = await parseJsonOrThrow<ApiMonitorResponse | null>(response);
   if (!Array.isArray(snapshot?.entries) || !snapshot.entries.every(isApiMonitorEntry)) {
     throw new Error("Invalid API monitor response");
