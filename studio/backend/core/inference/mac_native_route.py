@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import sys
 from pathlib import Path
@@ -287,7 +288,7 @@ def _largest_that_loads(loads: Any, total_mib: int) -> float:
     while high - low > 16:
         middle = (low + high) // 2
         low, high = (middle, high) if loads(middle) else (low, middle)
-    return round(low / 1024, 2)
+    return math.floor(low / 1024 * 100) / 100
 
 
 def largest_gguf_gib() -> dict[str, float]:
@@ -309,7 +310,12 @@ def largest_gguf_gib() -> dict[str, float]:
             return {}
     else:
         working_set, _in_use = dm._metal_working_set_mib()
-    key = (total, working_set)
+    by_mlx = {
+        repo
+        for repo in (_LISTED_GGUFS_MAC if mac else ())
+        if (fam := detect_family(repo)) is not None and _mlx_draws(fam)
+    }
+    key = (total, working_set, frozenset(by_mlx))
     if key in _LARGEST:
         return _LARGEST[key]
     switch = MAC_NATIVE_WHEN_SHORT_ENV if mac else APU_NATIVE_WHEN_SHORT_ENV
@@ -317,7 +323,7 @@ def largest_gguf_gib() -> dict[str, float]:
     found = {}
     for repo in _LISTED_GGUFS_MAC if mac else _LISTED_GGUFS:
         fam = detect_family(repo)
-        if fam is None or (mac and _mlx_draws(fam)):
+        if fam is None or repo in by_mlx:
             continue
         base = resolve_base_repo(fam, named_variant_base(fam, repo, None))
         engine = native and family_sd_cpp_supported(fam)
@@ -331,38 +337,47 @@ def largest_gguf_gib() -> dict[str, float]:
 
 
 def largest_video_gguf_gib() -> dict[str, float]:
-    """As above for the video GGUFs on a Mac, from the check a load makes before its download."""
+    """As above for the video GGUFs on a Mac. Raises when a size cannot be read."""
     from core.inference import diffusion_memory as dm
-    from core.inference.video import get_video_backend
+    from core.inference.diffusion_prequant import _LOCAL_FILES_ONLY
+    from core.inference.video import _video_seed_plan
     from core.inference.video_families import detect_video_family
 
-    total, _free = dm._system_memory_mib()
-    if resolve_diffusion_device_target().backend != "mps" or total is None:
+    target = resolve_diffusion_device_target()
+    memory = dm.mac_memory_at_best(target) if target.backend == "mps" else None
+    if memory is None:
         return {}
+    total, _free = dm._system_memory_mib()
     key = ("video", total, dm._metal_working_set_mib()[0])
-    if key not in _LARGEST:
-        backend = get_video_backend()
-        found = {}
+    if key in _LARGEST:
+        return _LARGEST[key]
+    found = {}
+    # A status request asks: never the Hub.
+    local_only = _LOCAL_FILES_ONLY.set(True)
+    try:
         for repo in _LISTED_VIDEO_GGUFS_MAC:
             fam = detect_video_family(repo)
             if fam is None:
                 continue
-            loads = lambda mib: (  # noqa: E731
-                backend._shortfall_before_download(
-                    fam,  # noqa: B023
-                    kind = "gguf",
-                    base = fam.base_repo,  # noqa: B023
+
+            def loads(mib: int, fam: Any = fam) -> bool:
+                plan = _video_seed_plan(
+                    fam,
+                    target = target,
                     scheme = None,
-                    checkpoint_bytes = mib << 20,
-                    transformer_bytes = 0,
-                    text_encoder_quant = None,
                     memory_mode = None,
-                    gpu_ordinal = None,
-                    hf_token = None,
-                    ltx25_dev = False,
+                    text_encoder_quant = None,
+                    base_repo = fam.base_repo,
+                    device_memory_reader = lambda: memory,
+                    denoiser_bytes = dm.estimate_gguf_resident_mib(mib) << 20,
+                    encoder_from_file = True,
                 )
-                is None
-            )
+                if plan is None:
+                    raise RuntimeError(f"no component sizes for {repo}")  # noqa: B023
+                return not dm.unified_memory_shortfall(plan)
+
             found[repo.lower()] = _largest_that_loads(loads, total)
-        _LARGEST[key] = found
-    return _LARGEST[key]
+    finally:
+        _LOCAL_FILES_ONLY.reset(local_only)
+    _LARGEST[key] = found
+    return found
