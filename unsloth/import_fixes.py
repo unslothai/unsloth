@@ -15672,7 +15672,10 @@ def _make_safe_int_mm(mod, original):
                 return out_dtype(
                     torch.ops.aten.mm.default, torch.int32, input.float(), mat2.float()
                 )
-            return out_dtype(torch.ops.aten.mm.default, torch.int32, input, mat2)
+            rows = input.shape[0]
+            if rows <= 16:  # torch._int_mm refuses so few rows, and a graph has no eager fallback
+                input = torch.nn.functional.pad(input, (0, 0, 0, 24 - rows))
+            return out_dtype(torch.ops.aten.mm.default, torch.int32, input, mat2)[:rows]
 
         assert (
             mat2.device == input.device
@@ -16050,6 +16053,38 @@ def fix_slow_tokenizer_pickling():
 
     __init__._unsloth_compact_vocab = True
     TokenizersBackend.__init__ = __init__
+    return True
+
+
+def fix_transformers_sentencepiece_protobuf():
+    """sentencepiece 0.2.3 refuses protobuf < 7.36.1 (Colab has 6.33.6): fall back to the definition Transformers
+    itself reads only when sentencepiece is absent."""
+    try:
+        # By name: transformers 4 exports a same-named function that shadows the module.
+        module = importlib.import_module("transformers.convert_slow_tokenizer")
+        original = module.import_protobuf
+    except Exception:
+        return False
+    if getattr(original, "_unsloth_older_protobuf", False):
+        return True
+
+    @functools.wraps(original)
+    def import_protobuf(*args, **kwargs):
+        try:
+            return original(*args, **kwargs)
+        except Exception:
+            with contextlib.suppress(Exception):
+                return importlib.import_module("transformers.utils.sentencepiece_model_pb2_new")
+            with contextlib.suppress(Exception):
+                return importlib.import_module("transformers.utils.sentencepiece_model_pb2")
+            raise
+
+    import_protobuf._unsloth_older_protobuf = True
+    module.import_protobuf = import_protobuf
+    # The tokenizers of Llama, T5 and others copied the name when they were imported.
+    for name, loaded in list(sys.modules.items()):
+        if name.startswith("transformers.") and vars(loaded).get("import_protobuf") is original:
+            loaded.import_protobuf = import_protobuf
     return True
 
 
