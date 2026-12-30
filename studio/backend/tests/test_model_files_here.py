@@ -142,33 +142,90 @@ def test_hidream_with_a_hosted_encoder_does_not_count_the_dense_llama_that_is_he
 
 
 def versions(repo: str, *files: dict[str, int], main: int):
+    """One repository with several revisions, each with blobs of its own."""
     found = repository(repo, {})
     found.revisions = []
     for i, listed in enumerate(files):
         (revision,) = repository(repo, listed).revisions
-        for file in revision.files:
+        revision.commit_hash = f"rev{i}"
+        revision.snapshot_path = revision.snapshot_path.parent / f"rev{i}"
+        for file, name in zip(revision.files, listed):
+            file.file_path = revision.snapshot_path / name
             file.blob_path += f"@{i}"
-        revision.commit_hash, revision.last_modified = f"rev{i}", i
         revision.refs = frozenset({"main"} if i == main else ())
         found.revisions.append(revision)
     return found
 
 
-@pytest.mark.parametrize("main", [0, 1, None])
+def fields(
+    repo,
+    *others,
+    row_size: int,
+    gguf: bool = False,
+    snapshot = None,
+):
+    here = ModelFilesHere([SimpleNamespace(repos = [repo, *others])])
+    found = cache_inventory._total_size_fields(
+        here,
+        repo.repo_id,
+        repo,
+        row_size,
+        task = "text-to-image",
+        gguf = gguf,
+        snapshot = snapshot,
+    )
+    return found.get("total_size_bytes"), found.get("elsewhere_size_bytes")
+
+
+@pytest.mark.parametrize("main", [0, 1])
 def test_older_versions_do_not_count(main):
     old = {**ZIMAGE_PARTS, "transformer/diffusion_pytorch_model.safetensors": 12_000}
     new = {**ZIMAGE_PARTS, "transformer/diffusion_pytorch_model-00001-of-00001.safetensors": 6000}
-    own = versions(ZIMAGE, *(dict(old), dict(new)), main = -1 if main is None else main)
-    here = ModelFilesHere([SimpleNamespace(repos = [own])])
-    listed = 2 * 8200 + 18_000
-    fields = cache_inventory._total_size_fields(
-        here, ZIMAGE, own, listed, task = "text-to-image", gguf = False
-    )
+    own = versions(ZIMAGE, old, new, main = main)
     used = 12_000 if main == 0 else 6000
-    assert fields == {"total_size_bytes": 8202 + used, "elsewhere_size_bytes": 0}
+    assert fields(own, row_size = 2 * 8200 + 18_000) == (8202 + used, 0)
     quant = repository(ZIMAGE_GGUF, {"z-image-turbo-Q4_K_M.gguf": 4000})
-    here = ModelFilesHere([SimpleNamespace(repos = [own, quant])])
-    assert here.sizes(ZIMAGE_GGUF, quant, gguf = True) == (4000, 8201)
+    assert fields(quant, own, row_size = 4000, gguf = True) == (4000 + 8201, 8201)
+
+
+def test_only_the_snapshot_that_the_row_loads_counts():
+    old = {**SETTINGS, "vae/old.safetensors": 5000}
+    model = versions(QWEN, old, SETTINGS, main = 1)
+    hosted = versions(QWEN_FP8, {**QWEN_HOSTED, QWEN_INT8: 6000}, QWEN_HOSTED, main = 1)
+    for row_size in (5006, 90_000):
+        assert fields(model, hosted, row_size = row_size) == (16_303, 16_300)
+    # The VAE lies in that snapshot, so the hosted one is not read.
+    loaded = model.revisions[0].snapshot_path
+    assert fields(model, hosted, row_size = 1, snapshot = loaded) == (5003 + 16_000, 16_000)
+
+
+def test_a_quantization_of_an_older_revision_counts_once():
+    q4, q8 = "z-image-turbo-Q4_K_M.gguf", "z-image-turbo-Q8_0.gguf"
+    base = repository(ZIMAGE, ZIMAGE_PARTS)
+    model = versions(ZIMAGE_GGUF, {q4: 3900, "README.md": 9}, {q4: 4000, q8: 7000}, main = 1)
+    assert fields(model, base, row_size = 14_900, gguf = True) == (11_000 + 8201, 8201)
+    model = versions(ZIMAGE_GGUF, {q4: 3900}, {q8: 7000}, main = 1)
+    assert fields(model, base, row_size = 10_900, gguf = True) == (10_900 + 8201, 8201)
+
+
+def test_an_audio_model_leaves_out_its_older_version(tmp_path):
+    codec = repository("org/codec", {"model.safetensors": 800})
+    own = versions("org/tts", {"model.safetensors": 3900}, {"model.safetensors": 4000}, main = 1)
+    (tmp_path / "audio_tokenizer_config.json").write_text(
+        '{"audio_tokenizer_name_or_path": "org/codec"}'
+    )
+    here = ModelFilesHere([SimpleNamespace(repos = [codec, own])])
+    found = cache_inventory._total_size_fields(
+        here,
+        "org/tts",
+        own,
+        7900,
+        task = None,
+        gguf = False,
+        audio_type = "higgs_tts2",
+        snapshot = tmp_path,
+    )
+    assert found == {"total_size_bytes": 4800, "elsewhere_size_bytes": 800}
 
 
 def test_files_that_came_with_different_versions_all_count():
@@ -248,3 +305,6 @@ def test_a_model_with_only_its_vae_here_is_no_second_entry(monkeypatch, tmp_path
         assert (row.partial, row.model_format) == (
             (False, "safetensors") if complete else (True, "unknown")
         )
+        # Loaded by its path, where the FP8 weights are not looked for, it stays unfinished.
+        (row,) = local_inventory._scan_hf_cache(tmp_path, active_cache = False)
+        assert row.partial and row.model_format == "unknown"

@@ -276,14 +276,13 @@ def _total_size_fields(
 
     if audio_type:
         elsewhere = files_here.audio_bytes(audio_type, snapshot)
-        own = row_size
+        own = max(0, row_size - files_here.older_bytes(repo_info, snapshot))
     elif task in _LOADABLE_MEDIA_GGUF_TASKS:
-        own, elsewhere = files_here.sizes(repo_id, repo_info, gguf = gguf)
+        own, elsewhere = files_here.sizes(repo_id, repo_info, gguf = gguf, snapshot = snapshot)
     else:
         return {}
-    older = files_here.older_bytes(repo_info)
-    total = own - older + elsewhere
-    if total <= 0 or not (older or total > row_size):
+    total = own + elsewhere
+    if total <= 0 or not (total > row_size or files_here.older_bytes(repo_info, snapshot)):
         return {}
     return {"total_size_bytes": total, "elsewhere_size_bytes": elsewhere}
 
@@ -790,7 +789,13 @@ def _scan_cached_gguf(
                     "repo_id": repo_id,
                     "size_bytes": row_size,
                     **_total_size_fields(
-                        files_here, repo_id, repo_info, row_size, task = row_task, gguf = True
+                        files_here,
+                        repo_id,
+                        repo_info,
+                        row_size,
+                        task = row_task,
+                        gguf = True,
+                        snapshot = gguf_identity.load_snapshot or gguf_snapshot,
                     ),
                     "cache_path": str(repo_info.repo_path),
                     "task": row_task,

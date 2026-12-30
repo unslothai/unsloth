@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+import os
+from pathlib import Path
 import re
 from typing import Any, Optional
 
@@ -14,6 +16,7 @@ logger = get_logger(__name__)
 
 _File = tuple[str, str]
 _Blobs = dict[str, int]
+_Files = dict[str, tuple[str, int]]
 
 _DENOISER = re.compile(r"^(transformer(_\d)?|unet(_\d)?)/")
 _SCHEMES = ("int8", "fp8", "nvfp4")
@@ -28,27 +31,44 @@ def _file(repo_id: Any, name: Any) -> _File:
     return assets._normalise(str(repo_id)), str(name).lower()
 
 
-def _current_files(repos: Iterable[Any]) -> dict[str, tuple[str, int]]:
-    """Name -> (blob, bytes) from the newest revision with it; an older weight a newer one re-shards is skipped."""
+def _current_files(
+    repos: Iterable[Any],
+    *,
+    loaded: bool = False,
+    snapshot: Any = None,
+) -> _Files:
+    """Name -> (blob, bytes) from the newest revision with it; an older weight a newer one re-shards is skipped.
+
+    ``loaded``: only what a load of ``snapshot`` reads, and the quantizations of every revision."""
     from hub.services.models.cache_inventory import (
         _blob_key,
         _cached_repo_file_name,
         cached_repo_files,
     )
+    from hub.services.models.common import _is_main_gguf_filename
+    from hub.utils.hf_cache_state import snapshot_selection_key
 
-    def newest_first(revision: Any) -> tuple[bool, float]:
+    wanted = os.path.realpath(snapshot) if snapshot is not None else None
+
+    def rank(revision: Any) -> tuple:
+        path = Path(str(getattr(revision, "snapshot_path", None) or ""))
         main = "main" in (getattr(revision, "refs", None) or ())
-        return main, float(getattr(revision, "last_modified", None) or 0)
+        return os.path.realpath(path) == wanted, main, snapshot_selection_key(path)
 
-    found: dict[str, tuple[str, int]] = {}
+    found: _Files = {}
     seen: set[str] = set()
     for repo in repos:
-        for revision in sorted(repo.revisions, key = newest_first, reverse = True):
+        revisions = list(repo.revisions)
+        if len(revisions) > 1:
+            revisions.sort(key = rank, reverse = True)
+        for index, revision in enumerate(revisions):
             weights = set()
             for file in cached_repo_files(revision):
                 name = _cached_repo_file_name(file).lower()
                 stem = _SHARD.sub("", name.rpartition(".")[0]) if _is_weight(name) else ""
                 if not name or name in found or stem in seen:
+                    continue
+                if loaded and index and not _is_main_gguf_filename(name):
                     continue
                 if stem:
                     weights.add(stem)
@@ -56,6 +76,10 @@ def _current_files(repos: Iterable[Any]) -> dict[str, tuple[str, int]]:
                 found[name] = (key, int(file.size_on_disk or 0))
             seen |= weights
     return found
+
+
+def _weight_folders(names: Iterable[str]) -> set[str]:
+    return {name.partition("/")[0] for name in names if "/" in name and _is_weight(name)}
 
 
 def _families(repo_id: str, names: Iterable[str]) -> list[tuple[str, Any]]:
@@ -177,12 +201,12 @@ class ModelFilesHere:
             for repo in getattr(scan, "repos", ()) or ():
                 if str(getattr(repo, "repo_type", "")) == "model":
                     self._repos.setdefault(assets._normalise(repo.repo_id), []).append(repo)
-        self._listed: dict[str, dict[str, tuple[str, int]]] = {}
+        self._listed: dict[str, _Files] = {}
 
     def _has(self, repo_id: str) -> bool:
         return assets._normalise(repo_id) in self._repos
 
-    def files(self, repo_id: str) -> dict[str, tuple[str, int]]:
+    def files(self, repo_id: str) -> _Files:
         key = assets._normalise(repo_id)
         if key not in self._listed:
             self._listed[key] = _current_files(self._repos.get(key, ()))
@@ -200,45 +224,51 @@ class ModelFilesHere:
         repo_id: str,
         gguf_names: Iterable[str] = (),
         *,
-        stored_id: Optional[str] = None,
+        own: Optional[_Files] = None,
     ) -> _Blobs:
         names = [name for name in gguf_names if name]
-        stored = stored_id or repo_id
+        own = self.files(repo_id) if own is None else own
+        parts = _weight_folders(own)
         found: _Blobs = {}
         for kind, fam in _families(repo_id, names):
             for name in names:
-                found.update(self._beside_gguf(kind, fam, repo_id, name, stored))
+                found.update(self._beside_gguf(kind, fam, repo_id, name, parts))
             if not names:
-                found.update(self._of_pipeline(fam, repo_id, stored))
+                found.update(self._of_pipeline(fam, repo_id, parts))
             found.update(self._separate_parts(fam, repo_id, names, found))
-        own = {blob for blob, _size in self.files(stored).values()}
-        return {blob: size for blob, size in found.items() if blob not in own}
+        blobs = {blob for blob, _size in own.values()}
+        return {blob: size for blob, size in found.items() if blob not in blobs}
 
-    def sizes(self, repo_id: str, repo_info: Any, *, gguf: bool) -> tuple[int, int]:
+    def sizes(
+        self,
+        repo_id: str,
+        repo_info: Any,
+        *,
+        gguf: bool,
+        snapshot: Any = None,
+    ) -> tuple[int, int]:
         """(own, elsewhere) bytes, or 0, 0 when nothing is added; ``repo_info`` may carry the mirror's id."""
-        from hub.services.models.cache_inventory import repo_unique_size_bytes
         from hub.services.models.common import _is_main_gguf_filename
-
         try:
-            stored = str(repo_info.repo_id)
-            names = [n for n in self.files(stored) if gguf and _is_main_gguf_filename(n)]
+            own = _current_files([repo_info], loaded = True, snapshot = snapshot)
+            names = [n for n in own if gguf and _is_main_gguf_filename(n)]
             if not _families(repo_id, names):
                 return 0, 0
-            others = self.elsewhere(repo_id, names, stored_id = stored)
-            if not others and not gguf and not self.older_bytes(repo_info):
+            others = self.elsewhere(repo_id, names, own = own)
+            if not others and not gguf and not self.older_bytes(repo_info, snapshot):
                 return 0, 0
-            return repo_unique_size_bytes(repo_info), sum(others.values())
+            return sum(dict(own.values()).values()), sum(others.values())
         except Exception as exc:  # noqa: BLE001
             logger.debug("Could not size the other files of %s: %s", repo_id, exc)
             return 0, 0
 
     @staticmethod
-    def older_bytes(repo_info: Any) -> int:
+    def older_bytes(repo_info: Any, snapshot: Any = None) -> int:
         from hub.services.models.cache_inventory import repo_unique_size_bytes
 
         if len(repo_info.revisions) < 2:
             return 0
-        current = dict(_current_files([repo_info]).values())
+        current = dict(_current_files([repo_info], loaded = True, snapshot = snapshot).values())
         return max(0, repo_unique_size_bytes(repo_info) - sum(current.values()))
 
     def audio_bytes(self, audio_type: Optional[str], snapshot: Any) -> int:
@@ -250,16 +280,8 @@ class ModelFilesHere:
             logger.debug("Could not size the codecs of %s: %s", snapshot, exc)
             return 0
 
-    def _own_parts(self, repo_id: str) -> set[str]:
-        return {
-            name.partition("/")[0]
-            for name in self.files(repo_id)
-            if "/" in name and _is_weight(name)
-        }
-
-    def _of_pipeline(self, fam: Any, repo_id: str, stored: str) -> _Blobs:
+    def _of_pipeline(self, fam: Any, repo_id: str, own: set[str]) -> _Blobs:
         found: _Blobs = {}
-        own = self._own_parts(stored)
         for scheme in _SCHEMES:
             ready = [
                 self._first(files) for files in _denoiser_files(fam, repo_id, scheme, self._has)
@@ -275,11 +297,11 @@ class ModelFilesHere:
             found.update(self._first(_vae_files(fam, repo_id)))
         return found
 
-    def _beside_gguf(self, kind: str, fam: Any, repo_id: str, name: str, stored: str) -> _Blobs:
+    def _beside_gguf(self, kind: str, fam: Any, repo_id: str, name: str, own: set[str]) -> _Blobs:
         if str(fam.name) == "minimax-h3":
             return {}  # Its text encoder and VAEs lie beside the GGUF files.
         found: _Blobs = {}
-        filled = self._own_parts(stored)
+        filled = set(own)
         native_only = getattr(fam, "gguf_loadable", True) is False
         encoder_is_gguf = native_only or str(fam.name) == "minimax-h3-image"
         bases = [
