@@ -2988,6 +2988,7 @@ export const ko = {
         datasetsDescription: "미리보기와 처리에 사용할 Datasets 및 관련 의존성을 준비합니다.",
         mediaLabel: "이미지 및 동영상 모델",
         mediaDescription: "Diffusers와 모델 간 공유 의존성을 준비합니다.",
+        mediaAutomatic: "최근 14일 이내에 이미지 또는 동영상 모델이 로드되어 자동으로 켜졌습니다.",
         advanced: "고급",
         quantizationLabel: "이미지 양자화 사전 검사",
         quantizationDescription: "양자화된 이미지 모델을 처음 로드하기 전에 지원 여부를 확인합니다. RAM 사용량이 잠시 늘어날 수 있습니다.",

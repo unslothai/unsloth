@@ -3019,6 +3019,7 @@ export const en = {
         datasetsDescription: "Prepare Datasets and its dependencies for previews and processing.",
         mediaLabel: "Image and video models",
         mediaDescription: "Prepare Diffusers and shared model dependencies.",
+        mediaAutomatic: "On automatically because an image or video model was loaded in the last 14 days.",
         advanced: "Advanced",
         quantizationLabel: "Image quantization prechecks",
         quantizationDescription:
