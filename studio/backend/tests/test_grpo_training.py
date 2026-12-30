@@ -763,6 +763,22 @@ def test_the_word_e_between_or_after_numbers_keeps_the_last_number(reply, answer
     assert _score({"type": "numeric_match"}, [reply], [answer]) == [1]
 
 
+@pytest.mark.parametrize(
+    "reply, answer, score",
+    [
+        ("There are 2 steps.\nThe answer is e.", "e", 1),
+        ("There are 2 steps.\n$$\\sqrt{e}$$", r"\sqrt{e}", 1),
+        ("The answer is e.\nPortanto, e isso é tudo.", "e", 1),
+        ("There are 2 steps.\nThe answer is e.", "2e", 0),
+        ("The answer is e^{-2}.\nPortanto, e isso é tudo.", "e^{-2}", 1),
+        # A choice letter when the reference is a plain number.
+        ("The value is 5.\nThe answer is e.", "5", 1),
+    ],
+)
+def test_a_last_line_that_is_only_e_counts_after_lines_with_numbers(reply, answer, score):
+    assert _score({"type": "numeric_match"}, [reply], [answer]) == [score]
+
+
 def test_small_powers_of_e_are_not_all_equal():
     spec = {"type": "numeric_match"}
     replies = [r"\frac{1}{e^{20}}", "2.061153622e-9", "0", "e^{-50}", "-20"]

@@ -9,6 +9,7 @@ import json
 import math
 from fractions import Fraction
 from functools import lru_cache
+from itertools import takewhile
 from typing import Any, Callable, Iterable, Optional
 
 try:  # `regex` matchers take a timeout; plain `re` is the fallback.
@@ -705,6 +706,11 @@ def _root_or_pi_number(text: str, euler_in_both: bool = False):
     plain = _without_unit_exponents(text)
     lines = plain.splitlines()[::-1]
     answer = next((line for line in lines if _re.search(r"[\dπ]|\bpi\b", line)), "")
+    if euler_in_both:
+        # "There are 2 steps.\nThe answer is e."
+        later = takewhile(lambda line: line is not answer, lines[:32])
+        explicit = (line for line in later if _EULER.search(line) and _root_or_pi_number(line))
+        answer = next(explicit, answer)
     # "e" is also a word (Portuguese "and"), so such a line counts only when no other has a number.
     answer = answer or next((line for line in lines if _EULER.search(line)), "")
     removed_unit = plain != text
