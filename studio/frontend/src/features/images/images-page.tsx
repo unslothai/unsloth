@@ -2465,9 +2465,13 @@ export function ImagesPage({
   const takeOfferRef = useRef<(offer: DownloadOffer) => void>(() => {});
   const pendingConsent = useRef<AbortController | null>(null);
   const lastLoadRevert = useRef<{ prev: typeof lastLoad.current } | null>(null);
-  const pendingDeploy = useRef<{ loraId: string; family: string; families: string[] } | null>(
+  const pendingDeploy = useRef<{ loraId: string; family: string; families: string[]; undo: () => void } | null>(
     null,
   );
+  const dropDeploy = useCallback(() => {
+    pendingDeploy.current?.undo();
+    pendingDeploy.current = null;
+  }, []);
   const [pickGuard] = useState(createPickGuard);
 
   const imagePresetParams = useMemo<ImageGenerationPresetParams>(
@@ -4819,6 +4823,7 @@ export function ImagesPage({
       if (pendingRecalledGeneration.current?.load === "next") pendingRecalledGeneration.current = null;
       pickToast.dismiss(pendingStagedLoad.current?.toastId);
       pendingStagedLoad.current = null;
+      dropDeploy();
       stagedLoadDeferred.current = false;
       setPlannedPrecisionOptions(null);
       // Staging starts no load, so revert the optimistic label, only for this job's pick.
@@ -4964,6 +4969,7 @@ export function ImagesPage({
       };
       // A download-only pick must not retire a staged load, or that model never loads.
       if (!downloadSnapshot && !downloadOnly) {
+        if (pendingStagedLoad.current) dropDeploy();
         pendingStagedLoad.current = null;
         pendingLoadEntries.current = null;
         stagedLoadDeferred.current = false;
@@ -5221,7 +5227,7 @@ export function ImagesPage({
       advanced = { ...advanced, local_files_only: true };
       return handleLoadRef.current(repoId, opts, advanced, pickToastId);
     },
-    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, requestConsent, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, offerLoadAnyway, dismissLoadAnyway, dropRefusedLoras],
+    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, requestConsent, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, offerLoadAnyway, dismissLoadAnyway, dropRefusedLoras, dropDeploy],
   );
   const loadOrStageRef = useRef(loadOrStage);
   useEffect(() => {
@@ -5812,11 +5818,6 @@ export function ImagesPage({
       pickGuard.cancel();
       pickToast.dismissAll();
       setExternalModelId(null);
-      pendingDeploy.current = {
-        loraId: stem,
-        family: args.family,
-        families: args.families?.length ? args.families : [args.family],
-      };
       if (args.trigger.trim()) setPrompt(args.trigger.trim());
       setPageMode("create");
       const revert: PickRevert = quantRevert.current ?? { prev: quant, steps, guidance };
@@ -5829,13 +5830,21 @@ export function ImagesPage({
       const deployLoras: LoraSpecInput[] = [{ id: stem, weight: 1 }];
       const prevLoras = loras;
       setLoras(deployLoras);
-      void handleLoad(args.baseRepo, { kind: "pipeline" }, {
+      const deploy = {
+        loraId: stem,
+        family: args.family,
+        families: args.families?.length ? args.families : [args.family],
+        undo: () => setLoras(prevLoras),
+      };
+      const loading = loadOrStage(args.baseRepo, { kind: "pipeline" }, "hub", undefined, false, undefined, true, {
         ...currentLoadAdvanced(args.baseRepo),
         loras: deployLoras,
-      }).then((started) => {
+      });
+      // After the call: it drops the adapter of a pick that is still downloading.
+      pendingDeploy.current = deploy;
+      void loading.then((started) => {
         if (!started) {
-          pendingDeploy.current = null;
-          setLoras(prevLoras);
+          if (pendingDeploy.current === deploy) dropDeploy();
           if (quantRevert.current === revert) {
             revertPick(revert);
             quantRevert.current = null;
@@ -5848,7 +5857,8 @@ export function ImagesPage({
       applyImageModelDefaults,
       busy,
       currentLoadAdvanced,
-      handleLoad,
+      dropDeploy,
+      loadOrStage,
       loras,
       pickGuard,
       pickToast,

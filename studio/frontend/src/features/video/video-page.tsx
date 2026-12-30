@@ -3270,7 +3270,10 @@ function VideoGenerator({
       const owns = () => token === undefined || pickGuard.holds(token);
       if (!owns()) return true;
       let advanced = currentLoadAdvanced(repoId, opts, familyOverrideRequired);
-      if (source !== "hub") return handleLoadRef.current(repoId, opts, advanced);
+      // A file of one's own still needs the text encoder and VAE, and those download before anything is unloaded.
+      if (source !== "hub" && (source !== "local" || opts.kind === "pipeline")) {
+        return handleLoadRef.current(repoId, opts, advanced);
+      }
       const showPickToast = () => pickToast.show(downloadRepoIdFor(opts.displayRepoId ?? repoId, currentMediaCatalog().video));
       let pickToastId = showPickToast();
       // Read before the await: a newer pick replaces quantRevert.
@@ -3764,7 +3767,7 @@ function VideoGenerator({
         setQuant(filename);
         applyVideoModelDefaults(id, nextFamilyOverride);
         const opts = { kind: "gguf", filename } as const;
-        void handleLoad(dir, opts, currentLoadAdvanced(dir, opts, false)).then((started) => {
+        void loadOrStage(dir, opts, meta.source, token).then((started) => {
           if (!started) {
             revertPick(revert);
             quantRevert.current = null;
@@ -3783,7 +3786,7 @@ function VideoGenerator({
         setQuant(filename);
         applyVideoModelDefaults(id, nextFamilyOverride);
         const opts = { kind: "single_file", filename } as const;
-        void handleLoad(dir, opts, currentLoadAdvanced(dir, opts, false)).then((started) => {
+        void loadOrStage(dir, opts, meta.source, token).then((started) => {
           if (!started) {
             revertPick(revert);
             quantRevert.current = null;
@@ -3833,8 +3836,6 @@ function VideoGenerator({
       beginPick,
       busy,
       clipHere,
-      currentLoadAdvanced,
-      handleLoad,
       familyOverride,
       loadGgufRepoPick,
       loadOrStage,

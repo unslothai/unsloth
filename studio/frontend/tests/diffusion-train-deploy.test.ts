@@ -138,10 +138,15 @@ test("Deploy to Create bakes the trained adapter into the load", async () => {
   assert.match(deploy, /const deployLoras: LoraSpecInput\[\] = \[\{ id: stem, weight: 1 \}\];/);
   assert.match(
     deploy,
-    /handleLoad\(args\.baseRepo, \{ kind: "pipeline" \}, \{\s*\.\.\.currentLoadAdvanced\(args\.baseRepo\),\s*loras: deployLoras,\s*\}\)/,
+    /loadOrStage\(args\.baseRepo, \{ kind: "pipeline" \}, "hub", undefined, false, undefined, true, \{\s*\.\.\.currentLoadAdvanced\(args\.baseRepo\),\s*loras: deployLoras,\s*\}\)/,
   );
   // A load that never starts leaves the old model, so its selection is restored.
-  assert.match(deploy, /if \(!started\) \{\s*pendingDeploy\.current = null;\s*setLoras\(prevLoras\);/);
+  assert.match(deploy, /undo: \(\) => setLoras\(prevLoras\)/);
+  assert.match(deploy, /if \(!started\) \{\s*if \(pendingDeploy\.current === deploy\) dropDeploy\(\);/);
+  // So does a download that is stopped, or another pick while it runs.
+  const stopped = source.slice(source.indexOf("onCancelled: () => {"));
+  assert.match(stopped.slice(0, stopped.indexOf("setPlannedPrecisionOptions")), /dropDeploy\(\);/);
+  assert.match(source, /if \(pendingStagedLoad\.current\) dropDeploy\(\);/);
 });
 
 // Mirrors family_train_infos; the adapter deploys on Klein, a different family.
