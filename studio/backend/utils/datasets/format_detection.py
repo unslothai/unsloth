@@ -4,7 +4,13 @@
 import re
 from itertools import islice
 
-from .cells import typed_csv_columns, wrapped_messages
+from .cells import (
+    letter_names_option,
+    letter_needs_options,
+    reading_columns,
+    typed_csv_columns,
+    wrapped_messages,
+)
 
 
 def _keyword_in_column(keyword: str, col_name: str) -> bool:
@@ -638,21 +644,12 @@ def detect_custom_format_heuristic(dataset):
 
     # A letter answer means nothing without its options, so they join the question's user turn.
     if mapping.get("question") == "user" and mapping.get("answer") == "assistant":
-        names = ("article", "passage", "context")
-        if not any(c in sample for c in names):
-            names = ("paragraph",)
+        names = reading_columns(sample)
+        needs_options = letter_needs_options if "paragraph" in names else letter_names_option
         passages = [c for c in names if isinstance(sample.get(c), str)]
         choices = [c for c in ("options", "choices") if isinstance(sample.get(c), list)]
         if len(passages) == len(choices) == 1 and system_col in (passages[0], choices[0]):
-            options, answer = sample[choices[0]], sample["answer"]
-            if (
-                isinstance(sample["question"], str)
-                and isinstance(answer, str)
-                and 2 <= len(options) <= 26
-                and all(isinstance(s, str) and s.strip() for s in options)
-                and len(answer.strip()) == 1
-                and answer.strip() in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[: len(options)]
-            ):
+            if needs_options(sample["question"], sample[choices[0]], sample["answer"]):
                 mapping[passages[0]] = "system"
                 mapping[choices[0]] = "user"
 

@@ -117,6 +117,33 @@ def test_a_paragraph_beside_an_article_changes_nothing():
     assert "A. Dry" not in str(data[0]["conversations"])
 
 
+def test_a_paragraph_prompt_that_was_right_stays_the_same():
+    from hub.utils import dataset_format
+
+    roles = {"paragraph": "system", "question": "user", "options": "user", "answer": "assistant"}
+    row = {"paragraph": "It rained.", "question": "Weather?", "options": ["Dry", "Wet"]}
+    texts = Dataset.from_list([{**row, "answer": "Wet"}] * 2)
+    for mapping, users in (
+        (roles, ["Weather?", '["Dry", "Wet"]']),
+        ({**roles, "__system_prompt": "Read."}, ["Weather?\nDry, Wet"]),
+    ):
+        data = format_dataset(texts, custom_format_mapping = mapping)["dataset"]
+        turns = data[0]["conversations"]
+        assert [turn["content"] for turn in turns if turn["role"] == "user"] == users
+
+    for listed in ("Weather?\nA) Dry\nB) Wet", "Weather? (A) Dry (B) Wet"):
+        rows = Dataset.from_list([{**row, "question": listed, "answer": "B"}] * 2)
+        hint = dataset_format.check_dataset_format(rows)["suggested_mapping"]
+        assert "options" not in hint
+        mixed = Dataset.from_list(
+            [{**row, "answer": "B"}, {**row, "question": listed, "answer": "B"}]
+        )
+        for data in (rows, mixed):
+            for size in (1, 2):
+                turns = format_dataset(data, batch_size = size)["dataset"][1]["conversations"]
+                assert [turn["content"] for turn in turns] == ["It rained.", listed, "B"]
+
+
 def test_cell_text_reads_the_text_of_an_answer_dict():
     assert cell_text({"text": ["first", "second"], "answer_start": [1, 9]}) == "first"
     assert cell_text({"text": [], "answer_start": []}) == ""
