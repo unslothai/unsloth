@@ -11840,11 +11840,11 @@ class VideoBackend:
             if fit.refusal and release_pending:
                 fit = dataclasses.replace(fit, refusal = fit.refusal + H3_NATIVE_RENDER_RUNNING_HINT)
             # An outgoing diffusers model's memory is freed only at commit, so the pre-launch fit decides.
+            # Only the answer: a local that holds the state would keep its model through the teardown below.
             with self._lock:
-                outgoing = self._state
-            outgoing_in_process = (
-                outgoing is not None and getattr(outgoing, "engine", None) != "sd_cpp"
-            )
+                outgoing_in_process = (
+                    self._state is not None and getattr(self._state, "engine", None) != "sd_cpp"
+                )
             if fit.refusal and native_device == "vulkan" and not outgoing_in_process:
                 ram, swap = h3_native_host_budgets()
                 in_ram = 0 if native_fit_inputs.mappable else sum(_size(p) for p in resolved[:4])
@@ -16262,10 +16262,19 @@ class VideoBackend:
                     and not (ltx2_keys and getattr(c, "component", "") == "connectors")
                 ]
             if cast_missed:
-                from .diffusion_cast_cache import defer_writes
+                from .diffusion_cast_cache import defer_writes, render_turn
 
                 # Names only: the write reads the live tensors once the load is published.
-                cast_writes = defer_writes(pipe, cast_missed, logger = logger)
+                cast_writes = defer_writes(
+                    pipe,
+                    cast_missed,
+                    logger = logger,
+                    device_turn = render_turn(
+                        self._generate_lock,
+                        wait = self._gc_settle_busy,
+                        give_up = lambda: self._teardown_waiters > 0,
+                    ),
+                )
                 if cast_writes is not None:
                     from .diffusion_memory import note_cast_cache_writes
                     note_cast_cache_writes(pipe, cast_writes)
