@@ -228,10 +228,7 @@ const COST = /\b(?:cost|price)s?\b/i;
 const HARMLESS = new Set("A An The a an the is are of at cost costs price prices".split(" "));
 const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{Sc}(?!\s?\p{N})|\p{L}+)?/gu;
 
-/** "45 API calls" does not give a price of $45, nor the other way round. */
 const SIGN = /\p{Sc}/u;
-const PRICE = /\p{Sc}\s?\p{N}|\p{N}\s?\p{Sc}/u;
-const MONEY = /\p{Sc}|\b(?:usd|eur|gbp|dollar|euro|pound|pric|cost|fee|rate|pa(?:y|id)|charge|bill|earn)/iu;
 
 /** $540 per year does not contradict $45 per month. */
 const PERIODS = [/\b(?:year|annual)/i, /\bmonth/i, /\bweek/i, /\bda(?:y|ily)/i, /\bhour/i, /\bminute/i, /\bper.second/i, /\bquarter/i];
@@ -330,16 +327,12 @@ function subject(text: string): string[] {
 /** Whether a sentence gives the amount of the claim, and not to something else. */
 function givesTo(claim: string, wanted: readonly string[]): (sentence: IndexedSentence) => boolean {
   const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
-  const price = PRICE.test(claim);
-  const count = !MONEY.test(claim);
   const name = subject(claim);
   const owner = name.map(singular);
   const known = new Set([...NO_NAME, ...wanted.map(singular)]);
   return ({ sentence, found, amounts }) => {
     const before = amounts().before(amount);
     if (!before) return false;
-    if (price && !MONEY.test(sentence)) return false;
-    if (count && amounts().units.every((unit) => SIGN.test(unit))) return false;
     if (found.has(name[0]!) || REFERS_BACK.test(sentence)) return true;
     if (owner.includes(singular(amounts().subject[0] ?? ""))) return true;
     // "Family plan" stands where the claim has "Basic plan".
