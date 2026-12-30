@@ -333,6 +333,40 @@ test("an original job failure is preserved after its event stream ends", async (
   }
 });
 
+test("a slow running snapshot cannot undo a job failure or cancel a second send", async () => {
+  const failed = deferred<void>();
+  const stale = deferred<RagDocument[]>();
+  let reads = 0;
+  const doc = { id: "doc", filename: "report.pdf" };
+  const app = harness({
+    events: async function* () {
+      await failed.promise;
+      yield { type: "error", error: "Invalid PDF" };
+    },
+    list: async () => {
+      if (++reads === 1) return [];
+      if (reads === 2) return stale.promise;
+      return [row({ ...doc, status: "failed" })];
+    },
+  });
+  try {
+    const hook = app.render();
+    await flush();
+    await hook.upload([report()]);
+    const pending = hook.refresh({ quiet: true });
+    failed.resolve();
+    await flush();
+    stale.resolve([row({ ...doc, status: "running" })]);
+    await pending;
+    const after = app.render();
+    await after.refresh();
+    assert.deepEqual(app.failed, ["report.pdf"]);
+    assert.equal(after.hasIndexing, false);
+  } finally {
+    app.dispose();
+  }
+});
+
 test("a refresh that lists the failure first keeps the row retryable", async () => {
   let listed = false;
   let release = () => {};

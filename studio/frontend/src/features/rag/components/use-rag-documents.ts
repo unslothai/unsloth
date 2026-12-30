@@ -266,7 +266,9 @@ export function useRagDocuments(
             });
           }
         }
-        if (replaced) void refreshRef.current({ quiet: true, silentErrors: true });
+        if (replaced || (status === "failed" && refreshInFlight.current)) {
+          void refreshRef.current({ quiet: true, silentErrors: true });
+        }
         forget();
       };
 
