@@ -454,7 +454,8 @@ test("an amount the passage gives to something else is not cited", () => {
     cited(basic, "The Basic plan costs $25 for the first month. The Basic plan costs $45.00 per month thereafter. The Family plan costs $45 per year."),
     " 【source:1】",
   );
-  assert.equal(cited("The Basic plan costs less than $45 per month.", "The Basic plan costs $25 per month. The Family plan costs $45 per month."), " 【source:1】");
+  for (const bound of ["costs less than $45", "costs $45 or lower", "costs a maximum of $45", "costs from $45", "costs as much as $45"])
+    assert.equal(cited(`The Basic plan ${bound} per month.`, "The Basic plan costs $25 per month. The Family plan costs $45 per month."), " 【source:1】", bound);
   assert.equal(
     cited(basic, "The Basic plan costs $25 for the first month. The Family plan costs $65 per month. The former plan costs $45 per month thereafter."),
     " 【source:1】",

@@ -220,7 +220,8 @@ const NO_NAME = new Set(
 // REFERS_BACK and COMMON are English; elsewhere "elle" would read as a name.
 const ENGLISH = /\b(?:the|and|are|has|have|with|from|costs?|(?:month|year|day|hour)(?:s|ly)?)\b/i;
 /** "$25" supports "less than $45" and "used to cost $45". */
-const BOUND = /\b(?:than|under|below|over|above|up to|at (?:least|most)|within|exceeds?|used to|or (?:more|less)|about|around|approximately|approx|roughly|nearly|almost)\b/i;
+const BOUND =
+  /\b(?:than|under|below|over|above|beyond|up to|at (?:least|most)|within|exceed(?:s|ed|ing)?|used to|or (?:so|up|\p{L}+er)|more|less|min(?:imum)?|max(?:imum)?|start(?:s|ing)?|as \p{L}+ as|from \p{Sc}?\p{N}+|capped|close to|can|could|might|about|around|circa|approx(?:imately)?|roughly|nearly|almost)\b/iu;
 const INEXACT = /\p{Sm}|\?|[-–(]\s*\p{Sc}?\s*\p{N}|\p{Sc}\s?[\p{N}.,]+\s?[kmb]n?\b/iu;
 const COST = /\b(?:cost|price)s?\b/i;
 /** Any other word can change an amount: "$45 more", "if", "will", "Cost Plus". */
