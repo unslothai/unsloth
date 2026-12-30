@@ -24287,6 +24287,9 @@ class VideoBackend:
             "defaults": {
                 "steps": default_steps,
                 "guidance": default_guidance,
+                # Those of an active speed LoRA go before the model's published ones.
+                "from_lora": video_lora.recommended_params(getattr(state, "pipe", None))
+                is not None,
                 "num_frames": fam.default_num_frames,
                 "fps": fam.default_fps,
                 "fps_range": list(fam.fps_range) if fam.fps_range else None,

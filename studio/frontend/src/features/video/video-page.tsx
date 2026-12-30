@@ -432,6 +432,7 @@ import {
   trainedLoraId,
   videoLoraCapable,
   videoLoraKind,
+  videoLoraRefusal,
   videoLoraReloadNeeded,
   videoLoraMayStay,
   videoLoraStrengthOnly,
@@ -1777,7 +1778,9 @@ function VideoGenerator({
     [durationOptions, durationTargets, fps, frameOffset, frameStep, maxFrames, minFrames],
   );
   const reportedSettings =
-    defaultSteps != null && defaultGuidance != null ? { steps: defaultSteps, guidance: defaultGuidance } : null;
+    defaultSteps != null && defaultGuidance != null
+      ? { steps: defaultSteps, guidance: defaultGuidance, fromLora: status?.defaults?.from_lora }
+      : null;
   const residentModel = loadedModelRef(
     status,
     explicitFamily(resolvedFamilyOverrideSelection(status?.resolved?.family_override)),
@@ -3196,8 +3199,9 @@ function VideoGenerator({
           );
           return true;
         }
-      } catch {
-        advanced = { ...advanced, local_files_only: true };
+      } catch (error) {
+        incompatible = videoLoraRefusal(error, opts.loras);
+        if (!incompatible) advanced = { ...advanced, local_files_only: true };
       }
       if (pick !== pickSeq.current || !owns()) {
         pickToast.dismiss(pickToastId);

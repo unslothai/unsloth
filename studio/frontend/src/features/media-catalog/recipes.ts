@@ -21,6 +21,8 @@ export type Recipe = {
 };
 
 type StepsAndGuidance = { steps: number; guidance: number };
+/** What the loaded model answers with. */
+type ReportedSettings = StepsAndGuidance & { fromLora?: boolean };
 type Size = { width: number; height: number };
 
 export const IMAGE_DEFAULT_GEN: StepsAndGuidance = { steps: 9, guidance: 0 };
@@ -385,7 +387,7 @@ export interface ModelRef {
 export function recommendedRecipe(
   kind: MediaScope,
   { repoId, filename, family }: ModelRef,
-  reported?: StepsAndGuidance | null,
+  reported?: ReportedSettings | null,
 ): Recipe {
   const forced = explicitFamily(family);
   const builtIn = builtInRecipe(kind, repoId, filename, forced);
@@ -393,7 +395,8 @@ export function recommendedRecipe(
     ? null
     : lookupRecommendedSettings(repoId, kind, currentMediaCatalog(), filename);
   if (published) {
-    const { steps, guidance } = published;
+    // A speed LoRA needs its own steps, not those published for the model alone.
+    const { steps, guidance } = reported?.fromLora ? reported : published;
     const { width, height } = published.width ? published : builtIn;
     const size = width && height ? { width, height } : {};
     return { steps, guidance, ...size, source: "recommended" };
@@ -412,7 +415,7 @@ export function recipeFor(
   kind: MediaScope,
   repoId: string,
   model: Omit<ModelRef, "repoId"> = {},
-  reported?: StepsAndGuidance | null,
+  reported?: ReportedSettings | null,
 ): Recipe {
   const recommended = recommendedRecipe(kind, { ...model, repoId }, reported);
   const saved = savedSettingsFor(kind, repoId, model.filename);

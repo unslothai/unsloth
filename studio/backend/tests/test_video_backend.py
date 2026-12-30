@@ -1775,6 +1775,24 @@ def test_pipeline_load_uses_logical_identity_for_a_commit_named_snapshot(fake_ru
     assert status["defaults"]["guidance"] == 1.0
 
 
+def test_the_status_says_when_steps_come_from_a_speed_lora(fake_runtime, tmp_path):
+    from core.inference import diffusion_lora, video_lora
+
+    speed = next(e for e in diffusion_lora._CURATED if "TI2V 5B Turbo" in e.display_name)
+    (tmp_path / "Wan2.2-TI2V-5B-Q4_K_M.gguf").write_bytes(b"w")
+    backend = VideoBackend()
+    status = backend.load_pipeline(
+        str(tmp_path),
+        gguf_filename = "Wan2.2-TI2V-5B-Q4_K_M.gguf",
+        base_repo = "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+        family_override = "wan2.2-ti2v-5b",
+    )
+    assert status["defaults"]["from_lora"] is False
+    setattr(backend._state.pipe, video_lora.BAKED_SPECS_ATTR, ((speed.id, 1.0),))
+    defaults = backend.status()["defaults"]
+    assert (defaults["steps"], defaults["guidance"], defaults["from_lora"]) == (4, 1.0, True)
+
+
 def test_the_full_ltx23_model_renders_its_own_recipe(fake_runtime, tmp_path):
     (tmp_path / "ltx-2.3-22b-dev-Q4_K_M.gguf").write_bytes(b"w")
     backend = VideoBackend()
