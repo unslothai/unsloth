@@ -55,6 +55,9 @@ MARGIN_MIN_BYTES = 1 << 30
 MARGIN_FRAC = 0.05
 TRANSIENT_SLACK = 2.0
 _CHECK_EVERY = 8
+# With this much memory free beyond the margin, not more often than this: a query takes 40 us, 750 hits a step made 93.
+_ROOMY_BYTES = 2 << 30
+_ROOMY_SECONDS = 0.01
 
 
 def parse_mode(raw):
@@ -95,6 +98,7 @@ _BUDGET = {}  # device index -> bytes the cache may hold (set at safe points onl
 _TRANSIENT = {}  # device index -> largest step peak above the resident memory seen so far
 _SEEN = set()
 _CALLS = collections.Counter()  # device index -> lookups since the last memory check
+_NEXT_CHECK = {}  # device index -> when free memory is read again
 _HELD = collections.Counter()  # device index -> bytes cached
 _DISABLED = False  # set for good after an out-of-memory error while anything was cached
 _ROWS_SEEN = {}  # device index -> most matmul rows of any lookup before the last safe point (budget covers these)
@@ -512,10 +516,15 @@ def _guard(index):
     if _CALLS[index] < _CHECK_EVERY:
         return
     _CALLS[index] = 0
+    if time.perf_counter() < _NEXT_CHECK.get(index, 0.0):
+        return
     try:
         # Under a per-process memory fraction the driver's free memory does not bound the allocator.
         free, total = _free_bytes(index)
-        if free >= _margin(total) and _fraction(index) >= 1.0:
+        margin = _margin(total)
+        if free >= margin and _fraction(index) >= 1.0:
+            if free >= margin + _ROOMY_BYTES:
+                _NEXT_CHECK[index] = time.perf_counter() + _ROOMY_SECONDS
             return
     except Exception:
         pass
@@ -1030,6 +1039,8 @@ except Exception:
 
 # Not unsloth_zoo's LINEARS, which stays set after any offloaded load.
 KEEPING = [False]
+# Whether this step's layer-major window may reuse decoded weights while KEEPING is off.
+WINDOWS_MAY_KEEP = [False]
 
 
 def keeps_linear(inputs):
