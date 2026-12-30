@@ -28,12 +28,19 @@ Object.assign(globalThis, {
 type Sent = { role: string; content?: string; tool_calls?: { id: string }[]; extra_content?: unknown };
 let sent: Sent[] = [];
 let lines: string[] = [];
+let admitted: { assistantClaudeParent?: string } | undefined;
 const DONE = "data: [DONE]\n\n";
 const line = (event: object) => `data: ${JSON.stringify(event)}\n\n`;
 const chunk = (delta: object, finish_reason: string | null = null) =>
   line({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] });
 globalThis.fetch = (async (url, init) => {
   const { pathname } = new URL(String(url), "http://localhost");
+  if (pathname === "/api/inference/chat-runs") {
+    admitted = JSON.parse(String(init?.body));
+    if (!admitted?.assistantClaudeParent) return Response.json({ detail: "Thread not found" }, { status: 404 });
+    const detail = [{ type: "extra_forbidden", loc: ["body", "assistantClaudeParent"], msg: "Extra inputs are not permitted" }];
+    return Response.json({ detail }, { status: 422 });
+  }
   if (pathname !== "/v1/chat/completions") return Response.json(pathname.endsWith("/agents-md") ? { text: "" } : {});
   sent = JSON.parse(String(init?.body)).messages;
   const body = new ReadableStream({
@@ -94,14 +101,15 @@ const answer = [chunk({ content: "The number is 42." }), chunk({}, "stop"), DONE
 type Reply = { content: { type: string }[]; metadata: { custom: Record<string, unknown> } };
 let ids = 0;
 const user = (text: string) => ({ id: `m${ids++}`, role: "user", createdAt: new Date(1), content: [{ type: "text", text }] });
-async function ask(messages: object[], stream: string[], carried?: object, partial = ""): Promise<Reply & { id: string; role: string }> {
+async function ask(messages: object[], stream: string[], carried?: object, partial = "", threadId = "chat"): Promise<Reply & { id: string; role: string }> {
   lines = stream;
   const stop = new AbortController();
   const run = createOpenAIStreamAdapter({ modelType: "base" }).run({
     messages,
     runConfig: carried || partial ? { custom: { unslothContinuation: { partial, carried } } } : {},
     abortSignal: stop.signal,
-    unstable_threadId: "chat",
+    unstable_threadId: threadId,
+    unstable_assistantMessageId: `m${ids}`,
   });
   let reply: Reply | undefined;
   try {
@@ -198,4 +206,28 @@ test("an edited reply is sent as edited, without the thinking of the old one", a
   await ask([question, repo.messages[1].message, user("Thanks.")], answer);
   assert.deepEqual(signed(), [undefined]);
   assert.ok(JSON.stringify(sent).includes("The number is 43."));
+});
+
+test("a durable run sends the hash its recovered tool steps need to replay", async () => {
+  const question = user("Look it up.");
+  const reply = await ask([question], [...step(1), ...answer], undefined, "", "saved");
+  const { claudeSteps } = reply.metadata.custom;
+  const recovered = (claudeParent?: string) => ({ ...reply, metadata: { custom: { claudeSteps, claudeParent } } });
+  const claudeParent = admitted?.assistantClaudeParent;
+  assert.ok(claudeParent);
+  await ask([question, recovered(claudeParent), user("Thanks.")], answer, undefined, "", "saved");
+  assert.deepEqual(signed(), [{ anthropic: { content: [thought(1), { type: "tool_use", id: "toolu_1" }] } }]);
+  await ask([user("Look elsewhere."), recovered(claudeParent), user("Thanks.")], answer, undefined, "", "saved");
+  assert.deepEqual(signed(), [undefined]);
+  await ask([question, recovered(), user("Thanks.")], answer, undefined, "", "saved");
+  assert.deepEqual(signed(), [undefined]);
+});
+
+test("the parent hash is the same over plain HTTP, where the browser has no crypto.subtle", async (t) => {
+  const { claudeParents } = await import("../src/features/chat/claude-steps.ts");
+  const history = [{ id: "a", role: "user", content: "Größe 😀" }, { id: "b", role: "assistant", content: "42" }];
+  const secure = await claudeParents(history, "chat", "claude", "opus");
+  assert.equal(secure.length, 3);
+  t.mock.getter(globalThis.crypto, "subtle", () => undefined);
+  assert.deepEqual(await claudeParents(history, "chat", "claude", "opus"), secure);
 });

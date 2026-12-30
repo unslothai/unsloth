@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { sha256Hex } from "./utils/chat-attachment-events.ts";
+
 type Block = { type?: unknown; id?: unknown; text?: string };
 
 type Nudge = { blocks: Block[]; text: string; prompt: string };
@@ -86,16 +88,15 @@ export async function claudeParents(
   connection: string | undefined,
   model: string,
 ): Promise<string[]> {
-  if (!thread || !connection || !globalThis.crypto?.subtle) return [];
+  if (!thread || !connection) return [];
   const parents: string[] = [];
   let previous = JSON.stringify([1, thread, connection, model]);
-  const encoder = new TextEncoder();
   try {
     for (const message of messages) {
       parents.push(previous);
       const custom = (message.metadata as { custom?: Record<string, unknown> })
         ?.custom;
-      const bytes = encoder.encode(
+      previous = await sha256Hex(
         JSON.stringify([
           previous,
           message.id,
@@ -107,10 +108,6 @@ export async function claudeParents(
           custom?.providerCompaction,
         ]),
       );
-      const hash = await crypto.subtle.digest("SHA-256", bytes);
-      previous = Array.from(new Uint8Array(hash), (x) =>
-        x.toString(16).padStart(2, "0"),
-      ).join("");
     }
     parents.push(previous);
     return parents;
