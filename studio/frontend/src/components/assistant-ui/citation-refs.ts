@@ -229,6 +229,7 @@ const MONEY = /\p{Sc}|\b(?:usd|eur|gbp|dollar|euro|pound|pric|cost|fee|rate|pa(?
 
 /** $540 per year does not contradict $45 per month. */
 const PERIODS = [/\b(?:year|annual)/i, /\bmonth/i, /\bweek/i, /\bda(?:y|ily)/i, /\bhour/i];
+const PER = /(?:\bper\s|\/)\s*(\p{L}+)/giu;
 const periods = (text: string): RegExp[] => PERIODS.filter((period) => period.test(text));
 function otherPeriod(claim: string, sentence: string): boolean {
   const [ours, theirs] = [periods(claim), periods(sentence)];
@@ -310,7 +311,7 @@ function subject(text: string): string[] {
 }
 
 /** Whether a sentence gives the amount of the claim, and not to something else.
- *  `strict` wants the subject named and no other name before the amount. */
+ *  `strict` wants the subject named, and no other name before the amount or inside its own. */
 function givesTo(
   claim: string,
   wanted: readonly string[],
@@ -328,11 +329,12 @@ function givesTo(
     if (strict ? !found.has(name[0]!) : found.has(name[0]!) || REFERS_BACK.test(sentence)) return !strict;
     if (!strict && owner.includes(singular(amounts().subject[0] ?? ""))) return true;
     // "Family plan" stands where the claim has "Basic plan".
-    return !before.some((phrase) =>
-      phrase
-        .slice(0, Math.max(0, phrase.findIndex((term) => owner.includes(singular(term)))))
-        .some((term) => !known.has(singular(term))),
-    );
+    return !before.some((phrase) => {
+      const ours = phrase.map((term) => owner.includes(singular(term)));
+      return phrase
+        .slice(0, Math.max(0, strict ? ours.lastIndexOf(true) : ours.indexOf(true)))
+        .some((term) => !known.has(singular(term)));
+    });
   };
 }
 
@@ -379,6 +381,7 @@ function canReplace(claim: string, wanted: readonly string[], passage: IndexedPa
       indexed.amounts().units.length === 1 &&
       indexed.amounts().units[0] === unit &&
       periods(indexed.sentence).every((period) => period.test(claim)) &&
+      [...indexed.sentence.matchAll(PER)].every(([, each]) => claim.includes(each!)) &&
       !BOUND.test(indexed.sentence) &&
       NEGATION.test(claim) === NEGATION.test(indexed.sentence),
   );

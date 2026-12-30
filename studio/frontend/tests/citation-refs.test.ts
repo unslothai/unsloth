@@ -293,9 +293,15 @@ test("an amount the passage gives to something else is not cited", () => {
     "The Basic plan costs $45 per year and includes 100 API calls per month.",
     "The Basic plan costs $45 per year and includes monthly reports.",
     "The Basic plan used to cost $45 per month.",
+    "The Basic plan costs $45 per quarter.",
+    "The Basic plan costs $45 per user per month.",
+    "The Basic Plus plan costs $45 per month.",
     "The Family plan, an upgrade from the Basic plan, costs $45 per month.",
   ])
     assert.equal(cited(basic, rejected, text), "", text);
+  const acme = (text: string) => text.replaceAll("The ", "The Acme ");
+  assert.equal(cited(acme(basic), acme(rejected), acme(family)), "");
+  assert.equal(cited(acme(basic), acme(rejected), acme(paraphrase)), " 【source:2】");
   assert.equal(cited(basic, rejected, paraphrase), " 【source:2】");
   assert.equal(cited(basic, rejected, "From May, the Basic plan costs $45 per month."), " 【source:2】");
   assert.equal(
