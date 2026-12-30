@@ -511,6 +511,9 @@ def cancel_model_download(model: Optional[str] = None, download_id: Optional[str
 
 
 class MtmdSttSidecar:
+    _device_preference: Optional[str] = None
+    _cpu_fallback: bool = False
+
     def __init__(self, keep_alive_seconds: float = STT_KEEP_ALIVE_SECONDS) -> None:
         self._lock = threading.RLock()
         # Held across a whole startup; _lock is released while llama-server boots.
@@ -527,6 +530,8 @@ class MtmdSttSidecar:
         self._gpu_disabled = False
         # Apart from _gpu_disabled, so training restarts while the preference survives.
         self._forced_cpu = False
+        self._device_preference: Optional[str] = None
+        self._cpu_fallback = False
         self._load_cancel_event: Optional[threading.Event] = None
         self._load_owner_cancel_event: Optional[threading.Event] = None
         self._update_in_progress = False
@@ -604,6 +609,8 @@ class MtmdSttSidecar:
             self._binary_path_revision = None
             self._context_length = 0
             self._context_preference = 0
+            self._device_preference = None
+            self._cpu_fallback = False
 
     def _drain_active_requests(self, deadline: float) -> None:
         """Must not hold _lock: transcribe updates _active_requests under it."""
@@ -774,7 +781,11 @@ class MtmdSttSidecar:
         _context_size: Optional[int] = None,
         _active_request: bool = False,
     ) -> None:
-        from core.inference.audio_device import stt_device_forces_cpu
+        from core.inference.audio_device import (
+            stt_auto_uses_cpu,
+            stt_device_preference,
+            stt_model_weight_bytes,
+        )
 
         if path_revision is None:
             from utils.llama_cpp_path_settings import custom_llama_cpp_path_revision
@@ -800,11 +811,17 @@ class MtmdSttSidecar:
             other_requests = self._active_requests - int(_active_request)
             # None is no opinion: a caller sending none cannot move the server.
             if device is None:
-                forced_cpu = (
-                    self._forced_cpu if self._process_alive() else stt_device_forces_cpu(None)
+                device_preference = (
+                    (
+                        self._device_preference
+                        or ("cpu" if self._forced_cpu else "auto")
+                    )
+                    if self._process_alive()
+                    else stt_device_preference(None)
                 )
             else:
-                forced_cpu = stt_device_forces_cpu(device)
+                device_preference = stt_device_preference(device)
+            forced_cpu = device_preference == "cpu"
             training = _training_active() or forced_cpu
             if (
                 self._process_alive()
@@ -818,11 +835,16 @@ class MtmdSttSidecar:
                     )
                 # Never restart a busy server just to move it back to the GPU; the next idle load does it.
                 if self._context_length == context_size and (
-                    self._gpu_disabled == training or other_requests > 0
+                    self._gpu_disabled == training
+                    or (self._cpu_fallback and device_preference != "gpu")
+                    or other_requests > 0
                 ):
                     self._context_preference = preference
                     # Recorded though nothing restarts: dropping it sends the next device-less load to the GPU.
                     self._forced_cpu = forced_cpu
+                    self._device_preference = device_preference
+                    if forced_cpu:
+                        self._cpu_fallback = False
                     self._schedule_idle_unload_locked()
                     return
             # Announce before the slow probe: is_loading() is read lock-free by training admission.
@@ -851,9 +873,28 @@ class MtmdSttSidecar:
                     self._loading = False
                     self._load_cancel_event = None
                     self._load_owner_cancel_event = None
+        try:
+            if cancel_event.is_set():
+                raise SttLoadCancelledError("Dictation model loading was cancelled.")
             # Re-read last: training may have started while the old server was reaped.
             training = _training_active() or forced_cpu
-        try:
+            auto_vram_cpu = False
+            if not training and device_preference == "auto":
+                from core.inference.llama_cpp import LlamaCppBackend
+
+                mtmd_backend = "vulkan" if LlamaCppBackend._is_vulkan_backend(binary) else None
+                auto_vram_cpu = stt_auto_uses_cpu(
+                    stt_model_weight_bytes(model_path, mmproj_path),
+                    backend = mtmd_backend,
+                    binary = binary,
+                    model_label = model_id,
+                )
+                if cancel_event.is_set():
+                    raise SttLoadCancelledError("Dictation model loading was cancelled.")
+                training = _training_active() or forced_cpu
+                if training:
+                    auto_vram_cpu = False
+            use_cpu = training or auto_vram_cpu
             sock, port = self._reserve_free_port()
             cmd = [
                 binary,
@@ -871,9 +912,9 @@ class MtmdSttSidecar:
                 str(context_size),
                 # Keeps a dictation load from reclaiming VRAM that training just freed.
                 "-ngl",
-                "0" if training else "99",
+                "0" if use_cpu else "99",
             ]
-            if training:
+            if use_cpu:
                 # -ngl 0 does not cover the projector; clip.cpp offloads it separately.
                 cmd.append("--no-mmproj-offload")
             sock.close()
@@ -901,7 +942,7 @@ class MtmdSttSidecar:
                 # Right after the binary: --no-mmproj-offload has to stay last.
                 cmd[1:1] = key_argv
             env = {**_llama_server_child_env(binary), **key_env}
-            if not training:
+            if not use_cpu:
                 keep_vulkan_kernels(env, binary)
             # A file, never a pipe: an undrained pipe blocks llama-server once its output fills the buffer.
             log_handle = _open_server_log(port)
@@ -965,8 +1006,10 @@ class MtmdSttSidecar:
                 self._context_length = actual_context
                 self._context_preference = preference
                 self._binary_path_revision = path_revision
-                self._gpu_disabled = training
+                self._gpu_disabled = use_cpu
                 self._forced_cpu = forced_cpu
+                self._device_preference = device_preference
+                self._cpu_fallback = auto_vram_cpu
                 self._generation += 1
                 self._schedule_idle_unload_locked()
         finally:

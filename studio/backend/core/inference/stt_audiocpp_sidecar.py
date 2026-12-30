@@ -460,7 +460,12 @@ def cancel_model_download(model: Optional[str] = None, download_id: Optional[str
 
 
 def _launches_on_cpu(entry: AudioCppModel, force_cpu: bool) -> bool:
-    return force_cpu or _training_active() or entry.family in CPU_ONLY_FAMILIES
+    return (
+        force_cpu
+        or _training_active()
+        or entry.family in CPU_ONLY_FAMILIES
+        or bool(entry.cpu_only)
+    )
 
 
 def _same_placement(on_cpu: bool, entry: AudioCppModel, force_cpu: bool) -> bool:
@@ -540,6 +545,7 @@ class AudioCppSttSidecar:
         # Legacy keys are reported back as-is so client string comparisons keep matching.
         self._loaded_as: Optional[str] = None
         self._forced_cpu = False
+        self._device_preference: Optional[str] = None
         # Where the server actually runs: training also puts it on the CPU, without the user asking.
         self._launched_cpu = False
         # A server that fell back to the CPU is kept: retrying the GPU would reload it on every request.
@@ -652,6 +658,7 @@ class AudioCppSttSidecar:
         self._model = None
         self._loaded_as = None
         self._forced_cpu = False
+        self._device_preference = None
         self._launched_cpu = False
         self._cpu_fallback = False
         self._aligned = False
@@ -803,7 +810,11 @@ class AudioCppSttSidecar:
         on_phase: Optional[Callable[[str], None]] = None,
     ) -> None:
         """A server already holding the aligner keeps it for untimestamped requests (no restart)."""
-        from core.inference.audio_device import stt_device_forces_cpu
+        from core.inference.audio_device import (
+            stt_auto_uses_cpu,
+            stt_device_preference,
+            stt_model_weight_bytes,
+        )
 
         if request_cancel_event is not None and request_cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
@@ -815,19 +826,25 @@ class AudioCppSttSidecar:
                 raise SttTranscriptionCancelledError("Transcription cancelled.")
             self._raise_if_update_in_progress()
             ensure_engine_available()
-            force_cpu = (
-                self._forced_cpu
-                if device is None and self._server_alive()
-                else stt_device_forces_cpu(device)
+            if device is None and self._server_alive():
+                preference = self._device_preference or ("cpu" if self._forced_cpu else "auto")
+            else:
+                preference = stt_device_preference(device)
+            force_cpu = preference == "cpu"
+            placement_ok = (
+                not self._launched_cpu or _launches_on_cpu(entry, False) or runtime_runs_on_cpu()
+                if preference == "gpu"
+                else (self._cpu_fallback or _same_placement(self._launched_cpu, entry, force_cpu))
             )
             if (
                 self._server_alive()
                 and self._model == entry
                 and self._forced_cpu == force_cpu
                 # A server training moved to the CPU goes back to the GPU once training ends.
-                and (self._cpu_fallback or _same_placement(self._launched_cpu, entry, force_cpu))
+                and placement_ok
                 and (self._aligned or not aligned)
             ):
+                self._device_preference = preference
                 self._loaded_as = _reported_name(model, entry)
                 self._schedule_idle_unload_locked()
                 return
@@ -848,7 +865,56 @@ class AudioCppSttSidecar:
                 if cancel_event.is_set():
                     raise SttLoadCancelledError("Dictation model loading was cancelled.")
                 # Decide under the loading flag: training admission reads is_loading() without the lock.
-                run_on_cpu = _launches_on_cpu(entry, force_cpu) or runtime_runs_on_cpu()
+                base_cpu = _launches_on_cpu(entry, force_cpu) or runtime_runs_on_cpu()
+                auto_vram_cpu = False
+                if not base_cpu and preference == "auto" and "disk_experts" not in offload_options(entry):
+                    binary = ensure_engine_available()
+                    from core.inference import audio_cpp_full_runtime
+
+                    probe_binary = binary
+                    if audio_cpp_full_runtime.needs_full(binary, entry):
+                        folder = audio_cpp_full_runtime._slim_dir(binary)
+                        full_bin = (
+                            audio_cpp_full_runtime._installed_full(folder)
+                            if folder is not None
+                            else None
+                        )
+                        if full_bin:
+                            probe_binary = full_bin
+                    target_backend = audio_cpp_server.select_backend(probe_binary, False)
+                    if target_backend == "cpu":
+                        base_cpu = True
+                    else:
+                        vulkan_device_index = (
+                            audio_cpp_server.vulkan_amd_device(probe_binary)
+                            if target_backend == "vulkan"
+                            else None
+                        )
+                        paths: list[Any] = [model_path]
+                        if aligned:
+                            aligner_path = (
+                                (served.model_options or {})
+                                .get("session_options", {})
+                                .get(QWEN3_ALIGNER.session_option)
+                            )
+                            if aligner_path:
+                                paths.append(aligner_path)
+                        weight_bytes = stt_model_weight_bytes(
+                            *paths, fallback_bytes = entry.size_bytes
+                        )
+                        auto_vram_cpu = stt_auto_uses_cpu(
+                            weight_bytes,
+                            backend = target_backend,
+                            binary = probe_binary,
+                            vulkan_device_index = vulkan_device_index,
+                            model_label = entry.id,
+                        )
+                        if cancel_event.is_set():
+                            raise SttLoadCancelledError("Dictation model loading was cancelled.")
+                        if _training_active():
+                            base_cpu = True
+                            auto_vram_cpu = False
+                run_on_cpu = base_cpu or auto_vram_cpu
                 self._release_locked()
                 _notify(on_phase, "loading")
 
@@ -872,8 +938,9 @@ class AudioCppSttSidecar:
                 self._model = entry
                 self._loaded_as = _reported_name(model, entry)
                 self._forced_cpu = force_cpu
+                self._device_preference = preference
                 self._launched_cpu = server.backend == "cpu"
-                self._cpu_fallback = self._launched_cpu and not run_on_cpu
+                self._cpu_fallback = self._launched_cpu and not base_cpu
                 self._aligned = aligned
                 self._schedule_idle_unload_locked()
             finally:

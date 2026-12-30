@@ -15,6 +15,7 @@ import os
 import re
 import socket
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -1665,7 +1666,9 @@ class WhisperSttSidecar:
         from core.inference.audio_device import (
             audio_device_forces_cpu,
             normalize_audio_device,
+            stt_auto_uses_cpu,
             stt_device_default,
+            stt_model_weight_bytes,
         )
 
         if request_cancel_event is not None and request_cancel_event.is_set():
@@ -1720,7 +1723,26 @@ class WhisperSttSidecar:
                 else:
                     if model_id not in STT_MODELS:
                         ensure_stt_available()
-                    device, dtype = _pick_device(preference)
+                    effective_preference = preference
+                    if preference == "auto" and sys.platform != "darwin" and not _training_active():
+                        torch_backend: Optional[str] = None
+                        try:
+                            import torch
+
+                            if torch.cuda.is_available():
+                                torch_backend = (
+                                    "hip" if getattr(torch.version, "hip", None) else "cuda"
+                                )
+                        except Exception:  # noqa: BLE001 - _pick_device falls back to CPU when torch fails
+                            torch_backend = None
+                        if torch_backend is not None and stt_auto_uses_cpu(
+                            stt_model_weight_bytes(snapshot_path),
+                            backend = torch_backend,
+                            model_label = model_id,
+                        ):
+                            effective_preference = "cpu"
+                        self._raise_if_load_cancelled(cancel_event)
+                    device, dtype = _pick_device(effective_preference)
                 if not self._release_engine_locked():
                     # Never start a second child beside one that did not exit: both would hold memory.
                     raise SttModelBusyError(

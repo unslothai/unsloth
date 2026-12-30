@@ -549,6 +549,9 @@ class GgmlSttSidecar:
         self._route = ""
         self._model_id: Optional[str] = None
         self._forced_cpu = False
+        self._device_preference: Optional[str] = None
+        self._gpu_disabled: Optional[bool] = None
+        self._cpu_fallback = False
         self._idle_timer: Optional[threading.Timer] = None
         self._idle_generation = 0
         self._keep_alive_seconds = keep_alive_seconds
@@ -614,6 +617,9 @@ class GgmlSttSidecar:
         self._route = ""
         self._model_id = None
         self._forced_cpu = False
+        self._device_preference = None
+        self._gpu_disabled = None
+        self._cpu_fallback = False
         if process is not None and process.poll() is None:
             process.terminate()
             try:
@@ -727,7 +733,11 @@ class GgmlSttSidecar:
         request_cancel_event: Optional[threading.Event] = None,
         device: Optional[str] = None,
     ) -> None:
-        from core.inference.audio_device import stt_device_forces_cpu
+        from core.inference.audio_device import (
+            stt_auto_uses_cpu,
+            stt_device_preference,
+            stt_model_weight_bytes,
+        )
 
         if request_cancel_event is not None and request_cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
@@ -738,16 +748,25 @@ class GgmlSttSidecar:
                 raise SttTranscriptionCancelledError("Transcription cancelled.")
             self._raise_if_update_in_progress()
             binary = ensure_engine_available()
-            force_cpu = (
-                self._forced_cpu
-                if device is None and self._process_alive()
-                else stt_device_forces_cpu(device)
+            marker = _whisper_install_marker(binary)
+            if device is None and self._process_alive():
+                preference = self._device_preference or ("cpu" if self._forced_cpu else "auto")
+            else:
+                preference = stt_device_preference(device)
+            force_cpu = preference == "cpu"
+            cpu_fallback_blocks_gpu = (
+                preference == "gpu"
+                and self._gpu_disabled is True
+                and not _training_active()
+                and not (marker is not None and marker.get("backend") == "cpu")
             )
             if (
                 self._process_alive()
                 and self._model_id == model_id
                 and self._forced_cpu == force_cpu
+                and not cpu_fallback_blocks_gpu
             ):
+                self._device_preference = preference
                 self._schedule_idle_unload_locked()
                 return
             model_path = self._ensure_model_downloaded(model_id)
@@ -762,7 +781,6 @@ class GgmlSttSidecar:
                     "whisper-server at %s has no --request-path; its routes stay at the root path.",
                     binary,
                 )
-            marker = _whisper_install_marker(binary)
             cancel_event = (
                 request_cancel_event if request_cancel_event is not None else threading.Event()
             )
@@ -774,6 +792,7 @@ class GgmlSttSidecar:
                 if cancel_event.is_set():
                     raise SttLoadCancelledError("GGUF STT model loading was cancelled.")
                 # Decided under the loading flag: training reads is_loading() without this lock.
+                auto_vram_cpu = False
                 if force_cpu:
                     command.append("--no-gpu")
                 elif _training_active():
@@ -782,6 +801,27 @@ class GgmlSttSidecar:
                 elif marker is not None and marker.get("backend") == "cpu":
                     # Slim wiring links every ggml backend, so a cpu install still grabs the GPU without this.
                     command.append("--no-gpu")
+                elif preference == "auto":
+                    ggml_backend = marker.get("backend") if isinstance(marker, dict) else None
+                    if not ggml_backend:
+                        from core.inference.llama_cpp import LlamaCppBackend
+
+                        if LlamaCppBackend._is_vulkan_backend(binary):
+                            ggml_backend = "vulkan"
+                    if stt_auto_uses_cpu(
+                        stt_model_weight_bytes(model_path),
+                        backend = ggml_backend,
+                        binary = binary,
+                        model_label = model_id,
+                    ):
+                        command.append("--no-gpu")
+                        auto_vram_cpu = True
+                    if cancel_event.is_set():
+                        raise SttLoadCancelledError("GGUF STT model loading was cancelled.")
+                    if _training_active():
+                        if "--no-gpu" not in command:
+                            command.append("--no-gpu")
+                        auto_vram_cpu = False
                 logger.info(
                     "Starting whisper-server for STT model %s on 127.0.0.1:%s",
                     model_id,
@@ -826,6 +866,9 @@ class GgmlSttSidecar:
                 self._route = route
                 self._model_id = model_id
                 self._forced_cpu = force_cpu
+                self._device_preference = preference
+                self._gpu_disabled = "--no-gpu" in command
+                self._cpu_fallback = auto_vram_cpu
                 self._schedule_idle_unload_locked()
             finally:
                 reservation.close()
