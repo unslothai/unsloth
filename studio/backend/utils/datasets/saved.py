@@ -31,7 +31,6 @@ def load_saved_dataset(path, splits: tuple[str, ...] = ("train",)):
 
 
 def saved_split_folder(path, splits: tuple[str, ...] = ("train",)) -> Path | None:
-    """The folder holding the rows load_saved_dataset would read, or None."""
     path = Path(path)
     if _is_saved_dataset(path):
         return path
