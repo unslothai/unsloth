@@ -1094,7 +1094,6 @@ def test_nothing_to_train_still_stops(target_modules, off, monkeypatch):
 
 
 def _split_expert_gpt_oss(layers = 3):
-    """GPT-OSS with one Linear per expert, as its bnb-4bit checkpoints load."""
     from transformers import GptOssConfig, GptOssForCausalLM
 
     config = GptOssConfig(
