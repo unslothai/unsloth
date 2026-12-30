@@ -224,7 +224,8 @@ import {
   ToolOptions,
 } from "./simple/options";
 import { GenderPick } from "./simple/gender-pick";
-import { AddButton, RecordButton, SideSwitch } from "./simple/row-buttons";
+import { IntentStrip } from "./simple/intent-strip";
+import { AddButton, RecordButton } from "./simple/row-buttons";
 import { SettingsAhead } from "./components/settings-ahead";
 import { SimplePage } from "./simple/simple-page";
 import { PickSound } from "./simple/source-box";
@@ -238,7 +239,7 @@ import {
   EditChips,
   LengthChip,
   LyricsChip,
-  StartChips,
+  SpeechHintBanner,
   MoodsChip,
   MannerChip,
   MusicBox,
@@ -248,13 +249,16 @@ import {
   VoiceChip,
   useLyrics,
 } from "./simple/tool-boxes";
+import { ToolJump } from "./simple/tool-jump";
 import {
+  type AudioIntentId,
+  type AudioPillarId,
   type PageTool,
   SEARCHES,
   SIMPLE_TOOLS,
   VERBS,
-  pairOf,
-  pairOnTop,
+  clipGroupOf,
+  pillarToolsOf,
   tabOf,
 } from "./simple/tools";
 import { SimpleVoices, UnsavedClip } from "./simple/voices";
@@ -382,8 +386,9 @@ const READY_MADE = STARTERS.speak[0];
 const ANY_LANGUAGE_STT = `${AUDIO_CPP_REPO}/Qwen3-ASR-0.6B-GGUF`;
 const SPOKEN: ReadonlySet<string> = new Set(["speak", "clone", "music", "edit"]);
 const keepSide = (tool: SimpleTool) => {
-  if (pairOf(tool))
-    useSimpleMode.setState(({ sides }) => ({ sides: { ...sides, [tabOf(tool)]: tool } }));
+  const pillar = tabOf(tool);
+  if (pillarToolsOf(pillar)?.includes(tool))
+    useSimpleMode.setState(({ sides }) => ({ sides: { ...sides, [pillar]: tool } }));
 };
 const focusText = (tool: AudioWorkflowId) =>
   setTimeout(() => {
@@ -2457,6 +2462,46 @@ export function AudioPage({
       useAudioMusicStore.getState().setMode(id === "sounds" ? "sfx" : "song");
     setViewing(null);
   };
+  const changingSong = pageTool === "music" && music.rule?.id === "edit";
+  const activeIntent: AudioIntentId =
+    storyOpen !== null
+      ? storyOpen
+      : changingSong
+        ? "remix"
+        : pageTool;
+  const openIntent = (id: AudioIntentId) => {
+    useCreateView.getState().setFavorites(false);
+    if (id === "story" || id === "podcast") {
+      if (transitionWorkflow("speak")) {
+        setVoicesOpen(false);
+        setStoryOpen(id);
+        setViewing(null);
+      }
+      return;
+    }
+    if (id === "remix") {
+      if (transitionWorkflow("music")) {
+        setVoicesOpen(false);
+        setStoryOpen(null);
+        useAudioMusicStore.getState().setMode("edit");
+        setViewing(null);
+      }
+      return;
+    }
+    if (id === VOICES) {
+      openTool(VOICES);
+      return;
+    }
+    if (id === "design") {
+      if (transitionWorkflow("speak", "design")) {
+        setVoicesOpen(false);
+        setStoryOpen(null);
+        setViewing(null);
+      }
+      return;
+    }
+    openTool(id);
+  };
   const tools = {
     label: "Tools",
     apart: {
@@ -2465,15 +2510,37 @@ export function AudioPage({
       needsPyTorch: trainNeedsPyTorch,
       onOpen: openTraining,
     },
-    value: wallOpen ? "" : tabOf(pageTool),
+    value: wallOpen ? "" : tabOf(activeIntent),
     onPick: (id: string) => {
-      if (!voicesOpen) keepSide(toolKey);
-      const pair = pairOf(id as PageTool);
-      openTool(pair ? (useSimpleMode.getState().sides[id] ?? pair[0].id) : id);
+      const pillar = id as AudioPillarId;
+      if (!voicesOpen && storyOpen === null) keepSide(toolKey);
+      if (pillar === VOICES) {
+        openTool(VOICES);
+        return;
+      }
+      if (pillar === "speak" && storyOpen !== null) {
+        openTool("speak");
+        return;
+      }
+      const allowed = pillarToolsOf(pillar);
+      const remembered = useSimpleMode.getState().sides[pillar];
+      openTool(
+        allowed
+          ? remembered && allowed.includes(remembered)
+            ? remembered
+            : allowed[0]
+          : pillar,
+      );
     },
     tools: simpleTools,
   };
-  const changingSong = pageTool === "music" && music.rule?.id === "edit";
+  const intentStrip = (
+    <IntentStrip
+      value={activeIntent}
+      label={`${SIMPLE_TOOLS.find(({ id }) => id === tabOf(activeIntent))?.label ?? "Audio"} modes`}
+      onPick={openIntent}
+    />
+  );
   const nameOf = (title: string) => clipTitle(title, isLyrics(title));
 
   const pictures = usePictures(active, "audio");
@@ -2594,7 +2661,7 @@ export function AudioPage({
     },
   };
   const withTool = (tool: string) =>
-    tabOf(tool as SimpleTool) === tabOf(toolKey);
+    clipGroupOf(tool as SimpleTool) === clipGroupOf(toolKey);
   const makingStatus = (
     (musicStudio && generationPresentation?.canStop ? music.runStatus : null) ??
     (generationPresentation?.canStop && edit.phaseLabel ? `${edit.phaseLabel}` : null) ??
@@ -2917,8 +2984,6 @@ export function AudioPage({
             : changingSong
               ? { handle: music.sourceHandle, voices: false, empty: musicDraftEdit.source === null }
               : null;
-  const longName = simpleModel !== null && pickLabel(audioModelLabel(simpleModel)).length > 9;
-  const sideSwitch = <SideSwitch tool={toolKey} onPick={openTool} />;
   const genderPick = (className: string) =>
     job === "design" && (
       <GenderPick
@@ -2937,12 +3002,11 @@ export function AudioPage({
         disabled={sourceRecording}
         onClick={() => slot.handle.current?.browse()}
       />
-      {sideSwitch}
       {slot.empty && !sourceRecording && (
         <PickSound
           clips={clips}
           voices={slot.voices}
-          className={pairOf(toolKey) && !pairOnTop(toolKey) ? (longName ? BARE.wide : BARE.middle) : BARE.narrow}
+          className={BARE.narrow}
           onPick={(next) => slot.handle.current?.pick(next)}
         />
       )}
@@ -2979,7 +3043,10 @@ export function AudioPage({
       left={
         toolKey === "speak" ? (
           <>
-            <AddButton label="Add a file" onClick={() => documentInput.current?.click()} />
+            <AddButton
+              label="Open a document (PDF, EPUB, Word, Markdown, or text)"
+              onClick={() => documentInput.current?.click()}
+            />
             <input
               ref={documentInput}
               type="file"
@@ -2990,29 +3057,17 @@ export function AudioPage({
                 event.target.value = "";
               }}
             />
-            {simpleVoice && <VoiceChip
-              voice={simpleVoice}
-              tight={speechHint !== null || saysHow || connection !== null} />}
-            <StartChips
-              hint={speechHint}
-              tight={marks.toggle !== null || saysHow || longName}
-              onStory={() => setStoryOpen("story")}
-              onPodcast={() => setStoryOpen("podcast")}
-            />
+            {simpleVoice && (
+              <VoiceChip
+                voice={simpleVoice}
+                tight={saysHow || connection !== null}
+              />
+            )}
             {marks.toggle && <MoodsChip onPress={marks.toggle} />}
             {saysHow && <MannerChip says={says} onClear={() => setAudioInstructions("")} />}
           </>
         ) : described && musicDraft !== "edit" ? (
           <>
-            {job !== "sounds" && (
-              <AddButton
-                label="Change a song you have"
-                onClick={() => {
-                  useAudioMusicStore.getState().setMode("edit");
-                  setTimeout(() => music.sourceHandle.current?.browse(), 60);
-                }}
-              />
-            )}
             <LengthChip music={music} disabled={false} />
             {job !== "sounds" && <LyricsChip lyrics={songWords} />}
           </>
@@ -3051,7 +3106,7 @@ export function AudioPage({
               : SPOKEN.has(ttsWorkflow)
       }
     >
-      <SideSwitch tool={toolKey} over={true} onPick={openTool} />
+      {toolKey === "speak" && <SpeechHintBanner hint={speechHint} />}
       {genderPick("[&>button]:px-3 @min-[34rem]/composer:hidden")}
       {simpleFields}
     </Box>
@@ -3127,6 +3182,7 @@ export function AudioPage({
       }}
       way={storyOpen ?? "story"}
       text={prompt}
+      intent={intentStrip}
       onText={(next) => setPrompt(next, "speak")}
       onClose={() => setStoryOpen(null)}
       onMade={greetStory}
@@ -3182,6 +3238,7 @@ export function AudioPage({
             searchName={SEARCHES[pageTool]}
             onHome={() => setStoryOpen(null)}
           >
+            <ToolJump active={active} current={activeIntent} onPick={openIntent} />
             {!storyOpen && (
                 <WallControls
                   kind="audio"
@@ -3231,6 +3288,7 @@ export function AudioPage({
                     className="@min-[44rem]/page:tool-rail:hidden low:@min-[36rem]/page:tool-rail:hidden"
                   />
                 }
+                intent={intentStrip}
                 box={
                   voicesOpen ? (
                     <SimpleVoices
@@ -3273,17 +3331,6 @@ export function AudioPage({
                   focusText(ttsWorkflow);
                 }}
                 changing={changingSong}
-                link={
-                  pageTool === "design" || pageTool === "clone"
-                    ? { label: "All voices", onClick: () => tools.onPick(VOICES) }
-                    : pageTool === "music"
-                      ? {
-                          label: changingSong ? "Make a new one instead" : "Or change one you have",
-                          onClick: () =>
-                            useAudioMusicStore.getState().setMode(changingSong ? "song" : "edit"),
-                        }
-                      : null
-                }
               />
               </div>
               <output aria-live="polite" aria-atomic="true" className="sr-only">

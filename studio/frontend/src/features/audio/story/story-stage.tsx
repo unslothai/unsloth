@@ -172,6 +172,7 @@ export function StoryStage({
   host,
   way,
   text,
+  intent,
   onText,
   onClose,
   onMade,
@@ -179,6 +180,7 @@ export function StoryStage({
   host: StoryHost;
   way: StoryWay;
   text: string;
+  intent?: ReactNode;
   onText: (text: string) => void;
   onClose: () => void;
   onMade: (clipId: string) => void;
@@ -559,12 +561,18 @@ export function StoryStage({
           <>
             <div
               className={cn(
-                "flex shrink-0 items-center justify-between",
+                "flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2",
                 narrow ? "sticky top-0 z-10 bg-[var(--ground)] py-2.5 pl-5 pr-3" : "py-3 pl-8 pr-6 low:py-1 low:pl-6",
               )}
             >
               <p className="font-heading text-ui-21 font-medium">{says.name}</p>
+              {intent && !narrow && (
+                <div className="@container/list min-w-0 flex-1">{intent}</div>
+              )}
               <SmallButton icon={Cancel01Icon} label="Close" onClick={onClose} className="size-10 [&_svg]:size-5" />
+              {intent && narrow && (
+                <div className="@container/list w-full min-w-0 pr-2">{intent}</div>
+              )}
             </div>
             <div
               className={cn(

@@ -18,10 +18,11 @@ const { useAudioEditStore } = await import(
   "../src/features/audio/stores/audio-edit-store.ts"
 );
 const lastPrompt = await import("../src/lib/last-prompt.ts");
+const toolsModule = await import("../src/features/audio/simple/tools.ts");
 
 const boxes = loadWithStubs<{
   EditChips: (props: unknown) => unknown;
-  StartChips: (props: unknown) => unknown;
+  SpeechHintBanner: (props: unknown) => unknown;
   useLyrics: (song: unknown) => {
     shown: boolean;
     text: string;
@@ -34,6 +35,17 @@ const boxes = loadWithStubs<{
     "react/jsx-runtime": jsxRuntime,
     "@/lib/last-prompt": lastPrompt,
     "../stores/audio-edit-store": { useAudioEditStore },
+  }),
+);
+
+const intentStripModule = loadWithStubs<{
+  IntentStrip: (props: unknown) => unknown;
+}>(
+  new URL("../src/features/audio/simple/intent-strip.tsx", import.meta.url),
+  loose({
+    react,
+    "react/jsx-runtime": jsxRuntime,
+    "./tools": toolsModule,
   }),
 );
 
@@ -68,62 +80,72 @@ test("lyrics that were put away come back, also after a reload", async (t) => {
   assert.equal(lyrics, "[Verse]\nTwo hours of work");
 });
 
-test("the story and podcast menu opens its page once the menu is gone", async () => {
-  const opened: string[] = [];
-  const view = open(boxes.StartChips, () => ({
-    hint: null,
-    tight: false,
-    onStory: () => opened.push("story"),
-    onPodcast: () => opened.push("podcast"),
+test("SpeechHintBanner renders and triggers its action when a hint is present", async () => {
+  let triggered = 0;
+  const empty = open(boxes.SpeechHintBanner, () => ({ hint: null }));
+  await empty.settle();
+  assert.equal(empty.find("button").length, 0);
+
+  const active = open(boxes.SpeechHintBanner, () => ({
+    hint: {
+      label: "A voice for each",
+      title: "Give everyone in it their own voice",
+      voice: null,
+      run: () => {
+        triggered += 1;
+      },
+    },
   }));
-  await view.settle();
-  const [content] = view.find("DropdownMenuContent");
-  const [story, podcast] = view.find("DropdownMenuItem");
-  for (const [item, page] of [
-    [podcast, "podcast"],
-    [story, "story"],
-  ] as const) {
-    opened.length = 0;
-    item.props.onSelect();
-    assert.deepEqual(opened, []);
-    content.props.onCloseAutoFocus();
-    assert.deepEqual(opened, [page]);
-    content.props.onCloseAutoFocus();
-    assert.deepEqual(opened, [page]);
-  }
+  await active.settle();
+  const [button] = active.find("button");
+  assert.ok(button);
+  button.props.onClick();
+  assert.equal(triggered, 1);
 });
 
-test("the story and podcast menu closes when a wider box hides its button", async (t) => {
-  const { ResizeObserver: before } = globalThis;
-  t.after(() => {
-    globalThis.ResizeObserver = before;
+test("IntentStrip renders a single-tabstop speech mode radiogroup with arrow navigation", async () => {
+  const picked: string[] = [];
+  const view = open(intentStripModule.IntentStrip, () => ({
+    value: "speak",
+    label: "Speech modes",
+    onPick: (id: string) => picked.push(id),
+  }));
+  await view.settle();
+  const group = view.find("div").find((node) => node.props.role === "radiogroup");
+  assert.ok(group);
+  assert.equal(group.props["aria-label"], "Speech modes");
+  const buttons = view.find("button");
+  assert.equal(buttons.length, 4);
+  assert.equal(buttons[0].props.role, "radio");
+  assert.equal(buttons[0].props["aria-checked"], true);
+  assert.equal(buttons[0].props.tabIndex, 0);
+  assert.equal(buttons[1].props["aria-checked"], false);
+  assert.equal(buttons[1].props.tabIndex, -1);
+  assert.equal(buttons[2].props["aria-checked"], false);
+  assert.equal(buttons[3].props["aria-checked"], false);
+  buttons[1].props.onClick();
+  buttons[2].props.onClick();
+  assert.deepEqual(picked, ["story", "podcast"]);
+
+  let prevented = false;
+  group.props.onKeyDown({
+    key: "ArrowRight",
+    preventDefault: () => {
+      prevented = true;
+    },
   });
-  let resized: (width: number) => void = () => assert.fail("observer not created");
-  let observed: unknown;
-  globalThis.ResizeObserver = class {
-    constructor(run: (entries: { contentRect: { width: number } }[]) => void) {
-      resized = (width) => run([{ contentRect: { width } }]);
-    }
-    observe(button: unknown) {
-      observed = button;
-    }
-    disconnect() {
-      observed = null;
-    }
-  } as unknown as typeof ResizeObserver;
-  const view = open(boxes.StartChips, () => ({ hint: null, tight: false }));
-  await view.settle();
-  const menu = () => view.find("DropdownMenu")[0].props;
-  const button = {};
-  (view.find("button", { "aria-label": "Story or podcast" })[0].props.ref ?? {}).current = button;
-  menu().onOpenChange?.(true);
-  await view.settle();
-  assert.equal(observed, button);
-  resized(36);
-  await view.settle();
-  assert.equal(menu().open, true);
-  resized(0);
-  await view.settle();
-  assert.equal(menu().open, false);
-  assert.equal(observed, null);
+  assert.equal(prevented, true);
+  assert.deepEqual(picked, ["story", "podcast", "story"]);
+
+  group.props.onKeyDown({
+    key: "ArrowLeft",
+    preventDefault: () => {},
+  });
+  assert.deepEqual(picked, ["story", "podcast", "story", "clone"]);
+
+  group.props.onKeyDown({
+    key: "End",
+    preventDefault: () => {},
+  });
+  assert.deepEqual(picked, ["story", "podcast", "story", "clone", "clone"]);
 });

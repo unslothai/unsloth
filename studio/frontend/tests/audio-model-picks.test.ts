@@ -449,9 +449,9 @@ test("the box under an open story takes its text when the story closes", async (
   assert.deepEqual(made(page), [["speak", POCKET, "Once upon a time"]]);
 });
 
-test("Create reopens on the side used last, also after Voices, a reload on another tool, and the first look at Speak", async () => {
+test("Speech reopens on the side used last, also after Voices, a reload on another tool, and the first look at Speak", async () => {
   const page = await audioPage();
-  const switchTo = (id: string) => page.act(() => page.find("SideSwitch")[0].props.onPick(id));
+  const switchTo = (id: string) => page.act(() => page.find("IntentStrip")[0].props.onPick(id));
   await switchTo("clone");
   for (const away of ["music", "voices"]) {
     await page.tool(away);
