@@ -12,6 +12,7 @@ export function zipFiles(files: Record<string, Uint8Array>): Promise<Uint8Array>
     try {
       worker = new Worker(new URL("./zip.worker.ts", import.meta.url), { type: "module" });
       worker.onerror = zipHere;
+      worker.onmessageerror = zipHere;
       worker.onmessage = ({ data }: MessageEvent<Uint8Array>) => {
         worker?.terminate();
         resolve(data);

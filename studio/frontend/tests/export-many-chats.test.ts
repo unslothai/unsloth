@@ -142,7 +142,7 @@ test("the zip is written in a worker, and on the page when none runs", async (t)
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 0, 1) });
   const files = { "a/b.md": strToU8("one ".repeat(500)), "c.md": strToU8("two") };
   const page = globalThis as { Worker?: unknown };
-  const fake = (post: (worker: { onmessage?: (event: object) => void; onerror?: (event: object) => void }, data: typeof files) => void) => {
+  const fake = (post: (worker: { onmessage?: (event: object) => void; onerror?: (event: object) => void; onmessageerror?: (event: object) => void }, data: typeof files) => void) => {
     const calls: string[] = [];
     page.Worker = class {
       postMessage(data: typeof files) {
@@ -162,6 +162,8 @@ test("the zip is written in a worker, and on the page when none runs", async (t)
   assert.equal(await zipFiles(files), done);
   assert.deepEqual(calls, ["post", "terminate"]);
   calls = fake((worker) => worker.onerror?.({}));
+  assert.deepEqual(await zipFiles(files), zipSync(files));
+  calls = fake((worker) => worker.onmessageerror?.({}));
   assert.deepEqual(await zipFiles(files), zipSync(files));
   assert.deepEqual(calls, ["post", "terminate"]);
   page.Worker = undefined;
