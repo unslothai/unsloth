@@ -160,6 +160,18 @@ from .import_fixes import fix_peft_torchao_missing_tensor_subclass
 fix_peft_torchao_missing_tensor_subclass()
 del fix_peft_torchao_missing_tensor_subclass
 
+# The PEFT guard must follow the PEFT import fixes above; without them it silently no-ops.
+from .import_fixes import (
+    patch_peft_bin_load_old_torch,
+    patch_torch_export_pt2_unsafe_load,
+    patch_unsafe_trainer_rng_load,
+)
+
+patch_unsafe_trainer_rng_load()
+patch_torch_export_pt2_unsafe_load()
+patch_peft_bin_load_old_torch()
+del patch_peft_bin_load_old_torch, patch_torch_export_pt2_unsafe_load, patch_unsafe_trainer_rng_load
+
 from .import_fixes import fix_peft_seq2seq_generation_hook
 
 fix_peft_seq2seq_generation_hook()

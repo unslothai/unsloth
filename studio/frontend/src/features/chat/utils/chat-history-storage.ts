@@ -13,6 +13,7 @@ import {
   getChatMessage,
   getChatProject,
   getChatThread,
+  isChatNotArchived,
   listChatImportLedger,
   listChatMessages,
   listChatProjects,
@@ -1277,7 +1278,7 @@ export async function listStoredChatMessagesMany(
 
 export async function deleteStoredChatThreads(
   idsToDelete: string[],
-  args: { deleteFiles?: boolean } = {},
+  args: { deleteFiles?: boolean; archivedOnly?: boolean } = {},
 ): Promise<string[]> {
   // Incognito ids still name sandboxes: send all ids for file cleanup.
   idsToDelete = Array.from(new Set(idsToDelete));
@@ -1287,7 +1288,7 @@ export async function deleteStoredChatThreads(
   try {
     kept = await deleteChatThreads(idsToDelete, args);
   } catch (error) {
-    if (ids.length === 0) throw error;
+    if (ids.length === 0 || isChatNotArchived(error)) throw error;
     // An aborted response doesn't prove failure; confirm rows survived.
     const survived = await Promise.all(
       ids.map((id) =>

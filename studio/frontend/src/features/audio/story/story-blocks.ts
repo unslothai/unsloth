@@ -64,6 +64,12 @@ function labelOf(line: string): { label: string; name: string; alone: boolean } 
   return { label: found[0], name, alone: alone !== null };
 }
 
+/** labelOf must read the new label back, so a name it rejects ("Alice smith") gets its words capitalized. */
+export function relabel(label: string, from: string, to: string): string {
+  const name = labelOf(`${to}: `) ? to : to.replace(/(?<!\S)\p{Ll}/gu, (letter) => letter.toUpperCase());
+  return label ? label.replace(from, () => name).replace(/(?<!：.*)[.:]?((?:\*\*|__)?)\s*$/, ":$1 ") : `${name}: `;
+}
+
 const ALL_BOLD = /^\s*(\*\*|__)(?!.*\1\s*\S).*[^\s:：]\1\s*$/;
 
 function labelsIn(lines: readonly string[]): Set<string> {
