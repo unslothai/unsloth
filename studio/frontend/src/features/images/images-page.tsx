@@ -308,7 +308,7 @@ import { isCloudRun } from "./lib/connection-run";
 import { ExtendPreview, type ExtendSides } from "./tool-stage";
 import { imageSourceUrl, listImageVersions, readImageSources } from "./image-sources-api";
 import { CompareSlider } from "./compare-slider";
-import { explainedEdit, restorableSlots } from "./lib/edit-history";
+import { explainedEdit, restorableSlots, viewerReplayFields } from "./lib/edit-history";
 import {
   currentMediaCatalog,
   type DownloadOffer,
@@ -6549,12 +6549,8 @@ export function ImagesPage({
         seed_is_random: seedPicked || compare ? undefined : true,
         batch_size: batchSize,
         source_image_id: usesInit ? (initSourceId ?? undefined) : undefined,
-        ...(viewerEdit && (isEdit || isReference) && !condFields?.localized_edit
-          ? {
-              viewer_marked: true,
-              source_image: initSourceId ? undefined : viewerEdit.original,
-              saved_prompt: prompt.trim() === viewerEdit.instruction ? viewerEdit.title : undefined,
-            }
+        ...(viewerEdit && (isEdit || isReference)
+          ? viewerReplayFields(viewerEdit, prompt, initSourceId, Boolean(condFields?.localized_edit))
           : {}),
         snapback: isEdit && snapback ? true : undefined,
         init_image: condInit,

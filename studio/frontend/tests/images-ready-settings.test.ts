@@ -12,7 +12,7 @@ const { DEFAULT_SIZE_LIMITS } = await import("../src/features/images/image-size.
 const { activeTier, draftEnhancement, draftSettings, qualityTiers, sizeChanged, tierSettings } = await import("../src/features/images/lib/quality-tiers.ts");
 const { upscaledSize } = await import("../src/features/images/lib/upscale-size.ts");
 const { estimateSeconds } = await import("../src/features/images/lib/time-estimate.ts");
-const { explainedEdit, restorableSlots } = await import("../src/features/images/lib/edit-history.ts");
+const { explainedEdit, restorableSlots, viewerReplayFields } = await import("../src/features/images/lib/edit-history.ts");
 const { describePrompt } = await import("../src/features/images/edit-bar/edit-geometry.ts");
 
 const image = (fields: Partial<GalleryImage>): GalleryImage =>
@@ -110,4 +110,22 @@ test("restored pins go out again only with the words that explain them", () => {
   }
   assert.equal(explainedEdit(null, "a red kite"), null);
   assert.match(readSrc("features/images/images-page.tsx"), /explainedEdit\(restoredEdit, prompt\)/);
+});
+
+test("restored pins stay in the kept source when a localized layer is added", () => {
+  const edit = { original: "clean", instruction: "At pin 1: blue", title: "blue" };
+  const sent = (localized: boolean) => ({
+    init_image: "marked",
+    source_image_id: "gallery",
+    ...viewerReplayFields(edit, edit.instruction, "gallery", localized),
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(sent(true))), { init_image: "marked" });
+  assert.deepEqual(JSON.parse(JSON.stringify(sent(false))), {
+    init_image: "marked",
+    source_image_id: "gallery",
+    viewer_marked: true,
+    saved_prompt: "blue",
+  });
+  const page = readSrc("features/images/images-page.tsx");
+  assert.match(page, /viewerReplayFields\(viewerEdit, prompt, initSourceId, Boolean\(condFields\?\.localized_edit\)\)/);
 });
