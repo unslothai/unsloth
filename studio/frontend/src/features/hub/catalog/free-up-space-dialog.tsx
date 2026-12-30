@@ -113,8 +113,8 @@ export const FreeUpSpaceDialog = memo(function FreeUpSpaceDialog({
           <DialogTitle>Free up space</DialogTitle>
           <DialogDescription>
             Shared model assets, such as text encoders, VAE and tokenizers, that no installed
-            model needs any more. Anything still in use by a model on this device, also one in your
-            own folders, is not listed and cannot be removed here.
+            model needs any more. Anything that a model on this device still needs, including the
+            models in your own folders, is not listed and cannot be removed here.
           </DialogDescription>
         </DialogHeader>
         {loading ? (
