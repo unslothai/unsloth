@@ -4,14 +4,11 @@
 import { createContext } from "react";
 
 const PORTION = 40;
-/** Built beyond the rows in sight. */
 const MARGIN = 20;
 export const portionOf = (index: number) => Math.floor(index / PORTION);
 
-/** The portions of the list whose rows have their buttons. */
 export const BuiltPortions = createContext<ReadonlySet<number>>(new Set());
 
-/** `built` with every portion within `MARGIN` rows of the rows `from` to `to`. */
 export function withRows(
   built: ReadonlySet<number>,
   from: number,

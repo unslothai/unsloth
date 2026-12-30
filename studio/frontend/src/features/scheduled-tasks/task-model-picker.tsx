@@ -147,7 +147,6 @@ export const TaskModelPicker = steady(function TaskModelPicker({
     [providers],
   );
 
-  // Apart from `open`: the picker keeps its rows as long as the handlers stay the same.
   const closedSource = useMemo<ComposerModelPickerSource>(
     () => ({
       models,

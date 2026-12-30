@@ -143,7 +143,6 @@ export function ModelRowMenu({
   );
   const localPlan = useLocalDeletePlan(deleteOpen, del?.local?.path, del?.local?.id);
   const [updateOpen, setUpdateOpen] = useState(false);
-  // Hundreds of rows never ask: a dialog is built on its first use, then kept so it can fade out.
   const [asked, setAsked] = useState({ del: false, update: false });
   if ((deleteOpen && !asked.del) || (updateOpen && !asked.update)) {
     setAsked({ del: asked.del || deleteOpen, update: asked.update || updateOpen });

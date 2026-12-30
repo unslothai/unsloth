@@ -57,13 +57,11 @@ const NOT_FOR_ROWS = [
   "activeModelConfig",
   "loadedContextLength",
 ] as const;
-/** What the picker's rows and their handlers may read: a change to the rest does not redraw them. */
 export type RowSource = Omit<
   ComposerModelPickerSource,
   (typeof NOT_FOR_ROWS)[number]
 >;
 
-/** Whether the picker's rows would draw and act the same from either source. */
 export function sameSourceForRows(
   a: ComposerModelPickerSource | null,
   b: ComposerModelPickerSource | null,

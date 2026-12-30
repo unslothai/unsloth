@@ -1890,7 +1890,6 @@ const MemoRow = memo(
 );
 const Drawn = memo(({ render }: { render: () => ReactNode }) => render());
 
-/** Holds `width` px free until the row's portion is built. */
 function RowButtons({
   index,
   now,
@@ -1905,7 +1904,7 @@ function RowButtons({
   const shown = useContext(BuiltPortions).has(portionOf(index)) || now;
   const [late] = useState(!shown);
   if (shown && late) {
-    // Under a resting pointer they fade in like any others, so they start from unseen.
+    // Under a resting pointer, start unseen so they fade in like the rest.
     return (
       <span className="contents starting:[&_button]:opacity-0!">
         <Drawn render={render} />
@@ -2047,7 +2046,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     () => rawSource && pickerSource(rawSource, routeMediaPick, closeOnPick),
     [rawSource],
   );
-  // Opening and closing hand over a new source; the rows are redrawn only for a new `RowSource`.
+  // Open and close keep the old source: rows redraw only for a new `RowSource`.
   const rowSource = useRef(rawSource);
   if (!sameSourceForRows(rowSource.current, rawSource)) {
     rowSource.current = rawSource;
@@ -5192,7 +5191,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       "opacity-0 transition-opacity group-hover/row:opacity-100 group-data-[active=true]/row:opacity-100 group-data-[current=true]/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100";
     const rowActive = highlight && index === active;
     const rowCurrent = isChosen || Boolean(row.loaded);
-    // A phone draws the menu button without a hover; the last row is where Shift+Tab enters the list.
+    // No hover on a phone; the last row keeps its buttons for Shift+Tab.
     const allButtons = smallScreen || index === shownRows.length - 1;
     const rowEl = (
       <MemoRow

@@ -12,7 +12,6 @@ import {
 import { flushSync } from "react-dom";
 import { BuiltPortions, portionOf, withRows } from "./built-portions";
 
-/** The first and last row in sight, or null. */
 function rowsInSight(list: HTMLElement): [number, number] | null {
   const box = list.getBoundingClientRect();
   let seen: [number, number] | null = null;
@@ -32,11 +31,7 @@ function rowsInSight(list: HTMLElement): [number, number] | null {
   return seen;
 }
 
-/**
- * Lists every row at once, but builds the menus and tooltips, most of a long list's cost, in
- * portions: those in sight, around them and around the chosen row before the first paint, the
- * others right after. Scrolling builds what it reaches before that frame is painted.
- */
+/** Lists every row, but builds buttons in portions: those in sight and by the chosen row before paint, the rest after. */
 export function ButtonsInPortions({
   list,
   listKey,
@@ -76,7 +71,6 @@ export function ButtonsInPortions({
     }
     const reach = () => {
       const seen = rowsInSight(element);
-      // Asked only for something new: this runs after every commit, and a portion may be pending.
       if (!seen || withRows(built, seen[0], seen[1], rows) === built) {
         return;
       }

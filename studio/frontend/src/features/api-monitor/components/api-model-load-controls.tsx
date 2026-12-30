@@ -362,7 +362,6 @@ export const ApiModelLoadControls = steady(function ApiModelLoadControls({
     (!(runtimeVariant && activeGgufVariant) ||
       ggufVariantsMatch(runtimeVariant, activeGgufVariant));
 
-  // Apart from `open`: the picker keeps its rows as long as the handlers stay the same.
   const closedSource = useMemo<ComposerModelPickerSource>(
     () => ({
       models,

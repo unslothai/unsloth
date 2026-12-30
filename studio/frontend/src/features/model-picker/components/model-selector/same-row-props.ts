@@ -12,7 +12,6 @@ function sameFields(a: object, b: object, same: (x: unknown, y: unknown) => bool
   );
 }
 
-/** Content drawn by the caller (a row's note): equal when it would draw the same. */
 function sameContent(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) {
     return true;
