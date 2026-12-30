@@ -40,11 +40,25 @@ function listedFiles(part: unknown): SavedPage[] {
       : { sessionId, file, fault: "fileMissing" };
   };
   const pages = (files ?? []).map(({ name, version, size }) => page(name, version, size));
+  if (pictures && pages[0]) pages[0].pictures = pictures;
   const other = files?.[0]?.otherPages;
   if (other && typeof other === "object" && !Array.isArray(other)) {
     for (const [name, version] of Object.entries(other)) pages.push(page(name, version));
   }
   return pages;
+}
+
+function atBlock(page: SavedPage, newestFirst: SavedPage[]): SavedPage[] {
+  if (!page.version) return [page];
+  const updates = new Set<Record<string, string>>();
+  for (const row of newestFirst) {
+    if (row === page) break;
+    if (row.sessionId === page.sessionId && row.pictures) updates.add(row.pictures);
+  }
+  if (!updates.size) return [page];
+  const pictures = Object.assign(Object.create(null), page.pictures);
+  for (const update of [...updates].reverse()) Object.assign(pictures, update);
+  return [{ ...page, pictures }];
 }
 
 export function savedPages(
@@ -64,21 +78,21 @@ export function savedPages(
   const before = messages[at].parts.slice(0, partIndex);
   const current = before.flatMap(listedFiles).reverse();
   const own = current.find(({ file }) => file === path);
-  if (own) return [own];
+  if (own) return atBlock(own, current);
   const sessionId = replySandboxSession(messages[at]);
   const now = sessionId === undefined ? [] : [{ sessionId, file: path }];
   const previous = messages.slice(0, at).flatMap(({ parts }) => parts.flatMap(listedFiles)).reverse();
+  const all = [...current, ...previous];
   let earlier = previous.find(({ file }) => file === path);
   if (!earlier) {
     const name = fileNameOf(path);
-    const matches = [...current, ...previous].filter(({ file }) => fileNameOf(file) === name);
+    const matches = all.filter(({ file }) => fileNameOf(file) === name);
     const newest = matches[0];
     if (!newest) return sessionId && name !== path ? [...now, { sessionId, file: name }] : now;
     if (matches.some(({ file }) => file !== newest.file)) return now;
-    if (current.includes(newest)) return [newest];
     earlier = newest;
   }
-  return [earlier];
+  return atBlock(earlier, all);
 }
 
 export function savedPageKey(page: SavedPage | undefined): string | null {

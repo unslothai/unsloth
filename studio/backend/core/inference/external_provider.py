@@ -1142,10 +1142,14 @@ def _go_template_has_a_prompt(template: Any, tools: bool = False) -> bool:
             code = re.sub(r"\$\w+", lambda m: aliases.get(m[0], m[0]), code)
         # Prepending a system turn changes the first role, not roles in a message loop.
         code = re.sub(r"\bindex\s+\$?\.Messages\s+0\b", ".FirstMessage", code)
-        code = re.sub(r"\(\s*\.FirstMessage\s*\)", ".FirstMessage", code)
+        code = re.sub(r"\(\s*\$?\.(FirstMessage|Messages|Tools)\s*\)", r".\1", code)
         active = "skip" not in blocks
-        if active and assignment and code == ".FirstMessage":
-            aliases[assignment[1]] = code
+        if (
+            active
+            and assignment
+            and code.removeprefix("$") in (".FirstMessage", ".Messages", ".Tools")
+        ):
+            aliases[assignment[1]] = code.removeprefix("$")
         code = code.replace(".FirstMessage.Role", ".SystemRole")
         system = re.search(_GO_SYSTEM, code, re.IGNORECASE)
         prose = any(is_prose(part) for part in _GO_STRING_RE.findall(code))

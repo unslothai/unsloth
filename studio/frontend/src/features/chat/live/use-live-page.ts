@@ -3,6 +3,7 @@
 
 "use client";
 
+import "@/i18n/en/surfaces";
 import { useSideSession } from "@/components/assistant-ui/use-side-session";
 import { authFetch } from "@/features/auth";
 import { translate } from "@/i18n";

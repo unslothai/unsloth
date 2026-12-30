@@ -201,6 +201,11 @@ _OWN_PROMPT_TEMPLATE = (
         ("{{ if not .System }}日本語で答えて{{ end }}{{ .Prompt }}", None),
         ("{{ if not .System }}<|im_end|>{{ end }}{{ .Prompt }}", ""),
         ('{{ if ne (index .Messages 0).Role "system" }}You are a tutor.{{ end }}', None),
+        ('{{ $m := .Messages }}{{ if ne (index $m 0).Role "system" }}Tutor.{{ end }}', None),
+        (
+            '{{ $m := $.Messages }}{{ $n := $m }}{{ if eq (index $n 0).Role "user" }}Tutor.{{ end }}',
+            None,
+        ),
         (
             '{{ $m := index .Messages 0 }}{{ if eq "system" $m.Role }}{{ $m.Content }}{{ else }}Help.{{ end }}',
             None,

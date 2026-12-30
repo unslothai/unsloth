@@ -57,6 +57,27 @@ test("an exact path beats a recent basename, and ambiguous aliases aren't guesse
   assert.deepEqual(savedPages("index.html", messages, "two", 1), [{ sessionId: "chat", file: "index.html" }]);
 });
 
+test("a block uses the last plot written in its folder before that block", () => {
+  const write = (folder: number, name: string, version: string) => ({
+    type: "tool-call", toolName: "python",
+    result: {
+      text: "", images: [], sessionId: "project-p", folder,
+      files: [{ name, version: name.endsWith(".html") ? VERSION : undefined, pictures: { "plot.png": version } }],
+    },
+  });
+  const first = "b".repeat(64);
+  const last = "c".repeat(64);
+  const messages = [
+    { id: "m1", parts: [write(3, "beam.html", first), write(3, "plot.png", last), write(4, "plot.png", VERSION)] },
+    { id: "m2", parts: [write(3, "plot.png", VERSION)] },
+  ];
+  const picture = (id: string, end: number) => savedPages("beam.html", messages, id, end)?.[0]?.pictures?.["plot.png"];
+  assert.equal(picture("m1", 1), first);
+  assert.equal(picture("m1", 3), last);
+  assert.equal(picture("m2", 1), VERSION);
+  assert.equal(picture("m1", 1), first);
+});
+
 test("a calculation with no output files keeps the version from the earlier reply", () => {
   const messages = [[{ name: "beam.html", version: VERSION }], []].map((files, i) => ({
     id: String(i),

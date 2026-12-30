@@ -947,7 +947,11 @@ def test_a_report_keeps_its_original_plot(tmp_path, monkeypatch):
     ):
         row = json.loads(output.partition("__FILES__:")[2].splitlines()[0])[0]
         assert row["pictures"] == {name: version}
+    before = tools._snapshot_workdir_files(root)
     plot.write_bytes(b"replacement")
+    update = tools._created_file_sentinels(root, before)
+    row = json.loads(update.partition("__FILES__:")[2].splitlines()[0])[0]
+    assert row["pictures"] == {name: hashlib.sha256(b"replacement").hexdigest()}
     query = {"session_id": session, "filename": name}
     assert client.get("/sandbox-page", params = query).status_code == 404
     response = client.get("/sandbox-page", params = query | {"version": version})

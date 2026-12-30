@@ -13994,6 +13994,7 @@ def _edit_file_downloadable_name(target: str, workdir: str) -> "str | None":
 _PAGE_SUFFIXES = (".html", ".htm")
 _SANDBOX_PAGE_MAX_BYTES = 8 * 1024 * 1024
 _PAGE_IMAGES_MAX_BYTES = 48 << 20
+_PAGE_IMAGES_MAX_COUNT = 256
 
 
 def _is_page(name: str) -> bool:
@@ -14007,7 +14008,7 @@ class _PageImages(HTMLParser):
         self.paths = paths
 
     def handle_starttag(self, tag, attrs):
-        if tag != "img" or len(self.paths) >= 256:
+        if tag != "img" or len(self.paths) >= _PAGE_IMAGES_MAX_COUNT:
             return
         src = (dict(attrs).get("src") or "").strip().split("?", 1)[0].split("#", 1)[0]
         if os.path.splitext(src)[1].lower() not in _IMAGE_EXTS:
@@ -14018,7 +14019,7 @@ class _PageImages(HTMLParser):
 
 
 def _page_pictures(workdir, paths, entry):
-    pictures = {}
+    pictures = {name: "unavailable" for name in paths if paths[name]}
     remaining = _PAGE_IMAGES_MAX_BYTES
     for name in paths:
         if remaining <= 0:
@@ -27789,8 +27790,8 @@ def _created_file_sentinels(
 
     import json as _json
 
-    images = [n for n in changed if os.path.splitext(n)[1].lower() in _IMAGE_EXTS]
-    images = _card_rows(images, after)
+    changed_images = [n for n in changed if os.path.splitext(n)[1].lower() in _IMAGE_EXTS]
+    images = _card_rows(changed_images, after)
     entries = []
     versions = {}
     paths = {}
@@ -27810,6 +27811,11 @@ def _created_file_sentinels(
         except OSError:
             size = None
         entries.append(_file_entry(name, size, versions.get(name)))
+    if changed_images and any(_is_page(name) for name in after):
+        for name in changed_images:
+            if len(paths) >= _PAGE_IMAGES_MAX_COUNT:
+                break
+            paths[name] = True
     if paths:
         _page_pictures(workdir, paths, entries[0])
     # File cards are capped; a live block can still name a page beyond the cap.
