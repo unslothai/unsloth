@@ -6911,6 +6911,8 @@ class _AsAutoPlan(Exception):
                 keep_batch = int(kept.get("batch", 0)),
                 keep_depth = int(kept.get("depth", 0)),
                 keep_kv_type = kept.get("kv", ""),
+                # RTX 3060, Qwen4 at 131,072: the 2048 that Studio picks for q8_0 takes 200 MiB more than Auto's 1536.
+                ubatch_cap = auto.ubatch if "kv" in kept else now.ubatch_cap,
             )
             if kept
             else None

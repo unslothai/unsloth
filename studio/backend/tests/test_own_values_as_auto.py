@@ -1147,8 +1147,12 @@ def test_a_typed_value_keeps_autos_context(beside, i, name):
     auto, typed, chosen = (on[f"{cell}{n}{i}"] for n in ("auto", f"typed_{name}", f"set_{name}"))
     assert H.flag(typed[2], "-c") == H.flag(auto[2], "-c")
     assert H.flag(typed[2], "--spec-type") == H.flag(auto[2], "--spec-type")
-    assert last_arguments(typed[2]) == last_arguments(chosen[2])
-    assert typed[0]["env_added"] == chosen[0]["env_added"]
+    if name == "kv":
+        # On the page an 8-bit context may raise the micro-batch, which takes more memory than Auto's.
+        assert int(H.flag(typed[2], "--ubatch-size")) <= int(H.flag(auto[2], "--ubatch-size"))
+    else:
+        assert last_arguments(typed[2]) == last_arguments(chosen[2])
+        assert typed[0]["env_added"] == chosen[0]["env_added"]
     assert args_repeat(TYPED_AND_SET[name][0], typed[2])
     if name != "np":
         assert int(H.flag(off[f"{cell}typed_{name}{i}"][2], "-c")) < int(H.flag(auto[2], "-c"))
