@@ -1709,7 +1709,6 @@ _cloudflare_requested = False
 _cloudflare_pending = False
 _cloudflare_line_shown = False
 _cloudflare_flag = None
-# The CLI ends its launch gate here: the server is up, and the wait would refuse every other launch.
 _on_secure_link_wait = None
 
 
@@ -2240,7 +2239,6 @@ def _cloudflare_tunnel_should_start(
 
 
 def _start_launch_tunnel(port: int, host: str, *, origin_host: str, secure: bool) -> None:
-    """--secure has no other way in, so it waits for the link; otherwise a slow link follows later."""
     global _cloudflare_pending, _cloudflare_line_shown
     from threading import Event, Thread
 
@@ -2277,7 +2275,6 @@ def _start_launch_tunnel(port: int, host: str, *, origin_host: str, secure: bool
             logger.debug("Cloudflare tunnel skipped: %s", e)
         late, _cloudflare_pending = _cloudflare_pending, False
         settled.set()
-        # Not `silent`: `unsloth run` sets it and still prints the notice that promises the link.
         if late and _cloudflare_line_shown and not (_shutdown_event and _shutdown_event.is_set()):
             _print_cloudflare_line(loopback_host = _loopback_bind_host_for(host))
 

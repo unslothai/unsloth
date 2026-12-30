@@ -356,7 +356,7 @@ _held_launch_guard = None
 
 
 def _release_studio_runtime_launch_guard() -> None:
-    """A second call does nothing. Only from the thread that took it: a Windows mutex has an owner."""
+    """Call only from the thread that took the guard: a Windows mutex has an owner."""
     global _held_launch_guard
     guard, _held_launch_guard = _held_launch_guard, None
     if guard is not None:

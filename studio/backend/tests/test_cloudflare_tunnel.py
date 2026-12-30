@@ -2194,7 +2194,6 @@ class _SlowNameTunnel:
 
 @pytest.fixture
 def slow_name(monkeypatch):
-    """Cloudflare registers the tunnel, but its name is not published yet."""
     monkeypatch.setattr(_SlowNameTunnel, "made", [])
     monkeypatch.setattr(ct, "ensure_cloudflared", lambda: "/bin/cloudflared")
     monkeypatch.setattr(ct, "CloudflareTunnel", _SlowNameTunnel)
@@ -2269,7 +2268,6 @@ def test_the_wait_for_a_slow_name_ends_as_an_error(monkeypatch, slow_name, reaso
 
 
 def test_a_stop_during_the_wait_is_the_only_one_that_closes_the_tunnel(monkeypatch, slow_name):
-    """Two closers of one process made the second report "cloudflared could not be stopped"."""
     monkeypatch.setattr(ct, "_ADDRESS_POLL_DELAY", 60.0)
     waiting, closers = _real_threading.Event(), []
     worker = _real_threading.Thread(

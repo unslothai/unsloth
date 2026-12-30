@@ -48,8 +48,7 @@ RATE_LIMITED_ERROR = "Cloudflare rate limited the request"
 _PUBLIC_PROBE_TIMEOUT = 90.0
 _PUBLIC_PROBE_ATTEMPT_TIMEOUT = 5.0
 _PUBLIC_PROBE_RETRY_DELAY = 1.0
-# Cloudflare can need many minutes to publish a new name (cloudflare/cloudflared#1835), and a new
-# tunnel gets a new name and starts that wait again.
+# Cloudflare can need many minutes to publish a new name (cloudflare/cloudflared#1835).
 ADDRESS_WAIT = 30 * 60.0
 _ADDRESS_POLL_DELAY = 10.0
 _ADDRESS_MAX_UNREACHABLE = 6
@@ -841,7 +840,6 @@ def _wait_for_address(
     seconds: float,
     on_wait: Optional[Callable[[], None]],
 ) -> Optional[bool]:
-    """Whether Cloudflare served the name in time; None if a stop took over, which closes the tunnel."""
     global _address_wait_generation
     from urllib.parse import urlsplit
 
