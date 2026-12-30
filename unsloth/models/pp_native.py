@@ -38,7 +38,6 @@ from .pp_schedules import (
     torch_schedule_class,
     validate_schedule,
 )
-from ..out_of_memory import out_of_memory_errors
 
 __all__ = [
     "PPConfig",
@@ -3818,6 +3817,8 @@ class PipelineParallel:
         if group is None:
             group, room = self.group, True
             held = self.num_stages + 1 if first else 2
+            from ..out_of_memory import out_of_memory_errors
+
             need = held * (max(most for _, most, _ in plans) + (1 << 20))
             try:
                 torch.empty(need, dtype = torch.uint8, device = self.device)
