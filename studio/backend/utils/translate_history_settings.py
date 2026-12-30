@@ -69,5 +69,8 @@ def remove_translate_history(entry_id: str) -> list[dict]:
     return _update(lambda entries: [e for e in entries if e["id"] != entry_id])
 
 
-def clear_translate_history() -> list[dict]:
-    return _update(lambda entries: [])
+def clear_translate_history(ids: Iterable[str] | None = None) -> list[dict]:
+    if ids is None:
+        return _update(lambda entries: [])
+    listed = set(ids)
+    return _update(lambda entries: [e for e in entries if e["id"] not in listed])

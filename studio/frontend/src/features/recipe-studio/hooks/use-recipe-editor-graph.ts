@@ -125,7 +125,12 @@ export function useRecipeEditorGraph({
   addValidatorNode,
   addMarkdownNoteNode,
 }: UseRecipeEditorGraphArgs): UseRecipeEditorGraphResult {
-  const baseNodeIds = useMemo(() => new Set(nodes.map((node) => node.id)), [nodes]);
+  // A drag replaces the nodes but not their ids: the change handler stays the same.
+  const nodeIdList = JSON.stringify(nodes.map((node) => node.id));
+  const baseNodeIds = useMemo(
+    () => new Set(JSON.parse(nodeIdList) as string[]),
+    [nodeIdList],
+  );
   const baseEdgeIds = useMemo(() => new Set(edges.map((edge) => edge.id)), [edges]);
 
   const handleNodeClick = useCallback(

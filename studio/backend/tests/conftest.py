@@ -302,6 +302,13 @@ def _no_real_data_recipes_install(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _no_model_list_left_by_another_test():
+    module = sys.modules.get("routes.inference")
+    if module is not None and hasattr(module, "_CATALOG_CACHE"):
+        module._CATALOG_CACHE.pop("listed", None)
+
+
+@pytest.fixture(autouse = True)
 def _no_leaked_archive_ingest_failure(monkeypatch):
     module = sys.modules.get("core.rag.conversation_archive")
     if module is not None and hasattr(module, "_INGEST_FAILED"):
