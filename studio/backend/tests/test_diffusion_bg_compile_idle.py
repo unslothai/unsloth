@@ -423,12 +423,13 @@ def test_model_offloaded_render_waits_for_an_idle_compile():
 
 @pytest.mark.parametrize("stopped", [False, True])
 @pytest.mark.parametrize("lora_beside", [False, True])
-@pytest.mark.parametrize("policy", ["none", "group", "model", "sequential"])
+@pytest.mark.parametrize("policy", ["none", "group", "streaming", "model", "sequential"])
 @pytest.mark.parametrize("yields", [False, True])
 def test_only_a_lora_that_runs_uncompiled_ends_the_compile(yields, policy, lora_beside, stopped):
     from core.inference import diffusion as d
 
-    assert (d.OFFLOAD_NONE, d.OFFLOAD_GROUP, d.OFFLOAD_MODEL) == ("none", "group", "model")
+    named = (d.OFFLOAD_NONE, d.OFFLOAD_GROUP, d.OFFLOAD_STREAMING, d.OFFLOAD_MODEL)
+    assert named == ("none", "group", "streaming", "model")
     fake = _FakeBg()
     fake.stopped = stopped
     fake.yields = lambda: yields
@@ -580,9 +581,12 @@ def test_an_ended_compile_runs_the_hooks_that_undo_a_pre_hook(with_kwargs):
 
 
 @needs_monitoring
+@pytest.mark.parametrize("policy", ["group", "streaming"])
 @pytest.mark.parametrize("by", ["lora", "unload"])
 @pytest.mark.parametrize("prefetched", [False, True])
-def test_a_streamed_block_leaves_the_card_with_the_ended_compile(monkeypatch, by, prefetched):
+def test_a_streamed_block_leaves_the_card_with_the_ended_compile(
+    monkeypatch, by, prefetched, policy
+):
     group_offloading = pytest.importorskip("diffusers.hooks.group_offloading")
     from core.inference import diffusion as d
     from core.inference import diffusion_offload_prefetch as prefetch
@@ -618,7 +622,7 @@ def test_a_streamed_block_leaves_the_card_with_the_ended_compile(monkeypatch, by
     assert job.kick()
     _wait_for(lambda: _in_dynamo(job) and on_card)
     state = SimpleNamespace(
-        pipe = SimpleNamespace(_unsloth_loras = ()), speed_optims = (), offload_policy = "group"
+        pipe = SimpleNamespace(_unsloth_loras = ()), speed_optims = (), offload_policy = policy
     )
     if by == "lora":
         d._wait_or_pause_bg_compile(job, state, [("a/lora", 1.0)], threading.Event(), True)

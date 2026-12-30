@@ -5986,7 +5986,7 @@ def _wait_or_pause_bg_compile(
     if getattr(bg, "stopped", False) or (
         lora_beside
         and getattr(state, "offload_policy", OFFLOAD_NONE)
-        in (OFFLOAD_NONE, OFFLOAD_MODEL, OFFLOAD_GROUP)
+        in (OFFLOAD_NONE, OFFLOAD_MODEL, OFFLOAD_GROUP, OFFLOAD_STREAMING)
     ):
         waited = bg.stop(cancel)
         logger.info(
