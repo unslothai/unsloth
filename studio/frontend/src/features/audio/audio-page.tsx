@@ -437,11 +437,12 @@ export function AudioPage({
   const transcriptWaits = useRef(false);
   const sttFetchStopped = useRef(() => {});
   const voicesOpen = useVoicesPage(({ open }) => open);
+  const [storyOpen, setStoryOpen] = useState<StoryWay | null>(null);
   const chosen = useAudioWorkspaceStore((state) => state.workflowChosen);
   useEffect(() => {
-    // The page starts on speak and Voices runs on it: neither is a side anyone picked.
-    if (chosen && !voicesOpen) keepSide(toolKey);
-  }, [toolKey, voicesOpen, chosen]);
+    // The page starts on speak and Voices/Story run on it: none is a side anyone picked.
+    if (chosen && !voicesOpen && storyOpen === null) keepSide(toolKey);
+  }, [toolKey, voicesOpen, chosen, storyOpen]);
   const { rootStyle: railRootStyle } = useMediaRailWidth("audio");
   const tourSteps = useMemo(
     () => buildAudioTourSteps(pageWorkflow === "transcribe"),
@@ -453,7 +454,6 @@ export function AudioPage({
     enabled: active,
   });
   const [selectorOpen, setSelectorOpen] = useState(false);
-  const [storyOpen, setStoryOpen] = useState<StoryWay | null>(null);
   const [busy, setBusy] = useState<AudioBusy>(null);
   const busyRef = useRef<AudioBusy>(busy);
   busyRef.current = busy;
@@ -2470,17 +2470,18 @@ export function AudioPage({
       tabOf(pageTool) !== tool.id,
   }));
   const openTool = (id: string) => {
-    useCreateView.getState().setFavorites(false);
     if (id === VOICES) {
       if (transitionWorkflow("speak")) {
+        useCreateView.getState().setFavorites(false);
         setStoryOpen(null);
         setVoicesOpen(true);
+        setViewing(null);
       }
-      setViewing(null);
       return;
     }
     const next = isJob(id) ? JOB_WORKFLOW[id] : (id as AudioWorkflowId);
     if (!transitionWorkflow(next, isJob(id) ? id : null)) return;
+    useCreateView.getState().setFavorites(false);
     setVoicesOpen(false);
     setStoryOpen(null);
     if (next === "music")
@@ -2495,9 +2496,9 @@ export function AudioPage({
         ? "remix"
         : pageTool;
   const openIntent = (id: AudioIntentId) => {
-    useCreateView.getState().setFavorites(false);
     if (id === "story" || id === "podcast") {
       if (transitionWorkflow("speak")) {
+        useCreateView.getState().setFavorites(false);
         setVoicesOpen(false);
         setStoryOpen(id);
         setViewing(null);
@@ -2506,6 +2507,7 @@ export function AudioPage({
     }
     if (id === "remix") {
       if (transitionWorkflow("music")) {
+        useCreateView.getState().setFavorites(false);
         setVoicesOpen(false);
         setStoryOpen(null);
         useAudioMusicStore.getState().setMode("edit");
@@ -2519,6 +2521,7 @@ export function AudioPage({
     }
     if (id === "design") {
       if (transitionWorkflow("speak", "design")) {
+        useCreateView.getState().setFavorites(false);
         setVoicesOpen(false);
         setStoryOpen(null);
         setViewing(null);

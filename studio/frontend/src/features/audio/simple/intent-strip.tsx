@@ -64,6 +64,17 @@ function useHorizontalFade(
   };
 }
 
+let pendingKeyboardIntent: AudioIntentId | null = null;
+let pendingKeyboardTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearPendingKeyboardIntent() {
+  pendingKeyboardIntent = null;
+  if (pendingKeyboardTimer !== null) {
+    clearTimeout(pendingKeyboardTimer);
+    pendingKeyboardTimer = null;
+  }
+}
+
 export function IntentStrip({
   value,
   label,
@@ -80,6 +91,25 @@ export function IntentStrip({
   const groupRef = useRef<HTMLDivElement>(null);
   const options = intentsFor(value);
   const fade = useHorizontalFade(scrollRef, options);
+
+  useLayoutEffect(() => {
+    if (pendingKeyboardIntent !== value) return;
+    const group = groupRef.current;
+    if (!group) return;
+    if (
+      typeof group.getClientRects === "function" &&
+      group.getClientRects().length === 0
+    ) {
+      return;
+    }
+    const activeRadio = group.querySelector<HTMLButtonElement>(
+      '[role="radio"][aria-checked="true"]',
+    );
+    if (!activeRadio) return;
+    clearPendingKeyboardIntent();
+    activeRadio.focus();
+  }, [value]);
+
   if (!options || options.length < 2) return null;
 
   const activeIndex = Math.max(
@@ -88,6 +118,7 @@ export function IntentStrip({
   );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     const rtl =
       typeof getComputedStyle === "function" &&
       groupRef.current !== null &&
@@ -108,7 +139,13 @@ export function IntentStrip({
     event.preventDefault();
     const target = options[nextIndex];
     if (!target) return;
-    if (target.id !== value) onPick(target.id);
+    if (target.id !== value) {
+      clearPendingKeyboardIntent();
+      pendingKeyboardIntent = target.id;
+      pendingKeyboardTimer = setTimeout(clearPendingKeyboardIntent, 150);
+      onPick(target.id);
+      return;
+    }
     const radios = groupRef.current?.querySelectorAll<HTMLButtonElement>(
       '[role="radio"]',
     );

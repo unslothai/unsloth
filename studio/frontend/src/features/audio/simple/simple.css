@@ -96,13 +96,15 @@ html.dark .audio-intent-strip .audio-intent-pill:hover {
 }
 
 @media (prefers-contrast: more) {
-  .audio-intent-strip .audio-intent-pill {
+  html:not(.dark) .audio-intent-strip .audio-intent-option > .audio-intent-pill,
+  html.dark .audio-intent-strip .audio-intent-option > .audio-intent-pill {
     border-color: color-mix(in srgb, var(--foreground) 35%, transparent);
   }
 }
 
 @media (forced-colors: active) {
-  .audio-intent-strip .audio-intent-pill {
+  html:not(.dark) .audio-intent-strip .audio-intent-option > .audio-intent-pill,
+  html.dark .audio-intent-strip .audio-intent-option > .audio-intent-pill {
     border: 1.5px solid ButtonText;
   }
 }

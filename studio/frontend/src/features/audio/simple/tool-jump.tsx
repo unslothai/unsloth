@@ -33,23 +33,61 @@ export function ToolJump({
   const listRef = useRef<HTMLDivElement>(null);
   const keyboardNavRef = useRef(false);
 
+  if (!active && open) {
+    setOpen(false);
+  }
+
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setOpen((was) => {
-          if (!was) {
-            setQuery("");
-            setCursor(0);
+      if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (event.altKey || event.shiftKey) return;
+      const mod = IS_MAC
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey && !event.metaKey;
+      if (!mod) return;
+      const isK = /^[a-z]$/i.test(event.key)
+        ? event.key.toLowerCase() === "k"
+        : event.code === "KeyK";
+      if (!isK) return;
+      if (!open && typeof document !== "undefined") {
+        if (
+          typeof document.querySelector === "function" &&
+          document.querySelector(
+            '[role="dialog"], [role="alertdialog"], [data-slot="dialog-content"], [data-slot="alert-dialog-content"]',
+          )
+        ) {
+          return;
+        }
+        const focused = document.activeElement as HTMLElement | null;
+        if (focused && typeof focused.tagName === "string") {
+          const inTextField =
+            focused.tagName === "INPUT" ||
+            focused.tagName === "TEXTAREA" ||
+            focused.tagName === "SELECT" ||
+            Boolean(focused.isContentEditable);
+          if (
+            inTextField &&
+            (typeof focused.closest !== "function" ||
+              !focused.closest('[data-testid="audio-composer"]'))
+          ) {
+            return;
           }
-          return !was;
-        });
+        }
       }
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen((was) => {
+        if (!was) {
+          setQuery("");
+          setCursor(0);
+        }
+        return !was;
+      });
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active]);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [active, open]);
 
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -106,7 +144,7 @@ export function ToolJump({
         </kbd>
       </button>
 
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog open={active && open} onOpenChange={setOpen}>
         <DialogContent
           showCloseButton={false}
           aria-describedby={undefined}
@@ -114,7 +152,7 @@ export function ToolJump({
             event.preventDefault();
             inputRef.current?.focus();
           }}
-          className="grid-cols-1 grid-rows-[auto_minmax(0,1fr)] content-start gap-0 overflow-hidden rounded-[24px]! border border-transparent bg-popover p-0 shadow-[var(--popup-shadow)] sm:max-w-[30rem]"
+          className="grid-cols-1 grid-rows-[auto_minmax(0,1fr)] content-start gap-0 overflow-hidden sm:rounded-[24px] border border-transparent bg-popover p-0 shadow-[var(--popup-shadow)] sm:max-w-[30rem]"
         >
           <DialogTitle className="sr-only">Jump to an audio tool</DialogTitle>
           <div className="flex min-w-0 items-center gap-2.5 border-b border-border ps-4 pe-2.5 py-2.5">
@@ -133,6 +171,13 @@ export function ToolJump({
                 setCursor(0);
               }}
               onKeyDown={(event) => {
+                if (
+                  event.nativeEvent.isComposing ||
+                  event.key === "Process" ||
+                  event.keyCode === 229
+                ) {
+                  return;
+                }
                 if (event.key === "ArrowDown" && matches.length > 0) {
                   event.preventDefault();
                   keyboardNavRef.current = true;

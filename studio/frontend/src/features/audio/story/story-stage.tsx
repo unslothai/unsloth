@@ -226,7 +226,9 @@ export function StoryStage({
   useEffect(() => {
     if (!pane) return;
     const from = document.activeElement as HTMLElement | null;
-    pane.focus({ preventScroll: true });
+    if (typeof pane.contains !== "function" || !pane.contains(document.activeElement)) {
+      pane.focus({ preventScroll: true });
+    }
     return () => {
       requestAnimationFrame(() => document.activeElement === document.body && from?.focus({ preventScroll: true }));
     };
