@@ -17726,7 +17726,6 @@ def _moe_cache_reads_locked_experts(argv: Sequence[str], env: Mapping[str, str])
     return mlock and not reserves_ram and not direct_io
 
 
-# The CUDA driver page-locks expert-cache experts, faster than --mlock (#28207).
 _MOE_CACHE_PIN_IS_LOCK_ENV = "UNSLOTH_MOE_CACHE_PIN_IS_LOCK"
 
 
@@ -68949,7 +68948,6 @@ class LlamaCppBackend:
                     if (
                         _lock_settings is not _mem_settings
                         and _moe_cache_on_mmap
-                        # Beside --mlock these lookups need a second copy of the experts.
                         and not _moe_cache_copy_cuda
                         and _weights_stay_in_ram(_was, _before[0], True)
                         and not _weights_stay_in_ram(cmd, env, True)
