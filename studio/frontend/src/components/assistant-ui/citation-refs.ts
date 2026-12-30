@@ -393,14 +393,14 @@ function canReplace(claim: string, wanted: readonly string[], passage: IndexedPa
   const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
   const [unit] = units(claim);
   const main = (words: Iterable<string>) =>
-    new Set([...words].filter((term) => !HAS_NUMBER.test(term) && !/^(?:cost|pric)/.test(term)).map(singular));
+    new Set([...words].filter((term) => !HAS_NUMBER.test(term) && !/^(?:costs?|prices?)$/.test(term)).map(singular));
   const small = (text: string) =>
     (text.toLowerCase().match(/\p{L}+/gu) ?? []).filter((word) => !terms(word).length);
   const ours = main(wanted);
   const allowed = new Set([...HARMLESS, ...small(claim)]);
   return passage.sentences().some(({ sentence, found, amounts }) => {
     if (amounts().units.length !== 1 || amounts().units[0] !== unit) return false;
-    if (!amounts().before(amount) || /[~<>≤≥≈±+]/.test(sentence)) return false;
+    if (!amounts().before(amount) || /[~<>≤≥≈±+?]|[-−–(]\p{Sc}?\p{N}/u.test(sentence)) return false;
     const theirs = main(found);
     return (
       theirs.size === ours.size &&
