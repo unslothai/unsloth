@@ -7,7 +7,6 @@ export const firstFew = (parts: readonly string[], separator = ", ") =>
   parts.slice(0, SHOWN).join(separator) +
   (parts.length > SHOWN ? `${separator}+${parts.length - SHOWN}` : "");
 
-/** Which of many failed, and why: "a.png, b.png, c.png, +4: The file is in use." */
 export function nameFailures(
   failures: readonly { name: string; reason: unknown }[],
 ): string {

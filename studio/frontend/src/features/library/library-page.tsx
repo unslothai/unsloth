@@ -511,7 +511,6 @@ function LibraryView({
   const chatAbout = (item: LibraryItem) =>
     void (item.model ? chatWithModel(navigate, item) : chatAboutItems(navigate, [item]));
 
-  /** What the toast says: the reason of a single entry, and of many also which ones. */
   const failureOf = (
     targets: readonly LibraryTarget[],
     results: readonly PromiseSettledResult<void>[],
@@ -523,7 +522,6 @@ function LibraryView({
       const name = target.kind === "item" ? shownName(target.item) : target.folder.name;
       return [{ name, reason: result.reason }];
     });
-    // After a sign-out the next account must not read the names.
     return targets.length === 1 || getAuthSessionEpoch() !== epoch
       ? failures.at(-1)?.reason
       : failures.length > 0

@@ -95,9 +95,7 @@ let inFlight = 0;
 let edits = 0;
 let stale = false;
 let undos: (() => void)[] = [];
-// A bulk edit shows at once and is sent a few requests at a time.
 let inTurn = takeTurns();
-// Told once the last edit in flight is done: the open pages reload their whole list each time.
 const changedGalleries = new Set<GalleryKind>();
 
 export const useLibraryStore = create<LibraryState>((set, get) => {
@@ -115,7 +113,6 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
     inFlight += 1;
     try {
       await inTurn(() => {
-        // Another account may have signed in while this one waited.
         if (getAuthSessionEpoch() !== epoch) {
           throw new Error(translate("library.toast.signedOutBeforeSave"));
         }

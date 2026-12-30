@@ -1228,7 +1228,6 @@ export async function saveStoredChatThread(
   }
 }
 
-/** A chat that is gone is skipped, or is an error saying `ifDeleted`. */
 export async function updateStoredChatThread(
   threadId: string,
   patch: ChatThreadWritePatch,

@@ -253,7 +253,6 @@ function loadStore(
 
 const item = (id: string, name = id): Item => ({ id, name, favorite: false, folderId: null });
 
-/** A Library of `count` pictures whose requests take one tick each. */
 async function bigLibrary(count: number, session = { epoch: 0 }) {
   const ids = Array.from({ length: count }, (_, i) => `${i % 3 ? "image" : "video"}:${i}`);
   const sent: string[] = [];

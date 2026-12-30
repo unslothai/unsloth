@@ -18,7 +18,6 @@ interface Recorder {
   slowOn: Set<string>;
   restored: Set<string>;
   stopped: string[];
-  /** Signed-in session, and the most writes that were open at once. */
   epoch: number;
   open: number;
   peak: number;

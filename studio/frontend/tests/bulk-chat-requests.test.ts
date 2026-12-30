@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A browser drops requests past about a thousand, so an action on many chats sends a few at a time.
-
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
@@ -75,7 +73,6 @@ test("a chat still waiting at sign-out is not written for the next account", asy
   recorder.epoch += 1;
   const open = recorder.open;
   const before = recorder.patched.length;
-  // The sign-in page must not show the titles of the account that left.
   await assert.rejects(done, { message: "Signed out before the change was saved." });
   assert.ok(recorder.patched.length <= before + open, `${recorder.patched.length} written`);
 });
@@ -107,7 +104,6 @@ test("the failure text names a few chats for each reason", () => {
   );
 });
 
-/** The given functions, and one that does nothing for every other name. */
 const quiet = (own: Record<string, unknown>) =>
   new Proxy(own, { get: (_, name) => own[name as string] ?? (() => undefined) });
 

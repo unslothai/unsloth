@@ -212,7 +212,6 @@ function cancelIfRunning(threadId: string): void {
 
 const chatDeleted = () => translate("messageActions.toast.chatDeleted");
 
-/** Acts on every chat, a few at a time. The error names the ones that failed. */
 export async function eachChat<T extends { title: string }>(
   chats: readonly T[],
   act: (chat: T) => Promise<unknown>,
@@ -226,7 +225,6 @@ export async function eachChat<T extends { title: string }>(
   const results = await settleEach(
     chats,
     async (chat) => {
-      // Another account may have signed in while this one waited.
       const left = signedOut();
       if (left) throw left;
       await act(chat);
@@ -245,7 +243,6 @@ export async function eachChat<T extends { title: string }>(
   return { done, error: signedOut() ?? new Error(nameFailures(failures)) };
 }
 
-/** eachChat, but the error is thrown, once every write is done. */
 export async function writeEachChat<T extends { title: string }>(
   chats: readonly T[],
   write: (chat: T) => Promise<unknown>,
