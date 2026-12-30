@@ -468,7 +468,7 @@ def test_force_offline_restores_freshly_imported_constant(monkeypatch):
     finally:
         if saved_mod is not None:
             sys.modules["huggingface_hub.constants"] = saved_mod
-            # The import above also set the package attribute; huggingface_hub itself reads saved_mod.
+            # The import above also set the package attribute, which huggingface_hub reads.
             huggingface_hub.constants = saved_mod
             if saved_val is not None:
                 saved_mod.HF_HUB_OFFLINE = saved_val
