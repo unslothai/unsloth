@@ -132,6 +132,19 @@ function forShownModel(path: string): string {
   return audioModelShown ? `${path}?expect_model=${encodeURIComponent(audioModelShown)}` : path;
 }
 
+let modelRefused: (() => void) | null = null;
+export function onAudioModelRefused(listener: () => void): () => void {
+  modelRefused = listener;
+  return () => {
+    if (modelRefused === listener) modelRefused = null;
+  };
+}
+
+function noteRefusal(reply: Response): Response {
+  if (reply.status === 409) modelRefused?.();
+  return reply;
+}
+
 export async function generateAudio(
   text: string,
   options: GenerateAudioOptions = {},
@@ -149,7 +162,7 @@ export async function generateAudio(
     ),
     signal,
   });
-  return parseJson<GenerateAudioResponse>(await readPaddedReply(response));
+  return parseJson<GenerateAudioResponse>(noteRefusal(await readPaddedReply(response)));
 }
 
 export interface AudioGalleryClip {
@@ -555,7 +568,7 @@ export async function runAudio(
     body: JSON.stringify(withAudioSlotModel(buildAudioRunBody(request))),
     signal,
   });
-  return parseAudioJson<AudioRunResponse>(await readPaddedReply(response));
+  return parseAudioJson<AudioRunResponse>(noteRefusal(await readPaddedReply(response)));
 }
 
 export async function runSpeechOnConnection(

@@ -74,6 +74,7 @@ import {
   type AudioVoice,
   audioInputAlive,
   fetchAudioBlob,
+  onAudioModelRefused,
   setAudioSlotModel,
   uploadAudioInput,
 } from "./api";
@@ -494,16 +495,19 @@ export function AudioPage({
       );
       if (generation !== ttsStatusRefreshGeneration.current) return;
       setAudioSlotModel(view.slotModel, view.slotLabel, view.status.model_ref ?? null);
+      storyModelIs(view.status.active_model ?? null);
       setStatus(view.status);
     } catch {
       if (generation !== ttsStatusRefreshGeneration.current) return;
       setAudioSlotModel(null);
+      storyModelIs(null);
       // Never leave Generate enabled on unconfirmed residency.
       setStatus(null);
     }
   }, []);
 
   useOnReturn(active && busy === null, refreshStatus);
+  useEffect(() => onAudioModelRefused(() => void refreshStatus()), [refreshStatus]);
 
   const isMac = usePlatformStore((s) => s.deviceType) === "mac";
   const trainBlocked = useTrainBlocked();
@@ -2394,7 +2398,6 @@ export function AudioPage({
     },
     [refreshGallery],
   );
-  useEffect(() => storyModelIs(status?.active_model ?? null), [status?.active_model]);
   const openStory = useCallback(
     (way: StoryWay) => {
       if (transitionWorkflow("speak")) setStoryOpen(way);

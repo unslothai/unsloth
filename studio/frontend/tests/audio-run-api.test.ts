@@ -282,7 +282,9 @@ test("a run names the model the page shows, on both routes and never on a connec
   assert.equal(api.match(/forShownModel\("/g)?.length, 2);
   const connection = api.slice(api.indexOf("export async function runSpeechOnConnection("));
   assert.match(connection.slice(0, 900), /authFetch\("\/api\/inference\/audio\/run"/);
+  assert.equal(api.match(/\(noteRefusal\(await readPaddedReply\(response\)\)\)/g)?.length, 2);
   const page = readSrc("features/audio/audio-page.tsx");
+  assert.match(page, /onAudioModelRefused\(\(\) => void refreshStatus\(\)\)/);
   assert.match(page, /setAudioSlotModel\(view\.slotModel, view\.slotLabel, view\.status\.model_ref \?\? null\);/);
   assert.match(page, /useOnReturn\(active && busy === null, refreshStatus\);/);
 });
