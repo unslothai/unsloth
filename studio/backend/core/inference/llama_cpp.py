@@ -60449,7 +60449,8 @@ class LlamaCppBackend:
                         and not intent.cpu_fallback
                         and not intent.gguf_lora_path
                         and not (_moe_cache_candidate or _caller_owns_budget)
-                        and not (extra_args or explicit_ctx or _oom_ctx_cap or _user_named_batch)
+                        and not args_that_plan(extra_args)
+                        and not (explicit_ctx or _oom_ctx_cap or _user_named_batch)
                         and not any(k.startswith("LLAMA_ARG_") for k in os.environ)
                         and "LLAMA_SHARE_COMPUTE_BUFFERS" not in os.environ
                         and launch_mmproj_path
