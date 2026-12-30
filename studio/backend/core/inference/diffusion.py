@@ -20340,7 +20340,7 @@ class DiffusionBackend:
                     model_dense_mib = (
                         table_mib if model_dense_mib is None else max(model_dense_mib, table_mib)
                     )
-                    if fam.name == IDEOGRAM46_FAMILY_NAME and not lora:
+                    if not lora:
                         repo_fp8_saving_mib = ideogram4_stored_saving_mib(
                             int(table[0] * (1000.0**3) / (1024.0 * 1024.0))
                         )

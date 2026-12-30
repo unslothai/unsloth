@@ -14,6 +14,8 @@ _GB = 1000.0**3 / (1024.0 * 1024.0)
 # diffusion_auto_policy's ideogram-4 bf16 table, MiB
 _DIT, _TE, _VAE = int(37.2 * _GB), int(16.3 * _GB), int(0.2 * _GB)
 
+_V46, _V4 = "ideogram-ai/Ideogram-4.6-dev-fp8", "ideogram-ai/ideogram-4-fp8"
+
 _TINY = dict(
     adaln_dim = 16,
     attention_head_dim = 8,
@@ -260,18 +262,21 @@ def test_a_plan_that_counts_the_stored_size_is_kept_by_the_load():
 
 
 @pytest.mark.parametrize(
-    "card_gib, lora, setting, stored, keeps_denoiser",
+    "repo, card_gib, lora, setting, stored, keeps_denoiser",
     [
-        (80, False, None, False, True),  # everything fits widened
-        (48, False, None, True, True),
-        (24, False, None, True, True),
-        (12, False, None, True, False),
-        (24, True, None, False, False),
-        (24, False, "0", False, False),
+        (_V46, 80, False, None, False, True),  # everything fits widened
+        (_V46, 48, False, None, True, True),
+        (_V46, 24, False, None, True, True),
+        (_V46, 12, False, None, True, False),
+        (_V46, 24, True, None, False, False),
+        (_V46, 24, False, "0", False, False),
+        (_V4, 80, False, None, False, True),
+        (_V4, 48, False, None, True, True),
+        (_V4, 24, False, None, True, False),
     ],
 )
-def test_the_ideogram46_fp8_denoiser_is_widened_only_if_nothing_leaves_the_card(
-    monkeypatch, card_gib, lora, setting, stored, keeps_denoiser
+def test_an_ideogram_fp8_denoiser_is_widened_only_if_nothing_leaves_the_card(
+    monkeypatch, repo, card_gib, lora, setting, stored, keeps_denoiser
 ):
     import types
 
@@ -291,7 +296,6 @@ def test_the_ideogram46_fp8_denoiser_is_widened_only_if_nothing_leaves_the_card(
         "settled_snapshot_device_memory",
         lambda *a, **k: DeviceMemory("cuda", "cuda", "discrete_vram", total - 500, total),
     )
-    repo = "ideogram-ai/Ideogram-4.6-dev-fp8"
     plan = mod.DiffusionBackend()._plan_memory(
         types.SimpleNamespace(device = "cuda", backend = "cuda", supports_model_cpu_offload = True),
         None,
