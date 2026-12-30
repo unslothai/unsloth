@@ -312,3 +312,15 @@ def test_a_mac_tells_a_network_drive_from_its_own(monkeypatch, fstype, network):
     monkeypatch.setattr(psutil, "disk_partitions", lambda all: mounts)
     assert page_read_ahead.on_network_drive("/Volumes/hub/blobs/deadbeef") is network
     assert page_read_ahead.on_network_drive("/Users/me/blobs/deadbeef") is False
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason = "asks macOS for its mounts")
+def test_a_mac_reads_a_released_lora_in_place(tmp_path):
+    repo = tmp_path / "models--Lightricks--LTX-2.5"
+    blob, path = repo / "blobs" / "deadbeef", repo / "snapshots" / "abc" / "style.safetensors"
+    for folder in (blob.parent, path.parent):
+        folder.mkdir(parents = True)
+    save_file({"w": torch.ones(4)}, blob)
+    path.symlink_to(blob)
+    assert lf._stays_as_it_is(str(path)) and not lf._stays_as_it_is(str(tmp_path / "own"))
+    assert torch.equal(lf.read_lora_file(str(path))["w"], torch.ones(4))
