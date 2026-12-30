@@ -6644,7 +6644,6 @@ def _plan_again_on_one_card(load: Callable):
 
 
 _AS_AUTO_ENV = "UNSLOTH_OWN_VALUES_AS_AUTO"
-# 0: only a value equal to Auto's, or to llama-server's default, may start its launch.
 _AS_AUTO_KEEP_ENV = "UNSLOTH_OWN_VALUES_BESIDE_AUTO"
 # Same as run.py's _PARALLEL_DEFAULT_PLAIN.
 _AS_AUTO_DEFAULT_SLOTS = 4
@@ -6836,7 +6835,6 @@ class _AsAutoTry(NamedTuple):
     all_auto: bool = False
     only_load: bool = False
     studio_slots: bool = False
-    # Values of the user that need no more memory than Auto's: its launch with these in place of its own.
     keep_batch: int = 0
     keep_depth: int = 0
     keep_kv_type: str = ""
@@ -65300,7 +65298,7 @@ class LlamaCppBackend:
                     and _as_auto_try.keep_batch
                     and not _extra_args_set_any_flag(cmd, _BATCH_FLAGS)
                 ):
-                    # Before the larger batch of the expert cache, which leaves a batch that is already named.
+                    # Before the expert cache's larger batch, which skips a launch that already names a batch.
                     cmd.extend(["--batch-size", str(_as_auto_try.keep_batch)])
                 if _plain_window:
                     self._host_peak_estimate_bytes += _QWEN4_PLAIN_WINDOW_HOST
