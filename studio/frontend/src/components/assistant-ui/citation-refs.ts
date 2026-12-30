@@ -262,9 +262,11 @@ function givesAnotherNumber(
   const words = wanted.filter((term) => term !== number);
   const sentences = passage.sentences();
   const amount = plainNumber(number!);
+  const claimed = (found: ReadonlySet<string>) =>
+    [...found].find((term) => plainNumber(term) === amount);
   const other = sentences.find(
     ({ sentence, found }) =>
-      ![...found].some((term) => plainNumber(term) === amount) &&
+      !claimed(found) &&
       units(sentence).includes(unit!) &&
       words.filter((term) => found.has(term)).length * 2 >= words.length,
   );
@@ -272,11 +274,12 @@ function givesAnotherNumber(
   if (!other || !lead.some((term) => other.found.has(term))) return false;
   const owner = subject(claim);
   return !sentences.some(({ sentence, found }) => {
-    if (!found.has(number!)) return false;
+    const written = claimed(found);
+    if (!written) return false;
     if (found.has(owner[0]!) || REFERS_BACK.test(sentence)) return true;
     // "Family plan" stands where the claim has "Basic plan".
     const plain = sentence.normalize("NFKC").toLowerCase();
-    return !phrases(plain.slice(0, plain.indexOf(number!))).some((phrase) =>
+    return !phrases(plain.slice(0, plain.indexOf(written))).some((phrase) =>
       phrase
         .slice(0, Math.max(0, phrase.findIndex((term) => owner.includes(term))))
         .some((term) => !wanted.includes(term)),
