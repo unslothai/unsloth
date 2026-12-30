@@ -39087,7 +39087,7 @@ class LlamaCppBackend:
                 for kind in set(_effective_main_cache_types(cmd, env))
             )
 
-        # A drafter's K/V is saved too: a fifth of the chat's own with Qwen4's MTP drafter.
+        # A drafter's K/V is saved too: 0.15 of the chat's own with Qwen4's MTP drafter, counted as a fifth.
         size = saved(n_ctx, checkpoints) + saved(n_ctx, 0) // 5 + saved(1024, 1)
         return size // 1024**2
 
