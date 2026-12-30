@@ -70,7 +70,7 @@ _IDEOGRAM4_KOHYA_PATHS = {
 
 
 def _stays_as_it_is(path: str) -> bool:
-    """Windows cannot delete a mapped file, so a Hub blob is never kept mapped there."""
+    """A Hub blob never changes under its name; Windows cannot delete a mapped file."""
     from .page_read_ahead import on_network_drive
 
     if sys.platform == "win32":
