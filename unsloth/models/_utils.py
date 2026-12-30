@@ -8952,6 +8952,16 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
 
     layout = env_layout()
     training_args = _trainer_init_args(trainer, init, args, kwargs)
+    if (
+        getattr(layout, "tp", 1) > 1
+        and getattr(training_args, "teacher_model_kind", None) == "ema"
+        and hasattr(model, "peft_config")
+    ):
+        raise NotImplementedError(
+            f"Unsloth: tp x teacher: {type(trainer).__name__} with teacher_model_kind = 'ema' keeps an averaged copy of "
+            "the adapter, which cannot be built from tensor parallel shards. Instead: set teacher_model_kind = 'live' "
+            "or 'base', or use pipeline parallel (pp) or DDP."
+        )
     if layout is None:
         from .ep_native import ep_env_size
 
