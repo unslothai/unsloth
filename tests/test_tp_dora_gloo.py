@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DoRA under tensor parallelism: the losses, gradients and adapter of one process."""
-
 import multiprocessing
 import os
 
@@ -86,7 +84,7 @@ def _case_qdora(rank, world, tmp, dtype, kv_heads):
             model(input_ids = ids, use_cache = False)
             out.setdefault("norms", []).append(dora.STATS["norm"])
     out["evaluated"] = len(calls) - out["trained"]
-    # Generation gathers the whole model again; the weights the norm has read must still know their layout.
+    # Generation gathers the whole model again; the weights the norm read must keep their layout.
     ask = dict(input_ids = ids[:1, :4], max_new_tokens = 4, do_sample = False, pad_token_id = 0)
     out["generated"] = [m.eval().generate(**ask).tolist() for m in (ref, model)]
     return out
@@ -154,7 +152,6 @@ def _case_one_rank_moves(rank, world, tmp):
 
 
 def _case_slices(rank, world, tmp, ckpt):
-    """A 4-bit model of which each rank reads its slices: a fresh and a saved adapter."""
     from peft import LoraConfig, PeftModel, get_peft_model
     from test_sharded_load_bnb4_gloo import _load
     from torch.distributed.device_mesh import init_device_mesh
@@ -210,7 +207,7 @@ def _worker(*args):
 def _spawn(*args, **kwargs):
     kv._worker = _worker
     try:
-        return kv._spawn(*args, env = {"UNSLOTH_ALLOW_CPU": "1"}, **kwargs)  # imports unsloth.kernels
+        return kv._spawn(*args, env = {"UNSLOTH_ALLOW_CPU": "1"}, **kwargs)
     finally:
         kv._worker = _run
 
@@ -228,7 +225,6 @@ def test_dora_matches_one_process(arch, overrides):
 
 
 def test_dora_on_a_model_loaded_in_slices():
-    """PEFT reads the magnitude from whole rows, which no rank holds after sharded_loading."""
     with tempfile.TemporaryDirectory() as ckpt:
         _save_checkpoint("llama", ckpt, {})
         results = _spawn("sharded_load", arch = "llama", ckpt = ckpt, lora_kwargs = DORA)
@@ -270,7 +266,7 @@ def test_dora_on_4bit_weights_matches_one_process(dtype, kv_heads):
         # One small sum per o / down projection in every pass, whatever a rank has cached.
         assert res["trained"] == res["evaluated"] == 3 * 2 * res["layers"]
         if dtype is torch.bfloat16 and kv_heads == 2:
-            # The rows' norms, the costly part, are read once per adapter change in every layer.
+            # The costly row norms are read once per adapter change, not per pass.
             assert res["norms"][0] == res["norms"][1] == res["norms"][2]
 
 

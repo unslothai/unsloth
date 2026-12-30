@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DoRA under tensor parallelism: the row norms of W + s * B @ A from this rank's slices.
-
-q / k / v / gate / up hold whole rows, so their norms are local and the magnitude is cut like lora_B. o / down hold
-a slice of every row: their squared norms add up over the tp ranks, and the magnitude stays replicated."""
+"""DoRA row norms under tp: local for q/k/v/gate/up; summed over tp for o/down, which hold a slice of every row."""
 
 import functools
 import sys
@@ -14,7 +11,7 @@ import torch.nn.functional as F
 
 
 def _tpn():
-    # Its only caller; Dynamo does not trace a circular import.
+    # Looked up, not imported: Dynamo does not trace a circular import.
     return sys.modules[__package__ + ".tp_native"]
 
 
@@ -27,7 +24,6 @@ def is_dora(proj, adapter):
 
 
 def refusal(path, proj, base):
-    """Why this DoRA projection cannot be cut, or None."""
     from peft.tuners.lora.dora import DoraLinearLayer
 
     layers = magnitudes(proj)
@@ -92,8 +88,8 @@ def guard_init():
             )
         # NaN: not computed yet. A loaded adapter replaces it.
         dtype = torch.float32 if B.dtype in _FLOATS else B.dtype
-        full = torch.full((B.shape[0],), float("nan"), device=weight.device, dtype=dtype)
-        self.weight = torch.nn.Parameter(full, requires_grad=True)
+        full = torch.full((B.shape[0],), float("nan"), device = weight.device, dtype = dtype)
+        self.weight = torch.nn.Parameter(full, requires_grad = True)
         self.__dict__[_PENDING] = True
 
     update_layer.__dict__.update(getattr(update, "__dict__", {}))
@@ -117,9 +113,8 @@ def shard(proj, style, parts, mesh, rank, tp):
     """Cuts the magnitudes of a projection whose weight and LoRA factors are already cut."""
     tpn = _tpn()
     if len(magnitudes(proj)):
-        # A first import inside a non-reentrant checkpoint saves tensors that the recompute does not.
+        # A first import inside a non-reentrant checkpoint saves tensors the recompute does not.
         from ..kernels import dora  # noqa: F401
-
         proj.__dict__["_unsloth_tp_dora_group"] = mesh.get_group()
     for adapter, layer in magnitudes(proj).items():
         full, pending = layer.weight, _pending(layer)
@@ -141,7 +136,14 @@ def _raw(t):
     return t.to_local() if torch.compiler.is_compiling() else t._local_tensor
 
 
-def _local_norm(base, A, B, scaling, dtype, rows=None):
+def _local_norm(
+    base,
+    A,
+    B,
+    scaling,
+    dtype,
+    rows = None,
+):
     from ..kernels import dora
 
     weight = base._parameters["weight"]
@@ -172,7 +174,7 @@ def _local_norm(base, A, B, scaling, dtype, rows=None):
             # No base layer: its weight is a DTensor, so the cache is keyed on the local tensor.
             return dora._dora_weight_norm(W, A, B, None, scaling, dtype)
     update = B.float() @ A.float()
-    return torch.linalg.vector_norm(W.float() + scaling * update, dim=1).to(dtype)
+    return torch.linalg.vector_norm(W.float() + scaling * update, dim = 1).to(dtype)
 
 
 def _norm(
@@ -180,9 +182,9 @@ def _norm(
     adapter,
     style,
     dtype,
-    group=None,
+    group = None,
 ):
-    """Norm of this rank's output rows of the whole weight. A collective for o / down."""
+    """A collective for o / down: every rank must call it."""
     tpn = _tpn()
     base = tpn._weight(proj)[1]
     A, B = _raw(proj.lora_A[adapter].weight), _raw(proj.lora_B[adapter].weight)
@@ -193,12 +195,12 @@ def _norm(
         return _local_norm(base, A, B, proj.scaling[adapter], dtype, rows)
     # Summed in float32 and rounded once, as on one GPU.
     local = _local_norm(base, A, B, proj.scaling[adapter], torch.float32)
-    # Never cached: offload_layers = "auto" can move the weights of one rank alone, whose sum would find no partner.
+    # Never cached: offload_layers = "auto" can move one rank's weights alone, so its sum finds no partner.
     return tpn._all_reduce(local.square(), group).sqrt().to(dtype)
 
 
 def add(proj, adapter, out, x, A, B, scaling, bias):
-    """PEFT's DoRA update on this rank's part; `out` is the base output, `bias` the part of it to leave unscaled."""
+    """PEFT's DoRA update on this rank's part; `bias` is the part of `out` left unscaled."""
     from ..kernels.dora import _pad_mm_copy
 
     style = proj._unsloth_tp_style
