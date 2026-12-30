@@ -209,13 +209,13 @@ def test_without_a_network_nothing_is_read_and_nothing_fails(index, installer, m
     assert installer[0]() == ""
 
 
-def test_an_index_that_does_not_answer_is_left_after_15_seconds(index, installer, monkeypatch):
+def test_an_index_that_does_not_answer_is_left_after_8_seconds(index, installer, monkeypatch):
     _release(index, OLD)
     (index / "hang").touch()
     monkeypatch.setenv("UV_HTTP_TIMEOUT", "180")
     start = time.monotonic()
     assert installer[0]() == ""
-    assert 10 < time.monotonic() - start < 45
+    assert 5 < time.monotonic() - start < 30
 
 
 def test_an_index_that_refuses_is_left_at_once(index, installer, monkeypatch):

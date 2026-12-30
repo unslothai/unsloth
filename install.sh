@@ -8039,7 +8039,7 @@ with tempfile.TemporaryDirectory() as scratch:
     argv += ["--no-header", "--no-annotate", "--quiet", "--output-file", out, "-"]
     argv += ["--refresh-package", "unsloth", "--refresh-package", "unsloth-zoo"]
     null = subprocess.DEVNULL
-    subprocess.run(argv, input=b"unsloth\nunsloth-zoo\n", stdout=null, stderr=null, timeout=15, check=True)
+    subprocess.run(argv, input=b"unsloth\nunsloth-zoo\n", stdout=null, stderr=null, timeout=8, check=True)
     print(re.search(r"(?m)^unsloth==([0-9][0-9A-Za-z.+!-]*)", open(out).read()).group(1))
 ' 2>/dev/null) || _newest_unsloth=""
 }

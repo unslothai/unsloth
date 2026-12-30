@@ -10132,7 +10132,7 @@ print(*pair)
             $proc = [System.Diagnostics.Process]::Start($psi)
             $null = $proc.StandardOutput.ReadToEndAsync()
             $null = $proc.StandardError.ReadToEndAsync()
-            if (-not $proc.WaitForExit(15000)) {
+            if (-not $proc.WaitForExit(8000)) {
                 $proc.Kill()
                 $null = $proc.WaitForExit(2000)
                 return ""

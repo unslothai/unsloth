@@ -8881,7 +8881,7 @@ def _read_newest_unsloth() -> "str | None":
                 stdout = subprocess.DEVNULL,
                 stderr = subprocess.DEVNULL,
                 text = True,
-                timeout = 15,
+                timeout = 8,
                 **_windows_hidden_subprocess_kwargs(),
             )
             if result.returncode != 0:
