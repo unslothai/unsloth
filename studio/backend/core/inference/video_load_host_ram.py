@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from typing import Any, Optional
 
 COMPILE_POOL_HOST_RAM_ENV = "UNSLOTH_VIDEO_COMPILE_POOL_HOST_RAM"
@@ -44,6 +45,10 @@ def _file_mapped_ranges() -> list:
 
 def mapped_host_mib(modules: Any) -> int:
     """MiB of mmapped host weights: MemAvailable still counts this page cache as free."""
+    return _mapped_host_bytes(modules) // _MIB
+
+
+def _mapped_host_bytes(modules: Any) -> int:
     import bisect
 
     ranges = _file_mapped_ranges()
@@ -72,7 +77,44 @@ def mapped_host_mib(modules: Any) -> int:
     for start, stop in sorted(spans):
         total += max(0, stop - max(start, end))
         end = max(end, stop)
-    return total // _MIB
+    return total
+
+
+def _mapped_on_windows(tensor: Any) -> bool:
+    import ctypes
+    from ctypes import wintypes
+
+    class _MemoryInfo(ctypes.Structure):
+        _fields_ = [
+            ("BaseAddress", ctypes.c_void_p),
+            ("AllocationBase", ctypes.c_void_p),
+            ("AllocationProtect", wintypes.DWORD),
+            ("PartitionId", wintypes.WORD),
+            ("RegionSize", ctypes.c_size_t),
+            ("State", wintypes.DWORD),
+            ("Protect", wintypes.DWORD),
+            ("Type", wintypes.DWORD),
+        ]
+
+    info = _MemoryInfo()
+    query = ctypes.windll.kernel32.VirtualQuery
+    query.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
+    query.restype = ctypes.c_size_t
+    size = ctypes.sizeof(info)
+    return bool(query(tensor.data_ptr(), ctypes.byref(info), size)) and info.Type == 0x40000
+
+
+def weights_in_file(module: Any) -> bool:
+    """Whether nearly all of a module on the host is still a view of its model file, which costs no RAM of its own."""
+    parts = {id(t): t for t in (*module.parameters(), *module.buffers())}.values()
+    total = sum(t.numel() * t.element_size() for t in parts)
+    if not total or any(t.device.type != "cpu" for t in parts):
+        return False
+    if sys.platform == "win32":
+        mapped = sum(t.numel() * t.element_size() for t in parts if _mapped_on_windows(t))
+    else:
+        mapped = _mapped_host_bytes([module])
+    return mapped >= total * 0.95
 
 
 def _host_parts(tensor: Any, depth: int = 0) -> list:
