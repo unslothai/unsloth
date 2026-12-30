@@ -119,7 +119,6 @@ def widths(kind, multiple):
         **options,
     )
     if multiple == "auto":
-        # What TRL leaves for the trainer to decide on H100 / B200 cards.
         args.pad_to_multiple_of = "auto"
     trainer = getattr(trl, f"{kind}Trainer")(
         model = model(kind),
@@ -138,7 +137,6 @@ def widths(kind, multiple):
 
 
 def gemma2_past_its_table():
-    """max_position_embeddings = 100, as from_pretrained sets it for a max_seq_length above the model's own."""
     gemma_module.get_current_device = lambda: "cpu"
     gemma2_module.FastGemma2Model.pre_patch()
     config = Gemma2Config(

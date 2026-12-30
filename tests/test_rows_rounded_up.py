@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""max_seq_length = 100 and pad_to_multiple_of = 128: batches are 128 wide, and the model must read them whole."""
-
 import importlib.util
 import json
 import os

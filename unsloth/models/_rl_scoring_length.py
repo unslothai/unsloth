@@ -44,11 +44,6 @@ _RL_SCORING_METHODS = {
 
 
 def allow_rows_rounded_up(args, data_collator, *models):
-    """Collators round the width up after they truncate, so a limit of 1000 gets rows of 1024.
-
-    TRL >= 1.20 does so by default on H100 / B200 cards ("auto": 128). Cut hidden states would not fit the labels.
-    Longer rows are still cut, so nothing else changes for the model after this trainer.
-    """
     from ..utils.packing import _fast_backbones
 
     multiples = [getattr(x, "pad_to_multiple_of", None) for x in (args, data_collator)]
