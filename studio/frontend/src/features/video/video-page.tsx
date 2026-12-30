@@ -393,7 +393,7 @@ import { WAITING_FOR_PREVIOUS_LOAD, watchSavingPhase } from "@/lib/swap-save-pha
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
 
-import { videoFailureToast } from "./generation-failure";
+import { failureTold, rememberFailureTold, videoFailureToast } from "./generation-failure";
 import {
   defaultVideoResolution,
   familyFirstRenderResolution,
@@ -497,9 +497,14 @@ function useVideoModels(
 const FAILURE_WITH_REASON_TOAST_MS = 10_000;
 const STATUS_RETRY_MS = 1000;
 
-function showVideoFailureToast(error: string | null | undefined, tryAgain?: () => void): boolean {
+function showVideoFailureToast(
+  error: string | null | undefined,
+  tryAgain?: () => void,
+  videoId?: string | null,
+): boolean {
   const failure = videoFailureToast(error);
   if (!failure) return false;
+  if (videoId) rememberFailureTold(videoId);
   const { title, errorType, detail } = failure;
   const hasReason = Boolean(errorType || detail);
   const reason = [errorType, detail].filter(Boolean).join(": ");
@@ -2632,7 +2637,7 @@ function VideoGenerator({
           if (p.phase === "completed" && p.video) {
             showNewClip(p.video);
           } else if (p.phase === "failed") {
-            showVideoFailureToast(p.error, tryClipAgain(p));
+            showVideoFailureToast(p.error, tryClipAgain(p), p.video_id);
           }
           return;
         }
@@ -2818,7 +2823,9 @@ function VideoGenerator({
           notifyGalleryChanged("videos");
         } else if (g.phase === "failed") {
           if (savedJob) storeVideoJob(null, savedJob);
-          showVideoFailureToast(g.error, tryClipAgain(g));
+          const tryAgain = tryClipAgain(g);
+          // The notice with "Try again" is the only way to fetch that clip, so it stays.
+          if (tryAgain || !failureTold(g.video_id)) showVideoFailureToast(g.error, tryAgain, g.video_id);
         }
       } catch {
         // Best-effort resume: a failed probe leaves the idle view.
