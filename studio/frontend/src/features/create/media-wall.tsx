@@ -142,7 +142,6 @@ export interface WallPending {
   ratio: number;
   label: string;
   progress: number | null;
-  /** Which of several runs this is, such as "Run 2/4". */
   run?: string;
   steps?: readonly [done: number, total: number];
   left?: string;

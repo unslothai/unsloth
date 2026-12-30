@@ -85,7 +85,6 @@ test("the strip beside one large picture or clip can be dragged and reordered to
   assert.match(stage, /<fieldset\s+key=\{stack\.item\.id\}\s+\{\.\.\.tile\}/);
   assert.match(stage, /"data-drag-id": version\.id/);
   const wall = readSrc("features/create/media-wall.tsx");
-  // New functions on each draw would redraw every thumbnail while a prompt is typed or a picture is made.
   assert.match(wall, /const move = useCallback\(/);
   assert.match(stage, /tile: kept\(tiles, id, \(\) => reorder\.tileProps\(id\)\)/);
   assert.match(wall, /onMove=\{sortable \? move : null\}/);

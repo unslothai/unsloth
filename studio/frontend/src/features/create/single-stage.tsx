@@ -258,7 +258,6 @@ const Strip = memo(function Strip({
     now?.scrollIntoView({ block: "nearest", inline: "nearest" });
     if (box?.contains(document.activeElement)) now?.focus({ preventScroll: true });
   }, [subject, asked]);
-  // The strip lies down under the picture in a narrow window.
   const [flat, setFlat] = useState(false);
   useLayoutEffect(() => {
     const box = ref.current;
