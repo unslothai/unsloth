@@ -253,7 +253,6 @@ const SLIDERS: {
 	{ key: "conversation", label: "chatBackground.conversationVisibility", min: 0, max: 100, unit: "%" },
 	{ key: "blur", label: "chatBackground.blur", min: 0, max: 20, unit: "px" },
 ];
-/** Each commit can restyle the whole page: one that is slow to draw follows when the drag rests. */
 function WallpaperSlider({
 	label,
 	min,
