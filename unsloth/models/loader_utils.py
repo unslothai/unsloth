@@ -21,6 +21,8 @@ import re
 import tempfile
 import types
 import shutil
+import uuid
+import weakref
 import contextlib
 import contextvars
 import copy
@@ -5692,6 +5694,7 @@ def _restore_dropped_fp8_scales(
             if weight.device.type == "meta":
                 if offload_store is _unset:
                     offload_store = _accelerate_offload_store(model)
+                    _keep_restored_layers_on_disk(model, offload_store)
                 store_key = f"{name_by_module.get(id(module), '')}.weight"
                 if offload_store is None or not _offload_store_has(offload_store, store_key):
                     offloaded += 1
@@ -6290,6 +6293,138 @@ def _offload_store(hook):
     return store, prefix
 
 
+def _offload_disk():
+    """Where a temporary offload folder can go, and how many bytes fit there."""
+    from ..disk_utils import free_bytes
+    from ..save import _DISK_HEADROOM_BYTES, _in_ram, _temporary_merge_parent
+
+    parent = _temporary_merge_parent()
+    free = 0 if _in_ram(parent) else free_bytes(parent)
+    return parent, float("inf") if free is None else free - _DISK_HEADROOM_BYTES
+
+
+def _temporary_offload_folder(parent, modules):
+    """An offload folder that is deleted with the last of `modules`."""
+    prefix = "unsloth-offload-"
+    # A killed process could not delete its own.
+    with contextlib.suppress(OSError), os.scandir(parent) as entries:
+        for old in [e for e in entries if e.name.startswith(prefix)]:
+            with contextlib.suppress(OSError):
+                mine = (
+                    not hasattr(os, "getuid")
+                    or old.stat(follow_symlinks = False).st_uid == os.getuid()
+                )
+                if mine and old.is_dir(follow_symlinks = False):
+                    _fp8_copies.remove(old.path)
+    folder = tempfile.mkdtemp(prefix = prefix, dir = parent)
+    while not _fp8_copies.hold(
+        folder
+    ):  # another process took the still empty folder for an old one
+        folder = tempfile.mkdtemp(prefix = prefix, dir = parent)
+    left, owner = list(range(len(modules))), os.getpid()
+
+    def gone():
+        left.pop()
+        if not left and os.getpid() == owner:  # not a forked data loader worker
+            lock = _fp8_copies._HELD.pop(folder, None)
+            if lock is not None:
+                lock.close()
+            shutil.rmtree(folder, ignore_errors = True)
+
+    for module in modules:
+        weakref.finalize(module, gone)
+    return folder
+
+
+def _keep_restored_layers_on_disk(model, store):
+    """An FP8 layer on disk doubles when its scale is folded in: write it to a temporary folder, not to RAM."""
+    if getattr(store, "save_folder", None) is not None or not getattr(store, "index", None):
+        return
+    parent, room = _offload_disk()
+    if 2 * sum(p.numel() for p in model.parameters() if p.device.type == "meta") <= room:
+        offloaded = [m for m in model.modules() if _accelerate_offload_hook(m) is not None]
+        store.save_folder = _temporary_offload_folder(parent, offloaded)
+
+
+def _layers_to_unpack_on_disk(model, hooks, converts):
+    """The offloaded layers whose 16-bit weights go to disk: the ones already there, and what the RAM cannot hold."""
+    from accelerate.utils import named_module_tensors
+
+    from ..disk_utils import free_bytes
+    from .gguf_packed import _DENSE_HOST_SHARE, _host_available_bytes
+
+    itemsize = _fp8_dequant_target_dtype(model).itemsize
+    layers, stores = [], {}
+    for module, hook in hooks.items():
+        store, prefix = _offload_store(hook)
+        in_memory = getattr(store, "state_dict", store)
+        names = [prefix + name for name, _ in named_module_tensors(module)]
+        packed = [in_memory[name].nbytes for name in names if name in in_memory]
+        weight = module._parameters.get("weight")
+        if weight is not None:
+            size = weight.numel() * itemsize
+        elif isinstance(module, torch.nn.Embedding):
+            size = module.num_embeddings * module.embedding_dim * itemsize
+        else:
+            size = getattr(module, "in_features", 0) * getattr(module, "out_features", 0) * itemsize
+        layers.append((bool(packed), module, store, names, size, size - sum(packed)))
+        if hasattr(store, "index"):
+            stores[id(store)] = store
+    folder = next((s.save_folder for s in stores.values() if s.save_folder is not None), None)
+    if folder is None:
+        parent, disk = _offload_disk()
+    else:
+        parent, disk = folder, free_bytes(folder)
+        disk = float("inf") if disk is None else disk
+    ram = (_host_available_bytes() or float("inf")) * _DENSE_HOST_SHARE
+    free = f"{max(ram, 0) / 1e9:.1f} GB of RAM and {max(disk, 0) / 1e9:.1f} GB of disk in {parent}"
+    to_disk = {}
+    for was_in_memory, module, store, names, size, growth in sorted(layers, key = lambda x: x[0]):
+        fits = growth <= ram and (was_in_memory or not converts)
+        # The packed copy goes to disk first where compressed-tensors unpacks it.
+        takes = size + (size - growth if converts else 0)
+        if id(store) in stores and takes <= disk and not (was_in_memory and fits):
+            to_disk[module] = store, names
+            disk -= takes
+        elif fits:
+            ram -= growth
+        else:
+            raise RuntimeError(
+                f"Unsloth: the layers of this quantized checkpoint that do not fit on the GPU need "
+                f"{sum(layer[4] for layer in layers) / 1e9:.1f} GB in 16 bit, but only {free} can be used. Free some "
+                "of either, pass `offload_folder` with a folder on a larger disk, or load the 16-bit model with "
+                "`load_in_4bit = True`."
+            )
+    if folder is None and (to_disk or converts and any(s.index for s in stores.values())):
+        offloaded = [m for m in model.modules() if _accelerate_offload_hook(m) is not None]
+        folder = _temporary_offload_folder(parent, offloaded)
+        size = sum(layer[4] for layer in layers if layer[1] in to_disk)
+        print(
+            f"Unsloth: {size / 1e9:.1f} GB of layers that do not fit on the GPU or in RAM are kept in {folder} "
+            "until the model is deleted."
+        )
+    for number, store in enumerate(stores.values()):
+        if folder is not None and store.save_folder is None:
+            # Two stores can use the same names; compressed-tensors takes one folder only.
+            store.save_folder = folder if converts else os.path.join(folder, str(number))
+            os.makedirs(store.save_folder, exist_ok = True)
+    if converts:
+        # compressed-tensors unpacks a layer to where it finds it.
+        from safetensors.torch import save_file
+        for store, names in to_disk.values():
+            for name in names:
+                if name in store.state_dict:
+                    value = store.state_dict.pop(name).detach().contiguous()
+                    file = os.path.join(store.save_folder, f"{uuid.uuid4().hex}.safetensors")
+                    save_file({"packed": value}, file)
+                    store.index[name] = {
+                        "safetensors_file": file,
+                        "weight_name": "packed",
+                        "dtype": str(value.dtype).removeprefix("torch."),
+                    }
+    return to_disk
+
+
 def _read_packed_layers_in_their_own_dtype(model):
     """Transformers 5.0 to 5.12 has accelerate cast every on-disk tensor to the model dtype: packed INT4 turns to
     garbage, an NVFP4 scale to infinity in fp16."""
@@ -6313,16 +6448,13 @@ def _read_packed_layers_in_their_own_dtype(model):
             on_disk[prefix + key] = {**entry, "dtype": dtype}
 
 
-def _store_offloaded_tensors(module, hook, old_names):
+def _store_offloaded_tensors(module, hook, old_names, to_disk):
     """Swap an offloaded layer's tensors for its current ones, in the CPU or disk store that accelerate reads."""
     from accelerate.utils import named_module_tensors, offload_weight, set_module_tensor_to_device
 
     store, prefix = _offload_store(hook)
     in_memory = getattr(store, "state_dict", store)
-    on_disk = getattr(store, "index", None) or {}
-    to_disk = getattr(store, "save_folder", None) is not None and any(
-        prefix + name in on_disk and prefix + name not in in_memory for name in old_names
-    )
+    on_disk = getattr(store, "index", {})
     for name in old_names:
         in_memory.pop(prefix + name, None)
         on_disk.pop(prefix + name, None)
@@ -6366,13 +6498,17 @@ def _unpack_offloaded_compressed_tensors(model):
         if _is_compressed(module) and not getattr(module, "_unsloth_mxfp4_packed_linear", False)
     }
     hooks = {module: hook for module, hook in hooks.items() if hook is not None}
-    if not hooks or _compressed_tensors_converts_offloading(model):
+    if not hooks:
         return ()
     try:
         from accelerate.utils import named_module_tensors
         from compressed_tensors.compressors import decompress_module
     except ImportError:
         return ()  # compressed-tensors < 0.15 reads offloaded layers itself.
+    converts = _compressed_tensors_converts_offloading(model)
+    to_disk = _layers_to_unpack_on_disk(model, hooks, converts)
+    if converts:
+        return ()
     compressor = getattr(getattr(model, "hf_quantizer", None), "compressor", None)
     force = getattr(compressor, "force_compression_format", None)
     dtype = _fp8_dequant_target_dtype(model)
@@ -6391,7 +6527,7 @@ def _unpack_offloaded_compressed_tensors(model):
             weight = module._parameters.get("weight")
             if weight is not None and weight.is_floating_point() and weight.dtype != dtype:
                 module.weight = torch.nn.Parameter(weight.to(dtype), requires_grad = False)
-            store = _store_offloaded_tensors(module, hook, old_names)
+            store = _store_offloaded_tensors(module, hook, old_names, module in to_disk)
             stores[id(store)] = store
     for store in stores.values():
         if hasattr(store, "all_keys"):
