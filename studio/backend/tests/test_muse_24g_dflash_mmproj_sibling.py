@@ -27,9 +27,9 @@ LOW, HIGH = lc._DFLASH_MMPROJ_SIBLING_FREE_MIB
 SMALL = ("mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf", "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf")
 WITH_DRAFTER = {
     "low": {"free_mib": LOW},
-    "mid": {"free_mib": 22_250},
+    "mid": {"free_mib": 22_600},
     "high": {"free_mib": HIGH},
-    "short_chat": {"open_chat_tokens": 60_000},
+    "open_chat": {"open_chat_tokens": 140_000},
 }
 AS_BEFORE = {
     "below": {"free_mib": LOW - 1},
@@ -55,7 +55,7 @@ def plans(tmp_path_factory):
     card = {
         "pin_oi_lib": True,
         "total_mib": 24_564,
-        "free_mib": 22_250,
+        "free_mib": LOW,
         "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"),
     }
     profiles, cells = {}, {}
@@ -79,7 +79,10 @@ def test_auto_takes_the_drafter_with_the_small_projector(plans, name):
     assert "mmproj=mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf" in summary
     assert "--no-mmproj-offload" not in argv
     assert H.flag(argv, "--parallel") == H.flag(old_argv, "--parallel") == "4"
-    assert 120_000 < int(H.flag(argv, "-c")) < int(H.flag(old_argv, "-c"))
+    assert H.flag(argv, "--spec-type") == "ngram-mod,draft-dflash"
+    assert H.flag(argv, "--cache-type-k") == "q8_0"
+    ctx, before = (int(H.flag(a, "-c")) for a in (argv, old_argv))
+    assert max(160_000, 0.6 * before) <= ctx < before
 
 
 @pytest.mark.parametrize("name", [*AS_BEFORE, "windows"])
