@@ -528,6 +528,17 @@ def test_numeric_match_powers_inside_expressions_units_and_limits_grade_as_befor
     replies = ["5 + 3^2", "36 cm^2", "3^2, finally 7", "x^2", "2^{3^2}", "2^999999999", r"3^2\pi"]
     assert _score(spec, replies, ["2", "36", "7", "2", "2", "2^999999999", "2"]) == [1] * 7
     assert _score({"type": "exact_match"}, ["2^3"], ["8"]) == [0]
+    products = [
+        r"2^3 \times \pi",
+        r"2^3/\pi",
+        r"\frac{2^3}{\pi}",
+        r"(2^3)\,\pi",
+        "2^3 * pi",
+        "2^3π",
+    ]
+    assert _score(spec, products, ["8"] * 6) == [0] * 6
+    assert _score(spec, products, [r"2^{3}\pi"] * 6) == [1] * 6
+    assert _score(spec, ["2^3 pints", r"2^3 \pm 0"], ["8", "0"]) == [1, 1]
 
 
 @pytest.mark.parametrize("extract", ["auto", "last_number"])

@@ -646,7 +646,11 @@ _INTEGER_POWER = _re.compile(
     r"(?:\{\s*([+-]?\d+)\s*\}|\(\s*([+-]?\d+)\s*\)|([+-]?\d+))"
 )
 # "2^{3^2}": the next character of a complete power is not an operator either.
-_POWER_CONTINUES = _re.compile(r"\s*(?:[!^π]|\\pi(?![A-Za-z]))")
+_POWER_CONTINUES = _re.compile(
+    r"\s*[!^]|(?:[)}~\s]|\\[,:;! ]){0,16}"
+    r"(?:(?:[-+*/×·⋅÷{(]|\\(?:times|cdot|div)(?![A-Za-z]))(?:[~\s]|\\[,:;! ]){0,16})?"
+    r"(?:π|\\?pi(?![A-Za-z]))"
+)
 
 
 def _trailing_integer_power(text: str):
