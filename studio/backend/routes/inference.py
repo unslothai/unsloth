@@ -25117,33 +25117,25 @@ def _gguf_review_for_validate(
         from core.inference.llama_cpp import _user_chat_template
         from core.inference.model_ids import hf_cache_repo_id
         from hub.utils.gguf import resolve_local_gguf_path
-        from utils.security.gguf_scan import review_gguf, review_hub_gguf
+        from utils.security.gguf_scan import review_gguf
 
-        own_template = _user_chat_template(
-            extra_args, os.environ
-        ) or resolve_effective_chat_template_override(
-            model_identifier = model_identifier,
-            user_override = getattr(request, "chat_template_override", None),
-        )
         path = (
             model_identifier
             if native_grant_backed
             else config.gguf_file or resolve_local_gguf_path(model_identifier, request.gguf_variant)
         )
-        repo = getattr(config, "gguf_hf_repo", None)
-        if path:
-            review = review_gguf(
-                str(path),
-                repo or hf_cache_repo_id(str(path)),
-                label = None if os.path.isabs(label) else label,
-                own_template = own_template,
-            )
-        elif repo:
-            review = _offline_guarded(
-                repo, review_hub_gguf, repo, request.hf_token, own_template = own_template
-            )
-        else:
+        if not path:
             return None
+        review = review_gguf(
+            str(path),
+            getattr(config, "gguf_hf_repo", None) or hf_cache_repo_id(str(path)),
+            label = None if os.path.isabs(label) else label,
+            own_template = _user_chat_template(extra_args, os.environ)
+            or resolve_effective_chat_template_override(
+                model_identifier = model_identifier,
+                user_override = getattr(request, "chat_template_override", None),
+            ),
+        )
         return review.payload() if review else None
     except Exception as e:  # noqa: BLE001
         logger.debug("GGUF check failed for %s: %s", label, e)

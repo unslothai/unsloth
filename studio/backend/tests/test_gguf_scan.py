@@ -215,41 +215,6 @@ def test_validate_reports_the_findings_before_the_load(tmp_path):
     assert ask(SAFE) is None
 
 
-def test_a_flagged_hub_model_is_reported_before_its_download(tmp_path, monkeypatch):
-    from hub.utils import gguf as hub_gguf
-    from routes import inference
-
-    template = {"chat_template": MINOR}
-    monkeypatch.setattr(hub_gguf, "resolve_local_gguf_path", lambda *a: None)
-    monkeypatch.setattr(
-        hub_gguf, "_hub_model_info", lambda repo, token: SimpleNamespace(gguf = template)
-    )
-    monkeypatch.setattr(inference, "_any_remote", lambda targets: False)
-
-    def ask(own_template = None):
-        return inference._gguf_review_for_validate(
-            SimpleNamespace(
-                gguf_variant = "Q4_K_M", chat_template_override = own_template, hf_token = None
-            ),
-            SimpleNamespace(gguf_file = None, gguf_hf_repo = "someone/model-GGUF"),
-            "someone/model-GGUF",
-            None,
-            label = "someone/model-GGUF",
-            native_grant_backed = False,
-        )
-
-    review = ask()
-    assert review["model_name"] == "someone/model-GGUF"
-    assert ask(SAFE) is None
-    # One answer is enough: the downloaded file is not asked about again.
-    approve(review["fingerprint"])
-    assert ask() is None
-    path = _gguf(tmp_path / "m.gguf", {"tokenizer.chat_template": MINOR})
-    assert review_gguf(path, "someone/model-GGUF") is None
-    template.clear()
-    assert ask() is None
-
-
 def test_a_huge_template_is_scanned_in_reasonable_time():
     import time
 
