@@ -12,7 +12,11 @@ import { Spinner } from "@/components/ui/spinner";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { changeServerModel, listServerModels } from "./api/providers-api";
-import { type ServerModels, serverModelGroups } from "./server-models";
+import {
+  type ServerModels,
+  serverModelGroups,
+  withLeaving,
+} from "./server-models";
 
 const MOVING_POLL_MS = 3000;
 
@@ -27,9 +31,12 @@ export function ConnectionServerModels({
 }) {
   const [data, setData] = useState<ServerModels | null>(null);
   const [pending, setPending] = useState<string | null>(null);
+  const [leaving, setLeaving] = useState<string | null>(null);
   const [polls, setPolls] = useState(0);
   const latest = useRef(0);
-  const { resident, loadable, moving } = serverModelGroups(data);
+  const { resident, loadable, moving } = serverModelGroups(
+    withLeaving(data, leaving),
+  );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: checkedAt and polls ask again.
   useEffect(() => {
@@ -40,6 +47,19 @@ export function ConnectionServerModels({
         if (request === latest.current) setData(next);
       });
   }, [providerId, checkedAt, polls]);
+
+  // Gone, or a new check says what the server lists now.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: checkedAt starts afresh.
+  useEffect(() => setLeaving(null), [providerId, checkedAt]);
+  useEffect(() => {
+    if (
+      !data?.models.some(
+        ({ id, state }) => id === leaving && state !== "unloaded",
+      )
+    ) {
+      setLeaving(null);
+    }
+  }, [data, leaving]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: every answer arms the next poll.
   useEffect(() => {
@@ -58,6 +78,8 @@ export function ConnectionServerModels({
       // Also drops a list still in flight, which may predate the action.
       latest.current++;
       setData(next);
+      const row = next.models.find(({ id }) => id === model);
+      setLeaving(row?.state === "unloading" ? model : null);
     } catch (error) {
       toast.error(`Failed to ${action} ${model}`, {
         description: error instanceof Error ? error.message : undefined,
@@ -128,7 +150,10 @@ export function ConnectionServerModels({
               )}
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="max-h-[min(--spacing(80),var(--radix-dropdown-menu-content-available-height))] w-80">
+          <DropdownMenuContent
+            align="start"
+            className="max-h-[min(--spacing(80),var(--radix-dropdown-menu-content-available-height))] w-80"
+          >
             {loadable.map(({ id, state }) => (
               <DropdownMenuItem
                 key={id}

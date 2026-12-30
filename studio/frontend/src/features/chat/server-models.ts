@@ -30,6 +30,22 @@ export function mayManageServerModels(
   );
 }
 
+/** Ollama finishes a running reply before it lets a model go, and lists it as loaded until then. */
+export function withLeaving(
+  data: ServerModels | null,
+  leaving: string | null,
+): ServerModels | null {
+  if (!data || leaving === null) return data;
+  return {
+    ...data,
+    models: data.models.map((model) =>
+      model.id === leaving && model.state === "loaded"
+        ? { ...model, state: "unloading" }
+        : model,
+    ),
+  };
+}
+
 export function serverModelGroups(data: ServerModels | null) {
   const models = data?.server ? data.models : [];
   const idle = (state: string) => state === "unloaded" || state === "failed";
