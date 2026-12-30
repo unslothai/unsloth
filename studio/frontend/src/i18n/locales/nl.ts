@@ -228,6 +228,7 @@ export const nl = {
     noResult: "Het model gaf geen afbeelding terug. Probeer het opnieuw.",
     loadFailed: "Kan {model} niet laden. Open het één keer op de pagina Afbeeldingen en probeer het opnieuw.",
     cannotEdit: "{model} kan alleen nieuwe afbeeldingen maken. Kies een ander model om deze te bewerken.",
+    pickGone: "{model} is nu niet beschikbaar. Kies een ander model voor deze bewerking.",
     notExtended: "Afbeelding kon niet worden uitgebreid",
     notExtendedHint: "Het model liet de nieuwe randen leeg. Er is niets gewijzigd.",
     notExtendedPaid: "Het model liet de nieuwe randen leeg. De aanbieder rekent deze bestelling toch. De afbeelding verschijnt over een paar minuten in je galerij, gemarkeerd als ‘{mark}’.",

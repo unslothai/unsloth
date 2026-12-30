@@ -714,6 +714,8 @@ _RTX3090 = {
     "total_mib": 24576,
 }
 PROFILES["muse_3090"] = _RTX3090
+PROFILES["rtx3090"] = {**_RTX3090, "free_mib": 24092}
+PROFILES["rtx3090_np1"] = {**PROFILES["rtx3090"], "n_parallel": 1}
 PROFILES["muse_3090_text"] = {**_RTX3090, "extra_args": ("--no-mmproj-auto",)}
 PROFILES["muse_3090_off"] = {**_RTX3090, "env": {"UNSLOTH_MUSE_DFLASH_TREE": "off"}}
 
@@ -1100,6 +1102,8 @@ def cells(full = None):
     add("cuda-linux", "muse_glimmer_q4kxl", 12, 4, 64, "rtx3080ti_few_cores")
     add("cuda-linux", "muse_glimmer_q4kxl", 8, 4, 64, "rtx3070_few_cores")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 64, "mtp_q8proj")
+    for gen, profile in ((4, "rtx3090"), (4, "rtx3090_np1"), (3, "rtx3090")):
+        add("cuda-linux", "qwen4_35b_a3b_q4kxl_v35", 24, gen, 64, profile)
     for vram in (12, 16, 24, 32, 48):
         for profile in ("px_lib", "px_lib_off", "px_lib_user", "px_lib_txt"):
             add("cuda-linux", "muse_glimmer_q4kxl", vram, 4, 64, profile)

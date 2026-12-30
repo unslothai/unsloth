@@ -226,6 +226,7 @@ export const sv = {
     noResult: "Modellen returnerade ingen bild. Försök igen.",
     loadFailed: "Det gick inte att läsa in {model}. Öppna den en gång på sidan Bilder och försök sedan igen.",
     cannotEdit: "{model} kan bara skapa nya bilder. Välj en annan modell för att redigera den här.",
+    pickGone: "{model} är inte tillgänglig just nu. Välj en annan modell för den här redigeringen.",
     notExtended: "Det gick inte att utöka bilden",
     notExtendedHint: "Modellen lämnade de nya kanterna tomma. Inget ändrades.",
     notExtendedPaid: "Modellen lämnade de nya kanterna tomma. Leverantören debiterar ändå beställningen. Bilden visas i ditt galleri om några minuter, märkt ”{mark}”.",
