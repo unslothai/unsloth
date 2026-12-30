@@ -608,7 +608,7 @@ test("a chat attachment is not deleted when an open chat could not drop it after
 const cancelledDownload = new Error("Save cancelled");
 const cat = { id: "cat", name: "Cat", bytes: 2, src: "data:image/webp,ab" };
 
-function loadDownloads(
+function loadActions(
   fflate: object,
   saved: (File | Blob)[],
   fileNames: object,
@@ -620,10 +620,15 @@ function loadDownloads(
     nativeFiles?: Partial<typeof NativeFilesModule>;
     downloadUrl?: (item: { id: string }) => Promise<string>;
     errors?: unknown[];
+    handoff?: (files: File[]) => void;
   } = {},
 ) {
   const toast = Object.assign(() => {}, { loading: () => 0, dismiss: () => {}, error: (...args: unknown[]) => options.errors?.push(args) });
   return loadWithStubs<{
+    chatAboutItems: (
+      navigate: () => void,
+      items: ({ name: string; sizeBytes: number } | LibraryExample)[],
+    ) => Promise<void>;
     downloadLibraryItems: (
       items: { id?: string; name: string; sizeBytes: number | null; textOnly?: boolean }[],
       examples?: LibraryExample[],
@@ -664,11 +669,14 @@ function loadDownloads(
         return file(i.name);
       },
     },
-    "./file-kind": {},
+    "./file-kind": { fileKind: () => "image" },
     "./file-name": { hasOwnFile: () => true, libraryFileName: (i: { name: string }) => i.name, ...fileNames },
     "./chat-handoff-store": {},
-    "./start-chat": {},
-  }).downloadLibraryItems;
+    "./start-chat": {
+      MAX_IMAGE_OR_TEXT_BYTES: 20 * 1024 * 1024,
+      startLibraryChat: (_navigate: unknown, { files }: { files: File[] }) => options.handoff?.(files),
+    },
+  });
 }
 
 test("an attachment deleted as another account signs in is not dropped from its chats", async () => {
@@ -1033,4 +1041,23 @@ test("cancelling a sequential export stops it and a later retry still saves ever
   cancel = false;
   await download(files);
   assert.deepEqual(names(saved), ["first.txt", "second.txt"]);
+});
+
+function loadDownloads(...args: Parameters<typeof loadActions>) {
+  return loadActions(...args).downloadLibraryItems;
+}
+
+test("Start chat reads selected examples alongside uploads under the same file limit", async () => {
+  const chats: string[][] = [];
+  const { chatAboutItems } = loadActions({}, [], {}, undefined, undefined, {
+    handoff: (files) => chats.push(files.map((file) => file.name)),
+  });
+  const upload = { name: "sunset.jpg", sizeBytes: 2 };
+  await chatAboutItems(() => {}, [upload, cat]);
+  await chatAboutItems(() => {}, [cat]);
+  await chatAboutItems(() => {}, [upload, { ...cat, bytes: 21 * 1024 * 1024 }]);
+  assert.deepEqual(chats, [["sunset.jpg", "cat.webp"], ["cat.webp"], ["sunset.jpg"]]);
+  const examples = Array.from({ length: 10 }, (_, i) => ({ ...cat, id: String(i) }));
+  await chatAboutItems(() => {}, [upload, ...examples]);
+  assert.deepEqual(chats[3], ["sunset.jpg", ...examples.slice(0, 9).map((e) => e.id + ".webp")]);
 });
