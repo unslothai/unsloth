@@ -15238,6 +15238,9 @@ class _AutoCheckpointSkip:
 
     @property
     def can_give_back(self):
+        # In the backward the marks already show the longest batch's plan, so ask what this forward kept.
+        if self.sizing is not None and getattr(self, "last_forward", (None, 0))[1]:
+            return True
         return bool(self.kept) or (self.kept is None and self.non_reentrant)
 
     def grad_marks(self):
@@ -15275,7 +15278,7 @@ class _AutoCheckpointSkip:
             self._apply(0)
             self.forward_count = 0
             self._recount_offload()
-        return self.sizing is not None and self.planned > 0
+        return self.sizing is not None and (self.planned > 0 or self.count_for(*last[0]) > 0)
 
     def _eligible(self):
         swapper = getattr(self.model, "_unsloth_block_swap", None)
@@ -17898,6 +17901,17 @@ def _host_first_picks(
     return sorted(picks)
 
 
+def _embeddings_or_none(model, getter):
+    """hasattr is not enough: transformers 5 defines the getter everywhere, but the base may still raise."""
+    fn = getattr(model, getter, None)
+    if fn is None:
+        return None
+    try:
+        return fn()
+    except Exception:
+        return None
+
+
 _TRAINING_SIDE = "_unsloth_training_padding_side"
 
 
@@ -18636,6 +18650,9 @@ _MOE_FALLBACK_EXPERT_PATHS = tuple(
 _MOE_EXPERT_PATH = re.compile(r"^(.*?layers\.)(\d+)\.((?:[^.]+\.)*?experts\.)")
 
 
+_MOE_NAMES_EXPERTS = re.compile(r"(?<!shared_)expert")
+
+
 def _moe_expert_paths(model, path_prefix: str = "") -> tuple:
     """Routed expert paths of the stack with most expert layers, so an MTP head or vision tower does not decide."""
     stacks = {}
@@ -18664,18 +18681,26 @@ def _moe_regex_matched_mlp_leaves(target_modules: str, expert_paths: tuple) -> f
 
 
 @functools.lru_cache(maxsize = 64)
-def _moe_regex_reachable_mlp_leaves(target_modules: str, expert_paths: tuple):
+def _moe_regex_reachable_mlp_leaves(
+    target_modules: str,
+    expert_paths: tuple,
+    other_names: tuple = (),
+):
     """MLP leaves the regex fullmatches on any expert path; None if it does not compile."""
     try:
         pattern = re.compile(target_modules)
     except re.error:
         return None
+    # A dense mlp.down_proj stands for the experts unless the regex names experts itself.
+    dense = _MOE_NAMES_EXPERTS.search(target_modules) is None
     reachable = set()
     for path in expert_paths:
         bare = path[: -len("experts.")]
-        blocks = [path, path + "0.", bare]
+        blocks = [path, path + "0."]
         if not bare.endswith("mlp."):
-            blocks += [bare + "mlp.", bare + "mlp.experts.", bare + "mlp.experts.0."]
+            blocks += [bare + "mlp.experts.", bare + "mlp.experts.0."]
+        if dense:
+            blocks += [bare, bare + "mlp."] + [f"{bare}{name}." for name in other_names]
         for leaf in _MOE_BROAD_MLP_TARGETS - reachable:
             if any(pattern.fullmatch(block + leaf) for block in blocks):
                 reachable.add(leaf)
@@ -18716,12 +18741,16 @@ def _moe_target_set_from_string(
             target_modules, _moe_expert_paths(model, path_prefix)
         )
         return named & reachable if reachable is not None else named
-    # A generic projection under an mlp path (".*mlp.*proj"): any proj that is not an attention leaf name.
-    if re.search(r"(?<![qkvo]_)(?<!out_)(?<!in_)proj", target_modules):
-        return set(_MOE_BROAD_MLP_TARGETS)
     # The auto regex on fused-expert models lists only attention Linears: its mlp tag block signals MLP intent.
     if "mlp|feed_forward|ffn|dense" in target_modules:
         return set(_MOE_BROAD_MLP_TARGETS)
+    if re.search(r"(?<![qkvo]_)(?<!out_)(?<!in_)proj", target_modules):
+        reachable = _moe_regex_reachable_mlp_leaves(
+            target_modules,
+            _moe_expert_paths(model, path_prefix),
+            tuple(tag for tag in ("ffn", "feed_forward") if tag in target_modules),
+        )
+        return set(_MOE_BROAD_MLP_TARGETS if reachable is None else reachable)
 
     return set()
 

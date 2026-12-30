@@ -13,7 +13,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 installLocalStorageFake();
 
-function wall(ids: string[]) {
+function wall(ids: string[], copied = new Set<string>()) {
   const items = ids.map((id) => ({ id, archived: false })) as LibraryItem[];
   const sent: string[] = [];
   const offers: DeferredDelete[] = [];
@@ -33,6 +33,11 @@ function wall(ids: string[]) {
           peak = Math.max(peak, open);
           await new Promise((resolve) => setTimeout(resolve));
           open -= 1;
+          if (url.endsWith("/project")) {
+            const already = copied.has(url);
+            copied.add(url);
+            return Response.json({ already });
+          }
           return new Response("{}");
         },
       },
@@ -109,4 +114,13 @@ test("what a closing page could not delete is deleted on the next visit, unless 
   assert.deepEqual(sent, ["DELETE c"]);
   await finishDeletes();
   assert.equal(sent.length, 1, "done once");
+});
+
+test("adding a group copies missing tracks and reports when all are already present", async () => {
+  const { items, addWallItemsToProject, sent } = wall(["audio:vocals", "audio:drums", "audio:bass"]);
+  assert.deepEqual(await addWallItemsToProject(items.slice(0, 1), "project"), { already: false });
+  assert.deepEqual(await addWallItemsToProject(items, "project"), { already: false });
+  assert.deepEqual(await addWallItemsToProject(items, "project"), { already: true });
+  assert.equal(sent.length, 7);
+  await assert.rejects(addWallItemsToProject([], "project"));
 });

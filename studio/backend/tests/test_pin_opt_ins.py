@@ -208,7 +208,7 @@ ALL = (
     "LLAMA_KV_RANGE",  # RTX Spark
     "LLAMA_SERVER_IDLE_SAVE",
     "LLAMA_SERVER_PROMPT_SHARE",
-    *("LLAMA_SERVER_WRITE_SHARE",) * 2,
+    *("LLAMA_SERVER_WRITE_SHARE",) * 3,
     "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
     "GGML_CUDA_HC_STEP_FUSE",
@@ -248,6 +248,7 @@ ALL = (
     "LLAMA_QSA_ALLFIT_MAX_TOKENS",
     "LLAMA_QSA_ALLFIT_MAX_TOKENS",
     *("LLAMA_DFLASH2_P_CUM",) * 4,
+    "LLAMA_MOE_PROMPT_IDS_ONCE",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -5346,6 +5347,64 @@ def test_a_chat_keeps_writing_beside_long_prompts(tmp_path, linux, monkeypatch, 
     assert share() is None
 
 
+@pytest.mark.parametrize(
+    "arch, model, other, ram_gb",
+    [
+        ("gemma4", "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf", "gemma-4-26B-A4B-it-UD-IQ2_XXS.gguf", 32),
+        (
+            "qwen4exp",
+            "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+            "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+            48,
+        ),
+    ],
+)
+def test_a_chat_keeps_writing_beside_long_prompts_on_a_t4(
+    tmp_path, linux, monkeypatch, arch, model, other, ram_gb
+):
+    binary = _build(tmp_path, {"libllama-server-impl.so": (WRITE_SHARE,)})
+    args = ["-m", model, "--parallel", "2", "--fit", "on", *MTP, *CACHE]
+    card = {"arch": arch, "gpu_free_mib": (14913,), "link_gbps": 15.754, "cuda_sm": 75}
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_host_memory_capacity_mib", staticmethod(lambda: ram[0])
+    )
+    ram = [52214]
+
+    def share(extra = (), **kw):
+        return _run(binary, [*args, *extra], **{**card, **kw})[1].get(WRITE_SHARE)
+
+    assert share() == "5"
+    assert share(env = {WRITE_SHARE: "0"}) == "0"
+    for extra in (
+        ["--parallel", "1"],
+        ["--parallel", "4"],
+        ["-m", other],
+        ["--moe-cache-mib", "0"],
+        ["--spec-type", "none"],
+    ):
+        assert share(extra) is None, extra
+    for case in (
+        {"backend": "rocm"},
+        {"cuda_sm": 86},
+        {"cuda_sm": None},
+        {"gpu_free_mib": (14000,)},
+        {"gpu_free_mib": (15900,)},
+        {"link_gbps": 7.88},
+        {"link_gbps": 31.5},
+        {"link_gbps": None},
+    ):
+        assert share(**case) is None, case
+    for ram[0] in ((ram_gb - 16) * 1024, None):
+        assert share() is None, ram
+    ram[0] = ram_gb * 1024 - 700
+    assert share() == "5"
+    with monkeypatch.context() as m:
+        m.setattr(lc, "_is_wsl", lambda: True)
+        assert share() is None
+    monkeypatch.setenv("UNSLOTH_SERVER_WRITE_SHARE", "off")
+    assert share() is None
+
+
 def test_inkling2_prompt_groups_have_a_switch(tmp_path, linux, monkeypatch):
     for name in ("UNSLOTH_MOE_PROMPT_ONE_PASS", "UNSLOTH_MOE_GROUPS"):
         with monkeypatch.context() as m:
@@ -5910,6 +5969,85 @@ def test_a_micro_batch_too_small_for_seven_drafts_keeps_three(tmp_path, linux, f
     assert ubatch >= lc._rs_keep_tail_batch_floor(
         ["llama-server", *lc._dflash_copy_drafts_argv(args, env)]
     )
+
+
+PROMPT_CHAIN = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT", "LLAMA_MOE_PROMPT_IDS_ONCE")
+Q4_K_M_24 = [*DFLASH3, "-m", "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf", "--parallel", "2"]
+Q4_K_M_24 += ["--ubatch-size", "2048", "-c", "147456"]
+
+
+def test_q4_k_m_reads_prompts_with_the_chain_on_an_rtx4090(tmp_path, linux, monkeypatch):
+    n = iter(range(99))
+
+    def chain(
+        extra = (),
+        env = None,
+        without = None,
+        **change,
+    ):
+        placed = lc._MOE_CACHE_PLACED_MARKER.decode()
+        (at := tmp_path / str(next(n))).mkdir()
+        libs = {
+            "libllama.so.1.1.1": [x for x in (*PROMPT_CHAIN, placed) if x != without],
+            "libllama-common.so.1.2.0": [x for x in (COPY_DRAFTS,) if x != without],
+            "libggml-cuda.so": [x for x in ("GGML_CUDA_HC_STEP_FUSE",) if x != without],
+        }
+        card = {"arch": "qwen4exp", "gpu_free_mib": [23200], "cuda_sm": 89, "link_gbps": 31.504}
+        card["cuda_name"] = "NVIDIA GeForce RTX 4090"
+        _, env = _run(
+            _build(at, libs),
+            [*Q4_K_M_24, *extra],
+            env = env,
+            **{**card, "table_in_ram": True, **change},
+        )
+        return tuple(env.get(name) for name in PROMPT_CHAIN)
+
+    on, no = ("1", "1", "1"), (None, None, None)
+    assert chain() == chain(["-c", "190208"]) == on
+    for extra in (
+        ["-m", "Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf"],
+        ["-m", "Qwen4-35B-A3B-UD-Q5_K_M-00001-of-00002.gguf"],
+        ["--parallel", "1"],
+        ["--parallel", "4"],
+        ["--ubatch-size", "1536"],
+        ["-c", "65536"],
+        ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"],
+        ["--moe-cache-mib", "0"],
+        ["--load-mode", "mmap"],
+    ):
+        assert chain(extra) == no, extra
+    for change in (
+        {"cuda_sm": 86},
+        {"gpu_free_mib": [21800]},
+        {"n_gpus": 2},
+        {"link_gbps": 15.752},
+        {"link_gbps": None},
+        {"table_in_ram": False},
+        {"cuda_name": "NVIDIA GeForce RTX 4090 D"},
+        {"cuda_name": "NVIDIA RTX 4500 Ada Generation"},
+        {"cuda_name": None},
+    ):
+        assert chain(**change) == no, change
+    asked = []
+
+    def name():
+        asked.append(1)
+        return "NVIDIA GeForce RTX 4090"
+
+    assert chain(cuda_name = name) == on and asked == [1]
+    assert chain(["--parallel", "4"], cuda_name = name) == no and asked == [1]
+    for name in (COPY_DRAFTS, "GGML_CUDA_HC_STEP_FUSE", *PROMPT_CHAIN):
+        assert chain(without = name) == no, name
+    assert chain(env = {"LLAMA_MOE_PROMPT_CHAIN": "0"}) == ("0", None, None)
+    for name in (*PROMPT_CHAIN, COPY_DRAFTS):
+        with monkeypatch.context() as m:
+            switch = name.replace("LLAMA_", "UNSLOTH_", 1)
+            if name == COPY_DRAFTS:
+                switch = "UNSLOTH_DFLASH_COPY_DRAFTS"
+            m.setenv(switch, "off")
+            assert chain() == no, switch
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert chain() == no
 
 
 def test_windows_keeps_three_drafts(tmp_path, linux, monkeypatch):
