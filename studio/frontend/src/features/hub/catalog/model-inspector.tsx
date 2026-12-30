@@ -968,16 +968,19 @@ export const ModelInspector = memo(function ModelInspector({
               icon={CalendarAdd01Icon}
             />
           )}
-          <StatRow
-            label="Downloads"
-            tooltip={downloadsTooltip}
-            value={
-              model.downloads !== undefined
-                ? formatCompact(model.downloads)
-                : "N/A"
-            }
-            icon={Download01Icon}
-          />
+          {/* The Hub counts no download of a repository without a library name: "0" would be wrong. */}
+          {model.downloads !== 0 && (
+            <StatRow
+              label="Downloads"
+              tooltip={downloadsTooltip}
+              value={
+                model.downloads !== undefined
+                  ? formatCompact(model.downloads)
+                  : "N/A"
+              }
+              icon={Download01Icon}
+            />
+          )}
           <StatRow
             label="Likes"
             value={

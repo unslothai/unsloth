@@ -106,3 +106,13 @@ test("the search of the Video list finds the Wan 2.2 5B GGUF by its name", () =>
   const search = pickers.slice(pickers.indexOf("const searchIdsFrom = "), pickers.indexOf("const hfIds = "));
   assert.match(search, /curatedOfferable\(id\) \|\| Boolean\(catalog && groupForRepoId\(id, catalog\)\?\.torchFreeOnly\)/);
 });
+
+test("a repository the Hub counts no downloads for shows no number", () => {
+  const inspector = readSrc("features/hub/catalog/model-inspector.tsx");
+  assert.match(inspector, /\{model\.downloads !== 0 && \(\s*<StatRow\s*label="Downloads"/);
+  for (const file of ["model-card.tsx", "models-catalog-rows.tsx"]) {
+    assert.match(readSrc(`features/hub/catalog/${file}`), /\{row\.result\.downloads > 0 && \(\s*<StatChip\s*icon=\{Download01Icon\}/, file);
+  }
+  const table = readSrc("features/hub/catalog/models-table.tsx");
+  assert.equal(table.match(/hidden=\{(?:row\.result\.statsUnknown \|\| )?!row\.result\.downloads\}>\s*<HugeiconsIcon\s*icon=\{Download01Icon\}/g)?.length, 2);
+});
