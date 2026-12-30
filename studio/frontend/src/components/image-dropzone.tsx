@@ -27,7 +27,7 @@ import {
   startImageSlotDrag,
 } from "@/components/image-slot-drag";
 import { GALLERY_ITEM_DRAG_TYPE } from "@/hooks/use-strip-reorder";
-import { MAX_UPLOAD_IMAGE_SIDE, fitImageDataUrl } from "@/lib/image-fit";
+import { type ImageSideLimit, MAX_UPLOAD_IMAGE_SIDE, fitImageDataUrl } from "@/lib/image-fit";
 import { cn } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 
@@ -68,7 +68,7 @@ export function ImageDropzone({
   label?: string;
   removeLabel?: string;
   className?: string;
-  maxSide?: number | null;
+  maxSide?: ImageSideLimit;
   cropSubject?: string;
   compact?: boolean;
 }) {
@@ -106,9 +106,15 @@ export function ImageDropzone({
           onChange(null);
           return;
         }
-        const dataUrl = await fitImageDataUrl(reader.result, maxSide ?? Infinity);
-        if (!mounted.current || claimed !== selection.current) return;
-        onChange(dataUrl, galleryId);
+        try {
+          const dataUrl = await fitImageDataUrl(reader.result, maxSide);
+          if (!mounted.current || claimed !== selection.current) return;
+          onChange(dataUrl, galleryId);
+        } catch (error) {
+          toast.error("Could not read the image", {
+            description: error instanceof Error ? error.message : String(error),
+          });
+        }
       };
       reader.onerror = () => toast.error("Could not read the image");
       reader.readAsDataURL(file);
@@ -165,7 +171,7 @@ export function ImageDropzone({
         const file = await readNativeAttachmentFile(intent.path.token);
         if (!mounted.current || claimed !== selection.current) return;
         const raw = `data:${file.mimeType};base64,${file.base64}`;
-        const dataUrl = await fitImageDataUrl(raw, maxSide ?? Infinity);
+        const dataUrl = await fitImageDataUrl(raw, maxSide);
         if (!mounted.current || claimed !== selection.current) return;
         onChange(dataUrl);
       } catch (error) {

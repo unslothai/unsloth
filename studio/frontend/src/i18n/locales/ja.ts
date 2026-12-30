@@ -827,6 +827,7 @@ export const ja = {
     ask: "{tool} が {host} に接続しようとしています。",
     upload: "{tool} は {host} に {size} を送信済みで、さらに送信しようとしています。",
     page: "モデルが {host} を開こうとしています。",
+    pickSites: "このメッセージで許可:",
     allow: "このチャットで許可",
     always: "常に許可",
     deny: "拒否",
@@ -2766,9 +2767,15 @@ export const ja = {
           "上限が小さいほどメモリ使用量を抑えられます。録音が上限に収まらない場合は、上限を増やすか「自動」を選択してください。「音声」と「文字起こし」の Qwen3-ASR に適用されます。",
         sttContextTokens: "{count} トークン",
         sttDeviceAuto: "GPU（利用できる場合）",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU メモリ",
-        sttDeviceAutoDescription:
-          "GPU があれば GPU を、なければ CPU を使用します。",
+        sttDeviceAutoDescription: "チャットモデルのほかに空きがあれば GPU を、なければ CPU を使用します。",
+        sttDeviceGpuDescription:
+          "常に GPU を使用します。チャットモデルが GPU メモリをすでに使い切っている場合、チャットが大幅に遅くなります。",
+        sttDeviceBesideChat:
+          "チャットモデルが GPU メモリを使用しているため、現在は CPU で動作しています。変更するには GPU を選択してください。",
+        sttDeviceSlowOnCpu:
+          "このモデルは CPU では遅く、録音の長さの数倍かかることがあります。小さいモデルのほうがはるかに高速です。",
         sttDeviceCpuDescription:
           "モデルをシステムメモリに保持します。文字起こしは遅くなりますが、GPU メモリを使いません。",
         sttModelSearchPlaceholder: "モデルを検索",

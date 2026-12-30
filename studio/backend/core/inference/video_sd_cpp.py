@@ -492,7 +492,12 @@ def run_load(
     from .diffusion_families import _family_override_resolved, resolve_local_gguf_child
     from .diffusion_memory import normalize_memory_mode
     from .sd_cpp_args import SdCppModelFiles
-    from .sd_cpp_backend import _install_allowed, _tree_reader, selected_card_identity
+    from .sd_cpp_backend import (
+        _install_allowed,
+        _tree_reader,
+        install_stops_when,
+        selected_card_identity,
+    )
     from .sd_cpp_engine import SdCppEngine
     from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 
@@ -507,7 +512,10 @@ def run_load(
     stop_if_cancelled()
     device = host_device()
     card = selected_card_identity(gpu_ordinal)
-    binary = _find_binary(fam, allow_install = _install_allowed() and not local_files_only, card = card)
+    with install_stops_when(cancel_event.is_set):
+        binary = _find_binary(
+            fam, allow_install = _install_allowed() and not local_files_only, card = card
+        )
     stop_if_cancelled()
     if not local_files_only:
         _publish_expected_bytes(backend, token, files, hf_token)
@@ -818,7 +826,7 @@ def clip_params(
     preview_path: Optional[str] = None,
     lossless: bool = False,
 ) -> tuple[Any, int]:
-    from .sd_cpp_args import SdCppClipParams
+    from .sd_cpp_args import SdCppClipParams, family_scheduler_enabled
 
     fam, runtime = state.family, state.pipe
     extra: dict[str, Any] = {}
@@ -846,6 +854,9 @@ def clip_params(
                 )
                 width, height = width // 2, height // 2
                 total += len(LTX25_STAGE2_SIGMAS)
+    elif fam.name.startswith("wan") and family_scheduler_enabled():
+        # The engine's default grid spends its last step at noise 0.008, where nothing is left to remove.
+        extra["scheduler"] = "simple"
     if getattr(fam, "is_moe", False):
         extra.update(high_noise_cfg_scale = guidance, moe_boundary = WAN22_T2V_MOE_BOUNDARY)
         guidance = guidance if guidance_2 is None else float(guidance_2)

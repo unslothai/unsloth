@@ -1523,6 +1523,14 @@
       "reason": "Opt-in only (UNSLOTH_TOKENIZERS_V1=1): loads the tokenizers 1.0 extension module from the directory the user installed it into (UNSLOTH_TOKENIZERS_V1_PATH, default ~/.cache/unsloth/tokenizers_v1); never a downloaded or model-supplied file."
     },
     {
+      "file": "unsloth/torch_native_fallback.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "78b864cf6acb1555",
+      "count": 1,
+      "reason": "Loads _triton_driver_without_cc.py, a fixed name in this file's own folder."
+    },
+    {
       "file": "unsloth/trainer.py",
       "rule": "dynamic-import",
       "sink": "get_class_from_dynamic_module",

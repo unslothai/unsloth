@@ -276,3 +276,19 @@ def test_every_chat_endpoint_sends_the_smaller_copy(monkeypatch, path):
     ]
     raw = base64.b64decode(part["image_url"]["url"].partition(",")[2])
     assert _open(raw).size == (2404, 1803)
+
+
+@pytest.mark.parametrize(
+    "log, projector, args, needed",
+    [
+        ("ready", "qwen3vl_merger", ["--image-max-tokens", "4096"], 2 * 4096 * 32**2),
+        ("ready", "qwen2.5vl_merger", ["--image-max-tokens=2048"], 2 * 2048 * 28**2),
+        ("ready", "gemma4v", ["--image-max-tokens", "1120"], None),
+        ("ready", "minicpm_ocr_1_0", ["--image-max-tokens", "256"], None),
+        (QWEN.format(QWEN_PIXELS), "qwen3vl_merger", ["--image-max-tokens", "64"], 2 * QWEN_PIXELS),
+    ],
+)
+def test_the_launch_flag_is_the_limit_when_the_log_names_none(log, projector, args, needed):
+    backend = _backend(log, projector)
+    backend._process.args = ["llama-server", *args]
+    assert backend.image_pixels_needed == needed

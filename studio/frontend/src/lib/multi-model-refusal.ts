@@ -50,6 +50,14 @@ export async function parseLoadJson<T>(response: Response): Promise<T> {
   return (await response.json()) as T;
 }
 
+export function isLoadCancelled(failure: unknown): boolean {
+  return (
+    failure instanceof LoadRequestError &&
+    failure.status === 409 &&
+    /^(Diffusion|Video) load was cancelled\.$/.test(failure.message)
+  );
+}
+
 export function refusalHeadersOf(failure: unknown): HeaderBag {
   if (!failure || typeof failure !== "object") return undefined;
   const headers = (failure as { headers?: unknown }).headers;

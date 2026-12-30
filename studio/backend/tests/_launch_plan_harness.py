@@ -352,6 +352,21 @@ PROFILES = {
             "Total Committed": 3100,
         },
     },
+    "commit_none": {
+        "load_mode": "none",
+        "total_mib": 8176,
+        "free_mib": 8026,
+        "ram_mib": 65143,
+        "avail_mib": 49007,
+        "commit_mib": (20000, 65143),
+        "pagefile_growth": 0,
+        "wddm": {
+            "own": 8176,
+            "Dedicated Usage": 3100,
+            "Shared Usage": 0,
+            "Total Committed": 3100,
+        },
+    },
     "xtx_filled": {
         "total_mib": 24560,
         "free_mib": 24410,
@@ -1116,6 +1131,8 @@ def cells(full = None):
     add("rocm-win", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "xtx_filled")
     for group in ("rocm-win", "vulkan-win"):
         add(group, "qwen38_27b_q4kxl", 8, 4, 64, "radeon_commit")
+        add(group, "qwen4_35b_a3b_q4kxl", 8, 4, 64, "commit_none")
+    add("rocm-win", "nemochonk_95b_a7b_q4kxl", 8, 4, 64, "commit_none")
     for model in (
         "nemochonk_95b_a7b_q4kxl",
         "qwen4_35b_a3b_q4kxl",
@@ -2137,19 +2154,26 @@ def _hide_sidecars(
     def _hidden(name):
         return any(fnmatch.fnmatchcase(name, pat) for pat in hide)
 
+    stem = re.sub(r"(-00001-of-\d+)?\.gguf$", "", rel.rsplit("/", 1)[1])
+
+    def _renamed(name):
+        own = prof.get("rename")
+        return own + name[len(stem) :] if own and name.startswith(stem) else name
+
     for here, dirs, files in os.walk(src):
         dirs[:] = [d for d in dirs if not _hidden(d)]
         target = os.path.join(dst, os.path.relpath(here, src))
         os.makedirs(target, exist_ok = True)
         for name in files:
-            if not _hidden(name) and not os.path.exists(os.path.join(target, name)):
-                os.link(os.path.join(here, name), os.path.join(target, name))
+            as_name = _renamed(name)
+            if not _hidden(name) and not os.path.exists(os.path.join(target, as_name)):
+                os.link(os.path.join(here, name), os.path.join(target, as_name))
     q8 = os.path.join(dst, "mmproj-Q8_0.gguf")
     if prof.get("q8_mmproj") and not os.path.exists(q8):
         from _sparse_file import extend_sparse
         with open(q8, "wb") as f:
             extend_sparse(f, 640 * MIB)
-    return os.path.join(os.path.dirname(dst), rel)
+    return os.path.join(os.path.dirname(dst), os.path.dirname(rel), _renamed(os.path.basename(rel)))
 
 
 def _torch_device():
@@ -2923,6 +2947,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             reused = backend.adopt_load_intent_if_matched(intent),
             requested_n_ctx = backend.requested_n_ctx,
             cache_type_kv = backend.cache_type_kv,
+            effective_cache_type_kv = backend.effective_cache_type_kv,
+            cache_type_kv_auto_stepped = backend.cache_type_kv_auto_stepped,
             context_length = backend.context_length,
             max_context_length = backend.max_context_length,
             warning = backend.last_load_warning,

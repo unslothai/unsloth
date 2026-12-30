@@ -105,7 +105,7 @@ export function DiscoverList({
   discoverRows,
   onSelect,
   isLoading,
-  query,
+  queryTyped,
   scrollElement,
   scrollMargin = 0,
   suppressEmptyState = false,
@@ -132,7 +132,7 @@ export function DiscoverList({
   onSelect: (id: string) => void;
   selectedId?: string | null;
   isLoading: boolean;
-  query: string;
+  queryTyped: boolean;
   scrollElement: HTMLDivElement | null;
   scrollMargin?: number;
   suppressEmptyState?: boolean;
@@ -233,14 +233,14 @@ export function DiscoverList({
           <SkeletonList />
         ) : (
           <EmptyState
-            icon={query.trim() ? Search01Icon : CubeIcon}
+            icon={queryTyped ? Search01Icon : CubeIcon}
             title={
-              query.trim()
+              queryTyped
                 ? `No matching ${isDataset ? "datasets" : "models"}`
                 : `No ${isDataset ? "datasets" : "models"} available`
             }
             body={
-              query.trim()
+              queryTyped
                 ? "Try a broader search or remove some filters."
                 : "The current filters are excluding every result."
             }
@@ -269,7 +269,7 @@ export function DownloadedList({
   onSelect,
   downloadedReady,
   inventoryError,
-  query,
+  queryTyped,
   typeFilterActive = false,
   onClearFilters,
   scrollElement,
@@ -289,7 +289,7 @@ export function DownloadedList({
   onSelect: (id: string) => void;
   downloadedReady: boolean;
   inventoryError: boolean;
-  query: string;
+  queryTyped: boolean;
   typeFilterActive?: boolean;
   onClearFilters?: () => void;
   scrollElement: HTMLDivElement | null;
@@ -453,7 +453,7 @@ export function DownloadedList({
   }
 
   if (cachedRows.length === 0 && localRows.length === 0) {
-    if (!query.trim() && typeFilterActive) {
+    if (!queryTyped && typeFilterActive) {
       return (
         <EmptyState
           icon={Search01Icon}
@@ -475,10 +475,10 @@ export function DownloadedList({
     }
     return (
       <EmptyState
-        icon={query.trim() ? Search01Icon : Download01Icon}
-        title={query.trim() ? "No matches on device" : "Nothing on device yet"}
+        icon={queryTyped ? Search01Icon : Download01Icon}
+        title={queryTyped ? "No matches on device" : "Nothing on device yet"}
         body={
-          query.trim()
+          queryTyped
             ? `Clear the search or try a different query. No cached or local ${isDataset ? "dataset" : "model"} matches it.`
             : isDataset
               ? "Downloaded datasets, recipe outputs, and uploaded files will appear here."

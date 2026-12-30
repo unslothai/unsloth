@@ -7,7 +7,7 @@ import sys
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda
+from real_accelerator import has_real_cuda, has_real_nvidia
 
 _OPT = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "unsloth", "optimizers"
@@ -42,6 +42,7 @@ def _cuda_like(
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda index = None: name)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch, "__version__", str(torch.__version__).split("+")[0])
     M._HALF_GRAM_ROWS_BY_DEVICE.clear()
 
 
@@ -134,9 +135,7 @@ def _ns64(X):
 
 
 _skip_no_cuda_triton = pytest.mark.skipif(
-    not has_real_cuda()
-    or torch.version.hip is not None
-    or importlib.util.find_spec("triton") is None,
+    not has_real_nvidia() or importlib.util.find_spec("triton") is None,
     reason = "needs CUDA and Triton",
 )
 

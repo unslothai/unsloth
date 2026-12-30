@@ -20,6 +20,8 @@ export type AssetRuntime = "images" | "video" | "audio";
 
 class NoEnginePackageError extends Error {}
 
+const DENSE = { transformer_quant: "none", text_encoder_quant: "none" } as const;
+
 export function useRequiredAssetsDownload({
   repoId,
   filename,
@@ -37,12 +39,13 @@ export function useRequiredAssetsDownload({
   const inventoryVersion = useInventoryVersion();
   const sequence = useRef(0);
   const starting = useRef(false);
-  const fetchPlan = useCallback(async (inventory: number) => {
+  const fetchPlan = useCallback(async (inventory: number, dense = false) => {
     const body = {
       model_path: repoId,
       gguf_filename: filename,
       model_kind: diffusionFileKind(filename),
       hf_token: token || undefined,
+      ...(dense && DENSE),
     };
     const result =
       runtime === "audio"
@@ -91,6 +94,8 @@ export function useRequiredAssetsDownload({
     return record.promise;
   }, [fetchPlan, inventoryVersion]);
   const [installed, setInstalled] = useState<{ plan: typeof resolvePlan } | null>(null);
+  // Undefined while it is asked for, null when there is none to show.
+  const [known, setKnown] = useState<{ asked: typeof resolvePlan; plan: DiffusionDownloadPlan | null } | null>(null);
   const [note, setNote] = useState<{ plan: typeof resolvePlan; text: string } | null>(null);
   useEffect(() => {
     if (!runtime) return;
@@ -98,6 +103,7 @@ export function useRequiredAssetsDownload({
     const timer = window.setTimeout(() => {
       void resolvePlan()
         .then((plan) => {
+          if (current) setKnown({ asked: resolvePlan, plan });
           if (current && plan.memory_notice)
             setNote({ plan: resolvePlan, text: plan.memory_notice });
           if (!current || !filename || diffusionFileKind(filename) !== "single_file") return;
@@ -107,6 +113,7 @@ export function useRequiredAssetsDownload({
           setInstalled(missing ? null : { plan: resolvePlan });
         })
         .catch((e: unknown) => {
+          if (current) setKnown({ asked: resolvePlan, plan: null });
           if (current && e instanceof NoEnginePackageError)
             setNote({ plan: resolvePlan, text: e.message });
         });
@@ -125,7 +132,7 @@ export function useRequiredAssetsDownload({
       ++sequence.current;
     };
   }, [fetchPlan, runtime]);
-  const request = async (fallback: () => void) => {
+  const request = async (fallback: () => void, dense = false) => {
     if (!runtime) {
       fallback();
       return;
@@ -135,8 +142,9 @@ export function useRequiredAssetsDownload({
     setChecking(true);
     const id = ++sequence.current;
     try {
-      const p = await resolvePlan();
+      const p = await (dense ? fetchPlan(inventoryVersion, true) : resolvePlan());
       if (sequence.current !== id) return;
+      if (!dense) setKnown({ asked: resolvePlan, plan: p });
       const entries = p.entries.map((e) => ({
         repoId: e.repo_id,
         files: e.files,
@@ -149,6 +157,8 @@ export function useRequiredAssetsDownload({
       if (additionalAssetDownloads(entries).length) setPending(entries);
       else if (entries.length)
         enqueueHubDownload(entries, { repoId, filename });
+      else if (p.required_bytes)
+        toast.success("Nothing left to download", { description: "This model has all it needs on this PC." });
       else fallback();
     } catch (e) {
       if (sequence.current !== id) return;
@@ -167,6 +177,8 @@ export function useRequiredAssetsDownload({
   };
   return {
     checking,
+    plan: known?.asked === resolvePlan ? known.plan : undefined,
+    readDensePlan: () => fetchPlan(inventoryVersion, true),
     checkpointInstalled: installed?.plan === resolvePlan,
     hostNote: note?.plan === resolvePlan ? note.text : null,
     request,

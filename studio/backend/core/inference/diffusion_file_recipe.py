@@ -9,7 +9,7 @@ from pathlib import PurePosixPath
 from typing import Any, NamedTuple, Optional
 
 from .diffusion_families import canonical_base
-from .family_name_match import model_identity
+from .family_name_match import _CONTAINER_SEGMENT, _LOCAL_PATH, model_identity
 
 
 class PublishedModel(NamedTuple):
@@ -107,12 +107,22 @@ def _names(identifiers: tuple[Optional[str], ...]):
             yield re.sub(r"[^a-z0-9]+", "-", name).strip("-")
 
 
+def named_base(filename: Optional[str]) -> bool:
+    """ "Base" as a word of the file's own name; the folder says nothing."""
+    leaf = str(filename or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return "base" in re.split(r"[^a-z0-9]+", leaf)
+
+
 def published_model(fam: Any, *identifiers: Optional[str]) -> Optional[PublishedModel]:
     rows = _PUBLISHED.get(getattr(fam, "name", None), ())
     for name in _names(identifiers) if rows else ():
         hits = [row for row in rows if row.name and re.search(row.name, name)]
         if hits:
             return hits[0] if len(hits) == 1 else None
+    # someMix_Flux2Klein_v4_Base.safetensors: a fine-tune of the undistilled model.
+    file = identifiers[0] if identifiers else None
+    if getattr(fam, "name", None) == "flux.2-klein" and named_base(file):
+        return rows[0]
     return None
 
 
@@ -155,3 +165,69 @@ def apply_file_recipe(
             "diffusion.file_recipe: the file is %s, its companions come from %s", own.repos[0], base
         )
     return True
+
+
+# Our repos and the publisher's hold the released weights only.
+_RELEASED_OWNERS = frozenset({"unsloth"})
+_PACKAGING = re.compile(
+    r"(?<![a-z0-9])(?:"
+    r"(?:[au]d[-_])?[it]?q\d+(?:[-_](?:k|xxs|xs|s|m|l|xl|nl|cr|[0-9]))*|"
+    r"b?f16|f32|fp(?:4|8|16|32)|int[48]|nvfp4|mxfp4|\d+(?:\.\d+)?bpw|\d{5}-of-\d{5}"
+    r")(?![a-z0-9])"
+)
+_NEUTRAL_WORDS = frozenset(
+    # "base" is safe here: transformer_variant_differs_from_base tells a base model from its distilled one.
+    "base gguf ggufs diffusion model models transformer unet dit imatrix quant quants quantized sd sdcpp cpp split comfy comfyui".split()
+)
+# A base with one of these in its name is not the family's plain model: the file must say it too.
+_VARIANT_WORDS = frozenset("base flash hd sft turbo".split())
+
+
+def _name_words(name: str) -> frozenset[str]:
+    text = re.sub(r"\.(?:gguf|safetensors)$", "", (name or "").lower())
+    return frozenset(re.findall(r"[a-z]+|\d+", _PACKAGING.sub(" ", text)))
+
+
+def gguf_is_released_model(
+    fam: Any, base: Optional[str], gguf_filename: Optional[str], *identifiers: Optional[str]
+) -> bool:
+    """Prebuilt files and the base repo hold the released weights, so they may stand in for a GGUF of those only.
+    Model cards call fine-tunes "quantized" too: any word in a name that the release does not have counts as one."""
+    base = canonical_base(base)
+    if not gguf_filename or not base:
+        return False
+    owner, _, leaf = base.lower().rpartition("/")
+    base_words = _name_words(leaf)
+    spellings = [
+        words - _NEUTRAL_WORDS
+        for words in (base_words, *map(_name_words, (fam.name, *getattr(fam, "aliases", ()))))
+    ]
+    known = _NEUTRAL_WORDS.union(*spellings)
+
+    def named(words: frozenset[str]) -> bool:
+        return any(spelling and spelling <= words for spelling in spellings)
+
+    released = False
+    names = [gguf_filename.replace("\\", "/")]
+    for identifier in identifiers:
+        if not identifier or canonical_base(identifier) == base:
+            continue
+        text = model_identity(identifier)
+        if _LOCAL_PATH.match(identifier) and "models--" not in identifier.lower():
+            # The user's own folder names say nothing unless they name the model.
+            folder = PurePosixPath(text).name
+            if named(_name_words(folder)):
+                names.append(folder)
+            continue
+        own, _, repo = text.partition("/")
+        released = released or own.lower() in (_RELEASED_OWNERS | {owner})
+        names.append(repo or own)
+    words = [
+        _name_words(part)
+        for name in names
+        for part in name.split("/")
+        if part and not _CONTAINER_SEGMENT.match(part)
+    ]
+    if not (base_words & _VARIANT_WORDS) <= frozenset().union(*words):
+        return False
+    return released or (all(w <= known for w in words) and any(named(w) for w in words))

@@ -71,6 +71,7 @@ import subprocess
 import traceback
 import psutil
 import collections
+import contextlib
 import re
 from .models.loader_utils import (
     get_model_name,
@@ -79,6 +80,7 @@ from .models.loader_utils import (
     prequantized_snapshot_original,
     keep_compile_settings,
     sync_load_when_quantizing,
+    _LOADED_CACHE_DIR_ATTR,
     _resolve_hub_repo_cached_file,
     _tokenizer_cache_dir,
     _tokenizer_revision,
@@ -87,6 +89,7 @@ from .models.loader_utils import (
 from .models._decode_promote import whole_layers_for_export
 from .models._fp8_int4_export import savable_torchao_config
 from .models._utils import (
+    _ROOT_AUX_PREFETCH_PATTERNS,
     _is_unsloth_pipeline_parallel,
     _is_unsloth_tensor_parallel,
     _refuse_model_parallel_export,
@@ -100,6 +103,7 @@ from .models._utils import (
     lora_relative_to_original_base,
     lora_saved_relative_to_original_base,
     map_through_disk,
+    is_bfloat16_supported,
 )
 from ._lora_gguf_converter import LORA_CONVERTER_RUNNER as _LORA_CONVERTER_RUNNER
 from .lora_server import is_lora_server, save_lora_server, warn_expert_lora_servers
@@ -117,7 +121,7 @@ from .ollama_template_mappers import (
     MODEL_TO_OLLAMA_TEMPLATE_MAPPER,
     _format_ollama_system_line,
 )
-from .device_type import clean_gpu_cache
+from .device_type import DEVICE_TYPE, clean_gpu_cache
 from transformers import ProcessorMixin, PreTrainedTokenizerBase
 from huggingface_hub import HfApi
 
@@ -227,6 +231,7 @@ from .disk_utils import (
     logical_numel,
     model_16bit_bytes,
 )
+from .out_of_memory import out_of_memory_errors
 
 IS_COLAB_ENVIRONMENT = is_colab_environment()
 IS_KAGGLE_ENVIRONMENT = is_kaggle_environment()
@@ -1026,6 +1031,44 @@ def _merge_needs_cache_purge(model, *directories):
     return any(free < 2 * need for free in frees)
 
 
+@contextlib.contextmanager
+def _keep_tokenizer_files(tokenizer, model):
+    """Every save of a tokenizer reads its files again, so they outlive the deletion of the model's cache."""
+    from huggingface_hub import constants
+    from huggingface_hub.file_download import repo_folder_name
+
+    tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    repo_id = getattr(tokenizer, "name_or_path", None)
+    if not repo_id or repo_id != model.config._name_or_path or _tokenizer_cache_dir(tokenizer):
+        yield
+        return
+    folder = repo_folder_name(repo_id = repo_id, repo_type = "model")
+    source = Path(constants.HF_HUB_CACHE, folder)
+    cache_dir = os.path.abspath(
+        os.path.join(KAGGLE_TMP if IS_KAGGLE_ENVIRONMENT else "", "huggingface_tokenizers_cache")
+    )
+    patterns = ("refs/**/*", *(f"snapshots/*/{p}" for p in _ROOT_AUX_PREFETCH_PATTERNS))
+    # In memory: the disk may only have room for them after the deletion.
+    files = {
+        path.relative_to(source): path.read_bytes()
+        for pattern in patterns
+        for path in source.glob(pattern)
+        if path.is_file()
+    }
+    yield
+    if not files:
+        return
+    for name, data in files.items():
+        kept = Path(cache_dir, folder, name)
+        kept.parent.mkdir(parents = True, exist_ok = True)
+        kept.write_bytes(data)
+    for values in (tokenizer.__dict__, getattr(tokenizer, "init_kwargs", None) or {}):
+        for key, value in list(values.items()):
+            if isinstance(value, str) and f"{os.sep}{folder}{os.sep}" in value:
+                values[key] = os.path.join(cache_dir, folder, value.split(folder + os.sep, 1)[1])
+    setattr(tokenizer, _LOADED_CACHE_DIR_ATTR, cache_dir)
+
+
 def _free_cached_model(model):
     from huggingface_hub import scan_cache_dir
     cached_repos = list(scan_cache_dir().repos)
@@ -1092,7 +1135,7 @@ def _merge_lora(
             if A is not None and W.device.type == "cpu" and A.device.type != "cpu":
                 try:
                     return _merge_dense(W.to(A.device), A, B, s, name).to(dtype), bias
-                except torch.cuda.OutOfMemoryError:
+                except out_of_memory_errors():
                     A, B = A.cpu(), B.cpu()
         W = _merge_dense(W, A, B, s, name).to(dtype)
         if stage is not None:
@@ -1455,6 +1498,11 @@ def _mtp_head_tensor_names(model):
 
 
 def _is_main_rank():
+    import sys
+
+    # this process writes for all, under DDP whichever came first
+    if getattr(sys.modules.get("unsloth.models.tp_replica"), "_ACTIVE", None):
+        return True
     try:
         import torch.distributed as dist
         return not (dist.is_available() and dist.is_initialized()) or dist.get_rank() == 0
@@ -1656,6 +1704,30 @@ def _has_expert_lora(model):
     except Exception:
         return False
     return False
+
+
+def _trains_only_projector_parts(model):
+    """LoRA on vision / audio layers alone: a GGUF export keeps all of it in the mmproj file."""
+    if not isinstance(model, PeftModel) or any(
+        getattr(config, "bias", "none") == "all" for config in model.peft_config.values()
+    ):
+        return False
+    trained = [
+        name
+        for name, module in model.named_modules()
+        if any(
+            isinstance(part, (torch.nn.ModuleDict, torch.nn.ParameterDict)) and len(part) > 0
+            for part in (
+                getattr(module, x, None)
+                for x in ("lora_A", "lora_embedding_A", "modules_to_save", "trainable_tokens_delta")
+            )
+        )
+    ]
+    return bool(trained) and all(
+        re.search(r"vision|visual|image|audio|multi_modal_projector|mm_projector", name)
+        and not re.search(r"language_model|text_model", name)
+        for name in trained
+    )
 
 
 def _gpt_oss_mxfp4_method(
@@ -2283,7 +2355,8 @@ def unsloth_save_model(
             "Unsloth: Kaggle/Colab has limited disk space. We need to delete the downloaded\n"
             "model which will save 4-16GB of disk space, allowing you to save on Kaggle/Colab."
         )
-        _free_cached_model(internal_model)
+        with _keep_tokenizer_files(tokenizer, internal_model):
+            _free_cached_model(internal_model)
 
     from collections import OrderedDict
 
@@ -2956,12 +3029,19 @@ def get_executable(executables):
 _DIRECT_CONVERT_OUTTYPES = ("f32", "f16", "bf16", "q8_0")
 
 
+def _device_supports_bf16() -> bool:
+    # torch.cuda answers False on Intel XPU and Ascend NPU, whatever the card supports.
+    if DEVICE_TYPE in ("xpu", "npu"):
+        return is_bfloat16_supported()
+    return torch.cuda.is_bf16_supported()
+
+
 def _gguf_drops_bf16() -> bool:
     """Opt-in by env variable: GGUF tools run on CPU, so bf16 needs no bf16 GPU, and f16 overflows |w| > 65504."""
     if os.environ.get("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", "0") != "1":
         return False
     try:
-        return not torch.cuda.is_bf16_supported()
+        return not _device_supports_bf16()
     except Exception:
         return True
 
@@ -2992,6 +3072,7 @@ def _convert_into_gguf_directory(
     gguf_directory,
     conversion_staging,
     intermediate_is_transient = False,
+    needs_projector = False,
 ):
     """A transient intermediate is deleted after quantizing, so it must not replace a file already at its name."""
     print("Unsloth: Preparing converter script...")
@@ -3019,6 +3100,16 @@ def _convert_into_gguf_directory(
             is_gpt_oss = is_gpt_oss,
             max_shard_size = "50GB",
             print_output = print_output,
+        )
+    if needs_projector and not is_vlm_update:
+        for file in initial_files:
+            Path(file).unlink(missing_ok = True)
+        raise RuntimeError(
+            "This LoRA trained only the vision / audio layers. A GGUF export keeps those in the projector (mmproj) "
+            "file, which llama.cpp could not convert (see the message above). The text GGUF alone would be the "
+            "base model without your LoRA, so no GGUF was saved.\n"
+            "Use `model.save_pretrained_merged(...)` for the merged 16bit model, or `model.save_pretrained(...)` "
+            "for the LoRA adapter."
         )
     for file in initial_files:
         if not os.path.exists(file):
@@ -3327,6 +3418,7 @@ def save_to_gguf(
     preexisting_weights = None,
     gemma_linear_rope = None,
     already_made = None,
+    needs_projector: bool = False,
 ):
     """`merge_is_disposable`: this export wrote `model_directory`, so its weights may be reclaimed if disk is short."""
     if os.environ.get("UNSLOTH_ENABLE_LOGGING", "0") == "1":
@@ -3452,6 +3544,7 @@ def save_to_gguf(
             # Deleted after quantizing, so it must never take a prior export's name.
             intermediate_is_transient = not is_gpt_oss
             and first_conversion not in quantization_method,
+            needs_projector = needs_projector,
         )
     except BaseException:
         if conversion_staging is not None:
@@ -5952,6 +6045,47 @@ def _assert_merge_has_adapter_layers(model):
                 )
 
 
+# Calls that differ in any other argument may write different files, so one never stands for the other.
+_SAME_FILES = frozenset(
+    "self tokenizer save_directory state_dict token private is_main_process temporary_location "
+    "maximum_memory_usage".split()
+)
+
+
+def _export_options(arguments):
+    """Equal on all processes for one line of a script, so without the addresses a repr may hold."""
+    return {
+        name: re.sub(r" at 0x[0-9a-fA-F]+", "", repr(value))
+        for name, value in sorted(arguments.items())
+        if name not in _SAME_FILES
+    }
+
+
+def _ddp_export_once(method):
+    """Plain DDP: rank 0 alone uploads and nobody waits; one process writes a local folder for all that ask for it."""
+
+    def decorate(fn):
+        @functools.wraps(fn)
+        def wrapper(self, *args, **kwargs):
+            # merged_4bit merges into the live model, so every replica must run it.
+            if _holds_whole_replica(self) and _is_in_place_merge(fn, (self, *args), kwargs) is None:
+                arguments = _fsdp2_save_arguments(fn, self, args, kwargs)
+                if method.startswith("push_to_hub") or arguments.get("push_to_hub"):
+                    from .models.tp_replica import tp_world_push
+                    return tp_world_push(method, lambda: fn(self, *args, **kwargs))
+                target = arguments.get("save_directory")
+                # is_main_process = False returns without files, so that call must not stand for the others.
+                if target is not None and arguments.get("is_main_process", True):
+                    from .models.ddp_export import export_once
+                    call = functools.partial(fn, self, *args, **kwargs)
+                    return export_once(target, method, call, self, _export_options(arguments))
+            return fn(self, *args, **kwargs)
+
+        return wrapper
+
+    return decorate
+
+
 def _fsdp2_export_on_rank0(
     method,
     adapter_only = None,
@@ -6043,6 +6177,7 @@ _GGUF_PACKED_STATE_DICT_REFUSAL = (
 
 
 @_model_parallel_refuses_save("save_pretrained_gguf")
+@_ddp_export_once("save_pretrained_gguf")
 @_fsdp2_export_on_rank0("save_pretrained_gguf", adapter_only = _gguf_lora_only)
 @_normalize_tied_weights_keys_for_save
 @_adapter_returns_if_no_weights_were_saved
@@ -6477,6 +6612,7 @@ def unsloth_save_pretrained_gguf(
                 # From the live rotary: a reused checkpoint's staged config.json is the base's, unscaled.
                 gemma_linear_rope = _gemma_live_linear_rope(self),
                 already_made = already_made,
+                needs_projector = is_vlm and _trains_only_projector_parts(self),
             )
     except Exception as e:
         if _gguf_child_was_oom_killed(e):
@@ -7148,28 +7284,8 @@ def _defer_to_main_process(is_main_process, model = None):
     return not fsdp2_gather_active()
 
 
-def _ddp_push_on_rank0(method):
-    """Plain DDP Hub upload: rank 0 alone merges and uploads; the others return None without waiting."""
-
-    def decorate(fn):
-        @functools.wraps(fn)
-        def wrapper(self, *args, **kwargs):
-            # merged_4bit merges into the live model, so every replica must run it.
-            if (
-                _plain_data_parallel_push(self, method, fn, args, kwargs)
-                and _is_in_place_merge(fn, (self, *args), kwargs) is None
-            ):
-                from .models.tp_replica import tp_world_push
-                return tp_world_push(method, lambda: fn(self, *args, **kwargs))
-            return fn(self, *args, **kwargs)
-
-        return wrapper
-
-    return decorate
-
-
 @_model_parallel_refuses_save("push_to_hub_gguf")
-@_ddp_push_on_rank0("push_to_hub")
+@_ddp_export_once("push_to_hub_gguf")
 @_fsdp2_export_on_rank0("push_to_hub_gguf", adapter_only = _gguf_lora_only)
 def unsloth_push_to_hub_gguf(
     self,
@@ -8622,6 +8738,7 @@ def _unsloth_save_lora_gguf(
 
 
 @_model_parallel_refuses_save("push_to_hub_ggml")
+@_ddp_export_once("push_to_hub_ggml")
 @_fsdp2_export_on_rank0("push_to_hub_ggml", adapter_only = lambda model, arguments: True)
 def unsloth_convert_lora_to_ggml_and_push_to_hub(
     self,
@@ -8654,6 +8771,7 @@ def unsloth_convert_lora_to_ggml_and_push_to_hub(
 
 
 @_model_parallel_refuses_save("save_pretrained_ggml")
+@_ddp_export_once("save_pretrained_ggml")
 @_fsdp2_export_on_rank0("save_pretrained_ggml", adapter_only = lambda model, arguments: True)
 def unsloth_convert_lora_to_ggml_and_save_locally(
     self,
@@ -9485,7 +9603,7 @@ class _CastShardsOnWrite:
             try:
                 narrowed = v.to(dtype = dtype)
                 keep = not bool(torch.isnan(narrowed.sum()))
-            except torch.OutOfMemoryError:
+            except out_of_memory_errors():
                 narrowed, keep = None, False
             if keep:
                 return narrowed.to(device = "cpu")
@@ -9877,7 +9995,7 @@ def unsloth_generic_save(
                 if _requests_float32(dtype)
                 else _model_dtype
                 if _model_dtype in (torch.float16, torch.bfloat16)
-                else (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16)
+                else (torch.bfloat16 if _device_supports_bf16() else torch.float16)
             )
             if (
                 os.environ.get("UNSLOTH_SAVE_EAGER_CAST", "0") != "1"
@@ -10342,8 +10460,8 @@ def _fsdp2_world():
     return dist.get_world_size() if dist.is_available() and dist.is_initialized() else 1
 
 
-def _plain_data_parallel_push(model, method, fn, args, kwargs):
-    """Plain DDP Hub upload: weights are identical on every rank, so rank 0 alone uploads."""
+def _holds_whole_replica(model):
+    """Plain DDP / context parallel: this process holds the whole model, as every other one does."""
     import torch.distributed as dist
 
     if not (dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1):
@@ -10352,12 +10470,14 @@ def _plain_data_parallel_push(model, method, fn, args, kwargs):
         return False
     from .models.fsdp2_save import fsdp2_units
 
-    if fsdp2_units(model):
-        return False
-    if _is_fsdp1(model):
-        return False
-    return method == "push_to_hub" or bool(
-        _fsdp2_save_arguments(fn, model, args, kwargs).get("push_to_hub")
+    return not fsdp2_units(model) and not _is_fsdp1(model)
+
+
+def _plain_data_parallel_push(model, method, fn, args, kwargs):
+    """Plain DDP Hub upload: weights are identical on every rank, so rank 0 alone uploads."""
+    return _holds_whole_replica(model) and (
+        method == "push_to_hub"
+        or bool(_fsdp2_save_arguments(fn, model, args, kwargs).get("push_to_hub"))
     )
 
 
@@ -10405,7 +10525,7 @@ def _fsdp2_merged_gather_options(model, args, kwargs):
 
 
 @_model_parallel_refuses_save("save_pretrained_merged")
-@_ddp_push_on_rank0("save_pretrained")
+@_ddp_export_once("save_pretrained_merged")
 @_fsdp2_collective_save(
     lambda self, args, kwargs: isinstance(self, PeftModel)
     and _is_adapter_save_method(_merged_save_method(args, kwargs)),
@@ -10584,7 +10704,7 @@ def unsloth_generic_save_pretrained_merged(
 
 # Every rank must call it; rank 0 gathers, merges and uploads.
 @_model_parallel_refuses_save("push_to_hub_merged")
-@_ddp_push_on_rank0("push_to_hub")
+@_ddp_export_once("push_to_hub_merged")
 @_fsdp2_collective_save(
     lambda self, args, kwargs: isinstance(self, PeftModel)
     and _is_adapter_save_method(_merged_save_method(args, kwargs)),
@@ -12201,6 +12321,7 @@ def _write_executorch_export_config(
 
 
 @_model_parallel_refuses_save("save_pretrained_torchao")
+@_ddp_export_once("save_pretrained_torchao")
 @_fsdp2_export_on_rank0("save_pretrained_torchao", gather_options = _torchao_gather_options)
 def unsloth_save_pretrained_torchao(
     self,
@@ -12545,6 +12666,7 @@ def _unsloth_save_openvino(
 
 
 @_model_parallel_refuses_save("save_pretrained_openvino")
+@_ddp_export_once("save_pretrained_openvino")
 @_fsdp2_export_on_rank0("save_pretrained_openvino")
 def unsloth_save_pretrained_openvino(
     self,
@@ -12573,6 +12695,7 @@ def unsloth_save_pretrained_openvino(
 
 
 @_model_parallel_refuses_save("push_to_hub_openvino")
+@_ddp_export_once("push_to_hub_openvino")
 @_fsdp2_export_on_rank0("push_to_hub_openvino")
 def unsloth_push_to_hub_openvino(
     self,

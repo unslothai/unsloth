@@ -279,3 +279,12 @@ def test_the_edit_list_names_models_that_change_pictures(library, monkeypatch):
     ]
     assert listed(chat_models.EDITS) == ["flux1-merge-Q4_K_M.gguf"]
     assert listed(chat_models.DRAWS) == ["sdxl-only.safetensors"]
+
+
+def test_the_edit_list_leaves_out_models_that_split_a_picture_into_layers(library):
+    library("layers", "Qwen-Image-Layered-Q4_K_M.gguf")
+    listed = lambda workflows: [
+        m.pick.gguf_filename for m in chat_models.chat_image_models(workflows)
+    ]
+    assert listed(chat_models.EDITS) == []
+    assert listed(chat_models.DRAWS | chat_models.EDITS) == ["Qwen-Image-Layered-Q4_K_M.gguf"]

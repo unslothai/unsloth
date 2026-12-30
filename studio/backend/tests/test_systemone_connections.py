@@ -620,7 +620,7 @@ def test_a_decision_provider_with_no_usable_model_list_names_no_model(
 def test_studio_lists_its_decision_models_only_when_asked(monkeypatch, studio):
     from routes import inference
 
-    async def chat_catalog(quant_pins = False):
+    async def chat_catalog(quant_pins = False, stale_ok = False):
         return [{"id": "unsloth/Qwen3-0.6B", "object": "model"}]
 
     monkeypatch.setattr(inference, "_openai_catalog_objects", chat_catalog)
