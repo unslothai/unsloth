@@ -16,7 +16,7 @@ export type TablePreview = {
 };
 
 export function pythonOutputForCopy(text: string, table: TablePreview | undefined, asText: boolean): string {
-  if (!table || asText) return text;
+  if (!table?.rows.length || asText) return text;
   // Pandas' text summary can contain different rows than the rendered preview.
   const cell = (value: string) => /["\t\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
   return [[...table.index, ...table.columns], ...table.rows]

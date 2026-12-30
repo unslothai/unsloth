@@ -395,4 +395,6 @@ test("copy follows the Python table preview or the selected text view", () => {
   assert.equal(copy(summary, undefined, false), summary);
   table.rows = [["A", "1", 'red\t"large"\nitem']];
   assert.equal(copy(summary, table, false), '\trow\tProduct\nA\t1\t"red\t""large""\nitem"');
+  table.rows = [];
+  assert.equal(copy("Empty DataFrame", table, false), "Empty DataFrame");
 });
