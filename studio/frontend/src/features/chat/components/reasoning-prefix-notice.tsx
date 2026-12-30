@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { UndoIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+
 import { localizedEffortLabel } from "@/components/assistant-ui/composer-model-picker/picker-model";
 import { Action } from "@/features/token-limit/limit-banner";
 import "@/i18n/en/surfaces";
@@ -26,11 +29,18 @@ export function ReasoningPrefixNotice({
             })}
           </span>
           <Action
+            className="inline-flex items-center gap-1.5 no-underline"
             onClick={() => {
               notice.restore();
               onRestoreFocus();
             }}
           >
+            <HugeiconsIcon
+              icon={UndoIcon}
+              aria-hidden="true"
+              strokeWidth={2}
+              className="size-3.5 shrink-0"
+            />
             {notice.to === notice.from
               ? t("chatPage.reasoningPrefix.restorePreserve")
               : notice.from === "off"
