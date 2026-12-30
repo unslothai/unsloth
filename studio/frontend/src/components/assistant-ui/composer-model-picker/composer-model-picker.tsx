@@ -238,9 +238,7 @@ import {
   type ReactNode,
   type Ref,
   type RefObject,
-  createContext,
   memo,
-  startTransition,
   useCallback,
   useContext,
   useEffect,
@@ -265,6 +263,11 @@ import {
   sameSourceForRows,
   useComposerModelPickerSource,
 } from "./context";
+import {
+  BuiltPortions,
+  ButtonsInPortions,
+  portionOf,
+} from "./row-buttons";
 import { useCustomFolders } from "./custom-folders";
 import { useHubRepoSizes } from "./hub-repo-size";
 import { EffortSlider } from "./effort-slider";
@@ -1888,47 +1891,28 @@ const MemoRow = memo(
     prev.deps.length === next.deps.length &&
     prev.deps.every((dep, i) => Object.is(dep, next.deps[i])),
 );
-/** More rows than fit on a screen. */
-const ROWS_AT_ONCE = 40;
-const RowsWithButtons = createContext(ROWS_AT_ONCE);
-
-/** Every row is listed at once, but menus and tooltips are most of its cost: past the first
- *  screen they follow in portions. A new `listKey` starts over. */
-function ButtonsInPortions({
-  listKey,
-  rows,
-  children,
-}: {
-  listKey: string;
-  rows: number;
-  children: ReactNode;
-}) {
-  const [shown, setShown] = useState({ listKey, rows: ROWS_AT_ONCE });
-  const now = shown.listKey === listKey ? shown.rows : ROWS_AT_ONCE;
-  useEffect(() => {
-    if (now < rows) {
-      startTransition(() => setShown({ listKey, rows: now + ROWS_AT_ONCE }));
-    }
-  }, [listKey, now, rows]);
-  return (
-    <RowsWithButtons.Provider value={now}>{children}</RowsWithButtons.Provider>
-  );
-}
-
 const Drawn = memo(({ render }: { render: () => ReactNode }) => render());
 
+/** Holds `width` px free until the row's portion is built. */
 function RowButtons({
   index,
   now,
+  width,
   render,
-}: { index: number; now: boolean; render: () => ReactNode }) {
-  const shown = index < useContext(RowsWithButtons);
-  return now || shown ? (
+}: {
+  index: number;
+  now: boolean;
+  width: number;
+  render: () => ReactNode;
+}) {
+  const built = useContext(BuiltPortions).has(portionOf(index));
+  return now || built ? (
     <Drawn render={render} />
   ) : (
     <span
       aria-hidden={true}
-      className="w-[calc(55px*var(--ui-space-scale,1))] shrink-0 max-md:w-8"
+      className="shrink-0"
+      style={{ width: `calc(${width}px * var(--ui-space-scale, 1))` }}
     />
   );
 }
@@ -2026,7 +2010,7 @@ function pickerSource(
     (id: string, meta: ModelSelectorChangeMeta) => boolean
   >,
   closeOnPick: RefObject<boolean>,
-): ComposerModelPickerSource {
+): RowSource {
   return {
     ...rawSource,
     onPick: (id, meta) => {
@@ -2053,7 +2037,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   const smallScreen = useIsMobile();
   const closeOnPick = useRef(false);
   closeOnPick.current = smallScreen;
-  const source: RowSource | null = useMemo(
+  const source = useMemo(
     () => rawSource && pickerSource(rawSource, routeMediaPick, closeOnPick),
     [rawSource],
   );
@@ -5201,9 +5185,9 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     const actionClass =
       "opacity-0 transition-opacity group-hover/row:opacity-100 group-data-[active=true]/row:opacity-100 group-data-[current=true]/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100";
     const rowActive = highlight && index === active;
-    const nearChosen =
-      chosenIndex >= 0 && Math.abs(index - chosenIndex) < ROWS_AT_ONCE;
     const rowCurrent = isChosen || Boolean(row.loaded);
+    // A phone draws the menu button without a hover; the last row is where Shift+Tab enters the list.
+    const allButtons = smallScreen || index === shownRows.length - 1;
     const rowEl = (
       <MemoRow
         key={row.key}
@@ -5213,7 +5197,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
           isChosen,
           favorite,
           rowActive,
-          nearChosen,
+          allButtons,
           offerOpen,
           partials,
           onDisk,
@@ -5403,7 +5387,11 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                 className="size-4 shrink-0 text-muted-foreground"
               />
             ) : null}
-            <RowButtons index={index} now={nearChosen || favorite} render={() => (<span
+            <RowButtons
+              index={index}
+              now={allButtons || favorite || rowCurrent}
+              width={(npuOffer ? 0 : 35) + (canStar ? 20 : 0) - 3}
+              render={() => (<span
               role="toolbar"
               aria-disabled={pleTable ? false : undefined}
               aria-label={t("composerModelPicker.row.actions", { name: row.label })}
@@ -5679,7 +5667,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
               row,
               onDisk,
               index,
-              nearChosen,
+              allButtons,
               chosen,
               activeVariant,
               quantBudget,
@@ -5692,12 +5680,12 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
               inventory.refreshInventory,
               t,
             ]}
-            render={() => renderDeviceQuants(row, onDisk, index, nearChosen)}
+            render={() => renderDeviceQuants(row, onDisk, index, allButtons)}
           />
         ) : null}
         {quantsOpen || !manyQuants
           ? partials.length > 0
-            ? renderPartialQuants(row, partials, index, nearChosen)
+            ? renderPartialQuants(row, partials, index, allButtons)
             : null
           : null}
       </Fragment>
@@ -5964,7 +5952,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     row: Row,
     list: GgufVariantDetail[],
     index: number,
-    nearChosen: boolean,
+    allButtons: boolean,
   ) => (
     <div className="flex shrink-0 flex-col">
       {list.map((variant) =>
@@ -5975,7 +5963,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
           actions: (
             <RowButtons
               index={index}
-              now={nearChosen}
+              now={allButtons}
+              width={quantMenuShown(row, variant, false) ? 55 : 40}
               render={() => renderQuantActions(row, variant, false)}
             />
           ),
@@ -5989,7 +5978,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     row: Row,
     list: GgufVariantDetail[],
     index: number,
-    nearChosen: boolean,
+    allButtons: boolean,
   ) => {
     const loadedQuants = loadedQuantsOf(row);
     const { ordered, recommended } = pickerOrderedGgufVariants(
@@ -6018,9 +6007,11 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
               <RowButtons
                 index={index}
                 now={
-                  nearChosen ||
+                  allButtons ||
+                  loadedQuants.includes(variant.quant.toLowerCase()) ||
                   pinned.includes(`${row.id}::${variant.quant}`)
                 }
+                width={quantMenuShown(row, variant, true) ? 55 : 40}
                 render={() => renderQuantActions(row, variant, true)}
               />
             ),
@@ -6981,6 +6972,12 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                 </Hint>
               ) : null}
             </div>
+            <ButtonsInPortions
+              list={listRef}
+              listKey={`${viewed}:${query}`}
+              rows={shownRows.length}
+              chosenIndex={chosenIndex}
+            >
             <div
               ref={attachList}
               id="composer-model-picker-list"
@@ -6992,12 +6989,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
               aria-label={viewedTab?.label}
               className="composer-model-list flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overflow-x-hidden pt-[calc(9px*var(--ui-space-scale,1))] pb-[calc(14px*var(--ui-space-scale,1))]"
             >
-              <ButtonsInPortions
-                listKey={`${viewed}:${query}`}
-                rows={shownRows.length}
-              >
-                {renderList()}
-              </ButtonsInPortions>
+              {renderList()}
               {viewed === RECOMMENDED_TAB && hubSearch.hasMore ? (
                 <div
                   ref={hubSentinelRef}
@@ -7009,6 +7001,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                 </div>
               ) : null}
             </div>
+            </ButtonsInPortions>
             <ListScrollbar target={listRef} />
           </>
         ) : (

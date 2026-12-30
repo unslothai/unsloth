@@ -8,6 +8,7 @@ import {
   type ComposerModelPickerSource,
   sameSourceForRows,
 } from "../src/components/assistant-ui/composer-model-picker/context.ts";
+import { withRows } from "../src/components/assistant-ui/composer-model-picker/row-buttons.tsx";
 import { type Props, jsxRuntime, open, react } from "./helpers/component-view.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -115,4 +116,17 @@ test("letters typed in the search field reach the list only once typing pauses",
   await field.settle();
   assert.deepEqual(searched, ["", "qwen"]);
   field.close();
+});
+
+test("rows get their buttons in portions around what is in sight", () => {
+  const has = (from: number, to: number, rows: number, built: number[] = []) =>
+    [...withRows(new Set(built), from, to, rows)].sort((a, b) => a - b);
+  assert.deepEqual(has(0, 12, 300), [0]);
+  assert.deepEqual(has(0, 30, 300), [0, 1]);
+  assert.deepEqual(has(290, 299, 300, [0]), [0, 6, 7]);
+  assert.deepEqual(has(100, 110, 300), [2, 3]);
+  assert.deepEqual(has(0, 5, 3), [0]);
+  assert.deepEqual(has(0, 0, 0), []);
+  const built = new Set([0, 1]);
+  assert.equal(withRows(built, 5, 15, 300), built);
 });
