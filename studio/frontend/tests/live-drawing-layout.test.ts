@@ -73,6 +73,13 @@ test("boxes and arrows find their places, with nothing on top of the words", () 
   for (const name of ["box", "arrow"]) assert.equal(all(name).length, 0);
 });
 
+test("a thousands separator does not split one bar into two series", () => {
+  const chart = (amount: string) => draw('<svg class="chart"><bar text="A" value="' + amount + '"/><bar text="B" value="500"/></svg>');
+  for (const amount of ["1\u202f000", "1\u00a0000", "1 000"]) {
+    assert.deepEqual(chart(amount).rects, chart("1000").rects);
+  }
+});
+
 test("every name of a chart's series is inside it", () => {
   const names = ["Revenue in Europe 2025", "Revenue in Asia 2025", "Costs in Europe 2025", "Costs in Asia 2025"];
   const chart = draw(`<svg class="chart" names="${names.join(", ")}"><bar text="Q1" value="4 3 2 1"/><bar text="Q2" value="5 4 3 2"/></svg>`);

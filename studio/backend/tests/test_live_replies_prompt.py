@@ -135,6 +135,10 @@ _OWN_PROMPT_TEMPLATE = (
     [
         (_NO_PROMPT_TEMPLATE, ""),
         (_OWN_PROMPT_TEMPLATE, None),
+        (_OWN_PROMPT_TEMPLATE.replace("if .System", 'if ne .System ""'), None),
+        ('{{ if ne "" $system }}{{ $system }}{{ else }}Keep it short.{{ end }}', None),
+        ('{{ if eq "" .System }}Keep it short.{{ end }}', None),
+        ('{{ if ne .System "" }}{{ .System }}{{ end }}{{ .Prompt }}', ""),
         ("{{ if .System }}{{ .System }}{{ else }}Be concise.{{ end }}{{ .Prompt }}", None),
         ("{{ if not .System }}日本語で答えて{{ end }}{{ .Prompt }}", None),
         ("{{ if not .System }}<|im_end|>{{ end }}{{ .Prompt }}", ""),

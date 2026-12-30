@@ -356,6 +356,7 @@ export function createPageManager(deps: PageManagerDeps) {
 
   const tryToStart = (page: Page): void => {
     if (page.state !== "waiting" || !page.onScreen) return;
+    if (!page.python && !page.clicked && network.allowed()) return stop(page, { line: "pressRun" });
     if (makeRoom(page)) {
       page.state = "queued";
       page.line = null;

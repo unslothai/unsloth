@@ -579,7 +579,11 @@ const SERIES = ["var(--accent)", "var(--flow)", "var(--muted)", "var(--ink)"];
 const PLOT_HEIGHT = 230;
 const TIMES: Record<string, number> = { k: 1e3, K: 1e3, M: 1e6, B: 1e9, T: 1e12 };
 
-const amountsIn = (element: Element) => (element.getAttribute("value") ?? "").split(/,?(?:[\s;]+|$)/).filter(Boolean);
+function amountsIn(element: Element, multiple = false): string[] {
+  const value = element.getAttribute("value")?.trim() ?? "";
+  if (!multiple && /\s/.test(value) && readWrittenNumber(value)) return [value];
+  return value.split(/,?(?:[ \t\n\r;]+|$)/).filter(Boolean);
+}
 
 function readAmounts(texts: string[], bars = texts.length): number[] {
   const numbers = texts.map(readWrittenNumber);
@@ -595,13 +599,14 @@ function readAmounts(texts: string[], bars = texts.length): number[] {
 }
 
 function drawChart(page: Element, svg: Element, bars: Element[], levels: Element[]): Rect[] {
-  const written = bars.map((bar) => amountsIn(bar).slice(0, SERIES.length));
+  const labels = (svg.getAttribute("names") ?? "").split(",").map((name) => name.trim()).filter(Boolean);
+  const written = bars.map((bar) => amountsIn(bar, labels.length > 1).slice(0, SERIES.length));
   const amounts = readAmounts([...written.flat(), ...levels.map((level) => level.getAttribute("value") ?? "")], written.flat().length);
   const ticks = ticksFor(amounts.filter(Number.isFinite));
   const values = written.map((texts) => amounts.splice(0, texts.length));
   const [low, high] = [ticks[0], ticks[ticks.length - 1]];
   const series = Math.max(1, ...values.map(({ length }) => length));
-  const names = (svg.getAttribute("names") ?? "").split(",").map((name) => name.trim()).filter(Boolean).slice(0, series);
+  const names = labels.slice(0, series);
   const unit = svg.getAttribute("unit") ?? "";
   const asLines = /(?:^|\s)line(?:\s|$)/.test(svg.getAttribute("class") ?? "");
   let top = 10;

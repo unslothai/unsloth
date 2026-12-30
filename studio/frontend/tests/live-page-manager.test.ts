@@ -169,6 +169,22 @@ for (const [name, [arrange, line, startsItself]] of Object.entries(NEEDS_CLICK))
   });
 }
 
+test("an online page awaiting Run cannot evict a running page", async () => {
+  const w = world();
+  w.allowNetwork();
+  const pages = ["a", "b", "c"].map((name) => w.open(name));
+  await w.pass(START_MS);
+  for (const page of pages) {
+    page.page.run();
+    await w.pass(START_MS);
+  }
+  pages[0].page.setOnScreen(false);
+  const fourth = w.open("d");
+  await w.pass(START_MS);
+  assert.equal(fourth.shows(), "stopped: pressRun");
+  assert.deepEqual(pages.map((page) => page.shows()), ["running", "running", "running"]);
+});
+
 test("three pages run at once, and Run on a fourth stops the first", async () => {
   const w = world();
   const pages = ["a", "b", "c", "d"].map((name) => w.open(name));

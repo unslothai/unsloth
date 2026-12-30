@@ -1110,7 +1110,11 @@ _OLLAMA_RENDERERS_WITH_A_PROMPT = frozenset(
 _GO_SYSTEM = r"[$.](?=\w*system)\w+"
 _MAX_GO_BLOCKS = 100
 _GO_STRING_RE = re.compile(r'"((?:[^"\\]|\\.)*)"?')
-_GO_NO_SYSTEM_RE = re.compile(rf'\bnot\s+{_GO_SYSTEM}|\beq\s+{_GO_SYSTEM}\s+""', re.IGNORECASE)
+_GO_EMPTY_SYSTEM_ARGS = rf'(?:{_GO_SYSTEM}\s+""|""\s+{_GO_SYSTEM})'
+_GO_NO_SYSTEM_RE = re.compile(
+    rf"\bnot\s+{_GO_SYSTEM}|\beq\s+{_GO_EMPTY_SYSTEM_ARGS}", re.IGNORECASE
+)
+_GO_HAS_SYSTEM_RE = re.compile(rf"{_GO_SYSTEM}|ne\s+{_GO_EMPTY_SYSTEM_ARGS}", re.IGNORECASE)
 
 
 def _go_template_has_a_prompt(template: Any) -> bool:
@@ -1143,7 +1147,7 @@ def _go_template_has_a_prompt(template: Any) -> bool:
         if keyword in ("if", "with", "range", "block", "define"):
             if _GO_NO_SYSTEM_RE.search(condition):
                 blocks.append("none")
-            elif keyword != "range" and re.fullmatch(_GO_SYSTEM, condition, re.IGNORECASE):
+            elif keyword != "range" and _GO_HAS_SYSTEM_RE.fullmatch(condition):
                 blocks.append("some")
             else:
                 tools = ".tools" in condition.lower() and "system" not in condition.lower()
