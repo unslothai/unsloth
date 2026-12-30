@@ -550,6 +550,10 @@ def test_first_partial_prompt_save_keeps_local_text_unless_restored(client, rest
             {"chat": {"showReplyTimes": True}},
         ),
         ({"globalSystemPrompt": ["x"]}, {}),
+        (
+            {"material": {"menus": False, "strength": {"light": 101, "dark": 101}}},
+            {"material": {"menus": False}},
+        ),
         ({"globalSystemPrompt": {"systemPrompt": 5}}, {"globalSystemPrompt": {}}),
         ({"translate": {"modelId": 5}, "timeFormat": "24h"}, {"timeFormat": "24h"}),
     ],
