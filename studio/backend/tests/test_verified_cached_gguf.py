@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import socket
 import threading
+import time
 from collections import OrderedDict
 from contextlib import nullcontext
 from pathlib import Path
@@ -398,6 +399,7 @@ def slow_read(cache, backend, monkeypatch):
     """A cached model whose file is read only after ``read`` is set, beside a server that is healthy at once."""
     snapshot = cache(MAIN)
     _hub_lists(monkeypatch, MAIN)
+    monkeypatch.setattr(lc, "_drives_take_two_readers", lambda _paths: True)
     real, events = snapshot_reuse.file_digest, []
     state = SimpleNamespace(
         path = snapshot / MAIN, events = events, read = threading.Event(), up = threading.Event()
@@ -649,17 +651,13 @@ def test_the_check_tells_how_much_is_read(cache, monkeypatch, reports):
     }
 
 
-@pytest.mark.parametrize(
-    "fast, hub_says, readers", [(True, None, 2), (False, None, 1), (True, 1, 1)]
-)
-def test_a_hard_disk_gets_one_reader(cache, monkeypatch, fast, hub_says, readers):
+@pytest.mark.parametrize("fast, readers", [(True, 2), (False, 1)])
+def test_a_hard_disk_gets_one_reader(cache, monkeypatch, fast, readers):
     import core.inference.page_read_ahead as ahead
 
     snapshot = cache(*SHARDS)
+    monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.setattr(ahead, "_drive_is_fast", lambda _path: fast)
-    monkeypatch.setattr(
-        snapshot_reuse, "digest_workers", hub_says and (lambda paths: hub_says), raising = False
-    )
     together, reading, most = threading.Lock(), [0], [0]
     read, gate = snapshot_reuse.file_digest, threading.Event()
 
@@ -681,10 +679,27 @@ def test_a_hard_disk_gets_one_reader(cache, monkeypatch, fast, hub_says, readers
     assert most == [readers]
 
 
-@pytest.mark.parametrize("cores, yields", [(4, True), (8, False)])
-def test_on_few_cores_the_check_yields_to_the_server(cache, monkeypatch, cores, yields):
+def test_on_a_hard_disk_the_server_starts_after_the_check(backend, monkeypatch, slow_read):
+    monkeypatch.setattr(lc, "_drives_take_two_readers", lambda _paths: False)
+    thread, result = _load_in_thread(backend, monkeypatch)
+    deadline = time.monotonic() + 20
+    while (backend.load_progress() or {}).get("phase") != "check":
+        assert thread.is_alive() and time.monotonic() < deadline
+        time.sleep(0.01)
+    assert not slow_read.up.is_set()
+    slow_read.read.set()
+    thread.join(20)
+    assert "cmd" in result and backend.is_loaded
+    assert slow_read.events.index("read ends") < slow_read.events.index("server up")
+
+
+@pytest.mark.parametrize(
+    "cores, fast, yields", [(4, True, True), (8, True, False), (4, False, False)]
+)
+def test_on_few_cores_the_check_yields_to_the_server(cache, monkeypatch, cores, fast, yields):
     import core.inference.page_read_ahead as ahead
 
+    monkeypatch.setattr(lc, "_drives_take_two_readers", lambda _paths: fast)
     snapshot, calls = cache(MAIN), []
     monkeypatch.setattr(ahead, "_lowest_priority", lambda: calls.append(threading.current_thread()))
     monkeypatch.setattr(lc.os, "cpu_count", lambda: cores)

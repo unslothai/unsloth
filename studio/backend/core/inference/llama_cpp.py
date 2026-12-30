@@ -6253,16 +6253,14 @@ def _snapshot_variant(path: str) -> Optional[str]:
     )
 
 
-def _file_check_readers(paths: Iterable[Path]) -> int:
-    """One on a hard disk, where a second place to read from slows both; up to four for the shards on an SSD."""
-    from hub.utils import snapshot_reuse
+def _drives_take_two_readers(paths: Iterable[Path]) -> bool:
+    """False on a hard disk or an unknown drive, where a second place to read from slows both."""
     from core.inference.page_read_ahead import _drive_is_fast
 
-    paths = list(paths)
-    ask = getattr(snapshot_reuse, "digest_workers", None)
-    if ask is not None:
-        return max(1, ask(paths))
-    return min(4, len(paths)) if all(_drive_is_fast(str(path)) for path in paths) else 1
+    files = [os.path.realpath(path) for path in paths]
+    if sys.platform == "darwin":
+        return platform.machine() == "arm64" and not any(f.startswith("/Volumes/") for f in files)
+    return all(map(_drive_is_fast, files))
 
 
 # Up to this many cores the check takes only what the start of llama-server leaves.
@@ -6298,6 +6296,7 @@ class _FileCheck:
         self._done: dict[Path, int] = {}
         self.awaited = False
         self._pending = False
+        self._reads_alone = False
         self._closed_port: Optional[socket.socket] = None
 
     def add(
@@ -6336,7 +6335,9 @@ class _FileCheck:
         if not unread:
             return
         logger.info("Checking %s against the checksums", ", ".join(path.name for path in unread))
-        readers = _file_check_readers(unread)
+        fast = _drives_take_two_readers(unread)
+        self._reads_alone = self._reads_alone or not fast
+        readers = min(4, len(unread)) if fast else 1
         with self._changed:
             self._pending = True
             self._queue.extend(unread)
@@ -6358,7 +6359,7 @@ class _FileCheck:
             digest_kind,
         )
 
-        if (os.cpu_count() or 1) <= _FILE_CHECK_YIELDS_CORES:
+        if (os.cpu_count() or 1) <= _FILE_CHECK_YIELDS_CORES and not self._reads_alone:
             _lowest_priority()
         reports = "progress" in inspect.signature(cached_file_digest).parameters
 
@@ -6449,6 +6450,11 @@ class _FileCheck:
             self._open_port()
         self.awaited = False
         return waited
+
+    def before_server(self) -> None:
+        """On a hard disk the check ends first: beside it the start of llama-server took almost twice as long."""
+        if self._reads_alone:
+            self.wait()
 
     def hold_port(self) -> None:
         """Requests of a chat that outlives the former model must not reach a server with unchecked files."""
@@ -27060,6 +27066,9 @@ class LlamaCppBackend:
         fetching = getattr(self, "_companion_download", None)
         if fetching is not None:
             return fetching.progress()
+        check = getattr(self, "_file_check", None)
+        if check is not None and check.awaited and not self._healthy:
+            return check.progress()
         proc = self._process
         if proc is None:
             return None
@@ -27074,10 +27083,6 @@ class LlamaCppBackend:
             getattr(proc, "args", None),
             launched[1] if launched is not None and launched[0] is proc else None,
         )
-
-        check = getattr(self, "_file_check", None)
-        if check is not None and check.awaited and not self._healthy:
-            return check.progress()
 
         stage = getattr(self, "_load_stage", None)
         if stage is None or stage[0] != pid:
@@ -51614,6 +51619,7 @@ class LlamaCppBackend:
                 )
                 _say_held_lines()
                 with self._lock:
+                    self._file_check.before_server()
                     if _load_cancelled():
                         logger.info("Load cancelled before diffusion server start")
                         return False
@@ -65837,6 +65843,7 @@ class LlamaCppBackend:
                         _engram_skip_shard,
                         hf_variant or _snapshot_variant(model_path),
                     )
+                    self._file_check.before_server()
                 if _load_cancelled():
                     logger.info("Load cancelled before llama-server started")
                     return False
