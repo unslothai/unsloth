@@ -97,6 +97,17 @@ _ASKED_BEFORE = [
     f"for i in [1]:\n    try: break\n    finally: p = '{_FILE}'\nopen(p)",
     f"p = '{_FILE}'\nfor i in [1]: break\nelse: p = 'a.txt'\nopen(p)",
     f"p = '{_FILE}'\nwhile flag: break\nelse: p = 'a.txt'\nopen(p)",
+    *(
+        f"paths = {[*'abcdefghijklmnop', _FILE]}\n{loop}"
+        for loop in (
+            "while paths: open(paths.pop(0))",
+            "while paths and more(): open(paths.pop(0))",
+            "while True:\n    if not paths: break\n    open(paths.pop(0))",
+            "while paths and more():\n    open(paths[0])\n    paths = paths[1:]",
+            "i = 0\nwhile more():\n    open(paths[i])\n    i += 1",
+            "queue = deque(paths)\nwhile queue and more(): open(queue.popleft())",
+        )
+    ),
     f"paths = ['{_FILE}']\ndef clear(): paths.clear()\ndef leave(): pass\nf = clear if flag else leave\nf()\nfor p in paths: open(p)",
     f"paths = ['{_FILE}']\nregister(lambda: paths.clear())\nfor p in paths: open(p)",
     f"paths = ['{_FILE}']\npaths.clear() if flag else None\nfor p in paths: open(p)",

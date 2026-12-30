@@ -23,7 +23,7 @@ _MAX_TEXT_CHARS = 1 << 16
 _UNKNOWN, _MISSING, _OTHERS = object(), object(), object()
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _QUIET_BASES = frozenset({"", "object", "ABC", "Enum", "NamedTuple", "BaseModel"})
-_COPIES = frozenset("list tuple set frozenset sorted reversed iter tqdm".split())
+_COPIES = frozenset("list tuple set frozenset deque sorted reversed iter tqdm".split())
 _CHANGES = frozenset("append insert pop remove clear reverse __setitem__".split())
 _MAPS = frozenset({"map", "imap", "imap_unordered", "filter"})
 _TEXT_CHANGES = frozenset(
@@ -643,7 +643,7 @@ class _Walk:
         """Runs the turns and returns the states a `break` left with."""
         outer = self.now.loop, self.now.guarded, self.now.skipping, self.room
         self.now.loop, self.now.skipping, ends = ([], []), False, []
-        begin = dict(self.state)
+        begin, last, stopped = dict(self.state), None, False
         room = max(2, min(_MAX_ROWS, self.room))
         # What one turn leaves for the next shows by the third.
         rounds = [_UNKNOWN] * (room if test else 3)
@@ -672,7 +672,9 @@ class _Walk:
                     or index > 2
                     and (truth is None or index > 2 * len(self.state))
                 ):
+                    stopped = truth is False
                     break
+                last = dict(self.state)
             turn(item)
             self.state = self._joined([self.state, *self.now.loop[1]])
             self.now.loop[1].clear()
@@ -682,11 +684,28 @@ class _Walk:
             if items and not items.ordered:
                 # Any turn may be the last. Lists only grow, so the final one holds them all.
                 ends.append({o: held for o, held in self.state.items() if o.kind != "list"})
+        if test is not None and not stopped and self.state not in (None, last):
+            self._widen(begin)
+            test()
+            turn(_UNKNOWN)
+            self.state = self._joined([self.state, *self.now.loop[1]])
         self.state, left = self._joined([self.state, *ends]), self.now.loop[0]
         self.now.loop, self.now.guarded, self.now.skipping, self.room = outer
         self.now.skipping = self.now.skipping or self.now.leaving
         self.now.guarded = self.now.guarded or self.now.skipping
         return left
+
+    def _widen(self, begin) -> None:
+        """Stands for every later turn: a list that changed may give any value it ever held."""
+        now, self.state = self.state, self._joined([begin, self.state])
+        for place, held in [*self.state.items()]:
+            if place.kind == "list" or held == now[place]:
+                continue
+            self.state[place] = held = dict(held)
+            for name, value in held.items():
+                items = isinstance(value, _OneOf) and self._items(value)
+                if items and value != now[place].get(name):
+                    held[name] = self._list(items.values, False, False)
 
     def _value(self, node):
         self._step()
