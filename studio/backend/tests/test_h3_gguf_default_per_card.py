@@ -202,6 +202,21 @@ def test_a_reference_file_on_the_disk_is_used_too(pc, monkeypatch, held, want):
     assert want in _marked(FILES)
 
 
+def test_a_plain_q2_k_on_the_disk_does_not_save_the_download(pc, monkeypatch):
+    import huggingface_hub
+
+    pc(backend = "cuda")
+    ref_q2, text_q2 = "minimax_h3_ref2va_pruned-Q2_K.gguf", "minimax_h3_fl2va_pruned-Q2_K.gguf"
+    names = [*FILES, ref_q2, text_q2]
+    monkeypatch.setattr(huggingface_hub.HfApi, "list_repo_files", lambda self, *a, **k: list(names))
+    assert _marked(names, (ref_q2, text_q2)) == _marked(names)
+    monkeypatch.setattr(gd, "_cached_names", lambda _repo: [ref_q2, text_q2])
+    assert gd.resolve_default_video_gguf(REPO, h3_task = "ref2va") == REF_Q3
+    ud_q2 = "minimax_h3_fl2va_pruned-UD-Q2_K_XL.gguf"
+    assert gd.h3_default_file([*names, ud_q2], "fl2va", REPO, [ref_q2, text_q2, ud_q2]) == ud_q2
+    assert gd.h3_default_file([ref_q2, text_q2], "ref2va", REPO) == ref_q2
+
+
 def test_other_repos_read_neither_hardware_nor_disk(monkeypatch):
     def _never(*_a, **_k):
         raise AssertionError("read for another repo")
