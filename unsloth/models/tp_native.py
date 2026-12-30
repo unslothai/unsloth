@@ -9317,7 +9317,11 @@ def _tp_refuse_split_groups(trainer, dp_size):
         )
 
 
-def _tp_grpo_eval_batch(trainer, dp_size):
+def _tp_grpo_eval_batch(
+    trainer,
+    dp_size,
+    raise_default = False,
+):
     """TRL checks eval batches against world size, but tp peers share rows: each rank must hold whole groups."""
     args = trainer.args
     if (
@@ -9356,6 +9360,21 @@ def _tp_grpo_eval_batch(trainer, dp_size):
     if requested and whole <= requested:
         setattr(args, field, whole)
         return
+    strategy = getattr(args, "eval_strategy", "no")
+    strategy = getattr(strategy, "value", strategy)
+    if raise_default and field == "per_device_eval_batch_size":
+        from .rl_config_compat import _init_default
+        size = getattr(args, field)
+        if size == _init_default(
+            type(args), field
+        ):  # too small for a group: raised, as on one card
+            if strategy != "no" and getattr(args, "process_index", 0) == 0:
+                print(
+                    f"Unsloth: Evaluation compares all {generations} answers of a prompt, so `{field}` changes "
+                    f"from {size} to {whole}."
+                )
+            setattr(args, field, whole)
+            return
 
     def message():
         size = getattr(args, field)
@@ -9366,11 +9385,7 @@ def _tp_grpo_eval_batch(trainer, dp_size):
             f"{' * dp under split_batches' if split else ''}) to keep whole prompt groups on each rank."
         )
 
-    strategy = getattr(args, "eval_strategy", "no")
-    if (
-        getattr(trainer, "eval_dataset", None) is not None
-        and getattr(strategy, "value", strategy) != "no"
-    ):
+    if getattr(trainer, "eval_dataset", None) is not None and strategy != "no":
         raise ValueError(message())
     get_sampler = trainer._get_eval_sampler
 
@@ -9395,8 +9410,10 @@ def _tp_before_loaders(trainer, dp_size, share_vllm):
         if trainer.__dict__.get("_unsloth_tp_shared_vllm") and not trainer.__dict__.get(
             "_unsloth_tp_vllm_eval_checked"
         ):
-            trainer.__dict__["_unsloth_tp_vllm_eval_checked"] = True
-            _tp_grpo_eval_batch(trainer, dp_size)
+            _tp_grpo_eval_batch(trainer, dp_size, raise_default = True)
+            trainer.__dict__["_unsloth_tp_vllm_eval_checked"] = (
+                True  # only once it passed: train() may be retried
+            )
 
     for name in ("get_eval_dataloader", "get_test_dataloader"):
         get_loader = getattr(trainer, name, None)
