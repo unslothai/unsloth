@@ -823,6 +823,16 @@ def _files_written_since(folder, before):
     return sorted(glob.escape(rel) for rel, stamp in after.items() if before.get(rel) != stamp)
 
 
+def _one_process_writes(fn):
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        from ..save import _ddp_export_once
+        return _ddp_export_once("save_pretrained_gguf")(fn)(self, *args, **kwargs)
+
+    return wrapper
+
+
+@_one_process_writes
 def _save_pretrained_gguf(
     self,
     save_directory,

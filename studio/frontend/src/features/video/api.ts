@@ -26,6 +26,7 @@ export interface VideoResolvedControl {
 export interface VideoGenerationDefaults {
   steps: number;
   guidance: number;
+  from_lora?: boolean;
   num_frames: number;
   fps: number;
   fps_range?: [number, number] | null;
@@ -382,7 +383,7 @@ export async function loadVideoModel(body: VideoLoadRequest): Promise<VideoStatu
 export async function getVideoDownloadPlan(
   body: VideoLoadRequest,
 ): Promise<DiffusionDownloadPlan> {
-  return parseJson(
+  return parseLoadJson(
     await authFetch("/api/inference/video/download-plan", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -506,8 +507,16 @@ export async function setGalleryVideoFlags(
   );
 }
 
-export async function deleteGalleryVideo(id: string, keepalive = false): Promise<void> {
-  const res = await authFetch(`/api/inference/video/gallery/${id}`, { method: "DELETE", keepalive });
+export async function deleteGalleryVideo(
+  id: string,
+  keepalive = false,
+  scope?: "archive",
+): Promise<void> {
+  const query = scope === "archive" ? "?archived_only=true" : "";
+  const res = await authFetch(
+    `/api/inference/video/gallery/${id}${query}`,
+    { method: "DELETE", keepalive },
+  );
   if (!res.ok && res.status !== 404) throw new Error(await readFastApiError(res));
 }
 

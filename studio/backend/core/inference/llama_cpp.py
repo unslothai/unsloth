@@ -6918,6 +6918,7 @@ class _AsAutoPlan(Exception):
         max_ctx: int = 0,
         # What the user's own plan got from the Hub, so that no plan asks twice.
         fetched: Optional[dict[str, Any]] = None,
+        load_note: str = "",
     ):
         super().__init__(tries)
         self.own = own
@@ -6925,6 +6926,7 @@ class _AsAutoPlan(Exception):
         self.lacks = lacks
         self.max_ctx = max_ctx
         self.fetched = fetched
+        self.load_note = load_note
 
     @property
     def now(self) -> Optional[_AsAutoTry]:
@@ -13218,6 +13220,7 @@ _GEMMA12_DRAFT_FLOOR_ENV = "UNSLOTH_GEMMA12_DRAFT_FLOOR"
 _PARK_WIDE_ENV = "UNSLOTH_PARK_WIDER_SHARE"
 # Also where the user chose MTP, its draft length or a micro-batch: the assistant starts with one row per slot there too.
 _GEMMA_CHOSEN_MTP_CTX_ENV = "UNSLOTH_GEMMA_CHOSEN_MTP_CTX"
+_GEMMA_CHOSEN_MTP_NGRAM_CTX_ENV = "UNSLOTH_GEMMA_CHOSEN_MTP_NGRAM_CTX"
 
 
 def _gemma_shared_mtp_n_ubatch(
@@ -23558,6 +23561,11 @@ _WINDOWS_SCHED_COMMIT_MIB = 768
 _WINDOWS_SCHED_CACHE_COMMIT_MIB = 3840
 
 
+def _windows_manages_pagefile() -> bool:
+    pagefile = _windows_pagefile_state()
+    return pagefile is not None and pagefile.mode == "system"
+
+
 def _windows_commit_plan_on(env: Optional[Mapping[str, str]] = None) -> bool:
     """NVIDIA only (Radeon was not measured), and not while the page file's growth is unknown."""
     if (
@@ -24253,6 +24261,10 @@ _PAGEABLE_OVERRIDE_NOTE = (
     " This model was set to load without memory mapping, which reads every byte into "
     "RAM up front and cannot complete at this size, so Unsloth loaded it with memory "
     "mapping instead."
+)
+_COMMIT_MAPPED_NOTE = (
+    " This model was set to load without memory mapping, but Windows has too little memory left for "
+    "that (RAM plus page file), so Unsloth loaded it with memory mapping instead."
 )
 # Page-locking weights past the RAM left is an OOM kill, so the lock goes.
 _PAGEABLE_LOCK_DROPPED_NOTE = (
@@ -36138,17 +36150,19 @@ class LlamaCppBackend:
         self,
         cmd: list[str],
         gpus: Iterable[tuple],
-        env: Mapping[str, str],
-        refusal: Callable[[list[str]], Optional[str]],
+        env: dict,
+        refusal: Callable[[list[str], Mapping[str, str]], Optional[str]],
         *,
         avail_mib: Optional[int] = None,
         auto_unmapped: bool = False,
+        own_ctx: bool = True,
+        own_cache_ram: bool = True,
         commit_gap_mib: int = 0,
         card_mib: Optional[Mapping[int, int]] = None,
         shared_gpu_ids: Iterable[int] = (),
         integrated_gpu_ids: Iterable[int] = (),
     ) -> tuple[Optional[list[str]], str]:
-        """(argv with a q8_0 KV cache, notice) or (None, advice); commit_gap_mib: free card memory the rows lack."""
+        """(argv that fits, notice) or (None, advice); commit_gap_mib: free card memory the rows lack."""
         room = self._windows_commit_room_mib()
         raw = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
         if room is None or not str(raw or "").isdigit():
@@ -36164,8 +36178,24 @@ class LlamaCppBackend:
         if avail_mib is None:
             avail_mib = self._available_system_memory_mib()
 
-        def price(argv: list[str], rows: Iterable[tuple] = gpus) -> Optional[tuple[int, int]]:
-            # Free memory here is already net of other programs and the commit gap.
+        # An expert cache can copy or page-lock what it maps, so mapped launches drop Studio's own.
+        mapped, mapped_env = self._drop_moe_cache(cmd), dict(env)
+        mapped, changed = (
+            (cmd, [])
+            if _moe_cache_on(mapped, env)
+            else force_pageable_load(mapped, mapped_env, auto_unmapped = auto_unmapped)
+        )
+        mapped_mib = (
+            self._windows_sched_commit_mib(False)
+            + _MOE_CACHE_COPY_SERVER_EXTRA_MIB.get(getattr(self, "_architecture", None) or "", 0)
+            + _HOST_RAM_HEADROOM_MIB
+        )
+
+        def price(
+            argv: list[str],
+            env: Mapping[str, str],
+            rows: Iterable[tuple] = gpus,
+        ) -> Optional[tuple[int, int]]:
             hidden = getattr(self, "_amd_others_fit_mib", 0) + commit_gap_mib
             target = fit_target_margin_in(argv, env) if hidden else None
             if target is not None and target > hidden:
@@ -36181,64 +36211,106 @@ class LlamaCppBackend:
                 price_displaced = True,
             )
 
-        def need_mib(priced: tuple[int, int]) -> int:
-            return sum(priced) // 1024**2 + sidecar_mib + _WINDOWS_SERVER_COMMIT_MIB
+        def need_mib(priced: tuple[int, int], env: Mapping[str, str]) -> int:
+            beside = mapped_mib if env is mapped_env else 0
+            return sum(priced) // 1024**2 + sidecar_mib + _WINDOWS_SERVER_COMMIT_MIB + beside
 
         def in_ram(priced: tuple[int, int]) -> bool:
             return self._windows_host_commit_refusal_message(priced[0], avail_mib, None) is None
 
-        def fits(argv: list[str]) -> bool:
-            priced = price(argv)
+        def fits(argv: list[str], env: Mapping[str, str]) -> bool:
+            priced = price(argv, env)
             return (
                 priced is not None
-                and need_mib(priced) <= room
+                and need_mib(priced, env) <= room
                 and in_ram(priced)
-                and refusal(argv) is None
+                and refusal(argv, env) is None
             )
 
-        def over_mib(argv: list[str]) -> int:
-            priced = price(argv)
-            return 0 if priced is None else need_mib(priced) - room
+        def over_mib(argv: list[str], env: Mapping[str, str]) -> int:
+            priced = price(argv, env)
+            return 0 if priced is None else need_mib(priced, env) - room
 
-        def starts(argv: list[str]) -> bool:
-            return refusal(argv) is None and over_mib(argv) <= _WINDOWS_COMMIT_CLEARLY_OVER_MIB
+        def kept(argv: list[str], env: Mapping[str, str]) -> list[str]:
+            cap = _commit_cache_ram_mib(-over_mib(argv, env))
+            raw = _last_flag_value(argv, _CACHE_RAM_FLAGS)
+            now = int(raw) if str(raw or "").isdigit() else _LLAMA_CACHE_RAM_DEFAULT_MIB
+            if own_cache_ram or raw == "auto" or now <= cap:
+                return argv
+            if raw is None:
+                argv = [*argv, "--cache-ram", str(cap)]
+                self._sized_cache_ram_flags = argv[-2:]
+                return argv
+            at = max(i for i, a in enumerate(argv) if a in _CACHE_RAM_FLAGS)
+            self._sized_cache_ram_flags = [argv[at], str(cap)]
+            return [*argv[: at + 1], str(cap), *argv[at + 2 :]]
 
-        if starts(cmd):
+        over = over_mib(cmd, env)
+        refused = refusal(cmd, env) is not None
+        if over <= _WINDOWS_COMMIT_CLEARLY_OVER_MIB and not refused:
             return None, ""
-        launches = [cmd]
         typed = _extra_args_set_any_flag(cmd, _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS) or any(
             env.get(name) for name in ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V")
         )
         # llama.cpp cannot start a quantized KV cache with a tensor split or odd head sizes.
-        # Beside another model the refusal stands: the load loop frees that model, which can keep f16.
-        if (
-            _kv_step_enabled()
+        q8 = (
+            ["--cache-type-k", _KV_STEP_TYPES[0], "--cache-type-v", _KV_STEP_TYPES[0]]
+            if _kv_step_enabled()
             and not typed
-            and not self._other_servers_running()
             and _flash_attn_enabled_from_args(cmd, env = env)
             and _kv_offload_from_args(cmd, env = env)
             and _extra_args_split_mode(cmd, env) != "tensor"
             and self._kv_step_head_dims_ok()
-        ):
-            q8 = _KV_STEP_TYPES[0]
-            launches.append([*cmd, "--cache-type-k", q8, "--cache-type-v", q8])
-            if fits(launches[-1]):
-                logger.info(
-                    "KV cache set to q8_0: with f16 this launch needs %d MiB more than the %d MiB of RAM "
-                    "plus page file that Windows has left, with q8_0 it leaves %d MiB.",
-                    over_mib(cmd),
-                    room,
-                    -over_mib(launches[-1]),
-                )
-                return launches[-1], (
-                    f" The {ctx:,}-token context does not fit with an f16 KV cache, so the KV cache was "
-                    "set to q8_0; long-context generation is slower."
-                )
+            else []
+        )
+        q8_note = (
+            f" The {ctx:,}-token context does not fit with an f16 KV cache, so the KV cache was "
+            "set to q8_0; long-context generation is slower."
+        )
+        # Mapping comes last: mapped prompts read at 0.4 to 0.5 of the speed (RTX 5090, 6 GB used).
+        steps = [([*cmd, *q8], env, q8_note)] if q8 else []
+        if changed:
+            steps.append((mapped, mapped_env, _COMMIT_MAPPED_NOTE))
+            if q8:
+                steps.append(([*mapped, *q8], mapped_env, _COMMIT_MAPPED_NOTE + q8_note))
+        # Beside another model the refusal stands: the load loop frees that model, which can keep the settings.
+        if self._other_servers_running():
+            steps = []
+
+        def step_for(size: Sequence[str], refused: bool) -> Optional[tuple]:
+            """The first step that fits; one that drops the user's load mode is tried only where the load is refused."""
+            for argv, argv_env, notice in steps:
+                if (refused or argv_env is env) and fits([*argv, *size], argv_env):
+                    return argv, argv_env, notice
+            return None
+
+        step = step_for((), refused) if refused or own_ctx else None
+        if step is not None:
+            argv, argv_env, notice = step
+            logger.info(
+                "%s: as planned this launch needs %d MiB more than the %d MiB of RAM plus page file that "
+                "Windows has left, now it leaves %d MiB.",
+                " and ".join(
+                    (["memory-mapped"] if argv_env is mapped_env else [])
+                    + (["KV cache set to q8_0"] if q8_note in notice else [])
+                ).capitalize(),
+                over,
+                room,
+                -over_mib(argv, argv_env),
+            )
+            if argv_env is mapped_env:
+                argv = kept(argv, mapped_env)
+                env.clear()
+                env.update(mapped_env)
+                self._drop_moe_cache(cmd, "Windows commit limit")
+                self._fit_load_mode_flags, self._moe_cache_flags = [], []
+            return argv, notice
         note, shorter, near = "", ctx // 2 // 256 * 256, 0
         while shorter >= _FIT_MIN_CTX:
-            again = [[*argv, "-c", str(shorter)] for argv in launches]
-            as_is = starts(again[0])
-            if fits(again[0] if as_is else again[-1]):
+            size = ["-c", str(shorter)]
+            again, stopped = [*cmd, *size], refusal([*cmd, *size], env) is not None
+            as_is = not stopped and over_mib(again, env) <= _WINDOWS_COMMIT_CLEARLY_OVER_MIB
+            if fits(again, env) if as_is else step_for(size, stopped):
                 break
             near = near or (shorter if as_is else 0)
             shorter = shorter // 2 // 256 * 256
@@ -36246,7 +36318,14 @@ class LlamaCppBackend:
         if shorter:
             note = f" A context of {shorter:,} tokens would fit."
         whole = [(row[0], max(row[1], int((card_mib or {}).get(row[0]) or 0))) for row in gpus]
-        sizes = [need_mib(p) for p in (price(argv, whole) for argv in launches) if p and in_ram(p)]
+        launches = [(cmd, env), *((argv, argv_env) for argv, argv_env, _ in steps)]
+        sizes = [
+            (need_mib(p, e), e is env)
+            for p, e in ((price(argv, e, whole), e) for argv, e in launches)
+            if p and in_ram(p)
+        ]
+        # A larger page file leaves nothing to map, unless the RAM is what refuses the launch.
+        sizes = [n for n, unmapped in sizes if unmapped] or [n for n, _ in sizes]
         need = min(sizes, default = room)
         if need > room:
             gb = math.ceil((need - room) / 1024) + 4
@@ -36259,6 +36338,15 @@ class LlamaCppBackend:
                 if managed
                 else " Or let Windows manage the page file size, or raise it"
             ) + f" by about {gb} GB, under {self._GPU_COMMIT_SETTINGS_PATH}."
+        if not refused:
+            tips = note or f" {self._WINDOWS_VIRTUAL_MEMORY_ADVICE}"
+            if changed and step_for((), True):
+                tips = f" It would fit with Mmap/Mlock set to mmap.{tips}"
+            elif not shorter:
+                tips = tips.replace(" Or let", " Let").replace(" Or raise", " Raise")
+            self._load_commit_note = (
+                f"This load needs about {over / 1024:.1f} GB more than Windows had left.{tips}"
+            )
         return None, note
 
     @staticmethod
@@ -38214,6 +38302,28 @@ class LlamaCppBackend:
             f"crash. Let Windows manage the page file size, or raise it by at least "
             f"{math.ceil(short_mib / 1024)} GiB, under {LlamaCppBackend._GPU_COMMIT_SETTINGS_PATH}."
         )
+
+    def _expert_lock_dropped_notice(self, more_gb: Optional[int], whole: bool) -> Optional[str]:
+        """whole: more_gb brings the page lock back, else it is only a lower limit."""
+        room = self._windows_commit_room_mib()
+        if room is None or not more_gb:
+            return None
+        if _windows_manages_pagefile():
+            # The room counts growth that Windows may still add, so it is not what is free now.
+            has, how = "too little RAM plus page file free", "close other programs"
+        else:
+            has = f"only {max(0, room) / 1024:.1f} GB of RAM plus page file free"
+            larger = f"{more_gb} GB larger" if whole else "larger"
+            how = (
+                f"let Windows manage the page file size, or make it {larger}, under "
+                f"{self._GPU_COMMIT_SETTINGS_PATH}"
+            )
+        gain = (
+            f"With at least {more_gb} GB more it can run faster"
+            if whole
+            else f"It needs at least {more_gb} GB more to run faster"
+        )
+        return f"This model runs slower because Windows has {has}. {gain}: {how}."
 
     @staticmethod
     def _gpu_commit_prelaunch_message(
@@ -45783,6 +45893,7 @@ class LlamaCppBackend:
         secrets: Sequence[Optional[str]] = (),
         extra_args: Optional[Sequence[str]] = None,
         commit_low_mib: Optional[int] = None,
+        commit_note: str = "",
     ) -> str:
         """Redacts every classified message, since each branch quotes untrusted child output."""
         return LlamaCppBackend._scrub_secret_values(
@@ -45796,6 +45907,7 @@ class LlamaCppBackend:
                 secrets,
                 extra_args,
                 commit_low_mib,
+                commit_note,
             ),
             secrets,
         )
@@ -45807,7 +45919,13 @@ class LlamaCppBackend:
     )
 
     @staticmethod
-    def _windows_page_file_advice(output: str, commit_low_mib: Optional[int]) -> str:
+    def _windows_page_file_advice(
+        output: str,
+        commit_low_mib: Optional[int],
+        commit_note: str = "",
+    ) -> str:
+        if commit_note:
+            return commit_note
         advice = LlamaCppBackend._WINDOWS_VIRTUAL_MEMORY_ADVICE
         failed_mib = _failed_alloc_mib(output)
         if commit_low_mib is None or not failed_mib:
@@ -45818,7 +45936,10 @@ class LlamaCppBackend:
 
     @staticmethod
     def _windows_ran_out_of_commit(
-        output: str, returncode: Optional[int], commit_low_mib: Optional[int]
+        output: str,
+        returncode: Optional[int],
+        commit_low_mib: Optional[int],
+        commit_note: str = "",
     ) -> bool:
         if sys.platform != "win32":
             return False
@@ -45826,15 +45947,21 @@ class LlamaCppBackend:
             return True
         if _WINDOWS_COMMIT_TEXT_RE.search(output):
             return True
+        # The plan already needed more than there is; an allocation of known size is judged by the commit seen.
+        planned_over = bool(commit_note) and (
+            commit_low_mib is None or not _failed_alloc_mib(output)
+        )
         # Host memory is refused only for lack of commit; a damaged file can also ask for too much.
         if _HOST_ALLOC_FAILURE_RE.search(output) or _CPP_BAD_ALLOC_RE.search(output):
-            return commit_low_mib is None or commit_low_mib < max(
-                _WINDOWS_LOAD_COMMIT_LOW_MIB, _failed_alloc_mib(output)
+            return (
+                planned_over
+                or commit_low_mib is None
+                or commit_low_mib < max(_WINDOWS_LOAD_COMMIT_LOW_MIB, _failed_alloc_mib(output))
             )
         # WDDM charges GPU memory to commit too, but a card can also simply be full.
-        return (
-            commit_low_mib is not None
-            and LlamaCppBackend._is_gpu_memory_start_failure(output)
+        return LlamaCppBackend._is_gpu_memory_start_failure(output) and (
+            planned_over
+            or commit_low_mib is not None
             and commit_low_mib
             < max(_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB, _failed_alloc_mib(output))
         )
@@ -45850,6 +45977,7 @@ class LlamaCppBackend:
         secrets: Sequence[Optional[str]] = (),
         extra_args: Optional[Sequence[str]] = None,
         commit_low_mib: Optional[int] = None,
+        commit_note: str = "",
     ) -> str:
         """The child's output is never trusted, even when it mimics Unsloth's own framing."""
         lowered = (output or "").lower()
@@ -46027,10 +46155,12 @@ class LlamaCppBackend:
                 secrets,
             )
 
-        if LlamaCppBackend._windows_ran_out_of_commit(scan_tail, returncode, commit_low_mib):
+        if LlamaCppBackend._windows_ran_out_of_commit(
+            scan_tail, returncode, commit_low_mib, commit_note
+        ):
             return LlamaCppBackend._with_startup_diagnostics(
-                "Windows ran out of virtual memory while loading the model. "
-                + LlamaCppBackend._windows_page_file_advice(scan_tail, commit_low_mib),
+                "Windows ran out of virtual memory (RAM plus page file) while loading the model. "
+                + LlamaCppBackend._windows_page_file_advice(scan_tail, commit_low_mib, commit_note),
                 output,
                 log_path,
                 secrets,
@@ -46310,7 +46440,7 @@ class LlamaCppBackend:
             return LlamaCppBackend._with_startup_diagnostics(
                 f"llama-server stopped with only {max(0, commit_low_mib) / 1024:.1f} GB of virtual "
                 "memory free, so Windows probably ran out of it. "
-                f"{LlamaCppBackend._windows_page_file_advice(scan_tail, commit_low_mib)} "
+                f"{LlamaCppBackend._windows_page_file_advice(scan_tail, commit_low_mib, commit_note)} "
                 "If that does not help, check that the GGUF file is valid.",
                 output,
                 log_path,
@@ -51084,6 +51214,8 @@ class LlamaCppBackend:
                 _rocm_pin_spare_bytes = 0
                 _moe_cache_copy_cuda = False
                 _moe_copied_bytes = 0
+                _commit_cut_cram_mib = 0
+                _ram_keeps_lock: Optional[Callable[[int], bool]] = None
                 _moe_cache_fixed_mib: Optional[int] = None
                 _moe_cache_fixed_host_bytes = 0
                 # Host peak with the routed experts as anonymous memory (llama.cpp's copy).
@@ -59989,7 +60121,16 @@ class LlamaCppBackend:
                         and not getattr(self, "_reserves_micro_batch_outputs", True)
                         and (
                             (_spec_canon_requested == "auto" and spec_draft_n_max is None)
-                            or (_gemma_chosen_ok and _spec_canon_requested == "mtp")
+                            or (
+                                _gemma_chosen_ok
+                                and (
+                                    _spec_canon_requested == "mtp"
+                                    or (
+                                        _spec_canon_requested == "mtp+ngram"
+                                        and _moe_switch(_GEMMA_CHOSEN_MTP_NGRAM_CTX_ENV) != "off"
+                                    )
+                                )
+                            )
                         )
                         and (
                             _mtp_eff_n_max == 2
@@ -62313,6 +62454,7 @@ class LlamaCppBackend:
                             )
                             if _commit_cap < _wanted:
                                 _planned_cache_ram = _commit_cap
+                                _commit_cut_cram_mib = _wanted - _commit_cap
                                 logger.info(
                                     "Prompt cache: --cache-ram %d -> %d MiB; the Windows commit limit "
                                     "(RAM plus page file) holds no more beside this load (%s=0 keeps %d).",
@@ -65152,7 +65294,7 @@ class LlamaCppBackend:
                 self._moe_cache_cache_ram_swap = None
                 # The device lookup would copy the experts or page-lock the whole mapping.
                 self._moe_cache_no_copy_env = _MOE_CACHE_DEVICE_ENV if _moe_cache_uncopied else None
-                self._load_commit_low_mib = None
+                self._load_commit_low_mib, self._load_commit_note = None, ""
                 if (
                     _moe_switch(_INKLING_LOOP_FIT_ENV) != "off"
                     and _moe_cache_candidate
@@ -65532,25 +65674,29 @@ class LlamaCppBackend:
                                 env = {**env, _MOE_CACHE_DEVICE_ENV: "0"},
                             )
                         )
+
+                        def _ram_keeps_lock(more_cram_mib: int) -> bool:
+                            if _copy_peak is None or _copy_budget is None:
+                                return False
+                            return self._rocm_expert_copy_fits(
+                                _copy_peak
+                                + more_cram_mib * 1024 * 1024
+                                - _copy_surplus
+                                - _moe_copied_bytes
+                                + _cuda_expert_pin_bytes(
+                                    _moe_copied_bytes,
+                                    self._host_memory_capacity_mib(),
+                                    _copy_budget,
+                                ),
+                                _moe_copied_bytes,
+                                _copy_budget,
+                            )
+
                         if (
                             _cuda_lookup_off
                             and _cuda_pins_mapped_experts()
                             and _copy_budget is not None
-                            and (
-                                _copy_peak is None
-                                or not self._rocm_expert_copy_fits(
-                                    _copy_peak
-                                    - _copy_surplus
-                                    - _moe_copied_bytes
-                                    + _cuda_expert_pin_bytes(
-                                        _moe_copied_bytes,
-                                        self._host_memory_capacity_mib(),
-                                        _copy_budget,
-                                    ),
-                                    _moe_copied_bytes,
-                                    _copy_budget,
-                                )
-                            )
+                            and not _ram_keeps_lock(0)
                         ):
                             # Pinned uploads are faster, so the pin goes only where RAM is too short.
                             env.setdefault(_CUDA_REGISTER_HOST_ENV, "0")
@@ -65638,11 +65784,15 @@ class LlamaCppBackend:
                         _moe_expert_bytes
                         or (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
                     )
-                    _pin_mib = _cuda_expert_pin_bytes(
-                        _pin_experts,
-                        self._host_memory_capacity_mib(),
-                        self._host_ram_budget_mib() or 0,
-                    ) // (1024 * 1024)
+
+                    def _pin_mib_with(more_ram_mib: int) -> int:
+                        return _cuda_expert_pin_bytes(
+                            _pin_experts,
+                            self._host_memory_capacity_mib(),
+                            (self._host_ram_budget_mib() or 0) + more_ram_mib,
+                        ) // (1024 * 1024)
+
+                    _pin_mib = _pin_mib_with(0)
                     _pin_cram_bytes = _prompt_cache_host_bytes(
                         None,
                         cmd,
@@ -65655,13 +65805,13 @@ class LlamaCppBackend:
                         else _pin_cram_bytes // (1024 * 1024)
                     )
 
-                    def _cram_beside_lock(pin_mib: int) -> int:
+                    def _cram_beside_lock(pin_mib: int, ram_is_free: bool = False) -> int:
                         room = _mapped_commit_spare - _LLAMA_SERVER_HOST_MIB - pin_mib
                         if room >= _MOE_PIN_SIZED_CACHE_MIN_MIB:
                             return room
                         short = (
                             _HOST_RAM_HEADROOM_MIB // 2
-                            if self._commit_refused_pin
+                            if self._commit_refused_pin or ram_is_free
                             else _HOST_RAM_HEADROOM_MIB + _ckpt_host_bytes // (1024 * 1024)
                         )
                         return _commit_cache_ram_mib(room) if room >= -short else -1
@@ -65699,10 +65849,53 @@ class LlamaCppBackend:
                             _pin_mib,
                             _pin_cram,
                         )
+                        _cache_short_mib = (
+                            _LLAMA_SERVER_HOST_MIB
+                            - _HOST_RAM_HEADROOM_MIB
+                            - _ckpt_host_bytes // (1024 * 1024)
+                            - _mapped_commit_spare
+                        )
+                        _short_of_cache = _cache_short_mib > 0
                         if (
-                            _mapped_commit_spare - _LLAMA_SERVER_HOST_MIB
-                            < -_HOST_RAM_HEADROOM_MIB - _ckpt_host_bytes // (1024 * 1024)
+                            _pin_mib >= _MOE_PIN_SIZED_CACHE_MIN_MIB
+                            # llama.cpp locks nothing with these, whatever is free.
+                            and load_mode_left_auto(cmd, env)
+                            and not _extra_args_set_any_flag(cmd, ("--no-host",))
+                            and not {"LLAMA_ARG_NO_HOST", "GGML_CUDA_NO_PINNED"} & set(env)
+                            # With more commit the prompt cache grows back first.
+                            and (_ram_keeps_lock is None or _ram_keeps_lock(_commit_cut_cram_mib))
                         ):
+                            # A prompt cache that Studio sized shrinks before the lock goes.
+                            _least_cram = (
+                                0
+                                if self._sized_cache_ram_flags[:1] == ["--cache-ram"]
+                                else _pin_cram
+                            )
+                            _frees_ram = _windows_manages_pagefile()
+                            # 1,000 MiB per GB: a size typed in as 1,000 MB per GB is enough too.
+                            _more_gb = (
+                                math.ceil(_cache_short_mib / 1000)
+                                if _short_of_cache
+                                else next(
+                                    (
+                                        gb
+                                        for gb in range(1, 65)
+                                        if _least_cram
+                                        <= _cram_beside_lock(
+                                            _pin_mib_with(1000 * gb if _frees_ram else 0)
+                                            - 1000 * gb,
+                                            _frees_ram,
+                                        )
+                                    ),
+                                    None,
+                                )
+                            )
+                            self._record_load_warning(
+                                self._expert_lock_dropped_notice(
+                                    _more_gb, whole = not _short_of_cache
+                                )
+                            )
+                        if _short_of_cache:
                             cmd = self._drop_moe_cache(cmd, "Windows commit limit")
                             self._moe_cache_flags = []
                 # Don't re-run the earlier speculative fit: it could pick a different drafter or KV type.
@@ -66767,11 +66960,11 @@ class LlamaCppBackend:
                     sys.maxsize if _pageable_note == _UNMAPPED_KEPT_NOTE else _preflight_avail_mib
                 )
 
-                def _commit_refusal(argv: list) -> Optional[str]:
+                def _commit_refusal(argv: list, child_env: Mapping[str, str]) -> Optional[str]:
                     return self._windows_host_commit_refusal(
                         argv,
                         _reachable_gpus,
-                        env,
+                        child_env,
                         child_has_no_gpu = _child_has_no_gpu
                         and (not _cpu_build or bool(_unusable_gpus)),
                         avail_mib = _commit_avail_mib,
@@ -66780,7 +66973,13 @@ class LlamaCppBackend:
                         integrated_gpu_ids = _vulkan_igpu_ids,
                     )
 
-                _win_commit_msg = _commit_refusal(cmd)
+                _win_commit_msg = _commit_refusal(cmd, env)
+                _commit_load_note = ""
+                if _as_auto_trial and _as_auto_try.auto_load and _as_auto.load_note:
+                    self._last_load_warning = (
+                        f"{self._last_load_warning or ''}{_as_auto.load_note}".strip()
+                    )
+                # From the intent: a trial of Auto's launch leaves the user's context out of the plan.
                 _typed_ctx = parse_ctx_override(intent.extra_args) or intent.n_ctx or 0
                 # An auto-derived context already has its own reserve: only a refusal changes it.
                 _own_ctx = (
@@ -66789,27 +66988,44 @@ class LlamaCppBackend:
                     and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == str(_typed_ctx)
                     and not (_as_auto_trial and _typed_kv)
                 )
-                if not _child_has_no_gpu and (_win_commit_msg or _own_ctx):
-                    _q8_cmd, _advice = self._windows_commit_way_out(
+                if not _child_has_no_gpu:
+                    _late_cmd, _advice = self._windows_commit_way_out(
                         cmd,
                         _reachable_gpus,
                         env,
                         _commit_refusal,
                         avail_mib = _commit_avail_mib,
                         auto_unmapped = _launch_auto_unmapped,
+                        own_ctx = _own_ctx,
+                        own_cache_ram = cache_ram is not None
+                        or _extra_args_set_any_flag(
+                            extra_args, _CACHE_RAM_FLAGS | {"-cdisk", "--cache-disk"}
+                        )
+                        or any(
+                            str(env.get(name) or "").strip()
+                            for name in ("LLAMA_ARG_CACHE_RAM", "LLAMA_ARG_CACHE_DISK")
+                        )
+                        or not server_caps.get("supports_cache_ram"),
                         commit_gap_mib = _windows_commit_gap_mib,
                         card_mib = _probed_total_by_idx,
                         shared_gpu_ids = _shared_gpu_ids,
                         integrated_gpu_ids = _vulkan_igpu_ids,
                     )
-                    if _q8_cmd is not None:
-                        cmd, _win_commit_msg = _q8_cmd, None
-                        self._effective_cache_type_kv = _KV_STEP_TYPES[0]
-                        self._cache_type_kv_auto_stepped = True
-                        if not _typed_kv:
-                            self._last_load_warning = (
-                                f"{self._last_load_warning or ''}{_advice}".strip()
-                            )
+                    if _late_cmd is not None:
+                        if _effective_main_cache_types(_late_cmd, env) != (
+                            _effective_main_cache_types(cmd, env)
+                        ):
+                            self._effective_cache_type_kv = _KV_STEP_TYPES[0]
+                            self._cache_type_kv_auto_stepped = True
+                        cmd, _win_commit_msg = _late_cmd, None
+                        _warned = self._last_load_warning or ""
+                        if _COMMIT_MAPPED_NOTE in _advice:
+                            _commit_load_note = _COMMIT_MAPPED_NOTE
+                            _warned = _warned.replace(_UNMAPPED_KEPT_NOTE, "")
+                            _advice = _COMMIT_MAPPED_NOTE if _typed_kv else _advice
+                        elif _typed_kv:
+                            _advice = ""
+                        self._last_load_warning = f"{_warned}{_advice}".strip() or None
                         self._record_memory_state(cmd, env)
                         _mem_policy_for_cmd = _snapshot_policy_for_cmd()
                     elif _win_commit_msg:
@@ -68314,6 +68530,7 @@ class LlamaCppBackend:
                                         ),
                                         max_ctx = int(max_available_ctx or 0),
                                         fetched = _fetched,
+                                        load_note = _commit_load_note,
                                     )
                                 )
                             elif _as_auto_trial and not _as_auto.starts(
@@ -69053,6 +69270,7 @@ class LlamaCppBackend:
                             (self._api_key,),
                             _without_studio_lora(extra_args, gguf_lora_path),
                             commit_low_mib = self._load_commit_low_mib,
+                            commit_note = self._load_commit_note,
                         )
                         if _sched_abort_seen:
                             LlamaCppBackend._record_sched_reserve_abort(binary, _abort_memo_model)
@@ -69591,6 +69809,7 @@ class LlamaCppBackend:
                                         probe_integrated_cuda = False,
                                         extra_args = cmd,
                                         env = env,
+                                        integrated_gpu_ids = _vulkan_igpu_ids,
                                     ),
                                 ),
                             )
@@ -69814,6 +70033,7 @@ class LlamaCppBackend:
                                 (self._api_key,),
                                 _without_studio_lora(extra_args, gguf_lora_path),
                                 commit_low_mib = self._load_commit_low_mib,
+                                commit_note = self._load_commit_note,
                             )
                         )
 
@@ -70380,6 +70600,7 @@ class LlamaCppBackend:
                                             (self._api_key,),
                                             _without_studio_lora(extra_args, gguf_lora_path),
                                             commit_low_mib = self._load_commit_low_mib,
+                                            commit_note = self._load_commit_note,
                                         )
                                     )
                         elif _projector_memory and _paravirtual_mmproj_pinnable(server_caps):
@@ -70395,6 +70616,7 @@ class LlamaCppBackend:
                                     (self._api_key,),
                                     _without_studio_lora(extra_args, gguf_lora_path),
                                     commit_low_mib = self._load_commit_low_mib,
+                                    commit_note = self._load_commit_note,
                                 )
                             )
 
@@ -70647,6 +70869,7 @@ class LlamaCppBackend:
                                             self._start_failure_output(),
                                             _retry_rc,
                                             self._load_commit_low_mib,
+                                            self._load_commit_note,
                                         ):
                                             _raise_terminal_load_failure(
                                                 self._gpu_init_crash_message(binary)
@@ -70662,6 +70885,7 @@ class LlamaCppBackend:
                                         (self._api_key,),
                                         _without_studio_lora(extra_args, gguf_lora_path),
                                         commit_low_mib = self._load_commit_low_mib,
+                                        commit_note = self._load_commit_note,
                                     )
                                     if _finish_cancelled_health_wait(
                                         "Load cancelled during the text-only recovery"
@@ -70703,6 +70927,7 @@ class LlamaCppBackend:
                                     (self._api_key,),
                                     _without_studio_lora(extra_args, gguf_lora_path),
                                     commit_low_mib = self._load_commit_low_mib,
+                                    commit_note = self._load_commit_note,
                                 )
                             )
 
@@ -74374,6 +74599,7 @@ class LlamaCppBackend:
         )
 
     _load_commit_low_mib: Optional[int] = None
+    _load_commit_note: str = ""
 
     def _note_load_commit(self) -> None:
         if sys.platform != "win32":

@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { type Element, jsxRuntime, open, react, zustandCreate } from "./component-view.ts";
+import { keepUnchanged } from "../../src/lib/keep-unchanged.ts";
 import * as lastPrompt from "../../src/lib/last-prompt.ts";
 import ts from "./typescript.mjs";
 
@@ -195,6 +196,7 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
     "@/features/library/store": withPlain({ useLibraryStore: create(() => ({ items: [], refresh: async () => {} })) }),
     "@/lib/gallery-flags": { subscribeGalleryChanged: () => () => {} },
     "@/lib/model-lifecycle-events": withPlain({ subscribeModelLifecycle: () => () => {}, subscribeModelDeleted: () => () => {} }),
+    "@/lib/keep-unchanged": { keepUnchanged },
     "@/lib/last-prompt": lastPrompt,
     "@/lib/toast": { toast },
     "@/lib/model-error-message": { modelErrorParts: (summary: string) => ({ summary }) },

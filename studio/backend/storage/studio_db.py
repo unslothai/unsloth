@@ -3433,6 +3433,11 @@ SIDEBAR_ROWS_MAX_LIMIT = 200
 
 _SIDEBAR_ROW_ID_SQL = "COALESCE(NULLIF(pair_id, ''), id)"
 _SIDEBAR_ACTIVITY_SQL = "COALESCE(updated_at, created_at)"
+# Every thread of the row ids in a JSON list, found by index. Takes the list twice.
+_SIDEBAR_ROW_THREADS_SQL = (
+    "(pair_id IN (SELECT value FROM json_each(?))"
+    " OR (COALESCE(pair_id, '') = '' AND id IN (SELECT value FROM json_each(?))))"
+)
 
 
 class SidebarCursorError(ValueError):
@@ -3479,33 +3484,54 @@ def list_chat_sidebar_rows(
 ) -> dict:
     position = decode_sidebar_cursor(cursor, sort) if cursor else None
 
+    if now_ms is None:
+        now_ms = int(time.time() * 1000)
+    asleep_sql = "(sleep_event IS NOT NULL OR COALESCE(sleep_until, 0) > ?)"
+
     filters: list[str] = []
     filter_values: list[object] = []
+    # The only rows a listing by id, project or sleep can hold, so it does not group every chat.
+    # Whole rows: a pair takes its title and project from its newest pane.
+    held: list[tuple[str, list[object]]] = []
     if include_ids is not None:
         # Matches row or member ids; only panes on this side of the archive filter count.
-        filters.append(
-            "(rows.row_id IN (SELECT value FROM json_each(?)) OR rows.row_id IN ("
-            f"SELECT {_SIDEBAR_ROW_ID_SQL} FROM chat_threads WHERE id IN (SELECT value FROM json_each(?))"
-            " AND (COALESCE(archived, 0) <> 0) = ?))"
+        held.append(
+            (
+                "SELECT value AS row_id FROM json_each(?) UNION "
+                f"SELECT {_SIDEBAR_ROW_ID_SQL} FROM chat_threads WHERE id IN (SELECT value FROM json_each(?))"
+                " AND (COALESCE(archived, 0) <> 0) = ?",
+                [json.dumps(include_ids), json.dumps(include_ids), 1 if archived else 0],
+            )
         )
-        filter_values += [json.dumps(include_ids), json.dumps(include_ids), 1 if archived else 0]
     if exclude_ids:
         filters.append("rows.row_id NOT IN (SELECT value FROM json_each(?))")
         filter_values.append(json.dumps(exclude_ids))
     if project_id is not None:
+        held.append(
+            (
+                f"SELECT {_SIDEBAR_ROW_ID_SQL} AS row_id FROM chat_threads WHERE project_id = ?",
+                [project_id],
+            )
+        )
         filters.append("rows.project_id = ?")
         filter_values.append(project_id)
     if unfiled_only:
         filters.append("rows.project_id IS NULL")
     # Sleep is decided at read time; archived lists show every archived chat.
     if not archived:
+        if sleeping:
+            held.append(
+                (
+                    f"SELECT {_SIDEBAR_ROW_ID_SQL} AS row_id FROM chat_threads WHERE {asleep_sql}",
+                    [now_ms],
+                )
+            )
         filters.append("rows.asleep = ?")
         filter_values.append(1 if sleeping else 0)
-    if now_ms is None:
-        now_ms = int(time.time() * 1000)
 
     # Last occurrence wins, as `new Map(order.map((id, i) => [id, i]))` does.
     ranks_json = json.dumps(manual_order or []) if sort == "manual" else "[]"
+    held_sql = f" AND {_SIDEBAR_ROW_THREADS_SQL}" * len(held)
     base = f"""
         WITH members AS (
             SELECT {_SIDEBAR_ROW_ID_SQL} AS row_id,
@@ -3517,8 +3543,7 @@ def list_chat_sidebar_rows(
                    NULLIF(modified_at, 0) AS modified_at,
                    CASE WHEN COALESCE(forked_from_thread_id, '') <> '' THEN 1 ELSE 0 END AS is_fork,
                    CASE WHEN COALESCE(scheduled_task_id, '') <> '' THEN 1 ELSE 0 END AS is_scheduled,
-                   CASE WHEN sleep_event IS NOT NULL OR COALESCE(sleep_until, 0) > ?
-                        THEN 1 ELSE 0 END AS asleep,
+                   CASE WHEN {asleep_sql} THEN 1 ELSE 0 END AS asleep,
                    sleep_until,
                    sleep_event,
                    rowid AS member_rowid,
@@ -3527,7 +3552,7 @@ def list_chat_sidebar_rows(
                        ORDER BY {_SIDEBAR_ACTIVITY_SQL} DESC, created_at DESC, rowid ASC
                    ) AS member_rank
             FROM chat_threads
-            WHERE (COALESCE(archived, 0) <> 0) = ?
+            WHERE (COALESCE(archived, 0) <> 0) = ?{held_sql}
         ),
         rows AS (
             SELECT row_id,
@@ -3564,14 +3589,12 @@ def list_chat_sidebar_rows(
             {"WHERE " + " AND ".join(filters) if filters else ""}
         )
     """
-    base_values: list[object] = [now_ms, 1 if archived else 0, ranks_json, *filter_values]
-
-    page_values = list(base_values)
+    page_values: list[object] = []
     if sort == "updated":
         where = ""
         if position is not None:
             where = "WHERE (updated_at, lead_created_at, -lead_rowid) < (?, ?, ?)"
-            page_values += [position["u"], position["c"], -position["r"]]
+            page_values = [position["u"], position["c"], -position["r"]]
         page_sql = (
             f"{base} SELECT * FROM (SELECT *, COUNT(*) OVER () AS total FROM eligible) {where} "
             "ORDER BY updated_at DESC, lead_created_at DESC, lead_rowid ASC LIMIT ?"
@@ -3584,12 +3607,19 @@ def list_chat_sidebar_rows(
             "ORDER BY manual_rank IS NOT NULL, manual_rank ASC, updated_at DESC, lead_created_at DESC, lead_rowid ASC "
             "LIMIT ? OFFSET ?"
         )
-        page_values += [limit + 1, offset]
+        page_values = [limit + 1, offset]
 
     conn = get_connection()
     try:
         conn.execute("BEGIN")
-        page = conn.execute(page_sql, page_values).fetchall()
+        held_values: list[object] = []
+        for sql, values in held:
+            row_ids = json.dumps(
+                [row["row_id"] for row in conn.execute(sql, values) if row["row_id"]]
+            )
+            held_values += [row_ids, row_ids]
+        base_values = [now_ms, 1 if archived else 0, *held_values, ranks_json, *filter_values]
+        page = conn.execute(page_sql, [*base_values, *page_values]).fetchall()
         if page:
             total = page[0]["total"]
         else:
@@ -3603,11 +3633,7 @@ def list_chat_sidebar_rows(
                 f"""
                 SELECT id, {_SIDEBAR_ROW_ID_SQL} AS row_id, NULLIF(model_id, '') AS model_id, title
                 FROM chat_threads
-                WHERE (COALESCE(archived, 0) <> 0) = ?
-                  AND (
-                      pair_id IN (SELECT value FROM json_each(?))
-                      OR (COALESCE(pair_id, '') = '' AND id IN (SELECT value FROM json_each(?)))
-                  )
+                WHERE (COALESCE(archived, 0) <> 0) = ? AND {_SIDEBAR_ROW_THREADS_SQL}
                 ORDER BY {_SIDEBAR_ACTIVITY_SQL} DESC, created_at DESC, rowid ASC
                 """,
                 (1 if archived else 0, row_ids, row_ids),
@@ -3899,12 +3925,25 @@ def delete_chat_threads_in(conn: sqlite3.Connection, ids: list[str]) -> tuple[li
     return active_research_run_ids, active_chat_run_ids
 
 
-def delete_chat_threads_with_active_runs(ids: list[str]) -> tuple[list[str], list[str]]:
+class ChatNotArchivedError(RuntimeError):
+    """An archived-only delete was refused; nothing was deleted."""
+
+
+def delete_chat_threads_with_active_runs(
+    ids: list[str], *, archived_only: bool = False
+) -> tuple[list[str], list[str]]:
     if not ids:
         return [], []
     conn = get_connection(_CONTENDED_BUSY_TIMEOUT_SECONDS)
     try:
         conn.execute("BEGIN IMMEDIATE")
+        if archived_only and any(
+            conn.execute(
+                "SELECT 1 FROM chat_threads WHERE id = ? AND COALESCE(archived, 0) = 0", (id,)
+            ).fetchone()
+            for id in ids
+        ):
+            raise ChatNotArchivedError("This chat was taken out of the archive, so it was kept.")
         active = delete_chat_threads_in(conn, ids)
         _load_chat_pins_in_conn(conn, repair = True, remember_removed = True)
         conn.commit()
