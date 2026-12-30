@@ -3864,24 +3864,23 @@ def _mixed_dtype_linear(x, W, bias):
     return _FrozenUpcastLinear.apply(x, W, bias)
 
 
-# "0" adds every LoRA to the rounded base product, on one GPU too (unsloth_zoo's PEFT forward reads the same variable).
 _TP_LORA_FIRST = os.environ.get("UNSLOTH_LORA_FIRST_PEFT", "1") != "0"
 
 
 class _Shard:
-    """This rank's part of a packed layer, as its kernels read it; a SimpleNamespace would break compiled blocks."""
+    """A plain class: a SimpleNamespace here breaks compiled blocks."""
 
     bias = None
 
 
 def _tp_lora_first(self, base, W, x, bias, rows):
-    """This rank's base + LoRA product, rounded once as on one GPU; None: the base output is rounded before the LoRA."""
     utils = sys.modules.get("unsloth.kernels.utils")
     lora_A = self._modules.get("lora_A")
     if (
         not _TP_LORA_FIRST
         or not getattr(utils, "LORA_FUSED_PASSES", True)
         or lora_A is None
+        or base._modules.get("weight_fake_quantizer") is not None
         or getattr(self, "disable_adapters", True)
         or getattr(self, "merged", False)
         or x.dim() < 2
@@ -3903,6 +3902,7 @@ def _tp_lora_first(self, base, W, x, bias, rows):
     local, packed = _local_base(base), False
     if local is not None:
         packed = True
+        local.training = self.training
         add = getattr(local, "_unsloth_lora_add", None)
         add = None if add is None else add(x2)
     elif "_unsloth_tp_packed4" in base.__dict__:
