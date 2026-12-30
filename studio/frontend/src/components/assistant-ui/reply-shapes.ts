@@ -105,7 +105,7 @@ export type TableNumbers = {
 const NUMBER_HEADER = /(?:^|[\s_-])(?:ids?|uuid|no\.|nr\.?|n[°º]\.?)$|[#№]$|^(?:编号|編號|序号|序號|番号|번호)$/i;
 const CAMEL_CASE_ID = /[a-z]I[dD]$/;
 const MONTH_AND_YEAR = /^\d{1,2}\.\d{4}$/;
-const ID_DIGITS = /^(?:0\d+|\d{9,})$/;
+const IDENTIFIER = /^(?:account|phone|telephone|serial|tracking|invoice|order|ticket)(?: number)?$/i;
 const PANEL_SERIES = 4;
 const PANEL_RANGE = 10;
 
@@ -140,7 +140,8 @@ export function chartOf(table: Element, locale: string): TableNumbers | null {
   const areIds = (at: number) =>
     NUMBER_HEADER.test(names[at]) ||
     CAMEL_CASE_ID.test(names[at]) ||
-    columns[at].some((text) => ID_DIGITS.test(asciiDigits(text)));
+    columns[at].some((text) => /^0\d+$/.test(asciiDigits(text))) ||
+    (IDENTIFIER.test(names[at]) && columns[at].every((text) => /^\d+$/.test(asciiDigits(text))));
   const areYears = (at: number) =>
     columns[at].every((text) => /^\d{4}$/.test(asciiDigits(text))) &&
     numbers[at]?.values.every((value) => isYearNumber(value, locale)) === true;

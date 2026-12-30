@@ -1110,6 +1110,9 @@ _OLLAMA_RENDERERS_WITH_A_PROMPT = frozenset(
 _GO_SYSTEM = r"[$.](?=\w*system)\w+"
 _MAX_GO_BLOCKS = 100
 _GO_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"?|`[^`]*`?')
+_CONTROL_TOKEN_RE = re.compile(
+    r"<\|[\w.-]+\|>|</?s>|<</?SYS>>|\[/?(?:INST|SYS|SYSTEM_PROMPT|AVAILABLE_TOOLS|TOOL_RESULTS)\]"
+)
 _GO_EMPTY_SYSTEM_ARGS = rf'(?:{_GO_SYSTEM}\s+""|""\s+{_GO_SYSTEM})'
 _GO_NO_SYSTEM_RE = re.compile(
     rf"\bnot\s+{_GO_SYSTEM}|\beq\s+{_GO_EMPTY_SYSTEM_ARGS}", re.IGNORECASE
@@ -1122,7 +1125,7 @@ def _go_template_has_a_prompt(template: Any, tools: bool = False) -> bool:
         return False
 
     def is_prose(text: str) -> bool:
-        return bool(re.search(r"[^\W\d_]", re.sub(r"<[^<>]*>|\[[^\[\]]*\]", " ", text)))
+        return bool(re.search(r"[^\W\d_]", _CONTROL_TOKEN_RE.sub(" ", text)))
 
     blocks: list[str] = []
     starts: list[int] = []

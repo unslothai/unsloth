@@ -200,6 +200,12 @@ _OWN_PROMPT_TEMPLATE = (
         ("{{ if .System }}{{ .System }}{{ else }}Be concise.{{ end }}{{ .Prompt }}", None),
         ("{{ if not .System }}日本語で答えて{{ end }}{{ .Prompt }}", None),
         ("{{ if not .System }}<|im_end|>{{ end }}{{ .Prompt }}", ""),
+        ("{{ if not .System }}[INST] <<SYS>> <</SYS>> [/INST]{{ end }}", ""),
+        ("{{ if not .System }}<Always answer in German.>{{ end }}", None),
+        (
+            "{{ if .System }}{{ .System }}{{ else }}[Always answer in German.]{{ end }}{{ .Prompt }}",
+            None,
+        ),
         ('{{ if ne (index .Messages 0).Role "system" }}You are a tutor.{{ end }}', None),
         ('{{ $m := .Messages }}{{ if ne (index $m 0).Role "system" }}Tutor.{{ end }}', None),
         (
