@@ -22,7 +22,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from auth.authentication import get_current_subject
-from core.inference.message_content import message_text_with_pastes
+from core.inference.message_content import message_text_with_pastes, verified_inline_pastes
 from core.inference.web_access_policy import normalize_website_policy
 from storage import research_runs_db as db
 from core.inference.providers import answers_decisions_only, provider_runs_local_tools
@@ -552,7 +552,6 @@ def _sanitize_config(
         "websitePolicy": website_policy,
         "instructions": (payload.instructions or "").strip(),
         **({"pastedText": True} if payload.pastedText else {}),
-        **({"inlinePastes": payload.inlinePastes} if payload.inlinePastes else {}),
         # Stamped once so a run keeps its starting date past midnight or a settings change.
         "currentDate": current_date_prompt_line(request = http_request),
         "question": (payload.question or "").strip(),
@@ -583,6 +582,9 @@ def create_research_run(
             detail = "Deep research requires a user message with non-empty text",
         )
     config = _sanitize_config(payload, thread, request)
+    if payload.inlinePastes and not config["inferenceRequest"].get("providerType"):
+        if verified := verified_inline_pastes(user_message, payload.inlinePastes):
+            config["inlinePastes"] = verified
     try:
         if db.has_thread_claim(payload.threadId):
             # Re-point a stopped run so it does not refuse every later message in the chat.

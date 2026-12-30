@@ -5224,7 +5224,8 @@ async function deepResearchRunSettings(
         }
       : undefined;
   const texts = userTexts(messages);
-  const inlinePastes = researchExternalSelection ? [] : splitInlinePastes(texts.at(-1) ?? "")
+  const latest = splitInlinePastes(texts.at(-1) ?? "");
+  const inlinePastes = researchExternalSelection ? [] : latest
     .filter((part) => part.pasted)
     .map((part) => part.text.trim());
   return {
@@ -5242,7 +5243,7 @@ async function deepResearchRunSettings(
       blockedDomains: [...runtime.researchWebsitePolicy.blockedDomains],
     },
     ...tabCloseRunFields(runtime.keepRunningWhenTabClosed),
-    ...(requestHoldsPaste(texts) ? { pastedText: true } : {}),
+    ...(requestHoldsPaste(texts, latest) ? { pastedText: true } : {}),
     ...(inlinePastes.length ? { inlinePastes: [...new Set(inlinePastes)] } : {}),
   };
 }

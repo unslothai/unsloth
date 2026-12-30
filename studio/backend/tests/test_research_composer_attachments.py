@@ -801,12 +801,13 @@ def test_inline_paste_is_verified_and_only_reaches_local_synthesis(research_home
 def test_inline_paste_already_provided_to_research_is_not_duplicated(
     research_home, monkeypatch, included
 ):
-    files = [_document(PDF)] if included == "attachment" else []
+    files = [_document(HIGH)] if included == "attachment" else []
     prompts, _ = _run(
         monkeypatch,
-        [_message("user-1", "user", USER_TEXT + "\n" + HIGH, None, files)],
-        inline_pastes = [HIGH],
+        [_message("user-1", "user", f"{USER_TEXT}\n{HIGH}\n{LOW}", None, files)],
+        inline_pastes = [HIGH, LOW],
         question = HANDOFF + HIGH if included == "question" else HANDOFF,
     )
     for phase in ("synthesis_audit", "synthesis"):
         assert _text(prompts, phase).count(HIGH) == 1
+        assert _text(prompts, phase).count(LOW) == 1

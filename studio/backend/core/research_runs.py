@@ -3956,13 +3956,13 @@ class ResearchSupervisor:
             except Exception:
                 logger.warning("research.documents_unreadable run_id=%s", run["id"], exc_info = True)
         inline = {}
-        if not _external_provider_run(_run_inference_request(run)):
-            for text in run["config"].get("inlinePastes") or ():
+        pastes = run["config"].get("inlinePastes")
+        if pastes and not _external_provider_run(_run_inference_request(run)):
+            for text in pastes:
                 if text and text in user_text and not any(text in body for body in attachments):
                     inline[text] = "Pasted text"
-            attachments.update(
-                {text: name for text, name in inline.items() if text not in question}
-            )
+                    if text not in question:
+                        attachments[text] = "Pasted text"
         attachments_are_only_evidence = pictures_are_only_evidence = False
         documents_are_only_evidence = False
         if not completed_steps and not sources and not document_sources:
