@@ -200,6 +200,7 @@ from core.inference.llama_server_args import (
     apply_model_memory_policy,
     args_are_server_defaults,
     args_beside_auto,
+    args_beside_autos_memory,
     args_repeat,
     args_set_by_hand,
     args_that_plan,
@@ -6664,6 +6665,7 @@ def _plan_again_on_one_card(load: Callable):
 
 
 _AS_AUTO_ENV = "UNSLOTH_OWN_VALUES_AS_AUTO"
+_AS_AUTO_KEEP_ENV = "UNSLOTH_OWN_VALUES_BESIDE_AUTO"
 # Same as run.py's _PARALLEL_DEFAULT_PLAIN.
 _AS_AUTO_DEFAULT_SLOTS = 4
 _AS_AUTO_MORE_EXPERTS = 1.05
@@ -6854,6 +6856,9 @@ class _AsAutoTry(NamedTuple):
     all_auto: bool = False
     only_load: bool = False
     studio_slots: bool = False
+    keep_batch: int = 0
+    keep_depth: int = 0
+    keep_kv_type: str = ""
 
 
 class _AsAutoPlan(Exception):
@@ -6905,6 +6910,35 @@ class _AsAutoPlan(Exception):
             )
         )
 
+    def _keeps_beside(self, auto: _LaunchFacts) -> Optional[_AsAutoTry]:
+        now, own = self.now, self.own
+        if (
+            now.keep_batch
+            or now.keep_depth
+            or now.keep_kv_type
+            or _env_switch_off(_AS_AUTO_KEEP_ENV)
+        ):
+            return None
+        kept = args_beside_autos_memory(now.extra_args, auto.argv)
+        if (
+            now.auto_batch
+            and not now.blank_batch
+            and own.batch == 2048 < auto.batch
+            and (now.blank_ubatch or auto.ubatch == own.ubatch)
+        ):
+            kept["batch"] = "2048"
+        return (
+            now._replace(
+                keep_batch = int(kept.get("batch", 0)),
+                keep_depth = int(kept.get("depth", 0)),
+                keep_kv_type = kept.get("kv", ""),
+                # RTX 3060, Qwen4 at 131,072: the 2048 that Studio picks for q8_0 takes 200 MiB more than Auto's 1536.
+                ubatch_cap = auto.ubatch if "kv" in kept else now.ubatch_cap,
+            )
+            if kept
+            else None
+        )
+
     def _repeats_auto(self, auto: _LaunchFacts, same: bool) -> bool:
         return self.now.only_args or (
             self.now.all_auto
@@ -6954,6 +6988,12 @@ class _AsAutoPlan(Exception):
         same = ctx <= 0 or auto.ctx == ctx
         same_kv = not kv_type or auto.kv_types == (kv_type, kv_type)
         rest = self.tries[1:]
+        beside = self._keeps_beside(auto)
+        if beside is not None:
+            raise self.again(tries = (beside, *rest))
+        keeps = self.now.keep_batch or self.now.keep_depth or self.now.keep_kv_type
+        if keeps and not self.now.own_settings and auto.same_server(own):
+            raise self.again(tries = rest)
         # A batch size alone names no micro-batch, although it can cap one.
         named_ubatch = (self.now.auto_batch and not self.now.blank_ubatch) or _named_batch_sizes(
             self.now.extra_args, {}
@@ -49124,6 +49164,8 @@ class LlamaCppBackend:
                 n_parallel, _slots_from_default = _as_auto_try.slots, False
             elif _as_auto_try.auto_slots:
                 n_parallel, _slots_from_default = _AS_AUTO_DEFAULT_SLOTS, True
+        if _as_auto_trial and _as_auto_try.keep_kv_type:
+            cache_type_kv = _as_auto_try.keep_kv_type
         _whole_card_plan = getattr(_WHOLE_CARD_PLAN, "plan", None)
         if _whole_card_plan is not None and _whole_card_plan.on:
             n_parallel, _slots_from_default = _whole_card_plan.today.slots, False
@@ -49137,6 +49179,8 @@ class LlamaCppBackend:
         )
         if _as_auto_trial and _as_auto_try.auto_draft:
             speculative_type, spec_draft_n_max = None, None
+        if _as_auto_trial and _as_auto_try.keep_depth:
+            spec_draft_n_max = _as_auto_try.keep_depth
         tensor_parallel = intent.tensor_parallel
         gpu_memory_mode = intent.gpu_memory_mode
         gpu_layers = intent.gpu_layers
@@ -65572,6 +65616,13 @@ class LlamaCppBackend:
                         n_ubatch,
                         _ubatch_was,
                     )
+                if (
+                    _as_auto_trial
+                    and _as_auto_try.keep_batch
+                    and not _extra_args_set_any_flag(cmd, _BATCH_FLAGS)
+                ):
+                    # Before the expert cache's larger batch, which skips a launch that already names a batch.
+                    cmd.extend(["--batch-size", str(_as_auto_try.keep_batch)])
                 if _plain_window:
                     self._host_peak_estimate_bytes += _QWEN4_PLAIN_WINDOW_HOST
                 if self._host_peak_estimate_bytes is not None:
@@ -70491,6 +70542,8 @@ class LlamaCppBackend:
                     self._requested_spec_mode = (
                         _canonicalize_spec_mode(intent.speculative_type) or "auto"
                     )
+                    self._spec_draft_n_max = intent.spec_draft_n_max
+                if _as_auto_trial and _as_auto_try.keep_depth:
                     self._spec_draft_n_max = intent.spec_draft_n_max
                 if _as_auto_trial and _extra_args_set_spec_type(extra_args):
                     self._requested_spec_mode = None
