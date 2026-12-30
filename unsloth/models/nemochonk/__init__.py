@@ -93,6 +93,7 @@ def resolve_nemochonk(
     cache_dir = None,
     local_files_only = None,
     tokenizer = False,
+    full_finetuning = False,
 ):
     name = str(model_name)
     if os.path.isdir(name):
@@ -100,7 +101,12 @@ def resolve_nemochonk(
             return model_name
     elif "nemochonk" not in name.lower():
         return model_name
-    from .convert import ensure_converted, ensure_tokenizer
+    from .convert import (
+        FULL_FINETUNING_REFUSED,
+        _released_folder,
+        ensure_converted,
+        ensure_tokenizer,
+    )
 
     hub = dict(
         token = token,
@@ -110,6 +116,9 @@ def resolve_nemochonk(
     )
     if tokenizer:
         return ensure_tokenizer(model_name, **hub)
+    # Before the weights are downloaded and converted.
+    if full_finetuning and _released_folder(name, ["params.json"], **hub) is not None:
+        raise NotImplementedError(FULL_FINETUNING_REFUSED)
     path = ensure_converted(model_name, **hub)
     if path != model_name:
         register_nemochonk()

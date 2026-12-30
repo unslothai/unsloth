@@ -15,7 +15,15 @@ WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_cp_tp_rl_wor
 # Up to 3 training runs per test may top CI's 330 s.
 pytestmark = pytest.mark.timeout(900)
 LAYERS = 2
-_MOE = ("mm:gemma4_moe", "mm:qwen4_moe", "mm:qwen4_exp", "nemochonk", "deepseek_v41")
+_MOE = (
+    "mm:gemma4_moe",
+    "mm:qwen3_5_moe",
+    "mm:qwen4_moe",
+    "mm:qwen4_exp",
+    "Qwen3Moe",
+    "nemochonk",
+    "deepseek_v41",
+)
 # (one process, each cp rank) compiled layers; None: uncompared.
 COMPILED = {
     "mm:qwen4_moe": (3, 1),
@@ -37,6 +45,11 @@ def _run(tmp, kind, per_device, arch, world, layout, **run):
         UNSLOTH_IS_PRESENT = "1",
         UNSLOTH_COMPILE_LOCATION = str(tmp / f"compiled_{kind}_{world}"),
     )
+    if run.get("four"):
+        env["UNSLOTH_CPU_BF16"] = (
+            "0"  # else 4-bit experts compute in bf16: rounding past the limits
+        )
+        env["UNSLOTH_NF4_HYBRID_EXPERTS_ONLY"] = "1"
     if layout:
         env["UNSLOTH_PARALLEL"] = layout
     command = [sys.executable]
@@ -152,8 +165,11 @@ def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
         assert res["cp_group"] == [first + tp * i for i in range(cp)], (rank, res["cp_group"])
         assert res["exchanges"] >= LAYERS * 2, (rank, res["exchanges"])
         assert res["total_batch"] == batch * dp
-        # Adapter and base are both Linear4bit.
-        assert res["four_bit"] == one["four_bit"] == (14 * LAYERS if run.get("four") else 0)
+        if arch in _MOE and run.get("four"):
+            kept = [(r["four_bit"], r["four_bit_experts"]) for r in (one, res)]
+            assert kept[0] == kept[1] and any(kept[0]), kept
+        else:
+            assert res["four_bit"] == one["four_bit"] == (14 * LAYERS if run.get("four") else 0)
         ran = "block" if compiled and arch != "deepseek_v41" else "eager"
         assert res["ran"] == dict(one["ran"], compile = ran)
         if compiled:
@@ -216,7 +232,22 @@ _DEFAULTS = {
     "block-packed-router_loss": dict(
         compile = True, gc = "unsloth", args = dict(packing = True, router_aux_loss_coef = 0.5)
     ),
+    "eager-qlora": dict(four = True, gc = "unsloth"),
+    "eager-qlora-router_loss": dict(four = True, gc = "unsloth", args = dict(router_aux_loss_coef = 0.5)),
+    "eager-packed-qlora": dict(four = True, args = dict(packing = True)),
+    "eager-packed-qlora-router_loss": dict(
+        four = True, args = dict(packing = True, router_aux_loss_coef = 0.5)
+    ),
+    "block-qlora": dict(four = True, compile = True, gc = "unsloth"),
+    "block-qlora-router_loss": dict(
+        four = True, compile = True, gc = "unsloth", args = dict(router_aux_loss_coef = 0.5)
+    ),
+    "block-packed-qlora": dict(four = True, compile = True, args = dict(packing = True)),
+    "block-packed-qlora-router_loss": dict(
+        four = True, compile = True, args = dict(packing = True, router_aux_loss_coef = 0.5)
+    ),
 }
+_ROUTER_LOSS = ("mm:qwen3_5_moe", "mm:qwen4_moe", "mm:qwen4_exp", "Qwen3Moe")
 
 
 @pytest.mark.parametrize("run", list(_DEFAULTS))
@@ -229,6 +260,7 @@ _DEFAULTS = {
         "mm:gemma4_moe",
         "mm:muse_glimmer",
         "mm:qwen3_5",
+        "mm:qwen3_5_moe",
         "mm:qwen4_moe",
         "mm:qwen4_exp",
         "Qwen3Moe",
@@ -245,6 +277,7 @@ def test_context_parallel_on_vision_language_and_moe_models_matches_one_process(
         "mm:gemma4_moe": "Gemma4Config",
         "mm:muse_glimmer": "MuseGlimmerConfig",
         "mm:qwen3_5": "Qwen3_5Config",
+        "mm:qwen3_5_moe": "Qwen3_5MoeConfig",
         "mm:qwen4_moe": "Qwen4MoeConfig",
         "mm:qwen4_exp": "Qwen4ExpConfig",
         "Qwen3Moe": "Gemma4Config",
@@ -254,16 +287,24 @@ def test_context_parallel_on_vision_language_and_moe_models_matches_one_process(
     if arch == "mm:gemma3" and kind != "grpo" and not hasattr(transformers, "Gemma4Config"):
         pytest.skip(reason = "Gemma 3 text rows through the vision model need transformers 5")
     if "packed" in run and (
-        kind != "sft" or arch in ("mm:qwen4_moe", "mm:qwen4_exp", "nemochonk", "deepseek_v41")
+        kind != "sft" or arch in _MOE and arch not in ("mm:gemma4_moe", "Qwen3Moe")
     ):
         pytest.skip(
             reason = "TRL packs rows in SFTTrainer only; these models' rows stay unpacked under cp"
         )
-    if run.startswith("eager") and kind != "dpo":
-        pytest.skip(reason = "without block compile: DPO only, to save CI time")
-    if run.endswith("router_loss") and (
-        kind == "grpo" or arch not in ("mm:qwen4_moe", "mm:qwen4_exp", "Qwen3Moe")
-    ):
+    if "qlora" in run:
+        pytest.importorskip("bitsandbytes")
+        if arch not in _MOE:
+            pytest.skip(reason = "4-bit under cp: the mixture-of-experts models; Qwen3 is below")
+        if kind == "dpo" and arch.startswith("mm:qwen4") and run.startswith("block"):
+            pytest.skip(
+                reason = "refused: test_moe_dpo_in_4bit_outside_the_measured_cells_stays_refused"
+            )
+    if run.startswith("eager") and kind != "dpo" and "packed" not in run and arch != "Qwen3Moe":
+        pytest.skip(
+            reason = "without block compile: DPO, and SFT / GRPO of Qwen3Moe, to save CI time"
+        )
+    if run.endswith("router_loss") and (kind == "grpo" or arch not in _ROUTER_LOSS):
         pytest.skip(reason = "SFT and DPO of the families with a router loss")
     _check(reference, kind, arch, 2, "cp=2", 2, 1, 1, **_DEFAULTS[run])
 

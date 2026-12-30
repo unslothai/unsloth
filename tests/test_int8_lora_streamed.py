@@ -231,7 +231,7 @@ class _Lora(torch.nn.Module):
         self.lora_A = torch.nn.ModuleDict()
 
 
-@pytest.mark.parametrize("switch, streamed", [("1", True), ("0", False)])
+@pytest.mark.parametrize("switch, streamed", [(None, False), ("1", True), ("0", False)])
 def test_offloaded_layers_get_the_int8_base(monkeypatch, switch, streamed):
     class Layer(torch.nn.Module):
         def __init__(self, k):
@@ -247,7 +247,10 @@ def test_offloaded_layers_get_the_int8_base(monkeypatch, switch, streamed):
     }
     swapper = _Swapper(model.layers, [1, 2])
     model.layers.__dict__["_unsloth_block_swap"] = swapper
-    monkeypatch.setenv("UNSLOTH_INT8_LORA_STREAMED", switch)
+    if switch is None:
+        monkeypatch.delenv("UNSLOTH_INT8_LORA_STREAMED", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_INT8_LORA_STREAMED", switch)
     monkeypatch.setattr(f8t, "_fp8_lora_request", lambda model: "int8_lora_rotated")
     monkeypatch.setattr(f8t, "_prepare_fp8_lora_operators", lambda model: None)
     monkeypatch.setattr(f8t, "_prepare_fp8_lora_loss", lambda model: None)

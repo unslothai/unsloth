@@ -7,7 +7,10 @@ import { syncAcrossWindows } from "../../../lib/sync-across-windows.ts";
 
 export const GLOBAL_SYSTEM_PROMPT_KEY = "unsloth_global_system_prompt";
 
-type GlobalSystemPrompt = { systemPrompt: string; systemVariables: string };
+export type GlobalSystemPrompt = { systemPrompt: string; systemVariables: string };
+
+let editing = false;
+export const isEditingGlobalPrompt = () => editing;
 
 interface GlobalSystemPromptState extends GlobalSystemPrompt {
   setGlobalSystemPrompt: (value: GlobalSystemPrompt) => void;
@@ -18,8 +21,14 @@ export const useGlobalSystemPromptStore = create<GlobalSystemPromptState>()(
     (set) => ({
       systemPrompt: "",
       systemVariables: "",
-      setGlobalSystemPrompt: ({ systemPrompt, systemVariables }) =>
-        set({ systemPrompt, systemVariables }),
+      setGlobalSystemPrompt: ({ systemPrompt, systemVariables }) => {
+        editing = true;
+        try {
+          set({ systemPrompt, systemVariables });
+        } finally {
+          editing = false;
+        }
+      },
     }),
     {
       name: GLOBAL_SYSTEM_PROMPT_KEY,

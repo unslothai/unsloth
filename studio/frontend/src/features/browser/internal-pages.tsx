@@ -891,17 +891,17 @@ const BookmarkRow = memo(function BookmarkRow({
               icon={Edit03Icon}
               onSelect={() => {
                 editChosen.current = true;
-                setEditing(true);
               }}
             >
               {t("browser.bookmarks.edit")}
             </MenuRow>
           ),
           onCloseAutoFocus: (event) => {
-            // Focus stays in the editor the menu opened.
+            // Opened only now: the closing menu takes the focus back, which would close the editor.
             if (!editChosen.current) return;
             editChosen.current = false;
             event.preventDefault();
+            setEditing(true);
           },
         }}
         anchor={<PopoverAnchor className="pointer-events-none absolute inset-x-3 bottom-0 h-0" />}
