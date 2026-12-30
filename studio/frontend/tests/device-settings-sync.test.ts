@@ -72,7 +72,7 @@ const { useInterfaceScaleStore } = await import(
   "../src/features/settings/stores/interface-scale-store.ts"
 );
 const { BROWSER_ACCOUNT_KEY } = await import("../src/lib/account-transition.ts");
-const { forcePending, markPending, readPending } = await import(
+const { forcePending, markPending, readPending, writePending } = await import(
   "../src/features/settings/lib/client-prefs-pending.ts"
 );
 
@@ -732,10 +732,11 @@ test("a restored backup resets missing synced preferences and drops stale pendin
 test("a reset in another window during the first restore read survives its reload", async () => {
   freshBrowser();
   useGlobalSystemPromptStore.setState({ systemPrompt: "Local" });
+  writePending({ ...readPending(), globalSystemPrompt: true, resetAt: 1 });
   account = { ...empty, restoreId: "backup", globalSystemPrompt: { systemPrompt: "Restored" } };
   const stop = startClientPreferencesSync();
   store.delete(GLOBAL_SYSTEM_PROMPT_KEY);
-  markPending(["globalSystemPrompt"], true);
+  writePending({ ...readPending(), globalSystemPrompt: true, resetAt: 2 });
   fireWindowEvent("storage", { key: GLOBAL_SYSTEM_PROMPT_KEY, newValue: null });
   await settle();
   stop();

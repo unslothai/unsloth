@@ -20,7 +20,7 @@ export type PendingSection = (typeof PENDING_SECTIONS)[number];
 // true means all fields.
 export type PendingFields = true | string[];
 export type Pending = Record<PendingSection, PendingFields | false>;
-type StoredPending = Pending & { promptMigration?: boolean };
+type StoredPending = Pending & { promptMigration?: boolean; resetAt?: number };
 
 const pendingKey = () => accountDatabaseName("unsloth_client_prefs_pending");
 
@@ -31,15 +31,16 @@ export function readPending(): StoredPending {
   } catch {
     // nothing pending
   }
-  const pending = Object.fromEntries(
+  const pending: StoredPending = Object.fromEntries(
     PENDING_SECTIONS.map((section) => {
       const value = saved?.[section];
       const fields =
         Array.isArray(value) && value.every((key) => typeof key === "string");
       return [section, value === true || fields ? value : false];
     }),
-  ) as StoredPending;
+  ) as Pending;
   if (saved?.promptMigration === true && pending.globalSystemPrompt) pending.promptMigration = true;
+  if (typeof saved?.resetAt === "number") pending.resetAt = saved.resetAt;
   return pending;
 }
 
@@ -79,10 +80,11 @@ export function markPending(
 }
 
 // A whole-section mark survives sending its field list.
-export function clearSent(sent: Partial<Record<PendingSection, PendingFields>>): void {
+export function clearSent(sent: Partial<Record<PendingSection, PendingFields>>, resetAt?: number): void {
   const pending = readPending();
   for (const [section, fields] of Object.entries(sent) as [PendingSection, PendingFields][]) {
     const left = pending[section];
+    if (left === true && pending.resetAt !== undefined && pending.resetAt !== resetAt) continue;
     if (fields === true || left === false) pending[section] = false;
     else if (left !== true) {
       const rest = left.filter((key) => !fields.includes(key));

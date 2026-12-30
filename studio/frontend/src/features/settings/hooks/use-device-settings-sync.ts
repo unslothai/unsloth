@@ -284,12 +284,12 @@ async function writeGlobalPrompt(
   snapshot: ReturnType<typeof promptSnapshot>,
 ) {
   if (accountTransitionPending() || !sameBrowserAccount(account)) throw new Error("Account changed");
-  const { globalSystemPrompt: pending, promptMigration } = readPending();
+  const { globalSystemPrompt: pending, promptMigration, resetAt } = readPending();
   if (pending && !promptMigration && snapshot.current()) {
     const fields = pendingValue(prefsOf(snapshot.before), pending) as Prefs;
     await saveClientPreferences({ globalSystemPrompt: fields });
     if (accountTransitionPending() || !sameBrowserAccount(account)) throw new Error("Account changed");
-    if (snapshot.current()) clearSent({ globalSystemPrompt: pending });
+    if (snapshot.current()) clearSent({ globalSystemPrompt: pending }, resetAt);
   }
   let saved;
   try {
@@ -304,7 +304,7 @@ async function writeGlobalPrompt(
     if (accountTransitionPending() || !sameBrowserAccount(account)) throw new Error("Account changed");
   }
   if (confirmed && snapshot.current() && (!promptMigration || readPending().promptMigration)) {
-    if (pending && promptMigration) clearSent({ globalSystemPrompt: pending });
+    if (pending && promptMigration) clearSent({ globalSystemPrompt: pending }, resetAt);
     useGlobalSystemPromptStore.setState(savedPrompt(confirmed.globalSystemPrompt));
   } else {
     await refreshGlobalPrompt(true);
@@ -347,8 +347,8 @@ export function startClientPreferencesSync(): () => void {
       saving = saving
         .then(async () => {
           const sent = edits;
+          const pending = readPending();
           if (touched.globalSystemPrompt) {
-            const pending = readPending();
             if (!pending.globalSystemPrompt || !!pending.promptMigration === promptEdited)
               touched.globalSystemPrompt = false;
           }
@@ -379,7 +379,7 @@ export function startClientPreferencesSync(): () => void {
             }
             promptEdited = false;
             for (const section of edited) touched[section] = false;
-            clearSent(masks);
+            clearSent(masks, pending.resetAt);
           }
         })
         .catch(() => undefined);
@@ -421,9 +421,10 @@ export function startClientPreferencesSync(): () => void {
       const shared = readPending();
       if (restored) {
         const first = localStorage.getItem(restoreKey) !== remote.restoreId;
+        const reset = shared.resetAt !== undefined && shared.resetAt !== initialPending.resetAt;
         for (const section of PENDING_SECTIONS) {
           touched[section] = duringLoad[section] ?? false;
-          if (!first || !initialPending[section]) continue;
+          if (!first || !initialPending[section] || (reset && shared[section] === true)) continue;
           if (section === "globalSystemPrompt" && shared.promptMigration !== initialPending.promptMigration)
             continue;
           const old = initialPending[section];

@@ -200,9 +200,12 @@ export function GlobalSystemPromptSection() {
           if (!next) return;
           setDrafts({
             promptBase: editBase(next.over),
-            systemPromptEditor: next.systemPrompt === undefined && draft !== null
-              ? { ...next, systemPrompt: next.over?.systemPrompt ?? systemPrompt }
-              : next,
+            systemPromptEditor: {
+              systemPrompt: next.systemPrompt ?? (draft !== null || editorDraft?.systemPrompt !== undefined
+                ? next.over?.systemPrompt ?? systemPrompt : undefined),
+              systemVariables: next.systemVariables ?? (editorDraft?.systemVariables !== undefined
+                ? next.over?.systemVariables ?? savedVariables : undefined),
+            },
           });
         }}
         onDiscard={() => draft === null ? discardDrafts() : setDrafts({ systemPromptEditor: null })}

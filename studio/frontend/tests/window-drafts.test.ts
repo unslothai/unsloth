@@ -201,7 +201,7 @@ function makeWorld() {
     ];
   }
   return {
-    chat, failures, personas, picked, prompts, sampling, server, tasks: { 7: TASK, 8: { ...TASK, id: "8" } } as Props,
+    chat, failures, global, personas, picked, prompts, sampling, server, tasks: { 7: TASK, 8: { ...TASK, id: "8" } } as Props,
     TaskDialog: load("features/scheduled-tasks/task-dialog.tsx").TaskDialog,
     PersonaDialog: load("features/characters/components/persona-dialog.tsx").PersonaDialog,
     ModelGenerationDefaults: load("features/model-picker/components/model-generation-defaults.tsx").ModelGenerationDefaults,
@@ -857,6 +857,17 @@ test("a persona whose portrait failed is not created a second time", async () =>
   await view.save();
   await view.esc();
   assert.equal((await show("new")).find("Input", { id: "persona-name" })[0].props.value, "");
+});
+
+test("resetting a typed prompt to blank still submits the field after a remote edit", async () => {
+  world.global.systemPrompt = "";
+  const view = await CASES["global system prompt"].show("");
+  await view.type("draft");
+  world.global.systemPrompt = "Elsewhere";
+  await view.settle();
+  await view.click("Reset");
+  await view.save();
+  assert.deepEqual(writes.at(-1), { systemPrompt: "" });
 });
 
 test("a reopened prompt editor waits for the first save before submitting a revert", async () => {

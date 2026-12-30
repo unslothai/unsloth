@@ -248,6 +248,7 @@ async function resetAllPrefs() {
     material: true,
     globalSystemPrompt: true,
     promptMigration: false,
+    resetAt: Date.now(),
   });
   window.location.reload();
 }
