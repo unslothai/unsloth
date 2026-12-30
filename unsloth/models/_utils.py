@@ -8629,6 +8629,7 @@ def _kept_outputs_step(trainer, inputs):
     _dequant_cache.WINDOWS_MAY_KEEP[0] = False
     if kept is None:
         return False
+    vars(kept._DEVICE).pop("take", None)  # _bound_the_fill's, one step long
     try:
         from ._decode_promote import _live_swap
 
@@ -8666,13 +8667,14 @@ def _kept_outputs_step(trainer, inputs):
         _dequant_cache.WINDOWS_MAY_KEEP[0] = on
         if on and not _KEPT_OUTPUTS_KIND["windows"] and _trains_packed_gguf(trainer.model):
             on = _packed_step_keeps(kept, state, phase)
-        if (
-            phase == "plain"
-            and state.phase == "fill"
-            and not (any(state.layer.values()) or any(state.used.values()))
-        ):
-            # Nothing to keep: over, before the trial frees the page-locked RAM that others use.
-            state.phase, on = "off", False
+        if phase == "plain" and state.phase == "fill":
+            # Over before it page-locks or frees any RAM: with nothing to keep, or for a gain that RAM could eat up.
+            if not (any(state.layer.values()) or any(state.used.values())) or (
+                packed and not _ram_for_kept_outputs(state)
+            ):
+                state.phase, on = "off", False
+        if packed:
+            on = _bound_the_fill(kept, state, phase) and on
         return on
     except Exception:
         return False
@@ -8702,6 +8704,44 @@ def _packed_step_keeps(kept, state, before):
     if before == "plain":
         own.update(own.pop("_unsloth_counts", {}))
     return state.phase != "off" or kept._setting() == "on"
+
+
+def _ram_for_kept_outputs(state):
+    """Whether free RAM is far above what the outputs take: near its end every new block makes the others give way."""
+    from unsloth_zoo.memory_budget import host_memory_bytes, spare_host_ram_bytes
+
+    need = sum(n for k, n in state.used.items() if isinstance(k, str)) * 9 // 8
+    return need <= min(spare_host_ram_bytes(), host_memory_bytes()[1] // 3)
+
+
+def _bound_the_fill(kept, state, before):
+    """Page-locking the first outputs may take as long as one training step. Past that the trial ends, as a gain of
+    some percent would need too many steps to pay for it."""
+    device, own = kept._DEVICE, state.__dict__
+    filled = before in ("fill", "kept") and state.phase != "off"
+    if filled and own.get("_unsloth_locking", 0.0) > own.get("_unsloth_fill_budget", float("inf")):
+        state.phase = "off"
+        kept._free_pool()
+    if before == "plain" and state.phase == "fill":
+        steps = max(state.steps - own.get("_unsloth_plain_from", 0), 1)
+        own["_unsloth_fill_budget"] = (
+            state.plain_wall / steps * getattr(kept, "MICRO_BATCHES", [1])[0]
+        )
+    elif before != "plain" and state.phase == "plain":
+        own["_unsloth_plain_from"] = state.steps
+    if state.phase in ("fill", "kept"):
+        take, budget = device.take, own.get("_unsloth_fill_budget", float("inf"))
+
+        def bounded(t):
+            if own.get("_unsloth_locking", 0.0) > budget:
+                return None
+            start = time.perf_counter()
+            block = take(t)
+            own["_unsloth_locking"] = own.get("_unsloth_locking", 0.0) + time.perf_counter() - start
+            return block
+
+        device.take = bounded
+    return state.phase != "off"
 
 
 def _trains_packed_gguf(model):

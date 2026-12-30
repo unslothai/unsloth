@@ -414,3 +414,61 @@ def test_no_trial_for_a_packed_model_that_runs_in_int8(monkeypatch):
     assert steps(model(False)) == 4
     assert steps(model(False), settles = True) == 0
     KO.reset_kept_outputs()
+
+
+@pytest.mark.parametrize("why", ["fits", "little RAM", "slow to page-lock"])
+def test_filling_ram_costs_a_packed_model_at_most_one_step(monkeypatch, why):
+    from unsloth_zoo import memory_budget
+
+    taken, freed, now, begin = [], [], [0.0], KO.step_begin
+    gib, block = 1 << 30, torch.zeros(1, dtype = torch.uint8)
+
+    class Device(_Host):
+        def take(self, t):
+            taken.append(t)
+            return block, None, 0
+
+    monkeypatch.setattr(KO, "_DEVICE", Device())
+    monkeypatch.setattr(KO, "LINEARS", [False])
+    monkeypatch.setattr(KO, "_free_pool", lambda: freed.append(1))
+    monkeypatch.setattr(KO, "_swap_used", lambda: 0)
+    monkeypatch.setattr(KO, "measured_platform", lambda: True)
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "auto")
+    monkeypatch.setattr(KO, "step_begin", lambda tokens: begin(tokens, clock = lambda: now[0]))
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_KIND", {"windows": False, "others": []})
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_SWAP", [lambda: None])
+    available = (8 if why == "little RAM" else 24) * gib
+    monkeypatch.setattr(memory_budget, "host_memory_bytes", lambda: (32 * gib, available))
+    clock = [0.0]
+    locking = 0.6 if why == "slow to page-lock" else 0.001
+    slow = types.SimpleNamespace(
+        perf_counter = lambda: clock.append(clock[-1] + locking) or clock[-1]
+    )
+    monkeypatch.setattr(_utils, "time", slow)
+    KO.reset_kept_outputs()
+    model = torch.nn.Module()
+    model.frozen = torch.nn.Parameter(torch.zeros(8), requires_grad = False)
+    model.frozen.packed_format = "gguf"
+    trainer, phases, asked = types.SimpleNamespace(model = model, args = None), [], []
+    for _ in range(8):
+        on = _utils._kept_outputs_step(trainer, {"input_ids": torch.zeros(1, 8)})
+        state = KO._STATE
+        phases.append(state.phase)
+        taken.clear()
+        if on:  # what keep() does in the first pass
+            state.layer = KO.collections.Counter(linear = gib)
+            state.used = type(state.used)(linear = 4 * gib)
+            if state.phase in ("fill", "kept"):
+                state.limit = {"linear": 5 * gib}
+                for i in range(20):
+                    KO._DEVICE.take(i)
+        asked.append(len(taken))
+        now[0] += 1.0
+    if why == "fits":
+        assert asked[5] == 20 and phases[5:7] == ["fill", "kept"] and not freed
+    elif why == "little RAM":
+        assert not any(asked) and "fill" not in phases and phases[-1] == "off" and not freed
+    else:
+        # The step takes 1 s: after two blocks of 0.6 s no more are asked for, and the trial is over.
+        assert asked[5:] == [2, 0, 0] and phases[5:] == ["fill", "off", "off"] and freed
+    KO.reset_kept_outputs()
