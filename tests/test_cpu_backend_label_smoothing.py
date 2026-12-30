@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU backend: with label_smoothing_factor the loss scores the next token, also for models that
-transformers' Trainer does not count as causal LMs (NemoChonk, Qwen3-VL and most other VLMs)."""
+"""Label smoothing scores the next token, also for VLMs the Trainer does not count as causal LMs."""
 
 import json
 import os
@@ -108,7 +107,7 @@ def _qwen3_vl():
     return transformers.Qwen3VLForConditionalGeneration(config)
 
 
-def _qwen3():  # in the Trainer's list: must stay as it was
+def _qwen3():
     return transformers.Qwen3ForCausalLM(transformers.Qwen3Config(**_TEXT))
 
 
@@ -118,7 +117,7 @@ def test_the_smoothed_loss_scores_the_next_token(tmp_path, build):
     path = str(tmp_path / "model")
     model = build()
     with torch.no_grad():
-        model.get_output_embeddings().weight.normal_(0.0, 0.5)  # uneven logits: both losses differ
+        model.get_output_embeddings().weight.normal_(0.0, 0.5)
     model.save_pretrained(path)
     transformers.PreTrainedTokenizerFast(
         tokenizer_object = tokenizers.Tokenizer(
