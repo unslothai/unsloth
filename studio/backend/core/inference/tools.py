@@ -12601,9 +12601,21 @@ def managed_workdir(session_id: str) -> str:
     return folder
 
 
+def split_import_session(session_id: str) -> tuple[str, str]:
+    match = re.fullmatch(r"(unsloth-thread-[0-9a-f]{12})@(workspace-[0-9a-f]{12})", session_id)
+    return match.groups() if match else (session_id, "")
+
+
 def reply_workdir(session_id: str) -> str:
     from storage.studio_db import ProjectWorkspaceUnavailableError
 
+    owner, workspace = split_import_session(session_id)
+    if workspace:
+        root = os.path.realpath(resolve_sandbox_workdir(owner))
+        path = os.path.join(root, workspace)
+        if os.path.realpath(path) != path:
+            raise ProjectWorkspaceUnavailableError(path, OSError("Linked workspace"))
+        return path
     session, named = split_folder_session(session_id)
     if named == "managed":
         return managed_workdir(session)

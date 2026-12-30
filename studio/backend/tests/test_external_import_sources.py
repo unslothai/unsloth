@@ -1466,11 +1466,13 @@ def test_unsloth_import_keeps_chat_downloads(other, monkeypatch, reimport):
     assert (folder / "March.csv").read_bytes() == originals["March.csv"]
 
 
-@pytest.mark.parametrize("moved", [False, True])
-def test_unsloth_keeps_each_project_result_version(other, monkeypatch, moved):
+@pytest.mark.parametrize("case", ["compare", "move", "fork"])
+def test_unsloth_keeps_each_project_result_version(other, monkeypatch, case):
+    from core.backup import contents
     from core.inference import file_history, tools
     from routes.inference import _contained_sandbox_path
 
+    moved = case != "compare"
     with monkeypatch.context() as m:
         m.setenv("UNSLOTH_STUDIO_HOME", str(other))
         m.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(other / "Projects"))
@@ -1478,13 +1480,15 @@ def test_unsloth_keeps_each_project_result_version(other, monkeypatch, moved):
         for n, data in enumerate((b"first" * 1000, b"second")):
             tid = "t1" if moved or not n else "t2"
             pid = "p4" if moved and n else "p3"
-            if not n or moved:
+            if case == "fork" and n:
+                pid = None
+            elif not n or moved:
                 studio_db.upsert_chat_project(
                     {"id": pid, "name": pid, "createdAt": 1, "updatedAt": 1}
                 )
             studio_db.update_chat_thread(tid, {"projectId": pid})
-            session = tools.project_session_id(pid)
-            workdir = tools.managed_workdir(session)
+            session = tools.project_session_id(pid) if pid else tid
+            workdir = tools.get_sandbox_workdir(session)
             token = history.begin(tid, workdir, "u", tools._history_walk(workdir)[0])
             (Path(workdir) / "report.csv").write_bytes(data)
             history.end(token, tools._history_walk(workdir)[0])
@@ -1499,18 +1503,27 @@ def test_unsloth_keeps_each_project_result_version(other, monkeypatch, moved):
             message = _msg(tid, k, f"{tid}-m{k-1}", "assistant", [call])
             studio_db.sync_chat_messages(tid, [message], prune_missing = False)
         file_history.close_store(history.root)
-        if moved:
+        if case == "move":
             (Path(workdir) / "report.csv").unlink()
+        if case == "fork":
+            ids = iter(f"copy-{i}" for i in range(4))
+            studio_db.fork_chat_thread("t1", "t1-m4", "fork", 40, lambda: next(ids))
     summary = run_import(unsloth.SOURCE, home = other)
     assert not summary.warnings and not summary.missing_documents
     for n, data in enumerate((b"first" * 1000, b"second")):
         tid = "t1" if moved or not n else "t2"
+        if case == "fork":
+            tid = "fork"
         message = studio_db.list_chat_messages(thread_id_for(unsloth.SOURCE, tid))[
             2 + n if moved else 2
         ]
         saved = message["content"][0]["result"]
         _, path = _contained_sandbox_path(saved["sessionId"], saved["files"][0]["name"])
         assert Path(path).read_bytes() == data
+    assert {item.path.read_bytes() for item in contents._chat_files("", False)} == {
+        b"first" * 1000,
+        b"second",
+    }
 
 
 @pytest.mark.parametrize("included,linked", [(True, False), (False, False), (True, True)])
@@ -1549,8 +1562,13 @@ def test_unsloth_project_downloads_only_from_the_selected_install(
     assert summary.missing_documents == ([] if included and not linked else ["plan.csv"])
     tid = _thread(unsloth.SOURCE, "t1")["id"]
     saved = studio_db.list_chat_messages(tid)[-1]["content"][0]["result"]
-    assert saved.get("sessionId") == (None if linked else tid) and "folder" not in saved
-    local = Path(tools.managed_workdir(tid)) / "plan.csv"
+    assert "folder" not in saved
+    if linked:
+        assert "sessionId" not in saved
+        assert not list(Path(tools.managed_workdir(tid)).rglob("plan.csv"))
+        return
+    assert tools.split_import_session(saved["sessionId"])[0] == tid
+    local = Path(tools.reply_workdir(saved["sessionId"])) / "plan.csv"
     if included and not linked:
         assert local.read_bytes() == b"one"
     else:

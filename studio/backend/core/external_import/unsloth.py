@@ -406,7 +406,6 @@ def _copy_chat_files(
     db: Path,
     sessions: dict[str, str],
     session_id: str,
-    primary: str,
     messages: list[dict],
     summary: ImportSummary,
 ) -> None:
@@ -418,17 +417,17 @@ def _copy_chat_files(
     thread_id = sessions[session_id]
 
     def destination(old):
-        if old == primary:
-            return thread_id
-        if old != session_id and old in sessions:
-            return sessions[old]
-        return stable_id("unsloth-files", thread_id, old)
+        owner, workspace = tools.split_import_session(old)
+        if owner in sessions:
+            return sessions[owner] + (f"@{workspace}" if workspace else "")
+        # Subdirectories keep the chat's downloads together for Library and backups.
+        return f"{thread_id}@{stable_id('workspace', old)}"
 
     def remap(record: dict, fallback = None) -> Optional[str]:
         old = record.get("sessionId")
         if not isinstance(old, str):
             return None
-        if old in sessions:
+        if tools.split_import_session(old)[0] in sessions:
             record["sessionId"] = destination(old)
             record.pop("folder", None)
             return old
@@ -533,7 +532,8 @@ def _copy_downloads(
 
     try:
         home = db.parent.resolve()
-        folder = home / contents.CHAT_FILES / tools._sandbox_name(session_id)
+        owner, workspace = tools.split_import_session(session_id)
+        folder = home / contents.CHAT_FILES / tools._sandbox_name(owner) / workspace
         if project:
             # A copied install may include Projects. Never follow paths supplied by its database.
             root = project["rootPath"]
@@ -549,7 +549,8 @@ def _copy_downloads(
         if files - names:
             names.update(_sandbox_listing_names(str(folder)))
         include = contents.chat_file_filter(include_media = False)
-        destination = restore._chat_folder(thread_id)
+        owner, workspace = tools.split_import_session(thread_id)
+        destination = restore._chat_folder(owner) / workspace
     except (OSError, RuntimeError):
         summary.missing_documents.extend(sorted(files))
         return
@@ -621,16 +622,6 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             }
         )
     _copy_originals(db, messages)
-    # The first workspace keeps the chat's Library entry even after a project move.
-    primary = next(
-        (
-            result["sessionId"]
-            for message in messages
-            for result in _tool_results(message)
-            if result["sessionId"] == session_id or result["sessionId"].startswith("project-")
-        ),
-        session_id,
-    )
     return Transcript(
         session_id = session_id,
         thread_id = thread_id,
@@ -643,7 +634,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         thread = _thread_fields(thread, tools_off = scene is not None),
         by_time = True,
         on_new = partial(_save_scene, db, thread_id, scene) if scene else None,
-        on_messages = partial(_copy_chat_files, db, sessions, session_id, primary),
+        on_messages = partial(_copy_chat_files, db, sessions, session_id),
     )
 
 
