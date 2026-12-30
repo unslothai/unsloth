@@ -302,6 +302,8 @@ test("an amount the passage gives to something else is not cited", () => {
     "The Basic plan costs $45+ per month.",
     "The Basic plan costs from $45 per month.",
     "The Basic plan costs $45 more per month.",
+    "The Basic plan costs -$45 per month.",
+    "Is the Basic plan price $45 per month? No, it costs $60 per month.",
     "The Basic plan costs an additional $45 per month. The total monthly cost is $70.",
     "The Basic plan costs $45 as a one-time setup fee. Add-ons are billed per month.",
     "For $45 per month, the Family plan includes all that the Basic plan costs.",
@@ -311,6 +313,8 @@ test("an amount the passage gives to something else is not cited", () => {
     assert.equal(cited(basic, rejected, text), "", text);
   assert.equal(cited(basic, rejected, "The Basic plan includes 10 seats. " + family, basic), " 【source:3】");
   assert.equal(cited("The Basic plan does not cost $45 per month.", "The Basic plan costs $25 per month. The Family plan does not cost $45 per month."), " 【source:1】");
+  const costco = "The Costco membership costs $45 per year.";
+  assert.equal(cited(costco, "The Costco membership costs $25 per year with no setup fee. The PriceSmart membership is $45.", costco.replace("Costco", "PriceSmart")), "");
   const plus = "The Basic Plus plan costs $45 per month.";
   assert.equal(cited(plus, rejected.replace("Basic", "Basic Plus"), plus.replace("45", "60") + " " + basic), "");
   const acme = (text: string) => text.replaceAll("The ", "The Acme ");
