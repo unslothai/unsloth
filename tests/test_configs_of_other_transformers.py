@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A config.json saved by another transformers gives the model that was saved (no unsloth import, no GPU)."""
-
 import ast
 import importlib.util
 import json
@@ -49,7 +47,6 @@ YARN = {
 def fixed(monkeypatch):
     base = getattr(configuration_utils, "PreTrainedConfig", None)
     base = base or configuration_utils.PretrainedConfig
-    # An unsloth import in the same process has already put the fix in.
     if not getattr(base, "_unsloth_reads_other_configs", False):
         monkeypatch.setattr(base, "get_config_dict", base.__dict__["get_config_dict"])
         monkeypatch.setattr(base, "_unsloth_reads_other_configs", False, raising = False)
@@ -67,7 +64,6 @@ def _read(tmp_path, config):
 
 
 def _both(tmp_path, new, old):
-    """The config of the file with the new names, and of the file as it was released."""
     model_type = new["model_type"]
     if model_type not in transformers.CONFIG_MAPPING:
         pytest.skip(reason = f"this transformers has no {model_type}")
@@ -75,7 +71,6 @@ def _both(tmp_path, new, old):
 
 
 def _rotary(config, layer = None):
-    """inv_freq and the scale of cos and sin, from the model class itself."""
     model = transformers.AutoModel.from_config(config)
     rope = getattr(model, "rotary_emb", None) or model.language_model.rotary_emb
     name = f"{layer}_inv_freq" if hasattr(rope, f"{layer}_inv_freq") else "inv_freq"
@@ -244,7 +239,7 @@ def test_a_rope_scaling_of_the_caller_is_saved_alone(tmp_path, fixed, both):
     if both:
         config.update(rope_theta = 500000.0, rope_scaling = LLAMA3)
     (tmp_path / "config.json").write_text(json.dumps(config))
-    if both:  # Nothing to translate: the file is read as it is.
+    if both:
         assert AutoConfig.from_pretrained(tmp_path).rope_parameters == config["rope_parameters"]
     mine = {"rope_type": "linear", "factor": 2.0}
     AutoConfig.from_pretrained(tmp_path, rope_scaling = dict(mine)).save_pretrained(tmp_path / "s")

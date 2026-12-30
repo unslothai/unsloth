@@ -94,7 +94,7 @@ from .import_fixes import fix_transformers_fp8_modulelist_experts
 fix_transformers_fp8_modulelist_experts()
 del fix_transformers_fp8_modulelist_experts
 
-# Before any config is read: files saved by a newer or older transformers.
+# Must run before any config is read.
 from ._config_versions import fix_transformers_configs_of_other_versions
 
 fix_transformers_configs_of_other_versions()

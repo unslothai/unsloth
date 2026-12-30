@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""config.json files saved by one transformers and read by another.
-
-An older transformers keeps the field names it does not know as unused attributes while the real field takes its
-default, so a model can load with the wrong RoPE and no message. No torch here: the MLX route uses this too."""
+"""Maps config.json fields that another transformers would silently ignore. No torch: MLX uses it too."""
 
 import functools
 import inspect
@@ -16,7 +13,6 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 _PATCH_FLAG = "_unsloth_reads_other_configs"
-# Older spellings of the RoPE base and of the rotated share of a head, in transformers 4.
 _THETA_FIELDS = ("rope_theta", "global_rope_theta", "rotary_emb_base")
 _LOCAL_THETA_FIELDS = ("rope_local_base_freq", "local_rope_theta")
 _PARTIAL_FIELDS = ("partial_rotary_factor", "rotary_pct")
@@ -43,7 +39,6 @@ def _is_per_layer(parameters):
 
 
 def _is_foreign(cls):
-    """Remote code, Unsloth's own or a type without a class here: it may read the new names itself."""
     return cls is None or cls.__module__.split(".")[0] != "transformers"
 
 
@@ -55,10 +50,9 @@ def _reads_rope_parameters(cls):
 
 
 def _config_class(config_dict, parent):
-    """The installed class of this (sub) config; None when this transformers has none."""
     model_type, field, owner = config_dict.get("model_type"), *parent
     declared = (getattr(owner, "sub_configs", None) or {}).get(field)
-    if hasattr(declared, "to_dict"):  # Not AutoConfig.
+    if hasattr(declared, "to_dict"):
         return declared
     from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
@@ -70,7 +64,6 @@ def _config_class(config_dict, parent):
 
 @functools.lru_cache(maxsize = None)
 def _defaults(cls):
-    """What the installed class writes for itself: the field names and shapes that it reads."""
     return cls().to_dict()
 
 
@@ -122,7 +115,7 @@ def _rope_for_transformers_4(
         scaling["type"] = scaling.pop("rope_type")
         scaling = {key: scaling[key] for key in exact if key in scaling}
     elif keep_new:
-        scaling["type"] = rope_type  # The name that remote code for transformers 4 reads.
+        scaling["type"] = rope_type
     # Multimodal RoPE has the type "default" and says the rest in mrope_section.
     plain = rope_type == "axial" or (rope_type == "default" and "mrope_section" not in scaling)
     if not plain and not config.get("rope_scaling"):
@@ -139,7 +132,7 @@ def _rope_for_transformers_5(config, defaults):
     if not isinstance(known, dict):
         return False
     if _is_per_layer(known):
-        # Olmo 3 had one RoPE for every layer until transformers split it; the new class overwrites the old form.
+        # Olmo 3 had one RoPE for all layers until transformers split it: the file's becomes full attention.
         if config.get("model_type") != "olmo3" or _is_per_layer(parameters):
             return False
         plain = {"rope_type": "default"}
@@ -149,7 +142,7 @@ def _rope_for_transformers_5(config, defaults):
         return True
     done = False
     if _is_per_layer(parameters):
-        # One RoPE for every layer here: the scaling of the released file, which is the full attention one.
+        # This class has one RoPE for every layer: take the file's full attention one.
         if not isinstance(parameters.get("full_attention"), dict):
             return False
         parameters, done = dict(parameters["full_attention"]), True
@@ -161,7 +154,6 @@ def _rope_for_transformers_5(config, defaults):
 
 
 def _gemma4_global_layers(config, defaults):
-    """`per_layer_config` back into the two fields for the full attention layers."""
     fields = {
         "num_key_value_heads": "num_global_key_value_heads",
         "head_dim": "global_head_dim",
@@ -172,7 +164,7 @@ def _gemma4_global_layers(config, defaults):
     if any(new not in defaults for new in fields.values()):
         return False
     if all(config.get(new) is not None for new in fields.values()):
-        return False  # The file has both spellings.
+        return False
     layers = {int(index): value for index, value in layers.items()}
     full = [index for index, kind in enumerate(types) if kind == "full_attention"]
     if not full or set(layers) - set(full) or any(set(v) - set(fields) for v in layers.values()):

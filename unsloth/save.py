@@ -5505,7 +5505,7 @@ def _sync_staged_rope_config(model, staged_directory):
         effective = config.to_dict()
         with open(path, "r", encoding = "utf-8") as file:
             on_disk = json.load(file)
-        # Read as the load did, so a file of another transformers version is no override.
+        # Read as the load did, so another transformers' file is no override.
         as_loaded = type(config).get_config_dict(staged_directory)[0]
         baseline = type(config).from_dict(as_loaded).to_dict()
     except Exception:
