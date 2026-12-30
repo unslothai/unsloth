@@ -22,20 +22,25 @@ def _host(monkeypatch, reason, established):
     monkeypatch.delenv("UNSLOTH_FORCE_CPU", raising = False)
     # As the official Docker image does without a GPU.
     monkeypatch.setenv("UNSLOTH_ALLOW_CPU", "1")
-    _nvidia_driver(monkeypatch, answers = True)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    _inventory(monkeypatch)
     monkeypatch.setattr(hw, "detect_hardware", lambda: hw.DeviceType.CPU)
     monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.CPU)
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", reason)
     monkeypatch.setattr(hw, "_CPU_TRAINING_REASON", established)
 
 
-def _nvidia_driver(monkeypatch, *, answers):
-    unanswered = [] if answers else ["nvidia"]
-    monkeypatch.setattr(
-        hw,
-        "get_physical_gpu_inventory",
-        lambda **_: {"devices": [], "unknown": not answers, "unanswered": unanswered},
-    )
+def _inventory(
+    monkeypatch,
+    *,
+    vendors = (),
+    unanswered = (),
+):
+    inventory = {
+        "devices": [{"vendor": vendor} for vendor in vendors],
+        "unanswered": list(unanswered),
+    }
+    monkeypatch.setattr(hw, "get_physical_gpu_inventory", lambda **_: inventory)
 
 
 def _backend_choice():
@@ -111,25 +116,30 @@ def test_chat_does_not_move_to_the_cpu_when_only_the_worker_misses_the_card(
     assert _chat_worker_choice(monkeypatch, studio_device = studio_device) == (None, "1")
 
 
-@pytest.mark.parametrize(
-    "card_ruled_out, mask, chosen",
-    [
-        (False, None, (None, "1")),
-        (True, None, ("1", None)),
-        (False, "", ("1", None)),
-    ],
-)
-def test_a_silent_nvidia_driver_keeps_its_own_error_in_chat(
-    monkeypatch, card_ruled_out, mask, chosen
-):
+@pytest.mark.parametrize("card_ruled_out", [False, True])
+def test_a_silent_nvidia_driver_keeps_its_own_error_in_chat(monkeypatch, card_ruled_out):
     from utils.hardware import nvidia
 
     _host(monkeypatch, "no_gpu", "no_gpu")
-    _nvidia_driver(monkeypatch, answers = False)
+    _inventory(monkeypatch, unanswered = ["nvidia"])
     monkeypatch.setattr(nvidia, "linux_has_no_nvidia_pci_device", lambda: card_ruled_out)
-    if mask is None:
-        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
-    else:
+    assert _chat_worker_choice(monkeypatch) == (("1", None) if card_ruled_out else (None, "1"))
+
+
+@pytest.mark.parametrize(
+    "vendor, mask, chosen",
+    [
+        ("nvidia", "", (None, "1")),
+        ("nvidia", "-1", (None, "1")),
+        # An integrated GPU that Studio does not count as one.
+        ("intel", None, ("1", None)),
+        ("intel", "", ("1", None)),
+    ],
+)
+def test_a_hidden_card_keeps_its_own_error_in_chat(monkeypatch, vendor, mask, chosen):
+    _host(monkeypatch, "no_gpu", "no_gpu")
+    _inventory(monkeypatch, vendors = [vendor])
+    if mask is not None:
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
     assert _chat_worker_choice(monkeypatch) == chosen
 

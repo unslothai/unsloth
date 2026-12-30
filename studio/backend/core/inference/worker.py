@@ -2826,7 +2826,7 @@ def run_inference_process(
             from core.import_guards import ensure_real_packages
 
             ensure_real_packages("unsloth_zoo", "unsloth")
-            if not _hw.a_broken_gpu_may_be_here(config.get("device_backend")):
+            if not _hw.a_gpu_is_broken_or_hidden(config.get("device_backend")):
                 _hw.use_cpu_backend_without_a_gpu()
 
             from core.inference.inference import InferenceBackend
