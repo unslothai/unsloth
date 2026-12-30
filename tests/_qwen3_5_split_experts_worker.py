@@ -147,8 +147,12 @@ def test_a_stacked_model_keeps_its_names_after_and_during_it(tmp_path, monkeypat
 
     from unsloth.models._utils import _qwen3_5_split_experts
 
-    tensors = _stacked(_tensors(snapshot_download(SPLIT)))
-    folder = _write(tmp_path / "stacked", tensors)
+    split = _tensors(snapshot_download(SPLIT))
+    tensors = _stacked(split)
+    layer = "model.language_model.layers.0.mlp.experts."
+    mtp = {n.replace("model.language_model", "mtp"): t for n, t in split.items() if layer in n}
+    assert "mtp.layers.0.mlp.experts.0.gate_proj.weight" in mtp
+    folder = _write(tmp_path / "stacked", {**tensors, **mtp})
 
     def saved(where):
         model = _load("vision", folder, monkeypatch)
@@ -156,6 +160,7 @@ def test_a_stacked_model_keeps_its_names_after_and_during_it(tmp_path, monkeypat
         return _expert_names(model, tmp_path / where)
 
     first = saved("first")
+    assert first == {name for name in tensors if ".mlp.experts." in name}
     _load("vision", SPLIT, monkeypatch)
     assert saved("second") == first
     with _qwen3_5_split_experts(transformers.AutoConfig.from_pretrained(SPLIT), SPLIT):

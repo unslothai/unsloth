@@ -792,12 +792,16 @@ def _saved_versions(home: Path, folder: Path, project, chat: str, files: set[str
         workdir = str(path / "sandbox")
     versions = {}
     with read_only_db(index) as conn:
+        # Imported histories can predate rewrites and trimmed_writes.
+        tables = table_names(conn)
         for name in files:
-            wrote = FileHistory.last_write(conn, workdir, name, chat)
+            wrote = FileHistory.last_write(conn, workdir, name, chat, tables = tables)
             if not wrote:
                 continue
             checkpoint, digest = wrote
-            if digest is None and not FileHistory.later_write(conn, workdir, name, checkpoint):
+            if digest is None and not FileHistory.later_write(
+                conn, workdir, name, checkpoint, tables = tables
+            ):
                 state = conn.execute(
                     "SELECT mtime_ns, size FROM workdir_state WHERE workdir=? AND rel_path=?",
                     (workdir, name),

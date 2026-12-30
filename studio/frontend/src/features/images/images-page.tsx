@@ -7635,13 +7635,14 @@ export function ImagesPage({
   const addPicture = (source: PictureSource, tool?: WorkflowId) => {
     const claimed = editRequest.current;
     const before = addedLanding.current;
-    addedLanding.current = arriving.pick(
+    const landed = arriving.pick(
       null,
       source,
       // Drawn at once, so the next one sees this one in place.
       (dataUrl) => flushSync(() => latestAddSource.current(dataUrl, pictureIdOf(source), { claimed, from: workflow, tool })),
       () => before.then(sourceLanded),
     );
+    addedLanding.current = before.then(() => landed);
   };
   const readSource = (source: PictureSource | (() => Promise<string>), onRead: (dataUrl: string, galleryId?: string) => void) => {
     const claimed = ++editRequest.current;

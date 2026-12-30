@@ -16,6 +16,7 @@ from ._utils import (
     DISABLE_SDPA_MODEL_NAMES,
 )
 from ._custom_dtype import register_custom_dtype
+from ._missing_weights import adapter_must_fit
 from .._fp8_adapter import point_adapters_at_original, record_fp8_source
 from .._no_network import loads_without_network
 from ..bnb_shim import refuse_int8 as bnb_shim_refuse_int8, vllm_blocked as bnb_shim_vllm_blocked
@@ -3328,7 +3329,14 @@ class FastLanguageModel(FastLlamaModel):
                 cache_dir = kwargs.get("cache_dir"),
             )
             load_config = peft_load_kwargs.get("config", peft_config)
+            try:
+                from unsloth_zoo.peft_utils import report_unplaced_adapter_tensors
+                _report_unplaced = report_unplaced_adapter_tensors()
+            except ImportError:
+                _report_unplaced = contextlib.nullcontext()  # older unsloth_zoo
             with (
+                _report_unplaced,
+                adapter_must_fit(old_model_name),
                 fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext(),
                 block_swap_shaped(
                     model,
@@ -3388,7 +3396,10 @@ class FastLanguageModel(FastLlamaModel):
         check_int8_lora_model_gpus(model, fp8_lora)
         if fp8_lora is None and fp8_request in (None, False):
             fp8_lora = int8_lora_from_env(
-                model, qat_scheme = qat_scheme, fast_inference = fast_inference
+                model,
+                qat_scheme = qat_scheme,
+                fast_inference = fast_inference,
+                fp8_to_16bit = fp8_kept_for_int8,
             )
         if fp8_kept_for_int8:
             model = fp8_checkpoint_kept_for_int8(model, fp8_lora)
@@ -4175,10 +4186,16 @@ class FastModel(FastBaseModel):
             # Granite-4 rms norms are stored as 16 bit, but norms are upcast to float32 anyway.
             os.environ["UNSLOTH_HIGH_PRECISION_LAYERNORM"] = "1"
             os.environ["UNSLOTH_DISABLE_STATIC_GENERATION"] = "1"
+            from ._model_repairs import repair_granite4_without_mamba
+
+            repair_granite4_without_mamba()
         elif "olmo2" in model_types_all and transformers_version < Version("4.50.0.dev0"):
             raise RuntimeError("Unsloth: OLMo-2 only works on transformers >= 4.50.0." + NIGHTLY)
         elif "olmo3" in model_types_all and transformers_version < Version("4.57.0.dev0"):
             raise RuntimeError("Unsloth: OLMo-3 only works on transformers >= 4.57.0." + LATEST)
+        elif "olmo3" in model_types_all:
+            from ._model_repairs import repair_olmo3_sliding_rope
+            repair_olmo3_sliding_rope()
         elif "falcon_h1" in model_types_all:
             # Mamba kernels error below float32, so Falcon-H1 needs TRITON_F32_DEFAULT = 'ieee'.
             register_custom_dtype(
@@ -4970,6 +4987,7 @@ class FastModel(FastBaseModel):
                 load_config = peft_load_kwargs.get("config", peft_config)
                 with (
                     _report_unplaced,
+                    adapter_must_fit(old_model_name),
                     fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext(),
                     block_swap_shaped(
                         model,
@@ -5050,6 +5068,7 @@ class FastModel(FastBaseModel):
                 full_finetuning = full_finetuning,
                 qat_scheme = qat_scheme,
                 fast_inference = fast_inference,
+                fp8_to_16bit = fp8_kept_for_int8,
             )
         if fp8_kept_for_int8:
             model = fp8_checkpoint_kept_for_int8(model, fp8_lora)

@@ -1412,6 +1412,7 @@ function VideoGenerator({
   const [portrait, setPortrait] = useState(false);
   const arriving = usePressWhileArriving<{ form: ClipForm; model: string; drawn: boolean }>("Your video is made");
   const { drop: dropArriving, pressed, press, forget: dropPress } = arriving;
+  const referenceLanding = useRef<Promise<void>>(Promise.resolve());
   const [firstFrame, storeFirstFrame] = useState<string | null>(null);
   const [lastFrame, storeLastFrame] = useState<string | null>(null);
   const setFirstFrame = useCallback((next: string | null) => {
@@ -1673,8 +1674,9 @@ function VideoGenerator({
 
   const supportsContinuation = !hosted && supportsVideoContinuation(status);
   const supportsNegative = hosted ? hosted.supports_negative_prompt : status?.supports_cfg !== false;
-  const liveInputs = useRef({ firstFrame, lastFrame, continuationClip });
-  liveInputs.current = { firstFrame, lastFrame, continuationClip };
+  const refusesReferences = status?.loaded === true && !supportsReferences;
+  const liveInputs = useRef({ firstFrame, lastFrame, continuationClip, refusesReferences });
+  liveInputs.current = { firstFrame, lastFrame, continuationClip, refusesReferences };
   const dropContinuationClip = useCallback((why: string) => {
     if (!liveInputs.current.continuationClip) return;
     setContinuationClip(null);
@@ -1684,13 +1686,13 @@ function VideoGenerator({
     if (status?.loaded && !supportsContinuation) setContinuationClip(null);
   }, [status?.loaded, supportsContinuation]);
   useEffect(() => {
-    if (status?.loaded && !supportsReferences) {
+    if (refusesReferences) {
       setReferenceImages([]);
       setReferenceVideos([]);
       setReferenceAudios([]);
       setCropPictureIndex(null);
     }
-  }, [status?.loaded, supportsReferences]);
+  }, [refusesReferences]);
   useEffect(() => {
     if (!canPickReferenceSize) setReferenceImageSize("match");
   }, [canPickReferenceSize]);
@@ -4677,24 +4679,34 @@ function VideoGenerator({
       .catch((error) =>
         toast.error("Could not open the video", { description: error instanceof Error ? error.message : undefined }),
       );
-  const startOn = (source: PictureSource) =>
+  const startOn = (source: PictureSource | (() => Promise<string>)) =>
     void arriving.pick("start", source, (dataUrl) => {
       if (!supportsFirstFrame) return holdStart({ dataUrl });
       setStartFrom("animate");
       setFirstFrame(dataUrl);
       dropContinuationClip("a start frame replaces it");
     });
-  const endOn = (source: PictureSource) =>
+  const endOn = (source: PictureSource | (() => Promise<string>)) =>
     void arriving.pick("end", source, (dataUrl) => {
       setLastFrame(dataUrl);
       dropContinuationClip("an end frame replaces it");
     });
-  const addReference = (source: PictureSource) =>
-    void arriving.pick(null, source, (dataUrl) =>
-      setReferenceImages((prev) =>
-        prev.length < 9 && hasReferenceRoom ? [...prev, stageReferenceImage(dataUrl)] : prev,
-      ),
+  const addReference = (source: PictureSource | (() => Promise<string>)) => {
+    // Read side by side, numbered in the order picked.
+    const before = referenceLanding.current;
+    const landed = arriving.pick(
+      null,
+      source,
+      (dataUrl) => {
+        if (liveInputs.current.refusesReferences) return;
+        setReferenceImages((prev) =>
+          prev.length < 9 && hasReferenceRoom ? [...prev, stageReferenceImage(dataUrl)] : prev,
+        );
+      },
+      () => before,
     );
+    referenceLanding.current = before.then(() => landed);
+  };
   const hasOrAwaits = (slot: "start" | "end", frame: string | null) => frame !== null || arriving.slots.includes(slot);
   const addStart = supportsReferences
     ? addReference
@@ -5389,10 +5401,8 @@ function VideoGenerator({
                         <ImageDropzone
                           key={restoreGeneration}
                           value={firstFrame}
-                          onChange={(next) => {
-                            setFirstFrame(next);
-                            if (next) dropContinuationClip("a start frame replaces it");
-                          }}
+                          onChange={setFirstFrame}
+                          onRead={startOn}
                           label="Click or drop"
                           removeLabel="Remove start frame"
                         />
@@ -5404,10 +5414,8 @@ function VideoGenerator({
                         <ImageDropzone
                           key={restoreGeneration}
                           value={lastFrame}
-                          onChange={(next) => {
-                            setLastFrame(next);
-                            if (next) dropContinuationClip("an end frame replaces it");
-                          }}
+                          onChange={setLastFrame}
+                          onRead={endOn}
                           label="Click or drop"
                           removeLabel="Remove end frame"
                         />
@@ -5492,10 +5500,8 @@ function VideoGenerator({
                         <ImageDropzone
                           key={restoreGeneration}
                           value={null}
-                          onChange={(next) =>
-                            next &&
-                            setReferenceImages((prev) => [...prev, stageReferenceImage(next)])
-                          }
+                          onChange={() => {}}
+                          onRead={addReference}
                           label="Add"
                           className="h-24"
                           maxSide={referenceUploadSide}

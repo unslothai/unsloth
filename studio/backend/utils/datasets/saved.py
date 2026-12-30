@@ -30,6 +30,33 @@ def load_saved_dataset(path, splits: tuple[str, ...] = ("train",)):
     return with_preparation_version(_plain_rows(dataset))
 
 
+def preview_saved_dataset(path, rows: int):
+    """First rows and row count of the split that trains, read without writing to disk."""
+    path = Path(path)
+    folder = saved_split_folder(path)
+    if folder is None:
+        return None
+    _require_manifest_inside(path)
+    from datasets import Dataset, DatasetInfo, load_from_disk
+    from datasets.table import InMemoryTable
+
+    dataset = load_from_disk(str(folder))
+    table = dataset.with_format("arrow")[:rows]
+    # Arrow trusts the offsets in the file, so a damaged one could read outside its buffers.
+    table.validate(full = True)
+    # In memory, because map() writes its cache beside a dataset that has files.
+    preview = Dataset(
+        InMemoryTable(table.combine_chunks()), info = DatasetInfo(features = dataset.features)
+    )
+    # Plain rows of the columns chosen with set_format, as in _plain_rows.
+    preview = preview.with_format(
+        None,
+        columns = getattr(dataset, "_format_columns", None),
+        output_all_columns = dataset.format["output_all_columns"],
+    )
+    return preview, len(dataset)
+
+
 def saved_split_folder(path, splits: tuple[str, ...] = ("train",)) -> Path | None:
     path = Path(path)
     if _is_saved_dataset(path):

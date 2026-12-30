@@ -10111,6 +10111,56 @@ print(*pair)
         }
     }
 
+    function Get-NewestUnsloth {
+        if ($PackageName -ne "unsloth" -or $StudioLocalInstall) { return "" }
+        $probeIn = Join-Path $VenvDir ".unsloth-index-probe.in"
+        $probeOut = Join-Path $VenvDir ".unsloth-index-probe.txt"
+        $proc = $null
+        $prevRetries = $env:UV_HTTP_RETRIES
+        try {
+            $env:UV_HTTP_RETRIES = "1"
+            Remove-Item -LiteralPath $probeOut -Force -ErrorAction SilentlyContinue
+            [System.IO.File]::WriteAllText($probeIn, "unsloth`nunsloth-zoo`n")
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $script:UvExe
+            $psi.Arguments = "pip compile --python `"$VenvPython`" --no-deps --resolution highest --no-header --no-annotate --quiet --output-file `"$probeOut`" --refresh-package unsloth --refresh-package unsloth-zoo `"$probeIn`""
+            $psi.WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            $null = $proc.StandardOutput.ReadToEndAsync()
+            $null = $proc.StandardError.ReadToEndAsync()
+            if (-not $proc.WaitForExit(8000)) {
+                $proc.Kill()
+                $null = $proc.WaitForExit(2000)
+                return ""
+            }
+            if ($proc.ExitCode -ne 0) { return "" }
+            foreach ($line in [System.IO.File]::ReadAllLines($probeOut)) {
+                if ($line -match '^unsloth==([0-9][0-9A-Za-z.+!-]*)') { return $Matches[1] }
+            }
+        } catch {
+        } finally {
+            $env:UV_HTTP_RETRIES = $prevRetries
+            if ($proc) { try { $proc.Dispose() } catch { } }
+            Remove-Item -LiteralPath $probeIn, $probeOut -Force -ErrorAction SilentlyContinue
+        }
+        return ""
+    }
+    function Write-UnslothStayedBehind {
+        param([string]$Installed, [string]$Newest)
+        if (-not $Newest) { return }
+        try {
+            $have = [version](($Installed -replace '[^0-9.].*$', '').Trim('.'))
+            $want = [version](($Newest -replace '[^0-9.].*$', '').Trim('.'))
+        } catch { return }
+        if ($have -ge $want) { return }
+        substep "[WARN] unsloth $Newest is out, but $Installed stays installed: a package that the newer version needs" "Yellow"
+        substep "is not available for this setup yet. Run `"unsloth studio update`" again later." "Yellow"
+    }
+
     function Resolve-UnslothFloorsForIndex {
         param([string]$ReleaseSpec, [string]$ZooSpec, [string]$DesktopVersion, [string]$Marker, [bool]$NoTorch = $false)
         $result = @{ Release = $ReleaseSpec; Zoo = $ZooSpec; Available = $null }
@@ -10170,6 +10220,7 @@ print(*pair)
         }
         return $result
     }
+    $_newestUnsloth = Get-NewestUnsloth
     $_floors = Resolve-UnslothFloorsForIndex -ReleaseSpec $_unslothReleaseInstallSpec -ZooSpec $_unslothZooInstallSpec `
         -DesktopVersion $_desktopMinVer -Marker (Join-Path $VenvDir "unsloth_feed_ceiling.json") -NoTorch ($SkipTorch -and $PackageName -eq "unsloth")
     $_unslothReleaseInstallSpec = $_floors.Release
@@ -10591,6 +10642,7 @@ sys.exit(2 if conflict else (0 if installed else 1))
             $_installedPackageChange = " (was $($script:PrevPackageVersion))"
         }
         step $PackageName "$installedPackageVersion installed$_installedPackageChange"
+        Write-UnslothStayedBehind $installedPackageVersion $_newestUnsloth
     } else {
         substep "[WARN] installed $PackageName version could not be determined" "Yellow"
     }
