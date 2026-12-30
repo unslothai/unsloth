@@ -168,7 +168,7 @@ def test_a_second_train_of_a_4bit_model_survives_a_full_card(monkeypatch, capsys
 
 
 @pytest.mark.skipif(
-    not has_real_cuda() or not torch.cuda.is_available() or IL.int8_lora_supported() is not None,
+    not has_real_cuda() or not torch.cuda.is_available() or IL.int8_lora_supported("cuda") is not None,
     reason = "needs an NVIDIA card with the int8 kernels",
 )
 def test_a_card_that_is_full_attaches_every_layer():
