@@ -404,6 +404,8 @@ const focusText = (tool: AudioWorkflowId) =>
     field.setSelectionRange(field.value.length, field.value.length);
   }, 120);
 
+type ModelAsk = "choose" | "run" | { script: string };
+
 export function AudioPage({
   active = true,
   onInitialReady,
@@ -432,6 +434,8 @@ export function AudioPage({
         ? keptJob
         : null;
   const toolKey: SimpleTool = job ?? pageWorkflow;
+  const [asks, setAsks] = useState<Partial<Record<SimpleTool, ModelAsk>>>({});
+  const speechAsk = toolKey === "speak" ? asks.speak : undefined;
   const jobRef = useRef(job);
   jobRef.current = job;
   const toolRef = useRef(toolKey);
@@ -824,6 +828,7 @@ export function AudioPage({
     advancedOptionSpecs,
     toolOptions,
   } = useSpeechGeneration({
+    submittedScript: typeof speechAsk === "object" ? speechAsk.script : undefined,
     workflow: ttsWorkflow === "music" ? "music" : "speak",
     status,
     runGeneration,
@@ -1447,20 +1452,20 @@ export function AudioPage({
   }, [transcribeRepo, firstHere, setLastSttRepo]);
   const setVoicesOpen = showVoices;
   const [voiceLine, setVoiceLine] = useState("");
-  const [asks, setAsks] = useState<Partial<Record<SimpleTool, "choose" | "run">>>({});
   const setAsk = useCallback(
-    (tool: SimpleTool, how: "choose" | "run" | null) =>
+    (tool: SimpleTool, how: ModelAsk | null) => {
       setAsks((now) => {
         if ((now[tool] ?? null) === how) return now;
         const next = { ...now };
         if (how) next[tool] = how;
         else delete next[tool];
         return next;
-      }),
+      });
+    },
     [],
   );
   const choosingModel = asks[toolKey] !== undefined;
-  const waiting = asks[toolKey] === "run";
+  const waiting = choosingModel && asks[toolKey] !== "choose";
   transcriptWaits.current = asks.transcribe === "run";
   const setPick = useSimpleMode((state) => state.setPick);
   const [getting, beginGetting, dropGetting] = useGettingReady({
@@ -1495,6 +1500,12 @@ export function AudioPage({
   const anyFailure = useSimpleMode((state) => state.failed);
   const openFailure =
     anyFailure && (anyFailure.tool ?? toolKey) === toolKey ? anyFailure : null;
+  useEffect(() => {
+    // Drop the failed script once. The failure can stay visible while the retry opens.
+    if (anyFailure && (anyFailure.tool ?? toolRef.current) === "speak") {
+      setAsks((now) => typeof now.speak === "object" ? { ...now, speak: "run" } : now);
+    }
+  }, [anyFailure]);
   const idle = getting === null;
   useEffect(() => {
     if (idle) setGettingFor(null);
@@ -1522,7 +1533,7 @@ export function AudioPage({
   const askForModel = () => {
     setTried(false);
     setOpenedOnce(false);
-    setAsk(toolKey, inputsThere ? "run" : "choose");
+    setAsk(toolKey, !inputsThere ? "choose" : toolKey === "speak" ? { script: prompt } : "run");
   };
   const pickStarter = (id: string) => {
     if (busy === "loading") {
@@ -2653,6 +2664,7 @@ export function AudioPage({
     waits: waiting,
     onGet: () => {
       if (!failure) return pickStarter(easy.id);
+      if (waiting && toolKey === "speak") setAsk("speak", { script: prompt });
       setGettingFor(toolKey);
       beginGetting(failure.id, Promise.resolve(failure.retry()));
     },

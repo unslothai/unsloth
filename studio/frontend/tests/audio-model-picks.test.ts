@@ -59,6 +59,7 @@ test("another tool can be looked at while a model opens, and the clip waits for 
   const page = await audioPage({ here: [POCKET] });
   await page.type("Hello");
   await page.press();
+  await page.type("Next draft");
   await page.tool("music");
   assert.equal(page.toolNow(), "music");
   assert.equal(page.getting(), null);
@@ -487,4 +488,57 @@ test("Speech reopens on the side used last, also after Voices, a reload on anoth
   await page3.act(() => page3.find("IntentStrip")[0].props.onPick("story"));
   await page3.act(() => page3.find("StoryStage")[0].props.onClose());
   assert.equal(page3.toolNow(), "speak");
+});
+
+test("Speak keeps the submitted script while a model downloads and leaves the next draft intact", async () => {
+  const page = await audioPage();
+  const first = "Our train leaves at three.";
+  const next = "Welcome to the museum.";
+  await page.type(first);
+  await page.press();
+  await page.get();
+  await page.type(next);
+  await page.act(() => page.world.download?.finish());
+  await opened(page, POCKET);
+  assert.deepEqual(made(page), [["speak", POCKET, first]]);
+  assert.equal(page.find("SpeechBox")[0].props.text, next);
+  assert.equal(localStorage.getItem("unsloth_last_prompt:audio"), next);
+  await page.press();
+  assert.deepEqual(made(page).at(-1), ["speak", POCKET, next]);
+});
+
+test("clearing Speech cancels the submitted script even when another draft follows", async () => {
+  const page = await audioPage({ here: [POCKET] });
+  await page.type("Original");
+  await page.press();
+  await page.type("");
+  assert.equal(page.waits(), false);
+  await page.type("Next");
+  await opened(page, POCKET);
+  assert.deepEqual(made(page), []);
+  await page.press();
+  assert.deepEqual(made(page), [["speak", POCKET, "Next"]]);
+});
+
+test("retrying a failed Speech load uses the script at retry", async () => {
+  const page = await audioPage({ here: [POCKET] });
+  await page.type("First");
+  await page.press();
+  await page.act(() => page.world.loads[0].fail("Out of memory"));
+  await page.type("Retry");
+  await page.get();
+  await page.type("Next");
+  await opened(page, POCKET);
+  assert.deepEqual(made(page), [["speak", POCKET, "Retry"]]);
+});
+
+test("pressing Speak again replaces the pending script", async () => {
+  const page = await audioPage({ here: [POCKET] });
+  await page.type("First");
+  await page.press();
+  await page.type("Second");
+  await page.press();
+  await page.type("Third");
+  await opened(page, POCKET);
+  assert.deepEqual(made(page), [["speak", POCKET, "Second"]]);
 });
