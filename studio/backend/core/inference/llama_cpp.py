@@ -20154,7 +20154,7 @@ def _pictures_beside_a_spilled_model(cmd: Sequence[str], env: Mapping[str, str])
     return (
         _projector_on_cpu(cmd, env)
         and _last_flag_value(cmd, _FIT_TARGET_FLAGS) == "512"
-        and "draft" not in (_last_flag_value(cmd, frozenset({"--spec-type"})) or "")
+        and not _args_run_a_draft_context(cmd, env)
     )
 
 
