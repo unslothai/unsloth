@@ -231,6 +231,12 @@ const MIN_SHARE = 0.7;
 const QUANTITY = /^\p{N}/u;
 const REFERS_BACK = /(?<!\p{L})(?:its?|this|they|these|their|same|after|then)(?!\p{L})/iu;
 
+const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{L}+)?/gu;
+
+/** "$", "%" or "hour" for each amount: 100 API calls say nothing about a price. */
+const units = (text: string): string[] =>
+  [...text.matchAll(AMOUNT)].map(([, sign, unit = ""]) => sign ?? terms(unit)[0] ?? unit);
+
 /** The words right before the amount: "Basic plan" in "The cost of the Basic plan is $45". */
 function phraseBeforeNumber(sentence: string): string[] {
   const phrase: string[] = [];
@@ -253,11 +259,12 @@ function givesAnotherNumber(
   if (numbers.length !== 1 || !QUANTITY.test(number!) || !passage.terms.has(number!))
     return false;
   const words = wanted.filter((term) => term !== number);
+  const [unit] = units(claim);
   const sentences = passage.sentences();
   const other = sentences.find(
-    ({ found }) =>
+    ({ sentence, found }) =>
       !found.has(number!) &&
-      [...found].some((term) => QUANTITY.test(term)) &&
+      units(sentence).includes(unit!) &&
       words.filter((term) => found.has(term)).length * 2 >= words.length,
   );
   const lead = wanted.slice(0, wanted.indexOf(number!));
@@ -271,8 +278,8 @@ function givesAnotherNumber(
     // A heading or "Price: $45" shares no words, so it names no rival.
     const shared = lead.filter((term) => found.has(term));
     if (!shared.length || shared.some((term) => !other.found.has(term))) return true;
-    const clause = sentence.split(/[,;:]\s/).find((part) => terms(part).includes(number!));
-    const said = terms(clause ?? sentence);
+    const clauses = /[,;:]\s/.test(sentence) ? sentence.split(/[,;:]\s/).map(terms) : [];
+    const said = clauses.find((part) => part.includes(number!)) ?? [...found];
     return said
       .slice(0, Math.max(0, ...shared.map((term) => said.indexOf(term))))
       .every((term) => wanted.includes(term));
