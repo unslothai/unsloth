@@ -55,6 +55,7 @@ from core.inference import (
     hub_replay,
     mlx_diffusion_convert as convert,
 )
+from core.inference.mlx_diffusion_copies import link_from_another_copy
 from core.inference.mlx_diffusion_routing import mlx_capabilities
 from core.inference.diffusion_batched import SEED_MASK
 from loggers import get_logger
@@ -920,7 +921,8 @@ class MfluxRuntime:
         if not snapshot or getattr(model, "text_encoder", None) is None:
             return False
         path = Path(snapshot)
-        if not path.exists():
+        # Every size of a model uses the same encoder.
+        if not path.exists() and not link_from_another_copy(path):
             tmp = path.with_name(path.name + ".partial.safetensors")
             try:
                 mx.save_safetensors(str(tmp), dict(tree_flatten(model.text_encoder.parameters())))
