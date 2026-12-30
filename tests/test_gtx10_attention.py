@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU only: the card is mocked. A GTX 10 attends in float32; every other card keeps the stock functions."""
-
 import types
 
 import pytest
@@ -297,7 +295,6 @@ def _stand_in_xformers(
     *,
     scale = None,
 ):
-    """Heads in dim 2, and grouped queries as a fifth dimension, as xformers takes them."""
     assert query.dtype == torch.float32
     if query.dim() == 5:
         groups = query.shape[3]

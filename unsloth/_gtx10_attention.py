@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GTX 10 chips do float16 maths at a small fraction of their float32 speed, and so do the attention kernels there.
-
-Matrix products do not suffer: cuBLAS computes them in float32. So attention gets float32 inputs, a few heads at a time.
-Studio loads this file by its path, so it imports nothing from the package.
-"""
+"""Float32 attention for GTX 10 chips. Studio loads this file by path, so it imports nothing from the package."""
 
 from __future__ import annotations
 
@@ -19,7 +15,6 @@ import torch.nn.functional as F
 
 # GP102 to GP108. The P100 (6.0) and every card from 7.0 on are quick in float16.
 SLOW_HALF = (6, 1)
-# Largest float32 copy of Q, K, V and the result held at once; one head at least.
 SLICE_BYTES = 64 << 20
 # The backward takes more heads at once: with few of them its kernel leaves most of the chip idle.
 BACKWARD_SLICE_BYTES = 512 << 20
@@ -43,7 +38,6 @@ def _plain_cuda(tensors: tuple) -> bool:
 
 
 def _in_half(query: Any, key: Any, value: Any) -> bool:
-    """Whether torch would compute this call in float16 on such a card."""
     tensors = (query, key, value)
     if not _plain_cuda(tensors):
         return False
@@ -62,7 +56,6 @@ def _parts(heads: int, one_head: int, limit: int) -> list:
 
 
 def _one_head(query: Any, key: Any, value: Any, dim: int) -> int:
-    """Bytes of one head's float32 copies, its result included."""
     return 4 * (query.numel() + key.numel() + 2 * value.numel()) // max(1, query.shape[dim])
 
 
@@ -124,7 +117,6 @@ def _forward(attend, parts, dim, query, key, value):
 
 
 def in_float32(attend: Any, query: Any, key: Any, value: Any, dim: int, split: bool) -> Any:
-    """``attend(q, k, v, part)`` in float32, ``part`` being a slice of the heads in ``dim``; the result is float16."""
     heads, parts = query.shape[dim], [slice(None)]
     if split and heads:
         parts = _parts(heads, _one_head(query, key, value, dim), SLICE_BYTES)
@@ -134,8 +126,6 @@ def in_float32(attend: Any, query: Any, key: Any, value: Any, dim: int, split: b
 
 
 def wrap(stock: Any) -> Any:
-    """For ``torch.nn.functional.scaled_dot_product_attention``."""
-
     @functools.wraps(stock)
     def scaled_dot_product_attention(
         query: Any,
@@ -146,9 +136,7 @@ def wrap(stock: Any) -> Any:
         is_causal: bool = False,
         **kwargs: Any,
     ) -> Any:
-        # By name, as callers do: Studio's chunked VAE attention leaves a call with a positional dropout alone.
         kwargs.update(attn_mask = attn_mask, dropout_p = dropout_p, is_causal = is_causal)
-        # A compiled model sits on a newer card: torch.compile has no code for this one.
         if torch.compiler.is_dynamo_compiling() or not _in_half(query, key, value):
             return stock(query, key, value, **kwargs)
         grad = torch.is_grad_enabled()
@@ -176,8 +164,6 @@ def wrap(stock: Any) -> Any:
 
 
 def wrap_xformers(stock: Any) -> Any:
-    """For ``xformers.memory_efficient_attention``: heads in dim 2, and autocast changes nothing there."""
-
     @functools.wraps(stock)
     def memory_efficient_attention(
         query: Any,
@@ -220,7 +206,6 @@ def _cards() -> list:
 
 
 def runs_in_half(query: Any) -> bool:
-    """For Unsloth's own calls of torch's kernels, which autocast does not reach."""
     return query.dtype == torch.float16 and query.is_cuda and _slow_half(query.device.index)
 
 
@@ -229,7 +214,6 @@ def xformers_for_these_cards(stock: Any) -> Any:
 
 
 def attend_in_float32_on_gtx10(ordinal: int | None = None, log: Any = None) -> bool:
-    """Without a GTX 10 (or, given ``ordinal``, unless that card is one), torch keeps its own function."""
     if getattr(F.scaled_dot_product_attention, _ATTR, False):
         return True
     cards = _cards()
