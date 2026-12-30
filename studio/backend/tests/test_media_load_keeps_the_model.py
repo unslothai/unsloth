@@ -202,6 +202,14 @@ def test_a_hosted_denoiser_that_fails(hub, loaded, full_weights_here, failures):
     assert len(calls) == (2 if protects and failures else 1)
 
 
+def test_a_hosted_denoiser_that_is_not_there_leaves_the_full_weights(hub):
+    calls = []
+    files_not_here.fetch_denoiser_or_stop(
+        lambda: calls.append(1) or _answer(404), lambda: True, (BASE,), ("transformer",)
+    )
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize("overlap", [True, False])
 @pytest.mark.parametrize("loaded", [True, False])
 def test_images_stop_when_the_hosted_denoiser_cannot_be_fetched(hub, monkeypatch, loaded, overlap):

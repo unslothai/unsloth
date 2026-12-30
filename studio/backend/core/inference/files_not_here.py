@@ -114,6 +114,12 @@ def fetch_denoiser_or_stop(
     failed = fetch()
     if failed is None or not loaded() or _weights_here(repos, components):
         return
+    if hub_reachability._status(failed) in (
+        401,
+        403,
+        404,
+    ):  # Not there to be had: the full weights are the way.
+        return
     failed = fetch()
     if failed is not None:
         raise failed
