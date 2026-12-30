@@ -1548,26 +1548,40 @@ def test_unsloth_import_keeps_a_link_without_its_original_tool_call(other, monke
     assert studio_db.sandbox_is_referenced_elsewhere(tid)
 
 
-def test_unsloth_sync_separates_a_local_file_of_the_same_name(other, monkeypatch):
+@pytest.mark.parametrize("case", ["same", "cleared", "parent", "directory"])
+def test_unsloth_sync_separates_a_local_file_of_the_same_name(other, monkeypatch, case):
     from core.inference import tools
 
     run_import(unsloth.SOURCE, home = other)
     tid = thread_id_for(unsloth.SOURCE, "t2")
+    if case == "cleared":
+        assert studio_db.sync_chat_messages(tid, [], prune_missing = True) == []
     local = Path(tools.get_sandbox_workdir(tid)) / "report.csv"
+    name = "report.csv/out.csv" if case == "parent" else local.name
+    if case == "directory":
+        local.mkdir()
+        local = local / "old.csv"
     local.write_bytes(b"local")
-    source = other / "sandbox" / "t2" / local.name
+    source = other / "sandbox" / "t2" / name
     source.parent.mkdir(parents = True, exist_ok = True)
     source.write_bytes(b"remote")
     with monkeypatch.context() as m:
         m.setenv("UNSLOTH_STUDIO_HOME", str(other))
-        result = {"sessionId": "t2", "files": [{"name": local.name}]}
+        result = {"sessionId": "t2", "files": [{"name": name}]}
         call = {"type": "tool-call", "toolName": "python", "toolCallId": "a", "result": result}
         late = {"type": "tool-call", "toolName": "python", "toolCallId": "b"}
-        message = _msg("t2", 3, "t2-m2", "assistant", [call, late])
+        message = _msg(
+            "t2",
+            3,
+            "t2-m2",
+            "assistant",
+            [call, late, *_text(f"[report]({name})")],
+            metadata = {"responseDetails": {"sessionId": "t2"}},
+        )
         studio_db.sync_chat_messages("t2", [message], prune_missing = False)
     run_import(unsloth.SOURCE, home = other)
     saved = studio_db.list_chat_messages(tid)[-1]["content"][0]["result"]
-    assert (Path(tools.reply_workdir(saved["sessionId"])) / local.name).read_bytes() == b"remote"
+    assert (Path(tools.reply_workdir(saved["sessionId"])) / name).read_bytes() == b"remote"
     assert local.read_bytes() == b"local"
     with monkeypatch.context() as m:
         m.setenv("UNSLOTH_STUDIO_HOME", str(other))
@@ -1575,13 +1589,14 @@ def test_unsloth_sync_separates_a_local_file_of_the_same_name(other, monkeypatch
         late["result"] = result
         studio_db.sync_chat_messages("t2", [message], prune_missing = False)
     summary = run_import(unsloth.SOURCE, home = other)
-    first, second = studio_db.list_chat_messages(tid)[-1]["content"]
+    reply = studio_db.list_chat_messages(tid)[-1]
+    first, second = reply["content"][:2]
     assert first["result"] == saved
     assert not summary.missing_documents
-    assert (Path(tools.reply_workdir(saved["sessionId"])) / local.name).read_bytes() == b"remote"
-    assert (
-        Path(tools.reply_workdir(second["result"]["sessionId"])) / local.name
-    ).read_bytes() == b"late"
+    assert (Path(tools.reply_workdir(saved["sessionId"])) / name).read_bytes() == b"remote"
+    session = second["result"]["sessionId"]
+    assert (Path(tools.reply_workdir(session)) / name).read_bytes() == b"late"
+    assert reply["metadata"]["responseDetails"]["sessionId"] == session
 
 
 @pytest.mark.parametrize(

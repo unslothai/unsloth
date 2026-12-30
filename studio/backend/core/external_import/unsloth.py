@@ -474,6 +474,21 @@ def _file_refs(message):
                 yield index, result, names, fallback
 
 
+def _file_conflict(folder: Path, name: str) -> bool:
+    from core.backup.contents import is_plain_name
+
+    if not is_plain_name(name):
+        return False
+    path = folder
+    for part in name.split("/"):
+        if path.is_symlink() or not path.is_dir():
+            return True
+        path = path / part
+        if not path.exists():
+            return path.is_symlink()
+    return True
+
+
 def _copy_chat_files(
     db: Path,
     original: list[dict],
@@ -555,14 +570,19 @@ def _copy_chat_files(
         return None
 
     for message in messages:
+        late_details = None
         for index, result, names, fallback in _file_refs(message):
             # Late tool results share completed cards and metadata with the stored row.
             if id(result) in local_refs:
+                if index is None:
+                    late_details = result
                 continue
             old = remap(result, fallback)
             if old:
                 if index is None:
                     names -= used.get(old, set())
+                elif late_details is not None and names:
+                    refs[old].append(late_details)
                 files.setdefault(old, set()).update(names)
             elif "sessionId" not in result:
                 summary.missing_documents.extend(sorted(names))
@@ -570,13 +590,18 @@ def _copy_chat_files(
         downloads = files.get(old, set())
         target = destination(old)
         carry = {}
-        if stored and downloads:
+        if downloads:
             folder = Path(tools.reply_workdir(target))
-            present = set(_sandbox_listing_names(str(folder)))
-            if downloads & present:
+            if folder.exists() and any(_file_conflict(folder, name) for name in downloads):
                 while Path(tools.reply_workdir(target)).exists():
                     target = f"{thread_id}@{stable_id('workspace', target, messages[0]['id'])}"
-                carry = {name: folder for name in (used.get(old, set()) & present) - downloads}
+                retained = used.get(old, set()) - downloads
+                if retained:
+                    carry = {
+                        name: folder
+                        for name in _sandbox_listing_names(str(folder))
+                        if name in retained
+                    }
         for record in records:
             record["sessionId"] = target
         if downloads:
@@ -684,7 +709,9 @@ def _copy_downloads(
         summary.missing_documents.extend(sorted(files))
         return
     summary.missing_documents.extend(sorted(files - names))
-    for name in sorted((files & names) | carry.keys()):
+    for name in [*sorted(files & names), *sorted(carry)]:
+        if name in carry and destination.exists() and _file_conflict(destination, name):
+            continue
         source_folder = carry.get(name, folder)
         if (
             name.startswith((f"{TOOL_TEMP_DIRNAME}/", "Library/Caches/"))
