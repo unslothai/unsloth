@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import sys
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -22,6 +23,14 @@ from core.inference import (
     torch_free,
 )
 from utils.hardware import hardware
+
+from .test_sd_cpp_backend import (
+    _VRAM_REFUSAL,
+    _FakeEngine,
+    _gen_kwargs,
+    _loaded_backend,
+    _vram_refusal_backend,
+)
 
 CHIP = {"name": "AMD Radeon 780M Graphics", "gfx": "gfx1103", "dedicated_memory_bytes": 512 << 20}
 CARD = {"name": "AMD Radeon RX 6400", "gfx": "gfx1034", "dedicated_memory_bytes": 4 << 30}
@@ -253,10 +262,52 @@ def test_a_reading_that_hangs_sets_no_limit(pc, monkeypatch):
     monkeypatch.setattr(
         llama_cpp, "_windows_amd_others_bytes", lambda: release.wait(10) and 4096 << 20
     )
+    monkeypatch.setattr(sd_cpp_backend, "_shared_gpu_reader", None)
+    readers = lambda: [t for t in threading.enumerate() if t.name == "sd-cpp-gpu-memory"]
     try:
-        assert sd_cpp_backend._shared_gpu_vram_cap("/x/sd-server", OFFLOAD) is None
+        for _ in range(3):
+            assert sd_cpp_backend._shared_gpu_vram_cap("/x/sd-server", OFFLOAD) is None
+        assert len(readers()) == 1
     finally:
         release.set()
+
+
+def test_a_picture_too_large_for_the_limit_renders_without_it(monkeypatch):
+    b, events = _vram_refusal_backend(
+        monkeypatch, refusals = 1, planned_free_mib = {}, policy_flags = OFFLOAD, device = "vulkan"
+    )
+    b._state = replace(b._state, vram_cap = "1.00")
+    for _ in range(2):
+        assert len(b._generate_server(b._state, **_gen_kwargs())[0]) == 1
+    assert [e[1] for e in events if e[0] == "start"] == [()]
+    assert b._state.vram_cap is None
+
+
+def test_a_picture_that_never_fits_still_ends_with_the_engines_error(monkeypatch):
+    b, events = _vram_refusal_backend(
+        monkeypatch, refusals = 9, planned_free_mib = {}, policy_flags = OFFLOAD, device = "vulkan"
+    )
+    b._state = replace(b._state, vram_cap = "1.00")
+    with pytest.raises(RuntimeError, match = "failed during weight preparation") as err:
+        b._generate_server(b._state, **_gen_kwargs())
+    assert sd_cpp_args.LOW_VRAM_BUDGET_HINT not in str(err.value)
+    assert len([e for e in events if e[0] == "start"]) == 1
+
+
+def test_a_one_shot_picture_too_large_for_the_limit_renders_without_it(monkeypatch):
+    class Engine(_FakeEngine):
+        def generate(self, *args, **kwargs):
+            if "--max-vram" in (kwargs["offload"] or ()):
+                self.refused = True
+                raise RuntimeError(_VRAM_REFUSAL)
+            return super().generate(*args, **kwargs)
+
+    fake = Engine()
+    b = _loaded_backend(engine = fake)
+    b._state = replace(b._state, device = "vulkan", offload_flags = OFFLOAD, vram_cap = "1.00")
+    b.generate(prompt = "p", steps = 1, seed = 1)
+    assert fake.refused and "--max-vram" not in fake.calls[-1][3]["offload"]
+    assert b._state.vram_cap is None
 
 
 def test_the_automatic_limit_does_not_blame_the_vram_budget_setting(monkeypatch):
