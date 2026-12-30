@@ -243,8 +243,8 @@ const NO_NAME = new Set(
 const ENGLISH = /\b(?:the|and|are|has|have|with|from|costs?|(?:month|year|day|hour)(?:s|ly)?)\b/i;
 /** "$25" supports "less than $45" and "used to cost $45". */
 const BOUND = /\b(?:than|under|below|over|above|up to|at (?:least|most)|within|exceeds?|used to|or (?:more|less))\b/i;
-/** Other small words can change an amount: "$45 more", "if", "from $45". */
-const HARMLESS = new Set("a an the is are be has have of for in on at to its our your this as and with will s".split(" "));
+/** Other small words can change an amount: "$45 more", "if", "will", "from $45". */
+const HARMLESS = new Set("a an the is are has of for at its our your s".split(" "));
 const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{Sc}(?!\s?\p{N})|\p{L}+)?/gu;
 
 /** "45 API calls" does not give a price of $45, nor the other way round. */
@@ -400,7 +400,7 @@ function canReplace(claim: string, wanted: readonly string[], passage: IndexedPa
   const allowed = new Set([...HARMLESS, ...small(claim)]);
   return passage.sentences().some(({ sentence, found, amounts }) => {
     if (amounts().units.length !== 1 || amounts().units[0] !== unit) return false;
-    if (!amounts().before(amount) || /[~<>≤≥≈±+?]|[-−–(]\p{Sc}?\p{N}/u.test(sentence)) return false;
+    if (!amounts().before(amount) || /[~<>≤≥≈±+?]|[-−–(]\s*\p{Sc}?\s*\p{N}/u.test(sentence)) return false;
     return main(found) === ours && small(sentence).every((word) => allowed.has(word));
   });
 }
