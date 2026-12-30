@@ -1280,7 +1280,6 @@ class DecisionTrainer(Trainer):
         def sizes(count):
             return accelerator.gather(torch.tensor([count], device = accelerator.device)).tolist()
 
-        # The last batches are filled up with repeated records.
         keep, state = len(questions), accelerator.gradient_state
         before = sum(sizes(keep)[: accelerator.process_index])
         if state.end_of_dataloader and state.remainder > 0:
@@ -1303,8 +1302,7 @@ class DecisionTrainer(Trainer):
         trimmed = self.gather_function
 
         def gather(value):
-            # Trainer cuts a short last batch to its number of records. That fits the loss, which it repeats
-            # per record and gathers first, but a Clef has one row per question.
+            # Trainer trims to records: fits the loss, not Clef logits (one row per question).
             if self._gathers_loss or self._batch_questions is None:
                 self._gathers_loss = False
                 return trimmed(value)

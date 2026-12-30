@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A Clef on two ranks: metrics and predict see each question once, in the order of the dataset."""
 
 import os
 import subprocess
@@ -52,7 +51,7 @@ def test_two_ranks_see_every_question_once(tmp_path):
 
 
 def _worker(folder):
-    import conftest  # noqa: F401  # the CUDA stand-in
+    import conftest  # noqa: F401
     import numpy as np
     import torch
     from transformers import TrainingArguments
