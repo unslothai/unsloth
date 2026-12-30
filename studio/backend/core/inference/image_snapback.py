@@ -13,7 +13,7 @@ MARK_DIFFERENCE = 8.0
 MARK_COPIED = 40.0
 
 
-def _same_shape(a: tuple[int, int], b: tuple[int, int]) -> bool:
+def same_shape(a: tuple[int, int], b: tuple[int, int]) -> bool:
     ratio_a, ratio_b = a[0] / float(a[1]), b[0] / float(b[1])
     return abs(ratio_a - ratio_b) <= MAX_ASPECT_DRIFT * ratio_b
 
@@ -95,7 +95,7 @@ def without_marks(output: Any, marked: Any, clean: Any) -> Any:
     import numpy as np
     from PIL import Image, ImageFilter
 
-    if clean.size != marked.size or not _same_shape(output.size, clean.size):
+    if clean.size != marked.size or not same_shape(output.size, clean.size):
         return output
     if output.size != clean.size:
         marked, clean = (im.resize(output.size, Image.LANCZOS) for im in (marked, clean))
@@ -127,7 +127,7 @@ def apply(output: Any, reference: Any) -> Any:
     picture = output
     if output.mode == "RGBA" and output.getextrema()[3] == (255, 255):
         picture = output.convert("RGB")
-    if picture.mode != "RGB" or not _same_shape(output.size, reference.size):
+    if picture.mode != "RGB" or not same_shape(output.size, reference.size):
         return output
     reference = reference.convert("RGB")
     if reference.size != output.size:

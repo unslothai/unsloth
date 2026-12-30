@@ -61790,10 +61790,13 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
     )
 
 
-def _picture_before_marks(request: DiffusionGenerateRequest) -> Any:
+def _picture_before_marks(request: DiffusionGenerateRequest, size: tuple[int, int]) -> Any:
+    """`size`: the marked picture's, which the image viewer makes smaller than a very large original."""
     import base64
 
-    from core.inference import image_gallery
+    from PIL import Image
+
+    from core.inference import image_gallery, image_snapback
     from core.inference.diffusion import decode_b64_image
     from core.inference.image_color import condition_srgb
 
@@ -61801,7 +61804,12 @@ def _picture_before_marks(request: DiffusionGenerateRequest) -> Any:
         image_gallery.owned_image_path(request.source_image_id) if request.source_image_id else None
     )
     data = base64.b64encode(path.read_bytes()).decode() if path else request.source_image
-    return condition_srgb(decode_b64_image(data, mode = "RGBA"), in_place = True) if data else None
+    if not data:
+        return None
+    clean = decode_b64_image(data, mode = "RGBA", max_side = 65_535, max_pixels = 120_000_000)
+    if clean.width > size[0] and image_snapback.same_shape(clean.size, size):
+        clean = clean.resize(size, Image.LANCZOS)
+    return condition_srgb(clean, in_place = True)
 
 
 def _snapback_edit(
@@ -61812,9 +61820,9 @@ def _snapback_edit(
         from core.inference import image_snapback
         from core.inference.diffusion import decode_b64_image
         try:
-            clean = _picture_before_marks(request)
+            marked = decode_b64_image(request.init_image, mode = "RGB")
+            clean = _picture_before_marks(request, marked.size)
             if clean is not None:
-                marked = decode_b64_image(request.init_image, mode = "RGB")
                 image = image_snapback.without_marks(image, marked, clean)
                 clean = image_snapback.on_white(clean)
         except Exception as exc:  # noqa: BLE001 -- the finished edit is worth more than the clean-up

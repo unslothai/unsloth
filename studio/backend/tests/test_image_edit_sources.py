@@ -327,6 +327,29 @@ def test_marks_are_taken_out_of_a_result_of_another_size(size):
     assert out.getpixel((150 * size[0] // 512, 64 * size[1] // 512)) == (90, 140, 200)
 
 
+@pytest.mark.parametrize("from_gallery", [True, False])
+def test_marks_are_taken_out_when_the_viewer_shrank_a_very_large_original(
+    tmp_path, monkeypatch, from_gallery
+):
+    from core.inference import image_gallery
+    from routes.inference import _snapback_edit
+
+    source = Image.new("RGB", (4200, 420), (90, 140, 200))
+    marked = _marked(source.resize((4096, 410)))
+    edited = Image.eval(marked, lambda v: max(0, v - 4))
+    request = _marks_request(source, marked)
+    request.snapback = None
+    if from_gallery:
+        source.save(tmp_path / "kept.png")
+        monkeypatch.setattr(image_gallery, "owned_image_path", lambda _id: tmp_path / "kept.png")
+        request.source_image_id, request.source_image = "kept", None
+    ImageDraw.Draw(edited).rectangle((600, 100, 700, 200), fill = (250, 220, 40))
+    result = {"workflow": "edit", "restores_unchanged_areas": True}
+    out, recorded = _snapback_edit(request, result, edited)
+    assert recorded == {"snapback": True} and out.size == (4096, 410)
+    assert out.getpixel((150, 64)) == out.getpixel((3000, 300)) == (90, 140, 200)
+
+
 def test_a_marked_edit_without_its_clean_picture_is_kept_as_drawn(monkeypatch):
     from core.inference import image_gallery
     from routes.inference import _snapback_edit
