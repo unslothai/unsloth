@@ -46,6 +46,7 @@ export function GlobalSystemPromptSection() {
     (state) => state.systemVariables,
   );
   const base = usePersonalizationDraftsStore((state) => state.promptBase);
+  const inFlight = usePersonalizationDraftsStore((state) => state.promptSaving);
   const refused = usePersonalizationDraftsStore((state) => state.promptConflict);
   const promptEdited = draft !== null || editorDraft?.systemPrompt !== undefined;
   const variablesEdited = editorDraft?.systemVariables !== undefined;
@@ -69,10 +70,13 @@ export function GlobalSystemPromptSection() {
       return;
     }
     const submitted = usePersonalizationDraftsStore.getState();
+    if (submitted.promptSaving) return;
+    setDrafts({ promptSaving: value });
     setSaving(true);
     try {
       const conflict = await saveGlobalPrompt(value, original);
       const current = usePersonalizationDraftsStore.getState();
+      if (current.promptSaving !== value) return;
       if (
         submitted.systemPrompt !== current.systemPrompt ||
         submitted.systemPromptEditor !== current.systemPromptEditor
@@ -100,6 +104,8 @@ export function GlobalSystemPromptSection() {
       if (editorOpen) throw error;
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
+      if (usePersonalizationDraftsStore.getState().promptSaving === value)
+        setDrafts({ promptSaving: null });
       setSaving(false);
     }
   };
@@ -123,13 +129,14 @@ export function GlobalSystemPromptSection() {
           disabled={saving}
           onChange={(event) => {
             const { value } = event.target;
-            if (value === systemPrompt && !variablesDirty) {
+            const unchanged = value === systemPrompt && !inFlight;
+            if (unchanged && !variablesDirty) {
               discardDrafts();
               return;
             }
             setDrafts({
               promptBase: original,
-              systemPrompt: value === systemPrompt ? null : value,
+              systemPrompt: unchanged ? null : value,
               systemPromptEditor: variablesDirty
                 ? { systemVariables }
                 : null,
@@ -151,7 +158,7 @@ export function GlobalSystemPromptSection() {
             </Button>
             <Button
               variant="outline"
-              disabled={!dirty || saving}
+              disabled={!dirty || !!inFlight}
               onClick={() => save({ systemPrompt: text, systemVariables })}
             >
               {t("common.save")}
@@ -175,7 +182,7 @@ export function GlobalSystemPromptSection() {
         open={editorOpen}
         onOpenChange={(open) => {
           const kept = usePersonalizationDraftsStore.getState().systemPromptEditor;
-          if (!open && kept?.systemPrompt === systemPrompt) {
+          if (!open && !inFlight && kept?.systemPrompt === systemPrompt) {
             setDrafts({
               systemPrompt: null,
               systemPromptEditor: variablesDirty ? { systemVariables } : null,
@@ -183,8 +190,9 @@ export function GlobalSystemPromptSection() {
           }
           setEditorOpen(open);
         }}
-        systemPrompt={systemPrompt}
-        systemVariables={savedVariables}
+        saveDisabled={!!inFlight}
+        systemPrompt={inFlight?.systemPrompt ?? systemPrompt}
+        systemVariables={inFlight?.systemVariables ?? savedVariables}
         draft={{ systemPrompt: text, systemVariables }}
         onDraftChange={(next) => {
           if (!next) return;

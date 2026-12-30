@@ -14,6 +14,7 @@ export type InstructionsDraft = { text: string; base: string | null };
 interface PersonalizationDrafts {
   instructions: InstructionsDraft | null;
   promptBase: SystemPromptEditorValue | null;
+  promptSaving: SystemPromptEditorValue | null;
   promptConflict: boolean;
   systemPrompt: string | null;
   systemPromptEditor: Partial<SystemPromptEditorValue> | null;
@@ -24,6 +25,7 @@ interface PersonalizationDrafts {
 const NO_DRAFTS: PersonalizationDrafts = {
   instructions: null,
   promptBase: null,
+  promptSaving: null,
   promptConflict: false,
   systemPrompt: null,
   systemPromptEditor: null,

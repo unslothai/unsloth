@@ -859,6 +859,29 @@ test("a persona whose portrait failed is not created a second time", async () =>
   assert.equal((await show("new")).find("Input", { id: "persona-name" })[0].props.value, "");
 });
 
+test("a reopened prompt editor waits for the first save before submitting a revert", async () => {
+  const { show } = CASES["global system prompt"];
+  const first = await show("");
+  let finish!: () => void;
+  world.server.writing = new Promise((done) => { finish = done; });
+  await first.type("submitted");
+  await first.save();
+  first.close();
+  const next = await show("");
+  await next.type("saved");
+  next.find("Button").find((e) => "aria-expanded" in e.props)!.props.onClick();
+  await next.settle();
+  const variables = next.find("Textarea", { "aria-label": "Prompt variables JSON" })[0];
+  variables.props.onChange({ target: { value: "{}" } });
+  await next.settle();
+  assert.equal(next.enabled("Save"), false);
+  finish();
+  await next.settle();
+  assert.equal(next.enabled("Save"), true);
+  await next.save();
+  assert.deepEqual(writes.at(-1), { systemPrompt: "saved", systemVariables: "{}" });
+});
+
 test("finishing a prompt save keeps a newer draft in reopened Settings", async () => {
   const { show } = CASES["global system prompt"];
   const first = await show("");
