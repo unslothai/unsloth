@@ -690,21 +690,27 @@ def _upsert_custom_generation_preset(
 
 @_account_settings_router.put("/generation-presets/image/custom")
 def upsert_custom_image_generation_preset(
-    payload: ImageGenerationPreset, current_subject: str = Depends(get_current_subject), copy: bool = False
+    payload: ImageGenerationPreset,
+    current_subject: str = Depends(get_current_subject),
+    copy: bool = False,
 ) -> dict[str, bool | str]:
     return _upsert_custom_generation_preset("image", payload, copy)
 
 
 @_account_settings_router.put("/generation-presets/video/custom")
 def upsert_custom_video_generation_preset(
-    payload: VideoGenerationPreset, current_subject: str = Depends(get_current_subject), copy: bool = False
+    payload: VideoGenerationPreset,
+    current_subject: str = Depends(get_current_subject),
+    copy: bool = False,
 ) -> dict[str, bool | str]:
     return _upsert_custom_generation_preset("video", payload, copy)
 
 
 @_account_settings_router.put("/generation-presets/training/custom")
 def upsert_custom_training_preset(
-    payload: TrainingPreset, current_subject: str = Depends(get_current_subject), copy: bool = False
+    payload: TrainingPreset,
+    current_subject: str = Depends(get_current_subject),
+    copy: bool = False,
 ) -> dict[str, bool | str]:
     return _upsert_custom_generation_preset("training", payload, copy)
 
