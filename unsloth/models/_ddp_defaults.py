@@ -28,6 +28,9 @@ _SKIPPABLE_NAME_MARKERS = (
     "mtp",
     "lm_head",
     "embed",
+    # Decoder-only Bart / ProphetNet models keep their cross-attention without running it.
+    "encoder_attn",
+    "cross_attn",
 )
 # PEFT's SEQ_CLS modules_to_save default; PEFT >= 0.22 adds DistilBERT's pre_classifier.
 _CLASSIFIER_HEADS = ("score", "classifier", "pre_classifier")
@@ -132,8 +135,27 @@ def _trainable_lora_config(model):
     return peft_config.get(active)
 
 
+def _token_row_ids(base):
+    """Active adapter's token rows: PEFT adds them on every forward, even without those tokens."""
+    try:
+        from peft.utils.other import TrainableTokensWrapper
+    except ImportError:
+        return set()
+
+    ids = set()
+    for module in (base.get_input_embeddings(), base.get_output_embeddings()):
+        if not isinstance(module, TrainableTokensWrapper) or module.disable_adapters:
+            continue
+        rows = module.token_adapter
+        active = rows.active_adapters
+        if not (rows.disable_adapters or rows.merged) and len(active) == 1:
+            if active == module.active_adapters:
+                ids.add(id(rows.trainable_tokens_delta[active[0]]))
+    return ids
+
+
 def _lora_uses_every_trainable_param(model):
-    """True only when we can show every trainable tensor is a LoRA weight run on each forward."""
+    """True only when we can show that each forward runs every trainable tensor."""
     from transformers import PreTrainedModel
 
     if isinstance(model, PreTrainedModel):
@@ -149,15 +171,8 @@ def _lora_uses_every_trainable_param(model):
         return False
     base = getattr(model, "get_base_model", lambda: None)()
     classifier = type(base).__name__.endswith("ForSequenceClassification")
-    # modules_to_save that run every forward: a classifier head, or embed_tokens / lm_head.
-    always_run = set(_CLASSIFIER_HEADS) if classifier else set()
-    always_run |= _embedding_leaf_names(base)
-    for attr in ("modules_to_save", "target_parameters", "trainable_token_indices"):
-        value = getattr(cfg, attr, None)
-        if attr == "modules_to_save" and value and set(value) <= always_run:
-            continue
-        if value:
-            return False
+    if getattr(cfg, "target_parameters", None):
+        return False
     config = getattr(base, "config", None) or getattr(model, "config", None)
     # Decoder-only causal LMs only: encoder-decoder and speech models can leave adapters idle.
     if getattr(config, "is_encoder_decoder", False) or not (
@@ -171,6 +186,12 @@ def _lora_uses_every_trainable_param(model):
     embedding_copies = _modules_to_save_copy_ids(
         base, ("get_input_embeddings", "get_output_embeddings")
     )
+    if getattr(cfg, "trainable_token_indices", None):
+        token_rows = _token_row_ids(base)
+        if not token_rows:
+            return False
+        embedding_copies |= token_rows
+    norm_copies = _norm_copy_ids(base)
     n_trainable = 0
     for name, param in model.named_parameters():
         if not param.requires_grad:
@@ -180,7 +201,8 @@ def _lora_uses_every_trainable_param(model):
             continue
         if id(param) in head_params:
             return False
-        if not any(m in name for m in _LORA_PARAM_MARKERS) and not (
+        used = id(param) in norm_copies or any(m in name for m in _LORA_PARAM_MARKERS)
+        if not used and not (
             classifier
             and ".modules_to_save." in name
             and any(f".{h}.modules_to_save." in f".{name}" for h in _CLASSIFIER_HEADS)
@@ -200,27 +222,6 @@ def _module_param_ids(base, getter):
         return set()
 
 
-def _embedding_leaf_names(base):
-    targets = []
-    for getter in ("get_input_embeddings", "get_output_embeddings"):
-        try:
-            module = getattr(base, getter)()
-        except Exception:
-            module = None
-        if module is not None:
-            targets.append(module)
-    names = set()
-    if not targets:
-        return names
-    try:
-        for name, module in base.named_modules():
-            if name and any(module is t for t in targets):
-                names.add(name.rsplit(".", 1)[-1])
-    except Exception:
-        pass
-    return names
-
-
 def _modules_to_save_copy_ids(base, getters):
     ids = set()
     for getter in getters:
@@ -228,11 +229,31 @@ def _modules_to_save_copy_ids(base, getters):
             module = getattr(base, getter)()
         except Exception:
             continue
-        copies = getattr(module, "modules_to_save", None)
-        if module is None or not isinstance(copies, torch.nn.ModuleDict):
-            continue
-        for copy in copies.values():
-            ids.update(id(p) for p in copy.parameters())
+        ids |= _copy_ids(module)
+    return ids
+
+
+def _copy_ids(module):
+    copies = getattr(module, "modules_to_save", None)
+    if not isinstance(copies, torch.nn.ModuleDict):
+        return set()
+    return {id(p) for copy in copies.values() for p in copy.parameters()}
+
+
+def _norm_copy_ids(base):
+    """Trained norms that every step runs: those of the decoder layers and around them."""
+    ids, reused = set(), ()
+    for name, module in base.named_modules():
+        if getattr(module, "is_kv_shared_layer", False) is True:
+            # Older transformers versions keep the unused K / V norms of a layer that reuses an earlier one's.
+            reused += (f"{name}.k_norm", f"{name}.v_norm")
+        # A second index is a list inside a layer (experts, branches), which a step may skip.
+        if (
+            "Norm" in type(getattr(module, "original_module", None)).__name__
+            and sum(part.isdigit() for part in name.split(".")) < 2
+            and name not in reused
+        ):
+            ids |= _copy_ids(module)
     return ids
 
 
@@ -413,9 +434,17 @@ def _tower_params(model):
 
 
 def _token_selector_params(model):
-    """Sparse attention indexers pick tokens with an integer top-k, so their weights never get a gradient."""
+    """Weights without a gradient: integer top-k indexers, and the unused K / V of layers that reuse an earlier one's."""
+    skipped = tuple(
+        f"{name}.{part}."
+        for name, module in model.named_modules()
+        if getattr(module, "is_kv_shared_layer", False) is True
+        for part in ("k_proj", "v_proj", "k_norm", "v_norm")
+    )
     named = [
-        (name, p) for name, p in model.named_parameters() if p.requires_grad and ".indexer." in name
+        (name, p)
+        for name, p in model.named_parameters()
+        if p.requires_grad and (".indexer." in name or name.startswith(skipped))
     ]
     return [name for name, _ in named], [p for _, p in named]
 

@@ -275,6 +275,15 @@ class TestPageFile:
         self._disk(monkeypatch, 4 * _MIB, 1024 * _MIB, 500 * _MIB)
         assert llama_cpp_module._windows_pagefile_state() == _WindowsPagefile("custom", 0)
 
+    def test_a_page_file_on_a_missing_drive_is_partly_unread(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "win32")
+        self._registry(monkeypatch, ["D:\\pagefile.sys 0 0"])
+        monkeypatch.setattr(llama_cpp_module, "_windows_total_ram_mib", lambda: 16 * _MIB)
+        monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_disk", lambda *a: None)
+        assert llama_cpp_module._windows_pagefile_state() == _WindowsPagefile("system", 0, True)
+        self._disk(monkeypatch, 4 * _MIB, 1024 * _MIB, 500 * _MIB, ram_mib = 0)
+        assert llama_cpp_module._windows_pagefile_state().partly_unread
+
     def test_no_page_file(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "win32")
         self._registry(monkeypatch, [""])
@@ -314,19 +323,26 @@ class TestAdviceOnce:
         )
         return backend
 
-    def test_warned_load_gets_only_the_measured_numbers(self, monkeypatch):
-        backend = self._loaded(monkeypatch, (14_950, 600), warning = self._PRE)
-        backend._settle_gpu_commit_notices(self._PRE, 1234, "llama-server.exe")
-        text = backend._last_load_warning
-        assert text.startswith(self._PRE)
-        assert "Measured after the load" in text and "14.6 GiB" in text and "0.6 GiB" in text
-        assert "page file" not in text.replace(self._PRE, "")
-
-    def test_unwarned_load_gets_the_full_advice(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("cmd", "gib"), [(["--cache-ram", "2048"], 6), (["--cache-ram", "0"], 4), (["-m", "x"], 12)]
+    )
+    def test_a_load_that_works_names_only_what_is_left(self, monkeypatch, cmd, gib):
+        logged = []
+        monkeypatch.setattr(
+            llama_cpp_module.logger, "warning", lambda text, *a: logged.append(text)
+        )
         backend = self._loaded(monkeypatch, (14_950, 600))
+        backend._settle_gpu_commit_notices(None, 1234, "llama-server.exe", cmd)
+        assert f"raise it by at least {gib} GiB" in logged[0]
+        assert backend._last_load_warning == (
+            "Windows has only 0.6 GB of memory left to promise (RAM plus page file), so other programs "
+            "may fail to start."
+        )
+
+    def test_the_line_joins_an_earlier_notice(self, monkeypatch):
+        backend = self._loaded(monkeypatch, (14_950, 600), warning = "Another load notice.")
         backend._settle_gpu_commit_notices(None, 1234, "llama-server.exe")
-        assert "raise it by at least 15 GiB" in backend._last_load_warning
-        assert backend._last_load_warning.count("Virtual memory") == 1
+        assert backend._last_load_warning.startswith("Another load notice. Windows has only 0.6 GB")
 
     def test_measurement_with_room_withdraws_the_estimate(self, monkeypatch):
         other = "Another load notice."
@@ -345,12 +361,6 @@ class TestAdviceOnce:
         backend._settle_gpu_commit_notices(self._PRE, 1234, "llama-server.exe")
         assert backend._last_load_warning == self._PRE
 
-    def test_a_cleared_prelaunch_warning_does_not_mute_the_advice(self, monkeypatch):
-        # A respawn cleared the notices, so the measured notice repeats the advice.
-        backend = self._loaded(monkeypatch, (14_950, 600))
-        backend._settle_gpu_commit_notices(self._PRE, 1234, "llama-server.exe")
-        assert "raise it by at least 15 GiB" in backend._last_load_warning
-
 
 def test_load_model_warns_before_the_spawn_and_settles_after_the_load():
     src = inspect.getsource(LlamaCppBackend.load_model)
@@ -363,7 +373,7 @@ def test_load_model_warns_before_the_spawn_and_settles_after_the_load():
     assert "self._withdraw_load_warning_note(_gpu_commit_prelaunch)" in src
 
 
-def test_load_model_records_the_prelaunch_warning_and_settles_it(tmp_path, monkeypatch):
+def test_load_model_logs_the_prelaunch_estimate_and_settles_it(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent))
     from test_llama_cpp_placement import _backend as _placement_backend, _launch
 
@@ -382,8 +392,9 @@ def test_load_model_records_the_prelaunch_warning_and_settles_it(tmp_path, monke
         seen["binary"] = kwargs.get("binary")
         return warning
 
-    def settle(prelaunch_note, pid, binary):
+    def settle(prelaunch_note, pid, binary, cmd):
         seen["settled"] = (prelaunch_note, pid, binary)
+        seen["settled_cmd"] = list(cmd)
         seen["warning_at_settle"] = backend._last_load_warning
 
     backend._windows_gpu_commit_prelaunch_notice = prelaunch
@@ -394,10 +405,10 @@ def test_load_model_records_the_prelaunch_warning_and_settles_it(tmp_path, monke
     assert seen["cmd"] == captured["cmd"]
     assert seen["binary"] == "/fake/llama-server"
     assert seen["settled"] == (warning, 2**31 - 1, "/fake/llama-server")
-    assert warning in (seen["warning_at_settle"] or "")
-    assert warning in (backend._last_load_warning or "")
-    # Readable while the load runs, for the load-progress poll.
-    assert backend.prelaunch_load_notice == warning
+    assert seen["settled_cmd"] == captured["cmd"]
+    assert warning not in (seen["warning_at_settle"] or "")
+    assert warning not in (backend._last_load_warning or "")
+    assert backend.prelaunch_load_notice is None
 
 
 def test_prelaunch_notice_is_dropped_on_withdraw_and_on_the_next_load():

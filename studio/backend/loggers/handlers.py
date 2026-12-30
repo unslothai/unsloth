@@ -116,6 +116,7 @@ _QUIET_SUCCESS_PATHS = {
     "/api/models/loras",
     # Dedup is GET-only, so a profile-changing PUT still logs.
     "/api/settings/personalization",
+    "/api/settings/pinned-models",
     "/api/chat/revision",
     "/api/chat/sidebar-sections",
 }

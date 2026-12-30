@@ -3058,6 +3058,7 @@ export const he = {
         datasetsDescription: "הכן את Datasets ואת התלויות שלה לתצוגות מקדימות ולעיבוד.",
         mediaLabel: "מודלי תמונה ווידאו",
         mediaDescription: "הכן את Diffusers ואת התלויות המשותפות של המודלים.",
+        mediaAutomatic: "פועל אוטומטית כי נטען מודל תמונה או וידאו ב-14 הימים האחרונים.",
         advanced: "מתקדם",
         quantizationLabel: "בדיקות מקדימות לקוונטיזציה של תמונות",
         quantizationDescription: "בדוק את התמיכה לפני הטעינה הראשונה של מודל תמונה שעבר קוונטיזציה. הדבר עשוי להגדיל לזמן קצר את השימוש ב-RAM.",
@@ -3124,7 +3125,7 @@ export const he = {
         idleUnsaved: "עדיין לא נשמר.",
         keepKv: "שמור הקשר צ'אט על פני פריקות",
         keepKvDescription:
-          "שמור את מטמון ה-KV לפני פריקה בחוסר פעילות, או לפני שמודל תמונה או וידאו תופס את ה-GPU, כדי שצ'אטים שיחודשו ידלגו על קריאה מחדש של ההיסטוריה. עד 10 GB בדיסק.",
+          "שמור את מטמון ה-KV לפני פריקה בחוסר פעילות, או לפני שמודל תמונה או וידאו תופס את ה-GPU, כדי שצ'אטים שיחודשו ידלגו על קריאה מחדש של ההיסטוריה. עד 32 GB בדיסק.",
         keepKvKeywords:
           "kv cache context swap resume image video מטמון הקשר החלפה המשך תמונה וידאו",
         apiOnly: "פרוק רק מודלים שנטענו על ידי ה-API",
@@ -8425,6 +8426,8 @@ export const he = {
       queueStoppedDescription: "שלב השוואה נכשל; ההנחיות הנותרות לא נשלחו.",
       queueProgress: "הנחיה {current} / {total}",
       queuePausedDescription: "לא ניתן היה לשלוח את ההנחיה הבאה. המשיכו את התור כדי לנסות שוב.",
+      messageNotSent: "ההודעה לא נשלחה",
+      documentFailedDescription: "לא ניתן היה לעבד את {name}. עדיין אפשר לשלוח בלעדיו.",
       messageNotQueued: "ההודעה לא נוספה לתור",
       messageNotQueuedDescription: "הצ'אט או ההגדרות השתנו. שלחו אותה שוב.",
       queueStartFailed: "לא ניתן להפעיל את תור ההנחיות",
@@ -9674,6 +9677,9 @@ export const he = {
       updating: "מעדכן…",
     },
     deleteImpact: {
+      localCounting: "בודק אילו קבצים שייכים למודל הזה…",
+      localFiles: "קבצים שיימחקו: {count} ({size})",
+      localKept: "לא חלק מהמודל הזה, נשאר בתיקייה: {names}",
       namesPair: "{first} ו-{second}",
       namesMore: "{first}, {second} ועוד {count}",
       blocked: "אלה נכסים משותפים ש-{models} עדיין צריך, ולכן אי אפשר להסיר אותם עדיין. מחק קודם את המודלים האלה.",

@@ -12,9 +12,9 @@ import time
 import weakref
 from pathlib import Path
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
-from pydantic import BaseModel
 from typing import Callable, List, Optional
 from loggers import get_logger
+from utils.lazy_model import BaseModel
 from utils.scan_memo import in_scan_memo
 
 # Dependency-light leaf (PEP 562 package init): no llama.cpp / torch import chain.
@@ -898,11 +898,12 @@ def _build_browse_allowlist(
     return deduped
 
 
-def _normalize_browse_request_path(path: Optional[str]) -> str:
+def _normalize_browse_request_path(path: Optional[str], exact: bool = False) -> str:
     if path is None or not path.strip():
         return os.path.normpath(str(Path.home()))
 
-    expanded = os.path.expanduser(path.strip())
+    # A picked folder is exact: "sample " and "sample" can both exist.
+    expanded = os.path.expanduser(path if exact else path.strip())
     drive, tail = os.path.splitdrive(expanded)
     if drive.endswith(":") and not tail:
         # Windows reads a bare "C:" as the folder last used on that drive.
@@ -932,7 +933,11 @@ def _browse_relative_parts(requested_path: str, root: Path) -> Optional[list[str
     return parts
 
 
-def _match_browse_child(current: Path, name: str) -> Optional[Path]:
+def _match_browse_child(
+    current: Path,
+    name: str,
+    exact: bool = False,
+) -> Optional[Path]:
     folded = name.casefold()
     loose: list[Path] = []
     try:
@@ -952,16 +957,23 @@ def _match_browse_child(current: Path, name: str) -> Optional[Path]:
             status_code = 500,
             detail = f"Could not read {os.path.basename(str(current))}",
         ) from exc
+    # Where case matters, "app" is not the "App" that was picked.
+    if exact and not os.path.exists(current / name):
+        return None
     return loose[0] if len(loose) == 1 else None
 
 
-def _resolve_browse_target(path: Optional[str], allowed_roots: list[Path]) -> Path:
+def _resolve_browse_target(
+    path: Optional[str],
+    allowed_roots: list[Path],
+    exact: bool = False,
+) -> Path:
     from storage.studio_db import (
         contains_sensitive_path_component,
         is_denied_system_path,
     )
 
-    requested_path = _normalize_browse_request_path(path)
+    requested_path = _normalize_browse_request_path(path, exact)
     resolved_roots: list[Path] = []
     seen_roots: set[str] = set()
     for root in sorted(allowed_roots, key = lambda p: len(str(p)), reverse = True):
@@ -992,7 +1004,7 @@ def _resolve_browse_target(path: Optional[str], allowed_roots: list[Path]) -> Pa
 
         current = root
         for part in parts:
-            child = _match_browse_child(current, part)
+            child = _match_browse_child(current, part, exact)
             if child is None:
                 raise HTTPException(
                     status_code = 404,
@@ -3077,6 +3089,7 @@ async def delete_finetuned_model(
                 else []
             )
             held += list(getattr(backend, "loaded_repo_ids", tuple)())
+            held += list(getattr(backend, "loaded_files", tuple)())
             if any(h and _loaded_model_matches_deleted_path(str(h), target_path) for h in held):
                 raise HTTPException(
                     status_code = 400,
@@ -3084,7 +3097,10 @@ async def delete_finetuned_model(
                 )
             if any(
                 _loading_model_matches_deleted_path(lid, target_path)
-                for lid in getattr(backend, "loading_repo_ids", tuple)()
+                for lid in (
+                    *getattr(backend, "loading_repo_ids", tuple)(),
+                    *getattr(backend, "loading_files", tuple)(),
+                )
             ):
                 raise HTTPException(
                     status_code = 409,

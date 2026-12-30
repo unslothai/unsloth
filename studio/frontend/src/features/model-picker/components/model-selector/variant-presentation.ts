@@ -6,6 +6,7 @@ type PresentableGgufVariant = {
   quant: string;
   display_label?: string | null;
   size_bytes: number;
+  task_default?: boolean;
 };
 
 export type GgufVariantPresentationGroup<T extends PresentableGgufVariant> = {
@@ -150,42 +151,14 @@ export function preferredGgufVariantByGroup<T extends PresentableGgufVariant>(
   groups: readonly GgufVariantPresentationGroup<T>[],
   defaultVariant: string | null,
 ): Map<string, T | null> {
-  const allVariants = groups.flatMap((group) => group.variants);
-  const defaultDetail = allVariants.find(
-    (variant) => variant.quant === defaultVariant,
-  );
-  const defaultPresentation = defaultDetail
-    ? h3Presentation(defaultDetail)
-    : null;
-
+  // The server picks MiniMax-H3's file per task, so a load that names none takes the same one.
   return new Map(
-    groups.map((group) => {
-      const exactDefault = group.variants.find(
-        (variant) => variant.quant === defaultVariant,
-      );
-      if (exactDefault || !defaultDetail) {
-        return [group.key, exactDefault ?? null];
-      }
-      const semanticCounterpart = defaultPresentation
-        ? group.variants.find((variant) => {
-            const presentation = h3Presentation(variant);
-            return (
-              presentation?.quantLabel.toLowerCase() ===
-                defaultPresentation.quantLabel.toLowerCase() &&
-              presentation.build === defaultPresentation.build
-            );
-          })
-        : undefined;
-      if (semanticCounterpart) {
-        return [group.key, semanticCounterpart];
-      }
-      const nearestSize = [...group.variants].sort(
-        (left, right) =>
-          Math.abs(left.size_bytes - defaultDetail.size_bytes) -
-          Math.abs(right.size_bytes - defaultDetail.size_bytes),
-      )[0];
-      return [group.key, nearestSize ?? null];
-    }),
+    groups.map((group) => [
+      group.key,
+      group.variants.find((variant) => variant.task_default) ??
+        group.variants.find((variant) => variant.quant === defaultVariant) ??
+        null,
+    ]),
   );
 }
 

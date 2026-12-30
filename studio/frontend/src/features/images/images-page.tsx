@@ -397,7 +397,7 @@ import { evictedSlotsFrom, evictedToastOptions, resyncEvicted, type EvictedSlot 
 import { failureMessage, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
 import { isLoadInFlightPhase, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
-import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl } from "@/lib/image-fit";
+import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl, uploadDataUrl } from "@/lib/image-fit";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
 import {
   DEFAULT_GEN,
@@ -423,10 +423,8 @@ import {
   type SizeLimits,
   DEFAULT_SIZE_LIMITS,
   fitSize,
-  restorableSize,
   sizeLimitsFrom,
   snapDim,
-  xyGridCellSize,
 } from "./image-size";
 import {
   type EditSizing,
@@ -618,7 +616,6 @@ import { HiresControls, UpscaleModelField } from "./hires-controls";
 import {
   HIRES_OFF,
   HIRES_UPSCALER_LABELS,
-  hiresBaseSize,
   hiresEngagesNegative,
   hiresFromRecipe,
   hiresRecordUsedNegative,
@@ -626,10 +623,10 @@ import {
   hiresRequest,
   hiresSummary,
   hiresVisible,
-  resolveRestoredHires,
   upscaleModelRequest,
   type HiresChoice,
 } from "./lib/hires-choice";
+import { type RecipeForm, recipeForm } from "./lib/recipe-form";
 import {
   enhancePromptRequestField,
   enhanceRestoreFor,
@@ -670,7 +667,6 @@ import {
   loraUnavailableNote,
   nativeLoadAdvanced,
   nativeReloadTarget,
-  offersCompiledLoraReload,
   offersNativeLoraReload,
   reapplyChangesEngine,
   reapplyTarget,
@@ -745,6 +741,19 @@ function useImageModels(
 const labelOf = (labels: Record<string, string>, id: string) =>
   Object.hasOwn(labels, id) ? labels[id] : id;
 
+const samplerKeyOf = (s: DiffusionStatus): string => `${s.repo_id ?? ""}|${s.gguf_filename ?? ""}`;
+const buildKeyOf = (s: DiffusionStatus | null): string | null =>
+  s?.loaded
+    ? [
+        s.repo_id,
+        s.base_repo,
+        s.model_kind,
+        s.transformer_quant,
+        s.resolved?.transformer_quant?.source ?? "",
+        (s.conditioning?.reference_resolutions ?? []).join(","),
+        s.conditioning?.edit_output_resolution ?? "",
+      ].join("|")
+    : null;
 const onlyMaskedKeyOf = (s: DiffusionStatus): string => `${s.repo_id ?? ""}|${s.family ?? ""}`;
 // The load an import started under: model plus the engine and build, so a reload of the same repo on
 // another engine or quant counts as a change. Status carries no per-load id; an identical reload leaves
@@ -1020,9 +1029,11 @@ function RunWall({
   waiting,
   ratio,
   preview,
+  run,
   ...wall
 }: {
   progress: RunProgress<DiffusionGenerateProgress>;
+  run?: string;
   waiting: number;
   ratio: number;
   preview: boolean;
@@ -1036,11 +1047,12 @@ function RunWall({
         ratio,
         label: step ? genStepLabel(step) : "Starting…",
         progress: step && step.fraction > 0 ? step.fraction : null,
+        run,
         steps: wallSteps(step),
         left: timeLeft(step) ?? undefined,
         preview: index === 0 && preview ? (step?.preview ?? undefined) : undefined,
       })),
-    [left, ratio, step, preview],
+    [left, ratio, step, preview, run],
   );
   return <MediaWall {...wall} pending={pending} />;
 }
@@ -1400,12 +1412,12 @@ async function buildOutpaint(
     const sw = Math.max(1, Math.round(nw * scale));
     const sh = Math.max(1, Math.round(nh * scale));
     return {
-      image: scaleToCanvas(ic, sw, sh).toDataURL("image/png"),
+      image: uploadDataUrl(scaleToCanvas(ic, sw, sh)),
       mask: scaleToCanvas(mc, sw, sh).toDataURL("image/png"),
     };
   }
 
-  return { image: ic.toDataURL("image/png"), mask: mc.toDataURL("image/png") };
+  return { image: uploadDataUrl(ic), mask: mc.toDataURL("image/png") };
 }
 
 function RecipeRow({
@@ -1750,6 +1762,15 @@ type PickRevert = {
   releaseRecipeClaim?: () => void;
   appliedSteps?: number;
   appliedGuidance?: number;
+  canvas?: {
+    width: number;
+    height: number;
+    aspect: string;
+    portrait: boolean;
+    page: PageSize | null;
+    chosen: boolean;
+    applied: { width: number; height: number };
+  };
 };
 
 type LoadAdvanced = Pick<
@@ -1884,14 +1905,18 @@ export function ImagesPage({
   const pickDefaults = useRef<{ steps: number; guidance: number } | null>(null);
   const pickAwaitsSize = useRef(false);
   const pageSize = useRef<PageSize | null>({ ...DEFAULT_RESOLUTION, fromLoad: false });
-  const formSize = useRef({ width, height });
-  useEffect(() => {
-    formSize.current = { width, height };
+  const quantRevert = useRef<PickRevert | null>(null);
+  const formSize = useRef({ width, height, aspect, portrait });
+  useLayoutEffect(() => {
+    formSize.current = { width, height, aspect, portrait };
     if (!sameSize(pageSize.current, formSize.current)) pageSize.current = null;
-  }, [width, height]);
+    const pick = quantRevert.current;
+    if (pick?.canvas && !sameSize(pick.canvas.applied, formSize.current)) pick.canvas = undefined;
+  }, [width, height, aspect, portrait]);
   // Picking the shown size changes no state, so the effect above misses it.
   const sizeChosen = useRef(false);
   const chooseSize = useCallback(() => {
+    if (quantRevert.current) quantRevert.current.canvas = undefined;
     pageSize.current = null;
     sizeChosen.current = true;
   }, []);
@@ -1899,7 +1924,7 @@ export function ImagesPage({
     pageSize.current = size;
     sizeChosen.current = false;
   }, []);
-  const restoredRecipe = useRef<RestoredRecipe<GalleryImage> | null>(null);
+  const restoredRecipe = useRef<(RestoredRecipe<GalleryImage> & { shown: RecipeForm }) | null>(null);
   const restoredFrom = useRef<GalleryImage | null>(null);
   const revertPick = useCallback((r: PickRevert) => {
     setQuant(r.prev);
@@ -1912,6 +1937,14 @@ export function ImagesPage({
     if (!pickRecipeSuperseded.current?.()) {
       setSteps((cur) => (cur === r.appliedSteps ? r.steps : cur));
       setGuidance((cur) => (cur === r.appliedGuidance ? r.guidance : cur));
+      if (r.canvas) {
+        pageSize.current = r.canvas.page;
+        sizeChosen.current = r.canvas.chosen;
+        setWidth(r.canvas.width);
+        setHeight(r.canvas.height);
+        setAspect(r.canvas.aspect);
+        setPortrait(r.canvas.portrait);
+      }
     }
     pickRecipeSuperseded.current = null;
     dismissModelSettings("image");
@@ -1973,6 +2006,7 @@ export function ImagesPage({
   // "" holds a cleared reference slot so the others do not renumber.
   const [referenceImages, setReferenceImages] = useState<string[]>([]);
   const [referenceResolution, setReferenceResolution] = useState<number | null>(null);
+  const [keepReferenceDetail, setKeepReferenceDetail] = useState(false);
   const [editSizing, setEditSizing] = useState<EditSizing>("source");
   const [matchResolution, setMatchResolution] = useState(1024);
   const [referenceRaise, setReferenceRaise] = useState<ReferenceRaise | null>(null);
@@ -2315,7 +2349,6 @@ export function ImagesPage({
   // What the load POST unloaded to make room, shown on the "Model loaded" toast it ends with.
   const pendingEvicted = useRef<EvictedSlot[]>([]);
   const lastLoadSig = useRef<string | null>(null);
-  const quantRevert = useRef<PickRevert | null>(null);
   // Keeps Generate off, since busy is not set while a pick plans or downloads.
   const [pickInFlight, setPickInFlight] = useState(false);
   // Staging does not set `busy`, so a second pick can overwrite quantRevert meanwhile.
@@ -2493,7 +2526,14 @@ export function ImagesPage({
     setCount(params.runs);
     return params;
   }, [setPageSize]);
+  // Until the load starts, the form's recipe is only on trial: a closed page comes back with the one before it.
+  const planningPick = pickInFlight && busy !== "loading";
+  const deferRecipeSave = useCallback(
+    () => planningPick && !pickRecipeSuperseded.current?.(),
+    [planningPick],
+  );
   const imagePresets = useMediaGenerationPresets({
+    deferRecipeSave,
     kind: "image",
     defaultParams: imageDefaultRecipe,
     currentParams: imagePresetParams,
@@ -2560,8 +2600,15 @@ export function ImagesPage({
           ? { width: published.width, height: published.height }
           : defaultSizeFor(recipeKey);
       if (nativeSize) {
+        // Re-picks share one rollback to the size before the first pick.
+        const beforeSize = revert?.canvas ?? {
+          ...formSize.current,
+          page: pageSize.current,
+          chosen: sizeChosen.current,
+        };
         if (saved?.width && saved.height) chooseSize();
         else setPageSize({ ...nativeSize, fromLoad: false });
+        if (revert) revert.canvas = { ...beforeSize, applied: nativeSize };
         setWidth(nativeSize.width);
         setHeight(nativeSize.height);
         const matched = matchAspect(nativeSize.width, nativeSize.height);
@@ -2722,14 +2769,11 @@ export function ImagesPage({
     : !external && status?.loaded === true && status.supports_guidance === false;
   const maxSteps = remote
     ? maxStepsFor(remote.family)
-    : !external && status?.loaded === true
+    : !external && !pickInFlight && status?.loaded === true
       ? maxStepsFor(status.family)
       : null;
-  useEffect(() => {
-    if (maxSteps === null || steps <= maxSteps) return;
-    if (restoredRecipe.current) restoredRecipe.current.cutTo = maxSteps;
-    setSteps(maxSteps);
-  }, [maxSteps, steps]);
+  // Never written back to the form: during a pick it already holds the next model's steps.
+  const effectiveSteps = maxSteps === null ? steps : Math.min(steps, maxSteps);
   const effectiveGuidance = guidanceFixed
     ? ((remote ? remote.defaults : status?.generation_defaults)?.guidance ?? DEFAULT_GEN.guidance)
     : guidance;
@@ -2760,7 +2804,7 @@ export function ImagesPage({
     setDetailerOptionsState(readDetailerOptions());
     // eslint-disable-next-line react-hooks/exhaustive-deps -- residentKey stands for the status
   }, [residentKey]);
-  const samplerModelKey = status?.loaded ? `${status.repo_id ?? ""}|${status.gguf_filename ?? ""}` : "";
+  const samplerModelKey = status?.loaded ? samplerKeyOf(status) : "";
   const samplerChoice = normalizeSamplerChoice(
     samplerOptions,
     restoredSampler ?? samplerChoices[samplerModelKey],
@@ -3171,15 +3215,14 @@ export function ImagesPage({
         textEncoderQuant: mlx ? null : clipTextEncoderPrecisionSelection(image.text_encoder_quant, image.model_kind),
       });
     }
-    // Hires fix records the output size; Width/Height take the base pass.
-    const base = hiresBaseSize(image) ?? xyGridCellSize(image) ?? { width: image.width, height: image.height };
     const limits = connection
       ? sizeLimitsFrom(connectedConditioning(connection))
       : comesHome
         ? sizeLimitsFrom(loadedConditioning)
         : sizeLimits;
-    const restored = restorableSize(base.width, base.height, image.workflow, limits);
-    setHires(resolveRestoredHires(hiresFromRecipe(image), status?.hires));
+    const shown = recipeForm(image, limits, status?.hires);
+    const { base, size: restored, overLimit } = shown;
+    setHires(shown.hires);
     setUpscaleModel(image.upscale_model ?? null);
     chooseSize();
     setWidth(restored.width);
@@ -3228,16 +3271,13 @@ export function ImagesPage({
     if (typeof image.reference_resolution === "number") {
       setReferenceResolution(image.reference_resolution);
     }
+    // The recorded size is the picture's own, so opening Reference must not raise it.
+    if (reopened === "reference") setReferenceRaise({ key: buildKeyOf(status) ?? "" });
     if (reopened === "edit") showSnapback(typeof image.snapback === "boolean");
     setLocalizedMode(reopened === "edit" ? (image.localized_edit ?? null) : null);
     setLocalizedLayer(null);
     setLocalizedColors([]);
-    // An edit over the model's limit cannot be repeated at its own size, so it matches Image 1.
-    const overLimit =
-      reopened === "edit" &&
-      (Math.max(base.width, base.height) > limits.maxSide ||
-        base.width * base.height > limits.maxPixels);
-    if (reopened === "edit") setEditSizing(overLimit ? "source" : "custom");
+    if (shown.editSizing) setEditSizing(shown.editSizing);
     setControlnetId("");
     setControlImage(null);
     const rescaled = overLimit
@@ -3278,7 +3318,7 @@ export function ImagesPage({
     }
     const reloadModel = via === "restore" ? recipeModelToReload(image, status, ggufQuantLabel) : null;
     if (reloadModel) {
-      restoredRecipe.current = { recipe: image, step: "waiting" };
+      restoredRecipe.current = { recipe: image, step: "waiting", shown };
       toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
     }
     return true;
@@ -3567,14 +3607,39 @@ export function ImagesPage({
   pageActive.current = active;
   // Only the newest status ticket may write: an older read can answer after an eject.
   const statusTicket = useRef(0);
+  const keepRestoredOn = useCallback((loaded: DiffusionStatus) => {
+    const restored = restoredRecipe.current;
+    if (!restored || !restoredModelLanded(restored, loaded, ggufQuantLabel)) return;
+    restoredRecipe.current = null;
+    const { recipe, shown } = restored;
+    // Its LoRAs are this family's, so the family change must not drop them.
+    prevLoraFamilyRef.current = loaded.family ?? null;
+    setShiftState((cur) => ({ ...cur, key: samplerKeyOf(loaded) }));
+    if (promptUpsamplerCapability(loaded).supported) {
+      setEnhanceOverrideState((cur) => cur && { ...cur, family: loaded.family ?? "" });
+    }
+    setKeepReferenceDetail(typeof recipe.reference_resolution === "number");
+    if (recipeWorkflowTab(recipe.workflow) === "reference") setReferenceRaise({ key: buildKeyOf(loaded) ?? "" });
+    const own = recipeForm(recipe, sizeLimitsFrom(loaded.conditioning), loaded.hires);
+    setHires((cur) => (cur === shown.hires ? own.hires : cur));
+    setEditSizing((cur) => (own.editSizing && cur === shown.editSizing ? own.editSizing : cur));
+    if ([shown.size, fitSize(shown.size.width, shown.size.height)].some((size) => sameSize(size, formSize.current))) {
+      setWidth(own.size.width);
+      setHeight(own.size.height);
+      const matched = matchAspect(own.size.width, own.size.height);
+      setAspect(matched.key);
+      setPortrait(matched.portrait);
+    }
+  }, []);
   const setStatusIfNewest = useCallback(
     (ticket: number, next: DiffusionStatus) => {
       if (ticket !== statusTicket.current) return;
+      keepRestoredOn(next);
       setStatus(next);
       // Any accepted status, not only the poll's ready branch: a load that finished while the page was closed.
       setEngineChoices((all) => rememberLoadedEngine(all, next));
     },
-    [],
+    [keepRestoredOn],
   );
 
   const refreshStatus = useCallback(async function read(): Promise<void> {
@@ -3715,6 +3780,12 @@ export function ImagesPage({
             duration: 15000,
           });
         }
+        if (loaded.processor_notice) {
+          toast.warning("Graphics card not used", {
+            description: loaded.processor_notice,
+            duration: 15000,
+          });
+        }
         const started = lastLoad.current;
         const finished = finishedLoadTarget(started, loaded);
         lastLoad.current = finished ? retiredSnapshotAsLoaded(finished, loaded) : finished;
@@ -3732,13 +3803,7 @@ export function ImagesPage({
           loaded.generation_defaults,
         );
         pickDefaults.current = null;
-        const restored = restoredRecipe.current;
-        if (restored && restoredModelLanded(restored, loaded, ggufQuantLabel)) {
-          restoredRecipe.current = null;
-          setSteps((cur) => (cur === restored.cutTo ? restored.recipe.steps : cur));
-          // Its LoRAs are this family's, so the family change must not drop them.
-          prevLoraFamilyRef.current = loaded.family ?? null;
-        } else if (restored?.step === "passed") restoredRecipe.current = null;
+        if (restoredRecipe.current?.step === "passed") restoredRecipe.current = null;
         if (loadedRecipe && !pickRecipeSuperseded.current?.()) {
           setSteps((cur) => (cur === DEFAULT_GEN.steps ? loadedRecipe.steps : cur));
           setGuidance((cur) => (cur === DEFAULT_GEN.guidance ? loadedRecipe.guidance : cur));
@@ -4412,33 +4477,33 @@ export function ImagesPage({
     [pickVersion],
   );
   const applyEditSource = useCallback(
-    (dataUrl: string, galleryId?: string, tool?: ImageEditTool) => {
-      if (tool) {
-        if (!isWorkflowEnabled(tool, supported)) {
-          toast.info("The loaded model cannot do this. Pick another model.");
-          return false;
-        }
-        setWorkflow(tool);
-        handleInitChange(dataUrl, galleryId);
-        showSource(galleryId, (image) => tool === "upscale" && setPromptFor("upscale", image.prompt));
-        return true;
+    (dataUrl: string, galleryId?: string, tool?: ImageEditTool, instruction?: string) => {
+      if (tool && !isWorkflowEnabled(tool, supported)) {
+        toast.info("The loaded model cannot do this. Pick another model.");
+        return false;
       }
-      showSource(galleryId);
-      // FLUX.2 klein edits through Reference; without this fallback the source hides on Create.
-      const target: WorkflowId | null = isWorkflowEnabled("edit", supported)
-        ? "edit"
-        : isWorkflowEnabled("transform", supported)
-          ? "transform"
-          : isWorkflowEnabled("reference", supported)
-            ? "reference"
-            : null;
+      const target = tool ?? (["edit", "transform", "reference"] as const).find((id) => isWorkflowEnabled(id, supported));
       if (target) setWorkflow(target);
+      if (instruction?.trim()) {
+        const next = target ?? "edit";
+        const before = latestPrompts.current[next];
+        setPromptFor(next, instruction);
+        if (before.trim() && before !== instruction) {
+          toast("Your text was replaced", {
+            action: {
+              label: "Undo",
+              onClick: () => setPromptFor(next, (now) => now === instruction ? before : now),
+            },
+          });
+        }
+      }
       handleInitChange(dataUrl, galleryId);
-      if (target === "transform") {
+      showSource(galleryId, tool === "upscale" ? (image) => setPromptFor("upscale", image.prompt) : undefined);
+      if (!tool && target === "transform") {
         toast.success("Image added to Transform", {
           description: "The loaded model cannot follow edit instructions, so it redraws the image from your prompt.",
         });
-      } else if (target === null) {
+      } else if (!target) {
         toast.info("Image set as the source", {
           description: "The loaded model cannot edit images. Load an edit model, then pick Edit.",
         });
@@ -4457,7 +4522,7 @@ export function ImagesPage({
     const source = useImageEditHandoffStore.getState().take();
     if (!source) return;
     editRequest.current += 1;
-    if (applyEditSource(source.dataUrl, source.galleryId, source.tool)) setViewing(null);
+    if (applyEditSource(source.dataUrl, source.galleryId, source.tool, source.prompt)) setViewing(null);
   }, [pendingLibraryEdit, capabilitiesKnown, applyEditSource, setViewing]);
   const handleStarter = (entry: StarterEntry, option: StarterOption) => {
     if (busy !== null) return;
@@ -5554,17 +5619,7 @@ export function ImagesPage({
     loadToast.setCancel(() => void handleCancelLoad());
   }, [loadToast, handleCancelLoad]);
 
-  const buildKey = status?.loaded
-    ? [
-        status.repo_id,
-        status.base_repo,
-        status.model_kind,
-        status.transformer_quant,
-        status.resolved?.transformer_quant?.source ?? "",
-        (status.conditioning?.reference_resolutions ?? []).join(","),
-        status.conditioning?.edit_output_resolution ?? "",
-      ].join("|")
-    : null;
+  const buildKey = buildKeyOf(status);
   const [seededBuild, setSeededBuild] = useState<string | null>(null);
   if (buildKey !== seededBuild) {
     setSeededBuild(buildKey);
@@ -5574,9 +5629,10 @@ export function ImagesPage({
         transformerQuant: status.transformer_quant,
         transformerQuantSource: status.resolved?.transformer_quant?.source,
       }).width;
-      setReferenceResolution(
-        seedReferenceResolution(status.conditioning?.reference_resolutions ?? [], tier),
-      );
+      const allowed = status.conditioning?.reference_resolutions ?? [];
+      if (!keepReferenceDetail || referenceResolution === null || !allowed.includes(referenceResolution)) {
+        setReferenceResolution(seedReferenceResolution(allowed, tier));
+      }
       setMatchResolution(
         seedMatchResolution(
           tier,
@@ -5586,6 +5642,8 @@ export function ImagesPage({
       );
     }
   }
+
+  if (keepReferenceDetail) setKeepReferenceDetail(false);
 
   // Fit before the Reference raise so it starts from the fitted size.
   const limitsKey = `${sizeLimits.multiple}|${sizeLimits.maxSide}|${sizeLimits.maxPixels}`;
@@ -5843,7 +5901,7 @@ export function ImagesPage({
     </>
   );
 
-  const tierNow = { width, height, steps, guidance: effectiveGuidance };
+  const tierNow = { width, height, steps: effectiveSteps, guidance: effectiveGuidance };
   const recommended = shownSettings?.recommended;
   const tiers = qualityTiers(
     recommended
@@ -5852,7 +5910,7 @@ export function ImagesPage({
     maxSteps ?? STEPS_REQUEST_MAX,
   );
   const settingsChanged =
-    steps !== imageDefaultRecipe.steps ||
+    effectiveSteps !== imageDefaultRecipe.steps ||
     effectiveGuidance !== imageDefaultRecipe.guidance ||
     sizeChanged({ width, height }, imageDefaultRecipe, ownStartSize && !remote);
   const applyModelSettings = (recipe: Recipe) => {
@@ -6075,7 +6133,7 @@ export function ImagesPage({
 
     const draft =
       drafting && !compare && !vary
-        ? draftSettings({ width: w, height: h, steps, guidance: effectiveGuidance }, sizeLimits)
+        ? draftSettings({ width: w, height: h, steps: effectiveSteps, guidance: effectiveGuidance }, sizeLimits)
         : null;
 
     const requestFor = (i: number): DiffusionGenerateRequest => {
@@ -6085,8 +6143,8 @@ export function ImagesPage({
         negative_prompt: negativeEngaged ? negativePrompt.trim() || undefined : undefined,
         width: omitSize ? undefined : (draft?.width ?? w),
         height: omitSize ? undefined : (draft?.height ?? h),
-        steps: draft?.steps ?? steps,
-        draft: draft ? { width: w, height: h, steps } : undefined,
+        steps: draft?.steps ?? effectiveSteps,
+        draft: draft ? { width: w, height: h, steps: effectiveSteps } : undefined,
         guidance: effectiveGuidance,
         seed: runBaseSeed,
         seed_is_random: seedPicked || compare ? undefined : true,
@@ -6364,7 +6422,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [setGenStep, computerProblem, external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, inpaintStrength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily, drafting]);
+  }, [setGenStep, computerProblem, external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, effectiveSteps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, inpaintStrength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily, drafting]);
 
   // Latch before the POST, so a multi-run stops even if it loses the race.
   const handleCancelGenerate = useCallback(async () => {
@@ -6497,7 +6555,7 @@ export function ImagesPage({
         ? image.model_kind === "connection" && image.model === external.modelId
         : image.model_kind !== "connection" && recipeModelToReload(image, status, ggufQuantLabel) === null,
     );
-    const full = { ...size, steps: maxSteps !== null ? Math.min(steps, maxSteps) : steps, guidance: 0 };
+    const full = { ...size, steps: effectiveSteps, guidance: 0 };
     const run = drafting ? draftSettings(full, sizeLimits) : full;
     return estimateSeconds(
       {
@@ -6511,7 +6569,7 @@ export function ImagesPage({
       history,
       cloud,
     );
-  }, [cloud, batchSize, controlnetEngaged, count, detailerOn, drafting, editSize, external, height, hires, hiresCapability, images, maxSteps, sizeLimits, sourceDims, status, steps, unifiedEdit, width, workflow]);
+  }, [cloud, batchSize, controlnetEngaged, count, detailerOn, drafting, editSize, external, height, hires, hiresCapability, images, effectiveSteps, sizeLimits, sourceDims, status, unifiedEdit, width, workflow]);
   const compareSdControls = sdCaps;
   const compareContext = useMemo<CompareContext>(
     () => ({
@@ -7018,6 +7076,10 @@ export function ImagesPage({
           )}
         </>
       );
+  const runTitle =
+    genDone === null
+      ? undefined
+      : (compareRun?.title(genDone) ?? (count > 1 ? `Run ${Math.min(genDone + 1, count)}/${count}` : undefined));
   const stageShown = workflow !== "create";
   const wallShown = !stageShown || (!initImage && !selected && busy !== "generating");
   const showWall = () => setWorkflow("create");
@@ -7097,10 +7159,11 @@ export function ImagesPage({
     </ComposerModel>
   );
   const toolList: CreateTool[] = [
-    ...WORKFLOW_TABS.map(({ id, label, icon }) => ({
+    ...WORKFLOW_TABS.map(({ id, label, icon, hint }) => ({
     id,
     label,
     icon,
+    hint,
     blocked: isWorkflowEnabled(id, supported) ? undefined : "The loaded model cannot do this. Pick another model.",
   })),
   ];
@@ -7811,6 +7874,7 @@ export function ImagesPage({
                 progress={genProgress}
                 waiting={busy === "generating" ? batchSize : 0}
                 ratio={outputRatio}
+                run={runTitle}
                 preview={livePreview}
                 onEnhance={canEnhance ? (item) => withImage(item, enhanceDraft) : undefined}
                 examples={IMAGE_EXAMPLES}
@@ -7986,13 +8050,7 @@ export function ImagesPage({
                       <div className="w-72 max-w-full rounded-xl bg-background/85 p-3 shadow-lg ring-1 ring-border backdrop-blur">
                         <GenerateProgressStatus
                           progress={genProgress}
-                          title={
-                            compareRun && genDone != null
-                              ? compareRun.title(genDone)
-                              : genDone != null && count > 1
-                                ? `Run ${genDone + 1}/${count}`
-                                : null
-                          }
+                          title={runTitle ?? null}
                         />
                       </div>
                     </div>
@@ -8276,6 +8334,7 @@ export function ImagesPage({
               />
               {workflow !== "create" && (
                 <PanelGroup>
+              <p className="text-xs leading-snug text-muted-foreground">{activeWorkflowTab.hint}</p>
               {workflow === "transform" && (
                 <>
                   <SourceDropzone
@@ -8653,7 +8712,7 @@ export function ImagesPage({
                   kind="image"
                   model={shownModel}
                   settings={shownSettings}
-                  current={{ steps, guidance, width, height }}
+                  current={{ steps: effectiveSteps, guidance, width, height }}
                   changed={settingsChanged}
                   newSize={sizeChanged({ width, height }, imageDefaultRecipe, true)}
                   onApply={applyModelSettings}
@@ -8677,7 +8736,7 @@ export function ImagesPage({
                           ? `The loaded model is distilled to ${maxSteps} steps, one output head per step: it runs 1 to ${maxSteps}, and the reference workflows use ${maxSteps}.`
                           : "Number of denoising steps. Start with the selected model's default; more steps take longer and may not improve quality."
                       }
-                      value={maxSteps !== null ? Math.min(steps, maxSteps) : steps}
+                      value={effectiveSteps}
                       min={1}
                       max={maxSteps ?? stepsSliderMax(startSteps, steps)}
                       step={1}
@@ -8764,16 +8823,6 @@ export function ImagesPage({
                   <Button size="sm" variant="secondary" className="shrink-0 text-xs" disabled={busy !== null} onClick={handleNativeReload}>
                     Reload with native engine
                   </Button>
-                </div>
-              )}
-              {!external && !loraCapable && offersCompiledLoraReload(status) && (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
-                  <span>Speed compiled this model after a few images, so LoRAs are off. Reload it to add LoRAs.</span>
-                  {(canReapply || residentReloadTarget(status) !== null) && (
-                    <Button size="sm" variant="secondary" className="shrink-0 text-xs" disabled={busy !== null} onClick={handleReapply}>
-                      Reload model
-                    </Button>
-                  )}
                 </div>
               )}
               {loraOffNote && (
@@ -9005,7 +9054,7 @@ export function ImagesPage({
                     modelName={status?.repo_id ?? null}
                     width={width}
                     height={height}
-                    steps={steps}
+                    steps={effectiveSteps}
                     guidance={effectiveGuidance}
                     onRun={runCompare}
                   />

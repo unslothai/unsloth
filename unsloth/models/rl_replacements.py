@@ -4414,6 +4414,8 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         # A plain transformers / PEFT model (not loaded through FastLanguageModel) has no for_training.
         if hasattr(self.model, 'for_training'):
             _use_gc = self.model._unsloth_gradient_checkpointing if hasattr(self.model, '_unsloth_gradient_checkpointing') else getattr(self.args, 'gradient_checkpointing', True)
+            # Set up without checkpointing: it is still True here only when the config asked for it by name.
+            if _use_gc is False: _use_gc = getattr(self.args, 'gradient_checkpointing', False)
             self.model.for_training(use_gradient_checkpointing=_use_gc)
             # Score held-out completions in the same mode as the loss, without disabling checkpointing.
             if mode == "eval":
@@ -9156,7 +9158,7 @@ def _unsloth_grpo_rollout_logps_as_old(
         reason = "there are no rollout logprobs (needs use_vllm=True or a rollout_func)"
     elif grpo_subclass_compute_loss(trainer) is not None:
         reason = f"{type(trainer).__name__} overrides _compute_loss, which reads TRL's old_per_token_logps"
-    elif getattr(trainer.args, "loss_type", None) == "vespo":
+    elif getattr(trainer, "loss_type", getattr(trainer.args, "loss_type", None)) == "vespo":
         reason = "loss_type='vespo' weights by the vLLM importance ratio itself"
     elif not hasattr(trainer.args, "loss_type"):
         reason = "this TRL version predates loss_type"
@@ -9467,7 +9469,7 @@ def _unsloth_grpo_sample_weight(
             trainer._unsloth_sample_weight_warned = True
         return None
     exclude, prompt_level = settings
-    loss_type = getattr(trainer.args, "loss_type", None)
+    loss_type = getattr(trainer, "loss_type", getattr(trainer.args, "loss_type", None))
     if (prompt_level and loss_type == "luspo") or (
         not prompt_level and loss_type not in ("bnpo", "dapo", "cispo", "vespo")
     ):
@@ -10339,6 +10341,12 @@ def grpo_trainer_compute_loss(function_name, function):
             logit_scale_multiply, logit_scale_divide = _unsloth_resolve_logit_scales(model_config)
 
         max_left_pad = inputs.get("max_left_pad", 0)
+        # Read the trainer's values: `args` can already hold the next trial's.
+        temperature = getattr(self, "temperature", self.args.temperature)
+        loss_type = getattr(self, "loss_type", getattr(self.args, "loss_type", None))
+        max_completion_length = getattr(
+            self, "max_completion_length", self.args.max_completion_length
+        )
         # importance_sampling_level is absent before TRL 0.20.0 (token level).
         importance_sampling_level = getattr(
             self,
@@ -10381,13 +10389,13 @@ def grpo_trainer_compute_loss(function_name, function):
                 advantages,
                 pixel_values = pixel_values,
                 image_grid_thw = image_grid_thw,
-                loss_type = self.args.loss_type,
+                loss_type = loss_type,
                 importance_sampling_level = importance_sampling_level,
                 epsilon_low = self.epsilon_low,
                 epsilon_high = self.epsilon_high,
-                max_completion_length = self.args.max_completion_length,
+                max_completion_length = max_completion_length,
                 delta = _loss_delta,
-                temperature = self.args.temperature,
+                temperature = temperature,
                 max_left_pad = max_left_pad,
                 logit_softcapping = logit_softcapping,
                 logit_scale_multiply = logit_scale_multiply,
@@ -10522,13 +10530,13 @@ def grpo_trainer_compute_loss(function_name, function):
                     old_logps = old_logps,
                     ref_logps = ref_logps,
                     n_chunks = self.args.unsloth_num_chunks,
-                    loss_type = self.args.loss_type,
+                    loss_type = loss_type,
                     importance_sampling_level = importance_sampling_level,
                     epsilon_low = self.epsilon_low,
                     epsilon_high = self.epsilon_high,
-                    max_completion_length = self.args.max_completion_length,
+                    max_completion_length = max_completion_length,
                     delta = _loss_delta,
-                    temperature = self.args.temperature,
+                    temperature = temperature,
                     max_left_pad = max_left_pad,
                     logit_softcapping = logit_softcapping,
                     logit_scale_multiply = logit_scale_multiply,
@@ -10552,7 +10560,7 @@ def grpo_trainer_compute_loss(function_name, function):
                     old_logps = old_logps,
                     ref_logps = ref_logps,
                     n_chunks = self.args.unsloth_num_chunks,
-                    temperature = self.args.temperature,
+                    temperature = temperature,
                     logit_softcapping = logit_softcapping,
                     logit_scale_multiply = logit_scale_multiply,
                     logit_scale_divide = logit_scale_divide,
@@ -14710,3 +14718,41 @@ def rl_trainer_paged_generation_fallback(function_name, function):
 
 RL_FUNCTIONS["grpo_trainer"].append(rl_trainer_paged_generation_fallback)
 RL_FUNCTIONS["rloo_trainer"].append(rl_trainer_paged_generation_fallback)
+
+
+def _unsloth_follow_trainer_temperature(trainer):
+    """Pass a later trainer.temperature on to the samplers, which keep __init__'s value (None: generation_kwargs set it)."""
+    temperature = trainer.temperature
+    if getattr(trainer, "_unsloth_rollout_temperature", None) in (None, temperature):
+        return
+    trainer._unsloth_rollout_temperature = temperature
+    for name in ("generation_config", "vllm_generation"):
+        sampler = getattr(trainer, name, None)
+        if sampler is not None:
+            sampler.temperature = temperature
+    kwargs = getattr(trainer, "generation_kwargs", None)
+    if isinstance(kwargs, dict) and "temperature" in kwargs:
+        kwargs["temperature"] = temperature
+
+
+def rl_trainer_follow_temperature(function_name, function):
+    if function_name != "_generate_and_score_completions":
+        return function
+    return _insert_after_docstring(function, ["_unsloth_follow_trainer_temperature(self)"])
+
+
+def rloo_trainer_follow_temperature(function_name, function):
+    import trl.trainer.utils as trl_utils
+
+    # RLOO's loss keeps __init__'s temperature in this head, so its sampler must too.
+    if hasattr(trl_utils, "add_fused_lm_head"):
+        return function
+    return rl_trainer_follow_temperature(function_name, function)
+
+
+RL_FUNCTIONS["grpo_trainer"].append(rl_trainer_follow_temperature)
+RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_follow_temperature)
+for _temperature_trainer in ("grpo_trainer", "rloo_trainer"):
+    RL_PRE_ITEMS[_temperature_trainer].append(
+        inspect.getsource(_unsloth_follow_trainer_temperature)
+    )

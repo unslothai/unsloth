@@ -2973,6 +2973,7 @@ export const zhCN = {
         datasetsDescription: "准备 Datasets 及其依赖项，以供预览和处理使用。",
         mediaLabel: "图像和视频模型",
         mediaDescription: "准备 Diffusers 及模型共享的依赖项。",
+        mediaAutomatic: "过去 14 天内加载过图像或视频模型，因此已自动开启。",
         advanced: "高级",
         quantizationLabel: "图像量化预检查",
         quantizationDescription: "在首次加载量化图像模型前检查支持情况。可能短暂增加 RAM 占用。",
@@ -3040,7 +3041,7 @@ export const zhCN = {
           "获取 API 请求中指定但尚未下载的 GGUF。开启后，任何持有 API 密钥的人都可以占用你的磁盘空间和带宽。",
         keepKv: "卸载后保留聊天上下文",
         keepKvDescription:
-          "在空闲卸载前，或在图像或视频模型占用 GPU 前保存 KV 缓存，让恢复的聊天无需重新读取历史。最多占用 10 GB 磁盘空间。",
+          "在空闲卸载前，或在图像或视频模型占用 GPU 前保存 KV 缓存，让恢复的聊天无需重新读取历史。最多占用 32 GB 磁盘空间。",
         keepKvKeywords: "kv 缓存 上下文 切换 恢复 图像 视频",
         apiOnly: "仅卸载由 API 加载的模型",
         apiOnlyDescription:
@@ -8213,6 +8214,8 @@ export const zhCN = {
       queueStoppedDescription: "某个对比步骤失败，剩余的提示词未发送。",
       queueProgress: "提示词 {current} / {total}",
       queuePausedDescription: "无法发送下一条消息。请恢复队列以重试。",
+      messageNotSent: "消息未发送",
+      documentFailedDescription: "无法处理 {name}。你仍可以不带此文件发送。",
       messageNotQueued: "消息未加入队列",
       messageNotQueuedDescription: "聊天或设置已更改。请重新发送。",
       queueStartFailed: "无法启动消息队列",
@@ -9437,6 +9440,9 @@ export const zhCN = {
       updating: "正在更新…",
     },
     deleteImpact: {
+      localCounting: "正在检查哪些文件属于此模型…",
+      localFiles: "将删除的文件：{count} 个（{size}）",
+      localKept: "不属于此模型，会留在文件夹中：{names}",
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 等另外 {count} 个",
       blocked: "这些是 {models} 仍需要的共享资源，暂时无法删除。请先删除那些模型。",

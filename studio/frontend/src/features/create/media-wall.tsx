@@ -142,6 +142,7 @@ export interface WallPending {
   ratio: number;
   label: string;
   progress: number | null;
+  run?: string;
   steps?: readonly [done: number, total: number];
   left?: string;
   preview?: string;
@@ -174,7 +175,7 @@ export function PendingTile({
   tile,
   onOpen,
 }: { tile: WallPending; onOpen?: () => void }) {
-  const { progress, steps, left, preview, label } = tile;
+  const { progress, run, steps, left, preview, label } = tile;
   return (
     <div
       data-testid="wall-pending"
@@ -197,6 +198,12 @@ export function PendingTile({
         <span aria-hidden={true} className="min-w-0 truncate">
           {steps ? (
             <>
+              {run && (
+                <span className="@max-[20rem]/tile:hidden">
+                  <span className="inline-block max-w-56 truncate align-bottom">{run}</span>
+                  {" · "}
+                </span>
+              )}
               <span className="@max-[12rem]/tile:hidden">{`Step ${steps[0]} of ${steps[1]}`}</span>
               <span className="@min-[12rem]/tile:hidden">{steps.join("/")}</span>
               {left && ` · ${left}`}
@@ -767,6 +774,43 @@ export interface ToolStart {
   onPick: (example: WallExample) => void;
 }
 
+type PressTile = (
+  id: string,
+  event: MouseEvent<HTMLElement>,
+  onDot?: boolean,
+) => boolean;
+
+const WallExampleTile = memo(function WallExampleTile({
+  example,
+  picking,
+  ticked,
+  onPress,
+  ...tile
+}: {
+  example: WallExample;
+  active: boolean;
+  stop: boolean;
+  picking: boolean;
+  ticked: boolean;
+  onPress: PressTile;
+  onUse: (example: WallExample, use: ExampleUse) => void;
+  toolStart?: ToolStart;
+}) {
+  const id = exampleKey(example);
+  return (
+    <ExampleTile
+      {...tile}
+      example={example}
+      pick={{
+        on: picking,
+        ticked,
+        press: (event) => onPress(id, event),
+        onPick: (event) => void onPress(id, event, true),
+      }}
+    />
+  );
+});
+
 export function MediaWall({
   active,
   kind,
@@ -1044,8 +1088,9 @@ export function MediaWall({
     [active, setPicked],
   );
   const navigate = useNavigate();
-  const page = useRef({ action, onEnhance, menuItems });
-  page.current = { action, onEnhance, menuItems };
+  const handed = { action, onEnhance, menuItems, onExample, toolStart, places };
+  const page = useRef(handed);
+  page.current = handed;
   // Stable, or every tile redraws on each progress tick.
   const tileMenu = useCallback(
     (item: LibraryItem) => page.current.menuItems?.(item),
@@ -1066,18 +1111,46 @@ export function MediaWall({
     },
     [navigate],
   );
-  const pick = useCallback(
-    (id: string, event: MouseEvent<HTMLElement>, onDot = false) => {
+  const takeExample = useCallback(
+    (example: WallExample, use: ExampleUse) =>
+      page.current.onExample?.(example, use),
+    [],
+  );
+  const pickOne = useCallback(
+    (id: string) => setSubject(one, id),
+    [setSubject, one],
+  );
+  const leaveOne = useCallback(
+    () => useCreateView.getState().setSingle(one, false),
+    [one],
+  );
+  const toolLabel = toolStart?.label;
+  const toolIcon = toolStart?.icon;
+  const tileTool = useMemo(
+    () =>
+      toolLabel !== undefined && toolIcon
+        ? {
+            label: toolLabel,
+            icon: toolIcon,
+            onPick: (example: WallExample) =>
+              page.current.toolStart?.onPick(example),
+          }
+        : undefined,
+    [toolLabel, toolIcon],
+  );
+  const pick = useCallback<PressTile>(
+    (id, event, onDot = false) => {
       const { picked: now } = useCreateView.getState();
       // Safari does not focus a clicked button.
       event.currentTarget.focus();
-      if (event.shiftKey) setPicked(extended(now, id, places, null));
+      if (event.shiftKey)
+        setPicked(extended(now, id, page.current.places, null));
       else if (onDot || now.on || event.metaKey || event.ctrlKey)
         setPicked(toggled(now, id));
       else return false;
       return true;
     },
-    [places, setPicked],
+    [setPicked],
   );
   const press = useCallback(
     (item: LibraryItem, event: MouseEvent<HTMLElement>) => {
@@ -1172,6 +1245,15 @@ export function MediaWall({
     () => inOwnOrder && new Set(order.map(wallMedia)).size === 1,
     [order, inOwnOrder],
   );
+  const moving = useRef(false);
+  const move = useCallback((id: string, afterId: string | null) => {
+    const stack = stacks.find(({ item }) => item.id === id);
+    if (!stack || moving.current) return;
+    moving.current = true;
+    void moveOnWall(tileMoves(stack, afterId, all)).finally(() => {
+      moving.current = false;
+    });
+  }, [stacks, all]);
   const dragProps = (id: string) => ({
     draggable: true,
     onDragStart: (event: DragEvent<HTMLElement>) => {
@@ -1207,9 +1289,7 @@ export function MediaWall({
       const rest = order.filter((other) => other !== from);
       const at = rest.indexOf(cue.id) + (cue.after ? 1 : 0);
       if (cue.id === from || order[at] === from) return;
-      const stack = stacks.find(({ item }) => item.id === from);
-      if (!stack) return;
-      void moveOnWall(tileMoves(stack, rest[at - 1] ?? null, all));
+      move(from, rest[at - 1] ?? null);
     },
   });
 
@@ -1299,9 +1379,10 @@ export function MediaWall({
           (item && wallMedia(item.id) === "image" ? item.media?.width : undefined) ??
           undefined
         }
-        onPick={(id) => setSubject(one, id)}
-        onExample={onExample}
-        onLeave={() => useCreateView.getState().setSingle(one, false)}
+        onPick={pickOne}
+        onExample={onExample && takeExample}
+        onLeave={leaveOne}
+        onMove={sortable ? move : null}
         onRemove={() => {
           if (example) void removeExample(example.id);
           else if (item) void deleteFromWall(tileMembers(item, all));
@@ -1437,19 +1518,15 @@ export function MediaWall({
                       style={style}
                       data-wall-id={exampleKey(example)}
                     >
-                      <ExampleTile
+                      <WallExampleTile
                         example={example}
                         active={active}
                         stop={index === stopAt}
-                        onUse={onExample as NonNullable<typeof onExample>}
-                        toolStart={toolStart}
-                        pick={{
-                          on: picked.on,
-                          ticked: picked.ids.has(exampleKey(example)),
-                          press: (event) => pick(exampleKey(example), event),
-                          onPick: (event) =>
-                            void pick(exampleKey(example), event, true),
-                        }}
+                        picking={picked.on}
+                        ticked={picked.ids.has(exampleKey(example))}
+                        onPress={pick}
+                        onUse={takeExample}
+                        toolStart={tileTool}
                       />
                     </li>
                   );
@@ -1543,10 +1620,7 @@ export function MediaWall({
                   ),
                 );
             }}
-            onDownload={() => {
-              if (pickedItems.length > 0) void downloadLibraryItems(pickedItems);
-              pickedExamples.forEach(downloadExample);
-            }}
+            onDownload={() => void downloadLibraryItems(pickedItems, pickedExamples)}
             onArchive={
               pickedItems.length > 0
                 ? () =>

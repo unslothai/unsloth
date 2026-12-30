@@ -51,7 +51,7 @@ from hub.utils.hf_tokens import normalize_token
 from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.account_context import account_thread, current_account_id
-from utils.hardware import clear_gpu_cache
+from utils.hardware import clear_gpu_cache, lost_card
 
 from .diffusion_content import (
     assert_local_pick_is_dit,
@@ -159,6 +159,7 @@ from .diffusion_multigpu import (
     FLUX2_PAIRS_ENV,
     current_selection,
     end_cfg_render,
+    time_steps_when_idle,
     flux3_rows_pair_render,
     release_cfg_prefix_kv,
     cfg_replica_is_current,
@@ -326,6 +327,7 @@ from .diffusion_memory import (
     guard_release_graphs_enabled,
     raise_on_unified_memory_shortfall,
     apu_pool_takes,
+    pool_after_unloading,
     shared_pool_memory,
     replans_on_apu_pool,
     other_programs_mib,
@@ -436,7 +438,7 @@ from .diffusion_speed import (
     unset_speed_on_rocm,
     fused_qkv_added_bytes,
     fresh_compile_count,
-    restore_unfused_projections,
+    unfuse_qkv,
     int8_gemm_live,
     arm_graphs_after_placement,
     normalize_speed_mode,
@@ -596,6 +598,7 @@ from .diffusion_lora_memory import price_attached_loras, resign_priced_loras
 from . import diffusion_lora_quant_merge as lora_quant_merge
 from . import card_room_ahead, page_read_ahead
 from . import diffusion_lora_slot as lora_slot
+from . import diffusion_lora_uncompiled as lora_uncompiled
 from .diffusion_fast_load import _snapshot_dir as _load_snapshot_dir
 from .diffusion_fast_load import (
     mapped_upload,
@@ -1016,20 +1019,39 @@ def _negative_prompt_engaged(family: DiffusionFamily, guidance: float) -> bool:
 _CFG_WITHOUT_NEGATIVE_PROMPT_FAMILIES = frozenset(("flux.2-klein",))
 
 
+def _request_guided(pipe: Any, family: DiffusionFamily, guidance: float) -> bool:
+    """Whether each step runs a second, unconditional branch."""
+    if not family.uses_guidance or (family.name == "flux.2-klein" and _flux2_klein_distilled(pipe)):
+        return False
+    own_negative = family.name in _CFG_WITHOUT_NEGATIVE_PROMPT_FAMILIES and float(guidance) > 1.0
+    return bool(own_negative or _negative_prompt_engaged(family, guidance))
+
+
+def _begin_two_card_render(state: Any, guidance: Any) -> None:
+    from .diffusion_batch_race import load_key
+    from .diffusion_multigpu import begin_image_render
+
+    try:
+        guided = _request_guided(state.pipe, state.family, float(guidance))
+    except Exception:  # noqa: BLE001 - unknown: the first step finds out
+        guided = None
+
+    def model() -> str:
+        loras = sorted(
+            str(n) for n, _path, w in getattr(state.pipe, "_unsloth_loras", ()) or () if w
+        )
+        return f"{load_key(state)}|{loras}"
+
+    begin_image_render(state.pipe, guided, model)
+
+
 def _note_multigpu_default_request(
     pipe: Any, family: DiffusionFamily, *identifiers: Optional[str]
 ) -> None:
     try:
         steps, guidance = default_generation_params(*identifiers)
         distilled = family.name == "flux.2-klein" and _flux2_klein_distilled(pipe)
-        own_negative = (
-            family.name in _CFG_WITHOUT_NEGATIVE_PROMPT_FAMILIES and float(guidance) > 1.0
-        )
-        guided = bool(
-            family.uses_guidance
-            and not distilled
-            and (own_negative or _negative_prompt_engaged(family, guidance))
-        )
+        guided = _request_guided(pipe, family, guidance)
         if guided or (family.uses_negative_prompt and family.uses_guidance and not distilled):
             why = f"default guidance {float(guidance):g}"
         else:
@@ -2580,6 +2602,15 @@ def _active_component_summary() -> Optional[dict]:
     return overrides.summary() if overrides is not None and overrides.files else None
 
 
+def _local_component_files(overrides: Any = None) -> tuple[str, ...]:
+    if overrides is None:
+        from .diffusion_comfy_components import active_component_overrides
+        overrides = active_component_overrides()
+    return (
+        tuple(r.local_path for r in overrides.files.values() if r.local_path) if overrides else ()
+    )
+
+
 @dataclass(frozen = True)
 class _LoadState:
     pipe: Any
@@ -2616,8 +2647,7 @@ class _LoadState:
     eager_patched: bool = False
     # The load stays eager; generate() engages `default` at the 3rd generation.
     speed_deferred: bool = False
-    # The deferred engagement compiled the denoiser: LoRAs are off until a reload.
-    speed_auto_compiled: bool = False
+    compile_paused: Optional[dict] = None
     # "compile": the first image's compile, run after the load; any other value: one step. None: nothing.
     after_load: Optional[str] = None
     deferred_static_plan: Optional[dict] = None
@@ -2634,6 +2664,7 @@ class _LoadState:
     # The single-file checkpoint basename this load committed (None for a pipeline). Part of the build identity.
     gguf_filename: Optional[str] = None
     component_files: Optional[dict] = None
+    local_files: tuple[str, ...] = ()
     # "single_file" for a picked file of our own: repo_id and gguf_filename name the pick, kind is what runs.
     picked_kind: Optional[str] = None
     # GPU ordinal (None = auto pick), committed with the pipeline so a load in flight never moves the resident card.
@@ -2662,6 +2693,8 @@ class _LoadingState:
     asset_repos: tuple[str, ...] = ()
     # (repo, filename, declared size, repo bytes when claimed); the scan counts only bytes this load adds.
     asset_files: tuple[tuple[str, str, int, int], ...] = ()
+    # Text encoder and VAE files picked from this PC, for the delete guard.
+    local_files: tuple[str, ...] = ()
     account_id: Optional[str] = None
     on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None
     # Only one file read from repo_id counts, so an artifact mirror ignores sibling quants.
@@ -5973,9 +6006,27 @@ def _progress_latch_enabled() -> bool:
     )
 
 
-def _wait_or_pause_bg_compile(bg: Any, state: Any, loras: Any, cancel: Any) -> Any:
+def _wait_or_pause_bg_compile(
+    bg: Any,
+    state: Any,
+    loras: Any,
+    cancel: Any,
+    lora_beside: bool = False,
+) -> Any:
     """Waits for or pauses a bg compile; returns a paused one for the caller to resume, else None."""
     if bg is None or not bg.compiling():
+        return None
+    if getattr(bg, "stopped", False) or (
+        lora_beside
+        and getattr(state, "offload_policy", OFFLOAD_NONE)
+        in (OFFLOAD_NONE, OFFLOAD_MODEL, OFFLOAD_GROUP, OFFLOAD_STREAMING)
+    ):
+        waited = bg.stop(cancel)
+        logger.info(
+            "diffusion.bg_compile: a picture with a LoRA ended the background compile after %.1f s; it runs "
+            "again once no LoRA is on",
+            waited,
+        )
         return None
     pipe = getattr(state, "pipe", None)
     model_offload = getattr(state, "offload_policy", OFFLOAD_NONE) == OFFLOAD_MODEL
@@ -8860,6 +8911,7 @@ class DiffusionBackend:
         with self._load_cancel_lock:
             entry_token = _load_token
             self._raise_if_load_cancelled(entry_token)
+        lost_card.refuse_lost_card()
         from .diffusion_nvfp4_route import ROUTE_UNCHANGED, plan_nvfp4_route
 
         if nvfp4_route is ROUTE_UNCHANGED:
@@ -9461,6 +9513,9 @@ class DiffusionBackend:
                 component_overrides.discovered_stamps = discovered_stamps
                 component_overrides.te_quant_request = kwargs.get("text_encoder_quant")
             kwargs["_component_overrides"] = component_overrides
+            with self._load_cancel_lock:
+                if self._load_token == token and self._loading is not None:
+                    self._loading.local_files = _local_component_files(component_overrides)
             replaced = tuple(component_overrides.components) if component_overrides else ()
             if component_overrides is not None and component_overrides.text_encoder_components:
                 kwargs["text_encoder_quant"] = _te_quant_for_supplied_encoders(
@@ -9758,6 +9813,12 @@ class DiffusionBackend:
                 kwargs.get("hf_token"),
                 allow_network = not local_files_only,
             )
+            base_file_sizes = planned_sizes.get(base) or planned_sizes.get(kwargs["repo_id"]) or {}
+            checkpoint_file = [
+                (kwargs["repo_id"], name, size)
+                for name, size in resident_sizes
+                if name == kwargs.get("gguf_filename")
+            ]
             shortfall = self.declared_footprint_shortfall(
                 fam,
                 kwargs["repo_id"],
@@ -9775,6 +9836,27 @@ class DiffusionBackend:
                 gpu_ordinal = kwargs.get("gpu_ordinal"),
                 memory_mode = kwargs.get("memory_mode"),
                 cpu_offload = bool(kwargs.get("cpu_offload")),
+                all_on_disk = lambda: (
+                    local_files_only
+                    or (
+                        bool(resident_sizes)
+                        and self._load_files_on_disk(
+                            [
+                                *(
+                                    (fetch_base, name, base_file_sizes.get(name))
+                                    for name in base_files
+                                ),
+                                *checkpoint_file,
+                                *fetch_te_files,
+                                *((dit_prequant,) if dit_prequant is not None else ()),
+                            ],
+                            planned_revisions,
+                            component_overrides,
+                            kwargs,
+                            fam,
+                        )
+                    )
+                ),
             )
             if shortfall is not None:
                 logger.error(
@@ -10201,6 +10283,15 @@ class DiffusionBackend:
                 *loading.asset_repos,
             )
             return tuple(dict.fromkeys(r for r in ids if r))
+
+    def loaded_files(self) -> tuple[str, ...]:
+        return tuple(getattr(self._state, "local_files", ()))
+
+    def loading_files(self) -> tuple[str, ...]:
+        """Local text encoder and VAE files a load in flight reads, for the delete guard."""
+        with self._load_cancel_lock:
+            loading = self._loading
+            return () if loading is None or loading.error is not None else loading.local_files
 
     def draining_repo_ids(self) -> tuple[str, ...]:
         """Repos a cancelled load still reads, for the delete-cached guard; not ownership, unlike loading_repo_ids."""
@@ -12145,6 +12236,7 @@ class DiffusionBackend:
                 gpu_ordinal = load_kwargs.get("gpu_ordinal"),
                 memory_mode = load_kwargs.get("memory_mode"),
                 cpu_offload = bool(load_kwargs.get("cpu_offload")),
+                all_on_disk = lambda: not entries and not plan_failures,
             )
             if incompatible is not None:
                 incompatible_code = UNIFIED_OVERSIZE_REFUSAL_CODE
@@ -12290,6 +12382,44 @@ class DiffusionBackend:
         return not DiffusionBackend._hub_file_is_cached(
             repo_id, filename, revision, None, roots = (live,)
         )
+
+    @staticmethod
+    def _load_files_on_disk(
+        files: Sequence[tuple[str, str, Optional[int]]],
+        revisions: dict[str, str],
+        component_overrides: Any,
+        load_kwargs: dict[str, Any],
+        fam: Any,
+    ) -> bool:
+        wanted = list(files)
+        if component_overrides:
+            wanted += [
+                (ref.repo_id, ref.filename, None)
+                for ref in component_overrides.files.values()
+                if ref.is_hub
+            ]
+        if _has_active_lora(load_kwargs.get("loras")):
+            from .diffusion_lora import lora_plan_files
+            try:
+                adapters = lora_plan_files(
+                    load_kwargs["loras"],
+                    family = getattr(fam, "name", None),
+                    hf_token = load_kwargs.get("hf_token"),
+                )
+            except Exception:  # noqa: BLE001
+                return False
+            wanted += [(repo, name, None) for repo, names in adapters.items() for name in names]
+        live_root = (hub_cache_dir(),)
+        in_live: dict[str, bool] = {}
+        for repo, name, size in wanted:
+            revision = revisions.get(repo)
+            if not DiffusionBackend._hub_file_is_loadable(repo, name, revision, size):
+                return False
+            live = DiffusionBackend._hub_file_is_cached(repo, name, revision, size, roots = live_root)
+            # A repo split over two cache folders is downloaded into one.
+            if in_live.setdefault(repo, live) != live:
+                return False
+        return True
 
     @staticmethod
     def _hub_file_is_cached(
@@ -13037,6 +13167,7 @@ class DiffusionBackend:
             if _load_token is None:
                 _load_token = self._load_token
             self._raise_if_load_cancelled(_load_token)
+        lost_card.refuse_lost_card()
         hub_token = _hub_token if _hub_token is not None else normalize_token(hf_token)
         hf_token = hf_token.strip() if isinstance(hf_token, str) else hf_token
         hf_token = hf_token or None
@@ -17384,6 +17515,7 @@ class DiffusionBackend:
                         gguf_filename = own.filename if own is not None else gguf_filename,
                         picked_kind = "single_file" if own is not None else None,
                         component_files = _active_component_summary(),
+                        local_files = _local_component_files(),
                         discovered_encoders = discovered_encoders,
                         variant_hint = _image_variant_hint(
                             fam.name,
@@ -19346,6 +19478,7 @@ class DiffusionBackend:
         gpu_ordinal: Optional[int] = None,
         memory_mode: Optional[str] = None,
         cpu_offload: bool = False,
+        all_on_disk: Optional[Callable[[], bool]] = None,
     ) -> Optional[str]:
         """Check capacity before download, allowing for models this load will replace."""
         if fam is None or kind not in ("pipeline", "gguf"):
@@ -19413,8 +19546,13 @@ class DiffusionBackend:
             # As for video, credit the RAM a model being replaced can give back.
             from .diffusion_memory import replaceable_ram_mib
             plan.estimates["replaced_ram_mib"] = replaceable_ram_mib(device_memory)
-        if message is not None and apu_pool_takes(plan, family = fam.name, logger = logger):
+        if message is None or apu_pool_takes(plan, family = fam.name, logger = logger):
             return None
+        # On Windows a download may still take some of the free memory.
+        if sys.platform.startswith("linux") or (all_on_disk is not None and all_on_disk()):
+            now = replace(plan, device_memory = pool_after_unloading(device_memory))
+            if apu_pool_takes(now, family = fam.name, logger = logger):
+                return None
         return message
 
     def _ideogram4_fp8_storage(
@@ -20471,6 +20609,7 @@ class DiffusionBackend:
         """Shared by the apply path and load-time bake, so the no-op / weight-only comparisons see identical tuples."""
         from core.inference import diffusion_lora
         from .diffusion_prequant import _LOCAL_FILES_ONLY
+        from .peft_names import adapter_names
 
         resolved = diffusion_lora.resolve_specs(
             specs,
@@ -20487,17 +20626,8 @@ class DiffusionBackend:
                 f"({', '.join(bad)}); use a .safetensors adapter, or the native engine."
             )
         # diffusers requires distinct adapter names; sanitized stems can collide.
-        uniq: list[tuple[str, str, float]] = []
-        seen: set[str] = set()
-        for r in resolved:
-            name = r.alias
-            n = 1
-            while name in seen:
-                n += 1
-                name = f"{r.alias}_{n}"
-            seen.add(name)
-            uniq.append((name, r.path, r.weight))
-        return tuple(uniq)
+        names = adapter_names(r.alias for r in resolved)
+        return tuple((name, r.path, r.weight) for name, r in zip(names, resolved))
 
     def _apply_loras_with_tp_view(
         self, state: Any, loras: Optional[list[tuple[str, float]]], cancel: threading.Event
@@ -20562,7 +20692,6 @@ class DiffusionBackend:
             family = getattr(state.family, "name", None),
             model_kind = state.kind,
             transformer_quant = state.transformer_quant,
-            compiled = "compiled" in (getattr(state, "speed_optims", ()) or ()),
             base_repo = getattr(state, "base_repo", None),
         )
         if unavailable:
@@ -20579,6 +20708,8 @@ class DiffusionBackend:
         if dense_short_sums.armed(pipe):
             cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
             dense_short_sums.give_back(pipe)
+            optims = tuple(n for n in state.speed_optims if n != dense_short_sums.SPEED_OPTIM)
+            object.__setattr__(state, "speed_optims", optims)
         _adaln_before_loras(state, pipe, desired, logger)
         if desired == current and not replaced:
             self._fuse_constant_loras(state, pipe)
@@ -20604,8 +20735,8 @@ class DiffusionBackend:
                 if kron or not mirror_cfg_replica_adapter_scales(pipe, logger):
                     invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
                 return
-        # PEFT targets to_q / to_k / to_v, which a fused U-Net may have dropped.
-        restore_unfused_projections(getattr(pipe, "unet", None))
+        # PEFT targets to_q / to_k / to_v, which a fused U-Net neither holds nor reads.
+        unfuse_qkv(pipe)
         # Read before loading, so a file rewritten during the load reads as changed next time.
         file_sigs = _lora_file_sigs(desired)
         try:
@@ -21257,7 +21388,6 @@ class DiffusionBackend:
             speed_applied["rocm_weight_pitch"] = True
         object.__setattr__(state, "speed_mode", SPEED_DEFAULT)
         object.__setattr__(state, "speed_optims", tuple(k for k, v in speed_applied.items() if v))
-        object.__setattr__(state, "speed_auto_compiled", bool(speed_applied.get("compiled")))
         if speed_applied.get("compiled"):
             from .diffusion_multigpu import release_sequence_split_replica
             release_sequence_split_replica(
@@ -21296,12 +21426,25 @@ class DiffusionBackend:
             graph["reason"] = cuda_graph.status_reason(
                 state.pipe, bool(speed_applied.get("cuda_graph"))
             )
+        self._arm_background_compile(state, target)
+        if state.picture_sizes is not None and isinstance(entry, dict):
+            entry["reason"] += "; a new picture size runs uncompiled until it is in use"
+        logger.info(
+            "diffusion.speed: deferred profile engaged on generation 3 (optims=%s, attention=%s%s)",
+            ",".join(state.speed_optims) or "none",
+            attention_engaged or "native",
+            "; compiling in the background, this render runs eager"
+            if state.bg_compile is not None
+            else "",
+        )
+
+    def _arm_background_compile(self, state: _LoadState, target: Any) -> None:
         bg_module = _bg_compile_module(
             state.pipe,
             speed_optims = state.speed_optims,
-            speed_mode = SPEED_DEFAULT,
+            speed_mode = state.speed_mode,
             transformer_quant = state.transformer_quant,
-            gguf_transformer = gguf_transformer,
+            gguf_transformer = state.kind == "gguf" and state.transformer_quant is None,
             offload_policy = state.offload_policy,
             transformer_cache = state.transformer_cache,
             cache_auto = state.cache_auto,
@@ -21318,7 +21461,7 @@ class DiffusionBackend:
                     waits = getattr(target, "backend", None) == "rocm",
                 ),
             )
-        if speed_applied.get("compiled"):
+        if "compiled" in state.speed_optims:
             object.__setattr__(
                 state,
                 "picture_sizes",
@@ -21331,15 +21474,31 @@ class DiffusionBackend:
                     resident = state.offload_policy == OFFLOAD_NONE,
                 ),
             )
-            if state.picture_sizes is not None and isinstance(entry, dict):
-                entry["reason"] += "; a new picture size runs uncompiled until it is in use"
-        logger.info(
-            "diffusion.speed: deferred profile engaged on generation 3 (optims=%s, attention=%s%s)",
-            ",".join(state.speed_optims) or "none",
-            attention_engaged or "native",
-            "; compiling in the background, this render runs eager"
-            if state.bg_compile is not None
-            else "",
+
+    def _lora_pauses_the_compile(self, state: Optional[_LoadState], loras: Any) -> bool:
+        return (
+            state is not None
+            and _has_active_lora(loras)
+            and lora_uncompiled.compiled(state)
+            and self._loras_run_beside_the_model(state)
+        )
+
+    def _loras_run_beside_the_model(self, state: _LoadState) -> bool:
+        from core.inference import diffusion_lora
+        family = getattr(state.family, "name", None)
+        return (
+            family != MINIMAX_H3_IMAGE_FAMILY_NAME
+            and (state.transformer_quant or "").lower()
+            not in diffusion_lora._DIFFUSERS_LORA_BAKED_QUANT
+            and not getattr(state.pipe, _QUANT_FILE_LORA_BAKE_ATTR, False)
+            and _lora_load_block_reason(state.pipe) is None
+            and diffusion_lora.supports_lora(
+                engine = "diffusers",
+                family = family,
+                model_kind = state.kind,
+                transformer_quant = state.transformer_quant,
+                base_repo = getattr(state, "base_repo", None),
+            )
         )
 
     def _probe_rocm_compile_when_idle(self, state: Any) -> None:
@@ -21585,7 +21744,13 @@ class DiffusionBackend:
             # Wait outside the state lock so status polls keep answering.
             pending_bg = getattr(self._state, "bg_compile", None)
             bg_was_compiling = bool(pending_bg is not None and pending_bg.compiling())
-            paused_bg = _wait_or_pause_bg_compile(pending_bg, self._state, loras, cancel)
+            paused_bg = _wait_or_pause_bg_compile(
+                pending_bg,
+                self._state,
+                loras,
+                cancel,
+                bg_was_compiling and self._lora_pauses_the_compile(self._state, loras),
+            )
             waited_for_bg = bg_was_compiling and paused_bg is None
             try:
                 with self._lock:
@@ -21685,9 +21850,26 @@ class DiffusionBackend:
                             exc,
                         )
 
+                if lora_requested:
+                    if self._lora_pauses_the_compile(state, loras):
+                        lora_uncompiled.pause(state, logger)
+                elif lora_uncompiled.paused(state) and not aux_pass:
+                    self._apply_loras_with_tp_view(state, None, cancel)
+                    target = self._state_device_target(state)
+                    again = lora_uncompiled.resume(state, target, logger)
+                    if again["short_sums"]:
+                        self._serve_dense_short_sums_on_idle(state, target)
+                    if again["background"]:
+                        self._arm_background_compile(state, target)
+                elif getattr(state.bg_compile, "stopped", False) and not aux_pass:
+                    # The picture that stopped it was cancelled before its LoRA came on.
+                    state.bg_compile.close()
+                    self._arm_background_compile(state, self._state_device_target(state))
+                uncompiled = lora_uncompiled.paused(state)
+
                 bg = state.bg_compile
                 bg_eager = bg is not None and bg.pending() and not getattr(bg, "later", False)
-                if bg_eager:
+                if bg_eager or uncompiled:
                     bg_token = bg_compile._FORCE_EAGER.set(True)
                 elif (
                     getattr(state, "picture_sizes", None) is not None
@@ -21696,7 +21878,7 @@ class DiffusionBackend:
                 ):
                     size_render = state.picture_sizes.render(learns = batch_idle_race.may_compile())
                 float_seeds = None if bg_eager or aux_pass else self._inline_float_seeds(state)
-                if aux_pass:
+                if aux_pass or uncompiled:
                     # The force-eager signal never reaches a whole-module compiled U-Net on its own.
                     restore_eager_gate = bg_compile.gate_compiled_eager(
                         cuda_graph._denoiser_modules(state.pipe)
@@ -23139,6 +23321,7 @@ class DiffusionBackend:
                     state.pipe._unsloth_peak_cfg = _negative_prompt_engaged(state.family, guidance)
                 except Exception:  # noqa: BLE001 - an unknown guidance mode records nothing
                     state.pipe._unsloth_peak_cfg = None
+                _begin_two_card_render(state, guidance)
                 whole_tier = None
                 if _hires_pass is None and not aux_pass and not bg_eager:
                     try:
@@ -23251,6 +23434,7 @@ class DiffusionBackend:
                     pending = list(chunks)
                     solo_oom_retried = False
                     retry_eager = False
+                    stream_mib = rocm_card_room.NEW_KERNELS_MIB
                     while pending:
                         chunk = pending.pop(0)
                         # The one-image OOM retry runs eager: recapturing would take back the pools the reset freed.
@@ -23453,6 +23637,8 @@ class DiffusionBackend:
                             if gen.phase in ("encode", "denoise"):
                                 _flip_to_decode()
                         except Exception as exc:  # noqa: BLE001 - reraised unless a splittable OOM
+                            if lost_card.card_lost():
+                                raise
                             # Pictures' keys and values before the frames: the compiler may still refer to a layer.
                             # No end_render: give_up_room reads it.
                             with suppress(Exception):
@@ -23540,6 +23726,34 @@ class DiffusionBackend:
                                 logger.warning(
                                     "diffusion.generate: single image hit OOM with CUDA graphs or whole blocks held; dropped them and "
                                     "retrying once"
+                                )
+                                continue
+                            if (
+                                oom
+                                and len(chunk) < 2
+                                and not cancel.is_set()
+                                and not batch_idle_race.racing()
+                                and rocm_card_room.stream_more(state, stream_mib, logger)
+                            ):
+                                from .image_request_batching import _drop_tracebacks
+
+                                _drop_tracebacks(exc)
+                                empty_cache = getattr(
+                                    getattr(torch, "cuda", None), "empty_cache", None
+                                )
+                                if callable(empty_cache):
+                                    empty_cache()
+                                if cancel.is_set():
+                                    raise RuntimeError(DIFFUSION_CANCELLED_MSG) from None
+                                stream_mib *= 2
+                                whole_tier = None  # pinned again, it would loop
+                                pending[:0] = [chunk]
+                                peak_probe = None
+                                gen.total_steps += max(0, gen.step - steps_done[0])
+                                steps_done[0] = max(steps_done[0], gen.step)
+                                note_rows = 0
+                                logger.warning(
+                                    "diffusion.rocm_room: out of memory; once more with fewer layers on the card"
                                 )
                                 continue
                             if (
@@ -23692,7 +23906,7 @@ class DiffusionBackend:
                     bg.note_eager_generation()
                     if _hires_pass is None or not _hires_pass.defer_bg_kick:
                         kick_bg = True
-                elif size_render is not None and size_render.eager:
+                elif uncompiled or (size_render is not None and size_render.eager):
                     pass  # nothing was compiled for this size yet: the compile cache must not list it
                 else:
                     try:
@@ -23790,6 +24004,8 @@ class DiffusionBackend:
                     # stopped between two steps; here, while no user's render can have begun its own
                     _release_prefix_kv(getattr(state, "pipe", None))
                 end_cfg_render(getattr(state, "pipe", None))
+                if not batch_idle_race.racing():
+                    time_steps_when_idle(getattr(state, "pipe", None), self._generate_lock, logger)
                 end_cfg_batch_render(getattr(state, "pipe", None))
                 from .diffusion_krea2_text_cache import end_render as end_krea2_text_render
 
@@ -24708,7 +24924,11 @@ class DiffusionBackend:
         need_mib: Optional[int] = None,
     ) -> int:
         """Lend an idle model's resident text encoders to another load; MiB freed, 0 while the slot is held."""
-        if not self._generate_lock.acquire(blocking = False):
+        from .diffusion_multigpu import timing_a_step
+
+        state = self._state
+        waits = timing_a_step(getattr(state, "pipe", None))
+        if not self._generate_lock.acquire(timeout = _COPY_RELEASE_WAIT_S if waits else 0):
             return 0
         try:
             state = self._state
@@ -24725,12 +24945,13 @@ class DiffusionBackend:
         pipe = getattr(self._state, "pipe", None)
         if pipe is None or not _copy_armed(pipe):
             return False
-        idle = batch_idle_race.running()
+        from .diffusion_multigpu import release_idle_copy, timing_a_step
+
+        idle = batch_idle_race.running() or timing_a_step(pipe)
         batch_idle_race.activity()
         if not self._generate_lock.acquire(timeout = _COPY_RELEASE_WAIT_S if idle else 0):
             return False
         try:
-            from .diffusion_multigpu import release_idle_copy
             return release_idle_copy(pipe, reason, wanted, logger)
         finally:
             self._generate_lock.release()
@@ -24842,6 +25063,18 @@ class DiffusionBackend:
     def _unload_locked(self) -> None:
         # The one-card copies leave their cards before anything is freed or replanned.
         self._stop_card_replicas()
+        if lost_card.card_lost():
+            prebuild = sys.modules.get(f"{__package__}.diffusion_vae_prebuild")
+            if prebuild is not None:
+                prebuild.cancel_all("image")
+            lost_card.keep(
+                self._state, dict(self._aux_pipes), dict(self._cn_pipes), dict(self._cn_models)
+            )
+            self._aux_pipes.clear()
+            self._cn_pipes.clear()
+            self._cn_models.clear()
+            self._state = None
+            return
         release_load_budget_fraction("image")
         int8_gemm_mod = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
         if int8_gemm_mod is not None:
@@ -24981,7 +25214,6 @@ class DiffusionBackend:
                 "workflows": [],
                 "conditioning": None,
                 "supports_lora": False,
-                "lora_after_reload": False,
                 "supports_controlnet": False,
                 "resolved": None,
                 "generation_defaults": None,
@@ -25028,14 +25260,8 @@ class DiffusionBackend:
             transformer_quant = state.transformer_quant,
             base_repo = getattr(state, "base_repo", None),
         )
-        # Baked adapters ride inside the compiled build.
-        compiled = "compiled" in (getattr(state, "speed_optims", ()) or ()) and not getattr(
-            state.pipe, _QUANT_FILE_LORA_BAKE_ATTR, False
-        )
-        lora_block = _lora_load_block_reason(state.pipe)
-        lora_load_ok = lora_block is None
-        lora_reason = lora_block or diffusion_lora.lora_unavailable_reason(
-            compiled = compiled, **lora_gate
+        lora_reason = _lora_load_block_reason(state.pipe) or diffusion_lora.lora_unavailable_reason(
+            **lora_gate
         )
         baked_loras, baked_lora_specs = _visible_baked_loras(state.pipe)
         return {
@@ -25139,11 +25365,6 @@ class DiffusionBackend:
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,
             "tp_lora": _tp2_carries_loras_on(state.pipe),
-            # Only Speed=Auto's 3rd-image compile blocks LoRA: a reload stays eager until then.
-            "lora_after_reload": lora_load_ok
-            and compiled
-            and getattr(state, "speed_auto_compiled", False)
-            and diffusion_lora.supports_lora(compiled = False, **lora_gate),
             "small_host": small_host_engaged_on(state.pipe),
             "supports_controlnet": diffusion_controlnet.supports_controlnet(
                 engine = "diffusers",

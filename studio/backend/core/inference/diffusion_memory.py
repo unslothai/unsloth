@@ -1682,11 +1682,6 @@ def vulkan_radeon_chip_dedicated_mib() -> Optional[int]:
             return None
         from core.inference.diffusion_device import resolve_diffusion_device_target
         from core.inference.diffusion_engine_router import image_install_accelerator
-
-        if resolve_diffusion_device_target().backend != "cpu":
-            return None
-        if image_install_accelerator("cpu") != "vulkan":
-            return None
         from core.inference.llama_cpp import _hip_listed_row_is_integrated
         from utils.hardware.hardware import (
             _AMD_PCI_VENDOR_ID,
@@ -1703,9 +1698,12 @@ def vulkan_radeon_chip_dedicated_mib() -> Optional[int]:
         (chip,) = radeons.values()
         if _hip_listed_row_is_integrated(chip["name"], chip.get("gfx")) is not True:
             return None
+        if resolve_diffusion_device_target().backend != "cpu":
+            return None
+        if image_install_accelerator("cpu") != "vulkan":
+            return None
         return int(chip.get("dedicated_memory_bytes") or 0) >> 20
-    except Exception as exc:  # noqa: BLE001 -- an unread PC keeps the plan of a larger one
-        logger.debug("diffusion.memory: Vulkan Radeon unreadable: %s", exc)
+    except Exception:  # noqa: BLE001 -- an unread PC keeps the plan of a larger one
         return None
 
 
@@ -3106,7 +3104,14 @@ def dense_denoiser_exceeds_host_ram(
         free = _allocatable_host_memory_mib() + int(reclaimable_host_mib)
     except Exception:  # noqa: BLE001 - unsized: nothing shows that the disk is read
         return False
-    if denoiser <= 0 or lockable is None or int8_mib > lockable:
+    if denoiser <= 0 or lockable is None:
+        return False
+    room = lockable
+    if torchao_stream_unpinned():
+        room = max(lockable, free)
+    elif torchao_stream_staged():
+        room = max(lockable, _pin_budget_after_unload_mib(reclaimable_host_mib, pageable = True) or 0)
+    if int8_mib > room:
         return False
     beside = companions if plan.offload_policy != OFFLOAD_GROUP and companions <= lockable else 0
     return denoiser + beside > free
@@ -3783,6 +3788,15 @@ def _cgroup_capped_capacity(memory: DeviceMemory) -> DeviceMemory:
     return replace(
         memory, total_mib = int(limit_mib), free_mib = int(limit_mib), credit_basis = CGROUP_LIMIT_BASIS
     )
+
+
+def pool_after_unloading(memory: DeviceMemory) -> DeviceMemory:
+    if memory.free_mib is None or not sys.platform.startswith("linux"):
+        return memory
+    from .gpu_residency import media_load_frees_vram_mib
+
+    free = int(memory.free_mib) + sum(media_load_frees_vram_mib().values())
+    return replace(memory, free_mib = min(free, int(memory.total_mib or free)))
 
 
 def unified_capacity_memory(memory: DeviceMemory) -> DeviceMemory:
@@ -11760,6 +11774,8 @@ def request_fast_pins(pipe: Any) -> None:
 
 # "0": page-locked buffers use shared 4 KiB pages.
 PRIVATE_PIN_PAGES_ENV = "UNSLOTH_DIFFUSION_PRIVATE_PIN_PAGES"
+# Free RAM that must be left beside a piece before it asks for 2 MiB pages.
+_LARGE_PAGES_SPARE_MIB = 4096
 
 
 def _host_mapping(nbytes: int) -> tuple[Any, bool]:
@@ -11775,8 +11791,8 @@ def _host_mapping(nbytes: int) -> tuple[Any, bool]:
         except OSError:
             room.close()
             return mmap.mmap(-1, nbytes), False
-        # With files filling the RAM, the search for 2 MiB pages can stall for seconds.
-        if nbytes >= 2 << 20 and (free_mib() or 0) >= 2 * nbytes >> 20:
+        # Near full RAM the search for 2 MiB pages stalls for seconds, and a text encoder asks piece by piece.
+        if nbytes >= 2 << 20 and (free_mib() or 0) >= (nbytes >> 20) + _LARGE_PAGES_SPARE_MIB:
             with contextlib.suppress(OSError, AttributeError):  # a kernel without large pages
                 room.madvise(mmap.MADV_HUGEPAGE)
         return room, True

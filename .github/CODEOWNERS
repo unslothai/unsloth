@@ -328,7 +328,6 @@
 /.github/workflows/studio-inference-smoke.yml @danielhanchen
 /.github/workflows/studio-ui-smoke.yml @danielhanchen
 /.github/workflows/studio-frontend-ci.yml @danielhanchen
-/.github/workflows/studio-api-smoke.yml @danielhanchen
 /.github/scripts/virgin-windows-*.ps1 @danielhanchen
 /.github/scripts/assert-bundle-signed.ps1 @danielhanchen
 

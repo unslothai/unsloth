@@ -65,7 +65,6 @@ import { useFavoriteChatMatches } from "./chats/favorites";
 import { useChatFavoritesStore } from "./chats/favorites-store";
 import { CardSelectionProvider } from "./components/card-selection";
 import { removeExamples } from "@/features/create/example-marks";
-import { downloadExample } from "@/features/create/example-viewer";
 import { LibraryExamples, exampleSelectKey, useLibraryExamples } from "@/features/create/library-examples";
 import { FolderGrid, ItemCard, Masonry, cardRatio } from "./components/library-cards";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
@@ -1056,8 +1055,7 @@ function LibraryView({
   const bulkDownload = () => {
     const files = selectedFiles();
     setSelection(new Set());
-    if (files.length > 0) void downloadLibraryItems(files);
-    selectedExamples.forEach(downloadExample);
+    void downloadLibraryItems(files, selectedExamples);
   };
   const bulkMove = (destination: string | null) => {
     void moveAll(selectedTargets(), destination);

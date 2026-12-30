@@ -162,10 +162,10 @@ from models.training import (
 )
 from models.responses import TrainingStopResponse, TrainingMetricsResponse
 from pydantic import (
-    BaseModel as PydanticBaseModel,
     Field as PydanticField,
     ValidationError,
 )
+from utils.lazy_model import BaseModel as PydanticBaseModel
 from utils.paths.path_utils import drop_appledouble_metadata, is_appledouble_metadata
 
 
@@ -1972,6 +1972,8 @@ def _prepare_resume_resource_provenance(
     for field in TrainingStartRequest.model_fields:
         setattr(request, field, getattr(validated_request, field))
     overrides: dict[str, Any] = {}
+    if stored.get("auto_vision_targets") is True:
+        overrides["auto_vision_targets"] = True
     stream_revision = streamed_dataset_revision(stored)
     if stream_revision is not None:
         # Replay the streamed commit, not the moving branch, even if the run never attested.
@@ -2493,6 +2495,9 @@ def _background_video_generation_active() -> bool:
 
 async def _prepare_training_request(request: TrainingStartRequest, via_api_key: bool) -> None:
     await asyncio.to_thread(_refuse_training_without_torch)
+    from utils.hardware import hardware
+
+    await asyncio.to_thread(hardware.confirm_torch)
     await asyncio.to_thread(_validate_decision_request, request, via_api_key)
     _validate_grpo_request(request)
     _validate_preference_request(request)

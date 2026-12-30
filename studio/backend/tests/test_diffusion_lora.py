@@ -70,13 +70,12 @@ def test_supports_lora_matrix():
     assert dl.supports_lora(
         engine = "diffusers", family = "flux.1", model_kind = "single_file", transformer_quant = "int8"
     )
-    # Quant is checked before gguf: the quant fast path keeps kind "gguf"; compiled does not gate it.
+    # Quant is checked before gguf: the quant fast path keeps kind "gguf".
     assert dl.supports_lora(
         engine = "diffusers",
         family = "z-image",
         model_kind = "gguf",
         transformer_quant = "int8",
-        compiled = True,
     )
     assert dl.supports_lora(
         engine = "diffusers", family = "flux.1", model_kind = "single_file", transformer_quant = "nvfp4"
@@ -96,27 +95,8 @@ def test_supports_lora_matrix():
     assert dl.supports_lora(
         engine = "diffusers", family = "sdxl", model_kind = "single_file", transformer_quant = None
     )
-    assert not dl.supports_lora(
-        engine = "diffusers",
-        family = "z-image",
-        model_kind = "gguf",
-        transformer_quant = None,
-        compiled = True,
-    )
-    # diffusers needs a non-hotswap adapter loaded before compilation.
-    assert not dl.supports_lora(
-        engine = "diffusers",
-        family = "flux.1",
-        model_kind = "pipeline",
-        transformer_quant = None,
-        compiled = True,
-    )
     assert dl.supports_lora(
-        engine = "sd_cpp",
-        family = "flux.1",
-        model_kind = "gguf",
-        transformer_quant = None,
-        compiled = True,
+        engine = "sd_cpp", family = "flux.1", model_kind = "gguf", transformer_quant = None
     )
 
 
@@ -126,15 +106,13 @@ def test_supports_lora_matrix():
 )
 @pytest.mark.parametrize("model_kind", ["gguf", "pipeline", "single_file"])
 @pytest.mark.parametrize("quant", [None, "int8", "fp8", "nvfp4", "mxfp8"])
-@pytest.mark.parametrize("compiled", [False, True])
-def test_every_build_without_lora_names_a_reason(engine, family, model_kind, quant, compiled):
+def test_every_build_without_lora_names_a_reason(engine, family, model_kind, quant):
     # The Images page shows this reason, so a False gate must never come without one.
     gate = dict(
         engine = engine,
         family = family,
         model_kind = model_kind,
         transformer_quant = quant,
-        compiled = compiled,
     )
     reason = dl.lora_unavailable_reason(**gate)
     assert dl.supports_lora(**gate) is (reason is None)
@@ -159,13 +137,6 @@ def test_lora_unavailable_reason_names_the_cause():
         )
         is None
     )
-    assert "Speed" in dl.lora_unavailable_reason(
-        engine = "diffusers",
-        family = "flux.1",
-        model_kind = "pipeline",
-        transformer_quant = None,
-        compiled = True,
-    )
 
 
 def test_nvfp4_bakes_loras_like_int8_and_fp8_policy_bases_included():
@@ -182,7 +153,7 @@ def test_nvfp4_bakes_loras_like_int8_and_fp8_policy_bases_included():
             family,
             base,
         )
-        assert dl.supports_lora(family = family, base_repo = base, compiled = True, **pipeline)
+        assert dl.supports_lora(family = family, base_repo = base, **pipeline)
     assert "MXFP8" in dl.lora_unavailable_reason(
         engine = "diffusers", family = "flux.2-klein", model_kind = "pipeline", transformer_quant = "mxfp8"
     )
