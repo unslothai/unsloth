@@ -13,6 +13,7 @@ from transformers import TrainerCallback, TrainingArguments
 
 from unsloth import DecisionTrainer, FastDecisionModel
 from unsloth.models import decision
+from unsloth.models.clef import HEAD_FILES
 from unsloth.models.decision_from_lm import default_head_config
 
 TINY_QWEN3 = "trl-internal-testing/tiny-Qwen3ForCausalLM"
@@ -699,8 +700,9 @@ def test_a_plain_lm_in_a_subfolder_loads_from_it(tmp_path, monkeypatch):
     assert seen == [str(tmp_path / "lm")]
 
 
+@pytest.mark.parametrize("hub_strategy", ["every_save", "checkpoint", "end"])
 @pytest.mark.parametrize("full_finetuning", [False, True])
-def test_hub_saves_during_training_hold_the_trained_head(tmp_path, monkeypatch, full_finetuning):
+def test_hub_saves_hold_the_trained_head(tmp_path, monkeypatch, full_finetuning, hub_strategy):
     import shutil
     import types
     from concurrent.futures import Future
@@ -723,10 +725,12 @@ def test_hub_saves_during_training_hold_the_trained_head(tmp_path, monkeypatch, 
     def upload_folder(
         folder_path,
         ignore_patterns = (),
+        path_in_repo = None,
         **kwargs,
     ):
-        uploads.append(tmp_path / f"hub-{len(uploads)}")
-        shutil.copytree(folder_path, uploads[-1], ignore = shutil.ignore_patterns(*ignore_patterns))
+        folder = tmp_path / f"hub-{len(uploads)}-{path_in_repo}"
+        shutil.copytree(folder_path, folder, ignore = shutil.ignore_patterns(*ignore_patterns))
+        uploads.append((path_in_repo, folder))
         done = Future()
         done.set_result(None)
         return done
@@ -741,7 +745,7 @@ def test_hub_saves_during_training_hold_the_trained_head(tmp_path, monkeypatch, 
     else:
         monkeypatch.setattr(trainer_module, "create_repo", hub.create_repo)
         monkeypatch.setattr(trainer_module, "upload_folder", hub.upload_folder)
-    DecisionTrainer(
+    trainer = DecisionTrainer(
         model = model,
         processing_class = processor,
         train_dataset = items,
@@ -755,23 +759,29 @@ def test_hub_saves_during_training_hold_the_trained_head(tmp_path, monkeypatch, 
             save_steps = 1,
             push_to_hub = True,
             hub_model_id = "user/decisions",
+            hub_strategy = hub_strategy,
         ),
-    ).train()
-    assert len(uploads) >= 2
-    for step, upload in enumerate(uploads[:2], 1):
+    )
+    trainer.train()
+    during = {"every_save": [None] * 2, "checkpoint": [None, "last-checkpoint"] * 2, "end": []}
+    assert [path for path, _ in uploads] == during[hub_strategy]
+    trainer.push_to_hub()
+    assert len(uploads) == len(during[hub_strategy]) + 1 and not hasattr(model, "config")
+
+    weights = "model.safetensors" if full_finetuning else "adapter_model.safetensors"
+    names = (weights, *HEAD_FILES, "unsloth_decision_config.json")
+    steps = [1, 2] if hub_strategy == "every_save" else [1, 1, 2, 2]
+    for step, (path, upload) in zip([*steps[: len(uploads) - 1], 2], uploads):
         saved = tmp_path / "run" / f"checkpoint-{step}"
-        for name in (
-            "joint_head.safetensors",
-            "joint_head_config.json",
-            "unsloth_decision_config.json",
-        ):
-            assert (upload / name).read_bytes() == (saved / name).read_bytes(), (step, name)
-        assert not (upload / "optimizer.pt").exists()
-    reloaded, _ = FastDecisionModel.from_pretrained(str(uploads[1]), max_seq_length = 512)
-    for name, value in model.head.state_dict().items():
-        assert torch.equal(
-            reloaded.head.state_dict()[name].float().cpu(), value.float().cpu()
-        ), name
+        for name in names:
+            assert (upload / name).read_bytes() == (saved / name).read_bytes(), (step, path, name)
+        assert (upload / "optimizer.pt").exists() == (path is not None)
+    assert TINY_QWEN3 in (uploads[-1][1] / "README.md").read_text(encoding = "utf-8")
+    trained = {name: value.float().cpu() for name, value in model.head.state_dict().items()}
+    for _, upload in uploads[-2:]:
+        reloaded, _ = FastDecisionModel.from_pretrained(str(upload), max_seq_length = 512)
+        for name, value in reloaded.head.state_dict().items():
+            assert torch.equal(value.float().cpu(), trained[name]), name
 
 
 def _hub_trainer(monkeypatch, tmp_path, main_process, **attributes):

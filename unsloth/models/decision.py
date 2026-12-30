@@ -1323,6 +1323,21 @@ class DecisionTrainer(Trainer):
                     shutil.copyfile(saved, Path(self.args.output_dir) / name)
         return super()._push_from_checkpoint(checkpoint_folder)
 
+    def create_model_card(self, *args, **kwargs):
+        # push_to_hub writes the card before it uploads, from two attributes that only the encoder has.
+        if not getattr(self.model, "is_clef", False):
+            return super().create_model_card(*args, **kwargs)
+        base = self.model.decision_config.get("base_model")
+        shown = {"config": types.SimpleNamespace(**({"_name_or_path": base} if base else {}))}
+        if hasattr(self.model.encoder, "create_or_update_model_card"):
+            shown["create_or_update_model_card"] = self.model.encoder.create_or_update_model_card
+        vars(self.model).update(shown)
+        try:
+            return super().create_model_card(*args, **kwargs)
+        finally:
+            for name in shown:
+                del vars(self.model)[name]
+
     def _load_from_checkpoint(
         self,
         resume_from_checkpoint,
