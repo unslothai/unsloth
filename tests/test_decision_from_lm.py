@@ -630,18 +630,28 @@ def _load_with_fast_model(monkeypatch, name, **kwargs):
         )
 
 
-@pytest.mark.parametrize("revision", [None, "main"])
-def test_a_language_lora_trains_on_and_keeps_its_base(revision, tmp_path, monkeypatch):
+def _language_lora(folder, revision = None):
     from peft import LoraConfig, get_peft_model
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    monkeypatch.setattr(decision, "_device", lambda: torch.device("cpu"))
-    lora = tmp_path / "language_lora"
     lm = AutoModelForCausalLM.from_pretrained(TINY_QWEN3, dtype = torch.float32)
     lm = get_peft_model(lm, LoraConfig(r = 4, target_modules = ["q_proj", "v_proj"]))
     lm.peft_config["default"].revision = revision
-    lm.save_pretrained(str(lora))
-    AutoTokenizer.from_pretrained(TINY_QWEN3).save_pretrained(str(lora))
+    lm.save_pretrained(str(folder))
+    AutoTokenizer.from_pretrained(TINY_QWEN3).save_pretrained(str(folder))
+
+
+def test_a_language_lora_refuses_a_full_finetune(tmp_path, monkeypatch):
+    _language_lora(tmp_path / "language_lora")
+    with pytest.raises(ValueError, match = "save_pretrained_merged"):
+        _load_with_fast_model(monkeypatch, tmp_path / "language_lora", full_finetuning = True)
+
+
+@pytest.mark.parametrize("revision", [None, "main"])
+def test_a_language_lora_trains_on_and_keeps_its_base(revision, tmp_path, monkeypatch):
+    monkeypatch.setattr(decision, "_device", lambda: torch.device("cpu"))
+    lora = tmp_path / "language_lora"
+    _language_lora(lora, revision)
 
     model, processor = _load_with_fast_model(monkeypatch, lora, head_width = 32)
     items, _ = FastDecisionModel.build_dataset(_rows(8), processor, model)

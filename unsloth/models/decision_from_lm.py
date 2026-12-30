@@ -186,6 +186,12 @@ def load_lm_as_decision_model(
         use_gradient_checkpointing,
         kwargs,
     )
+    if full_finetuning and hasattr(backbone, "peft_config"):
+        # Its saves would name the base model but not hold the base weights this run trains.
+        raise ValueError(
+            f"Unsloth: {model_name} holds LoRA adapters. Save it with save_pretrained_merged and "
+            "full finetune the merged folder instead."
+        )
     backbone.config.use_cache = False
     tokenizer = getattr(processor, "tokenizer", processor)
     if tokenizer.pad_token_id is None:
