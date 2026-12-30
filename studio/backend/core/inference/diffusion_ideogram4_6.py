@@ -546,8 +546,6 @@ def load_ideogram46_pipeline(
 
 # "0" always builds the attention mask; "1" drops an all-True one on every card.
 FULL_SEGMENT_MASK_ENV = "UNSLOTH_IDEOGRAM46_DROP_FULL_MASK"
-# Cards whose images are bit-identical without the all-True mask; on an L4 flash attention changes them.
-_SAME_IMAGE_WITHOUT_MASK = ("Tesla T4",)
 _FULL_SEGMENT_HOOK = "_unsloth_full_segment_hook"
 _FULL_SEGMENT_MEMO = "_unsloth_full_segment_memo"
 
@@ -569,31 +567,22 @@ def _full_segment_mask_setting() -> str:
     return (os.environ.get(FULL_SEGMENT_MASK_ENV) or "").strip().lower()
 
 
-def _same_image_without_mask(device: Any) -> bool:
+def _drops_full_mask(device: Any) -> bool:
+    """NVIDIA cards then use flash attention: faster, and no further from a 32-bit result than with the mask."""
     if _full_segment_mask_setting() in ("1", "on", "true", "yes"):
         return True
     if device.type != "cuda":
         return False
     import torch
 
-    return torch.cuda.get_device_name(device) in _SAME_IMAGE_WITHOUT_MASK
-
-
-def _call_devices(module: Any, device: Any) -> set:
-    """A denoiser split over two cards runs attention on both."""
-    devices = {device}
-    for block in getattr(module, "layers", None) or ():
-        weight = next(block.parameters(), None)
-        if weight is not None and weight.device.type == "cuda":
-            devices.add(weight.device)
-    return devices
+    return torch.version.cuda is not None  # None on AMD's build, not measured there
 
 
 def _full_segment_pre_hook(module: Any, args: Any, kwargs: dict) -> Any:
     segment_ids = kwargs.get("segment_ids")
     if segment_ids is None or segment_ids.dim() != 2:
         return None
-    if not all(map(_same_image_without_mask, _call_devices(module, segment_ids.device))):
+    if not _drops_full_mask(segment_ids.device):
         return None
     if not _single_segment(module, segment_ids):
         return None

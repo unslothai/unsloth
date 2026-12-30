@@ -1056,7 +1056,7 @@ def test_unpadded_prompt_drops_the_all_true_attention_mask(monkeypatch):
     assert torch.equal(kept, stock)
 
     seen.clear()
-    monkeypatch.setattr(m, "_same_image_without_mask", lambda device: True)
+    monkeypatch.setattr(m, "_drops_full_mask", lambda device: True)
     dropped = _render(pipe, "a red cube")
     assert seen and all(x is None for x in seen)
     assert torch.allclose(dropped, stock, atol = 1e-5)
@@ -1076,53 +1076,19 @@ def test_unpadded_prompt_drops_the_all_true_attention_mask(monkeypatch):
         assert seen and all(x is not None and not bool(x.all()) for x in seen)
 
 
-@pytest.mark.parametrize(
-    "name, drops",
-    [
-        ("Tesla T4", True),
-        ("NVIDIA L4", False),
-        ("NVIDIA A100-SXM4-40GB", False),
-        ("NVIDIA GeForce RTX 2080 Ti", False),
-        ("NVIDIA GeForce RTX 5090", False),
-        ("AMD Radeon 8060S", False),
-    ],
-)
-def test_only_cards_with_the_same_image_drop_the_mask(monkeypatch, name, drops):
+def test_nvidia_cards_drop_the_full_mask_and_other_devices_keep_it(monkeypatch):
     from core.inference import diffusion_ideogram4_6 as m
 
-    asked = []
-    monkeypatch.setattr(torch.cuda, "get_device_name", lambda device: asked.append(device) or name)
     monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV, raising = False)
     card = torch.device("cuda", 1)
-    assert m._same_image_without_mask(card) is drops
-    assert asked == [card]  # the card the call runs on, not the current one
-    monkeypatch.setenv(m.FULL_SEGMENT_MASK_ENV, "1")
-    assert m._same_image_without_mask(card)
-    monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV)
+    monkeypatch.setattr(torch.version, "cuda", "12.8")
+    assert m._drops_full_mask(card)
     for other in ("cpu", "mps", "xpu"):
-        assert not m._same_image_without_mask(torch.device(other))
-
-
-@pytest.mark.parametrize("second, drops", [("Tesla T4", True), ("NVIDIA L4", False), (None, True)])
-def test_a_denoiser_split_over_two_cards_drops_the_mask_only_if_both_may(
-    monkeypatch, second, drops
-):
-    from core.inference import diffusion_ideogram4_6 as m
-
-    names = {0: "Tesla T4", 1: second}
-    monkeypatch.setattr(torch.cuda, "get_device_name", lambda device: names[device.index])
-    monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV, raising = False)
-    monkeypatch.setattr(m, "_single_segment", lambda *_: True)
-
-    def block(device):
-        weight = types.SimpleNamespace(device = torch.device(device))
-        return types.SimpleNamespace(parameters = lambda: iter([weight]))
-
-    # None: the other blocks wait in host memory (offload), which runs no attention.
-    module = types.SimpleNamespace(layers = [block("cuda:0"), block("cuda:1" if second else "cpu")])
-    ids = types.SimpleNamespace(device = torch.device("cuda:0"), dim = lambda: 2)
-    out = m._full_segment_pre_hook(module, (), {"segment_ids": ids})
-    assert (out == ((), {"segment_ids": None})) if drops else out is None
+        assert not m._drops_full_mask(torch.device(other))
+    monkeypatch.setattr(torch.version, "cuda", None)  # AMD's build of torch
+    assert not m._drops_full_mask(card)
+    monkeypatch.setenv(m.FULL_SEGMENT_MASK_ENV, "1")
+    assert m._drops_full_mask(card)
 
 
 def test_single_segment_memo_follows_the_tensor_and_keeps_none_alive():
