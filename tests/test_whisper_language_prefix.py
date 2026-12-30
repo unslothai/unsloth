@@ -93,3 +93,23 @@ def test_vocab_with_holes_keeps_the_ids_it_was_loaded_with(tmp_path):
     assert tokenizer("a").input_ids == labels
     if transformers.__version__.startswith("4."):
         assert labels[0] == names["<|startoftranscript|>"]
+
+
+@pytest.mark.parametrize("override", [{"language": "English"}, {"task": "transcribe"}])
+def test_partial_override_retains_other_saved_prefix_token(tmp_path, override):
+    from types import SimpleNamespace
+
+    transformers = pytest.importorskip("transformers")
+    from unsloth.models.vision import _apply_whisper_prefix
+
+    load = transformers.WhisperTokenizerFast.from_pretrained
+    tokenizer = load(
+        whisper_tokenizer_files(tmp_path, False), language = "English", task = "transcribe"
+    )
+    tokenizer.set_prefix_tokens()
+    expected = tokenizer("a").input_ids
+    tokenizer.save_pretrained(tmp_path / "adapter")
+
+    restored = load(tmp_path / "adapter", **override)
+    _apply_whisper_prefix(SimpleNamespace(tokenizer = restored))
+    assert restored("a").input_ids == expected

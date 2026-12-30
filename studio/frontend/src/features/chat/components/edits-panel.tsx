@@ -44,7 +44,20 @@ import {
   ViewOffSlashIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { shallow } from "zustand/shallow";
 import {
   type ProjectChangeScope,
   type ProjectChangeStatus,
@@ -163,6 +176,18 @@ function folderFiles(
   }));
 }
 
+function fileKeeper() {
+  let known = new Map<string, ChangedFile>();
+  return (files: ChangedFile[]): ChangedFile[] => {
+    const kept = files.map((file) => {
+      const was = known.get(placeOf(file));
+      return was && shallow(was, file) ? was : file;
+    });
+    known = new Map(kept.map((file) => [placeOf(file), file]));
+    return kept;
+  };
+}
+
 function useFolderChanges(
   projectId: string | null,
   scope: ProjectChangeScope,
@@ -185,18 +210,59 @@ function useFolderChanges(
   return state?.projectId === projectId ? state : null;
 }
 
+type Asked = {
+  refresh: string;
+  settled: boolean;
+  stamps?: Record<string, string>;
+};
+
+const AskedContext = createContext<Asked>({ refresh: "", settled: false });
+
+function useDiffRefresh(path: string, near: boolean) {
+  const { refresh, settled, stamps } = useContext(AskedContext);
+  const stamp = stamps?.[path];
+  // The stamp is from before the diff is asked for, so a later change never passes for a known one.
+  const [read, setRead] = useState({ refresh, checked: refresh, stamp });
+  if (read.checked !== refresh && (near || settled)) {
+    const same = settled && stamp !== undefined && stamp === read.stamp;
+    setRead(
+      same
+        ? { ...read, checked: refresh }
+        : { refresh, checked: refresh, stamp },
+    );
+  }
+  const forget = useCallback(
+    () => setRead((last) => ({ ...last, stamp: undefined })),
+    [],
+  );
+  return { refresh: read.refresh, forget };
+}
+
 function WhenNear({
+  path,
   watch,
   height,
   children,
-}: { watch: WatchNear; height: number; children: () => ReactNode }) {
+}: {
+  path: string;
+  watch: WatchNear;
+  height: number;
+  children: (asked: ReturnType<typeof useDiffRefresh>) => ReactNode;
+}) {
   const [near, setNear] = useState(false);
+  const [seen, setSeen] = useState(false);
+  if (near && !seen) setSeen(true);
+  const asked = useDiffRefresh(path, near);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (near || !ref.current) return;
+    if (!ref.current) return;
     return watch(ref.current, setNear);
-  }, [near, watch]);
-  return near ? children() : <div ref={ref} style={{ height }} />;
+  }, [watch]);
+  return (
+    <div ref={ref} style={seen ? undefined : { height }}>
+      {seen ? children(asked) : null}
+    </div>
+  );
 }
 
 const HOLD_MS = 1200;
@@ -232,18 +298,20 @@ function Message({ children }: { children: ReactNode }) {
   );
 }
 
-function FileDiff({
+const FileDiff = memo(function FileDiff({
   projectId,
   file,
   scope,
   refresh,
-  onOpen,
+  onFailed,
+  on,
 }: {
   projectId: string | null;
   file: ChangedFile;
   scope: Scope;
   refresh: string;
-  onOpen: () => void;
+  onFailed: () => void;
+  on: RefObject<RowActions>;
 }) {
   const t = useT();
   const { split, wrap, hideWhitespace } = useDiffPrefsStore();
@@ -258,13 +326,18 @@ function FileDiff({
     if (!folder || !projectId) return;
     const controller = new AbortController();
     readProjectDiff(projectId, path, folder, controller.signal).then(
-      setFetched,
+      (read) =>
+        setFetched((last) =>
+          last && last !== "failed" && shallow(last, read) ? last : read,
+        ),
       () => {
-        if (!controller.signal.aborted) setFetched("failed");
+        if (controller.signal.aborted) return;
+        setFetched("failed");
+        onFailed();
       },
     );
     return () => controller.abort();
-  }, [projectId, path, folder, refresh, again]);
+  }, [projectId, path, folder, refresh, again, onFailed]);
   const diff =
     known ?? (fetched && fetched !== "failed" ? fetched.diff : undefined);
 
@@ -324,7 +397,7 @@ function FileDiff({
             file.status === "deleted" || ofCommit(scope) ? undefined : readSource
           }
           maxRows={MAX_INLINE_LINES}
-          onMore={onOpen}
+          onMore={() => on.current.open(file)}
           wrap={wrap}
           split={split}
           hideWhitespace={hideWhitespace}
@@ -333,7 +406,7 @@ function FileDiff({
       </div>
     </div>
   );
-}
+});
 
 const pathsOf = ({ path, oldPath }: ChangedFile) =>
   oldPath ? [path, oldPath] : [path];
@@ -409,22 +482,34 @@ function FileLabel({ file }: { file: ChangedFile }) {
   );
 }
 
-function FileSection({
+type RowActions = {
+  toggle: (file: ChangedFile) => void;
+  open: (file: ChangedFile) => void;
+  tick: (file: ChangedFile, on: boolean) => void;
+  discard: (file: ChangedFile) => void;
+  jumpTo: (file: ChangedFile) => void;
+};
+
+const FileSection = memo(function FileSection({
   file,
   open,
-  tick,
-  onToggle,
-  onOpen,
-  onDiscard,
-  children,
+  ticked,
+  left,
+  mayDiscard,
+  projectId,
+  scope,
+  watch,
+  on,
 }: {
   file: ChangedFile;
   open: boolean;
-  tick?: ReactNode;
-  onToggle: () => void;
-  onOpen: () => void;
-  onDiscard?: () => void;
-  children: ReactNode;
+  ticked?: boolean;
+  left?: "secret" | "large";
+  mayDiscard: boolean;
+  projectId: string | null;
+  scope: Scope;
+  watch: WatchNear;
+  on: RefObject<RowActions>;
 }) {
   const t = useT();
   const show = () => {
@@ -442,15 +527,24 @@ function FileSection({
   return (
     <li data-edits-file={placeOf(file)}>
       <div className="edits-row sticky top-0 z-10 flex h-[calc(30px*var(--ui-space-scale,1))] items-center pe-1.5">
-        {tick}
+        {ticked === undefined ? null : (
+          <Checkbox
+            data-tick={file.path}
+            aria-label={t("chatExtras.git.include", { name: file.name })}
+            title={left ? t(`chatExtras.git.${left}File`) : undefined}
+            checked={ticked}
+            onCheckedChange={(next) => on.current.tick(file, next === true)}
+            className="ms-3"
+          />
+        )}
         <button
           type="button"
           aria-expanded={open}
-          onClick={onToggle}
+          onClick={() => on.current.toggle(file)}
           onMouseEnter={titleWhenCut(pathTitle(file))}
           className={cn(
             "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 pe-1.5 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none",
-            tick ? "ps-2" : "ps-3",
+            ticked === undefined ? "ps-3" : "ps-2",
           )}
         >
           <HugeiconsIcon
@@ -466,7 +560,7 @@ function FileSection({
         <RowAction
           icon={ArrowUpRight01Icon}
           label={t("chatExtras.edits.openFile")}
-          onClick={onOpen}
+          onClick={() => on.current.open(file)}
         />
         <MoreMenu>
           {file.edited ? (
@@ -487,10 +581,13 @@ function FileSection({
             <MenuIcon icon={Copy01Icon} />
             {t("linkMenu.copyPath")}
           </DropdownMenuItem>
-          {onDiscard ? (
+          {mayDiscard ? (
             <>
               <DropdownMenuSeparator />
-              <DropdownMenuItem variant="destructive" onSelect={onDiscard}>
+              <DropdownMenuItem
+                variant="destructive"
+                onSelect={() => on.current.discard(file)}
+              >
                 <MenuIcon icon={ArrowTurnBackwardIcon} />
                 {t("chatExtras.git.discard")}
               </DropdownMenuItem>
@@ -498,15 +595,34 @@ function FileSection({
           ) : null}
         </MoreMenu>
       </div>
-      {open ? children : null}
+      {open ? (
+        <WhenNear
+          path={file.path}
+          watch={watch}
+          height={
+            Math.min(file.added + file.removed + 6, MAX_INLINE_LINES) * ROW_PX
+          }
+        >
+          {({ refresh, forget }) => (
+            <FileDiff
+              projectId={projectId}
+              file={file}
+              scope={scope}
+              refresh={ofCommit(scope) ? "" : refresh}
+              onFailed={forget}
+              on={on}
+            />
+          )}
+        </WhenNear>
+      ) : null}
     </li>
   );
-}
+});
 
-function FileList({
+const FileList = memo(function FileList({
   files,
-  onPick,
-}: { files: readonly ChangedFile[]; onPick: (file: ChangedFile) => void }) {
+  on,
+}: { files: readonly ChangedFile[]; on: RefObject<RowActions> }) {
   const t = useT();
   const [query, setQuery] = useState("");
   const wanted = query.trim().toLocaleLowerCase();
@@ -547,7 +663,7 @@ function FileList({
               !event.nativeEvent.isComposing &&
               found[0]
             )
-              onPick(found[0]);
+              on.current.jumpTo(found[0]);
           }}
           className="h-full min-w-0 flex-1 bg-transparent text-ui-13 outline-none placeholder:text-muted-foreground"
         />
@@ -560,7 +676,7 @@ function FileList({
             <button
               key={file.path}
               type="button"
-              onClick={() => onPick(file)}
+              onClick={() => on.current.jumpTo(file)}
               onMouseEnter={titleWhenCut(pathTitle(file))}
               className="flex h-[calc(28px*var(--ui-space-scale,1))] w-full cursor-pointer items-center gap-2 rounded-full px-3 text-start transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
             >
@@ -571,7 +687,7 @@ function FileList({
       </div>
     </aside>
   );
-}
+});
 
 function ScopeMenu({
   scope,
@@ -752,6 +868,12 @@ export function EditsPanel() {
       [place]: { branch, head, paths: on ? others : [...others, ...paths] },
     });
   };
+  const stamps = wanted === "uncommitted" ? git?.stamps : undefined;
+  const settled = wanted !== "uncommitted" || gitRefresh === refresh;
+  const diffsAsked = useMemo(
+    () => ({ refresh, settled, stamps }),
+    [refresh, settled, stamps],
+  );
   const elsewhere = useReplyElsewhere(git?.replying);
   const running = useReplyRunning() || elsewhere;
 
@@ -772,12 +894,16 @@ export function EditsPanel() {
   const ofFolder = folderScope(scope) !== null;
   const loading = ofFolder && folder?.scope !== scope;
 
+  const [keep] = useState(fileKeeper);
   const files = useMemo(() => {
     if (scope === "history") return [];
-    if (ofFolder)
-      return loading ? [] : folderFiles(changes?.changes ?? [], edits);
-    return editedFiles(scope === "latest" ? latest : edits);
-  }, [ofFolder, loading, changes, edits, scope, latest]);
+    if (ofFolder && loading) return [];
+    return keep(
+      ofFolder
+        ? folderFiles(changes?.changes ?? [], edits)
+        : editedFiles(scope === "latest" ? latest : edits),
+    );
+  }, [ofFolder, loading, changes, edits, scope, latest, keep]);
 
   const added = files.reduce((sum, file) => sum + file.added, 0);
   const removed = files.reduce((sum, file) => sum + file.removed, 0);
@@ -817,6 +943,9 @@ export function EditsPanel() {
     ? commitChoice(git, files, ticks, Boolean(changes?.truncated))
     : null;
   const chosen = commits?.chosen ?? [];
+  const isChosen = new Set(chosen);
+  const secret = new Set(git?.secret);
+  const large = new Set(git?.large);
   const choice: CommitChoice | null =
     commits && files.length > 0
       ? { ...commits, listed: chosen.map(({ path }) => path) }
@@ -875,6 +1004,18 @@ export function EditsPanel() {
         }),
     });
   const mayDiscard = committing && !running && !busy && !git.operation && git.head;
+
+  const actions: RowActions = {
+    toggle: (file) => setToggled({ ...toggled, [key(file)]: !isOpen(file) }),
+    open: openFile,
+    tick: (file, next) => tick([file.path], next),
+    discard: askDiscard,
+    jumpTo,
+  };
+  const on = useRef(actions);
+  useLayoutEffect(() => {
+    on.current = actions;
+  });
 
   if (edits.length === 0 && (!projectId || (changes && !changes.repo)))
     return (
@@ -1038,6 +1179,7 @@ export function EditsPanel() {
         </div>
       ) : (
         <div className="flex min-h-0 flex-1">
+          <AskedContext.Provider value={diffsAsked}>
           <ul
             ref={listRef}
             className={cn(
@@ -1050,48 +1192,20 @@ export function EditsPanel() {
                 key={key(file)}
                 file={file}
                 open={isOpen(file)}
-                onToggle={() =>
-                  setToggled({ ...toggled, [key(file)]: !isOpen(file) })
+                ticked={committing ? isChosen.has(file) : undefined}
+                left={
+                  secret.has(file.path)
+                    ? "secret"
+                    : large.has(file.path)
+                      ? "large"
+                      : undefined
                 }
-                onOpen={() => openFile(file)}
-                tick={
-                  committing ? (
-                    <Checkbox
-                      data-tick={file.path}
-                      aria-label={t("chatExtras.git.include", { name: file.name })}
-                      title={
-                        git.secret.includes(file.path)
-                          ? t("chatExtras.git.secretFile")
-                          : git.large.includes(file.path)
-                            ? t("chatExtras.git.largeFile")
-                            : undefined
-                      }
-                      checked={chosen.includes(file)}
-                      onCheckedChange={(on) => tick([file.path], on === true)}
-                      className="ms-3"
-                    />
-                  ) : undefined
-                }
-                onDiscard={mayDiscard ? () => askDiscard(file) : undefined}
-              >
-                <WhenNear
-                  watch={watch}
-                  height={
-                    Math.min(file.added + file.removed + 6, MAX_INLINE_LINES) *
-                    ROW_PX
-                  }
-                >
-                  {() => (
-                    <FileDiff
-                      projectId={projectId}
-                      file={file}
-                      scope={scope}
-                      refresh={refresh}
-                      onOpen={() => openFile(file)}
-                    />
-                  )}
-                </WhenNear>
-              </FileSection>
+                mayDiscard={Boolean(mayDiscard)}
+                projectId={projectId}
+                scope={scope}
+                watch={watch}
+                on={on}
+              />
             ))}
             {ofFolder && changes?.truncated ? (
               <li>
@@ -1101,8 +1215,9 @@ export function EditsPanel() {
               </li>
             ) : null}
           </ul>
+          </AskedContext.Provider>
           {prefs.fileList && files.length > 1 ? (
-            <FileList files={files} onPick={jumpTo} />
+            <FileList files={files} on={on} />
           ) : null}
         </div>
       )}
