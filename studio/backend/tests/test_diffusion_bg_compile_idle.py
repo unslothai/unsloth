@@ -488,6 +488,99 @@ def test_a_long_block_is_left_in_the_middle_and_nothing_stays_behind(by, unet, f
     assert _compiled_frames() > graphs
 
 
+class _StopJob(bg.BackgroundCompile):
+    """Its thread calls one stop point until the stop fires, then runs ``unwind``."""
+
+    def __init__(self, unwind = lambda step: None) -> None:
+        super().__init__(torch.nn.Linear(2, 2))
+        self.unwind = unwind
+        self.state = "compiling"
+        self._thread = threading.Thread(target = self._steps, daemon = True)
+        self._thread.start()
+        _wait_for(lambda: self._tid is not None)
+
+    @staticmethod
+    def _step() -> None:
+        from torch._dynamo.symbolic_convert import InstructionTranslatorBase
+        try:
+            InstructionTranslatorBase.step(None)
+        except Exception:  # noqa: BLE001 - no translator: only the call's start matters
+            pass
+
+    def _steps(self) -> None:
+        self._tid = threading.get_ident()
+        try:
+            while True:
+                self._step()
+        except bg._Closed:
+            self.unwind(self._step)
+        self.state = "failed"
+
+
+@needs_monitoring
+def test_a_stop_that_fires_while_its_events_go_on_leaves_none_on(monkeypatch):
+    import torch._inductor.graph  # noqa: F401 - more than one stop point to turn on
+
+    tool = bg._freeze_tool()
+    turn = bg._set_stop_events
+
+    def slow(on):
+        if not on:
+            return turn(on)
+        codes = sorted(bg._STOP_CODES[0], key = lambda code: code.co_name != "step")
+        assert len(codes) > 1
+        for code in codes:  # the call the job is in comes first
+            sys.monitoring.set_local_events(tool, code, sys.monitoring.events.PY_START)
+            time.sleep(0.05)
+
+    monkeypatch.setattr(bg, "_set_stop_events", slow)
+    job = _StopJob()
+    job.stop()
+    assert not job.compiling() and bg._STOP_TARGET[0] is None
+    assert not any(sys.monitoring.get_local_events(tool, code) for code in bg._stop_codes())
+
+
+@needs_monitoring
+def test_a_second_stop_does_not_end_the_clean_up_of_the_first():
+    unwinding, again, cleaned = threading.Event(), threading.Event(), []
+
+    def unwind(step):
+        unwinding.set()
+        again.wait(10)
+        step()
+        cleaned.append(True)
+
+    job = _StopJob(unwind)
+    job.stop(SimpleNamespace(is_set = unwinding.is_set))  # a cancelled picture leaves the wait
+    job._end_early()
+    again.set()
+    job._thread.join(10)
+    assert cleaned == [True] and bg._STOP_TARGET[0] is None
+
+
+@needs_monitoring
+@pytest.mark.parametrize("with_kwargs", [False, True])
+def test_an_ended_compile_runs_the_hooks_that_undo_a_pre_hook(with_kwargs):
+    from core.inference.diffusion_offload_prefetch import forward_raised
+
+    net = _Net(n = 2, ops = 1500).eval()
+    entered, raised = [], []
+
+    def undo(*args):
+        entered.pop()
+        raised.append(forward_raised(args[-1]))
+
+    net.register_forward_pre_hook(lambda _m, _a: entered.append(1))
+    net.register_forward_hook(undo, always_call = True, with_kwargs = with_kwargs)
+    job = _armed(net)
+    raised.clear()
+    assert job.kick()
+    _wait_for(lambda: entered and _in_dynamo(job))
+    job.stop()
+    assert job.state == "failed" and not entered and raised == [True]
+    job.close()
+
+
 @needs_monitoring
 @pytest.mark.parametrize("by", ["lora", "unload"])
 @pytest.mark.parametrize("prefetched", [False, True])

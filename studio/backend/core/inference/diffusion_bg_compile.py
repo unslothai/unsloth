@@ -464,8 +464,8 @@ def _freeze_tool() -> Optional[int]:
             from torch._dynamo.eval_frame import skip_code
             for fn in (
                 _on_py_start,
-                _stop_codes,
-                _set_stop_target,
+                _disarm_stop,
+                _set_stop_events,
                 _freeze_safe,
                 _freeze_refusal,
                 _frame_refusal,
@@ -517,6 +517,7 @@ _STOP_POINTS = (
 )
 _STOP_TARGET: list = [None]
 _STOP_CODES: list = [frozenset()]
+_STOP_LOCK = threading.Lock()
 
 
 def _stop_codes() -> frozenset:
@@ -531,26 +532,41 @@ def _stop_codes() -> frozenset:
     return frozenset(codes)
 
 
-def _set_stop_target(job: Any) -> None:
-    """Local events: only the calls above get slower, and only until the compile has ended."""
-    tool = _FREEZE_TOOL[0]
-    if not tool:
-        return
-    if job is not None:
-        _STOP_CODES[0] = _stop_codes()
-    _STOP_TARGET[0] = job
+def _set_stop_events(on: bool) -> None:
     mon = sys.monitoring
     for code in _STOP_CODES[0]:
         with contextlib.suppress(Exception):
-            mon.set_local_events(tool, code, mon.events.PY_START if job is not None else 0)
+            mon.set_local_events(_FREEZE_TOOL[0], code, mon.events.PY_START if on else 0)
+
+
+def _arm_stop(job: Any) -> None:
+    """Local events: only the calls above get slower, and only until the compile has ended."""
+    if _freeze_tool() is None:
+        return
+    # The lock: a stop that fires while its events still go on would leave the later ones on.
+    with _STOP_LOCK:
+        if _STOP_TARGET[0] is None and not job._stop_sent:
+            _STOP_CODES[0] = _stop_codes()
+            _STOP_TARGET[0] = job
+            _set_stop_events(True)
+
+
+def _disarm_stop(job: Any) -> bool:
+    with _STOP_LOCK:
+        if _STOP_TARGET[0] is not job:
+            return False
+        _STOP_TARGET[0] = None
+        _set_stop_events(False)
+        return True
 
 
 def _on_py_start(code: Any, offset: int) -> Any:
     ending = _STOP_TARGET[0]
     if ending is not None and _thread_ident() == ending._tid and code in _STOP_CODES[0]:
-        # Once: the clean-up of the compile passes these calls too.
-        _set_stop_target(None)
-        raise _Closed()
+        # Once per job: the clean-up of the compile passes these calls too.
+        ending._stop_sent = True
+        if _disarm_stop(ending):
+            raise _Closed()
     bg = _FREEZE_TARGET[0]
     if bg is None or _thread_ident() != bg._tid:
         return None
@@ -1509,6 +1525,7 @@ class BackgroundCompile:
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
         self._closed = threading.Event()
+        self._stop_sent = False
         # Ended early for a LoRA: the caller arms a new compile once no LoRA is on.
         self.stopped = False
         # recording -> compiling -> done | failed
@@ -2013,14 +2030,14 @@ class BackgroundCompile:
 
     def _end_early(self) -> None:
         self._closed.set()
-        if self.compiling() and _STOP_TARGET[0] is None and _freeze_tool() is not None:
-            _set_stop_target(self)
+        if self.compiling():
+            _arm_stop(self)
         with self._cv:
             self._cv.notify_all()
 
     def _ended(self) -> None:
-        if _STOP_TARGET[0] is self and not self.compiling():
-            _set_stop_target(None)  # the compile had ended before the events were on
+        if not self.compiling():
+            _disarm_stop(self)  # the compile had ended before the events were on
 
     def kick(self) -> bool:
         with self._lock:
@@ -2101,7 +2118,11 @@ class BackgroundCompile:
                         before = _stance_mark()
                         mode = torch.inference_mode() if inference else torch.set_grad_enabled(grad)
                         with card_room(device, logger = self.logger), mode:
-                            call(*args, **kwargs)
+                            try:
+                                call(*args, **kwargs)
+                            except _Closed:
+                                self._leave_ended_forward(args, kwargs)
+                                raise
                         after = _stance_mark()
                         # a stance taken after the wait and dropped during the call still ran it eager
                         if not before[1] and not after[1] and after[0] == before[0]:
@@ -2152,8 +2173,7 @@ class BackgroundCompile:
                 )
             exc.__traceback__ = None
         finally:
-            if _STOP_TARGET[0] is self:
-                _set_stop_target(None)
+            _disarm_stop(self)
             _NO_CAPTURE.reset(token)
             _ACTIVE.set(None)
             with self._cv:
@@ -2175,22 +2195,38 @@ class BackgroundCompile:
             with self._cv:
                 self._parked = False
 
+    def _leave_ended_forward(self, args: tuple, kwargs: dict) -> None:
+        """_Closed is no Exception: torch skips the always_call hooks that put back what a pre-hook set."""
+        hooks = self.module._forward_hooks
+        for key in list(self.module._forward_hooks_always_called):
+            with_kwargs = key in self.module._forward_hooks_with_kwargs
+            try:
+                hooks[key](self.module, args, *([kwargs] if with_kwargs else ()), None)
+            except Exception as exc:  # noqa: BLE001 - torch silences these too
+                if self.logger is not None:
+                    self.logger.warning(
+                        "diffusion.bg_compile: a hook of the ended compile failed: %s", exc
+                    )
+
     def _offload_groups_of_an_ended_forward(self) -> None:
-        """_Closed is no Exception, so torch skipped the hooks that take streamed blocks off the card."""
+        """torch skipped the hooks that take streamed blocks off the card."""
         from .diffusion_memory import _offload_groups
         from .diffusion_offload_prefetch import module_prefetchers
 
-        try:
-            for prefetcher in module_prefetchers(self.module):
-                prefetcher.end(aborted = True)
-            for group in _offload_groups(self.module):
-                if getattr(group, "_unsloth_prefetcher", None) is None:
-                    group.offload_()
-        except Exception as exc:  # noqa: BLE001 - the next forward streams them again
-            if self.logger is not None:
-                self.logger.warning(
-                    "diffusion.bg_compile: offload after the ended compile failed: %s", exc
-                )
+        ends = [functools.partial(p.end, aborted = True) for p in module_prefetchers(self.module)]
+        ends += [
+            group.offload_
+            for group in _offload_groups(self.module)
+            if getattr(group, "_unsloth_prefetcher", None) is None
+        ]
+        for end in ends:
+            try:
+                end()
+            except Exception as exc:  # noqa: BLE001 - the next forward streams them again
+                if self.logger is not None:
+                    self.logger.warning(
+                        "diffusion.bg_compile: offload after the ended compile failed: %s", exc
+                    )
 
     def _offload(self) -> None:
         """Under model offload nothing else offloads the denoiser before the next render's text encoder loads."""
