@@ -141,6 +141,24 @@ def test_hidream_with_a_hosted_encoder_does_not_count_the_dense_llama_that_is_he
     assert total(repos, name) == 3 + 5000 + 1
 
 
+def test_a_single_file_model_counts_the_dense_encoder_of_its_base():
+    single, base = "Lightricks/LTX-2.3", "Lightricks/LTX-2"
+    full = {
+        "model_index.json": 1,
+        "text_encoder/model.safetensors": 27_000,
+        "vae/diffusion_pytorch_model.safetensors": 900,
+        "transformer/diffusion_pytorch_model.safetensors": 40_000,
+    }
+    repos = {single: {"ltx-2.3-22b-distilled.safetensors": 46_000}, base: full}
+    assert total(repos, single) == 46_000 + 27_000
+    repos = {"org/LTX-2.3-LoRA": {"ltx-2.3-style-lora.safetensors": 300}, base: full}
+    assert total(repos, "org/LTX-2.3-LoRA") == 0
+    # A checkpoint that is a whole pipeline reads nothing else.
+    sdxl = "stabilityai/stable-diffusion-xl-base-1.0"
+    repos = {"org/my-sdxl": {"my-sdxl.safetensors": 6900}, sdxl: {**full}}
+    assert total(repos, "org/my-sdxl") == 0
+
+
 def versions(repo: str, *files: dict[str, int], main: int):
     """One repository with several revisions, each with blobs of its own."""
     found = repository(repo, {})

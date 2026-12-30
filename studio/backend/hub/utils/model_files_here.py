@@ -20,6 +20,7 @@ _Files = dict[str, tuple[str, int]]
 
 _DENOISER = re.compile(r"^(transformer(_\d)?|unet(_\d)?)/")
 _SCHEMES = ("int8", "fp8", "nvfp4")
+_ADD_ON = re.compile(r"lora|control|adapter|lightning|upscal")
 _SHARD = re.compile(r"-\d{5}-of-\d{5}$")
 
 
@@ -76,6 +77,15 @@ def _current_files(
                 found[name] = (key, int(file.size_on_disk or 0))
             seen |= weights
     return found
+
+
+def _denoiser_only_files(own: _Files) -> list[str]:
+    """A repository of single files without a pipeline: a load takes the other parts from the base model."""
+    if any(name.endswith("model_index.json") for name in own):
+        return []
+    return [
+        name for name in own if "/" not in name and _is_weight(name) and not _ADD_ON.search(name)
+    ]
 
 
 def _weight_folders(names: Iterable[str]) -> set[str]:
@@ -230,12 +240,14 @@ class ModelFilesHere:
         own = self.files(repo_id) if own is None else own
         parts = _weight_folders(own)
         found: _Blobs = {}
+        singles = [] if names else _denoiser_only_files(own)
         for kind, fam in _families(repo_id, names):
-            for name in names:
-                found.update(self._beside_gguf(kind, fam, repo_id, name, parts))
-            if not names:
+            whole = getattr(fam, "single_file_is_pipeline", False) or not (names or singles)
+            for name in names or ([] if whole else singles):
+                found.update(self._beside_denoiser(kind, fam, repo_id, name, parts))
+            if whole and not names:
                 found.update(self._of_pipeline(fam, repo_id, parts))
-            found.update(self._separate_parts(fam, repo_id, names, found))
+            found.update(self._separate_parts(fam, repo_id, names or singles, found))
         blobs = {blob for blob, _size in own.values()}
         return {blob: size for blob, size in found.items() if blob not in blobs}
 
@@ -297,7 +309,9 @@ class ModelFilesHere:
             found.update(self._first(_vae_files(fam, repo_id)))
         return found
 
-    def _beside_gguf(self, kind: str, fam: Any, repo_id: str, name: str, own: set[str]) -> _Blobs:
+    def _beside_denoiser(
+        self, kind: str, fam: Any, repo_id: str, name: str, own: set[str]
+    ) -> _Blobs:
         if str(fam.name) == "minimax-h3":
             return {}  # Its text encoder and VAEs lie beside the GGUF files.
         found: _Blobs = {}
@@ -342,7 +356,7 @@ class ModelFilesHere:
         for take in takes if getattr(fam, "te_quant_auto", None) else reversed(takes):
             take()
         has_encoder = any(part.startswith("text_encoder") for part in filled)
-        for files in _native_files(kind, fam, repo_id, name):
+        for files in _native_files(kind, fam, repo_id, name) if name.endswith(".gguf") else ():
             is_vae = "vae" in files[0][1] or files[0][1].startswith("ae.")
             if not (("vae" in filled) if is_vae else has_encoder):
                 found.update(self._first(files))
