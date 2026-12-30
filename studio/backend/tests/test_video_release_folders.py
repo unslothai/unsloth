@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import os
+import shutil
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,6 +37,22 @@ def _put(root: Path, *names: str) -> Path:
         (root / name).parent.mkdir(parents = True, exist_ok = True)
         (root / name).write_bytes(b"GGUF")
     return root
+
+
+@pytest.fixture
+def tmp_path(tmp_path):
+    """macOS puts tmp_path under /private/var, which Studio refuses as a model folder."""
+    from storage import studio_db
+
+    if not studio_db.is_denied_system_path(os.path.realpath(tmp_path)):
+        yield tmp_path
+        return
+    allowed = Path.home() / ".unsloth-studio-tests" / uuid.uuid4().hex
+    allowed.mkdir(parents = True)
+    try:
+        yield allowed
+    finally:
+        shutil.rmtree(allowed, ignore_errors = True)
 
 
 @pytest.fixture
