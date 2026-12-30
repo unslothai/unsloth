@@ -17334,6 +17334,29 @@ _EXPERT_LOCK_LIMIT_ENV = "LLAMA_MOE_CACHE_PIN_MAX_MIB"
 _PARTIAL_EXPERT_LOCK_MIN_MIB = 1024
 
 
+def _before_drive_step(
+    argv: Sequence[str], env: Mapping[str, str], step: Optional[tuple[Optional[str], bool]]
+) -> tuple[list[str], Mapping[str, str]]:
+    """The launch with the prompt cache it had before _spare_page_file_drive: two plans are compared with that."""
+    if step is None:
+        return list(argv), env
+    limit, added_keep = step
+    at = max((i for i, a in enumerate(argv) if a in _CACHE_RAM_FLAGS), default = None)
+    if at is not None:
+        argv = [*argv[:at], *([] if limit is None else [argv[at], limit]), *argv[at + 2 :]]
+    if added_keep:
+        env = {name: value for name, value in env.items() if name != _HYBRID_KEEP_ENV}
+    return list(argv), env
+
+
+def _expert_lock_typed(env: Mapping[str, str], backend: str) -> bool:
+    """Whether the user asked for experts in locked RAM. Studio itself only ever turns these switches off."""
+    if backend == "rocm":
+        return _rocm_expert_copy_override(env) is True
+    names = (_CUDA_REGISTER_HOST_ENV, _MOE_CACHE_DEVICE_ENV, _EXPERT_LOCK_LIMIT_ENV)
+    return backend == "cuda" and any(env.get(name, "0") != "0" for name in names)
+
+
 def _cuda_pins_mapped_experts() -> bool:
     """llama.cpp pins them at load on Windows even with the lookup off; Linux needs the env at 1."""
     return sys.platform == "win32"
@@ -38637,7 +38660,7 @@ class LlamaCppBackend:
                     else:
                         fixed -= unloaded
             short = fixed + lock - allowed
-            if short > 0 and lock > 0:
+            if short > 0 and lock > 0 and not _expert_lock_typed(env, backend):
                 keep = self._unlock_for_drive(
                     cmd, env, binary, lock - short, backend = backend, moe_cache = moe_cache
                 )
@@ -38753,7 +38776,6 @@ class LlamaCppBackend:
         if (
             keep_mib >= _PARTIAL_EXPERT_LOCK_MIN_MIB
             and env.get(_MOE_CACHE_DEVICE_ENV) == "0"
-            and _EXPERT_LOCK_LIMIT_ENV not in env
             # An older llama.cpp ignores the limit and would lock every expert.
             and _lib_reads_env(_llama_lib_dir(binary), ("llama.dll",), _EXPERT_LOCK_LIMIT_ENV)
         ):
@@ -49876,6 +49898,8 @@ class LlamaCppBackend:
         _experts_on_gpu: Optional[float] = None
         _moe_resident_share_now: Optional[Callable] = None
         _as_auto = _AS_AUTO_PLAN.plan
+        # What the free space of the page file's drive changed on the finished launch, see _before_drive_step.
+        _drive_step: Optional[tuple[Optional[str], bool]] = None
         _as_auto_try = None if _as_auto is None else _as_auto.now
         _as_auto_trial = _as_auto_try is not None
         _as_auto_open = _as_auto is None and _AS_AUTO_PLAN.compare is not None
@@ -67604,6 +67628,7 @@ class LlamaCppBackend:
                         integrated_gpu_ids = _vulkan_igpu_ids,
                     )
                     if cmd != _was:
+                        _keep_before = _HYBRID_KEEP_ENV in env
                         # One slot: a title request must not push the long chat out of the smaller cache.
                         self._apply_hybrid_keep(
                             cmd,
@@ -67613,6 +67638,10 @@ class LlamaCppBackend:
                             one_chat_bytes = _one_chat_bytes,
                             checkpoints = None,
                             checkpoint_flags = (),
+                        )
+                        _drive_step = (
+                            _last_flag_value(_was, _CACHE_RAM_FLAGS),
+                            _HYBRID_KEEP_ENV in env and not _keep_before,
                         )
                         # The expert cache keeps its place in the plan beside mapped experts.
                         _moe_cache_on_mmap = _moe_cache_on_mmap or not _argv_loads_pinned(cmd, env)
@@ -69089,8 +69118,7 @@ class LlamaCppBackend:
                         )
                         if (_as_auto_trial or _as_auto_open) and not label and not _spawn_attempt:
                             _facts = _LaunchFacts.read(
-                                _spawn_argv,
-                                _attempt_env,
+                                *_before_drive_step(_spawn_argv, _attempt_env, _drive_step),
                                 not use_fit,
                                 _experts_on_gpu,
                                 _spec_dropped_moe_spill

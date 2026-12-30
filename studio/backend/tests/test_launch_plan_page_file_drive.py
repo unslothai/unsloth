@@ -190,6 +190,47 @@ def test_the_rest_of_the_plan_stays_as_it_is(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+@pytest.mark.parametrize(
+    "backend, name",
+    [
+        ("cuda", "GGML_CUDA_REGISTER_HOST"),
+        ("cuda", "LLAMA_MOE_CACHE_DEVICE"),
+        ("rocm", "LLAMA_MOE_CACHE_MATERIALIZE"),
+    ],
+)
+def test_a_typed_lock_stays(tmp_path, backend, name):
+    models = str(tmp_path / "models")
+    H.materialize(models)
+    model, pc = QWEN4, _pc(*_4070, **_drive(8))
+    if backend == "rocm":
+        model, pc = "gemma4_26b_a4b_q4kxl", _pc(*_4070[:4], 22, **_drive(15))
+        del pc["cuda_card"]
+        pc.update(card = "AMD Radeon RX 7700 XT", rocm_torch = "gfx1101")
+        pc.update(total_mib = 12272, free_mib = 12122)
+        pc["wddm"] = {"own": 12272, "Dedicated Usage": 600, "Shared Usage": 0}
+        pc["wddm"]["Total Committed"] = 600
+    cells, profiles = {}, {}
+    for kind, more in (
+        ("own", {}),
+        ("typed", {"env": {name: "1"}}),
+        ("typed_room", {"env": {name: "1"}, "pagefile_held": 0}),
+    ):
+        cells[kind] = H.cell_from_id(f"{backend}-win|{model}|v12|g4|r32|{kind}")
+        profiles[kind] = {**pc, **more}
+    batch = (list(cells.values()), {}, {})
+    rows = H.run_plans([batch], models, str(tmp_path), H.usable_cpus(), profiles)[0]
+    own, typed, room = (rows[cells[kind]["id"]] for kind in ("own", "typed", "typed_room"))
+    assert SLOWER.search(own["warning"])
+    assert not SLOWER.search(typed["warning"] or "")
+    assert LINE in typed["warning"]
+    switches = ("GGML_CUDA_REGISTER_HOST", "LLAMA_MOE_CACHE_DEVICE", "LLAMA_MOE_CACHE_MATERIALIZE")
+    assert [typed["env_added"].get(s) for s in switches] == [
+        room["env_added"].get(s) for s in switches
+    ]
+    assert _value(typed["argv"], "--load-mode") == _value(room["argv"], "--load-mode")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_the_pc_of_issue_28524_keeps_20_gb_free(tmp_path):
     """RTX 5080, 32 GB of RAM: 36.6 of 42.1 GB committed with the model loaded, 13 GB of RAM free, 26 GB on C:."""
     models = str(tmp_path / "models")
