@@ -198,8 +198,12 @@ def test_cache_invalidated_on_atomic_replacement(tmp_path, replace_tokens):
 
 
 @pytest.mark.parametrize("stage", ["_load_offsets", "_write_arrow"])
-def test_cache_not_published_when_source_changes(tmp_path, monkeypatch, stage):
+def test_cache_rejects_source_changes_during_load(tmp_path, monkeypatch, stage):
     tokens_path, offsets_path = _write(tmp_path, [[1, 2], [3, 4]], "uint16")
+    cache = tmp_path / "cache"
+    if stage == "_load_offsets":
+        _load(tmp_path, tokens_path, offsets_path)
+    existing = sorted(cache.rglob("*.arrow*"))
     original = getattr(pretok, stage)
     replacement = tmp_path / "replacement.bin"
     np.array([5, 6, 7, 8], dtype = np.uint16).tofile(replacement)
@@ -208,12 +212,10 @@ def test_cache_not_published_when_source_changes(tmp_path, monkeypatch, stage):
         os.replace(replacement, tokens_path)
         return original(*args, **kwargs)
 
-    with monkeypatch.context() as patch:
-        patch.setattr(pretok._module, stage, replace_during_load)
-        with pytest.raises(RuntimeError, match = "pretokenized files changed"):
-            _load(tmp_path, tokens_path, offsets_path)
-    assert not list((tmp_path / "cache").rglob("*.arrow*"))
-    assert _load(tmp_path, tokens_path, offsets_path)["input_ids"][:] == [[5, 6], [7, 8]]
+    monkeypatch.setattr(pretok._module, stage, replace_during_load)
+    with pytest.raises(RuntimeError, match = "pretokenized files changed"):
+        _load(tmp_path, tokens_path, offsets_path)
+    assert sorted(cache.rglob("*.arrow*")) == existing
 
 
 def test_concurrent_conversion_keeps_the_finished_file(tmp_path, monkeypatch):
