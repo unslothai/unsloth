@@ -168,6 +168,7 @@ export interface GgufVariantDetail {
   download_size_bytes?: number;
   estimated_resident_gb?: number | null;
   lookup_table_bytes?: number;
+  task_default?: boolean;
   pending_drafter_filename?: string | null;
   pending_drafter_size_bytes?: number;
   downloaded?: boolean;
