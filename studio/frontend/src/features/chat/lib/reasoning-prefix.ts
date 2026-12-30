@@ -48,11 +48,7 @@ export function reasoningChoice(
   };
 }
 
-/** Preserve thinking to set, or undefined if it already matches; a null sent counts as on. */
-export function preserveToRestore(
-  sent: boolean | null,
-  current: boolean,
-): boolean | undefined {
-  const wanted = sent ?? true;
-  return wanted === current ? undefined : wanted;
+/** An omitted switch was the server's choice: a cost from that switch alone means it chose the opposite. */
+export function preserveToRestore(from: ReasoningChoice, to: ReasoningChoice): boolean {
+  return from.preserve ?? (from.option === to.option ? !to.preserve : true);
 }

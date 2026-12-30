@@ -52729,7 +52729,13 @@ def _count_chat_context_tokens(
     return total, parts, rendered.get("prompt")
 
 
-def _count_reasoning_inputs(llama_backend, payload, messages, tools):
+def _count_reasoning_inputs(
+    llama_backend,
+    payload,
+    messages,
+    tools,
+    asked = None,
+):
     messages = _without_promoted_thought_echo(llama_backend, payload, messages)
     template_kwargs = llama_backend._request_reasoning_kwargs(
         payload.enable_thinking,
@@ -52739,7 +52745,7 @@ def _count_reasoning_inputs(llama_backend, payload, messages, tools):
     template_kwargs = _with_extra_chat_template_kwargs(payload, template_kwargs)
     if _takes_tool_passthrough(payload, llama_backend) or _rolling_context_policy(payload) is None:
         template_kwargs = _switch_for_thoughts_that_fit(
-            llama_backend, messages, tools, template_kwargs
+            llama_backend, asked or messages, tools, template_kwargs
         )
     return messages, template_kwargs
 
@@ -52760,9 +52766,15 @@ def _reasoning_reprocess_tokens(
     )
     _normalize_chat_reasoning_controls(before)
 
-    def render(request, next_turn = ()) -> str:
+    def render(
+        request,
+        next_turn = (),
+        asked = None,
+    ) -> str:
         prompts: list[str] = []
-        rendered, template_kwargs = _count_reasoning_inputs(llama_backend, request, messages, tools)
+        rendered, template_kwargs = _count_reasoning_inputs(
+            llama_backend, request, messages, tools, asked
+        )
         _count_chat_context_tokens(
             llama_backend,
             request,
@@ -52777,7 +52789,8 @@ def _reasoning_reprocess_tokens(
         return prompts[0]
 
     # A trailing reply renders as it was generated, so this is what the cache holds.
-    cached = render(before)
+    # Its settings were chosen before that reply existed.
+    cached = render(before, asked = messages[:-1])
 
     def uncached_tokens(request) -> int:
         prompt = render(request, ({"role": "user", "content": ""},))

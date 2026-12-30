@@ -17,6 +17,7 @@ import { countChatInputTokens } from "../api/chat-api";
 import {
   REASONING_REPROCESS_NOTICE_TOKENS,
   type ReasoningChoice,
+  preserveToRestore,
   reasoningChoice,
 } from "../lib/reasoning-prefix";
 import { messageModelStamp } from "../model-switch";
@@ -133,7 +134,7 @@ export function useReasoningPrefixNotice() {
       from: from.option,
       to: to.option,
       tokens,
-      restore: () => picker.restore(from.option, from.preserve),
+      restore: () => picker.restore(from.option, preserveToRestore(from, to)),
     },
   };
 }

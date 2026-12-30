@@ -21,7 +21,6 @@ import {
 } from "@/features/chat/stores/compare-reasoning-store";
 import { setCompareThinking } from "@/features/chat/stores/compare-settings-store";
 import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
-import { preserveToRestore } from "@/features/chat/lib/reasoning-prefix";
 import { applyQwenThinkingParams } from "@/features/chat/utils/qwen-params";
 import { useT } from "@/i18n";
 import { useEffect, useSyncExternalStore } from "react";
@@ -45,7 +44,7 @@ export interface ComposerReasoning {
   setValue: (value: string) => void;
   enabled: boolean;
   setEnabled: (next: boolean) => void;
-  restore: (option: string, preserve: boolean | null) => void;
+  restore: (option: string, preserve: boolean) => void;
   supportsPreserve: boolean;
   supportsFast: boolean;
   codexFast: boolean;
@@ -234,15 +233,15 @@ export function useComposerReasoning(
     if (next) turnOn();
     else turnOff();
   };
-  const restore = (option: string, nextPreserve: boolean | null) => {
+  const restore = (option: string, nextPreserve: boolean) => {
     if (option === "off") {
       if (!lockedOn) turnOff();
       return;
     }
     turnOn(
       option === "on" ? undefined : (option as ReasoningEffort),
-      supportsPreserve && !isThinkingOffLevel(option)
-        ? preserveToRestore(nextPreserve, preserve)
+      supportsPreserve && !isThinkingOffLevel(option) && nextPreserve !== preserve
+        ? nextPreserve
         : undefined,
     );
   };

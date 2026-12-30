@@ -46,9 +46,14 @@ test("unusable saved settings offer nothing to restore", () => {
   }
 });
 
-test("restoring sets Preserve thinking only when it differs from what was sent", () => {
-  assert.equal(preserveToRestore(true, true), undefined);
-  assert.equal(preserveToRestore(false, true), false);
-  assert.equal(preserveToRestore(null, true), undefined);
-  assert.equal(preserveToRestore(null, false), true);
+test("restoring brings back the Preserve thinking the last reply ran with", () => {
+  const ran = (option: string, preserve: boolean | null) => ({
+    option,
+    preserve,
+    fields: { enable_thinking: true, reasoning_effort: option, preserve_thinking: preserve },
+  });
+  assert.equal(preserveToRestore(ran("high", false), ran("high", true)), false);
+  assert.equal(preserveToRestore(ran("high", null), ran("high", false)), true);
+  assert.equal(preserveToRestore(ran("high", null), ran("high", true)), false);
+  assert.equal(preserveToRestore(ran("high", null), ran("low", null)), true);
 });

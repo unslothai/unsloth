@@ -128,3 +128,8 @@ def test_an_unset_preserve_thinking_counts_as_the_server_decides_it(count):
     unset = {"preserve_thinking": None}
     assert count(_TWO_REPLIES, unset, preserve_thinking = True)["reprocess_tokens"] == 0
     assert count(_TWO_REPLIES, unset, preserve_thinking = False)["reprocess_tokens"] > len(_ANSWER)
+
+    # The last reply took the chat past half the window: it ran with the thoughts, the next turn will not.
+    before_reply = backend._count_prompt(_TWO_REPLIES[:-1], None, {"preserve_thinking": True})
+    backend._effective_context_length = 2 * (before_reply + len(_ANSWER) // 2)
+    assert count(_TWO_REPLIES, unset, preserve_thinking = True)["reprocess_tokens"] == 0
