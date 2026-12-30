@@ -9998,6 +9998,29 @@ main()
         return $f
     }
 
+    # Twin of install.sh's _write_studio_pins. The wheel just installed names the releases that studio setup pins; without
+    # them uv downloads the newest ones here and setup replaces them. $null: resolve without.
+    function New-StudioPinsFile {
+        param([string]$PythonExe, [string]$Package)
+        if ($env:UV_CONSTRAINT) { return $null }
+        # Windows PowerShell 5.1 turns a warning on stderr into an error otherwise.
+        $ErrorActionPreference = "Continue"
+        $fetchExit = Invoke-InstallCommand -Label "download unsloth" { & $script:UvExe pip install --python $PythonExe --no-deps --upgrade-package unsloth --upgrade-package unsloth-zoo -- "$Package" "$_unslothZooInstallSpec" }
+        if ($fetchExit -ne 0) { return $null }
+        $f = $null
+        try {
+            $f = [System.IO.Path]::GetTempFileName()
+            & $PythonExe -I -m studio.install_python_stack --write-installer-constraints $f 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                $safe = Get-UvSafeRequirementsPath -Path $f
+                if ($safe.Temporary) { Remove-UnslothTempFileQuietly -Path $f }
+                return $safe.Path
+            }
+        } catch { }
+        Remove-UnslothTempFileQuietly -Path $f
+        return $null
+    }
+
     $_desktopMinVer = if ($env:UNSLOTH_DESKTOP_BACKEND_VERSION) { $env:UNSLOTH_DESKTOP_BACKEND_VERSION.Trim() } else { "" }
     $_unslothDesktopInstallSpec = if ($_desktopMinVer) { "unsloth>=$_desktopMinVer" } else { $null }
     $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.12.18" }
@@ -10478,13 +10501,26 @@ print(*pair)
             }
         } else {
             $_unslothPkg = if ($PackageName -eq "unsloth" -and $_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { $PackageName }
+            $_studioPins = if ($PackageName -eq "unsloth") { New-StudioPinsFile -PythonExe $VenvPython -Package $_unslothPkg } else { $null }
             $script:TorchOverridesFile = New-UnslothTorchOverridesFile -PythonExe $VenvPython
+            $baseInstallExit = 1
+            if ($_studioPins) {
+                $_pinnedArgs = @("-c", $_studioPins)
+                if ($script:TorchOverridesFile) { $_pinnedArgs += @("--overrides", $script:TorchOverridesFile) }
+                $baseInstallExit = Invoke-InstallCommand -Label "install unsloth (pinned)" { & $script:UvExe pip install --python $VenvPython @_pinnedArgs -- "$_unslothPkg" "$_typerCapSpec" }
+                Remove-UnslothTempFileQuietly -Path $_studioPins
+                if ($baseInstallExit -ne 0) { substep "installing the newest dependencies instead; setup replaces them" "Yellow" }
+            }
+            if ($baseInstallExit -ne 0) {
+                if ($script:TorchOverridesFile) {
+                    $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth" { & $script:UvExe pip install --python $VenvPython --upgrade-package unsloth --overrides $script:TorchOverridesFile -- "$_unslothPkg" "$_typerCapSpec" }
+                } else {
+                    $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth" { & $script:UvExe pip install --python $VenvPython --upgrade-package unsloth -- "$_unslothPkg" "$_typerCapSpec" }
+                }
+            }
             if ($script:TorchOverridesFile) {
-                $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth" { & $script:UvExe pip install --python $VenvPython --upgrade-package unsloth --overrides $script:TorchOverridesFile -- "$_unslothPkg" "$_typerCapSpec" }
                 Remove-UnslothTempFileQuietly -Path $script:TorchOverridesFile
                 $script:TorchOverridesFile = $null
-            } else {
-                $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth" { & $script:UvExe pip install --python $VenvPython --upgrade-package unsloth -- "$_unslothPkg" "$_typerCapSpec" }
             }
         }
         if ($baseInstallExit -ne 0) {

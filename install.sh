@@ -8008,6 +8008,20 @@ for _p in ('torch', 'torchvision', 'torchaudio'):
     esac
 }
 
+# Twin of install.ps1's New-StudioPinsFile. The wheel just installed names the releases that studio setup pins; without
+# them uv downloads the newest ones here and setup replaces them. Empty: resolve without.
+_write_studio_pins() {
+    _STUDIO_PINS=""
+    [ "$OS" != "macos" ] && [ -z "${UV_CONSTRAINT:-}" ] || return 0
+    run_install_cmd "download unsloth" uv pip install --python "$_VENV_PY" --no-deps \
+        --upgrade-package unsloth --upgrade-package unsloth-zoo -- "$1" "$_unsloth_zoo_install_spec" || return 0
+    _STUDIO_PINS=$(mktemp) || { _STUDIO_PINS=""; return 0; }
+    if ! "$_VENV_PY" -I -m studio.install_python_stack --write-installer-constraints "$_STUDIO_PINS" >/dev/null 2>&1; then
+        rm -f "$_STUDIO_PINS"
+        _STUDIO_PINS=""
+    fi
+}
+
 _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
@@ -8413,9 +8427,21 @@ elif [ -n "$TORCH_INDEX_URL" ]; then
         if [ "$PACKAGE_NAME" = "unsloth" ] && [ -n "$_unsloth_desktop_install_spec" ]; then
             _unsloth_install_pkg="$_unsloth_desktop_install_spec"
         fi
-        run_install_cmd_retry "install unsloth" uv pip install --python "$_VENV_PY" \
+        _STUDIO_PINS=""
+        [ "$PACKAGE_NAME" != "unsloth" ] || _write_studio_pins "$_unsloth_install_pkg"
+        if [ -n "$_STUDIO_PINS" ] && run_install_cmd "install unsloth (pinned)" uv pip install --python "$_VENV_PY" \
             ${_UNSLOTH_TORCH_OVERRIDES:+--overrides "$_UNSLOTH_TORCH_OVERRIDES"} \
-            --upgrade-package unsloth -- "$_unsloth_install_pkg"
+            -c "$_STUDIO_PINS" -- "$_unsloth_install_pkg"; then
+            rm -f "$_STUDIO_PINS"
+        else
+            if [ -n "$_STUDIO_PINS" ]; then
+                rm -f "$_STUDIO_PINS"
+                substep "installing the newest dependencies instead; setup replaces them" "$C_WARN"
+            fi
+            run_install_cmd_retry "install unsloth" uv pip install --python "$_VENV_PY" \
+                ${_UNSLOTH_TORCH_OVERRIDES:+--overrides "$_UNSLOTH_TORCH_OVERRIDES"} \
+                --upgrade-package unsloth -- "$_unsloth_install_pkg"
+        fi
     fi
     [ -n "$_UNSLOTH_TORCH_OVERRIDES" ] && rm -f "$_UNSLOTH_TORCH_OVERRIDES"
     _UNSLOTH_TORCH_OVERRIDES=""
