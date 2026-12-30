@@ -2155,6 +2155,68 @@ _LOAD_MODE_MLOCK_VALUES = frozenset({"mlock", "mmap+mlock"})
 _LOAD_MODE_RESERVING_VALUES = frozenset({"none", "mlock"})
 
 
+_OLD_LOAD_MODE_FLAGS: frozenset[str] = _MLOCK_FLAGS | _LOAD_MODE_ALIAS_FLAGS
+_OLD_LOAD_MODE_ENV: dict[str, str] = {
+    "LLAMA_ARG_MLOCK": "--mlock",
+    "LLAMA_ARG_MMAP": "--mmap",
+    "LLAMA_ARG_NO_MMAP": "--no-mmap",
+    "LLAMA_ARG_DIO": "--direct-io",
+    "LLAMA_ARG_NO_DIO": "--no-direct-io",
+}
+
+
+def _load_mode_of(state: tuple[bool, bool, bool, bool]) -> Optional[str]:
+    mlock, reserves_ram, direct_io, auto = state
+    if auto:
+        return None
+    if direct_io:
+        return "dio"
+    if mlock:
+        # The old --mlock kept the default mapping, so only --no-mmap before it means a full copy.
+        return "mlock" if reserves_ram else "mmap+mlock"
+    return "none" if reserves_ram else "mmap"
+
+
+def old_load_mode_as_load_mode(
+    argv: Iterable[str], env: Mapping[str, str], known_flags: Optional[Iterable[str]]
+) -> Optional[tuple[list[str], dict[str, str]]]:
+    """(argv, env) with --mlock, --mmap, --no-mmap and --direct-io written as the --load-mode they mean, or None.
+
+    llama.cpp removed them on 2026-09-09: the options stop the server, the variables do nothing.
+    A server that still knows a name gets it unchanged.
+    """
+    known = frozenset(known_flags or ())
+    if "--load-mode" not in known:
+        return None
+    tokens = [str(a) for a in argv]
+    new_env = dict(env)
+    old_vars = [n for n, flag in _OLD_LOAD_MODE_ENV.items() if n in env and flag not in known]
+    if old_vars:
+        mode = _load_mode_of(_resolve_load_state((), env))
+        for name in old_vars:
+            new_env.pop(name)
+        if mode is not None:
+            new_env["LLAMA_ARG_LOAD_MODE"] = mode
+    if not any(_flag_name(t) in _OLD_LOAD_MODE_FLAGS - known for t in tokens):
+        return (tokens, new_env) if old_vars else None
+    out: list[str] = []
+    last, i = 0, 0
+    while i < len(tokens):
+        flag = _flag_name(tokens[i])
+        step = 1
+        if flag in _LOAD_MODE_FLAGS:
+            step = 1 if "=" in tokens[i] or i + 1 >= len(tokens) else 2
+        elif flag not in _OLD_LOAD_MODE_FLAGS:
+            out.append(tokens[i])
+            i += 1
+            continue
+        last = len(out)
+        i += step
+    # The last one on the line decided, and still does.
+    mode = _load_mode_of(_resolve_load_state(tokens, env)) or "auto"
+    return [*out[:last], "--load-mode", mode, *out[last:]], new_env
+
+
 def resolve_effective_memory_state(
     argv: Optional[Iterable[str]],
     env: Optional[Mapping[str, str]] = None,
