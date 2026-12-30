@@ -3734,7 +3734,6 @@ def _intel_xpu_auto_route_holds() -> bool:
 
 
 def _intel_xpu_listed_alone() -> bool:
-    """A listed Intel GPU and no AMD one, whatever the environment asks for."""
     intel = False
     try:
         devices = sorted(Path(_PCI_DEVICES_ROOT).iterdir())
@@ -3760,7 +3759,6 @@ def _intel_xpu_listed_alone() -> bool:
 
 
 def _record_torch_choice(tag: str, pinned: bool) -> None:
-    """The manifest is written from these at the end of the pass."""
     global _RECORDED_TORCH_TAG, _RECORDED_TORCH_TAG_PINNED
     _RECORDED_TORCH_TAG, _RECORDED_TORCH_TAG_PINNED = tag, pinned
 
@@ -3826,7 +3824,6 @@ def _keep_cpu_torch(why: str, *, tried: bool = False) -> None:
 
 
 def _disk_short_for_xpu_torch() -> str:
-    """The folder with too little room, or "". uv unpacks in its cache, or like pip in the temp folder without one."""
     folders = [sys.prefix]
     if not USE_UV or _uv_env_flag("UV_NO_CACHE"):
         folders.append(tempfile.gettempdir())
@@ -3854,7 +3851,7 @@ def _torch_trio_versions() -> dict[str, str]:
 
 
 def _move_cpu_torch_to_xpu() -> None:
-    """Nobody asked for this move, so whatever goes wrong the working CPU build stays and the update goes on."""
+    """Nobody asked for this move, so a failed move keeps the working CPU build and the update goes on."""
     pin = _pytorch_whl_leaf_url("xpu")
     if pin is None:
         return _keep_cpu_torch("this mirror has no XPU index")
@@ -3887,7 +3884,6 @@ def _move_cpu_torch_to_xpu() -> None:
             )
         return
     if not works or _torch_trio_versions() != before:
-        # A full disk can stop uv between the removal and the copy, and a stuck driver can hang the import.
         _restore_cpu_torch(before)
     _keep_cpu_torch(
         "the XPU build does not load here"
@@ -3921,7 +3917,6 @@ def _ensure_xpu_torch(probe_only: bool = False) -> "bool | None":
         return
     if _unchosen_cpu_torch_on_intel_xpu(probe_only):
         if probe_only:
-            # A mirror with no XPU index leaves the pass nothing to do.
             return _pytorch_whl_leaf_url("xpu") is not None
         _move_cpu_torch_to_xpu()
         return

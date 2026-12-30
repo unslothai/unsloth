@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An update can move an Intel Arc host from CPU to XPU torch (#28205). GGUF chat runs on Vulkan there and must not notice."""
-
 import importlib
 import io
 import sys
@@ -52,7 +50,6 @@ def test_the_runtime_choice_is_the_same(monkeypatch, tmp_path, name):
     )
     monkeypatch.setattr(llama.platform, "system", lambda: "Linux")
     monkeypatch.setattr(llama.platform, "machine", lambda: "x86_64")
-    # This machine's own NVIDIA or AMD card must not answer.
     monkeypatch.setattr(llama.shutil, "which", lambda *_a, **_k: None)
     monkeypatch.setattr(llama, "nvidia_library_inventory", lambda *_a, **_k: None)
     real_isdir = llama.os.path.isdir

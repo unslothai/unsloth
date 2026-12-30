@@ -219,9 +219,6 @@ def test_an_explicit_pin_stays_authoritative(monkeypatch, tmp_path):
     assert _run("", None).called
 
 
-# An older installer put CPU torch on an Intel GPU that install.sh now gives XPU torch (#28205).
-
-
 _CPU_TRIO = {"torch": "2.11.0+cpu", "torchvision": "0.26.0+cpu", "torchaudio": "2.11.0+cpu"}
 
 
@@ -235,12 +232,6 @@ def _update(
     tried = None,
     unsloth = "2026.12.17",
 ):
-    """One `unsloth studio update` pass: what it installs, records and asks of the next update.
-
-    outcome: "ok"; "no download" leaves the venv alone, as uv does; "half" stops after torch was
-    removed; "no import" and "hang" install an XPU build that does not load; "no card" one that
-    loads but finds no GPU.
-    """
     state = {"probe": (True, True, version), "trio": dict(_CPU_TRIO), "unsloth": unsloth}
     installs, restores = [], []
 
@@ -288,7 +279,7 @@ def _update(
     ):
         needs = stack._xpu_torch_needs_dependency_pass()
         results = []
-        for _ in range(2):  # the pass checks torch early and again at the end
+        for _ in range(2):
             results.append(stack._ensure_xpu_torch())
             results.append(stack._ensure_cpu_torch())
         tag = stack._recordable_torch_flavor_tag(stack._expected_torch_flavor_tag())
@@ -407,7 +398,6 @@ def test_the_opt_out_is_remembered_after_a_failed_move(monkeypatch):
 def test_an_offline_pass_leaves_the_cpu_build(monkeypatch, capsys):
     monkeypatch.setenv("UV_OFFLINE", "1")
     got = _update()
-    # setup.sh reads the probe and says that the switch waits for the next online update.
     assert got["installs"] == [] and got["needs"] is True and got["record"] == ("cpu", False)
     # Not a failed try: the next online update makes the move.
     assert got["tried"] is None and got["again"] is True
@@ -415,7 +405,7 @@ def test_an_offline_pass_leaves_the_cpu_build(monkeypatch, capsys):
 
 
 def _is_a_kept_cpu_install(got):
-    assert not any(result is False for result in got["results"])  # False aborts the update
+    assert not any(result is False for result in got["results"])
     assert got["torch"] == (True, True, "2.11.0+cpu") and got["record"] == ("cpu", False)
     assert got["again"] is False
     return True
@@ -432,7 +422,7 @@ def test_a_mirror_without_an_xpu_index_keeps_the_update_working(monkeypatch, cap
 def test_a_failed_move_keeps_cpu_torch_and_the_update(capsys, outcome):
     got = _update(outcome = outcome)
     assert _is_a_kept_cpu_install(got)
-    assert len(got["installs"]) == 1  # not again at the end of the same pass
+    assert len(got["installs"]) == 1
     if outcome == "no download":
         assert got["restores"] == []
     else:
@@ -441,7 +431,6 @@ def test_a_failed_move_keeps_cpu_torch_and_the_update(capsys, outcome):
         assert specs[-3:] == ["torch==2.11.0", "torchvision==0.26.0", "torchaudio==2.11.0"]
     out = [ln for ln in capsys.readouterr().out.splitlines() if "keeps the CPU build" in ln]
     assert len(out) == 1
-    # One try per Unsloth version: this one is done, the next one tries again.
     assert got["tried"] == "2026.12.17"
     assert _update(tried = got["tried"])["installs"] == []
     later = _update(tried = got["tried"], unsloth = "2026.12.18")
@@ -564,7 +553,6 @@ def test_a_pass_killed_after_the_switch_records_xpu():
 
 @pytest.mark.parametrize("pinned", [True, False])
 def test_the_rerun_of_a_replaced_installer_keeps_a_cpu_choice(monkeypatch, pinned):
-    # The first half has deleted the manifest, so the second half knows only what it is handed.
     monkeypatch.setattr(stack, "_RECORDED_TORCH_TAG", "cpu")
     monkeypatch.setattr(stack, "_RECORDED_TORCH_TAG_PINNED", pinned)
     monkeypatch.setattr(stack, "_XPU_MOVE_TRIED", "2026.12.17")
