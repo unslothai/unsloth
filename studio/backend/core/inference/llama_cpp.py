@@ -18081,6 +18081,9 @@ _CARD24_DFLASH_FIT_TARGETS = {_CARD24_DFLASH_UBATCH: _CARD24_DFLASH_FIT_TARGET_M
 # RTX 3090 at 167K: 320 refused no prompt group, 352 refused 10 and 29; over 2 slots unmeasured.
 _CARD24_ONE_KEY_GROW_FLOOR_MIB = 320
 _CARD24_ONE_KEY_MAX_SLOTS = 2
+# One chat on an RTX 3090 (PCIe 4 x16): 204,544 tokens read prompts of 8K to 60K and wrote as fast as 178,944.
+_CARD24_ONE_CHAT_CACHE_SHARE = 0.7213
+_CARD24_ONE_CHAT_CTX_ENV = "UNSLOTH_QWEN4_CARD24_ONE_CHAT_CTX"
 
 
 def _card24_one_key(
@@ -19745,12 +19748,12 @@ def _qwen4_prompts_24gb_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool
     )
 
 
-def _qwen4_two_chats_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The launch that was timed: UD-Q4_K_XL, two chats, 16-bit K/V that grows out of the expert cache."""
+def _qwen4_few_chats_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The launches that were timed: UD-Q4_K_XL, one or two chats, 16-bit K/V that grows out of the expert cache."""
     model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
     return (
         model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
-        and _extra_args_n_parallel(cmd, env) == 2
+        and _extra_args_n_parallel(cmd, env) in (1, 2)
         and _effective_main_cache_types(cmd, env) == ("f16", "f16")
         and _qwen4_lending_prompts_24gb(cmd, env)
     )
@@ -22337,7 +22340,8 @@ _PIN_OPT_INS = (
         markers = (_MOE_CACHE_PLACED_MARKER,),
     ),
     # RTX 3090 at PCIe 4.0 x16, 2026-12-30: 8K / 16K / 32K / 60K prompts 1.09x / 1.10x / 1.10x / 1.09x, writing 1.00x.
-    # The first two alone 1.05x to 1.07x. Not on an RTX 4090 (two chats): 1.00x / 1.08x / 1.06x / 1.02x.
+    # The first two alone 1.05x to 1.07x. One chat 1.09x to 1.10x at 204,544 tokens.
+    # Not on an RTX 4090 (two chats): 1.00x / 1.08x / 1.06x / 1.02x.
     *(
         _PinOptIn(
             name,
@@ -22346,7 +22350,7 @@ _PIN_OPT_INS = (
             _QWEN4_ARCHS,
             value = value,
             requires = requires,
-            when = _qwen4_two_chats_24gb,
+            when = _qwen4_few_chats_24gb,
             host = lambda: _x86_64_linux() and not _is_wsl(),
             free_mib = _KV_LEND_FREE_MIB_24,
             markers = (b"LLAMA_MOE_PROMPT_CHAIN_LAYER",),
@@ -51266,6 +51270,7 @@ class LlamaCppBackend:
             _spilled_moe_ctx_at: Optional[Callable[[], int]] = None
             _one_key_ctx: tuple[int, int] = (0, 0)
             _q8_like_auto = False
+            _one_chat_24gb = False
             _spill_mtp_share: Optional[float] = None
             _spill_cache_cap: dict[str, Any] = {}
             # Per KV type ("f16" / "q8_0"): whether the cache cap reached its context floor below the share.
@@ -55748,7 +55753,8 @@ class LlamaCppBackend:
                                 kv_type = _t,
                             ):
                                 return False
-                        _spill_edge_hits.append(True)
+                        if not _one_chat_24gb:
+                            _spill_edge_hits.append(True)
                         return True
 
                     # Except under tensor split, Auto drops the drafter rather than trade context or --fit offload for it.
@@ -56901,6 +56907,25 @@ class LlamaCppBackend:
                         for g in gpus
                         if total_by_idx.get(g[0], 0) > 0
                     )
+                    _one_key_card = bool(
+                        not explicit_ctx
+                        and not args_that_plan(extra_args)
+                        and not _user_named_batch
+                        and _auto_studio_mtp
+                        and _mtp_effective == "dflash"
+                        and self._architecture == "qwen4exp"
+                        and _card24_one_key(
+                            binary, self._installed_ggml_backends(binary), model_path, gpus
+                        )
+                    )
+                    _one_chat_24gb = (
+                        _one_key_card
+                        and n_parallel == 1
+                        and (_requested_kv_type(intent.cache_type_kv) or "f16") == "f16"
+                        and self._single_cuda_gpu_sm(gpus[0][0]) == 86
+                        and (self._planned_gpus_host_link(gpus) or 0.0) >= _PCIE_4_X16_GBPS
+                        and _moe_switch(_CARD24_ONE_CHAT_CTX_ENV) != "off"
+                    )
                     _experts_spill = _spill_budget_mib * 1024 * 1024 < model_size_fit or bool(
                         self.n_moe_layers > 0
                         and gpus
@@ -56937,18 +56962,7 @@ class LlamaCppBackend:
                         binary = binary,
                         picked_q8 = True,
                     )
-                    _one_key_ok = bool(
-                        _experts_spill
-                        and not explicit_ctx
-                        and not args_that_plan(extra_args)
-                        and not _user_named_batch
-                        and _auto_studio_mtp
-                        and _mtp_effective == "dflash"
-                        and self._architecture == "qwen4exp"
-                        and _card24_one_key(
-                            binary, self._installed_ggml_backends(binary), model_path, gpus
-                        )
-                    )
+                    _one_key_ok = _experts_spill and _one_key_card
                     # Cut slots before the context walk, so the plan matches the final count.
                     _spill_slots = None
                     if (
@@ -57601,10 +57615,12 @@ class LlamaCppBackend:
                                             )
 
                                             def _cache_capped(
-                                                _f = _spilled_moe_ctx_at, _target = _cache_share
+                                                _f = _spilled_moe_ctx_at,
+                                                _target = _cache_share,
+                                                **_cap,
                                             ) -> int:
                                                 _want = _f()
-                                                _got, _share = _cache_cap_of(_want)
+                                                _got, _share = _cache_cap_of(_want, **_cap)
                                                 if _target > _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA:
                                                     _weak_link_met[cache_type_kv or "f16"] = bool(
                                                         _share is not None
@@ -57650,7 +57666,13 @@ class LlamaCppBackend:
                                             ):
                                                 self._qsa_pool_inplace = True
                                                 try:
-                                                    _more_ctx = _cache_capped()
+                                                    _more_ctx = (
+                                                        _cache_capped(
+                                                            min_share = _CARD24_ONE_CHAT_CACHE_SHARE
+                                                        )
+                                                        if _one_chat_24gb
+                                                        else _cache_capped()
+                                                    )
                                                 finally:
                                                     self._qsa_pool_inplace = False
                                                 _one_key_ctx = (_cache_capped(), _more_ctx)

@@ -4646,6 +4646,7 @@ def test_a_24_gb_rtx_30_reads_the_prompts_of_two_chats_with_all_three_switches(
     tmp_path, linux, monkeypatch
 ):
     assert _two_chats(tmp_path) == ALL_THREE
+    assert _two_chats(tmp_path, [*TWO_LONG_CHATS, "--parallel", "1", "-c", "204544"]) == ALL_THREE
     for name, left in ((JOIN, [EXPERTS_AT, LAYER]), (LAYER, [EXPERTS_AT]), (EXPERTS_AT, [])):
         with monkeypatch.context() as m:
             m.setenv(name.replace("LLAMA_", "UNSLOTH_", 1), "0")
@@ -4668,7 +4669,6 @@ def test_a_24_gb_rtx_30_reads_the_prompts_of_two_chats_with_all_three_switches(
         {"gpu_free_mib": (15900,)},
         {"env": {CHAIN: "0"}},
         {"env": {"LLAMA_KV_LEND": "0"}},
-        {"args": [*TWO_LONG_CHATS, "--parallel", "1"]},
         {"args": [*TWO_LONG_CHATS, "--parallel", "4"]},
         {"args": [*TWO_LONG_CHATS, "--ubatch-size", "1024"]},
         {"args": [*TWO_LONG_CHATS, "-c", "65536"]},
