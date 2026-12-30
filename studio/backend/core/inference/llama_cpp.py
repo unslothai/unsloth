@@ -19749,7 +19749,6 @@ def _qwen4_prompts_24gb_sm86(cmd: Sequence[str], env: Mapping[str, str]) -> bool
 
 
 def _qwen4_few_chats_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The launches that were timed: UD-Q4_K_XL, one or two chats, 16-bit K/V that grows out of the expert cache."""
     model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
     return (
         model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
@@ -22339,9 +22338,6 @@ _PIN_OPT_INS = (
         cuda_sms = frozenset({89}),
         markers = (_MOE_CACHE_PLACED_MARKER,),
     ),
-    # RTX 3090 at PCIe 4.0 x16, 2026-12-30: 8K / 16K / 32K / 60K prompts 1.09x / 1.10x / 1.10x / 1.09x, writing 1.00x.
-    # The first two alone 1.05x to 1.07x. One chat 1.09x to 1.10x at 204,544 tokens.
-    # Not on an RTX 4090 (two chats): 1.00x / 1.08x / 1.06x / 1.02x.
     *(
         _PinOptIn(
             name,

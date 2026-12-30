@@ -90,7 +90,6 @@ _ONE_CHAT_FREE = (24000, 24092, 24250, 24270, 24500)
 
 @pytest.fixture(scope = "module")
 def one_chat(tmp_path_factory):
-    """The contexts of one chat on an RTX 3090, by (PCIe generation, free MiB), with the change and without."""
     base = {**H.PROFILES["rtx3090"], "n_parallel": 1}
     profiles = {f"one_{free}": {**base, "free_mib": free} for free in _ONE_CHAT_FREE}
     profiles["q8_24092"] = {**profiles["one_24092"], "kv": "q8_0"}
