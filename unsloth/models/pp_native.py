@@ -1264,7 +1264,6 @@ def _scaler_called_by(fn, depth = 1):
             if callable(scaler):
                 return scaler
         elif "unsloth_ga_scale_aux_loss" in getattr(code, "co_freevars", ()):
-            # The CPU loader's forward holds it in its closure.
             return fn.__closure__[code.co_freevars.index("unsloth_ga_scale_aux_loss")].cell_contents
         elif depth > 0:
             for name in names:

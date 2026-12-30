@@ -261,7 +261,6 @@ def _case_compose(
         losses.append(float(loss))
     moe = {"ctx_moe": pp.ctx.moe is not None, "guarded": pp.ctx.uncarried_moe is not None}
     if arch in MOE_ARCHS:
-        # Turned on after the split (TRL >= 1.x does): the stages carry it.
         owner = pp.ctx.moe.owner
         owner.config.output_router_logits, owner.router_aux_loss_coef = True, 0.01
         on = float(pp.eval_loss(ids[mine], labels[mine]))

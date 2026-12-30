@@ -1373,12 +1373,11 @@ def _set_router_aux_request(stage, value):
 
 
 def _apply_trainer_aux_coef(trainer, stage):
-    """TRL >= 1.18 does not write the coef into the model; undo with _restore_trainer_aux_coef after the step."""
+    """TRL >= 1.18 does not write the coef into the model; Qwen3's CausalLM has its own copy. Undo after the step."""
     moe = getattr(getattr(stage, "ctx", None), "moe", None)
     coef = getattr(trainer, "router_aux_loss_coef", None)
     if coef is None or moe is None:
         return None
-    # Qwen3 MoE's CausalLM reads its own copy of the config value.
     places = (getattr(moe, "config", None), getattr(moe, "owner", None))
     old = [
         (place, place.router_aux_loss_coef)

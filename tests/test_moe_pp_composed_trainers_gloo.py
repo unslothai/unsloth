@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Mixture-of-experts models over two pipeline stages that tensor parallel or FSDP2 also share, against one process."""
 
 import os
 import sys
@@ -9,7 +8,7 @@ import pytest
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_cp_tp_rl_gloo import _close, _run, reference  # noqa: E402,F401  (the fixture)
+from test_cp_tp_rl_gloo import _close, _run, reference  # noqa: E402,F401
 from test_moe_pp_trainers_gloo import CLASSES  # noqa: E402
 
 pytestmark = pytest.mark.timeout(900)
@@ -62,7 +61,7 @@ def test_pp2_shared_with_tp_or_fsdp2_matches_one_process(
         assert res["ran"] == one["ran"] and res["ran"]["router_aux_loss"] == router_loss, res["ran"]
         owned[stage] |= set(res["grads"])
         for name, grad in res["grads"].items():
-            if name in whole["grads"]:  # the other tensor parallel or FSDP2 rank of this stage
+            if name in whole["grads"]:
                 torch.testing.assert_close(grad, whole["grads"][name], rtol = 1e-4, atol = 1e-7)
             whole["grads"][name], whole["state"][name] = grad, res["state"][name]
         assert res["losses"] == pytest.approx(whole["losses"], rel = 1e-6, abs = 1e-7)
