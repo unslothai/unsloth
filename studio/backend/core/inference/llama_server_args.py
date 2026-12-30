@@ -528,7 +528,6 @@ _THREAD_COUNTS, _DRAFT_THREAD_COUNTS = (
 )
 _LOAD_MODES = next(g for g in _SAME_VALUE_FLAGS if "-lm" in g)
 _FLASH_ATTN = next(g for g in _SAME_VALUE_FLAGS if "-fa" in g)
-# The older switches for a load mode.
 _LOAD_MODE_SWITCHES: dict[str, str] = {
     "--no-mmap": "none",
     "-no-mmap": "none",

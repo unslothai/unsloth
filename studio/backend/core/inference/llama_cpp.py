@@ -6668,7 +6668,6 @@ class _LaunchFacts(NamedTuple):
     draft_kind: str = ""
     argv: tuple[str, ...] = ()
     load_mode: Optional[str] = None
-    # llama-server's own choice for this model and card is on, which is what Auto passes.
     flash_attn_auto_is_on: bool = False
 
     @classmethod
