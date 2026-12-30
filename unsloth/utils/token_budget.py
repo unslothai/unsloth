@@ -600,6 +600,58 @@ def patch_length_grouped_samplers():
         sampler = getattr(trainer_pt_utils, name, None)
         if sampler is not None and not hasattr(sampler.__init__, "_unsloth_stored_lengths"):
             sampler.__init__ = patched(sampler.__init__)
+    _repeat_length_groups_after_a_resume(getattr(trainer_pt_utils, "LengthGroupedSampler", None))
+
+
+def _repeat_length_groups_after_a_resume(sampler):
+    """The groups came from torch's global random state, so a run resumed inside a later epoch drew the first epoch's."""
+    import functools
+
+    if sampler is None or hasattr(sampler, "set_epoch"):
+        return
+    init, order = sampler.__init__, sampler.__iter__
+    sampler._unsloth_epoch = 0
+
+    @functools.wraps(init)
+    def __init__(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        self._unsloth_seed = torch.initial_seed()
+
+    def set_epoch(self, epoch):
+        # Never back: accelerate < 1.15 sends a late set_epoch(0) after a resume.
+        self._unsloth_epoch = max(int(epoch), self._unsloth_epoch)
+
+    @functools.wraps(order)
+    def __iter__(self):
+        if self.generator is not None or not self._unsloth_epoch:
+            return order(self)
+        self.generator = torch.Generator().manual_seed(self._unsloth_seed + self._unsloth_epoch)
+        try:
+            return order(self)
+        finally:
+            self.generator = None
+
+    sampler.__init__, sampler.set_epoch, sampler.__iter__ = __init__, set_epoch, __iter__
+
+    try:
+        from accelerate.data_loader import BatchSamplerShard
+    except ImportError:
+        return
+    if hasattr(BatchSamplerShard, "__getattr__"):
+        return
+
+    # accelerate gives its random sampler this name on several GPUs, and sends the epoch of a resumed run there.
+    def __getattr__(self, name):
+        found = (
+            getattr(self.__dict__.get("batch_sampler"), "sampler", None)
+            if name == "sampler"
+            else None
+        )
+        if type(found) is sampler:
+            return found
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    BatchSamplerShard.__getattr__ = __getattr__
 
 
 def _dataset_lengths(dataset):
