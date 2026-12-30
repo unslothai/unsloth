@@ -1445,9 +1445,11 @@ export function AppSidebar() {
   // A Mac whose training is blocked still gets PyTorch for a picked image or video model.
   const videoInstall = useFullInstallBringsVideo();
   const askedInstall = fullInstall ?? (pyTorchModel ? videoInstall : null);
+  // Never where the question would close at once; before the verdict, the click measures first.
+  const offerable = fullInstall !== null || (fullInstallOffered && capabilitiesUnknown);
   useEffect(() => {
-    useFullInstallPrompt.setState({ offerable: fullInstallOffered });
-  }, [fullInstallOffered]);
+    useFullInstallPrompt.setState({ offerable });
+  }, [offerable]);
   // Asked for before the hardware was looked at: find out first, then ask or drop it.
   useEffect(() => {
     if (!fullInstallOpen || askedInstall) return;

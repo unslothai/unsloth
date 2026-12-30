@@ -7547,6 +7547,7 @@ export function ImagesPage({
   };
   const tools = {
     label: "Tools",
+    page: "/images" as const,
     tools: toolList,
     value: workflow,
     onPick: pickTool,

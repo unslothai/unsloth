@@ -32,12 +32,24 @@ export const TRAIN_TOOL = {
   dataTour: "create-train",
 } satisfies CreateTool;
 
+const TRAIN_NEEDS_PYTORCH = "Training needs PyTorch.";
+
 export function useTrainBlocked(): string | undefined {
   return usePlatformStore((s) => {
     if (!s.isTrainUnavailable() || s.capabilitiesUnknown()) return undefined;
     return s.chatOnlyReason === "no_torch" || s.chatOnlyReason === "no_gpu"
-      ? "Training needs the full install."
+      ? (s.chatOnlyHint ?? TRAIN_NEEDS_PYTORCH)
       : "This install cannot train. Point at Train in the main sidebar to see why.";
+  });
+}
+
+/** Why Video cannot train. `refusal`: what keeps local video off, if PyTorch would not bring it. */
+export function useVideoTrainBlocked(refusal: string | null): string {
+  return usePlatformStore((s) => {
+    if (refusal !== null) return refusal;
+    return s.cpuTraining
+      ? "Training a video model needs a graphics card that PyTorch can use."
+      : (s.chatOnlyHint ?? TRAIN_NEEDS_PYTORCH);
   });
 }
 
@@ -47,6 +59,8 @@ export function useTrainNeedsPyTorch(): boolean {
 
 export interface ToolList {
   label: string;
+  /** Opened again once PyTorch is installed. */
+  page: "/images" | "/video" | "/audio";
   dataTour?: string;
   tools: readonly CreateTool[];
   value: string | null;
@@ -73,6 +87,7 @@ export function useToolRailPane(over = false): string {
 }
 
 function ToolButtons({
+  page,
   tools,
   value,
   onPick,
@@ -84,6 +99,18 @@ function ToolButtons({
   rail?: boolean;
   menu?: ToolMenu;
 }) {
+  const explain = (tool: CreateTool) => {
+    const isApart = tool.id === apart?.id;
+    const install = tool.needsPyTorch ? upgradeAction(page) : undefined;
+    if (install && isApart) {
+      install.onClick();
+      return;
+    }
+    toast.info(tool.blocked, {
+      id: "create-tool",
+      action: install ?? (isApart ? undefined : fix),
+    });
+  };
   const button = (tool: CreateTool, open: () => void) => {
     const on = value === tool.id;
     return (
@@ -98,19 +125,7 @@ function ToolButtons({
             ? [tool.label, tool.blocked ?? tool.hint].filter(Boolean).join(": ")
             : tool.blocked ?? tool.hint
         }
-        onClick={() =>
-          tool.blocked
-            ? toast.info(tool.blocked, {
-                id: "create-tool",
-                action:
-                  tool.needsPyTorch && upgradeAction()
-                    ? upgradeAction()
-                    : tool.id === apart?.id
-                      ? undefined
-                      : fix,
-              })
-            : open()
-        }
+        onClick={() => (tool.blocked ? explain(tool) : open())}
         className={cn(
           "group/tool flex shrink-0 cursor-pointer items-center rounded-full text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
           on

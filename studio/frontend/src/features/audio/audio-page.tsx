@@ -2516,6 +2516,7 @@ export function AudioPage({
   };
   const tools = {
     label: "Tools",
+    page: "/audio" as const,
     apart: {
       ...TRAIN_TOOL,
       blocked: trainBlocked,
