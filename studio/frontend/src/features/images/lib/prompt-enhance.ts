@@ -134,7 +134,6 @@ export function parsePromptUpsamplerStatus(raw: unknown): PromptUpsamplerStatus 
 
 const gb = (bytes: number): string => `${(bytes / 1e9).toFixed(1)} GB`;
 
-/** Why pictures would be made with the prompt as typed although the user asked for the enhancer. */
 export function upsamplerMemoryNote(status: Pick<PromptUpsamplerStatus, "memory">): string | null {
   const memory = status.memory;
   if (!memory || memory.fits) return null;

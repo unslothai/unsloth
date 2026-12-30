@@ -202,7 +202,6 @@ export function EnhancePromptControls({
   family?: string | null;
   /** A model switch or reload warms the upsampler for it. */
   modelKey: string;
-  /** Pictures in a row made without the upsampler. */
   unenhancedRuns: number;
   onEnabledChange: (on: boolean) => void;
   prompt: string;
@@ -210,7 +209,6 @@ export function EnhancePromptControls({
   /** Put the caption in the prompt box and turn enhancement off. */
   onUseCaption: (caption: string) => void;
 }) {
-  // What is free changes with the model on the GPU and with a picture.
   const { status, refresh } = usePromptUpsamplerStatus(true, family, `${modelKey}|${enabled}|${unenhancedRuns}`);
   // Re-read once a download ends, so the notice clears without a reload.
   const wasDownloading = useRef(false);

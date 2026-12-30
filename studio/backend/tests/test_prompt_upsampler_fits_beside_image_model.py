@@ -93,7 +93,6 @@ def test_a_generate_starts_a_server_that_fits(gpu):
 
 @pytest.mark.parametrize("free, fits", [(3000, False), (6000, False), (9000, True)])
 def test_with_pytorch_the_page_is_told_what_the_start_will_do(gpu, monkeypatch, free, fits):
-    """The card is filled by another program or by a chat model: only its free memory differs."""
     import torch
 
     from core.inference import diffusion_engine_router

@@ -1325,7 +1325,6 @@ def _plan_start(
     mmproj_bytes: int,
     context_tokens: Optional[int] = None,
 ) -> tuple[int, bool, Optional[int], str]:
-    """(layers, split between GPU and processor, free MiB, device) of a server started now."""
     from core.inference.stt_sidecar import _training_active
 
     free_mib, _total, device = _accelerator_memory_mib(_resident_cuda_ordinal())
@@ -1344,12 +1343,11 @@ def _plan_start(
 
 
 def _picture_in_the_making() -> bool:
-    """A start waits for it, so what is free meanwhile says nothing."""
     try:
         from core.inference.diffusion_engine_router import get_active_diffusion_engine
         engine = get_active_diffusion_engine()
         return _engine_loading(engine) or engine._generate_lock.locked()
-    except Exception:  # noqa: BLE001 -- unreadable: a start does not wait either
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -1362,8 +1360,7 @@ def _reading_needs_a_cuda_context() -> bool:
 
 
 def memory_status(model_bytes: int, downloading: bool = False) -> dict:
-    """Whether pictures would be captioned with what is free now, read like a start reads it. ``fits`` is None when
-    unknown, or when something other than free memory decides."""
+    """Whether a start now would fit in free memory; ``fits`` is None when unknown or when something else decides."""
     from core.inference.stt_sidecar import _training_active
 
     sidecar = get_sidecar()
@@ -1381,7 +1378,7 @@ def memory_status(model_bytes: int, downloading: bool = False) -> dict:
         ):
             return {"fits": None}
         layers, split, free_mib, _device = _plan_start(model_bytes, 0)
-    except Exception:  # noqa: BLE001 -- the page then says nothing about memory
+    except Exception:  # noqa: BLE001
         return {"fits": None}
     if free_mib is None:
         return {"fits": None}

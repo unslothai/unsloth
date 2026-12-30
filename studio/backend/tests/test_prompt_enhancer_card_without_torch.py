@@ -354,7 +354,6 @@ def test_the_page_is_told_before_the_download_what_the_start_will_do(
         memory = module.status()["memory"]
         assert memory["fits"] is fits and memory["free_bytes"] == free << 20
     assert (_enhance(host)[0] is not None) is fits
-    # A moment later the PC has room again: nothing was kept from the first answer.
     host.sidecar.unload()
     host.cards = [(8192, 7000)]
     assert pup.status()["memory"]["fits"] is True
@@ -382,7 +381,6 @@ def test_nothing_is_said_about_memory_that_is_unknown_or_in_use(host, monkeypatc
 def test_nothing_is_said_when_free_memory_is_not_what_decides(host, monkeypatch):
     host.cards = [(8192, 1500)]
     assert pup.memory_status(5690 << 20)["fits"] is False
-    # A chat model took the card over, then nobody holds it.
     for owner in (gpu_arbiter.CHAT, None):
         with monkeypatch.context() as patch:
             patch.setattr(gpu_arbiter, "_owner", owner)

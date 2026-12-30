@@ -309,7 +309,6 @@ test("too little free GPU memory is said before the download and after a picture
   const roomy = parsePromptUpsamplerStatus({ supported: true, downloaded: true, memory: { ...short, fits: true } });
   assert.equal(upsamplerMemoryNote(roomy), null);
   assert.match(enhancementNotice("unavailable", roomy)?.description ?? "", /could not start/);
-  // An older server, an unknown reading, and a missing download that has its own notice.
   for (const memory of [undefined, { fits: null }]) {
     const quiet = parsePromptUpsamplerStatus({ supported: true, downloaded: true, memory });
     assert.equal(upsamplerMemoryNote(quiet), null);
