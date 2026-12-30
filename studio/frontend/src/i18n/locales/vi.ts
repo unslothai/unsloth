@@ -10656,6 +10656,8 @@ export const vi = {
       memoryOffHint: "Bật lên sẽ áp dụng cho mọi cuộc trò chuyện của bạn.",
       apps: "Ứng dụng và máy chủ MCP",
       appsHint: "Chọn những gì các cuộc trò chuyện của dự án này được dùng.",
+      appsOwn: "Dùng ứng dụng riêng của dự án này",
+      appsOwnHint: "Cuộc trò chuyện mới ở đây bắt đầu với các ứng dụng chọn bên dưới. Các cuộc trò chuyện khác không bị ảnh hưởng.",
       appsNone: "Chưa bật ứng dụng hay máy chủ MCP nào.",
       useMemory: "Dùng bộ nhớ",
       useMemoryHint: "Các cuộc trò chuyện ở đây ghi nhớ chi tiết hữu ích cho lần sau.",

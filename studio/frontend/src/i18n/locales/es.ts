@@ -10343,6 +10343,8 @@ export const es = {
       memoryOffHint: "Al activarla se aplica a todos tus chats.",
       apps: "Aplicaciones y servidores MCP",
       appsHint: "Elige lo que pueden usar los chats de este proyecto.",
+      appsOwn: "Usar aplicaciones propias de este proyecto",
+      appsOwnHint: "Los chats nuevos de aquí empiezan con las aplicaciones elegidas abajo. Los demás chats no cambian.",
       appsNone: "Aún no hay aplicaciones ni servidores MCP activados.",
       useMemory: "Usar memoria",
       useMemoryHint: "Los chats de aquí recuerdan detalles útiles para la próxima vez.",

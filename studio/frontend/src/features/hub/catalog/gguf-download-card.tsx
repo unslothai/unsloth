@@ -754,7 +754,7 @@ export function GgufDownloadCard({
   const online = useOnlineStatus();
   const partialsResumable = useHttpPartialsResumable();
   const localVariantPath = showMemoryBar ? null : cachePath?.trim() || null;
-  const { variants, loading, error, refreshError, refresh } =
+  const { variants, defaultVariant, loading, error, refreshError, refresh } =
     useGgufVariantFetchState({
       repoId,
       hfToken,
@@ -807,9 +807,11 @@ export function GgufDownloadCard({
       systemRamGb,
       budgetFraction,
       unifiedLoadBudgetGb,
+      defaultVariant,
     });
   }, [
     variants,
+    defaultVariant,
     gpuGb,
     gpuCount,
     audioCppCardGb,

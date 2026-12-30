@@ -10503,6 +10503,8 @@ export const sv = {
       memoryOffHint: "Att slå på det gäller alla dina chattar.",
       apps: "Appar och MCP-servrar",
       appsHint: "Välj vad chattarna i det här projektet får använda.",
+      appsOwn: "Använd egna appar för projektet",
+      appsOwnHint: "Nya chattar här börjar med apparna som väljs nedan. Andra chattar påverkas inte.",
       appsNone: "Inga appar eller MCP-servrar är på än.",
       useMemory: "Använd minne",
       useMemoryHint: "Chattar här kommer ihåg användbara detaljer till nästa gång.",

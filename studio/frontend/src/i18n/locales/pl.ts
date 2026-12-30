@@ -10714,6 +10714,8 @@ export const pl = {
       memoryOffHint: "Włączenie dotyczy wszystkich Twoich czatów.",
       apps: "Aplikacje i serwery MCP",
       appsHint: "Wybierz, czego mogą używać czaty w tym projekcie.",
+      appsOwn: "Używaj własnych aplikacji projektu",
+      appsOwnHint: "Nowe czaty zaczynają się tu z aplikacjami wybranymi poniżej. Inne czaty się nie zmieniają.",
       appsNone: "Nie włączono jeszcze żadnych aplikacji ani serwerów MCP.",
       useMemory: "Używaj pamięci",
       useMemoryHint: "Czaty zapamiętują tu przydatne szczegóły na przyszłość.",

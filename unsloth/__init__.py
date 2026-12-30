@@ -399,12 +399,14 @@ if _IS_MLX:
         # MLX can load hub checkpoints through transformers too; a no-op where its quantizers are absent.
         from .import_fixes import (
             fix_transformers_quantizer_unquantized_converters as _fix_unquantized_converters,
+            fix_transformers_4_global_scale_cast as _fix_global_scale_cast,
             fix_transformers_awq_gptqmodel_meta_import as _fix_awq_import,
         )
 
         _fix_unquantized_converters()
+        _fix_global_scale_cast()
         _fix_awq_import()
-        del _fix_unquantized_converters, _fix_awq_import
+        del _fix_unquantized_converters, _fix_global_scale_cast, _fix_awq_import
     except Exception:
         pass
     try:
