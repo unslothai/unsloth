@@ -3740,7 +3740,6 @@ def _cgroup_capped_capacity(memory: DeviceMemory) -> DeviceMemory:
 
 
 def pool_after_unloading(memory: DeviceMemory) -> DeviceMemory:
-    """The GPU's pool once a media load unloaded what it replaces: a container needs room beside that."""
     if memory.free_mib is None or not sys.platform.startswith("linux"):
         return memory
     from .gpu_residency import media_load_frees_vram_mib

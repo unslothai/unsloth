@@ -279,9 +279,7 @@ def test_a_gguf_gets_its_answer_before_the_download(monkeypatch, gguf_gb, pc, re
 
 
 def _busy_gpu(monkeypatch, free_gib, pool_gib):
-    """Another program outside the container holds part of the GPU's half."""
     import utils.hardware as hardware
-
     memory = (int(free_gib * GIB) << 20, int(pool_gib * GIB) << 20)
     monkeypatch.setattr(hardware, "trusted_mem_get_info", lambda *_a: memory)
 
@@ -298,7 +296,6 @@ def test_a_container_with_a_busy_gpu_is_asked_what_the_load_asks(
 
 
 def test_room_the_outgoing_model_leaves_on_the_gpu_is_not_room_beside_it(monkeypatch):
-    """The container has 36 GB and the pool 31 GB: once Studio's own model is out, the load is refused."""
     from core.inference import gpu_residency
 
     _pc(monkeypatch, ram_gib = 36, pool_gib = 31, ram_free_gib = 34)

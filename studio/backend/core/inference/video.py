@@ -13954,7 +13954,6 @@ class VideoBackend:
             logger.debug("video.memory: size check before the download skipped: %r", exc)
             return None
         message = unified_memory_shortfall_message(plan, family = fam.name)
-        # The load asks the memory free now, which can leave more room beside the pool than the full size does.
         if message is not None and any(
             apu_pool_takes(asked, family = fam.name, logger = logger) for asked in (plan, at_load)
         ):

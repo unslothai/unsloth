@@ -12347,7 +12347,6 @@ class DiffusionBackend:
         load_kwargs: dict[str, Any],
         fam: Any,
     ) -> bool:
-        """True only when the load downloads nothing: download_plan would list no entry."""
         wanted = list(files)
         if component_overrides:
             wanted += [
@@ -12363,7 +12362,7 @@ class DiffusionBackend:
                     family = getattr(fam, "name", None),
                     hf_token = load_kwargs.get("hf_token"),
                 )
-            except Exception:  # noqa: BLE001 -- unknown files count as missing
+            except Exception:  # noqa: BLE001
                 return False
             wanted += [(repo, name, None) for repo, names in adapters.items() for name in names]
         live_root = (hub_cache_dir(),)
@@ -19504,7 +19503,7 @@ class DiffusionBackend:
             plan.estimates["replaced_ram_mib"] = replaceable_ram_mib(device_memory)
         if message is None or apu_pool_takes(plan, family = fam.name, logger = logger):
             return None
-        # The load asks the memory free now. On Windows a download may still take some of it.
+        # On Windows a download may still take some of the free memory.
         if sys.platform.startswith("linux") or (all_on_disk is not None and all_on_disk()):
             now = replace(plan, device_memory = pool_after_unloading(device_memory))
             if apu_pool_takes(now, family = fam.name, logger = logger):

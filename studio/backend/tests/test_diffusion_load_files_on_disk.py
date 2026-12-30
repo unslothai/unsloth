@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The load keeps no room for a download only when every file it needs is on the disk."""
-
 from __future__ import annotations
 
 import types
@@ -59,7 +57,6 @@ def _asked(
     overrides = None,
     **request,
 ):
-    """What ``_run_load`` answers when the memory check asks whether all files are there."""
     _stub_te_run_load(
         monkeypatch,
         base = BASE,
