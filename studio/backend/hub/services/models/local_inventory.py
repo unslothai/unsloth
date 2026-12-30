@@ -1699,7 +1699,11 @@ def _is_chat_model_beside_media(path: Path, task: Optional[str]) -> bool:
     )
 
 
-def _holds_several_models(files: list[Path], root: Path) -> bool:
+def _holds_several_models(
+    files: list[Path],
+    root: Path,
+    media_only: bool = False,
+) -> bool:
     if gguf.should_group_local_gguf_files([path.name for path in files]):
         return False
     from utils.models.model_config import detect_gguf_model
@@ -1723,7 +1727,7 @@ def _holds_several_models(files: list[Path], root: Path) -> bool:
         media.add((moe_expert_pair(path.name) or (path.name,))[0])
         if not gguf.should_group_local_gguf_files(sorted(media)):
             return True
-    return chat or not media
+    return chat if media else not media_only
 
 
 def _with_loose_checkpoints(
@@ -1763,6 +1767,8 @@ def _scan_plain_models_dir(folder: Path) -> List[LocalModelInfo]:
     return _split_folders_of_several_models(
         [row for row in found if row.model_format != "unknown" or Path(row.path) not in shown],
         folder,
+        # API clients load a folder of chat models by the folder's name.
+        media_only = True,
     )
 
 
@@ -1770,6 +1776,7 @@ def _split_folders_of_several_models(
     rows: List[LocalModelInfo],
     root: Path,
     listed_natively: frozenset[str] = frozenset(),
+    media_only: bool = False,
 ) -> List[LocalModelInfo]:
     """A folder row shows one task, so a video model beside an image model would be on no page."""
     listed = {row.path for row in rows}
@@ -1789,7 +1796,7 @@ def _split_folders_of_several_models(
         room = _MAX_MODELS_PER_CUSTOM_FOLDER - total
         if (
             not 1 < len(ggufs) <= room
-            or not _holds_several_models(ggufs, root)
+            or not _holds_several_models(ggufs, root, media_only)
             # Its native row stays, so file rows would list the models twice.
             or _inventory_physical_identity(row.path) in listed_natively
         ):

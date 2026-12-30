@@ -4729,6 +4729,7 @@ def test_a_chat_model_beside_one_media_model_has_its_own_row(
         ({_KLEIN: "flux", _WAN: "wan"}, {_KLEIN: _IMAGE, _WAN: _VIDEO}),
         ({_KLEIN: "flux", _LLAMA: "llama"}, {_KLEIN: _IMAGE, _LLAMA: "text-generation"}),
         ({_KLEIN: "flux", "Qwen3-4B-Q4_K_M.gguf": "qwen3"}, {"": _IMAGE}),
+        ({_LLAMA: "llama", "Qwen3-14B-Q4_K_M.gguf": "qwen3"}, {"": "text-generation"}),
     ],
 )
 def test_a_subfolder_of_the_models_directory_lists_each_model(tmp_path, monkeypatch, files, want):
