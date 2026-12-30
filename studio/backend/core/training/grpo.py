@@ -640,15 +640,19 @@ _INTEGER_POWER = _re.compile(
 )
 
 
-def _trailing_integer_power(text: str) -> Optional[Fraction]:
-    """The value of an integer power that ends the answer; None for a base of 10 and inside an expression."""
+def _trailing_integer_power(text: str):
+    """The value of an integer power that ends the answer, False if it is too large to compute.
+
+    None for no power, a base of 10 and a power inside an expression.
+    """
     if "^" not in text and "**" not in text:
         return None
     text = _plain_math(text)
     number_end = None
     for last in _NUMBER.finditer(text):
         number_end = last.start() + len(last.group().rstrip(","))
-    for match in _INTEGER_POWER.finditer(text):
+    # Only the end can match, so a long reply is not searched whole.
+    for match in _INTEGER_POWER.finditer(text, max(0, (number_end or 0) - 10000)):
         sign, bare, round_group, braced, *exponents = match.groups()
         if match.end(5 if exponents[0] else 6) != number_end:
             continue
@@ -658,11 +662,16 @@ def _trailing_integer_power(text: str) -> Optional[Fraction]:
             "!",
         ):
             return None
-        base = int((bare or round_group or braced).replace(",", ""))
-        exponent = int(exponents[0] or exponents[1])
-        # A completion chooses these numbers: bound the work, and leave powers of 10 to parse_number.
-        if base == 10 or abs(exponent) * base.bit_length() > 65536 or (not base and exponent <= 0):
+        base = (bare or round_group or braced).replace(",", "")
+        exponent = exponents[0] or exponents[1]
+        # A completion chooses these numbers: int() raises above 4300 digits, and the power could be endless.
+        if max(len(base), len(exponent)) > 4000:
+            return False
+        base, exponent = int(base), int(exponent)
+        if base == 10 or (not base and exponent <= 0):
             return None
+        if abs(exponent) * base.bit_length() > 65536:
+            return False
         value = Fraction(base) ** exponent
         return -value if sign == "-" else value
     return None
@@ -671,8 +680,10 @@ def _trailing_integer_power(text: str) -> Optional[Fraction]:
 def _power_values(reference: str, text: str):
     """Both sides as numbers if one is an integer power, so 3^{16} is 43046721 and not its exponent."""
     want, got = _trailing_integer_power(reference), _trailing_integer_power(text)
-    if want is None and got is None:
+    if (want is None and got is None) or (want is False and got is False):
         return None
+    if want is False or got is False:
+        return None, None
     want = _root_or_pi_number(reference) if want is None else want
     got = _root_or_pi_number(text) if got is None else got
     if want is None or got is None or want is False or got is False:

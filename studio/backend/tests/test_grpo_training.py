@@ -519,6 +519,30 @@ def test_numeric_match_powers_inside_expressions_units_and_limits_grade_as_befor
     assert _score({"type": "exact_match"}, ["2^3"], ["8"]) == [0]
 
 
+@pytest.mark.parametrize("extract", ["auto", "last_number"])
+@pytest.mark.parametrize("reference", ["3^{16}", "5"])
+def test_numeric_match_survives_a_reply_that_repeats_digits(reference, extract):
+    ones, nines = "1" * 5000, "9" * 4999
+    replies = [
+        f"{ones}^2",
+        f"2^{ones}",
+        f"({nines})^{{2}}",
+        f"{{{nines}}}^{{2}}",
+        f"-{ones}**{ones}",
+        "1," + "111," * 1500 + "111^2",
+        "9" * 4200 + "^{5}",
+        "2^" * 5000,
+        ones,
+    ]
+    spec = {"type": "numeric_match", "extract": extract}
+    # The good reply of the same batch keeps its point.
+    assert _score(spec, [*replies, reference], [reference] * (len(replies) + 1)) == [0] * len(
+        replies
+    ) + [1]
+    padded = "2^{" + "0" * 4400 + "4}"
+    assert _score(spec, [padded, "16"], ["2^4"] * 2) == [0, 1]
+
+
 def test_numeric_match_tolerance_applies_to_the_value_of_a_power():
     spec = {"type": "numeric_match"}
     assert _score(spec, ["8.1", "8"], ["2^3"] * 2) == [0, 1]
