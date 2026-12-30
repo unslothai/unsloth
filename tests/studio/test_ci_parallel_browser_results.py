@@ -90,7 +90,6 @@ CHECKS = [
     "composer_icons",
     "research_review",
     "tool_activity",
-    "thread_window",
 ]
 CONTROLS = CHECKS[1:10]
 
@@ -133,7 +132,7 @@ name = Path(sys.argv[1]).stem.removeprefix("playwright_")
 if os.environ.get("PW_CHUNK_FAIL"):
     name += "_blocked"
 record = {"args": sys.argv[1:], "env": {key: value for key, value in os.environ.items()
-          if key.startswith(("PW_", "VITE_", "SMOKE_"))}, "pid": os.getpid()}
+          if key.startswith(("PW_", "VITE_"))}, "pid": os.getpid()}
 
 def cancel(signum, frame):
     time.sleep(float(os.environ.get("TEARDOWN_S", "0")))     # a harness stopping its Vite server
@@ -174,7 +173,7 @@ sys.exit(7 if name == os.environ.get("FAIL_CHECK") else 0)
     inherited = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("PW_", "VITE_", "SMOKE_"))
+        if not k.startswith(("PW_", "VITE_"))
         and k not in ("FAIL_CHECK", "CANCEL_TEST", "TEARDOWN_S")
     }
     return {
@@ -207,8 +206,7 @@ def test_linux_groups_overlap_and_collect_every_result(tmp_path, failing):
         assert order.index("data_settings") < order.index("tool_activity")
         for name, record in records.items():
             group = "controls" if name in CONTROLS else "data"
-            cache = None if name == "thread_window" else str(tmp_path / f"vite-frontend-{group}")
-            assert record["env"].get("VITE_TEST_CACHE_DIR") == cache, name
+            assert record["env"]["VITE_TEST_CACHE_DIR"] == str(tmp_path / f"vite-frontend-{group}")
             label = "strip_ansi" if name == "strip_ansi_smoke" else name
             assert f"{label}: exit {7 if name == failing else 0}" in result.stdout
         blocked = records["settings_tabs_blocked"]["env"]
@@ -220,17 +218,12 @@ def test_linux_groups_overlap_and_collect_every_result(tmp_path, failing):
         assert "PW_CHUNK_FAIL" not in records["settings_tabs"]["env"]
         assert records["strip_ansi_smoke"]["env"]["PW_BROWSER"] == "chromium"
         assert records["composer_icons"]["args"][-1] == "chromium"
-        # Beside the long-thread window check, whose default port is the same.
-        assert records["tool_activity"]["env"]["SMOKE_PORT"] == "5221"
-        assert "SMOKE_PORT" not in records["thread_window"]["env"]
         assert sorted((tmp_path / "timeout.args").read_text().splitlines()) == [
-            "--kill-after=30s 10m env PW_ENGINE=chromium SMOKE_PORT=5221 "
+            "--kill-after=30s 10m env PW_ENGINE=chromium "
             "python3 tests/studio/playwright_tool_activity.py --json",
-            "--kill-after=30s 10m python3 tests/studio/playwright_thread_window.py",
             "--kill-after=30s 180s python3 tests/studio/playwright_composer_icons.py chromium",
         ]
         assert (tmp_path / "logs/playwright-frontend-data.log").is_file()
-        assert (tmp_path / "logs/playwright-frontend-thread.log").is_file()
         assert (tmp_path / "logs/playwright-frontend-controls.log").is_file()
 
 
@@ -341,6 +334,9 @@ def test_linux_long_thread_window_runs_after_the_background_lanes():
     window = [i for i, s in enumerate(steps) if "playwright_thread_window.py" in s.get("run", "")]
     assert started < collected and len(window) == 1
     assert window[0] > collected, "beside the unit tests it can use up its whole time limit"
+    assert (
+        steps[window[0]]["run"] == "python3 tests/studio/playwright_thread_window.py"
+    ), "beside another check its coverage number is not the page's"
 
 
 POINTER = ["tooltip_switch", "nonmodal_menus", "message_timing_card", "probe_dismiss_guard"]

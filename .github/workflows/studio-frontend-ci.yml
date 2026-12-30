@@ -627,6 +627,12 @@ jobs:
           done
           exit "$failed"
 
+      # Alone: beside other checks its rows cover 0% of the viewport on some frame, not 86%.
+      - name: Browser check for the long-thread window
+        working-directory: ${{ github.workspace }}
+        timeout-minutes: 10
+        run: python3 tests/studio/playwright_thread_window.py
+
       # Fixed-wait pointer checks, two at a time and nothing else beside them: more load could flip them.
       - name: Browser checks for tooltips, the reply stats card and dropdown menus
         working-directory: ${{ github.workspace }}
@@ -664,7 +670,7 @@ jobs:
           wait "$!" || failed=1
           exit "$failed"
 
-      # None of these times the page, so they share the 4 cores once the background lanes are collected.
+      # Two at a time: a third one made the settings tabs switch 1.5 times slower.
       # A job timeout skips the failure-only upload, so bound this step separately.
       - name: Browser smoke groups for data settings and frontend controls
         working-directory: ${{ github.workspace }}
@@ -678,7 +684,7 @@ jobs:
             for pid in "${group_pids[@]}"; do
               kill -TERM "$pid" 2>/dev/null || true
             done
-            cat logs/playwright-frontend-data.log logs/playwright-frontend-thread.log logs/playwright-frontend-controls.log 2>/dev/null || true
+            cat logs/playwright-frontend-data.log logs/playwright-frontend-controls.log 2>/dev/null || true
             for pid in "${group_pids[@]}"; do
               wait "$pid" 2>/dev/null || true
             done
@@ -713,23 +719,10 @@ jobs:
             trap 'exit 143' TERM
             export VITE_TEST_CACHE_DIR="$RUNNER_TEMP/vite-frontend-data"
             run_check data_settings python3 tests/studio/playwright_data_settings.py
-            # Not its default port: the long-thread window check beside it has the same one.
-            run_check tool_activity timeout --kill-after=30s 10m env PW_ENGINE=chromium SMOKE_PORT=5221 \
+            run_check tool_activity timeout --kill-after=30s 10m env PW_ENGINE=chromium \
               python3 tests/studio/playwright_tool_activity.py --json
             exit "$group_failed"
           ) > logs/playwright-frontend-data.log 2>&1 &
-          group_pids+=("$!")
-          (
-            group_failed=0 check_pid=
-            trap stop_check EXIT
-            trap 'exit 130' INT
-            trap 'exit 143' TERM
-            # Default cache, warm from the render group.
-            unset VITE_TEST_CACHE_DIR
-            # The heaviest check: beside the unit tests it can use up its whole time limit.
-            run_check thread_window timeout --kill-after=30s 10m python3 tests/studio/playwright_thread_window.py
-            exit "$group_failed"
-          ) > logs/playwright-frontend-thread.log 2>&1 &
           group_pids+=("$!")
           (
             group_failed=0 check_pid=
