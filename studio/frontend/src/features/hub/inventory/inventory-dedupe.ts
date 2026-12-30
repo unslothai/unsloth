@@ -275,6 +275,10 @@ export function dedupeSameSourceHubCacheRows({
     }),
   );
 
+  const borrowedRepos = new Set(
+    filteredCachedRows.filter((row) => row.companionPrefetch).map((row) => repoKey(row.repoId)),
+  );
+
   return {
     cachedRows: filteredCachedRows.map((row) => {
       const parts = row.partial ? partsByRepo.get(repoKey(row.repoId) ?? "") : undefined;
@@ -290,6 +294,9 @@ export function dedupeSameSourceHubCacheRows({
       }
       const repo = repoKey(row.repoId);
       if (row.partOf && repo && partialFormatFamilies.has(repo)) {
+        return false;
+      }
+      if (row.companionPrefetch && row.modelFormat === "unknown" && borrowedRepos.has(repo)) {
         return false;
       }
       if (

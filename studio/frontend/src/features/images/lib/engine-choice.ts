@@ -6,6 +6,7 @@ import type { PrecisionOptions } from "../../../lib/precision-denials.ts";
 export type UnusedSettings = Record<string, PrecisionOptions> | null;
 
 export type EngineChoice = "auto" | "diffusers" | "sd_cpp";
+export type PickedEngine = Exclude<EngineChoice, "auto">;
 
 export const ENGINE_OPTIONS: Array<[EngineChoice, string]> = [
   ["auto", "Auto"],
@@ -28,15 +29,15 @@ export function engineModelKey(repoId: string | null | undefined, filename: stri
   return repoId && filename ? `${repoId}|${filename}` : "";
 }
 
-function isPick(value: unknown): value is Exclude<EngineChoice, "auto"> {
+function isPick(value: unknown): value is PickedEngine {
   return value === "diffusers" || value === "sd_cpp";
 }
 
-export function readEngineChoices(): Record<string, Exclude<EngineChoice, "auto">> {
+export function readEngineChoices(): Record<string, PickedEngine> {
   try {
     const value = JSON.parse(localStorage.getItem(KEY) ?? "{}");
     if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-    const out: Record<string, Exclude<EngineChoice, "auto">> = {};
+    const out: Record<string, PickedEngine> = {};
     for (const [k, v] of Object.entries(value)) if (isPick(v)) out[k] = v;
     return out;
   } catch {
@@ -45,10 +46,10 @@ export function readEngineChoices(): Record<string, Exclude<EngineChoice, "auto"
 }
 
 export function withEngineChoice(
-  choices: Record<string, Exclude<EngineChoice, "auto">>,
+  choices: Record<string, PickedEngine>,
   modelKey: string,
   choice: EngineChoice,
-): Record<string, Exclude<EngineChoice, "auto">> {
+): Record<string, PickedEngine> {
   if (!modelKey) return choices;
   const next = { ...choices };
   if (isPick(choice)) next[modelKey] = choice;
@@ -66,8 +67,32 @@ export function sendsEngine(kind: string | null | undefined, filename: string | 
   return (filename ?? "").toLowerCase().endsWith(".gguf");
 }
 
-export function engineRequestField(choice: EngineChoice | undefined): Exclude<EngineChoice, "auto"> | undefined {
+export function engineRequestField(choice: EngineChoice | undefined): PickedEngine | undefined {
   return isPick(choice) ? choice : undefined;
+}
+
+const OTHER_ENGINE = { diffusers: "sd_cpp", sd_cpp: "diffusers" } as const;
+const OTHER_ENGINE_WAIT_MS = 5_000;
+
+/** The same file planned for the other engine; null where that engine cannot run it. */
+export async function otherEnginePlan<
+  T extends { plan: { engine?: string | null; plan_failed?: boolean; incompatible_reason?: string | null } },
+>(
+  planned: string | null | undefined,
+  ask: (engine: PickedEngine) => Promise<T>,
+  waitMs = OTHER_ENGINE_WAIT_MS,
+): Promise<T | null> {
+  if (!isPick(planned)) return null;
+  const engine = OTHER_ENGINE[planned];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), waitMs);
+  });
+  const found = await Promise.race([ask(engine).catch(() => null), late]);
+  clearTimeout(timer);
+  // A server that pins the engine answers with its own.
+  if (!found || found.plan.engine !== engine) return null;
+  return found.plan.plan_failed || found.plan.incompatible_reason ? null : found;
 }
 
 interface EngineStatus {
@@ -198,9 +223,9 @@ interface LoadedEngineStatus extends EngineStatus {
 
 /** Any accepted status counts: off-page loads are never polled to ready. */
 export function rememberLoadedEngine(
-  choices: Record<string, Exclude<EngineChoice, "auto">>,
+  choices: Record<string, PickedEngine>,
   status: LoadedEngineStatus | null | undefined,
-): Record<string, Exclude<EngineChoice, "auto">> {
+): Record<string, PickedEngine> {
   if (!status?.loaded || status.model_kind !== "gguf") return choices;
   const key = engineModelKey(status.repo_id, status.gguf_filename);
   const choice = loadedEngineChoice(status);
