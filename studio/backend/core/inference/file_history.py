@@ -757,7 +757,15 @@ class FileHistory:
     )
 
     @classmethod
-    def last_write(cls, db, workdir, rel, chat_id, *, tables = None):
+    def last_write(
+        cls,
+        db,
+        workdir,
+        rel,
+        chat_id,
+        *,
+        tables = None,
+    ):
         queries = [
             f"SELECT c.id, fv.after_blob {cls._VERSIONS} AND c.chat_id=? AND fv.after_kind<>'absent'"
         ]
@@ -774,7 +782,15 @@ class FileHistory:
         ).fetchone()
 
     @classmethod
-    def later_write(cls, db, workdir, rel, checkpoint, *, tables = None):
+    def later_write(
+        cls,
+        db,
+        workdir,
+        rel,
+        checkpoint,
+        *,
+        tables = None,
+    ):
         queries = [f"SELECT 1 {cls._VERSIONS} AND c.id>?"]
         if tables is None or "rewrites" in tables:
             queries.append(f"SELECT 1 {cls._REWRITES} AND c.id>?")
