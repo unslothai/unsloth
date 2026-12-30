@@ -176,3 +176,95 @@ def test_the_pinned_floors_match_the_release():
         for line in ("12", "13")
         if f"cuda{line}" in name
     } == set(sdmod.PINNED_CUDA_MIN_SM)
+
+
+@pytest.fixture
+def old_driver(old_card, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_SD_CPP_CUDA_SMS", "86")
+    monkeypatch.setattr(sdmod, "_HOST_CACHE", [])
+    pc = SimpleNamespace(driver_cuda_version = (12, 2))
+    monkeypatch.setattr(sdmod, "_llama_installer", lambda: SimpleNamespace(detect_host = lambda: pc))
+    return SimpleNamespace(host = old_card, pc = pc)
+
+
+@pytest.mark.parametrize("backend", ["cuda", "cpu"])
+def test_an_older_driver_gets_the_vulkan_build(old_driver, monkeypatch, backend):
+    _torch(old_driver.host, monkeypatch, backend)
+    assert old_driver.host.image() == "sd_cpp"
+    assert old_driver.host.downloads == ["vulkan"]
+    reason = bk.engine_build_info("cuda", find_sd_cpp_binary())["reason"]
+    assert "needs NVIDIA driver 550 or newer" in reason
+
+
+def test_after_the_driver_update_the_cuda_build_comes(old_driver, monkeypatch):
+    old_driver.host.image()
+    assert _installed() == "vulkan"
+    monkeypatch.setattr(sdmod, "_HOST_CACHE", [])
+    old_driver.pc.driver_cuda_version = (12, 4)
+    old_driver.host.restart()
+    old_driver.host.image()
+    assert _installed() == "cuda"
+
+
+def test_an_older_driver_without_vulkan_is_named(old_driver, monkeypatch):
+    monkeypatch.setattr(r, "_hardware_vulkan_driver", lambda vendors: False)
+    _torch(old_driver.host, monkeypatch, "cpu")
+    old_driver.host.image()
+    assert old_driver.host.downloads == ["cpu"]
+    notice = bk.processor_notice("cuda", find_sd_cpp_binary())
+    assert "needs NVIDIA driver 550 or newer" in notice and "Update the graphics card" in notice
+
+
+@pytest.mark.parametrize("driver", [None, (12, 4), (12, 8), (13, 0)])
+def test_other_drivers_keep_the_cuda_build(old_driver, driver):
+    old_driver.pc.driver_cuda_version = driver
+    assert bk.preferred_accelerator("cuda") == "cuda"
+
+
+def test_an_old_card_with_an_old_driver_is_not_sent_for_a_driver(old_driver, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_SD_CPP_CUDA_SMS", "61")
+    assert bk._cuda_build_gap() == "has no code for this graphics card"
+
+
+def test_card_and_driver_are_read_in_one_detection(old_driver, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_SD_CPP_CUDA_SMS")
+    pc = SimpleNamespace(
+        driver_cuda_version = (13, 0), compute_caps = ["86"], physical_compute_caps = ["86"]
+    )
+    calls = []
+    monkeypatch.setattr(
+        sdmod,
+        "_llama_installer",
+        lambda: SimpleNamespace(detect_host = lambda: calls.append(1) or pc),
+    )
+    assert [bk.preferred_accelerator("cuda") for _ in range(3)] == ["cuda"] * 3
+    assert calls == [1]
+
+
+def test_a_failed_detection_keeps_the_cuda_build_and_is_not_repeated(old_driver, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_SD_CPP_CUDA_SMS")
+    calls = []
+
+    def _fails():
+        calls.append(1)
+        raise OSError("no nvidia-smi")
+
+    monkeypatch.setattr(sdmod, "_llama_installer", lambda: SimpleNamespace(detect_host = _fails))
+    assert [bk.preferred_accelerator("cuda") for _ in range(3)] == ["cuda"] * 3
+    assert calls == [1]
+
+
+def test_the_error_of_an_unread_older_driver_is_final_until_the_driver_changes(
+    old_driver, monkeypatch
+):
+    old_driver.pc.driver_cuda_version = None
+    _torch(old_driver.host, monkeypatch, "cpu")
+    old_driver.host.image()
+    binary = find_sd_cpp_binary()
+    assert _installed() == "cuda"
+    bk.note_accelerator_failure_from_output(binary, "CUDA error: device kernel image is invalid")
+    assert bk.preferred_accelerator("cuda") == "cpu"
+    old_driver.host.restart()
+    assert bk.preferred_accelerator("cuda") == "cpu"
+    old_driver.host.libraries = "after the driver update"
+    assert bk.preferred_accelerator("cuda") == "cuda"

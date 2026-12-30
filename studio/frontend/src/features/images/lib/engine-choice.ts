@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { PrecisionOptions } from "../../../lib/precision-denials.ts";
+
+export type UnusedSettings = Record<string, PrecisionOptions> | null;
+
 export type EngineChoice = "auto" | "diffusers" | "sd_cpp";
 
 export const ENGINE_OPTIONS: Array<[EngineChoice, string]> = [
@@ -77,6 +81,25 @@ interface EngineStatus {
   supports_lora?: boolean;
   lora_unavailable_reason?: string | null;
   resolved?: Record<string, { source: string; requested?: string | boolean | null }> | null;
+}
+
+/** The values that the next load would not use: null when it may run on PyTorch. */
+export function unusedOnNativeEngine(
+  status: (EngineStatus & { native_unused_settings?: UnusedSettings }) | null | undefined,
+  choice: EngineChoice | undefined,
+  { withoutPyTorch = false, otherModel = false } = {},
+): UnusedSettings {
+  const unused = status?.native_unused_settings ?? null;
+  // With nothing loaded the server sends the list only on an install without PyTorch.
+  if (!status || !unused || withoutPyTorch || !status.loaded) return unused;
+  // Another model waits for its load, and its engine is not known yet.
+  if (otherModel) return null;
+  if (status.engine_forced) return status.engine === "sd_cpp" ? unused : null;
+  const next = hostEngineChoice(choice, status) ?? "auto";
+  if (next !== "auto") return next === "sd_cpp" ? unused : null;
+  // Back to Auto after a pick: the host chooses again, and only a host without a GPU is certain to choose native.
+  const staysNative = status.engine === "sd_cpp" && loadedEngineChoice(status) === "auto";
+  return staysNative || !diffusersEngineOffered(status) ? unused : null;
 }
 
 /** Older backends omitting the flag keep Diffusers. */

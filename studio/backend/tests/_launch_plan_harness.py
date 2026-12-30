@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import functools
 import gzip
 import hashlib
-import io
 import json
 import os
 import pickle
@@ -742,6 +742,14 @@ for _vram, _first, _second in TWO_CARDS:
         "total_mib": _total,
         **({"second_gpu": _IDLE_CARDS[_second]} if _second else {}),
     }
+PROFILES["rtx3080ti_few_cores"] = {**PROFILES["rtx3080ti"], "cpus": 8, "phys": 4}
+PROFILES["rtx3070_few_cores"] = {
+    "cuda_card": ("NVIDIA GeForce RTX 3070", "8.6"),
+    "free_mib": 7700,
+    "total_mib": 8192,
+    "cpus": 8,
+    "phys": 4,
+}
 
 HELP_EXTRA = {
     "kv_resident": (
@@ -1072,6 +1080,8 @@ def cells(full = None):
         for vram in (8, 12, 16):
             add(group, "muse_glimmer_q4kxl", vram, 4, 64, "fit_draft")
     add("cuda-linux", "muse_glimmer_q4kxl", 12, 4, 64, "fit_draft_off")
+    add("cuda-linux", "muse_glimmer_q4kxl", 12, 4, 64, "rtx3080ti_few_cores")
+    add("cuda-linux", "muse_glimmer_q4kxl", 8, 4, 64, "rtx3070_few_cores")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 64, "mtp_q8proj")
     for vram in (12, 16, 24, 32, 48):
         for profile in ("px_lib", "px_lib_off", "px_lib_user", "px_lib_txt"):
@@ -1236,22 +1246,46 @@ def load_manifest():
         return json.load(f)
 
 
-def materialize(dest):
+def _root(rel):
+    return rel.split("/")[0]
+
+
+def roots_of(cells):
+    models = load_manifest()["models"]
+    return {_root(models[cell["model"]]["weights"][0]) for cell in cells}
+
+
+def materialize(dest, cells = None):
     manifest = load_manifest()
     sys.path.insert(0, TESTS)
     from _sparse_file import extend_sparse  # noqa: E402
 
-    with gzip.open(os.path.join(FIXTURES, "headers.tar.gz")) as gz:
-        data = gz.read()
-    with tarfile.open(fileobj = io.BytesIO(data)) as tar:
-        for member in tar.getmembers():
-            rel = member.name
-            path = os.path.join(dest, rel)
-            os.makedirs(os.path.dirname(path), exist_ok = True)
-            with open(path, "wb") as f:
-                f.write(tar.extractfile(member).read())
-                extend_sparse(f, manifest["files"][rel]["size"])
+    roots = {_root(rel) for rel in manifest["files"]}
+    if cells is not None:
+        roots = {r for r in roots_of(cells) if not os.path.exists(os.path.join(dest, r))}
+        if not roots:
+            return manifest
+    tar = _headers()
+    for member in tar.getmembers():
+        rel = member.name
+        if _root(rel) not in roots:
+            continue
+        path = os.path.join(dest, rel)
+        os.makedirs(os.path.dirname(path), exist_ok = True)
+        with open(path, "wb") as f:
+            f.write(tar.extractfile(member).read())
+            extend_sparse(f, manifest["files"][rel]["size"])
     return manifest
+
+
+@functools.cache
+def _headers():
+    """Unnamed temp file: 195 MB is too much to hold in memory."""
+    data = tempfile.TemporaryFile()
+    with gzip.open(os.path.join(FIXTURES, "headers.tar.gz")) as gz:
+        shutil.copyfileobj(gz, data, 1 << 20)
+    data.seek(0)
+    return tarfile.open(fileobj = data)
 
 
 def _parse_header(path):
@@ -1678,7 +1712,7 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     _set_tools(group, workdir)
     studio = _import_studio(os.path.join(workdir, "home", "hf"))
     _log_to(workdir)
-    _prime_headers(studio, models_dir, load_manifest()["files"] if group_cells else ())
+    _prime_headers(studio, models_dir, _files_of(group_cells))
     _pretend_system(group)
     _warm(group_cells, models_dir, workdir, studio)
     return _run_cells(group_cells, models_dir, workdir, jobs, studio)
@@ -1747,13 +1781,23 @@ def _import_studio(hf_home):
     )
 
 
+def _files_of(cells):
+    roots = roots_of(cells)
+    return [rel for rel in load_manifest()["files"] if _root(rel) in roots]
+
+
 def _prime_headers(studio, models_dir, files):
     L, B = studio[3], studio[-1]
     # Parse fixture headers here: the audio.cpp probe memoises per file and forks inherit it.
     from core.inference import audio_cpp_models
 
     from utils.models import gguf_metadata
+    from utils.native_parts import gguf_constants
 
+    gguf_constants()
+    studio[7](model_path = "model")
+    # Fixtures are never rewritten, so freshly unpacked ones can be remembered.
+    gguf_metadata._WALK_MEMO_SETTLE_NS = -(1 << 62)
     for rel in files:
         audio_cpp_models.read_local_header(os.path.join(models_dir, rel))
         gguf_metadata.read_gguf_general_metadata(os.path.join(models_dir, rel))
@@ -1763,6 +1807,7 @@ def _prime_headers(studio, models_dir, files):
         if rel.endswith(".gguf"):
             try:
                 probe._read_gguf_metadata(os.path.join(models_dir, rel))
+                probe._effective_chat_template(None)
             except Exception:  # noqa: BLE001
                 pass
     L._GGUF_METADATA_LOGGED.clear()
@@ -1840,21 +1885,28 @@ def _fork_cell(cell, models_dir, out, studio):
 
 
 def _hand_over_patterns(out):
+    from utils.binary_scan import _plans
+
     new = [key[1:] for key in getattr(re, "_cache", ()) if key not in _KNOWN_PATTERNS]
-    if new:
+    plans = [key for key in _plans if key not in _KNOWN_PATTERNS]
+    if new or plans:
         with open(out + ".re", "wb") as f:
-            pickle.dump(new, f)
+            pickle.dump((new, plans), f)
 
 
 def _take_patterns(out):
     try:
         with open(out + ".re", "rb") as f:
-            new = pickle.load(f)
+            new, plans = pickle.load(f)
     except OSError:
         return
+    from utils import binary_scan
+
     for pattern, flags in new:
         re.compile(pattern, flags)
-    _KNOWN_PATTERNS.update(getattr(re, "_cache", ()))
+    for kind, pattern, flags in plans:
+        binary_scan._plan(kind, re.compile(pattern, flags))
+    _KNOWN_PATTERNS.update(getattr(re, "_cache", ()), binary_scan._plans)
 
 
 _KNOWN_PATTERNS = set()
@@ -1965,8 +2017,13 @@ def _move_home(old, new):
 
 def _lane(run, lane, models_dir, tokens, queue, studio):
     _move_home(os.path.join(run["workdir"], "home"), os.path.join(run["workdir"], f"home{lane}"))
+    from storage import studio_db
+    from utils import binary_scan
+
+    studio_db.get_connection().close()
     re._MAXCACHE = 1 << 14  # so no inherited pattern is evicted
     _KNOWN_PATTERNS.update(getattr(re, "_cache", ()))
+    _KNOWN_PATTERNS.update(binary_scan._plans)
     while True:
         token = os.read(tokens[0], 1)
         try:
@@ -2038,15 +2095,7 @@ def serve(spec):
             for name in at_import & {*run["env"], *first["env"]}
         )
     ]
-    manifest = load_manifest()
-    roots = {
-        manifest["models"][cell["model"]]["weights"][0].split("/")[0]
-        for run in runs
-        for cell in run["cells"]
-    }
-    _prime_headers(
-        studio, models_dir, [rel for rel in manifest["files"] if rel.split("/")[0] in roots]
-    )
+    _prime_headers(studio, models_dir, _files_of([cell for run in runs for cell in run["cells"]]))
     tokens = os.pipe()
     os.write(tokens[1], b"." * jobs)
     _reap(
@@ -2059,14 +2108,29 @@ def serve(spec):
     return [run["name"] for run in spec["runs"] if run not in runs]
 
 
+def _library_load_key(args, pa, kw):
+    if pa or not isinstance(args, (list, tuple)) or str(args[0]) != sys.executable:
+        return None
+    if not any("ctypes.CDLL(sys.argv[1], os.RTLD_NOW)" in str(a) for a in args):
+        return None
+    library = str(args[-1])
+    if not library.startswith(_TOOL_ROOT + os.sep) or kw.get("env") is None:
+        return None
+    st = os.stat(library)
+    file = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    loader = sorted((k, v) for k, v in kw["env"].items() if k.startswith(("LD_", "GLIBC_")))
+    rest = sorted((k, v) for k, v in kw.items() if k != "env")
+    return repr(([str(a) for a in args], file, loader, rest))
+
+
 def _fake_tool_run(real_run, args, pa, kw):
     """Fake-tool output depends only on argv, kwargs and FAKE_* variables, so memoising is safe."""
     import subprocess as sp
 
     env = kw.get("env")
     env = os.environ if env is None else env
-    key = None
-    if isinstance(args, (list, tuple)) and args and not pa:
+    key = _library_load_key(args, pa, kw)
+    if key is None and isinstance(args, (list, tuple)) and args and not pa:
         exe = str(args[0])
         if os.sep not in exe:
             # Manual PATH lookup: shutil.which follows the spoofed sys.platform.
@@ -3202,12 +3266,11 @@ def plan_variants(
 ):
     workdir = str(workdir)
     models_dir = os.path.join(workdir, "models")
-    if not os.path.exists(models_dir):
-        materialize(models_dir)
     runs = [
         ([cell_from_id(c) if isinstance(c, str) else c for c in cids], env, dict(*harness_env))
         for cids, env, *harness_env in variants
     ]
+    materialize(models_dir, [cell for run_cells, *_ in runs for cell in run_cells])
     own = re.compile(re.escape(workdir) + r"/(?!models/)[^/]+(/home)?[0-9]*")
     out = []
     for results in run_plans(runs, models_dir, workdir, usable_cpus(), profiles):
