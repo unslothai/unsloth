@@ -64,3 +64,29 @@ def test_picked_dflash_without_small_mmproj_sibling_pins_bf16_projector_like_aut
     small_cid = "cuda-linux|muse_glimmer_q4kxl|v24|g4|r64|picked_with_small"
     assert on[small_cid][2] == off[small_cid][2]
     assert "--no-mmproj-offload" not in on[small_cid][2]
+
+
+@linux
+def test_projector_stays_on_the_gpu_when_the_cpu_would_not_double_the_context(tmp_path):
+    hide = ("*mmproj*Q8_0.gguf", "*mmproj*Q4_K_M.gguf")
+    profiles = {
+        "mtp": {"spec": "mtp", "n_parallel": 4, "hide": hide},
+        "mtp_2100": {"spec": "mtp", "n_parallel": 4, "vram_used_mib": 2100, "hide": hide},
+        "mtp_2800": {"spec": "mtp", "n_parallel": 4, "vram_used_mib": 2800, "hide": hide},
+        "dflash_2100": {"spec": "dflash", "n_parallel": 4, "vram_used_mib": 2100, "hide": hide},
+    }
+    ids = [
+        "cuda-linux|gemma4_12b_q4kxl|v12|g4|r64|mtp",
+        "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|mtp_2100",
+        "cuda-linux|qwen36_35b_a3b_mtp_q4kxl|v32|g4|r64|mtp_2800",
+        "cuda-linux|qwen38_27b_q4kxl|v24|g4|r64|dflash_2100",
+    ]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    off, on = H.plan_variants(
+        tmp_path / "plans",
+        [(ids, {_SWITCH: "0"}, release), (ids, {}, release)],
+        profiles,
+    )
+    for cid in ids:
+        assert _ctx_kv_cpu(on[cid]) == _ctx_kv_cpu(off[cid])
+        assert "--no-mmproj-offload" not in on[cid][2]
