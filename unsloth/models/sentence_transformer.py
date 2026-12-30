@@ -601,6 +601,8 @@ def _adapter_base_loader(
 ):
     from peft import PeftModel
     from transformers.utils import find_adapter_config_file
+    from .loader import _grow_vocab_for_adapter
+
     with _ADAPTER_LOADER_LOCK:
         original, left_out = AutoModel.from_pretrained, []
         # These versions match no key of a PEFT adapter and leave it untrained, with only a load report.
@@ -629,6 +631,8 @@ def _adapter_base_loader(
                 return original(name, *args, **kwargs)
             kwargs.pop("revision", None)
             model = original(base, *args, **kwargs)
+            if _grow_vocab_for_adapter(model, name, **hub_kwargs):
+                model._need_to_train_embeddings = True
             if trainable:
                 left_out.append(name)
             else:
@@ -739,6 +743,11 @@ def _continue_from_adapter(get_peft_model):
         for key in ("r", "lora_alpha", "lora_dropout", "bias", "use_rslora", "use_dora"):
             if (getattr(config, key, None) or None) != (wanted[key] or None):
                 _refuse_other_lora(f"{key} is {getattr(config, key, None)}, not {wanted[key]}")
+        if wanted["modules_to_save"] is None:
+            # Not named, so the adapter has it because of new tokens. A vocabulary with spare rows does not grow at load.
+            table = getattr(encoder.get_input_embeddings(), "modules_to_save", ())
+            if name in table:
+                encoder.get_base_model()._need_to_train_embeddings = True
         state = get_peft_model_state_dict(encoder, adapter_name = name)
         state = {k: v.detach().clone() for k, v in state.items()}
         dtypes = {n: p.dtype for n, p in encoder.named_parameters()}

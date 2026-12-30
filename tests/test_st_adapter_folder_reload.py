@@ -276,6 +276,51 @@ def test_a_refused_get_peft_model_keeps_float32_adapters(base_dir, tmp_path, dty
         torch.testing.assert_close(after[name], before[name], atol = 0, rtol = 0)
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("spare_rows", [0, 4])
+def test_a_trained_new_token_loads_again(base_dir, tmp_path, dtype, spare_rows):
+    from unsloth import add_new_tokens
+
+    def load(path):
+        return FastSentenceTransformer.from_pretrained(path, dtype = dtype, device_map = "cpu")
+
+    model = load(base_dir)
+    encoder = model[0].auto_model
+    encoder.resize_token_embeddings(len(model.tokenizer) + spare_rows)
+    encoder.save_pretrained(base_dir)
+    model = load(base_dir)
+    add_new_tokens(model[0].auto_model, model.tokenizer, ["blue"])
+    model = _fill(_add_lora(model))
+    table = model[0].auto_model.get_input_embeddings().weight
+    assert table.dtype == torch.float32 and table.requires_grad
+    with torch.no_grad():
+        table[model.tokenizer.convert_tokens_to_ids("blue")] += 1
+
+    folder = str(tmp_path / "lora")
+    model.save_pretrained(folder)
+    text = ["a blue square"]
+    want = model.encode(text)
+    again = load(folder)
+    assert abs(again.encode(text) - want).max() < 1e-3
+    again = _add_lora(again)
+    table = again[0].auto_model.get_input_embeddings().weight
+    assert table.dtype == torch.float32 and table.requires_grad
+    assert abs(again.encode(text) - want).max() < 1e-3
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_a_named_embedding_without_new_tokens(base_dir, dtype):
+    model = _load(base_dir)
+    model[0].auto_model.to(dtype)
+    model = FastSentenceTransformer.get_peft_model(
+        model, target_modules = ["query"], modules_to_save = ["word_embeddings"]
+    )
+    # float16 always trains in float32 (GradScaler).
+    want = torch.float32 if dtype == torch.float16 else dtype
+    assert model[0].auto_model.get_input_embeddings().weight.dtype == want
+    assert _encode(model).isfinite().all()
+
+
 def test_get_peft_model_refuses_several_adapters(base_dir):
     model = _trained(base_dir)
     encoder = model[0].auto_model

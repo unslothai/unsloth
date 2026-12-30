@@ -7530,7 +7530,9 @@ class FastBaseModel:
             and finetune_language_layers
             and getattr(model, "vllm_engine", None) is None
         ):
-            modules_to_save, _tie = _modules_for_new_tokens(model, modules_to_save)
+            modules_to_save, _tie = _modules_for_new_tokens(
+                model, modules_to_save, ensure_weight_tying
+            )
         ensure_weight_tying = (_tie and ensure_weight_tying is None) or _effective_weight_tying(
             model,
             modules_to_save,
@@ -8088,7 +8090,11 @@ class FastBaseModel:
         )
         from .llama import _match_promoted_copies
 
-        _match_promoted_copies(model)
+        _embedding_name, _, _has_lm_head = _own_embedding_names(model)
+        _other_names = _embedding_name is not None and not _has_lm_head
+        _match_promoted_copies(model, with_head = _other_names)
+        if _other_names:
+            _keep_embedding_output_dtype(model)
         freeze_peft_variant_weights(model)
         if full_finetuning:
             # prepare_model_for_training re-enabled every parameter, a kept wrapper's siblings too.

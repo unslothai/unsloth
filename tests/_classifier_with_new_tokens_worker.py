@@ -152,3 +152,36 @@ def test_a_language_model_with_other_names_trains_its_new_token(name, tied, tmp_
     model = _train_a_new_token(repo, "AutoModelForCausalLM", tmp_path)
     head, embedding = model.get_output_embeddings().weight, model.get_input_embeddings().weight
     assert head.requires_grad and torch.equal(head, embedding) == tied
+
+
+@pytest.mark.parametrize(
+    "name, kind, options",
+    [
+        ("ModernBertModel", "AutoModelForSequenceClassification", {"task_type": "SEQ_CLS"}),
+        ("BertForMaskedLM", "AutoModelForMaskedLM", {}),
+        ("BertForMaskedLM", "AutoModelForMaskedLM", {"ensure_weight_tying": False}),
+    ],
+)
+def test_a_float16_model_with_a_new_token_runs_without_autocast(name, kind, options):
+    import transformers
+    from unsloth import FastModel, add_new_tokens
+
+    model, tokenizer = FastModel.from_pretrained(
+        f"hf-internal-testing/tiny-random-{name}",
+        max_seq_length = 64,
+        dtype = torch.float16,
+        load_in_4bit = False,
+        auto_model = getattr(transformers, kind),
+        device_map = {"": "cpu"},
+        use_gradient_checkpointing = False,
+    )
+    add_new_tokens(model, tokenizer, [TOKEN])
+    model = FastModel.get_peft_model(model, r = 4, use_gradient_checkpointing = False, **options)
+    assert model.get_input_embeddings().weight.dtype == torch.float32
+    with torch.no_grad():
+        logits = model.eval()(**tokenizer([TOKEN], return_tensors = "pt")).logits
+    assert logits.isfinite().all()
+    head = model.get_output_embeddings()
+    if head is not None:
+        tied = head.weight is model.get_input_embeddings().weight
+        assert head.weight.requires_grad and tied == ("ensure_weight_tying" not in options)

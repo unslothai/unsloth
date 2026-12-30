@@ -143,6 +143,7 @@ __all__ = [
     "_own_embedding_names",
     "_modules_for_new_tokens",
     "_save_new_tokens",
+    "_keep_embedding_output_dtype",
     "_train_embedding_in_float32",
     "_drop_tied_output_module",
     "_cover_untied_new_token_rows",
@@ -19270,8 +19271,11 @@ def _embedding_leaves(names):
 def _own_embedding_names(model):
     """Paths of the input embedding and the head where a model has neither `embed_tokens` nor `lm_head`:
     BERT says word_embeddings, ModernBERT tok_embeddings, GPT-NeoX embed_in and embed_out. None = the usual name."""
-    names = {id(module): name for name, module in model.named_modules()}
-    leaves = {name.rsplit(".", 1)[-1] for name in names.values()}
+    names, leaves = {}, set()
+    # T5 also has its `shared` table as encoder.embed_tokens.
+    for name, module in model.named_modules(remove_duplicate = False):
+        names.setdefault(id(module), name)
+        leaves.add(name.rsplit(".", 1)[-1])
 
     def path(getter, usual):
         if usual in leaves:
@@ -19288,7 +19292,11 @@ def _own_embedding_names(model):
     )
 
 
-def _modules_for_new_tokens(model, modules_to_save):
+def _modules_for_new_tokens(
+    model,
+    modules_to_save,
+    ensure_weight_tying = None,
+):
     """`modules_to_save` with what it misses to train new tokens, and whether PEFT must tie the head to the embedding."""
     if modules_to_save is None:
         modules_to_save = []
@@ -19299,8 +19307,8 @@ def _modules_for_new_tokens(model, modules_to_save):
     heads = ["lm_head"] if usual_head else [head] if head else []
     tie = None
     if embedding is None:
-        names = ["embed_tokens", *heads]
-    elif heads and _model_ties_embeddings(model):
+        names = ["embed_tokens", *(heads or ["lm_head"])]
+    elif heads and ensure_weight_tying is not False and _model_ties_embeddings(model):
         # PEFT rebuilds the head from the embedding, but only if the list has the usual name too.
         names, tie = [embedding, "embed_tokens"], "lm_head" not in saved or None
     else:
@@ -19330,17 +19338,34 @@ def _save_new_tokens(
     return _modules_for_new_tokens(model, modules_to_save)[0]
 
 
-def _train_embedding_in_float32(model):
-    """Small updates vanish in a 16-bit table. Its rows reach the model in the model's own precision."""
+def _cast_to_frozen_dtype(module, args, output):
+    return output.to(module.original_module.weight.dtype)
+
+
+def _keep_embedding_output_dtype(model):
+    """Without autocast, the 16-bit layers behind a table trained in float32 refuse its rows."""
     from peft.utils.other import ModulesToSaveWrapper
 
     embedding = model.get_input_embeddings()
-    if not isinstance(embedding, ModulesToSaveWrapper):
-        return
-    dtype = embedding.original_module.weight.dtype
-    if dtype in (torch.float16, torch.bfloat16):
+    if (
+        isinstance(embedding, ModulesToSaveWrapper)
+        and embedding.original_module.weight.dtype in (torch.float16, torch.bfloat16)
+        and any(copy.weight.dtype == torch.float32 for copy in embedding.modules_to_save.values())
+        and _cast_to_frozen_dtype not in embedding._forward_hooks.values()
+    ):
+        embedding.register_forward_hook(_cast_to_frozen_dtype)
+
+
+def _train_embedding_in_float32(model):
+    """Small updates of new tokens vanish in a 16-bit table."""
+    from peft.utils.other import ModulesToSaveWrapper
+
+    embedding = model.get_input_embeddings()
+    if isinstance(embedding, ModulesToSaveWrapper) and getattr(
+        model.get_base_model(), "_need_to_train_embeddings", False
+    ):
         embedding.modules_to_save.to(torch.float32)
-        embedding.register_forward_hook(lambda module, args, output: output.to(dtype))
+    _keep_embedding_output_dtype(model)
 
 
 def _vllm_unmovable_embedding_modules(model, target_modules):

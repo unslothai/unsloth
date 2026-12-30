@@ -978,7 +978,7 @@ def _replay_added_rows(model, gguf_load = False):
 
 def _grow_vocab_for_adapter(model, adapter_name, **hub_kwargs):
     """An adapter with added tokens has more rows than its base, which PeftModel refuses to load (#1215)."""
-    rows = _adapter_vocab_rows(adapter_name, model, **hub_kwargs)
+    rows = _adapter_vocab_rows(adapter_name, model = model, **hub_kwargs)
     trained_rows_only = rows is None
     if trained_rows_only:
         rows = _adapter_token_rows(adapter_name, **hub_kwargs)
