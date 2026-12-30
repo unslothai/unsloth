@@ -573,6 +573,26 @@ def test_a_fastwan_file_renders_with_its_three_trained_steps(engine, pick):
         assert "--negative-prompt" not in sent and ("--init-img" in sent) is bool(asked)
 
 
+def test_a_renamed_fastwan_file_is_known_by_its_weights(engine, monkeypatch):
+    from core.inference import video_dmd
+
+    assert engine.load(WAN5B)["defaults"]["fixed_recipe"] is False
+    read = []
+    monkeypatch.setattr(
+        video_dmd,
+        "gguf_student_identifier",
+        lambda path: read.append(os.path.basename(path)) or "fastwan2.2-ti2v-5b",
+    )
+    defaults = engine.load(WAN5B)["defaults"]
+    assert read == [WAN5B[1]]
+    assert (defaults["steps"], defaults["guidance"], defaults["fixed_recipe"]) == (3, 1.0, True)
+    clip = engine.backend.generate(
+        prompt = "x", width = 64, height = 64, num_frames = 5, steps = 20, guidance = 5.0
+    )
+    assert (clip["steps"], clip["guidance"]) == (3, 1.0)
+    assert _opts(engine.argv()[-1], "--sampling-method", "--steps") == ["lcm", "3"]
+
+
 def test_the_picked_gpu_renders(engine, monkeypatch):
     from core.inference import sd_cpp_backend
 

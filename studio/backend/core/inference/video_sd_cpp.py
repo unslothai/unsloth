@@ -564,6 +564,10 @@ def run_load(
         server_slot = _server_slot(binary, model_files, upscaler, device, gpu_ordinal),
     )
     policy = "model" if mode == "low_vram" and flags else "group" if flags else "none"
+    variant_id = None
+    if fam.name == "wan2.2-ti2v-5b":
+        from .video_dmd import gguf_student_identifier
+        variant_id = gguf_student_identifier(paths["diffusion_model"])
 
     backend._enter_load_assembly(token, cancel_event)
     with backend._lock:
@@ -589,6 +593,7 @@ def run_load(
                     kind = "gguf",
                     engine = "sd_cpp",
                     gguf_filename = gguf_filename or Path(repo_id).name,
+                    variant_id = variant_id,
                     offload_policy = policy,
                     vae_tiling = "--vae-tiling" in flags,
                     memory_mode = mode,

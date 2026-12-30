@@ -83,6 +83,46 @@ def test_the_gguf_files_of_the_5b_student_load_with_its_recipe(repo, filename):
         assert vf.default_video_generation_params(name, family = fam.name) == (3, 1.0)
 
 
+@pytest.mark.parametrize("kind", ["F32", "F16", "BF16"])
+def test_the_student_is_known_by_its_weights_under_any_file_name(tmp_path, monkeypatch, kind):
+    import hashlib
+
+    gguf = pytest.importorskip("gguf")
+    np = pytest.importorskip("numpy")
+    from types import SimpleNamespace
+
+    from core.inference import video_dmd
+    from core.inference.video import _generation_defaults
+
+    bias = np.linspace(-0.5, 0.5, 192, dtype = np.float32)
+    bits = (bias.view(np.uint32) >> 16).astype(np.uint16)
+    bias = (bits.astype(np.uint32) << 16).view(np.float32)
+    monkeypatch.setattr(
+        video_dmd, "_FASTWAN22_5B_HEAD_BIAS", hashlib.sha256(bits.tobytes()).hexdigest()[:16]
+    )
+
+    def write(name, values):
+        path = tmp_path / name
+        dtype = gguf.GGMLQuantizationType[kind]
+        writer = gguf.GGUFWriter(str(path), "wan")
+        writer.add_tensor("head.head.bias", gguf.quants.quantize(values, dtype), raw_dtype = dtype)
+        writer.write_header_to_file()
+        writer.write_kv_data_to_file()
+        writer.write_tensors_to_file()
+        writer.close()
+        return path
+
+    student = video_dmd.gguf_student_identifier(write("clips.gguf", bias))
+    assert video_dmd.dmd_timesteps(student, "clips.gguf") == (1000, 757, 522)
+    assert video_dmd.gguf_student_identifier(write("other.gguf", bias * 1.03)) is None
+    assert video_dmd.gguf_student_identifier(tmp_path / "missing.gguf") is None
+    fam = vf.detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+    names = dict(gguf_filename = "clips.gguf", display_repo_id = None, repo_id = "/clips", base_repo = None)
+    for variant, want in ((student, (3, 1.0)), (None, (20, 5.0))):
+        state = SimpleNamespace(family = fam, pipe = None, variant_id = variant, **names)
+        assert _generation_defaults(state) == want
+
+
 def test_base_wan_defaults_unchanged():
     fam = vf.detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers")
     assert vf.default_video_generation_params(
