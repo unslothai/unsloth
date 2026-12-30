@@ -327,7 +327,6 @@ export function startClientPreferencesSync(): () => void {
         for (const section of PENDING_SECTIONS) {
           touched[section] = duringLoad[section] ?? false;
         }
-        // Another tab may already have applied this restore and queued new edits.
         if (localStorage.getItem(restoreKey) !== remote.restoreId) writePending(touched);
       }
       const shared = readPending();
@@ -360,7 +359,6 @@ export function startClientPreferencesSync(): () => void {
         if (value != null && touched[section] !== true) all[section].afterLoad?.(value);
       }
       for (const section of PENDING_SECTIONS) {
-        // A restored account is authoritative even for absent fields.
         if (remote.restoreId) break;
         const value = remote[all[section].field];
         const local = last[section];

@@ -333,9 +333,7 @@ def _keep_current_settings(conn: sqlite3.Connection, current: Path, includes_med
     kept = _copy_local_data(conn, current)
     if not conn.execute("PRAGMA main.table_info(app_settings)").fetchone():
         return
-    # Missing preferences mean defaults after a restore. A browser must not
-    # migrate newer local settings into the restored account, even for an
-    # empty backup. This is staged per account and rolls back with its DB.
+    # Stamp restoreId even for empty backups so browsers reset instead of migrating local prefs.
     from utils.device_sync_settings import CLIENT_PREFERENCES_KEY
 
     row = conn.execute(

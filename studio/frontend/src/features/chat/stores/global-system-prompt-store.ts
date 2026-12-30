@@ -9,8 +9,6 @@ export const GLOBAL_SYSTEM_PROMPT_KEY = "unsloth_global_system_prompt";
 
 export type GlobalSystemPrompt = { systemPrompt: string; systemVariables: string };
 
-// Hydration (including other windows) and confirmed server writes must not
-// enqueue an unconditional PUT of a possibly stale prompt.
 let editing = false;
 export const isEditingGlobalPrompt = () => editing;
 
