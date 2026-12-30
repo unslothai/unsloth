@@ -77,13 +77,25 @@ def _forward_fake_quant_linears():
     return _FORWARD_FAKE_QUANT_LINEARS
 
 
+def _torchao_weight_without_transpose(weight):
+    """torchao INT8 / INT4 weights only multiply through their layer: the fused kernels would transpose them."""
+    ao = sys.modules.get("torchao.utils")
+    base = getattr(ao, "TorchAOBaseTensor", None)
+    return (
+        isinstance(base, type) and isinstance(weight, base) and not isinstance(weight, Float8Tensor)
+    )
+
+
 def _has_activation_fake_quantizer(proj):
     # A plain nn.Linear after merge_and_unload() has no lora_A / lora_B: check the layer itself.
     forward_fake_quant_linears = _forward_fake_quant_linears()
     modules = proj._modules
+    base_layer = modules.get("base_layer", proj)
+    if _torchao_weight_without_transpose(base_layer._parameters.get("weight")):
+        return True
     lora_A, lora_B = modules.get("lora_A"), modules.get("lora_B")
     for module in (
-        modules.get("base_layer", proj),
+        base_layer,
         *(() if lora_A is None else lora_A.values()),
         *(() if lora_B is None else lora_B.values()),
     ):
