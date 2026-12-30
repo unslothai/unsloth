@@ -785,7 +785,7 @@ for (const remember of [true, false]) {
         live().setRememberParamsPerModel(remember);
         openNewChat();
         pickPreset(BUILTIN_PRESETS[0]);
-        useChatRuntimeStore.setState({ paramsByModel: {}, params: DEFAULT_INFERENCE_PARAMS });
+        useChatRuntimeStore.setState({ paramsByModel: {}, params: DEFAULT_INFERENCE_PARAMS, reasoningEnabled: false });
         loaded(A);
         change(before);
         return askThen(id, act, "arrives", id, () => arriveWithThinkingOff(id));
@@ -797,6 +797,19 @@ for (const remember of [true, false]) {
       assert.deepEqual(await answered(() => pickPreset(PIRATE)), own);
     });
   }
+}
+
+for (const changed of [false, true]) {
+  test(`queued questions keep Thinking on when Qwen loads with it off${changed ? " after a preset change" : ""}`, async () => {
+    loaded(A);
+    useChatRuntimeStore.setState({ reasoningEnabled: true });
+    const [first, ...queued] = await askThen(QWEN, () => {
+      if (changed) pickPreset(PIRATE);
+    }, "arrives", QWEN, () => arriveWithThinkingOff(QWEN));
+    const sampling = (p: Params) => [p.temperature, p.topP, p.maxTokens];
+    assert.deepEqual(sampling(first), [0.7, 0.8, 65536]);
+    for (const question of queued) assert.deepEqual(sampling(question), [1, 0.95, 65536]);
+  });
 }
 
 test("a waiting question gets the settings of the third model when that one was picked meanwhile", async () => {
