@@ -330,6 +330,29 @@ def test_missing_weights_keep_huggingface_hubs_own_retries(hub):
     assert hub.slept and hub.seen.count("HEAD vae/model.safetensors") > 2
 
 
+def test_a_config_file_a_load_did_without_is_not_waited_for_again(hub):
+    _refuse(hub)
+    assert _load(hub, optional = ["tokenizer/chat_template.jinja"]).absent and hub.slept
+    again = _load(hub, optional = ["tokenizer/chat_template.jinja"])
+    assert again.seen == [] and hub.slept == [] and again.absent == ["LocalEntryNotFoundError"]
+
+
+@pytest.mark.parametrize("name", ["vae/config.json", "tokenizer/merges.txt"])
+def test_a_missing_config_file_the_model_needs_survives_one_refusal(hub, name):
+    (hub.snapshot / name).parent.mkdir()
+    hub.remote[name] = 4
+    hub.files = (503, {})
+    hub_sleep = hub.slept.append
+
+    def recover(seconds):
+        hub_sleep(seconds)
+        hub.files = (200, {})
+
+    _hub_http.time.sleep = recover
+    assert _load(hub, name).paths == [str(hub.snapshot / name)]
+    assert hub.slept and hub.seen.count(f"HEAD {name}") > 1
+
+
 def test_a_token_typed_in_settings_asks_at_once_and_shares_no_refusal(hub):
     _refuse(hub)
     _load(hub)

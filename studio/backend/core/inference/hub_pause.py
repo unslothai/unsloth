@@ -33,6 +33,7 @@ LISTINGS, FILES = "listings", "files"
 _RESET = re.compile(r"\bt=(\d+)")
 _INDEXES = ("model_index.json", "modular_model_index.json")
 _SMALL = (".json", ".jinja", ".txt")
+_OPTIONAL = "modular_config.json"  # diffusers reads model_index.json without it
 _MAX_KEPT = 256
 
 
@@ -121,6 +122,7 @@ class Load:
         self.model, self.file, self.settings = str(model or ""), file, settings
         self.repos: set[str] = set()
         self.absent: set[str] = set()
+        self.unfetched: set[str] = set()
         self.held = False
         self._here: Optional[bool] = None
         self._kept: Any = ...
@@ -137,7 +139,7 @@ class Load:
             known = set((_finished.get(self.settings) or {}).get("absent", ()))
         kept = {
             "repos": {repo: _repo_state(repo) for repo in repos},
-            "absent": known | self.absent,
+            "absent": known | self.unfetched,
         }
         with _lock:
             _finished.pop(self.settings, None)
@@ -208,7 +210,9 @@ class Load:
         return None
 
     def refused(self, url: str, asked: tuple[str, str, Optional[str]]) -> None:
-        """huggingface_hub would sleep and ask again for a config file that a whole model may simply not have."""
+        """huggingface_hub sleeps and asks again, also for a config file that a whole model may not have.
+
+        Only a load that ends well without the file proves that, except for ``_OPTIONAL``."""
         self.held = True
         repo, revision, name = asked
         folder = _snapshot(repo, revision) if name else None
@@ -216,9 +220,10 @@ class Load:
             folder is not None
             and name.lower().endswith(_SMALL)
             and any((folder / index).is_file() for index in _INDEXES)
-            and (folder / name).parent.is_dir()
         ):
-            self.absent.add(url)
+            self.unfetched.add(url)
+            if name == _OPTIONAL:
+                self.absent.add(url)
 
     @staticmethod
     def _error(what: str) -> Exception:
