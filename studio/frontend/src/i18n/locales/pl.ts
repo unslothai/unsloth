@@ -8800,6 +8800,8 @@ export const pl = {
         "Jeden z kroków porównania się nie powiódł; pozostałe prompty nie zostały wysłane.",
       queueProgress: "Prompt {current} / {total}",
       queuePausedDescription: "Nie udało się wysłać następnego promptu. Wznów kolejkę, aby spróbować ponownie.",
+      messageNotSent: "Wiadomość nie została wysłana",
+      documentFailedDescription: "Nie udało się przetworzyć pliku {name}. Nadal możesz wysłać wiadomość bez niego.",
       messageNotQueued: "Wiadomość nie została dodana do kolejki",
       messageNotQueuedDescription: "Czat lub ustawienia uległy zmianie. Wyślij ją ponownie.",
       queueStartFailed: "Nie udało się uruchomić kolejki promptów",

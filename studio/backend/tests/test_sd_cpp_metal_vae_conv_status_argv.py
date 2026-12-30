@@ -27,7 +27,7 @@ _HELP = (
     "  --conv-direct             on|off|auto or diffusion/vae/controlnet assignments (default: auto)\n"
 )
 _OLD_HELP = "  --diffusion-fa   use flash attention\n"
-GEMM_TAG = "master-982-0518b34-u44c0022"
+GEMM_TAG = "master-982-0518b34-ufd67052"
 _ENV = "UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT"
 
 
