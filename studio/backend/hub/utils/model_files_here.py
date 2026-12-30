@@ -23,6 +23,13 @@ _DENOISER = re.compile(r"^(transformer(_\d)?|unet(_\d)?)/")
 _SCHEMES = ("int8", "fp8", "nvfp4")
 _ADD_ON = re.compile(r"lora|control|adapter|lightning|upscal")
 _QUANTIZED = re.compile(r"fp8|int8|nvfp4|nf4|[48]bit")
+_LTX2_BASE_SETTINGS = {
+    "model_index.json",
+    "scheduler/scheduler_config.json",
+    "text_encoder/config.json",
+    "tokenizer/tokenizer.json",
+    "tokenizer/tokenizer_config.json",
+}
 _SHARD = re.compile(r"-\d{5}-of-(\d{5})$")
 
 
@@ -199,7 +206,11 @@ def _native_files(kind: str, fam: Any, repo_id: str, name: str) -> list[list[_Fi
         if not fam.name.startswith(("ltx", "wan")):
             return []
         try:
-            return [[_file(item.repo, item.filename)] for item in native_files(fam, repo_id, name)]
+            return [
+                [_file(item.repo, item.filename)]
+                for item in native_files(fam, repo_id, name)
+                if not item.role.endswith("diffusion_model")
+            ]
         except ValueError:
             return []
     from core.inference.diffusion_families import (
@@ -353,6 +364,11 @@ class ModelFilesHere:
                 ]
                 if shards and not _whole_weights(shards):
                     filled.discard("text_encoder")
+            if not any(
+                _LTX2_BASE_SETTINGS <= self.files(base).keys()
+                for base in _bases(kind, fam, repo_id, name)
+            ):
+                filled.discard("text_encoder")
             extras = self.files(LTX23_EXTRAS_REPO)
             parts = self._ltx23_parts(repo_id, name, own)
             lacking = [part for part in parts if part not in extras]

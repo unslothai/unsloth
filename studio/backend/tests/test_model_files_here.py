@@ -394,6 +394,16 @@ def one_file(tmp_path, repos: dict[str, dict[str, int]], repo: str):
     return here.one_file_model(repo, found[repo])
 
 
+LTX2_SETTINGS = dict.fromkeys(
+    (
+        "model_index.json",
+        "scheduler/scheduler_config.json",
+        "text_encoder/config.json",
+        "tokenizer/tokenizer.json",
+        "tokenizer/tokenizer_config.json",
+    ),
+    0,
+)
 LTX25_PARTS = {
     "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors": 26_000,
     "vae/ltx-2.5-video-vae-conv-bf16.safetensors": 1_400,
@@ -402,18 +412,40 @@ LTX25_PARTS = {
 }
 
 
+def test_a_copy_of_the_ltx25_file_in_another_cache_is_not_counted(tmp_path):
+    repo = "Lightricks/LTX-2.5"
+    dit = "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors"
+    copies = [repository(repo, {dit: 42_000}, tmp_path / n) for n in ("a", "b")]
+    for n, copy in zip("ab", copies):
+        blob = copy.revisions[0].files[0]
+        blob.blob_path = tmp_path / f"{n}.bin"
+        blob.blob_path.write_bytes(b"x")
+    parts = repository("unsloth/LTX-2.5-GGUF", LTX25_PARTS, tmp_path)
+    here = ModelFilesHere([SimpleNamespace(repos = [*copies, parts])])
+    assert [here.one_file_model(repo, copy) for copy in copies] == [(42_000, 28_600, ())] * 2
+
+
 def test_a_one_file_repository_has_the_size_of_all_it_loads(tmp_path, monkeypatch):
     from hub.utils import model_files_here
 
     monkeypatch.setattr(model_files_here, "_ltx23_parts_lacking", lambda *_a: ())
     full, fp8 = "ltx-2.3-22b-distilled.safetensors", "LTX-2.3-FP8.safetensors"
-    encoder = {"unsloth/LTX-2-FP8": {"LTX-2-text_encoder-FP8.safetensors": 15_000}}
+    weight = {"LTX-2-text_encoder-FP8.safetensors": 15_000}
+    encoder = {"unsloth/LTX-2-FP8": {**weight, **LTX2_SETTINGS}}
+    for left_out in LTX2_SETTINGS:
+        some = {name: 0 for name in LTX2_SETTINGS if name != left_out}
+        found = {"Lightricks/LTX-2.3": {full: 46_000}, "unsloth/LTX-2-FP8": {**weight, **some}}
+        size = (46_000, 15_000, ("text_encoder",))
+        assert one_file(tmp_path, found, "Lightricks/LTX-2.3") == size
     for repo in ("Lightricks/LTX-2.3", "unsloth/LTX-2.3-FP8"):
         assert one_file(tmp_path, {repo: {full: 46_000}, **encoder}, repo) == (46_000, 15_000, ())
         assert one_file(tmp_path, {repo: {full: 46_000}}, repo) == (0, 0, ("text_encoder",))
     shards = {f"text_encoder/m-0000{n}-of-00002.safetensors": 13_000 for n in (1, 2)}
     for here, missing in ((shards, ()), (dict([*shards.items()][:1]), ("text_encoder",))):
-        found = {"Lightricks/LTX-2.3": {full: 46_000}, "Lightricks/LTX-2": here}
+        found = {
+            "Lightricks/LTX-2.3": {full: 46_000},
+            "Lightricks/LTX-2": {**here, **LTX2_SETTINGS},
+        }
         size = (46_000, sum(here.values()), missing)
         assert one_file(tmp_path, found, "Lightricks/LTX-2.3") == size
     hosted = "unsloth/LTX-2.3-FP8"
@@ -483,7 +515,9 @@ def test_the_list_gives_a_one_file_repository_its_full_size(tmp_path, monkeypatc
         (tmp_path / "disk").mkdir()
         hub.symlink_to(tmp_path / "disk", target_is_directory = True)
     folder = hub_folder(hub, "Lightricks/LTX-2.3", {name: 460})
-    hub_folder(hub, "unsloth/LTX-2-FP8", {"LTX-2-text_encoder-FP8.safetensors": 150})
+    hub_folder(
+        hub, "unsloth/LTX-2-FP8", {"LTX-2-text_encoder-FP8.safetensors": 150, **LTX2_SETTINGS}
+    )
     (own / "LTX-2.3").mkdir(parents = True)
     (own / "LTX-2.3" / name).write_bytes(bytes(460))
     monkeypatch.setattr(inventory_scan, "all_hf_cache_scans", lambda: [scan_cache_dir(hub)])
