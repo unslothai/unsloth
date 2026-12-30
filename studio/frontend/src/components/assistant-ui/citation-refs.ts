@@ -229,8 +229,9 @@ const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{Sc}(?!\s?\p{N})|\p{L}+)?/gu;
 
 /** "45 API calls" does not give a price of $45, nor the other way round. */
 const SIGN = /\p{Sc}/u;
-const CURRENCY = /\p{Sc}\s?\p{N}|\p{N}\s?\p{Sc}|\b(?:usd|eur|gbp|dollars?|euros?)\b/iu;
-const MONEY = /\p{Sc}|\b(?:usd|eur|gbp|dollar|euro|pound|pric|cost|fee|rate|pa(?:y|id)|charge|bill|earn)/iu;
+const CURRENCY =
+  /\p{Sc}\s?\p{N}|\p{N}\s?\p{Sc}|\b(?:usd|eur|gbp|jpy|cny|inr|krw|cad|aud|nzd|sgd|hkd|chf|sek|nok|dkk|pln|brl|mxn|dollars?|euros?|yen|yuan|rupees?|francs?|pesos?)\b/iu;
+const MONEY = /\p{Sc}|\b(?:pound|pric|cost|fee|rate|pa(?:y|id)|charge|bill|earn)/iu;
 
 /** $540 per year does not contradict $45 per month. */
 const PERIODS = [/\b(?:year|annual)/i, /\bmonth/i, /\bweek/i, /\bda(?:y|ily)/i, /\bhour/i, /\bminute/i, /\bper.second/i, /\bquarter/i];
@@ -323,7 +324,7 @@ function givesTo(claim: string, wanted: readonly string[]): (sentence: IndexedSe
   return ({ sentence, found, amounts }) => {
     const before = amounts().before(amount);
     if (!before) return false;
-    if (price ? !MONEY.test(sentence) : amounts().units.every((unit) => SIGN.test(unit))) return false;
+    if (price ? !MONEY.test(sentence) && !CURRENCY.test(sentence) : amounts().units.every((unit) => SIGN.test(unit))) return false;
     if (found.has(name[0]!) || REFERS_BACK.test(sentence)) return true;
     if (owner.includes(singular(amounts().subject[0] ?? ""))) return true;
     // "Family plan" stands where the claim has "Basic plan".
