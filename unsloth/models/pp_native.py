@@ -3817,10 +3817,12 @@ class PipelineParallel:
         if group is None:
             group, room = self.group, True
             held = self.num_stages + 1 if first else 2
+            from ..out_of_memory import out_of_memory_errors
+
             need = held * (max(most for _, most, _ in plans) + (1 << 20))
             try:
                 torch.empty(need, dtype = torch.uint8, device = self.device)
-            except torch.OutOfMemoryError:
+            except out_of_memory_errors():
                 room = False
             if not self._every_stage(room):
                 raise _LoraNotSaved(

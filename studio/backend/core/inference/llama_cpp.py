@@ -6859,6 +6859,11 @@ class _AsAutoTry(NamedTuple):
     keep_batch: int = 0
     keep_depth: int = 0
     keep_kv_type: str = ""
+    # Fewer chats than Auto starts, and the context that all of Auto's together have.
+    keep_slots: int = 0
+    floor_ctx: int = 0
+    # The share of the experts on the card that Auto's launch has.
+    floor_experts: float = 0.0
 
 
 class _AsAutoPlan(Exception):
@@ -6910,12 +6915,13 @@ class _AsAutoPlan(Exception):
             )
         )
 
-    def _keeps_beside(self, auto: _LaunchFacts) -> Optional[_AsAutoTry]:
+    def _keeps_beside(self, auto: _LaunchFacts, ctx: int) -> Optional[_AsAutoTry]:
         now, own = self.now, self.own
         if (
             now.keep_batch
             or now.keep_depth
             or now.keep_kv_type
+            or now.keep_slots
             or _env_switch_off(_AS_AUTO_KEEP_ENV)
         ):
             return None
@@ -6927,6 +6933,17 @@ class _AsAutoPlan(Exception):
             and (now.blank_ubatch or auto.ubatch == own.ubatch)
         ):
             kept["batch"] = "2048"
+        # One chat ended at the shortest context, for a larger expert cache, although two would share a longer one.
+        if (
+            now.auto_slots
+            and ctx <= 0
+            and own.ctx == _REASONING_SLOT_CTX_FLOOR * own.slots < auto.ctx
+            and own.slots < auto.slots
+            and not own.resident
+        ):
+            kept["slots"] = str(own.slots)
+            if auto.kv_types == ("q8_0", "q8_0") and own.kv_types == ("f16", "f16"):
+                kept["kv"] = "q8_0"
         return (
             now._replace(
                 keep_batch = int(kept.get("batch", 0)),
@@ -6934,6 +6951,9 @@ class _AsAutoPlan(Exception):
                 keep_kv_type = kept.get("kv", ""),
                 # RTX 3060, Qwen4 at 131,072: the 2048 that Studio picks for q8_0 takes 200 MiB more than Auto's 1536.
                 ubatch_cap = auto.ubatch if "kv" in kept else now.ubatch_cap,
+                keep_slots = int(kept.get("slots", 0)),
+                floor_ctx = auto.ctx if "slots" in kept else 0,
+                floor_experts = auto.experts if "slots" in kept else 0.0,
             )
             if kept
             else None
@@ -6988,11 +7008,18 @@ class _AsAutoPlan(Exception):
         same = ctx <= 0 or auto.ctx == ctx
         same_kv = not kv_type or auto.kv_types == (kv_type, kv_type)
         rest = self.tries[1:]
-        beside = self._keeps_beside(auto)
+        beside = self._keeps_beside(auto, ctx)
         if beside is not None:
             raise self.again(tries = (beside, *rest))
+        if self.now.keep_slots and _AS_AUTO_MORE_EXPERTS * auto.experts < self.now.floor_experts:
+            raise self.again(tries = rest)
         keeps = self.now.keep_batch or self.now.keep_depth or self.now.keep_kv_type
-        if keeps and not self.now.own_settings and auto.same_server(own):
+        if (
+            keeps
+            and not self.now.keep_slots
+            and not self.now.own_settings
+            and auto.same_server(own)
+        ):
             raise self.again(tries = rest)
         # A batch size alone names no micro-batch, although it can cap one.
         named_ubatch = (self.now.auto_batch and not self.now.blank_ubatch) or _named_batch_sizes(
@@ -13147,6 +13174,7 @@ def _gemma_shared_assistant(path, caps, args, env) -> bool:
 _GEMMA_SHARED_MTP_UBATCH_ENV = "UNSLOTH_GEMMA_SHARED_MTP_UBATCH"
 # Resident Gemma 4 shared-KV MTP plans price the assistant buffer at max(1, slots) rows, not target ubatch.
 _GEMMA_SHARED_MTP_RESIDENT_CTX_ENV = "UNSLOTH_GEMMA_SHARED_MTP_RESIDENT_CTX"
+_GEMMA12_DRAFT_FLOOR_ENV = "UNSLOTH_GEMMA12_DRAFT_FLOOR"
 # Parked chats may take a little more RAM where parking would just miss a full context for each of them.
 _PARK_WIDE_ENV = "UNSLOTH_PARK_WIDER_SHARE"
 # Also where the user chose MTP, its draft length or a micro-batch: the assistant starts with one row per slot there too.
@@ -49203,6 +49231,8 @@ class LlamaCppBackend:
                 cache_type_kv = None
             if _as_auto_try.slots:
                 n_parallel, _slots_from_default = _as_auto_try.slots, False
+            elif _as_auto_try.keep_slots:
+                n_parallel, _slots_from_default = _as_auto_try.keep_slots, False
             elif _as_auto_try.auto_slots:
                 n_parallel, _slots_from_default = _AS_AUTO_DEFAULT_SLOTS, True
         if _as_auto_trial and _as_auto_try.keep_kv_type:
@@ -55532,8 +55562,11 @@ class LlamaCppBackend:
                                                 self._spilled_moe_cache_ctx,
                                                 model_path,
                                                 # Per slot, so the cap never costs a serving slot.
-                                                floor = _REASONING_SLOT_CTX_FLOOR
-                                                * max(1, n_parallel),
+                                                # Fewer chats than Auto's keep the context that Auto's share.
+                                                floor = max(
+                                                    _REASONING_SLOT_CTX_FLOOR * max(1, n_parallel),
+                                                    _as_auto_try.floor_ctx if _as_auto_trial else 0,
+                                                ),
                                                 n_gpus = len(ranked),
                                                 subset = ranked,
                                                 min_share = _cache_share,
@@ -59982,6 +60015,85 @@ class LlamaCppBackend:
                             )
                             effective_ctx = max_available_ctx = _vram_fit_ctx = _gemma_steps * 256
 
+                    # A full f16 copy of its K/V at 60 Ki tokens is 120 MiB: 160 MiB leaves 40 MiB for the graph.
+                    if (
+                        _moe_switch(_GEMMA12_DRAFT_FLOOR_ENV) != "off"
+                        and _gemma_shared_res_ub == 1
+                        and _moe_switch(_GEMMA_RESIDENT_DRAFT_CTX_ENV) != "off"
+                        and self._architecture == "gemma4"
+                        and self._n_layers == 48
+                        and self._embedding_length == 3840
+                        and "ud-q4_k_xl" in os.path.basename(model_path or "").lower()
+                        and os.path.basename(_mtp_draft_for_budget or "").lower()
+                        == "mtp-gemma-4-12b-it.gguf"
+                        and sys.platform in ("linux", "win32")
+                        and gpus
+                        and len(_detected_gpus or ()) == len(gpus) == 1
+                        and len(_planned_card_ids()) == 1
+                        and 9 * 1024 < (total_by_idx.get(gpus[0][0]) or 0) <= 10 * 1024
+                        and not _unified_margin_ids
+                        and self._discrete_gpu_for_expert_spill(
+                            gpu_indices, _detected_gpus, _shared_gpu_ids
+                        )
+                        and self._mtp_draft_gpu_backend(binary) == "cuda"
+                        and gpu_memory_mode == "auto"
+                        and not use_fit
+                        and not tensor_parallel
+                        and not intent.cpu_fallback
+                        and not intent.gguf_lora_path
+                        and not (_moe_cache_candidate or _caller_owns_budget)
+                        and not (extra_args or explicit_ctx or _oom_ctx_cap or _user_named_batch)
+                        and not any(k.startswith("LLAMA_ARG_") for k in os.environ)
+                        and "LLAMA_SHARE_COMPUTE_BUFFERS" not in os.environ
+                        and launch_mmproj_path
+                        and _mmproj_cpu_pinned
+                        and _effective_ubatch == _MMPROJ_NON_CAUSAL_IMAGE_TOKENS["gemma4v"]
+                        and n_parallel == 1
+                        and planned_flash_attn
+                        and not swa_full
+                        and _scratch_cache_type_kv == "q8_0"
+                        and not getattr(self, "_reserves_micro_batch_outputs", True)
+                        and _spec_canon_requested == "auto"
+                        and spec_draft_n_max is None
+                        and _mtp_eff_n_max == 2
+                        and _mtp_reserves_gpu
+                        and _mtp_will_engage
+                        and _engaged_is_mtp
+                        and _mtp_draft_for_budget == mtp_draft_path
+                        and not (_draft_on_cpu or _mtp_kv_unsized)
+                        and mtp_overhead_fn is not None
+                        and effective_ctx == _vram_fit_ctx == max_available_ctx
+                        and 32768 <= effective_ctx < min(original_ctx, 60 * 1024)
+                    ):
+                        _draft_room = self._MTP_DRAFT_COMPUTE_BYTES - 160 * 1024**2
+                        _draft_budget = (
+                            min(
+                                _kv_bytes(effective_ctx)
+                                + _cc_bytes(effective_ctx)
+                                + _mtp_bytes(effective_ctx, 1, _gemma_eff_ub),
+                                int(_pool_budget_mib(gpus, _pin_fraction) * 1024**2)
+                                - model_size_fit,
+                            )
+                            + _draft_room
+                        )
+                        _draft_steps = self._largest_fitting_ctx(
+                            effective_ctx // 256 + 1,
+                            min(original_ctx, 60 * 1024) // 256,
+                            lambda i: (
+                                _kv_bytes(i * 256) + _cc_bytes(i * 256) + _mtp_bytes(i * 256, 1, 1)
+                            )
+                            <= _draft_budget,
+                        )
+                        if _draft_steps is not None:
+                            _gemma_resident_draft_ub = 1
+                            logger.info(
+                                "Gemma 12B Auto context %d -> %d with 160 MiB for one draft row "
+                                "(UNSLOTH_GEMMA12_DRAFT_FLOOR=0 restores the original plan).",
+                                effective_ctx,
+                                _draft_steps * 256,
+                            )
+                            effective_ctx = max_available_ctx = _vram_fit_ctx = _draft_steps * 256
+
                     # The drafter reads the target's K/V through a Vulkan backend of its own, which keeps a second
                     # copy of it. With 151,296 tokens full and four pictures only 233 MiB of 24 GB stayed free.
                     if (
@@ -63289,7 +63401,21 @@ class LlamaCppBackend:
                     # Store the requested type, not a stepped or extras one: saving that back would pin Auto.
                     self._cache_type_kv = _kv_asked if _kv_asked in _valid_cache_types else None
                     self._effective_cache_type_kv = cache_type_kv
-                    self._cache_type_kv_auto_stepped = _kv_step_chosen is not None and not _kv_asked
+                    # Fewer chats than Auto starts can take Auto's stepped type with Auto's context.
+                    _kv_kept_from_auto = bool(
+                        _as_auto_trial
+                        and _as_auto_try.keep_slots
+                        and _as_auto_try.keep_kv_type
+                        and not _extra_args_set_any_flag(
+                            _as_auto_try.extra_args, _CACHE_TYPE_K_FLAGS
+                        )
+                        and not _extra_args_set_any_flag(
+                            _as_auto_try.extra_args, _CACHE_TYPE_V_FLAGS
+                        )
+                    )
+                    self._cache_type_kv_auto_stepped = not _kv_asked and (
+                        _kv_step_chosen is not None or _kv_kept_from_auto
+                    )
                     if _kv_step_for_slots or _typed_kv:
                         _kv_step_note = None
                     elif _kv_step_chosen is not None and explicit_ctx:
@@ -63902,7 +64028,8 @@ class LlamaCppBackend:
                     )
                 _draft_cache_type = _draft_cache_type_to_emit(
                     spec_draft_cache_type,
-                    self._cache_type_kv,
+                    # A typed q8_0 that Auto's plan carries is not in the page setting.
+                    self._cache_type_kv or (_as_auto_try.keep_kv_type if _as_auto_trial else None),
                     extra_args,
                     os.environ,
                     mirror = is_vulkan_backend,

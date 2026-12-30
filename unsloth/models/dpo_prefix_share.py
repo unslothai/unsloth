@@ -15,6 +15,7 @@ from typing import List, Optional
 
 import torch
 
+from ..out_of_memory import is_out_of_memory
 from . import varlen_pack as _varlen_pack
 
 __all__ = [
@@ -84,11 +85,6 @@ _MATMUL_FLOPS = {}
 _PROBE_N = 4096
 
 
-def _is_oom(exc) -> bool:
-    oom = getattr(torch, "OutOfMemoryError", None)
-    return (isinstance(oom, type) and isinstance(exc, oom)) or "out of memory" in str(exc).lower()
-
-
 def _matmul_flops(device) -> Optional[float]:
     """Out of memory returns None uncached, so the next call probes again."""
     key = str(device)
@@ -117,7 +113,7 @@ def _matmul_flops(device) -> Optional[float]:
             flops = 5 * 2 * n**3 / seconds
     except Exception as exc:
         _log(f"matmul throughput probe failed ({exc!r})")
-        if _is_oom(exc):
+        if is_out_of_memory(exc):
             return None
     finally:
         del a, out
