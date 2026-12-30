@@ -147,6 +147,22 @@ def test_when_they_fit_prices_a_load_on_the_card_it_goes_to(pc, monkeypatch):
     assert gpu_residency.can_load_alongside("diffusion", need)[0] is True
 
 
+@pytest.mark.parametrize("used, card", [((1.6, 1.6), 0), ((18.0, 18.0), 0), ((18.0, 17.8), 1)])
+def test_when_they_fit_prices_a_load_on_two_equal_cards(pc, monkeypatch, used, card):
+    """A chat model spreads over both, so no card is picked: the engine takes the first, or the emptiest."""
+    pc((LARGE, used[0]), (LARGE, used[1]), torch = False)
+    monkeypatch.setattr(gpu_residency, "_image_need", lambda *_a: (320, 7_000))
+    need = gpu_residency.media_load_need_mib("diffusion", KLEIN, None)
+    assert dict(need) == {card: 7_320}
+    assert gpu_residency.can_load_alongside("diffusion", need)[0] is (used[0] < 2)
+
+
+def test_with_torch_a_load_without_a_card_stays_unpriced(pc, monkeypatch):
+    pc((SMALL, 1.6), (SMALL, 1.6), torch = True)
+    monkeypatch.setattr(gpu_residency, "_image_need", lambda *_a: (320, 7_000))
+    assert gpu_residency.media_load_need_mib("diffusion", KLEIN, None) is None
+
+
 def test_cards_the_engine_cannot_be_pinned_to_stay_unread(pc, monkeypatch):
     pc((SMALL, 0.4), (LARGE, 0.6), torch = False)
     monkeypatch.setattr(diffusion_device, "torchless_cuda_cards", lambda: [])
