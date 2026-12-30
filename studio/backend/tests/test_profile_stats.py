@@ -1898,6 +1898,43 @@ def _usage_view():
     return {k: stats[k] for k in ("totals", "daily", "models", "streak", "speed", "peakDay")}
 
 
+@pytest.mark.parametrize("delete_prompt", [False, True])
+def test_message_deletion_keeps_usage_after_stale_sync_and_chat_deletion(stats_db, delete_prompt):
+    start = datetime.now() - timedelta(hours = 1)
+    with closing(studio_db.get_connection()) as conn:
+        _seed_thread(
+            conn,
+            "chat",
+            "m",
+            [(start, _metadata(100, 50)), (start + timedelta(seconds = 30), _metadata(200, 40))],
+        )
+        conn.execute("UPDATE chat_messages SET parent_id = 'chat-u1' WHERE id = 'chat-a1'")
+        conn.commit()
+
+    messages = studio_db.list_chat_messages("chat")
+    before = _usage_view()
+    csv_before = profile_stats_db.export_usage_csv()
+    assert before["totals"]["totalTokens"] == 390
+    assert before["totals"]["messages"] == 4
+    # A reply this window never saw is also removed when its prompt is deleted.
+    keep = messages[:2] if delete_prompt else messages[:3]
+    deleted = "chat-u1" if delete_prompt else "chat-a1"
+    studio_db.sync_chat_messages(
+        "chat", keep, prune_missing = True, deleted_message_ids = [deleted]
+    )
+    assert _usage_view() == before
+    assert profile_stats_db.export_usage_csv() == csv_before
+    with closing(studio_db.get_connection()) as conn:
+        archived = {r[0] for r in conn.execute("SELECT usage_id FROM chat_usage_history")}
+        assert archived == {deleted, "chat-a1"}
+
+    studio_db.sync_chat_messages("chat", messages, prune_missing = True)
+    assert studio_db.list_chat_messages("chat") == keep
+    studio_db.delete_chat_threads(["chat"])
+    assert _usage_view() == before
+    assert profile_stats_db.export_usage_csv() == csv_before
+
+
 @pytest.mark.parametrize("operation", ["delete", "project", "clear", "compare", "restore"])
 def test_chat_usage_survives_deletion(stats_db, operation):
     now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
@@ -2224,7 +2261,18 @@ def test_reimporting_the_external_prefix_keeps_studio_replies(stats_db):
 
 
 @pytest.mark.parametrize(
-    "mode", ["clear_first", "twice", "live", "overlap", "suffix", "legacy", "server", "estimate"]
+    "mode",
+    [
+        "clear_first",
+        "twice",
+        "live",
+        "overlap",
+        "suffix",
+        "legacy",
+        "legacy_prune",
+        "server",
+        "estimate",
+    ],
 )
 def test_finalized_snapshot_supplies_missing_counters(stats_db, mode):
     start = datetime.now() - timedelta(hours = 1)
@@ -2259,13 +2307,21 @@ def test_finalized_snapshot_supplies_missing_counters(stats_db, mode):
                         (json.dumps(values), mid),
                     )
             conn.commit()
-        if mode in ("clear_first", "legacy") and tid == "a":
+        if mode in ("clear_first", "legacy", "legacy_prune") and tid == "a":
             studio_db.clear_chat_history()
-    if mode == "legacy":
+    if mode.startswith("legacy"):
         studio_db.fork_chat_thread("b", None, "legacy", _ms(start) + 20000, iter("cd").__next__)
         for m in studio_db.list_chat_messages("legacy"):
             m["metadata"]["usageSourceId"] = "old-" + m["id"]
             studio_db.upsert_chat_message(m)
+    if mode == "legacy_prune":
+        # The fork still points at the stale archive. Keep the finalized counters there.
+        studio_db.sync_chat_messages(
+            "b",
+            studio_db.list_chat_messages("b")[:1],
+            prune_missing = True,
+            deleted_message_ids = ["b-a0"],
+        )
     expected = 2 if mode in ("overlap", "suffix") else 1
     for tid in (None, "b" if mode == "live" else "a", "a" if mode == "live" else "b"):
         if tid:
@@ -2274,7 +2330,7 @@ def test_finalized_snapshot_supplies_missing_counters(stats_db, mode):
         assert totals["totalTokens"] == 150 * expected
         assert totals["chatSeconds"] == (30 if expected == 2 else 10)
         assert len(profile_stats_db.export_usage_csv().splitlines()) == expected + 1
-    if mode == "legacy":
+    if mode.startswith("legacy"):
         _, _, messages = studio_db.build_chat_history_export()
         assert {m["metadata"]["usageSourceId"] for m in messages} == {"source-u0", "source-a0"}
 
