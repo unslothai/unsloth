@@ -860,7 +860,7 @@ export function RecipeStudioPage({
             className="flex min-h-0 w-full flex-1 rounded-t-none"
             ref={flowContainerRef}
           >
-            {activeView === "easy" ? (
+            {activeView === "easy" && !loadError ? (
               <GithubCrawlerEasyView
                 configs={configs}
                 rows={fullRows}
@@ -873,7 +873,7 @@ export function RecipeStudioPage({
                 runErrors={runErrors}
                 onSwitchToAdvanced={() => setActiveView("editor")}
               />
-            ) : activeView === "editor" ? (
+            ) : activeView !== "executions" ? (
               editorContent
             ) : (
               <ExecutionsView
