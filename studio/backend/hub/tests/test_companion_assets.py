@@ -1131,49 +1131,96 @@ def test_h3_cleanup_preserves_unknown_weights_alongside_sidecars(monkeypatch, na
 
 H3_IMAGE = "MiniMaxAI/MiniMax-H3-Image"
 H3_GGUF = "unsloth/MiniMax-H3-GGUF"
-H3_HOSTED_VAE = ("vae/official/minimax_h3_video_vae_fp16.safetensors", 5_207_808_496)
+H3_VAE = ("vae/official/minimax_h3_video_vae_fp16.safetensors", 5_207_808_496)
+H3_AUDIO = ("vae/official/minimax_h3_audio_vae_fp32.safetensors", 605_254_808)
+H3_QUANT_GGUF = ("minimax_h3_fl2va_pruned-Q4_K.gguf", 99_000)
+H3_SHARDS = [
+    (f"vae/diffusion_pytorch_model-0000{i}-of-00003.safetensors", 5_000) for i in (1, 2, 3)
+]
+_DENOISER = ("transformer/diffusion_pytorch_model-00001-of-00014.safetensors", 50_000)
 
 
+@pytest.mark.parametrize("dense", [False, True])
 @pytest.mark.parametrize("video", [False, True])
-def test_the_h3_image_model_keeps_the_encoder_it_shares_with_the_video_model(monkeypatch, video):
-    denoiser = ("MiniMax-H3-Image-INT8-ConvRot.safetensors", 20_300_000_000)
-    base = [("vae/diffusion_pytorch_model.safetensors", 2_000_000_000), denoiser]
-    repos = [_repo(H3_IMAGE, base), _repo(H3_QUANT, H3_ASSETS[1:])]
+def test_the_h3_image_model_keeps_the_encoder_it_shares_with_the_video_model(
+    monkeypatch, video, dense
+):
+    base = [("model_index.json", 400), ("vae/diffusion_pytorch_model.safetensors", 2_000)]
+    repos = [_repo(H3_IMAGE, [*base, _DENOISER] if dense else base), _repo(H3_QUANT, H3_ASSETS[1:])]
+    if not dense:
+        denoiser = ("MiniMax-H3-Image-INT8-ConvRot.safetensors", 20_300)
+        repos.append(_repo("unsloth/MiniMax-H3-Image-FP8", [denoiser]))
     if video:
-        repos.append(_repo(H3_BASE, [("vae/diffusion_pytorch_model.safetensors", 11_100)]))
+        repos.append(_repo(H3_BASE, [_DENOISER, *H3_SHARDS]))
     _install(monkeypatch, *repos)
-    assert H3_IMAGE in companion_cleanup.companion_dependents(H3_QUANT)
+    want = [H3_IMAGE, H3_BASE] if video else [H3_IMAGE]
+    assert companion_cleanup.companion_dependents(H3_QUANT) == want
     assert H3_QUANT not in _offered()
 
 
-@pytest.mark.parametrize("own_vae", [False, True])
-def test_the_h3_pipeline_keeps_the_video_vae_of_the_gguf_repo(monkeypatch, own_vae):
-    gguf = ("minimax_h3_fl2va_pruned-Q4_K.gguf", 99_000)
-    base = [("model_index.json", 400), ("audio_vae/diffusion_pytorch_model.safetensors", 700)]
-    if own_vae:
-        base.append(("vae/diffusion_pytorch_model.safetensors", 11_100))
-    repos = (
-        _repo(H3_BASE, base),
+def test_an_h3_image_gguf_does_not_hold_the_encoder_only_the_pipeline_reads(monkeypatch):
+    image = _repo("unsloth/MiniMax-H3-Image-GGUF", [("minimax_h3_image_pruned-Q4_K_M.gguf", 9)])
+    _install(monkeypatch, image, _repo(H3_QUANT, H3_ASSETS[1:]))
+    assert companion_cleanup.companion_dependents(H3_QUANT) == []
+    assert set(_offered()) == {H3_QUANT}
+
+
+@pytest.mark.parametrize("denoiser", [[], [_DENOISER]], ids = ["int8", "bf16"])
+@pytest.mark.parametrize(
+    "vae, elsewhere, held",
+    [
+        ([], [], True),
+        (H3_SHARDS, [], False),
+        (H3_SHARDS[:2], [], True),
+        ([], H3_SHARDS, False),
+        (H3_SHARDS[:2], H3_SHARDS[2:], True),
+    ],
+    ids = ["none", "whole", "half", "other-cache", "split-over-caches"],
+)
+@pytest.mark.parametrize("other", [H3_BASE, "MiniMaxAI/MiniMax-H3"])
+def test_the_h3_pipeline_keeps_the_hosted_vae_only_without_the_released_one(
+    monkeypatch, denoiser, vae, elsewhere, held, other
+):
+    repos = [
+        _repo(H3_BASE, [("audio_vae/diffusion_pytorch_model.safetensors", 700), *denoiser, *vae]),
         _repo(H3_QUANT, H3_ASSETS),
-        _repo(H3_GGUF, [gguf, H3_HOSTED_VAE]),
-    )
+        _repo(H3_GGUF, [H3_QUANT_GGUF, H3_VAE, H3_AUDIO]),
+    ]
+    if elsewhere:
+        repos.append(_repo(other, elsewhere, cache = "/other-cache"))
     _install(monkeypatch, *repos)
-    if own_vae:
-        assert companion_cleanup.companion_dependents(H3_GGUF) == []
+    dependents = companion_cleanup.companion_dependents(H3_GGUF)
+    assert (H3_BASE in dependents) is held
+    if not held:
+        assert dependents == []
         return
-    assert companion_cleanup.companion_dependents(H3_GGUF) == [H3_BASE]
     with pytest.raises(HTTPException) as excinfo:
         deletion._delete_cached_model_blocking(H3_GGUF, None, None)
     assert excinfo.value.status_code == 400
-    assert H3_GGUF not in _offered()
+    impact = asyncio.run(companion_cleanup.delete_impact_response(H3_GGUF, "Q4_K"))
+    assert impact["blocked_by"] == []
 
 
-def test_the_h3_video_vae_alone_is_offered_and_a_gguf_beside_it_is_not(monkeypatch):
-    _install(monkeypatch, _repo(H3_GGUF, [H3_HOSTED_VAE]))
-    assert _offered() == {H3_GGUF: H3_HOSTED_VAE[1]}
+def test_another_h3_gguf_keeps_the_hosted_vaes(monkeypatch):
+    other = "leejet/MiniMax-H3-GGUF"
     _install(
-        monkeypatch, _repo(H3_GGUF, [("minimax_h3_fl2va_pruned-Q4_K.gguf", 99_000), H3_HOSTED_VAE])
+        monkeypatch,
+        _repo(other, [("minimax_h3_fl2va-Q4_K_M.gguf", 99_000)]),
+        _repo(H3_BASE, [_DENOISER, *H3_SHARDS]),
+        _repo(H3_GGUF, [H3_VAE, H3_AUDIO]),
     )
+    assert companion_cleanup.companion_dependents(H3_GGUF) == [other]
+    assert _offered() == {}
+
+
+@pytest.mark.parametrize("files", [[H3_VAE], [H3_AUDIO], [H3_VAE, H3_AUDIO]])
+@pytest.mark.parametrize("old", [False, True])
+def test_h3_vaes_left_without_a_model_are_offered(monkeypatch, files, old):
+    if old:
+        files = [(name.replace("/official/", "/"), size) for name, size in files]
+    _install(monkeypatch, _repo(H3_GGUF, files), _repo(H3_QUANT, H3_ASSETS))
+    assert set(_offered()) == {H3_GGUF, H3_QUANT}
+    _install(monkeypatch, _repo(H3_GGUF, [H3_QUANT_GGUF, *files]))
     assert _offered() == {}
     assert companion_cleanup.companion_dependents(H3_GGUF) == []
 
