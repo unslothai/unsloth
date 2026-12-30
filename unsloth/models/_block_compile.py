@@ -7422,6 +7422,8 @@ def _wrap(
             # PrefixGrouper's int segment table would recompile at every new GRPO length.
             or kwargs.get("prefix_seg_info") is not None
         )
+        # What the recompute of a layer that fell back receives: none of the changes made below for the graph.
+        asked = hidden_states, args, kwargs
         if not stock and not tracing and hidden_states.dtype is torch.float32:
             hidden_states = _dora_block_input(self, hidden_states)
         if not stock and unsloth_forward and kwargs.get("packed_seq_lengths") is not None:
@@ -7474,8 +7476,6 @@ def _wrap(
             elif _GDN_OP[0]:
                 _check_gdn_dense_at_trace(self, hidden_states, kwargs)
             return _inline(self, hidden_states, args, kwargs, mode)
-        # What a recompute of a layer that fell back receives: no mask made below, whose product would be saved too.
-        asked = hidden_states, args, kwargs
         if (keep_order[0] or _in_nonreentrant_checkpoint()) and _auto_world() > 1:
             hidden_states, args, kwargs = _without_gaps((hidden_states, args, kwargs))
         if hidden_states.requires_grad and not torch.is_grad_enabled():
