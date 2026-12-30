@@ -3605,8 +3605,10 @@ def _host_memory(logger) -> tuple[int, int, float]:
 def _monitor_history_system() -> dict[str, Any]:
     total, available, _percent = _host_memory(logger)
     gpu = inference_gpu = None
-    # Detecting here could import torch on an idle server.
-    if _hw_module.DETECTION_COMPLETE.is_set():
+    # Can import torch, so only while recording is on.
+    if not _hw_module.DETECTION_COMPLETE.is_set():
+        start_background_detection()
+    else:
         gpu, inference_gpu = _get_cached_system_gpu_info(logger, max_age_s = 5.0)
     return {
         "ram_used_gb": max(0, total - available) / 1024**3,

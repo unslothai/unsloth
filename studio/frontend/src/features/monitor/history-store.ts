@@ -5,7 +5,11 @@ import { authFetch, useIsAccountOwner } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { useEffect, useState } from "react";
 import { create } from "zustand";
-import type { RecordedHistory } from "./recorded-history";
+import {
+  HISTORY_REFRESH_MS,
+  type RecordedHistory,
+  onBrowserClock,
+} from "./recorded-history";
 import { HISTORY_WINDOWS_MS } from "./window-store";
 
 export interface HistoryStatus {
@@ -18,7 +22,6 @@ export interface HistoryStatus {
 
 const URL = "/api/system/history";
 const TIMEOUT_MS = 10_000;
-const SETTLED_REFRESH_MS = 60_000;
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await authFetch(`${URL}${path}`, {
@@ -104,11 +107,14 @@ export function useRecordedHistory(
       if (document.hidden) {
         return;
       }
-      let wait = SETTLED_REFRESH_MS;
+      let wait = HISTORY_REFRESH_MS;
       try {
         const points = long ? 400 : 720;
-        const history = await request<RecordedHistory>(
-          `?window_s=${windowMs / 1000}&points=${points}`,
+        const history = onBrowserClock(
+          await request<RecordedHistory>(
+            `?window_s=${windowMs / 1000}&points=${points}`,
+          ),
+          Date.now(),
         );
         if (!live) {
           return;

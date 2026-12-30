@@ -5,14 +5,21 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import math
+import os
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Optional, Sequence
 
+from loggers import get_logger
+from storage import db_repair
 from utils.paths.storage_roots import studio_root
+
+logger = get_logger(__name__)
 
 DETAIL_STEP_S = 10
 SUMMARY_STEP_S = 60
@@ -92,6 +99,48 @@ def _connect() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+_repair_lock = threading.Lock()
+
+
+def _is_damaged(path: Path) -> bool:
+    try:
+        with contextlib.closing(sqlite3.connect(path, timeout = 5.0)) as conn:
+            return conn.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok"
+    except sqlite3.DatabaseError as exc:
+        if db_repair.is_corruption_error(exc):
+            return True
+        raise
+
+
+def _repair() -> None:
+    path = history_path()
+    with _repair_lock:
+        if not path.exists() or not _is_damaged(path):
+            return
+        db_repair.request_check(path)
+        db_repair.repair_if_damaged(path)
+        db_repair.request_check(path)
+        if _is_damaged(path):
+            db_repair.remove_damaged_copies(path)
+            os.replace(path, path.with_name(f"{path.name}.damaged-unreadable"))
+            path.with_name(f"{path.name}-journal").unlink(missing_ok = True)
+            logger.warning("monitor history was unreadable; starting a new file")
+
+
+def _repairs(action):
+    @functools.wraps(action)
+    def run(*args, **kwargs):
+        try:
+            return action(*args, **kwargs)
+        except sqlite3.DatabaseError as exc:
+            if not db_repair.is_corruption_error(exc):
+                raise
+        _repair()
+        return action(*args, **kwargs)
+
+    return run
+
+
 def _folded(names: Sequence[str], peaks: Sequence[str]) -> str:
     folds = [f"{'MAX' if n in _BEST else 'AVG'}({n}) AS {n}" for n in names]
     return ", ".join(folds + [f"MAX(COALESCE({n}_peak, {n})) AS {n}_peak" for n in peaks])
@@ -128,6 +177,7 @@ def _expire(conn: sqlite3.Connection, now: int) -> None:
             conn.execute(f"DELETE FROM {table} WHERE step = ? AND t < ?", (step, now - keep))
 
 
+@_repairs
 def save(readings: Sequence[Reading], *, now: Optional[float] = None) -> None:
     if not readings:
         return
@@ -156,18 +206,20 @@ def _rounded(value: Optional[float], digits: int = 1) -> Optional[float]:
     return None if value is None else round(value, digits)
 
 
+@_repairs
 def load(
     window_s: int,
     points: int,
     *,
     now: Optional[float] = None,
 ) -> dict[str, Any]:
-    at = int(time.time() if now is None else now)
+    now = time.time() if now is None else now
+    at = int(now)
     window_s = max(DETAIL_STEP_S, min(int(window_s), SUMMARY_KEEP_S))
     step = DETAIL_STEP_S if window_s <= DETAIL_KEEP_S else SUMMARY_STEP_S
     bucket = max(1, math.ceil(window_s / max(1, points) / step)) * step
     if not history_path().exists():
-        return {"bucket_s": bucket, "samples": []}
+        return {"now": now, "bucket_s": bucket, "samples": []}
     scope = (bucket, bucket, step, at - window_s, at + bucket)
     with _connect() as conn:
         hosts = conn.execute(
@@ -186,6 +238,7 @@ def load(
             peaks = {n: _rounded(row[f"{n}_peak"]) for n in _GPU}
             gpus.setdefault(row["bucket"], []).append({"key": row["key"], **values, "peak": peaks})
     return {
+        "now": now,
         "bucket_s": bucket,
         "samples": [
             {
@@ -199,6 +252,7 @@ def load(
     }
 
 
+@_repairs
 def usage() -> dict[str, Any]:
     path = history_path()
     if not path.exists():
@@ -215,7 +269,9 @@ def usage() -> dict[str, Any]:
     }
 
 
+@_repairs
 def clear() -> None:
+    db_repair.remove_damaged_copies(history_path())
     if not history_path().exists():
         return
     with _connect() as conn:
