@@ -3137,8 +3137,7 @@ def _picked_text_encoder_quant() -> Optional[str]:
     return _SD_CPP_TEXT_ENCODER_QUANTS.get(raw)
 
 
-# The 16-bit encoder of FLUX.2 klein 9B (15.3 GiB) never stays in the GPU memory of these Macs.
-# klein 4B keeps its own: Q8_0 changes its pictures more. Z-Image, with the same encoder, is unmeasured.
+# 9B's 16-bit encoder (15.3 GiB) never stays in these Macs' GPU memory; 4B keeps BF16 (Q8_0 changes its pictures more).
 _SMALL_MAC_MIB = 34 * 1024
 
 
@@ -3154,7 +3153,7 @@ def _small_mac_text_encoder_quant(encoders: tuple[tuple[str, str, str], ...]) ->
     total, _free = _system_memory_mib()
     if total is None or total > _SMALL_MAC_MIB:
         return None
-    # A Mac that already has only the complete 16-bit file keeps it: no new download, same pictures for the same seed.
+    # A Mac that already has only the complete 16-bit file keeps it: no download, same pictures for the same seed.
     from .diffusion import DiffusionBackend
 
     repo, large, _kind = encoders[0]

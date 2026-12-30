@@ -17,7 +17,6 @@ def _llm(encoders):
 @pytest.fixture(autouse = True)
 def _no_env(monkeypatch):
     monkeypatch.delenv("UNSLOTH_SD_CPP_TEXT_ENCODER_QUANT", raising = False)
-    # Macs with little memory take a smaller file: test_small_mac_text_encoder.py.
     monkeypatch.setattr("core.inference.sd_cpp_args.apple_silicon_machine", lambda: False)
 
 

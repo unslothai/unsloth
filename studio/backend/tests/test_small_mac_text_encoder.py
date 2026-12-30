@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Macs with little memory load FLUX.2 klein 9B with a text encoder of half the size."""
-
 from __future__ import annotations
 
 import types
@@ -25,7 +23,6 @@ KLEIN_3 = ("unsloth/flux-3-image-klein-GGUF", "flux-3-image-klein-Q4_K_M.gguf")
 
 @pytest.fixture
 def disk(monkeypatch, tmp_path):
-    """Studio's own model folder, empty; the shared one is empty too."""
     import huggingface_hub.constants as hub_constants
 
     live = tmp_path / "live"
@@ -49,7 +46,6 @@ def host(monkeypatch, disk):
 
 
 def _loaded_encoder(monkeypatch, pick) -> str:
-    """The encoder a real load asks for, up to its first download."""
     repo, filename = pick
     engine = types.SimpleNamespace(binary = "/x/sd-cli", version = lambda: "stub")
     backend = bk.SdCppDiffusionBackend(engine = engine)
@@ -108,7 +104,6 @@ def test_the_picked_precision_wins(host, monkeypatch):
 
 
 def _half_a_file(disk, name):
-    """What an interrupted download leaves: a part under blobs, and a snapshot link to a blob that is not there."""
     blobs = disk / "models--unsloth--Qwen3-8B-GGUF" / "blobs"
     blobs.mkdir(parents = True)
     (blobs / "abc.incomplete").write_bytes(b"gg")
@@ -117,7 +112,7 @@ def _half_a_file(disk, name):
     try:
         link.symlink_to(blobs / "abc")
     except OSError:
-        pass  # Windows without the right to make links: the snapshot then holds nothing
+        pass
 
 
 @pytest.mark.parametrize(
