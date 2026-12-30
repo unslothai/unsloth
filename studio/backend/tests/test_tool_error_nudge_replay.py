@@ -243,35 +243,55 @@ def test_the_note_under_the_last_refusal_of_a_picture_is_replayed(envelope):
     assert restore_replayed_tool_results(replayed) == replayed
 
 
-def test_replayed_knowledge_search_omits_only_removed_sources(monkeypatch, tmp_path):
+@pytest.mark.parametrize("removed", ["first", "last", "clipped", "all", "retired"])
+def test_replayed_knowledge_search_omits_only_removed_sources(monkeypatch, tmp_path, removed):
     import json
     import sqlite3
+    from contextlib import closing
+    from core.inference.tool_loop_controller import RagSearchProgress
+    from core.inference.tools import RAG_SOURCES_SENTINEL
+    from core.rag.citation_numbers import CITE_REMINDER, last_citation
+    from core.rag.tool import render_sources
     from storage import rag_db
 
     path = tmp_path / "documents.db"
     monkeypatch.setattr(rag_db, "get_metadata_connection", lambda: sqlite3.connect(path))
-    blocks = [f'<chunk id="{i}" source="file">\npassage {i}\n</chunk>' for i in (1, 2)]
-    from core.rag.citation_numbers import CITE_REMINDER
-
-    body = "\n\n".join(blocks) + CITE_REMINDER.format(example = 1)
-    sources = [{"citationId": i, "documentId": str(i)} for i in (1, 2)]
-    raw = body + "\n__RAG_SOURCES__:" + json.dumps(sources)
-    message = {"role": "tool", "tool_call_id": "c", "name": "search_knowledge_base", "content": raw}
-
-    def replay(**changes):
-        return restore_replayed_tool_results([{**message, **changes}])[0]["content"]
-
-    assert replay() == body
-    with sqlite3.connect(path) as conn:
-        conn.execute("CREATE TABLE documents (id TEXT PRIMARY KEY)")
-        conn.execute("INSERT INTO documents VALUES ('1'), ('2')")
+    sources = [{"documentId": str(i), "text": f"passage {i}"} for i in (1, 2)]
+    text = render_sources(sources)
+    if removed == "clipped":
+        text = text.removesuffix("\n</chunk>") + "\n\n... (truncated)"
+    name = "search_knowledge_base"
+    raw = RagSearchProgress().number(name, text + RAG_SOURCES_SENTINEL + json.dumps(sources))
+    message = {"role": "tool", "tool_call_id": "c", "name": name, "content": raw}
+    body = text + CITE_REMINDER.format(example = 1)
+    replay = restore_replayed_tool_results
+    assert replay([message])[0]["content"] == body
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE documents (id TEXT PRIMARY KEY, scope TEXT)")
+        conn.execute("CREATE TABLE linked_folder_retired_scopes (scope TEXT PRIMARY KEY)")
+        conn.execute("INSERT INTO documents VALUES ('1', 'project'), ('2', 'project')")
         conn.commit()
-        assert replay() == body
-        conn.execute("DELETE FROM documents WHERE id = '1'")
+        assert replay([message])[0]["content"] == body
+        if removed == "retired":
+            conn.execute("INSERT INTO linked_folder_retired_scopes VALUES ('project')")
+        elif removed == "all":
+            conn.execute("DELETE FROM documents")
+        else:
+            conn.execute(
+                "DELETE FROM documents WHERE id = ?", ("1" if removed == "first" else "2",)
+            )
         conn.commit()
-        assert replay() == blocks[1] + CITE_REMINDER.format(example = 2)
-        assert replay(name = "search_conversation") == body
-        assert replay(content = body) == body
-        conn.execute("DELETE FROM documents")
-    assert replay() == "This source was removed."
+    restored = replay([message])
+    result = restored[0]["content"]
+    if removed in ("retired", "all"):
+        assert result == "Passage 2 was removed."
+    elif removed == "first":
+        assert result == text.split("\n\n")[1] + CITE_REMINDER.format(example = 2)
+    else:
+        assert result == text.split("\n\n")[
+            0
+        ] + "\n\nPassage 2 was removed." + CITE_REMINDER.format(example = 1)
+    assert last_citation(restored) == 2
+    assert replay(restored) == restored
+    assert replay([{**message, "name": "search_conversation"}])[0]["content"] == body
     assert message["content"] == raw
