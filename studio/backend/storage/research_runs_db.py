@@ -14,7 +14,11 @@ import time
 from typing import Any
 
 from core.inference.message_content import content_to_text
-from core.inference.web_access_policy import check_url_access, normalize_website_policy, selected_sites
+from core.inference.web_access_policy import (
+    check_url_access,
+    normalize_website_policy,
+    selected_sites,
+)
 from storage.chat_generation_runs_db import API_MONITOR_ORIGIN_FIELD
 from storage.studio_db import get_connection as _studio_connection, insert_server_chat_message
 
@@ -273,7 +277,8 @@ def _initial_config(conn, thread_id, user_message_id, config, handoff_via_api_ke
     # A previous turn's one-time selection cannot authorize a new request.
     row = conn.execute(
         """SELECT content_json, metadata_json FROM chat_messages
-           WHERE thread_id=? AND id=? AND role='user'""", (thread_id, user_message_id)
+           WHERE thread_id=? AND id=? AND role='user'""",
+        (thread_id, user_message_id),
     ).fetchone()
     text, metadata = "", {}
     if row:
