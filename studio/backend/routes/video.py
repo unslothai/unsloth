@@ -2144,16 +2144,22 @@ async def update_gallery_video_flags(
 
 
 @router.delete("/video/gallery/{video_id}")
-async def delete_gallery_video(video_id: str, current_subject: str = Depends(get_current_subject)):
+async def delete_gallery_video(
+    video_id: str,
+    current_subject: str = Depends(get_current_subject),
+    archived_only: bool = False,
+):
     from core.inference import video_gallery
+    from routes.gallery_delete import delete_gallery_item
 
-    deleted = await asyncio.to_thread(video_gallery.delete, video_id)
-    if not deleted:
-        raise HTTPException(status_code = 404, detail = "Video not found.")
-    _forget_terminal_video(video_id)
-    if not await asyncio.to_thread(_forget_openai_job, video_id):
-        raise HTTPException(status_code = 500, detail = "Could not delete the video job.")
-    return {"deleted": True}
+    deleted = await asyncio.to_thread(
+        delete_gallery_item, video_gallery, video_id, archived_only, "Video not found."
+    )
+    if deleted:
+        _forget_terminal_video(video_id)
+        if not await asyncio.to_thread(_forget_openai_job, video_id):
+            raise HTTPException(status_code = 500, detail = "Could not delete the video job.")
+    return {"deleted": deleted}
 
 
 @router.delete("/video/gallery")

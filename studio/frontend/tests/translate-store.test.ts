@@ -72,7 +72,8 @@ const historyApi = {
   importTranslateHistory: (added: Entry[]) =>
     server.answer("import", (e) => [...e.filter((i) => !added.some((a) => a.id === i.id)), ...added]),
   removeTranslateHistory: (id: string) => server.answer("remove", (e) => e.filter((i) => i.id !== id)),
-  clearTranslateHistory: () => server.answer("clear", () => []),
+  clearTranslateHistory: (ids: string[]) =>
+    server.answer("clear", (e) => e.filter((i) => !ids.includes(i.id))),
   loadTranslateModel: async () => {
     const translate = structuredClone(shared.translate);
     await shared.hook?.();

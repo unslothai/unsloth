@@ -16,6 +16,7 @@ interface Recorder {
   threads: StubThread[];
   failOn: Set<string>;
   slowOn: Set<string>;
+  restored: Set<string>;
 }
 
 export const recorder: Recorder = {
@@ -25,6 +26,7 @@ export const recorder: Recorder = {
   threads: [],
   failOn: new Set(),
   slowOn: new Set(),
+  restored: new Set(),
 };
 
 export function resetRecorder(
@@ -38,6 +40,7 @@ export function resetRecorder(
   recorder.threads = threads;
   recorder.failOn = new Set(failOn);
   recorder.slowOn = new Set(slowOn);
+  recorder.restored = new Set();
 }
 
 export const CHAT_HISTORY_UPDATED_EVENT = "unsloth:chat-history-updated";
@@ -72,7 +75,13 @@ export async function updateStoredChatThread(
 export async function listStoredChatThreadsWithMessages(): Promise<StubThread[]> {
   return [];
 }
-export async function deleteStoredChatThreads(): Promise<void> {}
+export async function deleteStoredChatThreads(ids: string[], args: unknown): Promise<void> {
+  recorder.events.push(`delete:${ids}:${JSON.stringify(args)}`);
+  const failed = ids.find((id) => recorder.failOn.has(id));
+  if (failed) throw new Error(recorder.restored.has(failed) ? "chat_not_archived" : "offline");
+}
+export const isChatNotArchived = (error: unknown): boolean =>
+  (error as Error).message === "chat_not_archived";
 export function isExpectedBackgroundChatStorageError(): boolean {
   return false;
 }

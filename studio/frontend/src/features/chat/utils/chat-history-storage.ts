@@ -1277,7 +1277,7 @@ export async function listStoredChatMessagesMany(
 
 export async function deleteStoredChatThreads(
   idsToDelete: string[],
-  args: { deleteFiles?: boolean } = {},
+  args: { deleteFiles?: boolean; archivedOnly?: boolean } = {},
 ): Promise<string[]> {
   // Incognito ids still name sandboxes: send all ids for file cleanup.
   idsToDelete = Array.from(new Set(idsToDelete));

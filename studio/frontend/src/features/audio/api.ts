@@ -235,9 +235,10 @@ export async function setAudioClipFlags(
   return parseJson<AudioGalleryClip>(response);
 }
 
-export async function deleteAudioClip(id: string): Promise<void> {
+export async function deleteAudioClip(id: string, scope?: "archive"): Promise<void> {
+  const query = scope === "archive" ? "?archived_only=true" : "";
   const response = await authFetch(
-    `/api/inference/audio/gallery/${encodeURIComponent(id)}`,
+    `/api/inference/audio/gallery/${encodeURIComponent(id)}${query}`,
     { method: "DELETE" },
   );
   if (!response.ok) throw new Error(await readFastApiError(response));
@@ -312,18 +313,29 @@ export async function archiveTranscript(
   );
 }
 
+/** Ends an undoable delete: a transcript that was restored meanwhile stays. */
 export async function deleteTranscript(
-  id?: string,
+  id: string,
   { keepalive = false }: { keepalive?: boolean } = {},
 ): Promise<void> {
   await parseJson(
     await authFetch(
-      `/api/inference/audio/transcripts${id ? `/${encodeURIComponent(id)}` : ""}`,
+      `/api/inference/audio/transcripts/${encodeURIComponent(id)}?archived_only=true`,
       {
         method: "DELETE",
         keepalive,
       },
     ),
+  );
+}
+
+export async function deleteTranscripts(ids: readonly string[]): Promise<void> {
+  await parseJson(
+    await authFetch("/api/inference/audio/transcripts", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    }),
   );
 }
 

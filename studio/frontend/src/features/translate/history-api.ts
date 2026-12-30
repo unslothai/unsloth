@@ -75,8 +75,12 @@ export const removeTranslateHistory = (id: string) =>
     "Failed to delete the translation",
   );
 
-export const clearTranslateHistory = () =>
-  entries(send("DELETE", URL), "Failed to clear the translation history");
+/** Only what this window lists: another one may have added entries since. */
+export const clearTranslateHistory = (ids: string[]) =>
+  entries(
+    send("DELETE", URL, { ids }),
+    "Failed to clear the translation history",
+  );
 
 const PREFERENCES_URL = "/api/settings/client-preferences";
 

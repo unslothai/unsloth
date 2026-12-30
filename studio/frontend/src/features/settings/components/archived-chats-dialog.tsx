@@ -17,7 +17,7 @@ import {
   type ProjectRecord,
   listStoredChatProjects,
   DeleteChatFilesSwitch,
-  deleteChatItem,
+  deleteArchivedChatItems,
   unarchiveChatItem,
   useChatPreferencesStore,
   useChatProjects,
@@ -137,8 +137,8 @@ export function ArchivedChatsView() {
   }
 
   async function handleDelete(item: SidebarItem, deleteFiles: boolean) {
-    await deleteChatItem(
-      item,
+    const deleted = await deleteArchivedChatItems(
+      [item],
       openChatId,
       (view) => {
         navigate({
@@ -150,6 +150,7 @@ export function ArchivedChatsView() {
       },
       { deleteFiles },
     );
+    return deleted.length > 0;
   }
 
   async function run(
@@ -163,8 +164,8 @@ export function ArchivedChatsView() {
     let completed = 0;
     try {
       for (const item of items) {
-        if (action === "delete") await handleDelete(item, deleteFiles);
-        else await unarchiveChatItem(item);
+        if (action === "restore") await unarchiveChatItem(item);
+        else if (!(await handleDelete(item, deleteFiles))) continue;
         setRemoved((previous) => new Set([...previous, item.id]));
         completed += 1;
       }

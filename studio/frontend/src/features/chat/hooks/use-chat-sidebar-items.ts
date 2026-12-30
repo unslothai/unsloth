@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { keepUnchanged } from "@/lib/keep-unchanged";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
+  isChatNotArchived,
   notifyChatHistoryUpdated,
 } from "../api/chat-api";
 import { useBookmarkedTurnsStore } from "../stores/bookmarked-turns-store";
@@ -381,7 +382,7 @@ export async function deleteChatItems(
   items: SidebarItem[],
   activeId: string | undefined,
   onSelect: (view: { mode: "single"; newThreadNonce: string }) => void,
-  args: { deleteFiles?: boolean } = {},
+  args: { deleteFiles?: boolean; archivedOnly?: boolean } = {},
 ) {
   const threadIds = await collectItemThreadIds(items);
 
@@ -431,4 +432,23 @@ export async function deleteChatItem(
   args: { deleteFiles?: boolean } = {},
 ) {
   return deleteChatItems([item], activeId, onSelect, args);
+}
+
+/** Deletes chats listed as archived. One that another window took out of the archive stays; returns the deleted ones. */
+export async function deleteArchivedChatItems(
+  items: SidebarItem[],
+  activeId: string | undefined,
+  onSelect: (view: { mode: "single"; newThreadNonce: string }) => void,
+  args: { deleteFiles?: boolean } = {},
+): Promise<SidebarItem[]> {
+  const deleted: SidebarItem[] = [];
+  for (const item of items) {
+    try {
+      await deleteChatItems([item], activeId, onSelect, { ...args, archivedOnly: true });
+      deleted.push(item);
+    } catch (error) {
+      if (!isChatNotArchived(error)) throw error;
+    }
+  }
+  return deleted;
 }

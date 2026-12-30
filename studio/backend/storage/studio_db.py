@@ -3899,12 +3899,25 @@ def delete_chat_threads_in(conn: sqlite3.Connection, ids: list[str]) -> tuple[li
     return active_research_run_ids, active_chat_run_ids
 
 
-def delete_chat_threads_with_active_runs(ids: list[str]) -> tuple[list[str], list[str]]:
+class ChatNotArchivedError(RuntimeError):
+    """An archived-only delete named a chat that is out of the archive; nothing was deleted."""
+
+
+def delete_chat_threads_with_active_runs(
+    ids: list[str], *, archived_only: bool = False
+) -> tuple[list[str], list[str]]:
     if not ids:
         return [], []
     conn = get_connection(_CONTENDED_BUSY_TIMEOUT_SECONDS)
     try:
         conn.execute("BEGIN IMMEDIATE")
+        if archived_only and any(
+            conn.execute(
+                "SELECT 1 FROM chat_threads WHERE id = ? AND COALESCE(archived, 0) = 0", (id,)
+            ).fetchone()
+            for id in ids
+        ):
+            raise ChatNotArchivedError("This chat was taken out of the archive, so it was kept.")
         active = delete_chat_threads_in(conn, ids)
         _load_chat_pins_in_conn(conn, repair = True, remember_removed = True)
         conn.commit()

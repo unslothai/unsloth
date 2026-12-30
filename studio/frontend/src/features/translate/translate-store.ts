@@ -990,7 +990,8 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   clearHistory: () => {
     // Unsent entries in this browser go too, or the next sync re-adds them.
     if (historyAllowed()) removeStorage(LEGACY_HISTORY_KEY);
-    mutateHistory(() => [], clearTranslateHistory);
+    const ids = useTranslateStore.getState().history.map(({ id }) => id);
+    mutateHistory(() => [], () => clearTranslateHistory(ids));
   },
 }));
 
