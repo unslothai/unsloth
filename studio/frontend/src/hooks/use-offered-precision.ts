@@ -6,7 +6,6 @@ import { useEffect } from "react";
 import { deniedReason, deniedSelectionFallback, type PrecisionOptions } from "@/lib/precision-denials";
 import { toast } from "@/lib/toast";
 
-/** Puts a choice the server does not offer back to "auto" and says why. */
 export function useOfferedPrecision<T extends string>(
   label: string,
   autoName: string,

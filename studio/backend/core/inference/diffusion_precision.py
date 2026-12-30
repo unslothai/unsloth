@@ -156,7 +156,6 @@ def effective_te_quant(mode: Optional[str], family: Optional[str]) -> Optional[s
 
 
 def int8_te_becomes_fp8(family: Optional[str]) -> bool:
-    """No hosted int8 encoder and no keep-bf16 schedule: an int8 request ends up as fp8."""
     return _TE_INT8_SKIP.get((family or "").lower()) is None and not _family_hosts_te_int8(family)
 
 

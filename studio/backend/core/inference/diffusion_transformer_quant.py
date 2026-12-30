@@ -1017,9 +1017,7 @@ def precision_options(
     modular: bool = False,
     refusal: Optional[Callable[[str], Optional[str]]] = None,
 ) -> dict[str, Optional[str]]:
-    """Never raises or starts CUDA; None if an explicit request may pass or nvfp4 is only switched off.
-
-    ``refusal`` names what no build of this model or no card of this kind can run."""
+    """Never raises or starts CUDA; None if an explicit request may pass or nvfp4 is only switched off."""
     options: dict[str, Optional[str]] = {scheme: None for scheme in TQ_SCHEMES}
     try:
         if target is not None:

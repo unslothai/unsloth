@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which explicit precisions a model has a file or a path for: the refusal, the plan and the status ask here."""
-
 from __future__ import annotations
 
 from typing import Any, NamedTuple, Optional
@@ -44,7 +42,6 @@ def _label(fam: Any) -> str:
 
 
 def te_loads_its_own_file(fam: Any, model_kind: Optional[str]) -> bool:
-    """MiniMax-H3 and LTX-2.5 read a published encoder file themselves, so no cast or card check applies."""
     name = _name(fam)
     return name == "ltx-2.5" or (name in (H3_VIDEO, H3_IMAGE) and model_kind != "gguf")
 
@@ -56,7 +53,6 @@ def te_family_refusal(
     model_kind: Optional[str],
     base: Optional[str] = None,
 ) -> Optional[Refusal]:
-    """Why no card can run this model's text encoder at ``mode``. Reads no network and no GPU."""
     if fam is None or mode is None:
         return None
     name = _name(fam)
@@ -96,7 +92,6 @@ def te_family_refusal(
 
 
 def _te_host_refusal(fam: Any, mode: str, base: Optional[str], target: Any) -> Optional[str]:
-    """What the load's own check says about this card, without a Hub request or a torchao import."""
     from .diffusion_te_prequant import te_prequant_sources_for_base
 
     effective = effective_te_quant(mode, _name(fam))
@@ -124,7 +119,6 @@ def text_encoder_options(
     base: Optional[str] = None,
     target: Any = None,
 ) -> Optional[dict[str, Optional[str]]]:
-    """Each explicit choice -> why it is not offered, or None. Never raises; ``target`` None judges the model only."""
     if fam is None:
         return None
     from .diffusion_nvfp4_flag import nvfp4_blocked
@@ -156,7 +150,6 @@ def text_encoder_options(
 def text_encoder_options_on_card(
     fam: Any, gpu_ordinal: Optional[int], **kwargs: Any
 ) -> Optional[dict[str, Optional[str]]]:
-    """The card checks read torch's current device."""
     from .diffusion_device import diffusion_device_scope
     with diffusion_device_scope(gpu_ordinal if kwargs.get("target") is not None else None):
         return text_encoder_options(fam, **kwargs)
@@ -171,7 +164,6 @@ def transformer_refusal(
     task: Optional[str] = None,
     target: Any = None,
 ) -> Optional[str]:
-    """Why a full pipeline cannot take this transformer precision, as far as the model and the kind of card tell."""
     if fam is None or model_kind != "pipeline" or precision_fallback_allowed():
         return None
     name = _name(fam)
@@ -199,7 +191,6 @@ def transformer_refusal(
     from .video_families import VideoFamily
 
     video = isinstance(fam, VideoFamily)
-    # The load's own order: a native path where torchao is closed, then torchao.
     if tq.native_quant_host(target) and scheme in tq.NATIVE_QUANT_SCHEMES:
         runs = tq.native_quant_scheme(target, scheme, family = name)
     elif not video and tq.fp16_card_native_host(target, scheme):

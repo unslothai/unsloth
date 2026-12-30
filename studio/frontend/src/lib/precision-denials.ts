@@ -73,7 +73,6 @@ export function activePrecisionDenials(
   return null;
 }
 
-/** The same rules for the text encoder's own list. */
 export function activeEncoderDenials(
   status: (Parameters<typeof activePrecisionDenials>[0] & { text_encoder_options?: PrecisionOptions }) | null | undefined,
   planned: PlannedPrecision,
@@ -88,7 +87,6 @@ export function activeEncoderDenials(
   );
 }
 
-/** Describes only the choices this model has. */
 export function encoderChoiceHints(denials: PrecisionOptions, nvfp4Enabled: boolean): string {
   const hints: [value: string, text: string][] = [
     ["fp8", " FP8 (storage) works with CPU offload."],

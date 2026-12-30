@@ -2664,7 +2664,6 @@ def _assert_video_precision_for_target(
                     "transformer_quant", pinned, reason, off_label = "Off to run the DiT at bf16"
                 )
             )
-    # Before the card check: a precision this model has no file for would be found out only after the download.
     refusal = te_family_refusal(
         fam,
         te_mode,

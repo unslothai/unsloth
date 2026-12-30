@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A model is only offered the precisions it has a file or a path for, and asking for another one is refused before anything is unloaded or downloaded."""
-
 from __future__ import annotations
 
 import contextlib
@@ -33,7 +31,6 @@ from .test_video_routes import (  # noqa: F401 -- fixtures
 H3_VIDEO = "MiniMaxAI/MiniMax-H3"
 TE_MODES = ("fp8", "fp8_dynamic", "int8", "nvfp4")
 
-# device, dtype, compute capability, ROCm, torchao present
 CARDS = {
     "rtx50": ("cuda", torch.bfloat16, (12, 0), False, True),
     "rtx30": ("cuda", torch.bfloat16, (8, 6), False, True),
@@ -107,7 +104,6 @@ def _ask(
     mode,
     base = None,
 ):
-    """The refusal of a load that names ``mode``, or None. Raises nothing."""
     base = base or fam.base_repo
     try:
         if fam.name in VIDEO:
@@ -139,7 +135,6 @@ def test_the_list_and_the_refusal_agree_for_every_model(card, name):
                 and mode == "int8"
                 and precision.int8_te_becomes_fp8(fam.name)
             ):
-                # Accepted and reported as FP8 by the load, so it stays valid for callers but is no choice of its own.
                 assert "runs FP8 (storage) instead" in listed[mode]
                 continue
             assert bool(listed[mode]) == bool(refused), (
@@ -262,7 +257,6 @@ def test_the_list_needs_no_card_no_hub_and_no_torchao_import(card, monkeypatch):
         VIDEO["wan2.2-ti2v-5b"], model_kind = "pipeline", target = target
     )
     assert listed == dict.fromkeys(TE_MODES) and "torchao" in seen
-    # While training holds the card only the model speaks.
     h3 = offers.text_encoder_options(VIDEO["minimax-h3"], model_kind = "pipeline", target = None)
     assert h3["int8"] is None and h3["fp8"]
     assert offers.text_encoder_options(None, model_kind = "pipeline") is None
@@ -313,7 +307,7 @@ def test_the_transformer_list_never_hides_what_a_load_accepts(card, monkeypatch,
     monkeypatch.setattr(tq, "_scheme_supported", lambda *_a, **_k: True)
     for fam in (*VIDEO.values(), *IMAGE.values()):
         if getattr(fam, "modular_workflow", None):
-            continue  # Refused earlier, by validate_load_request.
+            continue
         for scheme, reason in _transformer(fam, target).items():
             if reason is None:
                 continue

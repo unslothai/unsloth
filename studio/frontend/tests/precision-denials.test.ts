@@ -164,7 +164,6 @@ test("the text encoder follows its own list, for the loaded model and for a pick
   const wan = { loaded: true, repo_id: "Wan-AI/Wan2.2-TI2V-5B-Diffusers", text_encoder_options: { fp8: null } };
   assert.equal(activeEncoderDenials(wan, planned), H3_ENCODER);
   assert.equal(activeEncoderDenials(wan, null), wan.text_encoder_options);
-  // A backend without the list rules nothing out.
   assert.equal(activeEncoderDenials({ loaded: true, repo_id: "a/b" }, null), null);
   assert.equal(activeEncoderDenials(null, null), null);
 });
