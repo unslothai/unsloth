@@ -655,6 +655,10 @@ class TestWayOut:
             (cmd, _), refused = self._run(monkeypatch, 40, ram_gb = ram)
             assert refused and (cmd is not None) is fits
 
+    def test_beside_another_model_the_kv_cache_stays_f16(self, monkeypatch):
+        monkeypatch.setattr(LlamaCppBackend, "_other_servers_running", lambda self: True)
+        assert self._run(monkeypatch, 23, ram_gb = 17.8)[0][0] is None
+
     def test_the_switch_keeps_f16(self, monkeypatch):
         monkeypatch.setenv(llama_cpp_module._KV_STEP_ENV, "off")
         assert self._run(monkeypatch, 23, ram_gb = 17.8)[0][0] is None

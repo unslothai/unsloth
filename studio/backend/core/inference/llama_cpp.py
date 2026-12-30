@@ -35910,9 +35910,11 @@ class LlamaCppBackend:
             env.get(name) for name in ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V")
         )
         # llama.cpp cannot start a quantized KV cache with a tensor split or odd head sizes.
+        # Beside another model the refusal stands: the load loop frees that model, which can keep f16.
         if (
             _kv_step_enabled()
             and not typed
+            and not self._other_servers_running()
             and _flash_attn_enabled_from_args(cmd, env = env)
             and _kv_offload_from_args(cmd, env = env)
             and _extra_args_split_mode(cmd, env) != "tensor"
