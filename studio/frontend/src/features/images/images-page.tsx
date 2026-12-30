@@ -668,6 +668,7 @@ import {
   engineModelKey,
   engineRequestField,
   engineSelectVisible,
+  otherEnginePlan,
   loadedEngineChoice,
   loraUnavailableNote,
   nativeLoadAdvanced,
@@ -4168,7 +4169,7 @@ export function ImagesPage({
       const { key, choice, stored, status: hostStatus } = engineSelection.current;
       if (advanced.engine) return engineRequestField(hostEngineChoice(advanced.engine, hostStatus));
       const target = engineModelKey(repoId, opts.filename);
-      return engineRequestField(hostEngineChoice(target && target === key ? choice : stored[target], hostStatus));
+      return engineRequestField(hostEngineChoice(target && target === key ? choice : readEngineChoices()[target] ?? stored[target], hostStatus));
     },
     [],
   );
@@ -4849,12 +4850,18 @@ export function ImagesPage({
             advanced = { ...advanced, planned_te_bf16_auto: true, local_files_only: true };
           }
           if (canUpgrade || entries.length > 0) {
+            const otherEngine =
+              !canUpgrade && sendsEngine(opts.kind, opts.filename)
+                && !advanced.text_encoder_file?.length && !advanced.vae_file
+                ? await otherEnginePlan(plan.engine, (engine) => planFor({ ...advanced, engine }))
+                : null;
             pickToast.dismiss(pickToastId);
             pickToastId = undefined;
             const choice = await requestConsent({
               model: opts.displayRepoId ?? repoId,
               plan,
               entries,
+              otherEngine,
               signal: controller.signal,
               getUpgrade: canUpgrade ? () => planFor({ ...advanced, text_encoder_quant: "int8" }) : undefined,
             });
@@ -4863,6 +4870,11 @@ export function ImagesPage({
               return false;
             }
             if (choice) {
+              if (otherEngine && choice.plan.engine === otherEngine.plan.engine) {
+                const engine = choice.plan.engine as EngineChoice;
+                advanced = { ...advanced, engine };
+                setEngineChoices((all) => withEngineChoice(all, engineModelKey(repoId, opts.filename), engine));
+              }
               ({ plan, entries } = choice);
               // Once approved files are staged, the load must fetch nothing else.
               advanced = { ...advanced, local_files_only: true };

@@ -13,6 +13,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { DownloadEngineOptions } from "@/components/download-engine-options";
 import { Spinner } from "@/components/ui/spinner";
 import {
   additionalAssetDownloads,
@@ -22,14 +23,27 @@ import {
   type PlannedDownloadEntry,
 } from "./required-assets";
 
+export interface DownloadEngines {
+  value: string;
+  entries: Record<string, readonly PlannedDownloadEntry[]>;
+  onChange: (engine: "diffusers" | "sd_cpp") => void;
+}
+
+function sizeOf(entries: readonly PlannedDownloadEntry[]): string | null {
+  return entries.some((e) => e.bytes <= 0) ? null : formatDownloadBytes(downloadBytes(entries));
+}
+
 export function RequiredAssetsDownloadDialog({
   entries,
   onConfirm,
   onCancel,
   modelLabel,
   checking = false,
+  engines,
 }: {
   checking?: boolean;
+  /** Set when both engines can run the file: each needs other files. */
+  engines?: DownloadEngines | null;
   entries: readonly PlannedDownloadEntry[] | null;
   onConfirm: (includeAssets: boolean) => void;
   onCancel: () => void;
@@ -46,6 +60,7 @@ export function RequiredAssetsDownloadDialog({
         <DownloadChoice
           entries={entries ?? []}
           checking={checking}
+          engines={engines}
           onConfirm={onConfirm}
           modelLabel={modelLabel}
         />
@@ -55,11 +70,13 @@ export function RequiredAssetsDownloadDialog({
 }
 function DownloadChoice({
   checking,
+  engines,
   entries,
   onConfirm,
   modelLabel,
 }: {
   checking: boolean;
+  engines?: DownloadEngines | null;
   entries: readonly PlannedDownloadEntry[];
   onConfirm: (includeAssets: boolean) => void;
   modelLabel?: string;
@@ -106,6 +123,15 @@ function DownloadChoice({
           className="space-y-4"
           style={{ visibility: checking ? "hidden" : "visible" }}
         >
+          {engines && (
+            <DownloadEngineOptions
+              sizes={Object.fromEntries(
+                Object.entries(engines.entries).map(([engine, files]) => [engine, sizeOf(files)]),
+              )}
+              value={engines.value}
+              onChange={engines.onChange}
+            />
+          )}
           {(checkpoints.length > 0 || checking) && (
             <div className="flex justify-between gap-4">
               <span>Model files</span>

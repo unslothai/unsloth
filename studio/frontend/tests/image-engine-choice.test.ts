@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  otherEnginePlan,
   ENGINE_OPTIONS,
   diffusersEngineOffered,
   engineModelKey,
@@ -362,6 +363,24 @@ test("the Images page renders and sends the engine through the host filter", () 
   assert.match(source, /options=\{engineOptionsFor\(status\)\}/);
   assert.match(source, /value=\{hostEngineChoice\(engineChoice, status\) \?\? "auto"\}/);
   assert.match(source, /engineRequestField\(hostEngineChoice\(advanced\.engine, hostStatus\)\)/);
-  assert.match(source, /engineRequestField\(hostEngineChoice\(target && target === key \? choice : stored\[target\], hostStatus\)\)/);
+  assert.match(source, /engineRequestField\(hostEngineChoice\(target && target === key \? choice : readEngineChoices\(\)\[target\] \?\? stored\[target\], hostStatus\)\)/);
   assert.doesNotMatch(source, /options=\{ENGINE_OPTIONS\}/);
+});
+
+test("the Hub's download window plans for the remembered engine and offers the other one", () => {
+  const hook = readSrc("features/hub/catalog/use-required-assets-download.tsx");
+  assert.match(hook, /engine: engine \?\? engineRequestField\(readEngineChoices\(\)\[engineKey\]\)/);
+  assert.match(hook, /otherEnginePlan\(p\.engine,/);
+  assert.match(readSrc("features/hub/download-manager/required-assets-dialog.tsx"), /<DownloadEngineOptions/);
+});
+
+test("the other engine is offered only when its own plan came back in time", async () => {
+  const plan = (engine: string, more = {}) => async () => ({ plan: { engine, ...more } });
+  assert.equal((await otherEnginePlan("diffusers", plan("sd_cpp")))?.plan.engine, "sd_cpp");
+  assert.equal((await otherEnginePlan("sd_cpp", plan("diffusers")))?.plan.engine, "diffusers");
+  assert.equal(await otherEnginePlan("diffusers", plan("diffusers")), null);
+  assert.equal(await otherEnginePlan("diffusers", plan("sd_cpp", { plan_failed: true })), null);
+  assert.equal(await otherEnginePlan("diffusers", plan("sd_cpp", { incompatible_reason: "no" })), null);
+  assert.equal(await otherEnginePlan(undefined, plan("sd_cpp")), null);
+  assert.equal(await otherEnginePlan("diffusers", () => new Promise<never>(() => undefined), 5), null);
 });

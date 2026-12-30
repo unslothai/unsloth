@@ -59296,7 +59296,7 @@ async def diffusion_download_plan(
                     ),
                 ),
             }
-        return DiffusionDownloadPlanResponse(**plan)
+        return DiffusionDownloadPlanResponse(**{**plan, "engine": predicted})
     except TorchRequiredError as exc:
         return DiffusionDownloadPlanResponse(**incompatible_plan(exc))
     except NativePackageMissing as exc:

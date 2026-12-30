@@ -7065,6 +7065,9 @@ class DiffusionDownloadPlanResponse(BaseModel):
         "stable-diffusion.cpp has no build for this system and accelerator, 'needs_pytorch' when the pick needs "
         "PyTorch and this install has none; null otherwise.",
     )
+    engine: Optional[Literal["diffusers", "sd_cpp", "mlx"]] = Field(
+        None, description = "Engine the files are planned for; null when no family was resolved."
+    )
     precision_options: Optional[Dict[str, Optional[str]]] = Field(
         None,
         description = "Explicit transformer precision (int8, fp8, nvfp4, mxfp8) -> why a request for it would be "

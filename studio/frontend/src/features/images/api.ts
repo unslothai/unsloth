@@ -561,6 +561,7 @@ export interface DiffusionDownloadPlan {
   total_bytes: number;
   required_bytes?: number;
   checkpoint_bytes?: number;
+  engine?: "diffusers" | "sd_cpp" | "mlx" | null;
   incompatible_reason?: string | null;
   memory_notice?: string | null;
   incompatible_code?: string | null;

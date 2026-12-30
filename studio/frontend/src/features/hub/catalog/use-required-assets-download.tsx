@@ -4,6 +4,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DiffusionDownloadPlan } from "@/features/images/api";
 import { getAudioDownloadPlan } from "@/features/audio/api";
+import {
+  engineModelKey,
+  engineRequestField,
+  otherEnginePlan,
+  readEngineChoices,
+  withEngineChoice,
+} from "@/features/images/lib/engine-choice";
 import { diffusionFileKind } from "@/lib/diffusion-route-pick";
 import { toast } from "@/lib/toast";
 import { useInventoryVersion } from "../stores/inventory-events";
@@ -19,6 +26,12 @@ import type { StagedDownloadEntry } from "../download-manager/use-staged-downloa
 export type AssetRuntime = "images" | "video" | "audio";
 
 class NoEnginePackageError extends Error {}
+
+interface EngineDownloads {
+  value: string;
+  planned: string;
+  entries: Record<string, StagedDownloadEntry[]>;
+}
 
 const DENSE = { transformer_quant: "none", text_encoder_quant: "none" } as const;
 
@@ -36,16 +49,20 @@ export function useRequiredAssetsDownload({
   const token = useHfTokenStore((s) => s.token);
   const [checking, setChecking] = useState(false);
   const [pending, setPending] = useState<StagedDownloadEntry[] | null>(null);
+  const [engines, setEngines] = useState<EngineDownloads | null>(null);
   const inventoryVersion = useInventoryVersion();
   const sequence = useRef(0);
   const starting = useRef(false);
-  const fetchPlan = useCallback(async (inventory: number, dense = false) => {
+  const engineKey = runtime === "images" && diffusionFileKind(filename) === "gguf" ? engineModelKey(repoId, filename) : "";
+  const fetchPlan = useCallback(async (inventory: number, dense = false, engine?: "diffusers" | "sd_cpp") => {
     const body = {
       model_path: repoId,
       gguf_filename: filename,
       model_kind: diffusionFileKind(filename),
       hf_token: token || undefined,
       ...(dense && DENSE),
+      // The Images page loads this file with the engine it was last given.
+      ...(engineKey && { engine: engine ?? engineRequestField(readEngineChoices()[engineKey]) }),
     };
     const result =
       runtime === "audio"
@@ -65,7 +82,7 @@ export function useRequiredAssetsDownload({
         ? new NoEnginePackageError(resultPlan.incompatible_reason)
         : new Error(resultPlan.incompatible_reason);
     return resultPlan;
-  }, [repoId, filename, token, runtime]);
+  }, [repoId, filename, token, runtime, engineKey]);
   const cached = useRef<{
     fetch: typeof fetchPlan;
     inventory: number;
@@ -145,7 +162,7 @@ export function useRequiredAssetsDownload({
       const p = await (dense ? fetchPlan(inventoryVersion, true) : resolvePlan());
       if (sequence.current !== id) return;
       if (!dense) setKnown({ asked: resolvePlan, plan: p });
-      const entries = p.entries.map((e) => ({
+      const staged = (plan: DiffusionDownloadPlan) => plan.entries.map((e) => ({
         repoId: e.repo_id,
         files: e.files,
         bytes: e.bytes,
@@ -154,7 +171,21 @@ export function useRequiredAssetsDownload({
           e.checkpoint ??
           (filename ? e.files.includes(filename) : e.repo_id === repoId),
       }));
-      if (additionalAssetDownloads(entries).length) setPending(entries);
+      const entries = staged(p);
+      if (additionalAssetDownloads(entries).length) {
+        const other = engineKey
+          ? await otherEnginePlan(p.engine, async (engine) => ({
+              plan: await fetchPlan(inventoryVersion, false, engine),
+            }))
+          : null;
+        if (sequence.current !== id) return;
+        setEngines(
+          other && p.engine && other.plan.engine
+            ? { value: p.engine, planned: p.engine, entries: { [p.engine]: entries, [other.plan.engine]: staged(other.plan) } }
+            : null,
+        );
+        setPending(entries);
+      }
       else if (entries.length)
         enqueueHubDownload(entries, { repoId, filename });
       else if (p.required_bytes)
@@ -186,6 +217,14 @@ export function useRequiredAssetsDownload({
       <RequiredAssetsDownloadDialog
         entries={pending}
         checking={checking}
+        engines={engines && {
+          value: engines.value,
+          entries: engines.entries,
+          onChange: (value) => {
+            setEngines({ ...engines, value });
+            setPending(engines.entries[value]);
+          },
+        }}
         modelLabel={modelLabel ?? repoId}
         onCancel={() => {
           ++sequence.current;
@@ -194,6 +233,8 @@ export function useRequiredAssetsDownload({
           setPending(null);
         }}
         onConfirm={(include) => {
+          if (engines && engines.value !== engines.planned)
+            withEngineChoice(readEngineChoices(), engineKey, engines.value as "diffusers" | "sd_cpp");
           if (pending)
             enqueueHubDownload(selectDownloadEntries(pending, include), {
               repoId,

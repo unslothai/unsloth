@@ -66,6 +66,30 @@ export function engineRequestField(choice: EngineChoice | undefined): Exclude<En
   return isPick(choice) ? choice : undefined;
 }
 
+const OTHER_ENGINE = { diffusers: "sd_cpp", sd_cpp: "diffusers" } as const;
+const OTHER_ENGINE_WAIT_MS = 5_000;
+
+/** The same file planned for the other engine; null where that engine cannot run it. */
+export async function otherEnginePlan<
+  T extends { plan: { engine?: string | null; plan_failed?: boolean; incompatible_reason?: string | null } },
+>(
+  planned: string | null | undefined,
+  ask: (engine: Exclude<EngineChoice, "auto">) => Promise<T>,
+  waitMs = OTHER_ENGINE_WAIT_MS,
+): Promise<T | null> {
+  if (!isPick(planned)) return null;
+  const engine = OTHER_ENGINE[planned];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), waitMs);
+  });
+  const found = await Promise.race([ask(engine).catch(() => null), late]);
+  clearTimeout(timer);
+  // A server that pins the engine answers with its own.
+  if (!found || found.plan.engine !== engine) return null;
+  return found.plan.plan_failed || found.plan.incompatible_reason ? null : found;
+}
+
 interface EngineStatus {
   loaded: boolean;
   engine?: string | null;

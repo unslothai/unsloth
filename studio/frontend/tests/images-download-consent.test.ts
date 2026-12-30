@@ -11,6 +11,7 @@ import type {
 } from "../src/components/image-download-consent-dialog.tsx";
 import type { useImageDownloadConsent } from "../src/features/images/image-download-consent.tsx";
 import { pickReleasedWhileNewest } from "../src/features/images/lib/generate-gate.ts";
+import { otherEnginePlan } from "../src/features/images/lib/engine-choice.ts";
 import { createPickGuard } from "../src/lib/diffusion-gguf-pick.ts";
 import {
   canChooseImageEncoder,
@@ -57,6 +58,7 @@ function setup(
     downloadOnly?: boolean;
     planError?: boolean;
     upgradeReady?: Promise<void>;
+    second?: () => Promise<Partial<DiffusionDownloadPlan>>;
     choose?: (request: Consent) => Promise<ImageDownloadChoice | null>;
   } = {},
 ) {
@@ -68,6 +70,7 @@ function setup(
   const errors: string[] = [];
   const notifications: string[] = [];
   const refusals: unknown[] = [];
+  const engines: object[] = [];
   const pendingStagedLoad = { current: null as { advanced: Settings } | null };
   const pickGuard = createPickGuard();
   const noOp = () => {};
@@ -110,6 +113,7 @@ function setup(
       plans.push(advanced);
       if (options.planError) throw new Error("Hub unavailable");
       if (_repo === "other/repo") return { entries: [checkpoint], total_bytes: checkpoint.bytes };
+      if (plans.length === 2 && options.second) return options.second();
       if (plans.length === 2) {
         await options.upgradeReady;
         return { entries: [encoder], total_bytes: encoder.bytes };
@@ -122,6 +126,10 @@ function setup(
       return options.choose ? options.choose(request) : { ...request, upgrade: false };
     },
     canChooseImageEncoder,
+    otherEnginePlan,
+    engineModelKey: (id: string, file: string) => `${id}|${file}`,
+    setEngineChoices: (update: (all: object) => object) => { engines.push(update({})); },
+    withEngineChoice: (_all: object, key: string, engine: string) => ({ [key]: engine }),
     diffusionStagingEntries,
     stagedDownloadLabel,
     setPlannedPrecisionOptions: noOp,
@@ -135,7 +143,7 @@ function setup(
     } },
   };
   const run = new Function(...Object.keys(scope), outputText)(...Object.values(scope));
-  return { run, loads, plans, targets, prompts, staged, errors, notifications, refusals, pendingStagedLoad, pickGuard, consent: scope.pendingConsent as { current: AbortController | null } };
+  return { run, loads, plans, targets, prompts, staged, errors, notifications, refusals, engines, pendingStagedLoad, pickGuard, consent: scope.pendingConsent as { current: AbortController | null } };
 }
 
 test("a fully cached Images pick still offers the verified encoder choice before loading", async () => {
@@ -166,6 +174,41 @@ test("selecting INT8 replans the same settings, stages only the accepted files a
   assert.deepEqual(flow.pendingStagedLoad.current?.advanced, {
     ...flow.plans[1], require_cached_text_encoder: "int8", local_files_only: true,
   });
+});
+
+test("the first download offers the other engine with its own files, and the load keeps the choice", async () => {
+  const native = { ...companion, repo_id: "unsloth/Qwen-Image-2.1-GGUF", files: ["vae.safetensors"], bytes: 1 };
+  type Engine = DiffusionDownloadPlan["engine"];
+  const pick = async (planned: Engine, answers: Engine, engine?: Engine) => {
+    let asked = 0;
+    const flow = setup({ entries: [checkpoint, companion], engine: planned }, {
+      second: async () => {
+        asked++;
+        if (!answers) throw new Error("no native build here");
+        return { entries: [checkpoint, native], total_bytes: 11, engine: answers };
+      },
+      choose: async (request) =>
+        engine && request.otherEngine ? { ...request.otherEngine, upgrade: false } : { ...request, upgrade: false },
+    });
+    await flow.run(repo, gguf);
+    return { flow, asked, load: flow.pendingStagedLoad.current?.advanced };
+  };
+  const switched = await pick("diffusers", "sd_cpp", "sd_cpp");
+  assert.equal(switched.flow.plans[1].engine, "sd_cpp");
+  assert.deepEqual(switched.flow.staged, [diffusionStagingEntries([checkpoint, native], repo, gguf)]);
+  assert.equal(switched.load?.engine, "sd_cpp");
+  assert.deepEqual(switched.flow.engines, [{ [`${repo}|Q4.gguf`]: "sd_cpp" }]);
+  const kept = await pick("diffusers", "sd_cpp");
+  assert.ok(kept.flow.prompts[0].otherEngine);
+  assert.equal(kept.load?.engine, "auto");
+  assert.deepEqual(kept.flow.engines, []);
+  // No native build, a pinned engine, or a host that runs neither of the two: no choice.
+  for (const [planned, answers] of [["diffusers", null], ["diffusers", "diffusers"], ["mlx", "sd_cpp"]] as const) {
+    const none = await pick(planned, answers);
+    assert.equal(none.flow.prompts[0].otherEngine, null);
+    assert.equal(none.asked, planned === "mlx" ? 0 : 1);
+    assert.deepEqual(none.flow.staged, [diffusionStagingEntries([checkpoint, companion], repo, gguf)]);
+  }
 });
 
 test("cancelling a cached or new model's companion download starts neither a job nor a load", async () => {
