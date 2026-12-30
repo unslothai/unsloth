@@ -460,7 +460,7 @@ def test_a_dropped_page_lock_says_how_much_page_file_brings_it_back(tmp_path):
     assert plan([(60_000, 28_000), (90_000, 28_000)]) == [(True, None)] * 2
     ((locked, warning),) = plan([(14_000, 25_600)], "v12", total_mib = 12_288, free_mib = 11_300)
     assert not locked
-    assert re.search(r"With at least \d+ GB more it can run faster", warning)
+    assert re.search(r"needs at least \d+ GB more to run faster", warning)
     for avail in (25_600, 28_000):
         more = []
         for mib, (locked, warning) in zip(rooms, plan([(mib, avail) for mib in rooms])):
@@ -502,7 +502,7 @@ def test_the_notice_of_a_dropped_page_lock_names_the_way_out(monkeypatch, mode):
     assert ("let Windows manage the page file size" in text) == (not managed)
     assert text.endswith("faster: close other programs.") == managed
     least = backend._expert_lock_dropped_notice(6, False)
-    assert "With at least 6 GB more it can run faster" in least
+    assert "It needs at least 6 GB more to run faster" in least
     assert "6 GB larger" not in least
     assert backend._expert_lock_dropped_notice(None, True) is None
     monkeypatch.setattr(lc, "_windows_host_commit_headroom_mib", lambda: None)

@@ -38107,7 +38107,7 @@ class LlamaCppBackend:
         )
 
     def _expert_lock_dropped_notice(self, more_gb: Optional[int], whole: bool) -> Optional[str]:
-        """whole: more_gb brings the page lock back, else only the next faster plan starts there."""
+        """whole: more_gb brings the page lock back, else it is only a lower limit."""
         room = self._windows_commit_room_mib()
         if room is None or not more_gb:
             return None
@@ -38121,10 +38121,12 @@ class LlamaCppBackend:
                 f"let Windows manage the page file size, or make it {larger}, under "
                 f"{self._GPU_COMMIT_SETTINGS_PATH}"
             )
-        return (
-            f"This model runs slower because Windows has {has}. "
-            f"With at least {more_gb} GB more it can run faster: {how}."
+        gain = (
+            f"With at least {more_gb} GB more it can run faster"
+            if whole
+            else f"It needs at least {more_gb} GB more to run faster"
         )
+        return f"This model runs slower because Windows has {has}. {gain}: {how}."
 
     @staticmethod
     def _gpu_commit_prelaunch_message(
