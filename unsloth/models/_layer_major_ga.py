@@ -298,11 +298,20 @@ def _dropout_modules(model):
     return None
 
 
+def _undisabled(forward):
+    """What torch.compiler.disable wraps, as block compile does to the experts: only its name says "compiled"."""
+    while getattr(forward, "_torchdynamo_disable", False):
+        forward = getattr(forward, "_torchdynamo_orig_callable", None)
+    return forward
+
+
 def _unsloth_compiled_patch(module):
     """Unsloth's own compiled class patches are safe: standard accumulation runs the same compiled function."""
-    if "forward" in module.__dict__:
-        return False
     forward = type(module).__dict__.get("forward")
+    if "forward" in module.__dict__:
+        own = _undisabled(module.__dict__["forward"])
+        if forward is None or getattr(own, "__func__", None) is not forward:
+            return False
     original = getattr(forward, "_torchdynamo_orig_callable", None)
     if original is None or isinstance(original, functools.partial) or hasattr(original, "__self__"):
         return False
@@ -319,7 +328,7 @@ def _compiled_in_layers(layers):
         if optimized is not None and isinstance(module, optimized):
             return True
         if hasattr(
-            getattr(module, "forward", None), "_torchdynamo_orig_callable"
+            _undisabled(getattr(module, "forward", None)), "_torchdynamo_orig_callable"
         ) and not _unsloth_compiled_patch(module):
             return True
     return False

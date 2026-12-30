@@ -315,6 +315,7 @@ def _run(
     steps = 4,
     collate = _text_collate,
     stall = 50.0,
+    eager_mlp = False,
     **build,
 ):
     if mode is None:
@@ -324,6 +325,10 @@ def _run(
     model = _build(family, **build)
     sw = _Swap(stall)
     layers = _decoder_layers(model)
+    if eager_mlp:
+        # Block compile keeps the experts of 4-bit mixture-of-experts layers out of its region this way.
+        for layer in layers:
+            layer.mlp.forward = torch.compiler.disable(layer.mlp.forward)
     sw.total = len(layers)
     layers._unsloth_block_swap = sw
     args = transformers.TrainingArguments(
@@ -531,3 +536,38 @@ def test_unsloth_compiled_patches_inside_layers_stay_eligible(ga, monkeypatch):
     user = torch.compile(lambda self, x: forward(self, x), backend = "eager")
     monkeypatch.setattr(mlp_cls, "forward", user)
     assert "decoder layer" in mod._window_blocker(stub, model, layers)
+
+
+def test_modules_kept_out_of_the_block_compile_stay_eligible(ga, tmp_path, monkeypatch, capsys):
+    mod, engine = ga
+    if not mod._engine_rng():
+        pytest.skip("unsloth_zoo without random-draw plans")
+    base = _run(mod, tmp_path, monkeypatch, "qwen3", "0", eager_mlp = True)
+    engine.layer_major_stats(reset = True)
+    run = _run(mod, tmp_path, monkeypatch, "qwen3", None, eager_mlp = True)
+    assert _windows(engine) == 2, capsys.readouterr().out
+    _bitwise(base, run)
+
+
+def test_only_foreign_compiled_forwards_under_a_disable_are_refused(ga, monkeypatch):
+    import types
+
+    mod, engine = ga
+    stub = types.SimpleNamespace(args = types.SimpleNamespace(optim = "adamw_torch", n_gpu = 1))
+    model = _build("llama")
+    layers = _decoder_layers(model)
+    mlp = layers[0].mlp
+
+    def forward(self, x):
+        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+
+    for owner, refused in (
+        ("unsloth_zoo.temporary_patches.llama_test", False),
+        ("user_code", True),
+    ):
+        patched = types.FunctionType(forward.__code__, globals())
+        patched.__module__ = owner
+        with monkeypatch.context() as patch:
+            patch.setattr(type(mlp), "forward", torch.compile(patched, backend = "eager"))
+            patch.setitem(mlp.__dict__, "forward", torch.compiler.disable(mlp.forward))
+            assert (mod._window_blocker(stub, model, layers) is not None) == refused, owner
