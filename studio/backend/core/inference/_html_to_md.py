@@ -3676,12 +3676,14 @@ class _BusinessData(HTMLParser):
     def handle_data(self, data):
         if not self.reading and self.stack:
             if self.stack[-1][0] not in ("style", "script"):
+                inner = False
                 for _, record, key, pieces in reversed(self.stack):
-                    if record is not self.stack[-1][1]:
+                    if record is not self.stack[-1][1] or (inner and "price" in key.lower()):
                         break
                     if key and len(pieces) < 16:
                         pieces.append(data[:160])
-                        break
+                        # An outer name includes this text. A price must not take in a currency.
+                        inner = True
         if not self.reading or len(self.records) >= 32 or len(data) > self.remaining:
             return
         self.remaining -= len(data)
@@ -3758,6 +3760,11 @@ def _details(record):
                 yield {**place, key: days, **{k: v for k, v in times.items() if v}}
 
 
+METADATA_HEADING = (
+    "Page metadata (compare with visible text, report conflicting offers separately):"
+)
+
+
 def business_details(source_html: str) -> str:
     # Metadata may be stale. Keep visible prices and the footer first and
     # preserve the association between each value and its own product/branch.
@@ -3785,10 +3792,7 @@ def business_details(source_html: str) -> str:
                 remaining -= len(line) + 1
     if not lines:
         return ""
-    return (
-        "\n\nPage metadata (compare with visible text, report conflicting offers separately):\n"
-        + "\n".join(lines)
-    )
+    return f"\n\n{METADATA_HEADING}\n" + "\n".join(lines)
 
 
 def footer_contact(source_html: str, page_url: str) -> str:

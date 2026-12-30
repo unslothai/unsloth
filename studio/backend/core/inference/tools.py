@@ -20735,6 +20735,7 @@ def _page_matches(text: str, cut: int, max_chars: int) -> str:
     if not request or cut <= 0:
         return ""
     from . import cut_matches  # noqa: PLC0415
+    from ._html_to_md import METADATA_HEADING  # noqa: PLC0415
 
     beside = _dense_char_limit(text, max_chars + cut_matches.MAX_CHARS) - cut
     room = min(cut_matches.MAX_CHARS, max(beside, int(cut * cut_matches.SHARE)))
@@ -20745,6 +20746,12 @@ def _page_matches(text: str, cut: int, max_chars: int) -> str:
         def page_end(chars: int) -> int:
             return _page_end(text, cut, max_chars, chars + len(_PAGE_MATCHES))
 
+    # Excerpts clip long lines, and a clipped metadata record can show a wrong price.
+    records = text.rfind(f"\n\n{METADATA_HEADING}\n")
+    if 0 <= records <= begin:
+        return ""
+    if records > 0:
+        text = text[:records]
     try:
         found = cut_matches.told(text, begin, request, room - len(_PAGE_MATCHES), page_end)
     except Exception:  # noqa: BLE001 -- the page itself is still an answer
