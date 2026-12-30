@@ -178,3 +178,10 @@ test("an open list keeps its order and names", () => {
   for (const page of ["images/images-page.tsx", "video/video-page.tsx"])
     assert.match(readSrc(`features/${page}`), /useMediaHost\(mediaCard, selectorOpen\)/);
 });
+
+test("a model without a build for this PC stays listed as the host decides", () => {
+  const ids = (offers: ReturnType<typeof normalizeMediaOffers>) =>
+    catalogToModelOptions(IMAGE_CATALOG, "cpu-only", [], undefined, offers).map((o) => o.id);
+  const none = ["hunyuanvideo-community/hunyuanimage-2.1-diffusers", "unsloth/hidream-i1-full"];
+  assert.deepEqual(ids(normalizeMediaOffers([row([], none)])), ids(null));
+});

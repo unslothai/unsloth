@@ -91,7 +91,8 @@ export function curatedArtifactIsOfferable(
   const listed = group?.artifacts.find((a) => a.repoId.toLowerCase() === repoId.trim().toLowerCase());
   const model = listed && offersOf(mediaOffers, repoId, listed.format === "gguf" ? null : group?.canonicalId);
   const kind = model && offerKindOf(listed, model.offers);
-  if (kind) return model.offers.includes(kind);
+  // No builds: PyTorch may be missing before the page knows it, so the host decides.
+  if (kind && model.offers.length > 0) return model.offers.includes(kind);
   if (!hostIsGgufOnly(host)) return true;
   if (UNPLACEABLE_WITHOUT_ACCELERATOR.has(repoId.trim().toLowerCase())) return false;
   if (host === "gguf-only" || !group || (group.scope !== "image" && group.scope !== "video")) return true;
