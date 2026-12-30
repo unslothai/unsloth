@@ -57,7 +57,6 @@ def layout(base, monkeypatch):
 
 @pytest.fixture(params = ["card", "plain"])
 def approved(request, monkeypatch):
-    """A card that names the paths, and one without them (the sandbox check was not done yet)."""
     if request.param == "plain":
         return lambda kind, text: True
     monkeypatch.setattr(os_sandbox, "cached_tool_capability", lambda tool: (True, "", ""))

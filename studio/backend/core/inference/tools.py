@@ -11551,8 +11551,6 @@ def _approved_grant_limitations(reads, writes, dropped) -> "tuple[str, ...]":
 
 @dataclasses.dataclass(frozen = True)
 class ApprovedPaths:
-    """The host paths an approval card named; the approved call gets these and no others."""
-
     reads: "tuple[str, ...]"
     writes: "tuple[str, ...]"
     dropped: "tuple[str, ...]"
@@ -11573,7 +11571,6 @@ class ApprovedPaths:
         return {"read": list(reads), "write": list(writes)}
 
     def grants(self) -> "tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]":
-        """(read, write, not granted) at launch: a path that became a link since the card is dropped."""
         reads = tuple(path for path in self.reads if _still_grantable(path, False))
         writes = tuple(path for path in self.writes if _still_grantable(path, True))
         gone = (path for path in (*self.reads, *self.writes) if path not in (*reads, *writes))
@@ -11587,12 +11584,11 @@ def _still_grantable(path: str, writing: bool) -> bool:
             path,
             os.path.dirname(path),
         )
-    except Exception:  # noqa: BLE001 - a path that cannot be vetted is not granted
+    except Exception:  # noqa: BLE001
         return False
 
 
 def _approved_reach(approved: "bool | ApprovedPaths", kind: str, text: str):
-    # The card already classified a scoped call.
     if isinstance(approved, ApprovedPaths):
         return approved
     return approved and _reaches_host_paths(kind, text)
@@ -11690,7 +11686,6 @@ def _prepare_tool_launch(
     ):
         return _software_safeguards_launch(plan, "user_approved_host_access")
     granted = None
-    # True: the card named no paths, so the user approved the call as written.
     scoped = isinstance(host_access_approved, ApprovedPaths)
     if host_access_approved and grantable:
         # Approval never unjails the call; it grants only the paths the card named.
@@ -11719,7 +11714,6 @@ def _prepare_tool_launch(
         prepared = os_sandbox.prepare_tool_launch(plan)
         record = prepared.execution_record
         if granted is not None and scoped and not (record and record.os_isolation):
-            # The card said the call stays in the sandbox.
             prepared.cleanup()
             raise os_sandbox.SandboxBuildError(_SCOPED_CALL_LOST_ITS_SANDBOX)
         if folder_sandboxed:
