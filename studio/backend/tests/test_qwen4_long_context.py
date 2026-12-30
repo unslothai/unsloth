@@ -781,3 +781,36 @@ def test_only_builds_with_the_growth_fix_lend(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(sys, "platform", "win32")
     assert not lc._qwen4_lends(binary, 12288, Q4)
+
+
+def test_a_saved_thread_count_of_the_older_auto_keeps_the_long_context(tmp_path):
+    base = "cuda-linux|qwen4_35b_a3b_q4kxl_v35|v12|g4|r64|"
+    profiles = {
+        name: {
+            "cpus": 20,
+            "phys": 8,
+            "halves": 4,
+            "width": 8,
+            "avail_mib": 58368,
+            "extra_args": args,
+        }
+        for name, args in (
+            ("prompt", ["-tb", "4"]),
+            ("draft", ["-td", "4"]),
+            ("mixed", ["-t", "4", "--fit-target", "2048"]),
+        )
+    }
+    cells = [base + name for name in profiles]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    on, off = H.plan_variants(
+        tmp_path,
+        [(cells, {}, release), (cells, {"UNSLOTH_QWEN4_LEND_THREADS": "0"}, release)],
+        profiles,
+    )
+    for name in ("prompt", "draft"):
+        cmd = on[base + name][2]
+        assert _flag(cmd, profiles[name]["extra_args"][0]) == "4"
+        assert _flag(cmd, "-c") == "131072"
+        assert _flag(cmd, "--batch-size") == "3072"
+        assert _flag(off[base + name][2], "-c") == "32768"
+    assert on[base + "mixed"][2] == off[base + "mixed"][2]
