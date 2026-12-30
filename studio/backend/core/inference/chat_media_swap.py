@@ -46,6 +46,7 @@ _last_image_model: dict[str, str] = {}
 
 # The CLI can select a generator for this request without changing the owner's preferences.
 request_image_model: ContextVar[Optional[str]] = ContextVar("chat_image_model", default = None)
+request_image_build: ContextVar[Optional[str]] = ContextVar("chat_image_build", default = None)
 attached_pictures: ContextVar[tuple[str, ...]] = ContextVar("chat_attached_pictures", default = ())
 # The file name of the chat's newest picture, when Studio made it after the last one the user attached.
 last_made_picture: ContextVar[Optional[str]] = ContextVar("chat_last_made_picture", default = None)
@@ -738,16 +739,26 @@ def resolve_swap_pick(name: str):
     return None if pick is None else _retired_copy_as_base(pick)
 
 
+_FULL_BUILD = {"transformer_quant": "none", "text_encoder_quant": "none"}
+
+
 def _downloaded_build(pick) -> dict:
     """Load settings of a build that is on disk; a load by repo id would otherwise download the rest unasked."""
     from core.inference.gpu_arbiter import DIFFUSION
-    from core.inference.media_locality import cached_build, snapshot_load_repo
+    from core.inference.media_locality import (
+        cached_build,
+        missing_download_bytes,
+        snapshot_load_repo,
+    )
     from core.inference.media_switch_errors import UNSIZED_MISSING
 
-    if pick.gguf_filename or (
-        os.path.isdir(pick.model_path) and snapshot_load_repo(DIFFUSION, pick) is None
-    ):
-        return {}
+    build = request_image_build.get()
+    if pick.gguf_filename:
+        return {"engine": build} if build in ("diffusers", "sd_cpp") else {}
+    if os.path.isdir(pick.model_path) and snapshot_load_repo(DIFFUSION, pick) is None:
+        return dict(_FULL_BUILD) if build == "full" else {}
+    if build == "full" and not missing_download_bytes(DIFFUSION, pick, **_FULL_BUILD):
+        return dict(_FULL_BUILD)
     missing, overrides = cached_build(DIFFUSION, pick)
     # None is no answer, as offline: that load cannot download either.
     if missing:

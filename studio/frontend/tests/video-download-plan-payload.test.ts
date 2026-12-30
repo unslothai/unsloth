@@ -13,8 +13,8 @@ const source = readSrc("features/video/video-page.tsx");
 
 test("the video download plan is asked with the selected precision", () => {
   const call = source.slice(
-    source.indexOf("await getVideoDownloadPlan({"),
-    source.indexOf("await getVideoDownloadPlan({") + 900,
+    source.indexOf("=> getVideoDownloadPlan({"),
+    source.indexOf("=> getVideoDownloadPlan({") + 900,
   );
   assert.ok(call.length > 0, "the plan call must exist");
   assert.ok(
@@ -36,7 +36,7 @@ test("the staged plan pins its controls through the eventual load", () => {
     source.indexOf("// A GGUF pick can arrive"),
   );
   const advancedAt = flow.indexOf("let advanced = currentLoadAdvanced(repoId, opts, familyOverrideRequired);");
-  const planAt = flow.indexOf("await getVideoDownloadPlan({");
+  const planAt = flow.indexOf("const plan = await planFor(opts.displayRepoId ?? repoId, opts, advanced);");
   assert.ok(advancedAt >= 0, "the staged flow must compute the advanced snapshot");
   assert.ok(planAt >= 0, "the staged flow must request the download plan");
   assert.ok(advancedAt < planAt, "the snapshot must precede the plan request");
@@ -48,7 +48,7 @@ test("the staged plan pins its controls through the eventual load", () => {
 
 test("nothing downloads before its size was accepted, or when no size could be read", () => {
   const flow = source.slice(source.indexOf("const loadOrStage = useCallback("), source.indexOf("// A GGUF pick can arrive"));
-  const asked = flow.indexOf("const choice = await requestConsent({");
+  const asked = flow.indexOf("await requestConsent({");
   assert.ok(asked > 0 && asked < flow.indexOf("stage(entries);"));
   assert.match(flow, /if \(!choice\) \{\s*setPlannedPrecisionOptions\(null\);\s*return false;/);
   assert.equal(flow.match(/advanced = \{ \.\.\.advanced, local_files_only: true \};/g)?.length, 2);
@@ -69,7 +69,7 @@ test("the selected H3 task reaches both the plan and the load", () => {
     source.indexOf("const loadOrStage = useCallback("),
     source.indexOf("// A GGUF pick can arrive"),
   );
-  const planAt = flow.indexOf("await getVideoDownloadPlan({");
+  const planAt = flow.indexOf("=> getVideoDownloadPlan({");
   assert.ok(planAt >= 0, "the staged flow must request the download plan");
   const planCall = flow.slice(planAt, planAt + 1500);
   const loadCall = source.slice(

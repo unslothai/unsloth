@@ -12,6 +12,7 @@ import {
   type ImageCheckpointFile,
 } from "../download-manager/required-assets";
 import { MediaDownloadChoices } from "./media-download-choices";
+import { type DownloadOffer, offerTitle } from "@/features/media-catalog";
 import { useHubDownloadPlan, useHubQueue } from "../download-manager/use-hub-download-queue";
 import { HubPlanProgress } from "../download-manager/hub-plan-progress";
 import { useRequiredAssetsDownload, type AssetRuntime } from "./use-required-assets-download";
@@ -119,7 +120,7 @@ export function SafetensorsDownloadCard({
   configureIntent?: number;
   onRunCheckpoint?: (filename: string) => void;
   /** Run for a model whose download plan has nothing left. */
-  onRunPlanned?: () => void;
+  onRunPlanned?: (offer?: DownloadOffer) => void;
   runPending?: boolean;
   onChange?: () => void;
   assetRuntime?: AssetRuntime;
@@ -183,12 +184,14 @@ export function SafetensorsDownloadCard({
   });
   // Image, video and audio models fetch what this computer needs, not the repository.
   const planned = assetRuntime && !discovering ? assets.plan : null;
+  // The best build of the model for this PC, which can lie in another repository.
+  const offer = checkpoint ? undefined : assets.offer;
   const plannedBytes = planned?.required_bytes ? planned.total_bytes : null;
   const installed = checkpoint
     ? assets.checkpointInstalled
     : isDownloaded || plannedBytes === 0;
   const partial = !checkpoint && isPartial && plannedBytes !== 0;
-  const run = checkpoint ? onRunCheckpoint?.bind(null, checkpoint.filename) : onRun ?? (plannedBytes === 0 ? onRunPlanned : undefined);
+  const run = checkpoint ? onRunCheckpoint?.bind(null, checkpoint.filename) : onRun ?? (plannedBytes === 0 ? onRunPlanned?.bind(null, offer) : undefined);
   const modelTotalBytes =
     knownBytes && knownBytes > 0
       ? knownBytes
@@ -386,7 +389,7 @@ export function SafetensorsDownloadCard({
               </Tooltip>
             )}
             {!checkpoint && (
-              <DotTag tone={formatModelTone(modelFormat)} label={formatModelLabel(modelFormat)} />
+              <DotTag tone={formatModelTone(modelFormat)} label={offer && !isDownloaded ? offerTitle(offer) : formatModelLabel(modelFormat)} />
             )}
             {sizeLabel && (
               <span className="tabular-nums">{sizeLabel}</span>
@@ -438,13 +441,13 @@ export function SafetensorsDownloadCard({
           <MediaDownloadChoices
             repoId={repoId}
             disabled={downloadAction.disabled || assets.checking}
-            needed={plannedBytes ? {
+            needed={plannedBytes && !offer ? {
               label: "What this PC needs",
               hint: "The files the model runs with here",
               bytes: plannedBytes,
               start: () => void assets.request(downloadAction.onClick),
             } : null}
-            readDense={assetRuntime === "audio" || !plannedBytes ? null : async () => {
+            readDense={offer || assetRuntime === "audio" || !plannedBytes ? null : async () => {
               const dense = await assets.readDensePlan();
               return dense.total_bytes > plannedBytes
                 ? {
