@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import re
 import json
 from types import SimpleNamespace
 
@@ -287,7 +288,7 @@ def test_selected_mcp_tools_search_every_step_and_are_cited(notes_server, monkey
         ("mcp", "Project Notes · search_notes"),
         ("mcp", "Project Notes · search_notes"),
     ]
-    assert "Citation: [MCP: Project Notes · search_notes]" in synthesis_prompts[-1]
+    assert re.search(r"【source:\d+】 \[MCP: Project Notes · search_notes\]", synthesis_prompts[-1])
     assert "14 March 2031" in synthesis_prompts[-1]
     assert not any("14 March 2031" in prompt for prompt in decision_prompts)
     assert "[MCP: Project Notes · search_notes]" in completed["report"]
@@ -364,9 +365,80 @@ def test_resumed_run_keeps_mcp_sources_citable(notes_server, monkeypatch):
     completed = research_db.get_run("run-1")
     assert completed["status"] == "completed"
     assert [s["kind"] for s in completed["documentSources"]] == ["mcp"]
-    assert "Citation: [MCP: Project Notes · search_notes]" in synthesis_prompts[-1]
+    assert re.search(r"【source:\d+】 \[MCP: Project Notes · search_notes\]", synthesis_prompts[-1])
     assert "14 March 2031" in synthesis_prompts[-1]
     assert "[MCP: Project Notes · search_notes]" in completed["report"]
+
+
+def test_many_mcp_results_keep_the_sent_catalog_within_its_budget(notes_server, monkeypatch):
+    from core import research_runs as worker
+
+    tools = [f"search_library_{index}" for index in range(12)]
+    mcp_servers_db.create_server(
+        id = "library", display_name = "Library " + "x" * 140, url = "https://library.example/mcp"
+    )
+    mcp_client.cache_tools("library", [_tool(name, "query") for name in tools])
+    research_db.create_run(
+        run_id = "run-1",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = None,
+        config = {
+            "model": "local-model",
+            "inferenceRequest": {"model": "local-model"},
+            "mcpSources": [{"serverId": "library", "tool": name} for name in tools],
+            "budgets": {
+                "maxSteps": 4,
+                "maxSources": 40,
+                "modelTimeoutSeconds": 30,
+                "toolTimeoutSeconds": 10,
+            },
+        },
+        created_at = 10,
+    )
+    steps = [{"title": f"Launch {n}", "query": f"zephyr launch {n}"} for n in range(4)]
+    plan = research_db.set_plan("run-1", {"title": "Zephyr", "steps": steps})
+    research_db.approve("run-1", plan["planRevision"], plan["planHash"])
+    supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))
+    sent = {}
+
+    async def fake_stream_completion(run, messages, **kwargs):
+        sent[kwargs.get("phase")] = messages
+        if kwargs.get("phase") == "synthesis":
+            return "# Zephyr\n\nShipped 【source:1】. Again 【source:14】.", "", "stop", None
+        return "not json", "", "stop", None
+
+    def fake_tool(name, arguments, *args, **kwargs):
+        return "No results found." if name == "web_search" else f"Notes on {arguments['query']}"
+
+    monkeypatch.setattr(worker, "_loaded_context_length", lambda _inference = None: 4_096)
+    monkeypatch.setattr(supervisor, "_stream_completion", fake_stream_completion)
+    monkeypatch.setattr(worker, "execute_tool", fake_tool)
+    monkeypatch.setattr(worker, "execute_mcp_tool", fake_tool)
+    asyncio.run(supervisor._process(research_db.claim_next(supervisor.worker_id)))
+
+    completed = research_db.get_run("run-1")
+    records = completed["documentSources"]
+    assert completed["status"] == "completed"
+    assert len(records) == 40
+    budget = worker._prompt_char_budget(worker._SYNTHESIS_CONTEXT_RESERVE_TOKENS)
+    longest_system = max(
+        len(sent[phase][0]["content"]) for phase in ("synthesis_audit", "synthesis")
+    )
+    for phase in ("synthesis_audit", "synthesis"):
+        prompt = sent[phase][1]["content"]
+        catalog = prompt.split("<document_source_catalog>\n")[1].split("\n</document_source")[0]
+        assert 0 < len(catalog) <= (budget - longest_system) // 2
+        citations = []
+        for line in catalog.splitlines():
+            marker, citation = line.split("】 ")
+            position = int(marker.removeprefix("【source:")) - 1
+            assert citation == worker._document_source_citation(records[position])
+            citations.append(citation)
+        assert len(set(citations)) == len(citations)
+    first, again = (worker._document_source_citation(records[n]) for n in (0, 13))
+    assert completed["report"] == f"# Zephyr\n\nShipped {first}. Again {again}."
 
 
 def test_mcp_sources_only_accept_the_mcp_citation():

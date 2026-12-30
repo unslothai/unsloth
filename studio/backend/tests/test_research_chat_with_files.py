@@ -436,7 +436,8 @@ def test_a_file_no_search_found_is_still_read_and_listed(research_home, monkeypa
         assert [n for n in range(1, 5) if f"[Document: lease.pdf, p. {n}]" not in catalog] == []
         assert "no document sources gathered" not in catalog
     assert run["report"] == cited
-    assert [source["filename"] for source in run["documentSources"]] == ["lease.pdf"]
+    listed = [(source["filename"], source["page"]) for source in run["documentSources"]]
+    assert listed == [("lease.pdf", page) for page in range(1, 5)]
 
 
 @pytest.mark.parametrize("context_length", [None, 16_384, 65_536])

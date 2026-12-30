@@ -760,18 +760,21 @@ def _thread_documents(
     inventory = {}
     for doc_id, passages in groupby(whole[1], lambda source: source["documentId"]):
         sources = list(passages)
-        revision = hashlib.sha256(json.dumps(
-            [(s["chunkId"], s["text"]) for s in sources], ensure_ascii = False
-        ).encode()).hexdigest()
+        revision = hashlib.sha256(
+            json.dumps([(s["chunkId"], s["text"]) for s in sources], ensure_ascii = False).encode()
+        ).hexdigest()
         inventory[doc_id] = sources[0]["filename"], len(sources)
         pages = []
         for _, chunks in groupby(sources, _document_source_citation):
             page = list(chunks)
-            pages.append({
-                **page[0], "revision": revision,
-                "passages": tuple((s["chunkId"], s.get("start"), s.get("end")) for s in page),
-                "text": "\n".join(chunk["text"] for chunk in page),
-            })
+            pages.append(
+                {
+                    **page[0],
+                    "revision": revision,
+                    "passages": tuple((s["chunkId"], s.get("start"), s.get("end")) for s in page),
+                    "text": "\n".join(chunk["text"] for chunk in page),
+                }
+            )
         documents[doc_id] = pages
     return documents, inventory
 
@@ -1508,20 +1511,30 @@ def _best_passages(searches: list[list[dict]], limit: int) -> _Evidence:
         snippet = source.get("snippet") or ""
         start, end = source.get("start"), source.get("end")
         page = source.get("sourcePage")
-        if (not source.get("documentId") or not all(type(v) is int for v in (page, start, end))
-                or start < 0 or end - start != len(snippet) or source.get("text")):
+        if (
+            not source.get("documentId")
+            or not all(type(v) is int for v in (page, start, end))
+            or start < 0
+            or end - start != len(snippet)
+            or source.get("text")
+        ):
             return source, None
         key = source["documentId"], page
         left, right = start, end
         for a, b, text in ranges.get(key, ()):
             lo, hi = max(a, left), min(b, right)
-            if lo >= hi or text[lo-a:hi-a] != snippet[lo-start:hi-start]:
+            if lo >= hi or text[lo - a : hi - a] != snippet[lo - start : hi - start]:
                 continue
             if left == lo:
                 left = hi
             elif right == hi:
                 right = lo
-        return {**source, "snippet": snippet[left-start:right-start]}, (key, start, end, snippet)
+        return {**source, "snippet": snippet[left - start : right - start]}, (
+            key,
+            start,
+            end,
+            snippet,
+        )
 
     # Scores only compare within one search, so each search's best hit goes in before any second.
     for hits in zip_longest(*searches):
@@ -1538,13 +1551,13 @@ def _best_passages(searches: list[list[dict]], limit: int) -> _Evidence:
                 complete.add(key)
                 continue
             passage = _passages_text([source])
-            costs = [len(passage), *(len(_passages_text([found[k]])) for k in fresh[index+1:])]
+            costs = [len(passage), *(len(_passages_text([found[k]])) for k in fresh[index + 1 :])]
             most = _water_fill(costs, room)[0]
             header = _passages_text([{**source, "text": "", "snippet": ""}])
             if most < len(passage) and most <= len(header) + len("\n[Evidence truncated]"):
                 continue
             shown = _truncate_evidence(passage, most)
-            if not shown[len(header):].removesuffix("\n[Evidence truncated]").strip():
+            if not shown[len(header) :].removesuffix("\n[Evidence truncated]").strip():
                 continue
             included.add(key)
             text += shown + "\n\n"
@@ -1553,7 +1566,7 @@ def _best_passages(searches: list[list[dict]], limit: int) -> _Evidence:
                 if interval:
                     page_key, *record = interval
                     ranges.setdefault(page_key, []).append(record)
-    result = _Evidence(text[:max(0, limit)].rstrip())
+    result = _Evidence(text[: max(0, limit)].rstrip())
     result.complete = frozenset(complete)
     result.included = frozenset(included)
     return result
@@ -1600,8 +1613,9 @@ def _bounded_synthesis_evidence(
     if not searches:
         result = _Evidence(separator.join(bounded)[:max_chars])
         result.complete = result.included = frozenset()
-        result.full_notes = frozenset(i for i, (text, size) in enumerate(zip(texts, limits))
-                                      if len(text) <= size)
+        result.full_notes = frozenset(
+            i for i, (text, size) in enumerate(zip(texts, limits)) if len(text) <= size
+        )
         return result
     remaining = max_chars + more_passages - len(separator.join(bounded)) - len(separator)
     passages = _best_passages(searches, min(remaining, passage_room - len(separator)))
@@ -1622,7 +1636,6 @@ def _document_cost(text, inference):
     if not _external_provider_run(inference):
         try:
             from routes.inference import get_llama_cpp_backend
-
             llama = get_llama_cpp_backend()
             if llama.is_loaded:
                 tokens = llama.count_chat_tokens([{"role": "user", "content": text}])
@@ -4183,14 +4196,18 @@ class ResearchSupervisor:
                 file_room = math.inf
             used = _prompt_cost(attachment_text)
             retrieved = {source.get("documentId") for source in document_sources}
-            for doc_id, pages in sorted(documents.items(), key = lambda pair: len(_passages_text(pair[1]))):
+            for doc_id, pages in sorted(
+                documents.items(), key = lambda pair: len(_passages_text(pair[1]))
+            ):
                 text = _passages_text(pages)
                 candidate, candidate_cost = notes, note_cost
                 if doc_id in retrieved:
                     candidate = [_without_document(note, doc_id) for note in notes]
                     candidate_cost = _prompt_cost(_bounded_synthesis_evidence(candidate))
                 more = _unlisted_citations(pages, found_catalog)
-                cost = await asyncio.to_thread(_document_cost, text + more, _run_inference_request(run))
+                cost = await asyncio.to_thread(
+                    _document_cost, text + more, _run_inference_request(run)
+                )
                 if used + cost <= max(file_room - candidate_cost, attachment_floor):
                     notes, note_cost = candidate, candidate_cost
                     used += cost
@@ -4223,7 +4240,8 @@ class ResearchSupervisor:
             audit = (
                 f"<untrusted_synthesis_audit_json>\n{_shield_untrusted(audit_json)}\n"
                 f"</untrusted_synthesis_audit_json>\n\n"
-                if audit_json is not None else ""
+                if audit_json is not None
+                else ""
             )
             return (
                 f"<conversation_context_json>\n{_shield_untrusted(context_json)}\n"
@@ -4287,8 +4305,8 @@ class ResearchSupervisor:
             if documents_are_only_evidence and len(read_whole) > 1:
                 # The runtime rejected a complete fit. Rebuild from ordered pages.
                 nonlocal documents_block, cut_file
-                removed = read_whole[len(read_whole) // 2:]
-                del read_whole[len(read_whole) // 2:]
+                removed = read_whole[len(read_whole) // 2 :]
+                del read_whole[len(read_whole) // 2 :]
                 cut_file = tuple(dict.fromkeys((*cut_file, *(s["filename"] for s in removed))))
                 documents_block = _shield_untrusted(
                     "\n\n### The user's documents\nKnowledge base:\n" + _passages_text(read_whole)
@@ -4311,16 +4329,26 @@ class ResearchSupervisor:
         def _present(evidence: str) -> list[dict]:
             included = getattr(evidence, "included", ())
             return [
-                source for source in document_sources
+                source
+                for source in document_sources
                 if source.get("kind") == "mcp" or _passage_id(source) in included
             ] + read_whole
 
         def _document_catalog_block(evidence: str) -> str:
             records = _present(evidence)
-            entries = _shield_untrusted("\n".join(dict.fromkeys(
-                f"【source:{index}】 {_document_source_citation(record)}"
-                for index, record in enumerate(records, 1)
-            )))
+            searched, room = len(records) - len(read_whole), len(found_catalog)
+            listed: dict[str, str] = {}
+            for index, record in enumerate(records, 1):
+                citation = _document_source_citation(record)
+                if citation in listed:
+                    continue
+                line = f"【source:{index}】 {citation}"
+                if index <= searched:
+                    room -= len(line) + 1
+                    if room < 0:
+                        continue
+                listed[citation] = line
+            entries = _shield_untrusted("\n".join(listed.values()))
             return (
                 f"<document_source_catalog>\n{entries or '(no document sources gathered)'}\n"
                 f"</document_source_catalog>\n\n"
@@ -4331,7 +4359,12 @@ class ResearchSupervisor:
         ) -> str:
             nonlocal notes, documents_block, document_source_catalog
             logger.warning("research.documents_dropped run_id=%s", run["id"], exc_info = True)
-            fixed = len(scaffold) - len(documents_block) - len(document_source_catalog) + len(found_catalog)
+            fixed = (
+                len(scaffold)
+                - len(documents_block)
+                - len(document_source_catalog)
+                + len(found_catalog)
+            )
             fitted, _ = _fit_synthesis_context(
                 found_notes,
                 payloads,
@@ -4576,8 +4609,11 @@ class ResearchSupervisor:
                 ),
                 sources,
                 unread,
-                *(name for i, name in enumerate(attachments.values())
-                  if i not in getattr(attachment_text, "full_notes", ())),
+                *(
+                    name
+                    for i, name in enumerate(attachments.values())
+                    if i not in getattr(attachment_text, "full_notes", ())
+                ),
                 *cut_file,
                 *(
                     name
