@@ -1839,7 +1839,6 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
         return _result(SINGLE, chosen, "Single-GPU training, as requested.")
 
     if request.get("rl_method"):
-        # /start takes only Auto and One GPU for these.
         raise ParallelPlanError(
             "parallel_feature",
             requested,

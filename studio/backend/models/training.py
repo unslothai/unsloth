@@ -1422,7 +1422,6 @@ class ParallelPlanRequest(BaseModel):
     @model_validator(mode = "before")
     @classmethod
     def _rl_training_type(cls, data: Any) -> Any:
-        """The Train page names GRPO / DPO / ORPO / KTO as the training type, as on /start."""
         data = TrainingStartRequest._grpo_training_type(data)
         grpo = data.get("grpo") if isinstance(data, dict) else None
         if isinstance(grpo, dict) and "use_vllm" in grpo:

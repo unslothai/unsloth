@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GRPO / DPO / ORPO / KTO with parallel_mode "auto" on a spoofed two-GPU host: /start and /parallel/plan."""
-
 from __future__ import annotations
 
 import asyncio
@@ -60,7 +58,6 @@ def host(monkeypatch):
 def client(host, monkeypatch, tmp_path):
     from utils.hardware import hardware
 
-    # A local folder: no request to the Hub.
     model = tmp_path / "tiny"
     model.mkdir()
     (model / "config.json").write_text('{"model_type": "qwen3"}', encoding = "utf-8")
