@@ -46,8 +46,10 @@ def _with_lost_strokes(mask: Any, small: Any) -> Any:
 
     if small.mode != "L":
         return small
-    covered = mask.resize(small.size, Image.BOX).point(lambda v: 255 if v else 0)
-    near = small.point(lambda v: 255 if v else 0).filter(ImageFilter.MaxFilter(3))
+    # The pipeline binarizes at half: JPEG noise and faint edges below it must not turn into strokes.
+    hard = [255 if v >= 128 else 0 for v in range(256)]
+    covered = mask.point(hard).resize(small.size, Image.BOX).point(lambda v: 255 if v else 0)
+    near = small.point(hard).filter(ImageFilter.MaxFilter(3))
     return ImageChops.lighter(small, ImageChops.subtract(covered, near))
 
 

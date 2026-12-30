@@ -39,7 +39,8 @@ _STEP_COUNT = re.compile(
 )
 # "Lightning4steps": the count is joined to the speed word.
 _JOINED_COUNT = re.compile(
-    r"(schnell|dmd|lightning|lcm|turbo|hyper|flash|distilled)(?=(?:[1-9]|1[0-6])[-_ ]?steps?(?![a-z0-9]))"
+    r"(schnell|dmd|lightning|lcm|turbo|hyper|flash|distilled)"
+    r"(?=(?:[1-9]|1[0-6])(?:steps?(?![a-z0-9])|[-_ ]steps?(?![a-z0-9]|[-_ ]\d)))"
 )
 _NEGATED = re.compile(r"(?<![a-z0-9])(?:de|un|non|no|not|pre|cfg|guidance)[^a-z0-9]+$")
 _PLAIN_WORDS = ("hyper", "flash")

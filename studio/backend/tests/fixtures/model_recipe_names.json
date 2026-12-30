@@ -49,6 +49,7 @@
   {"kind": "image", "repo": "someone/SDXL-HyperRealism", "steps": 25, "guidance": 7},
   {"kind": "image", "repo": "someone/sdxl-hyperion", "steps": 25, "guidance": 7},
   {"kind": "image", "repo": "someone/sdxl-lightningbolt", "steps": 25, "guidance": 7},
+  {"kind": "image", "repo": "someone/Qwen-Image-lightning2-step-12000", "steps": 20, "guidance": 4},
   {"kind": "image", "repo": "someone/sdxl-epoch-5-step-12000", "steps": 25, "guidance": 7},
   {"kind": "image", "repo": "someone/sdxl-2000-steps", "steps": 25, "guidance": 7},
   {"kind": "image", "repo": "someone/sdxl-v1.4-steps", "steps": 25, "guidance": 7},

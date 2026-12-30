@@ -39,7 +39,7 @@ const CAMEL_CASE = /(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/g;
 const STEP_COUNT =
   /(?<![a-z0-9.])([1-9]|1[0-6])(?:steps?(?![a-z0-9])|[-_ ]steps?(?![a-z0-9]|[-_ ]\d))/;
 const JOINED_COUNT =
-  /(schnell|dmd|lightning|lcm|turbo|hyper|flash|distilled)(?=(?:[1-9]|1[0-6])[-_ ]?steps?(?![a-z0-9]))/g;
+  /(schnell|dmd|lightning|lcm|turbo|hyper|flash|distilled)(?=(?:[1-9]|1[0-6])(?:steps?(?![a-z0-9])|[-_ ]steps?(?![a-z0-9]|[-_ ]\d)))/g;
 const NEGATED = /(?<![a-z0-9])(?:de|un|non|no|not|pre|cfg|guidance)[^a-z0-9]+$/;
 const PLAIN_WORDS = new Set(["hyper", "flash"]);
 const NAME_ENDS =

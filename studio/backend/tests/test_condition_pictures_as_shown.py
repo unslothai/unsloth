@@ -44,20 +44,34 @@ def _lit_corner(image):
     return max(corners, key = corners.get)
 
 
-@pytest.mark.parametrize(
-    "matrix,corner",
-    [((-1, 0, 0, 1), "top left"), ((-1, 0, 0, -1), "bottom right"), ((1, 0, 0, 1), "top left")],
-    ids = ["mirrored", "turned", "plain"],
-)
-def test_a_mirrored_clip_is_not_read_upside_down(matrix, corner):
-    from core.inference import video_cosmos3
+_TURNS = [(1, 0, 0, 1), (0, 1, -1, 0), (-1, 0, 0, -1), (0, -1, 1, 0)]
+_MIRRORED = [(-1, 0, 0, 1), (0, 1, 1, 0), (1, 0, 0, -1), (0, -1, -1, 0)]
+
+
+@pytest.mark.parametrize("matrix", _TURNS + _MIRRORED, ids = str)
+def test_every_reader_shows_a_clip_the_same_side_up(matrix, tmp_path):
+    from core.inference import video_cosmos3, video_gallery
     from core.inference import video_minimax_h3 as h3
 
     blob = _clip(matrix, frames = 60)
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(blob)
     frames, _, _ = h3.decode_h3_reference_video(blob, decode_audio = False)
-    assert _lit_corner(frames[0]) == corner
-    kept = video_cosmos3.decode_continuation_clip(blob, keep = "first", fps = 24, count = 5)
-    assert _lit_corner(kept[0]) == corner
+    seen = {
+        "reference": frames[0],
+        "continue": video_cosmos3.decode_continuation_clip(blob, keep = "first", fps = 24, count = 5)[0],
+        "thumbnail": Image.open(io.BytesIO(video_gallery.first_frame_webp(path))),
+        "first": Image.open(io.BytesIO(video_gallery.frame_png(path, "first"))),
+        "last": Image.open(io.BytesIO(video_gallery.frame_png(path, "last"))),
+    }
+    corner = {
+        (-1, 0, 0, -1): "bottom right",
+        (0, 1, -1, 0): "top right",
+        (0, -1, 1, 0): "bottom left",
+    }
+    if matrix in _TURNS or matrix == (-1, 0, 0, 1):
+        assert _lit_corner(seen["thumbnail"]) == corner.get(matrix, "top left")
+    assert len({(_lit_corner(i), i.width > i.height) for i in seen.values()}) == 1, seen
 
 
 def _subject(
@@ -127,3 +141,12 @@ def test_a_thin_masked_line_survives_beside_a_larger_area():
     assert small.getpixel((150, 400)) == 255
     assert small.getpixel((750, 400)) == 255
     assert small.getbbox()[0] == 150
+
+
+def test_faint_noise_around_a_mask_does_not_become_a_stroke():
+    pixels = np.zeros((2048, 2048), np.uint8)
+    pixels[700:900, 1400:1600] = 255
+    pixels[101:600:4, 101:600:4] = 100
+    mask = Image.fromarray(pixels)
+    _, small = diffusion_mask.klein_crop_inputs(Image.new("RGB", mask.size), mask, blurred = False)
+    assert small.tobytes() == mask.resize((1024, 1024), Image.NEAREST).tobytes()
