@@ -1181,6 +1181,7 @@ async def _generate_with_connection(
         connect = _cloud_connect(account, request.generator),
         folder = storage_roots.workspace_root(),
         request_id = request.request_id,
+        continued_from = request.continued_from,
     )
     if request.request_id:
         from core.inference import video_gallery
@@ -1246,7 +1247,6 @@ async def generate_video(
                 if request.request_id
                 else uuid.uuid4().hex
             )
-            video_gallery.note_continued(video_id, request.continued_from)
             return await _generate_with_connection(request, video_id)
         pinned = None
         if expect_model is not None:

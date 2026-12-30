@@ -72,6 +72,7 @@ export default function JoinClipsDialog({ asked }: { asked: JoinAsk }) {
     try {
       const video = await joinClips(clipIds, setPart, stop.signal);
       notifyGalleryChanged("videos");
+      void useLibraryStore.getState().refresh();
       toast.success(video.prompt, { description: "It is the newest video in your gallery. The clips stay." });
       close();
     } catch (failure) {
