@@ -146,7 +146,7 @@ _MEDIA_INPUT_KEYS = (
 # 0 / 1 mask of tokens the router aux loss counts when no attention_mask says so; never passed to the model.
 _REAL_TOKENS = "_unsloth_pp_real_tokens"
 _STEP_KWARGS = ("attention_mask", "position_ids", _REAL_TOKENS)
-_CP_STEP_KWARGS = (*_STEP_KWARGS, "shift_labels")  # shifted before context parallel cuts the rows
+_CP_STEP_KWARGS = (*_STEP_KWARGS, "shift_labels")
 _STAGE_IDS = "_unsloth_pp_input_ids"  # the batch's token ids, for stages after the first
 _MULTI_STAGE_DP = (
     "Unsloth: native FSDP2 data parallel over a pipeline with several stages per rank is not supported "
@@ -1121,9 +1121,7 @@ class _CarriedRouterAux:
         num_experts,
         shards = None,
     ):
-        self.shards = (
-            shards  # process group of the context parallel peers, whose rows are one batch
-        )
+        self.shards = shards
         self.m = int(n_microbatches)
         self.real = int(real_microbatches)
         self.num_experts = int(num_experts)
@@ -1135,7 +1133,6 @@ class _CarriedRouterAux:
         self._total = None
 
     def total(self):
-        """The batch's statistics and the weight of its loss, over all shards."""
         if self._total is None and self.stats:
             stats = torch.stack([s.float() for s in self.stats]).sum(dim = 0)
             weight = self.weight()
@@ -2093,7 +2090,7 @@ class _StageContext:
         # Real rows of the step's batch when the aux loss must cover the whole batch; None: per micro-batch.
         self.aux_batch_rows = None
         self.aux_replicas = 1
-        self.shards = None  # process group of the context parallel peers of this stage
+        self.shards = None
         self.carried_aux = None  # _CarriedRouterAux of the running step (more than one micro-batch)
         # Per-step request (None: config decides); pp_env._router_aux_request.
         self.output_router_logits = None
@@ -2931,8 +2928,6 @@ class PipelineParallel:
         # DDP-style dp: the loss is normalised over all replicas' tokens; the caller averages gradients.
         self.ddp_mesh = None
         self.shared_experts = False
-        # Context parallel inside the stages (pp_env): the manager whose shard of every row this rank runs, and the
-        # flattened (dp, cp) mesh the loss and the gradients are averaged over.
         self.cp = None
         self.sync_mesh = None
         self._kept = (
@@ -3292,7 +3287,6 @@ class PipelineParallel:
         if self._needs_stage_ids():
             step_kwargs[_STAGE_IDS] = input_ids.to(device)
         self.ctx.num_items_in_batch = num_items_in_batch
-        # Context parallel peers all form the one loss of their rows (ctx.shards): each adds its part of it.
         self.ctx.aux_replicas = dp_mesh.size() if dp_mesh is not None else 1
         if scaler is not None and scaler.is_enabled():
             scaler.scale(

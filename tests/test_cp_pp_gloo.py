@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Context parallel shards inside pipeline stages (stage.cp): SFT through the schedule (models/pp_env.py) and DPO, KTO,
-ORPO and GRPO through the driver (models/pp_driver.py). Losses, logged metrics, every gradient and the weights equal one
-process, and a resumed run equals an uninterrupted one. CPU gloo, fp32, tiny checkpoints."""
-
 import os
 import sys
 
@@ -16,7 +12,6 @@ from test_pp_driver_gloo import _same_logs  # noqa: E402
 
 
 def _pipelines(ranks):
-    """The ranks of each context parallel peer's pipeline."""
     half = len(ranks) // 2
     return [ranks[peer::half] for peer in range(half)]
 
@@ -93,7 +88,6 @@ _GRPO = dict(
     ],
 )
 def test_cp_x_pp_multimodal_classes_match_one_process(family, kind, tmp_path):
-    """Trained on text, with Unsloth's checkpointing: per-layer inputs, sliding windows, linear attention."""
     pytest.importorskip("trl")
     pytest.importorskip(f"transformers.models.{family.replace('_e2b', '').replace('_moe', '')}")
     trainer, _, how = kind.partition("-")
@@ -108,7 +102,7 @@ def test_cp_x_pp_multimodal_classes_match_one_process(family, kind, tmp_path):
         same_training(ranks, one, limit = 2e-4, loss = 1e-4)
 
 
-_HYBRID_MOE = ("qwen3_5_moe", "qwen4_exp", "qwen4_moe")  # linear attention, n-gram tables
+_HYBRID_MOE = ("qwen3_5_moe", "qwen4_exp", "qwen4_moe")
 
 
 def _moe_checkpoint(family, path):
@@ -136,7 +130,6 @@ def _moe_checkpoint(family, path):
     ],
 )
 def test_cp_x_pp_moe_matches_one_process(family, coef, trainer, tmp_path):
-    """The router auxiliary loss is a product of whole-batch means: over the shards, stages and micro-batches."""
     pytest.importorskip("trl")
     path = str(tmp_path / "model")
     _moe_checkpoint(family, path)
@@ -161,7 +154,6 @@ def test_cp_x_pp_resumes_a_checkpoint(trainer, tmp_path):
     for got, want in zip(rest, whole):
         assert got["loss"][-1] == want["loss"][-1]
         close(got["weights"], want["weights"], 1e-7, "weights after the resume")
-    # The checkpoint names no layout: one card and context parallel alone go on from it too.
     want = merged(whole[::2], "weights")
     for layout, world in (("", 1), ("cp=2", 2)):
         [got, *_] = train(str(tmp_path), f"rest{world}", path, layout, world, **kw)
@@ -202,7 +194,6 @@ def test_cp_x_pp_preference_trainers_match_one_process(trainer, family, tmp_path
 
 @pytest.mark.parametrize("family, accumulated", [("llama", 1), ("qwen3", 1), ("qwen3", 2)])
 def test_cp_x_pp_grpo_matches_one_process(family, accumulated, tmp_path):
-    # Every context parallel peer generates over its own pipeline; the first one's completions train them all.
     pytest.importorskip("trl")
     checkpoint(family, str(tmp_path / "model"))
     path = str(tmp_path / "model")
@@ -213,7 +204,7 @@ def test_cp_x_pp_grpo_matches_one_process(family, accumulated, tmp_path):
         temperature = 1.0,
         learning_rate = 1e-2,
         beta = 0.1,
-        gradient_accumulation_steps = accumulated,  # one rollout serves all of them
+        gradient_accumulation_steps = accumulated,
     )
     [one] = train(str(tmp_path), "one", path, trainer = "grpo", args = args)
     four = train(str(tmp_path), "four", path, "pp=2,cp=2", 4, trainer = "grpo", args = args)
@@ -235,7 +226,6 @@ _MODES = {
 @pytest.mark.parametrize("mode", list(_MODES))
 @pytest.mark.parametrize("trainer", ["sft", "dpo", "grpo"])
 def test_cp_x_pp_training_modes_match_one_process(trainer, mode, tmp_path):
-    """What FastLanguageModel leaves on: block compile and Unsloth's checkpointing, on 4-bit, LoRA and full models."""
     pytest.importorskip("trl")
     kw, wide = dict(_MODES[mode]), {}
     if kw.get("four"):

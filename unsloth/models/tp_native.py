@@ -9307,7 +9307,6 @@ def _tp_repeated_rows(data_loader, dp_size, split_batches):
 
 
 def _cp_trainer_sizes_the_rows(trainer):
-    """context_parallel.py divides them itself, except under a pipeline, whose trainer runs as without cp."""
     from .pp_native import is_pipeline_parallel
     return _env_data_layout() is not None and not is_pipeline_parallel(trainer.model)
 

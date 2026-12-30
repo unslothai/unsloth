@@ -888,7 +888,7 @@ def _case_train(
 
         def recorded_shard(self, inputs):
             lengths = inputs.get("packed_seq_lengths")
-            if lengths is not None:  # a pipeline makes every document a row of its own
+            if lengths is not None:
                 packed_seen.append([int(x) for x in torch.as_tensor(lengths).tolist()])
             return original_shard(self, inputs)
 
@@ -1331,7 +1331,6 @@ _CP_PP_RUNS = {
     ids = ["pp2_cp2", "pp2_dp2_cp2", "pp2_cp2_tp2"],
 )
 def test_cp_x_pp_matches_one_process(world, flag, bs, ref_bs, arch):
-    """Each cp shard of the rows runs through its own pipeline; Ulysses exchanges inside every stage."""
     ref = _ref(ref_bs, arch = arch)
     results = _spawn(
         "train", world, {"UNSLOTH_PARALLEL": flag}, bs = bs, cp = 2, sft_cp = False, arch = arch
@@ -1341,7 +1340,6 @@ def test_cp_x_pp_matches_one_process(world, flag, bs, ref_bs, arch):
 
 @pytest.mark.parametrize("run", ["ga1", "pack", "padfree"])
 def test_cp_x_pp_runs_match_one_process(run):
-    """One batch per step and packed / padding-free rows (every document a row of its own in the pipeline)."""
     kw = dict(_CP_PP_RUNS[run])
     bs = 1 if "packed" in kw else 2
     ref = _ref(bs, **kw)
@@ -1355,7 +1353,6 @@ def _check_cp_pp(results, ref, what, tp):
         assert "error" not in res, (what, rank, res.get("error"), res.get("trace"))
         assert "pp 2" in res["layout"] and "cp 2" in res["layout"], res["layout"]
         assert res["is_tp"] == tp and res["stage"] == rank // (len(results) // 2)
-        # Engaged: the stage exchanged heads for tokens, on half of each row; the first stage embedded that half.
         assert res["ulysses_calls"] > 0, (what, rank)
         assert res["stage"] or max(res["seen_lengths"]) <= SEQ // 2, (what, res["seen_lengths"])
         layers.setdefault(res["stage"], set()).update(res["grads"])
@@ -1369,7 +1366,6 @@ def _check_cp_pp(results, ref, what, tp):
     reason = "block compile cells need torch >= 2.13 (the registry runs them eager below)",
 )
 def test_cp_x_pp_block_compile_matches_one_process(arch):
-    """Unsloth's compiled layers inside the stages: no graph break, no recompile beyond one process."""
     from unsloth.utils.compile_counters import not_above
 
     ref, single = _ref(2, arch = arch), _ref(2, arch = arch, compile = True)

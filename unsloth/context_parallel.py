@@ -1502,8 +1502,6 @@ class ContextParallelManager:
             self._media_shard = None
 
     def shard_decoder_batch(self, kwargs: dict) -> tuple:
-        """One decoder call of a trainer step over pipeline stages (models/pp_driver.py): its keyword arguments cut to
-        this rank's shard, and what the attention of every stage needs of the whole rows (stage_scope)."""
         names = ("input_ids", "attention_mask", "position_ids", "packed_seq_lengths")
         batch = {name: kwargs.get(name) for name in names}
         self._prepare_inputs(batch)
@@ -1524,7 +1522,6 @@ class ContextParallelManager:
         return {**rest, **{k: v for k, v in batch.items() if v is not None}}, state
 
     def _own_shard(self, rows, local):
-        """This rank's `local` columns of whole [batch, seq] rows, zeros where context parallel appended tokens."""
         rows = torch.nn.functional.pad(rows, (0, local * self.size - rows.shape[1]))
         start = self.mesh.get_local_rank() * local
         return rows[:, start : start + local].contiguous()
@@ -1535,7 +1532,7 @@ class ContextParallelManager:
         global _ACTIVE_MANAGER
         previous, _ACTIVE_MANAGER = _ACTIVE_MANAGER, self
         self.packed_seq_lengths = state["packed"]
-        positions = state["positions"]  # one row may stand for all
+        positions = state["positions"]
         self.full_position_ids = (
             positions if positions.shape[0] == 1 else positions[start : start + rows]
         )
@@ -1553,9 +1550,6 @@ class ContextParallelManager:
         rows: int,
         real_tokens: Optional[str] = None,
     ) -> Iterator[None]:
-        """One pipeline step's batch (PipelineParallel.step), cut in place to this rank's shard while its forward and
-        backward run. The schedule splits it into micro-batches of `rows` rows, which all count positions from 0.
-        `real_tokens`: the key under which the stages want the mask of real tokens (the router auxiliary loss)."""
         inputs.pop("packed_seq_lengths", None)
         real = inputs.pop(real_tokens, None)
         if real_tokens is not None and real is None:
@@ -1564,10 +1558,8 @@ class ContextParallelManager:
         with self.apply(inputs):
             if real is not None:
                 inputs[real_tokens] = self._own_shard(real, inputs["input_ids"].shape[1])
-            inputs.pop(
-                "attention_mask", None
-            )  # right padding only (checked): attention never reads it
-            self.full_attention_mask = None  # one mask per micro-batch, which no real token needs
+            inputs.pop("attention_mask", None)
+            self.full_attention_mask = None
             self.full_position_ids = self.full_position_ids[:rows]
             yield
 

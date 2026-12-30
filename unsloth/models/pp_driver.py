@@ -426,8 +426,6 @@ class PipelineDriver:
             if dist.get_rank() in ranks:
                 self.control = group
         self.driver_rank = stage._global_ranks[-1]
-        # Tensor and context parallel peers run one pipeline each over their shards of the same rows, and each of
-        # their drivers runs the trainer's step: a driver's world is the replicas with its own shard.
         self.tp_group = None if stage.tp_mesh is None else stage.tp_mesh.get_group()
         shard = 0 if self.tp_group is None else dist.get_rank(self.tp_group)
         if stage.cp is not None:
@@ -1475,8 +1473,6 @@ def _driver_prediction_step(self, model, inputs, prediction_loss_only, *args, **
 
 
 def _share_rows(trainer, stage, driver):
-    """Context parallel peers run the trainer's step on the same rows: rollouts and the shuffled scoring batch are the
-    first peer's, and no forward packs several rows into one, which a shard could not tell apart."""
     from ..context_parallel import _broadcast_from_group_root, _check_cp_model
 
     cp = stage.cp

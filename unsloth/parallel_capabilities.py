@@ -552,7 +552,6 @@ FEATURES = (
         mesh = ("cp",),
         consumes = ("input_ids", "labels", "num_items_in_batch"),
         produces = ("seq_shard", "shift_labels"),
-        # The pipeline step owns training_step and cuts its batch through the manager.
         hooks = ("decoder_layer.forward", "attention_function"),
     ),
     Feature(

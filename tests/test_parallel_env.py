@@ -2230,7 +2230,6 @@ class _CountedForConditionalGeneration(torch.nn.Module):
 
 
 def test_cp_x_pp_refuses_a_model_that_returns_its_own_mean():
-    """Gemma4ForConditionalGeneration of transformers 5.5.4: its loss on a shard of the rows is no part of the whole."""
     from unsloth.models.pp_env import _refuse_own_mean_under_cp
 
     def stage(model):

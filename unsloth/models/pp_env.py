@@ -151,7 +151,6 @@ def pipeline_parallel_env_apply(model, layout):
     if layout.dp > 1 and not layout.fsdp2:
         from .tp_env import _broadcast_trainable
 
-        # The replicas that read other rows: context parallel peers share theirs.
         dp_mesh = layout.data_mesh
         _broadcast_trainable(model, dp_mesh)  # DDP's start: dp rank 0's adapter on every replica
         stage.ddp_mesh = dp_mesh
@@ -170,8 +169,6 @@ def pipeline_parallel_env_apply(model, layout):
 
 
 def _attach_context_parallel(stage, layout):
-    """Context parallel inside every stage: the pp ranks of one cp shard form a pipeline over seq / cp tokens of the
-    same rows, and the attention of each stage's layers exchanges heads for tokens with its cp peers."""
     import torch.distributed as dist
 
     from ..context_parallel import (
@@ -1808,8 +1805,7 @@ def _packs_documents(stage):
     cached = stage.__dict__.get("_unsloth_pp_packs")
     if cached is None:
         try:
-            # Context parallel exchanges whole rows: a row of several documents needs their lengths, which the
-            # schedule does not carry, so every document stays a row of its own.
+            # Under cp documents stay rows of their own: the schedule does not carry the lengths to split packed rows.
             cached = stage.cp is None and bool(_attention_keeps_documents(stage))
         except Exception:
             cached = False
@@ -2564,9 +2560,7 @@ def _one_card_note(stage, args):
 
 
 def _refuse_own_mean_under_cp(stage):
-    """A forward that ignores num_items_in_batch and shift_labels has a wrong loss on a shard of the rows."""
     from ._utils import _forward_consumes_num_items_in_batch, _loss_head
-
     head = _loss_head(stage.model)
     if _forward_consumes_num_items_in_batch(head) is False:
         import transformers

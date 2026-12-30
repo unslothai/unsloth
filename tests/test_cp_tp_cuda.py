@@ -511,7 +511,7 @@ def _trainer_run(what, layout, checkpoints, one_gpu, spread, tmp_path, **launch)
     flags = {"UNSLOTH_PARALLEL": layout, **launch}
     ranks = _run(checkpoints / "qwen3", out, "float32", 4, 4, **flags, **env)
     want, want_dir = one_gpu("qwen3", "float32", 4, env)
-    pipeline = "pp=" in layout  # drops the padding of SFT rows by itself
+    pipeline = "pp=" in layout
     mode = "full" if run.get("full") else "qlora" if _FOUR.items() <= env.items() else "lora"
     for got in ranks:
         query = got["query"]
@@ -520,7 +520,6 @@ def _trainer_run(what, layout, checkpoints, one_gpu, spread, tmp_path, **launch)
         packed = bool(run.get("packing")) or (pipeline and run["trainer"] == "sft")
         assert query["trainer"] == run["trainer"] and query["packing"] == packed, query
         assert query["mode"] == mode, query
-        # A later pipeline stage embeds no tokens.
         short = max(got["lengths"], default = 0) < 0.75 * max(want["lengths"])
         assert short, (got["lengths"], want["lengths"])
         for part in ("losses", "grad_norms"):
