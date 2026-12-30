@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Invariants for Studio's copy of the torchao ``safe_int_mm`` fix, none of which raise on their own."""
-
 from __future__ import annotations
 
 import ast
@@ -34,7 +32,12 @@ _ENTRYPOINTS = [
     _CORE / "training" / "diffusion_train_common.py",
 ]
 
-_SHARED_FUNCTIONS = ("_is_fake_tensor", "_make_safe_int_mm", "_patch_torchao_intmm_module")
+_SHARED_FUNCTIONS = (
+    "_is_fake_tensor",
+    "_int_mm_tn_parity",
+    "_make_safe_int_mm",
+    "_patch_torchao_intmm_module",
+)
 
 
 def _install_call_linenos(node) -> list[int]:
@@ -96,8 +99,6 @@ def _fake_intmm_module(safe_int_mm) -> types.ModuleType:
 
 
 def test_patch_leaves_an_already_patched_module_alone():
-    """Why the two copies do not fight: both mark their replacement ``__unsloth_patched__``."""
-
     def already_patched(input, mat2):
         return None
 
@@ -119,7 +120,7 @@ def test_patch_refuses_an_unrecognised_body():
 
 
 def test_finder_answers_for_both_torchao_homes(monkeypatch):
-    """torchao main moved ``safe_int_mm`` into the int8 workflow module (pytorch/ao#4718), probe intact."""
+    """torchao main moved safe_int_mm into the int8 workflow module (pytorch/ao#4718)."""
     import importlib.machinery
     import importlib.util
 
@@ -180,9 +181,9 @@ def test_real_torchao_int_mm_is_patched_and_bit_identical():
     cases = [
         (randint8(64, 64), randint8(64, 64)),
         (randint8(40, 24), randint8(24, 72)),
-        # mat2 non-contiguous: torchao silently returns a wrong answer without the .contiguous()
+        # mat2 non-contiguous: torchao is silently wrong without .contiguous()
         (randint8(64, 64), randint8(64, 64).t().contiguous().t()),
-        # j = 20 is not a nonzero multiple of 8, so cuBLAS is skipped for the fallback path
+        # j = 20 is not a nonzero multiple of 8, so cuBLAS is skipped
         (randint8(40, 20), randint8(20, 64)),
     ]
     for a, b in cases:

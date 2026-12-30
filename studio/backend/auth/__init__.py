@@ -6,10 +6,8 @@
 from .authentication import (
     create_access_token,
     create_refresh_token,
-    refresh_access_token,
     get_current_subject,
     get_current_subject_allow_password_change,
-    reload_secret,
 )
 from .storage import (
     DEFAULT_ADMIN_USERNAME,
@@ -21,7 +19,6 @@ from .storage import (
     ensure_default_admin,
     get_jwt_secret,
     get_user_and_secret,
-    load_jwt_secret,
     requires_password_change,
     save_refresh_token,
     update_password,
@@ -33,10 +30,8 @@ from .hashing import hash_password, verify_password
 __all__ = [
     "create_access_token",
     "create_refresh_token",
-    "refresh_access_token",
     "get_current_subject",
     "get_current_subject_allow_password_change",
-    "reload_secret",
     "DEFAULT_ADMIN_USERNAME",
     "clear_bootstrap_password",
     "generate_bootstrap_password",
@@ -46,7 +41,6 @@ __all__ = [
     "ensure_default_admin",
     "get_jwt_secret",
     "get_user_and_secret",
-    "load_jwt_secret",
     "requires_password_change",
     "save_refresh_token",
     "update_password",

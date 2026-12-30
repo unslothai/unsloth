@@ -26,8 +26,6 @@ pub(crate) fn is_supported_install() -> bool {
         && fs::metadata(INSTALLED_BINARY)
             .is_ok_and(|metadata| metadata.uid() == 0 && metadata.mode() & 0o022 == 0)
         && Path::new("/usr/bin/pkexec").is_file()
-        // A .deb unpacked onto a non-apt distro still reports Deb (bundle_type() is baked in),
-        // so the update would die in dpkg-query. install.rs checks apt-get before elevating too.
         && Path::new("/usr/bin/apt-get").is_file()
 }
 
@@ -98,8 +96,7 @@ pub(crate) fn run_installer() -> Option<Result<(), String>> {
 
 fn install_verified_package(bytes: Vec<u8>, signature: &str, version: &str) -> Result<(), String> {
     crate::desktop_updater::verify_bundle_signature(&bytes, signature)?;
-    // Explicit mode: pkexec passes the caller's umask through, and at umask 000 another user could
-    // swap the verified package before apt reads it.
+    // pkexec passes the caller's umask through, so explicit modes stop others swapping the package.
     let directory = tempfile::Builder::new()
         .prefix("unsloth-update-")
         .permissions(fs::Permissions::from_mode(0o700))

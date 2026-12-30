@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An uncached unsloth mirror is sized from its family's bf16 table, like its upstream (empty caches, no GPU)."""
-
 from __future__ import annotations
 
 import types
@@ -63,8 +61,7 @@ def test_the_mirror_plans_exactly_like_its_upstream(l4_with_empty_cache):
 
 
 def test_an_unrelated_repo_still_sizes_from_its_own_bytes(l4_with_empty_cache):
-    """Only a known mirror borrows the table: a fine-tune in the same family, uncached, stays
-    unknown exactly as before."""
+    """Only a known mirror borrows the table: an uncached fine-tune stays unknown."""
     fam = detect_family(UPSTREAM)
     plan = DiffusionBackend()._plan_memory(
         l4_with_empty_cache,

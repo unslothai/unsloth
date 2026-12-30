@@ -34,6 +34,17 @@
       }
     },
     {
+      "file": ".github/scripts/Test-InstallerLaunch.ps1",
+      "rule": "AV001",
+      "severity": "error",
+      "reason": "CI only, never shipped: creates the installer process suspended and kills it, which PowerShell and .NET cannot do, to see whether Windows refuses to start it (#25581).",
+      "digests": {
+        "0de959fb22ad5df3": 1,
+        "63542f48d9e46850": 1,
+        "8eca52886b0033ba": 1
+      }
+    },
+    {
       "file": ".github/scripts/agent-guides-install.sh",
       "rule": "AV015",
       "severity": "warn",

@@ -102,7 +102,13 @@ export interface ResearchMcpSource {
   tool: string;
 }
 
+export type ResearchHandoffSettings = Omit<
+  CreateResearchRunInput,
+  "threadId" | "userMessageId" | "assistantMessageId" | "question" | "recoveredGenerationId"
+>;
+
 export interface CreateResearchRunInput {
+  recoveredGenerationId?: string;
   threadId: string;
   userMessageId: string;
   assistantMessageId?: string;
@@ -116,6 +122,7 @@ export interface CreateResearchRunInput {
   question?: string;
   /** Stop the run once no tab follows it, instead of finishing in the background. Sent only when set. */
   stopWhenUnattended?: boolean;
+  pastedText?: boolean;
 }
 
 export interface ResearchRun {

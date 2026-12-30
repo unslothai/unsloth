@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A tokenizer folder's own JSON must not make the tokenizer open a host file outside the folder."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -46,7 +44,7 @@ def guarded():
     PreTrainedTokenizerBase._from_pretrained = classmethod(function)
     fixes = _load_import_fixes()
     fixes.fix_transformers_tokenizer_config_vocab_file_override()
-    fixes.fix_transformers_tokenizer_config_vocab_file_override()  # idempotent
+    fixes.fix_transformers_tokenizer_config_vocab_file_override()
     yield fixes
     PreTrainedTokenizerBase._from_pretrained = saved
 
@@ -108,7 +106,7 @@ def test_tokenizer_files_cannot_read_a_host_file(guarded, tmp_path, spelling):
     try:
         tokenizer = AutoTokenizer.from_pretrained(str(folder))
     except Exception:
-        return  # refused or failed to load: nothing was read back
+        return
     tokens = tokenizer.convert_ids_to_tokens([0, 1, 2])
     assert not any("SECRET" in str(token) for token in tokens), tokens
 
@@ -117,7 +115,7 @@ def test_normal_folder_and_round_trip_load_unchanged(guarded, tmp_path):
     folder = _folder(
         tmp_path,
         "normal",
-        # A legacy config records where it was saved from; that path exists but is never opened.
+        # A legacy config's saved-from path exists but is never opened.
         {"tokenizer_class": "BertTokenizer", "name_or_path": str(tmp_path / "owner-notes.txt")},
         {"vocab.txt": _OWN_VOCAB},
     )

@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+/* eslint-disable no-restricted-imports -- keeps the media pages split */
 import { getAuthSessionEpoch } from "@/features/auth";
-// eslint-disable-next-line no-restricted-imports -- Direct API imports keep the media pages code-split.
 import {
   type DiffusionDownloadPlan,
   type DiffusionLoadRequest,
   getDiffusionDownloadPlan,
 } from "@/features/images/api";
-// eslint-disable-next-line no-restricted-imports -- Direct API imports keep the media pages code-split.
 import { getVideoDownloadPlan } from "@/features/video/api";
 import { withAllowOversizedLoad } from "@/lib/unified-memory-load-refusal";
 
@@ -19,7 +18,6 @@ export type MediaPlanBody = Pick<
   "model_path" | "gguf_filename" | "model_kind" | "hf_token"
 >;
 
-// Plans pending longer than this are not joined, so a stalled request cannot pin later opens.
 const SHARE_WINDOW_MS = 5_000;
 
 const inFlight = new Map<

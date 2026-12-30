@@ -45,7 +45,7 @@ test("an older backend omitting the field says nothing", () => {
 });
 
 test("a blank control follows an external move off the defaults", () => {
-  // the echo is the requested size, so leaving it blank would revert it on Apply
+  // The echo is the requested size, so blank would revert it on Apply.
   assert.deepEqual(seed(4096, null, null), { loaded: 4096, value: 4096 });
 });
 
@@ -71,7 +71,6 @@ test("a non-gguf status clears like a null echo", () => {
 });
 
 test("a swap adopts the new model's reported size instead of blanking the control", () => {
-  // another client loaded a GGUF with explicit -b; blanking would revert it on the next Reload
   assert.deepEqual(seed(4096, null, null, { modelChanged: true }), {
     loaded: 4096,
     value: 4096,
@@ -104,7 +103,7 @@ test("a swap to a non-gguf or an older backend still drops the stale control", (
       value: null,
     },
   );
-  // an older backend reports nothing, so the old model's staged pair must not follow
+  // An older backend reports nothing; the old model's pair must not follow.
   assert.deepEqual(seed(undefined, 8192, 2048, { modelChanged: true }), {
     loaded: null,
     value: null,

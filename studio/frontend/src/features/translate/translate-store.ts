@@ -8,6 +8,9 @@ import {
   accountTransitionPending,
   sameBrowserAccount,
 } from "@/lib/account-transition";
+import { isTauri } from "@/lib/api-base";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import type { ImageOverlaySource } from "./image-overlay-dialog";
 import {
   DEFAULT_TARGET_LANGUAGE,
   findTranslateLanguage,
@@ -56,6 +59,7 @@ import {
   type TranslateTone,
   clipText,
 } from "./translate-text";
+import { type LanguagePair, parseSampling } from "./translate-settings";
 
 const PREFS_KEY = "unsloth_translate_prefs";
 const LEGACY_HISTORY_KEY = "unsloth_translate_history";
@@ -77,6 +81,14 @@ export type TranslatePrefs = {
   autoTranslate: boolean;
   saveHistory: boolean;
   keepNames: boolean;
+  autoCopy: boolean;
+  markdown: boolean;
+  scrollSync: boolean;
+  bidirectional: boolean;
+  languagePair: LanguagePair;
+  /** null = model default. */
+  temperature: number | null;
+  topP: number | null;
 };
 
 export type TranslateError =
@@ -84,6 +96,7 @@ export type TranslateError =
   | { code: "other"; message: string };
 
 type Result = {
+  clipped: boolean;
   source: string;
   from: string;
   target: string;
@@ -93,6 +106,7 @@ type Result = {
   modelKey: string;
   custom: string | null;
   customName: string | null;
+  sampling: string;
 };
 
 type TranslateState = {
@@ -105,13 +119,22 @@ type TranslateState = {
   result: Result | null;
   attempt: Result | null;
   historyUnsaved: boolean;
+  clipped: boolean;
+  sourceFile: string | null;
+  imageSource: (ImageOverlaySource & { text: string }) | null;
   /** Models that served a translation this session: translating as you type never starts a download. */
   readyModels: string[];
-  setSource: (source: string) => void;
+  autoCopies: number;
+  setSource: (
+    source: string,
+    opened?: boolean,
+    inputType?: string,
+    overflow?: boolean,
+    whole?: boolean,
+  ) => void;
   setPrefs: (patch: Partial<TranslatePrefs>) => void;
   setFrom: (from: string) => void;
   setTarget: (target: string) => void;
-  /** `detected` stands in for an automatic source. */
   swap: (detected?: string | null) => void;
   outputToSource: () => void;
   /** `auto` runs come from typing: each replaces the draft's previous auto entry in the history. */
@@ -173,7 +196,7 @@ const suggestedTarget = () =>
     ? DEFAULT_TARGET_LANGUAGE
     : suggestedTargetLanguage(navigator.languages ?? []);
 
-/** Switching to Hy-MT drops a chat-only pick; the recent tabs keep it for the next chat model. */
+/** Hy-MT drops a chat-only pick; recent tabs keep it for the next chat model. */
 function fitLanguages(prefs: TranslatePrefs): TranslatePrefs {
   if (!translatesWithDedicated(prefs)) return prefs;
   const fits = (code: string) => translatesLanguage(code, true);
@@ -185,6 +208,11 @@ function fitLanguages(prefs: TranslatePrefs): TranslatePrefs {
   return from === prefs.from && target === prefs.target
     ? prefs
     : { ...prefs, from, target };
+}
+
+function defaultLanguagePair(): LanguagePair {
+  const first = suggestedTarget();
+  return [first, first === "en" ? "zh" : "en"];
 }
 
 function usableModelId(
@@ -208,6 +236,14 @@ const sameModel = (a: SharedModel, b: SharedModel) =>
   JSON.stringify(sharedModel(a)) === JSON.stringify(sharedModel(b));
 let modelPicks = 0;
 let unsentPick = false;
+// What this device publishes and last saw on the account, apart from an opened History entry's model.
+let picked: SharedModel | null = null;
+let knownShared: string | null = null;
+const saveShared = async (prefs: SharedModel) => {
+  const model = picked ?? sharedModel(prefs);
+  await saveTranslateModel(model);
+  knownShared = JSON.stringify(model);
+};
 
 function loadPrefs(): TranslatePrefs {
   const saved = (readJson(PREFS_KEY) ?? {}) as Partial<TranslatePrefs>;
@@ -244,6 +280,19 @@ function loadPrefs(): TranslatePrefs {
     autoTranslate: saved.autoTranslate === true,
     saveHistory: saved.saveHistory !== false,
     keepNames: saved.keepNames === true,
+    autoCopy: saved.autoCopy === true,
+    markdown: saved.markdown === true,
+    scrollSync: saved.scrollSync === true,
+    bidirectional: saved.bidirectional === true,
+    languagePair:
+      Array.isArray(saved.languagePair) &&
+      saved.languagePair.length === 2 &&
+      saved.languagePair.every(known) &&
+      saved.languagePair[0] !== saved.languagePair[1]
+        ? [saved.languagePair[0], saved.languagePair[1]]
+        : defaultLanguagePair(),
+    temperature: parseSampling(saved.temperature, "temperature"),
+    topP: parseSampling(saved.topP, "topP"),
   });
 }
 
@@ -315,9 +364,42 @@ function mutateHistory(
   });
 }
 
-function resultOf(source: string, prefs: TranslatePrefs): Result {
+function savedSettings(
+  raw: string | undefined,
+):
+  | (Pick<Result, "modelKey" | "mode" | "tone" | "keepNames"> &
+      Pick<TranslatePrefs, "temperature" | "topP">)
+  | null {
+  try {
+    const [modelKey, mode, tone, keepNames, , sampling] = JSON.parse(raw ?? "");
+    if (
+      typeof modelKey === "string" &&
+      TRANSLATE_MODES.includes(mode) &&
+      TRANSLATE_TONES.includes(tone) &&
+      typeof keepNames === "boolean"
+    )
+      return {
+        modelKey,
+        mode,
+        tone,
+        keepNames,
+        temperature: parseSampling(sampling?.temperature, "temperature"),
+        topP: parseSampling(sampling?.top_p, "topP"),
+      };
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function resultOf(
+  source: string,
+  prefs: TranslatePrefs,
+  clipped: boolean,
+): Result {
   return {
     source,
+    clipped,
     from: prefs.from,
     target: prefs.target,
     mode: prefs.mode,
@@ -329,7 +411,14 @@ function resultOf(source: string, prefs: TranslatePrefs): Result {
       prefs.modelId === CUSTOM_TRANSLATE_MODEL
         ? (prefs.customModel?.name ?? null)
         : null,
+    sampling: samplingKey(prefs),
   };
+}
+
+export function samplingKey(
+  prefs: Pick<TranslatePrefs, "temperature" | "topP">,
+): string {
+  return JSON.stringify(samplingOverrides(prefs));
 }
 
 export function customPromptOf(
@@ -365,6 +454,26 @@ export function translatePromptOptions(
   };
 }
 
+// No execCommand fallback: it steals focus mid-typing.
+async function copyWithoutFocus(text: string): Promise<boolean> {
+  if (isTauri) return copyToClipboard(text);
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function samplingOverrides(
+  prefs: Pick<TranslatePrefs, "temperature" | "topP">,
+): { temperature?: number; top_p?: number } {
+  return {
+    ...(prefs.temperature !== null && { temperature: prefs.temperature }),
+    ...(prefs.topP !== null && { top_p: prefs.topP }),
+  };
+}
+
 let controller: AbortController | null = null;
 let autoEntryId: string | null = null;
 let flushStreamed: (() => void) | null = null;
@@ -386,6 +495,63 @@ function sameDraft(a: string, b: string): boolean {
   return common > 0 && common >= Math.min(a.length, b.length) / 2;
 }
 
+function changedRange(before: string, after: string) {
+  let start = 0;
+  while (
+    start < before.length &&
+    start < after.length &&
+    before[start] === after[start]
+  )
+    start++;
+  let end = 0;
+  while (
+    end < before.length - start &&
+    end < after.length - start &&
+    before[before.length - 1 - end] === after[after.length - 1 - end]
+  )
+    end++;
+  return { start, end };
+}
+
+type DraftEdit = {
+  start: number;
+  removed: string;
+  added: string;
+  before: boolean;
+  after: boolean;
+};
+const undo: DraftEdit[] = [];
+const redo: DraftEdit[] = [];
+function resetEdits() {
+  undo.length = redo.length = 0;
+}
+
+function restoreEdit(
+  before: string,
+  next: string,
+  backwards: boolean,
+): boolean | undefined {
+  const from = backwards ? undo : redo;
+  const to = backwards ? redo : undo;
+  let text = before;
+  for (let i = from.length - 1; i >= 0; i--) {
+    const edit = from[i];
+    const [remove, insert] = backwards
+      ? [edit.added, edit.removed]
+      : [edit.removed, edit.added];
+    text =
+      text.slice(0, edit.start) +
+      insert +
+      text.slice(edit.start + remove.length);
+    if (text === next) {
+      while (from.length > i) to.push(from.pop()!);
+      return backwards ? edit.before : edit.after;
+    }
+  }
+  resetEdits();
+  return undefined;
+}
+
 export const useTranslateStore = create<TranslateState>((set, get) => ({
   prefs: loadPrefs(),
   history: [],
@@ -396,10 +562,38 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   result: null,
   attempt: null,
   historyUnsaved: false,
+  clipped: false,
+  sourceFile: null,
+  imageSource: null,
   readyModels: [],
+  autoCopies: 0,
 
-  setSource: (source) => {
+  setSource: (source, opened = false, inputType, overflow = false, whole) => {
+    const { source: previous, clipped } = get();
+    // The textarea normalizes line endings on its first edit of an opened file.
+    const before = previous.replace(/\r\n?/g, "\n");
     const next = clipText(source, TRANSLATE_SOURCE_MAX_CHARS);
+    const { start, end } = changedRange(before, next);
+    const replaces =
+      !inputType?.startsWith("delete") &&
+      (whole ?? before.length - start - end > before.length / 2);
+    let cut =
+      next.trim() !== "" &&
+      (overflow || next !== source || (clipped && !opened && !replaces));
+    if (inputType === undefined || opened) {
+      resetEdits();
+    } else if (inputType === "historyUndo" || inputType === "historyRedo") {
+      cut = restoreEdit(before, next, inputType === "historyUndo") ?? cut;
+    } else {
+      redo.length = 0;
+      undo.push({
+        start,
+        removed: before.slice(start, before.length - end),
+        added: next.slice(start, next.length - end),
+        before: clipped,
+        after: cut,
+      });
+    }
     if (next.trim() === "") {
       get().stop();
       set({
@@ -408,10 +602,11 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         error: null,
         result: null,
         attempt: null,
+        clipped: cut,
       });
       return;
     }
-    set({ source: next });
+    set({ source: next, clipped: cut });
   },
 
   setPrefs: (patch) => {
@@ -421,9 +616,10 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     writeJson(PREFS_KEY, prefs);
     if (sameModel(prefs, before)) return;
     modelPicks += 1;
+    picked = sharedModel(prefs);
     void queueHistory(async () => {
       try {
-        await saveTranslateModel(sharedModel(get().prefs));
+        await saveShared(get().prefs);
         unsentPick = false;
       } catch {
         unsentPick = true;
@@ -459,19 +655,21 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     const { prefs, output, phase, result } = state;
     const from = prefs.from === AUTO_SOURCE ? detected : prefs.from;
     if (!from || !findTranslateLanguage(from) || phase) return;
-    // Text already in the target: swapping would leave automatic detection with nothing to do.
+    // Text already in the target: a swap would leave auto-detection nothing to do.
     if (prefs.from === AUTO_SOURCE && from === prefs.target) return;
     // Only a finished translation of the current draft replaces it; an edit is never lost.
     const current = output && result !== null && !translationIsStale(state);
     get().setFrom(prefs.target);
     get().setTarget(from);
     if (current) {
+      resetEdits();
       set({
         source: clipText(output, TRANSLATE_SOURCE_MAX_CHARS),
         output: "",
         error: null,
         result: null,
         attempt: null,
+        clipped: result.clipped || output.length > TRANSLATE_SOURCE_MAX_CHARS,
       });
     }
   },
@@ -479,6 +677,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   outputToSource: () => {
     const { output, result, attempt, prefs, phase } = get();
     if (!output || phase) return;
+    resetEdits();
     get().setFrom((result ?? attempt)?.target ?? prefs.target);
     set({
       source: clipText(output, TRANSLATE_SOURCE_MAX_CHARS),
@@ -486,6 +685,9 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       error: null,
       result: null,
       attempt: null,
+      clipped:
+        ((result ?? attempt)?.clipped ?? false) ||
+        output.length > TRANSLATE_SOURCE_MAX_CHARS,
     });
   },
 
@@ -501,14 +703,14 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
 
   translate: async (options) => {
     const auto = options?.auto === true;
-    const { source, prefs } = get();
+    const { source, prefs, clipped } = get();
     const prompt = translatePromptOptions(prefs);
     if (!prompt || source.trim() === "") return;
     controller?.abort();
     const run = new AbortController();
     controller = run;
     const current = () => controller === run;
-    const request = resultOf(source, prefs);
+    const request = resultOf(source, prefs, clipped);
     set({
       phase: { kind: "preparing" },
       error: null,
@@ -539,6 +741,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         prompt,
         modelId: prefs.modelId,
         custom: prefs.customModel,
+        sampling: samplingOverrides(prefs),
         signal: run.signal,
         onPhase: (phase) => current() && set({ phase }),
         onOutput: (text) => {
@@ -561,6 +764,12 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           ? state.readyModels
           : [...state.readyModels, request.modelKey],
       });
+      if (state.prefs.autoCopy && output.trim()) {
+        void copyWithoutFocus(output).then((copied) => {
+          if (copied && get().result === request)
+            set({ autoCopies: get().autoCopies + 1 });
+        });
+      }
       if (!state.prefs.saveHistory) return;
       const from = prefs.from === AUTO_SOURCE ? null : prefs.from;
       const settings = JSON.stringify([
@@ -569,6 +778,8 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         request.tone,
         request.keepNames,
         request.custom,
+        // Omitted at defaults so settings match older entries.
+        ...(request.sampling === "{}" ? [] : [JSON.parse(request.sampling)]),
       ]);
       await queueHistory(async () => {
         if (!get().prefs.saveHistory) return;
@@ -593,13 +804,16 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           from,
           model,
           settings,
+          clipped,
         });
         if (added[0] === rest[0]) return;
         const kept = new Set(added.map((entry) => entry.id));
         try {
           const saved = await addTranslateHistory(
             added[0],
-            stored.filter((entry) => !kept.has(entry.id)).map((entry) => entry.id),
+            stored
+              .filter((entry) => !kept.has(entry.id))
+              .map((entry) => entry.id),
           );
           if (!historyAllowed()) return;
           const history = parseHistory(saved);
@@ -649,12 +863,44 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   },
 
   clear: () => {
+    resetEdits();
     get().stop();
-    set({ source: "", output: "", error: null, result: null, attempt: null });
+    set({
+      source: "",
+      output: "",
+      error: null,
+      result: null,
+      attempt: null,
+      clipped: false,
+    });
   },
 
   restore: (entry) => {
+    resetEdits();
     get().stop();
+    const saved = savedSettings(entry.settings);
+    if (saved) {
+      const { prefs } = get();
+      const modelId =
+        saved.modelKey ===
+        translateModelKey(CUSTOM_TRANSLATE_MODEL, prefs.customModel)
+          ? CUSTOM_TRANSLATE_MODEL
+          : usableModelId(saved.modelKey, null);
+      // The restored model pick stays on this device, and a model read already in flight must not undo it.
+      if (modelId && modelId !== prefs.modelId) modelPicks += 1;
+      picked ??= sharedModel(prefs);
+      const next = fitLanguages({
+        ...prefs,
+        mode: saved.mode,
+        tone: saved.tone,
+        keepNames: saved.keepNames,
+        temperature: saved.temperature,
+        topP: saved.topP,
+        ...(modelId && { modelId }),
+      });
+      set({ prefs: next });
+      writeJson(PREFS_KEY, next);
+    }
     const target = findTranslateLanguage(entry.target) ? entry.target : null;
     const from =
       entry.from && findTranslateLanguage(entry.from)
@@ -662,9 +908,10 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         : AUTO_SOURCE;
     if (target) get().setTarget(target);
     get().setFrom(from);
-    const attempt = resultOf(entry.source, get().prefs);
-    // Hy-MT2 may refuse the saved languages: the output keeps them and reads as stale, while
-    // `attempt` matches the settings so translating as you type does not replace it.
+    const clipped =
+      entry.clipped ?? entry.source.length >= TRANSLATE_SOURCE_MAX_CHARS - 1;
+    const attempt = resultOf(entry.source, get().prefs, clipped);
+    // Hy-MT2 may refuse saved languages: output reads stale, and `attempt` blocks an as-you-type rerun.
     set({
       source: entry.source,
       output: entry.output,
@@ -672,6 +919,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       result: { ...attempt, from, ...(target ? { target } : {}) },
       attempt,
       historyUnsaved: false,
+      clipped,
     });
   },
 
@@ -708,8 +956,8 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       if (!historyAllowed() || picks !== modelPicks) return;
       const { prefs } = get();
       if (unsentPick || remote == null) {
-        if (unsentPick || prefs.modelId !== DEFAULT_TRANSLATE_MODEL)
-          await saveTranslateModel(sharedModel(prefs));
+        if (unsentPick || (picked ?? prefs).modelId !== DEFAULT_TRANSLATE_MODEL)
+          await saveShared(prefs);
         unsentPick = false;
         return;
       }
@@ -717,6 +965,10 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         parseCustomTranslateModel(remote.customModel) ?? prefs.customModel;
       const modelId = usableModelId(remote.modelId, customModel);
       if (!modelId) return;
+      const seen = JSON.stringify(sharedModel({ modelId, customModel }));
+      if (seen === knownShared) return;
+      knownShared = seen;
+      picked = sharedModel({ modelId, customModel });
       const next = fitLanguages({ ...prefs, modelId, customModel });
       if (sameModel(next, prefs)) return;
       set({ prefs: next });
@@ -737,6 +989,74 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   },
 }));
 
+export type Undo = () => Undo | null;
+
+const ENTRY_PREFS = [
+  "from",
+  "target",
+  "recentSources",
+  "recentTargets",
+  "modelId",
+  "customModel",
+  "mode",
+  "tone",
+  "keepNames",
+  "temperature",
+  "topP",
+] as const satisfies readonly (keyof TranslatePrefs)[];
+
+let putBack: Pick<TranslateState, "source" | "prefs"> | null = null;
+// A target picked by hand stays with this text, although its language is detected anew.
+export function textWasPutBack(): boolean {
+  const { source, prefs } = useTranslateStore.getState();
+  return putBack?.source === source && putBack.prefs === prefs;
+}
+
+function bringBack(before: TranslateState): void {
+  const { attempt, prefs: current, stop } = useTranslateStore.getState();
+  const { source, clipped, output, result, error, historyUnsaved, sourceFile, imageSource } = before;
+  const prefs: TranslatePrefs = {
+    ...current,
+    ...Object.fromEntries(ENTRY_PREFS.map((key) => [key, before.prefs[key]])),
+  };
+  if (!sameModel(prefs, current)) modelPicks += 1;
+  writeJson(PREFS_KEY, prefs);
+  resetEdits();
+  putBack = { source, prefs };
+  // The same attempt is this text's own run, which may have finished since.
+  if (!attempt || attempt !== before.attempt) {
+    stop();
+    // Not stopped by the user, only cut off: translating as you type starts it again.
+    const redo = before.phase !== null && prefs.autoTranslate;
+    useTranslateStore.setState({
+      output,
+      result,
+      error,
+      historyUnsaved,
+      attempt: redo ? null : before.attempt,
+    });
+  }
+  useTranslateStore.setState({ source, clipped, prefs, sourceFile, imageSource });
+}
+
+export function replaceText(replace: () => void): Undo | null {
+  flushStreamed?.();
+  const before = useTranslateStore.getState();
+  replace();
+  const { source } = useTranslateStore.getState();
+  if (
+    before.source.trim() === "" ||
+    before.source === source ||
+    before.history.some((entry) => entry.source === before.source)
+  )
+    return null;
+  return () => {
+    const edited = useTranslateStore.getState().source !== source;
+    const again = replaceText(() => bringBack(before));
+    return edited ? again : null;
+  };
+}
+
 export function translationIsStale(
   state: Pick<TranslateState, "result" | "source" | "prefs">,
 ): boolean {
@@ -750,6 +1070,7 @@ export function translationIsStale(
       result.tone !== prefs.tone ||
       result.keepNames !== prefs.keepNames ||
       result.custom !== customPromptOf(prefs) ||
+      result.sampling !== samplingKey(prefs) ||
       result.modelKey !== translateModelKey(prefs.modelId, prefs.customModel))
   );
 }
@@ -759,8 +1080,10 @@ if (typeof window !== "undefined") {
     // Another window's settings, so its next write does not undo this one's.
     if (event.key === PREFS_KEY || event.key === null) {
       const prefs = loadPrefs();
-      if (!sameModel(prefs, useTranslateStore.getState().prefs))
+      if (!sameModel(prefs, useTranslateStore.getState().prefs)) {
         modelPicks += 1;
+        picked = sharedModel(prefs);
+      }
       useTranslateStore.setState({ prefs });
     }
   });

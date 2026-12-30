@@ -167,22 +167,12 @@ test("a record from a newer build falls back to defaults", () => {
   });
 });
 
-// Settling in .finally let a superseded poll erase the saved model and quant.
-test("the status poll settles only on the read that applied", async () => {
-  const sync = AGENTS_TAB.slice(
-    AGENTS_TAB.indexOf("const sync = ()"),
-    AGENTS_TAB.indexOf("const timer = window.setInterval"),
+test("the status poll settles only on the read that applied", () => {
+  assert.match(
+    AGENTS_TAB,
+    /if \(seq !== statusSeq\.current\) return;\s*setHealth\(status\);\s*applyStatus\(status\);\s*setStatusSettled\(true\);\s*\} catch/,
   );
-  assert.ok(sync, "the status poll moved; this contract needs updating");
-  assert.ok(
-    !sync.includes(".finally("),
-    "a stale or failed poll must not settle",
-  );
-  const applied = sync.slice(
-    sync.indexOf("seq === statusSeq.current"),
-    sync.indexOf(".catch("),
-  );
-  assert.match(applied, /setStatusSettled\(true\)/);
+  assert.equal(AGENTS_TAB.match(/setStatusSettled\(true\)/g)?.length, 1);
 });
 
 test("Reset all local preferences clears this key", async () => {

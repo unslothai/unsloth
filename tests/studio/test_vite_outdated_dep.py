@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Only Vite's outdated pre-bundle 504 is a reload signal; every other failed asset still fails a smoke."""
 
 from __future__ import annotations
 
@@ -59,7 +58,7 @@ def test_the_titlebar_smoke_still_fails_on_other_asset_errors():
         and isinstance(v.operand, ast.Call)
         and getattr(v.operand.func, "id", None) == "is_vite_outdated_dep"
     ]
-    # One narrow exemption joined with `and`, so a 404 or a processing-error 504 is still recorded.
+    # Joined with `and`, so a 404 or a processing-error 504 is still recorded.
     assert isinstance(conditions[0].op, ast.And)
     assert len(exempt) == 1
 

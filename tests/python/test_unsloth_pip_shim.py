@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""Asserts on the os.execv command that reaches the real pip or uv, with UNSLOTH_NB_SHIM=1 set."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -32,15 +30,13 @@ TORCH_WHEEL_URL = (
 
 
 class _Exec(Exception):
-    """Raised by the patched os.execv so main() stops here."""
-
     def __init__(self, path, argv):
         self.path = path
         self.argv = list(argv)
 
 
 class _BakedImage:
-    """Fake for `_installed_names()` that answers `in` by prefix, so nvidia-* wheels count as present."""
+    """The fake answers `in` by prefix, so nvidia-* wheels count as present."""
 
     def __init__(self, mod):
         self._mod = mod
@@ -54,7 +50,6 @@ class _BakedImage:
 
 @pytest.fixture()
 def shim(tmp_path, monkeypatch):
-    """Fresh shim copy, marker in tmp_path, os.execv patched to capture the exec."""
     marker = tmp_path / "requested_transformers"
     monkeypatch.setenv("UNSLOTH_NB_TF_MARKER", str(marker))
     monkeypatch.setenv("UNSLOTH_NB_SHIM", "1")
@@ -75,8 +70,7 @@ def shim(tmp_path, monkeypatch):
 
 
 def _run(shim, tool, args):
-    """(args after `install` that reached the real tool or None, recorded transformers
-    version or None). The injected trailing `--constraint <file>` pair is stripped."""
+    """Returns (args after `install` or None, recorded transformers version or None), minus --constraint."""
     if tool == "uv":
         argv = ["uv", "pip", "install", *args]
     else:
@@ -197,6 +191,13 @@ def test_bare_transformers_recorded_and_dropped(shim):
 def test_index_url_value_flag_kept_verbatim(shim):
     execd, _ = _run(shim, "pip", ["--extra-index-url", "https://example.com/simple", "snac"])
     assert execd == ["--extra-index-url", "https://example.com/simple", "snac"], execd
+
+
+def test_uv_tls_ca_store_value_is_not_an_install_target(shim):
+    execd, _ = _run(shim, "uv", ["--tls-ca-store", "system", "torch"])
+    assert execd is None, execd
+    execd, _ = _run(shim, "uv", ["--tls-ca-store", "bundled", "snac"])
+    assert execd == ["--tls-ca-store", "bundled", "snac"], execd
 
 
 @pytest.mark.parametrize(
@@ -431,7 +432,6 @@ def test_upgrade_strategy_forms(shim, args, expected):
     assert execd == expected, execd
 
 
-# Every forwarded install carries a constraints file.
 def _raw_execd(shim, tool, args):
     argv = ["uv", "pip", "install", *args] if tool == "uv" else ["pip", "install", *args]
     with pytest.MonkeyPatch.context() as mp:
@@ -450,8 +450,7 @@ class _FakeDist:
 
 
 def _fake_distributions(monkeypatch, *pairs):
-    """Pin what _protected_constraints_file sees as installed, else assertions depend on the ambient
-    venv; the shim imports it inside the function, so patch at its source."""
+    """The shim imports distributions inside the function, so patch it at its source."""
     monkeypatch.setattr(
         "importlib.metadata.distributions",
         lambda **kw: [_FakeDist(n, v) for n, v in pairs],
@@ -657,7 +656,6 @@ def test_local_dir_without_metadata_passes_through(shim, tmp_path):
         pytest.param("uv", "--exclude-newer", "2026-01-01", id = "uv-exclude-newer"),
         pytest.param("uv", "-b", "build-constraints.txt", id = "uv-build-constraints-short"),
         pytest.param("uv", "--prerelease-package", "snac", id = "uv-prerelease-package"),
-        # Added in uv 0.12.
         pytest.param("uv", "--output-format", "json", id = "uv-output-format"),
         pytest.param("pip", "--proxy", "http://proxy:3128", id = "pip-proxy"),
         pytest.param("pip", "--retries", "3", id = "pip-retries"),
@@ -734,6 +732,45 @@ def test_pip_help_value_flags_all_classified(shim):
     not _DRIFT_OPT_IN or not __import__("shutil").which("uv"),
     reason = "opt-in: UNSLOTH_SHIM_FLAG_DRIFT_CHECK=1 (and uv installed)",
 )
+def test_image_build_selfcheck_passes_with_this_uv(shim, monkeypatch):
+    import shutil
+
+    bindir = os.path.dirname(sys.executable)
+    monkeypatch.setitem(shim.REAL, "uv", shutil.which("uv"))
+    monkeypatch.setitem(shim.REAL, "pip", os.path.join(bindir, "pip"))
+    with pytest.raises(SystemExit) as exc:
+        shim._selfcheck_value_flags()
+    assert exc.value.code == 0, "unsloth_pip_shim.py --unsloth-selfcheck-value-flags failed"
+
+
+def _docker_uv_specs():
+    import re
+
+    specs = {}
+    for name in ("Dockerfile", "Dockerfile.rocm"):
+        text = (REPO_ROOT / "docker" / name).read_text(encoding = "utf-8")
+        specs[name] = re.findall(r"""["']uv([<>=!~][^"']*)["']""", text)
+    return specs
+
+
+def test_docker_images_pin_uv_exactly():
+    specs = _docker_uv_specs()
+    for name, found in specs.items():
+        assert len(found) == 1, f"docker/{name}: expected one uv install, found {found}"
+        assert (
+            found[0].startswith("==") and "*" not in found[0]
+        ), f"docker/{name} installs uv{found[0]}; pin it exactly"
+    versions = {found[0][2:] for found in specs.values()}
+    assert len(versions) == 1, f"the CUDA and ROCm images pin different uv: {specs}"
+    # uv 0.14.0 rejects rocm-sdk-core's `amdclang++` entry point (#24546).
+    pinned = tuple(int(part) for part in versions.pop().split(".")[:3])
+    assert pinned < (0, 14, 0), specs
+
+
+@pytest.mark.skipif(
+    not _DRIFT_OPT_IN or not __import__("shutil").which("uv"),
+    reason = "opt-in: UNSLOTH_SHIM_FLAG_DRIFT_CHECK=1 (and uv installed)",
+)
 def test_uv_help_value_flags_all_classified(shim):
     known = shim._VALUE_FLAGS | shim._DROP_VALUE_FLAGS
     missing = _value_flags_from_help(["uv", "pip", "install", "--help"]) - known
@@ -771,6 +808,7 @@ def _execd_full(shim, tool, args):
     argv = ["uv", "pip", "install", *args] if tool == "uv" else ["pip", "install", *args]
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(shim.sys, "argv", argv)
+        _fake_distributions(mp, ("torch", "2.11.0"))
         with pytest.raises(_Exec) as exc:
             shim.main()
     tail = exc.value.argv[exc.value.argv.index("install") + 1 :]
@@ -839,7 +877,6 @@ def test_normalization_does_not_merge_distinct_distributions(shim):
         assert shim._canon(token) not in shim._KEEP, token
 
 
-# --group and --requirements-from-script are the install target themselves.
 @pytest.mark.parametrize(
     "args",
     [
@@ -851,7 +888,6 @@ def test_normalization_does_not_merge_distinct_distributions(shim):
     ],
 )
 def test_dependency_group_flags_are_never_a_silent_no_op(shim, args):
-    """Dependency-group flags are refused, so the shim never reports success while installing nothing."""
     argv = ["pip", "install", *args]
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(shim.sys, "argv", argv)
@@ -862,14 +898,12 @@ def test_dependency_group_flags_are_never_a_silent_no_op(shim, args):
 
 @pytest.mark.parametrize("args", [["--no-deps"], ["--quiet"], ["torch"]])
 def test_flag_only_or_fully_protected_cells_still_no_op(shim, args):
-    """The guard must keep no-op'ing where there really is nothing to install."""
     argv = ["pip", "install", *args]
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(shim.sys, "argv", argv)
         shim.main()
 
 
-# Hashed lock files continue a requirement across lines with `\` and --hash rows.
 HASHED_LOCK = (
     "colorama==0.4.6 \\\n"
     "    --hash=sha256:08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44 \\\n"
@@ -970,7 +1004,6 @@ def test_extras_of_baked_package_in_requirements_file(shim, tmp_path):
     assert "snac==1.2.0" in filtered, filtered
 
 
-# transformers extras must be forwarded like _KEEP packages.
 @pytest.mark.parametrize(
     "arg, expected, expected_marker",
     [
@@ -1014,8 +1047,7 @@ def test_transformers_extras_in_requirements_file(shim, tmp_path):
 
 
 def test_transformers_extras_are_dropped_when_transformers_is_not_installed(shim, monkeypatch):
-    """No baked transformers means no version to hold in place: forwarding the extras
-    would install whatever transformers pip resolves, so keep the sidecar route."""
+    """Without a baked transformers, forwarding extras would install any version pip resolves."""
     monkeypatch.setattr(shim, "_installed_names", lambda: set())
     execd, marker = _run(shim, "pip", ["transformers[deepspeed]==5.5.0"])
     assert execd is None, execd
@@ -1036,7 +1068,6 @@ def _sidecar_dir(tmp_path, version):
 
 
 def test_protected_pins_ignore_a_sidecar_on_pythonpath(shim, tmp_path, monkeypatch):
-    """The pin must name the BAKED transformers, not the activated sidecar."""
     baked = _sidecar_dir(tmp_path / "base", "4.57.6")
     sidecar = _sidecar_dir(tmp_path / "sc", "5.5.0")
     monkeypatch.setattr(shim, "_base_site_packages", lambda: [str(baked)])
@@ -1050,7 +1081,6 @@ def test_protected_pins_ignore_a_sidecar_on_pythonpath(shim, tmp_path, monkeypat
 
 
 def test_base_site_packages_never_returns_a_pythonpath_entry(shim, tmp_path, monkeypatch):
-    """PYTHONPATH cannot change sys.prefix, which pin scoping needs; sidecars must not appear."""
     sidecar = _sidecar_dir(tmp_path / "sc", "5.5.0")
     monkeypatch.syspath_prepend(str(sidecar))
     scope = shim._base_site_packages()
@@ -1060,7 +1090,6 @@ def test_base_site_packages_never_returns_a_pythonpath_entry(shim, tmp_path, mon
 
 # Only `uv pip install` is guarded, not `uv tool install` or `uv python install`.
 def _full_argv(shim, argv):
-    """The whole command line the shim would run, or None when it ran nothing."""
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(shim.sys, "argv", argv)
         try:
@@ -1097,7 +1126,6 @@ def test_non_pip_uv_subcommands_pass_through_untouched(shim, monkeypatch, argv):
     ids = ["plain", "opt-before-install", "global-opt-before-pip"],
 )
 def test_real_uv_pip_installs_are_still_intercepted(shim, monkeypatch, argv):
-    """Narrowing the match must not stop protecting the command that matters."""
     _fake_distributions(monkeypatch, ("transformers", "4.57.6"), ("torch", "2.11.0"))
     ran = _full_argv(shim, argv)
     assert ran is not None
@@ -1105,14 +1133,12 @@ def test_real_uv_pip_installs_are_still_intercepted(shim, monkeypatch, argv):
 
 
 def test_a_protected_target_under_uv_tool_install_is_not_swallowed(shim, monkeypatch):
-    """The silent shape: filtering left nothing to run and reported success."""
     _fake_distributions(monkeypatch, ("transformers", "4.57.6"))
     ran = _full_argv(shim, ["uv", "tool", "install", "transformers"])
     assert ran is not None, "the tool install was swallowed and reported ok"
     assert ran[-1] == "transformers", ran
 
 
-# uv globals with values may sit between `pip` and `install`.
 @pytest.mark.parametrize(
     "argv",
     [
@@ -1132,13 +1158,11 @@ def test_value_taking_options_before_install_do_not_lose_the_command(shim, monke
 
 
 def test_a_protected_pin_behind_a_value_option_is_still_held(shim, monkeypatch):
-    """Protected pins behind a value option must still be held: `torch==9.9` must never reach uv."""
     _fake_distributions(monkeypatch, ("torch", "2.11.0"))
     ran = _full_argv(shim, ["uv", "pip", "--directory", "/tmp", "install", "torch==9.9"])
     assert ran is None or "torch==9.9" not in ran, f"the baked torch was replaceable: {ran}"
 
 
-# Short-option clusters like -qr must be parsed.
 @pytest.mark.parametrize(
     "cluster",
     ["-qr", "-Ur", "-vr", "-nr", "-Ir", "-qqr"],
@@ -1158,7 +1182,6 @@ def test_short_option_clusters_still_filter_the_requirements_file(
 
 
 def test_an_attached_short_value_is_left_alone(shim, monkeypatch, tmp_path):
-    """`-rfoo.txt` already worked; splitting clusters must not break it."""
     _fake_distributions(monkeypatch, ("transformers", "4.57.6"))
     reqs = tmp_path / "reqs.txt"
     # Needs a protected pin, else forwarding the original is correct.
@@ -1168,7 +1191,6 @@ def test_an_attached_short_value_is_left_alone(shim, monkeypatch, tmp_path):
 
 
 def test_reinstall_flags_inside_a_cluster_are_still_handled(shim, monkeypatch, tmp_path):
-    """-I hid inside a cluster and escaped _REINSTALL_FLAGS."""
     _fake_distributions(monkeypatch, ("torch", "2.11.0"))
     ran = _full_argv(shim, ["pip", "install", "-qI", "snac"])
     assert ran is not None
@@ -1199,9 +1221,7 @@ def test_uv_pip_install_is_not_caught_by_the_sync_refusal(shim, monkeypatch):
 
 
 def test_a_byte_order_mark_does_not_hide_the_first_pin(shim, monkeypatch, tmp_path):
-    """Both real tools strip a BOM and honour the line. Reading as utf-8 left
-    '\\ufefftransformers==X' matching nothing, so a file whose ONLY protected pin was
-    on line 1 was forwarded unchanged."""
+    """Both pip and uv strip a BOM and honour the first line."""
     _fake_distributions(monkeypatch, ("transformers", "4.57.6"))
     reqs = tmp_path / "bom.txt"
     reqs.write_bytes("﻿transformers==5.5.0\n".encode("utf-8"))
@@ -1223,14 +1243,13 @@ def test_a_baked_name_that_is_not_installed_is_still_forwarded(shim, monkeypatch
 
 
 def test_a_baked_name_that_IS_installed_is_still_dropped(shim, monkeypatch):
-    """The other half, so the test above cannot be satisfied by never protecting."""
     _fake_distributions(monkeypatch, ("torch", "2.11.0"), ("vllm", "0.11.0"))
     monkeypatch.setattr(shim, "_installed_names", lambda: {"torch", "vllm"})
     ran = _full_argv(shim, ["pip", "install", "vllm"])
     assert ran is None or "vllm" not in ran, ran
 
 
-# Unknown value flags hide the real target; pip help lists one alias per option.
+# pip help lists only one alias per option.
 @pytest.mark.parametrize(
     "argv",
     [
@@ -1250,7 +1269,6 @@ def test_a_separated_alias_value_is_not_read_as_a_target(shim, monkeypatch, argv
 
 
 def test_an_alias_value_does_not_hide_uv_pip_sync(shim, monkeypatch):
-    """The sync refusal uses the same positional walk, so a mis-parsed global hid it too."""
     _fake_distributions(monkeypatch, ("torch", "2.11.0"))
     with pytest.raises(SystemExit) as exc:
         _full_argv(shim, ["uv", "--python-preference", "system", "pip", "sync", "r.txt"])
@@ -1258,8 +1276,6 @@ def test_an_alias_value_does_not_hide_uv_pip_sync(shim, monkeypatch):
 
 
 def test_the_value_flag_selfcheck_cannot_certify_what_it_cannot_inspect(shim):
-    """It used to scrape `--help` only, which structurally cannot see an alias, and
-    still printed OK. A selfcheck that can pass while blind is worse than none."""
     src = SHIM_PATH.read_text(encoding = "utf-8")
     body = src[src.index("def _selfcheck_value_flags():") :]
     body = body[: body.index("\ndef ", 10)]
@@ -1274,7 +1290,6 @@ def test_the_value_flag_selfcheck_cannot_certify_what_it_cannot_inspect(shim):
 
 
 def _working_dir_case(tmp_path):
-    """A cwd with NO requirements.txt, beside a directory that has one."""
     here = tmp_path / "here"
     there = tmp_path / "there"
     here.mkdir()
@@ -1307,8 +1322,6 @@ def test_a_relative_requirements_file_is_read_from_uvs_working_directory(
 
 
 def test_the_uv_working_dir_env_moves_the_file_too(shim, monkeypatch, tmp_path):
-    """uv documents --directory as `[env: UV_WORKING_DIR=]`, so the variable alone
-    relocates the file with no flag on the command line at all."""
     _fake_distributions(monkeypatch, ("transformers", "4.57.6"))
     here, there = _working_dir_case(tmp_path)
     monkeypatch.chdir(here)
@@ -1320,7 +1333,6 @@ def test_the_uv_working_dir_env_moves_the_file_too(shim, monkeypatch, tmp_path):
 
 
 def test_the_directory_flag_wins_over_the_working_dir_env(shim, monkeypatch, tmp_path):
-    """uv gives the flag precedence, so honouring the variable would filter the wrong file."""
     _fake_distributions(monkeypatch, ("transformers", "4.57.6"))
     here, there = _working_dir_case(tmp_path)
     other = tmp_path / "other"
@@ -1336,7 +1348,6 @@ def test_the_directory_flag_wins_over_the_working_dir_env(shim, monkeypatch, tmp
 
 
 def test_a_nested_include_follows_uvs_working_directory(shim, monkeypatch, tmp_path):
-    """Nested `-r` paths resolve against the naming file, which now sits in uv's directory."""
     _fake_distributions(monkeypatch, ("transformers", "4.57.6"))
     here, there = _working_dir_case(tmp_path)
     (there / "requirements.txt").write_text("-r nested.txt\nsnac\n", encoding = "utf-8")
@@ -1350,7 +1361,6 @@ def test_a_nested_include_follows_uvs_working_directory(shim, monkeypatch, tmp_p
 
 
 def test_pip_keeps_resolving_a_relative_requirements_file_from_the_cwd(shim, monkeypatch, tmp_path):
-    """pip has no --directory and never chdirs, so none of this may change for it."""
     _fake_distributions(monkeypatch, ("transformers", "4.57.6"))
     here, _there = _working_dir_case(tmp_path)
     (here / "requirements.txt").write_text("transformers==4.99.0\nsnac\n", encoding = "utf-8")
@@ -1358,9 +1368,6 @@ def test_pip_keeps_resolving_a_relative_requirements_file_from_the_cwd(shim, mon
     ran = _full_argv(shim, ["pip", "install", "-r", "requirements.txt"])
     assert ran is not None, "the shim ran nothing"
     assert shim._marker_path.read_text() == "4.99.0"
-
-
-# Local project names are resolved from uv's working directory too.
 
 
 def _local_project(
@@ -1408,7 +1415,6 @@ def test_the_working_dir_env_also_finds_a_local_protected_project(shim, monkeypa
 
 
 def test_a_local_project_relative_to_the_cwd_is_still_classified(shim, monkeypatch, tmp_path):
-    """Without --directory, uv resolves from the cwd as we do; local projects still classify."""
     _fake_distributions(monkeypatch, ("unsloth", "2026.6.9"))
     here = tmp_path / "here"
     here.mkdir()
@@ -1422,7 +1428,6 @@ def test_a_local_project_relative_to_the_cwd_is_still_classified(shim, monkeypat
 
 
 def test_an_unrelated_local_project_still_reaches_the_real_tool(shim, monkeypatch, tmp_path):
-    """Unprotected local projects must still install when resolving from uv's directory."""
     _fake_distributions(monkeypatch, ("unsloth", "2026.6.9"))
     here, there = tmp_path / "here", tmp_path / "there"
     here.mkdir()
@@ -1442,8 +1447,7 @@ def test_an_unrelated_local_project_still_reaches_the_real_tool(shim, monkeypatc
     ids = ["subdirectory", "unknown-fragment"],
 )
 def test_a_fragment_does_not_hide_a_local_protected_project(shim, monkeypatch, tmp_path, spec):
-    """Stat the bare path: the egg fragment is stripped earlier, but other fragments stay attached
-    and make the stat miss, forwarding a protected project for replacement"""
+    """Non-egg fragments stay attached and make the stat miss unless the bare path is used."""
     there = _shared_setup_1(monkeypatch, tmp_path)
 
     ran = _full_argv(shim, ["uv", "pip", "--directory", str(there), "install", "-e", spec])
@@ -1518,8 +1522,6 @@ def test_a_destination_environment_variable_redirects_too(shim, monkeypatch, var
 
 
 def test_a_sync_aimed_elsewhere_is_not_refused(shim, monkeypatch):
-    """The sync refusal exists because sync uninstalls everything missing from the file, stripping
-    the baked stack; aimed elsewhere there is no stack to strip."""
     _fake_distributions(monkeypatch, ("torch", "2.9.1+cu128"))
     ran = _full_argv(shim, ["uv", "pip", "sync", "--python", "/tmp/venv/bin/python", "r.txt"])
     assert ran is not None and "r.txt" in ran, f"a sync aimed elsewhere was refused: {ran}"
@@ -1545,8 +1547,7 @@ def test_a_sync_aimed_elsewhere_is_not_refused(shim, monkeypatch):
     ids = ["pip-plain", "uv-plain", "bare-name", "bare-version", "target-in-venv", "python-in-venv"],
 )
 def test_the_baked_venv_is_still_protected(shim, monkeypatch, argv):
-    """Guard on already-correct behaviour: the bypass must fire only for a destination
-    positively resolved OUTSIDE the venv."""
+    """The bypass must fire only for a destination positively resolved outside the venv."""
     _fake_distributions(monkeypatch, ("torch", "2.9.1+cu128"))
     ran = _full_argv(shim, argv)
     assert (
@@ -1591,7 +1592,6 @@ def test_the_other_tools_destination_variable_buys_no_bypass(shim, monkeypatch, 
 
 
 def _full_argv_env(shim, monkeypatch, argv):
-    """(whole command line, child environment or None) for a run that execs."""
     seen = {}
 
     def _fake_execve(path, a, env):
@@ -1653,8 +1653,7 @@ def test_several_hidden_requirements_files_are_all_filtered(shim, monkeypatch, t
 
 
 def test_uv_is_not_given_a_requirements_file_pip_alone_reads(shim, monkeypatch, tmp_path):
-    """Guard: uv has no environment form for --requirements, so folding PIP_REQUIREMENT
-    into a uv command would install a file uv was never asked for."""
+    """uv has no environment form for --requirements, so PIP_REQUIREMENT must not be folded in."""
     _fake_distributions(monkeypatch, ("torch", "2.9.1+cu128"))
     hidden = tmp_path / "hidden.txt"
     hidden.write_text("idna==3.6\n", encoding = "utf-8")
@@ -1668,7 +1667,6 @@ def test_uv_is_not_given_a_requirements_file_pip_alone_reads(shim, monkeypatch, 
 
 
 def test_nothing_is_added_when_no_hidden_target_is_set(shim, monkeypatch):
-    """Guard: the ordinary case must be byte-identical, and must not switch to execve."""
     _fake_distributions(monkeypatch, ("torch", "2.9.1+cu128"))
     monkeypatch.delenv("PIP_REQUIREMENT", raising = False)
     monkeypatch.delenv("PIP_EDITABLE", raising = False)
@@ -1710,8 +1708,6 @@ def test_an_identity_root_from_the_environment_still_protects(shim, monkeypatch)
 
 
 def test_a_real_root_relocation_is_still_a_bypass(shim, monkeypatch):
-    """Guard: a root that genuinely moves the install must keep bypassing, or we are
-    back to emptying the environment the caller actually named."""
     _fake_distributions(monkeypatch, ("torch", "2.9.1+cu128"))
     ran = _full_argv(shim, ["pip", "install", "--root", "/tmp/reloc", "torch==2.5.0"])
     assert (
@@ -1738,8 +1734,6 @@ def test_an_uppercase_direct_reference_scheme_is_still_classified(shim, monkeypa
 
 
 def test_an_unprotected_direct_reference_still_reaches_the_real_tool(shim, monkeypatch):
-    """Guard: matching schemes case insensitively must not start dropping things that
-    were never protected."""
     _fake_distributions(monkeypatch, ("unsloth", "2026.6.9"))
     spec = "snac@GIT+HTTPS://github.com/example/snac.git"
     ran = _full_argv(shim, ["pip", "install", spec])
@@ -1776,15 +1770,13 @@ def test_an_uninspectable_target_source_is_refused(shim, monkeypatch, argv):
 
 
 def test_a_group_install_aimed_elsewhere_is_not_refused(shim, monkeypatch):
-    """The destination bypass runs first on purpose: a group installed into another environment
-    cannot touch the baked stack, so refusing it would block a harmless command."""
+    """The destination bypass runs before the group refusal on purpose."""
     _fake_distributions(monkeypatch, ("unsloth", "2026.6.9"))
     ran = _full_argv(shim, ["pip", "install", "--target", "/tmp/lib", "--group", "dev"])
     assert ran is not None and "--group" in ran, f"a harmless group install was refused: {ran}"
 
 
 def test_an_ordinary_install_is_not_refused(shim, monkeypatch):
-    """Guard: the refusal must key on those flags alone."""
     _fake_distributions(monkeypatch, ("unsloth", "2026.6.9"))
     ran = _full_argv(shim, ["pip", "install", "snac"])
     assert ran is not None and "snac" in ran, ran
@@ -1801,9 +1793,7 @@ def test_an_ordinary_install_is_not_refused(shim, monkeypatch):
     ids = ["no-marker", "false-marker", "false-marker-platform", "true-marker"],
 )
 def test_a_false_marker_does_not_record_a_transformers_pin(shim, monkeypatch, spec, expected):
-    """Both real tools skip a requirement whose marker is false ("Ignoring
-    transformers: markers ... don't match your environment"), so it installs nothing
-    and must not write the sidecar marker file that every later cell reads."""
+    """pip and uv skip a false-marker requirement, so it must not write the sidecar marker."""
     _fake_distributions(monkeypatch, ("transformers", "4.57.6"))
     _execd, marker = _run(shim, "pip", [spec])
     assert marker == expected, f"recorded {marker!r} for {spec!r}"

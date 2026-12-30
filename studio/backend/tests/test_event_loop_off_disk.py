@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A saturated disk must not freeze the server.
-
-On a Colab L4, a model download saturated the disk and every route, /api/health included, stalled for
-20-30 s: the event loop thread sat in write() on the session log, and every authenticated poll did a
-chmod (a journaled metadata write) plus a journal_mode probe on auth.db. These pin the fixes: the session
-log is written by its own thread, nothing is lost or reordered on shutdown, a full queue drops instead of
-blocking, and per-connection SQLite setup only touches the disk when something actually needs fixing.
-"""
+"""A saturated disk must not freeze the server."""
 
 from __future__ import annotations
 
@@ -34,8 +27,6 @@ import run as run_mod  # noqa: E402
 
 
 class _SlowFile:
-    """Wraps the session log file; write() sleeps while `slow` is set, like a write behind a saturated disk."""
-
     def __init__(self, fh, delay):
         self._fh = fh
         self.delay = delay
@@ -54,9 +45,7 @@ class _SlowFile:
 
 @pytest.fixture
 def session_log(monkeypatch, tmp_path):
-    """Returns arm(): installs the real session log under a temp home, with the file's write() made
-    slow on demand. Armed inside the test body: pytest re-installs its own capture streams between
-    fixture setup and the test call, which would displace a tee installed by the fixture."""
+    """Call arm() in the test body: pytest reinstalls capture streams after fixtures, displacing the tee."""
     import faulthandler
 
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
@@ -100,7 +89,6 @@ def session_log(monkeypatch, tmp_path):
 
 
 def test_health_answers_while_a_log_write_blocks_on_the_disk(session_log):
-    """A route that logs on the event loop (as the access log does) must not wait for the disk."""
     from fastapi import FastAPI
     import httpx
 
@@ -120,7 +108,7 @@ def test_health_answers_while_a_log_write_blocks_on_the_disk(session_log):
     async def probe():
         transport = httpx.ASGITransport(app = app)
         async with httpx.AsyncClient(transport = transport, base_url = "http://test") as client:
-            await client.get("/api/health")  # warm up
+            await client.get("/api/health")
             slow_file.slow.set()
             elapsed = []
             for _ in range(3):
@@ -138,13 +126,11 @@ def test_health_answers_while_a_log_write_blocks_on_the_disk(session_log):
     while not slow_file.writer_threads and time.monotonic() < deadline:
         time.sleep(0.01)
     assert slow_file.writer_threads, "the access line never reached the session log"
-    # A request that waited on the log file takes at least one slow write (2 s); half of that
-    # still tells the two apart and survives a descheduled worker under -n 4.
+    # Half the write delay still tells the cases apart and survives a descheduled worker under -n 4.
     assert max(elapsed) < slow_file.delay / 2, f"/api/health waited on the log file: {elapsed}"
 
 
 def test_log_is_complete_and_in_order_after_shutdown_flush(session_log):
-    """Interleaved writers through a slow disk: the shutdown flush lands every line, each thread in order."""
     log_path, slow_file = session_log()
     slow_file.delay = 0.002
     slow_file.slow.set()
@@ -179,7 +165,7 @@ def test_session_log_writes_leave_the_calling_thread(session_log):
 
 
 def test_normal_exit_lands_the_tail_through_a_slow_disk(tmp_path):
-    """No explicit flush: interpreter exit (atexit) must still land every queued line."""
+    """There is no explicit flush because atexit alone must land every queued line."""
     script = textwrap.dedent(
         f"""
         import os, sys, time
@@ -206,7 +192,7 @@ def test_normal_exit_lands_the_tail_through_a_slow_disk(tmp_path):
     env.pop("UNSLOTH_STUDIO_NO_FILE_LOG", None)
     env.pop("UNSLOTH_STUDIO_SYNC_FILE_LOG", None)
     console_path = tmp_path / "console.log"
-    # The console is a regular file too (`> studio.log 2>&1`), so it also goes through a writer thread.
+    # A console redirected to a file also goes through a writer thread.
     with open(console_path, "w") as console:
         proc = subprocess.run(
             [sys.executable, "-c", script],
@@ -249,6 +235,92 @@ def test_console_on_a_pipe_stays_synchronous():
         console_out, console_err, writers = run_mod._async_console_streams(pipe_out, pipe_out)
         assert writers == []
         assert console_out is pipe_out and console_err is pipe_out
+
+
+@pytest.mark.parametrize("value", [b"", b"x\n", bytearray(b"x\n"), 7], ids = repr)
+def test_async_console_rejects_what_a_text_file_rejects(tmp_path, value):
+    """click.echo probes with write(b""); accepting it led to bytes that killed the writer thread."""
+    path = tmp_path / "console.log"
+    with open(path, "w", encoding = "utf-8") as out:
+        with pytest.raises(TypeError):
+            out.write(value)
+        console_out, _console_err, writers = run_mod._async_console_streams(out, out)
+        assert isinstance(console_out, run_mod._AsyncConsole) and len(writers) == 1
+        with pytest.raises(TypeError):
+            console_out.write(value)
+        with pytest.raises(TypeError):
+            writers[0].write(value)
+        console_out.write("after\n")
+        assert writers[0].drain(timeout = 10)
+        assert writers[0]._worker.is_alive()
+        assert writers[0].close(timeout = 10)
+    assert path.read_text(encoding = "utf-8") == "after\n"
+
+
+def test_click_echo_on_a_console_redirected_to_a_file_reaches_the_file(tmp_path):
+    script = textwrap.dedent(
+        f"""
+        import sys
+        sys.path.insert(0, {_BACKEND_DIR!r})
+        import run as run_mod
+        path = run_mod._setup_server_disk_logging()
+        print("LOG", path, file=sys.__stderr__, flush=True)
+        import click, typer
+        click.echo("click line")
+        typer.echo("API Key: sk-unsloth-probe")
+        click.echo("err line", err=True)
+        print("print line")
+        print("ALIVE", all(w._worker.is_alive() for w in run_mod._async_log_writers), file=sys.__stderr__, flush=True)
+        """
+    )
+    env = dict(os.environ, UNSLOTH_STUDIO_HOME = str(tmp_path), CUDA_VISIBLE_DEVICES = "")
+    env.pop("UNSLOTH_STUDIO_NO_FILE_LOG", None)
+    env.pop("UNSLOTH_STUDIO_SYNC_FILE_LOG", None)
+    console_path = tmp_path / "console.log"
+    with open(console_path, "w") as console:
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            env = env,
+            stdout = console,
+            stderr = subprocess.PIPE,
+            text = True,
+            timeout = 120,
+            cwd = _BACKEND_DIR,
+        )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert "ALIVE True" in proc.stderr, proc.stderr[-2000:]
+    expected = ["click line", "API Key: sk-unsloth-probe", "print line"]
+    console_lines = console_path.read_text(encoding = "utf-8").splitlines()
+    assert [line for line in console_lines if line in expected] == expected
+    log_line = next(line for line in proc.stderr.splitlines() if line.startswith("LOG "))
+    log_lines = Path(log_line.split(" ", 1)[1]).read_text(encoding = "utf-8").splitlines()
+    assert [line for line in log_lines if line in expected] == expected
+    assert "err line" in log_lines
+
+
+def test_writer_survives_a_batch_it_cannot_join():
+    lines = []
+
+    class Sink:
+        def write(self, data):
+            lines.append(data)
+
+        def flush(self):
+            pass
+
+    writer = run_mod._AsyncLogFile(Sink())
+    try:
+        with writer._cond:
+            writer._queue.append(b"not text")
+            writer._cond.notify()
+        writer.write("next\n")
+        assert writer.drain(timeout = 10)
+        assert writer._worker.is_alive()
+        text = "".join(lines)
+        assert text.endswith("next\n") and "dropped" in text
+        assert writer.dropped >= 1
+    finally:
+        writer.close()
 
 
 def test_full_queue_drops_with_a_counter_instead_of_blocking():
@@ -349,9 +421,6 @@ def test_kill_switch_keeps_the_synchronous_file(monkeypatch, tmp_path):
             faulthandler.disable()
 
 
-# SQLite per-connection setup
-
-
 @pytest.fixture
 def auth_db(tmp_path, monkeypatch):
     from auth import policy, storage
@@ -391,7 +460,7 @@ def _count_chmods(monkeypatch, path):
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX modes")
 def test_auth_connection_setup_touches_the_disk_once(auth_db, monkeypatch):
     storage, statements = auth_db
-    storage.get_connection().close()  # creates the DB, sets WAL
+    storage.get_connection().close()
     chmods = _count_chmods(monkeypatch, storage.DB_PATH)
     statements.clear()
     for _ in range(5):
@@ -410,7 +479,6 @@ def test_auth_connection_setup_touches_the_disk_once(auth_db, monkeypatch):
 
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX modes")
 def test_auth_connection_still_repairs_a_widened_mode(auth_db):
-    """Security behaviour is unchanged: a widened mode is narrowed on the next connection."""
     storage, _statements = auth_db
     storage.get_connection().close()
     os.chmod(storage.DB_PATH, 0o644)
@@ -472,7 +540,6 @@ def test_studio_db_probes_journal_mode_once(monkeypatch):
 
 
 def test_sqlite_gate_still_serializes_connects():
-    """The SQLite 3.51 WAL deadlock gate is untouched: opens and closes take the process-wide lock."""
     from storage import sqlite_gate
 
     entered = threading.Event()
@@ -505,7 +572,6 @@ def test_sqlite_gate_still_serializes_connects():
 
 
 def test_login_issues_tokens_off_the_event_loop(tmp_path, monkeypatch):
-    """save_refresh_token writes auth.db; the async login route must run it in a worker thread."""
     import secrets as _secrets
 
     from fastapi import FastAPI
@@ -560,7 +626,6 @@ def _create_owner(storage):
 
 
 def test_auth_lookups_reuse_a_connection_and_see_every_write(auth_db, monkeypatch):
-    """Every authenticated request reads its user row; it must not open (and, as root, fchown) a new -wal each time."""
     from storage import sqlite_gate
 
     storage, _statements = auth_db
@@ -579,7 +644,6 @@ def test_auth_lookups_reuse_a_connection_and_see_every_write(auth_db, monkeypatc
         for _ in range(10):
             assert storage.get_user_record(storage.DEFAULT_ADMIN_USERNAME) == first
         assert len(opened) == 1, f"{len(opened)} connections for 11 lookups"
-        # Not a cache: a committed change is visible to the very next lookup.
         conn = storage.get_connection()
         conn.execute(
             "UPDATE auth_user SET must_change_password = 1 WHERE username = ?",

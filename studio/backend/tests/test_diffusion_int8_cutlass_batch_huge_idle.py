@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The 16384-row race point runs in idle spells (~4 s a shape on an L4); a client that never pauses gets it paced."""
-
 from __future__ import annotations
 
 import contextlib
@@ -42,7 +40,7 @@ def _clean(monkeypatch):
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setenv(defer.IDLE_ENV, "600")
     monkeypatch.setenv(defer.FIRST_WAIT_ENV, "0")
-    # pacing off here (K=100); its tests use the default
+    # K=100 turns pacing off here.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_PACE_AFTER", "100")
     dicts = (*_cut_dicts(), cut._PROBED)
     for d in dicts:
@@ -87,7 +85,6 @@ def _env(
     point_s = 0.0,
     starts = None,
 ):
-    """Fake card and race: the 16384-row race runs ``huge_s`` s, others ``point_s``; both give way at stop checks."""
     monkeypatch.setattr(g8, "cutlass_wanted", lambda cap: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 9))
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
@@ -188,20 +185,16 @@ def test_a_batch_request_s_eager_race_leaves_the_16384_row_point_to_idle_spells(
     table: dict = {}
     raced = _env(monkeypatch, table, huge_s = 0.5)
     _image_load(0, [_rec()])
-    # a 4-image request: 4176-row calls, then 16400-row ones
     _render(4176, 16400)
     _wait_jobs(_no_eager_job)
     assert raced == [(64, 512), (64, 4224)]
     assert g8._CUT_PLAN[0][_key()] == {512: None, 4224: 8, 16384: None}
-    assert (
-        g8._cutlass_tile(0, *_call(16400)) is None
-    )  # Triton at 8192+ rows until the point is raced
+    assert g8._cutlass_tile(0, *_call(16400)) is None
     assert table["ck"][repr(_key())] == {"512": None, "4224": 8, "16384": "unseen"}
     assert table["ck|rows"] == {repr(_key()): [4224, 16384]}
     got = [_render(4176, 16400) for _ in range(6)]
     assert max(w for w, _ in got) < 0.1, got
     assert raced == [(64, 512), (64, 4224)]
-    # the next render re-records its graphs on the winner
     _idle_spell(monkeypatch)
     assert raced[2:] == [(64, 16384)]
     assert g8._CUT_PLAN[0][_key()] == {512: None, 4224: 8, 16384: 2}
@@ -216,7 +209,7 @@ def test_a_render_arriving_in_the_idle_16384_row_race_stops_it_and_it_runs_again
     _image_load(0, [_rec()])
     _render(4176, 16400)
     _wait_jobs(_no_eager_job)
-    _render(16400)  # asks for the point after this render
+    _render(16400)
     monkeypatch.setenv(defer.IDLE_ENV, "0")
     with defer._COND:
         defer._COND.notify_all()
@@ -281,7 +274,7 @@ def test_the_switches_race_the_16384_row_point_in_the_load_s_race(monkeypatch, e
     if env[1] == "0" and "PER_RENDER" in env[0]:
         _idle_spell(monkeypatch)
     else:
-        _render()  # a quota unit runs at this render's start at the latest
+        _render()
     _wait_jobs(lambda: not defer._JOBS)
     assert raced == [(64, 512), (64, 4224), (64, 16384)]
     assert g8._CUT_PLAN[0][_key()] == {512: None, 4224: 8, 16384: 2}
@@ -299,14 +292,13 @@ def test_renders_replaying_cuda_graphs_still_get_the_idle_16384_row_race(monkeyp
     _render(4176, 16400)
     _wait_jobs(_no_eager_job)
     for _ in range(3):
-        _render()  # graph replays: no int8 call reaches Python
+        _render()
     assert raced == [(64, 512), (64, 4224)]
     _idle_spell(monkeypatch)
     assert raced[2:] == [(64, 16384)] and g8._CUT_PLAN[0][_key()][16384] == 2
 
 
 def test_an_idle_win_waits_with_winners_the_render_check_holds_back(monkeypatch):
-    """Staged winners wait for the render check: an earlier re-record would time its Triton renders on CUTLASS."""
     assert defer.verify(lambda *a_: None)
     defer.schedule(
         0, [lambda: 1], None, before = lambda: True, after = lambda: None, owner = "i", drain = False
@@ -337,8 +329,6 @@ def test_a_16384_row_point_skipped_for_memory_leaves_nothing_for_the_eager_race(
 
 
 def test_back_to_back_batch_requests_under_the_default_first_wait_and_pacing(monkeypatch):
-    """The default schedule (``FIRST_WAIT_S`` 4, pacing): render 2 waits once for the quick race only; no render
-    waits for the 16384-row point, which a sustained race made last ~4 s a shape."""
     monkeypatch.delenv(defer.FIRST_WAIT_ENV, raising = False)
     table: dict = {}
     raced = _env(monkeypatch, table, huge_s = 2.0)
@@ -362,7 +352,6 @@ def test_a_16384_row_race_with_no_room_leaves_the_point_unseen(monkeypatch):
 
 
 def test_one_wait_per_load_when_units_give_way_to_back_to_back_batch_requests(monkeypatch):
-    """Units that gave way and started over made two renders wait ~3.6-3.9 s; at most one render waits now."""
     monkeypatch.delenv(defer.FIRST_WAIT_ENV, raising = False)
     table: dict = {}
     starts: list = []
@@ -394,8 +383,7 @@ def _batch_session(
     check = False,
     pace_after = 2,
 ):
-    """Returns (raced, starts). The render check stays off unless ``check``: kindless renders hold it before pacing.
-    ``pace_after``: the pacing machinery at an explicit K (None = the default)."""
+    """The render check is off unless `check`, since renders without a kind hold it before pacing."""
     if pace_after is None:
         monkeypatch.delenv(defer.HUGE_PACE_AFTER_ENV, raising = False)
     else:
@@ -443,7 +431,6 @@ def test_the_pause_after_the_first_request_races_the_16384_row_point(monkeypatch
 
 
 def test_no_idle_spell_in_k_renders_paces_one_whole_shape_per_render(monkeypatch):
-    """Never-pausing client: after K renders, each render waits on at most one 16384-row shape, run to the end."""
     raced, starts = _batch_session(monkeypatch)
     k = defer.huge_pace_after()
     assert k == 2
@@ -458,8 +445,7 @@ def test_no_idle_spell_in_k_renders_paces_one_whole_shape_per_render(monkeypatch
     assert max(waits) < 0.4 + 0.3, waits
     assert done_at is not None and done_at <= paced + 3, (done_at, waits)
     assert starts.count(cut._RACE_M_HUGE) == 3
-    # graphs re-record after the last shape and once more on the next render (graphs recorded at the render that
-    # switches kernels ran slower than ones recorded a render later)
+    # Graphs re-record twice: ones recorded on the render that switches kernels ran slower.
     flips = [i for i, (_, r) in enumerate(got) if r and i >= paced]
     assert len(flips) == 2 and flips[1] == flips[0] + 1, flips
     assert max(waits[done_at + 2 :]) < 0.1, waits
@@ -467,13 +453,12 @@ def test_no_idle_spell_in_k_renders_paces_one_whole_shape_per_render(monkeypatch
 
 
 def test_a_finished_idle_shape_restarts_the_count(monkeypatch):
-    monkeypatch.setenv(defer.RENDER_CHECK_ENV, "0")  # counting starts at once
+    monkeypatch.setenv(defer.RENDER_CHECK_ENV, "0")
     raced, starts = _batch_session(monkeypatch, huge_s = 0.3)
     k = defer.huge_pace_after()
-    _render()  # the paced 16384-row race is queued after this render (1 of k)
+    _render()
     job = next(j for j in defer._JOBS.values() if j.pace_after)
     assert job.idle_renders == 1 and not job.drain
-    # an idle spell long enough for one shape: the client does pause
     monkeypatch.setenv(defer.IDLE_ENV, "0")
     with defer._COND:
         defer._COND.notify_all()
@@ -488,9 +473,9 @@ def test_a_finished_idle_shape_restarts_the_count(monkeypatch):
     while won() < 1 and time.perf_counter() < deadline:
         time.sleep(0.01)
     with defer._COND:
-        assert job.idle_renders == 0  # a finished shape restarted the count
+        assert job.idle_renders == 0
     monkeypatch.setenv(defer.IDLE_ENV, "600")
-    _render()  # stops the next shape, if any started
+    _render()
     assert won() >= 1 and job.idle_renders <= 1 and not job.drain
     for _ in range(k - 1 - job.idle_renders):
         _render()
@@ -500,8 +485,7 @@ def test_a_finished_idle_shape_restarts_the_count(monkeypatch):
 def test_the_paced_16384_row_race_converges_under_an_opt_in_drain_and_no_idle_threshold(
     monkeypatch,
 ):
-    """A paced unit runs to the end whatever started it: an opt-in drain (``MAX_RENDERS``) or a zero idle threshold
-    ran it as a cut-able idle unit, which started over at every render."""
+    """A paced unit must run to the end even under an opt-in drain or a zero idle threshold."""
     monkeypatch.setenv(defer.MAX_RENDERS_ENV, "2")
     monkeypatch.setattr(defer, "_WAIT_MAX_S", 5.0)
     raced, starts = _batch_session(monkeypatch, huge_s = 0.3)
@@ -526,7 +510,7 @@ def test_a_render_check_veto_stops_the_16384_row_race(monkeypatch):
     raced, starts = _batch_session(monkeypatch, huge_s = 0.3)
     k = defer.huge_pace_after()
     for _ in range(k + 1):
-        _render()  # paced: one shape is under way
+        _render()
     n = starts.count(cut._RACE_M_HUGE)
     g8._render_verdict(0, None, False, 1.0, 2.0)
     got = [_render() for _ in range(4)]
@@ -535,8 +519,7 @@ def test_a_render_check_veto_stops_the_16384_row_race(monkeypatch):
 
 
 def test_a_shape_first_needing_the_point_later_stays_idle_only_as_on_main(monkeypatch):
-    """N=1 first, a request of 4 images later: main keeps that point on idle spells (no wait, Triton at 8192+ rows),
-    and so does this: only points main's eager race took are paced."""
+    """Only points the eager race took are paced."""
     monkeypatch.delenv(defer.HUGE_PACE_AFTER_ENV, raising = False)
     table: dict = {}
     starts: list = []
@@ -573,16 +556,13 @@ def test_one_image_requests_never_pace_or_wait(monkeypatch):
     _image_load(0, [_rec()])
     got = [_render(4176) for _ in range(14)]
     assert max(w for w, _ in got) < 0.1, got
-    # The point races run on the background worker in idle spells: on a loaded runner they may still be
-    # pending after the last render, so wait for them instead of reading the list mid-race.
+    # Point races run on the background worker and may still be pending, so wait for them.
     _wait_jobs(lambda: len(raced) >= 2)
     assert cut._RACE_M_HUGE not in starts and raced == [(64, 512), (64, 4224)]
     assert not any(j.pace_after for j in defer._JOBS.values())
 
 
 def test_the_paced_16384_row_race_never_shares_a_job_with_idle_only_units(monkeypatch):
-    """The step check's pairs are idle-only units too (drained into a render they held it ~12 s): they must not
-    become paced with the 16384-row race, nor keep that race from pacing."""
     defer.schedule(
         0, [lambda: 1], None, before = lambda: True, after = lambda: None, owner = "o", drain = False
     )
@@ -601,8 +581,6 @@ def test_the_paced_16384_row_race_never_shares_a_job_with_idle_only_units(monkey
 
 
 def test_pacing_waits_for_the_render_check_to_finish(monkeypatch):
-    """Paced waits while the render check times the winners skewed it (A100-40: winners sent back, 2.190 vs 2.174 s);
-    pacing counts once its verdict is in, or once its CUTLASS side waited as long as its Triton side may."""
     raced, starts = _batch_session(monkeypatch, huge_s = 0.3, check = True)
     with defer._COND:
         defer._CHECK.update(on = True, phase = "c", fn = [lambda *a_: None], c_seen = 0)
@@ -611,9 +589,7 @@ def test_pacing_waits_for_the_render_check_to_finish(monkeypatch):
     assert max(w for w, _ in got) < 0.1 and cut._RACE_M_HUGE not in starts
     assert all(not j.drain for j in defer._JOBS.values() if j.pace_after)
     got = [_render() for _ in range(k + 4)]
-    assert (
-        cut._RACE_M_HUGE in starts
-    )  # no verdict ever came (renders without a kind): it paces after the bound
+    assert cut._RACE_M_HUGE in starts
 
 
 def test_a_veto_while_a_16384_row_shape_races_publishes_nothing(monkeypatch):
@@ -623,7 +599,7 @@ def test_a_veto_while_a_16384_row_shape_races_publishes_nothing(monkeypatch):
         _render()
         if starts.count(cut._RACE_M_HUGE):
             break
-    assert starts.count(cut._RACE_M_HUGE) == 1  # a paced shape is racing now
+    assert starts.count(cut._RACE_M_HUGE) == 1
     g8._render_verdict(0, None, False, 1.0, 2.0)
     _wait_jobs(lambda: True)
     assert all(
@@ -633,10 +609,8 @@ def test_a_veto_while_a_16384_row_shape_races_publishes_nothing(monkeypatch):
 
 
 def test_idle_spell_16384_row_wins_re_record_once(monkeypatch):
-    """A client that pauses: each shape won in an idle spell used to re-record the graphs on its own (~0.6 s a render
-    on A100-40); now one re-record after the job's last shape, and one more a render later."""
     raced, starts = _batch_session(monkeypatch, huge_s = 0.05)
-    _render()  # the race is queued after this render
+    _render()
     _idle_spell(monkeypatch)
     assert _huge_done(3)
     got = [_render() for _ in range(4)]
@@ -646,9 +620,6 @@ def test_idle_spell_16384_row_wins_re_record_once(monkeypatch):
 def test_pacing_runs_during_the_render_check_s_triton_side_and_releases_with_the_eager_winners(
     monkeypatch,
 ):
-    """Waiting for the render check's verdict before pacing left Qwen-Image-2.1 batch 4 on Triton at 8192+ rows for
-    9 renders (A100-40: 0.5% slower over 41 requests). Its Triton side may pace: the 16384-row winners stay staged
-    with the eager race's, the graphs re-record once on all of them, and the check then judges them together."""
     raced, starts = _batch_session(monkeypatch, huge_s = 0.3, check = True)
     k = defer.huge_pace_after()
     got, done_at = [], None
@@ -663,29 +634,19 @@ def test_pacing_runs_during_the_render_check_s_triton_side_and_releases_with_the
     flips = [i for i, (_, r) in enumerate(got) if r]
     assert len(flips) == 1 and flips[0] >= done_at, (flips, done_at)
     assert defer._CHECK["on"] and defer._CHECK["phase"] == "c"
-    assert not defer._STATE["again"]  # the check's keep verdict records them once more, not this
+    assert not defer._STATE["again"]
 
 
 def test_a_pausing_client_re_records_once_for_the_eager_and_16384_row_winners(monkeypatch):
-    """Main's eager race took the 16384-row point: its winners and the rest re-recorded the graphs once. Released
-    apart (eager winners, then the 16384-row ones, then once more) cost 3 re-records against main's 1 (A100-40, FLUX.2
-    klein 4B batch 4 with 8 s pauses: 3.9% slower over 10 requests)."""
     raced, starts = _batch_session(monkeypatch, huge_s = 0.05, check = True, pace_after = 100)
-    assert defer._STATE[
-        "staged"
-    ]  # the eager race's winners wait for the render check's Triton side
-    # the client pauses within ``_HUGE_HOLD`` back-to-back renders (8 s after each request on A100-40)
+    assert defer._STATE["staged"]
+    # The client must pause within `_HUGE_HOLD` back-to-back renders.
     got = [_render() for _ in range(defer._HUGE_HOLD - 1)]
     _idle_spell(monkeypatch)
     assert _huge_done(3)
     got += [_render() for _ in range(6)]
     assert [r for _, r in got].count(True) == 1, got
     assert not defer._STATE["again"]
-
-
-# The default (``HUGE_PACE_AFTER`` unset): the 16384-row race paces only once the renders it missed would have paid
-# for its waits. A100-40 FLUX.2 klein 4B INT8, one request of 4 back to back: pacing after 2 renders made 3 of a
-# 4-request window wait 1.5-3.6 s each for winners worth 2.5% of a render (18-20 s of race for 52-58 ms a render).
 
 
 def test_a_burst_of_4_image_requests_waits_on_no_16384_row_shape(monkeypatch):
@@ -702,14 +663,12 @@ def test_an_idle_gap_after_a_burst_still_finishes_the_16384_row_race(monkeypatch
         _render()
     _idle_spell(monkeypatch)
     assert _huge_done(3) and starts.count(cut._RACE_M_HUGE) == 3
-    assert g8._cutlass_tile(0, *_call(16400, n = 64)) == 2  # the same winner as an early race picks
+    assert g8._cutlass_tile(0, *_call(16400, n = 64)) == 2
     got = [_render() for _ in range(3)]
     assert got[0][1] is True and max(w for w, _ in got) < 0.1, got
 
 
 def test_the_staged_winners_stop_waiting_for_the_16384_row_race_after_the_hold(monkeypatch):
-    """The eager race's winners waited for the 16384-row race; it paced after 2 renders, so that bounded the hold.
-    Now it paces much later: the winners re-record on their own after ``_HUGE_HOLD`` back-to-back renders."""
     monkeypatch.setattr(defer, "_HUGE_PACE_AFTER", 100)
     raced, starts = _batch_session(monkeypatch, huge_s = 0.4, pace_after = None)
     assert defer._STATE["staged"] and not defer._STATE["refresh"]
@@ -721,8 +680,6 @@ def test_the_staged_winners_stop_waiting_for_the_16384_row_race_after_the_hold(m
 
 
 def test_a_never_idle_client_paces_once_the_payback_renders_passed(monkeypatch):
-    """Guaranteed progress stays: past ``_HUGE_PACE_AFTER`` back-to-back renders each render waits for one whole
-    16384-row shape (never longer), and the race ends within a render per shape."""
     monkeypatch.setattr(defer, "_HUGE_PACE_AFTER", 6)
     raced, starts = _batch_session(monkeypatch, huge_s = 0.3, pace_after = None)
     got, done_at = [], None
@@ -743,13 +700,11 @@ def test_the_default_paces_far_later_than_two_renders(monkeypatch):
     monkeypatch.delenv(defer.HUGE_PACE_AFTER_ENV, raising = False)
     assert defer.huge_pace_after() >= 100
     monkeypatch.setenv(defer.HUGE_PACE_AFTER_ENV, "0")
-    assert defer.huge_pace_after() == 0  # idle spells only, as before
+    assert defer.huge_pace_after() == 0
 
 
 def _checked_session(monkeypatch, huge_units, pace_after):
-    """An eager race (one win) that queues a paced 16384-row job of ``huge_units``, with the render check armed.
-    Returns (render, verdicts): ``render(variant)`` runs on CUTLASS (0.08 s) once a render re-recorded, else Triton
-    (0.04 s), and returns (refresh, phase after the render began)."""
+    """`render(variant)` uses CUTLASS once a render re-recorded; returns (refresh, phase after it began)."""
     monkeypatch.setenv(defer.HUGE_PACE_AFTER_ENV, str(pace_after))
 
     def eager_unit():
@@ -779,14 +734,12 @@ def _checked_session(monkeypatch, huge_units, pace_after):
         defer.render_end(variant = variant)
         return refresh, phase
 
-    render()  # the load's first render: the eager race runs after it
+    render()
     _wait_jobs(_no_eager_job)
     return render, verdicts
 
 
 def test_an_idle_shape_after_the_hold_release_still_times_the_released_winners(monkeypatch):
-    """The hold released the staged winners, then an idle spell finished one 16384-row shape (paced race queued
-    again): the re-recording render still starts the check's CUTLASS side, so slower winners go back."""
     done = []
 
     def quick():
@@ -821,7 +774,6 @@ def test_an_idle_shape_after_the_hold_release_still_times_the_released_winners(m
 
 
 def test_pacing_that_starts_at_the_release_still_times_the_released_winners(monkeypatch):
-    """K = 3: the render that releases the staged winners also starts pacing (the paced race is left again)."""
     render, verdicts = _checked_session(
         monkeypatch, [lambda: 0, lambda: 0, lambda: 0], pace_after = 3
     )

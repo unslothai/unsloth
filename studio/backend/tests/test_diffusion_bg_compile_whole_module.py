@@ -24,7 +24,13 @@ needs_monitoring = pytest.mark.skipif(
 
 @pytest.fixture(autouse = True)
 def _idle_env(monkeypatch):
-    for env in (bg.IDLE_ENV, bg.IDLE_GRACE_ENV, bg.FREEZE_ENV, bg.YIELD_ENV):
+    for env in (
+        bg.IDLE_ENV,
+        bg.STARVED_ENV,
+        bg.IDLE_GRACE_ENV,
+        bg.FREEZE_ENV,
+        bg.YIELD_ENV,
+    ):
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setenv(bg.IDLE_GRACE_ENV, "0.3")
     yield
@@ -86,6 +92,9 @@ class _WholeModuleBg:
 
     def compiling(self):
         return True
+
+    def starved(self, warm = False):
+        return False
 
     def yields(self):
         return False
@@ -171,3 +180,135 @@ def test_the_compiled_forward_never_goes_live_while_a_render_holds_a_pause():
     _wait_for(lambda: job.state == "done")
     assert time.perf_counter() - t_release >= 0.25
     assert job.error is None
+
+
+def test_a_compile_kicked_under_another_renders_stance_still_compiles():
+    """A stance held at compile start would make every call eager."""
+    if not callable(getattr(torch.compiler, "set_stance", None)):
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_batch_race
+
+    graphs: list = []
+
+    def counting(gm, _inputs):
+        graphs.append(gm)
+        return gm.forward
+
+    class _Img(torch.nn.Module):
+        def forward(self, x):
+            return x * 4
+
+    torch._dynamo.reset()
+    img = _Img()
+    img.compile(backend = counting)
+    job = bg.BackgroundCompile(img)
+    held: list = []
+    x = torch.ones(2)
+    job.samples.append((bg._flatten_sample(((x,), {}), held), held, True, False, None))
+    stance = diffusion_batch_race.process_stance("force_eager")
+    stance.__enter__()
+    released = False
+    try:
+        assert job.kick()
+        time.sleep(0.3)
+        assert job.state == "compiling"
+        stance.__exit__(None, None, None)
+        released = True
+        job.wait()
+    finally:
+        if not released:
+            stance.__exit__(None, None, None)
+    assert job.state == "done", job.error
+    assert len(graphs) == 1
+    with torch.inference_mode():
+        img(x)
+    assert len(graphs) == 1
+
+
+def test_a_stance_taken_right_after_the_wait_does_not_count_as_compiled():
+    """A stance held at the first mark and dropped mid-call ran the call eager: retry, not done."""
+    if not callable(getattr(torch.compiler, "set_stance", None)):
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_batch_race
+
+    graphs: list = []
+
+    def counting(gm, _inputs):
+        graphs.append(gm)
+        return gm.forward
+
+    class _Img(torch.nn.Module):
+        def forward(self, x):
+            return x * 5
+
+    torch._dynamo.reset()
+    img = _Img()
+    stances: list = []
+
+    @torch._dynamo.disable
+    def _drop_stance(_mod, _args):
+        while stances:
+            stances.pop().__exit__(None, None, None)
+
+    img.register_forward_pre_hook(_drop_stance)
+    img.compile(backend = counting)
+    job = bg.BackgroundCompile(img)
+    wait_out = job._wait_out_stance
+    taken: list = []
+
+    def _wait_then_render_takes_stance():
+        wait_out()
+        if not taken:
+            taken.append(1)
+            stance = diffusion_batch_race.process_stance("force_eager")
+            stance.__enter__()
+            stances.append(stance)
+
+    job._wait_out_stance = _wait_then_render_takes_stance
+    held: list = []
+    x = torch.ones(2)
+    job.samples.append((bg._flatten_sample(((x,), {}), held), held, True, False, None))
+    try:
+        assert job.kick()
+        job.wait()
+    finally:
+        while stances:
+            stances.pop().__exit__(None, None, None)
+    assert taken == [1]
+    assert job.state == "done", job.error
+    assert len(graphs) >= 1, "the job reported done after running every sample eager"
+
+
+def test_a_starved_whole_module_compile_makes_one_render_wait_and_never_runs_beside_one(
+    monkeypatch,
+):
+    from core.inference import diffusion as d
+
+    monkeypatch.setenv(bg.STARVED_ENV, "0.2")
+    monkeypatch.setenv(bg.IDLE_GRACE_ENV, "30")
+    net = _net()
+    job = bg.arm(net, logger = LOG)
+    x = torch.randn(2, 8)
+    with torch.no_grad(), bg.force_eager():
+        want = net(x)
+    job.kick()
+    state = SimpleNamespace(
+        pipe = SimpleNamespace(_unsloth_loras = ()),
+        speed_optims = (),
+        offload_policy = "none",
+        compile_cache_ctx = None,
+    )
+    eager, t_end = [], time.time() + 120
+    while job.pending() and time.time() < t_end:
+        paused = d._wait_or_pause_bg_compile(job, state, None, threading.Event())
+        assert paused is not None or not job.compiling()
+        eager.append(paused is not None)
+        with torch.no_grad(), bg.force_eager():
+            torch.testing.assert_close(net(x), want)
+        time.sleep(0.05)
+        if paused is not None:
+            paused.resume()
+    assert job.state == "done" and job.error is None
+    assert eager[0] is True and eager.count(False) == 1
+    with torch.no_grad():
+        torch.testing.assert_close(net(x), want)

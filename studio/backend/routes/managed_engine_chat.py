@@ -15,9 +15,9 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
-from core.inference.engine_transport import engine_messages, engine_request_timeout
+from core.inference import usage_cap
+from core.inference.engine_transport import engine_client, engine_messages
 from core.inference.engine_specs import is_managed_engine
-from core.inference.inference_gate import gated_async_client
 from core.inference.managed_engine import (
     chat_template_kwargs_for_probe,
     fold_reasoning_into_answer,
@@ -26,10 +26,12 @@ from core.inference.managed_engine import (
 from core.inference.passthrough_healing import (
     OpenAIChunkHealer,
     OpenAISSEHealer,
+    client_tool_call_id,
     heal_gate,
     heal_openai_message,
     native_tool_format_for_parser,
 )
+from core.inference.external_provider import with_studio_timings
 from core.inference.http_stream import closing_response_lines
 from core.inference.studio_tool_loop import ToolLoopPolicy, ToolLoopRun, stream_with_studio_tools
 from utils.api_errors import openai_error_body
@@ -73,12 +75,23 @@ class ManagedToolTransport:
             template_kwargs = chat_template_kwargs_for_probe(body),
         )
 
-    async def stream(self, *, messages, tools, tool_choice, cancel_event):
+    def stream(self, *, messages, tools, tool_choice, cancel_event):
+        return with_studio_timings(
+            self._stream(
+                messages = messages,
+                tools = tools,
+                tool_choice = tool_choice,
+                cancel_event = cancel_event,
+            )
+        )
+
+    @usage_cap.meters_chat_lines(usage_cap.LOCAL)
+    async def _stream(self, *, messages, tools, tool_choice, cancel_event):
         from routes import inference as api
 
         truncation_line = max_tokens = None
         if self._message_fitter is not None:
-            messages, max_tokens, truncation_line = await self._message_fitter(messages)
+            messages, max_tokens, truncation_line = await self._message_fitter(messages, tools)
         if self.before_send is not None:
             messages = self.before_send(messages)
         body = {
@@ -89,6 +102,8 @@ class ManagedToolTransport:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if getattr(self.engine, "prompt_progress", False):
+            body["return_progress"] = True
         if max_tokens:
             body["max_tokens"] = max_tokens
         continuing = self._continuing and messages[-1].get("role") == "assistant"
@@ -184,39 +199,47 @@ def _message_fitter(
             "max_completion_tokens": None,
         }
     )
-    estimate = api._external_token_counter(fit_payload, tools)
     continuing = api._continue_final_message(payload)
 
-    def count_tokens(messages):
-        if not _has_image(messages):
-            try:
-                return engine.count_tokens(
-                    messages,
-                    tools = tools,
-                    enable_thinking = payload.enable_thinking,
-                    reasoning_effort = payload.reasoning_effort,
-                    preserve_thinking = payload.preserve_thinking,
-                    continue_final_message = continuing,
-                )[0]
-            except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError):
-                pass
-        return estimate(messages)
+    def counter(sent_tools):
+        estimate = api._external_token_counter(fit_payload, sent_tools)
+
+        def count_tokens(messages):
+            if not _has_image(messages):
+                try:
+                    return engine.count_tokens(
+                        messages,
+                        tools = sent_tools,
+                        enable_thinking = payload.enable_thinking,
+                        reasoning_effort = payload.reasoning_effort,
+                        preserve_thinking = payload.preserve_thinking,
+                        continue_final_message = continuing,
+                    )[0]
+                except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError):
+                    pass
+            return estimate(messages)
+
+        return count_tokens
 
     # Recall uses the original branch, even on later tool-loop passes.
     branch: list = []
+    refits: dict = {}
     tool_loop = studio_loop and not api._tool_calls_are_disabled(payload)
 
-    async def fit(messages):
+    # A deferred MCP search loads schemas mid-turn, so each pass is fitted with the tools it sends.
+    async def fit(messages, sent_tools = None):
+        sent_tools = sent_tools or tools
         if not branch:
             branch.extend(messages)
         fitted, truncation, max_tokens = await asyncio.to_thread(
             api._fit_external_context,
             messages,
             fit_payload,
-            tools = tools,
-            count_tokens = count_tokens,
+            tools = sent_tools,
+            count_tokens = counter(sent_tools),
             branch = branch,
             tool_loop = tool_loop,
+            refits = refits,
         )
         line = None
         if truncation and truncation.get("dropped_messages"):
@@ -286,8 +309,7 @@ async def managed_tool_chat(
         and get_tool_policy() is not False
     )
     has_history = any(m.role == "tool" or m.tool_calls for m in payload.messages)
-    # A catalog sent with tool_choice "none" and no tool turns cannot produce a call, so a model
-    # without a parser serves it as plain chat; one with a parser still renders the catalog.
+    # tool_choice "none" without tool turns needs no tool parser.
     idle_catalog = payload.tool_choice == "none" and not has_history
     client_tools = None if idle_catalog and not info.get("supports_tools") else payload.tools
     if not (tools_on or mcp_on or client_tools or has_history):
@@ -301,6 +323,15 @@ async def managed_tool_chat(
         raise reject(
             "No native tool parser is configured for this model's chat template. Use Default for tool calling with this model."
         )
+    if tools_on or mcp_on:
+        from core.inference.tools import set_mcp_listing_context_tokens
+        set_mcp_listing_context_tokens(
+            backend._managed_engine.context,
+            payload.thread_id,
+            payload.messages,
+            payload.tool_choice,
+            getattr(payload, "mcp_image", None),
+        )
     tools = (
         await api._select_request_tools(
             payload,
@@ -311,6 +342,7 @@ async def managed_tool_chat(
             encoder = await asyncio.to_thread(
                 api._loaded_model_type, backend.active_model_name, info
             ),
+            window = backend._managed_engine.context,
         )
         if tools_on or mcp_on
         else []
@@ -357,6 +389,7 @@ async def managed_tool_chat(
             tools = tools,
             model_name = backend.active_model_name,
             full_access = bool(payload.bypass_permissions),
+            user_folder = await api._tools_run_in_user_folder(payload, tools),
         )
         nudge = await api._apply_rag_nudge(nudge, tools, rag_scope = payload.rag_scope)
         if not api._tool_calls_are_disabled(payload):
@@ -427,6 +460,10 @@ async def managed_tool_chat(
                 request_body.get("tools"),
             )
 
+    loaded_mcp_tools = ()
+    if tools:
+        from core.inference.tools import mcp_restored_names
+        loaded_mcp_tools = mcp_restored_names(messages, tools, engine.context)
     cancel = api._chat_cancel_event(request)
     completion_id = "chatcmpl-" + uuid.uuid4().hex[:12]
     tracker = api._TrackedCancel.for_payload(
@@ -435,7 +472,7 @@ async def managed_tool_chat(
     tracker.__enter__()
 
     async def events():
-        client = gated_async_client(trust_env = False, timeout = engine_request_timeout())
+        client = engine_client()
         watcher = asyncio.create_task(
             api._await_cancel_or_disconnect_then_close_client(
                 cancel_event = cancel, request = request, client = client
@@ -455,6 +492,9 @@ async def managed_tool_chat(
             thought_template = template if heal_allowed or tools else None,
         )
         stripper = api.ServerToolCallStripper()
+        prefill_relay = api._ExternalPrefillRelay(
+            ui_events, bool((payload.model_extra or {}).get("return_progress"))
+        )
         stream = None
         failed = False
         try:
@@ -470,6 +510,7 @@ async def managed_tool_chat(
                         supports_vision = bool(info.get("is_vision")),
                         promoted_image_parts = promoted_image_parts,
                         continue_final_message = continuing,
+                        loaded_mcp_tools = loaded_mcp_tools,
                     ),
                     policy = ToolLoopPolicy(
                         tools = tools,
@@ -506,11 +547,14 @@ async def managed_tool_chat(
                 if continuing:
                     engine.continue_final_message(request_body)
                 thought_closers = transport.thought_closers(request_body, continuing)
-                response = await client.post(
-                    engine.base_url + "/v1/chat/completions",
-                    headers = engine.headers,
-                    json = request_body,
-                )
+                async with usage_cap.ModelCall(usage_cap.LOCAL, request_body) as metered:
+                    response = metered.read_response(
+                        await client.post(
+                            engine.base_url + "/v1/chat/completions",
+                            headers = engine.headers,
+                            json = request_body,
+                        )
+                    )
                 if response.status_code != 200:
                     raise api._openai_passthrough_error(response.status_code, response.text)
                 data = response.json()
@@ -525,18 +569,18 @@ async def managed_tool_chat(
                         if isinstance(reasoning, str) and not message.get("reasoning_content"):
                             message["reasoning_content"] = reasoning
                     if isinstance(message, dict) and heal_allowed:
-                        if (
-                            heal_openai_message(
-                                message,
-                                heal_allowed,
-                                payload.tools,
-                                allow_incomplete = choice.get("finish_reason") != "length",
-                                native = heal_native,
-                                prefilled_thought_closers = thought_closers,
-                            )
-                            and choice.get("finish_reason") == "stop"
+                        if heal_openai_message(
+                            message,
+                            heal_allowed,
+                            payload.tools,
+                            allow_incomplete = choice.get("finish_reason") != "length",
+                            native = heal_native,
+                            prefilled_thought_closers = thought_closers,
                         ):
-                            choice["finish_reason"] = "tool_calls"
+                            for call in message["tool_calls"]:
+                                call["id"] = client_tool_call_id(call["id"])
+                            if choice.get("finish_reason") == "stop":
+                                choice["finish_reason"] = "tool_calls"
                     if isinstance(message, dict) and payload.parallel_tool_calls is False:
                         calls = message.get("tool_calls")
                         if isinstance(calls, list) and len(calls) > 1:
@@ -577,6 +621,11 @@ async def managed_tool_chat(
                         continue
                 if api._openai_sse_status(monitor_id, line) == "error":
                     failed = True
+                progress_events = prefill_relay.replace(line)
+                if progress_events is not None:
+                    for event in progress_events:
+                        yield _with_model(event.rstrip("\n"), public)
+                    continue
                 if not ui_events and api.is_ui_control_sse_line(line):
                     yield ": keep-alive"
                     continue
@@ -636,11 +685,7 @@ async def managed_tool_chat(
                 async for line in stream:
                     yield line + "\n\n"
             except HTTPException as exc:
-                yield api._openai_stream_error_sse(
-                    exc.detail
-                    if isinstance(exc.detail, dict)
-                    else {"error": {"message": str(exc.detail)}}
-                )
+                yield api._openai_stream_error_sse(api._openai_http_error_chunk(exc))
             except Exception:
                 yield api._openai_stream_error_sse(
                     {"error": {"message": "Engine tool request failed."}}
@@ -726,7 +771,7 @@ async def managed_engine_completions(request, current_subject, backend, body):
     cancel = threading.Event()
     tracker = api._TrackedCancel(cancel, model = public, kind = "completions")
     tracker.__enter__()
-    client = gated_async_client(trust_env = False, timeout = engine_request_timeout())
+    client = engine_client()
     watcher = asyncio.create_task(
         api._await_cancel_or_disconnect_then_close_client(
             cancel_event = cancel, request = request, client = client
@@ -743,15 +788,20 @@ async def managed_engine_completions(request, current_subject, backend, body):
 
     url = engine.base_url + "/v1/completions"
     try:
-        if stream:
-            response = await client.send(
-                client.build_request("POST", url, headers = engine.headers, json = upstream),
-                stream = True,
-            )
-            if response.status_code != 200:
-                await response.aread()
-        else:
-            response = await client.post(url, headers = engine.headers, json = upstream)
+        async with usage_cap.ModelCall(usage_cap.LOCAL, upstream) as metered:
+            if stream:
+                response = metered.follow(
+                    await client.send(
+                        client.build_request("POST", url, headers = engine.headers, json = upstream),
+                        stream = True,
+                    )
+                )
+                if response.status_code != 200:
+                    await response.aread()
+            else:
+                response = metered.read_response(
+                    await client.post(url, headers = engine.headers, json = upstream)
+                )
     except asyncio.CancelledError:
         cancel.set()
         await close()

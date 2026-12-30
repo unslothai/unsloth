@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Windows port of clean-machine-assert.sh nobuild; must not need bash (PATH scrub, servercore).
-# Usage: assert-nobuild.ps1 -LogPath logs/install.log   (exit 1 = a source build)
 [CmdletBinding()]
 param([Parameter(Mandatory = $true)][string] $LogPath)
 
@@ -11,22 +9,21 @@ if (-not (Test-Path -LiteralPath $LogPath)) {
     exit 1
 }
 
-# Pure-Python sdists; keep in sync with clean-machine-assert.sh. Drop diffusers once a release has the wheel pin.
-$allow = @('openai-whisper', 'argbind', 'randomname', 'antlr4-python3-runtime', 'triton-kernels', 'diffusers')
+# Sync with clean-machine-assert.sh.
+$allow = @('openai-whisper', 'argbind', 'randomname', 'antlr4-python3-runtime', 'claude-agent-sdk', 'triton-kernels', 'diffusers')
 if ($env:UNSLOTH_ALLOW_SDIST) {
     $allow += ($env:UNSLOTH_ALLOW_SDIST -split '\s+' | Where-Object { $_ })
 }
-# Normalise case and separators: uv and the dist name can differ (triton_kernels).
 $allow = @($allow | ForEach-Object { $_.ToLowerInvariant() -replace '_', '-' })
 
-# [char]27, not "`e", which is PS 6+ only.
+# Not "`e", which is PS 6+ only.
 $esc = [char]27
 $text = (Get-Content -LiteralPath $LogPath -Raw) -replace "$esc\[[0-9;]*[A-Za-z]", ''
 $built = @()
 foreach ($line in ($text -split "`r?`n")) {
     # A local file:// build is the overlay the caller chose, not resolution.
     if ($line -imatch 'building [a-z0-9._-]+ @ file://') { continue }
-    # pip prints `Building wheel for <pkg>`, uv `Building <pkg>==<ver>`; `==`/` @ ` skips frontend text.
+    # pip prints Building wheel for, uv Building <pkg>==<ver>.
     foreach ($m in [regex]::Matches($line, '(?i)building wheel for ([a-z0-9._-]+)|building ([a-z0-9._-]+)(==| @ )')) {
         $name = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
         $built += ($name.ToLowerInvariant() -replace '_', '-')

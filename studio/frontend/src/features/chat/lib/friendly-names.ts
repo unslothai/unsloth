@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Friendly names for auto-created shell containers. Collisions are fine: `cntr_*` id is the key. */
+/** Name collisions are fine: the `cntr_*` id is the key. */
 
 const WORDS = [
   "otter",
@@ -196,7 +196,7 @@ function randomHexSuffix(): string {
   ) {
     return crypto.randomUUID().replace(/-/g, "").slice(0, 4);
   }
-  // Math.random is fine here: display suffix, not a token.
+  // Math.random is fine: a display suffix, not a token.
   return Math.floor(Math.random() * 0xffff)
     .toString(16)
     .padStart(4, "0");

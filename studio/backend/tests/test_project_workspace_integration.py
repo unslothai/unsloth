@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from auth import policy, storage
 from auth.authentication import create_access_token
+from core.inference import tools
 from routes import chat_history, settings as settings_routes
 from storage import studio_db
 from utils import project_workspace_settings as settings
@@ -327,3 +328,38 @@ def test_metadata_read_does_not_allocate_a_legacy_project_workspace(client):
     assert response.status_code == 200, response.text
     assert response.json()["rootPath"] is None
     assert studio_db.get_chat_project("legacy")["rootPath"] is None
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "PATCH"])
+def test_a_project_whose_folder_cannot_be_made_is_listed_and_says_why(client, tmp_path, method):
+    headers = _headers()
+    home = tmp_path / "chosen"
+    home.mkdir()
+    _save_home(client, headers, home)
+    assert _create_project(client, headers, "restored").status_code == 200
+    conn = studio_db.get_connection()
+    conn.execute("UPDATE chat_projects SET root_path = NULL")
+    conn.commit()
+    conn.close()
+    home.rename(tmp_path / "unplugged")
+
+    listed = client.get("/api/chat/projects", headers = headers)
+    assert listed.status_code == 200, listed.text
+    assert [project["id"] for project in listed.json()["projects"]] == ["restored"]
+    payload = {"name": "Renamed", "updatedAt": 2}
+    url = "/api/chat/projects/restored"
+    if method == "POST":
+        payload.update({"id": "restored", "createdAt": 1})
+        url = "/api/chat/projects"
+    response = client.request(
+        method, url, headers = headers, **({"json": payload} if method != "GET" else {})
+    )
+    assert response.status_code == 503, response.text
+    assert str(home) in response.json()["detail"]
+    assert "Settings > System > Storage" in response.json()["detail"]
+    with pytest.raises(studio_db.ProjectWorkspaceUnavailableError):
+        tools._get_project_workdir("project-restored")
+    assert not home.exists()
+
+    (tmp_path / "unplugged").rename(home)
+    assert client.get("/api/chat/projects/restored", headers = headers).status_code == 200

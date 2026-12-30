@@ -1,15 +1,5 @@
-# Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Auto-tuning cache system for MoE kernels to ensure tuning runs only once at training start."""
 
@@ -188,26 +178,7 @@ def get_or_autotune_moe_kernels(
     weight_dtype: Optional[torch.dtype] = None,
     device = None,
 ) -> Tuple[Any, Any, Any]:
-    """
-    Get cached kernel configurations or run auto-tuning.
-
-    Args:
-        num_experts: Number of experts in the MoE layer
-        hidden_dim: Hidden dimension of the model
-        intermediate_dim: Intermediate dimension for MoE MLP
-        top_k: Number of experts to route to
-        dtype: Data type of the activations (X and dY)
-        weight_dtype: Data type of the expert weights, if different from dtype
-        force_autotune: Force re-running autotuning even if cache exists
-        seq_len: Sequence length to use for tuning benchmarks
-        device: The operands' CUDA device (default: current). On a mixed-GPU host the configs
-            must fit the card the kernels launch on, so capability, shared memory, the cache key
-            (which also carries the GPU model) and tuning all follow it. A non-CUDA device keeps
-            the current device.
-
-    Returns:
-        Tuple of (config_fwd, config_bwd_dx, config_bwd_dw)
-    """
+    """device must be the operands' CUDA device, so the configs fit the card the kernels launch on."""
     device = _operand_cuda_device(device)
     device_capability = torch.cuda.get_device_capability(device)
     dev_kw = _device_kwargs(device)
@@ -525,14 +496,71 @@ def _run_moe_autotuning(
 ) -> Tuple[Any, Any, Any]:
     """Run the actual auto-tuning for MoE kernels on `device` (default: current)."""
     if device is None:
-        return _run_moe_autotuning_on(
-            "cuda", num_experts, hidden_dim, intermediate_dim, top_k, dtype, weight_dtype
-        )
+        with _cuda_stack_restored():
+            return _run_moe_autotuning_on(
+                "cuda", num_experts, hidden_dim, intermediate_dim, top_k, dtype, weight_dtype
+            )
     # Tune on the operands' card: the tensors and the benchmarks both belong there.
-    with torch.cuda.device(device):
+    with torch.cuda.device(device), _cuda_stack_restored():
         return _run_moe_autotuning_on(
             device, num_experts, hidden_dim, intermediate_dim, top_k, dtype, weight_dtype
         )
+
+
+# The driver does not shrink the stack limit on its own; a grown one stays reserved for resident threads until restored.
+_CU_LIMIT_STACK_SIZE = 0
+_CUDA_DRIVER = []
+
+
+def _cuda_driver():
+    if not _CUDA_DRIVER:
+        driver = None
+        if os.environ.get("UNSLOTH_MOE_RESTORE_CUDA_STACK", "1") != "0" and not is_rocm_torch(
+            torch
+        ):
+            try:
+                import ctypes
+                import sys
+
+                driver = ctypes.CDLL("nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1")
+                driver.cuCtxGetLimit, driver.cuCtxSetLimit  # noqa: B018 (both symbols must exist)
+            except Exception:
+                driver = None
+        _CUDA_DRIVER.append(driver)
+    return _CUDA_DRIVER[0]
+
+
+def _cuda_stack_limit(driver) -> Optional[int]:
+    import ctypes
+
+    size = ctypes.c_size_t()
+    try:
+        if driver.cuCtxGetLimit(ctypes.byref(size), _CU_LIMIT_STACK_SIZE) != 0:
+            return None
+    except Exception:
+        return None
+    return size.value
+
+
+class _cuda_stack_restored:
+    def __enter__(self):
+        self.driver = _cuda_driver()
+        self.limit = None if self.driver is None else _cuda_stack_limit(self.driver)
+        return self
+
+    def __exit__(self, *exc):
+        if self.limit is None or (_cuda_stack_limit(self.driver) or 0) <= self.limit:
+            return False
+        try:
+            if torch.cuda.is_current_stream_capturing():
+                return False
+            import ctypes
+
+            torch.cuda.synchronize()
+            self.driver.cuCtxSetLimit(_CU_LIMIT_STACK_SIZE, ctypes.c_size_t(self.limit))
+        except Exception:
+            pass
+        return False
 
 
 _TUNING_SEED = 0
@@ -719,8 +747,7 @@ def _fit_block_size(block_size: int, dim: Optional[int]) -> int:
 def _fit_configs_to_dims(
     configs: Tuple[Any, Any, Any], n_dim: Optional[int], k_dim: Optional[int]
 ) -> Tuple[Any, Any, Any]:
-    # The kernels static_assert K % BLOCK_SIZE_K == 0 and N % BLOCK_SIZE_N == 0; W is [E, N, K] for all three.
-    # BLOCK_SIZE_M tiles the masked per-expert token count, so it stays.
+    # The kernels static_assert that BLOCK_SIZE_N divides N and BLOCK_SIZE_K divides K; M tiles are masked.
     for config in configs:
         config.BLOCK_SIZE_N = _fit_block_size(config.BLOCK_SIZE_N, n_dim)
         config.BLOCK_SIZE_K = _fit_block_size(config.BLOCK_SIZE_K, k_dim)
@@ -820,9 +847,7 @@ def _estimate_smem(
     capability: Tuple[int, int],
     pipelined_dW: bool = False,
 ) -> int:
-    """Shared memory in bytes per launch, matching compiled metadata.shared (Triton 3.6-3.8,
-    sm_75..120) or exceeding it by <= 1 KiB; for pipelined_dW (per-expert dW, unpermuted
-    operands) 16-bit SMEM grows with num_stages."""
+    """Shared memory bytes per launch; must match Triton's compiled metadata.shared or slightly exceed it."""
     if capability[0] == "rocm":
         return _estimate_lds_rocm(kind, config, act_bytes, weight_bytes, capability[1])
     M, N, K = config.BLOCK_SIZE_M, config.BLOCK_SIZE_N, config.BLOCK_SIZE_K
@@ -991,10 +1016,6 @@ def _get_heuristic_configs(
     weight_dtype: Optional[torch.dtype] = None,
     device = None,
 ) -> Tuple[Any, Any, Any]:
-    """
-    Get 'Safe Heuristic' kernel configurations.
-    These are verified to be safe on A100 (SM80) and provide ~9x speedup on H100/B200.
-    """
     from .grouped_gemm.kernels.tuning import (
         KernelConfigForward,
         KernelConfigBackward_dX,
@@ -1042,11 +1063,7 @@ def _get_heuristic_configs(
     )
 
     configs = _fit_configs_to_dims((config_fwd, config_bwd_dx, config_bwd_dw), n_dim, k_dim)
-    # dW tiles N x K and reduces over tokens. When K leaves only BLOCK_SIZE_K 64 (gpt-oss: K = 2880), a 64 x 64
-    # output tile starves the kernel; a 128-wide N tile at 3 stages is faster at the same error. Other K, an N
-    # that 128 does not divide, or an N x K output too small to fill the card at half the programs (the legacy
-    # kernel was 5-23% slower at N 1024 x K <= 576) keep the fitted tile. The SMEM fit below still shrinks it.
-    # float32 activations keep it on sm100, where the wide tile is 13-15% slower (B200).
+    # With BLOCK_SIZE_K 64, a 64 x 64 dW tile starves the kernel; a 128-wide N tile is faster.
     config_bwd_dw = configs[2]
     if (
         config_bwd_dw.BLOCK_SIZE_K == 64

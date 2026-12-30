@@ -58,6 +58,9 @@
   "ideogram-4": {
    "ideogram-ai/ideogram-4-fp8": null
   },
+  "ideogram-4.6": {
+   "ideogram-ai/Ideogram-4.6-dev": null
+  },
   "krea-2": {
    "krea/Krea-2-Turbo": null
   },
@@ -216,6 +219,10 @@
    20,
    7.0
   ],
+  "ideogram-4.6": [
+   12,
+   1.0
+  ],
   "krea-2": [
    8,
    0.0
@@ -329,13 +336,13 @@
  },
  "flags": {
   "anima": {
-   "cudnn_benchmark": true,
+   "cudnn_benchmark": false,
    "filter_reduction_configs": false,
    "filter_reduction_configs_archs": [],
    "vae_fused_encoder": true
   },
   "chroma": {
-   "cudnn_benchmark": true,
+   "cudnn_benchmark": false,
    "filter_reduction_configs": false,
    "filter_reduction_configs_archs": [],
    "vae_fused_encoder": true
@@ -362,6 +369,10 @@
     ],
     [
      8,
+     6
+    ],
+    [
+     8,
      9
     ],
     [
@@ -382,6 +393,10 @@
     [
      8,
      0
+    ],
+    [
+     8,
+     6
     ],
     [
      8,
@@ -423,7 +438,7 @@
    "vae_fused_encoder": true
   },
   "hidream-i1": {
-   "cudnn_benchmark": true,
+   "cudnn_benchmark": false,
    "filter_reduction_configs": false,
    "filter_reduction_configs_archs": [],
    "vae_fused_encoder": true
@@ -447,7 +462,13 @@
    "vae_fused_encoder": true
   },
   "ideogram-4": {
-   "cudnn_benchmark": true,
+   "cudnn_benchmark": false,
+   "filter_reduction_configs": false,
+   "filter_reduction_configs_archs": [],
+   "vae_fused_encoder": true
+  },
+  "ideogram-4.6": {
+   "cudnn_benchmark": false,
    "filter_reduction_configs": false,
    "filter_reduction_configs_archs": [],
    "vae_fused_encoder": true
@@ -471,7 +492,7 @@
    "vae_fused_encoder": true
   },
   "lumina-2": {
-   "cudnn_benchmark": true,
+   "cudnn_benchmark": false,
    "filter_reduction_configs": false,
    "filter_reduction_configs_archs": [],
    "vae_fused_encoder": true
@@ -483,7 +504,7 @@
    "vae_fused_encoder": true
   },
   "minimax-h3-image": {
-   "cudnn_benchmark": true,
+   "cudnn_benchmark": false,
    "filter_reduction_configs": false,
    "filter_reduction_configs_archs": [],
    "vae_fused_encoder": true
@@ -504,6 +525,10 @@
     ],
     [
      8,
+     6
+    ],
+    [
+     8,
      9
     ],
     [
@@ -518,7 +543,7 @@
    "vae_fused_encoder": true
   },
   "qwen-image-2.1": {
-   "cudnn_benchmark": true,
+   "cudnn_benchmark": false,
    "filter_reduction_configs": true,
    "filter_reduction_configs_archs": [],
    "vae_fused_encoder": true
@@ -530,6 +555,10 @@
     [
      8,
      0
+    ],
+    [
+     8,
+     6
     ],
     [
      8,
@@ -553,6 +582,10 @@
     [
      8,
      0
+    ],
+    [
+     8,
+     6
     ],
     [
      8,
@@ -606,6 +639,10 @@
     [
      8,
      0
+    ],
+    [
+     8,
+     6
     ],
     [
      8,
@@ -2636,6 +2673,147 @@
     ],
     "convrot_variant_repos": [],
     "exclude": [],
+    "pad": [],
+    "runtime_quant": [],
+    "streamed_weight_only": [],
+    "zero_row": []
+   },
+   "page": "image",
+   "preview_key": null,
+   "te_int8_effective": "fp8"
+  },
+  "ideogram-4.6": {
+   "auto": {
+    "convrot_filename": null,
+    "convrot_repo": null,
+    "convrot_spec": [
+     0,
+     []
+    ],
+    "convrot_variant_repos": [],
+    "exclude": [
+     "llm_cond_proj",
+     "input_proj",
+     "ref_latent_proj",
+     "adaln_proj",
+     "t_embedding",
+     "final_layer"
+    ],
+    "pad": [],
+    "runtime_quant": [],
+    "streamed_weight_only": [],
+    "zero_row": []
+   },
+   "auto_bf16_when_resident": null,
+   "bf16": {
+    "convrot_filename": null,
+    "convrot_repo": null,
+    "convrot_spec": [
+     0,
+     []
+    ],
+    "convrot_variant_repos": [],
+    "exclude": [
+     "llm_cond_proj",
+     "input_proj",
+     "ref_latent_proj",
+     "adaln_proj",
+     "t_embedding",
+     "final_layer"
+    ],
+    "pad": [],
+    "runtime_quant": [],
+    "streamed_weight_only": [],
+    "zero_row": []
+   },
+   "convrot_default_on": false,
+   "fp8": {
+    "convrot_filename": null,
+    "convrot_repo": null,
+    "convrot_spec": [
+     0,
+     []
+    ],
+    "convrot_variant_repos": [],
+    "exclude": [
+     "llm_cond_proj",
+     "input_proj",
+     "ref_latent_proj",
+     "adaln_proj",
+     "t_embedding",
+     "final_layer"
+    ],
+    "pad": [],
+    "runtime_quant": [],
+    "streamed_weight_only": [],
+    "zero_row": []
+   },
+   "int8": {
+    "convrot_filename": null,
+    "convrot_repo": null,
+    "convrot_spec": [
+     0,
+     []
+    ],
+    "convrot_variant_repos": [],
+    "exclude": [
+     "norm",
+     "_mod",
+     "modulation",
+     "timestep_embed",
+     "guidance_embed",
+     "time_text_embed",
+     "pooled",
+     "time_embed",
+     "llm_cond_proj",
+     "input_proj",
+     "ref_latent_proj",
+     "adaln_proj",
+     "t_embedding",
+     "final_layer"
+    ],
+    "pad": [],
+    "runtime_quant": [],
+    "streamed_weight_only": [],
+    "zero_row": []
+   },
+   "mxfp8": {
+    "convrot_filename": null,
+    "convrot_repo": null,
+    "convrot_spec": [
+     0,
+     []
+    ],
+    "convrot_variant_repos": [],
+    "exclude": [
+     "llm_cond_proj",
+     "input_proj",
+     "ref_latent_proj",
+     "adaln_proj",
+     "t_embedding",
+     "final_layer"
+    ],
+    "pad": [],
+    "runtime_quant": [],
+    "streamed_weight_only": [],
+    "zero_row": []
+   },
+   "nvfp4": {
+    "convrot_filename": null,
+    "convrot_repo": null,
+    "convrot_spec": [
+     0,
+     []
+    ],
+    "convrot_variant_repos": [],
+    "exclude": [
+     "llm_cond_proj",
+     "input_proj",
+     "ref_latent_proj",
+     "adaln_proj",
+     "t_embedding",
+     "final_layer"
+    ],
     "pad": [],
     "runtime_quant": [],
     "streamed_weight_only": [],
@@ -5016,6 +5194,7 @@
    "flux.2-klein": "FLUX.2 Klein",
    "flux.3-klein": "FLUX.3 Klein",
    "flux.3-klein-base": "FLUX.3 Klein Base",
+   "ideogram-4.6": "Ideogram 4.6",
    "krea-2": "Krea 2",
    "ltx-2": "LTX-2",
    "ltx-2.5": "LTX-2.5",
@@ -5056,6 +5235,9 @@
    "ideogram-ai/ideogram-4-fp8",
    "ideogram-ai/ideogram-4-nf4",
    "ideogram-ai/ideogram-4-nf4-diffusers",
+   "ideogram-ai/ideogram-4.6-dev",
+   "ideogram-ai/ideogram-4.6-dev-fp8",
+   "ideogram-ai/ideogram-4.6-dev-nf4",
    "krea/krea-2-raw",
    "krea/krea-2-turbo",
    "lodestones/chroma1-hd",

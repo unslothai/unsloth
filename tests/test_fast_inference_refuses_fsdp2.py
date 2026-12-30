@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth#3551: `fast_inference = True` (vLLM) is refused under FSDP2, before vLLM loads."""
-
 from __future__ import annotations
 
 import ast
@@ -56,7 +54,6 @@ def test_everything_else_loads(no_launcher, fsdp_version, fast_inference):
 
 
 def test_both_loaders_refuse_after_the_dgx_spark_fallback():
-    """FastLanguageModel and FastModel: GB10 still falls back to native inference before the FSDP2 check."""
     source = Path(loader_utils.__file__).with_name("loader.py").read_text(encoding = "utf-8")
     tree = ast.parse(source)
     checked = []
@@ -123,7 +120,6 @@ _TRAINER_PROBE = textwrap.dedent(
     not has_real_cuda(), reason = "the probe imports unsloth outside the conftest CPU spoof"
 )
 def test_trainer_args_fsdp2_is_refused_when_the_trainer_is_built(tmp_path):
-    """torchrun + TrainingArguments(fsdp = ..., fsdp_config = {"fsdp_version": 2}): nothing said FSDP2 at load time."""
     env = {k: v for k, v in os.environ.items() if k not in ("FSDP_VERSION", "ACCELERATE_USE_FSDP")}
     env.update(
         UNSLOTH_COMPILE_LOCATION = str(tmp_path / "cache"),

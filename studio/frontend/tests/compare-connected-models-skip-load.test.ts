@@ -12,7 +12,7 @@ test("Compare selects a connected model instead of loading it", () => {
 	const guard = body.indexOf("if (isExternalModelId(selectedId)) {");
 	assert.ok(guard !== -1, "ensureModelLoaded checks for a connected model");
 	assert.ok(guard < body.indexOf("resolveResidentInitialConfig"), "before any load setup");
-	assert.match(body, /live\.setCheckpoint\(selectedId, null\);\n\s+return "connected";/);
+	assert.match(body, /live\.setCheckpoint\(selectedId, null, \{ pickedInChat: true \}\);\n\s+return "connected";/);
 	assert.match(
 		src,
 		/const compareSelectionNeedsLoad = \(sel: CompareModelSelection\) => \{\n\s+if \(isExternalModelId\(sel\.id\)\) return false;/,

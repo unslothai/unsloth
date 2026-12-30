@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Callers asking for the same media index while one is being built wait for that build instead of
-walking every model root again: at startup the early quant probe and the post-warm diffusers gate
-ask at once, and each walk is a full local model scan."""
-
 from __future__ import annotations
 
 import threading
@@ -37,7 +33,7 @@ def picks_are_the_scan(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def counted_waits(monkeypatch):
-    """Count callers parked on an in-flight build (absent on a tree without single-flight)."""
+    """_Build is absent on a tree without single-flight."""
     _CountingEvent.waiting = 0
     build_cls = getattr(index, "_Build", None)
     if build_cls is not None:
@@ -110,7 +106,7 @@ def test_a_build_started_before_an_invalidation_is_not_joined(gated_build):
     results = []
     first = _ids_in_thread(results)
     assert started.wait(10)
-    # A download or delete landed after that walk began: the next caller must walk again.
+    # A download or delete after that walk began means the next caller must walk again.
     inventory_scan.invalidate_hf_cache_scans(sizes = False)
     second = _ids_in_thread(results)
     _until(lambda: len(calls) >= 2 or _CountingEvent.waiting >= 1)
@@ -216,7 +212,7 @@ def test_a_fresh_entry_still_answers_without_a_build(gated_build):
 
 @pytest.mark.parametrize("invalidate", ["index", "hf_cache"])
 def test_a_build_overtaken_by_an_invalidation_is_not_cached(monkeypatch, invalidate):
-    """A walk that began before a download finishes after the fresh walk: its answer must not shadow the fresh one."""
+    """A walk that began before a download finishes after the fresh walk and must not shadow it."""
     calls = []
     started = threading.Event()
     release = threading.Event()
@@ -249,8 +245,7 @@ def test_a_build_overtaken_by_an_invalidation_is_not_cached(monkeypatch, invalid
 
 
 def test_a_build_waiting_on_a_thread_that_asks_the_index_does_not_deadlock(monkeypatch):
-    """A waiter gives up on a build that never finishes and scans on its own, so a builder that hands work to a
-    helper thread asking the index cannot lock both threads."""
+    """A waiter times out and scans itself, so a builder's helper thread cannot deadlock it."""
     monkeypatch.setattr(index, "_JOIN_TIMEOUT_S", 0.2)
     calls = []
 

@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import type { GgufVariantDetail } from "../src/features/hub/inventory/api.ts";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 import {
   type StubElement,
@@ -13,13 +14,14 @@ import {
 
 registerBundlerResolver();
 
-const [ggufFit, variantSort, modelIdentity, ggufFilename, format] =
+const [ggufFit, variantSort, modelIdentity, ggufFilename, format, deleteBlocker] =
   await Promise.all([
     import("../src/lib/gguf-fit.ts"),
     import("../src/features/hub/lib/gguf-variant-sort.ts"),
     import("../src/features/hub/lib/model-identity.ts"),
     import("../src/features/hub/lib/gguf-filename.ts"),
     import("../src/features/hub/lib/format.ts"),
+    import("../src/features/hub/lib/delete-blocker.ts"),
   ]);
 
 const GiB = 1024 ** 3;
@@ -35,6 +37,7 @@ type Card = {
 
 function loadCard(
   useState?: (initial: unknown) => [unknown, (next: unknown) => void],
+  variants: GgufVariantDetail[] = VARIANTS,
 ): Card {
   const noop = () => undefined;
   const anyExport = new Proxy({}, { get: () => noop });
@@ -58,13 +61,14 @@ function loadCard(
       },
       "react/jsx-runtime": stubJsxRuntime(),
       "@/lib/gguf-fit": ggufFit,
+      "../lib/delete-blocker": deleteBlocker,
       "../lib/gguf-variant-sort": variantSort,
       "../lib/model-identity": modelIdentity,
       "../lib/gguf-filename": ggufFilename,
       "../lib/format": format,
       "./use-gguf-variant-fetch-state": {
         useGgufVariantFetchState: () => ({
-          variants: VARIANTS,
+          variants,
           loading: false,
           error: null,
           refreshError: null,
@@ -100,7 +104,12 @@ function loadCard(
           onClick: noop,
         }),
       },
-      "./delete-impact": { DeleteImpactSummary: noop, useDeleteImpact: noop },
+      "./delete-impact": {
+        DeleteImpactSummary: noop,
+        deleteConfirmGate: () => ({ blocked: false }),
+        listedDependents: () => [],
+        useDeleteImpact: noop,
+      },
       "./use-delete-confirm-action": {
         useDeleteConfirmAction: () => ({ deleting: false, runDelete: noop }),
       },
@@ -182,6 +191,37 @@ function renderOnMac(unifiedLoadBudgetGb: number | null) {
   };
 }
 
+test("a downloaded Speak file only wins for the requested audio tool", () => {
+  const card = loadCard(undefined, [
+    { ...VARIANTS[0], downloaded: true, audio_tools: ["speak"] },
+    { ...VARIANTS[1], audio_tools: ["speak", "clone"] },
+  ]);
+  const pick = (startTool: string) =>
+    elements(card.GgufDownloadCard({
+      repoId: "community/voices",
+      startQuant: "Q8_0",
+      startTool,
+    })).find((node) => "lookupTableBytes" in node.props)?.props.quant;
+  assert.equal(pick("speak"), "Q4_K_M");
+  assert.equal(pick("clone"), "Q8_0");
+});
+
+test("a background Speak download cannot override Clone, but an explicit file can", () => {
+  const repoId = "community/voices";
+  for (const adopted of [true, false]) {
+    const card = loadCard((initial) => {
+      const value = typeof initial === "function" ? initial() : initial;
+      return [value?.repoId === repoId ? { repoId, quant: "Q4_K_M", adopted } : value, () => {}];
+    }, [
+      { ...VARIANTS[0], audio_tools: ["speak"] },
+      { ...VARIANTS[1], audio_tools: ["clone"] },
+    ]);
+    const tree = card.GgufDownloadCard({ repoId, startQuant: "Q8_0", startTool: "clone" });
+    const trigger = elements(tree).find((node) => "lookupTableBytes" in node.props);
+    assert.equal(trigger?.props.quant, adopted ? "Q8_0" : "Q4_K_M");
+  }
+});
+
 test("the Hub GGUF card recommends a quant inside the Mac's Metal load budget", () => {
   const card = renderOnMac(7.5);
   assert.equal(card.recommended, "Q4_K_M");
@@ -251,4 +291,25 @@ test("starting a download pins the recommended quant so a moving Metal budget ke
         (write as { userPicked?: boolean }).userPicked === true,
     ),
   );
+});
+
+test("the Hub offers a Strata table for download and hides Run once cached", () => {
+  const filename = "Qwen4-35B-A3B-PLE-Q8_0.gguf";
+  function card(file: string, downloaded: boolean, companion: boolean) {
+    return elements(loadCard(undefined, [{ ...VARIANTS[1], filename: file, downloaded, is_strata_ple: companion }])
+      .GgufDownloadCard({
+        repoId: "strata-engine/Qwen4-35B-A3B-Strata",
+        preferredFile: file,
+        onRun: () => assert.fail("rendering must not load the file"),
+      }));
+  }
+  const download = card(filename, false, true).find(node => node.props["aria-label"] === "Download");
+  assert.ok(download);
+  assert.ok(!download.props.disabled);
+  for (const [file, companion] of [[filename, true], [filename, false], [VARIANTS[1].filename, false]] as const) {
+    const hasRun = card(file, true, companion).some(node =>
+      String(node.props.label ?? "").startsWith("Configure and run "),
+    );
+    assert.equal(hasRun, !companion);
+  }
 });

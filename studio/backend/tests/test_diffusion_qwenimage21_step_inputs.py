@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The cached decode step projects only the target tokens, from a contiguous input, and hands the blocks a contiguous
-input. A Linear on a strided batch takes another GEMM path, which rounds differently under block offload."""
+"""A strided Linear input rounds differently under block offload."""
 
 from __future__ import annotations
 
@@ -62,7 +61,6 @@ def test_decode_step_projects_only_target_tokens_into_a_contiguous_block_input(c
         h.remove()
     for a, b in zip(ref, got):
         assert torch.equal(a, b)
-    # step 0 prefills over every image token; each later step decodes the target only
     assert seen["img_in"][1:] == [target] * (len(ref) - 1)
     assert all(seen["img_in_contiguous"])
     assert all(seen["block0"][1:])

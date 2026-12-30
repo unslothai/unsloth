@@ -3,6 +3,7 @@
 
 import type { ExportedMessageRepository, ThreadMessage } from "@assistant-ui/react";
 
+import { withoutClaudeSteps } from "../claude-steps";
 import { withoutGeminiContinuationReplay } from "../gemini-thought-replay";
 import type { MessageRecord } from "../types";
 import {
@@ -15,6 +16,7 @@ import {
   orderParentsFirst,
   resolveSavedBranchHead,
 } from "./message-order";
+import { sameJson } from "./json-values";
 import { revisionOf, withMessageRevision } from "./saved-context-usage";
 import {
   generationNeedsRecovery,
@@ -38,9 +40,20 @@ export function isSavedHistoryReconciliationSuperseded(
   return refreshGenerations.get(threadId) !== generation;
 }
 
-function contentProjectionKey(content: unknown): string {
-  const { raw, carried } = generationRawContent(content);
-  return `${raw}\0${JSON.stringify(carried)}`;
+// Written together when a reply ends; checkpoints of a running one have no timing.
+const REPLY_STATISTICS = ["timing", "serverTimings", "contextUsage", "responseDetails", "stopReason"];
+
+function savedReplyStatistics(metadata: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!metadata?.timing || readIncompleteInfo({ custom: metadata })?.reason === "cancelled") return {};
+  return Object.fromEntries(
+    REPLY_STATISTICS.flatMap((key) => (metadata[key] === undefined ? [] : [[key, metadata[key]]])),
+  );
+}
+
+function sameProjection(a: unknown, b: unknown): boolean {
+  const left = generationRawContent(a);
+  const right = generationRawContent(b);
+  return left.raw === right.raw && sameJson(left.carried, right.carried);
 }
 
 function runtimeCustom(
@@ -92,10 +105,8 @@ export function shouldReconcileOrdinaryStoredAssistant(options: {
   }
 
   if (storedRevision > runtimeRevision) return true;
-  const storedKey = contentProjectionKey(stored.content);
-  const runtimeKey = contentProjectionKey(runtime.content);
   return (
-    storedKey !== runtimeKey ||
+    !sameProjection(stored.content, runtime.content) ||
     readIncompleteInfo({ custom: storedMeta })?.reason !==
       readIncompleteInfo({ custom: runtimeMeta })?.reason
   );
@@ -129,31 +140,39 @@ export function reconcileOrdinarySavedMessagesInExport(
     const imported = edited
       ? stored.content
       : recoveredContentToImport(item.message.content, stored.content);
-    const runtimeKey = contentProjectionKey(item.message.content);
     if (
       imported === item.message.content &&
-      contentProjectionKey(stored.content) !== runtimeKey
+      !sameProjection(stored.content, item.message.content)
     ) {
-      // The stored snapshot is behind the view. Keep the newer reply and its status together.
+      // The stored snapshot is behind the view; keep the newer reply and status.
       return item;
     }
 
     const incomplete = readIncompleteInfo({ custom: stored.metadata });
     const statusChanged = incomplete?.reason !== readIncompleteInfo({ custom })?.reason;
-    if (!edited && !statusChanged && contentProjectionKey(imported) === runtimeKey) {
+    if (!edited && !statusChanged && sameProjection(imported, item.message.content)) {
       return item;
     }
 
     changed = true;
     const savedReplay = stored.metadata?.geminiContinuationReplay;
+    const savedSteps = stored.metadata?.claudeSteps;
+    const statistics = savedReplyStatistics(stored.metadata);
     const nextCustom = {
       ...custom,
+      ...statistics,
       ...(statusChanged && { incomplete: incomplete ?? undefined }),
       ...(edited && { revision: storedRevision }),
+      ...(edited && savedSteps !== undefined && { claudeSteps: savedSteps }),
       ...(edited && savedReplay !== undefined && { geminiContinuationReplay: savedReplay }),
     };
     const status = restoredAssistantStatus({ custom: nextCustom });
-    const metadata = { ...item.message.metadata, custom: nextCustom };
+    const nextMetadata = {
+      ...item.message.metadata,
+      custom: nextCustom,
+      ...(statistics.timing ? { timing: statistics.timing } : {}),
+    };
+    const metadata = edited && savedSteps === undefined ? withoutClaudeSteps(nextMetadata) : nextMetadata;
     return {
       ...item,
       message: {
@@ -183,7 +202,7 @@ export function appendExternalStoredTurns(
   const known = new Set(exported.messages.map((item) => item.message.id));
   // A local delete raced the read, so the snapshot still holds the removed rows.
   if (idsAtRead && [...idsAtRead].some((id) => !known.has(id))) return null;
-  // In-flight runs are added like a reload adds them; generation recovery then streams them.
+  // Generation recovery streams the in-flight runs added here.
   const pending = storedMessages
     .filter((message) => !known.has(message.id))
     .sort((a, b) => a.createdAt - b.createdAt);
@@ -305,7 +324,7 @@ export function reconcileOrdinarySavedMessagesInView(
     // A read begun mid-run predates its final save; the idle-gated watcher re-reads after.
     runningAtRead?: boolean;
   },
-): boolean {
+): boolean | undefined {
   if (options.runningAtRead || view.threadListItem().getState().remoteId !== threadId) {
     return false;
   }
@@ -353,11 +372,11 @@ export function reconcileOrdinarySavedMessagesInView(
     thread.import(regrown ?? topology ?? extended ?? patched);
     return true;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
-/** Reconciles when this view's thread becomes the active one; other mounted views stay idle. */
+/** Only the active thread reconciles; other mounted views stay idle. */
 export function subscribeThreadSwitchRecovery(
   store: {
     subscribe: (
@@ -369,13 +388,17 @@ export function subscribeThreadSwitchRecovery(
   },
   ownsThread: (threadId: string) => boolean,
   recover: () => void,
+  isLoading: () => boolean,
 ): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const unsubscribe = store.subscribe((state, prev) => {
     const next = state.activeThreadId;
     if (!next || next === prev.activeThreadId || !ownsThread(next)) return;
     clearTimeout(timer);
-    timer = setTimeout(recover, 0);
+    timer = setTimeout(() => {
+      // Initial history load already reads messages after checking for active runs.
+      if (!isLoading()) recover();
+    }, 0);
   });
   return () => {
     clearTimeout(timer);

@@ -7,6 +7,7 @@ import {
   type DownloadJob,
   type DownloadJobProgress,
   useHttpPartialsResumable,
+  useRepoDownload,
 } from "../download-manager";
 import { DotTag } from "./dot-tag";
 import {
@@ -114,5 +115,17 @@ export function GgufDownloadingFallbackCard({
         />
       </DownloadCard>
     </div>
+  );
+}
+
+export function ActiveGgufDownloadStrip({ repoId }: { repoId: string }) {
+  const job = useRepoDownload({ kind: "model", repoId });
+  if (!job.progress) return null;
+  return (
+    <GgufDownloadingFallbackCard
+      job={job}
+      progress={job.progress}
+      cancelling={job.cancelling}
+    />
   );
 }

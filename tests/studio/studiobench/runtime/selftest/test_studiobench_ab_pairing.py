@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Only completed cells from this session may enter an A/B ratio; a crashed arm can otherwise win."""
+"""Only completed cells from this session may enter an A/B ratio."""
 
 from __future__ import annotations
 
@@ -92,8 +92,6 @@ def test_a_crashed_treatment_cell_does_not_become_a_win():
 
 
 def test_a_cell_that_failed_a_per_cell_gate_does_not_become_a_win():
-    """A cell that failed a per-cell gate must not feed a ratio; the gate row alone does not exclude it."""
-
     records = [
         _cell("r10K.base.rep0", "base"),
         _keystroke("r10K.base.rep0", 100.0),
@@ -108,8 +106,6 @@ def test_a_cell_that_failed_a_per_cell_gate_does_not_become_a_win():
 
 
 def test_a_failed_follows_the_stream_gate_disqualifies_its_cell_too():
-    """The streamed reply leaving the viewport is the other way a defect gets cheaper to paint."""
-
     records = [
         _cell("r10K.base.rep0", "base"),
         _keystroke("r10K.base.rep0", 100.0),
@@ -135,8 +131,6 @@ def test_a_passing_gate_leaves_its_cell_alone():
 
 
 def test_a_failed_timer_clamp_does_not_throw_away_the_rest_of_the_cell():
-    """A failed timer_clamp is not fatal: busy_pct goes null with its reason; other columns stand."""
-
     records = [
         _cell("r10K.base.rep0", "base"),
         _keystroke("r10K.base.rep0", 100.0),
@@ -152,8 +146,7 @@ def test_a_failed_timer_clamp_does_not_throw_away_the_rest_of_the_cell():
 
 
 def test_a_failed_run_level_gate_does_not_empty_the_table():
-    """`production_build` and `reportable_tier` carry no cell id. Read as per-cell they would
-    disqualify every cell on both arms and turn a fast-tier A/B into an empty table."""
+    """Run-level gates carry no cell id, so reading them as per-cell empties the table."""
 
     records = [
         _cell("r10K.base.rep0", "base"),
@@ -169,9 +162,7 @@ def test_a_failed_run_level_gate_does_not_empty_the_table():
 
 
 def test_a_retry_that_passed_is_not_disqualified_by_the_dead_attempt_gate():
-    """`latest_attempt_rows` drops a superseded attempt's `cell`, `action` and `window` rows, but
-    NOT its gate row, and `--resume` reuses the cell id. Scoping the gate to the winning attempt is
-    what keeps the retry countable."""
+    """latest_attempt_rows keeps a superseded attempt's gate row, and --resume reuses cell ids."""
 
     records = [
         _cell("r10K.base.rep0", "base"),
@@ -214,8 +205,6 @@ def test_cells_from_a_previous_session_are_not_paired_with_this_one():
 
 
 def test_a_payload_without_session_ids_is_still_readable():
-    """Older payloads, and the hand-built ones in these tests, carry no session id per row."""
-
     records = [
         {k: v for k, v in _cell("a", "base").items() if k != "session_id"},
         {k: v for k, v in _keystroke("a", 100.0).items() if k != "session_id"},

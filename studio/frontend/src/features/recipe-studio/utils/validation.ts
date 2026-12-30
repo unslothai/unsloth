@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { normalizeTypedNumber } from "@/lib/typed-number";
 import type { NodeConfig } from "../types";
 import { isValidSex, parseAgeRange, parseIntNumber, parseNumber } from "./parse";
 import { VALIDATOR_OXC_CODE_LANGS, VALIDATOR_SQL_CODE_LANGS } from "./validators/code-lang";
@@ -194,6 +195,14 @@ export function getConfigErrors(config: NodeConfig | null): string[] {
       errors.push("Trace mode must be none, last_message, or all_messages.");
     }
   }
+  if (config.kind === "image") {
+    if (!config.model_alias.trim()) {
+      errors.push("Choose an image model preset.");
+    }
+    if (!config.prompt.trim()) {
+      errors.push("Prompt is required.");
+    }
+  }
   if (config.kind === "expression") {
     if (!config.expr.trim()) {
       errors.push("Expression is required.");
@@ -222,14 +231,14 @@ export function getConfigErrors(config: NodeConfig | null): string[] {
         errors.push(`Tool server ${name}: add an endpoint.`);
       }
     }
-    const maxTurnsRaw = config.max_tool_call_turns?.trim();
+    const maxTurnsRaw = normalizeTypedNumber(config.max_tool_call_turns ?? "", true);
     if (
       maxTurnsRaw &&
       (!Number.isFinite(Number(maxTurnsRaw)) || Number(maxTurnsRaw) < 1)
     ) {
       errors.push("Max tool-use turns must be 1 or more.");
     }
-    const timeoutRaw = config.timeout_sec?.trim();
+    const timeoutRaw = normalizeTypedNumber(config.timeout_sec ?? "");
     if (
       timeoutRaw &&
       (!Number.isFinite(Number(timeoutRaw)) || Number(timeoutRaw) <= 0)
@@ -327,8 +336,8 @@ export function getConfigErrors(config: NodeConfig | null): string[] {
       if (config.drop && (config.seed_columns?.length ?? 0) === 0) {
         errors.push("Load the available fields before hiding any from the final dataset.");
       }
-      const chunkSizeRaw = Number(config.unstructured_chunk_size);
-      const chunkOverlapRaw = Number(config.unstructured_chunk_overlap);
+      const chunkSizeRaw = Number(normalizeTypedNumber(String(config.unstructured_chunk_size), true));
+      const chunkOverlapRaw = Number(normalizeTypedNumber(String(config.unstructured_chunk_overlap), true));
       if (!Number.isFinite(chunkSizeRaw) || Math.floor(chunkSizeRaw) < 1) {
         errors.push("Chunk size must be an integer >= 1.");
       }

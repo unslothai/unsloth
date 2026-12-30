@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Seam guard: tiled VAE decodes must overlap enough to hide tile seams at every offered size."""
-
 from __future__ import annotations
 
 import contextlib
@@ -28,10 +26,9 @@ BACKEND = Path(__file__).resolve().parents[1]
 INFERENCE = BACKEND / "core" / "inference"
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "vae_tile_configs.json"
 
-# Fallback floor when diffusion_vae_tiling is absent.
 MIN_TILE = 32
 MIN_OVERLAP = 16
-# The probe holds the other axis at Studio's smallest side so only the swept axis tiles.
+# The other axis is held at Studio's smallest side so only the swept axis tiles.
 MIN_SIDE = 256
 LTX23 = "ltx-2.3"
 
@@ -52,7 +49,6 @@ def _module(name: str):
 
 
 def default_floor() -> Floor:
-    """Read from diffusion_vae_tiling so the guard and the fix cannot drift apart."""
     mod = _module("diffusion_vae_tiling")
     tile = int(getattr(mod, "TILE_LATENTS", MIN_TILE))
     overlap = int(getattr(mod, "OVERLAP_LATENTS", MIN_OVERLAP))
@@ -75,18 +71,16 @@ def keep_stock() -> dict[str, str]:
 
 # "VAE class@ratio" -> a smaller geometry measured seam-free. Measurement required.
 SMALLER_GEOMETRY_OK: dict[str, Floor] = {
-    # #12698 seam bench: worst 64 px window <= 1.88 levels, PSNR >= 53 dB (stock 2-latent overlaps: 2.3-7.7).
     "AutoencoderKLLTX2Video@32x": Floor(
         16, 8, 8, "PR #12698's 16-latent tiles, 8-latent overlaps: seam bench clean"
     ),
     "AutoencoderKLWan@8x": Floor(
         32, 8, 8, "seam bench: worst 64 px window 1.93 levels, PSNR >= 49.9 dB"
     ),
-    # Untiled is worse here (20 dB vs the input photo, tiled 30 dB): Studio always decodes it tiled.
+    # Untiled is worse for this VAE, so Studio always decodes it tiled.
     "AutoencoderKLMiniMaxH3@16x": Floor(
         16, 4, 16, "decoder works at its 256 px tile; untiled is out of distribution"
     ),
-    # The release's own geometry (256 px tiles, 64 px minimum overlap), which the loader enforces.
     "AutoencoderKLMiniMaxH3Image@16x": Floor(
         16,
         4,
@@ -101,12 +95,8 @@ SMALLER_GEOMETRY_OK: dict[str, Floor] = {
     ),
 }
 
-# family -> open seam bug below the floor. Strict xfail, so the fix landing forces the entry out.
-KNOWN_SEAMS: dict[str, str] = {
-    # Stock strides only: generate sets per-canvas ones (test_video_cosmos3 checks them against this floor).
-    "cosmos3-nano": "stock AutoencoderKLWan@16x fallback tiles: 4-latent edge tile at 480 / 832 px",
-    "cosmos3-edge": "stock AutoencoderKLWan@16x fallback tiles: 4-latent edge tile at 480 / 640 / 832 px",
-}
+# family -> open seam bug below the floor; strict xfail, so a fix forces the entry out.
+KNOWN_SEAMS: dict[str, str] = {}
 
 GEOMETRY_PRESERVING = {
     "diffusion_vae_fused": "batched stock tiled_decode: the stock attributes' tiles, decoded as one batch",
@@ -116,8 +106,6 @@ GEOMETRY_PRESERVING = {
 
 
 class _TileRecorder(TorchFunctionMode):
-    """Every (start, stop) slice taken of the last two dims of a tensor shaped like the latent."""
-
     def __init__(self, hw):
         super().__init__()
         self.hw = tuple(int(v) for v in hw)
@@ -155,8 +143,7 @@ _ACTIVE: list = []
 
 
 class _ShapeOnly(torch.nn.Module):
-    """Zeros of the real module's output shape. The real module runs on meta for the first two spatial sizes per
-    call signature; later sizes extrapolate the measured upsampling, so the sweep costs no further decoder passes."""
+    """Real module runs on meta for two spatial sizes per call signature; later sizes are extrapolated."""
 
     def __init__(self, inner):
         super().__init__()
@@ -209,7 +196,6 @@ class _ShapeOnly(torch.nn.Module):
 
 
 def tile_override_modules() -> tuple[list[str], list[str]]:
-    """(override modules a load applies with ``install(vae)``, other modules that rebind ``tiled_decode``)."""
     found, other = [], []
     for path in sorted(INFERENCE.glob("*.py")):
         text = path.read_text(encoding = "utf-8", errors = "replace")
@@ -245,7 +231,6 @@ def _fixture() -> dict:
 
 
 def _family_configs() -> dict[str, tuple[str, dict]]:
-    """family -> (kind, vae config) for every registry family, plus LTX-2.3's single-file VAE config."""
     out = {}
     fixture = _fixture()
     for f in DF._FAMILIES:
@@ -272,7 +257,7 @@ def _sides(family: str) -> list[int]:
     return sorted({v for wh in fam.resolution_presets for v in wh})
 
 
-# The loader each kind goes through: a family gets only the overrides its own loader installs.
+# A family gets only the overrides its own kind's loader installs.
 LOADERS = {"image": "diffusion.py", "video": "video.py"}
 
 
@@ -311,11 +296,7 @@ def _latent_channels(config: dict) -> int:
 
 @contextlib.contextmanager
 def _no_memory_reading():
-    """Probe the grid a decode takes with no free-memory reading: the smallest tiles, the same on every host.
-
-    Budgeted planners (video_ltx2_vae_tiles, diffusion_vae_tiling) widen tiles, or go untiled, when the reading says they fit; on a CPU
-    host that reading is host RAM, so an unpinned probe would see whatever the runner has free.
-    """
+    """Pins free memory to unknown: planners would otherwise widen or skip tiles based on host RAM."""
     with contextlib.ExitStack() as stack:
         mod = _module("video_vae_untiled")
         if mod is not None and hasattr(mod, "_free_bytes"):
@@ -345,7 +326,7 @@ def probe_axis(vae, config: dict, length: int, other: int, video: bool) -> list[
 
 def _ratio(vae) -> int:
     ratio = getattr(vae, "spatial_compression_ratio", None)
-    if ratio is None:  # AutoencoderKL-style: one 2x upsample per block after the first
+    if ratio is None:
         ratio = 2 ** (len(vae.config.block_out_channels) - 1)
     return int(ratio)
 
@@ -390,7 +371,6 @@ def _tile_key(vae, applied, video: bool) -> tuple:
 
 @functools.lru_cache(maxsize = None)
 def geometry(family: str):
-    """(VAE class, ratio, overrides applied, {side px: tiles}, temporal problem or None) for ``family``."""
     kind, config = _family_configs()[family]
     vae, applied = build_vae(config, kind)
     ratio = _ratio(vae)
@@ -454,7 +434,6 @@ def test_tile_geometry(family):
     ), f"{family}: {name} recorded no multi-tile grid on any canvas side; the probe no longer sees the tiling"
     kept = keep_stock()
     if name in kept:
-        # because the image module keeps this VAE on diffusers' tiles on purpose, with a measurement: its reason stands
         pytest.skip(reason = f"{name} in diffusion_vae_tiling.KEEP_STOCK: {kept[name]}")
     floor = ltx_floor() if name == "AutoencoderKLLTX2Video" else None
     floor = floor or SMALLER_GEOMETRY_OK.get(f"{name}@{ratio}x", default_floor())
@@ -485,14 +464,12 @@ def test_check_axis_flags_each_threshold():
     ok = Floor(32, 16, 16, "test")
     assert check_axis([(0, 64)], ok) == []
     assert check_axis([(0, 32), (16, 48), (32, 64)], ok) == []
-    # Qwen-Image-2.1 before #12696, 1024 px
     stock = [(0, 16), (12, 28), (24, 40), (36, 52), (48, 64), (60, 64)]
     assert check_axis(stock, ok) == [
         "16-latent tiles < 32",
         "4-latent overlap < 16",
         "a 4-latent edge tile < 16",
     ]
-    # 8x AutoencoderKL at 1600 px: an 8-latent sliver
     assert check_axis([(0, 128), (96, 200), (192, 200)], ok) == [
         "8-latent overlap < 16",
         "a 8-latent edge tile < 16",
@@ -507,7 +484,6 @@ def test_probe_reads_the_stock_grid():
 
 
 def test_probe_ignores_free_host_memory(monkeypatch):
-    """A CPU host whose RAM fits the whole frame decodes LTX-2 untiled; the probe must still read the tiled grid."""
     untiled = pytest.importorskip("core.inference.video_vae_untiled")
     ltx = pytest.importorskip("core.inference.video_ltx2_vae_tiles")
     monkeypatch.setattr(untiled, "_free_bytes", lambda device: 1 << 50)
@@ -516,13 +492,12 @@ def test_probe_ignores_free_host_memory(monkeypatch):
     assert "video_ltx2_vae_tiles" in applied
     length = max(_sides("ltx-2")) // _ratio(vae)
     z = torch.zeros(1, _latent_channels(config), 1, length, length, device = "meta")
-    # The planner itself takes the reading: one tile covering the frame.
     assert ltx.plan_tiles(vae, z) == (length, length)
     tiles = probe_axis(vae, config, length, max(1, MIN_SIDE // _ratio(vae)), True)
     assert len(tiles) >= 2, tiles
 
 
-# Measured tiled fallback of each GroupNorm decoder the whole-map strips do not reproduce (#17966).
+# Measured tiled fallbacks of GroupNorm decoders that whole-map strips do not reproduce (#17966).
 TILED_GROUPNORM_OK: dict[str, str] = {
     "AutoencoderKLHunyuanImage": "L4, 2048 px, 2 photo latents: 32-latent tiles draw no line (boundary gradient at "
     "or under the non-boundary control) but drift in colour (PSNR 34-40 dB, tile means up to 3.2 levels apart), so "
@@ -541,9 +516,7 @@ def _decoder_group_norms(vae) -> int:
 
 
 def seam_safe_path(family: str) -> tuple[list[str], list[str]]:
-    """(the declared seam-safe decode path of ``family``, what it lacks). A path covers both the tile geometry (the
-    32-latent / 16-overlap rule, a family tiler, or a smaller geometry measured clean) and, for a decoder with
-    GroupNorm, the per-tile statistics (whole-map decode where it fits, or a measured clean tiled decode)."""
+    """A seam-safe path covers tile geometry and, with GroupNorm, per-tile statistics."""
     kind, config = _family_configs()[family]
     name, ratio, applied, grid, _ = geometry(family)
     path, missing = [], []
@@ -588,16 +561,12 @@ def seam_safe_path(family: str) -> tuple[list[str], list[str]]:
 
 @pytest.mark.parametrize("family", _family_params())
 def test_every_family_declares_a_seam_safe_decode(family):
-    """Every registered image and video family resolves to a seam-safe decode path; a new family (or a new VAE class)
-    without one fails here until it gets a tiler, a whole-map decode or a measured entry."""
     path, missing = seam_safe_path(family)
     assert not missing, f"{family}: {'; '.join(missing)} (declared: {path or 'nothing'})"
     assert path
 
 
 def test_a_family_without_a_declared_path_fails(monkeypatch):
-    """The resolver itself: an unmeasured smaller geometry, and a GroupNorm decoder with neither whole-map decode nor
-    measurement, are both reported."""
     configs = _family_configs()
     wan16 = next(
         c

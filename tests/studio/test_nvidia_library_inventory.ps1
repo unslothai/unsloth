@@ -1,9 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# NVIDIA driver-library inventory in install.ps1 and studio/setup.ps1: NVML answers when
-# nvidia-smi cannot, and a failed prebuilt update keeps a working GPU build.
-# Run: pwsh -NoProfile -File tests/studio/test_nvidia_library_inventory.ps1
+# NVML answers when nvidia-smi cannot.
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path

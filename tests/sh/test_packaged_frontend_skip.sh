@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Wheel extraction mtimes can make sources look newer than dist, so packaged installs skip
-# the freshness check. A wheel ships no top-level files, so pyproject.toml beside studio/
-# marks an editable source tree that keeps the mtime rebuild.
+# SPDX-License-Identifier: AGPL-3.0-only
+# Wheels ship no top-level files; pyproject.toml marks a source tree.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
@@ -48,7 +47,6 @@ if _packaged_frontend_available; then
 fi
 printf '<!doctype html>\n' > "$SCRIPT_DIR/frontend/dist/index.html"
 
-# Editable overlay: PyPI mode, but $SCRIPT_DIR is a checkout; the mtime check owns it.
 SCRIPT_DIR="$WORK/checkout/studio"
 REPO_ROOT="$WORK/checkout"
 mkdir -p "$SCRIPT_DIR/frontend/dist"

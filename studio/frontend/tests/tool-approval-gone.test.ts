@@ -7,7 +7,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { loadWithStubs } from "./helpers/module-stubs.ts";
-import { skillLoadCardEvent } from "../src/features/chat/api/skill-load-event.ts";
 
 type Module = {
   resolveToolConfirmation: (
@@ -15,6 +14,12 @@ type Module = {
     approvalId: string,
     decision: "allow" | "deny",
     fullAccess?: boolean,
+  ) => Promise<boolean>;
+  resolveNetworkRequest: (
+    sessionId: string,
+    requestId: string,
+    decision: "allow" | "always" | "deny",
+    clicked?: boolean,
   ) => Promise<boolean>;
   ToolApprovalGoneError: new (message?: string) => Error;
 };
@@ -35,7 +40,7 @@ function harness(response: ReturnType<typeof jsonResponse>, epoch = { value: 0 }
   const module = loadWithStubs<Module>(
     new URL("../src/features/chat/api/chat-api.ts", import.meta.url),
     {
-      "./skill-load-event": { skillLoadCardEvent },
+      "./chat-generation-api": { normalizeChatGenerationChunkPayload: (frame: unknown) => frame },
       "./thread-read-cache.ts": loadWithStubs(
         new URL("../src/features/chat/api/thread-read-cache.ts", import.meta.url),
         {},
@@ -119,7 +124,15 @@ test("a matched decision still resolves true", async () => {
   assert.match(requests[0]!.url, /tool-confirm/);
 });
 
-// No DOM in this suite, so these read the source.
+test("an answer to a website question says whether it was clicked", async () => {
+  const { module, requests } = harness(jsonResponse(200, { resolved: true }));
+  await module.resolveNetworkRequest("s1", "r1", "allow", true);
+  await module.resolveNetworkRequest("s1", "r1", "allow");
+  assert.deepEqual(
+    requests.map(({ init }) => JSON.parse(String(init?.body)).clicked),
+    [true, false],
+  );
+});
 
 const CONTROLS = await import("node:fs").then((fs) =>
   fs.readFileSync(
@@ -142,7 +155,7 @@ test("the gone case gets its own copy and does not tell the user to retry", () =
 
 test("a decision that is gone disables the buttons instead of inviting another 404", () => {
   const disabled = CONTROLS.match(/disabled=\{pending !== null[^}]*\}/g) ?? [];
-  assert.equal(disabled.length, 5, "approval buttons and the Full Access shortcut share the gone gate");
+  assert.equal(disabled.length, 5, "approval buttons, the Full Access menu and its item share the gone gate");
   for (const expr of disabled) {
     assert.match(
       expr,
@@ -153,16 +166,15 @@ test("a decision that is gone disables the buttons instead of inviting another 4
 });
 
 test("Always allow records its session grant only after the backend takes the decision", () => {
-  // allowToolAlways must run after a successful post, not in the onClick.
   assert.doesNotMatch(
     CONTROLS,
     /onClick=\{\(\) => \{\s*if \(autoAllowKey\) allowToolAlways/,
     "the session grant is being recorded on the click again, ahead of the decision landing",
   );
-  assert.match(CONTROLS, /if \(alsoAlways && autoAllowKey\) allowToolAlways\(/);
+  assert.match(CONTROLS, /if \(alsoAlways && autoAllowKey && sameChoice\) allowToolAlways\(/);
   assert.match(
     CONTROLS,
-    /onClick=\{\(\) => void resolve\("allow", true\)\}/,
+    /onClick=\{\(\) => void resolve\("allow", !alwaysApp, false, alwaysApp \?\? ""\)\}/,
     "Always allow must route through resolve so the grant follows the backend's answer",
   );
 });

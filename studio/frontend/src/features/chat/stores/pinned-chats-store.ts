@@ -3,7 +3,6 @@
 
 import { create } from "zustand";
 
-// Here, not in the journal, so the startup hook can read it without loading the sync runtime.
 export const PIN_JOURNAL_PREFIX = "unsloth_chat_pin_journal:";
 
 export interface PinnedChatsActions {
@@ -11,7 +10,6 @@ export interface PinnedChatsActions {
 }
 
 export interface PinnedChatsState extends PinnedChatsActions {
-  /** Stable chat IDs (or pair IDs for comparisons), in manual pin order. */
   pinnedIds: string[];
   togglePin: (id: string) => void;
   unpin: (id: string) => void;
@@ -19,7 +17,7 @@ export interface PinnedChatsState extends PinnedChatsActions {
 
 let actions: PinnedChatsActions | null = null;
 
-// Edits made before the lazy runtime binds; they survive a reload. Memory when storage is absent.
+// Edits made before the lazy runtime binds.
 const UNBOUND_KEY = "unsloth_chat_pin_unbound";
 let unboundMemory: Array<[string[], boolean]> = [];
 
@@ -52,13 +50,11 @@ function writeUnbound(edits: Array<[string[], boolean]>): void {
   }
 }
 
-/** Sign-out: drop edits made before the runtime bound and the pins they showed. */
 export function discardUnboundPinEdits(): void {
   writeUnbound([]);
   usePinnedChatsStore.setState({ pinnedIds: [] });
 }
 
-/** Bind persistence at runtime without pulling API/auth modules into this state store. */
 export function setPinnedChatsActions(next: PinnedChatsActions | null): void {
   actions = next;
   if (!next) return;

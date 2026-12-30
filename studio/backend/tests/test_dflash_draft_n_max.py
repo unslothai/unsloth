@@ -47,6 +47,7 @@ def _dflash_flags(
     amd_apu = False,
     adaptive = True,
     extra_args = None,
+    n_parallel = 1,
 ):
     backend = _flags_backend(monkeypatch)
     caps = dict(backend.probe_server_capabilities("/fake/llama-server"))
@@ -70,12 +71,13 @@ def _dflash_flags(
         dflash_draft_path = drafter,
         spilled = spilled,
         split_across_gpus = split,
+        n_parallel = n_parallel,
     )
     return backend, flags
 
 
 def test_the_measured_depths():
-    assert lc._DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 == {"cuda": 5, "unified": 5, "apu": 3}
+    assert lc._DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 == {"cuda": 5, "unified": 5, "apu": 3, "metal": 5}
     # Other DFlash targets keep the earlier table: only Qwen4 was measured at 5.
     assert lc._DFLASH_DRAFT_N_MAX_RESIDENT == {"cuda": 3, "unified": 5, "apu": 3}
     assert lc._DFLASH_DRAFT_N_MAX_SPILLED == 3
@@ -96,7 +98,8 @@ def test_the_measured_depths():
         ("vulkan", True, False, 3),
         ("rocm", False, False, 3),
         ("vulkan", False, False, 3),
-        ("metal", False, False, 3),
+        ("metal", False, False, 5),
+        ("metal", False, True, 3),
         ("sycl", False, False, 3),
         ("rocm", False, True, 3),
     ],
@@ -225,16 +228,26 @@ def test_a_user_depth_wins(monkeypatch, tmp_path, backend_kind, amd_apu):
 
 
 @pytest.mark.parametrize(
-    "kind, amd_apu, expected",
+    "kind, amd_apu, vulkan, expected",
     [
-        ("unified", True, "apu"),
-        ("unified", False, "unified"),
-        ("rocm", True, "rocm"),
-        ("vulkan", True, "vulkan"),
+        ("unified", True, (), "apu"),
+        ("unified", False, (), "unified"),
+        ("rocm", True, (), "rocm"),
+        ("vulkan", True, (), "vulkan"),
+        ("vulkan", False, (("AMD Radeon RX 9070 XT", False),), "amd-vulkan"),
+        ("vulkan", True, (("AMD Radeon(TM) 8060S Graphics", True),), "amd-vulkan"),
+        ("vulkan", False, (("NVIDIA GeForce RTX 5090", False),), "vulkan"),
+        ("vulkan", False, (("Intel(R) Arc(TM) B580", False),), "vulkan"),
+        ("vulkan", False, (("AMD Radeon RX 9070 XT", False), ("Intel(R) Arc", False)), "vulkan"),
     ],
 )
-def test_the_dflash_backend_splits_unified_only(monkeypatch, kind, amd_apu, expected):
+def test_the_dflash_backend_names_the_amd_gpus(monkeypatch, kind, amd_apu, vulkan, expected):
     backend = _flags_backend(monkeypatch)
+    rows = [
+        {"index": i, "name": name, "is_igpu": igpu, "type_known": True}
+        for i, (name, igpu) in enumerate(vulkan)
+    ]
+    monkeypatch.setattr(lc.LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda _b = None: rows))
     monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: kind)
     monkeypatch.setattr(backend, "_amd_apu_wants_unified_memory", lambda gpu_indices = None: amd_apu)
     assert backend._dflash_draft_gpu_backend("/fake/llama-server") == expected
@@ -281,7 +294,25 @@ def test_mtp_loads_keep_the_mtp_rule(monkeypatch):
     assert not called
 
 
+def test_a_new_spec_plan_clears_the_gemma_cache_drop_marker(monkeypatch):
+    # A stale marker keeps the depth compare on after a switch to Off, relaunching every Apply.
+    backend = _flags_backend(monkeypatch)
+    backend._spec_mtp_dropped_for_cache = True
+    flags = backend._build_speculative_flags(
+        speculative_type = "off",
+        spec_draft_n_max = 3,
+        extra_args = None,
+        model_identifier = "org/gemma-4-test-gguf",
+        model_path = None,
+        gpus = True,
+        binary = "/fake/llama-server",
+    )
+    assert flags == []
+    assert backend._spec_mtp_dropped_for_cache is False
+
+
 def test_cpu_only_keeps_the_mtp_rule(monkeypatch, tmp_path):
+    monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
     backend = _flags_backend(monkeypatch)
     backend._architecture = "qwen4exp"
     monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: "cuda")
@@ -416,6 +447,49 @@ def test_resident_cuda_drafts_5_only_adaptively(
     assert flags.count("--spec-draft-adaptive") == (1 if flagged else 0)
 
 
+@pytest.mark.parametrize("n_parallel", [2, 4, -1])
+def test_several_chat_slots_draft_a_fixed_depth(monkeypatch, tmp_path, n_parallel):
+    """llama-server aborts when chats of one batch draft different depths, and -1 lets llama.cpp open 4 slots."""
+    monkeypatch.delenv(lc._DFLASH_DRAFT_N_MAX_ENV, raising = False)
+    _backend, flags = _dflash_flags(
+        monkeypatch, tmp_path, backend_kind = "cuda", n_parallel = n_parallel
+    )
+    assert _depth(flags) == lc._DFLASH_DRAFT_N_MAX_FIXED_QWEN4_CUDA
+    assert "--spec-draft-adaptive" not in flags
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "Linux launch harness")
+def test_a_launch_with_dflash_picked_counts_the_slots_it_starts(tmp_path):
+    """The RTX 4090 with a whole Qwen4: only the start with one chat slot keeps the adaptive depth."""
+    import _launch_plan_harness as H
+
+    cell = "cuda-linux|qwen4_35b_a3b_iq3xxs|v24|g4|r64|"
+    adaptive = {"FAKE_HELP_EXTRA": "--spec-draft-adaptive          adaptive draft depth\n"}
+    slots = {
+        "one": {"n_parallel": 1},
+        "four": {"n_parallel": 4},
+        "extras_two": {"n_parallel": 1, "extra_args": ["--parallel", "2"]},
+        "extras_one": {"n_parallel": 4, "extra_args": ["-np=1"]},
+        "env_two": {"n_parallel": 1, "env": {"LLAMA_ARG_N_PARALLEL": "2"}},
+    }
+    profiles = {
+        name: {"spec": "dflash", **row, "env": {**adaptive, **row.get("env", {})}}
+        for name, row in slots.items()
+    }
+    [plans] = H.plan_variants(tmp_path, [([cell + name for name in slots], {})], profiles)
+    got = {
+        name: (_depth(plans[cell + name][2]), "--spec-draft-adaptive" in plans[cell + name][2])
+        for name in slots
+    }
+    assert got == {
+        "one": (5, True),
+        "four": (3, False),
+        "extras_two": (3, False),
+        "extras_one": (5, True),
+        "env_two": (5, True),  # Studio's own --parallel 1 beats the environment
+    }
+
+
 def test_extras_that_name_the_flag_are_not_duplicated(monkeypatch, tmp_path):
     monkeypatch.delenv(lc._DFLASH_DRAFT_N_MAX_ENV, raising = False)
     _backend, flags = _dflash_flags(
@@ -457,3 +531,92 @@ def test_the_probe_reads_the_adaptive_flag_from_help(
         lc.LlamaCppBackend.probe_server_capabilities(str(binary))["supports_spec_draft_adaptive"]
         is expected
     )
+
+
+def _metal_launch(
+    monkeypatch,
+    tmp_path,
+    *,
+    spilled = False,
+    backend_kind = "metal",
+):
+    monkeypatch.setattr(lc, "_metal_capable_host", lambda: True)
+    backend = _flags_backend(monkeypatch)
+    backend._architecture = "qwen4exp"
+    backend._model_identifier = "org/qwen4-test-gguf"
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: backend_kind)
+    return backend._build_speculative_flags(
+        speculative_type = "dflash",
+        spec_draft_n_max = None,
+        extra_args = None,
+        model_identifier = "org/qwen4-test-gguf",
+        model_path = None,
+        gpus = False,
+        binary = "/fake/llama-server",
+        dflash_draft_path = _dflash_gguf(tmp_path / "dflash-Qwen4-test-Q8_0.gguf"),
+        spilled = spilled,
+    )
+
+
+def test_metal_drafts_dflash_at_5_without_a_probed_gpu(monkeypatch, tmp_path):
+    flags = _metal_launch(monkeypatch, tmp_path)
+    assert "draft-dflash" in flags
+    assert _depth(flags) == 5
+    assert "--spec-draft-adaptive" not in flags
+
+
+def test_a_spilled_metal_load_keeps_3(monkeypatch, tmp_path):
+    assert _depth(_metal_launch(monkeypatch, tmp_path, spilled = True)) == 3
+
+
+def test_metal_does_not_change_the_mtp_depth(monkeypatch, tmp_path):
+    monkeypatch.setattr(lc, "_metal_capable_host", lambda: True)
+    backend = _flags_backend(monkeypatch)
+    backend._architecture = "qwen4exp"
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: "metal")
+    flags = backend._build_speculative_flags(
+        speculative_type = "mtp",
+        spec_draft_n_max = None,
+        extra_args = None,
+        model_identifier = "org/qwen4-test-gguf",
+        model_path = None,
+        gpus = False,
+        binary = "/fake/llama-server",
+    )
+    if "--spec-draft-n-max" in flags:
+        assert _depth(flags) == lc._QWEN4_MTP_DRAFT_N_MAX
+
+
+@pytest.mark.parametrize("qwen4, expected", [(True, 5), (False, 3)])
+def test_a_real_metal_load_launches_the_metal_dflash_depth(tmp_path, monkeypatch, qwen4, expected):
+    """Full load_model on Metal with no GPU enumerated."""
+    import _sidecar_fit_helpers as h  # noqa: PLC0415
+
+    drafter = _dflash_gguf(tmp_path / "dflash-Qwen4-test-Q8_0.gguf")
+    real_init = h.GgufLoadIntent.__init__
+
+    def init(self, *args, **kwargs):
+        kwargs.setdefault("dflash_draft_path", drafter)
+        kwargs.setdefault("speculative_type", "dflash")
+        real_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(h.GgufLoadIntent, "__init__", init)
+    monkeypatch.setattr(
+        h.LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(lambda cls, binary = None: {**h.CAPS, "supports_dflash": True}),
+    )
+    monkeypatch.setattr(lc, "_metal_capable_host", lambda: True)
+    monkeypatch.setattr(h.LlamaCppBackend, "_is_qwen4_model", lambda self, model_path = None: qwen4)
+    cmd = h.metal_guard._launch(
+        tmp_path,
+        monkeypatch,
+        n_ctx = 0,
+        backend = h.LlamaCppBackend(),
+        real_fit = True,
+        budget_bytes = 12 * 1024**3,
+        wired_bytes = 12 * 1024**3,
+        weights_bytes = 4 * 1024**3,
+    )["cmd"]
+    assert "draft-dflash" in cmd
+    assert _depth(cmd) == expected

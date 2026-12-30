@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pins MTP name detection and user override; _already_in_target_state prevents needless reloads."""
-
 from __future__ import annotations
 
 import ast
@@ -27,7 +25,7 @@ _structlog_stub = _types.ModuleType("structlog")
 _structlog_stub.get_logger = lambda *a, **k: __import__("logging").getLogger("stub")
 sys.modules.setdefault("structlog", _structlog_stub)
 
-# Stub only if httpx is absent; check sys.modules first, find_spec raises on a spec-less stub.
+# Check sys.modules before find_spec, which raises on a spec-less stub.
 if "httpx" not in sys.modules and _find_spec("httpx") is None:
     _httpx_stub = _types.ModuleType("httpx")
     for _exc in (
@@ -93,7 +91,6 @@ def _matches_mtp(
     speculative_type = None,
     **kwargs,
 ):
-    """_matches against the MTP model with the request fields every caller below repeats."""
     return _matches(
         *args,
         cache_type_kv = cache_type_kv,
@@ -135,7 +132,6 @@ def _write_minimal_gguf(
     extra_uint32: dict[str, int] | None = None,
     nextn_first: bool = False,
 ) -> Path:
-    """Header-only GGUF with arch + optional nextn_predict_layers."""
     extra_uint32 = dict(extra_uint32 or {})
     arch_entry = _enc_kv_string("general.architecture", arch)
     nextn_entry = (
@@ -239,8 +235,6 @@ def test_is_mtp_model_name_ignores_non_mtp_filename(tmp_path):
 
 
 class _FakeProcess:
-    """Minimal stand-in so is_loaded returns True."""
-
     def terminate(self):
         pass
 
@@ -255,7 +249,6 @@ class _FakeProcess:
 
 
 def _mtp_backend(**overrides):
-    """MTP-named GGUF backend that's already running with draft-mtp."""
     backend = LlamaCppBackend()
     backend._process = _FakeProcess()
     backend._healthy = True
@@ -281,7 +274,6 @@ def _ngram_mod_backend(
     _speculative_type = "ngram-mod",
     **kwargs,
 ):
-    """_mtp_backend already sitting on ngram-mod with no draft cap."""
     return _mtp_backend(
         *args, _spec_draft_n_max = _spec_draft_n_max, _speculative_type = _speculative_type, **kwargs
     )
@@ -292,7 +284,6 @@ def _mtp_backend_default(
     _speculative_type = "default",
     **kwargs,
 ):
-    """_mtp_backend left on the default speculative type."""
     return _mtp_backend(*args, _speculative_type = _speculative_type, **kwargs)
 
 
@@ -313,9 +304,7 @@ def test_already_in_target_state_auto_request_matches_auto_backend_for_non_mtp_m
 
 
 def test_forced_dspark_without_a_sidecar_stops_reloading():
-    """drafter_not_found covers both "the fetch failed" and "this repo publishes
-    none". The second is the permanent state of every repo but one, so retrying
-    it relaunched an identical server on every Apply."""
+    """drafter_not_found with an absent sidecar is permanent, so reloading would repeat on every Apply."""
     backend = _mtp_backend_default(
         _model_identifier = "unsloth/Qwen3-7B-GGUF",
         _requested_spec_mode = "dspark",
@@ -334,8 +323,7 @@ def test_forced_dspark_without_a_sidecar_stops_reloading():
 
 
 def test_forced_dspark_retries_when_the_fetch_failed_rather_than_the_repo():
-    """The other half: the repo does publish a sidecar and the download failed, so
-    the next Apply should reload and re-run _download_dspark."""
+    """The repo publishes a sidecar but the download failed, so the next Apply must retry."""
     backend = _mtp_backend_default(
         _model_identifier = "unsloth/DeepSeek-V4-Flash-0731-GGUF",
         _requested_spec_mode = "dspark",
@@ -354,7 +342,6 @@ def test_forced_dspark_retries_when_the_fetch_failed_rather_than_the_repo():
 
 
 def test_mtp_without_a_drafter_still_reloads_to_retry_the_fetch():
-    """Negative control for the above: the MTP retry must survive."""
     backend = _mtp_backend_default(
         _model_identifier = "unsloth/gemma-4-12b-it-GGUF",
         _requested_spec_mode = "mtp",
@@ -372,9 +359,7 @@ def test_mtp_without_a_drafter_still_reloads_to_retry_the_fetch():
 
 
 def test_auto_resolved_dspark_reuses_its_server_instead_of_reloading(tmp_path):
-    """Auto keeps arriving as "auto" while the launch stored the DSpark sidecar in
-    the drafter field. Comparing the MTP field (None for these repos) against it
-    would tear down and relaunch an identical server on every Apply."""
+    """Auto stays "auto" while the DSpark sidecar sits in the drafter field; the MTP field is None."""
     sidecar = tmp_path / "dspark-DeepSeek-V4-Flash-0731-Q8_0.gguf"
     sidecar.write_bytes(b"draft")
     backend = _mtp_backend(
@@ -455,7 +440,7 @@ def test_windows_full_offload_flags_use_current_llama_server_args():
     assert stale_checkpoint_flag not in src
 
 
-# Never inject --no-cache-prompt (kills in-VRAM prefix reuse); detecting or honouring one is fine.
+# Never inject --no-cache-prompt (it kills prefix reuse); detecting or honouring it is fine.
 _NO_CACHE_PROMPT_FLAG = "--no-cache-prompt"
 _LIST_MUTATORS = frozenset({"append", "extend", "insert"})
 
@@ -467,7 +452,6 @@ def _has_flag_literal(node: ast.AST) -> bool:
 
 
 def _no_cache_prompt_injections(source: str, filename: str) -> list[tuple[str, int]]:
-    """(file, lineno) for each spot adding --no-cache-prompt to a list."""
     hits: list[tuple[str, int]] = []
     for node in ast.walk(ast.parse(source, filename = filename)):
         if (
@@ -490,7 +474,10 @@ def test_unsloth_never_injects_no_cache_prompt_into_any_command():
     violations: list[tuple[str, int]] = []
     for path in files:
         try:
-            violations += _no_cache_prompt_injections(path.read_text(encoding = "utf-8"), str(path))
+            source = path.read_text(encoding = "utf-8")
+            # Either half of the flag stays in the text if split over two literals; parsing is slow.
+            if _NO_CACHE_PROMPT_FLAG[:8] in source or _NO_CACHE_PROMPT_FLAG[8:] in source:
+                violations += _no_cache_prompt_injections(source, str(path))
         except (OSError, UnicodeDecodeError, SyntaxError):
             continue
     assert files, "no backend source files were scanned"
@@ -637,7 +624,6 @@ def test_unload_resets_nextn_predict_layers():
 
 
 def _make_fake_llama_server(path: Path, help_text: str) -> Path:
-    """Bash stub that prints `help_text` on --help."""
     path.write_text(f"#!/usr/bin/env bash\ncat <<'EOF'\n{help_text}\nEOF\n")
     path.chmod(0o755)
     return path
@@ -648,7 +634,6 @@ _FIXED_MTIME_SECOND = 1_700_000_000
 
 
 def _pin_mtime(path: Path, *, nanos: int) -> Path:
-    """Pin mtime into a fixed second plus nanos, so a rewrite differs only sub-second."""
     stamp = _FIXED_MTIME_SECOND * 1_000_000_000 + nanos
     os.utime(path, ns = (stamp, stamp))
     return path
@@ -699,11 +684,7 @@ _PRE_DFLASH_SPEC_HELP = "--spec-type none,draft-mtp,ngram-mod".ljust(len(_DFLASH
 
 @_NEEDS_BASH
 def test_probe_server_capabilities_rereads_a_binary_replaced_in_the_same_second(tmp_path):
-    """`unsloth studio update` overwrites llama-server in place. Keyed on whole
-    seconds, an update landing in the second the old build was probed in kept the key
-    identical and the new build was answered with the old one's capabilities -- and
-    "the user just installed the missing capability" is exactly the moment the cache
-    has to notice."""
+    """An in-place update within the same second must not get the old build's cached capabilities."""
     binary = _make_fake_llama_server(tmp_path / "llama-server", _PRE_DFLASH_SPEC_HELP)
     _pin_mtime(binary, nanos = 100_000)
     _clear_caps_cache()
@@ -733,8 +714,7 @@ def test_probe_server_capabilities_gates_known_broken_dspark_prebuilt(tmp_path, 
 
 
 def test_dspark_release_gate_covers_the_whole_broken_window():
-    """Every prebuilt between the llama.cpp#26531 reshape regression and its #26577 fix
-    aborts on a DSpark load, not only the b10265 one that was first seen."""
+    """Prebuilts from the llama.cpp#26531 regression until its #26577 fix abort on DSpark load."""
     broken = LlamaCppBackend._dspark_release_is_broken
     assert broken("b10259-mix-abc1234") and broken("b10268-mix-abc1234")
     assert not broken("b10258-mix-abc1234")
@@ -787,7 +767,6 @@ def test_probe_server_capabilities_uses_binary_library_env(tmp_path, monkeypatch
 
 
 def _make_vendored_cuda_runtime(tmp_path: Path, runtime_line: str = "cuda13") -> tuple[Path, Path]:
-    """A prebuilt install tree plus the private CUDA runtime its marker selects."""
     binary_dir = tmp_path / "llama.cpp" / "build" / "bin"
     binary_dir.mkdir(parents = True)
     marker = binary_dir.parent.parent / "UNSLOTH_PREBUILT_INFO.json"
@@ -807,7 +786,6 @@ def _make_vendored_cuda_runtime(tmp_path: Path, runtime_line: str = "cuda13") ->
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "LD_LIBRARY_PATH is Linux-only")
 def test_llama_server_env_appends_vendored_cuda_runtime(tmp_path, monkeypatch):
-    """The private runtime lands on LD_LIBRARY_PATH, but behind every other source."""
     import utils.prebuilt.runtime_libs as runtime_libs
     from utils.llama_cpp_freshness import reset_caches
 
@@ -854,7 +832,6 @@ def test_llama_server_env_appends_vendored_cuda_runtime(tmp_path, monkeypatch):
 @_NEEDS_BASH
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "LD_LIBRARY_PATH is Linux-only")
 def test_llama_server_env_keeps_vendored_runtime_off_a_resolvable_runtime(tmp_path, monkeypatch):
-    """A runtime the loader already finds is never displaced by the private one."""
     import utils.prebuilt.runtime_libs as runtime_libs
     from utils.llama_cpp_freshness import reset_caches
 
@@ -1117,7 +1094,6 @@ def test_reasoning_budget_capability_gate_rejects_explicit_old_binary(
 
 
 def test_reasoning_budget_capability_gate_ignores_env_on_unprobeable_binary(monkeypatch):
-    """An unprobeable binary must not reject an env default the user never configured."""
     monkeypatch.setattr(
         LlamaCppBackend,
         "probe_server_capabilities",
@@ -1140,8 +1116,7 @@ def test_reasoning_budget_capability_gate_ignores_env_on_unprobeable_binary(monk
 
 
 def test_positive_budget_probe_drops_inherited_llama_env(monkeypatch):
-    """llama-server reads LLAMA_ARG_* before argv, so a stale inherited value fails its own
-    parse and would be recorded as the binary rejecting positive budgets."""
+    """llama-server reads LLAMA_ARG_* before argv, so a stale value would look like binary rejection."""
     import core.inference.llama_cpp as llama_cpp_module
 
     monkeypatch.setattr(
@@ -1573,6 +1548,22 @@ def test_partial_offload_stand_down_follows_the_draft_depth(decided_at, requeste
     assert _draft_n_max_matches(backend, requested) is expected_match
 
 
+@pytest.mark.parametrize(
+    ("decided_at", "requested", "expected_match"),
+    [(None, 1, False), (None, None, True), (2, 2, True), (2, 1, False)],
+)
+def test_gemma_cache_drafter_drop_follows_the_draft_depth(decided_at, requested, expected_match):
+    # The depth priced the drafter's reserve against the cache floor, so a new depth must replan.
+    backend = _mtp_backend(
+        _requested_spec_mode = "auto",
+        _speculative_type = None,
+        _spec_draft_n_max = decided_at,
+        _spec_fallback_reason = "drafter_moe_spill",
+        _spec_mtp_dropped_for_cache = True,
+    )
+    assert _draft_n_max_matches(backend, requested) is expected_match
+
+
 def test_already_in_target_state_draft_n_max_ignored_when_not_mtp():
     backend = _ngram_mod_backend(_requested_spec_mode = "ngram")
     assert _draft_n_max_matches(backend, 8, speculative_type = "ngram-mod")
@@ -1582,8 +1573,6 @@ def test_already_in_target_state_draft_n_max_ignored_when_not_mtp():
 
 
 def _patch_probe(monkeypatch, ngram_supported):
-    """Force probe_server_capabilities to a deterministic result so tests
-    don't depend on whatever llama-server is on PATH."""
     fake = {
         "found": True,
         "mtp_token": "draft-mtp",
@@ -1711,7 +1700,6 @@ def _resolver_backend(
     mtp_token = "draft-mtp",
     mtp_probe_inconclusive = False,
 ):
-    """Backend with a deterministic probe so the resolver is hermetic."""
     fake = {
         "found": True,
         "mtp_token": mtp_token,
@@ -1733,7 +1721,6 @@ def _resolver_backend(
 
 
 def _flags_dict(flags):
-    """Parses spec flags into a dict; a repeated flag keeps its last value (only --spec-type can repeat)."""
     out = {}
     i = 0
     while i < len(flags):
@@ -1858,7 +1845,7 @@ def test_forced_ngram_without_binary_support_skips_spec(monkeypatch):
     assert "--spec-type" not in flags
     assert backend.speculative_type is None
     assert backend.requested_spec_mode == "ngram"
-    # Recorded, or the reload comparator dedupes and an update never reaches the process.
+    # Unrecorded, the reload comparator dedupes and an update never reaches the process.
     assert backend._spec_fallback_reason == "binary_outdated"
 
 
@@ -1947,7 +1934,7 @@ def test_build_speculative_flags_dspark_requires_sidecar_and_leaves_fit_to_place
 def test_build_speculative_flags_dspark_default_depth_by_architecture(
     monkeypatch, tmp_path, architecture, requested, expected
 ):
-    # Inkling 2 drafts 2 by default; a requested depth and every other architecture are unchanged.
+    # Inkling 2 drafts 2 by default.
     backend = _resolver_backend(monkeypatch)
     backend._architecture = architecture
     sidecar = tmp_path / "dspark-model-Q8_0.gguf"
@@ -1981,7 +1968,6 @@ def test_build_speculative_flags_dspark_missing_sidecar_falls_back(monkeypatch):
 
 
 def test_build_speculative_flags_dspark_blames_the_binary_not_the_missing_sidecar(monkeypatch):
-    """A DSpark-incapable binary explains the missing sidecar; blame the binary, not drafter_not_found."""
     backend = _resolver_backend(monkeypatch)
     caps = LlamaCppBackend.probe_server_capabilities()
     caps["supports_dspark"] = False
@@ -2000,8 +1986,6 @@ def test_build_speculative_flags_dspark_blames_the_binary_not_the_missing_sideca
 
 
 def test_auto_defaults_to_dspark_when_a_sidecar_is_available(monkeypatch, tmp_path):
-    """DSpark beats every other Auto outcome for this architecture, and without it
-    these models fall through to --spec-default, i.e. no drafter at all."""
     backend = _resolver_backend(monkeypatch)
     sidecar = tmp_path / "dspark-DeepSeek-V4-Flash-0731-Q8_0.gguf"
     sidecar.write_bytes(b"draft")
@@ -2025,7 +2009,6 @@ def test_auto_defaults_to_dspark_when_a_sidecar_is_available(monkeypatch, tmp_pa
 
 
 def test_auto_keeps_mtp_for_a_separate_drafter_model(monkeypatch, tmp_path):
-    """gemma-4-12b-it ships an MTP drafter, no DSpark sidecar; DSpark must not intercept it."""
     backend = _resolver_backend(monkeypatch)
     drafter = tmp_path / "mtp-gemma-4-12b-it-Q8_0.gguf"
     drafter.write_bytes(b"draft")
@@ -2047,7 +2030,6 @@ def test_auto_keeps_mtp_for_a_separate_drafter_model(monkeypatch, tmp_path):
 
 
 def test_auto_keeps_embedded_mtp(monkeypatch):
-    """Qwen3.5-4B-MTP embeds its MTP head in the main GGUF, so Auto must still emit MTP."""
     backend = _resolver_backend(monkeypatch)
     backend._nextn_predict_layers = 1
     flags = backend._build_speculative_flags(
@@ -2100,9 +2082,7 @@ def test_embedded_mtp_ignores_discovered_root_sidecar(
 
 
 def test_auto_does_not_promote_dspark_on_a_binary_that_cannot_run_it(monkeypatch, tmp_path):
-    """_download_dspark still reports a cached sidecar an incapable binary cannot
-    launch. Promoting there would turn Auto's fallback into no speculation at all,
-    so the promotion is capability-gated and this model keeps its ngram-mod path."""
+    """An incapable binary still has the cached sidecar reported, so DSpark promotion is capability-gated."""
     backend = _resolver_backend(monkeypatch)
     monkeypatch.setattr(
         LlamaCppBackend,
@@ -2137,7 +2117,7 @@ def test_auto_does_not_promote_dspark_on_a_binary_that_cannot_run_it(monkeypatch
 
 
 def test_build_speculative_flags_dspark_engages_under_auto_fit(monkeypatch, tmp_path):
-    """--fit on is no blocker: the sidecar borrows target tensors, skips the reserve, and still loads."""
+    """Under --fit on, the sidecar borrows target tensors, skips the reserve, and still loads."""
     backend = _resolver_backend(monkeypatch)
     sidecar = tmp_path / "dspark-model-Q8_0.gguf"
     sidecar.write_bytes(b"draft")
@@ -2209,7 +2189,7 @@ def test_build_speculative_flags_mtp_token_missing_emits_spec_default(monkeypatc
 
 
 def test_forced_mtp_on_non_mtp_model_defaults_back(monkeypatch):
-    # llama-server aborts on draft-mtp without a head ("failed to measure MTP context memory").
+    # llama-server aborts on draft-mtp without a head.
     backend = _resolver_backend(monkeypatch)
     flags = backend._build_speculative_flags(
         speculative_type = "mtp",
@@ -2243,8 +2223,7 @@ def test_forced_mtp_ngram_on_non_mtp_model_keeps_ngram(monkeypatch):
     assert backend.requested_spec_mode == "mtp+ngram"
 
 
-# Auto drops embedded MTP for MLA models (kv_lora_rank set): llama.cpp's MLA MTP runs ~2x slower.
-# GLM-5.2's repo name lacks 'MTP'; its MTP signal is metadata-only.
+# Auto drops embedded MTP for MLA models (kv_lora_rank set): llama.cpp's MLA MTP is slower.
 _GLM_MLA_MODEL = "unsloth/GLM-5.2-GGUF"
 
 
@@ -2255,7 +2234,6 @@ def _mla_resolver_backend(
     kv_lora_rank = 512,
     nextn = 1,
 ):
-    """Resolver backend posing as an embedded-MTP MLA model (kv_lora_rank set)."""
     backend = _resolver_backend(monkeypatch, ngram_supported = ngram_supported)
     backend._nextn_predict_layers = nextn
     backend._kv_lora_rank = kv_lora_rank
@@ -2425,6 +2403,9 @@ def test_read_gguf_metadata_captures_kv_lora_rank(tmp_path):
         extra_uint32 = {
             "glm-dsa.block_count": 4,
             "glm-dsa.attention.kv_lora_rank": 512,
+            # Both MLA head lengths must be present: since #24377 a rank alone is priced as plain K/V.
+            "glm-dsa.attention.key_length_mla": 192,
+            "glm-dsa.attention.value_length_mla": 128,
         },
     )
     backend = LlamaCppBackend()
@@ -2487,7 +2468,7 @@ def test_auto_glm5next_keeps_draft_mtp(monkeypatch):
 
 
 def test_auto_glm5next_hyphenated_arch_keeps_draft_mtp(monkeypatch):
-    # The upstream "glm5-next" name, as the rewritten GLM-5.3-Flash shards carry it.
+    # "glm5-next" is the upstream name, as rewritten GLM-5.3-Flash shards carry it.
     backend = _mla_resolver_backend(monkeypatch)
     backend._architecture = "glm5-next"
     flags = backend._build_speculative_flags(
@@ -2877,7 +2858,6 @@ def test_already_in_target_state_retries_after_hf_drafter_not_found():
 
 
 def _binary_fallback_kwargs():
-    """An Auto request for the model the fallen-back server is already running."""
     return dict(
         model_identifier = "unsloth/Muse-Glimmer-30B-GGUF",
         hf_variant = "Q4_K_M",
@@ -2892,7 +2872,6 @@ def _binary_fallback_kwargs():
 
 
 def _stood_down_backend(**overrides):
-    """Live server that dropped its drafter because the binary could not run it."""
     state = dict(
         _model_identifier = "unsloth/Muse-Glimmer-30B-GGUF",
         _speculative_type = "default",
@@ -2925,7 +2904,6 @@ def test_already_in_target_state_reloads_once_the_binary_can_run_the_drafter(
 
 @pytest.mark.parametrize("kind", ["dflash", "dspark", "mtp"])
 def test_already_in_target_state_keeps_deduping_while_the_binary_still_cannot(monkeypatch, kind):
-    """Unchanged target: the healthy drafterless server is left alone, not reloaded in a loop."""
     _fake_caps(
         monkeypatch,
         supports_dflash = False,
@@ -2937,18 +2915,14 @@ def test_already_in_target_state_keeps_deduping_while_the_binary_still_cannot(mo
 
 
 def test_already_in_target_state_asks_about_the_drafter_that_actually_stood_down(monkeypatch):
-    """Every kind records the same "binary_no_mtp", so a check keyed on the reason
-    alone would read a DSpark stand-down as answered by any build carrying MTP -- and
-    tear down a healthy server on every Apply for a capability it never gained."""
+    """All kinds record "binary_no_mtp", so the check must use the drafter kind, not only the reason."""
     _fake_caps(monkeypatch, supports_mtp = True, supports_dspark = False, supports_dflash = False)
     backend = _stood_down_backend(_spec_drafter_kind = "dspark")
     assert _matches(backend, **_binary_fallback_kwargs()) is True
 
 
 def test_already_in_target_state_never_reprobes_a_binary_nothing_has_touched(tmp_path, monkeypatch):
-    """The steady state, and the reason it has to be cheap: this runs on every Apply,
-    while the probe behind it spawns `llama-server --help` on a cold cache -- and the
-    cache is cold exactly when the binary was just replaced."""
+    """Runs on every Apply, and a cold-cache probe spawns `llama-server --help`, so it must stay cheap."""
     binary = tmp_path / "llama-server"
     binary.write_bytes(b"unchanged build")
     monkeypatch.setattr(
@@ -2968,9 +2942,7 @@ def test_already_in_target_state_never_reprobes_a_binary_nothing_has_touched(tmp
 
 
 def test_already_in_target_state_sits_out_an_install_still_in_flight(tmp_path, monkeypatch):
-    """An update is not atomic, and mid-install the binary is unreadable. Reading that
-    as "a different build is installed" would tear the server down for a file that is
-    not there yet, and the reload would kill the process before finding that out."""
+    """Mid-install the binary is unreadable; that must not count as a new build and tear the server down."""
     binary = tmp_path / "llama-server"
     binary.write_bytes(b"old build")
     monkeypatch.setattr(
@@ -2992,9 +2964,7 @@ def test_already_in_target_state_sits_out_an_install_still_in_flight(tmp_path, m
 def test_already_in_target_state_reloads_when_the_crashed_binary_was_replaced(
     tmp_path, monkeypatch
 ):
-    """A binary_outdated stand-down comes from a launch that died on an architecture
-    the build did not know, and no --help flag advertises those, so this one has to
-    compare the file itself."""
+    """No --help flag advertises architectures, so binary_outdated must compare the file itself."""
     binary = tmp_path / "llama-server"
     binary.write_bytes(b"old build")
     _pin_mtime(binary, nanos = 100_000)
@@ -3010,14 +2980,14 @@ def test_already_in_target_state_reloads_when_the_crashed_binary_was_replaced(
     backend._launch_binary_revision = LlamaCppBackend._binary_revision(str(binary))
     assert _matches(backend, **_binary_fallback_kwargs()) is True
 
-    # Same path, size, and second: an update landing right after the crash.
+    # Same path, size and second: only the sub-second mtime differs.
     binary.write_bytes(b"new build")
     _pin_mtime(binary, nanos = 900_000)
     assert _matches(backend, **_binary_fallback_kwargs()) is False
 
 
 def test_diffusion_load_clears_the_previous_models_spec_fallback():
-    """Diffusion returns early past _build_speculative_flags, which alone clears a stale stand-down."""
+    """Diffusion returns before _build_speculative_flags, which alone clears a stale stand-down."""
     src = inspect.getsource(LlamaCppBackend.load_model)
     diffusion = src.find("if self._is_diffusion:")
     assert diffusion != -1
@@ -3030,7 +3000,7 @@ def test_diffusion_load_clears_the_previous_models_spec_fallback():
 
 
 def test_already_in_target_state_settles_a_dflash_listing_that_never_answered():
-    """A permanent listing error never sets _dflash_retry_needed, so it must not trigger a relaunch."""
+    """A permanent listing error never sets _dflash_retry_needed, so it must not relaunch."""
     backend = _mtp_backend_default(
         _model_identifier = "unsloth/Muse-Glimmer-30B-GGUF",
         _gguf_path = None,
@@ -3043,8 +3013,7 @@ def test_already_in_target_state_settles_a_dflash_listing_that_never_answered():
 
 
 def test_already_in_target_state_reloads_after_a_dflash_fetch_that_dropped():
-    """Under Auto a lost sidecar leaves no fallback reason at all -- the promotion
-    never ran -- so the flag is the only thing that can ask for one more attempt."""
+    """Under Auto a lost sidecar leaves no fallback reason, so only the retry flag can trigger a reload."""
     backend = _mtp_backend_default(
         _model_identifier = "unsloth/Muse-Glimmer-30B-GGUF",
         _gguf_path = None,
@@ -3070,9 +3039,7 @@ _LEGACY_DRAFT_NGL_HELP = """usage: llama-server [options]
 
 @_NEEDS_BASH
 def test_probe_reports_the_draft_ngl_alias_the_build_actually_has(tmp_path):
-    """--spec-draft-ngl only exists from llama.cpp b8955, so a plain "yes" for either
-    alias would make the paravirtual drafter pin emit a name an older build does not
-    know and the server would refuse to start."""
+    """--spec-draft-ngl exists only from llama.cpp b8955; older servers refuse to start with it."""
     modern = _make_fake_llama_server(tmp_path / "modern", _MODERN_DRAFT_NGL_HELP)
     _clear_caps_cache()
     assert LlamaCppBackend.probe_server_capabilities(str(modern))["spec_draft_ngl_flag"] == (
@@ -3088,7 +3055,6 @@ def test_probe_reports_the_draft_ngl_alias_the_build_actually_has(tmp_path):
 
 @_NEEDS_BASH
 def test_probe_reports_no_draft_ngl_flag_when_the_build_has_neither(tmp_path):
-    """The negative: without it the pin must be skipped, not guessed at."""
     neither = _make_fake_llama_server(tmp_path / "neither", "usage: llama-server\n\n--parallel N\n")
     _clear_caps_cache()
     assert LlamaCppBackend.probe_server_capabilities(str(neither))["spec_draft_ngl_flag"] is None
@@ -3096,7 +3062,7 @@ def test_probe_reports_no_draft_ngl_flag_when_the_build_has_neither(tmp_path):
 
 @_NEEDS_BASH
 def test_a_code_integrity_block_escalates_the_retry_window(tmp_path, monkeypatch):
-    """Only a confirmed block doubles the wait; Windows reports it as a subprocess.run NTSTATUS return."""
+    """Windows reports a code-integrity block as an NTSTATUS return code from subprocess.run."""
     import types as _types
 
     fake = _make_fake_llama_server(
@@ -3133,8 +3099,7 @@ def test_a_code_integrity_block_escalates_the_retry_window(tmp_path, monkeypatch
 
 @_NEEDS_BASH
 def test_inconclusive_probe_retries_after_a_bounded_cache_window(tmp_path, monkeypatch):
-    """A transient timeout may not be pinned for the whole process, while a
-    persistent failure may not make every capability caller wait again (#8317)."""
+    """A timeout must not be cached forever, nor make every caller wait again (#8317)."""
     fake = _make_fake_llama_server(
         tmp_path / "llama-server",
         "--spec-type none,draft-mtp,ngram-mod",
@@ -3182,7 +3147,6 @@ def test_inconclusive_probe_retries_after_a_bounded_cache_window(tmp_path, monke
 
 @_NEEDS_BASH
 def test_concurrent_timeout_cannot_overwrite_a_successful_probe(tmp_path, monkeypatch):
-    """A late, lower-confidence result may not replace a conclusive result."""
     import threading as _threading
 
     fake = _make_fake_llama_server(
@@ -3234,7 +3198,6 @@ def test_concurrent_timeout_cannot_overwrite_a_successful_probe(tmp_path, monkey
 
 @_NEEDS_BASH
 def test_a_conclusive_probe_is_never_expired_by_the_retry_window(tmp_path, monkeypatch):
-    """Only inconclusive probes expire; a conclusive one stays cached while the binary's mtime holds."""
     fake = _make_fake_llama_server(
         tmp_path / "llama-server",
         "--spec-type none,draft-mtp,ngram-mod",
@@ -3266,7 +3229,6 @@ def test_a_conclusive_probe_is_never_expired_by_the_retry_window(tmp_path, monke
 
 @_NEEDS_BASH
 def test_a_hanging_binary_is_probed_once_per_model_load(tmp_path, monkeypatch):
-    """A permanently hanging binary pays the --help timeout once per load, not once per capability call."""
     fake = _make_fake_llama_server(tmp_path / "llama-server", "--spec-type none,draft-mtp")
     _clear_caps_cache()
     now = [100.0]
@@ -3287,7 +3249,6 @@ def test_a_hanging_binary_is_probed_once_per_model_load(tmp_path, monkeypatch):
 
 @_NEEDS_BASH
 def test_a_missing_binary_is_not_cached_so_it_is_seen_as_soon_as_it_lands(tmp_path):
-    """The found:False return costs a stat, not a subprocess, so it stays uncached for late installs."""
     binary = tmp_path / "llama-server"
     _clear_caps_cache()
 
@@ -3302,8 +3263,7 @@ def test_a_missing_binary_is_not_cached_so_it_is_seen_as_soon_as_it_lands(tmp_pa
 
 
 def _inconclusive_fallback_backend():
-    """A backend that asked for MTP, got an inconclusive probe, and launched without
-    speculative decoding. _spec_fallback_reason stays None so the UI banner is suppressed."""
+    """_spec_fallback_reason stays None so the UI banner is suppressed."""
     return _mtp_backend_default(
         _spec_fallback_reason = None,
         _capability_probe_inconclusive = True,
@@ -3312,8 +3272,7 @@ def _inconclusive_fallback_backend():
 
 
 def _same_settings_apply():
-    """Reuse needs the fixture's own identifier, or the check refuses and the speculative branch
-    never runs."""
+    """Reuse needs the fixture's identifier, or the speculative branch never runs."""
     return dict(
         model_identifier = "unsloth/Qwen3.6-27B-MTP-GGUF",
         hf_variant = "Q4_K_M",
@@ -3341,7 +3300,6 @@ def _stub_found_caps(
     mtp_probe_inconclusive = False,
     **kwargs,
 ):
-    """_stub_caps for a binary whose probe found a conclusive answer."""
     return _stub_caps(*args, found = found, mtp_probe_inconclusive = mtp_probe_inconclusive, **kwargs)
 
 
@@ -3385,7 +3343,6 @@ def test_a_slot_clamp_from_an_inconclusive_probe_is_also_retried(monkeypatch):
 
 
 def test_the_probe_marker_is_committed_only_once_the_runtime_is_replaced():
-    """The probe marker is written only at launch commit; early exits leave the old server running."""
     source = inspect.getsource(mod)
     tree = ast.parse(source)
     load_model = next(
@@ -3443,7 +3400,7 @@ def test_a_diffusion_load_never_pays_for_the_capability_probe():
         for node in ast.walk(ast.parse(inspect.getsource(mod)))
         if isinstance(node, ast.FunctionDef) and node.name == "load_model"
     )
-    # In-load probes go through the _launch_caps helper, so count both it and direct calls.
+    # In-load probes go through the _launch_caps helper, so count it and direct calls.
     probe_calls = [
         node.lineno
         for node in ast.walk(load_model)
@@ -3492,7 +3449,7 @@ def test_a_diffusion_load_never_pays_for_the_capability_probe():
 
 
 def test_the_marker_comes_from_the_launch_snapshot_not_a_probe_after_startup():
-    """Marker comes from the launch snapshot; a later probe would let a degraded server dedupe forever."""
+    """A probe after startup would let a degraded server dedupe forever."""
     load_model = next(
         node
         for node in ast.walk(ast.parse(inspect.getsource(mod)))
@@ -3535,7 +3492,6 @@ def test_the_marker_comes_from_the_launch_snapshot_not_a_probe_after_startup():
 
 
 def test_a_later_successful_probe_cannot_erase_an_earlier_degrading_one():
-    """The marker must accumulate: a later successful probe must not erase an earlier slot clamp."""
     load_model = next(
         node
         for node in ast.walk(ast.parse(inspect.getsource(mod)))
@@ -3581,7 +3537,6 @@ def test_a_later_successful_probe_cannot_erase_an_earlier_degrading_one():
 
 
 def test_the_accumulator_latches_across_probes():
-    """Behavioural check of the same property, on a stand-in with the helper's shape."""
     state = {"inconclusive": False}
 
     def launch_caps(caps):
@@ -3595,7 +3550,6 @@ def test_the_accumulator_latches_across_probes():
 
 
 def test_the_dspark_pre_download_gate_latches_into_the_launch_accumulator():
-    """The DSpark pre-download gate's inconclusive probe must latch into the launch accumulator."""
     tree = ast.parse(inspect.getsource(mod))
     download = next(
         node
@@ -3637,7 +3591,6 @@ def test_the_dspark_pre_download_gate_latches_into_the_launch_accumulator():
 
 
 def test_the_dspark_gate_uses_the_probe_it_is_given():
-    """_download_dspark skips on the injected caps_probe verdict; the default serves direct callers."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     signature = inspect.signature(LlamaCppBackend._download_dspark)
@@ -3663,7 +3616,6 @@ def test_the_dspark_gate_uses_the_probe_it_is_given():
 
 
 def _write_head_only_drafter(path, *, with_token_embd: bool):
-    """A real GGUF the predicate will judge, so these exercise the actual verdict."""
     import numpy as np
     from gguf import GGUFWriter
 
@@ -3681,7 +3633,6 @@ def _write_head_only_drafter(path, *, with_token_embd: bool):
 
 
 def test_repairing_an_unloadable_drafter_in_place_reloads(tmp_path):
-    """Repairing a drafter in place must reload, since a path-only dedupe keeps the drafter-free server."""
     sidecar = _write_head_only_drafter(tmp_path / "mtp-model.gguf", with_token_embd = False)
     backend = _mtp_backend(
         _speculative_type = "ngram-mod",
@@ -3692,7 +3643,7 @@ def test_repairing_an_unloadable_drafter_in_place_reloads(tmp_path):
         _mtp_draft_suppressed_path = str(sidecar),
         _mtp_draft_suppressed_reason = "unloadable",
     )
-    # Still head-only: re-asking would drop it again, so a reload would buy nothing.
+    # Still head-only: a reload would drop the drafter again.
     assert _matches_mtp(backend, mtp_draft_path = str(sidecar), compare_mtp_draft = True) is True
 
     _write_head_only_drafter(tmp_path / "mtp-model.gguf", with_token_embd = True)
@@ -3700,7 +3651,6 @@ def test_repairing_an_unloadable_drafter_in_place_reloads(tmp_path):
 
 
 def test_repairing_a_paravirtually_suppressed_drafter_does_not_reload(tmp_path):
-    """A drafter dropped by the build itself must not reload; the same bytes would be dropped again."""
     sidecar = _write_head_only_drafter(tmp_path / "mtp-model.gguf", with_token_embd = True)
     backend = _mtp_backend(
         _speculative_type = "ngram-mod",

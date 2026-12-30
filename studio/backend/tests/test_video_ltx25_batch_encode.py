@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A batched LTX-2.5 render (``video_batch.per_row_encode``) encodes its clips' uncached prompts in one worker request:
-one denoiser lease and one encoder onload for the batch, each prompt still a batch-1 forward, so every row equals its
-solo encode. The render counts once (the first render never asks the worker to pin early). One-clip renders and the
-kill switch keep one request per clip."""
-
 from __future__ import annotations
 
 import queue
@@ -26,8 +21,6 @@ PROMPTS = ["a cat on a sofa", "a dog in the snow", "rain on a window", "a red ki
 
 
 class _Tokenizer:
-    """Characters as ids, left-padded to ``max_length`` (the worker sets ``padding_side``)."""
-
     padding_side = "right"
     pad_token = "<pad>"
     eos_token = "<eos>"
@@ -44,7 +37,7 @@ class _Tokenizer:
 
 
 def _model(width = 8):
-    """Gemma 4 layout in miniature, with attention across tokens so batch shape could matter."""
+    """Attention across tokens lets batch shape matter."""
 
     class Model(torch.nn.Module):
         def __init__(self):
@@ -99,8 +92,7 @@ def _host_only_to(real_to):
 
 
 class _Rig:
-    """The real client and the real worker loop (in a thread) on a simulated discrete card: every encode request
-    onloads the encoder whole (``_Onload.add``) and restores it, as a non-resident Low VRAM worker does."""
+    """Simulated discrete card: every request onloads the whole encoder and restores it."""
 
     def __init__(
         self,
@@ -176,7 +168,7 @@ class _Rig:
             return real_put(msg, *args, **kwargs)
 
         self.client._cmd, self.client._resp = SimpleNamespace(put = put), resp
-        # Embeddings land in the worker's config "_embed_host_bytes" probe; pre-answered (no file mapping here).
+        # Pre-answer the _embed_host_bytes probe: there is no file mapping here.
         config = dict(self.client.config, _embed_host_bytes = 0)
         self.thread = threading.Thread(
             target = worker.run_text_encoder_worker,
@@ -243,7 +235,6 @@ def rig(monkeypatch):
 
 
 def _solo(make, prompts, **kw):
-    """Each prompt's own one-clip render, each on a fresh load."""
     rows = []
     for prompt in prompts:
         r = make()
@@ -260,7 +251,6 @@ def test_a_batch_encodes_under_one_lease_one_onload_one_request(rig, size, with_
     assert r.restores == 1
     assert r.requests[0]["rows"] is True and r.requests[0]["prompts"] == PROMPTS[:size]
     assert out[0].shape[0] == size and out[2] is None
-    # The client's cache is back to its size once the batch has read its rows.
     assert len(r.client._cache) == v25.Ltx25TextEncoderClient._CACHE_ENTRIES and r.client._hold == 0
 
 
@@ -289,7 +279,6 @@ def test_the_first_batched_render_counts_once_and_never_pins_early(rig):
     r.batched(PROMPTS)
     assert r.client.renders == 1
     assert [m["pin_host"] for m in r.requests] == [False] and r.pins == []
-    # The next render (new prompts) is the second: its request may pin.
     r.batched(["a boat", "a bird"])
     assert r.client.renders == 2 and r.requests[-1]["pin_host"] is True
 
@@ -299,7 +288,6 @@ def test_prompts_the_caches_hold_skip_the_worker(rig):
     r.encode(PROMPTS[1])
     before = r.counts()
     out = r.batched(PROMPTS)
-    # The prompt cache answers clip 1; the other three share one request.
     assert r.requests[-1]["prompts"] == [PROMPTS[0]] + PROMPTS[2:]
     assert {k: r.counts()[k] - before[k] for k in before} == {
         "leases": 1,
@@ -310,6 +298,61 @@ def test_prompts_the_caches_hold_skip_the_worker(rig):
     out2 = r.batched(PROMPTS)
     assert r.counts() == again
     assert torch.equal(out[0], out2[0]) and torch.equal(out[1], out2[1])
+
+
+def test_repeat_four_short_prompts_fit_as_compact_rows(rig, monkeypatch):
+    r = rig()
+    store = prompt_cache.cache_for(r.pipe)
+    store.budget = 1024
+    prompts = ["a", "bb", "ccc", "dddd"]
+    first = r.batched(prompts)
+    before = r.counts()
+    assert len(r.client._cache) == 2 and r.client._hold == 0
+    again = r.batched(prompts)
+    assert r.counts() == before
+    assert 0 < store.bytes <= store.budget
+    assert torch.equal(first[0], again[0]) and torch.equal(first[1], again[1])
+    assert not r.client.cached(["a"], MAX_LEN - 1)
+    assert not r.client.cached(["a"], MAX_LEN, compact = False)
+    with monkeypatch.context() as m:
+        m.setattr(prompt_cache, "_idle_race_render", lambda: True)
+        assert not r.client.cached(["a"], MAX_LEN)
+    with prompt_cache.fresh_encodes():
+        assert not r.client.cached(["a"], MAX_LEN)
+    again[0].zero_()
+    assert torch.equal(r.encode("a")[0], first[0][:1])
+    assert r.client.cached(["ccc"], MAX_LEN)
+    store.clear()
+    assert not r.client.cached(["ccc"], MAX_LEN)
+
+
+def test_compact_overflow_respects_budget_and_lru(rig, monkeypatch):
+    r = rig()
+    store = prompt_cache.cache_for(r.pipe)
+    store.budget = 400
+    r.batched(["a", "bb", "ccc", "dddd"])
+    assert not r.client.cached(["a"], MAX_LEN)
+    assert r.client.cached(["bb"], MAX_LEN)
+    assert store.bytes <= 400
+    assert r.client.cached(["ccc"], MAX_LEN) and r.client.cached(["dddd"], MAX_LEN)
+    before = len(r.requests)
+    r.batched(["a", "bb", "ccc", "dddd"])
+    assert [msg["prompts"] for msg in r.requests[before:]] == [["a"]]
+    assert r.client._hold == 0 and len(r.client._cache) == 2 and store.bytes <= 400
+
+
+def test_promoting_a_cfg_positive_keeps_the_probed_negative(rig):
+    r = rig()
+    store = prompt_cache.cache_for(r.pipe)
+    # Rows: a 224, bb 352, ccc 480 bytes. a + bb fit; bb + ccc do not.
+    store.budget = 700
+    first = r.batched(["a", "bb", "ccc", "dddd"])
+    assert r.client.cached(["a"], MAX_LEN) and r.client.cached(["bb"], MAX_LEN)
+    before = r.counts()
+    out = r.encode("a", cfg = True, negative = "bb")
+    assert r.counts() == before
+    assert torch.equal(out[0], first[0][:1]) and torch.equal(out[2], first[0][1:2])
+    assert r.client._hold == 0 and len(r.client._cache) == 2 and store.bytes <= 700
 
 
 def test_duplicate_prompts_encode_once(rig):
@@ -391,3 +434,96 @@ def test_an_encoder_without_the_batch_pass_keeps_one_call_per_clip():
     with video_batch.per_row_encode(pipe):
         pipe.encode_prompt(prompt = ["ab", "abc"], negative_prompt = None)
     assert seen == ["ab", "abc"]
+
+
+@pytest.mark.parametrize("indices", [(2, 0), (2, 0, 1, 2)])
+def test_single_miss_does_not_evict_later_batch_hits(rig, indices):
+    r = rig(with_prompt_cache = False)
+    warm = [r.encode(p) for p in PROMPTS[:2]]
+    before = r.counts()
+    got = r.batched([PROMPTS[i] for i in indices])
+    assert {k: r.counts()[k] - before[k] for k in before} == {
+        "leases": 1,
+        "onloads": 1,
+        "requests": 1,
+    }
+    assert r.requests[-1]["prompts"] == [PROMPTS[2]] and "rows" not in r.requests[-1]
+    assert r.client._hold == 0 and len(r.client._cache) == 2
+    assert r.client.renders == 3 and r.leases == r.restores
+    warm.append(rig(with_prompt_cache = False).encode(PROMPTS[2]))
+    for k in (0, 1):
+        assert torch.equal(got[k], torch.cat([warm[i][k] for i in indices]))
+
+
+@pytest.mark.parametrize("size", [1, 4])
+def test_low_shm_replies_preserve_solo_and_batch_rows(rig, monkeypatch, size):
+    from multiprocessing.reduction import ForkingPickler
+
+    if worker.sys.platform != "linux":
+        pytest.skip(
+            "the /dev/shm guard only runs on Linux, where torch shares CPU tensors via shm_open"
+        )
+    r = rig(with_prompt_cache = False)
+    prompts = PROMPTS[:size]
+
+    def render():
+        return r.batched(prompts) if size > 1 else r.encode(prompts[0])
+
+    fs = SimpleNamespace(f_frsize = 4096, f_bavail = 4 if size > 1 else 1)
+    monkeypatch.setattr(
+        worker,
+        "os",
+        SimpleNamespace(environ = worker.os.environ, statvfs = lambda path: fs),
+    )
+    messages = []
+    put = r.client._resp.put
+
+    def send(msg):
+        messages.append(msg["type"])
+        if msg["type"] == "conditioning_bytes" or "inline_rows" in msg:
+            msg = ForkingPickler.loads(ForkingPickler.dumps(msg))
+        put(msg)
+
+    monkeypatch.setattr(r.client._resp, "put", send)
+    monkeypatch.setenv("UNSLOTH_LTX25_SHM_GUARD", "0")
+    expected = render()
+    assert messages == ["embeds"]
+    messages.clear()
+    r.client._cache.clear()
+    monkeypatch.delenv("UNSLOTH_LTX25_SHM_GUARD")
+    got = render()
+    assert messages == ["conditioning_bytes"] * (2 * size) + ["embeds"]
+    for left, right in zip(expected, got):
+        assert (left is right is None) or torch.equal(left, right)
+    fs.f_bavail = 1024
+    messages.clear()
+    r.client._cache.clear()
+    render()
+    assert messages == ["embeds"]
+
+
+def test_conditioning_chunks_skip_abandoned_reply_and_check_completeness():
+    q = queue.Queue()
+    client = SimpleNamespace(_resp = q)
+    x = torch.arange(257 * 8192, dtype = torch.int32).to(torch.bfloat16).reshape(257, 8192)
+    mask = torch.ones(1, 257, dtype = torch.long)
+
+    def send(seq):
+        worker._send_inline(q, {"id": seq, "type": "embeds"}, [(x, mask)])
+
+    send(1)
+    q.get()
+    send(2)
+    read = v25.Ltx25TextEncoderClient._get
+    msg = read(client, None, "test", request_id = 2)
+    assert msg["id"] == 2 and torch.equal(msg["embeds"], x) and torch.equal(msg["mask"], mask)
+    send(3)
+    q.get()
+    with pytest.raises(v25.TextEncoderWorkerError, match = "Out-of-order"):
+        read(client, None, "test", request_id = 3)
+    send(4)
+    q.put({"id": 5, "type": "embeds", "inline_rows": 0})
+    with pytest.raises(v25.TextEncoderWorkerError, match = "Incomplete"):
+        read(client, None, "test", request_id = 5)
+    worker._send_inline(q, {"id": 6, "type": "embeds"}, [(x[:0], mask)])
+    assert torch.equal(read(client, None, "test", request_id = 6)["embeds"], x[:0])

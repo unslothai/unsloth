@@ -28,7 +28,6 @@ function readme(status: (url: string) => number) {
   return { api, urls };
 }
 
-// FastFlowLM pins some NPU repos to a branch whose card differs from main's.
 test("a README pinned to a revision is read from that revision only", async () => {
   const r = readme(() => 200);
   const fetched = await r.api.fetchReadme(

@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { enText } from "./helpers/en-text.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const panel = readFileSync(
@@ -31,13 +32,17 @@ test("the far-right slider position is Auto, a full bar", () => {
   assert.match(panelCode, /const toSlider = \(v: number\) => \(v === 0 \? max : v\);/);
   assert.match(panelCode, /const isMaxPosition = \(v: number\) => v > max - CONTEXT_SLIDER_STEP;/);
   assert.match(panelCode, /customContextLength: v === 0 \? null : v/);
-  assert.match(panelCode, /displayValue=\{isAuto \? "Auto" : undefined\}/);
+  assert.match(
+    panelCode,
+    /displayValue=\{isAuto \? t\("modelConfigPage\.common\.auto"\) : undefined\}\s*formatValue=\{formatCount\}/,
+  );
+  assert.equal(enText("modelConfigPage.common.auto"), "Auto");
 });
 
 test("moving left or typing a number creates a custom context", () => {
   assert.match(
     panelCode,
-    /onChange=\{\(v\) => update\(\{ customContextLength: v === 0 \? null : v \}\)\}/,
+    /onChange=\{\(v\) => update\(\{ customContextLength: v === 0 \? null : v, maxSeqLength: null \}\) \}/,
   );
   assert.match(
     panelCode,
@@ -45,14 +50,13 @@ test("moving left or typing a number creates a custom context", () => {
   );
   assert.match(
     panelCode,
-    /<NumericValueInput ref=\{inputRef\} value=\{isAuto \? \(autoValue \?\? 0\) : shown\} min=\{min\} max=\{max\} step=\{1\} onChange=\{onChange\} displayValue=\{isAuto \? "Auto" : undefined\} emptyOnFocus=\{isAuto && autoValue == null\} placeholder=\{isAuto \? "Auto" : undefined\}/,
+    /<NumericValueInput ref=\{inputRef\} value=\{isAuto \? \(autoValue \?\? 0\) : shown\} min=\{min\} max=\{max\} step=\{1\} onChange=\{onChange\} displayValue=\{isAuto \? t\("modelConfigPage\.common\.auto"\) : undefined\} formatValue=\{formatCount\} emptyOnFocus=\{isAuto && autoValue == null\} placeholder=\{isAuto \? t\("modelConfigPage\.common\.auto"\) : undefined\}/,
   );
   assert.doesNotMatch(panelCode, /ariaLabel="Context length mode"/);
 });
 
 test("the Auto number editor opens at the fitted context, never a guessed one", () => {
-  // A loaded GGUF's fitted context seeds the editor; before a load the backend has not
-  // planned Auto yet, so focusing must not turn "Auto" into a fixed fallback like 8192.
+  // Before a load Auto is unplanned, so focusing must not turn it into a fixed number.
   assert.match(
     panelCode,
     /autoValue=\{ activeLoadedContext != null \? Math\.min\(Math\.max\(activeLoadedContext, minContext\), maxContext\) : null \}/,
@@ -92,7 +96,15 @@ test("an unplanned Auto editor focuses empty with an Auto placeholder", () => {
 test("the existing info hint owns the mode explanation and fitted result", () => {
   assert.match(
     panelCode,
-    /<InfoHint> The model&apos;s context window\. Auto \(a full bar\) picks one that fits[\s\S]*the reset button returns to it\. A number requests an exact context window,[\s\S]*Auto currently selected \$\{activeLoadedContext\.toLocaleString\(\)\} tokens\.[\s\S]*<\/InfoHint>/,
+    /<InfoHint> \{t\("modelConfigPage\.context\.ggufHint", \{ max: max\.toLocaleString\(\) \}\)\}[\s\S]*t\("modelConfigPage\.context\.autoSelected", \{ tokens: activeLoadedContext\.toLocaleString\(\) \}\)[\s\S]*<\/InfoHint>/,
+  );
+  assert.match(
+    enText("modelConfigPage.context.ggufHint"),
+    /^The model's context window\. Auto \(a full bar\) picks one that fits[\s\S]*the reset button returns to it\. A number requests an exact context window,/,
+  );
+  assert.equal(
+    enText("modelConfigPage.context.autoSelected", { tokens: "8,192" }),
+    "Auto currently selected 8,192 tokens.",
   );
   assert.match(
     panelCode,
@@ -116,8 +128,9 @@ test("once a number is set, the far right is the real maximum and only reset ret
   );
   assert.match(
     panelCode,
-    /const reset = isAuto \? null : \( <button type="button" onClick=\{\(\) => onChange\(0\)\}[^>]*aria-label="Reset context to Auto"/,
+    /const reset = isAuto \? null : \( <button type="button" onClick=\{\(\) => onChange\(0\)\}[^>]*aria-label=\{t\("modelConfigPage\.context\.resetAria"\)\}/,
   );
+  assert.equal(enText("modelConfigPage.context.resetAria"), "Reset context to Auto");
 });
 
 test("the sidebar puts the context reset beside the number; the picker keeps it by the label", () => {
@@ -129,7 +142,7 @@ test("the sidebar puts the context reset beside the number; the picker keeps it 
 test("the context slider's left gap counts from the label text, with a tighter right gap", () => {
   assert.match(
     panelCode,
-    /const label = \( \/\/ .*? <div className="relative flex shrink-0 items-center"> <span className=\{LABEL_CLASS\}>Context<\/span> <span className="absolute left-full ml-1\.5 flex items-center gap-1">/,
+    /const label = \( \/\/ .*? <div className="relative flex shrink-0 items-center"> <span className=\{LABEL_CLASS\}>\{t\("modelConfigPage\.context\.label"\)\}<\/span> <span className="absolute left-full ml-1\.5 flex items-center gap-1">/,
   );
   assert.match(
     panelCode,
@@ -137,8 +150,9 @@ test("the context slider's left gap counts from the label text, with a tighter r
   );
   assert.match(
     panelCode,
-    /className=\{stacked \? undefined : "ml-12 mr-7 min-w-0 flex-1"\} aria-label="Context"/,
+    /className=\{stacked \? undefined : "ml-12 mr-7 min-w-0 flex-1"\} aria-label=\{t\("modelConfigPage\.context\.label"\)\}/,
   );
+  assert.equal(enText("modelConfigPage.context.label"), "Context");
 });
 
 test("the Run settings sidebar puts the context slider on its own row", () => {

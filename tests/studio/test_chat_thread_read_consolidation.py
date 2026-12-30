@@ -9,7 +9,6 @@ ADAPTER = REPO / "studio/frontend/src/features/chat/api/chat-adapter.ts"
 
 
 def squash(text: str) -> str:
-    """Drop whitespace so reformatting chat-adapter.ts cannot break these checks."""
     return "".join(text.split())
 
 
@@ -25,7 +24,7 @@ def test_chat_run_reuses_one_thread_metadata_read() -> None:
     assert squash("const thread = await getStoredChatThread(resolvedThreadId);") in run
     assert squash("getStoredChatThread(resolvedThreadId).catch(() => undefined)") not in run
 
-    # The first shared read must follow the model-ready wait so a chat moved mid-load is seen.
+    # The first shared read follows the model-ready wait to see a chat moved mid-load.
     model_ready_boundary = run.index(
         squash("      const liveRuntime = useChatRuntimeStore.getState();")
     )

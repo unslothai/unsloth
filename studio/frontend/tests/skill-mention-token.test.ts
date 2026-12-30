@@ -9,6 +9,8 @@ import {
   mentionableSkills,
   rankMentionSkills,
   replaceMentionToken,
+  skillMentionText,
+  withWord,
 } from "../src/components/assistant-ui/skill-mention-token.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -52,18 +54,12 @@ test("replacing the token keeps one space after the mention and puts the caret p
   );
 });
 
-test("both composers replace the whole token", () => {
+test("the textarea picker replaces the whole token", () => {
   const mentions = readSrc("components/assistant-ui/skill-mention-token.ts");
   assert.match(mentions, /const tail = \/\^\[a-z0-9-\]\*\/i\.exec\(text\.slice\(caret\)\)/);
-  const popover = readSrc("components/assistant-ui/skill-mentions.tsx");
-  assert.match(popover, /const next = mentionTokenAt\(nextText, caret\);/);
-  assert.match(popover, /const next = replaceMentionToken\(text, range, directive\);/);
-  assert.match(
-    popover,
-    /registerSelectItemOverride\(\(item\) => \{\n\s*const input = document\.activeElement;\n\s*if \(!\(input instanceof HTMLTextAreaElement\)\) return false;/,
-  );
-  assert.match(popover, /aui\.composer\(\)\.setText\(next\.text\);\n\s*setCursorPosition\(next\.caret\);/);
-  assert.match(popover, /<MentionTokenReplacer \/>/);
+  const picker = readSrc("components/assistant-ui/skill-mentions.tsx");
+  assert.match(picker, /const next = mentionTokenAt\(nextText, caret\);/);
+  assert.match(picker, /const next = replaceMentionToken\(text, range, directive\);/);
 });
 
 const skill = (name: string, description = "", extra = {}) => ({
@@ -127,8 +123,51 @@ test("picking a suggestion inserts the exact token the send path resolves", () =
   assert.equal(next.caret, next.text.length);
 });
 
-test("both composers share the ranked filter", () => {
-  const popover = readSrc("components/assistant-ui/skill-mentions.tsx");
-  assert.equal(popover.match(/rankMentionSkills\(/g)?.length, 2);
-  assert.equal(popover.match(/mentionableSkills\(skills\)/g)?.length, 2);
+test("the textarea picker and the + menu share the ranked filter; the + menu also finds skills that are off", () => {
+  for (const file of ["components/assistant-ui/skill-mentions.tsx", "components/assistant-ui/plus-menu-skills.tsx"]) {
+    assert.match(readSrc(file), /rankMentionSkills\(/, file);
+  }
+  assert.match(readSrc("components/assistant-ui/skill-mentions.tsx"), /mentionableSkills\(/);
+  const plus = readSrc("components/assistant-ui/plus-menu-skills.tsx");
+  assert.doesNotMatch(plus, /mentionableSkills/);
+  assert.match(plus, /const usable = skills\.filter\(\(skill\) => skill\.valid && !skill\.shadowed && skill\.user_invocable !== false\);/);
+});
+
+test("a skill picked in the + menu lands as @name, spaced off the draft", () => {
+  assert.equal(skillMentionText("", "calc"), "@calc ");
+  assert.equal(skillMentionText("use", "calc"), "use @calc ");
+  assert.equal(skillMentionText("use ", "calc"), "use @calc ");
+});
+
+test("tapState updates require flushResourcesSync before a synchronous skillMentionText read sees the restored draft", async () => {
+  delete (globalThis as { MessageChannel?: unknown }).MessageChannel;
+  const { createResourceRoot, flushResourcesSync, resource, tapState } = await import(
+    "../node_modules/@assistant-ui/tap/dist/index.js"
+  );
+  const ComposerDraft = resource(() => {
+    const [value, setValue] = tapState("@dra");
+    return { value, setValue };
+  });
+  const root = createResourceRoot();
+  try {
+    type Sub = { getValue: () => { value: string; setValue: (next: string) => void } };
+    const sub = flushResourcesSync(() => root.render(ComposerDraft())) as Sub;
+    assert.equal(sub.getValue().value, "@dra");
+
+    sub.getValue().setValue("");
+    assert.equal(sub.getValue().value, "@dra");
+    assert.equal(skillMentionText(sub.getValue().value, "draft-1"), "@dra @draft-1 ");
+
+    flushResourcesSync(() => sub.getValue().setValue("@dra"));
+    flushResourcesSync(() => sub.getValue().setValue(""));
+    assert.equal(sub.getValue().value, "");
+    assert.equal(skillMentionText(sub.getValue().value, "draft-1"), "@draft-1 ");
+  } finally {
+    root.unmount();
+  }
+});
+
+test("a picked project file reads as the next word of the draft", () => {
+  for (const draft of ["Compare", "Compare "]) assert.equal(withWord(draft, "a.py"), "Compare a.py ");
+  assert.equal(withWord("", "a.py"), "a.py ");
 });

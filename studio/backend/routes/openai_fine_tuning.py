@@ -23,15 +23,23 @@ from pathlib import Path
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
+from auth.policy import permission_granted, require_permission
 from hub.services.datasets import local as local_datasets
 from hub.utils.host_paths import host_paths_visible, redact_host_paths, redact_paths_in_text
 from loggers import get_logger
 from models.training import TrainingStartRequest
 from storage.studio_db import get_connection, get_run, list_runs
-from utils.account_context import AccountContext, arun_as, current_account, current_account_id
+from utils.account_context import (
+    AccountContext,
+    arun_as,
+    current_account,
+    current_account_id,
+    run_as,
+)
+from utils.lazy_model import BaseModel
 from utils.training_runs import drop_non_finite
 
 logger = get_logger(__name__)
@@ -707,7 +715,11 @@ def _batchable(request: TrainingStartRequest) -> bool:
         and not (request.resume_from_checkpoint or request.start_request_id)
         and not (request.local_eval_datasets or evaluation_enabled(request.eval_steps))
         and request.lora_dropout == 0
-        and not (request.use_dora or request.use_loftq)
+        and not (request.use_dora or request.use_loftq or request.use_pissa)
+        # The shared multi-LoRA trainer builds one optimizer at learning_rate for every adapter.
+        and request.loraplus_lr_ratio is None
+        # The shared multi-LoRA trainer is supervised; a GRPO run trains on its own.
+        and request.rl_method is None
         and request.lora_base_precision == "default"
         and request.qat_scheme is None
         and request.full_finetuning_precision == "default"
@@ -716,7 +728,15 @@ def _batchable(request: TrainingStartRequest) -> bool:
         )
         and request.lr_scheduler_type != "reduce_lr_on_plateau"
         and not request.offload_layers
-        and not (request.offload_optimizer_state or request.async_checkpoint)
+        and not (
+            request.offload_optimizer_state
+            or request.async_checkpoint
+            or request.nvtx_ranges
+            or request.fp8_experts_keep_sm80
+        )
+        # The shared multi-LoRA trainer has no label smoothing, NEFTune or CUDA graph switch.
+        and not (request.label_smoothing_factor or request.neftune_noise_alpha)
+        and request.block_cuda_graphs == "auto"
         and not (
             request.is_dataset_image
             or request.is_dataset_audio
@@ -887,7 +907,10 @@ def _finish(
 
 def _account_still_active(account: AccountContext) -> bool:
     from core.training.account_jobs import job_accounts
-    return account.is_owner or any(live.account_id == account.account_id for live in job_accounts())
+    return account.is_owner or (
+        any(live.account_id == account.account_id for live in job_accounts())
+        and run_as(account, permission_granted, "training")
+    )
 
 
 async def _start_queued(entry: _Queued) -> bool:
@@ -1121,7 +1144,7 @@ async def _cancel_run(run_id: str, current_subject: str) -> Any:
     return stopped
 
 
-@router.post("/fine_tuning/jobs")
+@router.post("/fine_tuning/jobs", dependencies = [Depends(require_permission("training"))])
 async def create_fine_tuning_job(
     body: FineTuningJobCreate,
     current_subject: str = Depends(get_current_subject),
@@ -1204,9 +1227,7 @@ def _run_created(run: dict[str, Any]) -> int:
 def _ordered_jobs(
     pending: list[dict[str, Any]], live: dict[str, dict[str, Any]]
 ) -> Iterator[tuple[dict[str, Any], bool]]:
-    # Newest created first, ties by persisted ns stamp then public id, so places hold across
-    # restarts; history is newest start first and no job starts before it is created, so a buffered
-    # row created after the current start is final.
+    # Newest first; history is by start time, so a buffered row created after the current run's start is final.
     def item(created_at: int, public_id: str, seq: int, row: dict[str, Any], is_run: bool):
         return (-created_at, -_ALIAS_CREATED_NS.get(public_id, 0), public_id, seq), row, is_run
 

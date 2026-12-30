@@ -68,6 +68,7 @@ test("the mounted monitor reflects a mode change made in Settings", async () => 
         },
       },
       "react/jsx-runtime": stubJsxRuntime(),
+      "@/components/ui/button": { Button: "button" },
       "@/components/ui/switch": { Switch: "switch" },
       "@/features/auth": { useIsAccountOwner: () => true },
       "@/features/chat": {
@@ -83,7 +84,8 @@ test("the mounted monitor reflects a mode change made in Settings", async () => 
       "@/features/settings/components/model-auto-switch-section": {},
       "@/features/settings/components/settings-row": { CompactRowsContext: { Provider: "provider" } },
       "@/lib/utils": { cn: () => "" },
-      "lucide-react": {},
+      "@/lib/chevron-icons": {},
+      "@hugeicons/react": { HugeiconsIcon: () => null },
     },
   );
   module.MultiModelPanel();

@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { ja } from "../src/i18n/locales/ja.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -20,6 +21,7 @@ function setup() {
   let server = { phase: "training", job_id: "job-1" };
   let requests = 0;
   const notifications: string[] = [];
+  const shown: { title: string; body?: string }[] = [];
   const state: Record<string, unknown> = {
     jobId: "job-1",
     resetGeneration: 0,
@@ -92,9 +94,18 @@ function setup() {
     },
     "@/features/auth": { hasAuthToken: () => true },
     "@/features/hub": { useHfTokenStore: store },
+    "@/i18n": {
+      translate: (key: string, values: Record<string, string> = {}) =>
+        key
+          .split(".")
+          .reduce<unknown>((node, part) => (node as Record<string, unknown>)[part], ja)
+          ?.toString()
+          .replace(/\{(\w+)\}/g, (_, name: string) => values[name]),
+    },
     "@/lib/native-notifications": {
-      notifyNative: async (n: { key: string }) => {
+      notifyNative: async (n: { key: string; title: string; body?: string }) => {
         notifications.push(n.key);
+        shown.push({ title: n.title, body: n.body });
       },
       safeNotificationLabel: (v: unknown) => v,
       sanitizeNotificationBody: (v: unknown) => v,
@@ -117,6 +128,7 @@ function setup() {
   return {
     state,
     notifications,
+    shown,
     requests: () => requests,
     setServer: (next: typeof server) => {
       server = next;
@@ -208,6 +220,29 @@ test("the watch keeps polling a pending start the lifecycle does not poll", asyn
       await settle();
     }
     assert.equal(s.requests() - start, 2, "the watch still polls every 6 s");
+  } finally {
+    s.unmountAll();
+  }
+});
+
+test("training notifications are written in the display language", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  const s = setup();
+  try {
+    s.mountTrainPage();
+    await settle();
+    s.setServer({ phase: "completed", job_id: "job-1" });
+    for (let i = 0; i < 12; i++) {
+      t.mock.timers.tick(1000);
+      await settle();
+    }
+    assert.equal(s.shown.length, 1);
+    assert.notEqual(s.shown[0].title, "Training finished");
+    const text = (ja as { notifications?: Record<string, string> }).notifications;
+    assert.deepEqual(s.shown[0], {
+      title: text?.trainingFinished,
+      body: text?.trainingFinishedBody.replace("{model}", "model"),
+    });
   } finally {
     s.unmountAll();
   }

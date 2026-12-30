@@ -3,8 +3,10 @@ import { useEffect, useState } from "react";
 
 const MAX_READINESS_POLLS = 720;
 
-export function useNativePathLeasesSupported(): boolean {
+/** `byPath`: the backend cannot check grants, but takes a plain folder path. */
+export function useNativePathLeases(): { supported: boolean; byPath: boolean } {
   const [supported, setSupported] = useState(false);
+  const [byPath, setByPath] = useState(false);
 
   useEffect(() => {
     if (!isTauri) return;
@@ -22,16 +24,19 @@ export function useNativePathLeasesSupported(): boolean {
           .then((response) => response.json())
           .then(async (health) => {
             if (disposed) return;
+            const takesPath = health?.project_folder_paths_supported === true;
             if (health?.native_path_leases_supported !== true) {
+              setByPath(takesPath);
               check(5000);
               return;
             }
-            // Health says the backend holds a key, not ours: an adopted survivor has its own.
+            // A backend key may not be ours: an adopted survivor has its own.
             const { invoke } = await import("@tauri-apps/api/core");
             const usable = await invoke<boolean>("native_path_leases_usable");
             if (disposed) return;
             if (usable) setSupported(true);
             else check(5000);
+            setByPath(!usable && takesPath);
           })
           .catch(() => {
             if (!disposed) check(5000);
@@ -47,5 +52,9 @@ export function useNativePathLeasesSupported(): boolean {
     };
   }, []);
 
-  return supported;
+  return { supported, byPath };
+}
+
+export function useNativePathLeasesSupported(): boolean {
+  return useNativePathLeases().supported;
 }

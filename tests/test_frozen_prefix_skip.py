@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Frozen-prefix skip: with adapters only on the upper layers, reentrant gradient checkpointing must not
-replay the frozen layers below, and loss / gradients must stay bitwise equal. CPU, tiny random Llama."""
-
 import importlib.util
 import os
 import pathlib
@@ -52,7 +49,6 @@ def _model(
         for name, param in model.named_parameters():
             if extra_trainable in name:
                 param.requires_grad_(True)
-    # Unsloth's setup: reentrant checkpointing plus an embedding output that requires grad.
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
     model.enable_input_require_grads()
     model.train()
@@ -65,7 +61,7 @@ def _step(model):
     calls = [0] * LAYERS
     layers = model.base_model.model.model.layers
     handles = [
-        # A submodule: transformers >= 5.23 checkpoints inside the layer's forward, not around its hooks.
+        # transformers >= 5.23 checkpoints inside the layer's forward, so hook a submodule.
         layer.self_attn.register_forward_hook(
             lambda m, a, o, i = i: calls.__setitem__(i, calls[i] + 1)
         )
@@ -99,12 +95,11 @@ def test_frozen_layers_run_once_and_grads_match(monkeypatch, layers_to_transform
     before = dict(fp.FROZEN_PREFIX_STATS)
     head = _step(_model(layers_to_transform))
     _assert_same(base, head)
-    # Checkpointed layers run twice (forward + replay); the frozen prefix only once with the skip.
+    # Checkpointed layers run twice; the skipped frozen prefix runs once.
     assert base[2] == [2] * LAYERS
     assert head[2] == [1] * k + [2] * (LAYERS - k)
     assert fp.FROZEN_PREFIX_STATS["forwards"] == before["forwards"] + 1
     assert fp.FROZEN_PREFIX_STATS["layers"] == before["layers"] + k
-    # The checkpoint flags come back after the forward.
     assert head[3] == [True] * LAYERS
 
 
@@ -146,7 +141,6 @@ def test_positional_inputs_embeds_that_require_grad_keep_their_gradient():
     model = _model([2, 3])
     embeds = model.get_input_embeddings()(torch.zeros(1, 8, dtype = torch.long)).detach()
     embeds.requires_grad_(True)
-    # PeftModel forwards positional arguments to the transformers model unchanged.
     names = [
         n
         for n in inspect.signature(transformers.LlamaForCausalLM.forward).parameters
@@ -172,6 +166,120 @@ def test_first_trainable_layer_outside_checkpointing_still_matches(monkeypatch):
     head = _step(build())
     _assert_same(base, head)
     assert head[2][:2] == [1, 1] and base[2][:2] == [2, 2]
+
+
+def test_explicit_no_checkpointing_drops_only_the_frozen_lookup_anchor():
+    def build(install):
+        model = _model([2, 3], install = install)
+        model.gradient_checkpointing_disable()
+        model.enable_input_require_grads()
+        model._unsloth_gradient_checkpointing = False
+        return model
+
+    baseline, model = build(False), build(True)
+    observed = []
+    layer = model.base_model.model.model.layers[1]
+
+    def record(module, args, out):
+        observed.append((out if torch.is_tensor(out) else out[0]).requires_grad)
+
+    hook = layer.register_forward_hook(record)
+    embedding = model.get_input_embeddings()
+    hooks = tuple(embedding._forward_hooks)
+    _assert_same(_step(baseline), _step(model))
+    hook.remove()
+    assert observed == [False]
+    assert tuple(embedding._forward_hooks) == hooks
+    assert embedding(torch.tensor([[1]])).requires_grad
+
+    seen = []
+
+    def observe(module, args, output):
+        output.register_hook(lambda grad: seen.append(grad.shape))
+
+    observer = embedding.register_forward_hook(observe)
+    _step(model)
+    observer.remove()
+    assert seen
+
+    for m in (baseline, model):
+        m.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
+    _assert_same(_step(baseline), _step(model))
+
+
+def _without_checkpointing(layers_to_transform = (2, 3), install = True):
+    model = _model(list(layers_to_transform), install = install)
+    model.gradient_checkpointing_disable()
+    model._unsloth_gradient_checkpointing = False
+    return model
+
+
+def _lower_layers_without_graph(model):
+    seen = []
+
+    def record(module, args, out):
+        seen.append(not (out if torch.is_tensor(out) else out[0]).requires_grad)
+
+    layers = model.base_model.model.model.layers
+    handles = [layer.register_forward_hook(record) for layer in layers]
+    result = _step(model)
+    for handle in handles:
+        handle.remove()
+    return result, seen
+
+
+def test_every_frozen_layer_is_skipped_without_checkpointing(monkeypatch):
+    model = _without_checkpointing()
+    for _ in range(2):
+        assert _lower_layers_without_graph(model)[1] == [True, True, False, False]
+    monkeypatch.setenv("UNSLOTH_FROZEN_PREFIX_SKIP", "0")
+    assert _lower_layers_without_graph(model)[1] == [False] * LAYERS
+
+
+def test_checkpointing_turned_on_by_a_later_pre_hook_keeps_the_adapters():
+    def build(install):
+        model = _without_checkpointing(install = install)
+        layers = model.base_model.model.model.layers
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
+        for layer in layers:
+            layer.gradient_checkpointing = False
+
+        def grow(module, args):
+            layers[2].gradient_checkpointing = True
+
+        model.register_forward_pre_hook(grow)
+        return model
+
+    _assert_same(_step(build(False)), _step(build(True)))
+
+
+def test_interrupted_forward_does_not_starve_a_checkpointed_inner_model():
+    def grads(install):
+        model = _without_checkpointing(install = install)
+        ids = torch.arange(12).view(1, 12)
+
+        def interrupt(*_):
+            raise KeyboardInterrupt
+
+        handle = model.base_model.model.model.layers[1].register_forward_hook(interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            model(input_ids = ids)
+        handle.remove()
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
+        model.get_base_model()(input_ids = ids, labels = ids).loss.backward()
+        return {n: p.grad for n, p in model.named_parameters() if p.requires_grad}
+
+    base, head = grads(False), grads(True)
+    for name in base:
+        assert head[name] is not None and torch.equal(base[name], head[name]), name
+
+
+def test_backward_pre_hook_on_the_embedding_still_fires():
+    model = _without_checkpointing()
+    seen = []
+    model.get_input_embeddings().register_full_backward_pre_hook(lambda m, g: seen.append(1))
+    _step(model)
+    assert seen
 
 
 def test_no_checkpointing_or_block_swap_is_untouched():

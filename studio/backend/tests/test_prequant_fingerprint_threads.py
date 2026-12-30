@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The canonical fingerprint is the same whether the weights are hashed serially or on the thread pool, and the
-zero-copy digest equals md5 over ``_canonical_bytes`` (the recorded md5-canonical-v2 bytes)."""
-
 from __future__ import annotations
 
 import hashlib

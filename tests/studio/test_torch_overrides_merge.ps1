@@ -1,8 +1,6 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Tests New-UnslothTorchOverridesFile: non-ASCII lines survive and relative refs are rebased.
-# Run: pwsh -NoProfile -File tests/studio/test_torch_overrides_merge.ps1
 
 $ErrorActionPreference = "Stop"
 $installPath = [System.IO.Path]::Combine($PSScriptRoot, "..", "..", "install.ps1")
@@ -17,7 +15,7 @@ $fn = $ast.FindAll({ param($n)
     $n.Name -eq "New-UnslothTorchOverridesFile"
 }, $true)
 if ($fn.Count -ne 1) { throw "expected exactly one New-UnslothTorchOverridesFile in install.ps1, found $($fn.Count)" }
-# PowerShell does not hoist, so the helpers the merge calls have to be defined here too.
+# PowerShell does not hoist, so the helpers the merge calls must be defined here.
 foreach ($helper in "Get-WoaRequirementEntries", "Resolve-WoaOverrideLine") {
     $h = $ast.FindAll({ param($n)
         $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $helper
@@ -109,7 +107,7 @@ try {
     Check "returns null under --no-torch" ($null -eq (New-UnslothTorchOverridesFile -PythonExe $fakePy))
     $SkipTorch = $false
 
-    # UV_OVERRIDE is space-separated itself, so only %TEMP% can hand the helper a spaced path.
+    # UV_OVERRIDE is space-separated, so only %TEMP% can hand the helper a spaced path.
     if ($onWindows) {
         $spacedTemp = Join-Path $work "John Doe"
         New-Item -ItemType Directory -Path $spacedTemp -Force | Out-Null
@@ -136,8 +134,6 @@ try {
         Write-Host "  SKIP  spaced-path checks need Windows 8.3 names"
     }
 
-    # The merged copy can hold an authenticated URL, so it must be tracked and locked down.
-
     $env:UV_OVERRIDE = $callerOv
     $script:TorchOverridesFile = $null
     $merged = New-UnslothTorchOverridesFile -PythonExe $fakePy
@@ -149,13 +145,12 @@ try {
     $iWrite = $src.IndexOf('[System.IO.File]::WriteAllText(')
     Check "the path is tracked BEFORE the write that can throw" (($iTrack -ge 0) -and ($iTrack -lt $iWrite))
     Check "a failed write removes the file it created" ($src -match 'catch \{\s*\r?\n\s*Remove-UnslothTempFileQuietly -Path \$f')
-    # An unresolvable 8.3 alias fails the install and then throws during cleanup.
     Check "the 8.3 alias is accepted only once it resolves" (
         $src -match 'Test-Path -LiteralPath \$short -PathType Leaf')
     Check "the give-up branch clears the path it just deleted" (
         ([regex]::Matches($src, '\$script:TorchOverridesFile = \$null')).Count -eq 2)
 
-    # PS 5.1 decodes BOM-less files as ANSI; pwsh on Linux cannot reproduce it, so check the reader.
+    # PS 5.1 decodes BOM-less files as ANSI; pwsh on Linux cannot reproduce it.
     $scanSrc = ($ast.FindAll({ param($n)
         $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
         $n.Name -eq "Get-WoaRequirementEntries"

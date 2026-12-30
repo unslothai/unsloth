@@ -1,39 +1,35 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An int8 image load on an fp16-only NVIDIA card (Turing) reads the family's hosted int8 ConvRot DiT as native W8A8.
-
-torchao refuses an fp16 card, so the planner keeps the released bf16 shards and the loader quantises them at load
-into the torchao-free W8A8 ConvRot build (``fp16_card_int8_scheme``): Qwen-Image-2.1 on a T4 reads its dense DiT and
-spends about 43 s in that build on every load, and nothing caches it. The hosted int8 ConvRot file holds the same
-build (same layers, g256 rotation, per-row int8 codes and float32 scales, made from the bf16 weights), so the native
-Linears are read from it instead (``load_native_from_hosted`` refuses any file that is not that build), computing and
-holding every dense tensor in the card's dtype as the at-load build does.
-
-The hosted codes are not the at-load codes: about 7.4% of the Qwen-Image-2.1 codes differ by one step and the per-row
-scales by -0.4% to +0.6% (same weights: every unquantised tensor is bit-equal to the released shards; the float16
-rounding of the at-load build is not the cause), and the hosted reconstruction error is 1.1% to 1.7% higher per layer.
-Images are close, not bit-identical, so only families scored against a dense reference take the route.
-
-The file is read from the local Hugging Face cache only. An online load plans it (``fp16_card_hosted_int8_plan_source``)
-in place of the dense DiT shards, so the download plan, its byte total and the staged assets name what is read; a
-load that did not stage it (offline, unplanned) keeps the dense build. Kill switch ``UNSLOTH_FP16_CARD_HOSTED_INT8=0``. Torch-free at import."""
+"""Hosted int8 codes differ slightly from an at-load build of the released bf16 weights."""
 
 from __future__ import annotations
 
 import os
 from typing import Any, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 FP16_CARD_HOSTED_INT8_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8"
-# Families whose hosted read was scored on a T4 against a dense float16 reference (Qwen-Image-2.1 16 prompts, FLUX.3
-# klein 8; MOSS-Image against float32, see below). Others keep the at-load build until measured: the hosted codes are
-# not the at-load codes (see the module docstring).
-FP16_CARD_HOSTED_INT8_FAMILIES = frozenset({"qwen-image-2.1", "flux.3-klein", "moss-image"})
-# AUTO takes the hosted build on any host: MOSS-Image SFT on a T4, hosted 14.51 s/step LPIPS 0.023 vs per-row int8
-# 37.35 s/step LPIPS 0.029 and dense float32 36.01 s/step.
+FP16_CARD_HOSTED_INT8_FLUX2_KLEIN_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8_FLUX2_KLEIN"
+FP16_CARD_HOSTED_INT8_ZIMAGE_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8_ZIMAGE"
+FP16_CARD_HOSTED_INT8_QWEN21_TURBO_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8_QWEN21_TURBO"
+# Only families whose hosted read was scored against a dense reference; hosted codes differ from at-load ones.
+FP16_CARD_HOSTED_INT8_FAMILIES = frozenset(
+    {"qwen-image-2.1", "flux.2-klein", "flux.3-klein", "moss-image", "z-image"}
+)
+_FP16_CARD_HOSTED_INT8_FAMILY_ENVS: dict[str, str] = {
+    "flux.2-klein": FP16_CARD_HOSTED_INT8_FLUX2_KLEIN_ENV,
+    "z-image": FP16_CARD_HOSTED_INT8_ZIMAGE_ENV,
+}
+# Variant bases (canonical, lower keys) hosting their own int8 ConvRot DiT; each value is its kill switch.
+FP16_CARD_HOSTED_INT8_VARIANT_BASES: dict[str, dict[str, str]] = {
+    "qwen-image-2.1": {"qwen/qwen-image-2.1-turbo": FP16_CARD_HOSTED_INT8_QWEN21_TURBO_ENV},
+}
 FP16_CARD_HOSTED_INT8_AUTO_FAMILIES = frozenset({"moss-image"})
-# Measured host RAM peak (VmHWM, MiB, T4 51 GB host); a host below it plus the small-host reserve keeps the per-row build.
-FP16_CARD_HOSTED_INT8_AUTO_HOST_PEAK_MIB: dict[str, int] = {"moss-image": 30000}
+# Free host RAM (MiB) the build needs, as anonymous memory: VmHWM also counts droppable mapped file pages.
+FP16_CARD_HOSTED_INT8_AUTO_HOST_PEAK_MIB: dict[str, int] = {"moss-image": 17000}
+SMALL_HOST_FIRST_BASES = frozenset({"qwen/qwen-image-2.1"})
 _TAG = "diffusion.fp16_hosted_int8"
 
 
@@ -42,11 +38,16 @@ def fp16_card_hosted_int8_enabled() -> bool:
     return raw not in ("0", "off", "false", "no")
 
 
+def fp16_card_hosted_int8_family_enabled(family_name: Optional[str]) -> bool:
+    env = _FP16_CARD_HOSTED_INT8_FAMILY_ENVS.get(str(family_name or ""))
+    if env is None:
+        return True
+    raw = (os.environ.get(env) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
 def _official_hub_base(fam: Any, base: Optional[str]) -> bool:
-    """Whether ``base`` is the family's released Hub repo (or a mirror of it). The hosted file stands in for that
-    DiT only: a local pipeline (an edited or fine-tuned copy, whatever its folder name), a Hub fine-tune and a sibling
-    distill under the same family (Qwen-Image-2.1-Turbo, not scored on a T4) keep their own weights, quantised at load.
-    """
+    """Mirrors and admitted variant bases of the family's Hub repo also count."""
     try:
         official = str(getattr(fam, "base_repo", "") or "")
         if not base or not official:
@@ -57,7 +58,15 @@ def _official_hub_base(fam: Any, base: Optional[str]) -> bool:
         text = str(base).strip()
         if not _HUB_REPO_ID.fullmatch(text) or _is_local_path(text):
             return False
-        return canonical_base(text).lower() == canonical_base(official).lower()
+        canon = canonical_base(text).lower()
+        if canon == canonical_base(official).lower():
+            return True
+        env = FP16_CARD_HOSTED_INT8_VARIANT_BASES.get(str(getattr(fam, "name", "") or ""), {}).get(
+            canon
+        )
+        if env is None:
+            return False
+        return (os.environ.get(env) or "").strip().lower() not in ("0", "off", "false", "no")
     except Exception:  # noqa: BLE001 - unanswerable keeps the at-load build
         return False
 
@@ -65,8 +74,6 @@ def _official_hub_base(fam: Any, base: Optional[str]) -> bool:
 def fp16_card_hosted_int8_reason(
     fam: Any, native_scheme: Optional[str], target: Any
 ) -> Optional[str]:
-    """Why this load reads the hosted int8 ConvRot DiT instead of quantising the dense one, else None: the load's
-    native build is the fp16-card int8 W8A8 ConvRot one and the family hosts that file. Never raises."""
     try:
         if fam is None or not fp16_card_hosted_int8_enabled():
             return None
@@ -86,7 +93,9 @@ def fp16_card_hosted_int8_reason(
         ):
             return None
         name = getattr(fam, "name", None)
-        if name not in FP16_CARD_HOSTED_INT8_FAMILIES:
+        if name not in FP16_CARD_HOSTED_INT8_FAMILIES or not fp16_card_hosted_int8_family_enabled(
+            name
+        ):
             return None
         if _hosted_convrot_file(fam) is None or not int8_convrot_enabled(name):
             return None
@@ -108,10 +117,7 @@ def fp16_card_hosted_int8_transformer(
     cache_dir: Optional[str] = None,
     logger: Any = None,
 ) -> Any:
-    """The native W8A8 ``transformer`` read from the cached hosted int8 ConvRot file in the card's dtype, or None (the
-    dense shards load and are quantised at load, as before). Cache only: the download plan stages the file, so the
-    load never pulls bytes it did not account for. The module carries ``_unsloth_prequant_artifact`` (the file that
-    ran, for the resolved status). Raises only an allocation failure."""
+    """Cache only, so the load never pulls bytes the plan did not count. Raises only an allocation failure."""
     try:
         if not _official_hub_base(fam, base) or transformer_cls is None:
             return None
@@ -161,8 +167,11 @@ def fp16_card_hosted_int8_transformer(
             )
         return module
     except Exception as exc:  # noqa: BLE001 - a hosted problem keeps the at-load build
+        raise_if_load_stopped()
+        from .diffusion_batched import raise_if_host_memory_error
         from .diffusion_native_hosted import raise_if_allocation_failure
 
+        raise_if_host_memory_error(exc, fam, "denoiser")
         raise_if_allocation_failure(exc)
         if logger is not None:
             logger.warning("%s: hosted read skipped (%s)", _TAG, exc)
@@ -172,7 +181,7 @@ def fp16_card_hosted_int8_transformer(
 def _dense_dit_fits_host(
     fam: Any, base: Optional[str], cache_dir: Optional[str]
 ) -> tuple[Optional[bool], str]:
-    """(fits, why) for the dense float16 DiT in host RAM via ``dense_load_fits``; fits is None when unpriced."""
+    """fits is None when unpriced."""
     import torch
 
     from .diffusion_small_host import (
@@ -215,7 +224,6 @@ def _dense_dit_fits_host(
 
 
 def hosted_auto_host_ram_shortfall(fam: Any) -> Optional[str]:
-    """Why this host is too small for AUTO's measured hosted build of ``fam``, else None. Never raises."""
     try:
         name = getattr(fam, "name", None)
         peak = FP16_CARD_HOSTED_INT8_AUTO_HOST_PEAK_MIB.get(name)
@@ -230,7 +238,7 @@ def hosted_auto_host_ram_shortfall(fam: Any) -> Optional[str]:
         if available >= need:
             return None
         return (
-            f"the hosted int8 ConvRot build peaks at ~{peak} MiB of host RAM (+{need - int(peak)} MiB reserve), "
+            f"the hosted int8 ConvRot build needs ~{peak} MiB of host RAM (+{need - int(peak)} MiB reserve), "
             f"{available} MiB available: AUTO keeps the at-load per-row int8 build"
         )
     except Exception:  # noqa: BLE001 - unanswerable keeps the at-load route
@@ -246,9 +254,6 @@ def small_host_hosted_int8_reason(
     require_cached: bool = False,
     has_lora: bool = False,
 ) -> Optional[str]:
-    """Why AUTO takes int8 from the hosted ConvRot file on this fp16-only card, else None (AUTO is unchanged).
-    Replaces the small-host per-row quantise at load (~200 s on a 12.7 GB T4) when the dense DiT does not fit, and on
-    any host for ``FP16_CARD_HOSTED_INT8_AUTO_FAMILIES``. Never raises."""
     try:
         if fam is None or has_lora or not _official_hub_base(fam, base):
             return None
@@ -289,6 +294,29 @@ def small_host_hosted_int8_reason(
         return None
 
 
+def small_host_route_first(
+    fam: Any,
+    target: Any,
+    *,
+    base: Optional[str],
+    cache_dir: Optional[str] = None,
+) -> bool:
+    try:
+        from .diffusion_families import canonical_base
+        from .diffusion_small_host import small_host_disabled
+        from .diffusion_transformer_quant import TQ_INT8, fp16_card_int8_scheme
+
+        if (
+            canonical_base(base).lower() not in SMALL_HOST_FIRST_BASES
+            or small_host_disabled()
+            or fp16_card_int8_scheme(target, TQ_INT8, getattr(fam, "name", None)) != TQ_INT8
+        ):
+            return False
+        return _dense_dit_fits_host(fam, base, cache_dir)[0] is False
+    except Exception:  # noqa: BLE001 - unanswerable keeps the Turing default
+        return False
+
+
 def fp16_card_hosted_int8_planned_scheme(
     fam: Any,
     target: Any,
@@ -301,9 +329,7 @@ def fp16_card_hosted_int8_planned_scheme(
     base: Optional[str] = None,
     cache_dir: Optional[str] = None,
 ) -> Optional[str]:
-    """The native scheme the load will build on this fp16-only card, settled before any download the way the load
-    settles it (an explicit pick, AUTO's measured Turing int8, or AUTO on a host the dense DiT does not fit:
-    ``small_host_hosted_int8_reason``), else None. Never raises."""
+    """Must settle the native scheme the way the load does, before any download. Never raises."""
     try:
         if kind != "pipeline" or fam is None or has_lora:
             return None
@@ -347,9 +373,7 @@ def fp16_card_hosted_int8_plan_source(
     cache_dir: Optional[str] = None,
     local_files_only: bool = False,
 ) -> Any:
-    """The hosted int8 ConvRot source the download plan stages in place of the dense DiT shards, or None (the plan
-    keeps them). The same gate and header check the load applies, so the plan never drops the dense shards for a file
-    the load refuses. Never raises."""
+    """Applies the load's gate and header check, so the plan never drops shards for a file the load refuses."""
     try:
         if (
             not _official_hub_base(fam, base)
@@ -399,8 +423,7 @@ def fp16_card_hosted_int8_cached(
     base: Optional[str],
     cache_dir: Optional[str] = None,
 ) -> Optional[str]:
-    """The cached hosted int8 ConvRot file this load will read, or None: the load prefetch then skips the dense DiT
-    shards it no longer reads. Cache only, never the Hub. Never raises."""
+    """The cached hosted file this load will read, or None. Cache only, never the Hub. Never raises."""
     try:
         if (
             not _official_hub_base(fam, base)

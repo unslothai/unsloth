@@ -10,16 +10,15 @@ type EditorCopy = {
   name: string;
   duplicate: RegExp;
   consent: string;
-  // Runs arbitrary code in the app, outside Unsloth's sandbox (Figma is read-only, Roblox Luau is Roblox-sandboxed).
+  // Runs arbitrary code in the app, outside Unsloth's sandbox.
   sandboxWarning?: boolean;
   link: { label: string; url: string };
-  // Section of the MCP engines docs page with the app's install steps.
   guide: string;
   steps: ReactNode[];
   portHint: string;
   // Unreal: optional EngineWire project folder, read for its capability token.
   projectField?: boolean;
-  // Unreal: Unsloth's level-save toolset, installed into the project (Epic's toolsets cannot save a level).
+  // Unreal: Unsloth's level-save toolset, installed into the project.
   installTools?: boolean;
   noPort?: boolean;
   more?: boolean;
@@ -38,6 +37,7 @@ export const EDITOR_MCP: Record<EditorMcpId, EditorCopy> = {
     ],
     portHint: "Match the HTTP port in MCP for Unity.",
     sandboxWarning: true,
+    more: true,
   },
   unreal: {
     name: "Unreal Engine",

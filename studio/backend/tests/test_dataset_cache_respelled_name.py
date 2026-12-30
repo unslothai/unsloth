@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The cached-preview gate must see the folder datasets opens: it snake-cases the dataset name,
-so acme/SecretData reads acme___secret_data. The AI assist card fetch goes through the same gate."""
+"""The cache gate checks datasets' snake-cased folder."""
 
 from __future__ import annotations
 

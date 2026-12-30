@@ -96,7 +96,7 @@ def test_make_relocatable_rewrites_shell_wrapper_for_path_with_spaces(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "POSIX shebangs")
 def test_make_relocatable_never_shrinks_a_script_below_its_recorded_size(tmp_path):
-    """RECORD keeps the size the installer wrote and anything smaller is damage, so an 82-byte shebang would shrink every console script."""
+    """RECORD keeps the installed size and a smaller script is damage, so shebang rewrites must not shrink it."""
     long_root = tmp_path / ("d" * 60) / ("e" * 60)
     long_root.mkdir(parents = True)
     venv = _make_venv(long_root)
@@ -118,8 +118,6 @@ def test_make_relocatable_never_shrinks_a_script_below_its_recorded_size(tmp_pat
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "POSIX shebangs")
 def test_a_finalised_stage_under_a_long_path_passes_the_record_size_check(tmp_path):
-    """End-to-end shape of the regression: the size comparison install_manifest runs after a finalised
-    stage decides whether every later update repeats the whole dependency pass."""
     stage_root = tmp_path / ("l" * 70) / "studio" / _studio_stage.STAGE_DIR_NAME
     stage_root.mkdir(parents = True)
     venv = _make_venv(stage_root)
@@ -219,7 +217,7 @@ def _invoke_stage(monkeypatch, home: Path):
 
 
 def test_stage_is_refused_and_records_what_the_old_shell_asked_for(monkeypatch, tmp_path):
-    """An 805-807 shell still spawns `--stage`: it has to fail and leave the marker, or the shell asks again."""
+    """805-807 shells still spawn `--stage`: it must fail and leave the marker, or they ask again."""
     home = tmp_path / "studio"
     monkeypatch.setenv(_studio_stage.SHELL_VERSION_ENV, "0.1.807-beta")
 
@@ -235,7 +233,7 @@ def test_stage_is_refused_and_records_what_the_old_shell_asked_for(monkeypatch, 
 
 
 def test_a_refusal_clears_a_stage_an_earlier_shell_left_behind(monkeypatch, tmp_path):
-    """805-807 map any stage directory back to `stage`, so an orphan has the shell asking at every recheck."""
+    """805-807 map any stage directory back to `stage`, so an orphan keeps the shell asking."""
     home = tmp_path / "studio"
     stage = home / _studio_stage.STAGE_DIR_NAME
     (stage / _studio_stage.VENV_NAME / "bin").mkdir(parents = True)
@@ -263,7 +261,7 @@ def test_a_refusal_clears_a_stage_an_earlier_shell_left_behind(monkeypatch, tmp_
 def test_a_refusal_records_the_shell_version_or_nothing(
     monkeypatch, tmp_path, environment, expected
 ):
-    """`shell_version` is an `Option<String>`, so null parses; a placeholder would fail their equality check as null does."""
+    """`shell_version` is an `Option<String>`: null parses, but a placeholder fails the equality check."""
     home = tmp_path / "studio"
     if environment is None:
         monkeypatch.delenv(_studio_stage.SHELL_VERSION_ENV, raising = False)
@@ -290,7 +288,7 @@ def test_a_refusal_that_cannot_write_the_marker_still_reports_the_error(monkeypa
 
 
 def test_the_activation_finalizer_imports_under_isolated_python():
-    """The 805-807 activation path imports finalize_for_activation under `python -I` inside the staged venv."""
+    """805-807 activation imports finalize_for_activation under `python -I` in the staged venv."""
     result = subprocess.run(
         [
             sys.executable,

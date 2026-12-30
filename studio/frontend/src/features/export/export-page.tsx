@@ -3,6 +3,7 @@
 
 import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { useAppShellReadySignal } from "@/components/app-readiness";
+import { FieldHint } from "@/components/field-hint";
 import { SectionBox } from "@/components/section-box";
 import { SegmentedControl } from "@/components/segmented-control";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -43,11 +44,6 @@ import {
   TabsList,
   TabsTrigger,
 } from "@/components/ui/tabs";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { usePlatformStore } from "@/config/env";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
 import { hfApiToken, useHfTokenStore, useHubModelSearch } from "@/features/hub";
@@ -287,6 +283,12 @@ export function ExportPage() {
   );
   // Only where the full install brings export: without a GPU it trains on CPU and still cannot export.
   const offerFullInstall = canUpgrade && hardware.exportUnsupportedReason === "no_torch";
+  // A LoRA checkpoint of a Studio QAT run exports in the scheme it trained with.
+  const qatScheme =
+    sourceMode === "checkpoint"
+      ? (models.find((m) => m.name === selectedModelIdx && m.peft_type)
+          ?.qat_scheme ?? null)
+      : null;
   const availableFormats = useMemo<MergedFormatOption[]>(
     () =>
       MERGED_FORMATS.filter((f) => {
@@ -294,9 +296,15 @@ export function ExportPage() {
         // torchao is hidden on NVIDIA, macOS/MLX and where torchao cannot load.
         if (f.backend === "torchao")
           return !hasNvidia && !isMacHost && !torchaoUnavailable;
+        if (f.backend === "qat")
+          return qatScheme != null && !isMacHost && !torchaoUnavailable;
         return true;
-      }),
-    [hasNvidia, isMacHost, torchaoUnavailable],
+      }).map((f) =>
+        f.backend === "qat" && qatScheme
+          ? { ...f, label: `${f.label} (${qatScheme})` }
+          : f,
+      ),
+    [hasNvidia, isMacHost, torchaoUnavailable, qatScheme],
   );
   const toggleFormat = useCallback((value: string) => {
     setSelectedFormats((prev) =>
@@ -379,8 +387,7 @@ export function ExportPage() {
     };
   }, []);
 
-  // Apply the ?run= deep link once its run appears in the checkpoint list: select the run and
-  // default to GGUF. The main checkpoint is auto-selected below, after the model-change effect.
+  // The main checkpoint is auto-selected below, after the model-change effect.
   const { run: preselectRun, imageLora: preselectImageLora } = useSearch({
     from: "/export",
   });
@@ -877,16 +884,17 @@ export function ExportPage() {
     customSaveDirectory,
     defaultSaveDirectory,
   );
-  // Each merged format uploads a full model to the repo root, so several to one repo would collide.
-  // GGUF method exporting an adapter checkpoint as a GGUF LoRA; reuses the LoRA export path.
   const ggufAsLora =
     exportMethod === "gguf" &&
     ggufTarget === "lora" &&
     effectiveIsAdapter &&
     !isMacHost;
 
-  // REAP prunes the full model before a merged or full-model GGUF export (torch backends only).
+  // REAP prunes before merged or full-model GGUF export; it merges the adapter, so not QAT.
+  const qatSelected =
+    exportMethod === "merged" && selectedFormats.includes("qat");
   const reapMethodApplies =
+    !qatSelected &&
     !isMacHost &&
     !isDecision &&
     !exportUnsupported &&
@@ -895,8 +903,7 @@ export function ExportPage() {
     (exportMethod === "merged" || (exportMethod === "gguf" && !ggufAsLora));
   const showReap =
     !!moeInfo && reapAllowedSparsities(moeInfo).length > 0 && reapMethodApplies;
-  // With REAP on, a merged / full-model GGUF export started before the new source's probe
-  // answers would go out unpruned. Other methods never send REAP, so they never wait.
+  // With REAP on, merged or full-model GGUF export must await the probe, or goes unpruned.
   const reapPending =
     reapMethodApplies &&
     reapProbePending(reapSettings, moeProbeKey, moeState?.key);
@@ -1239,11 +1246,11 @@ export function ExportPage() {
 
   return (
     <div data-wallpaper-page-canvas="" className="flex min-h-[calc(100dvh-var(--studio-titlebar-height,0px))] flex-col bg-background">
-      <main className="mx-auto flex w-full max-w-[calc(1180px*var(--ui-space-scale,1))] 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] 4xl:max-w-[calc(1760px*var(--ui-space-scale,1))] flex-col gap-7 px-5 pb-20 pt-8 max-sm:px-4 sm:px-9">
+      <main className="mx-auto flex w-full max-w-[calc(1180px*var(--ui-space-scale,1))] 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] 4xl:max-w-[calc(1760px*var(--ui-space-scale,1))] flex-col gap-7 page-top px-5 pb-20 max-sm:px-4 sm:px-9">
         <GuidedTour {...tour.tourProps} />
 
         <header className="font-heading flex flex-col gap-0.5">
-          <h1 className="text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34">
+          <h1 className="page-title">
             Export
           </h1>
           <p className="text-sm text-muted-foreground">
@@ -1379,31 +1386,11 @@ export function ExportPage() {
                             >
                               <label className={FIELD_LABEL}>
                                 Checkpoint
-                                <Tooltip disableHoverableContent={false}>
-                                  <TooltipTrigger asChild={true}>
-                                    <button
-                                      type="button"
-                                      className="text-foreground/70 hover:text-foreground"
-                                    >
-                                      <HugeiconsIcon
-                                        icon={InformationCircleIcon}
-                                        className="size-3"
-                                      />
-                                    </button>
-                                  </TooltipTrigger>
-                                  <TooltipContent>
-                                    Choose a saved checkpoint to export. Lower loss
-                                    generally means better quality.{" "}
-                                    <a
-                                      href="https://unsloth.ai/docs/basics/inference-and-deployment"
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="text-primary underline"
-                                    >
-                                      Read more
-                                    </a>
-                                  </TooltipContent>
-                                </Tooltip>
+                                <FieldHint
+                                  text="Choose a saved checkpoint to export. Lower loss generally means better quality."
+                                  label="Checkpoint"
+                                  docsHref="https://unsloth.ai/docs/basics/inference-and-deployment"
+                                />
                               </label>
                               <Select
                                 value={checkpoint ?? ""}
@@ -1721,7 +1708,7 @@ export function ExportPage() {
                           <FullInstallDialog
                             open={fullInstallOpen}
                             onOpenChange={setFullInstallOpen}
-                            onConfirm={() => void fullInstall.repairInstall()}
+                            onConfirm={() => void fullInstall.upgradeToFull()}
                           />
                         )}
 

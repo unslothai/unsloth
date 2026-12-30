@@ -367,6 +367,19 @@ def test_mentions_that_are_not_skills_are_silent(mention_client, monkeypatch):
     assert messages == [{"role": "user", "content": text}]
 
 
+@pytest.mark.parametrize(
+    "note", ["", "\n\n[The user attached an image to this message. You cannot see it.]"]
+)
+def test_a_named_line_of_a_file_starts_no_skill(mention_client, note):
+    text = (
+        "What does line 6 say?\n<attachment_lines name=notes.md>\nLine 6:\n@skill-creator\n</attachment_lines>"
+        + note
+    )
+    messages, events = _load(text)
+    assert events == []
+    assert messages == [{"role": "user", "content": text}]
+
+
 def test_disabled_skill_reports_unavailable_without_asking_approval(mention_client, monkeypatch):
     skills.set_skill_enabled("skill-creator", False)
     monkeypatch.setattr(mentions, "begin_tool_decision", lambda *a: pytest.fail("no approval"))

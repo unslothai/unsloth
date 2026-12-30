@@ -357,7 +357,7 @@ function setup({ payload = { columns: ["a"] } as unknown, updatedAt = 2000 } = {
       accountTransitionPending: () => false,
       sameBrowserAccount: (since: string | null) => since === account.marker,
     },
-    "@/lib/copy-to-clipboard": { copyToClipboard: async () => true },
+    "@/hooks/use-copy-feedback": { useCopyFeedback: () => ({ copied: false, copy: async () => true }) },
     "@/shared/toast": {
       toastError: (title: string) => void errors.push(title),
       toastSuccess: () => undefined,
@@ -376,6 +376,7 @@ function setup({ payload = { columns: ["a"] } as unknown, updatedAt = 2000 } = {
         setState: () => undefined,
       },
     },
+    "../utils/share-recipe": { recipeForSharing: (payload: unknown) => payload },
     "../utils/import": {
       importRecipePayload: (json: string) => ({
         snapshot: { payload: JSON.parse(json) },

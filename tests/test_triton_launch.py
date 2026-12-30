@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""unsloth/kernels/triton_launch.py launches a cached compiled Triton kernel directly. It must give
-the same result as Triton's own launch for every specialization (alignment, integers equal to 1 or
-divisible by 16), launch on the current stream, and step aside when a launch hook is registered."""
-
 import pytest
 import torch
 
@@ -54,7 +50,8 @@ def _fresh_cache(monkeypatch):
     monkeypatch.setattr(
         triton_launch,
         "_ENABLED",
-        triton_launch._raw_stream is not None and torch.version.hip is None,
+        triton_launch._raw_stream is not None
+        and (not triton_launch._HIP or triton_launch._launcher_known()),
     )
 
 
@@ -66,7 +63,7 @@ def test_matches_reference_for_every_specialization(n, offset, add):
     x = base[offset : offset + n]
     y = torch.randn(n, device = "cuda")
     for scale in (1, 3, 16):
-        # Reference: Triton's own launch of the same kernel (x * scale + y may be one FMA).
+        # Triton's own launch is the reference; x * scale + y may be one FMA.
         ref = torch.empty(n, device = "cuda")
         _axpy[(-(-n // 128),)](x, y, ref, n, scale, BLOCK = 128, ADD = add, num_warps = 4)
         for _ in range(3):
@@ -76,7 +73,7 @@ def test_matches_reference_for_every_specialization(n, offset, add):
 
 def test_second_call_uses_the_cache_and_distinct_specializations_get_their_own_entry():
     if not triton_launch._ENABLED:
-        pytest.skip("fast launch is CUDA only")
+        pytest.skip("no fast launch on this build")
     x = torch.randn(64, device = "cuda")
     compiled = _axpy[(1,)](x, x, torch.empty(64, device = "cuda"), 64, 2, BLOCK = 128, ADD = False)
     if not hasattr(compiled, "packed_metadata"):
@@ -136,6 +133,6 @@ def test_relaunch_repeats_the_entry_and_yields_to_hooks(monkeypatch):
     out = torch.empty(64, device = "cuda")
     assert triton_launch.relaunch(entry, grid, x.device.index, (y, y, out, 64, 2))
     torch.testing.assert_close(out, y * 2)
-    # A profiler hook must see every launch, so relaunch defers to Triton's path.
+    # A profiler hook must see every launch.
     monkeypatch.setattr(triton_launch, "_hooks_set", lambda: True)
     assert not triton_launch.relaunch(entry, grid, x.device.index, (y, y, out, 64, 2))

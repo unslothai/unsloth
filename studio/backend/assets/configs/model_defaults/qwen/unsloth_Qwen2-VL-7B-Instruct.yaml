@@ -39,6 +39,6 @@ logging:
   log_frequency: 10
 
 inference:
-  temperature: 1.5
-  min_p: 0.1
+  temperature: 0.0
+  min_p: 0.0
 

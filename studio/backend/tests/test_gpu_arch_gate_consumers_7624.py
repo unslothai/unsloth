@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Gate is inert on Vulkan, applies only to automatic placement, and never to the VRAM settle poll."""
-
 from __future__ import annotations
 
 import os
@@ -27,7 +25,7 @@ _REAL_POPEN = subprocess.Popen
 
 @pytest.fixture
 def vulkan_probe(monkeypatch):
-    """Vulkan build, discrete GPU and iGPU; any ROCm arch helper call means the gate ran off-ROCm."""
+    """Any ROCm arch helper call here means the gate ran off-ROCm."""
 
     def _explode(*_args, **_kwargs):
         raise AssertionError("ROCm arch gate consulted on a Vulkan build")
@@ -64,15 +62,10 @@ def vulkan_probe(monkeypatch):
 
 
 class TestGateIsInertOnVulkanBuilds:
-    """The Vulkan branch returns before ``for_llama_server`` is read, so the three
-    unfiltered call sites are unaffected by the flag they do not pass. Verified
-    rather than assumed, since the case for leaving them unfiltered rests on it."""
-
     def test_flag_changes_nothing_on_a_vulkan_build(self, vulkan_probe):
         gated = LlamaCppBackend._get_gpu_memory("/fake/llama-server", for_llama_server = True)
         plain = LlamaCppBackend._get_gpu_memory("/fake/llama-server")
         assert gated == plain
-        # Real rows, not two empty lists agreeing.
         assert [row[0] for row in plain] == [0, 1]
 
     def test_free_memory_wrapper_is_inert_too(self, vulkan_probe):
@@ -81,7 +74,7 @@ class TestGateIsInertOnVulkanBuilds:
         ) == LlamaCppBackend._get_gpu_free_memory("/fake/llama-server")
 
     def test_vulkan_ordinal_preflight_sees_every_ordinal(self, vulkan_probe):
-        # The preflight issubset check must still see the iGPU ordinal, or an explicit pin on it 400s.
+        # The preflight must still see the iGPU ordinal, or an explicit pin on it 400s.
         assert {g[0] for g in LlamaCppBackend._get_gpu_memory("/fake/llama-server")} == {0, 1}
 
 
@@ -101,9 +94,6 @@ def _backend(
     *,
     gated_out = frozenset(),
 ):
-    """Placement harness whose GPU probe HONORS ``for_llama_server``. ``gated_out``
-    stands in for devices absent from mapped_targets, so the test sees the gate's real
-    consequence for placement. Calls are recorded in ``backend._probe_calls``."""
     backend = LlamaCppBackend()
     calls: list[bool] = []
     backend._probe_calls = calls
@@ -163,8 +153,6 @@ def _launch(backend, gguf, **load_kwargs):
 
 
 class TestPlacementOptsInForAutoOnly:
-    """``for_llama_server = not gpu_ids`` at the placement probe."""
-
     def test_automatic_placement_opts_in(self, tmp_path):
         backend, gguf = _backend(tmp_path, [(0, 12049, 16384), (1, 40000, 65536)])
         _launch(backend, gguf)
@@ -190,7 +178,7 @@ class TestPlacementOptsInForAutoOnly:
         )
 
     def test_automatic_placement_avoids_the_uncovered_gpu(self, tmp_path):
-        # The uncovered device has more free memory and would win the rank; auto placement must pick GPU 0.
+        # The uncovered device has more free memory and would win the rank.
         backend, gguf = _backend(
             tmp_path, [(0, 12049, 16384), (1, 40000, 65536)], gated_out = frozenset({1})
         )
@@ -203,8 +191,6 @@ class TestPlacementOptsInForAutoOnly:
 
 
 class TestWaitForVramSettleStaysUnfiltered:
-    """The VRAM settle poll must not read the marker per sample or narrow its device list."""
-
     def test_probe_is_never_gated(self, monkeypatch):
         import time as _time
 
@@ -225,9 +211,7 @@ class TestWaitForVramSettleStaysUnfiltered:
 
 
 class TestRagAutoStaysUnfiltered:
-    """``core/rag/embeddings.py::_resolve_auto`` picks between sentence-transformers
-    (PyTorch) and llama-server. The PyTorch winner runs on devices the prebuilt knows
-    nothing about, so gating this probe would push bulk indexing to the CPU."""
+    """The sentence-transformers winner is PyTorch, so gating this probe would push indexing to CPU."""
 
     def test_resolve_auto_never_gates(self, monkeypatch):
         from core.rag import embeddings
@@ -247,8 +231,6 @@ class TestRagAutoStaysUnfiltered:
 
 
 class TestEmbedLlamaServerOptsIn:
-    """The GGUF embedding backend is llama-server itself, so it is the one RAG probe to gate."""
-
     def test_gpu_available_opts_in(self, monkeypatch):
         import utils.hardware as uh
         from core.rag.embed_llama_server import LlamaServerBackend
@@ -274,10 +256,6 @@ def _unified(monkeypatch, ids):
 
 
 class TestArchCrashRetryEdgeCases:
-    """``_arch_crash_retry_gpu_ids`` decides where a "device kernel image is
-    invalid" crash respawns. Every answer it gives must be a strict improvement
-    on the set that just crashed, or empty."""
-
     def test_none_inputs(self):
         assert LlamaCppBackend._arch_crash_retry_gpu_ids(None, None) == []
         assert LlamaCppBackend._arch_crash_retry_gpu_ids(None, [0, 1]) == []
@@ -344,7 +322,6 @@ class TestArchCrashRetryEdgeCases:
     def test_every_answer_differs_from_the_set_that_crashed(
         self, selected, enumerated, unified, monkeypatch
     ):
-        """The retry never respawns the crashed launch: a different device set, or nothing."""
         _unified(monkeypatch, unified)
         out = LlamaCppBackend._arch_crash_retry_gpu_ids(selected, enumerated)
         assert not out or set(out) != set(
@@ -359,8 +336,6 @@ class TestArchCrashRetryEdgeCases:
 
 
 class TestKernelImageInvalidDoesNotFalsePositive:
-    """A false marker match would move an unrelated failure onto a different card on respawn."""
-
     @pytest.mark.parametrize(
         "output",
         [
@@ -388,21 +363,20 @@ class TestKernelImageInvalidDoesNotFalsePositive:
             "ROCm error: device kernel image is invalid",
             "ggml-cuda.cu:76: ROCm error\n  device kernel image is invalid\n  current device: 1",
             "DEVICE KERNEL IMAGE IS INVALID".lower(),
-            # hipErrorNoBinaryForGpu: HIP's other code for this mismatch; some builds raise it.
+            # hipErrorNoBinaryForGpu
             "ROCm error: no kernel image is available for execution on the device",
             "ggml-cuda.cu:76: ROCm error\n"
             "  no kernel image is available for execution on the device\n"
             "  current device: 1",
-            # Raised at backend init via another format string, so match the message, not the prefix.
+            # Raised at backend init with another prefix, so match the message, not the prefix.
             "ggml_cuda_init: failed to initialize ROCm: "
             "no kernel image is available for execution on the device",
-            # cudaErrorNoKernelImageForDevice: the retry is not ROCm-gated, so NVIDIA recovers too.
+            # cudaErrorNoKernelImageForDevice: the retry is not ROCm-gated.
             "CUDA error: no kernel image is available for execution on the device",
-            # hipErrorInvalidKernelFile / InvalidDeviceFunction come from the same fat-binary load.
             "ROCm error: invalid kernel file",
             "hipErrorInvalidDeviceFunction: invalid device function",
             "ggml-cuda.cu:76: ROCm error\n  invalid device function\n  current device: 1",
-            # cudaErrorInvalidDeviceFunction: the NVIDIA spelling of the HIP code above.
+            # cudaErrorInvalidDeviceFunction
             "CUDA error: invalid device function",
         ],
     )
@@ -421,7 +395,6 @@ class TestKernelImageInvalidDoesNotFalsePositive:
         ],
     )
     def test_matching_is_case_insensitive(self, output):
-        # Reprinting layers vary case; the markers are specific enough that folding case is safe.
         assert LlamaCppBackend._kernel_image_invalid(output)
 
     def test_non_string_input_is_not_a_match(self):
@@ -430,8 +403,6 @@ class TestKernelImageInvalidDoesNotFalsePositive:
 
 
 class TestArchCrashRetryFiresAtMostOnce:
-    """Recovery is one straight-line if, not a loop; this pins a refactor into a retry loop."""
-
     def test_source_has_a_single_archfallback_spawn(self):
         source = Path(LlamaCppBackend.__module__.replace(".", "/"))
         path = Path(__file__).resolve().parent.parent / "core" / "inference" / "llama_cpp.py"
@@ -449,9 +420,7 @@ class TestArchCrashRetryFiresAtMostOnce:
 
 
 class TestArchRetryDropsTensorSplit:
-    """``--tensor-split`` weights are positional over the child's VISIBLE devices, so
-    the retry masking one out re-indexes the survivors and the crashed set's shares
-    land on the wrong cards. The retry drops the flag."""
+    """--tensor-split is positional over visible devices, so masking one misassigns the shares."""
 
     def test_the_two_token_form_goes_with_its_value(self):
         cmd = ["llama-server", "-m", "x.gguf", "--tensor-split", "10,20,30", "-ngl", "-1"]
@@ -469,7 +438,6 @@ class TestArchRetryDropsTensorSplit:
             "-ngl",
             "-1",
         ]
-        # An '=' form carries its value, so the next token (-ngl) must not be skipped.
         assert LlamaCppBackend._without_tensor_split(["s", "--tensor-split=1,2", "-ngl"]) == [
             "s",
             "-ngl",
@@ -480,8 +448,7 @@ class TestArchRetryDropsTensorSplit:
     def test_a_command_without_a_split_reports_nothing_to_do(self):
         cmd = ["llama-server", "-m", "x.gguf", "--split-mode", "tensor", "-ngl", "-1"]
         assert LlamaCppBackend._without_tensor_split(cmd) is None
-        # Known limitation: a value spelled like -ts/--split-mode is removed as a flag; unreachable from
-        # Unsloth-built argv, so flag arities are not modelled.
+        # Known limitation: a value spelled like -ts is removed; Unsloth-built argv never has one.
         assert LlamaCppBackend._without_tensor_split(["s", "--alias", "-ts"]) == ["s", "--alias"]
 
     def test_only_the_split_is_removed(self):
@@ -513,15 +480,14 @@ class TestArchRetryDropsTensorSplit:
         ]
 
     def test_the_retry_call_site_drops_it_before_respawning(self):
-        # The respawn has no test seam, so pin at source that the drop sits between narrowing and respawn.
         path = Path(__file__).resolve().parent.parent / "core" / "inference" / "llama_cpp.py"
         text = path.read_text(encoding = "utf-8")
-        # Arch-crash retry and the gated manual-split launch both mask devices under a positional ratio.
+        # The arch retry and the gated manual-split launch both drop the split.
         assert text.count("self._without_tensor_split(") == 2
         block = text.split("self._kernel_image_invalid(_arch_crash_tail)")[1]
         block = block.split('label = "-archfallback"')[0]
         assert "_without_tensor_split(cmd)" in block
-        assert "self._tensor_split = None" in block  # /status must not report a dropped split
+        assert "self._tensor_split = None" in block
 
 
 _MANUAL_SPLIT_CRASH = (
@@ -539,7 +505,6 @@ def _load_manual_split(
     env = None,
     extra_args = None,
 ):
-    """load_model in manual mode over two ROCm GPUs, each spawn answering from the lists."""
     for name in (
         "HIP_VISIBLE_DEVICES",
         "ROCR_VISIBLE_DEVICES",
@@ -644,8 +609,6 @@ def _tensor_split_arg(cmd):
 
 
 class TestUnpinnedArchCrashRetryLoad:
-    """A manual split launches unpinned; the arch-crash retry must still narrow it."""
-
     def test_the_crashed_card_is_dropped_and_the_load_recovers(self, monkeypatch, tmp_path):
         backend, launches, loaded = _load_manual_split(
             monkeypatch, tmp_path, outputs = [_MANUAL_SPLIT_CRASH, ""], returncodes = [1, None]
@@ -686,8 +649,6 @@ class TestUnpinnedArchCrashRetryLoad:
 
 
 class TestArchRetryRestoresTheMemoryPolicy:
-    """Arch-crash respawn starts from cmd, so the --fit page-lock the retry added must be restored."""
-
     @staticmethod
     def _source():
         path = Path(__file__).resolve().parent.parent / "core" / "inference" / "llama_cpp.py"
@@ -695,7 +656,7 @@ class TestArchRetryRestoresTheMemoryPolicy:
 
     def test_the_launch_snapshots_what_cmd_means(self):
         text = self._source()
-        # Snapshot at launch: re-probing survivors would mark an APU mlock-applicable against a lock-free argv.
+        # Re-probing survivors would mark an APU mlock-applicable against a lock-free argv.
         assert "def _snapshot_policy_for_cmd():" in text
         assert "_mem_policy_for_cmd = _snapshot_policy_for_cmd()" in text
         _body = text.split("def _snapshot_policy_for_cmd():")[1].split("return (")[1]
@@ -709,11 +670,9 @@ class TestArchRetryRestoresTheMemoryPolicy:
         assert _snap == [
             "_mem_host_resident",
             "self._memory_state",
-            # A stale DirectIO bit beside a restored one is the drift the snapshot prevents.
             "self._memory_direct_io",
             # A rung stripping a copy clears it while `cmd` still owes DirectIO.
             "self._memory_dio_applicable",
-            # Copied so a later strip cannot reach the snapshot.
             "list(self._memory_dio_flags)",
             "self._memory_policy_active",
             "self._memory_mlock_applicable",
@@ -728,8 +687,7 @@ class TestArchRetryRestoresTheMemoryPolicy:
             for _line in block.split(") = _mem_policy_for_cmd")[0].split("(")[-1].splitlines()
             if _line.strip()
         ]
-        # Exact names in snapshot order: a tuple unpack can't report a mismatch. _mem_host_resident is needed
-        # or the respawn's --fit retry sees the crashed launch's lock as held.
+        # Without _mem_host_resident the respawn's --fit retry sees the crashed launch's lock as held.
         assert _restored == [
             "_mem_host_resident",
             "self._memory_state",
@@ -742,8 +700,6 @@ class TestArchRetryRestoresTheMemoryPolicy:
 
 
 class TestEmbedLlamaServerPinsTheGatedGpus:
-    """The child enumerates every ROCm agent, so the survivors must reach its launch env."""
-
     @staticmethod
     def _probes(
         monkeypatch,
@@ -752,9 +708,7 @@ class TestEmbedLlamaServerPinsTheGatedGpus:
         everything,
         archs = frozenset({"gfx1030"}),
     ):
-        """Stub a ROCm host, the gate marker, and both probes. Returns the
-        per-call kwargs seen, so a test can COUNT calls -- raising inside a spy
-        here would be swallowed by the caller's ``except Exception``."""
+        """Count calls: the caller's `except Exception` would swallow a raise inside the spy."""
         seen: list[dict] = []
 
         def _probe(binary = None, *, for_llama_server = False):
@@ -782,7 +736,6 @@ class TestEmbedLlamaServerPinsTheGatedGpus:
         assert LlamaServerBackend._arch_gated_gpu_ids("/fake/llama-server") == []
 
     def test_unknown_coverage_fails_open_without_probing(self, monkeypatch):
-        # NVIDIA, CPU, Vulkan and macOS have no marker; the marker check must short-circuit both probes.
         seen = self._probes(
             monkeypatch, gated = [(1, 24000)], everything = [(0, 1), (1, 24000)], archs = None
         )
@@ -823,12 +776,13 @@ class TestEmbedLlamaServerPinsTheGatedGpus:
     def test_the_launch_env_masks_the_child_to_them(self, monkeypatch):
         self._probes(monkeypatch, gated = [(1, 24000)], everything = [(0, 60000), (1, 24000)])
         calls = self._spy_visibility(monkeypatch)
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
         from core.rag.embed_llama_server import LlamaServerBackend
 
         env = LlamaServerBackend()._build_env("/fake/llama-server", use_gpu = True)
         # prefer_rocr: a HIP-only mask still lets HSA enumerate the unsupported agent and segfault.
         assert calls == [("1", {"prefer_rocr": True})], calls
-        assert env.get("CUDA_VISIBLE_DEVICES") != ""  # the CPU sentinel, not this path
+        assert env.get("CUDA_VISIBLE_DEVICES") != ""  # the CPU sentinel
 
     def test_an_ungated_host_leaves_the_env_alone(self, monkeypatch):
         self._probes(
@@ -841,10 +795,9 @@ class TestEmbedLlamaServerPinsTheGatedGpus:
         assert calls == [], f"an unnarrowed host was masked anyway: {calls}"
 
     def test_a_uuid_mask_leaves_the_inherited_mask_in_place(self, monkeypatch):
-        """A UUID ROCR mask must stay in place; pinning torch ordinals would expose cards the parent hid."""
         self._probes(monkeypatch, gated = [(1, 24000)], everything = [(0, 60000), (1, 24000)])
         calls = self._spy_visibility(monkeypatch)
-        # torch must be importable: _active_gpu_visibility_mask reads the ROCr mask only inside `import torch`.
+        # _active_gpu_visibility_mask reads the ROCr mask only inside `import torch`.
         monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace())
         monkeypatch.setattr(LlamaCppBackend, "_torch_is_rocm", staticmethod(lambda _t: True))
         monkeypatch.setattr(sys, "platform", "linux")
@@ -858,8 +811,6 @@ class TestEmbedLlamaServerPinsTheGatedGpus:
         assert env["ROCR_VISIBLE_DEVICES"] == "GPU-DEADBEEFDEADBEEF"
 
     def test_the_cpu_path_hides_devices_at_both_layers(self, monkeypatch):
-        """CPU on ROCm must blank HIP_VISIBLE_DEVICES too; HIP ignores CUDA_VISIBLE_DEVICES when it
-        is set."""
         self._probes(monkeypatch, gated = [(1, 24000)], everything = [(0, 60000), (1, 24000)])
         calls = self._spy_visibility(monkeypatch)
         monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
@@ -868,15 +819,15 @@ class TestEmbedLlamaServerPinsTheGatedGpus:
 
         env = LlamaServerBackend()._build_env("/fake/llama-server", use_gpu = False)
         assert calls == []
-        assert env["CUDA_VISIBLE_DEVICES"] == ""
+        from utils.hidden_cuda import hidden_cuda
+
+        assert env["CUDA_VISIBLE_DEVICES"] == hidden_cuda()
         assert env["HIP_VISIBLE_DEVICES"] == "-1"
         # ROCR hides agents below HIP; clearing it would expose the uncovered arch.
         assert env["ROCR_VISIBLE_DEVICES"] == "0"
 
 
 class TestTheGateNeverRewritesAnUnmappableMask:
-    """ROCr/CUDA UUID and MIG tokens resolve to no physical id, so ordinals rank but the pin fails open."""
-
     @staticmethod
     def _rocm_host(monkeypatch, *, gated, everything):
         seen: list[bool] = []
@@ -905,7 +856,6 @@ class TestTheGateNeverRewritesAnUnmappableMask:
         assert seen == [], f"the host paid for the probes it cannot use: {seen}"
 
     def test_an_index_mask_still_narrows(self, monkeypatch):
-        # Fail open only on 'set but unparseable', not on unset.
         self._rocm_host(monkeypatch, gated = [(1, 24000)], everything = [(0, 60000), (1, 24000)])
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
 
@@ -924,7 +874,7 @@ class TestTheGateNeverRewritesAnUnmappableMask:
             ("0,1", False),
             (" 2 ", False),
             ("GPU-DEADBEEFDEADBEEF", True),
-            ("0,GPU-DEADBEEFDEADBEEF", True),  # the mixed form ROCm documents
+            ("0,GPU-DEADBEEFDEADBEEF", True),
             ("MIG-GPU-4a2b/1/0", True),
         ],
     )
@@ -940,8 +890,6 @@ class TestTheGateNeverRewritesAnUnmappableMask:
 
 
 class TestCpuSentinelDropsAnInheritedDevicePick:
-    """Masking all devices but keeping an inherited LLAMA_ARG_DEVICE pick makes llama.cpp exit; clear it."""
-
     def test_the_cpu_sentinel_clears_the_pick(self):
         env = {"LLAMA_ARG_DEVICE": "HIP0", "LLAMA_ARG_MAIN_GPU": "1", "PATH": "/usr/bin"}
         LlamaCppBackend._emit_child_gpu_visibility(env, "-1")
@@ -952,7 +900,6 @@ class TestCpuSentinelDropsAnInheritedDevicePick:
 
     @pytest.mark.parametrize("pinned", ["0", "1,2", ""])
     def test_a_real_pin_keeps_it(self, pinned):
-        """Only the CPU sentinel clears the pick; a real inherited selection still resolves."""
         env = {"LLAMA_ARG_DEVICE": "HIP0"}
         LlamaCppBackend._emit_child_gpu_visibility(env, pinned)
         assert env["LLAMA_ARG_DEVICE"] == "HIP0"
@@ -966,7 +913,9 @@ class TestCpuSentinelDropsAnInheritedDevicePick:
         env = backend._build_env(str(tmp_path / "llama-server"), use_gpu = False)
         assert "LLAMA_ARG_DEVICE" not in env
         assert "LLAMA_ARG_MAIN_GPU" not in env
-        assert env["CUDA_VISIBLE_DEVICES"] == ""
+        from utils.hidden_cuda import hidden_cuda
+
+        assert env["CUDA_VISIBLE_DEVICES"] == hidden_cuda()
         assert env["HIP_VISIBLE_DEVICES"] == "-1"
 
     def test_the_embedding_gpu_launch_keeps_it(self, tmp_path, monkeypatch):
@@ -982,8 +931,6 @@ class TestCpuSentinelDropsAnInheritedDevicePick:
 
 
 class TestArchForcedCpuHoldsNoVram:
-    """Arch-gated launches are zero-VRAM; without holds_no_vram the CPU server keeps the CHAT claim."""
-
     def _backend(self):
         backend = LlamaCppBackend()
         backend._gpu_memory_mode = "auto"
@@ -1015,8 +962,6 @@ class TestArchForcedCpuHoldsNoVram:
 
 
 class _StubProcess:
-    """``is_loaded`` only asks "is not None"; nothing here is ever spawned."""
-
     def terminate(self):
         pass
 
@@ -1041,7 +986,6 @@ _GATED_REQUEST = dict(
 
 
 def _post_gate_backend(dropped, *, live_split = None):
-    """The gate drops the manual split: _tensor_split is None and the drop is recorded."""
     backend = LlamaCppBackend()
     backend._process = _StubProcess()
     backend._healthy = True
@@ -1058,35 +1002,26 @@ def _post_gate_backend(dropped, *, live_split = None):
 
 
 class TestGatedSplitStillDeduplicates:
-    """The gate drops a ratio the UI re-sends on every Apply, so without the recorded
-    drop each identical request reads as new and reloads a multi-GB model, forever."""
-
     def test_identical_repeat_request_matches(self):
         backend = _post_gate_backend((0.5, 0.5))
         assert backend.adopt_load_intent_if_matched(GgufLoadIntent(**_GATED_REQUEST)) is True
 
     def test_a_different_ratio_still_reloads(self):
-        """The excuse is for the ratio that was dropped, not for any ratio."""
         backend = _post_gate_backend((0.5, 0.5))
         changed = dict(_GATED_REQUEST, tensor_split = (0.9, 0.1))
         assert backend.adopt_load_intent_if_matched(GgufLoadIntent(**changed)) is False
 
     def test_a_launch_that_dropped_nothing_records_nothing(self):
-        """No recorded drop means no excuse: an unsplit live server must reload for a split."""
         backend = _post_gate_backend(None)
         assert backend.adopt_load_intent_if_matched(GgufLoadIntent(**_GATED_REQUEST)) is False
 
     def test_no_drop_never_excuses_a_live_split(self):
-        """Both sides None must not read as "the gate dropped this": a server
-        RUNNING a ratio has to reload for a request that asks for none."""
         backend = _post_gate_backend(None, live_split = [0.5, 0.5])
         no_split = dict(_GATED_REQUEST, tensor_split = None)
         assert backend.adopt_load_intent_if_matched(GgufLoadIntent(**no_split)) is False
 
 
 class TestGatedTensorModeStillDeduplicates:
-    """Same rule for split MODE: without the record, an identical Apply reloads the model."""
-
     def _backend(self, dropped_mode):
         backend = _post_gate_backend((0.5, 0.5))
         backend._tensor_parallel = False  # normalized away at launch
@@ -1099,14 +1034,11 @@ class TestGatedTensorModeStillDeduplicates:
         assert backend.adopt_load_intent_if_matched(GgufLoadIntent(**request)) is True
 
     def test_a_launch_that_dropped_nothing_still_reloads(self):
-        """No drop recorded, no excuse: a layer server must reload for tensor parallelism."""
         request = dict(_GATED_REQUEST, tensor_parallel = True)
         backend = self._backend(False)
         assert backend.adopt_load_intent_if_matched(GgufLoadIntent(**request)) is False
 
     def test_the_excuse_never_runs_the_other_way(self):
-        """One direction only. A server RUNNING tensor parallelism must still reload
-        for a request that asks for none, whatever an earlier launch recorded."""
         backend = self._backend(True)
         backend._tensor_parallel = True
         request = dict(_GATED_REQUEST, tensor_parallel = False)
@@ -1114,8 +1046,6 @@ class TestGatedTensorModeStillDeduplicates:
 
 
 class TestArchRetryAsksResidencyTheSameWayTheLaunchDid:
-    """Arch retry must ask residency as the launch does, or it re-records a contradicting placement."""
-
     def _load_model_source(self):
         import inspect
 
@@ -1123,7 +1053,6 @@ class TestArchRetryAsksResidencyTheSameWayTheLaunchDid:
         return inspect.getsource(LlamaCppBackend.load_model)
 
     def test_every_probe_vulkan_gate_admits_the_directio_probe(self):
-        """Across all three sites: the defect was that they disagreed."""
         gates = [
             line.strip()
             for line in self._load_model_source().splitlines()
@@ -1133,7 +1062,7 @@ class TestArchRetryAsksResidencyTheSameWayTheLaunchDid:
         assert all("_mem_probe_for_dio" in gate for gate in gates), gates
 
     def test_the_residency_arm_records_from_the_argv(self):
-        """Residency arm records from argv; rebuilding from parts misses DirectIO flags."""
+        """Rebuilding the argv from parts misses DirectIO flags."""
         src = self._load_model_source()
         marker = "Arch-crash retry changed where the weights live"
         assert marker in src

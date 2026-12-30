@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import os
 
@@ -524,6 +514,7 @@ def test_rope_factor_table_mismatch_is_refused(moe):
 
 @pytest.mark.parametrize("kind", ["e2b", "moe"])
 def test_split_first_shard_without_global_layers_keeps_k_eq_v(kind):
+    _skip_unless_supported()
     from unsloth.models.gguf_packed_archs import _gemma4_config
 
     config = _config(kind)
@@ -746,9 +737,7 @@ def test_real_file_names_all_map(name):
 
 
 def test_tokenizer_reads_without_the_packed_load(tmp_path):
-    """Studio reads the tokenizer before the model, outside the packed scope. transformers' own GGUF reader maps
-    E2B's per-layer feed forward widths to a list, which Gemma4TextConfig refuses (main: intermediate_size
-    expected int, got list)."""
+    """The tokenizer is read here outside the packed load scope."""
     _skip_unless_supported()
     from transformers import AutoTokenizer
 

@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Review fixes: llama writer must not chown the owner; Node must honour UNSLOTH_PREBUILT_FULL_CHECK."""
 
 import sys
 from pathlib import Path
@@ -43,8 +42,7 @@ def _node_tree(root: Path, host) -> None:
 def test_a_live_marker_rewrite_falls_back_to_the_group_when_the_owner_is_refused(
     tmp_path, monkeypatch, writer_name
 ):
-    """Rewriters ask for owner and group, then group alone: an unprivileged owner change fails the
-    whole chown(2) and drops the group; group-only as root leaves a 0600 marker unreadable."""
+    """An unprivileged owner change fails the whole chown(2), so group is retried alone."""
     marker = tmp_path / "MARKER.json"
     marker.write_text('{"release_tag": "b10840"}\n', encoding = "utf-8")
     original = marker.stat()
@@ -71,7 +69,6 @@ def test_a_live_marker_rewrite_falls_back_to_the_group_when_the_owner_is_refused
 
 @requires_chown
 def test_the_group_survives_a_rewrite_the_owner_cannot_be_granted(tmp_path, monkeypatch):
-    """Fake os.chown refuses the owner; the group must survive, as chown is all-or-nothing."""
     marker = tmp_path / "MARKER.json"
     marker.write_text('{"release_tag": "b10840"}\n', encoding = "utf-8")
     shared_gid = marker.stat().st_gid
@@ -89,7 +86,6 @@ def test_the_group_survives_a_rewrite_the_owner_cannot_be_granted(tmp_path, monk
 
 @requires_chown
 def test_a_marker_rewrite_keeps_the_keys_the_about_tab_renders(tmp_path, monkeypatch):
-    """release_tag and tag feed the About tab via /api/system/hardware; keep both on rewrite."""
     marker = tmp_path / "MARKER.json"
     marker.write_text('{"release_tag": "b10840", "tag": "b10840"}\n', encoding = "utf-8")
     monkeypatch.setattr(LLAMA.os, "chown", lambda path, uid, gid: None)
@@ -105,7 +101,6 @@ def test_a_marker_rewrite_keeps_the_keys_the_about_tab_renders(tmp_path, monkeyp
 
 
 def test_node_honours_the_full_check_escape_hatch(tmp_path, monkeypatch):
-    """Node must honour UNSLOTH_PREBUILT_FULL_CHECK, which llama and whisper already do."""
     host = _node_host()
     _node_tree(tmp_path, host)
     NODE.write_metadata(tmp_path, version = "24.17.0", asset = "x", sha256 = "y")
@@ -125,8 +120,6 @@ def test_node_honours_the_full_check_escape_hatch(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes", "on", " on "])
 def test_the_node_bypass_spells_it_the_way_llama_does(monkeypatch, value):
-    """One variable, one spelling. A hatch that answers differently per component is a hatch
-    nobody can rely on."""
     monkeypatch.setenv("UNSLOTH_PREBUILT_FULL_CHECK", value)
     assert NODE.prebuilt_full_check_requested() is True
     assert LLAMA.prebuilt_full_check_requested() is True
@@ -134,18 +127,15 @@ def test_the_node_bypass_spells_it_the_way_llama_does(monkeypatch, value):
 
 @pytest.mark.parametrize("value", ["", "0", "false", "no", "off", "maybe"])
 def test_the_node_bypass_stays_off_for_anything_else(monkeypatch, value):
-    """Any other value keeps the fast path, or every update pays the spawns forever."""
     monkeypatch.setenv("UNSLOTH_PREBUILT_FULL_CHECK", value)
     assert NODE.prebuilt_full_check_requested() is False
     assert LLAMA.prebuilt_full_check_requested() is False
 
 
-# A pre-record marker's run decides whether disk bytes become the reference for later runs.
 _LOGIC = _load("studio_install_llama_prebuilt_pr10648_logic", "install_llama_prebuilt.py")
 
 
 def _legacy_marker_install(tmp_path, helpers, windows: bool):
-    """Healthy tree under a marker lacking runtime_files, as every pre-record install has."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     if windows:
@@ -196,7 +186,6 @@ def _load_logic_helpers():
 
 
 def test_a_legacy_marker_is_not_blessed_without_asking_the_loader(tmp_path, monkeypatch, helpers):
-    """Windows legacy marker must be loader-verified before blessing, or damage is recorded."""
     install_dir, host, plan = _legacy_marker_install(tmp_path, helpers, windows = True)
 
     probed = []
@@ -212,7 +201,6 @@ def test_a_legacy_marker_is_not_blessed_without_asking_the_loader(tmp_path, monk
 
 
 def test_a_healthy_legacy_windows_install_still_migrates(tmp_path, monkeypatch, helpers):
-    """The other half: the guard must not cost a working install its one migration run."""
     install_dir, host, plan = _legacy_marker_install(tmp_path, helpers, windows = True)
 
     probed = []
@@ -226,7 +214,6 @@ def test_a_healthy_legacy_windows_install_still_migrates(tmp_path, monkeypatch, 
 
 
 def test_a_linux_legacy_install_is_covered_by_its_preflight_instead(tmp_path, monkeypatch, helpers):
-    """Linux and macOS already run a real preflight below, so they must not pay a spawn too."""
     install_dir, host, plan = _legacy_marker_install(tmp_path, helpers, windows = False)
 
     probed = []
@@ -240,7 +227,6 @@ def test_a_linux_legacy_install_is_covered_by_its_preflight_instead(tmp_path, mo
 
 
 def test_a_marker_that_vanishes_between_the_two_reads_does_not_crash(tmp_path, monkeypatch):
-    """Backfill must tolerate a marker vanishing between its two reads, not call .get on None."""
     calls = []
 
     class Ops:
@@ -300,7 +286,6 @@ def test_a_blocked_marker_swap_is_retried_then_reported(tmp_path, monkeypatch):
 
 
 def test_a_swap_blocked_for_any_other_reason_raises_at_once(tmp_path, monkeypatch):
-    """A real problem must not be turned into an eight-step stall."""
     source = tmp_path / "tmp-marker"
     source.write_text("{}", encoding = "utf-8")
     attempts = []
@@ -356,21 +341,18 @@ def test_a_pinned_release_is_not_satisfied_by_a_walked_back_install():
 
 
 def test_an_automatic_request_still_accepts_the_walk_back():
-    """Without a pin, a Mac that walked back to an older release still counts as current."""
     host = _mac()
     marker = _walked_back_marker(host)
     assert LLAMA._release_expectation_met(marker, "b9999", host, pinned = False) is True
 
 
 def test_a_pinned_release_that_is_actually_installed_is_still_current():
-    """The fix must not send every pinned request down the full path."""
     host = _mac()
     marker = _walked_back_marker(host, installed = "b9999", skipped = "b9999")
     assert LLAMA._release_expectation_met(marker, "b9999", host, pinned = True) is True
 
 
 def test_the_pin_reaches_the_expectation_check(tmp_path, monkeypatch):
-    """The guard only matters if the caller passes the pin, so drive the real entry point."""
     seen = []
     monkeypatch.setattr(
         LLAMA,
@@ -432,7 +414,7 @@ def test_a_first_node_marker_survives_a_refused_mode_restore(tmp_path, monkeypat
 
 
 def test_a_node_marker_refresh_abandons_on_a_refused_mode_restore(tmp_path, monkeypatch):
-    """On a refused mode restore, keep the marker; never swap in one only its writer can read."""
+    """Never swap in a marker only its writer can read."""
     install_dir = tmp_path / "node"
     install_dir.mkdir()
     NODE.write_metadata(install_dir, version = "24.17.0", asset = "a.tar.gz", sha256 = "b" * 64)
@@ -447,7 +429,6 @@ def test_a_node_marker_refresh_abandons_on_a_refused_mode_restore(tmp_path, monk
 
 
 def test_the_runtime_record_refresh_still_never_raises(tmp_path, monkeypatch):
-    """record_runtime_verification is best effort; an unrefreshable marker must never raise."""
     host = _node_host()
     _node_tree(tmp_path, host)
     NODE.write_metadata(tmp_path, version = "24.17.0", asset = "a", sha256 = "b" * 64)
@@ -455,11 +436,9 @@ def test_the_runtime_record_refresh_still_never_raises(tmp_path, monkeypatch):
     NODE.record_runtime_verification(tmp_path, host, version = "24.17.0", npm_major = 11)
 
 
-# An untrustworthy release must not read as 'update unavailable': that hides a tamper signal.
+# An untrustworthy release must not read as "update unavailable": that hides tampering.
 def _ops():
-    """The one name expected_sha256_for reads, over prebuilt_core's own defaults. A component
-    module supplies SHA256_ASSET_NAME; neither core nor llama defines it, and without it the
-    call fails for a reason that has nothing to do with integrity."""
+    """A component module supplies SHA256_ASSET_NAME; without it the call fails for unrelated reasons."""
     return CORE.ModuleOps({**vars(CORE), "SHA256_ASSET_NAME": "whisper-prebuilt-sha256.json"})
 
 
@@ -479,20 +458,16 @@ def test_a_manifest_digest_disagreeing_with_the_index_raises_the_integrity_type(
 
 
 def test_the_integrity_type_is_still_a_prebuilt_fallback():
-    """A subclass, so every existing `except PrebuiltFallback` keeps catching it and only the
-    keep paths single it out. A sibling type would silently escape those handlers."""
+    """A subclass, so every existing `except PrebuiltFallback` keeps catching it."""
     assert issubclass(CORE.ReleaseIntegrityError, CORE.PrebuiltFallback)
 
 
 def test_a_plain_lookup_failure_is_not_an_integrity_error():
-    """The distinction has to cut both ways, or the keep path stops working at all."""
     assert not isinstance(CORE.PrebuiltFallback("offline"), CORE.ReleaseIntegrityError)
 
 
-# llama's keep arm must refuse integrity failures too; the guard is inline, so drive install_prebuilt.
+# The llama guard is inline, so drive install_prebuilt.
 def _llama_keep_probe(monkeypatch, tmp_path, raised):
-    """Run llama's install_prebuilt with the planner raising *raised*, over a tree its own
-    _existing_install_runs accepts, and report whether it took the keep arm."""
     install_dir = tmp_path / "llama.cpp"
     (install_dir / "build" / "bin").mkdir(parents = True)
     for name in ("llama-server", "llama-quantize"):

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hostile or buggy provider inputs for the tool loop; a failure here names a real defect."""
-
 from __future__ import annotations
 
 import asyncio
@@ -35,7 +33,6 @@ def _tool_call_delta(
     id = "c1",
     index = 0,
 ):
-    """A streaming delta payload carrying one function tool call."""
     return {
         "tool_calls": [
             {"index": index, "id": id, "function": {"name": name, "arguments": arguments}}
@@ -84,8 +81,6 @@ class TooManyTurns(RuntimeError):
 
 
 class FakeTransport:
-    """Replays scripted turns; records what the loop asked for each time."""
-
     def __init__(
         self,
         turns,
@@ -133,8 +128,6 @@ class FakeTransport:
 
 
 class RaisingTransport:
-    """Dies part way through the first turn, the way a dropped socket does."""
-
     heals_text_tool_calls = True
 
     def __init__(self, lines, exc):
@@ -154,7 +147,6 @@ class RaisingTransport:
 
 @pytest.fixture
 def executed(monkeypatch):
-    """Record every execute_tool call and return a canned result."""
     calls: list[dict] = []
 
     def _execute(name, arguments, **kwargs):
@@ -163,6 +155,7 @@ def executed(monkeypatch):
 
     monkeypatch.setattr(loop_mod, "execute_tool", _execute)
     monkeypatch.setattr(loop_mod, "build_rag_autoinject", lambda *a, **k: None)
+    monkeypatch.setattr(loop_mod, "_PROVIDER_RETRY_BASE_S", 0.0)
     monkeypatch.setattr(loop_mod, "is_high_risk_tool_call", lambda name, args: name == "python")
     # raising = False: this helper has moved; do not depend on where it lives
     monkeypatch.setattr(
@@ -195,7 +188,6 @@ def _run(
     deadline = 30.0,
     **policy_kwargs,
 ):
-    """Drive the loop to exhaustion and return every line it yielded."""
     if tools is not None:
         policy_kwargs["tools"] = tools
     cancel_event = cancel_event if cancel_event is not None else threading.Event()
@@ -273,7 +265,7 @@ def _answer_turn(text = "final answer"):
 
 
 def test_intermediate_done_sentinel_is_not_relayed(executed):
-    """Per-turn [DONE] sentinels are swallowed, since a relayed one ends the client's response early."""
+    """A relayed per-turn [DONE] would end the client's response early."""
     transport = FakeTransport(
         [
             [
@@ -291,7 +283,7 @@ def test_intermediate_done_sentinel_is_not_relayed(executed):
 
 
 def test_search_conversation_branch_holds_this_turns_tool_results(executed):
-    """A refit can evict this turn's results; the branch must still hold them or the archive filters them out (#16602)."""
+    """A refit can evict this turn's results; the branch must hold them or they are filtered (#16602)."""
     transport = FakeTransport(
         [
             _call_turn("c1", "web_search", '{"query":"valve"}'),
@@ -308,7 +300,6 @@ def test_search_conversation_branch_holds_this_turns_tool_results(executed):
 
 
 def test_non_json_data_line_is_relayed_untouched(executed):
-    """Garbage on the wire is passed through, not parsed and not fatal."""
     transport = FakeTransport(
         [["data: {not json at all", _sse({"content": "hi"}), _sse(finish = "stop"), _DONE]]
     )
@@ -334,14 +325,12 @@ def test_non_json_data_line_is_relayed_untouched(executed):
         {"choices": [{"delta": {"tool_calls": [None, 3, "x"]}}]},
         {"choices": [{"delta": {"tool_calls": [{}]}}]},
         {"choices": [{"delta": {"tool_calls": [{"index": 0}]}}]},
-        # a string index is a protocol violation, but the id and name are a real request
         {"choices": [{"finish_reason": 5}]},
         {},
         {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
     ],
 )
 def test_hostile_chunk_shapes_do_not_crash_the_loop(executed, payload):
-    """No provider chunk shape may take the loop down mid-answer."""
     transport = FakeTransport(
         [[_raw(payload), _sse({"content": "still here"}), _sse(finish = "stop"), _DONE]]
     )
@@ -352,7 +341,6 @@ def test_hostile_chunk_shapes_do_not_crash_the_loop(executed, payload):
 
 
 def test_transport_exception_is_reported_as_a_stream_error(executed):
-    """A mid-stream transport error propagates, and the loop must leave its state uncorrupted."""
     transport = RaisingTransport([_sse({"content": "partial"})], RuntimeError("socket died"))
     with pytest.raises(RuntimeError, match = "socket died"):
         _run(transport)
@@ -365,7 +353,7 @@ def test_zero_line_turn_terminates(executed):
 
 
 def test_call_without_finish_reason_is_still_executed(executed):
-    """A complete tool call is executed even without finish_reason, since some servers end on [DONE]."""
+    """Some servers end on [DONE] without a finish_reason."""
     transport = FakeTransport(
         [
             [
@@ -421,6 +409,43 @@ def test_provider_error_after_short_intent_prevents_nudge(executed):
     assert lines.count(error) == 1
 
 
+_THOUGHT_ONLY = [
+    _sse({"reasoning_content": "That passed. Now I'll run the test file."}),
+    _sse(finish = "stop"),
+    _DONE,
+]
+
+
+@pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
+def test_thought_only_turn_after_a_tool_is_nudged(executed, field):
+    thought = [_sse({field: "That passed. Now I'll run the test file."}), *_THOUGHT_ONLY[1:]]
+    transport = FakeTransport([_call_turn(), thought, _answer_turn()])
+
+    lines = _run(transport, nudge_tool_calls = True)
+
+    assert len(transport.requests) == 3
+    assert transport.requests[2]["messages"][-1]["role"] == "user"
+    assert _visible_text(lines) == "final answer"
+
+
+def test_thought_only_turn_is_not_nudged_when_nudging_is_off(executed):
+    transport = FakeTransport([_call_turn(), _THOUGHT_ONLY, _answer_turn()])
+
+    lines = _run(transport, nudge_tool_calls = False)
+
+    assert len(transport.requests) == 2
+    assert _visible_text(lines) == ""
+
+
+def test_thought_only_turn_is_nudged_once_per_message(executed):
+    other = [_sse({"reasoning_content": "Next I'll check the docs."}), *_THOUGHT_ONLY[1:]]
+    transport = FakeTransport([_call_turn(), _THOUGHT_ONLY, other, _answer_turn()])
+
+    _run(transport, nudge_tool_calls = True)
+
+    assert len(transport.requests) == 3
+
+
 @pytest.mark.parametrize("text", ["The inequality is x <", "Example: <tool_call> is reserved"])
 def test_provider_error_keeps_text_the_healer_held(executed, text):
     error = _raw({"error": _OPENROUTER_ERROR})
@@ -435,7 +460,8 @@ def test_provider_error_keeps_text_the_healer_held(executed, text):
 
 
 @pytest.mark.parametrize("field", ["choices", "usage"])
-def test_provider_error_in_mixed_chunk_relays_only_error(executed, field):
+def test_provider_error_in_mixed_chunk_relays_only_error(executed, field, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROVIDER_RETRIES", "0")
     if field == "choices":
         error = _OPENROUTER_ERROR
         mixed = _sse(_tool_call_delta("web_search", '{"query":"x"}'), error = error)
@@ -456,6 +482,94 @@ def test_provider_error_in_mixed_chunk_relays_only_error(executed, field):
     assert len(transport.requests) == 1
 
 
+def _reasoning_then_error(error = _OPENROUTER_ERROR):
+    return [_sse({"reasoning": "thinking"}), _raw({"error": error})]
+
+
+def test_transient_provider_error_before_any_answer_retries_the_call(executed):
+    transport = FakeTransport([_reasoning_then_error(), _answer_turn()])
+
+    lines = _run(transport)
+
+    assert len(transport.requests) == transport.closed == 2
+    assert transport.requests[0] == transport.requests[1]
+    assert not any("error" in payload for payload in _payloads(lines))
+    assert _visible_text(lines) == "final answer"
+    statuses = [event["content"] for event in _events(lines, "tool_status")]
+    assert statuses == [loop_mod._PROVIDER_RETRY_STATUS.format(attempt = 1, limit = 3), ""]
+
+
+def test_transient_provider_error_retries_stop_at_the_limit(executed):
+    error = _raw({"error": _OPENROUTER_ERROR})
+    transport = FakeTransport([_reasoning_then_error()], repeat_last = True)
+
+    lines = _run(transport)
+
+    assert len(transport.requests) == 4
+    assert lines.count(error) == 1
+    assert list(_payloads(lines))[-1] == {"error": _OPENROUTER_ERROR}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [{"code": 400, "message": "bad"}, {"code": 401}, {"code": 429}, "Network connection lost."],
+)
+def test_non_transient_provider_error_is_not_retried(executed, error):
+    transport = FakeTransport([_reasoning_then_error(error), _answer_turn()])
+
+    lines = _run(transport)
+
+    assert len(transport.requests) == 1
+    assert list(_payloads(lines))[-1] == {"error": error}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [{"code": "503"}, {"type": "overloaded_error"}, {"metadata": {"error_type": "timeout"}}],
+)
+def test_transient_provider_error_shapes_are_retried(executed, error):
+    transport = FakeTransport([_reasoning_then_error(error), _answer_turn()])
+
+    _run(transport)
+
+    assert len(transport.requests) == 2
+
+
+def test_provider_retry_budget_resets_after_a_good_round(executed, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROVIDER_RETRIES", "1")
+    transport = FakeTransport(
+        [_reasoning_then_error(), _call_turn(), _reasoning_then_error(), _answer_turn()]
+    )
+
+    lines = _run(transport)
+
+    assert len(transport.requests) == 4
+    assert [call["name"] for call in executed] == ["web_search"]
+    assert _visible_text(lines) == "final answer"
+
+
+def test_provider_retry_can_be_turned_off(executed, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROVIDER_RETRIES", "0")
+    transport = FakeTransport([_reasoning_then_error(), _answer_turn()])
+
+    _run(transport)
+
+    assert len(transport.requests) == 1
+
+
+def test_cancel_during_provider_retry_backoff_stops_without_asking_again(executed, monkeypatch):
+    monkeypatch.setattr(loop_mod, "_PROVIDER_RETRY_BASE_S", 20.0)
+    cancel_event = threading.Event()
+    threading.Timer(0.3, cancel_event.set).start()
+    transport = FakeTransport([_reasoning_then_error(), _answer_turn()])
+
+    started = time.monotonic()
+    _run(transport, cancel_event = cancel_event)
+
+    assert time.monotonic() - started < 5
+    assert len(transport.requests) == 1
+
+
 @pytest.mark.parametrize("error", [None, ""], ids = ["null", "empty_string"])
 def test_empty_provider_error_does_not_end_loop(executed, error):
     transport = FakeTransport([[_sse({"content": "First"}, error = error), *_answer_turn(" second")]])
@@ -465,7 +579,7 @@ def test_empty_provider_error_does_not_end_loop(executed, error):
 
 
 def test_structured_call_with_finish_reason_stop_is_executed(executed):
-    """Structured calls ending in finish_reason stop must still run; gating on tool_calls drops them."""
+    """Gating execution on finish_reason "tool_calls" would drop structured calls ending in "stop"."""
     transport = FakeTransport(
         [
             [
@@ -524,7 +638,6 @@ def test_empty_string_id_is_still_executed(executed):
 
 
 def test_argument_fragments_without_an_index_continue_the_open_call(executed):
-    """Index-less argument fragments must continue the open call instead of starting a new one."""
     transport = FakeTransport(
         [
             [
@@ -544,7 +657,6 @@ def test_argument_fragments_without_an_index_continue_the_open_call(executed):
 
 
 def test_two_distinct_calls_at_the_same_index_are_not_merged(executed):
-    """Two calls reporting the same index 0 must stay separate, or their argument JSON gets merged."""
     transport = FakeTransport(
         [
             [
@@ -562,7 +674,6 @@ def test_two_distinct_calls_at_the_same_index_are_not_merged(executed):
 
 
 def test_same_index_merge_never_forwards_raw_garbage(executed):
-    """Weaker form of the above: whatever happens, no ``_raw`` blob reaches a tool."""
     transport = FakeTransport(
         [
             [
@@ -580,7 +691,6 @@ def test_same_index_merge_never_forwards_raw_garbage(executed):
 
 
 def test_negative_index_does_not_reorder_calls(executed):
-    """A stray negative index must not jump the queue ahead of index 0."""
     transport = FakeTransport(
         [
             [
@@ -598,7 +708,7 @@ def test_negative_index_does_not_reorder_calls(executed):
 
 
 def test_ids_repeated_across_turns_stay_unique_in_the_replay(executed):
-    """Reused provider call ids must be made unique in the replay, or a strict server rejects it."""
+    """Some strict servers reject reused call ids in a replay."""
     transport = FakeTransport(
         [
             _call_turn(call_id = "same", arguments = '{"query":"a"}'),
@@ -631,7 +741,7 @@ def test_healed_ids_are_unique_across_turns(executed):
 
 
 def _healed_history(*call_ids):
-    """History of healed calls, with ids stripped back to their bare base as the route replays them."""
+    """Ids are stripped to their bare base, as the route replays them."""
     out = [{"role": "user", "content": "search something"}]
     for call_id in call_ids:
         out.append(
@@ -660,7 +770,7 @@ def _replayed_ids(transport):
 
 
 def test_healed_ids_do_not_collide_with_replayed_history(executed):
-    """Seed the id ledger from replayed history: the healer's call_0 counter restarts each request."""
+    """The healer's call_0 counter restarts each request, so history must seed the id ledger."""
     heal = '<tool_call>{"name": "web_search", "arguments": {"query": "b"}}</tool_call>'
     transport = FakeTransport(
         [
@@ -677,7 +787,6 @@ def test_healed_ids_do_not_collide_with_replayed_history(executed):
 
 
 def test_history_rename_does_not_collide_again_on_the_next_request(executed):
-    """A renamed id returns as history on the next request, so the rename must not collide again."""
     heal = '<tool_call>{"name": "web_search", "arguments": {"query": "c"}}</tool_call>'
     transport = FakeTransport(
         [
@@ -693,7 +802,7 @@ def test_history_rename_does_not_collide_again_on_the_next_request(executed):
 
 
 def test_history_without_a_colliding_id_leaves_the_minted_id_alone(executed):
-    """Leave non-colliding ids alone: renaming changes the streamed id and the painted card key."""
+    """Renaming a non-colliding id would change the streamed id and the painted card key."""
     heal = '<tool_call>{"name": "web_search", "arguments": {"query": "d"}}</tool_call>'
     transport = FakeTransport(
         [
@@ -708,7 +817,6 @@ def test_history_without_a_colliding_id_leaves_the_minted_id_alone(executed):
 
 
 def test_finish_reason_length_mid_tool_call_does_not_execute(executed):
-    """Truncated arguments are not a call. Documented, current behaviour."""
     transport = FakeTransport(
         [
             [
@@ -724,7 +832,7 @@ def test_finish_reason_length_mid_tool_call_does_not_execute(executed):
 
 
 def test_a_provider_that_always_calls_a_tool_terminates(executed):
-    """The tool budget must bound provider turns, not just executions, or a repeating call never ends."""
+    """The tool budget must bound provider turns too, or a repeating call never ends."""
     transport = FakeTransport([_call_turn()], repeat_last = True, max_turns = 40)
     try:
         _run(transport, max_calls = 2)
@@ -737,7 +845,6 @@ def test_a_provider_that_always_calls_a_tool_terminates(executed):
 
 
 def test_a_disabled_tool_called_forever_terminates(executed):
-    """Same shape without the budget: every call is outside the catalog."""
     transport = FakeTransport([_call_turn(name = "terminal")], repeat_last = True, max_turns = 40)
     try:
         _run(transport, tools = [WEB])
@@ -746,7 +853,6 @@ def test_a_disabled_tool_called_forever_terminates(executed):
 
 
 def test_budget_exhaustion_stops_asking_the_provider_again(executed):
-    """After the last permitted execution the loop should wind down, not re-ask."""
     transport = FakeTransport(
         [_call_turn(call_id = "c1"), _call_turn(call_id = "c2"), _answer_turn()],
         max_turns = 40,
@@ -758,7 +864,6 @@ def test_budget_exhaustion_stops_asking_the_provider_again(executed):
 
 
 def test_text_and_structured_form_of_one_call_run_once(executed):
-    """Raw markup and the parsed call can both arrive for one intent; execute it once, not twice."""
     transport = FakeTransport(
         [
             [
@@ -780,7 +885,6 @@ def test_text_and_structured_form_of_one_call_run_once(executed):
 
 
 def test_empty_structured_tool_calls_list_does_not_disable_healing(executed):
-    """An empty tool_calls list must not disable text-call healing for the rest of the turn."""
     transport = FakeTransport(
         [
             [
@@ -803,7 +907,7 @@ def test_empty_structured_tool_calls_list_does_not_disable_healing(executed):
 
 
 def test_marked_call_inside_a_code_fence_matches_the_local_loops(executed):
-    """A marked tool_call inside a code fence runs here, as in the local loops, so behaviour matches."""
+    """A marked call in a code fence runs here, matching the local loops."""
     transport = FakeTransport(
         [
             [
@@ -865,7 +969,6 @@ def test_undeclared_marked_call_is_relayed_verbatim(executed):
 
 
 def test_emoji_split_across_chunks_survives(executed):
-    """A grapheme cluster straddling a chunk boundary must not be mangled."""
     pieces = ["family: \U0001f468‍", "\U0001f469‍\U0001f467", " done éè"]
     transport = FakeTransport(
         [[_sse({"content": piece}) for piece in pieces] + [_sse(finish = "stop"), _DONE]]
@@ -876,7 +979,6 @@ def test_emoji_split_across_chunks_survives(executed):
 
 
 def test_marker_prefix_split_around_unicode_is_not_dropped(executed):
-    """`<` held as a partial signal, with multi-byte text either side."""
     pieces = ["café <", "é not a marker \U0001f600"]
     transport = FakeTransport(
         [[_sse({"content": piece}) for piece in pieces] + [_sse(finish = "stop"), _DONE]]
@@ -938,7 +1040,6 @@ def test_one_megabyte_argument_streams_in_fragments(executed):
 
 
 def test_unterminated_block_larger_than_the_hold_cap_is_released(executed):
-    """64 KB is the cap; beyond it the suspected block is a false alarm."""
     from core.inference.passthrough_healing import _MAX_HOLD_CHARS
 
     body = "0" * (_MAX_HOLD_CHARS + 5000)
@@ -963,7 +1064,6 @@ def test_unterminated_block_larger_than_the_hold_cap_is_released(executed):
 
 
 def test_hold_cap_releases_before_the_stream_ends(executed):
-    """Held text must be released mid-turn once it reaches the hold cap, not only at finalize()."""
     from core.inference.passthrough_healing import _MAX_HOLD_CHARS
 
     body = "z" * (_MAX_HOLD_CHARS + 5000)
@@ -1047,7 +1147,6 @@ def test_disallowed_call_still_gets_a_tool_result_message(executed):
 
 
 def test_non_string_content_reaches_the_conversation_replay(executed):
-    """List-form content must reach the replayed assistant message, or the model loses its own words."""
     transport = FakeTransport(
         [
             [
@@ -1083,7 +1182,7 @@ def test_cancel_before_the_first_turn_does_nothing(executed):
 
 
 def test_cancel_during_tool_execution_still_closes_the_tool_card(executed, monkeypatch):
-    """A cancelled tool must still send tool_end, since tool_start is already on the wire."""
+    """tool_start is already on the wire, so a cancelled tool must still send tool_end."""
     cancel_event = threading.Event()
 
     def _execute(name, arguments, **kwargs):
@@ -1116,7 +1215,6 @@ def test_cancel_between_turns_stops_before_asking_again(executed, monkeypatch):
 
 
 def test_closing_the_generator_closes_the_transport_stream(executed):
-    """Closing the outer generator must close the provider's HTTP stream, not leave it to the GC."""
     transport = FakeTransport([_call_turn(), _answer_turn()])
 
     async def _partial():
@@ -1156,6 +1254,29 @@ def test_approval_allow_runs_the_tool(executed, monkeypatch):
     assert _events(lines, "tool_start")[0]["awaiting_confirmation"] is True
 
 
+def test_an_app_approval_names_the_connection_it_asks_for(executed, monkeypatch):
+    monkeypatch.setattr(loop_mod, "begin_tool_decision", lambda session, approval: {"slot": True})
+    monkeypatch.setattr(
+        loop_mod, "wait_tool_decision", lambda slot, approval, cancel_event = None: "allow"
+    )
+    monkeypatch.setattr(loop_mod, "abort_tool_decision", lambda slot, approval: None)
+    monkeypatch.setattr(
+        loop_mod,
+        "bind_mcp_approval",
+        lambda slot, name: b"\x0a\x0b" if name.startswith("mcp__") else None,
+    )
+
+    token = loop_mod.connection_token(b"\x0a\x0b")
+    for name, expected in (("python", None), ("mcp__srv__whoami", token)):
+        lines = _run(
+            FakeTransport([_call_turn(name = name, arguments = '{"query":"1"}'), _answer_turn()]),
+            tools = [_tool(name)],
+            permission_mode = "ask",
+            confirm_calls = True,
+        )
+        assert _events(lines, "tool_start")[0].get("mcp_connection") == expected
+
+
 def test_approval_deny_does_not_run_the_tool(executed, monkeypatch):
     monkeypatch.setattr(loop_mod, "begin_tool_decision", lambda session, approval: {"slot": True})
     monkeypatch.setattr(
@@ -1175,10 +1296,9 @@ def test_approval_deny_does_not_run_the_tool(executed, monkeypatch):
 
 
 def test_approval_that_never_arrives_ends_on_cancel_without_leaking_a_slot(executed):
-    """Real approval plumbing: the user closes the tab while the card is up."""
     from state import tool_approvals
 
-    # the registry is process-global and siblings can leave slots, so diff against pre-existing
+    # The approval registry is process-global, so diff against pre-existing slots.
     pre_existing = set(tool_approvals._pending)
     cancel_event = threading.Event()
     threading.Timer(0.6, cancel_event.set).start()

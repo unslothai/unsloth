@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for the mirrored MiniMax-H3 denoiser forward (text stream once per render, packed sequence in place)
-on a tiny random diffusers H3 transformer."""
-
 from __future__ import annotations
 
 import inspect
@@ -397,3 +394,30 @@ def test_lora_scale_is_part_of_the_key(monkeypatch):
         m(**_step_inputs(2, enc), **layout, attention_kwargs = {"scale": 0.5})
     stats = m.__dict__[h3f.STATS_ATTR]
     assert stats["text_misses"] == 2 and stats["text_hits"] == 1
+
+
+@needs_mirror
+def test_a_stop_ends_an_h3_step_before_its_next_block(monkeypatch):
+    from core.inference.stop_pacing import StopRequested, stop_between_blocks
+
+    monkeypatch.delenv(h3f.INPLACE_PACK_ENV, raising = False)
+    m = _model()
+    enc = _enc()
+    expected = _run(m, enc, steps = 1)
+    assert h3f.install_h3_forward(m)
+    ran = []
+
+    def check():
+        if ran:
+            raise StopRequested()
+
+    handle = m.transformer_blocks[0].register_forward_hook(lambda *_: ran.append(1))
+    try:
+        with pytest.raises(StopRequested), h3f.h3_render_scope(_Pipe(m)):
+            with stop_between_blocks([m], check):
+                _run(m, enc, steps = 1)
+    finally:
+        handle.remove()
+    assert len(ran) == 1 and h3f._SCOPE_ATTR not in vars(m)
+    with h3f.h3_render_scope(_Pipe(m)), stop_between_blocks([m], lambda: None):
+        _assert_same(expected, _run(m, enc, steps = 1))

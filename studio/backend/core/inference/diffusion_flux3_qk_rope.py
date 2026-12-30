@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 Q / K prologue (float32 RMSNorm, RoPE, downcast) in one Triton kernel, bit-identical to the stock chain.
-
-The norm mirrors torch's CUDA ``_fused_rms_norm`` reduction order (fp16 / bf16 squares are exact in float32, so order
-alone fixes the sum); Triton < 3.7's ``tl.sum`` takes another lane order, so there the lanes are paired explicitly. RoPE
-rounds each product and the sum to float32 (no FMA; inline PTX on NVIDIA). Engaged per key only after a bitwise probe match and a timed win;
-anything else runs the stock lines.
-"""
+"""FLUX.3 Q / K norm + RoPE in one Triton kernel, bit-identical to stock; used only after a probe and timed win."""
 
 from __future__ import annotations
 
@@ -263,7 +257,11 @@ def launch(
 def eligible(x: Any, weight: Any, cos: Any, sin: Any, out_dtype: Any) -> bool:
     import torch
 
-    if not torch.is_tensor(x) or not x.is_cuda or x.dim() != 4 or x.numel() == 0:
+    if type(x) is not torch.Tensor or not x.is_cuda or x.dim() != 4 or x.numel() == 0:
+        return False  # FakeTensor and other subclasses: no real storage for the raw launch
+    from .diffusion_native_w8a8_cuda import eager_traced
+
+    if eager_traced():
         return False
     if x.dtype not in (torch.float16, torch.bfloat16) or out_dtype != x.dtype:
         return False

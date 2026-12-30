@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Token balancing is the default under multi-process data parallel (WORLD_SIZE > 1).
-
-The DDP gradient all-reduce waits for the rank with the most tokens. With UNSLOTH_TOKEN_BALANCE unset
-each optimizer step's rows are now spread over the ranks with equal token sums; every step keeps the
-same rows, so the loss is unchanged. One process, `UNSLOTH_TOKEN_BALANCE=0`, or no cross-rank token
-count (`average_tokens_across_devices` off) leaves the sampler alone. CPU only.
-"""
-
 from __future__ import annotations
 
 import importlib.util
@@ -95,7 +87,6 @@ def test_unset_under_ddp_balances_ranks_with_the_same_rows(ddp_env, capsys):
         rows = lambda per_rank: sorted(
             i for r in range(WS) for b in per_rank[r][s * GA : (s + 1) * GA] for i in b
         )
-        # Same multiset of rows in every optimizer step: the loss and gradient are unchanged.
         assert rows(balanced) == rows(plain)
         t_plain, t_bal = _rank_tokens(plain, lengths, s), _rank_tokens(balanced, lengths, s)
         worst_plain = max(worst_plain, max(t_plain) - min(t_plain))
@@ -126,8 +117,7 @@ def test_opt_out_under_ddp(ddp_env, value):
 
 
 def test_default_needs_a_cross_rank_token_count(ddp_env, capsys):
-    # Without average_tokens_across_devices rows cannot move between ranks; the default then does
-    # nothing (no per-rank slot reordering) and says nothing.
+    # Without average_tokens_across_devices rows cannot move between ranks, so the default is silent.
     dataset, _ = _dataset()
     ddp_env.setenv("UNSLOTH_TOKEN_BALANCE", "0")
     plain = [_rank_batches(dataset, r, average_tokens = False)[0] for r in range(WS)]
@@ -171,7 +161,7 @@ def test_arrow_lengths_match_the_token_lists(transform):
 
 def test_output_format_keeps_the_arrow_lengths_and_a_transform_does_not():
     dataset, lengths = _dataset(16)
-    # numpy / torch output formats only change how rows are returned, not the stored lists.
+    # numpy / torch output formats do not change the stored lists.
     assert tb._arrow_lengths(dataset.with_format("numpy")) == lengths
     # A transform may compute input_ids, so the stored column is not trusted.
     transformed = dataset.with_transform(lambda batch: batch)
@@ -186,6 +176,5 @@ def test_default_leaves_deepspeed_and_accelerate_fsdp_alone(ddp_env, flag):
     plain = [_rank_batches(dataset, r)[0] for r in range(WS)]
     assert [b for b, _ in got] == plain
     assert not any(active for _, active in got)
-    # An explicit UNSLOTH_TOKEN_BALANCE=1 still applies there, as before.
     ddp_env.setenv("UNSLOTH_TOKEN_BALANCE", "1")
     assert all(_rank_batches(dataset, r, **{flag: True})[1] for r in range(WS))

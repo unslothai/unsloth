@@ -1,19 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Freeze every resolved per-family table value, so moving the tables into family data cannot change them.
-
-The int8 exclude / ConvRot / NVFP4 policy sets are baked into published prequant artifacts and checked at load
-(``diffusion_prequant._validate_checkpoint`` requires the artifact's exclude tokens to be a superset of
-``exclude_tokens_for_scheme``), so a silent change here invalidates hosted checkpoints. The rest (preview factor keys,
-untiled VAE coefficients, labels, defaults, trusted repos, ...) is frozen with them so a data move stays a pure move.
-
-A deliberate change regenerates the fixture: ``UNSLOTH_FREEZE_UPDATE=1 pytest tests/test_diffusion_family_data_freeze.py``
-and the diff of ``tests/fixtures/diffusion_family_data_freeze.json`` is the review artifact.
-"""
+"""Regenerate with UNSLOTH_FREEZE_UPDATE=1; published prequant artifacts depend on these values."""
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import json
 import os
@@ -39,7 +31,6 @@ def _jsonable(value):
 
 
 def _streamed(fn, *args):
-    """``fn`` inside a streamed build's scope, where the runtime-quantised tokens apply."""
     from core.inference import diffusion_transformer_quant as tq
     with tq.int8_text_stream_scope(True):
         return list(fn(*args))
@@ -63,7 +54,6 @@ def _snapshot() -> dict:
     names = image_names + video_names + list(_EXTRA_NAMES)
     schemes = list(tq.TQ_SCHEMES) + ["auto", "bf16"]
 
-    # Every repo id the registry names, as candidates for the per-repo ConvRot variant check.
     repos = set()
     for fam in (*IMAGE, *VIDEO):
         repos.add(fam.base_repo)
@@ -100,7 +90,7 @@ def _snapshot() -> dict:
         row["preview_key"] = FAMILY_FACTORS.get(str(name).strip().lower())
         row["page"] = dcontent.family_page(name)
         per_family[name] = row
-    # None as a family (the historical default) on every accessor.
+    # None as a family on every accessor.
     per_family["<None>"] = {
         scheme: {
             "exclude": list(tq.exclude_tokens_for_scheme(scheme)),
@@ -208,3 +198,14 @@ def test_family_data_resolves_identically(_clean_env):
     frozen = json.loads(FIXTURE.read_text(encoding = "utf-8"))
     for section in sorted(set(frozen) | set(snapshot)):
         assert snapshot.get(section) == frozen.get(section), section
+
+
+def test_preview_factors_keep_one_matrix_row_per_line():
+    from core.inference import diffusion_preview_factors as table
+
+    tree = ast.parse(Path(table.__file__).read_text(encoding = "utf-8"))
+    lists = [node for node in ast.walk(tree) if isinstance(node, ast.List)]
+    rows = [node for node in lists if not isinstance(node.elts[0], ast.List)]
+    assert len(rows) == sum(len(entry["weight"]) + 1 for entry in table.FACTORS.values())
+    split = [node.lineno for node in rows if node.lineno != node.end_lineno]
+    assert not split, f"rows split over lines {split[:5]}: keep the table inside `# fmt: off`"

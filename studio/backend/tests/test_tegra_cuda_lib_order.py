@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""On a Jetson, JetPack's CUDA goes ahead of the generic pip CUDA builds in every loader path a
-llama-server child or the backend itself gets (#4862); every other host keeps today's order."""
+"""#4862: on a Jetson, JetPack's CUDA must precede pip CUDA builds in loader paths."""
 
 import os
 import sys
@@ -19,7 +18,6 @@ SYSTEM = ("/usr/local/cuda/lib64", "/usr/local/cuda/targets/aarch64-linux/lib", 
 
 @pytest.fixture
 def host(monkeypatch, tmp_path):
-    """A Linux aarch64 host whose venv carries pip CUDA and torch libs; returns a Tegra switch."""
     site = tmp_path / "lib" / "python3.12" / "site-packages"
     pip_dirs = [
         site / "nvidia" / "cu13" / "lib",

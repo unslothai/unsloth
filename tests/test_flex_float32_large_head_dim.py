@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A float32 load above head_dim 128 must not pick flex attention: Inductor needs minutes per flex
-kernel there (B200, torch 2.15, head_dim 256: 174 s against 7 s in bf16), so a float32 Gemma 3
-FastModel load sat compiling for over 20 minutes."""
+"""Float32 flex kernels above head_dim 128 compile for minutes."""
 
 from types import SimpleNamespace
 
@@ -62,7 +60,6 @@ def _attention(model_type, head_dim):
 
 
 def _gemma3_vlm(head_dim = 256):
-    # Gemma3ForConditionalGeneration: the text tower decides, the vision tower is ignored.
     return SimpleNamespace(
         model_type = "gemma3",
         text_config = _attention("gemma3_text", head_dim),
@@ -100,20 +97,18 @@ def test_half_precision_gemma3_keeps_flex(cards, dtype):
 
 
 def test_forced_float32_gemma3_leaves_flex(cards, monkeypatch):
-    # Forced float32 loads bf16 but runs Gemma 3 attention in float32.
+    # Forced float32 loads bf16 but runs Gemma 3 attention fp32.
     cards(A100)
     monkeypatch.setenv("UNSLOTH_FORCE_FLOAT32", "1")
     assert _resolve(_gemma3_vlm(), torch.bfloat16) == "eager"
 
 
 def test_float32_head_dim_128_keeps_flex(cards):
-    # Gemma 3 27B: head_dim 128 compiles in under a minute, unchanged.
     cards(B200)
     assert _resolve(_gemma3_vlm(head_dim = 128), torch.float32) == "flex_attention"
 
 
 def test_float32_large_head_dim_route_falls_back_to_sdpa(cards):
-    # A model routed to flex for head_dim > 256 takes SDPA in float32 and keeps flex in bf16.
     cards(B200)
     config = _attention("llama", 512)
     assert _resolve(config, torch.bfloat16, supports_sdpa = True) == "flex_attention"
@@ -124,7 +119,7 @@ def test_float32_large_head_dim_route_falls_back_to_sdpa(cards):
 def test_explicit_flex_and_override_keep_flex(cards, monkeypatch):
     cards(B200)
     assert _resolve(_gemma3_vlm(), torch.float32, requested = "flex_attention") == "flex_attention"
-    # Above head_dim 256 the explicit request goes through the flash fallback, which must still keep flex.
+    # Above head_dim 256 an explicit request's flash fallback keeps flex.
     config = _attention("llama", 512)
     assert (
         _resolve(config, torch.float32, supports_sdpa = True, requested = "flex_attention")

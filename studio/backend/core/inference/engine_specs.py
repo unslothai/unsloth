@@ -27,6 +27,7 @@ class Launch:
     hub_cache: Optional[Path] = None
     model_data_dir: Optional[Path] = None
     cancelled: Optional[Callable[[], bool]] = None
+    by_hip_index: bool = False
 
 
 @dataclass
@@ -53,8 +54,12 @@ class ServerEngine:
     stop_timeout = 5.0
     exact_token_count = False
     fingerprint: tuple = ()
-    # Request fields a strict server rejects.
     body_omit: tuple = ()
+    prompt_progress = False
+    # The engine sets its own CUDA/HIP_VISIBLE_DEVICES from card numbers, so Studio sets no mask.
+    sets_device_mask = False
+    rocm_gfx: tuple = ()
+    picks_context = False
 
     def digest(self) -> str:
         return hashlib.sha256(f"{self.id}:{self.version}".encode()).hexdigest()
@@ -78,14 +83,20 @@ class ServerEngine:
     def check_model(self, model_dir: Optional[Path], config: Any) -> None:
         """Raise ValueError for a model this engine cannot load; nothing is unloaded before this."""
 
+    def check_config(self, config: dict) -> None:
+        """Raise ValueError when the engine cannot read this config.json; nothing is unloaded before this."""
+
     def command(self, launch: Launch) -> Command:
         raise NotImplementedError
 
     def ready(self, health: Any, get: Callable[[str], Any]) -> bool:
         return True
 
+    def served_context(self, health: Any, get: Callable[[str], Any]) -> int:
+        return 0
+
     def owns_listener(self, workdir: Path, port: int) -> bool:
-        """True when this load's launcher recorded the process listening on port (it outlived the launcher)."""
+        """True when this load's launcher recorded the process listening on port."""
         return False
 
     def count_tokens(self, post: Callable[[str, dict], Any], model: str, body: dict) -> int:
@@ -95,6 +106,10 @@ class ServerEngine:
         lowered = line.lower()
         if "loading" in lowered:
             return "loading_weights"
+        return None
+
+    def download(self, line: str) -> Optional[tuple]:
+        """(bytes done, bytes total) when the line reports a download the engine runs itself."""
         return None
 
 

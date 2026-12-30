@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Triton blockwise NF4 / FP4 4-bit and 8-bit dynamic quantization for Unsloth's bitsandbytes
-stand-in (unsloth/bnb_shim), byte-identical to bitsandbytes' CUDA kernels on NVIDIA.
-
-bitsandbytes builds with --use_fast_math: absmax = max(|x|) with subnormals flushed, the scale is
-rcp.approx.ftz(absmax) and the product x * scale is mul.ftz; NF4 / FP4 then code the product with
-`>` comparisons on the thresholds as compiled. These kernels issue the same PTX through inline asm
-(so fp fusion cannot change them either way; launches still pass enable_fp_fusion=True like every
-bnb-exact kernel). ROCm and TRITON_INTERPRET=1 run the same algorithm with IEEE ops.
-Imported lazily on first quantization (never at `import unsloth`); no GPU query at import."""
+"""NF4 / FP4 and 8-bit quantization, byte-identical to bitsandbytes on NVIDIA; ROCm / interpreter use IEEE ops."""
 
 import os
 
@@ -22,7 +14,7 @@ from .triton_launch import tag_compile_cache
 
 __all__ = ["quantize_4bit_triton", "quantize_8bit_triton"]
 
-# A +rocm build that leaves torch.version.hip unset must still take the IEEE path: the inline asm is PTX.
+# A +rocm build may leave torch.version.hip unset but must take the IEEE path: the asm is PTX.
 _EXACT = not is_rocm_torch(torch) and os.environ.get("TRITON_INTERPRET", "0") != "1"
 
 
@@ -78,7 +70,7 @@ def _t_fp4(x, T_ptr):
     return code + sign
 
 
-# n, n_bytes and n_blocks only bound masks: one compiled variant per (dtype, blocksize, type).
+# The sizes only bound masks: no specialization needed.
 @triton.jit(do_not_specialize = ["n", "n_bytes", "n_blocks"])
 def _quant4_kernel(
     A,
@@ -171,7 +163,7 @@ tag_compile_cache(__file__)
 
 
 def quantize_4bit_triton(A, thresholds, blocksize, nf4):
-    """A contiguous on a CUDA / ROCm device: (packed uint8 [(n + 1) // 2], fp32 absmax [blocks])."""
+    """A must be contiguous: (packed uint8 [(n + 1) // 2], fp32 absmax [blocks])."""
     n = A.numel()
     blocks = -(n // -blocksize)
     n_bytes = (n + 1) // 2
@@ -180,7 +172,6 @@ def quantize_4bit_triton(A, thresholds, blocksize, nf4):
     if n == 0:
         return out, absmax
     rows = max(1, min(64, 4096 // blocksize))
-    # Launch on the operand's device, not the current one.
     with torch.cuda.device(A.device):
         _quant4_kernel[(-(blocks // -rows),)](
             A,

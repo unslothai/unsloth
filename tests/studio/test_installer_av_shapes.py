@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AMSI scans the whole script block before running it, so every byte, comments included, counts."""
+"""AMSI scans whole script blocks, so every byte, comments included, counts."""
 
 import re
 import shutil
@@ -17,7 +17,6 @@ REPO = Path(__file__).resolve().parents[2]
 
 PS_SCRIPTS = ("install.ps1", "studio/setup.ps1", "scripts/uninstall.ps1")
 SH_SCRIPTS = ("install.sh", "studio/setup.sh", "scripts/uninstall.sh")
-# setup.bat launches PowerShell, so the same rules apply to it.
 BAT_SCRIPTS = ("studio/setup.bat",)
 ALL_SCRIPTS = PS_SCRIPTS + SH_SCRIPTS + BAT_SCRIPTS
 
@@ -33,7 +32,7 @@ AV_SHAPES_RECORD = r"""
   20260912 |
 | the same file uploaded elsewhere as unsloth_install2.ps1 | same single engine, same label |
 | tests/security/fixtures/malicious_wheel.whl, malicious_sdist.tar.gz | 2/65 and 2/60 (Tencent,
-  Rising), and the cause of Panda flagging the GitHub repo zip as Exploit/CVE-2014-6271. Both are now
+  Rising), and the cause of Panda flagging the GitHub repo zip as a Bash exploit. Both are now
   generated at test time rather than committed |
 
 Beyond the one engine verdict, VirusTotal runs 17 Sigma rules against install.ps1 (1 high, 11 medium,
@@ -248,12 +247,12 @@ _QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
 
 
 def _code_lines(name: str):
-    """Executable lines only; printed remediation text inside quotes would otherwise read as a real call."""
+    """Blank quoted text so printed remediation is not read as a real call."""
     in_here_string = False
     for number, line in enumerate(_text(name).splitlines(), start = 1):
         stripped = line.strip()
         if in_here_string:
-            # PowerShell wants the terminator in column 0; install.ps1 has indented `"@echo off",`.
+            # PowerShell wants the here-string terminator in column 0.
             if line.startswith(("'@", '"@')):
                 in_here_string = False
             continue
@@ -288,7 +287,6 @@ def test_no_remote_script_is_executed_in_process(name: str) -> None:
 
 @pytest.mark.parametrize("name", SH_SCRIPTS)
 def test_no_remote_script_is_piped_into_a_shell_first(name: str) -> None:
-    # The astral fallback stays reachable for unpinned hosts, but must never be tried first.
     text = _text(name)
     match = re.search(r"astral\.sh/uv/(\$\w+/)?install\.sh", text)
     if match is None:
@@ -317,8 +315,7 @@ _ASSIGNMENT = re.compile(r"\$(?:script:|env:)?(\w+)\s*(?:=|\+=)\s*(.*)")
 
 # A ratchet failing both ways: too many is a new site, too few a stale entry.
 KNOWN_BYPASS_SITES = {
-    # The roaming-profile launcher fallback: %LOCALAPPDATA% may be a UNC path RemoteSigned
-    # refuses. Removing it needs a guaranteed-local launch-studio.ps1.
+    # %LOCALAPPDATA% may be a roaming UNC path that RemoteSigned refuses.
     "install.ps1": 1,
 }
 
@@ -328,7 +325,6 @@ KNOWN_SPLIT_PAIR_VARIABLES = {("install.ps1", "shortcutargs")}
 
 @pytest.mark.parametrize("name", ALL_SCRIPTS)
 def test_a_hidden_window_never_pairs_with_a_bypassed_policy(name: str) -> None:
-    """A hidden window and a bypassed policy must never pair in one file, even fourteen lines apart."""
     text = _text(name)
     lines = text.splitlines()
 
@@ -380,10 +376,9 @@ def test_a_hidden_window_never_pairs_with_a_bypassed_policy(name: str) -> None:
 
 # Every native import left in the installers; a new entry needs a reason.
 ALLOWED_PINVOKES = {
-    # Linked ancestors, no 5.1 equivalent; mutex hashes spelling, so GetFullPath breaks it.
+    # Resolves linked ancestors; mutex hashes spelling, so GetFullPath breaks it.
     "CreateFileW",
     "GetFinalPathNameByHandleW",
-    # ANSI colour on a real console; skipped when stdout is redirected.
     "GetStdHandle",
     "GetConsoleMode",
     "SetConsoleMode",
@@ -417,7 +412,6 @@ def _native_imports(text: str) -> set:
         r"DllImport\(\"[^\"]+\"[^)]*\)\][^;{]*?extern\s+[\w.\[\]]+\s+(\w+)", text
     ):
         imported.add(match.group(1))
-    # Multi-line declarations put the parameter list on later lines.
     for match in re.finditer(r"extern\s+[\w.<>\[\]]+\s+(\w+)\s*\(", text):
         imported.add(match.group(1))
     if "DefinePInvokeMethod" in text:
@@ -427,7 +421,6 @@ def _native_imports(text: str) -> set:
 
 
 def test_setup_bat_clears_the_mark_before_loading_under_remotesigned() -> None:
-    """setup.bat must clear the web mark, then run under RemoteSigned, and never add -NoProfile."""
     text = _text("studio/setup.bat")
     lines = [
         line
@@ -478,7 +471,6 @@ def test_no_new_native_imports(name: str) -> None:
 
 @pytest.mark.parametrize("name", ("install.ps1", "studio/setup.ps1"))
 def test_virtual_terminal_answers_a_redirected_stream_without_defining_a_type(name: str) -> None:
-    """A redirected stream is decided FALSE first, and the function makes no native call at all."""
     text = _text(name)
     start = text.index("function Enable-StudioVirtualTerminal")
     end = text.index("$script:StudioVtOk = Enable-StudioVirtualTerminal", start)
@@ -511,7 +503,7 @@ def _strip_comments(text: str) -> str:
 
 
 def test_neither_installer_declares_a_console_mode_import() -> None:
-    """No console-mode import: the host already sets VT, so SetConsoleMode changes nothing."""
+    """The host already sets VT, so SetConsoleMode changes nothing."""
     for name in ("install.ps1", "studio/setup.ps1"):
         declared = _native_imports(_text(name))
         for banned in ("GetStdHandle", "GetConsoleMode", "SetConsoleMode"):
@@ -521,7 +513,7 @@ def test_neither_installer_declares_a_console_mode_import() -> None:
             )
     setup = _strip_comments(_text("studio/setup.ps1"))
     assert "StudioVTNative" not in setup, "the emitted console thunk is back in studio/setup.ps1"
-    # -AssemblyName loads a framework assembly (ZipFile); it does not run csc.exe.
+    # -AssemblyName loads a framework assembly; it does not run csc.exe.
     compiled = re.findall(r"(?m)^[ \t]*Add-Type\b(?![^\r\n]*-AssemblyName).*", setup)
     assert not compiled, "studio/setup.ps1 compiles C# through csc.exe again"
 
@@ -538,7 +530,6 @@ def test_no_process_memory_apis(name: str) -> None:
         assert banned not in _text(name), f"{name} references {banned}"
 
 
-# User-visible reinstall output a search-and-replace could take out.
 REQUIRED_OUTPUT = {
     "install.ps1": ['Write-StudioLine "          irm https://unsloth.ai/install.ps1 | iex"'],
     "studio/setup.ps1": ['Write-StudioLine "        irm https://unsloth.ai/install.ps1 | iex"'],
@@ -562,7 +553,6 @@ if __name__ == "__main__":
 
 @pytest.mark.parametrize("name", ALL_SCRIPTS)
 def test_the_installer_never_runs_the_c_sharp_compiler(name: str) -> None:
-    """Add-Type runs csc.exe and drops a DLL in %TEMP%, which AV blocked; ban it in all scripts."""
     text = _text(name)
     hits = re.findall(r"(?m)^[ \t]*Add-Type\b(?![^\r\n]*-AssemblyName).*", text)
     assert not hits, (
@@ -572,7 +562,6 @@ def test_the_installer_never_runs_the_c_sharp_compiler(name: str) -> None:
         "inline DefinePInvokeMethod block where the script is generated; "
         "-MemberDefinition runs csc.exe just as -TypeDefinition does."
     )
-    # Only for files that HAVE native imports; three shipped files declare none.
     if _native_imports(text):
         assert "DefinePInvokeMethod" in text, (
             f"{name} declares native imports but no longer emits them. If they are compiled again "
@@ -589,7 +578,6 @@ def test_the_installer_never_runs_the_c_sharp_compiler(name: str) -> None:
 
 
 def test_a_ci_lane_fails_when_a_compiler_actually_runs() -> None:
-    """Reading scripts misses compiles reached via a module or here-string, so a CI lane must catch them."""
     workflow = REPO / ".github" / "workflows" / "windows-no-compiler-ci.yml"
     assert workflow.is_file(), "the runtime guard lane is gone; the text check is alone again"
     body = workflow.read_text(encoding = "utf-8")
@@ -619,7 +607,6 @@ _PWSH_HOST_FAULT = (
 
 
 def _run_pwsh(script: Path, *, timeout: int):
-    """Skips only on an abnormal host abort with a fault banner; a clean non-zero exit still fails."""
     command = ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script)]
     env = pwsh_env()
     for attempt in range(2):
@@ -666,11 +653,7 @@ function New-FakeEvent {
 def test_the_watcher_scores_the_image_that_ran_not_the_words_in_the_message(
     tmp_path, image: str, command_line: str, expected: int
 ) -> None:
-    """4688 renders the command line into the message, so a message search is not a detector:
-    it scored `cmd.exe /c echo csc.exe` as a compile. The record names the image it created
-    in its own field; that is what gets read, matched whole against the leaf name rather
-    than as a substring.
-    """
+    """4688 messages include the command line, so match the image field's leaf name."""
     script = tmp_path / "probe.ps1"
     script.write_text(
         "\n".join(
@@ -711,19 +694,7 @@ _CVTRES = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\cvtres.exe"
 def test_a_compiler_started_by_a_compiler_is_one_compile_not_two(
     tmp_path, image: str, parent: str, expected: int
 ) -> None:
-    """csc.exe shells out to cvtres.exe, so a single compile creates two 4688 records and
-    scoring both says the action compiled twice.
-
-    It also decides the cross-step bleed the timestamp baseline could not. The Security log
-    is written with latency: the positive control's csc.exe started before the installer's
-    window opened, its cvtres.exe child landed just inside, and neither was in the log yet
-    when the baseline was read, so the subtraction had nothing to subtract and the
-    installer was failed for a compile one step earlier.
-
-    A compile the action really starts is still caught, because its ROOT compiler is
-    spawned by the installer's shell and the window opens before the action does. That is
-    the middle case here: an orphaned resource step with a non-compiler parent still counts.
-    """
+    """A compiler-spawned cvtres.exe is not a second compile."""
     script = tmp_path / "probe.ps1"
     script.write_text(
         "\n".join(
@@ -745,8 +716,7 @@ def test_a_compiler_started_by_a_compiler_is_one_compile_not_two(
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "needs PowerShell")
 def test_a_record_with_no_parent_field_is_still_scored(tmp_path) -> None:
-    """The whole chain is still reported when ParentProcessName is absent, since empty must not be
-    read as a compiler parent or old logs would report nothing."""
+    """An empty ParentProcessName must not read as a compiler parent."""
     script = tmp_path / "probe.ps1"
     script.write_text(
         "\n".join(
@@ -792,7 +762,6 @@ def _run_watch(
     action: str,
     setup: str = "",
 ) -> tuple[str, list[str]]:
-    """Runs the real Invoke-WithCompilerWatch over an action, with TEMP pointed at tmp_path."""
     temp_root = tmp_path / "temp"
     temp_root.mkdir()
     evidence = tmp_path / "evidence"
@@ -825,38 +794,7 @@ def _run_watch(
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "needs PowerShell")
 def test_the_watcher_sees_intermediates_the_compiler_cleaned_up(tmp_path) -> None:
-    """The failure this replaces: the positive control compiled a type, 4688 recorded
-
-        csc.exe /noconfig /fullpaths @"...\\Temp\\vpmyd5eq\\vpmyd5eq.cmdline"
-
-    and the artefact half reported nothing, because CodeDom deletes its intermediate
-    directory once the assembly is loaded. Comparing a listing taken before against one
-    taken after cannot see a file that no longer exists, so the job failed as a broken
-    detector on every run since it was added.
-
-    The directory is staged BEFORE the watch starts, and that is the whole reason this
-    test is reliable. It used to be created inside the action, which is what CodeDom
-    does, and which is unobservable here: `IncludeSubdirectories` is recursive in the
-    kernel on Windows, but off Windows .NET emulates it by adding an inotify watch per
-    directory, and it adds the one for a new subdirectory after the fact. A file written
-    into a brand-new subdirectory microseconds later can land before its watch does and
-    never be raised at all. Measured driving the same shape in a loop, idle: 1 miss in
-    60. On a two-core hosted runner it landed as COUNT:0 on a pull request that touches
-    none of this (Backend CI job 105986532571, `Repo tests (CPU, studio)`).
-
-    There is nothing to synchronise on either, so a wait is the only alternative and a
-    wait is just a wider race. The watcher's NotifyFilter is FileName, which does not
-    raise a directory's own creation: measured, 0 of 1 under FileName and 1 of 1 once
-    DirectoryName is added, so the event that would say "the subdirectory is watched
-    now" is deliberately not in the stream, and widening the production filter to put it
-    there would change what the detector records.
-
-    What is under test does not need a new directory. The claim is that a file which no
-    longer exists when the action returns is still reported, and the only detector that
-    can make it is the live stream: the before-listing is taken while the directory is
-    empty, the after-listing sees a directory that is gone. Staging the directory removes
-    the platform's timing from the measurement without touching the claim.
-    """
+    """Stage the directory first: off Windows, inotify can miss files in new subdirectories."""
     setup = (
         '$staged = Join-Path $env:TEMP "vpmyd5eq"; '
         "New-Item -ItemType Directory -Force -Path $staged | Out-Null"
@@ -876,7 +814,6 @@ def test_the_watcher_sees_intermediates_the_compiler_cleaned_up(tmp_path) -> Non
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "needs PowerShell")
 def test_the_watcher_still_reports_intermediates_that_were_left_behind(tmp_path) -> None:
-    """Leftovers like a response file are still listed; a bare DLL under TEMP is not evidence."""
     action = (
         '$dir = Join-Path $env:TEMP "leftover"; '
         "New-Item -ItemType Directory -Force -Path $dir | Out-Null; "
@@ -890,14 +827,6 @@ def test_the_watcher_still_reports_intermediates_that_were_left_behind(tmp_path)
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "needs PowerShell")
 def test_an_unpacked_archive_is_not_scored_as_a_compile(tmp_path) -> None:
-    """What actually ran on every red run of this job.
-
-    The installer unpacks llama.cpp's checksum-verified prebuilt release into a staging
-    directory under TEMP, which lands ~25 DLLs there with no compiler anywhere near them.
-    The shape under test is ``csc.exe -> %TEMP%\\<random>.dll``; an unpacked archive is a
-    different thing and must not read as one, or the job can never pass and stops meaning
-    anything.
-    """
     action = (
         '$dir = Join-Path $env:TEMP "unsloth-llama-prebuilt-ay5ptbfd"; '
         '$dir = Join-Path $dir "extract-w613j_am"; '
@@ -914,7 +843,6 @@ def test_an_unpacked_archive_is_not_scored_as_a_compile(tmp_path) -> None:
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "needs PowerShell")
 def test_a_compile_beside_an_unpacked_archive_is_still_caught(tmp_path) -> None:
-    """The narrowing is per-directory, so unpacking an archive cannot cover a real compile."""
     action = (
         '$extract = Join-Path $env:TEMP "unsloth-llama-prebuilt-zz\\extract-zz"; '
         "New-Item -ItemType Directory -Force -Path $extract | Out-Null; "
@@ -932,8 +860,6 @@ def test_a_compile_beside_an_unpacked_archive_is_still_caught(tmp_path) -> None:
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "needs PowerShell")
 def test_an_action_that_compiles_nothing_reports_nothing(tmp_path) -> None:
-    """An action that compiles nothing must report nothing, or the real measurement (which needs
-    neither detector to fire) can never pass; a .txt write must still be discarded."""
     action = (
         'Set-Content -LiteralPath (Join-Path $env:TEMP "notes.txt") -Value "hello"; '
         "Start-Sleep -Milliseconds 400"
@@ -944,7 +870,7 @@ def test_an_action_that_compiles_nothing_reports_nothing(tmp_path) -> None:
 
 
 def test_an_unreadable_security_log_is_void_rather_than_clean() -> None:
-    """Get-WinEvent throws for no match and for an unreadable log; the latter must void, not pass."""
+    """Get-WinEvent throws on no match and on an unreadable log; the latter must void."""
     body = _WATCHER.read_text(encoding = "utf-8")
     assert (
         "-MaxEvents 1" in body
@@ -953,7 +879,6 @@ def test_an_unreadable_security_log_is_void_rather_than_clean() -> None:
 
 
 def test_the_compiler_window_is_cut_to_size_by_timecreated() -> None:
-    """The compiler-event window must cut by TimeCreated at the exact floor, or it scores the prior step."""
     body = _WATCHER.read_text(encoding = "utf-8")
     assert "StartTime = $Since.AddSeconds(-1)" in body
     assert "EndTime   = $Until.AddSeconds(1)" in body
@@ -964,7 +889,6 @@ def test_the_compiler_window_is_cut_to_size_by_timecreated() -> None:
 
 
 def test_the_path_resolver_still_has_a_lexical_fallback() -> None:
-    """A host that cannot reach the exact rung degrades lexically, as a non-compiling host did."""
     text = _text("install.ps1")
     assert "Write-StudioFinalPathDegraded" in text
     assert "Get-StudioLexicalPath" in text
@@ -1005,7 +929,6 @@ BANNED_TOKENS = (
 
 
 def _banned_pattern(token: str) -> re.Pattern:
-    """Word boundaries only at word-character edges, so 'rising' does not match inside 'surprising'."""
     left = r"\b" if token[:1].isalnum() else ""
     right = r"\b" if token[-1:].isalnum() else ""
     return re.compile(left + re.escape(token) + right, re.IGNORECASE)
@@ -1027,7 +950,6 @@ def test_no_shipped_script_names_a_detection(name: str, token: str) -> None:
 
 
 def test_the_record_survives_and_keeps_its_evidence() -> None:
-    """AV_SHAPES_RECORD keeps which engine flagged what, so bans cannot be met by deleting the knowledge."""
     for section in (
         "## Measured detections",
         "## Reflection emit instead of Add-Type",
@@ -1055,12 +977,11 @@ def test_the_record_survives_and_keeps_its_evidence() -> None:
 
 
 _NAME_TABLE_ROW = re.compile(r'@\{\s*P\s*=\s*"([^"]+)"\s*;\s*A\s*=\s*"(gfx[0-9a-z]+)"\s*\}')
-# A non-capturing group, or `?` on a group or after a space: the shapes only the blocked row carried.
+# A non-capturing group, or `?` on a group or after a space: shapes only the blocked row had.
 _OPTIONAL_GROUP = re.compile(r"\(\?:|\)\?| \?")
 
 
 def _windows_name_table_lines(name: str) -> list:
-    """Code part of every active line in $nameArchTable, whatever its quoting; comment lines dropped."""
     text = _text(name)
     start = text.find("$nameArchTable = @(")
     assert start != -1, f"{name}: $nameArchTable not found (renamed? update this guard)"
@@ -1078,7 +999,6 @@ def _windows_name_table_lines(name: str) -> list:
 
 @pytest.mark.parametrize("name", ("install.ps1", "studio/setup.ps1"))
 def test_windows_gpu_name_table_has_no_optional_groups(name: str) -> None:
-    """See AV_SHAPES_RECORD: a single row with nested optional groups got setup.ps1 blocked."""
     offending = [line for line in _windows_name_table_lines(name) if _OPTIONAL_GROUP.search(line)]
     assert not offending, (
         f"{name}: $nameArchTable rows {offending} use (?:...), a `)?` or a ` ?`. Spell the variants "
@@ -1089,16 +1009,12 @@ def test_windows_gpu_name_table_has_no_optional_groups(name: str) -> None:
 def test_the_optional_group_guard_can_fire() -> None:
     assert _OPTIONAL_GROUP.search("820M|Krackan ?(?:Point ?)?2|AI 5 (?:PRO )?330")
     assert not _OPTIONAL_GROUP.search("820M|Krackan Point 2|Krackan 2|AI 5 PRO 330|AI 5 330")
-    # Shapes the clean release already shipped stay legal.
     assert not _OPTIONAL_GROUP.search("RX 7800|RX 7700(?!S)|PRO W7700")
     assert not _OPTIONAL_GROUP.search("890M|HX 37[05]|AI 9 36[05]")
 
 
 @pytest.mark.parametrize("name", DOCUMENTED_SCRIPTS)
 def test_every_script_that_dropped_its_explanation_points_at_the_record(name: str) -> None:
-    """A comment reduced to "security software blocks this" with no forward reference is worse
-    than the prose it replaced: the next maintainer cannot tell whether it is still true.
-    """
     path = REPO / name
     if not path.is_file():
         pytest.skip(f"{name} is not present")
@@ -1120,7 +1036,6 @@ def test_every_script_that_dropped_its_explanation_points_at_the_record(name: st
 
 
 def _setup_bat_probe() -> str:
-    """The PowerShell that setup.bat embeds to clear the mark and choose a policy."""
     for line in _text("studio/setup.bat").splitlines():
         stripped = line.strip().lower()
         if stripped.startswith("rem") or stripped.startswith("@rem"):
@@ -1137,7 +1052,7 @@ def _setup_bat_probe() -> str:
 
 
 def test_the_setup_bat_probe_parses() -> None:
-    """The one-line setup.bat probe must parse; a syntax error silently skips clearing the web mark."""
+    """A syntax error in the probe silently skips clearing the web mark."""
     pwsh = shutil.which("pwsh")
     if pwsh is None:
         pytest.skip("pwsh is unavailable")
@@ -1173,7 +1088,6 @@ def _run_pwsh_parse(pwsh: str, path: Path):
 
 
 def test_setup_bat_steps_down_to_bypass_only_for_a_remote_script() -> None:
-    """setup.bat steps down to Bypass only for a script on a remote share, where RemoteSigned refuses."""
     probe = _setup_bat_probe()
     assert (
         "DriveInfo" in probe and "Network" in probe
@@ -1190,7 +1104,6 @@ def test_setup_bat_steps_down_to_bypass_only_for_a_remote_script() -> None:
 # Whole-line comments only: a trailing `#` cannot be told from one in a string.
 _COMMENT_PREFIXES = {".bat": ("rem ", "::"), ".ps1": ("#",), ".sh": ("#",)}
 
-# Needs a real top-level dir and an extension, so URLs and bare dirs do not match.
 _REPO_PATH_IN_PROSE = re.compile(
     r"(?<![\w./-])((?:\.github|docs|tests|scripts|studio|unsloth|unsloth_cli|unsloth_zoo)"
     r"/[\w./-]+\.\w+)"
@@ -1207,7 +1120,6 @@ def _comment_lines(text: str, name: str):
 
 @pytest.mark.parametrize("name", DOCUMENTED_SCRIPTS)
 def test_a_comment_never_points_at_a_file_that_is_not_here(name: str) -> None:
-    """Comments must not cite a repo file path that is not in this tree; a PR number is fine."""
     text = (REPO / name).read_text(encoding = "utf-8")
     cited = set()
     for line in _comment_lines(text, name):
@@ -1237,7 +1149,6 @@ def test_no_comment_line_starts_with_a_bareword(name: str) -> None:
 
 
 def test_the_bareword_comment_rule_can_fire() -> None:
-    """The pattern really does catch the shape, and really does leave ordinary lines alone."""
     assert re.match(r"^\s*[A-Za-z0-9_]+#", "f# An in-box tool")
     assert re.match(r"^\s*[A-Za-z0-9_]+#", "    unction# something")
     assert not re.match(r"^\s*[A-Za-z0-9_]+#", "# An in-box tool")
@@ -1252,7 +1163,6 @@ def _run_watch_with_failing_watcher(
     compiled: bool = False,
     leftover: bool = False,
 ) -> str:
-    """Runs real Invoke-WithCompilerWatch; watcher errors on the first fail_first measurements."""
     temp_root = tmp_path / "temp"
     temp_root.mkdir()
     evidence = tmp_path / "evidence"
@@ -1313,7 +1223,7 @@ def test_a_watcher_error_voids_a_single_measurement(tmp_path) -> None:
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "needs PowerShell")
 def test_a_watcher_error_is_measured_again_and_only_a_healthy_run_counts(tmp_path) -> None:
-    """Temp-write bursts overflow the watcher: that void run is not scored; measure again."""
+    """Temp-write bursts can overflow the watcher."""
     stdout = _run_watch_with_failing_watcher(tmp_path, fail_first = 1, attempts = 2)
     assert "RESULT:measured compilers=0 libraries=0" in stdout, stdout
     assert "MEASUREMENTS:2" in stdout, stdout
@@ -1329,7 +1239,6 @@ def test_a_watcher_that_fails_every_attempt_is_still_void(tmp_path) -> None:
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "needs PowerShell")
 def test_a_compiler_seen_while_the_watcher_failed_is_a_hit_not_a_retry(tmp_path) -> None:
-    """4688 is authoritative about what ran, so a compile it saw is reported rather than measured away."""
     stdout = _run_watch_with_failing_watcher(tmp_path, fail_first = 1, attempts = 2, compiled = True)
     assert "RESULT:measured compilers=1 " in stdout, stdout
     assert "MEASUREMENTS:1" in stdout, stdout
@@ -1337,7 +1246,6 @@ def test_a_compiler_seen_while_the_watcher_failed_is_a_hit_not_a_retry(tmp_path)
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "needs PowerShell")
 def test_an_artefact_seen_while_the_watcher_failed_is_a_hit_not_a_retry(tmp_path) -> None:
-    """An artefact hit during a watcher failure is still reported; a retry would bury it."""
     stdout = _run_watch_with_failing_watcher(tmp_path, fail_first = 1, attempts = 2, leftover = True)
     assert "RESULT:measured compilers=0 libraries=" in stdout, stdout
     assert "libraries=0" not in stdout, stdout

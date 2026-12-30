@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import "@/i18n/en/surfaces";
+import { type ComponentProps, useEffect, useId, useRef, useState } from "react";
 import {
+  ArrowUpIcon,
   CornerDownRightIcon,
   ListEndIcon,
 } from "lucide-react";
@@ -30,7 +32,11 @@ import { usePromptQueueReorder } from "./use-prompt-queue-reorder";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import { QueueResumeIcon } from "@/components/assistant-ui/queue-resume-icon";
 import {
+  composerKeyEventForImeSubmit,
   composerSubmitIntent,
+  imeOwnsInputKeydown,
+  inputImeHandlers,
+  newInputImeState,
   type PromptQueueUIEntry,
   type PromptQueueUIItem,
   useChatPreferencesStore,
@@ -39,42 +45,137 @@ import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 
-// Matches the composer's IME watchdog.
-const IME_STUCK_TIMEOUT_MS = 2500;
-
 type PromptQueueListProps = {
   entry: PromptQueueUIEntry;
   items: PromptQueueUIItem[];
+  sendsNow: boolean;
   onEdit: (id: string, prompt: string) => boolean;
+  onEditDraft: (id: string, draft: string | null) => boolean;
   onRemove: (id: string) => boolean;
   onMove: (id: string, targetId: string) => boolean;
   onSteer: (id: string) => boolean;
   onResume: () => void;
+  onClear: () => void;
 };
 
 const MENU_OR_TRIGGER = "[data-slot='dropdown-menu-content'], [data-queue-menu]";
+
+function HeaderButton({ className, ...props }: ComponentProps<typeof Button>) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className={cn(
+        "h-6 px-2 text-xs font-normal text-muted-foreground hover:text-foreground focus-visible:bg-accent pointer-coarse:h-11",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+function focusComposerAfterKey(event: { detail: number }) {
+  if (event.detail === 0) {
+    document.querySelector<HTMLElement>(COMPOSER_INPUT_SELECTOR)?.focus();
+  }
+}
+
+function PromptQueueHeader({
+  entry,
+  items,
+  onResume,
+  onClear,
+}: Pick<PromptQueueListProps, "entry" | "items" | "onResume" | "onClear">) {
+  const t = useT();
+  const itemsKey = items.map((item) => item.id).join();
+  const [confirmingKey, setConfirmingKey] = useState<string | null>(null);
+  const confirming = confirmingKey === itemsKey;
+  return (
+    <div
+      data-queue-header=""
+      className="flex min-h-8 items-center gap-1 border-b border-border/60 px-(--prompt-queue-padding) py-1 text-xs text-muted-foreground [&_button]:border-0 [&_button]:shadow-none"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !confirming) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setConfirmingKey(null);
+      }}
+    >
+      <span role="status" className="min-w-0 flex-1 truncate px-1">
+        {confirming
+          ? t("promptQueue.clearConfirm")
+          : t("promptQueue.count", { count: items.length })}
+        {!confirming && entry.held && (
+          <>
+            {" · "}
+            <span>{t("promptQueue.paused")}</span>
+          </>
+        )}
+      </span>
+      {!confirming && entry.paused && (
+        <HeaderButton
+          key="resume"
+          onClick={(event) => {
+            onResume();
+            focusComposerAfterKey(event);
+          }}
+        >
+          <QueueResumeIcon className="size-3" />
+          {t("promptQueue.resume")}
+        </HeaderButton>
+      )}
+      <HeaderButton
+        key={confirming ? "confirm" : "clear"}
+        className={confirming ? "text-destructive hover:text-destructive" : undefined}
+        onClick={(event) => {
+          if (!confirming && items.length > 1) {
+            setConfirmingKey(itemsKey);
+            return;
+          }
+          onClear();
+          focusComposerAfterKey(event);
+        }}
+      >
+        {t("promptQueue.clearAll")}
+      </HeaderButton>
+      {/* Last: a double click on Clear all lands here. */}
+      {confirming && (
+        <HeaderButton key="cancel" autoFocus={true} onClick={() => setConfirmingKey(null)}>
+          {t("promptQueue.cancel")}
+        </HeaderButton>
+      )}
+    </div>
+  );
+}
+
 // A focused row button shows its label below it, over the next 32px row; it must not take that row's clicks.
 const ROW_TOOLTIP_CLASS = "prompt-queue-option-tooltip pointer-events-none";
 
 export function PromptQueueList({
   entry,
   items,
+  sendsNow,
   onEdit,
+  onEditDraft,
   onRemove,
   onMove,
   onSteer,
   onResume,
+  onClear,
 }: PromptQueueListProps) {
   const t = useT();
   const followUpBehavior = useChatPreferencesStore((s) => s.followUpBehavior);
   const setFollowUpBehavior = useChatPreferencesStore((s) => s.setFollowUpBehavior);
   const sendShortcut = useChatPreferencesStore((s) => s.sendShortcut);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
+  const [parkedEdit] = useState(() =>
+    items.find((item) => item.editDraft !== undefined),
+  );
+  const [editingId, setEditingId] = useState(parkedEdit?.id ?? null);
+  const [draft, setDraft] = useState(parkedEdit?.editDraft ?? "");
   const [announcement, setAnnouncement] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const composingRef = useRef(false);
-  const composingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [ime] = useState(newInputImeState);
   const editFromMenuRef = useRef(false);
   const pointerDownRef = useRef<{ target: EventTarget | null; at: number }>({
     target: null,
@@ -92,6 +193,9 @@ export function PromptQueueList({
     (item) => item.id === editingId && item.canEdit,
   );
   const activeEditingId = editingItem?.id;
+  const firstPausedId = entry.held
+    ? undefined
+    : items.find((item) => item.status === "paused")?.id;
   const movableItems = items.filter((item) => item.canEdit && item.canRemove);
   const {
     listRef,
@@ -114,33 +218,29 @@ export function PromptQueueList({
     inputRef.current?.select();
   }, [activeEditingId]);
 
-  // Some IMEs never send compositionend; drop the flag after a quiet spell.
-  const setComposing = useCallback((next: boolean) => {
-    composingRef.current = next;
-    if (composingTimerRef.current) clearTimeout(composingTimerRef.current);
-    composingTimerRef.current = next
-      ? setTimeout(() => {
-          composingTimerRef.current = null;
-          composingRef.current = false;
-        }, IME_STUCK_TIMEOUT_MS)
-      : null;
-  }, []);
-
-  useEffect(
-    () => () => {
-      if (composingTimerRef.current) clearTimeout(composingTimerRef.current);
-    },
-    [],
-  );
+  const parkEditRef = useRef(() => {});
+  useEffect(() => {
+    parkEditRef.current = () => {
+      if (activeEditingId) onEditDraft(activeEditingId, draft);
+    };
+  }, [activeEditingId, draft, onEditDraft]);
+  useEffect(() => () => parkEditRef.current(), []);
 
   function startEditing(item: PromptQueueUIItem) {
-    setComposing(false);
+    if (!onEditDraft(item.id, item.prompt)) {
+      setAnnouncement(t("promptQueue.announceEditFailed"));
+      return;
+    }
+    if (activeEditingId && activeEditingId !== item.id) {
+      onEditDraft(activeEditingId, null);
+    }
     setDraft(item.prompt);
     setEditingId(item.id);
   }
 
   function finishEditing() {
     const id = editingId;
+    if (id) onEditDraft(id, null);
     setEditingId(null);
     setDraft("");
     // restore focus after the editor's row controls return.
@@ -170,6 +270,14 @@ export function PromptQueueList({
       data-queue-frame=""
       className="relative z-0 mx-(--prompt-queue-margin) mb-[calc(-8px*var(--ui-space-scale,1))] overflow-hidden rounded-t-xl border border-border/60 bg-background dark:bg-[color-mix(in_srgb,var(--card)_50%,var(--background))]"
     >
+      {(items.length > 1 || entry.paused) && (
+        <PromptQueueHeader
+          entry={entry}
+          items={items}
+          onResume={onResume}
+          onClear={onClear}
+        />
+      )}
       <div
         ref={listRef}
         className="max-h-[28dvh] overflow-y-auto px-(--prompt-queue-padding) pt-1 pb-3 text-muted-foreground [&_button]:border-0 [&_button]:shadow-none [&_.aui-button-icon:focus-visible]:bg-accent"
@@ -222,27 +330,31 @@ export function PromptQueueList({
                         onChange={(event) =>
                           setDraft(event.currentTarget.value)
                         }
-                        onCompositionStart={() => setComposing(true)}
-                        onCompositionUpdate={() => setComposing(true)}
-                        onCompositionEnd={() => setComposing(false)}
-                        // Blur commits or cancels any composition first, so this reset is safe.
-                        onBlur={() => setComposing(false)}
+                        {...inputImeHandlers(ime)}
                         onKeyDown={(event) => {
+                          const submits = (repeat: boolean) =>
+                            composerSubmitIntent(
+                              { ...composerKeyEventForImeSubmit(event), repeat },
+                              sendShortcut,
+                              event.currentTarget.value,
+                            );
+                          const wasComposing = ime.open;
                           // The candidate window owns this key; cancelling here would discard the draft.
                           if (
-                            event.nativeEvent.isComposing ||
-                            event.nativeEvent.keyCode === 229
+                            imeOwnsInputKeydown(event, ime, {
+                              modifiedEnterSubmits: true,
+                            })
                           ) {
-                            setComposing(true);
-                            return;
-                          }
-                          if (composingRef.current) {
-                            // Candidate-confirming Enter can arrive as non-composing; keep it gated.
-                            if (event.key === "Enter") {
-                              if (!event.shiftKey) event.preventDefault();
-                              return;
+                            // A confirming or held Enter must not add a line break either.
+                            if (
+                              event.keyCode !== 229 &&
+                              event.key === "Enter" &&
+                              !event.shiftKey &&
+                              (wasComposing || submits(false))
+                            ) {
+                              event.preventDefault();
                             }
-                            setComposing(false);
+                            return;
                           }
                           if (event.key === "Escape") {
                             event.preventDefault();
@@ -250,22 +362,7 @@ export function PromptQueueList({
                             finishEditing();
                             return;
                           }
-                          if (
-                            composerSubmitIntent(
-                              {
-                                key: event.key,
-                                metaKey: event.metaKey,
-                                ctrlKey: event.ctrlKey,
-                                shiftKey: event.shiftKey,
-                                altKey: event.altKey,
-                                repeat: event.repeat,
-                                isComposing: event.nativeEvent.isComposing,
-                                keyCode: event.nativeEvent.keyCode,
-                              },
-                              sendShortcut,
-                              event.currentTarget.value,
-                            )
-                          ) {
+                          if (submits(event.repeat)) {
                             event.preventDefault();
                             event.stopPropagation();
                             saveEditing();
@@ -353,30 +450,39 @@ export function PromptQueueList({
                         </span>
                       ) : null}
                     </span>
-                    {index === 0 && entry.paused && (
+                    {item.id === firstPausedId && (
                       <span className="hidden shrink-0 px-1 text-xs text-muted-foreground sm:inline">
                         {t("promptQueue.paused")}
                       </span>
                     )}
                     <TooltipIconButton
                       type="button"
-                      tooltip={t("promptQueue.steerTooltip")}
+                      tooltip={t(sendsNow ? "promptQueue.sendNowTooltip" : "promptQueue.steerTooltip")}
                       tooltipClassName={ROW_TOOLTIP_CLASS}
-                      aria-label={t("promptQueue.steerLabel", { position })}
+                      aria-label={t(
+                        sendsNow ? "promptQueue.sendNowLabel" : "promptQueue.steerLabel",
+                        { position },
+                      )}
                       disabled={!item.canEdit || !item.canRemove}
                       className="h-7 w-auto shrink-0 gap-1.5 px-2 font-normal text-muted-foreground hover:text-foreground pointer-coarse:h-11"
                       onClick={() => {
                         setAnnouncement(
                           t(
                             onSteer(item.id)
-                              ? "promptQueue.announceSteered"
+                              ? sendsNow
+                                ? "promptQueue.announceSentNow"
+                                : "promptQueue.announceSteered"
                               : "promptQueue.announceSteerFailed",
                           ),
                         );
                       }}
                     >
-                      <CornerDownRightIcon className="size-4" />
-                      <span>{t("promptQueue.steer")}</span>
+                      {sendsNow ? (
+                        <ArrowUpIcon className="size-4" />
+                      ) : (
+                        <CornerDownRightIcon className="size-4" />
+                      )}
+                      <span>{t(sendsNow ? "promptQueue.sendNow" : "promptQueue.steer")}</span>
                     </TooltipIconButton>
                     <TooltipIconButton
                       type="button"
@@ -514,12 +620,6 @@ export function PromptQueueList({
                           {t("promptQueue.queueingHintShared")}
                         </TooltipContent>
                       </Tooltip>
-                      {entry.paused && (
-                        <DropdownMenuItem onSelect={onResume}>
-                          <QueueResumeIcon className="size-3.5" />
-                          {t("promptQueue.resume")}
-                        </DropdownMenuItem>
-                      )}
                     </NonModalDropdownMenu>
                   </div>
                 )}

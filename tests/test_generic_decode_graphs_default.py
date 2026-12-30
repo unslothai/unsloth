@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FastModel generate() decodes through CUDA graphs by default (generate_scope + plan()), on the host
-through the stand-in backend of test_generic_decode_graphs: kill switches, the short-call rule, the
-out-of-memory eager redo, the per-call plan the LoRA fold reads, the graph + StaticCache kept between
-inference calls (released by training), and the BlockMask graph-argument contract."""
-
 import functools
 import os
 import sys
@@ -37,7 +32,7 @@ class _DefaultHost(_Host):
 def host(monkeypatch):
     backend = type("Host", (_DefaultHost,), {"graphs": []})
     monkeypatch.setattr(GG, "_BACKEND", backend)
-    # The runtime default (NVIDIA CUDA, not Windows), not a programmatic override.
+    # Exercise the runtime default, not a programmatic override.
     monkeypatch.setattr(G, "ENABLED", None)
     monkeypatch.setattr(G, "_DEFAULT_OK", True)
     monkeypatch.setattr(G, "_STUDIO_DEFAULT_OK", True)
@@ -113,7 +108,7 @@ def test_call_plan_follows_the_call(host, llama, monkeypatch):
     llama._old_generate = recording
     assert G.call_plan() is None
     _gen(llama)
-    _gen(llama, new = 2)  # one decode step: never a graph, kept or not
+    _gen(llama, new = 2)  # one decode step is never a graph
     monkeypatch.setenv(ENV, "0")
     _gen(llama)
     assert seen == ["graph", "eager", "eager"]
@@ -147,7 +142,6 @@ def test_out_of_memory_redoes_the_call_eagerly_without_the_wrapper(host, llama, 
     assert torch.equal(out, eager)
     assert GG.EAGER_REDOS == redos + 1
     assert handling == [None]
-    # The redo ran without _GraphDecodeSteps: decode_step saw only the failed attempt's steps.
     assert len(calls) == 2
     assert "forward" not in llama.__dict__
     assert GG.kept_cache(llama) is None
@@ -167,7 +161,6 @@ def test_out_of_memory_with_a_streamer_reraises(host, llama, monkeypatch):
 def test_kept_graph_replays_the_next_call_and_training_releases_it(host, llama, monkeypatch):
     eager = _eager(llama, monkeypatch)
     assert _stats(llama)["replays"] == 0
-    # Plain generate() graphs by default.
     first = _gen(llama)
     s1 = _stats(llama)
     assert s1["captures"] == 1 and s1["graphs"] == 1 and s1["replays"] >= 8, s1
@@ -176,14 +169,12 @@ def test_kept_graph_replays_the_next_call_and_training_releases_it(host, llama, 
     assert kept is not None
     second = _gen(llama)
     s2 = _stats(llama)
-    # Same cache tensors, same graph: no capture, every decode step replays (from the first one).
     assert s2["captures"] == 1, s2
     assert s2["replays"] - s1["replays"] == 9, (s1, s2)
     assert GG.kept_cache(llama) is kept
     assert torch.equal(first, eager) and torch.equal(second, eager)
     _gen(llama, new = 4)
     assert _stats(llama)["captures"] == 1
-    # Training forward without for_training() frees the graph and the cache.
     llama.train()
     llama(input_ids = _ids(llama)[0])
     assert GG.kept_cache(llama) is None and _stats(llama)["graphs"] == 0
@@ -192,8 +183,7 @@ def test_kept_graph_replays_the_next_call_and_training_releases_it(host, llama, 
 
 
 def test_kept_graph_hook_is_inert_in_a_compiled_training_forward(host, llama):
-    # A kept graph's pre-hook frees it on resumed training; Dynamo must not run it while tracing,
-    # since removing a hook there is an error under fullgraph; the next eager forward frees it.
+    # Dynamo must not run the kept graph's hook-removing pre-hook while tracing (fullgraph error).
     _gen(llama)
     state = llama.__dict__[GG._ATTR]
     assert GG.kept_cache(llama) is not None and state.hook is not None
@@ -216,9 +206,7 @@ def test_kept_graph_hook_is_inert_in_a_compiled_training_forward(host, llama):
 
 
 def test_a_short_call_after_a_long_one_replays_the_kept_graph(host, llama, monkeypatch):
-    # transformers 5.x sizes every later cache to the longest call so far (_previous_max_cache_length), so a short
-    # call after a long one gets a cache as long as the kept one: it must reuse it, not re-capture every call.
-    # (StaticCache only: a growable bucket is judged against the call's own need, test_growable_kv_cache.)
+    # transformers 5.x sizes later caches to the longest call so far; growable KV is turned off here.
     monkeypatch.setenv("UNSLOTH_GROWABLE_KV", "0")
     _gen(llama, new = 40)
     s1 = _stats(llama)
@@ -227,7 +215,6 @@ def test_a_short_call_after_a_long_one_replays_the_kept_graph(host, llama, monke
         llama, "_previous_max_cache_length", GG._kept_len(llama.__dict__[GG._ATTR]), raising = False
     )
     eager = _eager(llama, monkeypatch)
-    # The eager call dropped the kept graph; capture again, then short calls reuse it.
     _gen(llama, new = 40)
     s2 = _stats(llama)
     for _ in range(2):
@@ -242,7 +229,7 @@ def test_other_batch_or_returned_cache_drops_the_kept_graph(host, llama):
     assert GG.kept_cache(llama) is not None
     _gen(llama, bsz = 2)
     assert _stats(llama)["captures"] == 2, _stats(llama)
-    # A returned cache belongs to the caller: never kept, never reset by a later call.
+    # A returned cache belongs to the caller: never kept.
     out = _gen(llama, return_dict_in_generate = True)
     assert out.past_key_values is not None
     assert GG.kept_cache(llama) is None
@@ -297,15 +284,13 @@ def test_block_mask_contract_round_trip(host):
     assert static is buffers[at(offset)]
     q, k = torch.zeros((), dtype = torch.long), torch.tensor(5)
     assert not bool(built.mask_mod(0, 0, q, k))
-    static.fill_(5)  # a refill reaches the rebuilt mask_mod
+    static.fill_(5)
     assert bool(built.mask_mod(0, 0, q, k))
     with pytest.raises(GG._Refuse, match = "argument BlockMask"):
         GG._spec(_block_mask(torch.tensor(3), contract = False), [], None)
 
 
 class _Muse(torch.nn.Module):
-    """A Muse-Glimmer-like decoder: the embedding is trainable and may answer on another device."""
-
     def __init__(
         self,
         answer_on = None,
@@ -325,8 +310,7 @@ class _Muse(torch.nn.Module):
 
 
 def test_placeholder_masking_models_embed_outside_the_graph(host):
-    """Muse-Glimmer, Muse-Spark and Kimi-K2.5 zero placeholder ids with ids[mask] = 0 (a host sync),
-    so embeddings are computed before the graph without grad to pass the argument check."""
+    """Muse-Glimmer, Muse-Spark and Kimi-K2.5 do ids[mask] = 0 (host sync), so embed before the graph."""
     ids = torch.tensor([[5], [3], [6]])
     model = _Muse()
     assert model.embed.weight.requires_grad
@@ -335,27 +319,24 @@ def test_placeholder_masking_models_embed_outside_the_graph(host):
             model, {"input_ids": ids, "inputs_embeds": None, "use_cache": True}
         )
     llm = ids.clone()
-    llm[(ids == 5) | (ids == 6)] = 0  # what the model's forward does
+    llm[(ids == 5) | (ids == 6)] = 0
     assert out["input_ids"] is None and out["use_cache"] is True
     embeds = out["inputs_embeds"]
     assert torch.equal(embeds, model.embed(llm)) and not embeds.requires_grad
     leaves = []
-    GG._spec(out, leaves, None)  # not "tensor argument requires grad"
+    GG._spec(out, leaves, None)
     assert any(leaf is embeds for leaf in leaves)
-    # Other models, media steps and an explicit inputs_embeds are left alone.
     kwargs = {"input_ids": ids}
     assert GG._placeholder_embeds(_Muse(model_type = "gemma4"), kwargs) is kwargs
     media = {"input_ids": ids, "pixel_values": torch.ones(1)}
     assert GG._placeholder_embeds(model, media) is media
-    # The lookup answers on the host while the ids live elsewhere (meta stands in for the card).
+    # meta stands in for the card the ids live on.
     ids = torch.tensor([[5], [3]], device = "meta")
     out = GG._placeholder_embeds(_Muse(answer_on = "cpu"), {"input_ids": ids})
     assert out["inputs_embeds"].device == ids.device
 
 
 def _hooked(model, hook):
-    """What accelerate's add_hook_to_module leaves on a module (without moving its parameters)."""
-
     def new_forward(module, *args, **kwargs):
         args, kwargs = module._hf_hook.pre_forward(module, *args, **kwargs)
         return module._hf_hook.post_forward(module, module._old_forward(*args, **kwargs))
@@ -368,8 +349,7 @@ def _hooked(model, hook):
 
 
 def test_a_single_device_accelerate_hook_keeps_graphs_eligible(monkeypatch):
-    """A bitsandbytes model on cuda:1 gets accelerate's AlignDevicesHook (vision.py); wanted()
-    refused its instance forward plus _hf_hook, so second-card decodes were never graphed."""
+    """Regression: wanted() refused accelerate's AlignDevicesHook on a second card."""
     from accelerate.hooks import AlignDevicesHook, ModelHook
 
     class OnCard1(torch.nn.Linear):
@@ -386,7 +366,6 @@ def test_a_single_device_accelerate_hook_keeps_graphs_eligible(monkeypatch):
     monkeypatch.delenv("UNSLOTH_DECODE_GENERIC_GRAPHS", raising = False)
     assert wanted(AlignDevicesHook(execution_device = 1, io_same_device = True))
     assert wanted(AlignDevicesHook(execution_device = "cuda:1"))
-    # Hooks that move weights or run elsewhere stay eager.
     assert not wanted(AlignDevicesHook(execution_device = 0))
     assert not wanted(AlignDevicesHook(execution_device = 1, offload = True))
     assert not wanted(ModelHook())
@@ -429,15 +408,12 @@ def test_refusal_reasons_name_the_argument(host, llama, monkeypatch):
 
 
 class _HostEmbedding(torch.nn.Module):
-    """Unsloth's offloaded input embedding: weight on meta (for host RAM), hooks return rows on the
-    decoder's device; records whether each lookup ran in a capture or replay."""
-
     def __init__(self, real, inside):
         super().__init__()
         self.weight = torch.nn.Parameter(
             torch.empty_like(real.weight, device = "meta"), requires_grad = False
         )
-        self.table = real.weight.detach().clone()  # a plain attribute: the lookup's data
+        self.table = real.weight.detach().clone()
         self.inside = inside
         self.calls = []
         self._unsloth_offload_hooks_installed = True
@@ -489,7 +465,6 @@ def test_offloaded_input_embedding_is_looked_up_outside_the_graph(host, llama, m
     s = _stats(llama)
     assert s["captures"] == 1 and s["replays"] >= 8, s
     assert torch.equal(eager, graphed)
-    # Every decode step looked its rows up eagerly; none inside a capture or replay.
     assert embedding.calls and not any(embedding.calls)
 
 
@@ -501,7 +476,6 @@ def test_offloaded_input_embedding_swap_recaptures_and_unhooked_is_refused(
     assert first is not None
     embedding.weight = torch.nn.Parameter(torch.empty_like(embedding.weight), requires_grad = False)
     assert GG._fingerprint(llama) not in (None, first)
-    # An off-device embedding without Unsloth's offload hooks stays refused.
     embedding._unsloth_offload_hooks_installed = False
     assert GG._offloaded_input_embedding(llama) is None
     assert GG._fingerprint(llama) is None

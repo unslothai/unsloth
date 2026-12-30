@@ -18,9 +18,9 @@ export type RemoteAccessStatus = {
   error: string | null;
   autoStart: boolean;
   defaultAutoStart: boolean;
-  // Tool calls and local-command MCP servers on the public URL; off until the owner allows them.
   allowTools: boolean;
   allowMcp: boolean;
+  toolCallsPaused: boolean;
   available: boolean;
   managedBy: RemoteAccessOwner;
   canStart: boolean;
@@ -34,26 +34,17 @@ export type ApiRemoteAccessStatus = {
   state: RemoteAccessState;
   url?: string | null;
   error?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_start: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_auto_start: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   allow_tools?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   allow_mcp?: boolean;
+  tool_calls_paused?: boolean;
   available: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   managed_by?: RemoteAccessOwner;
-  // biome-ignore lint/style/useNamingConvention: API schema
   can_start: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   can_stop: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   block_reason?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   password_pending?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   streaming_supported: boolean;
 };
 
@@ -68,6 +59,7 @@ export function normalizeRemoteAccessStatus(
     defaultAutoStart: status.default_auto_start,
     allowTools: status.allow_tools === true,
     allowMcp: status.allow_mcp === true,
+    toolCallsPaused: status.tool_calls_paused === true,
     available: status.available,
     managedBy: status.managed_by ?? null,
     canStart: status.can_start,
@@ -84,6 +76,22 @@ export function remoteAccessPollDelay(
   return status?.state === "starting" || status?.state === "stopping"
     ? 1000
     : 5000;
+}
+
+export type RemoteAccessAction = "start" | "retry" | "stop";
+
+export function remoteAccessAction(
+  status: RemoteAccessStatus | null,
+): RemoteAccessAction {
+  if (
+    status?.canStop === true ||
+    status?.state === "starting" ||
+    status?.state === "online" ||
+    status?.state === "stopping"
+  ) {
+    return "stop";
+  }
+  return status?.state === "error" ? "retry" : "start";
 }
 
 function isLoopbackOrigin(origin: string): boolean {
@@ -123,8 +131,6 @@ export function remoteAccessStopDisconnectsOrigin(
   );
 }
 
-// After a self-stop, polls reporting "stopping" must not overwrite the terminal off; one that can
-// still stop the connector means teardown was abandoned, so polls lead again.
 export function remoteAccessSelfStopPoll(
   next: RemoteAccessStatus,
   expectingDisconnect: boolean,

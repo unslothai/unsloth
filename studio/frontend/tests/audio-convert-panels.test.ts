@@ -5,22 +5,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { AudioModelContext } from "../src/features/audio/tools/types.ts";
+import { panelsOf } from "./helpers/audio-panels.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 const { audioModelContextFor, collectToolRequest, panelApplies, panelValue } =
   await import("../src/features/audio/tools/select.ts");
 const {
-  CONVERT_PANEL_LOGIC,
   SEED_VC_ENGINES,
   chatterboxConvertLogic,
   rvcLogic,
   seedVcLogic,
   vevo2StyleLogic,
 } = await import("../src/features/audio/tools/convert-panel-logic.ts");
-const { CLONE_PANEL_LOGIC } = await import(
-  "../src/features/audio/tools/panel-logic.ts"
-);
 
 const ctx = (
   overrides: Partial<AudioModelContext> = {},
@@ -40,9 +37,11 @@ const shown = (
   family: string,
   workflow: "speak" | "clone" | "convert" = "convert",
 ) =>
-  CONVERT_PANEL_LOGIC.filter((panel) =>
-    panelApplies(panel, workflow, ctx({ audioFamily: family })),
-  ).map((panel) => panel.id);
+  panelsOf("convert")
+    .filter((panel) =>
+      panelApplies(panel, workflow, ctx({ audioFamily: family })),
+    )
+    .map((panel) => panel.id);
 
 test("each converting family gets its one titled panel, only on Convert", () => {
   assert.deepEqual(shown("seed_vc"), ["seed-vc"]);
@@ -54,24 +53,23 @@ test("each converting family gets its one titled panel, only on Convert", () => 
     assert.deepEqual(shown(family, "clone"), [], family);
     assert.deepEqual(shown(family, "speak"), [], family);
   }
-  const cloneOnConvert = CLONE_PANEL_LOGIC.filter((panel) =>
+  const cloneOnConvert = panelsOf("clone").filter((panel) =>
     panelApplies(panel, "convert", ctx({ audioFamily: "chatterbox" })),
   );
   assert.deepEqual(cloneOnConvert, []);
   assert.deepEqual(
-    CONVERT_PANEL_LOGIC.map((panel) => panel.title),
+    panelsOf("convert").map((panel) => panel.title),
     ["Seed-VC", "RVC", "Chatterbox", "Vevo2"],
   );
   const jsx = readSrc("features/audio/tools/convert-panels.tsx");
   for (const label of [
-    "Sound like the target",
+    "Sound like the new voice",
     "Keep words clear",
-    "Index blend",
-    "Protect consonants",
-    "Volume envelope mix",
-    "Keep source style",
-    "Take target style",
-    "Engine",
+    "Keep breaths and soft sounds",
+    "Loudness of the new voice",
+    "The recording's",
+    "The new voice's",
+    "Version",
   ]) {
     assert.ok(jsx.includes(label), label);
   }

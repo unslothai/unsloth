@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The VAE decode's residency room is lent to the denoise (begin_denoise) and taken back at the decode (prepare_decode)."""
-
 from __future__ import annotations
 
 import ast
@@ -122,7 +120,6 @@ class _Card:
         denoise_peak = DENOISE_PEAK,
         decode_peak = WHOLE_PEAK,
     ):
-        """One request after the fit: the denoise hook, denoise peak, the decode hook, decode peak, the record."""
         vr.begin_denoise(self.pipe, logger = logging.getLogger("t"))
         self.lent_seen = self.held
         self.peak = self.allocated + (denoise_peak << 20)
@@ -167,12 +164,11 @@ def test_the_decode_starts_from_the_whole_request_residency_and_records_on_it(mo
     assert card.render() == WHOLE_PEAK
     lent = card.lent_seen - _base_room()
     assert lent > 0
-    # streamed again down to exactly the whole-request room, before the decode allocated anything
     assert card.released == [(lent, "the VAE decode (lent to the denoise)")]
     assert card.held == _base_room()
     assert card.module._unsloth_resident_room == _base_room()
     assert card.resets == resets + 1
-    # the stored whole-request peak is the same as without the lend, so the next fit keeps the same decode room
+    # The lend must not change the stored peak, so the next fit keeps the same decode room.
     assert vr._PEAKS[KEY][WORK] == WHOLE_PEAK
     card.fit()
     assert card.module._unsloth_video_decode_room == _base_room()
@@ -187,7 +183,6 @@ def test_a_denoise_peak_above_the_decode_peak_still_records_the_larger(monkeypat
 
 
 def test_no_lend_while_another_render_shares_the_card(monkeypatch):
-    """An image render opened its own window on the card after the fit: the denoise keeps the fit's residency."""
     card = _Card(monkeypatch)
     card.fit()
     card.render()
@@ -269,7 +264,6 @@ def test_a_discarded_request_drops_its_lend(monkeypatch):
 
 
 def test_the_video_decode_hook_returns_lent_groups():
-    """``generate``'s decode-boundary callback calls prepare_decode on the loaded pipe."""
     src = (Path(__file__).resolve().parents[1] / "core" / "inference" / "video.py").read_text(
         encoding = "utf-8"
     )

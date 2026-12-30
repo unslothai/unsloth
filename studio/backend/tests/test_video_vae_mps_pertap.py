@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Apple MPS per-tap Conv3d for video VAEs, on CPU with the device gate pointed at "cpu": equals F.conv3d in fp64 /
-fp32, stays inside stock MPS's own bf16 / fp16 error, leaves every VAE's causal padding (zero, replicate, reflect,
-feature cache) bitwise unchanged, chunks every op under the bound, and gates on MPS, torch < 2.14, the 2.14 shape
-rule, the size guard and the kill switch."""
-
 from __future__ import annotations
 
 import ast
@@ -26,7 +21,7 @@ import torch.nn.functional as F  # noqa: E402
 
 from core.inference import video_vae_mps_pertap as P  # noqa: E402
 
-# A torch before 2.14, where every Conv3d call on MPS runs per-tap: what a test of the per-tap path itself pins.
+# Before torch 2.14 every Conv3d call on MPS runs per-tap.
 OLD_TORCH = "2.10.0"
 
 _needs_diffusers = pytest.mark.skipif(
@@ -71,11 +66,10 @@ def _rel_l2(a, b) -> float:
 
 @pytest.fixture
 def on_cpu(monkeypatch):
-    """Point the per-call device gate at CPU (fp64 allowed, for the exactness oracle) and clear the env switch."""
     monkeypatch.setattr(P, "ENGAGE_DEVICE_TYPES", ("cpu",))
     monkeypatch.setattr(P, "ENGAGE_DTYPES", (*P.ENGAGE_DTYPES, "float64"))
     monkeypatch.delenv(P.PERTAP_ENV, raising = False)
-    # engagement tests describe torch < 2.14 (every call) on any installed torch; the >= 2.14 rule passes its own
+    # Engagement tests assume torch < 2.14 on any installed torch, unless they pass their own version.
     install = P.install
     monkeypatch.setattr(
         P,
@@ -108,12 +102,11 @@ def test_pertap_matches_conv3d_fp32(name):
     ref64 = F.conv3d(x.double(), w.double(), b.double(), s, p, d, g)
     stock = F.conv3d(x, w, b, s, p, d, g)
     got = P.pertap_conv3d(x, w, b, s, p, d, g)
-    # fp32 accumulation either way: per-tap sits at fp32 rounding, as close to fp64 as stock is
     assert _rel_l2(got, ref64) < 1e-6
     assert _rel_l2(got, ref64) <= 4 * _rel_l2(stock, ref64) + 1e-7
 
 
-# Stock MPS Conv3d's own error vs a float32 CPU conv3d on M5 Max (Mac task 0034), max over the measured shapes.
+# Stock MPS Conv3d's max relative L2 error vs float32 CPU conv3d (M5 Max, Mac task 0034).
 MPS_STOCK_REL_L2 = {torch.bfloat16: 2.4e-3, torch.float16: 3e-4}
 
 
@@ -156,6 +149,22 @@ def test_fp16_tap_overflow_matches_stock(on_cpu, frames, taps):
     assert P.pertap_calls(conv) == 1
     assert torch.equal(stock, oracle)
     assert torch.equal(got, stock), (got, stock)
+
+
+@pytest.mark.parametrize("bias", [None, 0.0, 3.0])
+def test_fp16_finite_taps_whose_rounded_sum_overflows_match_stock(bias):
+    """Finite fp16 taps whose rounded sum overflows to inf must be redone in fp32."""
+    x = torch.tensor([32736, 32736, 9, 24], dtype = torch.float16).view(1, 2, 2, 1, 1)
+    w = torch.ones(1, 2, 2, 1, 1, dtype = torch.float16)
+    b = None if bias is None else torch.tensor([bias], dtype = torch.float16)
+    args = ((1, 1, 1), (0, 0, 0), (1, 1, 1))
+    stock = F.conv3d(x, w, b, *args)
+    oracle = F.conv3d(x.double(), w.double(), None if b is None else b.double(), *args).to(
+        torch.float16
+    )
+    got = P.pertap_conv3d(x, w, b, *args)
+    assert torch.isfinite(oracle).all() and torch.equal(stock, oracle)
+    assert torch.equal(got, oracle), (got, oracle)
 
 
 def test_fp16_recompute_only_when_a_tap_overflows(monkeypatch):
@@ -242,7 +251,7 @@ def test_chunking_bounds_every_op(monkeypatch):
 
     monkeypatch.setattr(F, "conv2d", spy)
     got = P.pertap_conv3d(x, w, b, s, p, d, g, chunk_bytes = chunk)
-    assert len(sizes) > 3 * 3  # several chunks
+    assert len(sizes) > 3 * 3
     assert max(sizes) <= chunk
     assert torch.allclose(got, ref, atol = 1e-5, rtol = 1e-5)
 
@@ -254,11 +263,7 @@ def test_torch_version_tuple():
     assert P.torch_version_tuple("garbage") == (0, 0)
 
 
-# ---- causal padding semantics: the conv sees bitwise the stock input, per VAE conv class ----
-
-
 def _capture_inputs(module):
-    """Record what reaches ``F.conv3d`` (stock) or the per-tap kernel (patched)."""
     seen = []
     real3d, real_pt = F.conv3d, P.pertap_conv3d
 
@@ -279,7 +284,6 @@ def _run_both(
     call,
     dtype = torch.float32,
 ):
-    """Stock vs patched on fresh identical modules; returns (stock out, patched out, stock inputs, patched inputs)."""
     torch.manual_seed(0)
     stock_mod = make().to(dtype).eval()
     patched_mod = make().to(dtype).eval()
@@ -302,7 +306,7 @@ def _run_both(
 def _assert_same_padding(out_s, out_p, seen_s, seen_p, patched_mod, dtype):
     assert len(seen_s) == len(seen_p) >= 1
     for a, b in zip(seen_s, seen_p):
-        assert a.dtype == b.dtype and torch.equal(a, b)  # padding bit-for-bit
+        assert a.dtype == b.dtype and torch.equal(a, b)
     assert P.pertap_calls(patched_mod) >= 1
     tol = 1e-12 if dtype == torch.float64 else 1e-5
     assert _rel_l2(out_p, out_s) < tol
@@ -328,7 +332,7 @@ def test_wan_causal_conv_zero_pad_and_cache(on_cpu, monkeypatch, dtype, with_cac
 @_needs_diffusers
 @pytest.mark.parametrize("with_cache", [False, True])
 def test_wan_mps_zero_buffer_forward(on_cpu, monkeypatch, with_cache):
-    """The MPS frame-pad fix's zero-buffer forward calls Conv3d.forward, so the wrap still sees its buffer."""
+    """The MPS frame-pad fix's zero-buffer forward calls Conv3d.forward, so the wrap sees its buffer."""
     from diffusers.models.autoencoders.autoencoder_kl_wan import WanCausalConv3d
 
     from core.inference.diffusion_device import _zero_buffer_causal_conv
@@ -427,14 +431,11 @@ def test_minimax_h3_cat_front_conv(on_cpu, monkeypatch, dtype):
     root.inner = patched
     assert P.install(root, torch_version = OLD_TORCH) == 1
     with torch.no_grad():
-        ref = stock(x)  # diffusers' own F.pad forward
+        ref = stock(x)
         got = patched(x)
     assert P.pertap_calls(patched) == 1
     tol = 1e-12 if dtype == torch.float64 else 1e-5
     assert _rel_l2(got, ref) < tol
-
-
-# ---- whole tiny VAEs: decode (and encode) through the wrap ----
 
 
 def _tiny_vaes():
@@ -513,9 +514,6 @@ def test_tiny_vae_roundtrip(on_cpu, name, dtype):
     assert P.pertap_calls(patched) > 0
 
 
-# ---- gates ----
-
-
 def _conv(cin = 8, cout = 8):
     return torch.nn.Conv3d(cin, cout, 3, padding = (0, 1, 1)).eval()
 
@@ -526,10 +524,10 @@ def test_cpu_default_device_untouched(monkeypatch):
     assert P.install(conv) == 1
     with torch.no_grad():
         conv(torch.randn(1, 8, 4, 6, 6))
-    assert P.pertap_calls(conv) == 0  # the gate only engages on MPS
+    assert P.pertap_calls(conv) == 0
 
 
-# Each routing rule with a conv it sends per-tap: every call before 2.14, a wide conv over a small frame from it.
+# Each case hits a per-tap routing rule: all calls before 2.14, wide conv on small frame after.
 @pytest.mark.parametrize(
     "torch_version, channels, frame",
     [(OLD_TORCH, 8, (4, 6, 6)), ("2.14.1", P.WIDE_CHANNELS, (3, 4, 4))],
@@ -542,7 +540,7 @@ def test_kill_switch(on_cpu, monkeypatch, torch_version, channels, frame):
     with torch.no_grad():
         conv(torch.randn(1, channels, *frame))
     assert P.pertap_calls(conv) == 0
-    assert P.install(_conv(channels, 8), torch_version = torch_version) == 0  # off at install too
+    assert P.install(_conv(channels, 8), torch_version = torch_version) == 0
     monkeypatch.delenv(P.PERTAP_ENV)
     with torch.no_grad():
         conv(torch.randn(1, channels, *frame))
@@ -550,8 +548,7 @@ def test_kill_switch(on_cpu, monkeypatch, torch_version, channels, frame):
 
 
 def test_every_engagement_count_pins_the_torch_rule():
-    """From torch 2.14 the call-time rule keeps a narrow conv native, so a test that counts per-tap calls on the
-    installed torch's rule passed on torch < 2.14 and failed on the 2.15 CI legs. Each one picks the rule it tests."""
+    """Engagement-count tests must pin the torch rule: from 2.14 a narrow conv stays native."""
     tree = ast.parse(Path(__file__).read_text(encoding = "utf-8"))
     unpinned = []
     for fn in tree.body:
@@ -581,20 +578,20 @@ def test_new_torch_shape_rule_and_size_guard(on_cpu, monkeypatch):
     assert P.install(wide, torch_version = "2.14.1") == 1
     with torch.no_grad():
         narrow(torch.randn(1, 8, 4, 6, 6))
-        assert P.pertap_calls(narrow) == 0  # native on >= 2.14
+        assert P.pertap_calls(narrow) == 0
         wide(torch.randn(1, P.WIDE_CHANNELS, 3, 4, 4))
-        assert P.pertap_calls(wide) == 1  # 1024ch small frame: per-tap still wins there
+        assert P.pertap_calls(wide) == 1
         wide(torch.randn(1, P.WIDE_CHANNELS, 3, 64, 104))
-        assert P.pertap_calls(wide) == 2  # 64x104 (6656 px): per-tap 1.74x on 2.14.1
+        assert P.pertap_calls(wide) == 2
         wide(torch.randn(1, P.WIDE_CHANNELS, 3, 92, 92))
         assert P.pertap_calls(wide) == 2  # past 8192 px: native
         monkeypatch.setattr(P, "SIZE_GUARD_BYTES", 8 * 4 * 6 * 6 * 4 - 1)
         narrow(torch.randn(1, 8, 4, 6, 6))
-        assert P.pertap_calls(narrow) == 1  # over the size guard: chunked per-tap on any torch
+        assert P.pertap_calls(narrow) == 1
         monkeypatch.setenv(P.PERTAP_ENV, "1")
         monkeypatch.setattr(P, "SIZE_GUARD_BYTES", 2**40)
         narrow(torch.randn(1, 8, 4, 6, 6))
-        assert P.pertap_calls(narrow) == 2  # force
+        assert P.pertap_calls(narrow) == 2
 
 
 def test_old_torch_every_call(on_cpu):

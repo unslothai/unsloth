@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Who may use computer use, and what it asks about or refuses: no sandbox holds the desktop."""
+"""No sandbox holds the desktop: this decides who may use computer use and what it asks about or refuses."""
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import re
 import sys
-from typing import Any, Optional
+import time
+from typing import Any, Iterator, Optional
 
 from .actions import INPUT_OPS
 from .backends import Backend, FrontWindow, get_backend
@@ -23,8 +26,9 @@ _MAX_APP_NAME_CHARS = 80
 
 # Families named here answer on a 0-1000 grid whatever the picture's size.
 _GRID_MODEL_RE = re.compile(
-    r"qwen[-_ ]?3(?:\.\d+)?[-_ ]?vl|qwen3vl|qwen[-_ ]?3\.[5-9](?!\d)|gemma[-_ ]?4(?!\d)"
-    r"|ui[-_ ]?tars(?![-_ ]?1\.5)|gemini",
+    r"qwen[-_ ]?3(?:\.\d+)?[-_ ]?vl|qwen3vl|qwen[-_ ]?(?:3\.[5-9]|[4-9])(?!\d)|gemma[-_ ]?4(?!\d)"
+    r"|ui[-_ ]?tars(?![-_ ]?1\.5)|gemini|nemotron[-_ ]?3\.5|muse[-_ ]|internvl"
+    r"|glm[-_ ]?(?:4\.\d|5(?:\.\d)?)v|doubao|seed[-_ ]?\d",
     re.IGNORECASE,
 )
 
@@ -80,7 +84,7 @@ _BLOCKED = {
         "ctrl+alt+shift+delete", "ctrl+alt+shift+pagedown", "ctrl+alt+shift+pageup",
     },
 }  # fmt: skip
-# The X server's own kill and text-console switch: xkb's CTRL+ALT key type ignores Super, so they fire with it held too.
+# X server kill and console switch: xkb's CTRL+ALT type ignores Super, so they fire with it held too.
 _XKB_ACTIONS = {"ctrl+alt+backspace", *(f"ctrl+alt+f{n}" for n in range(1, 13))}
 _RISKY = {
     "darwin": {"cmd+q", "cmd+backspace", "shift+cmd+backspace", "alt+shift+cmd+backspace", "alt+cmd+backspace"},
@@ -94,7 +98,7 @@ def _platform() -> str:
 
 
 def settings() -> dict:
-    """Off and automatic unless the owner chose otherwise; an unreadable store reads as off."""
+    """An unreadable store reads as off."""
     try:
         from storage.studio_db import get_app_settings
         stored = get_app_settings(
@@ -141,7 +145,6 @@ def _without(names: list[str], name: str) -> list[str]:
 
 
 def allow_app(name: Any) -> dict:
-    """Always allow an app. Apps that ask every time and Unsloth itself can't be added."""
     cleaned = _app_names([name])
     if not cleaned:
         raise ValueError("Give the application's name.")
@@ -264,6 +267,63 @@ def offered() -> bool:
     return settings()["enabled"] and unavailable_reason() is None
 
 
+SETTING_OFF = "Computer use is turned off in Unsloth's settings."
+NO_IDLE_TIME = (
+    "This desktop can't report when it was last used, so scheduled tasks can't use the computer."
+)
+USER_IS_BACK = (
+    "The user is back at the computer, so nothing was done. Don't use the computer again in this "
+    "run; finish your answer without it."
+)
+USER_IS_BACK_PARTWAY = (
+    "The user is back at the computer, so the rest was not done. Done before it: {done}. Don't use "
+    "the computer again in this run; finish your answer without it."
+)
+_unattended_since: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar(
+    "computer_use_unattended_since", default = None
+)
+
+
+def scheduled_unavailable_reason(backend: Optional[Backend] = None) -> Optional[str]:
+    backend = backend or get_backend()
+    problem = unavailable_reason(backend)
+    if problem:
+        return problem
+    if not settings()["enabled"]:
+        return SETTING_OFF
+    if backend.seconds_since_user_input() is None:
+        return NO_IDLE_TIME
+    return None
+
+
+def scheduled_unavailable_code(reason: Optional[str]) -> Optional[str]:
+    if reason is None:
+        return None
+    return {SETTING_OFF: "off", NO_IDLE_TIME: "no_idle_time"}.get(reason, "other")
+
+
+@contextlib.contextmanager
+def unattended_computer_use(since: float) -> Iterator[None]:
+    token = _unattended_since.set(since)
+    try:
+        yield
+    finally:
+        _unattended_since.reset(token)
+
+
+def in_scheduled_run() -> bool:
+    return _unattended_since.get() is not None
+
+
+def user_is_back(backend: Backend) -> bool:
+    """Unknown counts as back."""
+    since = _unattended_since.get()
+    if since is None:
+        return False
+    idle = backend.seconds_since_user_input()
+    return idle is None or time.time() - idle > since
+
+
 def _sensitive_kind(front: FrontWindow) -> Optional[str]:
     names = [front.app.casefold(), front.app_id.casefold()]
     stems = {name.rsplit(".", 1)[0] if name.endswith(".exe") else name for name in names}
@@ -286,7 +346,7 @@ def _sensitive_app_name(name: str) -> Optional[str]:
 
 
 def is_own_window(window: FrontWindow) -> bool:
-    """Unsloth's own window. A browser whose title can't be read counts too (macOS hides titles)."""
+    """Whether this is Unsloth's own window; a browser with an unreadable title counts too (macOS hides titles)."""
     names = (window.app.casefold(), window.app_id.casefold())
     stems = [name.removesuffix(".exe") for name in names]
     if names[1] in _OWN_APP_IDS or any(
@@ -367,7 +427,11 @@ def _targets(
             current = FrontWindow(app = _resolved_app(action["name"], backend))
             used.append(current)
         elif op in ("click", "drag"):
-            current = _window_at(action, session, backend, current)
+            current = (
+                _window_at(action, session, backend, current)
+                if "x" in action
+                else _window_under_pointer(backend, current)
+            )
             used.append(current)
             if op == "drag":
                 # A drop is input to the app it lands in, which then also takes the keys.
@@ -395,19 +459,13 @@ def _distinct(used: list[FrontWindow]) -> list[FrontWindow]:
 def windows_used(
     actions: list[dict], session: Any, backend: Backend, front: FrontWindow
 ) -> list[FrontWindow]:
-    """The windows a call's clicks and keys would land in, in order."""
     return _distinct(_targets(actions, session, backend, front))
 
 
 UNIDENTIFIED = "the app that would get this input can't be identified"
 
 
-def apps_used(actions: list[dict], session: Any, backend: Backend, front: FrontWindow) -> list[str]:
-    return [window.app for window in windows_used(actions, session, backend, front)]
-
-
 def new_apps(actions: list[dict], session: Any, backend: Backend, front: FrontWindow) -> list[str]:
-    """Apps this call would act in that the user has not allowed, here or always."""
     current = settings()
     return [
         window.app
@@ -441,7 +499,6 @@ def risks(
     front: FrontWindow,
     used: tuple = (),
 ) -> list[str]:
-    """Why these actions ask first, for the approval card. Looking never does."""
     found: list[str] = []
     for item in used:
         window = item if isinstance(item, FrontWindow) else FrontWindow(app = item)
@@ -466,7 +523,7 @@ def risks(
 
 
 def call_asks(arguments: Any, session_id: Optional[str]) -> dict:
-    """Why a call asks first, for its approval card. Never raises."""
+    """Never raises."""
     from state import computer_use as state
 
     from .actions import parse_actions
@@ -492,7 +549,7 @@ def call_asks(arguments: Any, session_id: Optional[str]) -> dict:
 
 
 def needs_confirmation(arguments: Any, session_id: Optional[str]) -> bool:
-    """Ask for a chat's first action, a new app, or anything risky. A bad call is refused when run."""
+    """A malformed call returns False because it is refused when run."""
     from state import computer_use as state
 
     from .actions import parse_actions

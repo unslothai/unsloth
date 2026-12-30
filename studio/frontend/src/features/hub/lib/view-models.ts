@@ -298,7 +298,6 @@ const MEDIA_OUTPUT_TASKS: ReadonlySet<string> = new Set([
   "image-to-3d",
 ]);
 
-/** One Hub filter pick against a row; image and video gen split the shared "diffusion" capability. */
 export function matchesHubCapability(
   row: {
     capabilities: Array<{ key: CapabilityKey }>;
@@ -321,8 +320,7 @@ export function matchesHubCapability(
   }
   if (key !== "image-gen" && key !== "video-gen")
     return matchesCapability(row.capabilities, key);
-  // A video family is video gen from its name alone: LTX GGUFs carry no pipeline tag.
-  // Still through generationKinds, so a video-to-video family repo stays out.
+  // LTX GGUFs lack a pipeline tag; generationKinds still excludes video-to-video.
   if (key === "video-gen" && isVideoFamilyName(row.result.id))
     return generationKinds(
       row.result.tags,
