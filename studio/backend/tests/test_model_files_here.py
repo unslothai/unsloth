@@ -388,3 +388,131 @@ def test_the_ltx23_fp8_repository_needs_no_separate_parts():
     assert (
         total({repo: files, "unsloth/LTX-2.3-GGUF": {name: 1_450}}, repo) == 0
     )  # nothing beside its own files
+
+
+def one_file(tmp_path, repos: dict[str, dict[str, int]], repo: str):
+    """Own bytes, bytes elsewhere, the parts that are missing."""
+    found = {name: repository(name, files, tmp_path) for name, files in repos.items()}
+    here = ModelFilesHere([SimpleNamespace(repos = list(found.values()))])
+    return here.one_file_model(repo, found[repo])
+
+
+LTX25_PARTS = {
+    "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors": 26_000,
+    "vae/ltx-2.5-video-vae-conv-bf16.safetensors": 1_400,
+    "vae/ltx-2.5-audio-vae-bf16.safetensors": 300,
+    "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors": 900,
+}
+
+
+def test_a_one_file_repository_has_the_size_of_all_it_loads(tmp_path, monkeypatch):
+    from hub.utils import model_files_here
+
+    monkeypatch.setattr(model_files_here, "_ltx23_parts_lacking", lambda *_a: ())
+    full, fp8 = "ltx-2.3-22b-distilled.safetensors", "LTX-2.3-FP8.safetensors"
+    encoder = {"unsloth/LTX-2-FP8": {"LTX-2-text_encoder-FP8.safetensors": 15_000}}
+    for repo in ("Lightricks/LTX-2.3", "unsloth/LTX-2.3-FP8"):
+        assert one_file(tmp_path, {repo: {full: 46_000}, **encoder}, repo) == (46_000, 15_000, ())
+        assert one_file(tmp_path, {repo: {full: 46_000}}, repo) == (0, 0, ("text_encoder",))
+    hosted = "unsloth/LTX-2.3-FP8"
+    both = {hosted: {full: 46_000, fp8: 19_000}, **encoder}
+    assert one_file(tmp_path, both, hosted) == (65_000, 15_000, ())
+    # Alone the FP8 weights are no whole model, and Studio loads the distilled file.
+    assert one_file(tmp_path, {hosted: {fp8: 19_000}, **encoder}, hosted) == (0, 0, None)
+    dev = {hosted: {"ltx-2.3-22b-dev.safetensors": 46_000}, **encoder}
+    assert one_file(tmp_path, dev, hosted) == (46_000, 15_000, None)
+
+    repo, dit = "Lightricks/LTX-2.5", "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16"
+    model = {f"{dit}.safetensors": 42_000}
+    # The Diffusers copy of the base is another set of files; this file never reads it.
+    base = {"Lightricks/LTX-2.5-Diffusers": {"text_encoder/model.safetensors": 24_000}}
+    parts = {"unsloth/LTX-2.5-GGUF": LTX25_PARTS}
+    assert one_file(tmp_path, {repo: model, **parts, **base}, repo) == (42_000, 28_600, ())
+    assert one_file(tmp_path, {repo: model, **base}, repo) == (0, 0, ("text_encoder", "vae"))
+    assert one_file(tmp_path, {repo: {**model, **LTX25_PARTS}}, repo) == (0, 0, ())
+    for left_out in LTX25_PARTS:
+        some = {name: size for name, size in LTX25_PARTS.items() if name != left_out}
+        found = one_file(tmp_path, {repo: model, "unsloth/LTX-2.5-GGUF": some}, repo)
+        part = "text_encoder" if left_out.startswith("text_encoders") else "vae"
+        assert found == (42_000, 28_600 - LTX25_PARTS[left_out], (part,))
+
+
+@pytest.mark.parametrize(
+    "repo, files",
+    [
+        ("unsloth/Qwen-Image-2.1-FP8", {"Qwen-Image-2.1-FP8.safetensors": 7_000}),
+        ("unsloth/Qwen-Image-ComfyUI", {"split_files/vae/qwen_image_vae.safetensors": 250}),
+        ("org/LTX-2.3-LoRA", {"ltx-2.3-style-lora.safetensors": 300}),
+        ("org/some-model", {"some-model.safetensors": 5_000}),
+    ],
+)
+def test_parts_and_unknown_files_are_no_one_file_model(tmp_path, repo, files):
+    shared = {
+        "unsloth/Qwen-Image-2.1": {"text_encoder/model.safetensors": 9_000},
+        "unsloth/LTX-2-FP8": {"LTX-2-text_encoder-FP8.safetensors": 15_000},
+    }
+    assert one_file(tmp_path, {repo: files, **shared}, repo) == (0, 0, None)
+
+
+def hub_folder(hub: Path, repo: str, files: dict[str, int]) -> Path:
+    folder = hub / f"models--{repo.replace('/', '--')}"
+    (folder / "refs").mkdir(parents = True)
+    (folder / "refs/main").write_text("rev")
+    (folder / "blobs").mkdir()
+    for name, size in files.items():
+        path = folder / "snapshots/rev" / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        blob = folder / "blobs" / name.replace("/", "_")
+        blob.write_bytes(bytes(size))
+        path.symlink_to(blob)
+    return folder
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_the_list_gives_a_one_file_repository_its_full_size(tmp_path, monkeypatch, linked):
+    import asyncio
+
+    from hub.services.models import local_inventory
+    from hub.utils import inventory_scan, model_files_here
+    from huggingface_hub import scan_cache_dir
+
+    monkeypatch.setattr(model_files_here, "_ltx23_parts_lacking", lambda *_a: ())
+    hub, own = tmp_path / "hub", tmp_path / "own"
+    name = "ltx-2.3-22b-distilled.safetensors"
+    if linked:
+        (tmp_path / "disk").mkdir()
+        hub.symlink_to(tmp_path / "disk", target_is_directory = True)
+    folder = hub_folder(hub, "Lightricks/LTX-2.3", {name: 460})
+    hub_folder(hub, "unsloth/LTX-2-FP8", {"LTX-2-text_encoder-FP8.safetensors": 150})
+    (own / "LTX-2.3").mkdir(parents = True)
+    (own / "LTX-2.3" / name).write_bytes(bytes(460))
+    monkeypatch.setattr(inventory_scan, "all_hf_cache_scans", lambda: [scan_cache_dir(hub)])
+
+    def listed():
+        rows = [*local_inventory._scan_hf_cache(hub), *local_inventory._scan_models_dir(own)]
+        response = local_inventory.LocalModelListResponse(models_dir = str(own), models = rows)
+
+        async def scanned(*_args, **_kwargs):
+            return response
+
+        monkeypatch.setattr(local_inventory, "_scan_local_models_response", scanned)
+        inventory_scan.invalidate_hf_cache_scans()
+        models = asyncio.run(local_inventory.list_local_models_response()).models
+        return {
+            (row.source, row.model_id): (
+                row.size_bytes,
+                row.total_size_bytes,
+                row.elsewhere_size_bytes,
+                row.one_file_ready,
+            )
+            for row in models
+        }
+
+    rows = listed()
+    assert rows["hf_cache", "Lightricks/LTX-2.3"] == (460, 610, 150, True)
+    assert [key[1] for key, row in rows.items() if row[1] or row[3]] == ["Lightricks/LTX-2.3"]
+    # Nobody knows which parts a person's own file uses.
+    assert [row for key, row in rows.items() if key[0] != "hf_cache"] == [(460, None, None, False)]
+    # An unfinished download beside it is no ready model.
+    (folder / "blobs/other.incomplete").write_bytes(bytes(10))
+    assert listed()["hf_cache", "Lightricks/LTX-2.3"][3] is False

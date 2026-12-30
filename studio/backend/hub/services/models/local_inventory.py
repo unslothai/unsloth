@@ -877,6 +877,8 @@ def _scan_hf_cache(
             snapshot_partial_resumable = snapshot_partial_resumable,
         )
         rows = _precision_folder_rows(model_id, repo_dir, rows)
+        for row in rows:
+            row._scan_unfinished = snapshot_partial or gguf_partial
         # Denoiser-less pipeline: partial so no picker loads it, flagged so the Hub offers no Continue.
         latest_snapshot = hf_cache_scan.latest_snapshot_dir(repo_dir)
         no_denoiser = not snapshot_partial and hf_cache_scan.snapshot_pipeline_missing_denoiser(
@@ -2230,6 +2232,10 @@ async def list_local_models_response(
                         }
                     )
                 )
+            try:
+                models = _with_one_file_sizes(models)
+            except Exception as e:  # noqa: BLE001 -- the rows then show their own size
+                logger.warning("Could not size the one-file models: %s", scrub_paths(e))
             return response.model_copy(update = {"models": models})
         except Exception as e:  # noqa: BLE001 -- classification never breaks the listing
             logger.warning("Could not classify local model tasks: %s", scrub_paths(e))
@@ -2289,6 +2295,40 @@ async def list_local_models_response(
 
     logger.warning("Local inventory kept racing cache invalidations; serving the last scan")
     return await _account_local_response(await asyncio.to_thread(classify, superseded))
+
+
+def _with_one_file_sizes(models: List[LocalModelInfo]) -> List[LocalModelInfo]:
+    """A Hub repository that is one whole model file (LTX-2.3) has no cached row to say what it uses."""
+    from hub.services.models.catalog_classification import _LOADABLE_MEDIA_GGUF_TASKS
+
+    def may_be_one_file(row: LocalModelInfo) -> bool:
+        return (
+            row.source == "hf_cache"
+            and row.model_format == "unknown"
+            and bool(row.model_id)
+            and row.task in _LOADABLE_MEDIA_GGUF_TASKS
+            and not row.companion_prefetch
+        )
+
+    if not any(map(may_be_one_file, models)):
+        return models
+    from hub.utils.model_files_here import ModelFilesHere
+
+    files_here = ModelFilesHere(hf_cache_scan.all_hf_cache_scans())
+    found = []
+    for row in models:
+        repo = files_here.holds(row.model_id, row.path) if may_be_one_file(row) else None
+        if repo is not None:
+            own, elsewhere, missing = files_here.one_file_model(row.model_id, repo)
+            row = row.model_copy(
+                update = {
+                    "total_size_bytes": own + elsewhere if elsewhere else None,
+                    "elsewhere_size_bytes": elsewhere or None,
+                    "one_file_ready": missing == () and not row._scan_unfinished,
+                }
+            )
+        found.append(row)
+    return found
 
 
 def get_models_folder_response() -> dict:

@@ -22,6 +22,7 @@ _Files = dict[str, tuple[str, int]]
 _DENOISER = re.compile(r"^(transformer(_\d)?|unet(_\d)?)/")
 _SCHEMES = ("int8", "fp8", "nvfp4")
 _ADD_ON = re.compile(r"lora|control|adapter|lightning|upscal")
+_QUANTIZED = re.compile(r"fp8|int8|nvfp4|nf4|[48]bit")
 _SHARD = re.compile(r"-\d{5}-of-\d{5}$")
 
 
@@ -94,7 +95,11 @@ def _denoiser_only_files(own: _Files) -> list[str]:
     if any(name.endswith("model_index.json") for name in own):
         return []
     return [
-        name for name in own if "/" not in name and _is_weight(name) and not _ADD_ON.search(name)
+        name
+        for name in own
+        if "/" not in name.removeprefix("diffusion_models/")
+        and _is_weight(name)
+        and not _ADD_ON.search(name)
     ]
 
 
@@ -232,6 +237,15 @@ class ModelFilesHere:
             self._listed[key] = _current_files(self._repos.get(key, ()))
         return self._listed[key]
 
+    def holds(self, repo_id: str, path: str) -> Any:
+        """The scanned copy of ``repo_id`` that ``path`` is, or lies in."""
+        # The scan resolves links, the list does not: a cache is often a link to another disk.
+        wanted = Path(os.path.realpath(path))
+        for repo in self._repos.get(assets._normalise(repo_id), ()):
+            if wanted.is_relative_to(os.path.realpath(repo.repo_path)):
+                return repo
+        return None
+
     def _first(self, files: Iterable[_File]) -> _Blobs:
         for repo, name in files:
             blob = self.files(repo).get(name)
@@ -254,7 +268,7 @@ class ModelFilesHere:
         for kind, fam in _families(repo_id, names):
             whole = getattr(fam, "single_file_is_pipeline", False) or not (names or singles)
             for name in names or ([] if whole else singles):
-                found.update(self._beside_denoiser(kind, fam, repo_id, name, parts))
+                found.update(self._beside_denoiser(kind, fam, repo_id, name, set(parts)))
             if whole and not names:
                 found.update(self._of_pipeline(fam, repo_id, parts))
             found.update(self._separate_parts(fam, repo_id, names or singles, found, own))
@@ -282,6 +296,56 @@ class ModelFilesHere:
         except Exception as exc:  # noqa: BLE001
             logger.debug("Could not size the other files of %s: %s", repo_id, exc)
             return 0, 0
+
+    def one_file_model(
+        self, repo_id: str, repo_info: Any
+    ) -> tuple[int, int, Optional[tuple[str, ...]]]:
+        """``sizes`` of a repository that is one whole model file without a config, and the parts that are not here.
+
+        None for the parts: this is no file that Studio loads by the id of its repository."""
+        try:
+            own = _current_files([repo_info], loaded = True)
+            names = [name for name in _denoiser_only_files(own) if not _QUANTIZED.search(name)]
+            if not names:
+                return 0, 0, None
+            missing = self._ltx_missing(repo_id, own) if _families(repo_id, ()) else None
+            return *self.sizes(repo_id, repo_info, gguf = False), missing
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Could not size the single file of %s: %s", repo_id, exc)
+            return 0, 0, None
+
+    def _ltx_missing(self, repo_id: str, own: _Files) -> Optional[tuple[str, ...]]:
+        from core.inference.video_ltx2 import (
+            LTX23_EXTRAS_REPO,
+            LTX23_PREQUANT_SOURCE_FILES,
+            LTX23_PREQUANT_SOURCE_REPOS,
+        )
+        from core.inference.video_ltx25 import LTX25_SINGLE_DIT, LTX25_SINGLE_FILE_REPO
+
+        loaded: Iterable[str] = ()
+        if assets._normalise(repo_id) == LTX25_SINGLE_FILE_REPO.lower():
+            loaded = (LTX25_SINGLE_DIT,)
+        elif assets._normalise(repo_id) in LTX23_PREQUANT_SOURCE_REPOS:
+            loaded = LTX23_PREQUANT_SOURCE_FILES
+        name = next((name for name in loaded if name in own), None)
+        if name is None:
+            return None
+        ((kind, fam),) = _families(repo_id, ())
+        if name == LTX25_SINGLE_DIT:
+            files = [file for (file,) in _native_files(kind, fam, repo_id, name)]
+            lacking = [
+                part for repo, part in files if not (part in own or self._first([(repo, part)]))
+            ]
+        else:
+            filled = _weight_folders(own)
+            self._beside_denoiser(kind, fam, repo_id, name, filled)
+            extras = self.files(LTX23_EXTRAS_REPO)
+            parts = self._ltx23_parts(repo_id, name, own)
+            lacking = [part for part in parts if part not in extras]
+            if "text_encoder" not in filled:
+                lacking.append("text_encoder")
+        kinds = ("text_encoder" if part.startswith("text_encoder") else "vae" for part in lacking)
+        return tuple(sorted(set(kinds)))
 
     @staticmethod
     def older_bytes(repo_info: Any, snapshot: Any = None) -> int:
@@ -319,12 +383,16 @@ class ModelFilesHere:
         return found
 
     def _beside_denoiser(
-        self, kind: str, fam: Any, repo_id: str, name: str, own: set[str]
+        self, kind: str, fam: Any, repo_id: str, name: str, filled: set[str]
     ) -> _Blobs:
+        """``filled`` is the parts of its own, and gets the parts found elsewhere."""
         if str(fam.name) == "minimax-h3":
             return {}  # Its text encoder and VAEs lie beside the GGUF files.
         found: _Blobs = {}
-        filled = set(own)
+        if str(fam.name) == "ltx-2.5" and not name.endswith(".gguf"):
+            for files in _native_files(kind, fam, repo_id, name):
+                found.update(self._first(files))
+            return found
         native_only = getattr(fam, "gguf_loadable", True) is False
         encoder_is_gguf = native_only or str(fam.name) == "minimax-h3-image"
         bases = [

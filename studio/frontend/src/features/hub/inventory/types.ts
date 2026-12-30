@@ -86,6 +86,11 @@ export interface LocalInventoryRow {
   displayName?: string;
   path: string;
   bytes?: number | null;
+  /** With the files it uses from other repositories: a Hub repository that is one model file. */
+  totalBytes?: number;
+  elsewhereBytes?: number;
+  /** Everything that one file loads is here, though the repository has no config. */
+  oneFileReady?: boolean;
   isGguf: boolean;
   modelFormat: ModelInventoryFormat;
   artifact: LocalArtifactKind;
