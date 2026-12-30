@@ -8012,8 +8012,8 @@ _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
 fi
-_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.17}"
-_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.14"
+_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.18}"
+_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.15"
 
 # A lagging index may lack these floors (#14031); the marker stops Desktop preflight repairing forever.
 _UNSLOTH_FEED_CEILING_MARKER="$VENV_DIR/unsloth_feed_ceiling.json"
