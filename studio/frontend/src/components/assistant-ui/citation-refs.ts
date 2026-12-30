@@ -401,8 +401,8 @@ function canReplace(claim: string, wanted: readonly string[], passage: IndexedPa
   const [unit] = units(claim);
   if (!SIGN.test(unit!)) return false;
   const said = (text: string) =>
-    (text.normalize("NFKC").toLowerCase().match(/\p{L}+\p{Sc}?|\p{N}[\p{N}.,]*/gu) ?? [])
-      .filter((word) => !HARMLESS.has(word))
+    (text.normalize("NFKC").match(/[\p{L}\p{M}]+(?:-[\p{L}\p{M}]+)*\p{Sc}?|\p{N}[\p{N}.,]*/gu) ?? [])
+      .filter((word) => !HARMLESS.has(word.toLowerCase()))
       .map((word) => (HAS_NUMBER.test(word) ? "#" : word))
       .join(" ");
   const ours = said(claim);
