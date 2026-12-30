@@ -665,9 +665,10 @@ def test_the_command_runs_in_a_shell_with_studios_own_python(monkeypatch, tmp_pa
     windows = sys.platform == "win32"
 
     def program(name):
-        path = home / (f"{name}.cmd" if windows else name)
+        path = home / (f"{name}.ps1" if windows else name)
         path.write_text(
-            f"@echo {name} %*\n" if windows else f'#!/bin/sh\necho {name} "$@"\n', encoding = "utf-8"
+            f"'{name} ' + ($args -join ' ')\n" if windows else f'#!/bin/sh\necho {name} "$@"\n',
+            encoding = "utf-8",
         )
         path.chmod(0o755)
         return str(path)
@@ -686,7 +687,11 @@ def test_the_command_runs_in_a_shell_with_studios_own_python(monkeypatch, tmp_pa
     env = dict(os.environ)
     if uv == "on_path":
         env["PATH"] = os.pathsep.join([str(home), env["PATH"]])
-    shell = ["powershell", "-NoProfile", "-Command"] if windows else ["sh", "-c"]
+    shell = (
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"]
+        if windows
+        else ["sh", "-c"]
+    )
     done = subprocess.run([*shell, line], capture_output = True, text = True, env = env, timeout = 120)
     assert done.returncode == 0, (line, done.stderr)
     said = done.stdout.replace('"', "").strip()
