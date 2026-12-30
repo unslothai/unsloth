@@ -8,11 +8,12 @@ import pytest
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_moe_pp_trainers_gloo as _pp2  # noqa: E402
 from _cp_tp_rl_runs import close as _close  # noqa: E402
 from _cp_tp_rl_runs import run_worker as _run  # noqa: E402
-from test_moe_pp_trainers_gloo import CLASSES, launch  # noqa: E402,F401
 
-pytestmark = pytest.mark.timeout(900)
+pytestmark = _pp2.pytestmark
+CLASSES, launch = _pp2.CLASSES, _pp2.launch
 LAYOUTS = {"tp2_pp2": ("tp=2,pp=2", 1), "fsdp2_pp2": ("dp=2,pp=2,fsdp=1", 2)}
 RUNS = {
     "lora-router_loss": dict(four = False, args = dict(router_aux_loss_coef = 0.5)),
@@ -35,14 +36,7 @@ def _cases():
     "arch", ["Qwen3Moe", "mm:qwen3_5_moe", "mm:qwen4_moe", "mm:qwen4_exp", "mm:gemma4_moe"]
 )
 @pytest.mark.parametrize("layout,run", list(_cases()))
-def test_pp2_shared_with_tp_or_fsdp2_matches_one_process(
-    launch,  # noqa: F811
-    tmp_path,
-    layout,
-    arch,
-    kind,
-    run,
-):
+def test_pp2_shared_with_tp_or_fsdp2_matches_one_process(launch, tmp_path, layout, arch, kind, run):
     pytest.importorskip("torch.distributed.pipelining")
     transformers = pytest.importorskip("transformers")
     if not hasattr(transformers, CLASSES[arch]):
