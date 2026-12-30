@@ -238,7 +238,6 @@ def test_a_chat_request_does_not_wait_for_a_new_scan(loads, hub, index, monkeypa
     monkeypatch.setattr(local_model_resolver, "_index", lambda: pytest.fail("scanned again"))
     warmed = []
     monkeypatch.setattr(local_model_resolver, "warm_index_soon", lambda: warmed.append(1))
-    # As the route asks: this first look at the repo is what tells Studio that it holds audio models.
     assert inf._audio_cpp_switch_target(REPO, None) is None
     assert inf._chat_file_ref(REPO) == f"{REPO}:Chat/chat-Q4_K_M" and warmed
 

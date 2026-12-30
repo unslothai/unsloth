@@ -3540,7 +3540,7 @@ def test_the_checkpoint_entry_is_labelled_when_its_file_is_staged(monkeypatch):
 
 
 def test_h3_native_download_plan_stages_the_complete_runtime(monkeypatch):
-    # What the plan says about this computer is tested in test_h3_gguf_host_check_before_download.py.
+    # Host fit is tested in test_h3_gguf_host_check_before_download.py.
     monkeypatch.setattr(video_module, "h3_gguf_host_fit", lambda *args, **kwargs: None)
     _plan_api(
         monkeypatch,
