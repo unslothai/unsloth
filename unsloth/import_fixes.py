@@ -16053,6 +16053,38 @@ def fix_slow_tokenizer_pickling():
     return True
 
 
+def fix_transformers_sentencepiece_protobuf():
+    """sentencepiece 0.2.3 refuses protobuf < 7.36.1 (Colab has 6.33.6): fall back to the definition Transformers
+    itself reads only when sentencepiece is absent."""
+    try:
+        # By name: transformers 4 exports a same-named function that shadows the module.
+        module = importlib.import_module("transformers.convert_slow_tokenizer")
+        original = module.import_protobuf
+    except Exception:
+        return False
+    if getattr(original, "_unsloth_older_protobuf", False):
+        return True
+
+    @functools.wraps(original)
+    def import_protobuf(*args, **kwargs):
+        try:
+            return original(*args, **kwargs)
+        except Exception:
+            with contextlib.suppress(Exception):
+                return importlib.import_module("transformers.utils.sentencepiece_model_pb2_new")
+            with contextlib.suppress(Exception):
+                return importlib.import_module("transformers.utils.sentencepiece_model_pb2")
+            raise
+
+    import_protobuf._unsloth_older_protobuf = True
+    module.import_protobuf = import_protobuf
+    # The tokenizers of Llama, T5 and others copied the name when they were imported.
+    for name, loaded in list(sys.modules.items()):
+        if name.startswith("transformers.") and vars(loaded).get("import_protobuf") is original:
+            loaded.import_protobuf = import_protobuf
+    return True
+
+
 def fix_dill_module_by_value_pickling():
     """No-op unless dill would pickle importable modules by value on this install."""
     if os.environ.get(_DILL_FIX_ENV, "0") in ("1", "True", "true"):

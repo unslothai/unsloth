@@ -2215,7 +2215,15 @@ def int8_lora_from_env(
     """Returns the int8 LoRA recipe or None, decided after loading when the base's precision is known; never raises."""
     if model is None:
         return None
-    if not int8_lora_requested():
+    requested = int8_lora_requested()
+    # The request is for a 16-bit base; a 4-bit one keeps the automatic switch it has without the variable.
+    asked_on_4bit = (
+        requested
+        and _loaded_base_kind(model) is not None
+        and not _fp8_base_convertible(model)
+        and _nf4_base_convertible(model)
+    )
+    if not requested or asked_on_4bit:
         from . import int8_lora_stage
 
         if int8_lora_stage.note_load(model, full_finetuning, qat_scheme, fast_inference):
@@ -2229,7 +2237,12 @@ def int8_lora_from_env(
             )
         except Exception:
             why = "probe failed"
-        if why == INT8_LORA_AUTO_PER_BLOCK_SWAP:
+        if asked_on_4bit and why is not None:
+            if os.environ.get("RANK", "0") == "0":
+                print(
+                    f"Unsloth: UNSLOTH_LORA_BASE_INT8=1 is ignored here: the base stays 4-bit ({why})."
+                )
+        elif why == INT8_LORA_AUTO_PER_BLOCK_SWAP:
             print(
                 f"Unsloth: the automatic int8 LoRA base is off: {why}; training stays in 16 bit. "
                 "UNSLOTH_LORA_BASE_INT8=1 turns it on anyway."
