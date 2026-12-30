@@ -139,7 +139,7 @@ test("a tried LoRA that does not fit reloads and generates by itself", () => {
 
 test("the Images page routes Generate, Queue, Compare and refusals through the reload", () => {
   const page = readSrc("features/images/images-page.tsx");
-  assert.match(page, /if \(status\?\.loaded && loraReload\) \{\s*reloadWithLoras\(true, submitted\);/);
+  assert.match(page, /if \(status\?\.loaded && [^{]*loraReload\) \{\s*reloadWithLoras\(true, submitted\);/);
   // The Reapply load keeps the selection even for a resident model another client loaded.
   assert.match(page, /currentLoadAdvanced\(l\.repoId, true, keepLoras, l\)/);
   assert.match(page, /if \(!reapplyLoad\(true\)\)/);

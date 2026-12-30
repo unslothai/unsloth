@@ -2907,7 +2907,6 @@ export function ImagesPage({
         detailerEngagesNegative(form.detailerOn, detailerReady, form.detailerOptions, negativeMinGuidance)),
     [negativeCapable, negativeMinGuidance, hiresCapability, detailerReady],
   );
-  const negativeEngaged = negativeEngagedFor(effectiveGuidance, { workflow, hires, detailerOn, detailerOptions });
   const insertEmbedding = useCallback((trigger: string, target: "prompt" | "negative") => {
     if (target === "negative") setNegativePrompt((p) => withEmbeddingTrigger(p, trigger));
     else setPrompt((p) => withEmbeddingTrigger(p, trigger));
@@ -4050,7 +4049,12 @@ export function ImagesPage({
   const queueWaiting = queuedJobs(imageQueue.jobs).length > 0;
   // A queued run cannot reload the model when its LoRA does not fit.
   const tryLoras = loraCapable && !queueWaiting && lorasMayFit(status, loras);
-  const loraReload = loraCapable && !tryLoras ? loraReloadReason(status, loras) : null;
+  const loraReloadFor = useCallback(
+    (picked: LoraSpecInput[]) =>
+      loraCapable && (queueWaiting || !lorasMayFit(status, picked)) ? loraReloadReason(status, picked) : null,
+    [loraCapable, queueWaiting, status],
+  );
+  const loraReload = loraReloadFor(loras);
   if (
     pickedDuringRun &&
     pickReleased({
@@ -6090,7 +6094,7 @@ export function ImagesPage({
     const maxExtras = maxAdditionalImages(conditioning, workflow === "edit" && unifiedEdit ? localizedMode : null);
     const drafting = draftFirst && draftCapable && workflow === "create";
     const fastCfgShown = fastCfgAvailable(status, cfg, Boolean(external));
-    const loraReload = loraCapable && (queueWaiting || !lorasMayFit(status, loras)) ? loraReloadReason(status, loras) : null;
+    const loraReload = loraReloadFor(loras);
     // Vary, Compare and Queue land here too: none may run here for a computer that went away.
     if (computerProblem) {
       varyOnce.current = null;
@@ -6574,7 +6578,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, snapback, queueWaiting, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, shiftControl, shiftValue, fastCfgOn, fastCfgEnd, effectiveGuidance, onlyMaskedSupported, upscaleModels, hiresCapability, loraCapable, controlnetCapable, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, conditioning, editSize, sizeLimits, detailerReady, loadedFamily, generateForm, guidanceFixed, negativeEngagedFor, draftCapable, status, controlnetRuns, localizedModeFor, maxBatch, maxSteps]);
+  }, [setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, snapback, loraReloadFor, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, shiftControl, shiftValue, fastCfgOn, fastCfgEnd, effectiveGuidance, onlyMaskedSupported, upscaleModels, hiresCapability, loraCapable, controlnetCapable, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, conditioning, editSize, sizeLimits, detailerReady, loadedFamily, generateForm, guidanceFixed, negativeEngagedFor, draftCapable, status, controlnetRuns, localizedModeFor, maxBatch, maxSteps]);
 
   // Latch before the POST, so a multi-run stops even if it loses the race.
   const handleCancelGenerate = useCallback(async () => {
@@ -6759,7 +6763,8 @@ export function ImagesPage({
       await handleGenerate(false, submitted);
       return;
     }
-    if (status?.loaded && loraReload) {
+    // The reload takes the LoRAs of the form: it cannot serve a refused picture that had others.
+    if (status?.loaded && (!submitted || submitted.loras === loras) && loraReload) {
       reloadWithLoras(true, submitted);
       return;
     }
@@ -6826,6 +6831,7 @@ export function ImagesPage({
     handleLoad,
     imagePresets.hydrated,
     loraReload,
+    loras,
     reloadWithLoras,
     rememberedModel,
     status,
@@ -6889,6 +6895,8 @@ export function ImagesPage({
       return;
     }
     pendingRecalledGeneration.current = null;
+    // Asked of this computer's model: never sent to a connected one picked since.
+    if (externalModelId !== null) return;
     const submitted = submittedForm(pending.form, generateForm);
     const tab = WORKFLOW_TABS.find(
       (candidate) => candidate.id === submitted.workflow,
@@ -6907,7 +6915,7 @@ export function ImagesPage({
     void handleGenerate(false, submitted).finally(() => {
       oversizedOnce.current = false;
     });
-  }, [busy, generateForm, handleGenerate, status]);
+  }, [busy, externalModelId, generateForm, handleGenerate, status]);
 
   useEffect(() => {
     setSupported(

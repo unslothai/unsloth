@@ -79,6 +79,7 @@ test("recalling a quantized model carries the selected adapters into its load", 
       forgetStaleImageComponents,
       busy: null,
       external: null,
+      externalModelId: null,
       imagePresets: { hydrated: true },
       prompt: "a teapot",
       generateForm: { workflow: "create", prompt: "a teapot", negativePrompt: "letters", steps: 9, seed: "47", loras: [] },
@@ -148,13 +149,28 @@ test("recalling a quantized model carries the selected adapters into its load", 
     };
     render({ busy: "loading", generateForm: next });
     assert.deepEqual(sent, []);
-    render({
+    const ready = {
       generateForm: { ...next, steps: 4 },
       status: { loaded: true, repo_id: model.repoId, model_kind: model.kind, gguf_filename: model.filename, workflows: ["txt2img"] },
-    });
+    };
+    const waiting = scope.pendingRecalledGeneration.current;
+    render({ ...ready, externalModelId: "connected/model" });
+    assert.deepEqual([sent, scope.pendingRecalledGeneration.current], [[], null], "never sent to a connected model");
+    scope.pendingRecalledGeneration.current = waiting;
+    render(ready);
     assert.deepEqual(sent, [
       [false, { workflow: "create", prompt: "a teapot", negativePrompt: "letters", steps: 4, seed: "47", loras: [] }],
     ]);
+    // A refused picture whose LoRAs fit is drawn as it is, whatever LoRAs the form has now.
+    const refused = { ...scope.generateForm, loras: [{ id: "org/refused", weight: 1 }] };
+    const drawn: unknown[] = [];
+    await recall({
+      rememberedModel: model,
+      loraReload: "Load it again",
+      status: { loaded: true, repo_id: null },
+      handleGenerate: async (...args: unknown[]) => { drawn.push(args); },
+    }).callbacks.handleGenerateWithRecall(refused);
+    assert.deepEqual(drawn, [[false, refused]]);
     assert.equal(loads.length, 1);
     assert.equal(loads[0][0], model.repoId);
     assert.deepEqual(loads[0][1], {
