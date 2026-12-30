@@ -109,6 +109,7 @@ _ASKED_BEFORE = [
             "def read(paths):\n    if paths:\n        open(paths.pop(0))\n        read(paths)\nread(paths)",
             "def read(paths):\n    if paths:\n        open(paths[0])\n        read(paths[1:])\nread(paths)",
             "def read():\n    if paths:\n        open(paths.pop(0))\n        again()\ndef again(): read()\nread()",
+            "def read(paths, seen):\n    if paths: return read(paths[1:], seen + [paths[0]])\n    for p in seen: open(p)\nread(paths, [])",
             "paths *= 2\nfor p in paths: open(p)",
             "for p in set(paths) - done: open(p)",
             "for p in list(map(str, paths)): open(p)",

@@ -1007,15 +1007,15 @@ class _Walk:
 
     def _call(self, func, args, named, opaque):
         node, again = func.node, self.active.count(func.node)
-        if again > 2 or len(self.active) >= _MAX_CALLS:
-            self.partial = self.partial or again < 3
+        if again > 3 or len(self.active) >= _MAX_CALLS:
+            self.partial = self.partial or again < 4
             return _UNKNOWN
         args = args if func.bound is None else [func.bound, *args]
         held = self._parameters(func, args, named, opaque)
         if not again:
             self.begun[node] = dict(self.state), held
-        elif again == 2:
-            # Stands for every deeper call.
+        elif again > 1:
+            # Stand for every deeper call, the second for what the first one collected.
             begin, first = self.begun[node]
             self._widen(begin)
             held = {k: self._mixed(self._one_of(first.get(k, v), v)) for k, v in held.items()}
