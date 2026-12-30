@@ -282,10 +282,13 @@ def _fork_clones(
     pruned: Optional[set[str]] = None,
 ):
     # Avoid walking message ancestry for individual deletes in histories without forks.
-    if pruned is not None and not conn.execute(
-        "SELECT 1 FROM chat_threads WHERE forked_from_thread_id IS NOT NULL "
-        "UNION ALL SELECT 1 FROM chat_usage_links LIMIT 1"
-    ).fetchone():
+    if (
+        pruned is not None
+        and not conn.execute(
+            "SELECT 1 FROM chat_threads WHERE forked_from_thread_id IS NOT NULL "
+            "UNION ALL SELECT 1 FROM chat_usage_links LIMIT 1"
+        ).fetchone()
+    ):
         return {}, {}
     clones = {}
     sources = {}
@@ -462,7 +465,11 @@ def _better_usage(first, second):
     return max(first, second, key = rank)
 
 
-def archive_chat_usage(conn, thread_ids: set[str], pruned: Optional[set[str]] = None) -> None:
+def archive_chat_usage(
+    conn,
+    thread_ids: set[str],
+    pruned: Optional[set[str]] = None,
+) -> None:
     if not thread_ids:
         return
     clones, sources = _fork_clones(conn, thread_ids, pruned)
@@ -499,9 +506,12 @@ def archive_chat_usage(conn, thread_ids: set[str], pruned: Optional[set[str]] = 
                     continue
                 source = _restored_source(conn, raw, clones)
                 # Only update a surviving fork's usage if its existing archive needs counters.
-                if mid in surviving and not conn.execute(
-                    "SELECT 1 FROM chat_usage_history WHERE usage_id = ?", (source or mid,)
-                ).fetchone():
+                if (
+                    mid in surviving
+                    and not conn.execute(
+                        "SELECT 1 FROM chat_usage_history WHERE usage_id = ?", (source or mid,)
+                    ).fetchone()
+                ):
                     continue
                 timeline = timelines.get(tid) if timelines else None
                 usage = _usage_json(raw) if role == "assistant" else None

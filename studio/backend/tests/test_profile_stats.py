@@ -1919,9 +1919,7 @@ def test_message_deletion_keeps_usage_after_stale_sync_and_chat_deletion(stats_d
     # A reply this window never saw is also removed when its prompt is deleted.
     keep = messages[:2] if delete_prompt else messages[:3]
     deleted = "chat-u1" if delete_prompt else "chat-a1"
-    studio_db.sync_chat_messages(
-        "chat", keep, prune_missing = True, deleted_message_ids = [deleted]
-    )
+    studio_db.sync_chat_messages("chat", keep, prune_missing = True, deleted_message_ids = [deleted])
     assert _usage_view() == before
     assert profile_stats_db.export_usage_csv() == csv_before
     with closing(studio_db.get_connection()) as conn:

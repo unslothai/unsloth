@@ -3745,7 +3745,9 @@ def build_chat_history_export(
 
 
 def _archive_chat_usage(
-    conn: sqlite3.Connection, thread_ids: set[str], pruned: Optional[set[str]] = None
+    conn: sqlite3.Connection,
+    thread_ids: set[str],
+    pruned: Optional[set[str]] = None,
 ) -> None:
     from storage.profile_stats_db import archive_chat_usage
     archive_chat_usage(conn, thread_ids, pruned)
