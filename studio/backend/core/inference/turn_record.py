@@ -1197,7 +1197,6 @@ class _Notes:
         self.changed: list[str] = []
 
     def name_changes(self, chars: float) -> None:
-        """No search finds them all, so each file that a removed call changed is named."""
         said: dict[str, list[str]] = {}
         for exchange in self.before:
             path = str(exchange.arguments.get("path") or "")
@@ -1584,7 +1583,6 @@ class TurnRecord:
         fit: Callable,
         over: bool = True,
     ) -> Optional[tuple[list[dict], dict]]:
-        """Cuts the last long run as a compaction inside it would have, but leaves less of it: the server reads that again."""
         source = source or messages
         asked = _followup_index(messages, source)
         if self._chat is None or not asked or self.finished:

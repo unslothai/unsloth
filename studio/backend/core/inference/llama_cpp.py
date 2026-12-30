@@ -394,7 +394,6 @@ def _fit_context(messages, **kwargs):
         if fitted is not None:
             return fitted
         if kwargs["turn_record"].outgrown:
-            # The saved boundary would drop that whole run.
             for name in ("sticky_dropped", "sticky_exchanges", "sticky_notes"):
                 kwargs.pop(name, None)
     # Without its thoughts a run sent again as it was would be read again from its start.
