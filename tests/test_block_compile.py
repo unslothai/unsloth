@@ -4051,7 +4051,6 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
         monkeypatch.delenv(key, raising = False)
     monkeypatch.delitem(sys.modules, "unsloth.models._utils", raising = False)
     hidden = torch.zeros(1, 3, 4)
-    # Two layers fit: outside where they are half of the expert layers, inside where they are a minority.
     for recomputed, all_layers, leaves in ((4, 4, 2), (5, 5, 0), (2, 4, 2), (2, 5, 0)):
         model = [layer(n >= all_layers - recomputed) for n in range(all_layers)]
         M._set_block_peers(model)
@@ -4091,7 +4090,6 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
     for item in split[:2]:
         M._experts_outside(item, hidden)
     assert [outside(item) for item in split[:2]] == [True, True]
-    # Each device has its own budget and graphs: layers elsewhere do not count in the share.
     monkeypatch.setattr(M, "_KEEP_BASE_MIN_SHARE", 0.5)
     for here, leaves in ((2, 2), (5, 0)):
         split = [layer() for _ in range(here + 4)]
