@@ -107,7 +107,6 @@ export function toolForPicture(tool: WorkflowId, offered: readonly WorkflowId[])
   return PICTURE_TOOLS.includes(tool) ? PICTURE_TOOLS.find((id) => offered.includes(id)) : undefined;
 }
 
-/** Undefined: stay on the tool the user picked. */
 export function toolForModel(
   workflow: WorkflowId,
   offered: readonly WorkflowId[],
