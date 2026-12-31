@@ -870,7 +870,7 @@ def _reasoning_fields(
 
 def _model_fields(model: Optional[str], may_load: bool) -> tuple[dict, Optional[dict], bool]:
     """The request fields that pick the task's model, and whether it must be loaded; raises RunFailed."""
-    from routes.inference import _connection_model_ref
+    from routes.inference import _connection_model_ref, _idle_unload_will_restore
     from storage import providers_db
     from utils.openai_auto_switch_settings import get_openai_auto_switch_enabled
 
@@ -900,7 +900,7 @@ def _model_fields(model: Optional[str], may_load: bool) -> tuple[dict, Optional[
             config,
             False,
         )
-    if _model_is_loaded(model):
+    if _model_is_loaded(model) or _idle_unload_will_restore(model):
         return {"model": model}, None, False
     # Loading replaces Chat's model, so only with the user's yes; otherwise RunFailed asks for it.
     if may_load or get_openai_auto_switch_enabled():

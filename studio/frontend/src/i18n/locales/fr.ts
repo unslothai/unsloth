@@ -3096,7 +3096,7 @@ export const fr = {
           "Charger, avant de répondre, un modèle téléchargé indiqué dans une requête API. Désactivé par défaut.",
         idleUnload: "Déchargement automatique en cas d'inactivité",
         idleUnloadDescription:
-          "Libérer la VRAM après ce nombre de secondes d’inactivité. 0 maintient le modèle chargé ; le minimum est 60.",
+          "Libérer la VRAM après ce nombre de secondes d’inactivité. Le message suivant recharge le modèle. 0 maintient le modèle chargé ; le minimum est 60.",
         idleSecondsAriaLabel:
           "Délai d’inactivité avant le déchargement automatique, en secondes",
         mediaEnable: "Changer de modèle d’image et de vidéo par requête",
@@ -3110,9 +3110,6 @@ export const fr = {
           "Délai d’inactivité avant le déchargement automatique de l’image et de la vidéo, en secondes",
         mediaIdlePaused:
           "En pause tant que « Conserver le modèle en mémoire GPU » est activé.",
-        idleNeedsEnable:
-          "Activez d’abord « Changer de modèle par requête ».",
-        idleActiveViaEnv: "Actif via UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "Échec du chargement des paramètres de changement automatique de modèle.",
         saveError:
@@ -4086,7 +4083,7 @@ export const fr = {
         title: "Chargement du modèle",
         keepResident: "Conserver le modèle dans la mémoire du GPU",
         keepResidentDescription: "Reste en VRAM entre les messages.",
-        keepResidentHint: "Ne rend pas les poids à la RAM système tant que le modèle reste chargé. Désactive le déchargement automatique en veille et, lorsque les poids résident réellement en RAM hôte (mémoire unifiée ou déchargement GPU partiel), passe aussi --mlock afin que le système ne les décharge pas pour les retransférer au prochain message.",
+        keepResidentHint: "Ne rend pas les poids à la RAM système tant que le modèle reste chargé. Désactive le déchargement automatique en veille et, lorsque les poids résident réellement en RAM hôte (mémoire unifiée ou déchargement GPU partiel), passe aussi --mlock afin que le système ne les décharge pas pour les retransférer au prochain message. Windows peut tout de même déplacer le modèle vers la RAM lorsque le PC se met en veille.",
         noRamReserve: "Ne pas réserver de RAM système pour le modèle",
         noRamReserveDescription: "Réduit la RAM occupée par les poids du modèle.",
         noRamReserveHint: "Ignore le chargement mappé en mémoire sur les versions Windows compatibles lorsque le modèle est entièrement déchargé sur le GPU, afin que ses pages ne restent pas résidentes. Sinon, conserve le chargement mappé en mémoire. Les tampons CPU nécessaires peuvent toujours occuper de la RAM. Supprime --no-mmap et --mlock.",

@@ -3187,7 +3187,7 @@ export const sv = {
           "Hämta en GGUF som nämns i en API-begäran men ännu inte är hämtad. Då kan alla med API-nyckel använda diskutrymme och bandbredd.",
         idleUnload: "Automatisk avlastning vid inaktivitet",
         idleUnloadDescription:
-          "Frigör VRAM efter så många inaktiva sekunder. 0 behåller den inläst; minst 60.",
+          "Frigör VRAM efter så många inaktiva sekunder. Nästa meddelande läser in modellen igen. 0 behåller den inläst; minst 60.",
         idleSecondsAriaLabel:
           "Sekunder till automatisk avlastning vid inaktivitet",
         mediaEnable: "Byt bild- och videomodell enligt begäran",
@@ -3201,8 +3201,6 @@ export const sv = {
           "Sekunder till automatisk avlastning av bild och video vid inaktivitet",
         mediaIdlePaused:
           "Pausad när Behåll modellen i GPU-minnet är aktiverad.",
-        idleNeedsEnable: "Aktivera först Byt modell enligt begäran.",
-        idleActiveViaEnv: "Aktiv via UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "Det gick inte att läsa in inställningarna för automatiskt modellbyte.",
         saveError:
@@ -4185,7 +4183,7 @@ export const sv = {
         keepResident: "Behåll modellen i GPU-minnet",
         keepResidentDescription: "Ligger kvar i VRAM mellan uppmaningar.",
         keepResidentHint:
-          "Lämna inte tillbaka vikterna till systemets RAM medan modellen är inläst. Stänger av automatisk avlastning vid inaktivitet och anger även --mlock när vikterna ligger i värddatorns RAM (enhetligt minne eller delvis GPU-avlastning), så att operativsystemet inte kan växla ut dem och läsa in dem igen vid nästa uppmaning.",
+          "Lämna inte tillbaka vikterna till systemets RAM medan modellen är inläst. Stänger av automatisk avlastning vid inaktivitet och anger även --mlock när vikterna ligger i värddatorns RAM (enhetligt minne eller delvis GPU-avlastning), så att operativsystemet inte kan växla ut dem och läsa in dem igen vid nästa uppmaning. Windows kan ändå flytta modellen till RAM när datorn går i strömsparläge.",
         noRamReserve: "Reservera inte system-RAM för modellen",
         noRamReserveDescription: "Minska värd-RAM som hålls för modellvikter.",
         noRamReserveHint:
