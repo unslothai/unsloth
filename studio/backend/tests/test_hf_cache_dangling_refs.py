@@ -3221,6 +3221,44 @@ def test_an_unsharded_dtype_twin_alone_is_not_the_default_weight(tmp_path):
     assert inventory_scan.snapshot_pipeline_missing_denoiser(snapshot) is False
 
 
+@pytest.mark.parametrize(
+    "changed, missing",
+    [
+        ({}, False),
+        ({"unet/diffusion_pytorch_model.fp16.safetensors": None}, True),
+        (
+            {"vae/diffusion_pytorch_model.fp16.safetensors": None},
+            False,
+        ),
+        (
+            {
+                "text_encoder/model.fp16.safetensors": None,
+                "text_encoder/model.safetensors": b"\0" * 256,
+            },
+            True,
+        ),
+        ({"text_encoder/model.safetensors": b"\0" * 256}, False),
+    ],
+)
+def test_sdxl_with_only_its_fp16_files_is_a_whole_model(tmp_path, changed, missing):
+    files = {
+        "unet/diffusion_pytorch_model.fp16.safetensors": b"\0" * 256,
+        "vae/diffusion_pytorch_model.fp16.safetensors": b"\0" * 256,
+        "text_encoder/model.fp16.safetensors": b"\0" * 256,
+        "text_encoder_2/model.fp16.safetensors": b"\0" * 256,
+        "unet/config.json": b"{}",
+        **changed,
+    }
+    index = {
+        "_class_name": "StableDiffusionXLPipeline",
+        "unet": ["diffusers", "UNet2DConditionModel"],
+        "vae": ["diffusers", "AutoencoderKL"],
+    }
+    files = {name: data for name, data in files.items() if data is not None}
+    snapshot = _pipeline_snapshot(tmp_path, index, files)
+    assert inventory_scan.snapshot_pipeline_missing_denoiser(snapshot) is missing
+
+
 def test_a_pipeline_declaring_no_denoiser_key_is_not_hunted_for_one(tmp_path):
     snapshot = _pipeline_snapshot(
         tmp_path,

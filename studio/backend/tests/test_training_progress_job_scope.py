@@ -138,6 +138,44 @@ def _stream(backend, request, expected_job_id):
         rt.asyncio.to_thread = original_to_thread
 
 
+@pytest.mark.parametrize("latest_eval_loss", [0.4, None])
+def test_reconnect_gives_each_missed_step_only_its_own_metrics(latest_eval_loss):
+    backend = _Backend([False])
+    backend.step_history = [1, 2, 3, 4]
+    backend.loss_history = [1.0] * 4
+    backend.lr_history = [0.0001] * 4
+    backend.grad_norm_step_history = [1, 2, 4]
+    backend.grad_norm_history = [0.1, 0.2, 0.4]
+    backend.eval_step_history = [2, 4]
+    backend.eval_loss_history = [0.2, 0.4]
+    backend.rl_metric_history = [{"step": 2, "reward": 2.0}, {"step": 4, "reward": 4.0}]
+    snapshot = backend.trainer.training_progress = _Progress(step = 4)
+    # The evaluation record or the training summary after it is the newest one.
+    snapshot.eval_loss = latest_eval_loss
+    snapshot.grad_norm = 0.4
+    snapshot.rl_metrics = {"reward": 4.0}
+
+    raw = _stream(backend, _Request(last_event_id = 1), "job-old")
+    replayed = [payload for event, payload in _events(raw) if event == "progress"]
+
+    assert [p["step"] for p in replayed] == [2, 3, 4]
+    assert [p["eval_loss"] for p in replayed] == [0.2, None, 0.4]
+    assert [p["grad_norm"] for p in replayed] == [0.2, None, 0.4]
+    assert [p["rl_metrics"] for p in replayed] == [{"reward": 2.0}, None, {"reward": 4.0}]
+
+
+def test_first_connection_keeps_the_newest_metrics_off_step_zero():
+    backend = _Backend([True, False])
+    snapshot = backend.trainer.training_progress
+    snapshot.eval_loss, snapshot.grad_norm = 0.4, 0.3
+
+    events = _events(_stream(backend, _Request(), "job-old"))
+
+    first, latest = events[0][1], events[-1][1]
+    assert (first["step"], first["eval_loss"], first["grad_norm"]) == (0, None, None)
+    assert (latest["step"], latest["eval_loss"], latest["grad_norm"]) == (2, 0.4, 0.3)
+
+
 def test_reconnect_cursor_cannot_cross_job_identity():
     backend = _Backend([True])
     backend.current_job_id = "job-new"

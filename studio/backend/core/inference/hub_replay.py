@@ -19,7 +19,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterator, Optional
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 from loggers import get_logger
 
@@ -66,12 +66,16 @@ _shared: dict[str, tuple[float, dict]] = {}
 _sharing = threading.Lock()
 
 _HASTY_WAIT_SECONDS = 5.0
+# A load follows its own check at once and does not repeat the question that got no answer.
+_SAME_STEP_SECONDS = 5.0
 _gave_up: dict[str, tuple[float, bool]] = {}
+_checks_that_gave_up: set[str] = set()
 
 
 class _Session:
     gave_up = hasty = keeps = shares = False
     pause: Optional[hub_pause.Load] = None
+    older: Optional[dict] = None
 
     def __init__(self, key: str, token: Optional[str], record: Optional[dict]) -> None:
         self.key, self.token = key, token
@@ -90,21 +94,37 @@ class _Session:
 
 
 class _ChatSession(_Session):
-    """Leaves the load to the files on disk after ``patience`` unanswered questions."""
+    """With the quant on disk one unanswered question leaves the load to the files there; ``_ask_again`` then
+    asks in the background, so that a file missing on disk comes with the next load."""
 
-    def __init__(self, repo: str, opened: _Session, hf_token: Any, known: Optional[bool]) -> None:
+    def __init__(
+        self,
+        repo: str,
+        opened: _Session,
+        hf_token: Any,
+        known: Optional[bool],
+        check: bool = False,
+    ) -> None:
         from .hub_reachability import TTL_SECONDS
-        from utils.models.model_config import _GGUF_LISTING_TIMEOUTS, _HUB_SILENT_S
+        from utils.models.model_config import _HUB_SILENT_S
 
         super().__init__(opened.key, opened.token, None)
         self.replaying, self.answers = opened.replaying, opened.answers
-        self.repo, self.hf_token = repo, hf_token
+        self.repo, self.hf_token, self.check = repo, hf_token, check
         self.complete = False
         when, waited = _gave_up.get(self.key, (float("-inf"), False))
         ago = time.monotonic() - when
         self.hasty = known is not None and (known or ago < TTL_SECONDS)
-        self.patience = None if known is None else 1 if self.hasty else len(_GGUF_LISTING_TIMEOUTS)
-        if self.patience and waited and ago < _HUB_SILENT_S:
+        self.patience = None if known is None else 1
+        recent = ago < (_HUB_SILENT_S if waited else _SAME_STEP_SECONDS)
+        self.paused = bool(known) and (
+            hub_pause.holding(_who(self.token), hub_pause.LISTINGS) is not None
+        )
+        if known is False:
+            # A vision file may be missing: only the load right after its own check asks nothing.
+            recent = recent and not check and self.key in _checks_that_gave_up
+            _checks_that_gave_up.discard(self.key)
+        if self.patience and (self.paused or recent):
             self.patience = 0
 
     @property
@@ -117,6 +137,8 @@ class _ChatSession(_Session):
         self.patience -= 1
         if self.gave_up:
             _gave_up[self.key] = (time.monotonic(), waited)
+            if self.check:
+                _checks_that_gave_up.add(self.key)
             logger.info("Hugging Face does not answer; loading %s from this computer", self.repo)
 
 
@@ -186,8 +208,9 @@ def gave_up() -> bool:
 
 
 def needs_no_probe() -> bool:
+    """With the quant on disk ``_ask_for_files`` asks whether the Hub can be reached once an answer is late."""
     session = _chat_session()
-    return session is not None and (session.replaying or session.gave_up or session.hasty)
+    return session is not None and (session.replaying or session.patience is not None)
 
 
 def keep_answers() -> None:
@@ -276,6 +299,8 @@ def _replay_through(client: Any) -> bool:
         kept = session.replaying or (request.method != "HEAD" and session.keeps)
         held = session.pause is not None and _held(request)
         answer = session.answers.get(key) if kept or (held and request.method != "HEAD") else None
+        if answer is None and isinstance(session, _ChatSession):
+            answer = _tree_from_listing(session, key)
         if answer is None and (session.shares or held) and request.method != "HEAD":
             answer = _shared_answer(session, key)
         if answer is not None:
@@ -316,12 +341,60 @@ def _ask_with_sizes(request: Any) -> None:
             request.url = request.url.copy_merge_params({"blobs": "true"})
 
 
+def _tree_from_listing(session: _ChatSession, key: str) -> Optional[dict]:
+    """The kept listing names the files of the whole tree too: a slow Hub is asked once, not twice."""
+    method, url = _split_key(key)
+    tree, who = _TREE.match(_hub_path(url)), key.split(" ")[2:]
+    query = parse_qs(urlsplit(url).query)
+    from utils.models.model_config import _MAX_COMPLETE_LISTING
+
+    if method != "GET" or tree is None or query != {"recursive": ["true"], "expand": ["false"]}:
+        return None
+    with session.lock:
+        answers = dict(session.answers)
+    for kept, answer in answers.items():
+        listing = _LISTING.match(_hub_path(_split_key(kept)[1]))
+        if listing is None or listing.group(1) != tree.group(1) or kept.split(" ")[2:] != who:
+            continue
+        if answer["status"] != 200:
+            continue
+        body = json.loads(base64.b64decode(answer["body"]))
+        commit, files = body.get("sha"), body.get("siblings") or ()
+        if tree.group(2) not in (listing.group(2) or "main", commit):
+            continue
+        if not 0 < len(files) <= _MAX_COMPLETE_LISTING:
+            continue
+        if any(file.get("size") is None or not file.get("blobId") for file in files):
+            continue
+        found = [
+            {
+                "type": "file",
+                "path": file["rfilename"],
+                "size": file["size"],
+                "oid": file["blobId"],
+                **({"lfs": {**lfs, "oid": lfs["sha256"]}} if (lfs := file.get("lfs")) else {}),
+            }
+            for file in files
+        ]
+        packed = base64.b64encode(json.dumps(found).encode()).decode("ascii")
+        return {
+            "status": 200,
+            "headers": [("content-type", "application/json"), ("x-repo-commit", commit)],
+            "body": packed,
+        }
+    return None
+
+
+def _who(token: Optional[str], sent: Optional[str] = None) -> str:
+    sent = sent if token is None else f"Bearer {token}"
+    return f"{_endpoint().geturl()} {hashlib.sha256(sent.encode()).hexdigest() if sent else '-'}"
+
+
 def _question(request: Any) -> tuple[str, str, tuple[str, str, Optional[str]]]:
     path = _hub_path(request.url)
     file = _RESOLVE.match(path) or _RESOLVE_CACHE.match(path)
     kind = hub_pause.FILES if request.method == "HEAD" else hub_pause.LISTINGS
-    sent = request.headers.get("authorization") or ""
-    who = f"{_endpoint().geturl()} {hashlib.sha256(sent.encode()).hexdigest() if sent else '-'}"
+    who = _who(None, request.headers.get("authorization"))
     name = unquote(file.group(3)) if file and request.method == "HEAD" else None
     return who, kind, (*_asked_for(request.method, path), name)
 
@@ -397,17 +470,54 @@ def _ask_for_files(session: _ChatSession, send: Callable, request: Any, kwargs: 
 
     if session.gave_up:
         raise OfflineModeIsEnabled("Hugging Face did not answer earlier in this load")
+    who, kind, _asked = _question(request)
     ask = functools.partial(send, request, **kwargs)
+    start = time.monotonic()
     try:
-        response = _hub_read_with_deadline(ask, _HASTY_WAIT_SECONDS) if session.hasty else ask()
+        if session.hasty:
+            response = _hub_read_with_deadline(ask, _HASTY_WAIT_SECONDS)
+        elif session.patience:
+            response = _ask_while_reachable(session, ask)
+        else:
+            response = ask()
     except (TimeoutError, *(httpx.TransportError for httpx in httpx_modules())) as exc:
+        if session.patience is not None:
+            hub_pause.note_failure(who, kind, exc)
         session.unanswered(_is_timeout_error(exc))
         if session.gave_up:
             raise OfflineModeIsEnabled(f"Hugging Face does not answer: {exc!r}") from exc
         raise
+    hub_pause.note_answer(
+        who, kind, response.status_code, response.headers, time.monotonic() - start
+    )
     if response.status_code == 429 or response.status_code >= 500:
         session.unanswered(False)
     return response
+
+
+def _ask_while_reachable(session: _ChatSession, ask: Callable[[], Any]) -> Any:
+    """Waits for a late answer, but not on a line that is dead."""
+    from .llama_cpp import _HubSilent, _hf_unreachable
+
+    done, box = threading.Event(), {}
+
+    def run() -> None:
+        try:
+            box["answer"] = ask()
+        except BaseException as exc:  # noqa: BLE001
+            box["error"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(
+        target = contextvars.copy_context().run, args = (run,), name = "hub-ask", daemon = True
+    ).start()
+    if not done.wait(_HASTY_WAIT_SECONDS) and _hf_unreachable() and not done.is_set():
+        raise _HubSilent("Hugging Face cannot be reached")
+    done.wait()
+    if "error" in box:
+        raise box["error"]
+    return box["answer"]
 
 
 def _response_type(client: Any) -> Any:
@@ -442,8 +552,14 @@ def _build_stamp() -> str:
     return digest.hexdigest()
 
 
+def _versions() -> list[str]:
+    import huggingface_hub
+    return [huggingface_hub.__version__, _build_stamp()]
+
+
 def _key(kind: str, settings: dict, token: Optional[str]) -> str:
     import huggingface_hub
+
     parts = {
         "format": _FORMAT,
         "kind": kind,
@@ -454,6 +570,10 @@ def _key(kind: str, settings: dict, token: Optional[str]) -> str:
         "hub": huggingface_hub.__version__,
         "studio": _build_stamp(),
     }
+    if (
+        kind == "chat"
+    ):  # Its record holds these two: an update of Studio does not forget what is on disk.
+        del parts["hub"], parts["studio"]
     return hashlib.sha256(json.dumps(parts, sort_keys = True, default = str).encode()).hexdigest()
 
 
@@ -547,7 +667,8 @@ def _write(session: _Session) -> None:
     fd, tmp = tempfile.mkstemp(dir = folder, suffix = ".tmp")
     try:
         with os.fdopen(fd, "w", encoding = "utf-8") as f:
-            json.dump({"format": _FORMAT, "repos": repos, "answers": answers}, f)
+            record = {"format": _FORMAT, "repos": repos, "answers": answers, "by": _versions()}
+            json.dump(record, f)
         os.replace(tmp, folder / f"{session.key}.json")
     except BaseException:
         with contextlib.suppress(OSError):
@@ -609,12 +730,14 @@ def replays_plan(
     return decorate
 
 
-def replays_chat_load(route: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+def replays_chat_load(
+    route: Callable[..., Awaitable[Any]], *, check: bool = False
+) -> Callable[..., Awaitable[Any]]:
     @functools.wraps(route)
     async def wrapper(*args: Any, **kwargs: Any) -> Any:
         request = kwargs["request"] if "request" in kwargs else args[0]
         repo, variant = (getattr(request, name, None) for name in ("model_path", "gguf_variant"))
-        opened = await asyncio.to_thread(_open_chat, repo, variant, request)
+        opened = await asyncio.to_thread(_open_chat, repo, variant, request, check)
         with _joined(opened) as session:
             response = await route(*args, **kwargs)
             if session is not None:
@@ -643,7 +766,15 @@ def _joined(session: Optional[_ChatSession]) -> Iterator[Optional[_ChatSession]]
         _settle(session, session.complete or not session.asked)
 
 
-def _open_chat(repo: Any, variant: Optional[str], request: Any) -> Optional[_ChatSession]:
+replays_chat_check = functools.partial(replays_chat_load, check = True)
+
+
+def _open_chat(
+    repo: Any,
+    variant: Optional[str],
+    request: Any,
+    check: bool = False,
+) -> Optional[_ChatSession]:
     try:
         from utils.paths import is_local_path
         from utils.utils import force_hf_offline_state
@@ -659,15 +790,36 @@ def _open_chat(repo: Any, variant: Optional[str], request: Any) -> Optional[_Cha
         opened = _open("chat", request, {"repo": repo}, replay = known is not None)
         if opened is None:
             return None
+        if opened.older is not None:
+            known = known or _nothing_missing(opened.older, repo)
         if force_hf_offline_state()[1]:
             known = None  # HF_HUB_OFFLINE=0 is the user's word to stay online.
-        session = _ChatSession(repo, opened, getattr(request, "hf_token", None), known)
+        session = _ChatSession(repo, opened, getattr(request, "hf_token", None), known, check)
         if session.replaying and not variant and not _default_quant_on_disk(session):
             session.replaying, session.answers = False, {}
         return session
     except Exception as exc:  # noqa: BLE001
         logger.debug("diffusion.hub_replay: skipped (%r)", exc)
         return None
+
+
+def _nothing_missing(record: dict, repo: str) -> bool:
+    """Answers another version of Studio kept: the commit on disk has no vision file to miss."""
+    from utils.models.model_config import _MAX_COMPLETE_LISTING
+
+    from .llama_cpp import _pick_mmproj
+
+    for key, answer in record["answers"].items():
+        match = _LISTING.match(_hub_path(_split_key(key)[1]))
+        if match is None or match.group(1) != repo:
+            continue
+        body = json.loads(base64.b64decode(answer["body"]))
+        names = [file["rfilename"] for file in body.get("siblings") or ()]
+        if not 0 < len(names) <= _MAX_COMPLETE_LISTING:
+            continue
+        if any(state["ref"] == body.get("sha") for state in record["repos"][repo]):
+            return _pick_mmproj(names) is None
+    return False
 
 
 def _default_quant_on_disk(session: _ChatSession) -> bool:
@@ -710,9 +862,11 @@ def _open(
             )
         key = _key(kind, settings, token)
         record = _read(key) if replay else None
+        older = record if record and kind == "chat" and record.get("by") != _versions() else None
         if not _install():
             return None
-        session = _Session(key, token, record)
+        session = _Session(key, token, None if older else record)
+        session.older = older
         if kind != "chat":
             session.pause = hub_pause.Load(
                 getattr(request, "model_path", None),
@@ -799,6 +953,8 @@ def _recorded_commits(answers: dict) -> dict[tuple[str, str], set[str]]:
 def _check_later(session: _Session) -> None:
     time.sleep(CHECK_DELAY_SECONDS)
     try:
+        if getattr(session, "paused", False):
+            return  # The Hub refused or was slow a moment ago; the first load after the pause asks.
         if session.gave_up:
             _ask_again(session)
         else:

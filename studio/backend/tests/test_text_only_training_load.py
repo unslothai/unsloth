@@ -295,6 +295,9 @@ def _tiny(name):
             depth = 1, hidden_size = 16, intermediate_size = 24, num_heads = 2, out_hidden_size = 32
         )
     config = getattr(transformers, f"{name}Config")(text_config = text, vision_config = vision)
+    config.text_config.use_cache = (
+        False  # Transformers 5.5 asks the cache for a linear attention layer
+    )
     full = getattr(transformers, f"{name}ForConditionalGeneration")(config).float().eval()
     decoder = getattr(transformers, f"{name}ForCausalLM")(config.text_config).float().eval()
     if name == "Llama4":

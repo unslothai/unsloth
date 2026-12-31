@@ -1252,14 +1252,18 @@ def _is_companion_base_repo(repo_id: str) -> bool:
         return False
 
 
-def _variant_is_a_required_companion_asset(repo_id: str, variant: str) -> bool:
+def _variant_is_a_required_companion_asset(
+    repo_id: str,
+    variant: str,
+    own_files = (),
+) -> bool:
     from hub.services.models import cache_inventory
     from hub.utils import companion_assets
     from hub.utils.gguf import extract_quant_label
 
     try:
         wanted = companion_assets.required_companion_asset_files(
-            cache_inventory.all_hf_cache_scans()
+            cache_inventory.all_hf_cache_scans(), own_files
         ).get((repo_id or "").strip().lower(), set())
         target = (variant or "").strip().lower()
         return any(extract_quant_label(name).lower() == target for name in wanted)
@@ -1269,12 +1273,14 @@ def _variant_is_a_required_companion_asset(repo_id: str, variant: str) -> bool:
 
 
 def _companion_share_blocks_delete(
-    repo_id: str, also_deleting: Sequence[str] = ()
+    repo_id: str,
+    also_deleting: Sequence[str] = (),
+    own_files = None,
 ) -> Optional[str]:
     from hub.services.models import companion_cleanup
 
     holders = companion_cleanup.companion_dependents(
-        repo_id, ignore_repo_ids = [repo_id, *also_deleting]
+        repo_id, ignore_repo_ids = [repo_id, *also_deleting], own_files = own_files
     )
     if not holders:
         return None
@@ -1285,6 +1291,12 @@ def _companion_share_blocks_delete(
     return (
         f"{repo_id} holds the text encoder, VAE and tokenizer that {shown} still "
         "needs. Delete those models first, then remove these shared assets."
+        + (
+            " A file in one of your own folders also stops counting once you remove that folder "
+            "from the model folders."
+            if {file.name for file in own_files or ()} & set(holders)
+            else ""
+        )
     )
 
 
@@ -1697,10 +1709,16 @@ def _delete_cached_model_blocking(
             )
 
     # A companion base delete, even of one required GGUF variant, can leave installed models unloadable.
-    guard_this_delete = variant is None or _variant_is_a_required_companion_asset(repo_id, variant)
-    if guard_this_delete and _is_companion_base_repo(repo_id):
+    if _is_companion_base_repo(repo_id):
+        from hub.services.models.own_model_files import own_model_files
+
+        shared_detail = None
         try:
-            shared_detail = _companion_share_blocks_delete(repo_id, also_deleting)
+            own = own_model_files(cache_inventory.all_hf_cache_scans(), fresh = True)
+            if variant is None or _variant_is_a_required_companion_asset(
+                repo_id, variant, own.files
+            ):
+                shared_detail = _companion_share_blocks_delete(repo_id, also_deleting, own.files)
         except Exception as e:
             logger.warning(f"Companion dependency check failed for {repo_id}; refusing delete: {e}")
             raise HTTPException(
@@ -1712,6 +1730,14 @@ def _delete_cached_model_blocking(
             )
         if shared_detail:
             raise HTTPException(status_code = 400, detail = shared_detail)
+        if only_if_orphan and own.unread:
+            raise HTTPException(
+                status_code = 409,
+                detail = (
+                    "Unsloth cannot read one of your model folders now, and a model there may need "
+                    f"{repo_id}. Connect the drive or remove that folder from the model folders first."
+                ),
+            )
 
     try:
         sibling_active = bool(
