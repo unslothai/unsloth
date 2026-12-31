@@ -7102,7 +7102,7 @@ def _plan_again_whole_on_card(load: Callable):
 
 
 class _SmallMmprojPlan(Exception):
-    """Plan with a drafter beside the small projector; ``in_ram``: the projector waits in RAM, still on the card."""
+    """Plan with a drafter beside the small projector; ``in_ram``: projector in RAM, so the drafter costs no context."""
 
     def __init__(
         self,
@@ -7118,7 +7118,6 @@ class _SmallMmprojPlan(Exception):
     def least_ctx(self, chat_tokens: Optional[int]) -> int:
         return max(
             _DFLASH_MMPROJ_SIBLING_MIN_CTX,
-            # With the projector in RAM the drafter costs no context.
             self.today.ctx
             if self.in_ram
             else math.ceil(self.today.ctx * _DFLASH_MMPROJ_SIBLING_KEEP),
@@ -12182,7 +12181,6 @@ def _mmproj_small_sibling_enabled(env: Optional[Mapping[str, str]] = None) -> bo
 
 _DFLASH_MMPROJ_SIBLING_ENV = "UNSLOTH_DFLASH_MMPROJ_SIBLING"
 _DFLASH_MMPROJ_IN_RAM_FREE_MIB = (20_000, 24 * 1024)
-# Where the projector cannot wait in RAM: a small one stays on the card, and 60% to 79% of the context.
 _DFLASH_MMPROJ_SIBLING_FREE_MIB = (22_250, 23_000)
 _DFLASH_MMPROJ_SIBLING_CHAT_ROOM = 32_768
 # Of the context without the drafter, and in tokens.
@@ -51811,7 +51809,6 @@ class LlamaCppBackend:
         gpu_ids: Sequence[int],
         architecture: Optional[str] = None,
     ) -> bool:
-        """``architecture``: asked on CUDA before the model's header was read."""
         switch = _moe_switch(_MMPROJ_KEEPS_CTX_ENV)
         if switch == "off" or len(gpu_ids) != 1 or not mmproj_path:
             return False

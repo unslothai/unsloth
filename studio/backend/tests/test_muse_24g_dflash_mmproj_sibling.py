@@ -86,7 +86,6 @@ AS_BEFORE = {
     "kv_in_ram": {"extra_args": ["--no-kv-offload"]},
     "no_flash_attention": {"extra_args": ["-fa", "off"]},
 }
-# A finished drafter plan with too little context or no drafter: today's launch starts.
 COMPARED = {
     "gap_too_short": {"free_mib": 20_010},
     "gap_long_chat": {"free_mib": 20_100, "open_chat_tokens": 190_000},
