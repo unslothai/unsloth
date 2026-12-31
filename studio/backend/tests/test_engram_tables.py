@@ -8,7 +8,6 @@ from __future__ import annotations
 import io
 import struct
 import sys
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -704,7 +703,7 @@ class TestListing:
 
     @pytest.mark.parametrize(
         "seen_online",
-        ["never", "before the table", "before the rename", "before the quant", "since"],
+        ["never", "before the table", "before a new size", "before the quant", "since"],
     )
     def test_a_model_in_another_cache_offers_the_tables_it_can_load(
         self, repo, monkeypatch, tmp_path, seen_online
@@ -720,25 +719,22 @@ class TestListing:
             tables_then, own_then = et.remembered_listing("Org/M-GGUF")
             if seen_online == "before the table":
                 tables_then = [t for t in tables_then if t.precision == "IQ4_NL"]
-            elif seen_online == "before the rename":
-                tables_then = [
-                    replace(t, filename = t.filename.replace("engram/M-", "engram/Old-"))
-                    for t in tables_then
-                ]
+            elif seen_online == "before a new size":
+                tables_then = [et.EngramTable(t.precision, t.filename, 7) for t in tables_then]
             else:
                 own_then = {}
             et.remember_listing("Org/M-GGUF", tables_then, own_then)
-        snapshots = tmp_path / "other" / "models--Org--M-GGUF" / "snapshots"
-        other, later = snapshots / ("f" * 40), snapshots / ("a" * 40)
+        other = tmp_path / "other" / "models--Org--M-GGUF" / "snapshots" / ("f" * 40)
         first, second, own = self.SHARDS
-        table = later / "engram/M-engram-Q5_1.gguf_file"
-        for file, size in {
-            other / first: 64,
-            other / second: 900,
-            table: self.SIZES["Q5_1"],
+        for name, size in {
+            first: 64,
+            second: 900,
+            "engram/M-engram-Q5_1.gguf_file": self.SIZES["Q5_1"],
         }.items():
-            file.parent.mkdir(parents = True, exist_ok = True)
-            file.write_bytes(b"\0" * size)
+            # The table came with a later revision of the repo.
+            at = other.with_name("e" * 40) if name.startswith("engram/") else other
+            (at / name).parent.mkdir(parents = True, exist_ok = True)
+            (at / name).write_bytes(b"\0" * size)
         monkeypatch.setattr(gv, "_complete_with_servable", lambda *a: {"UD-IQ1_S"})
 
         def tables(**kwargs):
@@ -757,28 +753,6 @@ class TestListing:
         monkeypatch.setattr(gv.account_access, "managed_account", lambda: "someone")
         monkeypatch.setattr(gv.account_access, "require_model_access", lambda *a, **k: None)
         assert tables()[1] == []
-
-    def test_a_single_file_in_another_cache_shows_its_own_table_from_disk(
-        self, repo, monkeypatch, tmp_path
-    ):
-        from core.inference import engram_tables as et
-        from hub.schemas.inventory import GgufVariantDetail, GgufVariantsResponse
-        from hub.services.models import gguf_variants as gv
-
-        own = et.EngramTable("IQ4_NL", "engram/M-engram-IQ4_NL.gguf_file", 3 << 20)
-        cached = et.EngramTable("Q5_1", "engram/M-engram-Q5_1.gguf_file", self.SIZES["Q5_1"])
-        et.remember_listing("Org/M-GGUF", [own, cached], {})
-        other = tmp_path / "other" / "models--Org--M-GGUF" / "snapshots" / ("f" * 40)
-        (other / "engram").mkdir(parents = True)
-        (other / cached.filename).write_bytes(b"\0" * cached.size_bytes)
-        monkeypatch.setattr(
-            "hub.utils.gguf_lookup_tables.local_lookup_info",
-            lambda path, mode = "auto": (None, own.size_bytes),
-        )
-        row = GgufVariantDetail(filename = "M-Q4_K_M.gguf", quant = "Q4_K_M", downloaded = True)
-        response = GgufVariantsResponse(repo_id = str(other), variants = [row])
-        row = gv._with_remembered_engram(str(other), response).variants[0]
-        assert (row.engram_precision, row.engram_ready) == ("IQ4_NL", ["Q5_1"])
 
     @pytest.mark.parametrize("name", ["models--Org--..", "models--a--b--c", "models--"])
     def test_a_folder_that_names_no_repo_is_never_asked_for(self, name, tmp_path):

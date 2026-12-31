@@ -281,25 +281,12 @@ def _hub_snapshot_of(path: str) -> Optional[tuple[str, Path]]:
     return repo_id, snapshot
 
 
-def _single_file_tables(path: str, variants, tables) -> dict[str, str]:
-    from core.inference.engram_tables import single_file_bundled_table
-    from hub.utils.gguf_lookup_tables import local_lookup_info, shard_names
-
-    folder = Path(path).parent if os.path.isfile(path) else Path(path)
-    found = {}
-    for v in variants:
-        if v.downloaded and v.quant and v.filename and len(shard_names(v.filename)) == 1:
-            table_bytes = local_lookup_info(str(folder / v.filename))[1]
-            if table := single_file_bundled_table(table_bytes, tables):
-                found[v.quant.lower()] = table.precision
-    return found
-
-
 def _with_remembered_engram(
     repo_id: str,
     response: GgufVariantsResponse,
     pinned_to: Optional[str] = None,
 ) -> GgufVariantsResponse:
+    """Answers without the Hub name no Engram tables; fill them from the last Hub answer."""
     if response.engram_tables or not response.variants:
         return response
     path = repo_id if is_local_path(repo_id) else None
@@ -313,8 +300,6 @@ def _with_remembered_engram(
     tables, own_by_quant = remembered
     if path is not None:
         from core.inference.llama_cpp import _cached_engram_table
-
-        own_by_quant = {**own_by_quant, **_single_file_tables(path, response.variants, tables)}
         near = str(pinned_to / ENGRAM_FOLDER)
         cached = {t.precision: _cached_engram_table(repo_id, t, near) is not None for t in tables}
     else:
@@ -2211,16 +2196,17 @@ _extras_inflight: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
 
 def _repo_to_list_again(path: str, variants) -> Optional[str]:
+    from core.inference.engram_tables import repo_snapshots
     from hub.utils.gguf_lookup_tables import shard_names
 
     repo_id, snapshot = _hub_snapshot_of(path) or (None, None)
     if repo_id is None:
         return None
-    # A load also takes a table from another revision of the same cache.
+    # A load also takes a table from the repo's other snapshots.
     on_disk = {
         (f"{ENGRAM_FOLDER}/{table.name}", table.stat().st_size)
-        for revision in snapshot.parent.iterdir()
-        for table in cached_engram_tables(revision)
+        for near in {*snapshot.parent.iterdir(), *repo_snapshots(repo_id)}
+        for table in cached_engram_tables(near)
     }
     if not on_disk:
         return None
