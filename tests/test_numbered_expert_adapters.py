@@ -19,6 +19,7 @@ from peft.config import PeftConfigMixin
 from peft.tuners.lora.layer import LoraLayer
 from peft.tuners.tuners_utils import BaseTuner
 from peft.utils import save_and_load
+from peft.utils.other import get_pattern_key
 from safetensors.torch import load_file, save_file
 
 STACKED = Version(transformers.__version__).major >= 5
@@ -185,9 +186,9 @@ def _adapter(
     for name, (out, into) in _old_linears(family).items():
         if skip(name):
             continue
-        leaf = name.rpartition(".")[2]
-        rank = (config.rank_pattern or {}).get(leaf, config.r)
-        alpha = (config.alpha_pattern or {}).get(leaf, config.lora_alpha)
+        ranks, alphas = config.rank_pattern or {}, config.alpha_pattern or {}
+        rank = ranks.get(get_pattern_key(sorted(ranks), name), config.r)
+        alpha = alphas.get(get_pattern_key(sorted(alphas), name), config.lora_alpha)
         a, b = torch.randn(rank, into), torch.randn(out, rank)
         tensors[f"base_model.model.{name}.lora_A.weight"] = a
         tensors[f"base_model.model.{name}.lora_B.weight"] = b
@@ -424,13 +425,28 @@ def test_adapters_of_transformers_5_and_new_regexes_stay_as_they_are(tmp_path, m
 @pytest.mark.skipif(not (STACKED and CONVERTS), reason = "stacked adapters only")
 @pytest.mark.parametrize(
     "config",
-    [{}, dict(use_rslora = True), dict(targets = TARGETS["names"], use_rslora = True)],
-    ids = ["lora", "rslora", "names_rslora"],
+    [
+        {},
+        dict(use_rslora = True),
+        dict(targets = TARGETS["names"], use_rslora = True),
+        dict(
+            targets = TARGETS["own_regex"],
+            rank_pattern = {r".*layers\.1\.mlp\.experts\.\d+\.down_proj": 4, "down_proj": 3},
+            alpha_pattern = {r".*layers\.1\.mlp\.experts\.\d+\.down_proj": 7, "down_proj": 5},
+        ),
+        dict(
+            targets = TARGETS["names"],
+            layers_to_transform = [1],
+            skip = lambda n: ".layers.1." not in n,
+            use_rslora = True,
+        ),
+    ],
+    ids = ["lora", "rslora", "names_rslora", "layer_before_broad_pattern", "one_layer_names_rslora"],
 )
 def test_saved_again_it_opens_with_the_same_updates(tmp_path, config):
-    saved = _adapter(tmp_path / "old", "Qwen3Moe", **config)
-    model = _open(_model("Qwen3Moe"), tmp_path / "old")
+    saved = _adapter(tmp_path / "old", "Olmoe", **config)
+    model = _open(_model("Olmoe"), tmp_path / "old")
     model.save_pretrained(tmp_path / "new")
     keys = load_file(tmp_path / "new" / "adapter_model.safetensors")
     assert not [key for key in keys if re.search(r"experts\.\d", key)]
-    _assert_same(_live_updates(_open(_model("Qwen3Moe"), tmp_path / "new")), saved)
+    _assert_same(_live_updates(_open(_model("Olmoe"), tmp_path / "new")), saved)

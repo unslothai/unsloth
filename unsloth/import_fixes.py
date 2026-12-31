@@ -13383,20 +13383,19 @@ def _retarget_numbered_experts(peft_config, model, found):
         # PEFT names a stack that all layers train by its last part alone.
         parameters.update(t for t in targets if t != short or stack not in parameters)
         for field, default, i in (("rank_pattern", "r", 0), ("alpha_pattern", "lora_alpha", 1)):
-            patterns = dict(getattr(peft_config, field, None) or {})
+            # A saved config sorts its patterns and the first match wins, so decide in that order.
+            patterns = dict(sorted((getattr(peft_config, field, None) or {}).items()))
             fresh = {}
             for target, (pattern, value) in targets.items():
                 name = target if target != short else f"{next(iter(mine))}.{stack}"
                 key = get_pattern_key(patterns.keys(), name)
                 if patterns.get(key, getattr(peft_config, default)) != value[i]:
-                    # Not beside PEFT's own entry for the stack: a saved config sorts them and the first match wins.
-                    made_by_peft = target == short and key == rf".*\.{re.escape(stack)}"
-                    fresh[key if made_by_peft else pattern] = value[i]
-            setattr(
-                peft_config,
-                field,
-                {**fresh, **{k: v for k, v in patterns.items() if k not in fresh}},
-            )
+                    if target == short and key == rf".*\.{re.escape(stack)}":
+                        pattern = key  # PEFT's own entry for this stack
+                    elif get_pattern_key(sorted([*patterns, pattern]), name) != pattern:
+                        pattern = f"(){pattern}"  # matches the same and sorts before the others
+                    fresh[pattern] = value[i]
+            setattr(peft_config, field, dict(sorted({**patterns, **fresh}.items())))
     peft_config.target_parameters = parameters
     if getattr(peft_config, "lora_dropout", 0):
         print(
