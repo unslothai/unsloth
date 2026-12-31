@@ -166,7 +166,6 @@ def test_a_projector_that_costs_over_a_quarter_of_the_context_stays_in_ram(tmp_p
         assert old[p]["ctx"] < 0.75 * old["f24600"]["ctx"] and not old[p]["cpu"], old[p]
         assert plan[p]["ctx"] > plan["f24600"]["ctx"] and plan[p]["cpu"], plan[p]
         assert _plan(no_visit[cell + p]) == old[p]
-    # From 131,072 tokens on, and where the user asks for it, the projector goes to the card.
     assert old["f25600"]["ctx"] >= 131072
     assert plan["f25600"] == old["f25600"] and plan["kept"] == old["kept"]
     assert not plan["f25600"]["cpu"] and not plan["kept"]["cpu"]

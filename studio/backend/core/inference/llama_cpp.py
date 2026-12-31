@@ -7142,8 +7142,6 @@ def _plan_again_with_small_mmproj(load: Callable):
 
 
 class _ProjectorInRamPlan(Exception):
-    """Plan again with the vision projector in RAM; ``on=False`` starts ``today`` unchanged."""
-
     def __init__(
         self,
         today: _one_card.Plan,
@@ -7207,7 +7205,6 @@ def _plan_again_with_projector_in_ram(load: Callable):
                     except GgufDownloadCancelled:
                         raise
                     except (RuntimeError, ValueError, OSError, MemoryError) as exc:
-                        # For example too little RAM for the longer context: today's plan may start.
                         plan = _PROJECTOR_IN_RAM_PLAN.plan
                         if plan is None or not plan.on or self._cancel_event.is_set():
                             raise
@@ -11947,8 +11944,7 @@ _MMPROJ_DRAFTER_FLOOR_ENV = "UNSLOTH_MMPROJ_DRAFTER_FLOOR"
 _MMPROJ_MIN_CTX = 65536
 # Projectors above this stay on the GPU: encoding a picture on the CPU is too slow.
 _MMPROJ_CTX_CPU_MAX_BYTES = 2_000_000_000
-# llama.cpp can read pictures on the GPU with the projector in RAM (LLAMA_MMPROJ_VISIT). There Auto moves it as soon
-# as it costs over a quarter of the context, unless 131,072 tokens fit beside it. "0" turns this off.
+# Auto moves the projector to RAM past a quarter of the context; LLAMA_MMPROJ_VISIT keeps pictures on the GPU. "0" turns the move off.
 _MMPROJ_KEEPS_CTX_ENV = "UNSLOTH_MMPROJ_KEEPS_CONTEXT"
 _MMPROJ_KEEPS_CTX_SHARE = 0.75
 _MMPROJ_QUANT_TAG_RE = re.compile(r"[-_.](bf16|f16|f32|q8_0)$", re.IGNORECASE)
@@ -51216,7 +51212,6 @@ class LlamaCppBackend:
         extra_args: Optional[Iterable[str]],
         gpu_ids: Sequence[int],
     ) -> bool:
-        """Whether this launch would get LLAMA_MMPROJ_VISIT with its projector in RAM."""
         if _moe_switch(_MMPROJ_KEEPS_CTX_ENV) == "off" or len(gpu_ids) != 1 or not mmproj_path:
             return False
         rows = tuple(r for r in _PIN_OPT_INS if r.env == "LLAMA_MMPROJ_VISIT")
@@ -66568,7 +66563,6 @@ class LlamaCppBackend:
                         and not use_fit
                         and gpu_memory_mode != "manual"
                         and 0 < _this_plan.ctx < _KV_STEP_AUTO_TARGET_CTX
-                        # Else the freed memory holds less than a third more context.
                         and _kv_bytes(int(_this_plan.ctx / _MMPROJ_KEEPS_CTX_SHARE))
                         - _kv_bytes(_this_plan.ctx)
                         <= mmproj_size * self._MMPROJ_VRAM_SAFETY
