@@ -678,6 +678,7 @@ from .diffusion_mask import (
     keep_outside_mask,
     klein_crop_inputs,
     mask_is_empty,
+    overlay_blended,
     overlay_with_mask,
     resolve_padding,
 )
@@ -23037,16 +23038,18 @@ class DiffusionBackend:
                     if mask_blur:
                         # The pipeline binarizes the mask, so an overlay carries the blur.
                         if kept_pil is not None:
-                            redrawn = mask_pil
-                            if inpaint_padding_applied is not None:
-                                # padding_mask_crop has blended already: only put back what it left alone.
-                                redrawn = mask_pil.point(lambda v: 255 if v else 0)
-                            soft_overlay = (kept_pil, redrawn)
+                            soft_overlay = (kept_pil, mask_pil)
+                            put_back = (
+                                overlay_with_mask
+                                if inpaint_padding_applied is None
+                                else overlay_blended
+                            )
                     elif kept_pil is not None and not aux_pass:
                         # The Detailer feathers its crops itself.
                         if kept_mask.size != kept_pil.size:
                             kept_mask = kept_mask.resize(kept_pil.size, Image.NEAREST)
                         soft_overlay = (kept_pil, kept_mask, extending)
+                        put_back = keep_outside_mask
 
                 if (
                     workflow in ("img2img", "inpaint", "upscale")
@@ -24723,7 +24726,6 @@ class DiffusionBackend:
                             per_image_seeds.extend(s for _, s in chunk)
                         else:
                             if soft_overlay is not None:
-                                put_back = overlay_with_mask if mask_blur else keep_outside_mask
                                 out = [put_back(o, *soft_overlay) for o in out]
                             if row_order:
                                 _append_flux3_rows(

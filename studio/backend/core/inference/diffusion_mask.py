@@ -270,6 +270,25 @@ def fix_crop_overlay_scale(pipe: Any) -> bool:
     return True
 
 
+def overlay_blended(image: Any, source: Any, mask: Any) -> Any:
+    """``overlay_with_mask`` for a picture ``padding_mask_crop`` has blended through ``mask`` already."""
+    from PIL import Image
+
+    if not isinstance(image, Image.Image):
+        return image
+    if source.mode != "RGBA":
+        return overlay_with_mask(image, source, mask.point(lambda v: 255 if v else 0))
+    import numpy as np
+
+    # That blend was with the flattened source: take it out, or its backdrop stays in the soft edge.
+    image = image.convert("RGB").resize(source.size, Image.LANCZOS)
+    mask = mask.convert("L").resize(source.size, Image.BILINEAR)
+    weight = np.asarray(mask, np.float32)[..., None] / 255
+    drawn = np.asarray(image) - (1 - weight) * np.asarray(_opaque(source), np.float32)
+    drawn = np.rint(drawn / np.maximum(weight, 1 / 255)).clip(0, 255).astype(np.uint8)
+    return overlay_with_mask(Image.fromarray(drawn), source, mask)
+
+
 def resolve_padding(only_masked: Optional[bool], padding: Optional[int]) -> Optional[int]:
     if not only_masked:
         return None

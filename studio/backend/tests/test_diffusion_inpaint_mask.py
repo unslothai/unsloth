@@ -562,6 +562,29 @@ def test_a_see_through_edge_gets_no_halo(alpha, extending):
         assert out[128, 10, 3] == alpha and out[128, 250, 3] == 255
 
 
+@pytest.mark.parametrize("alpha", [0, 128, 255])
+def test_only_masked_with_blur_keeps_a_soft_transparent_edge(alpha):
+    import numpy as np
+    from core.inference.mcp_images import flattened_rgb
+    from diffusers.image_processor import VaeImageProcessor
+    from PIL import Image
+
+    size = (256, 256)
+    source, drawn = (
+        Image.new("RGBA", size, (200, 40, 40, alpha)),
+        Image.new("RGB", size, (0, 200, 0)),
+    )
+    mask = Image.new("L", size, 0)
+    mask.paste(255, (80, 80, 176, 176))
+    mask = diffusion_mask.blur_mask(mask, 8)
+    # What the pipeline hands back with padding_mask_crop.
+    blended = VaeImageProcessor().apply_overlay(mask, flattened_rgb(source), drawn)
+    out = diffusion_mask.overlay_blended(blended, source, mask)
+    once = diffusion_mask.overlay_with_mask(drawn, source, mask)
+    out, once = (np.asarray(i.convert("RGBa")).astype(int) for i in (out, once))
+    assert np.abs(out - once).max() <= 3
+
+
 def _redrawn(shift, size = 384):
     import numpy as np
     from PIL import Image
