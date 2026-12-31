@@ -407,6 +407,25 @@ def test_an_edit_is_kept_beside_its_original_under_the_users_words(client):
     assert client.post(url, json = {**copy, "image": "not a picture"}).status_code == 400
 
 
+def test_extend_recipe_keeps_the_sides_and_percent(client):
+    from core.inference.remote_unsloth_images import peer_body
+    from models.inference import DiffusionGenerateRequest
+
+    _post_load(client, model_path = "unsloth/Z-Image-Turbo")
+    choice = dict(percent = 45, left = True, right = False, top = False, bottom = True)
+    ask = dict(prompt = "more sky", workflow = "outpaint", init_image = "built", mask_image = "area")
+    assert "extend_canvas" not in peer_body(DiffusionGenerateRequest(**ask, extend_canvas = choice))
+    made = _post_generate(client, **ask, extend_canvas = choice).json()["images"][0]
+    assert made["workflow"] == "outpaint" and made["extend_canvas"] == choice
+    assert (
+        client.get("/api/inference/images/gallery").json()["images"][0]["extend_canvas"] == choice
+    )
+    assert _post_generate(client, **ask).json()["images"][0]["extend_canvas"] is None
+    invalid = [dict(percent = 1), dict(percent = 21), dict(left = False, bottom = False)]
+    for change in invalid:
+        assert _post_generate(client, **ask, extend_canvas = choice | change).status_code == 422
+
+
 def test_gallery_serve_refuses_unowned_id(client):
     assert client.get("/api/inference/images/gallery/family-photo/file").status_code == 404
     assert (
