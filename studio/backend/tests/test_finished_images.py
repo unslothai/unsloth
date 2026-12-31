@@ -658,6 +658,39 @@ def test_a_card_that_holds_the_picture_model_shows_each_image_and_keeps_it_on_st
     assert [seed for _, seed, _ in saved] == ([7, 8, 9] if len(requests) == 4 else [])
 
 
+CHIP, CARD = "AMD Radeon(TM) 8060S Graphics | uma: 1", "AMD Radeon RX 7600 | uma: 0"
+OFFLOAD = ("--offload-to-cpu", "--clip-on-cpu", *TILES)
+
+
+@pytest.mark.parametrize(
+    ("devices", "device", "flags", "split"),
+    [
+        ((CHIP,), "vulkan", OFFLOAD, True),
+        ((CHIP, CHIP), "vulkan", OFFLOAD, True),
+        ((CHIP,), "vulkan", (*OFFLOAD, "--mmap"), False),
+        ((CARD,), "vulkan", OFFLOAD, False),
+        ((CHIP, CARD), "vulkan", OFFLOAD, False),
+        ((), "vulkan", OFFLOAD, False),
+        ((CHIP,), "cuda", OFFLOAD, False),
+    ],
+)
+def test_a_chip_that_shares_the_ram_shows_each_image_although_the_plan_offloads(
+    monkeypatch, devices, device, flags, split
+):
+    import dataclasses
+
+    import core.inference.sd_cpp_backend as native
+
+    backend, server = _native_backend(monkeypatch)
+    server.binary = "/engines/sd-server"
+    listing = "".join(f"ggml_vulkan: {i} = {name} | fp16: 1 |\n" for i, name in enumerate(devices))
+    monkeypatch.setattr(native, "_cached_device_listing", lambda *_args, **_kwargs: listing or None)
+    backend._state = dataclasses.replace(backend._state, device = device, offload_flags = flags)
+    result = _generate_native(backend, fi.FinishedImages(_saver([]), None), batch_size = 4)
+    assert [p["batch_count"] for p in server.payloads] == ([1, 1, 1, 1] if split else [4])
+    assert result["seeds"] == [7, 8, 9, 10]
+
+
 def test_a_model_moved_back_to_ram_gets_the_rest_as_one_request(monkeypatch):
     import dataclasses
 
