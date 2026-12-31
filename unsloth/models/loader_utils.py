@@ -8528,6 +8528,7 @@ def _compiler_leftovers(frame):
         c for c in gc.get_referents(frame) if type(c) is types.CellType and id(c) not in values
     ]
     copy = held.get("locals") if code.co_name == "_compile" else None
+    # The enclosing functions' cells come last, and torch may call those again.
     return cells[: len(code.co_cellvars)], copy if type(copy) is dict else {}
 
 

@@ -821,7 +821,7 @@ def _forget_forward_without_backward(model):
     planner = getattr(model, "_unsloth_auto_skip", None)
     if not isinstance(planner, _AutoCheckpointSkip) or _inside_training_step():
         return
-    if planner.sizing is not None:
+    if planner.sizing is not None:  # before that, a real chunked loss must still be noticed
         planner.cut_short = not planner.backward_seen
         planner.backward_seen = True
 
