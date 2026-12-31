@@ -5426,6 +5426,18 @@ class MediaUnloadOutcome(BaseModel):
 class DiffusionLoadRequest(BaseModel):
     """Request to load a local diffusion (text-to-image) checkpoint."""
 
+    download_dir: Optional[str] = Field(
+        None,
+        max_length = 4096,
+        description = "Folder the files are in when that is not the Models folder. A download plan takes the folder "
+        "downloads go to here and answers with the one to use; a load takes that answer. Empty: the Models folder. "
+        "Omitted: only the Models folder is read, as for a folder Unsloth does not know. Owner only.",
+    )
+    same_folder: bool = Field(
+        False,
+        description = "Load only, without download_dir: read the folder this model was last loaded from.",
+    )
+
     load_token: Optional[str] = Field(
         None,
         max_length = 128,
@@ -7159,6 +7171,9 @@ class DiffusionDownloadPlanEntry(BaseModel):
         description = "This checkpoint entry holds a hosted denoiser replacing the pipeline's "
         "dense weights, which a pinned snapshot of that pipeline does not contain.",
     )
+    download_dir: Optional[str] = Field(
+        None, description = "Folder to download these files to; null for the Models folder."
+    )
 
 
 class DiffusionDownloadPlanResponse(BaseModel):
@@ -7205,6 +7220,13 @@ class DiffusionDownloadPlanResponse(BaseModel):
     )
     engine: Optional[Literal["diffusers", "sd_cpp", "mlx"]] = Field(
         None, description = "Engine the files are planned for; null when no family was resolved."
+    )
+    download_dir: Optional[str] = Field(
+        None,
+        description = "Folder a load of this plan has to name, where the entries go too; null for the Models folder.",
+    )
+    folder_notice: Optional[str] = Field(
+        None, description = "Where the model was, when that folder cannot be read now."
     )
     precision_options: Optional[Dict[str, Optional[str]]] = Field(
         None,
@@ -8901,6 +8923,18 @@ class VideoJobDeleteResponse(BaseModel):
 class VideoLoadRequest(BaseModel):
     """Request to load a local text-to-video checkpoint."""
 
+    download_dir: Optional[str] = Field(
+        None,
+        max_length = 4096,
+        description = "Folder the files are in when that is not the Models folder. A download plan takes the folder "
+        "downloads go to here and answers with the one to use; a load takes that answer. Empty: the Models folder. "
+        "Omitted: only the Models folder is read, as for a folder Unsloth does not know. Owner only.",
+    )
+    same_folder: bool = Field(
+        False,
+        description = "Load only, without download_dir: read the folder this model was last loaded from.",
+    )
+
     local_files_only: bool = Field(
         False,
         description = "Load only local or cached model files. Stop if a required file is missing "
@@ -9652,6 +9686,7 @@ class ConnectedVideoModelsResponse(BaseModel):
 class VideoFileSettings(BaseModel):
     settings: Optional[Dict[str, Any]] = None
     source: Optional[Literal["unsloth", "comfyui"]] = None
+    notes: List[str] = Field(default_factory = list)
 
 
 class VideoLoadProgressResponse(BaseModel):
