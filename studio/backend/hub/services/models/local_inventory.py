@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextvars
+import hashlib
 import math
 import os
 import re
@@ -110,7 +111,6 @@ _capabilities_for_format = model_common._capabilities_for_format
 _apply_format_aware_partial = model_common._apply_format_aware_partial
 _classify_local_path = model_common._classify_local_path
 _is_main_gguf_filename = model_common._is_main_gguf_filename
-_iter_gguf_paths = model_common._iter_gguf_paths
 _is_transformers_bin_weight_file = model_common._is_transformers_bin_weight_file
 _prefer_complete_larger = model_common._prefer_complete_larger
 _gguf_variant_state_summary = model_common._gguf_variant_state_summary
@@ -880,7 +880,13 @@ def _scan_hf_cache(
             snapshot_partial_resumable = snapshot_partial_resumable,
         )
         rows = _precision_folder_rows(model_id, repo_dir, rows)
+        gguf_files = (
+            _main_gguf_paths(scan_path)
+            if any(row.model_format == "gguf" for row in rows)
+            else frozenset()
+        )
         for row in rows:
+            row._scan_gguf_files = gguf_files
             row._scan_unfinished = snapshot_partial or gguf_partial
             row._scan_gguf_unfinished = gguf_partial and has_gguf_variant_state
         # Denoiser-less pipeline: partial so no picker loads it, flagged so the Hub offers no Continue.
@@ -935,6 +941,11 @@ def _scan_hf_cache(
                 )
         found.extend(rows)
     return found
+
+
+def _main_gguf_paths(root: Path) -> frozenset[str]:
+    names = (path.relative_to(root).as_posix() for path in model_common._iter_gguf_paths(root))
+    return frozenset(name.lower() for name in names if _is_main_gguf_filename(name))
 
 
 def _precision_folder_rows(
@@ -2043,29 +2054,20 @@ def _merge_custom_rows_listed_natively(
     return [m for m in native_models if id(m) not in replaced], kept_custom
 
 
-_QUANT_COMPARE_BUDGET_S = 2.0
-
-
 def _copies_with_other_quants(
     kept: LocalModelInfo, copies: list[LocalModelInfo]
 ) -> list[LocalModelInfo]:
     """A repo split over several caches: each copy holding a quant no earlier one has."""
-    deadline = time.monotonic() + _QUANT_COMPARE_BUDGET_S
-
-    def quants(row: LocalModelInfo) -> set[str]:
-        return {
-            path.name.lower()
-            for path in _iter_gguf_paths(Path(row.path), deadline)
-            if _is_main_gguf_filename(path.name)
-        }
-
-    held = quants(kept)
+    held = set(kept._scan_gguf_files)
     found = []
     for row in copies:
-        if row is kept or row.partial or not (names := quants(row)) - held:
+        if row is kept or row.partial or row._scan_gguf_files <= held:
             continue
-        held |= names
-        found.append(row)
+        held |= row._scan_gguf_files
+        # The id names the repo only, and rows are selected by it.
+        copy_id = hashlib.sha256(row.path.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+        inventory_id = _local_inventory_id(row.source, "gguf", row.model_id, copy_id)
+        found.append(row.model_copy(update = {"inventory_id": inventory_id}))
     return found
 
 
