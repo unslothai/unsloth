@@ -871,6 +871,8 @@ def test_longer_rows_than_any_trained_need_their_own_room(monkeypatch):
     assert run(24, [same, same, (4, 90), same]) == [False, True, True, True]
     assert run(24, [same, same, longer, longer]) == [False, True, False, True]
     assert run(24, [same, same, more, more]) == [False, True, False, True]
+    # Neither of the two sizes trained on had both: their maxima must not count as one batch.
+    assert run(24, [(8, 100), (4, 200), (8, 200), (8, 200)]) == [False, False, False, True]
     assert run(24, [same, same, (4, 110)]) == [False, True, True]
     assert run(80, [same, same, longer]) == [False, True, True]
     assert run(15, [same, same, same]) == [False, False, False]

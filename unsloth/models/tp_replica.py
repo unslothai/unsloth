@@ -403,7 +403,8 @@ def _short(room):
 class _Rollouts:
     def __init__(self):
         self.whole, self.prints = {}, None
-        self.last = self.trained = self.steps = None
+        self.last = self.steps = None
+        self.trained = []  # sizes, not one maximum: (8, 100) and (4, 200) do not cover (8, 200)
 
     def __reduce__(self):  # a copy of the model gathers its own
         return _Rollouts, ()
@@ -454,14 +455,16 @@ def _keeps_whole(replica, growth):
 def _keep(root, replica):
     seen = root.__dict__.setdefault(_SEEN, _Rollouts())
     steps = getattr(sys.modules.get("unsloth.kernels.utils"), "_OPTIMIZER_STEPS", None)
-    if steps is None or steps != seen.steps:
-        seen.trained = _larger(seen.trained, seen.last)
+    if seen.last is not None and (steps is None or steps != seen.steps):
+        rows, tokens = seen.last
+        if not any(rows <= r and tokens <= t for r, t in seen.trained):
+            seen.trained = [(r, t) for r, t in seen.trained if r > rows or t > tokens]
+            seen.trained.append(seen.last)
     seen.last, seen.steps = replica.size, steps
-    if seen.trained is None or replica.size is None:
+    if not seen.trained or replica.size is None:
         return False
-    growth = 1.0
-    for now, before in zip(replica.size, seen.trained):
-        growth *= max(1.0, now / max(before, 1))
+    rows, tokens = replica.size
+    growth = min(max(1.0, rows / max(r, 1)) * max(1.0, tokens / max(t, 1)) for r, t in seen.trained)
     if not _keeps_whole(replica, growth):
         return False
     seen.whole = replica.whole
