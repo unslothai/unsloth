@@ -5,6 +5,7 @@
 
 import os
 import types
+from pathlib import Path
 
 import pytest
 import torch
@@ -311,3 +312,123 @@ def test_a_16bit_save_takes_the_16bit_source_not_the_rounded_copy(
             assert (got.float() - want).norm() < 0.005 * want.norm(), name
         else:
             assert torch.equal(got, want), name
+
+
+@pytest.mark.parametrize("kind", ["backbone", "tied", "untied"])
+def test_the_fp8_copy_of_a_checkpoint_without_lm_head_loads_as_a_classifier(on_cpu, tmp_path, kind):
+    import transformers
+
+    config = transformers.Qwen3Config(**TEXT, tie_word_embeddings = kind == "tied")
+    name = "Qwen3Model" if kind == "backbone" else "Qwen3ForCausalLM"
+    source = tmp_path / "source"
+    model = getattr(transformers, name)(config).to(torch.bfloat16)
+    model.save_pretrained(source)
+    copy = loader_utils._offline_quantize_to_fp8(str(source), "row")
+    loaded, info = transformers.AutoModelForSequenceClassification.from_pretrained(
+        copy, num_labels = 3, output_loading_info = True
+    )
+    assert set(info["missing_keys"]) == {"score.weight"}
+    want = model.get_submodule("layers" if kind == "backbone" else "model.layers")
+    for got, layer in zip(loaded.model.layers, want, strict = True):
+        got, layer = got.mlp.down_proj.weight, layer.mlp.down_proj.weight.detach().float()
+        assert (got.dequantize().float() - layer).norm() < 0.04 * layer.norm()
+    if kind != "backbone":
+        writer = transformers.AutoModelForCausalLM.from_pretrained(copy)
+        assert torch.equal(
+            writer.lm_head.weight, model.lm_head.weight.to(writer.lm_head.weight.dtype)
+        )
+
+
+HEADS = {
+    "Qwen3": dict(TEXT),
+    "Qwen3Moe": dict(TEXT, moe_intermediate_size = 128, num_experts = 2, num_experts_per_tok = 1),
+    "Phi": {k: v for k, v in TEXT.items() if k != "head_dim"},
+    "GPTNeoX": {k: v for k, v in TEXT.items() if k not in ("head_dim", "num_key_value_heads")},
+    "Blip2": None,
+}
+
+
+def _without_head(
+    family,
+    folder,
+    lost = (),
+):
+    import transformers
+    from safetensors.torch import load_file, save_file
+
+    if family == "Blip2":
+        text = dict(model_type = "opt", vocab_size = 64, hidden_size = 256, ffn_dim = 256)
+        text.update(num_hidden_layers = 1, num_attention_heads = 4, word_embed_proj_dim = 256)
+        small = dict(hidden_size = 32, intermediate_size = 32, num_hidden_layers = 1)
+        small.update(num_attention_heads = 2)
+        config = transformers.Blip2Config(
+            text_config = dict(text, tie_word_embeddings = False),
+            vision_config = dict(small, image_size = 28, patch_size = 14),
+            qformer_config = dict(small, vocab_size = 64, encoder_hidden_size = 32),
+            tie_word_embeddings = False,
+        )
+        model = transformers.Blip2ForConditionalGeneration(config)
+    else:
+        config = getattr(transformers, family + "Config")(
+            **HEADS[family], tie_word_embeddings = False
+        )
+        model = getattr(transformers, family + "ForCausalLM")(config)
+    model.to(torch.bfloat16).save_pretrained(folder)
+    file = folder / "model.safetensors"
+    tensors = load_file(file)
+    drop = ("lm_head.", "embed_out.", *lost)
+    kept = {n: t for n, t in tensors.items() if not any(part in n for part in drop)}
+    assert len(kept) < len(tensors)
+    save_file(kept, file, {"format": "pt"})
+
+
+def _tensor_names(folder):
+    from safetensors import safe_open
+
+    names = []
+    for file in folder.glob("*.safetensors"):
+        with safe_open(file, "pt") as f:
+            names += f.keys()
+    for file in folder.glob("*.bin"):
+        names += torch.load(file, weights_only = False)
+    return names
+
+
+@pytest.mark.parametrize("family", HEADS)
+def test_the_fp8_copy_reports_a_missing_head_like_its_checkpoint(on_cpu, tmp_path, capsys, family):
+    import transformers
+    from unsloth.models._utils import RaiseUninitialized
+
+    source = tmp_path / "source"
+    _without_head(family, source)
+    copy = loader_utils._offline_quantize_to_fp8(str(source), "row")
+    assert "random values" not in capsys.readouterr().out
+    names = _tensor_names(Path(copy))
+    assert names and not [name for name in names if "lm_head" in name or "embed_out" in name]
+    if family == "Blip2":
+        return
+    _, info = transformers.AutoModelForSequenceClassification.from_pretrained(
+        copy, num_labels = 3, output_loading_info = True
+    )
+    assert set(info["missing_keys"]) == {"score.weight"}
+
+    for name in (str(source), copy, copy):
+        check = RaiseUninitialized()
+        try:
+            if transformers.__version__.startswith("4."):
+                with pytest.raises(Exception, match = r"(lm_head|embed_out)\.weight"):
+                    transformers.AutoModelForCausalLM.from_pretrained(name)
+            else:
+                transformers.AutoModelForCausalLM.from_pretrained(name)
+        finally:
+            check.remove()
+        if not transformers.__version__.startswith("4."):
+            out = capsys.readouterr().out
+            assert out.count("Unsloth: Warning:") == 1 and "random values" in out, out
+
+
+def test_a_missing_head_does_not_hide_another_missing_weight(on_cpu, tmp_path):
+    _without_head("Qwen3", tmp_path / "source", lost = ["input_layernorm"])
+    with pytest.raises(Exception, match = "input_layernorm"):
+        loader_utils._offline_quantize_to_fp8(str(tmp_path / "source"), "row")
+    assert not [name for name in os.listdir(tmp_path) if "fp8" in name]

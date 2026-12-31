@@ -3781,6 +3781,7 @@ def _run_mlx_training(
     eval_final_format = ""
     try:
         from utils.datasets import format_and_template_dataset
+        from utils.datasets.recipe_columns import run_mapping
 
         def _fmt_progress(status_message = "", **_kw):
             _send("status", status_message = status_message)
@@ -3896,6 +3897,9 @@ def _run_mlx_training(
             from utils.datasets.chat_templates import with_loader_repairs
 
             tokenizer = with_loader_repairs(tokenizer)
+            from_recipe = format_type == "auto" and not custom_format_mapping and not hf_dataset
+            if from_recipe:
+                custom_format_mapping = run_mapping(config.get("local_datasets"), dataset)
             info = format_and_template_dataset(
                 dataset,
                 model_name = model_name,
@@ -3920,6 +3924,10 @@ def _run_mlx_training(
             dataset_template = info.get("dataset_template")
             eval_final_format = dataset_final_format
             if eval_dataset is not None:
+                if from_recipe:
+                    custom_format_mapping = run_mapping(
+                        config.get("local_eval_datasets"), eval_dataset, custom_format_mapping
+                    )
                 ev = format_and_template_dataset(
                     eval_dataset,
                     model_name = model_name,

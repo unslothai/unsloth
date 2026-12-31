@@ -705,6 +705,10 @@ try:
 except Exception:
     def _inside_training_step(): return False
 try:
+    from unsloth.models.loader_utils import _release_traceback_locals as _unsloth_release_traceback_locals
+except Exception:
+    def _unsloth_release_traceback_locals(error): pass
+try:
     from unsloth.models._utils import _unsloth_dataset_column_names
 except Exception:
     def _unsloth_dataset_column_names(dataset): return dataset.column_names
@@ -774,11 +778,15 @@ def prepare_for_training_mode(f):
             print("Unsloth: The vision / audio weights stay on the GPU (" + type(e).__name__ + ": " + str(e)[:200] + ")")
         try:
             output = f(self, *args, **kwargs)
-        except BaseException:
+        except BaseException as error:
             # A second Ctrl-C starts the reset again. Several processes: it would wait for a rank that may be gone.
             alone = int(os.environ.get("WORLD_SIZE", "1") or 1) == 1
             for _ in range(3 if alone and not _inside_training_step() else 0):
                 try:
+                    # A notebook keeps the traceback, and its frames the stopped step's activations. Other errors
+                    # keep their variables for a debugger until the next train().
+                    if isinstance(error, (KeyboardInterrupt, torch.OutOfMemoryError)):
+                        _unsloth_release_traceback_locals(error)
                     reset_unsloth_gradient_checkpointing_buffers()
                     break
                 except KeyboardInterrupt:
