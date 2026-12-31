@@ -57,6 +57,7 @@ except Exception:
 
 from .._cache_kwarg import output_cache, pop_cache_kwarg
 from .._host_inputs import _inputs_to_model_card
+from ._expert_lora import add_expert_lora as _add_expert_lora
 from ._fused_streams import (
     fuse_streams_now,
     weigh_run,
@@ -923,26 +924,6 @@ def _lora_grouped_mm():
     except Exception:
         return None
     return _apply_lora_grouped_mm
-
-
-def _add_expert_lora(out, x, lora, counts, sizes):
-    if lora is None:
-        return out
-    first, second, scaling = lora
-    grouped = _lora_grouped_mm()
-    if grouped is not None:
-        _count("expert_lora_grouped")
-        offsets = torch.cumsum(counts, 0, dtype = torch.int32)
-        delta = grouped(x, first.to(x.dtype), second.to(x.dtype), offsets, 1.0)
-        return out + delta.float() * scaling
-    _count("expert_lora_loop")
-    deltas = []
-    for expert_idx, rows in enumerate(torch.split(x, sizes)):
-        if rows.shape[0]:
-            deltas.append((rows @ first[expert_idx].to(x.dtype)) @ second[expert_idx].to(x.dtype))
-    if not deltas:
-        return out
-    return out + torch.cat(deltas).float() * scaling
 
 
 class _DeepseekV41Experts(nn.Module):

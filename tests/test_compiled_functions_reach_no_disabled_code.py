@@ -161,6 +161,13 @@ def test_modeling_files_of_transformers(model_type):
     assert not _check(module, model_type, [])
 
 
+def test_the_expert_lora_of_deepseek_v41_is_no_graph_of_its_own():
+    """Compiled by itself it runs twice per layer and makes every step on packed experts slower."""
+    source = (MODELS / "deepseek_v41" / "modeling.py").read_text(encoding = "utf-8")
+    assert "_add_expert_lora(" in source
+    assert "_add_expert_lora" not in set(_whole_graphs(source, ast.parse(source), "deepseek_v41"))
+
+
 _MODELING = """
 import torch
 
